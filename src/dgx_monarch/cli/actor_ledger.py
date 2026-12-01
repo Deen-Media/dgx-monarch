@@ -481,20 +481,17 @@ def _track(address: str, tick_s: float, sleeper: Callable[[float], None],
 
 
 def start_tracker(
-    address: str,
-    *,
-    tick_s: float = TRACKER_TICK_S,
-    sleeper: Callable[[float], None] = time.sleep,
-    thread_factory: Any = threading.Thread,
-    **kwargs: Any,
+    address: str, *, tick_s: float = TRACKER_TICK_S, sleeper: Callable[[float], None] = time.sleep,
+    thread_factory: Any = threading.Thread, **kwargs: Any,
 ) -> Any:
-    """Start the loop-side tracker as a daemon thread. Returns the thread."""
-    thread = thread_factory(
-        target=_track,
-        args=(address, tick_s, sleeper),
-        kwargs=kwargs,
-        name="dgxm-actor-ledger",
-        daemon=True,
-    )
+    """Start the loop-side tracker as a daemon thread. Returns the thread.
+
+    The ledger path is fixed here, from the home the loop starts with. Read on
+    each tick, it followed a later change of HOME: a tracker left running in a
+    test process wrote the real home's ledger, naming that process the loop.
+    """
+    kwargs["path"] = kwargs.get("path") or ledger_path(kwargs.get("home"))
+    thread = thread_factory(target=_track, args=(address, tick_s, sleeper), kwargs=kwargs,
+                            name="dgxm-actor-ledger", daemon=True)
     thread.start()
     return thread

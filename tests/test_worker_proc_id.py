@@ -162,6 +162,27 @@ def test_a_ledger_the_loop_cannot_write_reports_false(tmp_path):
         ADDRESS_A, proc_id=worker_proc_id.current(), home=str(blocked)) is False
 
 
+def test_the_tracker_keeps_the_ledger_path_of_the_home_it_started_with(monkeypatch, tmp_path):
+    """A tracker left running after HOME changes back must not follow it to another home's ledger."""
+    made: list[dict] = []
+
+    class _Thread:
+        def __init__(self, **kwargs):
+            made.append(kwargs)
+
+        def start(self):
+            pass
+
+    monkeypatch.setenv("HOME", str(tmp_path / "start"))
+    actor_ledger.start_tracker(ADDRESS_A, proc_id=worker_proc_id.current(), thread_factory=_Thread)
+    monkeypatch.setenv("HOME", str(tmp_path / "later"))
+    (only,) = made
+    assert only["kwargs"]["path"] == str(tmp_path / "start" / actor_ledger.LEDGER_REL)
+    given = str(tmp_path / "given.json")
+    actor_ledger.start_tracker(ADDRESS_A, path=given, thread_factory=_Thread)
+    assert made[1]["kwargs"]["path"] == given
+
+
 def test_the_worker_loop_publishes_then_serves_the_id_it_published():
     from dgx_monarch.cli import worker_loop
 

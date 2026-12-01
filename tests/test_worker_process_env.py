@@ -311,12 +311,20 @@ raise SystemExit(0 if check and child.returncode == 0 else 1)
     assert result.returncode == 0, (result.stdout, result.stderr)
 
 
-def test_worker_loop_prepares_environment_before_monarch_import(monkeypatch, isolated_environ):
+def test_worker_loop_prepares_environment_before_monarch_import(monkeypatch, isolated_environ, tmp_path):
     from dgx_monarch import monarch_capabilities, monarch_diagnostics, monarch_policy
+    from dgx_monarch.cli import actor_ledger
     monkeypatch.setattr(monarch_capabilities, "assert_supported_runtime", lambda: events.append("admission"))
     monkeypatch.setattr(monarch_policy, "activate_native_policy", lambda: events.append("readback"))
     monkeypatch.setattr(monarch_policy, "apply_policy", lambda *_a, **_k: events.append("policy"))
     monkeypatch.setattr(monarch_diagnostics, "configure_policy", lambda *_a: events.append("diagnostics"))
+    # The loop publishes its record and starts the ledger tracker, a daemon
+    # thread that outlives the test. Both stand in here, and HOME is private:
+    # the real ones wrote the operator's own ledger with this test process as
+    # the loop, and every attach on the real pair then refused.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(actor_ledger, "publish_loop", lambda *_a, **_k: events.append("publish") or True)
+    monkeypatch.setattr(actor_ledger, "start_tracker", lambda *_a, **_k: events.append("track"))
     events: list[str] = []
     managed_paths: list[Path] = []
     monkeypatch.setattr(sys, "argv", ["dgxm-worker", "--address", "tcp://127.0.0.1:26600"])
@@ -342,7 +350,8 @@ def test_worker_loop_prepares_environment_before_monarch_import(monkeypatch, iso
     monkeypatch.setattr(builtins, "__import__", guarded_import)
     worker_loop.main()
 
-    assert events == ["prepare", "policy", "diagnostics", "monarch-import", "admission", "readback", "enable", "run"]
+    assert events == ["prepare", "policy", "diagnostics", "monarch-import", "admission", "readback",
+                      "publish", "track", "enable", "run"]
     assert managed_paths == [Path(worker_loop.__file__).resolve().parents[2]]
 
 

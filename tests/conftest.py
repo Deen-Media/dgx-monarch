@@ -12,15 +12,21 @@ warnings.
 from __future__ import annotations
 
 import atexit
+import errno
 import fnmatch
 import gc
 import importlib.util
+import json
 import os
+import re
 import socket
+import stat as stat_module
 import subprocess
 import sys
+import threading
 import time
 import warnings
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -704,6 +710,195 @@ def no_user_manager(tmp_path_factory, monkeypatch):
 def service_manager_guard_calls(request):
     """Return a reader of the guard calls this test made; it also clears them, for the guard's own test."""
     return lambda: _service_manager_guard_calls_since(request.node)
+
+
+# --- live state guard ------------------------------------------------------
+#
+# The operator's own Worker, Studio and installs keep their state in four
+# folders of the home this session starts with. A test that writes there can
+# break the live pair: one left the actor ledger tracker running, which wrote
+# the real ledger with the test process as the loop, and every attach on the
+# pair refused until the run ended. Two parts, both failing the test by name:
+# - In this process, an audit hook refuses each write under those folders
+#   (an open for writing, a create, a rename or replace into them, a remove,
+#   mkdir, link, chmod, utime or truncate) from any thread, before it
+#   happens, with PermissionError, and records it. The test fails at
+#   teardown, since code that swallows the error, as the ledger writer does,
+#   would otherwise pass. An os.open relative to a dir_fd carries no folder
+#   in its audit event, so the hook cannot judge it.
+# - For processes a test starts, which the hook cannot see, each test ends
+#   with a look at those folders: an entry added, removed or changed directly
+#   in one of them or in one of its subfolders, or a real ledger whose loop is
+#   this process, one of its children or a process that exited during the
+#   test, fails the test. A file rewritten in place two levels down is not
+#   seen. The live Worker's own places are left out: its ledger (judged by
+#   the loop it names), its runtime folder and the hardware-evidence folder.
+# The home itself stays the real one. A stand-in HOME would silently change
+# what tests find through it: the checkouts at ~/ComfyUI that the real-model
+# tests look for (they would skip), ~/monarch-env, git's ~/.gitconfig, the
+# compile caches under ~/.cache and the user site-packages.
+
+_LIVE_STATE_RELS = (".local/state/dgx-monarch", ".config/systemd/user", ".config/dgx-monarch",
+                    ".local/share/dgx-monarch")
+_REAL_HOME = os.path.abspath(os.path.expanduser("~"))
+REAL_STATE = os.path.join(_REAL_HOME, _LIVE_STATE_RELS[0])
+REAL_LEDGER = os.path.join(REAL_STATE, "actor-procs.json")
+# The folders the hook refuses, as written and as resolved; the guard's own
+# test adds a folder of its own for the length of a check.
+LIVE_STATE_ROOTS: list[str] = sorted({
+    form for rel in _LIVE_STATE_RELS
+    for form in (os.path.join(_REAL_HOME, rel), os.path.realpath(os.path.join(_REAL_HOME, rel)))})
+# The live Worker writes these itself; the ledger is judged by the loop it names.
+_LIVE_WRITERS_OWN = re.compile(r"actor-procs\.json(\.\d+\.(\d+|nostat)\.\d+\.tmp)?|runtime|hardware-evidence")
+LIVE_STATE_WRITES: list[str] = []
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+# Audit event: the (path index, dir_fd index or None) pairs it writes.
+_WRITE_EVENTS = {
+    "os.mkdir": ((0, 2),), "os.remove": ((0, 1),), "os.rmdir": ((0, 1),),
+    "os.rename": ((0, 2), (1, 3)), "os.symlink": ((1, 2),), "os.link": ((1, 3),),
+    "os.chmod": ((0, 2),), "os.chown": ((0, 3),), "os.utime": ((0, 3),), "os.truncate": ((0, None),),
+    "os.mkfifo": ((0, 2),), "os.mknod": ((0, 3),), "os.setxattr": ((0, None),),
+    "os.removexattr": ((0, None),), "shutil.copyfile": ((1, None),), "shutil.rmtree": ((0, 1),),
+    "shutil.move": ((0, None), (1, None)),
+}
+
+
+def _live_state_path(path: object, dir_fd: object = None) -> str | None:
+    """The absolute path when it lies in a guarded folder, else None."""
+    if isinstance(path, int) or path is None:
+        return None
+    try:
+        text = os.fsdecode(path)
+        if not os.path.isabs(text) and isinstance(dir_fd, int) and dir_fd >= 0:
+            text = os.path.join(os.readlink(f"/proc/self/fd/{dir_fd}"), text)
+    except (OSError, TypeError, ValueError):
+        return None
+    full = os.path.abspath(text)
+    return full if any(full == root or full.startswith(root + os.sep) for root in LIVE_STATE_ROOTS) else None
+
+
+def _live_state_target(event: str, args: tuple) -> str | None:
+    if event == "open":
+        if not (isinstance(args[2], int) and args[2] & _WRITE_FLAGS):
+            return None
+        pairs: tuple = ((0, None),)
+    else:
+        pairs = _WRITE_EVENTS.get(event, ())
+    for index, fd_index in pairs:
+        full = _live_state_path(args[index], args[fd_index] if fd_index is not None else None)
+        if full is not None:
+            return full
+    return None
+
+
+def _refuse_live_state_writes(event: str, args: tuple) -> None:
+    try:
+        full = _live_state_target(event, args)
+    except Exception:  # an event shaped otherwise, or interpreter shutdown: never break the caller
+        return
+    if full is not None:
+        test = os.environ.get("PYTEST_CURRENT_TEST", "collection or session set-up")
+        LIVE_STATE_WRITES.append(f"{test}: {event} {full} (thread {threading.current_thread().name})")
+        raise PermissionError(errno.EACCES, "test guard: this is the operator's live state; "
+                              "write under tmp_path instead", full)
+
+
+sys.addaudithook(_refuse_live_state_writes)
+
+
+def _entry_mark(path: str) -> tuple | None:
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return (info.st_ino, info.st_mtime_ns, info.st_size, stat_module.S_ISDIR(info.st_mode))
+
+
+def live_state_marks(roots: Sequence[str]) -> dict[str, tuple | None]:
+    """Each folder and each entry directly in it, then in each subfolder of it, with its mark.
+
+    A subfolder's own mark changes when an entry in it is added, removed or
+    renamed, so its contents need no listing.
+    """
+    marks: dict[str, tuple | None] = {}
+    for root in roots:
+        marks[root] = _entry_mark(root)
+        if marks[root] is None or not marks[root][3]:
+            continue
+        try:
+            names = os.listdir(root)
+        except OSError:
+            continue
+        for name in names:
+            if root == REAL_STATE and _LIVE_WRITERS_OWN.fullmatch(name):
+                continue
+            marks[os.path.join(root, name)] = _entry_mark(os.path.join(root, name))
+    return marks
+
+
+def live_state_changes(before: dict[str, tuple | None], roots: Sequence[str]) -> list[str]:
+    after = live_state_marks(roots)
+    return sorted(
+        f"{'added' if before.get(path) is None else 'removed' if after.get(path) is None else 'changed'} {path}"
+        for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+
+
+def ledger_names_a_test_process(path: str, mark_before: tuple | None) -> str | None:
+    """Why the ledger at ``path``, rewritten since ``mark_before``, names a loop this run made, or None."""
+    if _entry_mark(path) == mark_before:
+        return None
+    try:
+        with open(path, encoding="utf-8") as handle:
+            loop = json.load(handle).get("loop") or {}
+        pid = int(loop["pid"])
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    if pid == os.getpid():
+        return f"the real ledger names this test process ({pid}) as the loop"
+    ancestor = pid
+    for _ in range(64):
+        try:
+            text = Path(f"/proc/{ancestor}/stat").read_text()
+        except OSError:
+            return None if ancestor != pid else f"the real ledger names a loop ({pid}) that exited during this test"
+        ancestor = int(text.rpartition(")")[2].split()[1])
+        if ancestor == os.getpid():
+            return f"the real ledger names a process this test started ({pid}) as the loop"
+        if ancestor <= 1:
+            return None
+    return None
+
+
+@pytest.fixture(autouse=True)
+def _no_test_writes_the_live_state(request):
+    """Fail a test that wrote, or whose processes wrote, under the operator's live state folders."""
+    start = len(LIVE_STATE_WRITES)
+    roots = (REAL_STATE, *(os.path.join(_REAL_HOME, rel) for rel in _LIVE_STATE_RELS[1:]))
+    marks, ledger = live_state_marks(roots), _entry_mark(REAL_LEDGER)
+    request.node.live_state_writes_start = start
+    yield
+    refused = LIVE_STATE_WRITES[request.node.live_state_writes_start:]
+    found = [*refused, *live_state_changes(marks, roots)]
+    named = ledger_names_a_test_process(REAL_LEDGER, ledger)
+    if named:
+        found.append(named)
+    assert not found, (
+        f"this test wrote, or a process it started wrote, under the operator's live state "
+        f"({len(found)}; the first: {found[0][:300]}). Point HOME or the path at tmp_path. The hook "
+        "refused this process's writes; another process's change was found after the fact, and "
+        "one made on this machine outside the test during it (an operator command, a deploy) "
+        "reads the same")
+
+
+@pytest.fixture
+def live_state_guard_writes(request):
+    """Return a reader of the writes the hook refused in this test; it also clears them, for the guard's own test."""
+    def read() -> list[str]:
+        start = request.node.live_state_writes_start
+        request.node.live_state_writes_start = len(LIVE_STATE_WRITES)
+        return LIVE_STATE_WRITES[start:]
+
+    return read
 
 
 # --- comfy module guard ----------------------------------------------------

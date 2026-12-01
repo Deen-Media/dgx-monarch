@@ -116,6 +116,16 @@ Placeholder hosts such as `worker` skip DNS; the worker import policy resets
 after each test. Synchronize processes through events with timeouts, not fixed
 sleeps, and share expensive deterministic setup across tests.
 
+Tests never touch the machine's own Worker. For the whole session `systemctl`,
+`systemd-run`, `loginctl` and `journalctl` meet a stand-in that fails the test
+(request `no_user_manager`, or put your own fake first on `PATH`), and nothing
+may write under `~/.local/state/dgx-monarch`, `~/.config/systemd/user`,
+`~/.config/dgx-monarch` or `~/.local/share/dgx-monarch` of the home the run
+starts with: a write from the test process is refused, one from a process it
+started is found when the test ends, and either fails the test by name. Point
+`HOME` or the path at `tmp_path`, and stand in for anything that starts the
+actor ledger tracker, a daemon thread that outlives its test.
+
 Protected tests are listed in `tests/protected_test_inventory.json`. Their
 digests cover normalized test source and the module-level helpers, fixtures,
 marks and tables they use. After reviewing a deliberate change, run
