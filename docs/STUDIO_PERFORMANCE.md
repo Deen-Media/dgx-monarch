@@ -13,7 +13,7 @@ overhead.
 
 | Asset | Bytes | Gzip bytes |
 |---|---:|---:|
-| `index-Dn_jL3RS.js` | 353,086 | 124,595 |
+| `index-BkphKWpH.js` | 353,790 | 124,845 |
 | `index-DZRUgSeS.css` | 42,709 | 9,864 |
 
 ## CPU observer microbenchmark

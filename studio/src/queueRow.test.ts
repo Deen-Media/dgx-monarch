@@ -117,6 +117,30 @@ test('a job another ComfyUI client queued offers no Retry and says how to run it
   }
 });
 
+test('a queue deletion reads unknown until the driver shows the prompt gone, then lost', async () => {
+  // The owner's decision: a driver without the prompt cancel route never says whether its queue
+  // deletion removed anything, so the row never claims a cancel.
+  const deletion = { receipt: { deletion_requested: true } };
+  const waiting = await row({ job: job('unknown', { cancellation: deletion }), open: true });
+  assert.match(
+    visibleText(waiting),
+    /Studio asked this ComfyUI to delete the queued prompt\. It has no route that confirms a cancel, so the job reads unknown until the driver shows the prompt gone, and then lost\./,
+  );
+  assert.match(retryButton(waiting), /disabled/);
+  const lost = await row({ job: job('lost', { cancellation: deletion }), open: true });
+  assert.match(visibleText(lost), /lost/);
+  assert.match(
+    visibleText(lost),
+    /The driver holds this prompt in neither its queue nor its history, and it made no output\. Retry runs it again as a new job\./,
+  );
+  assert.doesNotMatch(retryButton(lost), /disabled/);
+  const imported = await row({ job: job('lost', { external: true }), open: true });
+  assert.match(retryButton(imported), /disabled/);
+  assert.doesNotMatch(visibleText(imported), /Retry runs it again/);
+  const plain = await row({ job: job('unknown'), open: true });
+  assert.doesNotMatch(visibleText(plain), /delete the queued prompt/);
+});
+
 test('only failed or unresolved rows explain their outcome', async () => {
   const unknown = job('unknown', {
     error: {

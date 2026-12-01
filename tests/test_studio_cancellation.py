@@ -257,7 +257,8 @@ def test_missing_scoped_route_falls_back_to_queue_delete_for_a_queued_job(tmp_pa
         selected = owner(store, SimpleNamespace(cancel_prompt=scoped, request=request))
         result = await cancel_job(selected, "job", {"confirmed": True, "idempotency_key": "first"})
         assert calls == [("CANCEL", "prompt-job"), ("POST", "/queue", {"delete": ["prompt-job"]})]
-        assert result["state"] == "cancel_requested" and result["cancellation_scope"] == "queued_only"
+        # A queue deletion proves nothing was removed, so the job reads unknown until the driver shows it gone.
+        assert result["state"] == "unknown" and result["cancellation_scope"] == "queued_only"
         assert result["cancellation"]["receipt"] == {"deletion_requested": True, "scoped_route": "unavailable"}
         intent = store.get("job_cancellations", result["cancellation_intent_id"])
         assert intent["state"] == "acknowledged" and intent["scope"] == "queued_only"

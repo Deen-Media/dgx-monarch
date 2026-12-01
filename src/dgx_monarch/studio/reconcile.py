@@ -271,20 +271,32 @@ def _settle_entry(owner: Jobs, prompt_id: str, value: Any, known: dict[str, Any]
     known[prompt_id] = {**job, "prompt_id": prompt_id, "settled_digest": settled, "reconciled": True, "absent": False}
 
 
-def _dequeued_basis(store: Store, document: dict[str, Any]) -> dict[str, Any] | None:
-    """A cancel the driver acknowledged for a prompt that was still queued leaves no history."""
+def _dequeued_basis(document: dict[str, Any], state: str) -> tuple[str, dict[str, Any]] | None:
+    """The state a cancel receipt settles a queued prompt to once the driver holds it nowhere.
+
+    The driver's own acknowledgement of a prompt still queued is a cancel: a dequeued prompt
+    never reaches history. A queue deletion on a driver without the prompt cancel route returns
+    no such word; the prompt may have started, or a restart may have dropped it. Its absence
+    shows it lost, never cancelled, whatever state a queue row read before the delete left.
+    """
     cancellation = document.get("cancellation")
     cancellation = cancellation if isinstance(cancellation, dict) else {}
     receipt = cancellation.get("receipt")
-    if not isinstance(receipt, dict) or not (receipt.get("cancelled") is True or receipt.get("deletion_requested") is True):
+    if not isinstance(receipt, dict):
         return None
     reserved = cancellation.get("reserved_state")
     if reserved is None and document.get("cancellation_scope") == "queued_only":
         reserved = "queued"  # Queue deletion is only reserved for queued jobs.
     if reserved != "queued":
         return None
-    return {"basis": "cancel_receipt_and_absent_from_driver", "reserved_state": reserved, "receipt": receipt,
-            "intent_id": cancellation.get("intent_id")}
+    if receipt.get("cancelled") is True and state == "cancel_requested":
+        settled, basis = "cancelled", "cancel_receipt_and_absent_from_driver"
+    elif receipt.get("deletion_requested") is True:
+        settled, basis = "lost", "queue_deletion_requested_and_absent_from_driver"
+    else:
+        return None
+    return settled, {"basis": basis, "reserved_state": reserved, "receipt": receipt,
+                     "intent_id": cancellation.get("intent_id")}
 
 
 def _settle_absent(store: Store, key: str, job: dict[str, Any], snapshot_at: float) -> None:
@@ -307,10 +319,11 @@ def _settle_absent(store: Store, key: str, job: dict[str, Any], snapshot_at: flo
             # Outputs can no longer be fetched; stop asking for them.
             store.update("jobs", job["id"], {"absence": absence})
             return
-        basis = _dequeued_basis(store, document) if state == "cancel_requested" else None
-        if basis is not None:
+        found = _dequeued_basis(document, state)
+        if found is not None:
+            settled, basis = found
             store.update("jobs", job["id"], {
-                "state": "cancelled", "progress": None, "absence": absence,
+                "state": settled, "progress": None, "absence": absence,
                 "settlement": {**basis, "observed_at": absence["observed_at"]},
                 "cancellation": {**document["cancellation"], "completion": "confirmed_absent_from_driver"}})
             if isinstance(basis.get("intent_id"), str):

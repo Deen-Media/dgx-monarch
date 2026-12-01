@@ -127,7 +127,9 @@ async def cancel_job(owner: Jobs, job_id: str, request: dict[str, Any]) -> dict[
         updates: dict[str, Any] = {"cancellation": {"intent_id": intent["id"], "prompt_id": intent["prompt_id"],
                                                     "receipt": receipt, "observed_at": timestamp(), "completion": completion,
                                                     "reserved_state": intent.get("reserved_state")}}
-        if receipt.get("cancelled") is False:
+        # A refusal, or a queue deletion, which never says whether it removed anything: the job
+        # reads unknown until the driver's own queue and history say what happened.
+        if receipt.get("cancelled") is False or receipt.get("deletion_requested") is True:
             updates["state"] = "unknown"
         # A job that finished meanwhile keeps its state; the outcome is still written, as the intent holds it.
         owner.store.update("jobs", job_id, updates, keep_terminal=True)

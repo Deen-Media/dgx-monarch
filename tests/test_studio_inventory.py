@@ -314,7 +314,7 @@ def test_job_states_use_the_approved_status_tokens():
     assert contract["job_states"] == {
         "submitting": "rendering", "accepted": "rendering", "queued": "rendering", "running": "rendering",
         "cancel_requested": "degraded", "cancelled": "degraded", "succeeded": "ready",
-        "failed": "blocked", "unknown": "blocked"}
+        "failed": "blocked", "lost": "blocked", "unknown": "blocked"}
     colors = {state: contract["status"][token]["hex"] for state, token in contract["job_states"].items()}
     assert {colors[state] for state in ("queued", "running", "succeeded")} == {"#4ade80"}
     assert colors["cancelled"] == colors["cancel_requested"] == "#facc15"

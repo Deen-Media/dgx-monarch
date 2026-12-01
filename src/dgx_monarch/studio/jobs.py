@@ -388,8 +388,8 @@ class Jobs:
         if existing is not None:
             return existing
         old = self.store.get("jobs", job_id)
-        if request.get("confirmed") is not True or old["state"] not in {"failed", "cancelled"}:
-            raise StudioError("retry_scope", "Only a confirmed failed or cancelled graph task may be retried.", 409)
+        if request.get("confirmed") is not True or old["state"] not in {"failed", "cancelled", "lost"}:
+            raise StudioError("retry_scope", "Only a confirmed failed, cancelled or lost graph task may be retried.", 409)
         if old.get("external"):
             raise StudioError("retry_provenance", "Reuse and review the imported workflow before resubmitting.", 409)
         self.revalidate(old["submission"])

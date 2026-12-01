@@ -19,7 +19,9 @@ MAX_EVENT_BYTES = 65536
 EVENT_LIMIT = 4096
 EVENT_BYTE_LIMIT = 8 * 1024 * 1024
 RECORD_LIMIT = 2000
-TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled"})
+# "lost": the driver holds the prompt in neither its queue nor its history after a queue
+# deletion that could not say whether it removed anything; no output exists.
+TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "lost"})
 RECORD_KINDS = frozenset({"projects", "presets", "styles", "sessions", "workflows", "experiments"})
 
 

@@ -2904,6 +2904,13 @@ sections after them list every change.
   minute. Studio's start no longer loads every stored job and operation to
   find the few that were in flight, and the observer's retry pause can no
   longer fail in its own calculation after a long run of faults.
+- Change: on a ComfyUI without the prompt cancel route, a cancel falls back to
+  queue deletion, which never says whether it removed anything. Studio now
+  shows that job as unknown until the driver holds the prompt in neither its
+  queue nor its history, and then as lost, a new settled state that can be
+  retried. It used to settle such a job as cancelled, though a driver restart
+  could have dropped the prompt with nothing cancelled. Jobs already settled
+  cancelled keep that state.
 - Fix: Studio takes a ComfyUI driver whose paths or arguments hold the word
   "worker", such as a home folder or an output directory of that name; it
   refused it as a Worker. Only the Worker service's own command

@@ -102,7 +102,18 @@ def test_dequeued_scoped_cancellation_settles_cancelled_with_recorded_basis(stor
     asyncio.run(scenario())
 
 
-def test_legacy_queue_delete_settles_cancelled_when_the_prompt_is_gone(store):
+def _lost(settled):
+    """The record of a prompt the driver shows gone after a request-only queue deletion."""
+    assert settled["state"] == "lost"
+    assert settled["settlement"]["basis"] == "queue_deletion_requested_and_absent_from_driver"
+    assert settled["settlement"]["receipt"]["deletion_requested"] is True
+    assert settled["absence"]["reason"] == "absent_from_driver"
+
+
+def test_legacy_queue_delete_reads_unknown_then_lost_when_the_prompt_is_gone(store):
+    # The owner's decision: a queue deletion on a driver without the prompt cancel route returns no
+    # word that it removed anything, so the job reads unknown until the driver itself shows the
+    # prompt gone from its queue and its history, then lost, never cancelled.
     saved(store, "job", "queued", "prompt")
 
     async def scenario():
@@ -111,8 +122,77 @@ def test_legacy_queue_delete_settles_cancelled_when_the_prompt_is_gone(store):
         jobs = Jobs(store, driver)
         result = await jobs.cancel("job", {"confirmed": True, "idempotency_key": "cancel"})
         assert result["cancellation"]["receipt"] == {"deletion_requested": True}
+        assert result["state"] == "unknown"
+        # Unconfirmed: the prompt's own history lookup fails, so nothing shows it gone.
+        driver.lookup_failures.add("prompt")
         await jobs.reconcile()
-        assert store.get("jobs", "job")["state"] == "cancelled"
+        held = store.get("jobs", "job")
+        assert held["state"] == "unknown" and "absence" not in held and "settlement" not in held
+        driver.lookup_failures.clear()
+        await jobs.reconcile()
+        settled = store.get("jobs", "job")
+        _lost(settled)
+        intent = store.get("job_cancellations", settled["cancellation_intent_id"])
+        assert intent["completion"] == "confirmed_absent_from_driver"
+        # A lost job is settled: it leaves the lookup rotation and keeps its state.
+        driver.lookups.clear()
+        await jobs.reconcile()
+        assert driver.lookups == [] and store.get("jobs", "job")["state"] == "lost"
+    asyncio.run(scenario())
+
+
+def test_a_legacy_delete_that_a_restart_overtook_reads_lost_not_cancelled(store):
+    # The validators' case: the driver restarts as the delete arrives, so the delete removes
+    # nothing and the prompt is gone all the same. Nothing was cancelled; the prompt was lost.
+    saved(store, "job", "queued", "prompt")
+
+    class Restarting(Driver):
+        async def request(self, method, path, data=None):
+            if path == "/queue" and method == "POST":
+                self.calls.append((method, path, deepcopy(data)))
+                self.restart()
+                return {}
+            return await super().request(method, path, data)
+
+    async def scenario():
+        driver = Restarting()
+        driver.queue["queue_pending"] = [[1, "prompt", {}, {}]]
+        jobs = Jobs(store, driver)
+        await jobs.cancel("job", {"confirmed": True, "idempotency_key": "cancel"})
+        await jobs.reconcile()
+        _lost(store.get("jobs", "job"))
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("row", "seen"), [("queue_pending", "queued"), ("queue_running", "running")])
+def test_a_queue_row_read_before_the_delete_still_ends_lost(store, row, seen):
+    # A snapshot read before the delete arrived can show the prompt again after the job reads
+    # unknown; the receipt, not the state the job holds when the prompt goes, decides the label.
+    saved(store, "job", "queued", "prompt")
+
+    async def scenario():
+        driver = Driver()
+        driver.queue["queue_pending"] = [[1, "prompt", {}, {}]]
+        jobs = Jobs(store, driver)
+        await jobs.cancel("job", {"confirmed": True, "idempotency_key": "cancel"})
+        driver.queue[row] = [[1, "prompt", {}, {}]]
+        await jobs.reconcile()
+        assert store.get("jobs", "job")["state"] == seen
+        driver.queue[row] = []
+        await jobs.reconcile()
+        _lost(store.get("jobs", "job"))
+    asyncio.run(scenario())
+
+
+def test_a_stored_cancel_request_with_a_request_only_receipt_settles_lost(store):
+    # A record an earlier release left in cancel_requested after a queue deletion.
+    saved(store, "job", "cancel_requested", "prompt", cancellation_scope="queued_only",
+          cancellation={"intent_id": None, "prompt_id": "prompt", "receipt": {"deletion_requested": True},
+                        "completion": "awaiting_driver_evidence", "reserved_state": "queued"})
+
+    async def scenario():
+        await Jobs(store, Driver()).reconcile()
+        _lost(store.get("jobs", "job"))
     asyncio.run(scenario())
 
 
@@ -247,7 +327,7 @@ def test_queue_failure_never_settles_absence(store):
                                        {"queue_pending": []}, {"queue_running": [], "queue_pending": "none"}])
 def test_a_queue_reply_without_both_lists_is_no_snapshot(store, malformed):
     # A legacy delete of a prompt that had just started leaves a request-only receipt; a reply
-    # that lacks its lists must not read as an empty queue and settle the job cancelled for good.
+    # that lacks its lists must not read as an empty queue and settle the job lost for good.
     saved(store, "job", "queued", "prompt")
 
     async def scenario():
@@ -259,7 +339,7 @@ def test_a_queue_reply_without_both_lists_is_no_snapshot(store, malformed):
         driver.queue = deepcopy(malformed)
         await jobs.reconcile()
         held = store.get("jobs", "job")
-        assert held["state"] == "cancel_requested" and "absence" not in held
+        assert held["state"] == "unknown" and "absence" not in held
         assert jobs.driver["queue"] == {"state": "malformed", "code": "driver_schema"}
         driver.queue = {"queue_running": [], "queue_pending": []}
         driver.history = {"prompt": completed("prompt")}

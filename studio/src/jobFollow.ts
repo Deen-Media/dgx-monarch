@@ -21,7 +21,7 @@ export const NO_FOLLOW: Follow = {
   picked: false,
   lookups: 0,
 };
-export const ENDED_STATES = ['succeeded', 'failed', 'cancelled'];
+export const ENDED_STATES = ['succeeded', 'failed', 'cancelled', 'lost'];
 /** How many times the artifacts route is asked for an output the snapshot left out. */
 export const OUTPUT_LOOKUPS = 3;
 

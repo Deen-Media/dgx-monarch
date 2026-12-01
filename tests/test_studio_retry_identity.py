@@ -29,6 +29,20 @@ def test_retry_body_cannot_override_job_identity(tmp_path, monkeypatch):
         store.close()
 
 
+@pytest.mark.parametrize("state", ["failed", "cancelled", "lost"])
+def test_a_settled_job_that_made_no_output_can_be_retried(tmp_path, monkeypatch, state):
+    # A prompt the driver lost read cancelled before the owner's decision, and could be retried
+    # then; it stays retryable under its true label.
+    store = Store(tmp_path / "state")
+    try:
+        jobs = Jobs(store, None)
+        monkeypatch.setattr(jobs, "launch", lambda coroutine: coroutine.close())
+        store.create("jobs", {"id": "old", "state": state, "submission": {"prompt": {}}})
+        assert jobs.retry("old", {"confirmed": True, "idempotency_key": "again"})["retry_of"] == "old"
+    finally:
+        store.close()
+
+
 class VersionedDriver:
     """A driver whose version and node definitions can change between a run and its retry."""
 
@@ -113,7 +127,8 @@ def test_retry_is_refused_when_the_live_schema_no_longer_fits(tmp_path, change):
     asyncio.run(scenario())
 
 
-def test_grid_retry_records_runtime_per_cell_in_the_full_manifest(tmp_path):
+@pytest.mark.parametrize("settled", ["failed", "lost"])
+def test_grid_retry_records_runtime_per_cell_in_the_full_manifest(tmp_path, settled):
     from dgx_monarch.studio.experiments import GridExperiments
 
     async def scenario():
@@ -125,7 +140,7 @@ def test_grid_retry_records_runtime_per_cell_in_the_full_manifest(tmp_path):
             preview = await grids.preview({"draft": render_draft(), "axes": [{"name": "root:1:steps", "values": [2, 3]}]})
             grid = grids.submit({"preview_id": preview["id"], "idempotency_key": "grid"})
             await asyncio.gather(*jobs.tasks)
-            store.update("jobs", grid["cells"][0]["job_id"], {"state": "failed"})
+            store.update("jobs", grid["cells"][0]["job_id"], {"state": settled})
             driver.version = "driver-2"
             await jobs.catalog()
             grids.retry(grid["id"], {"indices": [0], "confirmed": True, "idempotency_key": "cells"})

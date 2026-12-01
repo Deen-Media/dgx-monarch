@@ -124,7 +124,8 @@
       aria-label="Search job history"
     /><select bind:value={status} aria-label="Filter job history state"
       ><option value="">All history states</option
-      >{#each ['succeeded', 'failed', 'cancelled', 'unknown'] as state}<option>{state}</option
+      >{#each ['succeeded', 'failed', 'cancelled', 'lost', 'unknown'] as state}<option
+          >{state}</option
         >{/each}</select
     ><button disabled={loading} onclick={() => void load(true)}>Refresh history</button>
   </div>

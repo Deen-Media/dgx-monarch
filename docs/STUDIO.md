@@ -739,7 +739,7 @@ these animations and the activity logo.
 The output viewer follows one job: the latest one this tab submitted, or the
 newest active job when this tab has submitted none. A status line under the
 viewer title names its state: Submitting, Queued, Running, Cancel requested,
-Finished, Failed, Cancelled or Outcome unknown. A running job shows the step
+Finished, Failed, Cancelled, Lost or Outcome unknown. A running job shows the step
 count and node from the driver's latest progress report, with a bar that fills
 to that count. When ComfyUI starts the next node, the companion clears that
 count, so neither the status line nor the Queue row shows one node's steps while
@@ -1202,7 +1202,7 @@ expanding its prompt. Later library edits do not change that submission or its
 retry. Fixed seed mode preserves draft seeds; incrementing mode requires an
 explicit seed binding and base value. Invalid cells remain visible and block
 dispatch until corrected or explicitly excluded. Each accepted cell has its
-own immutable submission and outcome, with selective failed/cancelled retries
+own immutable submission and outcome, with selective failed, cancelled or lost retries
 through the existing ComfyUI queue.
 Changing a grid definition invalidates its reviewed preview and confirmation;
 validate the edited cells again before submission. Grids keeps an identity of
@@ -1469,8 +1469,9 @@ or malformed acknowledgement reconciles through that prompt's exact history.
 A job the driver no longer holds is settled once, from exact evidence: it is
 missing from a successful queue snapshot and its own history lookup answers with
 no entry. A queued job whose cancellation the driver acknowledged then becomes
-cancelled; any other such job becomes unknown with the reason
-`absent_from_driver` and is no longer looked up. The recent-history window is
+cancelled. A job whose cancel was a queue deletion becomes lost, since that
+deletion never said whether it removed anything. Any other such job becomes
+unknown with the reason `absent_from_driver`. None of them is looked up again. The recent-history window is
 never used as proof. The adapter halves that window when a response exceeds the
 4 MiB budget and doubles it again after three pages in a row under half that
 budget; a doubled window that overflows waits twice as long before the next try.
@@ -1503,9 +1504,15 @@ snapshot, so nothing reads absent that cycle. A job reads
 succeeded only once the companion has stored the outputs that the driver's
 history lists for it, so a snapshot never shows a succeeded job without them.
 Restarted in-flight operations become unknown and are never automatically re-executed.
-Queue deletion records a cancellation request. It settles as cancelled only when
-the driver acknowledged it while the job was queued and the prompt has left both
-the queue and its history. Running-job cancellation uses the driver's atomic
+A cancel settles as cancelled only when the driver's prompt-specific route
+acknowledged it while the job was queued and the prompt has left both the queue
+and its history. Queue deletion, the fallback on a driver without that route,
+never says whether it removed anything: the prompt may have started, or a
+restart may have dropped it. Its job reads unknown, with a note saying so, until
+the driver shows the prompt gone from both its queue and its history, and then
+reads lost, never cancelled. A lost job made no output and can be retried as a
+new job. A job an earlier release settled as cancelled this way keeps that
+state. Running-job cancellation uses the driver's atomic
 prompt-specific cancellation route when available. On a driver without that
 route, a queued job falls back to queue deletion under the same cancellation
 intent; a running job is refused, and its intent and every key that joined it
