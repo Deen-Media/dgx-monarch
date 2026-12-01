@@ -67,6 +67,8 @@ export interface Job {
   created_at: number;
   updated_at?: number;
   idempotency_key?: string;
+  /** True for a job another ComfyUI client queued, which Studio imported and cannot retry. */
+  external?: boolean;
   submission: {
     requested?: Partial<Draft>;
     /**

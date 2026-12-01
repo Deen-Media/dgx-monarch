@@ -2904,6 +2904,9 @@ sections after them list every change.
   minute. Studio's start no longer loads every stored job and operation to
   find the few that were in flight, and the observer's retry pause can no
   longer fail in its own calculation after a long run of faults.
+- Fix: Studio's Queue no longer offers Retry on a failed or cancelled job
+  that another ComfyUI client queued, which the companion always refused; the
+  row says to reuse and review its workflow instead.
 
 ### Development
 

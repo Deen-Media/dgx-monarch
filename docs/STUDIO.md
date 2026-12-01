@@ -1455,7 +1455,9 @@ A request has a caller idempotency key and a server-issued identity. Repeat
 requests must have identical bodies. After a lost response, reconcile by the
 key; never invent a new key and resubmit an uncertain job. The companion
 reconciles its submissions and other interfaces' jobs from driver queue and
-history snapshots. External jobs contain only provenance the driver supplied.
+history snapshots. External jobs contain only provenance the driver supplied,
+so the companion refuses to retry one and the Queue offers no Retry for it:
+reuse and review its workflow to run it again.
 The companion issues each prompt identity (a UUID) before it submits, so a lost
 or malformed acknowledgement reconciles through that prompt's exact history.
 

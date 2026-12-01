@@ -98,6 +98,25 @@ test('without management the row offers Review consent and says why', async () =
   assert.doesNotMatch(details, /Grant and retry/);
 });
 
+// The retry button's tag, without Svelte's hydration comments.
+const retryButton = (body: string) =>
+  body.replace(/<!--[\s\S]*?-->/g, '').match(/<button[^>]*>Retry as new job<\/button>/)?.[0] ?? '';
+
+test('a job another ComfyUI client queued offers no Retry and says how to run it again', async () => {
+  // The companion refuses a retry of an imported job; the row must not offer one.
+  for (const state of ['failed', 'cancelled']) {
+    const imported = await row({ job: job(state, { external: true }), open: true });
+    assert.match(retryButton(imported), /disabled/, state);
+    assert.match(
+      visibleText(imported),
+      /Another ComfyUI client queued this job, so Studio cannot retry it\. Reuse and review its workflow to run it again\./,
+    );
+    const own = await row({ job: job(state), open: true });
+    assert.doesNotMatch(retryButton(own), /disabled/, state);
+    assert.doesNotMatch(visibleText(own), /Another ComfyUI client queued this job/);
+  }
+});
+
 test('only failed or unresolved rows explain their outcome', async () => {
   const unknown = job('unknown', {
     error: {
