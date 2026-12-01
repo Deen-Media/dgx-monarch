@@ -181,6 +181,20 @@ def test_every_shipped_graph_the_driver_reads_as_nothing_to_compare_says_so():
     assert stale == []
 
 
+def test_every_testing_only_spec_carries_its_flag_and_no_shipped_spec_does():
+    """build() keeps the demo-input sentence out of a graph the browser hides by this flag.
+
+    A testing spec without it would gain that sentence the day it loads a
+    shipped demo file, so the flag holds for every testing spec, however it is
+    built.
+    """
+    unflagged = sorted(name for name, spec in gen_templates.TESTING_TEMPLATES.items()
+                       if spec.get("testing") is not True)
+    assert unflagged == []
+    flagged = sorted(name for name, spec in gen_templates.TEMPLATES.items() if "testing" in spec)
+    assert flagged == []
+
+
 @pytest.mark.parametrize("path", SHIPPED, ids=lambda path: path.stem)
 def test_a_nothing_to_compare_note_stands_on_a_graph_the_driver_skips(path):
     doc = _doc(path)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import importlib.metadata
+import json
 import re
 import shutil
 import subprocess
@@ -226,6 +227,41 @@ def test_template_check_rejects_orphaned_json_and_jpeg(tmp_path, generated_templ
     )
     assert checked.returncode == 1
     assert f"{declared_jpeg} (missing)" in checked.stderr
+
+
+def _swap_first_scalar(path: Path, wanted: type, swap) -> None:
+    """Rewrite the first widget value of exactly type ``wanted`` as ``swap(value)``."""
+    graph = json.loads(path.read_text(encoding="utf-8"))
+    for node in graph["nodes"]:
+        values = node.get("widgets_values") or []
+        for index, value in enumerate(values):
+            if type(value) is wanted and value == int(value):
+                values[index] = swap(value)
+                path.write_text(json.dumps(graph, indent=1), encoding="utf-8")
+                return
+    raise AssertionError(f"{path.name} holds no integral {wanted.__name__} widget value")
+
+
+@pytest.mark.parametrize(("wanted", "swap"), [(int, lambda value: True if value else False),
+                                              (float, int)],
+                         ids=["a boolean for a number", "an int for a float"])
+def test_template_check_tells_a_json_type_apart(tmp_path, generated_templates, wanted, swap):
+    # Python's == calls true equal to 1 and 1 equal to 1.0, but the browser and
+    # ComfyUI read a boolean, an int and a float apart, so a committed file whose
+    # value changed type is drift even where the value compares equal.
+    output_dir = tmp_path / "templates"
+    shutil.copytree(generated_templates, output_dir)
+    for template in output_dir.glob("*.json"):
+        template.with_suffix(".jpg").touch()
+    target = output_dir / "dgx-monarch-quickstart.json"
+    _swap_first_scalar(target, wanted, swap)
+    checked = subprocess.run(
+        [sys.executable, str(REPO / "tools" / "gen_templates.py"), "--output-dir",
+         str(output_dir), "--check"],
+        cwd=REPO, capture_output=True, text=True, timeout=60,
+    )
+    assert checked.returncode == 1
+    assert [line.strip() for line in checked.stderr.splitlines()[1:]] == [str(target)]
 
 
 def test_testing_only_templates_stay_pinned_to_the_generator(tmp_path, generated_templates):

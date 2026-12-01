@@ -8,7 +8,8 @@ explicit STOCK map. Regenerate and commit the JSON after changing either:
 
     python tools/gen_templates.py
 
-``--check`` writes nothing and exits 1 if generated files differ.
+``--check`` writes nothing and exits 1 if a committed file's text differs from
+what the generator would write.
 """
 from __future__ import annotations
 
@@ -7096,7 +7097,7 @@ def _minimax_h3_image_grid_spec() -> dict:
         "a language model.")
     nodes = [({**node, "note": _testing_note(base, purpose)}
               if node["type"] == "Note" else node) for node in spec["nodes"]]
-    return {"title": "MiniMax-H3-Image on its sigma grid", "nodes": nodes}
+    return {"title": "MiniMax-H3-Image on its sigma grid", "nodes": nodes, "testing": True}
 
 
 TESTING_TEMPLATES = {
@@ -7533,6 +7534,11 @@ TESTING_TEMPLATES = {
 }
 
 
+def _serialized(graph: dict) -> str:
+    """The text a template file holds: what main writes, and what --check compares."""
+    return json.dumps(graph, indent=1)
+
+
 def _template_membership_drift(out_dir: str, names, cards: bool = True) -> list[str]:
     # Cards are the browser's tile art. The testing-only set never reaches the
     # browser, so it declares no jpg and any jpg found there is drift.
@@ -7590,18 +7596,20 @@ def main(argv: list[str] | None = None) -> int:
             os.makedirs(directory, exist_ok=True)
         for name, spec in specs.items():
             path = os.path.join(directory, f"{name}.json")
-            generated = build(spec)
+            generated = _serialized(build(spec))
             if args.check:
+                # The written text, not the parsed values: Python's == takes
+                # true for 1 and 1 for 1.0, which the browser reads apart.
                 try:
-                    with open(path) as f:
-                        committed = json.load(f)
-                except (OSError, ValueError):
+                    with open(path, encoding="utf-8") as f:
+                        committed = f.read()
+                except (OSError, UnicodeDecodeError):
                     committed = None
                 if committed != generated:
                     drift.append(path)
                 continue
-            with open(path, "w") as f:
-                json.dump(generated, f, indent=1)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(generated)
             print(f"wrote {path}")
     if drift:
         print(
