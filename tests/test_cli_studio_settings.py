@@ -97,6 +97,22 @@ def test_read_studio_config_returns_the_table(places):
         "driver_command": "bash /home/user/start-comfyui.sh"}
 
 
+def test_the_table_and_the_hosts_come_from_one_read_of_the_file(places, monkeypatch):
+    # A save at the instant Studio starts replaces the file after the checked read; nothing reads it again.
+    path = _private(places.user, CLUSTER + STUDIO)
+    first_read = launch._read_private_config
+
+    def read_then_replaced(file):
+        data = first_read(file)
+        _private(path, '[cluster]\nclient_bind = "tcp://192.0.2.11:0"\n[[hosts]]\nname = ""\n[studio]\nport = 8299\n')
+        return data
+
+    monkeypatch.setattr(launch, "_read_private_config", read_then_replaced)
+    named: set[str] = set()
+    assert launch.read_studio_config(path, named=named)["port"] == 8221
+    assert named == {"driver", "port", "driver_service", "driver_command"}
+
+
 def test_a_file_without_hosts_gives_the_note_and_no_exit(places):
     notes: list[str] = []
     table = launch.read_studio_config(_private(places.user, STUDIO), notes)

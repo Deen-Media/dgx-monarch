@@ -36,7 +36,7 @@ class RecordedPoller(Poller):
 class Management:
     def __init__(self, store: Store, client: ComfyClient, config: Path | None, driver: DriverService | None):
         self.store, self.client, self.config = store, client, config
-        self.updates = Updates(config, driver, client.origin, store.directory)
+        self.updates = Updates(config, driver, client.origin, store.directory, client)
 
     def preview(self, action: str, values: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         parameters = parse(action, values)
