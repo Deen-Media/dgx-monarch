@@ -26,7 +26,7 @@ def is_wan_animate2_metadata(header: dict) -> bool:
         return False
     try:
         parsed = json.loads(config)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):  # RecursionError: a config nested too deep
         return False
     if not isinstance(parsed, dict):
         return False
