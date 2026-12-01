@@ -23,7 +23,7 @@ import pytest
 
 from dgx_monarch.cli import comfy_ports, legacy_update, update_activity, update_command
 from dgx_monarch.cli.receipt_sanitize import sanitize_note
-from dgx_monarch.cli.update_end_state import END_STATES, RESTORE_UNCONFIRMED, is_end_sentence
+from dgx_monarch.cli.update_end_state import END_STATES, RESTORE_UNCONFIRMED, find_end_sentence
 from dgx_monarch.cli.update_inspect import inspect_checkout
 from dgx_monarch.cli.update_lock import UpdateLock
 from dgx_monarch.cli.update_release import ReleaseMetadata
@@ -504,10 +504,13 @@ def test_the_receipt_publication_claims_only_what_the_controller_shows(mocked_ex
         assert receipt["receipt_publication"] == {**expected, "path": str(folder / "update.json")}
 
 
-def test_every_end_state_sentence_is_recognized_with_and_without_its_prefix():
+def test_every_end_state_sentence_is_found_with_and_without_its_prefix():
     for sentence in END_STATES.values():
-        assert is_end_sentence(sentence) and is_end_sentence(RESTORE_UNCONFIRMED + sentence)
-        assert not is_end_sentence(sentence[:-1]) and not is_end_sentence(f"note: {sentence}")
+        for whole in (sentence, RESTORE_UNCONFIRMED + sentence):
+            assert find_end_sentence(["code", whole, "a later note"]) == whole
+        assert find_end_sentence([sentence[:-1], f"note: {sentence}", 7]) is None
+    assert find_end_sentence(None) is None and find_end_sentence("not a list of notes") is None
+    for sentence in END_STATES.values():
         # The receipt keeps each sentence as a sanitized note, so the note matches only if sanitizing keeps it whole.
         for whole in (sentence, RESTORE_UNCONFIRMED + sentence):
             assert sanitize_note(whole) == whole

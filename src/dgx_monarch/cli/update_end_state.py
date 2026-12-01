@@ -60,9 +60,12 @@ def end_sentence(steps: Sequence[_Step]) -> str:
     return prefix + END_STATES[key]
 
 
-def is_end_sentence(note: object) -> bool:
-    """Whether a receipt note is a sentence ``end_sentence`` returns, so a reader can show it whole."""
-    return isinstance(note, str) and note.removeprefix(RESTORE_UNCONFIRMED) in END_STATES.values()
+def find_end_sentence(notes: object) -> str | None:
+    """The first receipt note that is a sentence ``end_sentence`` returns, so a reader can show it whole; else None."""
+    if not isinstance(notes, (list, tuple)):
+        return None
+    return next((note for note in notes if isinstance(note, str)
+                 and note.removeprefix(RESTORE_UNCONFIRMED) in END_STATES.values()), None)
 
 
 def end_state(steps: Sequence[_Step]) -> str:

@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from ..cli.receipt_preflight import check_receipt_destination
 from ..cli.receipt_sanitize import sanitize_note
 from ..cli.update_command import SystemUpdateOps
-from ..cli.update_end_state import is_end_sentence
+from ..cli.update_end_state import find_end_sentence
 from ..cli.update_inspect import inspect_checkout
 from ..cli.update_lock import UpdateLock, UpdateLockUnavailable
 from ..cli.update_types import Certainty, UpdateResult
@@ -131,8 +131,7 @@ def update_lock(repo: Path) -> Iterator[Any]:
 
 def end_state(result: UpdateResult) -> tuple[str, str | None]:
     """The update message and, whole, the sentence that says where the hosts were left, when it has one."""
-    notes = result.receipt.get("notes") if isinstance(result.receipt, Mapping) else None
-    ending = next((note for note in notes if is_end_sentence(note)), None) if isinstance(notes, list) else None
+    ending = find_end_sentence(result.receipt.get("notes")) if isinstance(result.receipt, Mapping) else None
     if ending is None or not result.message.endswith(f". {ending}"):
         return result.message, None
     return result.message.removesuffix(f". {ending}"), ending
