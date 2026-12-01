@@ -374,6 +374,130 @@ def test_the_leg_list_is_capped():
     assert default.story().truncated is True
 
 
+def test_one_failed_poll_neither_ends_a_live_render_nor_drops_its_gate_legs():
+    # A poll that did not reach the driver carries render {"active": False};
+    # read as the render ending, it closed the leg and the next good poll
+    # began a new story without the gate legs before it.
+    story = RunStory()
+    run = _Run(story)
+    run.notice("gate", "identity gate running (2-4 proof renders)")
+    run.notice("gate_proof", "proof render 1")
+    run.render(20.0, ceremony=True)
+    run.notice("gate_done", "gate PASS in 30.0s, render starting")
+    live = run.begin(ceremony=True)
+    run.t += 2.0
+    run.feed({"t": run.t, "driver_up": False, "events": [], "render": {"active": False},
+              "telemetry_error": "URLError"})
+    gap = story.story()
+    assert gap.complete is False
+    assert gap.legs[-1].kind == "render" and gap.legs[-1].seconds is None
+    line = "".join(text for text, _style in story_spans(gap))
+    assert "render …   driver unobserved" in line and "running" not in line
+
+    run.t += 2.0
+    run.feed(_tick(run.t, render=live))
+    told = story.story()
+    assert _labels(told) == ["gate setup", "gate proof 1", "render"]
+    assert told.complete is False
+    assert told.unobserved is False
+    run.end(40.0, ceremony=True)
+    assert story.story().complete is True
+    assert story.story().legs[-1].seconds == pytest.approx(40.0)
+
+
+def _missed(run, seconds):
+    run.t += seconds
+    run.feed({"t": run.t, "driver_up": False, "events": [], "render": {"active": False},
+              "telemetry_error": "URLError"})
+
+
+def test_a_render_closed_after_a_gap_says_how_much_of_its_time_was_unobserved():
+    # The driver died mid-render and came back with no record of it: the leg
+    # closes at the first good poll, so its time holds the outage, and says so.
+    story = RunStory()
+    run = _Run(story)
+    run.begin()
+    _missed(run, 2.0)
+    _missed(run, 28.0)
+    run.t += 30.0
+    run.feed(_tick(run.t))
+    told = story.story()
+    assert told.complete is True
+    leg = told.legs[-1]
+    assert leg.seconds == pytest.approx(60.0) and leg.unobserved_s == pytest.approx(58.0)
+    assert told.unobserved_s == pytest.approx(58.0)
+    line = "".join(text for text, _style in story_spans(told))
+    assert "render 60.0s (58s unobserved)" in line
+    assert "total 60s, 58s of it unobserved" in line
+
+
+def test_a_gap_is_charged_to_each_stage_only_for_its_own_part_of_the_gap():
+    # Missed polls from t=3 to 60, and the first good poll at t=61 carries a
+    # notice stamped t=40 that opened the next stage inside the gap.
+    story = RunStory()
+    story.observe({"t": 1.0, "events": [{"kind": "notice", "phase": "gate", "note": "", "t": 1.0}]})
+    story.observe({"t": 2.0, "events": [{"kind": "notice", "phase": "gate_proof",
+                                         "note": "proof render 1", "t": 2.0}]})
+    for t in range(3, 61):
+        story.observe({"t": float(t), "driver_up": False, "events": [], "render": {"active": False}})
+    story.observe({"t": 61.0, "events": [{"kind": "notice", "phase": "gate_cross",
+                                          "note": "cross-residency check", "t": 40.0}]})
+    story.observe({"t": 70.0, "events": [{"kind": "notice", "phase": "gate_done",
+                                          "note": "gate PASS", "t": 70.0}]})
+    legs = {leg.label: leg for leg in story.story().legs}
+    proof, cross = legs["gate proof 1"], legs["cross-residency check"]
+    assert proof.seconds == pytest.approx(38.0) and proof.unobserved_s == pytest.approx(37.0)
+    assert cross.seconds == pytest.approx(30.0) and cross.unobserved_s == pytest.approx(21.0)
+    assert all(leg.unobserved_s <= leg.seconds for leg in story.story().legs)
+    assert story.story().unobserved_s == pytest.approx(58.0)
+
+
+def _missed_from_3_to_60(story):
+    for t in range(3, 61):
+        story.observe({"t": float(t), "driver_up": False, "events": [], "render": {"active": False}})
+
+
+def test_a_render_that_started_inside_the_gap_splits_the_charge_with_the_stage_before_it():
+    # The first good poll shows a render that started at t=40, inside the gap:
+    # the load before it owns the gap up to 40 and the render the rest.
+    story = RunStory()
+    story.observe({"t": 1.0, "events": [{"kind": "notice", "phase": "deferred",
+                                         "note": "load_model on first render", "t": 1.0}]})
+    _missed_from_3_to_60(story)
+    story.observe({"t": 61.0, "events": [], "render": {"active": True, "started": 40.0}})
+    load, render = story.story().legs
+    assert (load.kind, render.kind) == ("load", "render")
+    assert load.seconds == pytest.approx(39.0) and load.unobserved_s == pytest.approx(37.0)
+    assert render.seconds is None and render.unobserved_s == pytest.approx(21.0)
+
+
+def test_a_render_the_driver_timed_inside_the_gap_is_charged_nothing():
+    # It began before the gap and ended inside it; the driver's own wall time
+    # measured it, so no poll's absence touches its time.
+    story = RunStory()
+    story.observe({"t": 2.0, "events": [], "render": {"active": True, "started": 2.0}})
+    _missed_from_3_to_60(story)
+    story.observe({"t": 61.0, "events": [], "render": {
+        "active": False, "last": {"ended_at": 30.0, "wall_s": 28.0}}})
+    (render,) = story.story().legs
+    assert render.seconds == pytest.approx(28.0) and render.measured is True
+    assert render.unobserved_s == 0.0 and story.story().unobserved_s == 0.0
+
+
+def test_a_render_the_driver_timed_keeps_its_exact_time_after_a_gap():
+    story = RunStory()
+    run = _Run(story)
+    live = run.begin()
+    _missed(run, 5.0)
+    run.t += 5.0
+    run.feed(_tick(run.t, render=live))
+    run.end(30.0)
+    told = story.story()
+    assert told.legs[-1].seconds == pytest.approx(30.0)
+    assert told.legs[-1].unobserved_s == 0.0 and told.unobserved_s == 0.0
+    assert "unobserved" not in "".join(text for text, _style in story_spans(told))
+
+
 def test_story_track_surfaces_a_narrator_failure_without_raising():
     track = StoryTrack()
 
@@ -386,6 +510,26 @@ def test_story_track_surfaces_a_narrator_failure_without_raising():
     assert track.observe({"t": 1.0}) is False
     assert track.last_error == "RuntimeError"
     assert "private narration detail" not in track.last_error
+
+
+def test_a_paused_fold_that_fails_is_named_never_raised(monkeypatch):
+    track = StoryTrack()
+    ticks = [_tick(1.0), _tick(2.0, render={"active": True, "started": 2.0})]
+    real = RunStory.observe
+
+    def fails_on_the_render(self, tick):
+        if isinstance(tick, dict) and tick.get("render", {}).get("active"):
+            raise RuntimeError("private fold detail")
+        return real(self, tick)
+
+    monkeypatch.setattr(RunStory, "observe", fails_on_the_render)
+    view = track.view(ticks, -1)
+    assert view.story() is None
+    assert track.view_error == "RuntimeError"
+    monkeypatch.setattr(RunStory, "observe", real)
+    track.view(ticks[:1], -1)
+    assert track.view_error is None
+    assert track.view([], None) is track.live and track.view_error is None
 
 
 def test_malformed_ticks_are_dropped_never_raised_on():
