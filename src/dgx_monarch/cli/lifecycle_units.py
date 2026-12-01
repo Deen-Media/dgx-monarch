@@ -53,10 +53,15 @@ def install_systemd(config: ClusterConfig) -> bool:
             ok = False
             print(f"  {host.name}: FAILED (unit ownership probe: {exc})")
             continue
-        if probe.returncode != 0 or probe.stdout.strip() not in {"UNIT_ABSENT", "UNIT_OWNED"}:
+        # A vendor drop-in the manager lists is a note line beside the verdict, not a refusal.
+        notes = [line for line in probe.stdout.splitlines() if line.startswith("NOTE_VENDOR_DROPIN ")]
+        verdict = "\n".join(line for line in probe.stdout.splitlines() if line not in notes).strip()
+        if probe.returncode != 0 or verdict not in {"UNIT_ABSENT", "UNIT_OWNED"}:
             ok = False
             print(f"  {host.name}: {_unit_refusal(probe.stdout)}")
             continue
+        for note in notes:
+            print(f"  {host.name}: note: the distribution's drop-in {note.split(' ', 1)[1]} also shapes the unit")
         # A unit install is a mutation: fail-closed on an unobserved sync.
         synced = lc.sync_package(config, host)
         if synced is not True:

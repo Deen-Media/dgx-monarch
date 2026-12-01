@@ -849,10 +849,11 @@ managed `~/.local/share/dgx-monarch/src` path must be absent too: a `dgxm up`
 deployment already there belongs to an earlier deployment, and setup does not take it over.
 So must every drop-in systemd would read for the unit: a file in
 `dgxm-worker.service.d`, `dgxm-.service.d` or the shared `service.d` under the
-user's unit folders, or one the user manager lists, is refused as
-`service_ownership_conflict`, because an old override would shape the new
-Worker's command; remove it and rerun. A drop-in only the manager sees after
-the reload stops the start, and compensation removes the unit.
+user's unit folders, or one the user manager lists outside the distribution's
+own `/usr/lib` folders, is refused as `service_ownership_conflict` and named,
+because an old override would shape the new Worker's command; remove it and
+rerun. A drop-in only the manager sees after the reload stops the start and is
+named, and compensation removes the unit.
 If setup cannot determine the state, it makes no changes. `--yes` skips only the
 final plan prompt; it bypasses no unreachable-host, trust, artifact, profile,
 ownership or verification check.
@@ -1117,9 +1118,11 @@ configuration. A symlink or any other `dgxm-worker.service` is kept and
 refused before any source sync or lifecycle change. Install also refuses
 while a drop-in for the unit exists in one of the user's own systemd unit
 directories, the shared `service.d` included, or in any directory the user
-manager lists, because a drop-in can replace `ExecStart`, and while the
-manager runs the unit from another file. `dgxm down` and `dgxm up` hold the
-unit to the same ownership proof before they stop or start it. Install rewrites a
+manager lists other than the distribution's own under `/usr/lib`, because a
+drop-in can replace `ExecStart`, and while the manager runs the unit from
+another file; each refusal names the files it found. `dgxm down` and `dgxm up`
+hold a unit to the same ownership proof before they stop or start it; a Worker
+run without a unit reads no drop-in, so none stops its start. Install rewrites a
 pre-marker unit to the marked form, whose marker allows normal config
 migration, and publishes by replacing the unit path, never by writing through
 a symlink. A hand-edited or older managed unit

@@ -43,7 +43,8 @@ def loop_lookup_shell() -> str:
     0 (found), 1 (none) or 2 (the lookup failed). ``dgxm_loop_signal PATTERN``
     sends SIGTERM to them and returns 0, or 2 when ``pkill`` failed.
     ``dgxm_foreign_loop PATTERN`` returns 0 when a process of another account
-    matches, 1 when none does and 2 when that is unknown.
+    matches, and sets ``DGXM_FOREIGN_PID`` to "<pid> uid <uid>"; it returns 1
+    when none does and 2 when that is unknown.
     """
     return r'''
 dgxm_account_uid() {
@@ -71,7 +72,10 @@ dgxm_foreign_loop() {
   for DGXM_OTHER_PID in $DGXM_ALL_PIDS; do
     DGXM_OTHER_UID=$(awk '$1 == "Uid:" { print $3 }' "/proc/$DGXM_OTHER_PID/status" 2>/dev/null) || continue
     [ -n "$DGXM_OTHER_UID" ] || continue
-    [ "$DGXM_OTHER_UID" = "$DGXM_ACCOUNT_UID" ] || return 0
+    if [ "$DGXM_OTHER_UID" != "$DGXM_ACCOUNT_UID" ]; then
+      DGXM_FOREIGN_PID="$DGXM_OTHER_PID uid $DGXM_OTHER_UID"
+      return 0
+    fi
   done
   return 1
 }

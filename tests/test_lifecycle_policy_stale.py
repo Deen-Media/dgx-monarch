@@ -285,11 +285,21 @@ PROBE_ANSWERS = {
     'lock_wrapper': (1, '', 'Traceback (most recent call last):\n  File "<string>", line 22\nRuntimeError: unsafe lock parent\n',
                      'FAILED_LIFECYCLE_LOCK', 'lifecycle lock wrapper failed'),
     'other_exit': (2, '', '', 'FAILED_SOURCE_PROBE', 'exited without a verdict'),
-    # A clean exit whose output is not the probe's one word, such as a line a
-    # shell start-up file printed, is no verdict; it never reads as PLAIN.
-    'banner_before_word': (0, 'Welcome to the host\nMANAGED\n', '', 'FAILED_SOURCE_PROBE', 'exited without a verdict'),
+    # A clean exit whose last line is not the probe's one word is no verdict;
+    # it never reads as PLAIN.
+    'noise_after_word': (0, 'MANAGED\nsomething else\n', '', 'FAILED_SOURCE_PROBE', 'exited without a verdict'),
+    'banner_only': (0, 'Welcome to the host\n', '', 'FAILED_SOURCE_PROBE', 'exited without a verdict'),
     'empty_clean_exit': (0, '', '', 'FAILED_SOURCE_PROBE', 'exited without a verdict'),
 }
+
+
+@pytest.mark.parametrize(('stdout', 'kind'), [
+    ('Welcome to the host\nMANAGED\n', 'MANAGED'),
+    ('Last login: today\n\nPLAIN\n', 'PLAIN'),
+])
+def test_a_banner_a_shell_prints_before_the_probe_word_changes_nothing(stdout, kind):
+    """A start-up file may print first; the probe's word is last, and only it decides."""
+    assert lifecycle_managed.probe_kind(subprocess.CompletedProcess([], 0, stdout, '')) == kind
 
 
 @pytest.mark.parametrize('case', sorted(PROBE_ANSWERS))

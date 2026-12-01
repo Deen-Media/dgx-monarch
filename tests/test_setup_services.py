@@ -311,6 +311,7 @@ class ScriptFleet:
                 "systemd_available": True,
                 "enablement_absent": True,
                 "overrides_absent": True,
+                "override_paths": [],
             }
             return _completed(scripts.STATE_MARKER + json.dumps(payload) + "\n")
         if "def finish(created):" in script:

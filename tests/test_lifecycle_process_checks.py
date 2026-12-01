@@ -177,6 +177,7 @@ def test_a_start_refuses_another_accounts_loop_before_it_stops_anything(monkeypa
     assert lifecycle.up(config, sync=False) is False
     output = capsys.readouterr().out
     assert f"{FOREIGN_ACCOUNT_LOOP}: another account runs a Worker loop on this address" in output
+    assert "(process 1 uid 0)" in output
     assert not calls.exists()
 
 
@@ -254,7 +255,7 @@ def test_a_stop_refuses_a_unit_it_cannot_show_is_its_own_before_any_change(
      "PLAIN"),
 ], ids=["marked", "unit-no-release-wrote", "shared-drop-in", "own-drop-in", "empty-own-folder"])
 def test_a_plain_start_takes_only_a_unit_some_release_wrote_and_no_drop_in(tmp_path, unit_text, dropin, kind):
-    from dgx_monarch.cli.lifecycle_managed import managed_source_probe, probe_kind
+    from dgx_monarch.cli.lifecycle_managed import managed_source_probe, probe_kind, probe_refusal
 
     home = _private_home(tmp_path)
     (home / ".local/share/dgx-monarch/src").mkdir(parents=True)
@@ -270,6 +271,75 @@ def test_a_plain_start_takes_only_a_unit_some_release_wrote_and_no_drop_in(tmp_p
                                             "XDG_RUNTIME_DIR": str(tmp_path / "no-runtime")})
 
     assert probe_kind(result) == kind
+    if kind != "PLAIN":
+        # Every refusal names what it found.
+        named = f"~/{dropin}/override.conf" if dropin else "~/.config/systemd/user/dgxm-worker.service"
+        assert f"found: {named}" in probe_refusal("worker", kind, result)
+
+
+@pytest.mark.parametrize("folder", [".config/systemd/user/service.d", ".config/systemd/user/dgxm-worker.service.d",
+                                    ".config/systemd/user/dgxm-.service.d", ".local/share/systemd/user/service.d"])
+def test_a_start_with_no_unit_reads_no_drop_in(tmp_path, folder):
+    """A Worker started without a unit (the nohup form) never reads a drop-in, so none refuses its start.
+
+    The usual way here: dgxm uninstall leaves a drop-in behind, then a plain dgxm up.
+    """
+    from dgx_monarch.cli.lifecycle_managed import managed_source_probe, probe_kind
+
+    home = _private_home(tmp_path)
+    (home / ".local/share/dgx-monarch/src").mkdir(parents=True)
+    (home / folder).mkdir(parents=True)
+    (home / folder / "10-env.conf").write_text("[Service]\nEnvironment=FOO=1\n")
+    config, host = _fleet(sys.executable)
+    result = subprocess.run(["bash", "-s"], input=managed_source_probe(config, host), capture_output=True,
+                            text=True, env={"HOME": str(home), "PATH": "/usr/bin:/bin",
+                                            "XDG_RUNTIME_DIR": str(tmp_path / "no-runtime")})
+
+    assert probe_kind(result) == "PLAIN", result.stdout
+
+
+@pytest.mark.parametrize("with_unit", [False, True], ids=["no-unit", "unit"])
+def test_a_stop_is_never_refused_for_a_drop_in(monkeypatch, tmp_path, capsys, with_unit):
+    """A drop-in shapes a start, not a stop: neither the nohup form nor a unit is kept from stopping."""
+    home = _private_home(tmp_path)
+    for folder in (".config/systemd/user/service.d", ".config/systemd/user/dgxm-worker.service.d"):
+        (home / folder).mkdir(parents=True)
+        (home / folder / "10-env.conf").write_text("[Service]\nEnvironment=FOO=1\n")
+    show = ""
+    if with_unit:
+        unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+        show = f"LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=/etc/systemd/user/service.d/x.conf\\n"
+    tools, _calls = _manager(tmp_path, show)
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet()
+
+    assert lifecycle.down(config) is True
+    assert "worker: down" in capsys.readouterr().out
+
+
+def test_install_notes_a_drop_in_the_distribution_ships_and_goes_on(monkeypatch, tmp_path, capsys):
+    home = _private_home(tmp_path)
+    tools, calls = _manager(tmp_path, "DropInPaths=/usr/lib/systemd/user/service.d/10-timeout-abort.conf\\n")
+    _install_here(monkeypatch, home, tools)
+    config, _host = _fleet()
+
+    lifecycle.install_systemd(config)
+    assert "REFUSED_FOREIGN_DROPIN" not in capsys.readouterr().out
+    assert "restart" in calls.read_text().split()
+
+
+def test_a_start_notes_a_drop_in_the_distribution_ships_and_goes_on(monkeypatch, tmp_path, capsys):
+    """A vendor drop-in under /usr/lib is no leftover and cannot be removed by this account: a note, no refusal."""
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    tools, calls = _manager(tmp_path, f"LoadState=loaded\\nFragmentPath={unit}\\n"
+                                      "DropInPaths=/usr/lib/systemd/user/service.d/10-timeout-abort.conf\\n")
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet(sys.executable)
+
+    lifecycle.up(config, sync=False)
+    assert "REFUSED_FOREIGN_DROPIN" not in capsys.readouterr().out
+    assert "start" in calls.read_text().split()
 
 
 def test_a_start_refuses_a_drop_in_the_manager_lists_before_it_stops_anything(monkeypatch, tmp_path, capsys):

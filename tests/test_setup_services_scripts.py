@@ -687,7 +687,9 @@ def test_ownership_rc4_requires_literal_not_found(
     (None, "/etc/systemd/user/dgxm-worker.service.d/old.conf", False),
     # An empty drop-in folder, as the head of the pair has, holds no override.
     ("empty:.config/systemd/user/dgxm-worker.service.d", "", True),
-], ids=["none", "own-folder", "shared-folder", "dash-folder", "manager-lists-one", "empty-own-folder"])
+    # A drop-in the distribution ships is no leftover and cannot be removed here.
+    (None, "/usr/lib/systemd/user/service.d/10-timeout-abort.conf", True),
+], ids=["none", "own-folder", "shared-folder", "dash-folder", "manager-lists-one", "empty-own-folder", "vendor"])
 def test_ownership_sees_a_leftover_drop_in_before_setup_changes_anything(
     tmp_path: Path, folder: str | None, listed: str, expected: bool,
 ) -> None:
@@ -705,15 +707,43 @@ def test_ownership_sees_a_leftover_drop_in_before_setup_changes_anything(
         if line.startswith(scripts.STATE_MARKER)
     ))
     assert payload["overrides_absent"] is expected
+    # Every refusal names what it found.
+    if expected is False:
+        named = f"~/{folder}/old.conf" if folder else listed
+        assert payload["override_paths"] == [named]
 
 
-def test_activation_starts_nothing_when_the_manager_lists_a_drop_in_after_the_reload(tmp_path: Path) -> None:
-    """A drop-in only the manager can see stops the start; compensation then removes the unit."""
+def test_the_ownership_reply_names_the_drop_ins_that_block_setup(capsys) -> None:
+    from dgx_monarch.cli.setup_services_evidence import ownership_from_reply
+
+    names = ("unit_absent", "systemd_inactive", "worker_absent", "listener_absent", "actors_absent",
+             "source_absent", "systemd_available", "enablement_absent")
+    payload = {"ordinal": 1, **dict.fromkeys(names, True), "overrides_absent": False,
+               "override_paths": ["~/.config/systemd/user/service.d/old.conf"]}
+    owned = ownership_from_reply(scripts.STATE_MARKER + json.dumps(payload) + "\n", 1, "worker", scripts.STATE_MARKER)
+    assert owned.overrides_absent is False
+    out = capsys.readouterr().out
+    assert "worker: drop-ins systemd would read" in out
+    assert "~/.config/systemd/user/service.d/old.conf" in out
+
+
+@pytest.mark.parametrize(("listed", "started"), [
+    ("/etc/systemd/user/service.d/old.conf", False),
+    ("/usr/lib/systemd/user/service.d/10-timeout-abort.conf", True),
+], ids=["administrator-drop-in", "vendor-drop-in"])
+def test_activation_starts_nothing_when_the_manager_lists_a_drop_in_after_the_reload(
+    tmp_path: Path, listed: str, started: bool,
+) -> None:
+    """A drop-in only the manager can see stops the start and is named; a vendor one does not stop it."""
     prepared = _prepare(tmp_path, local=False)
     env = prepared[0]
-    env["DGXM_TEST_DROPIN_PATHS"] = "/etc/systemd/user/service.d/old.conf"
+    env["DGXM_TEST_DROPIN_PATHS"] = listed
     published = _activate(prepared, start=True, local=False)
+    if started:
+        assert published.returncode == 0 and published.stdout.strip() == "PUBLISHED"
+        return
     assert published.returncode == 42 and "PUBLISHED" not in published.stdout
+    assert f"FOUND {listed}" in published.stdout.splitlines()
     assert not (Path(env["DGXM_TEST_PROC"]) / "123").exists()
 
 

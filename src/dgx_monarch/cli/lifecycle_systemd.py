@@ -128,12 +128,22 @@ def manager_unit_check_shell(*, refuse_dropins: bool) -> str:
 
     A redirected config folder can make systemd load a unit other than the
     one checked by path, and the manager also lists drop-ins in folders this
-    lifecycle does not scan. Expects ``UNIT`` set. A manager that does not
-    answer adds nothing: the systemctl call that follows fails on its own.
+    lifecycle does not scan. A drop-in the distribution ships under
+    ``/usr/lib`` or ``/usr/local/lib`` (Studio's vendor rule) is no leftover
+    of an install and cannot be removed by this account: it is noted, never
+    refused. Expects ``UNIT`` set. A manager that does not answer adds nothing:
+    the systemctl call that follows fails on its own.
     """
     dropins = """
-if [ -n "$DGXM_VIEW_DROPINS" ]; then
-  echo "REFUSED_FOREIGN_DROPIN $DGXM_VIEW_DROPINS"
+DGXM_VIEW_FOREIGN=""
+for DGXM_VIEW_PATH in $DGXM_VIEW_DROPINS; do
+  case "$DGXM_VIEW_PATH" in
+    /usr/lib/systemd/user/*|/usr/local/lib/systemd/user/*) echo "NOTE_VENDOR_DROPIN $DGXM_VIEW_PATH";;
+    *) DGXM_VIEW_FOREIGN="$DGXM_VIEW_FOREIGN $DGXM_VIEW_PATH";;
+  esac
+done
+if [ -n "$DGXM_VIEW_FOREIGN" ]; then
+  echo "REFUSED_FOREIGN_DROPIN$DGXM_VIEW_FOREIGN"
   exit 1
 fi""" if refuse_dropins else ""
     return f"""
@@ -255,8 +265,9 @@ def unit_refusal(stdout: str) -> str:
             "behind, before you rerun either installer)"
         )
     return (
-        "REFUSED_FOREIGN_UNIT (the existing unit is not this lifecycle's "
-        "canonical unit; no source, generation, service, or unit change)"
+        f"REFUSED_FOREIGN_UNIT (the existing unit ~/.config/systemd/user/{UNIT_NAME}, or a link "
+        "at that path, is not this lifecycle's canonical unit; no source, generation, service, or "
+        "unit change)"
     )
 
 

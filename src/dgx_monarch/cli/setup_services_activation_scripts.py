@@ -222,7 +222,11 @@ if row is None or row.returncode: raise SystemExit(35)
 # the ownership check could not scan, and nothing starts (compensation removes the unit).
 row=run(['systemctl','--user','show','dgxm-worker.service','--property=DropInPaths','--no-pager'])
 shown=dict(line.partition('=')[::2] for line in row.stdout.splitlines() if '=' in line) if row is not None else {{}}
-if row is None or row.returncode or shown.get('DropInPaths') is None or shown['DropInPaths'].strip(): raise SystemExit(42)
+listed=[path for path in (shown.get('DropInPaths') or '').split()
+        if not path.startswith(('/usr/lib/systemd/user/','/usr/local/lib/systemd/user/'))]
+if row is None or row.returncode or shown.get('DropInPaths') is None or listed:
+ for path in listed: print('FOUND '+path)
+ raise SystemExit(42)
 if start:
  release_generation_fence(generationfd); generationfd=None
  row=run(['systemctl','--user','start','dgxm-worker.service'],30)

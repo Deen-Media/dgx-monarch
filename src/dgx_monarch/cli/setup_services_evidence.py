@@ -6,6 +6,7 @@ from them.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -84,3 +85,42 @@ class HostOwnership:
         if any(value is not True for value in required):
             return ServiceCertainty.UNKNOWN
         return ServiceCertainty.SUCCEEDED
+
+
+_OWNERSHIP_NAMES = (
+    "unit_absent", "systemd_inactive", "worker_absent", "listener_absent", "actors_absent",
+    "source_absent", "systemd_available", "enablement_absent", "overrides_absent",
+)
+
+
+def unknown_ownership(ordinal: int) -> HostOwnership:
+    return HostOwnership(ordinal, *(None for _ in _OWNERSHIP_NAMES))
+
+
+def ownership_from_reply(stdout: str, ordinal: int, host_name: str, marker: str) -> HostOwnership:
+    """Read the ownership probe's one marked line; anything malformed is unknown.
+
+    The reply also lists the drop-ins it found, and those are named here, so an
+    ownership conflict caused by a leftover override says which file to remove.
+    """
+    lines = [line.removeprefix(marker) for line in stdout.splitlines() if line.startswith(marker)]
+    if len(lines) != 1:
+        return unknown_ownership(ordinal)
+    try:
+        payload = json.loads(lines[0])
+    except (TypeError, ValueError):
+        return unknown_ownership(ordinal)
+    paths = payload.get("override_paths") if isinstance(payload, dict) else None
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != {"ordinal", "override_paths", *_OWNERSHIP_NAMES}
+        or payload.get("ordinal") != ordinal
+        or any(value is not None and not isinstance(value, bool) for value in map(payload.get, _OWNERSHIP_NAMES))
+        or not isinstance(paths, list) or not all(isinstance(path, str) for path in paths)
+    ):
+        return unknown_ownership(ordinal)
+    if paths:
+        named = ", ".join("".join(char if char.isprintable() else "?" for char in path)[:300] for path in paths)
+        print(f"  {host_name}: drop-ins systemd would read for dgxm-worker.service, which setup "
+              f"refuses: {named}; remove them, run systemctl --user daemon-reload, then rerun")
+    return HostOwnership(ordinal, *(payload[name] for name in _OWNERSHIP_NAMES))

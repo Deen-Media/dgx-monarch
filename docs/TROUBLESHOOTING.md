@@ -6024,7 +6024,9 @@ as it found it.
 `dgxm down` and `dgxm up` hold a unit to the same proof before they stop or
 start it by name: a marker or a setup or update token from any release, or
 the pre-marker bytes, and the user manager running it from that file. A
-start also refuses any drop-in. A refused `down` leaves that host's Worker
+start with a unit also refuses any drop-in and names the file; a Worker run
+without a unit (the nohup form) reads no drop-in, so none refuses its start,
+as after an uninstall that left one behind. A refused `down` leaves that host's Worker
 running and says so; stop the unit with `systemctl --user stop
 dgxm-worker.service` if it is yours, or remove the file and reinstall.
 
@@ -6047,10 +6049,13 @@ the shared `service.d`, under each of `~/.config/systemd/user`,
 `~/.local/share/systemd/user`, and `$XDG_RUNTIME_DIR/systemd/user` (used by
 `systemctl --user edit --runtime`). A file in the shared `service.d` applies to
 every user service, the Worker's included, so it is refused too, as the
-verified update refuses it. Drop-ins under root-owned `/etc/systemd/user` and
-`/usr/lib/systemd/user` reach the check through the user manager's
-`DropInPaths`; this user lifecycle cannot remove them, so ask whoever manages
-the host. If the effective command differs from the unit body, inspect
+verified update refuses it. Drop-ins in other folders reach the check through
+the user manager's `DropInPaths`. One under root-owned `/etc/systemd/user` is
+refused like the others; this user lifecycle cannot remove it, so ask whoever
+manages the host. One the distribution ships under `/usr/lib/systemd/user` or
+`/usr/local/lib/systemd/user` is no leftover of an install: start, install and
+setup note it and go on, as Studio does. Every refusal names the files it
+found. If the effective command differs from the unit body, inspect
 `systemctl --user cat dgxm-worker.service` for all applied overrides.
 
 **Cause:** standalone lifecycle commands mutate only an absent unit, a unit

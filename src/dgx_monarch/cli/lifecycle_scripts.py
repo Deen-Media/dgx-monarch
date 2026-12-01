@@ -60,6 +60,7 @@ fi
     # second account's loop refuses while everything is still as it was.
     lookups = loop_lookup_shell() + f"""
 if dgxm_foreign_loop {quoted} >/dev/null; then
+  echo "FOREIGN_LOOP_PID $DGXM_FOREIGN_PID"
   echo {FOREIGN_ACCOUNT_LOOP}
   exit 1
 elif [ $? -ne 1 ]; then

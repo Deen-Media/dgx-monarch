@@ -175,27 +175,37 @@ def external_setup(text,target,raw):
    raise ValueError('checkout identity changed')
  value=('PYTHONPATH='+raw).replace('%','%%').replace('\\','\\\\').replace('"','\\"')
  return setup_unit(text,'Environment="'+value+'"')
+class Found(ValueError):
+ # A refusal that names what it found, so the operator knows what to remove.
+ def __init__(self,paths):
+  super().__init__('found')
+  self.paths=['~/'+str(path.relative_to(home)) if home in path.parents else str(path) for path in map(pathlib.Path,paths)]
 def overrides():
- # The unit's own, the dash and the shared drop-in folders all shape the command systemd runs.
+ # The unit's own, the dash and the shared drop-in folders all shape the command
+ # systemd runs for the unit. A Worker with no unit reads none, so only a unit asks this.
+ found=[]
  for root in (home/'.config/systemd/user',home/'.local/share/systemd/user',pathlib.Path(os.environ.get('XDG_RUNTIME_DIR','/nonexistent'))/'systemd/user'):
   for name in ('dgxm-worker.service.d','dgxm-.service.d','service.d'):
    directory=root/name
-   if directory.is_symlink() or (directory.exists() and any(directory.iterdir())):
-    raise ValueError('unit override')
+   if directory.is_symlink(): found.append(str(directory))
+   elif directory.is_dir(): found.extend(str(path) for path in sorted(directory.iterdir()))
+ if found: raise Found(found)
 def classify():
- text=''
- if unit.exists() or unit.is_symlink():
-  if unit.is_symlink(): raise ValueError('unit symlink')
+ text=''; present=unit.exists() or unit.is_symlink()
+ if present:
+  if unit.is_symlink(): raise Found([str(unit)])
   text=unit.read_text()
- overrides()
  if not src.is_symlink():
   if text.startswith('# dgxm-update-token='): raise ValueError('update link absent')
   if src.exists() and not src.is_dir(): raise ValueError('source not directory')
-  # A plain start stops and starts the unit by name: it must be one some release wrote.
-  if (text and not text.startswith(('# dgxm-managed-unit-v1\n','# dgxm-setup-token=s-'))
-      and hashlib.sha256(text.encode()).hexdigest() not in LEGACY_DIGESTS):
-   raise ValueError('foreign unit')
+  if present:
+   overrides()
+   # A plain start stops and starts the unit by name: it must be one some release wrote.
+   if (not text.startswith(('# dgxm-managed-unit-v1\n','# dgxm-setup-token=s-'))
+       and hashlib.sha256(text.encode()).hexdigest() not in LEGACY_DIGESTS):
+    raise Found([str(unit)])
   return 'PLAIN'
+ overrides()
  parents(src); parents(unit); safe(unit,stat.S_ISREG)
  if src.lstat().st_uid!=os.geteuid(): raise ValueError('link owner')
  raw=os.readlink(src); target=pathlib.Path(raw)
@@ -228,6 +238,9 @@ def verdict():
  kind=classify(); print(kind)
  if kind=='POLICY_STALE': sys.exit(STALE_EXIT)
 try: verdict()
+except Found as found:
+ for path in found.paths: print('FOUND '+path)
+ print('FAILED_SOURCE_LAYOUT'); sys.exit(1)
 except (OSError,ValueError,IndexError,KeyError,RecursionError): print('FAILED_SOURCE_LAYOUT'); sys.exit(1)
 '''
     constants = {
@@ -265,7 +278,7 @@ case "$?:$DGXM_SOURCE_KIND" in
   0:MANAGED) DGXM_START_SOURCE="$HOME/.local/share/dgx-monarch/src";;
   0:PLAIN) DGXM_START_SOURCE={pythonpath};;
   {POLICY_STALE_EXIT}:{POLICY_STALE}) {stale};;
-  *) echo FAILED_SOURCE_LAYOUT; exit 1;;
+  *) {{ printf '%s\\n' "$DGXM_SOURCE_KIND" | grep '^FOUND ' || true; }}; echo FAILED_SOURCE_LAYOUT; exit 1;;
 esac
 '''
 
@@ -273,15 +286,18 @@ esac
 def probe_kind(result: subprocess.CompletedProcess[str]) -> str | None:
     """MANAGED, PLAIN, POLICY_STALE or a FAILED_* verdict; None when unanswered.
 
-    The probe prints one word. Anything else on a clean exit, such as a line a
-    shell start-up file printed, is no verdict, never PLAIN: a plain sync to a
-    release slot would fail at rsync with an error that names nothing.
+    The probe prints one word, last. A line a shell start-up file printed comes
+    before it and changes nothing; a clean exit whose last line is not one of
+    the probe's words is no verdict, never PLAIN: a plain sync to a release
+    slot would fail at rsync with an error that names nothing.
     """
     if result.returncode == 255:
         return None
-    if result.returncode == 0 and result.stdout.strip() in ("MANAGED", "PLAIN"):
-        return result.stdout.strip()
-    if result.returncode == POLICY_STALE_EXIT and result.stdout.strip() == POLICY_STALE:
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    word = lines[-1] if lines else ""
+    if result.returncode == 0 and word in ("MANAGED", "PLAIN"):
+        return word
+    if result.returncode == POLICY_STALE_EXIT and word == POLICY_STALE:
         return POLICY_STALE
     return probe_failure(result)
 
@@ -350,7 +366,10 @@ def probe_refusal(host_name: str, kind: str | None, result: subprocess.Completed
     if kind is None:
         return f"{host_name}: the managed source probe was not observed (transport exited 255)"
     tail = stderr_tail(result.stderr) if result is not None else ""
+    found = ["".join(char if char.isprintable() else "?" for char in line.strip()[len("FOUND "):])[:300]
+             for line in (result.stdout if result else "").splitlines() if line.strip().startswith("FOUND ")]
     return (f"{host_name}: {probe_cause(kind, result)}; nothing was synced or started there"
+            + (f"; found: {', '.join(found)} (remove or move it, then rerun)" if found else "")
             + (f"; stderr: {tail}" if tail else ""))
 
 
@@ -389,7 +408,12 @@ def start_failure_detail(host_name: str, result: subprocess.CompletedProcess[str
     if POLICY_STALE in result.stdout.splitlines():
         return f"    {probe_refusal(host_name, POLICY_STALE)}"
     if FOREIGN_ACCOUNT_LOOP in result.stdout.splitlines():
-        return f"    {host_name}: {FOREIGN_ACCOUNT_LOOP}: {FOREIGN_ACCOUNT_DETAIL}"
+        pids = [line[len("FOREIGN_LOOP_PID "):].strip() for line in result.stdout.splitlines()
+                if line.startswith("FOREIGN_LOOP_PID ")]
+        named = f" (process {', '.join(pids)})" if pids else ""
+        return f"    {host_name}: {FOREIGN_ACCOUNT_LOOP}: {FOREIGN_ACCOUNT_DETAIL}{named}"
+    if "FAILED_SOURCE_LAYOUT" in result.stdout.split():
+        return f"    {probe_refusal(host_name, 'FAILED_SOURCE_LAYOUT', result)}"
     return f"    stdout: {result.stdout.strip()}\n    stderr: {result.stderr.strip()}"
 
 
