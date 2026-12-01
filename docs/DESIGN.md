@@ -825,6 +825,14 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   so far), and an
   explicit preset outside them refuses alike (`adapters/flux_views.py`,
   TROUBLESHOOTING #148);
+- a pair of different text rows on a pixel-space latent (Chroma Radiance,
+  which reads as Chroma) skips every cfg row that would run cfg: cfg2 makes
+  the pair one batch by padding the shorter side under a joint attention
+  mask, which has no latent grid to map onto, so the Worker would refuse it.
+  One predicate (`cfg_parallel.pixel_space_pad_refused`) decides both, the
+  Worker before it pads and auto before it picks a row, and the reason names
+  the skipped row. A pair the sequence forward refuses too has no route to
+  fall to, so it keeps the cfg row and its refusal;
 - sage auto-on only for fp8 + USP at high res;
 - FSDP only when the model does not fit resident (capacity mode), never for speed;
 - every auto decision logs its row and reason, for example
@@ -856,7 +864,9 @@ forward-prefetch list empty (`set_modules_to_forward_prefetch([])`). That is a
 defensive pin on a torch default, not a second half of the fix: the list
 already starts empty, and the default forward path overlaps each group's
 all-gather one ahead on its own stream either way. A `worker_args` depth of 2 to 8 names that many blocks ahead through the
-explicit list instead, trading reserved memory for speed; a changed depth is a
+explicit list instead, trading reserved memory for speed, in the order each
+forward runs its block lists (`adapters/fsdp_blocks.py`; a list that runs only
+for some inputs, the reference refiner, is left out); a changed depth is a
 new capability context and requires a new Gate proof. `cfg2+fsdp` and `dp2+fsdp` presets join
 `uly2+fsdp`: the launch-order guard already counts cfg as model parallelism,
 and a dual-model family (Ideogram4) typed-refuses cfg-parallel under fsdp

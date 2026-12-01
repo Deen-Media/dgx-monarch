@@ -2457,6 +2457,37 @@ sections after them list every change.
   makes true.
 - The slab capacity card no longer calls its 5.0 GiB floor "above" a larger
   `uma_reserve_gb` that the arena cap clipped under it.
+- Radiance on `auto` with a prompt and a negative of different text rows now
+  renders on Ulysses. It reads as Chroma, whose cfg2 rows took such a pair
+  below 1.64 MP, and the Worker then refused it, since cfg2 cannot pad the
+  pair on a pixel-space latent. Auto now asks the Worker's own rule before it
+  picks a cfg row, and the reason names the row it skipped.
+- The attention pin record and its waiver read the module the forward will
+  run at each pinned path, not the pin the load cached. A LoRA's attention
+  module left in place over a pin this host could not bind no longer runs
+  unasked on one GPU, and the record and the card name its kernel.
+- A MOSS-Image text attention bias that cannot be read refuses before
+  sampling on a topology that splits the prompts across cfg ranks (uly2+cfg2),
+  on the driver and on every Worker rank alike. Before, only the cfg group
+  holding that prompt failed, and the other waited at the cfg gather until
+  the stall guard ended the render.
+- With `fsdp_prefetch_depth` above 1, FSDP now prefetches blocks in the order
+  each forward runs them. Z-Image, Omnigen2, Boogu, Kandinsky5, PixelDiT and
+  FLUX.3 run a stage the wrap listed later, so the last block of the late
+  stage gathered blocks that had already run and held them whole between
+  steps. Omnigen2's and Boogu's reference refiner, which runs only with
+  reference images, is no longer prefetched at all. The default depth of 1
+  prefetches nothing and is unchanged.
+- A FIFO or a folder at a checkpoint's path no longer blocks the driver: the
+  header sniff, the upstream gate, the layer-record reader, the Gate's
+  fingerprint and the render memory price open without blocking and treat
+  anything but a regular file as a file they cannot read.
+- Every sequence-parallel forward now refuses, class P and before its first
+  collective, an attention override dgx-monarch did not install, and Wan, its
+  variants, Qwen-Image and Anima refuse an attention hook not marked
+  shard-local that their stock forward would run on a rank's own rows. Before,
+  most forwards dropped such an override unread and ran such a hook on local
+  rows. No shipped graph can carry either to a Worker today.
 
 ### Operations
 
