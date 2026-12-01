@@ -1256,6 +1256,24 @@ def test_a_reply_that_cannot_be_this_ranks_inventory_reads_as_silent(reply, sile
     assert answer.silent == silent and answer.quotes == ()
 
 
+def test_after_a_fleet_setup_a_reply_is_checked_against_the_world_its_worker_was_set_up_with():
+    """A Fleet setup gives each Worker a world of 1 while the handle keeps the fleet's
+    size; checked against the handle, rank 0's honest reply read "answered for a fleet
+    of 1 ranks" and the loader's old-model clear offer was lost."""
+    from types import SimpleNamespace
+
+    from dgx_monarch import capacity_reply
+
+    fleet_set_up = SimpleNamespace(world=2, worker_capabilities=[{"world": 1}, {"world": 1}])
+    assert capacity_reply.world_set_up(fleet_set_up) == 1
+    answer = capacity_agreement._answer_from(
+        0, {"host": "box0", "rank": 0, "world": 1, "quotes": _reply_rows("cond")}, 0.1,
+        slots=frozenset({"cond"}), world=capacity_reply.world_set_up(fleet_set_up))
+    assert answer.silent == ""
+    assert capacity_reply.world_set_up(SimpleNamespace(worker_capabilities=None)) is None
+    assert capacity_reply.world_set_up(SimpleNamespace(worker_capabilities=[{"world": 1}, {"world": 2}])) is None
+
+
 @pytest.mark.parametrize("slots", [("cond",), ("uncond",), ("cond", "uncond")])
 def test_a_dm_cfg2_rank_that_prices_only_its_own_slot_still_answers(slots):
     answer = capacity_agreement._answer_from(

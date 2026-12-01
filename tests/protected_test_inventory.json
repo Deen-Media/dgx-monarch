@@ -343,6 +343,7 @@
       "test_a_slab_shortfall_carries_its_own_numbers_and_a_remedy": "3a4e4f53e47a639b",
       "test_a_wall_priced_refusal_carries_its_numbers_and_sorts_worst_first": "04c6d2438ce329fc",
       "test_a_world_one_fleet_is_never_asked": "395f72af3e729563",
+      "test_after_a_fleet_setup_a_reply_is_checked_against_the_world_its_worker_was_set_up_with": "1ccd624caa2a33fb",
       "test_an_answer_with_no_rows_reads_as_silence": "9d05f73ab8fb93b5",
       "test_an_indivisible_literal_batch_refuses_class_p_at_the_loader": "5d6edcc95cc466d8",
       "test_an_unpriceable_slot_charges_its_own_file_to_the_next": "80a9e28582afc1d0",
@@ -932,6 +933,24 @@
     "tests/test_design_capacity_table.py": {
       "test_every_function_the_table_names_still_exists": "30aee239b1d17031",
       "test_the_table_carries_one_row_for_every_rung_the_ladder_returns": "ae2f986732de5421"
+    },
+    "tests/test_driver_exit.py": {
+      "test_a_node_whose_call_the_exit_cut_holds_and_prints_nothing": "dcdc197ca45a9afd",
+      "test_a_node_whose_error_is_already_the_exits_refusal_keeps_it_after_the_hold": "350302a32b8ddde7",
+      "test_a_reconcile_inside_its_stop_when_exit_begins_logs_none_of_its_lines": "5efaa9ccca3c2b2b",
+      "test_a_reconcile_that_starts_after_exit_began_stops_nothing": "5ab291be83a3f021",
+      "test_a_reconcile_whose_stop_fails_while_not_exiting_reports_as_before": "504ea42c46e1c5c1",
+      "test_a_renders_stop_at_exit_is_quiet_on_its_scratch_thread_and_every_pack_logger": "b9c14edb5e45b48b",
+      "test_before_the_exit_a_quiet_threads_stop_still_logs": "81bfdc037fe25f3d",
+      "test_once_exit_began_an_eviction_publishes_nothing_and_stops_nothing": "5056ea4da01d42db",
+      "test_once_exit_began_only_the_reconcile_thread_is_quiet": "b503a858cd61f8db",
+      "test_once_exit_began_the_hook_says_one_info_line_and_sends_no_toast": "b0d3eab737e1ce4e",
+      "test_the_exit_wrappers_sit_on_the_functions_the_eviction_and_the_reconcile_run": "2940a0ee40dd454d",
+      "test_the_hook_registers_once_and_runs_before_a_hook_registered_earlier": "3826f05717547315",
+      "test_the_hook_sets_nothing_while_the_main_thread_still_runs": "c18b5996ebfa4cf9",
+      "test_the_notice_is_the_exit_hooks_one_line_and_no_thread_that_stands_down_logs": "9b7c6654dfd2b7a1",
+      "test_while_not_exiting_an_eviction_marks_the_fleet_and_stops_it": "3addbfdd8c68a87d",
+      "test_while_not_exiting_the_hook_reports_the_fault_as_before": "c3df87c1124318f0"
     },
     "tests/test_driver_footprint_preflight.py": {
       "test_a_gate_leg_reports_it_as_capacity_with_the_numbers_intact": "bb21b20c0ab659d2",

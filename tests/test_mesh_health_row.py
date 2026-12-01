@@ -130,7 +130,7 @@ def test_a_blocked_replacement_is_dirty_and_asks_for_a_restart():
 def test_a_stop_that_timed_out_after_a_death_says_the_next_render_replaces_it(abandoned):
     """After a mid-render loss doctor printed FAIL "Every attach fails until this
     clears" and status exited 1, while the next render released the latch on the
-    liveness proof and attached at once (D1-N3 on the pair, 5 of 5). The rows say
+    liveness proof and attached at once (on the pair, 5 of 5). The rows say
     what the driver does next, doctor warns and status exits 0 for it."""
     from dgx_monarch import mesh_teardown
 
@@ -138,10 +138,41 @@ def test_a_stop_that_timed_out_after_a_death_says_the_next_render_replaces_it(ab
     handle._block_cause = mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
     block = mesh_health.health_of([handle]).as_dict()
     assert block["state"] == "dirty" and block["heals_on_next_render"] is True
-    assert "replaces this fleet by itself" in block["remedy"] and "Reset" not in block["remedy"]
+    assert block["remedy"].startswith("nothing to do. ") and "Reset" not in block["remedy"]
+    assert mesh_teardown.sentence_for_cause(mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH) in block["remedy"]
     kind, detail = mesh_health_row.doctor_verdict(block)
     assert kind == "warn" and "Every attach fails" not in detail
-    assert "the next render checks every host" in mesh_health_row.status_line(block)
+    assert "nothing to do. The driver checks the worker processes on the next attach" in \
+        mesh_health_row.status_line(block)
+
+
+@pytest.mark.parametrize("answer", ["alive", "unknown"])
+def test_after_a_check_that_found_a_host_holding_them_the_state_blocks_and_every_door_names_it(answer):
+    """Once the render's own check answered alive or unknown and it refused, the row may
+    not say "nothing to do": doctor fails, status exits 1, and the row and both doors'
+    refusals name each host and its answer."""
+    from dgx_monarch import mesh_liveness, mesh_teardown
+
+    address_a, address_b = "tcp://10.0.0.1:26600", "tcp://10.0.0.2:26600"
+    handle = _handle(replacement_blocked="proc stop timed out")
+    handle._block_cause = mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
+    handle.config = SimpleNamespace(hosts=(SimpleNamespace(name="a", address=address_a),
+                                           SimpleNamespace(name="b", address=address_b)))
+    handle._liveness_evidence = mesh_liveness.LivenessEvidence(
+        answer, ((address_a, answer), (address_b, "gone")), 0.0)
+    block = mesh_health.health_of([handle]).as_dict()
+    assert block["heals_on_next_render"] is False
+    assert mesh_health_row.doctor_verdict(block)[0] == "fail"
+    assert f"answered {answer}" in block["reason"] and ": gone" in block["reason"]
+    assert not block["remedy"].startswith("nothing to do")
+    for door in (mesh_teardown.GET_MESH_DOOR, mesh_teardown.ENSURE_LIVE_DOOR):
+        text = mesh_teardown.blocked_refusal(handle, door)
+        assert f"The last check of its processes answered {answer} (" in text, text
+        assert f": {answer}, " in text and text.rstrip(".").endswith(": gone)")
+    handle._liveness_evidence = mesh_liveness.LivenessEvidence(
+        "gone", ((address_a, "gone"), (address_b, "gone")), 0.0)
+    assert mesh_health.health_of([handle]).as_dict()["heals_on_next_render"] is True
+    assert "last check" not in mesh_teardown.blocked_refusal(handle, mesh_teardown.GET_MESH_DOOR)
 
 
 @pytest.mark.parametrize("cause", ["stop_timeout_deliberate", "stop_reported_failure", None])

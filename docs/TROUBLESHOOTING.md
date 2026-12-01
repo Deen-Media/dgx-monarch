@@ -592,8 +592,9 @@ torchmonarch 0.8.0):
   line, about 30 s after the loss), not when a status call or the next render
   first asks.
 - Since 1.5.0 that stop does not wait out Monarch's report once the processes
-  are gone: 2, 5, 10, 20 and 40 s after it is sent, and then every 5 s while a
-  whole check still fits before the stop's own bound, the driver asks every host
+  are gone: 2, 5 and 10 s after it is sent, and then every 5 s while more than
+  5 s of the stop's own bound is left (each check cut to the time left, so none
+  outlives the bound; a stop whose whole bound is under 20 s asks nothing), the driver asks every host
   the question the liveness release asks ([#87](#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn)),
   and when every host shows no actor process left the stop ends there and the
   log says `proc stop (...) ends on the liveness proof`. A lost box whose Worker
@@ -4332,8 +4333,8 @@ a failure there, not a warning: the driver has already decided that the next
 attach raises. One DIRTY state is the exception since 1.5.0: a stop that
 timed out after a Worker's death, with or without the render's abandoned
 sample. The next render checks every host and, once the old processes are
-gone, replaces the fleet by itself, so the row says so ("nothing to do: the
-next render checks every host ..."), `doctor` warns and `dgxm status` exits
+gone, replaces the fleet by itself, so the row says so ("nothing to do. The
+driver checks the worker processes on the next attach ..."), `doctor` warns and `dgxm status` exits
 0. Active leases are not a fault; they are renders in flight.
 
 **`busy` is not a fault either.** A cold first load runs for minutes and a
@@ -5917,6 +5918,15 @@ as gone only when its thread group is empty (`Threads: 1`); a zombie leader
 whose other threads still run holds every page and counts as alive or
 unknown, as does a zombie whose thread group cannot be read (since 1.5.0;
 before, every zombie counted as gone). Stopped processes remain alive.
+Since 1.5.0 a cluster host leaves out another Monarch program's actor
+processes of the same user (a test run, a second tool), which kept a host
+alive and every stop at its bound: a process whose parent is a live program
+that is not a Worker loop, with no Worker loop above it, in that program's
+own session (not adopted by the user manager), and with no row in the
+host's ledger. The probe line names them (`foreign=N ... pids ...`), and
+nothing signals them. Any process the check cannot place that way still
+counts. A local fleet's check, whose actors are the driver's own children,
+still counts every actor process.
 
 All hosts must report gone before the fleet is considered gone. Any live
 process keeps it alive; incomplete evidence stays unknown. Either blocks

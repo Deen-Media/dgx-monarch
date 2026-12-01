@@ -227,7 +227,7 @@ def test_a_broken_log_pipe_still_reaches_the_exit():
 
 
 def test_a_process_no_client_ever_spoke_to_exits_at_its_first_lease_deadline():
-    """A failed bring-up's spawn that landed after its loop resumed (leg U1 on the
+    """A failed bring-up's spawn that landed after its loop resumed (measured on the
     pair) ran for the rest of the session and beyond: no client ever leased it and
     its parent loop lived on. Given the driver's first-lease bound, it exits itself."""
     state = _lifetime()
@@ -255,6 +255,64 @@ def test_no_usable_first_lease_bound_sets_no_deadline(value):
     state = _lifetime()
     state.expect_first_lease(value, now=0.0)
     assert state.observe(now=86_400.0, ppid=100) is None
+
+
+def _start(tmp_path, body: str, lease_s: str | None):
+    """Run the actors' start arguments with a stand-in for Monarch's module; no Monarch starts."""
+    import os
+    import subprocess
+    from pathlib import Path
+
+    (tmp_path / "stand_in_bootstrap.py").write_text(body)
+    args = actor_lifetime.start_args()
+    args[args.index(actor_lifetime.ACTOR_MODULE)] = "stand_in_bootstrap"
+    env = {key: value for key, value in os.environ.items() if key != actor_lifetime.FIRST_LEASE_ENV}
+    env["PYTHONPATH"] = os.pathsep.join((str(tmp_path), str(Path(actor_lifetime.__file__).parents[1])))
+    if lease_s is not None:
+        env[actor_lifetime.FIRST_LEASE_ENV] = lease_s
+    return subprocess.run([sys.executable, *args], env=env, capture_output=True, text=True, timeout=60)
+
+
+def test_the_start_command_arms_the_deadline_before_any_setup_and_keeps_the_module_on_its_command_line():
+    """Monarch runs the pack's bootstrap only through its SetupActor, once the whole proc
+    mesh resolves, so a failed bring-up's late spawn never reached install(). The start
+    command itself arms the deadline; its command line still reads -m and the module."""
+    from dgx_monarch.cli import proc_identity
+
+    args = actor_lifetime.start_args()
+    assert proc_identity.has_module_argv(("python", *args), proc_identity.ACTOR_MODULE)
+    assert args[:3] == ["-P", "-s", "-B"] and "import dgx_monarch" not in actor_lifetime.EARLY_ENTRY
+
+
+def test_a_process_started_by_that_command_with_no_setup_exits_at_a_scaled_deadline(tmp_path):
+    import time
+
+    started = time.monotonic()
+    result = _start(tmp_path, "import time\ntime.sleep(30)\n", "0.5")
+    assert result.returncode == actor_lifetime.REAP_EXIT_CODE, result.stderr[-2000:]
+    assert time.monotonic() - started < 15.0
+    assert f"{actor_lifetime.REAP_MARKER} actor pid=" in result.stderr
+    assert actor_lifetime.NO_FIRST_LEASE in result.stderr
+
+
+def test_the_module_runs_as_python_m_would_and_no_deadline_without_the_variable(tmp_path):
+    body = ("import sys\nassert __name__ == '__main__' and __spec__.name == 'stand_in_bootstrap'\n"
+            "assert sys.argv[0].endswith('stand_in_bootstrap.py') and len(sys.argv) == 1\n"
+            "import time\ntime.sleep(1.0)\n")
+    for lease_s in (None, "0", "nan", "inf"):
+        result = _start(tmp_path, body, lease_s)
+        assert result.returncode == 0, (lease_s, result.stderr[-2000:])
+
+
+def test_install_adopts_the_start_commands_deadline_and_a_lease_then_holds_it(tmp_path):
+    """The SetupActor's install() takes the deadline over, counted from the start; a
+    renewal then holds the process past it, as before."""
+    body = ("import sys, time\nfrom dgx_monarch import actor_lifetime\n"
+            "assert actor_lifetime.install() is True\n"
+            "assert sys.modules[actor_lifetime.EARLY_MODULE].adopted.is_set()\n"
+            "actor_lifetime.renew(600.0)\ntime.sleep(1.5)\n")
+    result = _start(tmp_path, body, "0.8")
+    assert result.returncode == 0, result.stderr[-2000:]
 
 
 def test_the_driver_gives_every_actor_a_first_lease_bound_above_a_healthy_bring_up(monkeypatch):

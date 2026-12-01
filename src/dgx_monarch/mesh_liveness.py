@@ -127,6 +127,12 @@ def _counts(payload: Any) -> dict[str, Any] | None:
     gens = payload.get("loop_gens")
     fields["loop_gens"] = (tuple(gens) if isinstance(gens, list) and all(
         isinstance(gen, str) and _GENERATION.fullmatch(gen) for gen in gens) else None)
+    # Another program's Monarch processes the host left out of its answer (cli/fleet_placement);
+    # only named in the log, never part of the verdict. An older package sends none.
+    foreign = payload.get("foreign")
+    fields["foreign"] = tuple(
+        int(entry["pid"]) for entry in foreign
+        if isinstance(entry, dict) and isinstance(entry.get("pid"), int)) if isinstance(foreign, list) else ()
     return fields
 
 
@@ -151,11 +157,14 @@ def _log_probe(address: str, answer: str, fields: dict[str, Any] | None) -> None
     # A host that did not answer prints -1 rather than 0: nobody counted zero.
     view = fields or {"actors": -1, "zombies": -1, "unreadable": -1,
                       "ledger_rows_alive": -1, "loop_alive": None}
+    foreign = tuple(view.get("foreign") or ())
     log.warning(
         "liveness probe host=%s answer=%s actors=%d zombies=%d unreadable=%d "
-        "ledger_alive=%d loop_alive=%s",
+        "ledger_alive=%d loop_alive=%s%s",
         address, answer, view["actors"], view["zombies"], view["unreadable"],
-        view["ledger_rows_alive"], _loop_text(view["loop_alive"]))
+        view["ledger_rows_alive"], _loop_text(view["loop_alive"]),
+        (f" foreign={len(foreign)} (another program's Monarch processes, left out: pids "
+         f"{','.join(str(pid) for pid in foreign[:8])})") if foreign else "")
 
 
 def probe_host(config: Any, host: Any, runner: Callable[..., Any],
@@ -256,8 +265,9 @@ def _offer_scan(scanner: Callable[[], Any], holder: list, done: Any) -> bool:
     return True
 
 
-def _local_answer(scanner: Callable[[], Any] | None) -> tuple[str, str]:
-    """Run the in-process scan on the shared worker, under the host deadline.
+def _local_answer(scanner: Callable[[], Any] | None,
+                  budget_s: float = PROBE_HOST_BUDGET_S) -> tuple[str, str]:
+    """Run the in-process scan on the shared worker, under the host deadline (or ``budget_s``, if shorter).
 
     Never raises, and never waits on anything but its own deadline.
     """
@@ -270,7 +280,7 @@ def _local_answer(scanner: Callable[[], Any] | None) -> tuple[str, str]:
     if not _offer_scan(scanner, holder, done):
         log.warning("liveness probe host=local answer=%s: %s", UNKNOWN, _SCAN_WEDGED)
         return UNKNOWN, _SCAN_WEDGED
-    done.wait(timeout=PROBE_HOST_BUDGET_S)
+    done.wait(timeout=min(PROBE_HOST_BUDGET_S, budget_s))
     if not holder:
         return UNKNOWN, "the local liveness scan did not finish in time"
     payload, exc = holder[0]
@@ -286,8 +296,13 @@ def _local_answer(scanner: Callable[[], Any] | None) -> tuple[str, str]:
 
 def probe_fleet(handle: Any, *, now: Callable[[], float] = time.monotonic,
                 runner: Callable[..., Any] | None = None,
-                scanner: Callable[[], Any] | None = None) -> LivenessEvidence:
-    """Ask every configured host, then fold. Gone needs every host to say gone."""
+                scanner: Callable[[], Any] | None = None,
+                budget_s: float | None = None) -> LivenessEvidence:
+    """Ask every configured host, then fold. Gone needs every host to say gone.
+
+    ``budget_s`` cuts the fleet budget (a stop's proof asks with the time its wait has left).
+    """
+    fleet_budget = PROBE_FLEET_BUDGET_S if budget_s is None else max(0.05, min(PROBE_FLEET_BUDGET_S, budget_s))
     config = getattr(handle, "config", None)
     hosts = list(getattr(config, "hosts", ()) or ())
     # Two clocks: ``now`` is the budget clock a caller may inject, and the
@@ -297,7 +312,7 @@ def probe_fleet(handle: Any, *, now: Callable[[], float] = time.monotonic,
     started = now()
     stamp = time.monotonic()
     if not hosts:
-        answer, detail = _local_answer(scanner)
+        answer, detail = _local_answer(scanner, fleet_budget)
         return LivenessEvidence(answer, (("local", answer),), stamp, detail)
     if runner is None:
         from .cli import lifecycle
@@ -306,7 +321,7 @@ def probe_fleet(handle: Any, *, now: Callable[[], float] = time.monotonic,
     per_host: list[tuple[str, str]] = []
     loops: list[tuple[str, tuple[str, ...] | None]] = []
     for host in hosts:
-        remaining = PROBE_FLEET_BUDGET_S - (now() - started)
+        remaining = fleet_budget - (now() - started)
         fields = None
         if remaining <= 0.0:
             per_host.append((str(host.address), UNKNOWN))
@@ -347,7 +362,7 @@ def _fold_text(evidence: LivenessEvidence) -> str:
 
 
 def fleet_gone(handle: Any, *, runner: Callable[..., Any] | None = None,
-               scanner: Callable[[], Any] | None = None) -> bool:
+               scanner: Callable[[], Any] | None = None, budget_s: float | None = None) -> bool:
     """Whether every configured host shows the fleet's processes gone, asked during its stop.
 
     The latch release's question (try_release), asked while a stop after a
@@ -358,7 +373,7 @@ def fleet_gone(handle: Any, *, runner: Callable[..., Any] | None = None,
     """
     if driver_exit.exiting():
         return False
-    evidence = probe_fleet(handle, runner=runner, scanner=scanner)
+    evidence = probe_fleet(handle, runner=runner, scanner=scanner, budget_s=budget_s)
     if driver_exit.exiting():
         return False
     try:

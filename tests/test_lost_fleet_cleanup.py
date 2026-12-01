@@ -71,8 +71,8 @@ def _until(predicate, within_s: float = 5.0) -> bool:
 
 
 def test_the_fault_hook_starts_the_stop_of_a_held_fleet_it_reports_lost(hooked):
-    """An idle loss was cleaned up only when a status call or a render asked (HW-3,
-    D1-N2 on the pair: the stop began 76 s in, right after an outside status call)."""
+    """An idle loss was cleaned up only when a status call or a render asked (on the
+    pair the stop began 76 s in, right after an outside status call)."""
     hooked.release.set()  # the stop confirms at once
     hooked.hook(_MeshFailure())
     assert _until(lambda: hooked.handle.teardown_complete)
@@ -93,6 +93,30 @@ def test_a_render_queued_behind_the_hooks_stop_waits_for_it_and_attaches(hooked)
         timer.cancel()
     assert fresh is not hooked.handle and hooked.handle.teardown_complete
     assert len(hooked.handle.procs.stops) == 1 and len(hooked.driver.dials) == 2
+
+
+def test_the_hook_never_waits_on_the_handles_lock(hooked):
+    """The hook runs on Monarch's thread: a render holding the fleet's lock must not
+    hold it. The cleanup starts on its own thread once the lock is free."""
+    holding, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with hooked.handle.lock:
+            holding.set()
+            release.wait(5.0)
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    assert holding.wait(5.0)
+    hooked.release.set()  # the stop confirms once it can run
+    started = time.monotonic()
+    try:
+        hooked.hook(_MeshFailure())
+        assert time.monotonic() - started < 0.5  # returned while the lock was still held
+        assert not hooked.handle.defunct  # the publication waits for the lock on its own thread
+    finally:
+        release.set()
+    assert _until(lambda: hooked.handle.teardown_complete)
 
 
 @pytest.mark.parametrize("case", ["no_crashed_rank", "retired", "unrecorded", "defunct", "exiting"])
@@ -125,8 +149,8 @@ def test_the_crashed_ranks_are_read_from_the_text_when_the_field_is_missing():
 @pytest.mark.parametrize("door", ["ensure_live", "get_mesh"])
 def test_a_render_that_meets_a_running_cleanup_waits_for_it_and_attaches(driver, door):  # noqa: F811
     """The render queued behind a lost Worker's render was refused "the driver is
-    still stopping the previous Worker fleet" until the stop ended (HW-3 on the
-    pair: four renders refused over 70 s). It waits for that stop and attaches."""
+    still stopping the previous Worker fleet" until the stop ended (on the pair,
+    four renders refused over 70 s). It waits for that stop and attaches."""
     release = threading.Event()
     handle = _reconcile_running(driver, release)
     timer = threading.Timer(0.5, release.set)
@@ -178,6 +202,40 @@ def test_the_wait_ends_with_the_cleanups_own_bound_or_the_exit(monkeypatch):
     cleanup_wait.join_running(handle)
     assert time.monotonic() - started < 1.0
     gate.set()
+
+
+def test_cancel_ends_the_wait_within_one_slice(monkeypatch):
+    """A render that waited for a running cleanup (up to its 170 s limit) ignored
+    ComfyUI's Cancel; it was refused at once before the wait existed."""
+    import sys
+    import types
+
+    class Interrupted(Exception):
+        pass
+
+    pressed = threading.Event()
+    model_management = types.ModuleType("comfy.model_management")
+    model_management.processing_interrupted = pressed.is_set
+
+    def throw() -> None:
+        if pressed.is_set():
+            raise Interrupted()
+
+    model_management.throw_exception_if_processing_interrupted = throw
+    monkeypatch.setitem(sys.modules, "comfy.model_management", model_management)
+    gate = threading.Event()
+    thread = threading.Thread(target=gate.wait, args=(10.0,), daemon=True)
+    thread.start()
+    handle = SimpleNamespace(_supervision_reconcile_thread=thread)
+    setattr(handle, reconcile_running.RECONCILE_STARTED, time.monotonic())
+    threading.Timer(0.3, pressed.set).start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(Interrupted):
+            cleanup_wait.join_running(handle)
+        assert time.monotonic() - started < 0.3 + 2 * cleanup_wait.SLICE_S
+    finally:
+        gate.set()
 
 
 def test_a_cleanup_never_waits_for_itself():

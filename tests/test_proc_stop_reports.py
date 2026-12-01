@@ -313,7 +313,7 @@ def test_only_a_stop_after_a_reported_worker_death_asks_for_the_proof(monkeypatc
     from dgx_monarch import mesh_liveness
 
     proofs: list = []
-    monkeypatch.setattr(mesh_liveness, "fleet_gone", lambda handle: proofs.append(handle) or True)
+    monkeypatch.setattr(mesh_liveness, "fleet_gone", lambda handle, **_kwargs: proofs.append(handle) or True)
     dead = SimpleNamespace(config=object(), _supervision_death_report="{'SupervisionError'} x")
     deliberate = SimpleNamespace(config=object(), _supervision_death_report="x",
                                  _deferred_eviction_deliberate=True)

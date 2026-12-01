@@ -106,7 +106,7 @@ def test_detailed_recycle_reports_active_lease_without_stopping_procs(monkeypatc
 
 def test_a_reset_sent_while_an_interrupt_lands_waits_for_it(monkeypatch):
     """A Reset 3 ms after an interrupt was refused at once on the pair, though the
-    interrupt landed 5 to 6 s later and a Reset then recycled (HW-10, leg T6). It
+    interrupt landed 5 to 6 s later and a Reset then recycled. It
     waits for the interrupt, holding no lock, and then resets."""
     import threading
     import time
@@ -144,6 +144,31 @@ def test_a_reset_sent_while_an_interrupt_lands_waits_for_it(monkeypatch):
     quiet = _idle_handle(mesh_mod, stop=lambda reason: _Stop())
     quiet.sample_leases = {9: 1}
     assert "sample/result ownership" in quiet._recycle_detailed_impl().detail
+
+
+def test_a_lease_taken_after_the_interrupt_is_never_laid_on_it(monkeypatch):
+    """A render queued after the interrupt holds a lease the interrupt never touched:
+    the Reset neither waits for it nor blames the interrupt."""
+    import time
+
+    from dgx_monarch import cancel_landing
+    from dgx_monarch import mesh as mesh_mod
+
+    class _Stop:
+        def get(self, timeout=None):
+            return None
+
+    handle = _idle_handle(mesh_mod, stop=lambda reason: _Stop())
+    handle.sample_leases = {7: 1}
+    cancel_landing.note_sent(handle)  # the interrupt, while generation 7 held one lease
+    handle.sample_leases = {8: 1}  # that render landed; a new one holds the fleet now
+    started = time.monotonic()
+    outcome = handle._recycle_detailed_impl()
+    assert time.monotonic() - started < 0.5
+    assert outcome.status is mesh_mod.RecycleStatus.ACTIVE_WORK
+    assert "sample/result ownership" in outcome.detail and "interrupt" not in outcome.detail
+    handle.sample_leases = {7: 2}  # a second render on the same generation: not the interrupt's either
+    assert "interrupt" not in handle._recycle_detailed_impl().detail
 
 
 def test_detailed_recycle_reports_rooted_rdma_job_as_active_work(monkeypatch):

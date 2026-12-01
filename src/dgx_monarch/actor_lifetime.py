@@ -7,7 +7,7 @@ held lease outranks it. A non-positive renewal disables every trigger.
 
 A third trigger covers a process no client ever spoke to: a bring-up that
 failed while its spawn was still queued in a frozen Worker loop, whose spawn
-then landed when the loop resumed (leg U1 on the pair). Nothing holds such a
+then landed when the loop resumed (measured on the pair). Nothing holds such a
 process, its parent loop lives on, and it never gets a lease, so neither
 trigger above fires. The driver passes ``FIRST_LEASE_ENV`` in each actor's
 start environment: the longest a healthy bring-up can take from the process's
@@ -58,6 +58,61 @@ LEASE_EXPIRY = "lease-expiry"
 PARENT_LOSS = "parent-loss"
 NO_FIRST_LEASE = "no-first-lease"
 FIRST_LEASE_ENV = "DGXM_FIRST_LEASE_S"
+# Where the early watcher (EARLY_ENTRY) publishes its state, for install() to adopt.
+EARLY_MODULE = "dgxm_first_lease"
+ACTOR_MODULE = "monarch._src.actor.bootstrap_main"
+
+# The program every actor's start command runs before Monarch's bootstrap_main,
+# as ``python -P -s -B -c EARLY_ENTRY -m monarch._src.actor.bootstrap_main``, so
+# the process's command line still names that module (the scans match "-m" and
+# the module as two adjacent tokens). Monarch runs our bootstrap callable only
+# through its SetupActor, once the whole proc mesh resolves, so a process whose
+# mesh never resolved (a failed bring-up's spawn that a frozen loop ran on
+# resuming) never reaches install(). This program arms the first-lease deadline
+# at the process's start, from FIRST_LEASE_ENV in the start environment the
+# driver gave the spawn (a spawn that lands late carries it too), imports
+# nothing of the pack (the host's package version does not matter here), and
+# then runs the module named after "-m" as ``python -m`` would. install() adopts
+# it: the deadline still counts from the process's start. Standard library only.
+EARLY_ENTRY = f'''
+import os, runpy, sys, threading, time, types
+def _dgxm_arm():
+    try:
+        within = float(os.environ.get("{FIRST_LEASE_ENV}", ""))
+    except ValueError:
+        return
+    if not 0.0 < within < float("inf"):
+        return
+    state = types.ModuleType("{EARLY_MODULE}")
+    state.started, state.within, state.adopted = time.monotonic(), within, threading.Event()
+    sys.modules["{EARLY_MODULE}"] = state
+    def watch():
+        if state.adopted.wait(within):
+            return
+        line = ("{REAP_MARKER} actor pid=%d exiting, {NO_FIRST_LEASE}, no client spoke to "
+                "this process within %.0fs of its start\\n" % (os.getpid(), within))
+        writer = threading.Thread(target=lambda: (sys.stderr.write(line), sys.stderr.flush()), daemon=True)
+        try:
+            writer.start()
+            writer.join({MARKER_WAIT_S})
+        finally:
+            os._exit({REAP_EXIT_CODE})
+    threading.Thread(target=watch, name="dgxm-first-lease", daemon=True).start()
+_dgxm_arm()
+del _dgxm_arm
+_dgxm_module = sys.argv[sys.argv.index("-m") + 1]
+sys.argv = [sys.argv[0]]
+runpy.run_module(_dgxm_module, run_name="__main__", alter_sys=True)
+'''
+
+
+def start_args() -> list[str]:
+    """The interpreter arguments of every actor's start command (monarch_launch).
+
+    The program after "-c" spans lines, so a report line shows it as
+    ``<program>`` (proc_identity.ProcInfo.argv_tail).
+    """
+    return ["-P", "-s", "-B", "-c", EARLY_ENTRY, "-m", ACTOR_MODULE]
 
 
 @dataclass(frozen=True)
@@ -318,7 +373,15 @@ def install(
             if alive:
                 return False
         watched.bind()
-        watched.expect_first_lease(os.environ.get(FIRST_LEASE_ENV))  # absent: no deadline
+        early = sys.modules.get(EARLY_MODULE)
+        adopted = getattr(early, "adopted", None)
+        if adopted is not None and state is None:
+            # Take over the deadline the start command armed; it still counts from the start.
+            within, started = float(getattr(early, "within", 0.0)), float(getattr(early, "started", 0.0))
+            watched.expect_first_lease(within - (time.monotonic() - started))
+            adopted.set()
+        else:
+            watched.expect_first_lease(os.environ.get(FIRST_LEASE_ENV))  # absent: no deadline
         thread = thread_factory(
             target=_watch,
             args=(watched, tick_s, sleeper),

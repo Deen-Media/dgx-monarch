@@ -522,7 +522,7 @@ def test_a_listening_loop_that_publishes_no_id_fails_and_names_the_entry(value):
 @pytest.mark.parametrize("age", ["25", "64"])
 def test_a_fresh_loop_whose_record_does_not_name_it_yet_is_a_warning_not_a_failure(age):
     """Doctor read FAIL for a loop that restarted 25 s ago and had not published yet,
-    and 0 failures 21 s later with nothing in between (D1-N4 on the pair)."""
+    and 0 failures 21 s later with nothing in between, on the pair."""
     status, _name, detail, reason, critical = _row(proc_id="unpublished", age_s=age)
     assert (status, reason, critical) == (WARN, "", False)
     assert f"started {age} s ago" in detail and "Re-run doctor in a minute" in detail

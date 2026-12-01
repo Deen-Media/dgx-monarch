@@ -2710,10 +2710,12 @@ sections after them list every change.
   driver as unreadable, and a poll that arrives while a refresh runs reads
   the mesh row as it is now, where it read the last refresh's row or none
   ([TROUBLESHOOTING #4](docs/TROUBLESHOOTING.md#4-supervisionerror--process-exited-with-non-zero-code)).
-- Fix: that liveness check now keeps asking every 5 s until the stop's own
-  bound, where it stopped asking 40 s into the stop. On the pair the live
-  box's actors leave 60 to 70 s into it, so a render that lost a Worker
-  mid-render got its error at the stop's timeout, about 105 s after the loss.
+- Fix: that liveness check now keeps asking every 5 s until 5 s before the
+  stop's own bound, each check cut to the time left, where it stopped asking
+  once a whole 20 s check no longer fit (40 s into a 105 s stop). On the pair
+  the live box's actors leave 60 to 70 s into it, so a render that lost a
+  Worker mid-render got its error at the stop's timeout, about 105 s after
+  the loss.
 - Fix: a Worker lost while nothing runs is stopped as soon as Monarch reports
   its fleet lost, about 30 s after the loss, where nothing happened until a
   status call or the next render asked. A render queued while the driver
@@ -2748,6 +2750,13 @@ sections after them list every change.
   written as `2m30s` is read as Monarch reads it.
 - Fix: a lease-expired actor exits even when nobody drains its log stream,
   so it frees its memory on time.
+- Fix: the liveness check on a cluster host no longer counts another Monarch
+  program's actor processes of the same user, such as a test run's: they kept
+  the host "alive", so every stop ran to its bound and a failed bring-up's
+  poison never lifted. A process held by a live program that is no Worker
+  loop, in that program's session and with no row in the host's ledger, is
+  left out and named in the probe's log line; anything the check cannot place
+  still counts, and nothing is signalled.
 - Fix: a bring-up that failed while a Worker loop was frozen left the
   process its queued spawn started when the loop resumed running for good,
   and the session refused every render until ComfyUI restarted, which did

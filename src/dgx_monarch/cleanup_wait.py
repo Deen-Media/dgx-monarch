@@ -14,8 +14,9 @@ the liveness proof, and anything else refuses with the words it always had.
 
 The wait is bounded by the cleanup's own limit (``reconcile_running.cleanup_running``
 reads false past ``reconcile_join_s`` from its start), ends at once when the
-driver begins to exit, takes no lock, and runs only on a thread whose caller
-waits (a status poll does not: ``reconcile_running.caller_does_not_wait``).
+driver begins to exit, ends within one slice of ComfyUI's Cancel with ComfyUI's
+own interrupt, takes no lock, and runs only on a thread whose caller waits (a
+status poll does not: ``reconcile_running.caller_does_not_wait``).
 """
 from __future__ import annotations
 
@@ -45,8 +46,23 @@ def join_running(handle: Any) -> bool:
                      "which ends within about %.0f s, then goes on",
                      reconcile_running.reconcile_stop_limit_s())
             waited = True
+        _end_on_cancel()
         thread.join(SLICE_S)
     return waited
+
+
+def _end_on_cancel() -> None:
+    """Raise ComfyUI's own interrupt once the user pressed Cancel; the stop goes on by itself."""
+    import sys
+
+    model_management = sys.modules.get("comfy.model_management")
+    interrupted = getattr(model_management, "processing_interrupted", None)
+    try:
+        pressed = bool(interrupted()) if callable(interrupted) else False
+    except Exception:
+        return
+    if pressed:
+        model_management.throw_exception_if_processing_interrupted()  # type: ignore[union-attr]
 
 
 def join_all(runtime: Any) -> None:

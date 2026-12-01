@@ -220,16 +220,19 @@ def stop_with_reason(handle: Any, reason: str, timeout_s: float) -> None:
 
 # When a stop after a reported Worker death asks every host whether the fleet's
 # processes are gone, in seconds after the proc stop is sent: these slots, then
-# one every PROOF_EVERY_S after the last of them, up to the stop's own bound. A
-# slot is used only when a whole fleet probe (PROOF_BUDGET_S, mesh_liveness's
-# fleet budget) fits in the time the stop's wait has left when the slot comes,
-# so the proof never lengthens a stop (_wait_or_prove): a restart heal's 2 s
-# stop asks nothing. On the pair the live host's actors leave about 60 to 70 s
-# into the stop, after Monarch's controller gives up its state query of the
-# lost host (get_proc_state_max_idle, 1 min), so the slots must reach past it.
-PROOF_AT_S = (2.0, 5.0, 10.0, 20.0, 40.0)
+# one every PROOF_EVERY_S after the last of them, up to the stop's own bound.
+# A stop whose whole wait is shorter than one fleet probe's budget
+# (PROOF_BUDGET_S, mesh_liveness's fleet budget) asks nothing: a restart heal's
+# 2 s stop. Otherwise a slot is asked while more than PROOF_MIN_S of the wait is
+# left (a probe takes 1 to 2 s on the pair), and that probe's own budget is cut
+# to the time left, so no probe outlives the stop's bound (_wait_or_prove). The
+# live host's actors leave when Monarch's controller gives up its state query of
+# the lost host (get_proc_state_max_idle), 60 to 70 s into the stop at its 1 min
+# default and 20 to 25 s at 15 s on the pair, so the slots run every 5 s to the end.
+PROOF_AT_S = (2.0, 5.0, 10.0)
 PROOF_EVERY_S = 5.0
 PROOF_BUDGET_S = 20.0
+PROOF_MIN_S = 5.0
 PROOF_POLL_S = 0.05  # how often a wait beside a running probe looks at the stop
 PROVEN_GONE = object()  # what stop_procs returns when the proof ended its wait
 
@@ -250,32 +253,48 @@ def _death_proof(handle: Any) -> Any:
             or getattr(handle, "_deferred_eviction_deliberate", False)
             or getattr(handle, "config", None) is None):
         return None
-    from . import mesh_liveness
+    return _FleetProof(handle)
 
-    return lambda: mesh_liveness.fleet_gone(handle)
+
+class _FleetProof:
+    """``mesh_liveness.fleet_gone`` for one fleet, asked with the time the stop has left."""
+
+    takes_budget = True
+
+    def __init__(self, handle: Any) -> None:
+        self.handle = handle
+
+    def __call__(self, budget_s: float = PROOF_BUDGET_S) -> bool:
+        from . import mesh_liveness
+
+        return mesh_liveness.fleet_gone(self.handle, budget_s=budget_s)
 
 
 def _wait_or_prove(ended: Any, wait_s: float, proof: Any) -> bool:
     """Wait for the stop to end; True when ``proof`` showed the processes gone first.
 
-    The proof never lengthens the stop. A slot is asked only while the time
-    left, measured when the slot comes, still holds a whole probe
-    (PROOF_BUDGET_S), so slow probes cannot run back to back past the wait.
-    Each probe runs on a thread of its own while this one keeps watching the
-    stop, so a stop that ends during a probe is seen within PROOF_POLL_S, and a
-    probe that overruns its budget is left at the stop's own wait; either way
-    the probe finishes on its own, and its answer is not used.
+    The proof never lengthens the stop. A wait shorter than one probe budget
+    (PROOF_BUDGET_S) asks nothing; otherwise a slot is asked while more than
+    PROOF_MIN_S is left, measured when the slot comes, and one that takes a
+    budget gets the time left, so a probe ends by the stop's bound and slow
+    probes cannot run back to back past it. Each probe runs on a thread of its
+    own while this one keeps watching the stop, so a stop that ends during a
+    probe is seen within PROOF_POLL_S, and a probe that overruns its budget is
+    left at the stop's own wait; either way the probe finishes on its own, and
+    its answer is not used. One probe at a time: the next slot waits for it.
     """
-    if proof is None:
+    if proof is None or wait_s <= PROOF_BUDGET_S:
         ended.wait(wait_s)
         return False
     started = time.monotonic()
+    floor = min(PROOF_MIN_S, PROOF_BUDGET_S)
     for at in proof_slots():
         if ended.wait(max(0.0, at - (time.monotonic() - started))):
             return False
-        if time.monotonic() - started + PROOF_BUDGET_S > wait_s:
+        left = wait_s - (time.monotonic() - started)
+        if left <= floor:
             break
-        answer = _ask_beside(proof)
+        answer = _ask_beside(proof, min(PROOF_BUDGET_S, left))
         while not answer.done.is_set():
             left = wait_s - (time.monotonic() - started)
             if left <= 0.0 or ended.wait(min(PROOF_POLL_S, left)):
@@ -300,13 +319,14 @@ class _Answer:
         self.done, self.gone = threading.Event(), False
 
 
-def _ask_beside(proof: Any) -> _Answer:
+def _ask_beside(proof: Any, budget_s: float = PROOF_BUDGET_S) -> _Answer:
     """Run one probe on a daemon thread; during interpreter shutdown, which starts none, run it here."""
     answer = _Answer()
+    takes_budget = bool(getattr(proof, "takes_budget", False))
 
     def ask() -> None:
         try:
-            answer.gone = bool(proof())
+            answer.gone = bool(proof(budget_s) if takes_budget else proof())
         except Exception as exc:  # a probe that cannot run proves nothing
             log.info("liveness proof during the stop did not run: %s", failure_summary(exc))
         finally:

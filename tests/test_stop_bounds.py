@@ -372,21 +372,51 @@ def test_the_liveness_proof_never_lengthens_a_stop():
     assert asked == []
 
 
-def test_the_liveness_proof_keeps_asking_until_the_stops_own_bound():
-    """On the pair the live host's actors leave 60 to 70 s into a stop after a death
-    (Monarch's state query of the lost host runs out first), past the last fixed
-    slot. The slots go on at a steady interval to the last one a whole probe fits
-    in, so a stop ends within one interval of the processes leaving, not at its bound."""
-    import itertools
+def _asks_over(wait_s: float, monkeypatch) -> list[tuple[float, float]]:
+    """(slot, budget) of every probe _wait_or_prove asks over a whole wait, on a fake clock."""
+    clock = [0.0]
+    asked: list[tuple[float, float]] = []
 
-    reconcile_wait = mesh_stop.proc_stop_bound_s() + mesh_stop.ACTOR_STOP_S
-    slots = list(itertools.takewhile(
-        lambda at: at + mesh_stop.PROOF_BUDGET_S <= reconcile_wait, mesh_stop.proof_slots()))
-    assert slots[:len(mesh_stop.PROOF_AT_S)] == list(mesh_stop.PROOF_AT_S)
-    later = slots[len(mesh_stop.PROOF_AT_S):]
-    assert later and all(b - a == mesh_stop.PROOF_EVERY_S for a, b in zip(slots[4:], later, strict=False))
-    assert slots[-1] + mesh_stop.PROOF_EVERY_S + mesh_stop.PROOF_BUDGET_S > reconcile_wait
-    assert slots[-1] >= 75.0  # past the live host's actors, measured at 60 to 70 s into the stop
+    class Ended:
+        def wait(self, timeout):
+            clock[0] += max(0.0, timeout)
+            return False
+
+        def is_set(self):
+            return False
+
+    def ask(_proof, budget_s):
+        asked.append((round(clock[0], 3), round(budget_s, 3)))
+        answer = mesh_stop._Answer()
+        answer.done.set()
+        return answer
+
+    monkeypatch.setattr(mesh_stop.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(mesh_stop, "_ask_beside", ask)
+    assert mesh_stop._wait_or_prove(Ended(), wait_s, lambda budget_s: False) is False
+    assert clock[0] == pytest.approx(wait_s)  # the proof never lengthened the wait
+    return asked
+
+
+@pytest.mark.parametrize(("state_s", "until_s"), [(60.0, 95.0), (15.0, 50.0)], ids=["default_1m", "lowered_15s"])
+def test_the_liveness_proof_asks_every_5_s_to_near_the_bound_and_each_probe_ends_by_it(
+        monkeypatch, state_s, until_s):
+    """The live host's actors leave when Monarch's controller gives up its state query of
+    the lost host: 60 to 70 s into the stop at its 1 min default, 20 to 25 s at 15 s on the
+    pair. A slot needed a whole 20 s probe budget before the bound, so at 15 s no probe
+    looked after 20 s. Now a slot is asked while more than PROOF_MIN_S is left, every
+    5 s after the first three, and each probe's budget is cut to the time left."""
+    wait = state_s + 30.0 + mesh_stop.PROC_STOP_MARGIN_S + mesh_stop.ACTOR_STOP_S
+    asked = _asks_over(wait, monkeypatch)
+    slots = [slot for slot, _budget in asked]
+    assert slots == [2.0, 5.0, *[10.0 + 5.0 * k for k in range(int((until_s - 10.0) / 5.0) + 1)]]
+    assert all(slot + budget <= wait for slot, budget in asked)  # no probe outlives the bound
+    assert all(budget == min(mesh_stop.PROOF_BUDGET_S, wait - slot) for slot, budget in asked)
+
+
+def test_a_stop_shorter_than_one_probe_budget_asks_nothing(monkeypatch):
+    heal_wait = 2.0 + mesh_stop.ACTOR_STOP_S
+    assert _asks_over(heal_wait, monkeypatch) == []
 
 
 def test_a_cancellation_in_the_actor_stop_still_propagates():

@@ -467,7 +467,8 @@ def collect(handle: Any, request: dict, world: int, *,
         else:
             # Measure this rank's wait, not cumulative collection time: all futures
             # start together but are read in order.
-            answers.append(_answer_from(index, reply, time.monotonic() - asked, world=world,
+            answers.append(_answer_from(index, reply, time.monotonic() - asked,
+                                        world=capacity_reply.world_set_up(handle),
                                         slots=capacity_reply.requested_slots(request)))
     # The driver names every box (box_names.py), on every row here rather
     # than at four raise sites, so a silent rank is named too.

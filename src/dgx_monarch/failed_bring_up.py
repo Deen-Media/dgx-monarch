@@ -273,7 +273,7 @@ def keeps_them_remedy() -> str:
 
     On the pair a spawn that landed after its loop resumed ran on under that
     live loop; `dgxm restart` ended both in 9.6 s, and a ComfyUI restart ended
-    neither (leg U1). Such a process gets no client lease, so it also exits by
+    neither. Such a process gets no client lease, so it also exits by
     itself at its first-lease deadline (actor_lifetime.NO_FIRST_LEASE).
     """
     from . import client_lease

@@ -86,6 +86,9 @@ class MeshHealth:
     # process state, not handle state: while it is set every get_mesh raises,
     # whatever the registries hold, so an empty registry must not read idle.
     poison: str = ""
+    # What the last liveness check of a blocked fleet answered when not gone
+    # (stop_causes.last_check_text): a host still held its processes, or could not be read.
+    last_check: str = ""
 
     @property
     def poisoned(self) -> bool:
@@ -97,7 +100,8 @@ class MeshHealth:
         Worker's death, which that render's door releases on the liveness proof
         (mesh_liveness.try_release) and replaces; an abandoned sample does not hold it."""
         return (not self.poison and not self.pending and self.verdict == "blocked"
-                and self.block_cause == mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH)
+                and self.block_cause == mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
+                and not self.last_check)  # a check that read alive or unknown blocks, as the render was told
 
     @property
     def dirty(self) -> bool:
@@ -174,6 +178,7 @@ class MeshHealth:
             parts.append(
                 "an earlier attached-mesh process stop failed, so replacement "
                 "is blocked" + (f" ({label})" if label else "")
+                + (f"; {self.last_check.strip().rstrip('.')}" if self.last_check else "")
             )
         elif self.verdict == "unresolved" and not self.busy_phase:
             parts.append("the previous teardown outcome is unresolved")
@@ -214,9 +219,8 @@ class MeshHealth:
                     "says to restart ComfyUI. "
                     "The sidebar Reset attached mesh cannot reach a fleet the cache never held")
         if self.heals_on_next_render:
-            return ("nothing to do: the next render checks every host and, once the old "
-                    "Worker processes are gone, replaces this fleet by itself; if a host "
-                    "still holds them, that render names it")
+            return (f"nothing to do. {mesh_teardown.sentence_for_cause(self.block_cause)} If a "
+                    "host still holds them, that attach names it")
         if self.verdict in _UNUSABLE_VERDICTS and not self.busy_phase:
             base = ("reset the attached mesh; restart ComfyUI if that stop cannot "
                     "be confirmed")
@@ -267,6 +271,7 @@ def _handle_health(handle: Any) -> MeshHealth:
         # Only `unresolved` can still represent active work.
         busy_phase=_busy_phase(handle) if verdict == "unresolved" else "",
         block_cause=str(mesh_teardown.block_cause(handle) or ""),
+        last_check=mesh_teardown.last_check_text(handle) if verdict == "blocked" else "",
     )
 
 

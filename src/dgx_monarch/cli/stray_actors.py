@@ -4,8 +4,8 @@ The actor sweep and doctor's orphan row class every child of a live Worker loop
 as the loop's (``actor_reaper.LOOP_CHILD``): Monarch's host agent and the client
 lease look after it. A failed bring-up whose spawn was still queued in a frozen
 loop breaks that: the spawn lands when the loop resumes, no client ever leases
-the process, and it ran on after ComfyUI exited, which no row reported (leg U1
-on the pair, two processes ten minutes later). Such a process still carries the
+the process, and it ran on after ComfyUI exited, which no row reported (on the
+pair, two processes ten minutes later). Such a process still carries the
 driver marker it was started with (``DGXM_DRIVER``, the driver's pid and start
 time), so on the box that ran that driver a marker naming a process that is
 gone shows it. Only that box can tell: another box's process table does not

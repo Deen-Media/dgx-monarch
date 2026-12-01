@@ -256,8 +256,9 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   has an unconfirmed stop: every fleet of one session counts as sharing
   machines, since a machine's addresses cannot be told apart. A stop
   after a reported Worker death ends as soon as every host shows the fleet's
-  processes gone (`mesh_stop.stop_procs`, which asks at fixed slots and then
-  every 5 s up to the stop's own bound), and a status poll that meets a dead
+  processes gone (`mesh_stop.stop_procs`, which asks at 2, 5 and 10 s and then
+  every 5 s while more than 5 s of its bound is left, each probe cut to the
+  time left, one at a time), and a status poll that meets a dead
   fleet starts its cleanup without waiting for it. The fault hook starts the
   same cleanup when Monarch reports a held fleet's Worker mesh with crashed
   ranks (`fault_cleanup`), so an idle loss needs no one to ask. A render that
@@ -282,14 +283,19 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   after a bounded grace (300 s by default), an actor no client ever spoke to
   (a failed bring-up's spawn that a frozen loop ran on resuming) exits itself
   at a first-lease deadline the driver sets in its start environment (the
-  readiness budget, two renewal passes and two minutes), and an out-of-process record of
+  readiness budget, two renewal passes and two minutes), armed by the start
+  command itself before Monarch's own bootstrap (`actor_lifetime.EARLY_ENTRY`),
+  since Monarch runs the pack's setup only once a whole proc mesh resolves, and an out-of-process record of
   loop-spawned actor processes lets `dgxm up`, `down` and `restart` sweep
   survivors by exact identity while `dgxm doctor` names any that remain. The
   grace sits above the 240 s teardown token authority, so an in-flight
   deliberate teardown always resolves first and no absorption or idempotency
   rule changes. After a proc stop times out, the driver uses the same record to check
   liveness. Only confirmation from every configured host that its processes
-  are gone releases the replacement latch. Supervision text, an unanswered
+  are gone releases the replacement latch. A cluster host leaves out only a
+  process it can place as another program's (a live non-loop parent with no
+  Worker loop above it, the same session, no ledger row:
+  `cli/fleet_placement`); whatever it cannot place still counts. Supervision text, an unanswered
   probe, and every other result leave the latch set. See [TROUBLESHOOTING.md #51](TROUBLESHOOTING.md#51-a-worker-actor-outlives-its-client-and-holds-tens-of-gib) and [#87](TROUBLESHOOTING.md#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn).
 - `unhandled_fault_hook` is installed when the driver first loads Monarch,
   after policy admission and before any transport call: faults surface as

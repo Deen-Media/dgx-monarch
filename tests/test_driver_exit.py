@@ -243,7 +243,7 @@ def test_a_renders_stop_at_exit_is_quiet_on_its_scratch_thread_and_every_pack_lo
         monkeypatch, on_loop, logger_name):
     """On ComfyUI's event loop the heal's stop runs on a `dgxm-shutdown` scratch thread,
     which the quiet mark of the render's thread did not reach: "proc stop on detach failed:
-    ValueError(... client stopped)" printed after the exit notice (HW-6, E9e1 on the pair).
+    ValueError(... client stopped)" printed after the exit notice on the pair.
     The mark goes with the thread now, and every pack logger honours it."""
     assert _logged_from_a_stop(on_loop, logger_name, monkeypatch) == []
 
@@ -272,7 +272,7 @@ def test_before_the_exit_a_quiet_threads_stop_still_logs(monkeypatch):
 def test_a_node_whose_call_the_exit_cut_holds_and_prints_nothing(monkeypatch, exiting):
     """Ctrl+C during a render: Monarch's exit step ends the call in flight, and the
     node raised the raw "Endpoint call dgxm_worker.sample() failed ..." error, which
-    ComfyUI printed with a traceback after the exit notice (HW-6, E9d on the pair).
+    ComfyUI printed with a traceback after the exit notice on the pair.
     The node holds as a node that starts at exit does; at the bound only, it raises
     the exit's words, chained from the call's error. Not exiting, the error is raised as before."""
     import time
@@ -298,6 +298,30 @@ def test_a_node_whose_call_the_exit_cut_holds_and_prints_nothing(monkeypatch, ex
         assert raised.value.__cause__ is cut
     else:
         assert raised.value is cut and time.monotonic() - started < 0.3
+
+
+@pytest.mark.parametrize("own", ["typed", "tagged_text"])
+def test_a_node_whose_error_is_already_the_exits_refusal_keeps_it_after_the_hold(monkeypatch, own):
+    """The restart detour's and the attach's own exit refusals already say the right
+    thing; after the hold they reach ComfyUI unchanged, not replaced by another."""
+    import time
+
+    from dgx_monarch.nodes.refusal_lead import lead_with_refusal
+
+    monkeypatch.setattr(driver_exit, "HOLD_AT_EXIT_S", 0.3)
+    refusal = (driver_exit.DriverExitingError(driver_exit.SENT_NOTHING) if own == "typed" else
+               RuntimeError(f"[dgxm:C guard=cross_rank_capacity waivable=0] {driver_exit.REFUSAL_OPENING} "
+                            "this render stops here: Monarch's exit step stops the Worker actors"))
+
+    @lead_with_refusal
+    def load() -> None:
+        _exit_begins(monkeypatch)
+        raise refusal
+
+    started = time.monotonic()
+    with pytest.raises(Exception) as raised:
+        load()
+    assert time.monotonic() - started >= 0.3 and raised.value is refusal
 
 
 def test_the_exit_wrappers_sit_on_the_functions_the_eviction_and_the_reconcile_run():

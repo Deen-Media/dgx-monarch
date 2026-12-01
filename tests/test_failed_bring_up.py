@@ -125,7 +125,7 @@ def test_a_host_that_still_shows_them_keeps_the_poison_and_the_refusal_says_so(a
     text = failed_bring_up.refusal(POISON)
     assert "cannot yet prove gone" in text and f"{ADDRESS_B}=" in text
     # On the pair a ComfyUI restart left such processes running under their live
-    # loop and `dgxm restart` ended them (leg U1): the remedy names that command
+    # loop and `dgxm restart` ended them: the remedy names that command
     # and, for a host read alive, the host.
     assert "Reset attached mesh" in text and "run dgxm restart" in text
     assert "a ComfyUI restart does not" in text

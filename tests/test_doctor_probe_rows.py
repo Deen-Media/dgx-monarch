@@ -203,7 +203,7 @@ def test_orphaned_actor_row_is_ok_when_every_actor_has_a_client(monkeypatch):
 
 
 def test_a_stray_actor_under_a_live_loop_warns_with_its_pid_and_the_command(monkeypatch):
-    """Doctor read 0 failures beside two stray bring-up processes (leg U1)."""
+    """Doctor read 0 failures beside two stray bring-up processes on the pair."""
     from dgx_monarch.cli import stray_actors
     from dgx_monarch.cli.actor_reaper import OrphanReport
 

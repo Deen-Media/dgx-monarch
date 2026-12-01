@@ -26,10 +26,26 @@ _POLL_S = 0.1
 SENT_AT = "_dgxm_cancel_sent_at"
 
 
+LEASES_AT = "_dgxm_cancel_leases"
+
+
+def _from_that_interrupt(handle: Any) -> bool:
+    """Whether every live lease was already live when the interrupt went out.
+
+    A render queued after the interrupt holds a lease the interrupt never
+    touched: neither the wait nor the refusal's words may lay it on the interrupt.
+    """
+    then = getattr(handle, LEASES_AT, None)
+    now = _leases(handle)
+    return isinstance(then, dict) and bool(now) and all(
+        count <= int(then.get(generation, 0)) for generation, count in now.items())
+
+
 def still_landing_text(handle: Any) -> str | None:
     """The Reset's refusal while live leases follow an interrupt sent within NAMED_S, or None."""
     sent = getattr(handle, SENT_AT, None)
-    if not isinstance(sent, float) or not 0.0 <= time.monotonic() - sent <= NAMED_S:
+    if (not isinstance(sent, float) or not 0.0 <= time.monotonic() - sent <= NAMED_S
+            or not _from_that_interrupt(handle)):
         return None
     return (f"recycle is blocked: the interrupt this driver sent {time.monotonic() - sent:.0f} s "
             "ago has not landed yet (each Worker stops when it finishes the step in hand); "
@@ -37,24 +53,28 @@ def still_landing_text(handle: Any) -> str | None:
 
 
 def note_sent(handle: Any) -> None:
-    """Stamp the moment an interrupt went to this fleet; never raises."""
+    """Stamp the moment an interrupt went to this fleet, and the leases live then; never raises."""
     try:
+        setattr(handle, LEASES_AT, _leases(handle))
         setattr(handle, SENT_AT, time.monotonic())
     except Exception:
         pass
 
 
 def landing(handle: Any) -> bool:
-    """Whether an interrupt sent to this fleet within LANDING_S may still be landing."""
+    """Whether an interrupt sent to this fleet within LANDING_S may still be landing on its leases."""
     sent = getattr(handle, SENT_AT, None)
-    return isinstance(sent, float) and 0.0 <= time.monotonic() - sent <= LANDING_S
+    return (isinstance(sent, float) and 0.0 <= time.monotonic() - sent <= LANDING_S
+            and _from_that_interrupt(handle))
 
 
-def _live_leases(handle: Any) -> int:
+def _leases(handle: Any) -> dict[Any, int]:
+    """The live sample leases by setup generation, from a private copy; empty when unreadable."""
     try:
-        return sum(int(count) for count in dict(getattr(handle, "sample_leases", None) or {}).values())
+        return {generation: int(count) for generation, count
+                in dict(getattr(handle, "sample_leases", None) or {}).items() if int(count) > 0}
     except (TypeError, ValueError):
-        return 0
+        return {}
 
 
 def wait_for_landing(handle: Any) -> bool:
@@ -62,7 +82,7 @@ def wait_for_landing(handle: Any) -> bool:
     from . import driver_exit
 
     waited = False
-    while _live_leases(handle) and landing(handle) and not driver_exit.exiting():
+    while _leases(handle) and landing(handle) and not driver_exit.exiting():
         waited = True
         time.sleep(_POLL_S)
     return waited

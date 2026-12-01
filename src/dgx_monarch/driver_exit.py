@@ -277,22 +277,38 @@ def hold_after_failure(cause: BaseException) -> None:
     refusal the exit raised. ComfyUI would print it, with a traceback, after the
     notice that already says what happened; held, it prints nothing and the
     process ends. Only at ``HOLD_AT_EXIT_S`` does it raise the exit's words, from
-    ``cause``. Returns at once, doing nothing, while the driver is not exiting.
+    ``cause``; a ``cause`` that is already the exit's own refusal (a
+    ``DriverExitingError``, or a refusal whose sentence opens with
+    ``REFUSAL_OPENING``, as the restart detour's and the attach's do) is raised
+    unchanged then. Returns at once, doing nothing, while the driver is not exiting.
     """
     if _EXITING.is_set():
-        _hold(STOPPED_HERE, cause)
+        _hold(STOPPED_HERE, cause, own=_exit_refusal(cause))
 
 
-def _hold(text: str, cause: BaseException | None) -> None:
-    """Wait for the process to end; the first to reach the bound raises ``text``, later ones only wait."""
+def _exit_refusal(error: BaseException) -> bool:
+    """Whether ``error`` is already the exit's own refusal: its type, or its sentence after any refusal tag."""
+    import re
+
+    text = re.sub(r"^\[dgxm:[^\]]*\]\s*", "", str(error))
+    return isinstance(error, DriverExitingError) or text.startswith(REFUSAL_OPENING)
+
+
+def _hold(text: str, cause: BaseException | None, *, own: bool = False) -> None:
+    """Wait for the process to end; the first to reach the bound raises ``text`` (or ``cause``
+    itself when ``own``), later ones only wait."""
     if not _REFUSED_AT_BOUND.is_set():
         _PROCESS_ENDS.wait(HOLD_AT_EXIT_S)
         with _LOCK:
             first = not _REFUSED_AT_BOUND.is_set()
             _REFUSED_AT_BOUND.set()
         if first:
+            if own and cause is not None:
+                raise cause
             raise DriverExitingError(f"{text} (it waited {HOLD_AT_EXIT_S:.0f} s for the process to end)") from cause
     _PROCESS_ENDS.wait(HOLD_AFTER_REFUSAL_S)  # no bound outside tests: no second refusal
+    if own and cause is not None:
+        raise cause
     raise DriverExitingError(text) from cause
 
 

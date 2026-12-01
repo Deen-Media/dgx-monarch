@@ -33,6 +33,22 @@ def inventory_problem(reply: dict, row_slots: list[str], *, slots: Iterable[str]
     return None
 
 
+def world_set_up(handle: Any) -> int | None:
+    """The world every Worker of this fleet reported at its last setup, or None when they differ or none did.
+
+    A Fleet setup gives each Worker a world of 1 (mesh_setup), while the handle
+    keeps the fleet's size, so a reply is checked against what its Worker was
+    last set up with, never against the handle's size.
+    """
+    reports = getattr(handle, "worker_capabilities", None)
+    worlds = {report.get("world") for report in reports if isinstance(report, dict)} \
+        if isinstance(reports, (list, tuple)) else set()
+    if len(worlds) != 1:
+        return None
+    (only,) = worlds
+    return only if isinstance(only, int) and not isinstance(only, bool) else None
+
+
 def requested_slots(request: Any) -> frozenset[str] | None:
     """The slots a quote request names, or None when it names none (a probe's empty request)."""
     specs = request.get("specs") if isinstance(request, dict) else None
