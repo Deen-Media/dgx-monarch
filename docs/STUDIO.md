@@ -1218,7 +1218,9 @@ The Workflow list is the bundled set, read from one file: the workflow catalog
 in the installed dgx-monarch package. `tools/gen_studio_inventory.py` builds it
 from the checkout's `example_workflows` folder, which ComfyUI lists under
 Browse Templates. Studio scans no folder at run time, neither that one nor
-ComfyUI's saved workflows.
+ComfyUI's saved workflows. Studio reads the catalog once when it starts and
+serves that copy, so an update under a running Studio shows its templates
+after the restart the update makes, with the page built for them.
 
 Any other workflow comes in through Import JSON on Create: a UI workflow that
 ComfyUI saves or exports, or an API prompt from its Export (API). The driver's

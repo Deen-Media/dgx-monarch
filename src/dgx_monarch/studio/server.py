@@ -129,6 +129,8 @@ def create_app(store: Store, client: ComfyClient, token: str, *, allowed_hosts: 
                 elif entry.is_file() and not name.endswith(".map"):
                     assets[name] = entry.read_bytes()
         collect(static)
+    # The page these assets build reads this catalog; an update that replaces it waits for a restart.
+    workflow_catalog = resources.joinpath("data/workflows.json").read_bytes()
 
     @web.middleware
     async def boundary(request: web.Request, handler: Any) -> web.StreamResponse:
@@ -208,7 +210,7 @@ def create_app(store: Store, client: ComfyClient, token: str, *, allowed_hosts: 
         return json_response(await jobs.catalog())
 
     async def workflows(request: web.Request) -> web.Response:
-        return web.Response(body=resources.joinpath("data/workflows.json").read_bytes(), content_type="application/json")
+        return web.Response(body=workflow_catalog, content_type="application/json")
 
     async def inspect(request: web.Request) -> web.Response:
         body = await payload(request)

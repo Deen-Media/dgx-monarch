@@ -2904,6 +2904,9 @@ sections after them list every change.
   minute. Studio's start no longer loads every stored job and operation to
   find the few that were in flight, and the observer's retry pause can no
   longer fail in its own calculation after a long run of faults.
+- Fix: Studio reads its workflow catalog once at start, as it does its page,
+  so a Studio left open across an update no longer hands the new release's
+  templates to the old page.
 - Fix: Studio checks a runtime event page whole before it stores any of it,
   and stores its events, gap and cursor together; a page refused part way
   stored its first events, and a corrected replay of them was then refused
