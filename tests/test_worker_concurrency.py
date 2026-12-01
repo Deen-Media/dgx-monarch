@@ -251,6 +251,38 @@ def test_a_slow_read_never_holds_the_actor_loop(monkeypatch, endpoint_name):
     assert reply["read"].startswith("dgxm-io")
 
 
+@pytest.mark.parametrize("endpoint_name", ["artifact_identity", "capacity_quote", "status"])
+def test_a_stuck_read_answers_unknown_after_its_limit(monkeypatch, endpoint_name):
+    """Status and the identity raise the typed stall; the quote, which never raises, answers no claim."""
+    from dgx_monarch.actor import capacity_quote, store_identity, worker_capacity, worker_io, worker_status
+
+    worker = _slow_read_worker()
+    release = threading.Event()
+
+    def stuck(*_args, **_kwargs):
+        release.wait(timeout=20)
+        return {"guessed": True}
+
+    monkeypatch.setattr(store_identity, "identity_reply", stuck)
+    monkeypatch.setattr(worker_capacity, "quote", stuck)
+    monkeypatch.setattr(worker_status, "status_impl", stuck)
+    for name in ("IDENTITY", "QUOTE", "STATUS"):
+        monkeypatch.setattr(worker_io, name, worker_io.Limit(getattr(worker_io, name).what, 0.2))
+    args = {"artifact_identity": ([{"unet_name": "model.sft"}],),
+            "capacity_quote": ({"specs": [{"slot": "cond"}, {"slot": "uncond"}]},), "status": ()}[endpoint_name]
+    try:
+        if endpoint_name == "capacity_quote":
+            reply = asyncio.run(_body(GPUWorker.capacity_quote)(worker, *args))
+            assert [row["verdict"] for row in reply["quotes"]] == [capacity_quote.VERDICT_NO_CLAIM] * 2
+            assert all("did not answer the capacity quote within 0.2 s" in row["reason"] for row in reply["quotes"])
+            assert "guessed" not in reply
+        else:
+            with pytest.raises(worker_io.IoThreadStalled, match="the answer is unknown"):
+                asyncio.run(_body(getattr(GPUWorker, endpoint_name))(worker, *args))
+    finally:
+        release.set()
+
+
 def test_status_reads_the_device_figures_on_the_loop_before_its_first_await(monkeypatch):
     """The allocator figures stay on the loop thread (worker_status.device_figures says why)."""
     from dgx_monarch.actor import worker_status

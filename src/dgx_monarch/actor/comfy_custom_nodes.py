@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import sys
 
 from ..log import get_logger
@@ -19,18 +20,50 @@ _SKIP_NODE_PACKS = {
 }
 
 
+def _import_hint(cause: ImportError) -> str:
+    """The fix for one import failure, by what its words say happened."""
+    try:
+        text = str(cause)
+    except BaseException:
+        text = ""
+    circular = re.search(r"partially initialized module '([^']+)'", text)
+    if circular or "circular import" in text:
+        module = circular.group(1) if circular else "a module"
+        return (
+            f"a circular import: {module} was imported while it was still loading. That is a "
+            "load-order fault, not a missing package, so installing requirements does not fix it. "
+            "Where the module is ComfyUI's own (comfy_extras), the Worker's load of ComfyUI's "
+            "extras failed first and its journal line says why; otherwise report it to the pack, "
+            "or add the pack to DGXM_SKIP_NODE_PACKS so the worker skips it"
+        )
+    missing_name = re.search(r"cannot import name '([^']+)' from '([^']+)'", text)
+    if missing_name:
+        name, module = missing_name.groups()
+        return (
+            f"the installed {module} has no {name}, so the pack expects another version of it; "
+            f"install the pack's own requirements into this python ({sys.executable}), or update "
+            "ComfyUI where the module is ComfyUI's"
+        )
+    if "shared object file" in text or "undefined symbol" in text:  # the dynamic loader's own words
+        return (
+            "a compiled extension failed to load; reinstall or rebuild it for this python "
+            f"({sys.executable}) and its CUDA"
+        )
+    return (
+        "a python dependency is missing in the worker env; install the "
+        f"pack's requirements into this python ({sys.executable})"
+    )
+
+
 def preload_failure_hint(exc: BaseException) -> str:
-    """Name the likely fix for a worker-side custom-node import failure."""
+    """Name the likely fix for a worker-side custom-node import failure, by its cause."""
     seen: set[int] = set()
     cause: BaseException | None = exc
     stub_gap = False
     while cause is not None and id(cause) not in seen:
         seen.add(id(cause))
         if isinstance(cause, ImportError):
-            return (
-                "a python dependency is missing in the worker env; install the "
-                f"pack's requirements into this python ({sys.executable})"
-            )
+            return _import_hint(cause)
         if isinstance(cause, AttributeError):
             try:
                 stub_gap = stub_gap or "PromptServer" in str(cause)

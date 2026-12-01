@@ -3699,6 +3699,17 @@ progress tracker, which opens at dispatch, so a ping lost while the workers
 still read a checkpoint from disk logs the WARNING for the same reason a busy
 render logs the note. Let the load finish before you investigate.
 
+**`this Worker's I/O thread did not answer status ...`.** A Worker does its slow
+reads (checkpoint headers, the family memo, `nvidia-smi`) on one thread of its
+own, and each answer waits a stated limit there: 8 s for status, 25 s for the
+capacity quote, 110 s for a file identity, each below the driver's own wait. A
+read stuck on slow or dead storage holds that thread, so the reads behind it
+answer this error after their limit, and at once while the stuck read is past
+its own limit: the answer is unknown, never a guessed figure, and a capacity
+quote makes no claim. The message names the read that holds the thread. Check
+the storage that Worker reads models from; it answers again once the read
+returns, and stopping the Worker never waits on that read.
+
 ## 59. `board hotspots` says the box has no temperature sensors, or names a hot one
 
 **Symptom A.** `dgxm doctor` prints

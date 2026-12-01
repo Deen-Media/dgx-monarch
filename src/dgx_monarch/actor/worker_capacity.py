@@ -500,3 +500,18 @@ def quote(worker: Any, request: Any) -> dict:
             **facts,
         ).to_row())
     return envelope
+
+
+async def quote_off_loop(worker: Any, request: Any) -> dict:
+    """``quote`` on the actor's I/O thread; a stalled thread answers no claim per slot, never a guessed price."""
+    from . import worker_io
+
+    try:
+        return await worker_io.off_loop(worker, quote, worker, request, limit=worker_io.QUOTE)
+    except worker_io.IoThreadStalled as exc:
+        log.warning("capacity quote made no claim: %s", exc)
+        specs = request.get("specs") if isinstance(request, dict) else None
+        slots = [_slot_of(spec) for spec in specs if isinstance(spec, dict)] if isinstance(specs, list) else []
+        return {"host": _host(), "rank": getattr(worker, "rank", None), "world": getattr(worker, "world", None),
+                "setup": getattr(worker, "_setup_key", None) is not None,
+                "quotes": [_no_claim(slot, str(exc)).to_row() for slot in slots or [capacity_quote.SLOT_COND]]}

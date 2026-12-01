@@ -2915,7 +2915,13 @@ sections after them list every change.
   slow reads (checkpoint headers, the family memo, `nvidia-smi`) on a thread
   of their own, so a cancel, the lease heartbeat and the latent handoff
   acknowledgement no longer wait behind them, as they could for seconds on
-  slow storage or a slow `nvidia-smi`.
+  slow storage or a slow `nvidia-smi`. A read stuck on dead storage holds only
+  that thread: the answers behind it come back unknown after a stated limit
+  (a capacity quote makes no claim), and the Worker's exit never waits on it
+  ([TROUBLESHOOTING #58](docs/TROUBLESHOOTING.md#58-worker-status-poll-timed-out-while-a-render-is-in-flight)).
+  A custom node pack that fails to import gets a hint that names its cause: a
+  circular import, a module of another version or a native library that
+  failed to load, where it read as a missing dependency every time.
 - Fix: a status reply taken while a Worker drops a model, or after a drop that
   failed part-way, keeps its memory block; it carried a memory error in its
   place. The status figure `lora_backup_gib` now counts a quantized weight's

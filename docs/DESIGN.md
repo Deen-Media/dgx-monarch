@@ -313,7 +313,10 @@ endpoints:
   dead one. Its slower reads (host statistics, which run `nvidia-smi`) wait on
   the Worker's I/O thread, as do `artifact_identity` and `capacity_quote`, so
   none of them holds the event loop where cancel, the lease heartbeat and the
-  latent handoff acknowledgement run.
+  latent handoff acknowledgement run. Each waits a stated limit there, below
+  the driver's own wait for it, and a read stuck past it answers typed and
+  unknown (`actor/worker_io.py`); the thread is a daemon, so the actor's exit
+  never waits on a stuck read.
 - `provenance_baseline(setup_generation, artifact_manifest=None)`: Gate's
   setup-token-bound rank/world/package-source queue barrier for the exact READY
   generation. With a manifest it also returns strict saved pre-READY setup and

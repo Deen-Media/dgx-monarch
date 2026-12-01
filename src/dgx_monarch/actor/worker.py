@@ -141,7 +141,7 @@ class GPUWorker(RDMAHandoffMixin, FsdpGateCycleMixin, CancellableSampleMixin, Va
         on the I/O thread, never on the actor loop (actor/worker_io.py).
         """
         return await worker_io.off_loop(
-            self, store_identity.identity_reply, self, model_specs, request_artifact_identity)
+            self, store_identity.identity_reply, self, model_specs, request_artifact_identity, limit=worker_io.IDENTITY)
 
     @concurrent_endpoint
     async def capacity_quote(self, request: dict) -> dict:
@@ -156,7 +156,7 @@ class GPUWorker(RDMAHandoffMixin, FsdpGateCycleMixin, CancellableSampleMixin, Va
         """
         from . import worker_capacity
 
-        return await worker_io.off_loop(self, worker_capacity.quote, self, request)
+        return await worker_capacity.quote_off_loop(self, request)
 
     def _check_uma_reserve(self) -> None:
         worker_status.check_uma_reserve(self)
@@ -427,7 +427,7 @@ class GPUWorker(RDMAHandoffMixin, FsdpGateCycleMixin, CancellableSampleMixin, Va
         # rest waits on the I/O thread (host stats run nvidia-smi, the first
         # call per process hashes the source tree), never on the actor loop.
         figures = worker_status.loop_figures(self)
-        return await worker_io.off_loop(self, worker_status.status_impl, self, figures)
+        return await worker_io.off_loop(self, worker_status.status_impl, self, figures, limit=worker_io.STATUS)
 
     @endpoint
     async def renew_client_lease(self, lease_s: float) -> None:

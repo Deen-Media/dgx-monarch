@@ -136,6 +136,9 @@ NOT_REFUSAL_CLASSES = frozenset({
     # doctrine's rank-symmetry rule; actor/failure.py states it for the latch).
     "SampleStallError",
     "CudaContextPoisonedError",
+    # A Worker's I/O thread held by a stuck read (actor/worker_io.py): a host-local
+    # storage fault whose answer is unknown, never a verdict about the request.
+    "IoThreadStalled",
     # cli/comfy_ports.py stands this in for a psutil error class a stub psutil
     # lacks (2026-10-27). Nothing raises it.
     "_NeverRaised",
