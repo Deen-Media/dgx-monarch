@@ -219,6 +219,7 @@
       "test_a_reprice_stop_leaves_no_process_denial": "4f60c6cbf558c179",
       "test_a_settled_class_p_refusal_answers_both_attempts": "2097c463e1027e56",
       "test_an_aborted_fsdp_lora_ceremony_surfaces_its_typed_cause": "7209e284c5b82ddf",
+      "test_an_fsdp_lora_proof_passes_on_the_context_every_later_session_asks_for": "4602a1d7824e2b6b",
       "test_an_unknown_denial_source_names_itself_and_the_sources_that_exist": "52492f9adacc4e70",
       "test_auto_fsdp_fail_publishes_denial_then_raises": "92fe90f3cc1b6eaa",
       "test_auto_fsdp_return_boundary_interruption_cleans_armed_exact_handle": "5e05e94895230b47",
@@ -234,7 +235,8 @@
       "test_mesh_rpc_reconstructs_only_no_lora_fsdp_proof_scope": "40f3c93d3d1e8cf6",
       "test_resident_lora_without_pass_still_falls_back_to_stock": "67c2a062a067a760",
       "test_the_next_queue_prices_again_instead_of_replaying_a_denial": "b591894dc64032b2",
-      "test_the_terminal_row_does_not_itself_deny_the_next_attempt": "9d012fe5ab5e85d4"
+      "test_the_terminal_row_does_not_itself_deny_the_next_attempt": "9d012fe5ab5e85d4",
+      "test_under_fsdp_a_lora_proof_asks_for_no_slab_path_the_worker_never_takes": "e5db7e93d2f19aa3"
     },
     "tests/test_backup_agreement.py": {
       "test_a_fleet_on_two_builds_is_refused_before_dispatch": "0157f82f379a7a9e",

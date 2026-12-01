@@ -161,6 +161,7 @@ def authorize_dual(model: Any, handle: Any, uncond: dict, *, requested: dict,
                    resolved_topology: Any, resolved_attention: str):
     """Authorize one dual-model dispatch: a dual PASS grant, stock, or the FSDP refusal."""
     from ..mesh_safety import fleet_policy_is_risky
+    from ..refusal import RefusalClass, refusal
     from .gate_fsdp import FsdpGateProofError
     from .gate_identity import NormalRenderAuthorization
 
@@ -169,12 +170,13 @@ def authorize_dual(model: Any, handle: Any, uncond: dict, *, requested: dict,
     first_use = getattr(model.mesh, "auto_gate", "off") == "first_use"
     if topology_resolves_fsdp(resolved_topology):
         if first_use and not gate_active:
-            # A literal opening: the sweep reads untagged refusals from raise sites.
-            raise FsdpGateProofError(
-                "automatic FSDP execution is unavailable for a dual-model request: "
-                f"{FSDP_REASON}, so the first-use gate cannot prove both checkpoints. Use a "
-                "topology without FSDP, or set auto_gate=off to run it under FSDP with slab "
-                "and low-RSS residency off")
+            # Typed (class P): no proof can run here, and the text names the alternatives.
+            raise FsdpGateProofError(refusal(
+                RefusalClass.PHYSICS,
+                "automatic FSDP execution is unavailable for a dual-model request on topology "
+                f"{getattr(model.mesh, 'topology_preset', 'unknown')}: {FSDP_REASON}, so the "
+                "first-use gate cannot prove both checkpoints. Use a topology without FSDP, or "
+                "set auto_gate=off to run it under FSDP with slab and low-RSS residency off"))
         return stock
     risky = any(fleet_policy_is_risky(spec, effective) for spec in (model_request, uncond))
     reason = skip_reason(resolved_topology, effective)

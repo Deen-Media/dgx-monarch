@@ -95,8 +95,12 @@ def _cycle_state(raw_cycle: list, handle) -> tuple[
 def establish(model, model_request: dict, request: dict, artifact_binding: dict,
               ceremony_identity: dict, latent: dict, cfg_value: float,
               steps_hint: int, handle, worker_args: dict, b: dict,
-              raw_cycle: list, render_fn) -> SlabProof:
-    """Retry once on a fresh load if slab was expected but not active on every rank, then require it."""
+              raw_cycle: list, render_fn, *, fsdp: bool = False) -> SlabProof:
+    """Retry once on a fresh load if slab was expected but not active on every rank, then require it.
+
+    ``fsdp``: the resolved topology shards the weights, and the Worker turns slab
+    residency off there (``worker_env.slab_mode_effective``), so no slab is expected.
+    """
     from ..actor.model_store import SLAB_VOUCHED_FAMILIES
     from .gate_identity import bind_request, copy_transaction
 
@@ -125,7 +129,7 @@ def establish(model, model_request: dict, request: dict, artifact_binding: dict,
         family, bool(worker_args.get("compile_dit")))
 
     def slab_expected(resident_family: str | None) -> bool:
-        if compile_dit_blocks_slab(resident_family, bool(worker_args.get("compile_dit"))):
+        if fsdp or compile_dit_blocks_slab(resident_family, bool(worker_args.get("compile_dit"))):
             return False
         auto = mode is not False and mode is not True
         return mode is True or (auto and resident_family in SLAB_VOUCHED_FAMILIES)

@@ -1032,3 +1032,61 @@ def test_the_terminal_row_does_not_itself_deny_the_next_attempt(
     # abort left no claim behind and leaks nothing into the next test.
     assert gate_process_state._AUTO_GATE_RUNNING == set()
     assert gate_process_state._AUTO_GATE_SESSION == {}
+
+
+def test_under_fsdp_a_lora_proof_asks_for_no_slab_path_the_worker_never_takes(
+        monkeypatch, tmp_path):
+    """FSDP turns slab residency off on the Worker (worker_env.slab_mode_effective),
+    so a LoRA proof on a vouched family under auto must not expect slab: with the
+    swaps lazy on the shards, the proof is conclusive and needs no fresh retry."""
+    from types import SimpleNamespace as NS
+
+    from dgx_monarch.nodes import slab_proof
+
+    handle = NS(world=2, setup_generation=4,
+                call_all=lambda *_args, **_kwargs: pytest.fail("no slab retry under FSDP"))
+    rows = [{"rank": rank, "world": 2, "setup_generation": 4, "conclusive": True,
+             "family": "krea2", "slab_active": False, "transitions": {}} for rank in range(2)]
+
+    def render(*_args, **_kwargs):
+        pytest.fail("no fresh proof render under FSDP")
+
+    proof = slab_proof.establish(
+        NS(), {"unet_name": "m.safetensors", "loras": []}, {}, {}, {}, {}, 1.0, 2,
+        handle, {}, {"samples": None}, rows, render, fsdp=True)
+    assert (proof.expected, proof.conclusive, proof.error) == (False, True, None)
+
+
+def test_an_fsdp_lora_proof_passes_on_the_context_every_later_session_asks_for(
+        monkeypatch, tmp_path):
+    """Under uly2+fsdp with a LoRA and the default Init, the ceremony ended
+    INCONCLUSIVE in every session ("slab residency was requested but not
+    exercised"), turned slab_weights off for the session and earned its PASS only
+    under that quarantined context, which no new session asks for: session 1 was
+    refused, session 2 let through, the same ceremony again each time. Now the
+    proof passes on the graph's own context, and a fresh session reads that PASS
+    and runs no ceremony."""
+    import torch
+
+    from gate_orchestration_helpers import _cross_mode_rig, _run
+
+    handle, ledger, model = _cross_mode_rig(
+        monkeypatch, tmp_path, [torch.zeros(1) for _ in range(3)], {},
+        [{"conclusive": True, "family": "krea2", "slab_active": False,
+          "transitions": {"load": "load", "nudge": "hot-swap", "back": "hot-swap"}}] * 2)
+    handle.world = model.mesh.world = 2
+    model.mesh.topology_preset = "uly2+fsdp"
+    model.mesh.attention = "SDPA"
+    model.mesh.sync_ulysses = True
+    monkeypatch.setattr(gate_ledger, "comfy_commit", lambda: "known")
+
+    result = _run(model)
+
+    assert result["verdict"] == "PASS", result["inconclusive_reasons"]
+    assert "slab_weights" not in model.mesh.worker_args  # no session quarantine
+    exercised = [record for record in ledger.records if record[3] == "PASS"][0]
+    assert "slab_weights" not in exercised[5]["worker_args"]  # the graph's own context
+    durable = gate_ledger.GateLedger(str(tmp_path / "durable"))
+    for key, artifacts, commit, verdict, detail, context in ledger.records:
+        durable.record(key, artifacts, commit, verdict, detail, context)
+    assert durable.lookup(exercised[0], exercised[1], "known", exercised[5]) == "pass"

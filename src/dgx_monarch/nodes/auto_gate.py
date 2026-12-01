@@ -16,6 +16,7 @@ from ..transfer_utils import raise_with_distinct_cause, reconcile_error, safe_ca
 from ..worker_runtime import WorkerRuntimeMismatch
 from . import adaptive_steps, h3_ring_pad
 from . import gate_process_state as _state
+from .gate_abort import fsdp_pass_refusal
 from .gate_capacity_stop import CeremonyCapacityStop
 from .gate_fsdp import (
     FsdpGateProofError,
@@ -54,10 +55,10 @@ def _deny_automatic_fsdp(source: str, verdict: str | None = None) -> NoReturn:
             f"unknown automatic-FSDP denial source {source!r}: add its reason to "
             f"_FSDP_DENIAL_REASONS, which carries {sorted(_FSDP_DENIAL_REASONS)}"
         )
-    reason = template.format(verdict=verdict)
+    reason = template.format(verdict=verdict)  # typed: the text names what to do next
     if verdict is None:
-        raise FsdpGateProofError(reason)
-    raise FsdpGateProofError(reason, verdict=verdict)
+        raise fsdp_pass_refusal(reason)
+    raise fsdp_pass_refusal(reason, verdict=verdict)
 
 
 def _raise_cleanup_cancellation(primary: BaseException | None, cleanup: BaseException, label: str) -> None:
@@ -201,7 +202,7 @@ def auto_gate_context(
         raise  # two torch builds hold no Gate authority; the user sees which (worker_runtime.py)
     except Exception as exc:
         if fsdp_proof_required:
-            raise FsdpGateProofError(
+            raise fsdp_pass_refusal(
                 "automatic FSDP Gate context/ledger lookup failed",
             ) from exc
         raise
@@ -426,7 +427,7 @@ def maybe_auto_gate(
                 raise process_publish_cancel
             verdict = str(result["verdict"])
             if (fsdp_proof_required or result_is_fsdp) and verdict != "PASS":
-                raise FsdpGateProofError(
+                raise fsdp_pass_refusal(
                     "automatic FSDP execution requires an exact clean-reload "
                     f"Gate PASS (got {verdict})",
                     verdict=verdict,

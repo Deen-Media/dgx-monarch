@@ -319,7 +319,7 @@ def gather_ceremony_evidence(
                 ceremony_model, model_request, frozen_request,
                 artifact_binding, ceremony_identity, frozen_latent,
                 cfg_value, steps_hint, handle, original_worker_args, b, raw_cycle,
-                transaction_render)
+                transaction_render, fsdp=resolved_fsdp)  # FSDP runs no slab path
             b, cycle = slab_proof.b, slab_proof.cycle
             conclusive, reasons = slab_proof.conclusive, slab_proof.reasons
         # A no-LoRA, non-slab ceremony has no ordinary risky lineage to prove

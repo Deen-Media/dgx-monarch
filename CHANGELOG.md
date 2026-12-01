@@ -2115,6 +2115,17 @@ sections after them list every change.
   damage. The first row of a new ledger syncs its folder before any other
   writer can return, and a sync that fails fails that write, so a consent is
   never saved without its audit row; a non-finite number is written as null.
+- A LoRA graph on a `+fsdp` preset with the default Init passes its first-use
+  identity check once and keeps that PASS. The check expected the slab path,
+  which FSDP never takes, so it ended INCONCLUSIVE in every session ("slab
+  residency was requested but not exercised"), cost about 40 s, turned
+  slab_weights off for the session, and one session refused the render while
+  the next let it through
+  ([TROUBLESHOOTING #92](docs/TROUBLESHOOTING.md#92-a-render-refuses-with-fsdpgateprooferror-and-the-retry-says-the-same-thing)).
+- Every refusal of an FSDP render that no exact identity gate PASS authorizes
+  is tagged class P and names the model, the topology preset, the verdict that
+  stands, and what to do next: a topology without `+fsdp`, `auto_gate=off`, or
+  the Identity Gate node to try the proof again. It was an untagged error.
 - A model on an explicit topology loads once when its first render runs the
   identity gate. The UNET loader placed it on every rank, the gate dropped it
   a moment later, and the first proof render loaded the file again: about half

@@ -6164,6 +6164,17 @@ samples through Sampler Custom (DGX Monarch), which then ran no automatic
 check. Since 1.5 its first render on the preset runs the clean-reload proof
 itself, as a KSampler render does, so the node is no longer needed first.
 
+Since 1.5 every refusal of an FSDP render that no exact PASS authorizes is
+tagged class P (`[dgxm:P] automatic FSDP execution ...`). It names the model,
+the topology preset, the ledger state and this session's verdict, and what to
+do next: a topology without `+fsdp`, where a render the gate has not proven
+runs on stock residency; `auto_gate=off` on the Init node, to render under
+FSDP without the proof; or the Identity Gate node, to try the proof again. A
+LoRA graph on a `+fsdp` preset used to end its automatic check INCONCLUSIVE in
+every session ("slab residency was requested but not exercised"), because the
+check expected the slab path FSDP never takes; it now expects none there, so
+the check passes on the graph's own settings and later sessions keep that PASS.
+
 A capacity stop taken during the proof, and the reprice the check runs between
 the baseline render and the reload cycle, both happen after the check unloaded
 your shards. The reprice, and any stop after the baseline render's own load,
