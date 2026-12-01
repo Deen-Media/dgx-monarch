@@ -830,9 +830,13 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   the pair one batch by padding the shorter side under a joint attention
   mask, which has no latent grid to map onto, so the Worker would refuse it.
   One predicate (`cfg_parallel.pixel_space_pad_refused`) decides both, the
-  Worker before it pads and auto before it picks a row, and the reason names
-  the skipped row. A pair the sequence forward refuses too has no route to
-  fall to, so it keeps the cfg row and its refusal;
+  Worker before it pads and auto before it picks a row, each on the grid
+  after stock's empty-latent fix on the model's latent format (so a stock
+  Empty Latent Image of 4 channels reads as Radiance's 3), and the reason
+  names the skipped row. Where the driver cannot name the format it reads the
+  latent as built, and the Worker's refusal still stands. A pair the sequence
+  forward refuses too has no route to fall to, so it keeps the cfg row and
+  its refusal;
 - sage auto-on only for fp8 + USP at high res;
 - FSDP only when the model does not fit resident (capacity mode), never for speed;
 - every auto decision logs its row and reason, for example

@@ -107,6 +107,7 @@ on:
       - "tests/test_cond_batch_agreement.py"
       - "tests/test_fp8_paths_tool.py"
       - "tests/test_fsdp_block_order.py"
+      - "tests/test_radiance_auto.py"
       # No step runs these files, but the files the steps run import them. The
       # pad-exclusion file holds the Ernie, FLUX.3, Hunyuan, Ideogram4, Lens and
       # MOSS-Image two-rank harness. tests/test_canary_path_filter.py checks
@@ -670,3 +671,4 @@ jobs:
           tests/test_anima_cond_branch.py
           tests/test_h3_image_row_check_tool.py
           tests/test_fsdp_block_order.py
+          tests/test_radiance_auto.py

@@ -193,16 +193,21 @@ def assert_cfg_parallel_supported(
     ))
 
 
-def pixel_space_pad_refused(cfg_cond_padding: str, latent: Any) -> bool:
-    """Whether cfg-parallel refuses to pad an unequal prompt pair for this latent.
+def pixel_space_pad_refused(cfg_cond_padding: str, shape: Any) -> bool:
+    """Whether cfg-parallel refuses to pad an unequal prompt pair on this latent grid.
 
     A family that pads with a joint attention mask ("pad+mask") maps the mask
-    onto the latent grid, and a pixel-space latent (three channels: Chroma
-    Radiance's) has none. The Worker asks this before it pads
-    (actor/sampling.equalize_cond_lengths) and auto before it picks a cfg row
-    (nodes/common.resolve_topology), so the two cannot disagree.
+    onto the latent grid, and a pixel-space grid (three channels: Chroma
+    Radiance's) has none. ``shape`` is the grid after stock's empty-latent fix
+    on the model's latent format, the one the sampler reads: the Worker passes
+    ``latent_outputs.fixed_latent_grid``'s shape before it pads
+    (actor/sampling.equalize_cond_lengths), and auto
+    ``latent_scale.rendered_latent_shape`` before it picks a cfg row
+    (nodes/common.resolve_topology), the same arithmetic on the format comfy's
+    detection names for the header. Where the driver cannot name a format it
+    falls back to the latent as built, and the two can then differ; the
+    Worker's refusal still stands there.
     """
-    shape = getattr(latent, "shape", None)
     return (cfg_cond_padding == "pad+mask" and shape is not None and len(shape) > 1
             and int(shape[1]) == 3)
 

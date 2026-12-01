@@ -122,7 +122,7 @@ def equalize_cond_lengths(adapter, positive, negative, latent_samples):
         if rule == "pad+mask":
             from ..adapters import cfg_parallel
 
-            if cfg_parallel.pixel_space_pad_refused(rule, latent_samples):  # no latent grid
+            if cfg_parallel.pixel_space_pad_refused(rule, latent_samples.shape):  # no latent grid
                 cfg_parallel.refuse_pixel_space_pad_mask(adapter.family)
             # Token grid as stock chroma computes it (patch 2); joint-key bias.
             grid_h = (int(latent_samples.shape[-2]) + 1) // 2

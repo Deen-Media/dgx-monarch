@@ -253,7 +253,7 @@ def resolve_topology(model: ModelSpec, latent_samples, cfg_value: float | None,
     tags: dict[str, Any] = {name: True for name, on in (
         ("keeps_uncond", keeps_uncond), ("pair_differs", pair_differs), ("views", views),
         ("sequence_refused", sequence_refused), ("cfg_refused", pair_differs and (
-            pixel_space_pad_refused(cfg_cond_padding_for(family), latent_samples)))) if on}
+            pixel_space_pad_refused(cfg_cond_padding_for(family), shape)))) if on}
     tags.update(file_tags(path, family, quant, pair_differs))  # the variant and pair kind
     decision = choose_auto_topology(
         family, quant, megapixels, world, cfg_value=cfg_value, batch_size=shape[0], **tags)
