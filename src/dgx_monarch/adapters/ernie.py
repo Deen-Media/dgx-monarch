@@ -32,6 +32,7 @@ import torch
 
 from ..log import get_logger
 from . import scale_rows
+from .attention_patches import assert_usp_scope
 from .base import (
     Adapter,
     InjectionContext,
@@ -175,6 +176,7 @@ class ErnieAdapter(Adapter):
             # Shard and gather around the layer loop. The gather must precede
             # the final norm: the head slices the first N_img tokens of the
             # full sequence.
+            assert_usp_scope(kwargs.get("transformer_options"), "ernie")
             attention_mask = kwargs.get("attention_mask")
             if attention_mask is not None:
                 # Stock never applies one (the cond exists but the layer loop

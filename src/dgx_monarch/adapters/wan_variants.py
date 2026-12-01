@@ -16,6 +16,7 @@ import torch
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from .attention_inputs import STOCK_BACKEND_RUNS, note_preferred_attention
+from .attention_patches import assert_usp_scope
 from .base import (
     Adapter,
     InjectionContext,
@@ -210,6 +211,7 @@ class SCAILAdapter(Adapter):
             # References join before patch embedding; pose tokens join after
             # flattening. The resulting token axis and freqs shard identically.
             # Stock cross-attention ignores a pinned kernel (stock_attention.py).
+            assert_usp_scope(transformer_options, family, ("attn1_patch",))  # as Wan's
             from comfy.ldm.wan.model import sinusoidal_embedding_1d
 
             transformer_options = stock_attention_options(transformer_options)
@@ -360,6 +362,7 @@ class WanDancerAdapter(Adapter):
         def usp_forward_orig(self, x, t, context, clip_fea=None, clip_fea_ref=None,
                              freqs=None, audio_embed=None, fps=30,
                              audio_inject_scale=1.0, transformer_options={}, **kwargs):
+            assert_usp_scope(transformer_options, family, ("attn1_patch",))  # as Wan's
             if self.ref_conv is not None and kwargs.get("reference_latent") is not None:
                 # seq_len is captured before full_ref is prepended, which would
                 # misalign every per-frame residual index.

@@ -229,15 +229,22 @@ def _checkpoint_pins(patcher: Any) -> dict[str, BlockPin]:
 
 
 def effective_pins(patcher: Any) -> dict[str, BlockPin]:
-    """The checkpoint's pins with the patcher's LoRA object patches laid over them."""
-    pins = dict(_checkpoint_pins(patcher))
-    for path, value in (getattr(patcher, "object_patches", None) or {}).items():
-        if not isinstance(path, str) or path.rpartition(".")[2] != PIN_MODULE:
-            continue
-        pin = block_pin(value)
-        if pin is None:
-            pins.pop(path, None)
-        else:
+    """The pin of the module the forward runs at each pinned path (``forward_modules``).
+
+    A LoRA object patch, the backup ComfyUI restores, or the live module, read
+    as it is, so a stale module names its own kernel. Where the scan's pin no
+    longer reads, a path that is gone keeps it (fails closed) and a pin the
+    FSDP build cleared keeps it, so the record says why it dropped.
+    """
+    from .attention_pins_source import PATCH, forward_modules
+
+    header = _checkpoint_pins(patcher)
+    pins: dict[str, BlockPin] = {}
+    for path, (source, module) in forward_modules(patcher, header).items():
+        pin, want = (None if module is None else block_pin(module)), header.get(path)
+        if pin is None and want is not None and source != PATCH and (module is None or want.cleared):
+            pin = want
+        if pin is not None:
             pins[path] = pin
     return pins
 

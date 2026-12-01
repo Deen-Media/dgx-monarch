@@ -33,6 +33,7 @@ from .attention_inputs import (
     refuse_unadopted_keywords,
     take_qkv,
 )
+from .attention_patches import assert_usp_scope
 from .base import (
     Adapter,
     InjectionContext,
@@ -175,7 +176,10 @@ class AnimaAdapter(Adapter):
 
         def usp_forward(self, x, timesteps, context, fps=None, padding_mask=None, **kwargs):
             # Patchify, RoPE construction, and the output head use the full grid;
-            # only the block loop carries the H shard.
+            # only the block loop carries the H shard. Stock's attention runs
+            # attn1_patch and attn2_patch on the query rows a rank holds.
+            assert_usp_scope(kwargs.get("transformer_options"), "anima",
+                             ("attn1_patch", "attn2_patch"))
             import comfy.ldm.common_dit
 
             orig_shape = list(x.shape)

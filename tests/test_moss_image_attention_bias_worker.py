@@ -201,7 +201,7 @@ def test_both_sides_call_the_scan_in_the_seams_module(monkeypatch):
     """Neither side keeps a second copy: both read the seams module's scan at call time."""
     seen: list = []
     monkeypatch.setattr(moss_image_seams, "carries_context_attention_bias",
-                        lambda request: seen.append(request) or True)
+                        lambda request, cfg_split=False: seen.append(request) or True)
     request = _ksampler()
     assert model_patch_preflight.carries_context_attention_bias(request) is True
     with pytest.raises(UnsupportedModelError):
@@ -298,6 +298,20 @@ def test_a_bias_the_predicate_cannot_read_passes_the_scan_as_on_the_driver(harne
     request = _ksampler(positive=[[torch.zeros(1, 3, 8), {"context_attention_bias": unreadable}]])
     harness.run(_worker("uly2"), request)
     _assert_sampled_untouched(harness, request)
+
+
+@pytest.mark.parametrize("side", ["positive", "negative"])
+def test_a_bias_the_predicate_cannot_read_refuses_every_rank_where_cfg_splits_the_prompts(
+        harness, side):
+    """Under a cfg split only the group that holds that prompt would meet the bias in its
+    forward, while the other waited at the cfg gather. There it counts as effective, so
+    every rank refuses alike before sampling, as on the driver."""
+    unreadable = torch.zeros(1, 3).as_subclass(_UnreadableBias)
+    request = _ksampler(**{side: [[torch.zeros(1, 3, 8), {"context_attention_bias": unreadable}]]})
+    with pytest.raises(UnsupportedModelError) as caught:
+        harness.run(_worker("uly2+cfg2"), request)
+    _assert_refusal(caught)
+    assert harness.clones == [] and harness.sampled == []
     with pytest.raises(RuntimeError, match="cannot be read"):
         moss_image_seams.refuse_context_attention_bias(unreadable)
 

@@ -21,6 +21,7 @@ import torch
 
 from ..log import get_logger
 from . import cfg_pad_rows, scale_rows
+from .attention_patches import assert_usp_scope
 from .base import (
     Adapter,
     InjectionContext,
@@ -135,7 +136,9 @@ class QwenImageAdapter(Adapter):
 
         def usp_forward(self, x, timesteps, context, attention_mask=None, ref_latents=None,
                         additional_t_cond=None, transformer_options={}, control=None, **kwargs):
-            # Shard both streams around the joint-attention block loop.
+            # Shard both streams around the joint-attention block loop. Stock's
+            # attention runs attn1_patch on the rows a rank holds.
+            assert_usp_scope(transformer_options, "qwen_image", ("attn1_patch",))
             if attention_mask is not None:
                 raise UnsupportedModelError(
                     "qwen_image: this render carries an encoder_hidden_states_mask, which "

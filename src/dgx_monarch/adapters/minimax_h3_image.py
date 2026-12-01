@@ -43,6 +43,7 @@ from .minimax_h3_packing import (
     head_form,
     head_schedule,
     pad_row_index,
+    refuse_indivisible_dit_heads,
     row_runs,
 )
 from .stock_attention import bind_stock_attention
@@ -139,6 +140,8 @@ class MiniMaxH3ImageAdapter(Adapter):
 
     def inject_usp(self, diffusion_model, ctx: InjectionContext) -> None:
         attn = ctx.usp_attention
+        # The file's own head count decides a hand-picked Ulysses degree, as on the video DiT.
+        refuse_indivisible_dit_heads(diffusion_model, self.family)
         # Both read once, before any bind: the head's form and its grid.
         form = head_form(diffusion_model.final_layer, FAMILY, "MiniMax-H3-Image")
         assert_image_grid(diffusion_model.final_layer, diffusion_model.pdd_sigmas)

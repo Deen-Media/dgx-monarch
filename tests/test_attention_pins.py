@@ -9,6 +9,7 @@ tree, a real ``.config`` tensor and ComfyUI's own LoRA patcher.
 from __future__ import annotations
 
 import json
+import re
 import types
 
 import pytest
@@ -583,10 +584,31 @@ def test_a_stale_lora_module_left_live_counts_as_a_lora_pin():
     patcher = _loaded(int8())
     patcher.model.diffusion_model.blocks[0].self_attn.comfy_attention = sol()
     summary = _alone(patcher)
-    assert summary.kernels == {"comfy_kitchen_int8": 1}  # what the record would claim
+    assert summary.kernels == {"comfy_kitchen_sol tau=0.7": 1}  # the kernel the forward runs
     assert not summary.checkpoint_only
-    with pytest.raises(UnsupportedModelError):
+    with pytest.raises(UnsupportedModelError, match=SOL_ON_ONE):
         attention_pins.assert_waived(summary, {}, alone=True)
+
+
+SOL_ON_ONE = re.escape("comfy_kitchen_sol tau=0.7 on 1 attention module")
+
+
+def test_a_stale_bound_module_over_an_unbound_header_pin_refuses_alone_and_names_its_kernel():
+    """The load scan cached an int8 pin this host could not bind; a LoRA's Sol module is
+    still live with no backup to restore it, so the forward runs Sol. One rank refuses,
+    and the record and the card name Sol, not the cached label."""
+    patcher = _loaded(int8(bound=False))
+    patcher.model.diffusion_model.blocks[0].self_attn.comfy_attention = sol()
+    summary = _alone(patcher)
+    assert summary.kernels == summary.running == {"comfy_kitchen_sol tau=0.7": 1}
+    assert summary.ran and not summary.checkpoint_only
+    with pytest.raises(UnsupportedModelError, match=SOL_ON_ONE):
+        attention_pins.assert_waived(summary, {}, alone=True)
+    # The module ComfyUI restores before the forward decides alike.
+    patcher.object_patches_backup = {PATH: int8(bound=False)}
+    summary = _alone(patcher)
+    assert summary.kernels == {"comfy_kitchen_int8": 1} and summary.running == {}
+    attention_pins.assert_waived(summary, {}, alone=True)  # nothing this rank can bind runs
 
 
 def test_a_live_module_comfyui_restores_before_the_forward_reads_as_the_backup():
@@ -639,8 +661,16 @@ def test_a_stale_sol_module_whose_tau_differs_counts_as_a_lora_pin():
     assert not _alone(patcher).checkpoint_only
 
 
-def test_a_header_pin_the_forward_would_not_run_counts_as_a_lora_pin():
-    """The backup ComfyUI restores before the forward pins nothing where the scan saw int8."""
+def test_a_header_pin_the_forward_would_not_run_is_not_the_checkpoints_and_runs_nothing():
+    """The backup ComfyUI restores before the forward pins nothing where the scan saw int8.
+    That module is not the checkpoint's, and it runs no pinned kernel, so the record names
+    none and nothing asks: the forward attends as stock does with that module."""
+    from dgx_monarch import attention_pins_source
+
     patcher = _loaded(int8())
     patcher.object_patches_backup = {PATH: Attention()}
-    assert not _alone(patcher).checkpoint_only
+    assert not attention_pins_source.checkpoint_only(patcher)
+    assert attention_pins.render_summary(_worker(), [patcher]) is None
+    patcher.object_patches_backup = {PATH: sol()}
+    summary = _alone(patcher)
+    assert summary.kernels == {"comfy_kitchen_sol tau=0.7": 1} and not summary.checkpoint_only

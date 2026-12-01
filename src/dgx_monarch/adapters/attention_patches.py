@@ -2,8 +2,9 @@
 
 ComfyUI stores hooks in ``transformer_options["patches"]``. Sequence
 parallelism changes their token scope; CFG parallelism changes their branch
-scope. Flux (including Chroma), Hunyuan, and Wan-Animate 2 share these
-capability checks. Krea2 refuses attention hooks under sequence parallelism
+scope. Flux (including Chroma), Hunyuan, Wan, its variants, Wan-Animate 2,
+Qwen-Image and Anima share these capability checks, each for the hooks its
+stock forward runs. Krea2 refuses attention hooks under sequence parallelism
 regardless of declared capabilities.
 
 ``transformer_options["optimized_attention_override"]`` is a separate,
@@ -101,6 +102,21 @@ def assert_no_foreign_attention_override(transformer_options: dict, family: str)
         "Remove the attention-backend node. Run this workflow on topology 'single' "
         "(mode=local with gpus_per_host=1) when you need that backend.",
     ))
+
+
+def assert_usp_scope(transformer_options: object, family: str,
+                     hook_names: tuple[str, ...] = ()) -> None:
+    """Both checks a sharded forward that threads no ``usp_options`` runs first.
+
+    The foreign override check always, since such a forward drops the key
+    unread; the hook check for ``hook_names``, the hooks ``family``'s stock
+    forward runs on the token rows a rank holds (a hook stock never calls
+    changes nothing there, so it is not refused).
+    """
+    options = transformer_options if isinstance(transformer_options, dict) else {}
+    assert_no_foreign_attention_override(options, family)
+    if hook_names:
+        assert_usp_attention_patches_safe(options, family, hook_names)
 
 
 def assert_cfg_attention_output_patches_safe(

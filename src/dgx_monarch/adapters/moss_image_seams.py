@@ -403,14 +403,16 @@ def refuse_context_attention_bias(bias: Any) -> None:
     raise UnsupportedModelError(CONTEXT_ATTENTION_BIAS_REFUSAL)
 
 
-def carries_context_attention_bias(request: Any) -> bool:
+def carries_context_attention_bias(request: Any, *, cfg_split: bool = False) -> bool:
     """Whether a prompt of the render carries an effective text attention bias (#135).
 
     Reads both prompts where the sampler puts them: the request's own pair,
     or the guider's on SamplerCustom. ``pack_conditioning`` keeps each
     ``[tensor, extras]`` entry and only moves its tensors to the CPU, so the
     driver and every Worker rank read the same entries. A malformed request
-    or entry passes, and so does a bias the predicate cannot read.
+    or entry passes, and so does a bias the predicate cannot read, except where
+    ``cfg_split``: cfg ranks hold one prompt each, so only one group's forward
+    would meet it while the other waited at the cfg gather; there it counts.
     """
     if not isinstance(request, Mapping):
         return False
@@ -427,7 +429,8 @@ def carries_context_attention_bias(request: Any) -> bool:
                 if context_attention_bias_is_effective(extras.get("context_attention_bias")):
                     return True
             except Exception:
-                continue
+                if cfg_split:
+                    return True
     return False
 
 

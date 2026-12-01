@@ -425,7 +425,7 @@ def test_aten_probe_validates_fp16_and_bf16_contracts(monkeypatch):
 @pytest.mark.parametrize(
     "kwargs,match",
     [
-        ({"mask": torch.ones(1, dtype=torch.bool)}, "mask"),
+        ({"mask": torch.zeros(1, dtype=torch.bool)}, "mask"),
         ({"attn_precision": torch.float32}, "precision"),
         ({"skip_reshape": True}, "surface"),
         ({"skip_output_reshape": True}, "surface"),
@@ -438,6 +438,18 @@ def test_comfy_surface_refuses_before_xfuser(monkeypatch, kwargs, match):
     q = torch.zeros(1, 2, 128, dtype=torch.bfloat16)
     with pytest.raises(base.UnsupportedModelError, match=match):
         binding(q, q, q, heads=1, **kwargs)
+    assert state["calls"] == []
+
+
+@pytest.mark.parametrize("mask", [torch.ones(1, dtype=torch.bool), torch.zeros(1)],
+                         ids=["all-true", "all-zero"])
+def test_a_mask_that_hides_nothing_never_reaches_the_surface_refusal(monkeypatch, mask):
+    """The shared kernel drops a mask that changes no logit before the ring's surface check,
+    so the call goes on to the next check (here the CPU tensors' device) and not to "mask"."""
+    binding, state, _ = _make_binding(monkeypatch)
+    q = torch.zeros(1, 2, 128, dtype=torch.bfloat16)
+    with pytest.raises(base.UnsupportedModelError, match="one CUDA device"):
+        binding(q, q, q, heads=1, mask=mask)
     assert state["calls"] == []
 
 

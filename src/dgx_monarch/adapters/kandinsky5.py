@@ -24,6 +24,7 @@ from typing import Any
 
 from ..log import get_logger
 from . import cfg_pad_rows, scale_rows
+from .attention_patches import assert_usp_scope
 from .base import (
     Adapter,
     InjectionContext,
@@ -117,6 +118,7 @@ class Kandinsky5Adapter(Adapter):
             # Shard visual embeddings and frequencies around the visual loop.
             # Text stays replicated, time_embed is per-batch, and gather must
             # precede the `(B, T, H, W, D)` reshape consumed by out_layer.
+            assert_usp_scope(transformer_options, "kandinsky5")
             transformer_options = stock_attention_options(transformer_options)
             patches_replace = transformer_options.get("patches_replace", {})
             context = self.text_embeddings(context)
