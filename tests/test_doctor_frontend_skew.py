@@ -164,3 +164,42 @@ def test_pack_confirmation_requires_the_stock_init_object_info_schema():
     assert _init_schema({"DGXMonarchInit": {**valid["DGXMonarchInit"],
                                             "category": "unrelated"}}) is False
     assert _init_schema({**valid, "SomeCatchAll": {}}) is False
+
+
+@pytest.mark.parametrize("system", [
+    {"required_frontend_version": "1.45.20", "comfy_package_versions": {"comfyui-frontend-package": "1.45.20"}},
+    {"required_frontend_version": "1.45.20", "comfy_package_versions": ["comfyui-frontend-package", None]},
+    {"required_frontend_version": "1.45.20", "argv": 5},
+    {"required_frontend_version": ["1.45.20"], "argv": ["main.py", "--front-end-version", "o/r@1.45.20"]},
+    ["not", "a", "mapping"],
+], ids=["packages-mapping", "package-not-mapping", "argv-number", "required-list", "system-list"])
+def test_a_malformed_system_stats_reply_warns_and_never_raises(system):
+    status, detail = classify_frontend_skew(system)
+    assert status == _WARN
+    assert detail.startswith("could not determine")
+
+
+@pytest.mark.parametrize("reply", [{"system": ["x"]}, {"system": "x"}])
+def test_a_system_field_doctor_cannot_read_is_an_unobserved_row(monkeypatch, reply):
+    # A malformed reply must give a row, not end doctor (and with it a
+    # verified update's doctor step) with a traceback.
+    import io
+    import json
+    import urllib.request
+
+    from dgx_monarch.cli import doctor
+
+    class _Reply(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setattr(doctor, "_find_comfy_ports", lambda: {8188: None})
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        lambda *_a, **_kw: _Reply(json.dumps(reply).encode()))
+    row = doctor._frontend_skew_row()
+    assert (row["status"], row["name"]) == (_WARN, "frontend/backend skew")
+    assert row["detail"].startswith("127.0.0.1:8188: unobserved: /system_stats answered with a "
+                                    "`system` field doctor cannot read")

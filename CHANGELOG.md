@@ -2821,6 +2821,23 @@ sections after them list every change.
   itself; its undo step names the earlier file too. The launcher and Sol
   install blocks now put the plan and the apply in separate blocks, so a
   paste never applies a plan nobody read.
+- `dgxm doctor --repair` refuses a named pipe at the config path at once,
+  where it waited on the pipe until Ctrl-C.
+- Doctor's `sageattention` row fails, with the import error and the rebuild
+  advice, for a Sage build that is installed but cannot import (a build from
+  before a torch update, or one missing a part or a dependency), as
+  TROUBLESHOOTING entry 89 says. It read such a build as "not installed" and
+  OK; only the package itself missing reads that way now, as ComfyUI reads it
+  at launch.
+- Doctor's `sageattention fallbacks` row counts the driver log one line at a
+  time, where it read the whole log into memory first.
+- Doctor's `actor NCCL backend` row reads unobserved (WARN) when torch does
+  not import in doctor's interpreter, and confirms only the actor start
+  setting; it read OK and said local actors import that torch.
+- A `/system_stats` reply of an unexpected shape no longer ends `dgxm doctor`
+  with a traceback (which a verified update read as a failed doctor step):
+  a `system` field doctor cannot read gives an unobserved (WARN) frontend
+  row, and any other field of the wrong type reads as absent.
 
 ### Development
 
