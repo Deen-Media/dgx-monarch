@@ -53,6 +53,11 @@ def error_response(code: str, message: str, status: int) -> web.Response:
     return json_response({"error": {"code": code, "message": message}}, status=status)
 
 
+async def get_only(request: web.Request) -> web.Response:
+    """Refuse HEAD on a route that streams its body: the body must never follow a HEAD's headers."""
+    raise web.HTTPMethodNotAllowed(request.method, ["GET"])
+
+
 def http_error(exc: web.HTTPException) -> web.Response:
     """Give aiohttp's own refusals, such as the request size limit, the JSON error envelope."""
     if exc.status == 413:
@@ -430,7 +435,9 @@ def create_app(store: Store, client: ComfyClient, token: str, *, allowed_hosts: 
     app.router.add_post("/api/v1/assets", upload_asset)
     app.router.add_get("/api/v1/artifacts", history)
     app.router.add_get("/api/v1/artifacts/{id}/thumbnail", thumbnail)
-    app.router.add_get("/api/v1/artifacts/{id}/file", media)
+    # GET only: the relay streams the body after its headers, which a HEAD must never receive.
+    app.router.add_get("/api/v1/artifacts/{id}/file", media, allow_head=False)
+    app.router.add_route("HEAD", "/api/v1/artifacts/{id}/file", get_only)
     app.router.add_put("/api/v1/artifacts/{id}/projects", membership)
     app.router.add_get("/{path:.*}", static_file)
 

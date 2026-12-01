@@ -153,6 +153,53 @@ def test_held_media_streams_never_take_the_connections_studio_reads_the_queue_on
     asyncio.run(scenario())
 
 
+def test_a_failed_media_read_gives_its_slot_back():
+    # More failed reads than there are slots (thumbnails asked while ComfyUI is down, or files the
+    # driver no longer has) must never leave media busy for good; the next good read is served.
+    import socket
+
+    from dgx_monarch.studio import comfy as comfy_module
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    async def view(request):
+        if request.query["filename"] == "gone.mp4":
+            raise web.HTTPNotFound()
+        return web.Response(body=b"x" * 1024, content_type="video/mp4")
+
+    async def scenario():
+        client = ComfyClient(f"http://127.0.0.1:{port}")
+        await client.start()
+        try:
+            for _ in range(comfy_module.MEDIA_STREAMS + 2):
+                with pytest.raises(StudioError) as caught:
+                    await client.media(OUTPUT)
+                assert (caught.value.code, client.media_open) == ("driver_not_running", 0)
+            served = web.Application()
+            served.router.add_get("/view", view)
+            runner = web.AppRunner(served)
+            await runner.setup()
+            await web.TCPSite(runner, "127.0.0.1", port).start()
+            try:
+                for _ in range(comfy_module.MEDIA_STREAMS + 2):
+                    with pytest.raises(StudioError) as caught:
+                        await client.media({**OUTPUT, "filename": "gone.mp4"})
+                    assert (caught.value.code, client.media_open) == ("artifact_unavailable", 0)
+                stream = await client.media(OUTPUT, to_browser=True)
+                try:
+                    assert await stream.content.read() == b"x" * 1024
+                finally:
+                    stream.release()
+                assert client.media_open == 0
+            finally:
+                await runner.cleanup()
+        finally:
+            await client.close()
+    asyncio.run(scenario())
+
+
 def test_a_media_request_that_reaches_no_driver_is_a_studio_error():
     import socket
 

@@ -8250,8 +8250,11 @@ one of these reasons:
 - Uploads and media: `image_limit` (413, "Use a PNG, JPEG or WebP image." or
   "Downscale the image to at most 16 megapixels (4096 x 4096 pixels) and try
   again."), `asset_limit` (413, "The normalized image exceeds the 65 MiB
-  backstop. ...") and `thumbnail_limit` (413, "Source exceeds the 65 MiB
-  thumbnail backstop.").
+  backstop. ..."), `thumbnail_limit` (413, "Source exceeds the 65 MiB
+  thumbnail backstop.") and `media_busy` (503, "Studio is already reading <n>
+  media files from the driver. Close a playing video or wait for one to finish,
+  then try again.") for a file, thumbnail or Send to edit copy past the cap of
+  eight media reads at once.
 - Limits: `request_limit` (413, "Request body exceeds the 4 MiB companion
   limit."), `driver_response_limit` (502, "Driver response from <endpoint>
   exceeds its 4 MiB budget.", or 16 MiB for `/object_info`),
@@ -8312,6 +8315,9 @@ refuses Workers that run from release slots. A driver service must serve the
   driver's output folder before you resubmit.
 - For upload refusals, downscale the image to 16 megapixels or less, or save it
   as PNG, JPEG or WebP.
+- For `media_busy`, close a tab or a player that holds a video open, or wait
+  for one to finish, then open the file again. Studio's own reads of the driver
+  are not affected: media runs on a connection pool of its own.
 - For `record_window_limit`, shorten the record or another record of that kind.
   For `library_limit`, export one project at a time, or move records into
   another project.

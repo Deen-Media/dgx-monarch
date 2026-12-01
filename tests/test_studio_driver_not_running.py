@@ -216,6 +216,63 @@ def test_a_browser_on_a_slow_link_receives_the_whole_file(tmp_path, monkeypatch,
     assert asyncio.run(scenario()) == size
 
 
+async def _companion_for(tmp_path, view, body):
+    """Run ``body(browser, client)`` against a companion whose driver serves ``view`` at /view."""
+    driver = web.Application()
+    driver.router.add_get("/view", view)
+    async with TestServer(driver) as upstream:
+        store = Store(tmp_path / "state")
+        store.create("artifacts", {"id": "clip", "job_id": "j", "filename": "clip.mp4", "subfolder": "",
+                                   "type": "output"})
+        hosts: set[str] = set()
+        client = ComfyClient(str(upstream.make_url("/")).rstrip("/"))
+        app = create_app(store, client, TOKEN, allowed_hosts=hosts, poll=False)
+        try:
+            async with TestClient(TestServer(app)) as browser:
+                hosts.add(str(browser.make_url("/")).split("://", 1)[1].rstrip("/"))
+                return await body(browser, client)
+        finally:
+            store.close()
+
+
+def test_a_browser_that_closes_a_file_part_way_gives_its_slot_back(tmp_path):
+    async def view(request):
+        response = web.StreamResponse()
+        await response.prepare(request)
+        for _ in range(4000):
+            await response.write(b"x" * 65536)
+        await response.write_eof()
+        return response
+
+    async def body(browser, client):
+        response = await browser.get("/api/v1/artifacts/clip/file", headers=HEADERS)
+        assert response.status == 200 and await response.content.read(65536)
+        assert client.media_open == 1
+        response.close()  # the tab closed
+        for _ in range(100):
+            if client.media_open == 0:
+                break
+            await asyncio.sleep(0.05)
+        return client.media_open
+    assert asyncio.run(_companion_for(tmp_path, view, body)) == 0
+
+
+def test_a_head_of_a_file_sends_no_body(tmp_path):
+    # A HEAD answered with the body after its headers would be read as the next response on
+    # the same connection. The route answers GET only.
+    async def view(_request):
+        return web.Response(body=b"x" * 300_000, content_type="video/mp4")
+
+    async def body(browser, client):
+        head = await browser.head("/api/v1/artifacts/clip/file", headers=HEADERS)
+        status = head.status
+        head.release()
+        following = await browser.get("/api/v1/artifacts/clip/file", headers=HEADERS)
+        return status, following.status, len(await following.read()), client.media_open
+    status, following, size, held = asyncio.run(_companion_for(tmp_path, view, body))
+    assert status == 405 and (following, size, held) == (200, 300_000, 0)
+
+
 def test_a_file_past_the_media_cap_answers_busy_at_once(tmp_path, monkeypatch):
     from dgx_monarch.studio import comfy as comfy_module
 

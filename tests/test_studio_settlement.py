@@ -184,6 +184,34 @@ def test_a_queue_row_read_before_the_delete_still_ends_lost(store, row, seen):
     asyncio.run(scenario())
 
 
+def test_a_lost_job_stays_lost_when_its_prompt_shows_again(store):
+    # Lost is settled: a queue row or a history entry that later names the prompt is recorded
+    # beside the job at most, and the job is not rebound, resettled or looked up again.
+    saved(store, "job", "queued", "prompt")
+
+    async def scenario():
+        driver = Driver()
+        driver.queue["queue_pending"] = [[1, "prompt", {}, {}]]
+        jobs = Jobs(store, driver)
+        await jobs.cancel("job", {"confirmed": True, "idempotency_key": "cancel"})
+        await jobs.reconcile()
+        _lost(store.get("jobs", "job"))
+        driver.queue["queue_running"] = [[1, "prompt", {}, {}]]
+        await jobs.reconcile()
+        assert store.get("jobs", "job")["state"] == "lost"
+        driver.queue["queue_running"] = []
+        driver.history = {"prompt": completed("prompt")}
+        await jobs.reconcile()
+        held = store.get("jobs", "job")
+        assert held["state"] == "lost" and held["settlement"]["basis"] == (
+            "queue_deletion_requested_and_absent_from_driver")
+        driver.history = {}
+        driver.lookups.clear()
+        await jobs.reconcile()
+        assert driver.lookups == [] and store.get("jobs", "job")["state"] == "lost"
+    asyncio.run(scenario())
+
+
 def test_a_stored_cancel_request_with_a_request_only_receipt_settles_lost(store):
     # A record an earlier release left in cancel_requested after a queue deletion.
     saved(store, "job", "cancel_requested", "prompt", cancellation_scope="queued_only",
