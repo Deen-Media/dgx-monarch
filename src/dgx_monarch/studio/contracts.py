@@ -70,8 +70,16 @@ def bounded_key(value: Any, name: str = "idempotency_key") -> str:
     return value
 
 
+def finite(value: int | float) -> bool:
+    """Whether a number is finite as a float; an integer too large for one is not, and never raises."""
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def finite_number(value: Any, name: str, low: float, high: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not finite(value):
         raise StudioError("invalid_number", f"{name} must be finite.")
     if not low <= value <= high:
         raise StudioError("invalid_number", f"{name} must be between {low} and {high}.")
