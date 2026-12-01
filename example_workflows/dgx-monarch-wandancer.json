@@ -1,8 +1,8 @@
 {
  "id": "wandancer-music-to-dance,-global-to-local",
  "revision": 0,
- "last_node_id": 27,
- "last_link_id": 44,
+ "last_node_id": 28,
+ "last_link_id": 46,
  "nodes": [
   {
    "id": 1,
@@ -94,7 +94,7 @@
     "Node name for S&R": "Note"
    },
    "widgets_values": [
-    "WanDancer music to dance at 480x832, 149 frames a segment: the global checkpoint plans the whole track at a low frame rate, that plan is cut to one image per latent frame to make the keyframes, and the local checkpoint refines the first five seconds at 30 fps, 25 steps then 24 steps, both at cfg 5.0. Point Load Image at one reference dancer and Load Audio at a music track of about 25 seconds, the length the official graph trims to. The graph keeps the official demo names, blue_dancer.png and wan_dancer_reference_audio.mp3, but the files under them are the pack's own, a drawn figure and a synthetic 25-second loop, which show the graph runs, not what the model can do. Both stages need the reference image: without start_image and CLIP vision every topology returns non-finite latents, which stock ComfyUI writes out as black frames. Track length sets the rest: the global pass reads its frame rate as 149 frames over the track, so a track near five seconds lands on 30 fps and runs the local head on the global checkpoint, while a very long track leaves almost no keyframes in each segment. num_segments counts five-second steps of finished video, so raise it only as far as your track reaches. Only the global expert takes a Model Sampling SD3 node, because the official graph patches no model sampling onto the local checkpoint; adding a second one changes the local stage's math. Reference Latent typed-refuses on this family. FSDP admits the FP8 files as stored bytes, with no measured fidelity here. The official Skip Layer Guidance patch cannot be wired here because a mesh model is not a stock MODEL. For the official fast path, put lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors in models/loras, add a Load LoRA (DGX Monarch) after each Load Diffusion Model (DGX Monarch) at strength 3.0 global and 1.03 local, and drop both stages to 6 steps at cfg 1.0; nothing here has run that route. VAE Decode returns an image batch; Save Image writes numbered frames. For a video file, use the stock Create Video and Save Video nodes. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects wan2.2_dancer_14b_global_fp8_scaled.safetensors and wan2.2_dancer_14b_local_fp8_scaled.safetensors in models/diffusion_models, umt5_xxl_fp8_e4m3fn_scaled.safetensors in models/text_encoders, clip_vision_h.safetensors in models/clip_vision, and wan_2.1_vae.safetensors in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it. The pack places a demo file drawn from code under each name this graph loads that ComfyUI's input folder lacks; one you delete comes back at the next start unless DGXM_DEMO_INPUTS=off is set. Load your own for real work."
+    "WanDancer music to dance at 480x832, 149 frames a segment: the global checkpoint plans the whole track at a low frame rate, that plan is cut to one image per latent frame to make the keyframes, and the local checkpoint refines the first five seconds at 30 fps, 25 steps then 24 steps, both at cfg 5.0. Point Load Image at one reference dancer and Load Audio at a music track of about 25 seconds, the length the official graph trims to. The graph keeps the official demo names, blue_dancer.png and wan_dancer_reference_audio.mp3, but the files under them are the pack's own, a drawn figure and a synthetic 25-second loop, which show the graph runs, not what the model can do. Both stages need the reference image: without start_image and CLIP vision every topology returns non-finite latents, which stock ComfyUI writes out as black frames. Track length sets the rest: the global pass reads its frame rate as 149 frames over the track, so a track near five seconds lands on 30 fps and runs the local head on the global checkpoint, while a very long track leaves almost no keyframes in each segment. num_segments counts five-second steps of finished video, so raise it only as far as your track reaches. The global prompt reaches its CLIP Text Encode through Concatenate Text, which appends the frame-rate phrase the global WanDancer Encode Audio writes, after a space, as the official graph does: type the global prompt in Concatenate Text's first box and the local one in its own CLIP Text Encode. Only the global expert takes a Model Sampling SD3 node, because the official graph patches no model sampling onto the local checkpoint; adding a second one changes the local stage's math. Reference Latent typed-refuses on this family. FSDP admits the FP8 files as stored bytes, with no measured fidelity here. The official Skip Layer Guidance patch cannot be wired here because a mesh model is not a stock MODEL. For the official fast path, put lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors in models/loras, add a Load LoRA (DGX Monarch) after each Load Diffusion Model (DGX Monarch) at strength 3.0 global and 1.03 local, and drop both stages to 6 steps at cfg 1.0; nothing here has run that route. VAE Decode returns an image batch; Save Image writes numbered frames. For a video file, use the stock Create Video and Save Video nodes. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects wan2.2_dancer_14b_global_fp8_scaled.safetensors and wan2.2_dancer_14b_local_fp8_scaled.safetensors in models/diffusion_models, umt5_xxl_fp8_e4m3fn_scaled.safetensors in models/text_encoders, clip_vision_h.safetensors in models/clip_vision, and wan_2.1_vae.safetensors in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it. The pack places a demo file drawn from code under each name this graph loads that ComfyUI's input folder lacks; one you delete comes back at the next start unless DGXM_DEMO_INPUTS=off is set. Load your own for real work."
    ],
    "title": "DGX Monarch | WanDancer music to dance, global to local"
   },
@@ -168,7 +168,7 @@
      "type": "DGXM_MODEL",
      "slot_index": 0,
      "links": [
-      17
+      18
      ]
     }
    ],
@@ -209,7 +209,7 @@
      "type": "DGXM_MODEL",
      "slot_index": 0,
      "links": [
-      38
+      39
      ]
     }
    ],
@@ -247,8 +247,8 @@
      "slot_index": 0,
      "links": [
       4,
-      5,
-      6
+      6,
+      7
      ]
     }
    ],
@@ -270,7 +270,7 @@
    ],
    "size": [
     315,
-    110
+    118
    ],
    "flags": {},
    "order": 6,
@@ -280,6 +280,14 @@
      "name": "clip",
      "type": "CLIP",
      "link": 4
+    },
+    {
+     "name": "text",
+     "type": "STRING",
+     "widget": {
+      "name": "text"
+     },
+     "link": 5
     }
    ],
    "outputs": [
@@ -288,7 +296,7 @@
      "type": "CONDITIONING",
      "slot_index": 0,
      "links": [
-      10
+      11
      ]
     }
    ],
@@ -296,7 +304,7 @@
     "Node name for S&R": "CLIPTextEncode"
    },
    "widgets_values": [
-    "\u4e00\u4e2a\u4eba\u6b63\u5728\u8df3\u821e\uff0c\u821e\u8e48\u79cd\u7c7b\u662f\u62c9\u4e01\u821e"
+    ""
    ]
   },
   {
@@ -317,7 +325,7 @@
     {
      "name": "clip",
      "type": "CLIP",
-     "link": 5
+     "link": 6
     }
    ],
    "outputs": [
@@ -326,7 +334,7 @@
      "type": "CONDITIONING",
      "slot_index": 0,
      "links": [
-      30
+      31
      ]
     }
    ],
@@ -355,7 +363,7 @@
     {
      "name": "clip",
      "type": "CLIP",
-     "link": 6
+     "link": 7
     }
    ],
    "outputs": [
@@ -364,8 +372,8 @@
      "type": "CONDITIONING",
      "slot_index": 0,
      "links": [
-      11,
-      31
+      12,
+      32
      ]
     }
    ],
@@ -397,10 +405,10 @@
      "type": "VAE",
      "slot_index": 0,
      "links": [
-      12,
-      23,
-      32,
-      43
+      13,
+      24,
+      33,
+      44
      ]
     }
    ],
@@ -432,8 +440,8 @@
      "type": "CLIP_VISION",
      "slot_index": 0,
      "links": [
-      7,
-      28
+      8,
+      29
      ]
     }
    ],
@@ -465,8 +473,8 @@
      "type": "IMAGE",
      "slot_index": 0,
      "links": [
-      8,
-      15
+      9,
+      16
      ]
     },
     {
@@ -505,8 +513,8 @@
      "type": "AUDIO",
      "slot_index": 0,
      "links": [
-      9,
-      25
+      10,
+      26
      ]
     }
    ],
@@ -537,12 +545,12 @@
     {
      "name": "clip_vision",
      "type": "CLIP_VISION",
-     "link": 7
+     "link": 8
     },
     {
      "name": "image",
      "type": "IMAGE",
-     "link": 8
+     "link": 9
     }
    ],
    "outputs": [
@@ -551,9 +559,9 @@
      "type": "CLIP_VISION_OUTPUT",
      "slot_index": 0,
      "links": [
-      13,
       14,
-      34
+      15,
+      35
      ]
     }
    ],
@@ -582,7 +590,7 @@
     {
      "name": "audio",
      "type": "AUDIO",
-     "link": 9
+     "link": 10
     }
    ],
    "outputs": [
@@ -591,14 +599,16 @@
      "type": "AUDIO_ENCODER_OUTPUT",
      "slot_index": 0,
      "links": [
-      16
+      17
      ]
     },
     {
      "name": "fps_string",
      "type": "STRING",
      "slot_index": 1,
-     "links": []
+     "links": [
+      46
+     ]
     }
    ],
    "properties": {
@@ -627,32 +637,32 @@
     {
      "name": "positive",
      "type": "CONDITIONING",
-     "link": 10
+     "link": 11
     },
     {
      "name": "negative",
      "type": "CONDITIONING",
-     "link": 11
+     "link": 12
     },
     {
      "name": "vae",
      "type": "VAE",
-     "link": 12
+     "link": 13
     },
     {
      "name": "clip_vision_output",
      "type": "CLIP_VISION_OUTPUT",
-     "link": 13
+     "link": 14
     },
     {
      "name": "clip_vision_output_ref",
      "type": "CLIP_VISION_OUTPUT",
-     "link": 14
+     "link": 15
     },
     {
      "name": "start_image",
      "type": "IMAGE",
-     "link": 15
+     "link": 16
     },
     {
      "name": "mask",
@@ -662,7 +672,7 @@
     {
      "name": "audio_encoder_output",
      "type": "AUDIO_ENCODER_OUTPUT",
-     "link": 16
+     "link": 17
     }
    ],
    "outputs": [
@@ -671,7 +681,7 @@
      "type": "CONDITIONING",
      "slot_index": 0,
      "links": [
-      18
+      19
      ]
     },
     {
@@ -679,7 +689,7 @@
      "type": "CONDITIONING",
      "slot_index": 1,
      "links": [
-      19
+      20
      ]
     },
     {
@@ -687,7 +697,7 @@
      "type": "LATENT",
      "slot_index": 2,
      "links": [
-      20
+      21
      ]
     }
    ],
@@ -718,22 +728,22 @@
     {
      "name": "model",
      "type": "DGXM_MODEL",
-     "link": 17
+     "link": 18
     },
     {
      "name": "positive",
      "type": "CONDITIONING",
-     "link": 18
+     "link": 19
     },
     {
      "name": "negative",
      "type": "CONDITIONING",
-     "link": 19
+     "link": 20
     },
     {
      "name": "latent_image",
      "type": "LATENT",
-     "link": 20
+     "link": 21
     }
    ],
    "outputs": [
@@ -742,7 +752,7 @@
      "type": "LATENT",
      "slot_index": 0,
      "links": [
-      21
+      22
      ]
     }
    ],
@@ -786,7 +796,7 @@
     {
      "name": "samples",
      "type": "LATENT",
-     "link": 21
+     "link": 22
     }
    ],
    "outputs": [
@@ -795,7 +805,7 @@
      "type": "LATENT",
      "slot_index": 0,
      "links": [
-      22
+      23
      ]
     }
    ],
@@ -825,12 +835,12 @@
     {
      "name": "samples",
      "type": "LATENT",
-     "link": 22
+     "link": 23
     },
     {
      "name": "vae",
      "type": "VAE",
-     "link": 23
+     "link": 24
     }
    ],
    "outputs": [
@@ -839,7 +849,7 @@
      "type": "IMAGE",
      "slot_index": 0,
      "links": [
-      24
+      25
      ]
     }
    ],
@@ -866,12 +876,12 @@
     {
      "name": "images",
      "type": "IMAGE",
-     "link": 24
+     "link": 25
     },
     {
      "name": "audio",
      "type": "AUDIO",
-     "link": 25
+     "link": 26
     }
    ],
    "outputs": [
@@ -880,8 +890,8 @@
      "type": "IMAGE",
      "slot_index": 0,
      "links": [
-      27,
-      35
+      28,
+      36
      ]
     },
     {
@@ -889,7 +899,7 @@
      "type": "MASK",
      "slot_index": 1,
      "links": [
-      36
+      37
      ]
     },
     {
@@ -897,7 +907,7 @@
      "type": "AUDIO",
      "slot_index": 2,
      "links": [
-      26
+      27
      ]
     }
    ],
@@ -927,7 +937,7 @@
     {
      "name": "audio",
      "type": "AUDIO",
-     "link": 26
+     "link": 27
     }
    ],
    "outputs": [
@@ -936,7 +946,7 @@
      "type": "AUDIO_ENCODER_OUTPUT",
      "slot_index": 0,
      "links": [
-      37
+      38
      ]
     },
     {
@@ -972,7 +982,7 @@
     {
      "name": "image",
      "type": "IMAGE",
-     "link": 27
+     "link": 28
     }
    ],
    "outputs": [
@@ -981,7 +991,7 @@
      "type": "IMAGE",
      "slot_index": 0,
      "links": [
-      29
+      30
      ]
     }
    ],
@@ -1011,12 +1021,12 @@
     {
      "name": "clip_vision",
      "type": "CLIP_VISION",
-     "link": 28
+     "link": 29
     },
     {
      "name": "image",
      "type": "IMAGE",
-     "link": 29
+     "link": 30
     }
    ],
    "outputs": [
@@ -1025,7 +1035,7 @@
      "type": "CLIP_VISION_OUTPUT",
      "slot_index": 0,
      "links": [
-      33
+      34
      ]
     }
    ],
@@ -1054,42 +1064,42 @@
     {
      "name": "positive",
      "type": "CONDITIONING",
-     "link": 30
+     "link": 31
     },
     {
      "name": "negative",
      "type": "CONDITIONING",
-     "link": 31
+     "link": 32
     },
     {
      "name": "vae",
      "type": "VAE",
-     "link": 32
+     "link": 33
     },
     {
      "name": "clip_vision_output",
      "type": "CLIP_VISION_OUTPUT",
-     "link": 33
+     "link": 34
     },
     {
      "name": "clip_vision_output_ref",
      "type": "CLIP_VISION_OUTPUT",
-     "link": 34
+     "link": 35
     },
     {
      "name": "start_image",
      "type": "IMAGE",
-     "link": 35
+     "link": 36
     },
     {
      "name": "mask",
      "type": "MASK",
-     "link": 36
+     "link": 37
     },
     {
      "name": "audio_encoder_output",
      "type": "AUDIO_ENCODER_OUTPUT",
-     "link": 37
+     "link": 38
     }
    ],
    "outputs": [
@@ -1098,7 +1108,7 @@
      "type": "CONDITIONING",
      "slot_index": 0,
      "links": [
-      39
+      40
      ]
     },
     {
@@ -1106,7 +1116,7 @@
      "type": "CONDITIONING",
      "slot_index": 1,
      "links": [
-      40
+      41
      ]
     },
     {
@@ -1114,7 +1124,7 @@
      "type": "LATENT",
      "slot_index": 2,
      "links": [
-      41
+      42
      ]
     }
    ],
@@ -1145,22 +1155,22 @@
     {
      "name": "model",
      "type": "DGXM_MODEL",
-     "link": 38
+     "link": 39
     },
     {
      "name": "positive",
      "type": "CONDITIONING",
-     "link": 39
+     "link": 40
     },
     {
      "name": "negative",
      "type": "CONDITIONING",
-     "link": 40
+     "link": 41
     },
     {
      "name": "latent_image",
      "type": "LATENT",
-     "link": 41
+     "link": 42
     }
    ],
    "outputs": [
@@ -1169,7 +1179,7 @@
      "type": "LATENT",
      "slot_index": 0,
      "links": [
-      42
+      43
      ]
     }
    ],
@@ -1213,12 +1223,12 @@
     {
      "name": "samples",
      "type": "LATENT",
-     "link": 42
+     "link": 43
     },
     {
      "name": "vae",
      "type": "VAE",
-     "link": 43
+     "link": 44
     }
    ],
    "outputs": [
@@ -1227,7 +1237,7 @@
      "type": "IMAGE",
      "slot_index": 0,
      "links": [
-      44
+      45
      ]
     }
    ],
@@ -1254,7 +1264,7 @@
     {
      "name": "images",
      "type": "IMAGE",
-     "link": 44
+     "link": 45
     }
    ],
    "outputs": [
@@ -1270,6 +1280,49 @@
    },
    "widgets_values": [
     "dgx_monarch_wandancer"
+   ]
+  },
+  {
+   "id": 28,
+   "type": "StringConcatenate",
+   "pos": [
+    958,
+    2084
+   ],
+   "size": [
+    315,
+    210
+   ],
+   "flags": {},
+   "order": 27,
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "string_b",
+     "type": "STRING",
+     "widget": {
+      "name": "string_b"
+     },
+     "link": 46
+    }
+   ],
+   "outputs": [
+    {
+     "name": "STRING",
+     "type": "STRING",
+     "slot_index": 0,
+     "links": [
+      5
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "StringConcatenate"
+   },
+   "widgets_values": [
+    "\u4e00\u4e2a\u4eba\u6b63\u5728\u8df3\u821e\uff0c\u821e\u8e48\u79cd\u7c7b\u662f\u62c9\u4e01\u821e",
+    "",
+    " "
    ]
   }
  ],
@@ -1308,6 +1361,14 @@
   ],
   [
    5,
+   28,
+   0,
+   7,
+   1,
+   "STRING"
+  ],
+  [
+   6,
    6,
    0,
    8,
@@ -1315,7 +1376,7 @@
    "CLIP"
   ],
   [
-   6,
+   7,
    6,
    0,
    9,
@@ -1323,7 +1384,7 @@
    "CLIP"
   ],
   [
-   7,
+   8,
    11,
    0,
    14,
@@ -1331,7 +1392,7 @@
    "CLIP_VISION"
   ],
   [
-   8,
+   9,
    12,
    0,
    14,
@@ -1339,7 +1400,7 @@
    "IMAGE"
   ],
   [
-   9,
+   10,
    13,
    0,
    15,
@@ -1347,7 +1408,7 @@
    "AUDIO"
   ],
   [
-   10,
+   11,
    7,
    0,
    16,
@@ -1355,7 +1416,7 @@
    "CONDITIONING"
   ],
   [
-   11,
+   12,
    9,
    0,
    16,
@@ -1363,7 +1424,7 @@
    "CONDITIONING"
   ],
   [
-   12,
+   13,
    10,
    0,
    16,
@@ -1371,7 +1432,7 @@
    "VAE"
   ],
   [
-   13,
+   14,
    14,
    0,
    16,
@@ -1379,7 +1440,7 @@
    "CLIP_VISION_OUTPUT"
   ],
   [
-   14,
+   15,
    14,
    0,
    16,
@@ -1387,7 +1448,7 @@
    "CLIP_VISION_OUTPUT"
   ],
   [
-   15,
+   16,
    12,
    0,
    16,
@@ -1395,7 +1456,7 @@
    "IMAGE"
   ],
   [
-   16,
+   17,
    15,
    0,
    16,
@@ -1403,7 +1464,7 @@
    "AUDIO_ENCODER_OUTPUT"
   ],
   [
-   17,
+   18,
    4,
    0,
    17,
@@ -1411,7 +1472,7 @@
    "DGXM_MODEL"
   ],
   [
-   18,
+   19,
    16,
    0,
    17,
@@ -1419,7 +1480,7 @@
    "CONDITIONING"
   ],
   [
-   19,
+   20,
    16,
    1,
    17,
@@ -1427,7 +1488,7 @@
    "CONDITIONING"
   ],
   [
-   20,
+   21,
    16,
    2,
    17,
@@ -1435,7 +1496,7 @@
    "LATENT"
   ],
   [
-   21,
+   22,
    17,
    0,
    18,
@@ -1443,7 +1504,7 @@
    "LATENT"
   ],
   [
-   22,
+   23,
    18,
    0,
    19,
@@ -1451,7 +1512,7 @@
    "LATENT"
   ],
   [
-   23,
+   24,
    10,
    0,
    19,
@@ -1459,7 +1520,7 @@
    "VAE"
   ],
   [
-   24,
+   25,
    19,
    0,
    20,
@@ -1467,7 +1528,7 @@
    "IMAGE"
   ],
   [
-   25,
+   26,
    13,
    0,
    20,
@@ -1475,7 +1536,7 @@
    "AUDIO"
   ],
   [
-   26,
+   27,
    20,
    2,
    21,
@@ -1483,7 +1544,7 @@
    "AUDIO"
   ],
   [
-   27,
+   28,
    20,
    0,
    22,
@@ -1491,7 +1552,7 @@
    "IMAGE"
   ],
   [
-   28,
+   29,
    11,
    0,
    23,
@@ -1499,7 +1560,7 @@
    "CLIP_VISION"
   ],
   [
-   29,
+   30,
    22,
    0,
    23,
@@ -1507,7 +1568,7 @@
    "IMAGE"
   ],
   [
-   30,
+   31,
    8,
    0,
    24,
@@ -1515,7 +1576,7 @@
    "CONDITIONING"
   ],
   [
-   31,
+   32,
    9,
    0,
    24,
@@ -1523,7 +1584,7 @@
    "CONDITIONING"
   ],
   [
-   32,
+   33,
    10,
    0,
    24,
@@ -1531,7 +1592,7 @@
    "VAE"
   ],
   [
-   33,
+   34,
    23,
    0,
    24,
@@ -1539,7 +1600,7 @@
    "CLIP_VISION_OUTPUT"
   ],
   [
-   34,
+   35,
    14,
    0,
    24,
@@ -1547,7 +1608,7 @@
    "CLIP_VISION_OUTPUT"
   ],
   [
-   35,
+   36,
    20,
    0,
    24,
@@ -1555,7 +1616,7 @@
    "IMAGE"
   ],
   [
-   36,
+   37,
    20,
    1,
    24,
@@ -1563,7 +1624,7 @@
    "MASK"
   ],
   [
-   37,
+   38,
    21,
    0,
    24,
@@ -1571,7 +1632,7 @@
    "AUDIO_ENCODER_OUTPUT"
   ],
   [
-   38,
+   39,
    5,
    0,
    25,
@@ -1579,7 +1640,7 @@
    "DGXM_MODEL"
   ],
   [
-   39,
+   40,
    24,
    0,
    25,
@@ -1587,7 +1648,7 @@
    "CONDITIONING"
   ],
   [
-   40,
+   41,
    24,
    1,
    25,
@@ -1595,7 +1656,7 @@
    "CONDITIONING"
   ],
   [
-   41,
+   42,
    24,
    2,
    25,
@@ -1603,7 +1664,7 @@
    "LATENT"
   ],
   [
-   42,
+   43,
    25,
    0,
    26,
@@ -1611,7 +1672,7 @@
    "LATENT"
   ],
   [
-   43,
+   44,
    10,
    0,
    26,
@@ -1619,12 +1680,20 @@
    "VAE"
   ],
   [
-   44,
+   45,
    26,
    0,
    27,
    0,
    "IMAGE"
+  ],
+  [
+   46,
+   15,
+   1,
+   28,
+   0,
+   "STRING"
   ]
  ],
  "groups": [],
@@ -1633,8 +1702,8 @@
   "linearData": {
    "inputs": [
     [
-     7,
-     "text"
+     28,
+     "string_a"
     ],
     [
      8,

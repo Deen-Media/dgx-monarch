@@ -133,11 +133,11 @@
    },
    "widgets_values": [
     "wan21_1.3b_flow_rvs_bf16.safetensors",
-    "default"
+    "bf16"
    ],
    "dgxm_widgets": {
     "unet_name": "wan21_1.3b_flow_rvs_bf16.safetensors",
-    "weight_dtype": "default"
+    "weight_dtype": "bf16"
    }
   },
   {
@@ -210,7 +210,7 @@
     "Node name for S&R": "CLIPTextEncode"
    },
    "widgets_values": [
-    "the person in the red jacket walking toward the camera"
+    "the red box sliding across the frame"
    ]
   },
   {

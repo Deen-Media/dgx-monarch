@@ -181,6 +181,17 @@ def test_every_shipped_graph_the_driver_reads_as_nothing_to_compare_says_so():
     assert stale == []
 
 
+def test_the_krea2_note_ties_only_the_latent_check_to_no_vae():
+    # Two identical latents decode alike through any one VAE, so a cross-rank
+    # latent check holds whatever VAE is loaded; the published NRMS figures
+    # compare decoded pixels (benchmark/sweep/compare.py), so they hold for the
+    # VAE they decoded with.
+    note = " ".join(_note(_doc(ROOT / "example_workflows" / "dgx-monarch-krea2-t2i.json")).split())
+    assert "no cross-rank or NRMS result depends on which VAE" not in note
+    assert "the cross-rank latent check does not depend on which VAE is used" in note
+    assert "NRMS figures compare decoded pixels" in note
+
+
 def test_every_testing_only_spec_carries_its_flag_and_no_shipped_spec_does():
     """build() keeps the demo-input sentence out of a graph the browser hides by this flag.
 

@@ -5678,6 +5678,50 @@
   "name": "StringCompare",
   "python_module": "comfy_extras.nodes_string"
  },
+ "StringConcatenate": {
+  "input": {
+   "required": {
+    "string_a": [
+     "STRING",
+     {
+      "multiline": true
+     }
+    ],
+    "string_b": [
+     "STRING",
+     {
+      "multiline": true
+     }
+    ],
+    "delimiter": [
+     "STRING",
+     {
+      "default": "",
+      "multiline": false
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "string_a",
+    "string_b",
+    "delimiter"
+   ]
+  },
+  "output": [
+   "STRING"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "STRING"
+  ],
+  "output_node": false,
+  "name": "StringConcatenate",
+  "python_module": "comfy_extras.nodes_string"
+ },
  "StringReplace": {
   "input": {
    "required": {

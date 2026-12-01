@@ -820,8 +820,10 @@ sections after them list every change.
   labels the family's cfg2 and dp2 cells from the driver's own preflight.
   [MODELS](docs/MODELS.md#model-minimax-h3-image) lists the eight published
   files with their sizes and names the licence MiniMax publishes them under.
-  The two templates as shipped, under `auto`, have no hardware render yet;
-  the family's identity record is in the bullet above
+  Release test v5 rendered both templates on the pair at one step on
+  2026-11-14, and a proof run that day rendered the edit under `auto`;
+  neither has a full 6-step render under `auto` on record, and the family's
+  identity record is in the bullet above
   ([VALIDATION](docs/VALIDATION.md#minimax-h3-image)).
 - A graph whose prompt expander is on with an empty task prompt, or with one
   that lacks the marker Replace Text fills, refuses class P at the UNET
@@ -879,6 +881,26 @@ sections after them list every change.
   frontend draws it, with room for the picture a loader shows on opening and
   a save node shows after a render, and each row and column of the graph
   starts past the largest node before it.
+- The stand-in masks the pack places for the Wan SCAIL-2 template now follow
+  the Replacement Mode the template runs: the driving mask draws the figure
+  on white and the reference mask on black, each in blue, the first color
+  Create SCAIL-2 Colored Mask gives a character. Both were a white figure on
+  black, which ComfyUI's SCAIL-2 node reads as the white identity on the
+  wrong ground. The template's note now says which colors the masks take.
+  An older copy of either file in ComfyUI's input folder stays as it is:
+  delete it and the pack places the new one at the next start.
+- The Wan FlowRVS template now runs its checkpoint in bf16, the precision
+  every tensor in the file holds, where ComfyUI's default picked fp16; its
+  note had asked you to set the loader by hand. Its default prompt now names
+  the red box its stand-in clip draws, in place of a person the clip does
+  not hold. The bf16 graph has no hardware run yet
+  ([MODELS](docs/MODELS.md#model-wan-flowrvs)).
+- The WanDancer template's global prompt now carries the frame-rate phrase
+  WanDancer Encode Audio writes from the track, joined after a space with
+  Concatenate Text, as ComfyUI's own WanDancer graph does; it was missing,
+  so the global stage encoded another text than the vendor's recipe. Type
+  the global prompt in Concatenate Text's first box. This graph has no
+  hardware run yet ([MODELS](docs/MODELS.md#model-wandancer)).
 - Studio is a supported interface from this release, beside the CLI, the TUI
   and the ComfyUI panel. Its docs and the capability contract in Settings no
   longer call it a draft. The

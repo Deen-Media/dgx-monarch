@@ -675,6 +675,10 @@ Reading the table:
 - **LTX gains less.** The LTX graphs run 1.13x to 1.42x.
 - **Two PASS rows gain little.** SCAIL2's testing graph runs 1.27x, and
   FlowRVS's one-step synthetic graph takes 4.0 s either way.
+- **FlowRVS graph changed, 2026-12-01.** Its template and testing graph now
+  load the checkpoint with `weight_dtype` bf16, where this row's graph left
+  the default, under which ComfyUI runs this family in fp16. The row is of
+  the earlier graph, as is the FlowRVS row of the four-Spark results below.
 - **Missing rows.** The one-GPU references for Kandinsky5 Video Pro and SCAIL
   Preview refused class C on the capped head, and WanDancer's testing graph
   refused its pair warm leg for capacity, so none of the three has a speedup.

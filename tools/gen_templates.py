@@ -128,6 +128,9 @@ STOCK = {
     # dynamic prompt pass.
     "StringTrim": ["string", "mode"],
     "StringCompare": ["string_a", "string_b", "mode", "case_sensitive"],
+    # Concatenate Text: the WanDancer graph joins its global prompt and the
+    # frame-rate phrase this way, as ComfyUI's own WanDancer graph does.
+    "StringConcatenate": ["string_a", "string_b", "delimiter"],
     # Extract Text and Replace Text (Regex), the caption read. Their three
     # flag widgets and group_index are advanced and still hold their slots.
     "RegexExtract": ["string", "regex_pattern", "mode", "case_insensitive", "multiline",
@@ -272,6 +275,7 @@ STOCK_OUTPUTS = {
     "StringReplace": [("STRING", "STRING")],
     "StringTrim": [("STRING", "STRING")],
     "StringCompare": [("BOOLEAN", "BOOLEAN")],
+    "StringConcatenate": [("STRING", "STRING")],
     "RegexExtract": [("STRING", "STRING")],
     "RegexReplace": [("STRING", "STRING")],
     "PH3ImageConditioning": [("positive", "CONDITIONING"), ("LATENT", "LATENT")],
@@ -744,6 +748,7 @@ STOCK_MULTILINE = {
     "RegexExtract": {"string", "regex_pattern"},
     "RegexReplace": {"string", "regex_pattern", "replace"},
     "StringCompare": {"string_a", "string_b"},
+    "StringConcatenate": {"string_a", "string_b"},
     "StringReplace": {"string", "find", "replace"},
     "StringTrim": {"string"},
     "TextEncodeMageFlowEdit": {"prompt", "negative_prompt"},
@@ -1251,8 +1256,10 @@ TEMPLATES = {
              "qwen_image_vae.safetensors in models/vae, the VAE the official Krea 2 "
              "graphs name. The gate fixture tests/fixtures/workflows/krea2_uly2_api.json "
              "names wan_2.1_vae.safetensors because it records what one gate run "
-             "loaded. VAE decode runs after the ranks' results are gathered, so no "
-             "cross-rank or NRMS result depends on which VAE is used."},
+             "loaded. VAE decode runs after the ranks' results are gathered, so "
+             "the cross-rank latent check does not depend on which VAE is used. "
+             "The published NRMS figures compare decoded pixels, so each holds for "
+             "the VAE it decoded with."},
             {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
              "widgets": {"unet_name": "krea2_turbo_fp8_scaled.safetensors"},
              "wire": {"mesh": ("init", 0)}},
@@ -2166,21 +2173,24 @@ TEMPLATES = {
              "wan21_1.3b_flow_rvs_bf16.safetensors in models/diffusion_models, "
              "umt5_xxl_fp8_e4m3fn_scaled.safetensors in models/text_encoders, and "
              "wan21_flow_rvs_mask_vae_bf16.safetensors in models/vae. Every tensor "
-             "in that checkpoint is bf16, so set the loader's weight_dtype to bf16 "
-             "to keep that precision instead of the default's choice. Tests cover "
-             "BF16 synthetic-clip auto/Ulysses: cold and warm renders "
+             "in that checkpoint is bf16, so the loader's weight_dtype is set to "
+             "bf16, where ComfyUI's default would run it in fp16. Tests of this "
+             "graph before 2026-12-01, when its loader still held the default, "
+             "cover BF16 synthetic-clip auto/Ulysses: cold and warm renders "
              "completed, and the decoded 17-frame one-step probe matched its local "
-             "reference exactly. Real-media segmentation quality, other recipes and "
-             "FSDP have no passing reference comparison. " + DERIVED},
+             "reference exactly. The graph as it now ships, real-media segmentation "
+             "quality, other recipes and FSDP have no passing reference comparison. "
+             + DERIVED},
             {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
-             "widgets": {"unet_name": "wan21_1.3b_flow_rvs_bf16.safetensors"},
+             "widgets": {"unet_name": "wan21_1.3b_flow_rvs_bf16.safetensors",
+                         "weight_dtype": "bf16"},
              "wire": {"mesh": ("init", 0)}},
             {"key": "clip", "type": "CLIPLoader", "pos": (0, 2),
              "widgets": {"clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
                          "type": "wan"}},
+            # Names the one object the placed stand-in clip draws.
             {"key": "pos", "type": "CLIPTextEncode", "pos": (1, 2),
-             "widgets": {"text": "the person in the red jacket walking toward the "
-                                 "camera"},
+             "widgets": {"text": "the red box sliding across the frame"},
              "wire": {"clip": ("clip", 0)}},
             # cfg 1.0 evaluates one branch, so a typed negative would never be
             # read. The official graph zeroes the positive instead.
@@ -2482,7 +2492,10 @@ TEMPLATES = {
              "which wants a white background on the driving mask and a black "
              "background on the reference mask; Animation Mode (replacement_mode "
              "false) wants the reverse, and without a correct mask Animation behaves "
-             "like Replacement. To have the masks drawn for you, add the stock SAM3 "
+             "like Replacement. In both masks a character takes the same color, from "
+             "the palette Create SCAIL-2 Colored Mask paints with, blue for the first, "
+             "as the placed stand-ins draw it; white and black are grounds, not "
+             "character colors. To have the masks drawn for you, add the stock SAM3 "
              "nodes: Load Checkpoint on sam3.1_multiplex_fp16.safetensors, a CLIP Text "
              "Encode naming the tracking target (the official graph writes `human`, "
              "which is a tracking target, not the render prompt), one SAM3 Video "
@@ -2627,7 +2640,12 @@ TEMPLATES = {
              "lands on 30 fps and runs the local head on the global checkpoint, "
              "while a very long track leaves almost no keyframes in each segment. "
              "num_segments counts five-second steps of finished video, so raise it "
-             "only as far as your track reaches. Only the global expert takes a "
+             "only as far as your track reaches. The global prompt reaches its CLIP "
+             "Text Encode through Concatenate Text, which appends the frame-rate "
+             "phrase the global WanDancer Encode Audio writes, after a space, as the "
+             "official graph does: type the global prompt in Concatenate Text's "
+             "first box and the local one in its own CLIP Text Encode. Only the "
+             "global expert takes a "
              "Model Sampling SD3 node, because the official graph patches no model "
              "sampling onto the local checkpoint; adding a second one changes the "
              "local stage's math. Reference Latent typed-refuses on this family. FSDP "
@@ -2660,17 +2678,13 @@ TEMPLATES = {
             {"key": "clip", "type": "CLIPLoader", "pos": (0, 2),
              "widgets": {"clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
                          "type": "wan"}},
-            # The vendor ships its dance-genre prompts in Chinese, one file per
-            # genre, and the official template's strings are Chinese too.
+            # The global prompt reaches this encode through a link into its text
+            # widget, from gtext below.
             {"key": "posg", "type": "CLIPTextEncode", "pos": (1, 2),
-             "widgets": {"text": "一个人正在跳舞，舞蹈种类是拉丁舞"},  # noqa: RUF001
-             "wire": {"clip": ("clip", 0)}},
+             "widgets": {"text": ""},
+             "wire": {"clip": ("clip", 0), "text": ("gtext", 0)}},
             # The local prompt is the global one plus the clarity and amplitude
-            # clause the official graph appends. That graph also pastes the audio
-            # encoder's frame-rate string into the global prompt; the wire for it
-            # ends in a text widget, a shape this generator does not serialize,
-            # and the frame rate itself reaches the model through the audio
-            # encoder output either way.
+            # clause the official graph appends, with no frame-rate phrase.
             {"key": "posl", "type": "CLIPTextEncode", "pos": (1, 3),
              "widgets": {"text":
                          "一个人正在跳舞，舞蹈种类是拉丁舞,图像清晰程度高,人物动作幅度中等"},  # noqa: RUF001
@@ -2759,6 +2773,16 @@ TEMPLATES = {
             {"key": "save", "type": "SaveImage", "pos": (10, 1),
              "widgets": {"filename_prefix": "dgx_monarch_wandancer"},
              "wire": {"images": ("ldec", 0)}},
+            # The vendor ships its dance-genre prompts in Chinese, one file per
+            # genre, and the official template's strings are Chinese too. The
+            # official graph appends the global audio encode's frame-rate phrase
+            # (its fps_string output) to the global prompt with Concatenate Text
+            # and a space, and encodes the join; so does this one. The node comes
+            # last so every earlier node keeps the id saved Studio drafts name.
+            {"key": "gtext", "type": "StringConcatenate", "pos": (2, 6),
+             "widgets": {"string_a": "一个人正在跳舞，舞蹈种类是拉丁舞",  # noqa: RUF001
+                         "string_b": "", "delimiter": " "},
+             "wire": {"string_b": ("genc", 1)}},
         ],
     },
     "dgx-monarch-ltx-t2v": {
@@ -4999,10 +5023,14 @@ TEMPLATES = {
                                  "high-def render, futuristic dystopian mood"},
              "wire": {"clip": ("clip", 0)}},
             # Anima runs true CFG at 4.0, so the negative is a real encode of the card's
-            # recommended negative tags rather than a Conditioning Zero Out. Splitting
-            # that pair across ranks is not on offer either: this family pads no
-            # conditioning, so an asymmetric pair past the 512-token text length takes
-            # the cfg-parallel typed refusal.
+            # recommended negative tags rather than a Conditioning Zero Out. auto does
+            # not split that pair across ranks: since 2026-11-10 stock's own 512-row
+            # text pad runs before ComfyUI decides to batch, so one GPU folds a pair of
+            # at most 512 T5 ids into one batch-2 call, which cfg2's two batch-1 halves
+            # do not reproduce, and auto takes uly2 (topology_table row 48). The driver
+            # pads no conditioning of its own here: an explicit cfg2 slices that call,
+            # and a longer pair whose padded rows differ sends one conditioning to each
+            # rank (adapters/anima.py).
             {"key": "neg", "type": "CLIPTextEncode", "pos": (1, 3),
              "widgets": {"text": "worst quality, low quality, score_1, score_2, "
                                  "score_3, artist name, blurry, jpeg artifacts, "
@@ -5572,8 +5600,12 @@ def _flux3_template(*, base: bool, edit: bool) -> dict:
         "own graphs can run an optional "
         "prompt upsampler, "
         "qwen3.5_9b_flux3_prompt_upsampler_int8_convrot.safetensors, which "
-        "rewrites a short request into such a caption on the driver; its 9.7 "
-        "GB is outside dgx-monarch's driver memory estimate. The stock Flux3 "
+        "rewrites a short request into such a caption on the driver. This graph "
+        "does not wire it. In a graph that runs it, its 9.7 GB file is in "
+        "dgx-monarch's driver memory estimate like every text encoder the graph "
+        "runs, at 1.15 times its size; a loader that feeds only the side a "
+        "switch does not select is not priced, and the room Generate Text takes "
+        "while it writes is not priced apart. The stock Flux3 "
         "Layout Prompt node turns bounding boxes into prompt text. Either can "
         "feed CLIP Text Encode with no change to this graph. "
         "The INT8 ConvRot files pin an approximate attention kernel: a world "
@@ -5779,11 +5811,12 @@ def _moss_note(*, checkpoint: str, turbo: bool, layout: bool) -> str:
             "weights, because its delta sits close to the BF16 rounding step; "
             "Load LoRA (DGX Monarch) bakes it into the weights with ComfyUI's own "
             "math, so a render can differ from the card's unmerged diffusers run. "
-            "It also differs from stock ComfyUI's default loader, which applies "
-            "the LoRA as each weight is cast: in the 2026-10-21 tests the bake "
-            "matched stock's merge on every patched weight, and at strength 1.0 "
-            "the render landed 0.0489 to 0.0635 one-step NRMS from stock's "
-            "default render. ")
+            "It bakes the weight stock ComfyUI's default loader computes when it "
+            "applies the LoRA as each weight is cast (docs/TROUBLESHOOTING.md "
+            "#145), not yet measured against stock on this family: in the "
+            "2026-10-21 tests the classic bake of earlier releases matched stock's "
+            "merge on every patched weight, and at strength 1.0 its render landed "
+            "0.0489 to 0.0635 one-step NRMS from stock's default render. ")
     else:
         note = (
             f"{title}{' layout' if layout else ''} text to image: 1024x1024, Euler "
@@ -5855,7 +5888,8 @@ def _moss_note(*, checkpoint: str, turbo: bool, layout: bool) -> str:
     note += (
         "Comfy-Org's own MOSS-Image graphs can rewrite a short request into a full "
         "caption with Text Generate on this same encoder; that step runs on the "
-        "driver, and its memory is outside dgx-monarch's driver estimate. ")
+        "driver, where dgx-monarch's driver estimate already prices the encoder "
+        "but not the room Text Generate takes while it writes. ")
     if turbo:
         note += (
             "The INT8 ConvRot DiT files cannot be used on this graph, which "
@@ -6235,6 +6269,21 @@ H3I_SIZES = ("ComfyUI's template notes say the model works from about 4 MP to 20
              "6272x2688, sides swapped for portrait.")
 
 
+def _minimax_h3_image_record(*, edit: bool) -> str:
+    """What docs/VALIDATION.md, under MiniMax-H3-Image, records of this graph."""
+    shapes = ("edits with one and three pictures at 2048" if edit else
+              "text to image at 1024, 2048 and 4096 square")
+    return (
+        "On 2026-11-11 on hardware, this graph's " + shapes + " on the INT8 ConvRot "
+        "DiT matched stock ComfyUI bit for bit at one step: on uly2 against stock "
+        "on a copy of the file without its attention pins, and in a world of one "
+        "GPU against stock with them; on 2026-11-14 the release test rendered this "
+        "graph on the pair at one step. docs/VALIDATION.md, under MiniMax-H3-Image, "
+        "lists what is still NOT RUN, among it this graph's full 6-step render as "
+        "shipped under auto and in a world of one GPU, and the picture stage with "
+        "the expander on.")
+
+
 def _minimax_h3_image_note(*, edit: bool) -> str:
     if edit:
         head = (
@@ -6328,10 +6377,8 @@ def _minimax_h3_image_note(*, edit: bool) -> str:
         "the 21.0 GB DiT. " + GATE + " This graph samples with KSampler (DGX "
         "Monarch), so where the gate renders, each proof render is two KSampler steps, 1.0 to 0.75 to 0.0 "
         "on this schedule; they span head blocks the 6-step render takes one at a "
-        "time, and every proof leg spans them alike. No render of this family has "
-        "run on hardware yet: docs/VALIDATION.md, under MiniMax-H3-Image, lists "
-        "each hardware leg as NOT RUN beside the adapter's CPU proof against stock "
-        "ComfyUI. Needs ComfyUI 0.45.0 or newer on the driver and every Worker. "
+        "time, and every proof leg spans them alike. " + _minimax_h3_image_record(edit=edit) +
+        " Needs ComfyUI 0.45.0 or newer on the driver and every Worker. "
         "Expects " + H3I_DIT + " in models/diffusion_models, " + H3I_ENCODER +
         " and " + H3I_EXPANDER + " in models/text_encoders (CLIP type minimax), "
         "and " + H3I_VAE + " in models/vae. " + DERIVED)
@@ -6916,7 +6963,7 @@ APP_MODE = {
     # Two passes, global then local, each with its own prompt, model and
     # sampler. The music decides the motion.
     "dgx-monarch-wandancer": _layout(
-        {"prompt": ("posg.text", "posl.text")}, _NEGATIVE,
+        {"prompt": ("gtext.string_a", "posl.text")}, _NEGATIVE,
         {"size": ("gvid.width", "gvid.height", "lvid.width", "lvid.height")},
         _stage("gks"), _stage("lks"), {"media": ("image.image", "audio.audio")},
         {"model": ("gunet.unet_name", "lunet.unet_name")}),
