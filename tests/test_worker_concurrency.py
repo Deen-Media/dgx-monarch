@@ -203,9 +203,84 @@ def test_invalid_loader_input_refuses_before_gpu_dispatch_or_failure_cleanup(
     assert worker.store.current is resident
 
 
-def test_provenance_baseline_orders_after_gpu_work_while_status_stays_concurrent():
+def _slow_read_worker():
+    """A bare worker for the three slow lock-free reads, cancellable like the real one."""
+    worker = GPUWorker.__new__(GPUWorker)
+    worker.rank = 0
+    worker._setup_key = None
+    worker._gpu_lock = asyncio.Lock()
+    worker._init_cancellation()
+    return worker
+
+
+@pytest.mark.parametrize("endpoint_name", ["artifact_identity", "capacity_quote", "status"])
+def test_a_slow_read_never_holds_the_actor_loop(monkeypatch, endpoint_name):
+    """While the read waits on its disk or nvidia-smi, cancel still lands on the loop.
+
+    The read waits for the test to release it, bounded; held on the loop it
+    would time out first and finish ahead of the cancel.
+    """
+    from dgx_monarch.actor import store_identity, worker_capacity, worker_status
+
+    worker = _slow_read_worker()
+    release = threading.Event()
+    order: list[str] = []
+
+    def slow(*_args, **_kwargs):
+        release.wait(timeout=5)
+        order.append(endpoint_name)
+        return {"read": threading.current_thread().name}
+
+    monkeypatch.setattr(store_identity, "identity_reply", slow)
+    monkeypatch.setattr(worker_capacity, "quote", slow)
+    monkeypatch.setattr(worker_status, "status_impl", slow)
+    args = {"artifact_identity": ([{"unet_name": "model.sft"}],), "capacity_quote": ({},),
+            "status": ()}[endpoint_name]
+
+    async def exercise():
+        read = asyncio.create_task(_body(getattr(GPUWorker, endpoint_name))(worker, *args))
+        await asyncio.sleep(0)
+        cancelled = await asyncio.wait_for(_body(GPUWorker.cancel_sample)(worker, "r1"), timeout=2)
+        assert cancelled["cancelled"] is True
+        order.append("cancel")
+        release.set()
+        return await asyncio.wait_for(read, timeout=5)
+
+    reply = asyncio.run(exercise())
+    assert order == ["cancel", endpoint_name]
+    assert reply["read"].startswith("dgxm-io")
+
+
+def test_status_reads_the_device_figures_on_the_loop_before_its_first_await(monkeypatch):
+    """The allocator figures stay on the loop thread (worker_status.device_figures says why)."""
+    from dgx_monarch.actor import worker_status
+
+    worker = _slow_read_worker()
+    worker._setup_key = ("set",)
+    threads: dict[str, str] = {}
+
+    def figures():
+        threads["figures"] = threading.current_thread().name
+        return {"free_gib": 1.0}
+
+    def rest(_worker, vram):
+        threads["rest"] = threading.current_thread().name
+        return {"vram": vram}
+
+    monkeypatch.setattr(worker_status, "_read_device_figures", figures)
+    monkeypatch.setattr(worker_status, "status_impl", rest)
+    reply = asyncio.run(_body(GPUWorker.status)(worker))
+    assert reply == {"vram": {"vram": {"free_gib": 1.0}}}
+    assert threads["figures"] == threading.main_thread().name
+    assert threads["rest"].startswith("dgxm-io")
+
+
+def test_provenance_baseline_orders_after_gpu_work_while_status_stays_concurrent(monkeypatch):
+    from dgx_monarch.actor import worker_status
+
     worker = GPUWorker.__new__(GPUWorker)
     worker._gpu_lock = asyncio.Lock()
+    worker._setup_key = None
     entered = asyncio.Event()
     release = asyncio.Event()
     order = []
@@ -227,7 +302,7 @@ def test_provenance_baseline_orders_after_gpu_work_while_status_stays_concurrent
     worker._on_gpu = on_gpu
     worker._load_model_impl = load_impl
     worker._provenance_baseline_impl = baseline_impl
-    worker._status_impl = lambda: {"diagnostic": "responsive"}
+    monkeypatch.setattr(worker_status, "status_impl", lambda _worker, _figures: {"diagnostic": "responsive"})
 
     async def exercise():
         load = asyncio.create_task(

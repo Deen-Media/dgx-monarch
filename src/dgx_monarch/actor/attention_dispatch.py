@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, cast
 
 from ..log import get_logger
+from ..refusal import RefusalClass, refusal
 from ..transfer_utils import failure_summary, safe_call
 
 if TYPE_CHECKING:
@@ -170,7 +171,7 @@ class _AttentionDispatch:
             # callable which can fall back to retired process groups.
             self.invalidate()
         from ..adapters import make_usp_attention
-        from ..adapters.attention_capability import effective_kernel, substitution_note
+        from ..adapters.attention_capability import effective_kernel, hold_missing_package, substitution_note
         from ..adapters.base import UnsupportedModelError
         from ..adapters.sol_attention import is_sol_kernel, make_sol_usp_attention
 
@@ -178,6 +179,9 @@ class _AttentionDispatch:
         # for one that carries it, here rather than at the call, so that every
         # configure entry answers alike: setup's and the per-render one.
         effective = effective_kernel(kernel, self._family, self._head_dim)
+        # A Sage kernel builds without its package and fails at its first call:
+        # held here, refused where a render would run it (raise_if_unbuilt).
+        hold_missing_package(effective)
         try:
             if is_sol_kernel(kernel):
                 topo = cast(dict, topology_copy)
@@ -197,20 +201,24 @@ class _AttentionDispatch:
             # render one kernel's math under another kernel's vouch.
             raise
         except Exception as exc:
-            # Within one setup generation, a kernel that fails to build (an
-            # optional Sage install, say) keeps the current one. A replacement
-            # setup never keeps an implementation that closes over the previous
-            # generation's process groups.
+            # A kernel that fails to build never keeps the current one: the
+            # render's record names the kernel it asked for, and keeping
+            # another would render one kernel's math under that record, on
+            # this rank alone. The first build of a setup raises as it is; a
+            # per-render switch refuses class P, which the sample path carries
+            # to every rank before any collective. Nothing is replaced.
             if self._impl is None or authority_key != self._authority_key:
                 raise
-            safe_call(
-                log.warning,
-                "attention kernel %s unavailable (%s); keeping %s",
-                kernel,
-                failure_summary(exc),
-                self._kernel,
-            )
-            return
+            safe_call(log.warning, "attention kernel %s could not be built (%s); this render refuses",
+                      kernel, failure_summary(exc))
+            raise UnsupportedModelError(refusal(
+                RefusalClass.PHYSICS,
+                f"the attention kernel {kernel} could not be built on this Worker "
+                f"({failure_summary(exc)}), and the Worker never runs another kernel under "
+                f"its name. {self._kernel} stays built for the renders that ask for it. Use "
+                f"{self._kernel} or TORCH_FLASH with the Init node's attention input instead, or "
+                "fix the kernel's install on that host.",
+                troubleshooting=98)) from exc
 
         authority_changed = authority_key != self._authority_key
         wan_implementation = None

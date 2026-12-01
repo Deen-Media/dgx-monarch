@@ -25,6 +25,7 @@ from dgx_monarch.actor import (
     dm_cfg2_residency,
     partial_load_guard,
     rank_readiness,
+    sample_fleet,
     sample_protocol,
 )
 from dgx_monarch.refusal import parse_refusal_tag
@@ -331,6 +332,67 @@ def test_ring_peer_native_failure_prevents_sampling(monkeypatch):
         _run(protocol, worker, _request(), run_ksampler=never)
 
 
+class _Dispatch:
+    """The per-render kernel switch: one rank's build fails, or its Sage package is missing."""
+
+    def __init__(self, fail=None, effective="SAGE_AUTO"):
+        self.fail, self.effective_kernel = fail, effective
+
+    def configure(self, *_a, **_k):
+        if self.fail is not None:
+            raise self.fail
+
+
+@pytest.mark.parametrize("why", ["build", "missing sage"])
+def test_a_kernel_this_rank_cannot_run_refuses_on_every_rank_before_the_load(monkeypatch, why):
+    """The switch runs inside the load guard: a refusal here joins the readiness exchange."""
+    from dgx_monarch.adapters import attention_capability
+    from dgx_monarch.adapters.base import UnsupportedModelError
+
+    protocol = _run_env(monkeypatch)
+    loads: list = []
+    monkeypatch.setattr(protocol.store_fsdp, "ensure", lambda *a, **k: loads.append(1) or _ensure_ok())
+    crossed: list[bool] = []
+    monkeypatch.setattr(partial_load_guard, "all_ranks_true", lambda flag: crossed.append(flag) or flag)
+    worker = _worker(ulysses=2)
+    worker._setup_generation = 1
+    if why == "build":
+        worker._attn = _Dispatch(fail=UnsupportedModelError("[dgxm:P] the attention kernel SAGE_AUTO could "
+                                                             "not be built on this Worker"))
+    else:
+        monkeypatch.setitem(attention_capability._MISSING_PACKAGE, "SAGE_AUTO",
+                            "the sageattention package does not import in this Worker's Python")
+        worker._attn = _Dispatch()
+    request = dict(_request(), sage_kernel="SAGE_AUTO")
+    with pytest.raises(UnsupportedModelError, match="SAGE_AUTO"):
+        _run(protocol, worker, request)
+    assert crossed == [False] and loads == []
+
+
+def test_an_fsdp_rank_that_fails_before_sampling_votes_in_the_guards_exchange(monkeypatch):
+    """FSDP has no readiness exchange: the failing rank votes where its peer meets it first."""
+    protocol = _run_env(monkeypatch)
+    monkeypatch.setattr(protocol.store_fsdp, "ensure", _ensure_boom)
+    voted: list[bool] = []
+    monkeypatch.setattr(partial_load_guard, "vote_prepare_failed", voted.append)
+
+    def in_fleet(worker):
+        return sample_fleet.run_sample_in_fleet(
+            worker, _request(), None, None, equalize_cond_lengths=lambda *a: (None, None),
+            model_sampling_render_clone=lambda pat, s: pat, request_artifact_identity=lambda n, loras: {"id": n},
+            run_ksampler=lambda *a, **k: None, run_custom=lambda *a, **k: None, latent_signature=lambda s: {})
+
+    with pytest.raises(RuntimeError, match="could not place the weights"):
+        in_fleet(_worker(ulysses=2, fsdp=True))
+    assert voted == [False]  # one flag: the FSDP guard's exchange carries no backup agreement
+    voted.clear()
+    with pytest.raises(RuntimeError, match="could not place the weights"):
+        in_fleet(_worker(world=1))
+    with pytest.raises(RuntimeError, match="could not place the weights"):
+        in_fleet(_worker(ulysses=2))  # a whole-model fleet crossed the readiness flag instead
+    assert voted == []
+
+
 def test_an_fsdp_fleet_issues_no_readiness_exchange(monkeypatch):
     protocol = _run_env(monkeypatch)
     monkeypatch.setattr(protocol.store_fsdp, "ensure", _ensure_boom)
@@ -353,8 +415,14 @@ def test_a_single_rank_render_issues_no_readiness_exchange(monkeypatch):
     assert crossed == []
 
 
-def test_a_cancelled_render_never_routes_through_the_ready_flag(monkeypatch):
-    """A cancel is not a refusal: the driver cancels every rank and recycles."""
+def test_a_cancelled_render_crosses_its_cancel_never_the_ready_flag(monkeypatch):
+    """A cancel is not a refusal, so it never crosses the ready flag's not-ready answer.
+
+    Reversed on purpose from "a cancel crosses nothing": a rank that stops on
+    its own cancel left its peer in the readiness exchange. It now crosses
+    CANCELLED in that exchange's shape, which the peer reads as its own cancel
+    (actor/cancel_agreement.py), and re-raises the cancel untouched.
+    """
     protocol = _run_env(monkeypatch)
     from dgx_monarch.actor.sampling import RenderCancelledError
 
@@ -365,9 +433,13 @@ def test_a_cancelled_render_never_routes_through_the_ready_flag(monkeypatch):
     crossed: list[bool] = []
     monkeypatch.setattr(
         partial_load_guard, "all_ranks_true", lambda flag: crossed.append(flag) or True)
+    voted: list = []
+    monkeypatch.setattr(partial_load_guard, "_distributed_world", lambda: 2)
+    monkeypatch.setattr(partial_load_guard, "_all_ranks_min", lambda values: voted.append(values) or values)
     with pytest.raises(RenderCancelledError, match="cancelled mid-load"):
         _run(protocol, _worker(ulysses=2), _request())
     assert crossed == []
+    assert voted == [[partial_load_guard.CANCELLED]]
 
 
 def test_the_exchange_is_the_first_collective_of_the_render():
@@ -432,7 +504,7 @@ dist.init_process_group(
 import dgx_monarch.adapters as adapters_pkg
 from dgx_monarch import adoption_evidence
 from dgx_monarch.actor import (
-    partial_load_guard, rank_readiness, sample_protocol, sampling, worker_env)
+    partial_load_guard, rank_readiness, sample_fleet, sample_protocol, sampling, worker_env)
 
 worker_env.verify_sample_artifact_authorization = (
     lambda w, r, fn: [{"id": "cond"}, {"id": "uncond"}])
@@ -446,8 +518,10 @@ sampling._dp_info = lambda: (0, 1)
 adoption_evidence.build_worker_evidence = lambda *a, **k: None
 
 if mode == "no_exchange":
-    # The shape before this change: only dm-cfg2 carried a post-load exchange.
+    # No post-load readiness exchange (as under FSDP), and no failed vote either:
+    # the shape before both, where the healthy rank strands.
     rank_readiness.whole_model_topology = lambda worker: False
+    partial_load_guard.vote_prepare_failed = lambda agreeing: None
 
 
 class _Model:
@@ -466,6 +540,9 @@ sample_protocol.store_fsdp = types.SimpleNamespace(ensure=ensure)
 
 def run_ksampler(patcher, request, progress_port, cancel_event=None,
                  dp_cond_exempt_keys=frozenset()):
+    if mode == "fsdp_refuse":
+        # A refusal this rank meets before the guard, as an unknown sampler name would be.
+        raise ValueError("this render refuses before its first exchange")
     # The render's first collective: where a stranded peer waits today.
     partial_load_guard.check(patcher.model)
     return (torch.zeros(1, 2), None)
@@ -473,7 +550,7 @@ def run_ksampler(patcher, request, progress_port, cancel_event=None,
 
 worker = types.SimpleNamespace(
     _setup_key=object(),
-    topology={"ulysses": 2, "ring": 1, "cfg": 1, "dp": 1, "fsdp": False},
+    topology={"ulysses": 2, "ring": 1, "cfg": 1, "dp": 1, "fsdp": mode.startswith("fsdp")},
     world=2, rank=rank, store=types.SimpleNamespace(family_override=None),
     _attn=None, _inject_for_topology=object(), _check_uma_reserve=lambda: None)
 request = {
@@ -492,7 +569,7 @@ dist.barrier()
 record = {"rank": rank, "mode": mode}
 t0 = time.perf_counter()
 try:
-    sample_protocol.run_sample(
+    sample_fleet.run_sample_in_fleet(  # what GPUWorker._sample_impl calls
         worker, request, None, None,
         equalize_cond_lengths=lambda *a: (None, None),
         model_sampling_render_clone=lambda pat, s: types.SimpleNamespace(
@@ -566,8 +643,35 @@ def test_two_real_ranks_one_refuses_late_and_the_peer_answers_at_once(tmp_path):
     assert head["elapsed_s"] < 4.0, "the healthy rank must not wait on the timeout"
 
 
+def test_two_real_ranks_with_no_readiness_exchange_meet_the_failed_vote_in_the_guard(tmp_path):
+    """FSDP's shape: no readiness exchange, so the failing rank votes in the guard's exchange.
+
+    Rank 0 loads cleanly, walks into partial_load_guard.check and its one-element
+    MIN meets rank 1's failed vote there, so it refuses well inside the 5 s group
+    timeout instead of waiting it out.
+    """
+    head, peer = _two_ranks(tmp_path, mode="fsdp_vote", hold_s=0.0, wait_s=90)
+    assert peer["outcome"] == "RuntimeError" and "could not place the weights" in peer["message"]
+    assert head["outcome"] == "PeerLoadFailureError"
+    assert "a peer rank failed before sampling" in head["message"]
+    assert head["elapsed_s"] < 4.0, "the healthy rank must not wait on the timeout"
+
+
+def test_two_real_fsdp_ranks_where_both_fail_before_any_exchange_both_answer_at_once(tmp_path):
+    """Rank 1's load fails and it votes; rank 0 loads and refuses before its first exchange.
+
+    Rank 0 votes too, so the two votes meet: neither waits on the group timeout
+    for an exchange the other never enters. Both stay alive after answering, as
+    actors do, so a vote left alone would wait out the 5 s group timeout.
+    """
+    head, peer = _two_ranks(tmp_path, mode="fsdp_refuse", hold_s=8.0, wait_s=120)
+    assert peer["outcome"] == "RuntimeError" and "could not place the weights" in peer["message"]
+    assert head["outcome"] == "ValueError" and "refuses before its first exchange" in head["message"]
+    assert head["elapsed_s"] < 4.0 and peer["elapsed_s"] < 4.0, (head, peer)
+
+
 def test_without_the_exchange_the_same_two_ranks_strand_the_healthy_one(tmp_path):
-    """The negative control: the same failure with the exchange disabled.
+    """The negative control: the same failure with the exchange and the failed vote disabled.
 
     Rank 0 walks past the load into partial_load_guard.check, all-reduces alone,
     and answers only when the 5 s group timeout expires.

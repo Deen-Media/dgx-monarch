@@ -234,7 +234,11 @@ event tails have a fixed schema and hold at most 256 entries; text and list
 fields are bounded too, and non-finite JSON numbers become `null`. Worker
 telemetry reports setup cleanup only as the boolean `setup_cleanup_failed`:
 `true` blocks readiness, malformed evidence is `unknown`, and private setup
-detail is excluded from telemetry.
+detail is excluded from telemetry. While a setup or teardown is in hand the
+reply says `setup_in_progress: true` and `setup_cleanup_failed: false`, so a
+poll that lands inside a healthy setup no longer reads as a failed cleanup.
+Readiness reads that Worker as `unknown`, neither ready nor blocked, until the
+setup ends; a setup that fails reads `true` once it has left.
 
 A worker answers its 10 s status call on the same actor that runs the render,
 so a refresh against saturated workers can time out. The route then serves its

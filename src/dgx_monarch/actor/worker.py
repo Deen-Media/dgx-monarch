@@ -25,14 +25,15 @@ import os
 import socket
 from typing import Any
 
-# torchmonarch >= 0.6.0 runs plain endpoints inline on the dispatch loop.
-# All _gpu_lock users and potentially slow lock-free calls (artifact_identity,
-# capacity_quote) must be concurrent endpoints so they cannot block cancellation
-# or status. Use concurrent dispatch consistently for lock users: its start-order
-# guarantee preserves FIFO lock acquisition in message order.
-# Only short lock-free endpoints stay plain: status, renew_client_lease,
-# cancel_sample, and registry-only RDMA ACK. They may run before an earlier
-# concurrent body starts; _pending_cancels handles cancellation while queued.
+# torchmonarch >= 0.6.0 runs plain endpoints inline on the dispatch loop, and a
+# concurrent body on that loop until its first await. All _gpu_lock users are
+# concurrent endpoints: the start-order guarantee keeps FIFO lock acquisition in
+# message order. The slow lock-free reads (artifact_identity, capacity_quote,
+# status) are concurrent too and await their bodies on the I/O thread
+# (actor/worker_io.py), so they cannot block cancellation or the lease heartbeat.
+# Only short lock-free endpoints stay plain: renew_client_lease, cancel_sample,
+# and registry-only RDMA ACK. They may run before an earlier concurrent body
+# starts; _pending_cancels handles cancellation while queued.
 from monarch.actor import Actor, concurrent_endpoint, endpoint
 
 from .. import actor_lifetime
@@ -44,12 +45,13 @@ from ..log import get_logger
 from ..model_sampling import normalize_model_sampling
 from ..runtime_timing import MeasuredAsyncLock, run_gpu_phase
 from ..transfer import LatentReturn
-from . import sample_protocol, store_fsdp, store_identity, worker_env, worker_status, worker_switches
+from . import sample_protocol, store_fsdp, store_identity, worker_env, worker_io, worker_status, worker_switches
 from .cancellation import CancellableSampleMixin
 from .failure import cleanup_on_failure
 from .gate_fsdp_cycle import FsdpGateCycleMixin
 from .model_store import ModelStore, request_artifact_identity
 from .rdma_handoff import RDMAHandoffMixin
+from .sample_fleet import run_sample_in_fleet
 from .sampling import (
     equalize_cond_lengths,
     model_sampling_render_clone,
@@ -135,24 +137,26 @@ class GPUWorker(RDMAHandoffMixin, FsdpGateCycleMixin, CancellableSampleMixin, Va
         It stays outside ``_gpu_lock`` so a pipelined driver's safety
         preflight can run while the actor's dedicated GPU thread is denoising.
         It reads bounded file windows only and never mutates the model store.
-        The identity seam is read from this module at every call.
+        The identity seam is read from this module at every call. Its reads wait
+        on the I/O thread, never on the actor loop (actor/worker_io.py).
         """
-        return store_identity.identity_reply(self, model_specs, request_artifact_identity)
+        return await worker_io.off_loop(
+            self, store_identity.identity_reply, self, model_specs, request_artifact_identity)
 
     @concurrent_endpoint
     async def capacity_quote(self, request: dict) -> dict:
         """Price a load on this rank without loading it, and never raise.
 
         Outside ``_gpu_lock`` and off the GPU thread for the same reason as
-        ``artifact_identity``: it mutates nothing, takes no CUDA work, and a
-        fleet-wide question must not queue behind a denoise. A capacity refusal
-        is data here and the driver owns the raise, because a worker raise
-        crosses the actor boundary as a traceback where the driver needs a row
-        naming the rank.
+        ``artifact_identity``, and on the I/O thread like it: it mutates
+        nothing, takes no CUDA work, and a fleet-wide question must not queue
+        behind a denoise. A capacity refusal is data here and the driver owns
+        the raise, because a worker raise crosses the actor boundary as a
+        traceback where the driver needs a row naming the rank.
         """
         from . import worker_capacity
 
-        return worker_capacity.quote(self, request)
+        return await worker_io.off_loop(self, worker_capacity.quote, self, request)
 
     def _check_uma_reserve(self) -> None:
         worker_status.check_uma_reserve(self)
@@ -347,10 +351,9 @@ class GPUWorker(RDMAHandoffMixin, FsdpGateCycleMixin, CancellableSampleMixin, Va
 
     @cleanup_on_failure
     def _sample_impl(self, request: dict, progress_port=None, cancel_event=None) -> dict:
-        # The seams are read here, from this module's globals, at every call,
-        # so a patch on actor.worker reaches the body that lives in
-        # sample_protocol.py. Passing them as bare names is what keeps that true.
-        return sample_protocol.run_sample(
+        # The seams are read from this module's globals at every call, so a patch on actor.worker
+        # reaches the body in sample_protocol.py; passing them as bare names keeps that true.
+        return run_sample_in_fleet(
             self, request, progress_port, cancel_event,
             equalize_cond_lengths=equalize_cond_lengths,
             model_sampling_render_clone=model_sampling_render_clone,
@@ -373,12 +376,11 @@ class GPUWorker(RDMAHandoffMixin, FsdpGateCycleMixin, CancellableSampleMixin, Va
 
         Under dm-cfg2 only cfg rank 0 holds the conditional checkpoint. A
         non-leader returns an empty schedule instead of loading it, and the
-        driver keeps the first non-empty one (nodes/samplers.py).
+        driver keeps the first non-empty one (nodes/samplers.py). The topology
+        test is the sample path's own, FSDP clause included, so the two never
+        diverge.
         """
-        topo = self.topology
-        sp = int(topo.get("ulysses", 1)) * int(topo.get("ring", 1))
-        if (int(topo.get("cfg", 1)) != 2 or sp != 1 or int(topo.get("dp", 1)) != 1
-                or int(getattr(self, "world", 0) or 0) != 2):
+        if not sample_protocol._dual_model_cfg2_topology(self):
             return False
         from ..adapters import family_supports_dual_model_cfg
         from ..adapters.base import cfg_rank
@@ -417,17 +419,15 @@ class GPUWorker(RDMAHandoffMixin, FsdpGateCycleMixin, CancellableSampleMixin, Va
             sampling_object, scheduler, total_steps).cpu()
         return sigmas[-(int(steps) + 1):]
 
-    @endpoint
+    @concurrent_endpoint
     async def status(self) -> dict:
-        # Run inline without the GPU lock so status stays responsive during a
-        # render: it mutates nothing and takes no CUDA work. The reads are not
-        # free (host stats hit /proc and sysfs per call; the first call per
-        # process hashes the source tree, cached after), so keep anything
-        # unbounded out of worker_status.status_impl.
-        return self._status_impl()
-
-    def _status_impl(self) -> dict:
-        return worker_status.status_impl(self)
+        # Without the GPU lock, so status stays responsive during a render: it
+        # mutates nothing. The device figures are read here, on the loop and
+        # before the first await (worker_status.device_figures says why); the
+        # rest waits on the I/O thread (host stats run nvidia-smi, the first
+        # call per process hashes the source tree), never on the actor loop.
+        figures = worker_status.loop_figures(self)
+        return await worker_io.off_loop(self, worker_status.status_impl, self, figures)
 
     @endpoint
     async def renew_client_lease(self, lease_s: float) -> None:

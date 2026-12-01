@@ -14,7 +14,9 @@ Even ranks loading identical checkpoints can fail independently.
 The topology predicate must be raise-free and rank-identical. No earlier
 collective may run between loading and this exchange. FSDP is excluded because
 its load can contain collectives; a readiness exchange could then meet a
-different collective on a peer.
+different collective on a peer. An FSDP rank that fails before sampling votes
+instead in the first one-flag exchange its peers reach
+(``partial_load_guard.vote_prepare_failed``), so they refuse rather than wait.
 
 The exchange inherits the default group's timeout (``nccl_timeout_s``, 600 s
 by default). It promptly releases peers only when every rank can join. A dead

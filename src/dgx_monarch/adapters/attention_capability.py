@@ -166,13 +166,61 @@ def hold_unbuilt(kernel: str, exc: ImportError):
     return unbuilt
 
 
+# Sage kernels whose package this Python lacks. xFuser builds them without importing it and
+# yunchang checks for it only at the first attention call (yunchang/kernels select_flash_attn_impl),
+# after the model loaded, where one rank raises while its peer waits in the next all-to-all. Each
+# configure re-reads it; the value is the refusal's reason.
+_MISSING_PACKAGE: dict[str, str] = {}
+
+
+def _sage_importable() -> bool:
+    """yunchang's own answer, the import it makes for every Sage kernel, else the package's presence."""
+    try:
+        from yunchang.globals import HAS_SAGE_ATTENTION
+
+        return bool(HAS_SAGE_ATTENTION)
+    except Exception:
+        import importlib.util
+
+        return importlib.util.find_spec("sageattention") is not None
+
+
+def hold_missing_package(kernel: str) -> None:
+    """Hold a Sage kernel this Python cannot run until a render would run it (``raise_if_unbuilt``).
+
+    A cfg, data-parallel or single render never runs the sharded attention,
+    so it sets up and renders as before; a render that would run it refuses
+    class P before any collective, on every rank (the sample path's
+    readiness exchange, or the guard's vote under FSDP).
+    """
+    if not kernel.startswith("SAGE") or _sage_importable():
+        _MISSING_PACKAGE.pop(kernel, None)
+        return
+    _MISSING_PACKAGE[kernel] = "the sageattention package does not import in this Worker's Python"
+    log.warning("attention: %s needs SageAttention, and %s; a render that runs it refuses",
+                kernel, _MISSING_PACKAGE[kernel])
+
+
 def raise_if_unbuilt(kernel: str, head_dim: int | None) -> None:
-    """Refuse, class P, a kernel xFuser would not build in this process."""
+    """Refuse, class P, a kernel xFuser would not build, or a Sage kernel with no package, here."""
+    carry = (_kernels_that_carry(head_dim) if head_dim is not None
+             else "TORCH_FLASH needs only torch. Pick it with the Init node's attention input.")
+    missing = _MISSING_PACKAGE.get(kernel)
+    if missing is not None:
+        import sys
+
+        raise UnsupportedModelError(refusal(
+            RefusalClass.PHYSICS,
+            f"{kernel} cannot run the sharded attention on this Worker: it needs SageAttention, "
+            f"and {missing} ({sys.executable}), so its first attention call would fail after the "
+            f"model loaded. Install sageattention into that Python on every Worker host. {carry} "
+            "Run this workflow on a cfg or single topology instead (for a batch of one, single "
+            "needs mode=local with gpus_per_host=1): neither installs the sharded attention.",
+            troubleshooting=89,
+        ))
     held = _UNBUILT.get(kernel)
     if held is None:
         return
-    carry = (_kernels_that_carry(head_dim) if head_dim is not None
-             else "TORCH_FLASH needs only torch. Pick it with the Init node's attention input.")
     raise UnsupportedModelError(refusal(
         RefusalClass.PHYSICS,
         f"{kernel} cannot run the sharded attention on this Worker: xFuser builds it only with "

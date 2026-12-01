@@ -238,6 +238,8 @@ def run(worker: Any, request: object) -> dict:
     try:
         if getattr(worker, "_setup_key", None) is None:
             raise Decline("this rank has not completed setup")
+        if getattr(worker, "_cuda_context_poisoned", False):
+            raise Decline("this rank's CUDA context is poisoned by an earlier sticky device fault")
         if (getattr(worker, "_active_worker_args", None) or {}).get("comfy_managed"):
             raise Decline("comfy_managed residency is on in this actor")
         spec = _validated(request)
@@ -251,6 +253,9 @@ def run(worker: Any, request: object) -> dict:
         reply.update(ok=False, reason=str(decline))
     except Exception as exc:
         _empty_cache()
+        from .failure import _note_poison_if_context_dead
+
+        _note_poison_if_context_dead(worker)  # a sticky fault met here refuses the next GPU endpoint at once
         reply.update(ok=False, reason=f"the decode failed: {failure_summary(exc)}")
     reply["seconds"] = round(time.perf_counter() - started, 3)
     return reply

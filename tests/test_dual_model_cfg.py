@@ -279,6 +279,28 @@ def test_residency_selection_refuses_non_dm_family_with_uncond(monkeypatch):
         _select(monkeypatch, worker, request, fam)
 
 
+@pytest.mark.parametrize("fsdp", [False, True])
+def test_the_sigma_skip_on_the_uncond_rank_follows_the_dm_cfg2_predicate(monkeypatch, fsdp):
+    """compute_sigmas skips the load on cfg rank 1 exactly where dm-cfg2 runs.
+
+    Under cfg2+fsdp the render is not dm-cfg2, so both ranks must load the
+    conditional checkpoint; a rank that skipped it would sit in another residency
+    state than its peer.
+    """
+    from dgx_monarch.actor import sample_protocol
+    from dgx_monarch.actor.worker import GPUWorker
+
+    worker = _dm_worker()
+    worker.topology = dict(worker.topology, fsdp=fsdp)
+    monkeypatch.setattr(sample_protocol, "_sniff_request_family", lambda w, spec: "ideogram4")
+    import dgx_monarch.adapters.base as base
+
+    monkeypatch.setattr(base, "cfg_rank", lambda: 1)
+    skip = GPUWorker._dual_model_cfg2_nonleader(worker, {"unet_name": "cond.sft"})
+    assert skip is sample_protocol._dual_model_cfg2_topology(worker)
+    assert skip is (not fsdp)
+
+
 def test_residency_selection_none_for_batched_cfg_family(monkeypatch):
     # krea2 plain CFG under cfg2 (no uncond model) is the ordinary batched path.
     worker = _dm_worker()
