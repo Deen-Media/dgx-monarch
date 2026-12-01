@@ -1887,7 +1887,7 @@
       "test_a_padded_text_mask_is_applied_exactly_under_pure_ulysses": "deedb47bd12bf643",
       "test_a_padded_text_mask_refuses_on_ring_and_for_mixed_prompts": "2ac39b2e4f8b76c3",
       "test_a_waived_ring_render_still_attends_the_pad_row": "a7dbe7bb26531df7",
-      "test_every_kernel_sees_stock_operands_and_the_latent_is_stock": "af6cdc9543529fb2"
+      "test_every_kernel_sees_stock_operands_and_the_latent_is_stock": "9adcd166c809b0df"
     },
     "tests/test_int8_gemm_kitchen_version.py": {
       "test_comfyuis_requirements_pin_a_validated_comfy_kitchen": "2f97315b8bfb8d10",
