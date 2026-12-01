@@ -2904,6 +2904,10 @@ sections after them list every change.
   minute. Studio's start no longer loads every stored job and operation to
   find the few that were in flight, and the observer's retry pause can no
   longer fail in its own calculation after a long run of faults.
+- Fix: Studio's diagnostics capture follows the command line's rule for its
+  last seconds: a fetch the time left cannot hold is not started, so a healthy
+  capture no longer reads partial and its operation unknown. The capture file
+  is written off the event loop, so Studio keeps answering while it is.
 - Fix: `dgxm studio tunnel` reads a sign-in page that names port 0 as no live
   Studio, as it does a page of any other shape, since no companion binds 0.
 - Fix: Studio reads its workflow catalog once at start, as it does its page,
