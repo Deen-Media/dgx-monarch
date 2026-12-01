@@ -471,6 +471,7 @@ def test_one_unobserved_sync_dominates_a_definitely_failed_one(monkeypatch, caps
     )
     config = ClusterConfig(hosts=hosts, transport_security="trusted_fabric")
     outcomes = {"w1": False, "w2": None}
+    monkeypatch.setattr(lifecycle, "start_check_refusal", lambda *_a, **_k: None)  # both hosts would start
     monkeypatch.setattr(
         lifecycle, "sync_package", lambda _config, host: outcomes[host.name])
 

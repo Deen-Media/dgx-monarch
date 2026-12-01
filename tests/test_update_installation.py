@@ -849,6 +849,39 @@ def test_real_unit_state_accepts_stale_only_for_compensation(tmp_path, monkeypat
             remote.unit_state(unit, allow_stale=allow_stale)
 
 
+@pytest.mark.parametrize(("listed", "accepted"), [
+    ("", True),
+    ("/usr/lib/systemd/user/service.d/10-timeout-abort.conf", True),
+    ("/usr/local/lib/systemd/user/dgxm-worker.service.d/site.conf", True),
+    ("/etc/systemd/user/service.d/10-site.conf", False),
+    ("/usr/lib/systemd/user/service.d/10-timeout-abort.conf /etc/systemd/user/service.d/10-site.conf", False),
+    (None, False),
+], ids=["none", "vendor", "local-vendor", "administrator", "vendor-and-administrator", "not-shown"])
+def test_the_update_accepts_a_drop_in_the_distribution_ships_and_refuses_any_other(
+    tmp_path, monkeypatch, listed, accepted,
+):
+    """As dgxm up, install-service and guided setup do: one shared tuple of vendor folders."""
+    import subprocess
+
+    from dgx_monarch.cli import lifecycle_systemd, setup_services_scripts
+
+    unit = tmp_path / "dgxm-worker.service"
+    shown = "" if listed is None else f"DropInPaths={listed}\n"
+    fields = f"FragmentPath={unit}\n{shown}NeedDaemonReload=no\nMainPID=0\nActiveState=inactive\nSubState=dead\nJob=\n"
+    monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, fields, ""))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "no-runtime"))
+    if accepted:
+        assert remote.unit_state(unit)["DropInPaths"] == listed
+    else:
+        with pytest.raises(ValueError, match="unit overrides"):
+            remote.unit_state(unit)
+    assert remote.VENDOR_DROPIN_DIRS == ("/usr/lib/systemd/user/", "/usr/local/lib/systemd/user/")
+    assert "/usr/lib/systemd/user/*|/usr/local/lib/systemd/user/*)" in lifecycle_systemd.manager_unit_check_shell(
+        refuse_dropins=True)
+    assert repr(remote.VENDOR_DROPIN_DIRS) in setup_services_scripts.build_ownership_script(
+        sys.executable, "tcp://192.0.2.10:26600", 1, local_source=True)
+
+
 @pytest.mark.parametrize("after_stop", ["failed", "inactive"])
 def test_a_stop_that_left_the_unit_failed_is_cleared_and_confirmed(tmp_path, monkeypatch, after_stop):
     """Whichever state systemd leaves after a stop, a unit with nothing running reads as stopped."""

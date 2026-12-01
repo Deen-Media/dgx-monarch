@@ -6054,7 +6054,8 @@ the user manager's `DropInPaths`. One under root-owned `/etc/systemd/user` is
 refused like the others, as the verified update refuses it. One the
 distribution ships under `/usr/lib/systemd/user` or
 `/usr/local/lib/systemd/user` is no leftover of an install: start, install and
-setup note it and go on, as Studio does. Every refusal names the files it
+setup note it and go on, as Studio does, and the verified update accepts it
+without a note. Every refusal names the files it
 found and says who can remove each: for a file your account owns, the `rm`
 command; for one it does not own, such as a file under `/etc`, that only the
 machine's administrator can, with its path. Then run `systemctl --user

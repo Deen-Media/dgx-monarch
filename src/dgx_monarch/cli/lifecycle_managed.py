@@ -382,41 +382,46 @@ def restart_preflight(config: ClusterConfig, runner: Runner) -> bool:
     while that one stays unknown: an unanswered probe refuses too, as the
     check before an attach refuses a host it could not observe.
     """
-    from .lifecycle_scripts import start_checks_shell
-    from .worker_health import loop_regex
-
-    refusals = []
-    for host in config.hosts:
-        # The start's own checks come first, so restart never stops a Worker
-        # that its start would then refuse.
-        script = start_checks_shell(loop_regex(host), UNIT_NAME) + managed_source_probe(config, host)
-        try:
-            result = runner(config, host, locked_script(config.python_bin, script))
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            refusals.append(f"{host.name}: the managed source probe got no answer ({type(exc).__name__}), "
-                            "so that host could not be stopped either; fix the host or SSH fault, then rerun")
-            continue
-        lines = result.stdout.splitlines()
-        if any(line.startswith(UNIT_REFUSALS) for line in lines):
-            refusals.append(f"{host.name}: {unit_refusal(result.stdout)}")
-            continue
-        if FOREIGN_ACCOUNT_LOOP in lines:
-            refusals.append(start_failure_detail(host.name, result).strip())
-            continue
-        if LOOKUP_UNKNOWN in lines:
-            refusals.append(f"{host.name}: UNKNOWN ({LOOKUP_UNKNOWN_DETAIL})")
-            continue
-        kind = probe_kind(result)
-        if kind is None:
-            refusals.append(f"{probe_refusal(host.name, None)}, so that host could not be stopped either; "
-                            "fix the host or SSH fault, then rerun")
-        elif kind not in ("MANAGED", "PLAIN"):
-            refusals.append(probe_refusal(host.name, kind, result))
+    refusals = [refusal[1] for host in config.hosts
+                if (refusal := start_check_refusal(config, host, runner)) is not None]
     for line in refusals:
         print(f"  {line}")
     if refusals:
         print("restart refused before stopping any Worker service")
     return not refusals
+
+
+def start_check_refusal(
+    config: ClusterConfig, host: HostConfig, runner: Runner, *, stopping: bool = True,
+) -> tuple[LifecycleResult, str] | None:
+    """Run the start's own checks and the source probe on one host, changing nothing.
+
+    Returns None when a start may go on, else the verdict (False, or None when
+    the host did not answer) and the refusal line. ``restart`` runs it before
+    any stop and ``up`` before it copies the package, so neither changes a host
+    whose start would then refuse.
+    """
+    from .lifecycle_scripts import start_checks_shell
+    from .worker_health import loop_regex
+
+    unanswered = ", so that host could not be stopped either" if stopping else ""
+    script = start_checks_shell(loop_regex(host), UNIT_NAME) + managed_source_probe(config, host)
+    try:
+        result = runner(config, host, locked_script(config.python_bin, script))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, (f"{host.name}: the managed source probe got no answer ({type(exc).__name__})"
+                      f"{unanswered}; fix the host or SSH fault, then rerun")
+    lines = result.stdout.splitlines()
+    if any(line.startswith(UNIT_REFUSALS) for line in lines):
+        return False, f"{host.name}: {unit_refusal(result.stdout)}"
+    if FOREIGN_ACCOUNT_LOOP in lines:
+        return False, start_failure_detail(host.name, result).strip()
+    if LOOKUP_UNKNOWN in lines:
+        return None, f"{host.name}: UNKNOWN ({LOOKUP_UNKNOWN_DETAIL})"
+    kind = probe_kind(result)
+    if kind is None:
+        return None, f"{probe_refusal(host.name, None)}{unanswered}; fix the host or SSH fault, then rerun"
+    return None if kind in ("MANAGED", "PLAIN") else (False, probe_refusal(host.name, kind, result))
 
 
 def start_failure_detail(host_name: str, result: subprocess.CompletedProcess[str]) -> str:

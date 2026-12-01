@@ -89,6 +89,26 @@ def test_a_call_that_reaches_the_guard_fails_its_test(service_manager_guard_call
     assert len(service_manager_guard_calls()) == 1
 
 
+def test_an_inner_run_fails_the_test_that_called_systemctl_and_names_it(tmp_path):
+    """The whole path: a test that calls systemctl ends red, by name, through this conftest."""
+    inner = tmp_path / "test_inner_guard.py"
+    inner.write_text("import subprocess\n\n\ndef test_it_calls_systemctl():\n"
+                     "    subprocess.run(['systemctl', '--user', 'show'], capture_output=True)\n\n\n"
+                     "def test_it_calls_nothing():\n    pass\n", encoding="utf-8")
+    tests = Path(__file__).resolve().parent
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, (
+        str(tests), str(tests.parent / "src"), os.environ.get("PYTHONPATH"))))}
+    env.pop("PYTEST_ADDOPTS", None)
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "conftest", "-p", "no:cacheprovider", "-q", "-rA",
+         "--rootdir", str(tmp_path), "--basetemp", str(tmp_path / "inner-tmp"), str(inner)],
+        cwd=tmp_path, capture_output=True, text=True, env=env, timeout=600)
+    assert result.returncode == 1, result.stdout[-2000:] + result.stderr[-2000:]
+    assert "ERROR test_inner_guard.py::test_it_calls_systemctl" in result.stdout
+    assert "this test ran a service manager tool through the test guard" in result.stdout
+    assert "PASSED test_inner_guard.py::test_it_calls_nothing" in result.stdout
+
+
 def test_a_fake_installed_ahead_of_the_guard_answers_instead(tmp_path, monkeypatch, service_manager_guard_calls):
     fake = tmp_path / "systemctl"
     fake.write_text("#!/bin/sh\necho fake\n")

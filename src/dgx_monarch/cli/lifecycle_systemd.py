@@ -14,6 +14,7 @@ from .lifecycle_hardened import hardened_worker_unit
 from .lifecycle_host import is_local, validated_ssh_identity
 from .systemd_unit import quote as systemd_quote
 from .systemd_unit import resolve_python
+from .update_installation_remote import VENDOR_DROPIN_DIRS
 
 UNIT_NAME = "dgxm-worker.service"
 MANAGED_SRC_REL = ".local/share/dgx-monarch/src"
@@ -131,16 +132,18 @@ def manager_unit_check_shell(*, refuse_dropins: bool) -> str:
     A redirected config folder can make systemd load a unit other than the
     one checked by path, and the manager also lists drop-ins in folders this
     lifecycle does not scan. A drop-in the distribution ships under
-    ``/usr/lib`` or ``/usr/local/lib`` (Studio's vendor rule) is no leftover
-    of an install and cannot be removed by this account: it is noted, never
-    refused. Expects ``UNIT`` set. A manager that does not answer adds nothing:
-    the systemctl call that follows fails on its own.
+    ``/usr/lib`` or ``/usr/local/lib`` (``VENDOR_DROPIN_DIRS``, which the
+    verified update and guided setup share) is no leftover of an install and
+    cannot be removed by this account: it is noted, never refused. Expects
+    ``UNIT`` set. A manager that does not answer adds nothing: the systemctl
+    call that follows fails on its own.
     """
+    vendor = "|".join(f"{folder}*" for folder in VENDOR_DROPIN_DIRS)
     dropins = """
 DGXM_VIEW_FOREIGN=""
 for DGXM_VIEW_PATH in $DGXM_VIEW_DROPINS; do
   case "$DGXM_VIEW_PATH" in
-    /usr/lib/systemd/user/*|/usr/local/lib/systemd/user/*) echo "NOTE_VENDOR_DROPIN $DGXM_VIEW_PATH";;
+    """ + vendor + """) echo "NOTE_VENDOR_DROPIN $DGXM_VIEW_PATH";;
     *) DGXM_VIEW_FOREIGN="$DGXM_VIEW_FOREIGN $DGXM_VIEW_PATH";;
   esac
 done

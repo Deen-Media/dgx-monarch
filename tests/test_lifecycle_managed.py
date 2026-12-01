@@ -187,6 +187,7 @@ def test_ordinary_up_keeps_release_slot(tmp_path, monkeypatch):
         assert 'DGXM_START_SOURCE=' in script
         return subprocess.CompletedProcess([], 0, 'STARTED_SYSTEMD\n', '')
     monkeypatch.setattr(lifecycle, 'run_on_host', runner)
+    monkeypatch.setattr(lifecycle, 'start_check_refusal', lambda *_a, **_k: None)  # the start may go on
     monkeypatch.setattr(lifecycle.actor_sweep, 'report_result', lambda *a: True)
     assert lifecycle.up(config) is True
     assert len(scripts) == 2

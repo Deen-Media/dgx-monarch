@@ -161,7 +161,8 @@ def test_a_generation_bound_stop_refuses_when_the_lookup_fails(tmp_path):
 
 
 def test_a_start_refuses_another_accounts_loop_before_it_stops_anything(monkeypatch, tmp_path, capsys):
-    """Pid 1 belongs to root, so it stands in for another account's loop on this address."""
+    """Pid 1 belongs to another account (root, on a usual machine), so it stands in for another
+    account's loop on this address."""
     init_uid = next(line.split()[2] for line in Path("/proc/1/status").read_text().splitlines()
                     if line.startswith("Uid:"))
     if init_uid == str(os.geteuid()):
@@ -177,7 +178,7 @@ def test_a_start_refuses_another_accounts_loop_before_it_stops_anything(monkeypa
     assert lifecycle.up(config, sync=False) is False
     output = capsys.readouterr().out
     assert f"{FOREIGN_ACCOUNT_LOOP}: another account runs a Worker loop on this address" in output
-    assert "(process 1 uid 0)" in output
+    assert f"(process 1 uid {init_uid})" in output
     assert not calls.exists()
 
 
@@ -484,6 +485,34 @@ def test_restart_copies_the_package_before_any_stop(monkeypatch, capsys, synced)
     assert lifecycle.restart(config, sync=True) is synced
     assert events == ["sync"]
     assert capsys.readouterr().out.rstrip().endswith("restart refused before stopping any Worker service")
+
+
+def test_up_checks_before_it_copies_the_package(monkeypatch, tmp_path, capsys):
+    """A remote host whose start will refuse never gets the new package under its running Worker."""
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    tools, calls = _manager(tmp_path, f"LoadState=loaded\\nFragmentPath={unit}\\n"
+                                      "DropInPaths=/etc/systemd/user/service.d/10-site.conf\\n")
+    _stop_here(monkeypatch, home, tools)
+    copies: list[list[str]] = []
+    real_run = subprocess.run
+
+    def run(args, *rest, **kwargs):
+        if isinstance(args, (list, tuple)) and os.path.basename(str(args[0])) == "rsync":
+            copies.append(list(args))
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return real_run(args, *rest, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    config, _host = _fleet(sys.executable)
+
+    assert lifecycle.up(config, sync=True) is False
+    assert copies == []
+    out = capsys.readouterr().out
+    assert "worker: REFUSED_FOREIGN_DROPIN" in out
+    assert "worker: nothing was copied, stopped or started there" in out
+    words = calls.read_text().split()
+    assert "stop" not in words and "start" not in words and "restart" not in words
 
 
 def test_a_refused_start_leaves_the_generation_marker_as_it_was(monkeypatch, tmp_path):

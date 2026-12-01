@@ -11,6 +11,7 @@ from .setup_process_inspection import privileged_process_source
 from .setup_services_compensation_script import build_compensation_script
 from .setup_services_generation import generation_reader_source, generation_recorder_source
 from .setup_services_manifest_script import trusted_json_source, trusted_manifest_source
+from .update_installation_remote import VENDOR_DROPIN_DIRS
 
 _TOKEN = re.compile(r"s-[0-9a-f]{16}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -223,7 +224,7 @@ if row is None or row.returncode: raise SystemExit(35)
 row=run(['systemctl','--user','show','dgxm-worker.service','--property=DropInPaths','--no-pager'])
 shown=dict(line.partition('=')[::2] for line in row.stdout.splitlines() if '=' in line) if row is not None else {{}}
 listed=[path for path in (shown.get('DropInPaths') or '').split()
-        if not path.startswith(('/usr/lib/systemd/user/','/usr/local/lib/systemd/user/'))]
+        if not path.startswith({VENDOR_DROPIN_DIRS!r})]
 if row is None or row.returncode or shown.get('DropInPaths') is None or listed:
  for path in listed:
   try: mine=os.stat(path,follow_symlinks=False).st_uid==os.geteuid()

@@ -26,7 +26,7 @@ from .lifecycle_host import terminal_marker_result as _terminal_marker_result
 from .lifecycle_host import validate_stop_arguments as _validate_stop_arguments
 from .lifecycle_host import validated_ssh_identity as _validated_ssh_identity
 from .lifecycle_lock import locked_rsync_path, locked_script
-from .lifecycle_managed import prepare_source_sync, restart_preflight, start_failure_detail
+from .lifecycle_managed import prepare_source_sync, restart_preflight, start_check_refusal, start_failure_detail
 from .lifecycle_scripts import STOP_BEGAN, STOP_RUN_TIMEOUT_S, build_start_script, build_stop_script
 from .lifecycle_scripts import worker_loop_args as _loop_args
 from .lifecycle_systemd import MANAGED_SRC_REL as _MANAGED_SRC_REL
@@ -171,6 +171,14 @@ def up(
     ok: LifecycleResult = True
     for host in config.hosts:
         if only is not None and host.address not in only:
+            continue
+        # The start's own checks run before the copy, so a host whose start
+        # will refuse never gets the new package under its running Worker.
+        refused = start_check_refusal(config, host, run_on_host, stopping=False) if sync else None
+        if refused is not None:
+            ok = _combine_result(ok, refused[0])
+            print(f"  {refused[1]}")
+            print(f"    {host.name}: nothing was copied, stopped or started there")
             continue
         synced = sync_package(config, host) if sync else True
         if synced is not True:

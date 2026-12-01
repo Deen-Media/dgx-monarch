@@ -2468,6 +2468,10 @@ sections after them list every change.
   A Worker run without a unit reads no drop-in, so none refuses its start.
   Each refusal names the files and says who can remove each: the `rm`
   command for one the account owns, the administrator for one it does not.
+  A drop-in the distribution ships under `/usr/lib/systemd/user` or
+  `/usr/local/lib/systemd/user` is noted, not refused, and the verified
+  update accepts it too. A syncing `dgxm up` runs the start's checks before
+  it copies the package, so a host whose start will refuse gets nothing.
 - `dgxm install-service` checks the user manager again after its reload and
   restarts the unit, so a unit running under an earlier address is replaced.
 - A Worker unit that a stop left `failed` is cleared and reported, in

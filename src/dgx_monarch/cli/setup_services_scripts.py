@@ -17,6 +17,7 @@ from .setup_services_storage_scripts import (
     build_reserve_script,
     build_stage_probe_script,
 )
+from .update_installation_remote import VENDOR_DROPIN_DIRS
 
 __all__ = [
     "build_activate_script",
@@ -158,7 +159,7 @@ def overrides():
  if shown is None or shown.returncode: return None,found
  listed=[path for line in shown.stdout.splitlines() if line.startswith('DropInPaths=') for path in line[12:].split()]
  found+=[path for path in listed if path not in found
-         and not path.startswith(('/usr/lib/systemd/user/','/usr/local/lib/systemd/user/'))]
+         and not path.startswith({VENDOR_DROPIN_DIRS!r})]
  return not found,found
 overrides_absent,override_paths=overrides()
 def not_owned(path):

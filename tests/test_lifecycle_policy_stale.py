@@ -505,9 +505,12 @@ def test_up_refuses_a_stale_host_at_its_source_check(installed, monkeypatch, cap
     monkeypatch.setattr(lifecycle, '_is_local', lambda _host: False)
     monkeypatch.setattr(lifecycle, 'run_on_host', lambda *args, **kwargs: scripts.append(args[2]) or probe_only(*args))
     assert lifecycle.up(EDITS['latent_on'](BASE)) is False
+    # The start's own checks run before the copy and name the stale policy there.
     assert len(scripts) == 1
-    assert 'worker: FAILED (package sync; not started; see the warning above)' in capsys.readouterr().out
-    assert recorder.lines[0].startswith('worker: POLICY_STALE: ')
+    out = capsys.readouterr().out
+    assert '  worker: POLICY_STALE: ' in out and POLICY_REMEDY in out
+    assert 'worker: nothing was copied, stopped or started there' in out
+    assert recorder.lines == []
 
 
 def test_up_without_sync_prints_the_stale_remedy_from_its_start_guard(installed, monkeypatch, capsys):

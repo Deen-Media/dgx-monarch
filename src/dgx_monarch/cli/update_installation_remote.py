@@ -80,6 +80,12 @@ def mkdir(path: Path) -> None:
     checked(path, directory=True)
 
 
+# A drop-in the distribution ships for every user service is no leftover of an
+# install and this account cannot remove it: the update accepts it, as dgxm up,
+# install-service and guided setup do (they share this tuple). Any other refuses.
+VENDOR_DROPIN_DIRS = ("/usr/lib/systemd/user/", "/usr/local/lib/systemd/user/")
+
+
 def unit_state(unit: Path, *, allow_stale: bool = False) -> dict[str, str]:
     properties = ("FragmentPath", "DropInPaths", "MainPID", "ActiveState", "SubState", "Job", "NeedDaemonReload", "ControlGroup")
     command = ["systemctl", "--user", "show", unit.name, "--no-pager"]
@@ -87,7 +93,8 @@ def unit_state(unit: Path, *, allow_stale: bool = False) -> dict[str, str]:
     if result.returncode:
         raise ValueError("unit state unavailable")
     fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
-    if fields.get("FragmentPath") != str(unit) or fields.get("DropInPaths") != "" or fields.get("NeedDaemonReload") not in (("no", "yes") if allow_stale else ("no",)):
+    listed = fields.get("DropInPaths")
+    if fields.get("FragmentPath") != str(unit) or listed is None or any(not path.startswith(VENDOR_DROPIN_DIRS) for path in listed.split()) or fields.get("NeedDaemonReload") not in (("no", "yes") if allow_stale else ("no",)):
         raise ValueError("unit overrides or stale manager state")
     paths = (unit.parent, Path.home() / ".local/share/systemd/user", Path(os.environ.get("XDG_RUNTIME_DIR", "/nonexistent")) / "systemd/user")
     for directory in paths:
