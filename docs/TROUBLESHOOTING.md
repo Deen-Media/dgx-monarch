@@ -6851,8 +6851,10 @@ carries nothing about the box it came from, so it is safe to paste into an
 issue. `age_s` is how long that process has been up, `restarts` is the user
 unit's `NRestarts`, and `marker` compares the process with the generation
 marker that a start by `dgxm update` or `dgxm setup` writes. `marker=absent` is
-the normal reading after a plain `dgxm up` or a hand `systemctl --user
-restart`: neither writes the marker, and the unit clears it before every start.
+the normal reading after a plain `dgxm up`, a `dgxm restart` (the driver's
+automatic one included) or a hand `systemctl --user restart`: none of them
+writes the marker, and the unit clears it before every start. The next
+verified update writes it again.
 `proc_id` is the id that process serves on this start, which the driver dials;
 it normally starts with the 12 digits of `gen`. The row fails when a listening
 loop definitely publishes no id (`bare`, `unpublished` or `malformed`),

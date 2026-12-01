@@ -2484,7 +2484,8 @@ sections after them list every change.
   Worker whose stop began, after a lost connection or a stop that did not
   answer in time too; the driver's restart after a failed attach takes the
   same path. A stop now waits up to 150 s, past the 90 s a unit's stop can
-  take and the actor sweep.
+  take and the actor sweep, and `dgxm down` and `dgxm restart` say before
+  each host's stop how long it can take.
 - The actor sweep holds an actor whose parent cannot be read, signals nothing
   on that host and says why; it signals through a pidfd, and it skips a host
   only when its package has no reaper module, not when the reaper cannot load

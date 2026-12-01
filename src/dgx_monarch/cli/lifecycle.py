@@ -282,6 +282,9 @@ def _stop_host(
     stopped: list[HostConfig] | None,
 ) -> LifecycleResult:
     """Stop one host's Worker and print its line; True only when its stop and sweep finished."""
+    # A hung Worker holds this host for the whole bound, and the hosts stop
+    # one after the other: say so before the wait, not after it.
+    print(f"  {host.name}: stopping the Worker (can take up to {STOP_RUN_TIMEOUT_S} s)", flush=True)
     try:
         script = build_stop_script(
             config,

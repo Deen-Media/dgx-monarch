@@ -453,6 +453,29 @@ def test_restart_starts_again_every_host_whose_stop_began_whatever_its_end(monke
         assert started == [] and "starting again" not in out
 
 
+def test_each_host_says_before_its_stop_how_long_it_can_take(monkeypatch, capsys):
+    """The hosts stop one after the other; each says so before its wait, not after it."""
+    from dgx_monarch.cli.lifecycle_scripts import STOP_RUN_TIMEOUT_S
+
+    first, second = HostConfig("worker", "tcp://192.0.2.10:26600"), HostConfig("worker-b", "tcp://192.0.2.11:26600")
+    config = ClusterConfig(hosts=(first, second), transport_security="trusted_fabric")
+    printed_before_run: list[str] = []
+
+    def run_host(_config, host, _script, timeout=60):
+        printed_before_run.append(capsys.readouterr().out)
+        return subprocess.CompletedProcess([], 0, "STOP_BEGAN\nDONE_NOHUP\n", "")
+
+    monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
+    monkeypatch.setattr(lifecycle, "run_on_host", run_host)
+    monkeypatch.setattr(actor_sweep, "report_result", lambda *_a: True)
+
+    assert lifecycle.down(config) is True
+    line = "stopping the Worker (can take up to {} s)"
+    assert printed_before_run[0] == f"  worker: {line.format(STOP_RUN_TIMEOUT_S)}\n"
+    assert printed_before_run[1] == f"  worker: down\n  worker-b: {line.format(STOP_RUN_TIMEOUT_S)}\n"
+    assert capsys.readouterr().out == "  worker-b: down\n"
+
+
 def test_a_stop_run_outlasts_every_unit_stop_timeout_and_the_sweep():
     """The legacy unit sets no TimeoutStopSec (systemd's 90 s applies); the others set less."""
     import importlib
