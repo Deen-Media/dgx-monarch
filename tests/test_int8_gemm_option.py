@@ -180,7 +180,66 @@ DECLINES = {
     "a weight-scale count off N and 1": lambda: [*_operands()[:3], torch.ones(15, dtype=torch.float32), *_operands()[4:]],
     "a bias in another dtype": lambda: [*_operands()[:4], torch.zeros(16, dtype=torch.float16), _operands()[5]],
     "an output of the wrong shape": lambda: [*_operands()[:5], torch.zeros(128, 8, dtype=torch.bfloat16)],
+    # The kernel reads both scales and the bias with a unit stride, so a strided
+    # vector would be read wrong: CUTLASS gets it.
+    "a strided row scale": lambda: [*_operands()[:2], torch.ones(128, 2)[:, :1], *_operands()[3:]],
+    "a strided weight scale": lambda: [*_operands()[:3], torch.ones(32)[::2], *_operands()[4:]],
+    "a strided bias": lambda: [*_operands()[:4], torch.zeros(32, dtype=torch.bfloat16)[::2],
+                               _operands()[5]],
 }
+
+
+class _Elsewhere(torch.Tensor):
+    """A CPU tensor that reports a second GPU, so one operand stands on another device."""
+
+    @property
+    def device(self):  # type: ignore[override]
+        return torch.device("cuda", 1)
+
+    def __dlpack__(self, *args, **kwargs):  # the declined call exports it as the CPU tensor it is
+        return self.as_subclass(torch.Tensor).__dlpack__(*args, **kwargs)
+
+
+@pytest.mark.parametrize("index", range(6))
+def test_an_operand_on_another_device_reaches_cutlass(monkeypatch, index):
+    """Triton launches every operand on one device; an operand elsewhere keeps the stock route.
+    An empty bias is never read, so its device does not matter."""
+    real, calls = _stub_c()
+    gemm = _Gemm()
+    proxy = vendored.CProxy(real, gemm, lambda exc: None)
+    monkeypatch.setattr(torch, "from_dlpack", lambda tensor: tensor)
+    tensors = _operands(bias=0 if index != 4 else 16)
+    tensors[index] = tensors[index].as_subclass(_Elsewhere)
+    assert proxy.cutlass_int8_dequant(*tensors, 2, 0) == "cutlass"
+    assert len(calls) == 1 and gemm.calls == []
+    empty_bias_elsewhere = _operands()
+    empty_bias_elsewhere[4] = empty_bias_elsewhere[4].as_subclass(_Elsewhere)
+    assert proxy.cutlass_int8_dequant(*empty_bias_elsewhere, 2, 0) is True
+
+
+def test_a_stream_triton_does_not_launch_on_reaches_cutlass(monkeypatch):
+    """comfy-kitchen names the stream it wants; Triton launches on the current stream of the
+    current device. Where the two differ the call keeps the stock route, the stream passed on."""
+    real, calls = _stub_c()
+    gemm = _Gemm()
+    proxy = vendored.CProxy(real, gemm, lambda exc: None)
+    monkeypatch.setattr(vendored, "triton_launches_on", lambda device, stream: stream == 7)
+    tensors = _operands()
+    assert proxy.cutlass_int8_dequant(*[t.__dlpack__(stream=-1) for t in tensors], 2, 0) == "cutlass"
+    assert calls[0][6:] == (2, 0) and gemm.calls == []
+    assert proxy.cutlass_int8_dequant(*[t.__dlpack__(stream=-1) for t in tensors], 2, 7) is True
+
+
+def test_triton_launches_on_the_current_stream_of_the_current_device_only(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "current_stream",
+                        lambda device=None: types.SimpleNamespace(cuda_stream=41))
+    assert vendored.triton_launches_on(torch.device("cuda", 0), 41)
+    assert vendored.triton_launches_on(torch.device("cuda"), 41)
+    assert not vendored.triton_launches_on(torch.device("cuda", 0), 42)
+    assert not vendored.triton_launches_on(torch.device("cuda", 1), 41)
+    # Off CUDA no Triton launch happens at all; only this file's stub kernels run there.
+    assert vendored.triton_launches_on(torch.device("cpu"), 0)
 
 
 @pytest.mark.parametrize("label", sorted(DECLINES))

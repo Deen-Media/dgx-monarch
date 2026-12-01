@@ -58,6 +58,10 @@ dgx-monarch:
   refused every name with a leading underscore, which hid the extension's
   private functions, and with them comfy-kitchen's INT8 decode cache.
 - Names lost their leading underscore, and the code gained type hints.
+- The proxy also declines a call whose operands sit on more than one device,
+  whose scale or bias vectors are strided (the kernel reads them at unit
+  stride), or whose stream is not the one Triton launches on, so each keeps
+  the stock route. Upstream checked none of these.
 
 The top level imports the standard library only: actors register the import
 hook before CUDA is initialized, and torch and Triton load inside functions.
@@ -157,6 +161,34 @@ def build_triton_gemm() -> Callable[..., None]:
 _OWN_FIELDS = frozenset({"_real", "_gemm", "_on_failure", "_broken"})
 
 
+def triton_launches_on(device: Any, stream: int) -> bool:
+    """Whether a Triton launch for tensors on ``device`` runs on ``stream``.
+
+    Triton launches on the current stream of the current CUDA device. A device
+    that is not a CUDA device launches nothing; only the tests' stand-in
+    kernels run there.
+    """
+    if getattr(device, "type", None) != "cuda":
+        return True
+    import torch
+    current = torch.cuda.current_device()
+    if device.index is not None and device.index != current:
+        return False
+    return int(torch.cuda.current_stream(current).cuda_stream) == int(stream)
+
+
+def _one_device_unit_stride(tx: Any, tw: Any, txs: Any, tws: Any, tb: Any, tout: Any) -> bool:
+    """Every operand the kernel reads on ``tx``'s device, and the three vectors at unit stride.
+
+    The kernel indexes both scales and the bias as plain vectors. An empty
+    bias is never read, so its device and layout do not count.
+    """
+    read = (tw, txs, tws, tout) + ((tb,) if tb.numel() else ())
+    return (all(t.device == tx.device for t in read)
+            and txs.is_contiguous() and tws.is_contiguous()
+            and (not tb.numel() or tb.is_contiguous()))
+
+
 class CProxy:
     """Stands in for comfy_kitchen.backends.cuda._C and takes over cutlass_int8_dequant."""
 
@@ -184,13 +216,17 @@ class CProxy:
         N = tw.shape[0] if tw.dim() == 2 else 0
         # Mirror CUTLASS eligibility (K % 16, contiguous) so anything CUTLASS would decline (and ck then
         # routes to cuBLAS) keeps the stock route; the Triton kernel itself would handle those too.
+        # The kernel's own needs keep the stock route too: one device, unit-stride vectors, and
+        # the stream the caller named.
         if (self._broken or M < MIN_M or K % 16 or not (tx.is_contiguous() and tw.is_contiguous() and tout.is_contiguous())
                 or tx.dtype != torch.int8 or tw.dtype != torch.int8
                 or tw.dim() != 2 or tw.shape[1] != K or tuple(tout.shape) != (M, N)
                 or tout.dtype not in (torch.bfloat16, torch.float16, torch.float32)
                 or txs.dtype != torch.float32 or txs.numel() != M
                 or tws.dtype != torch.float32 or tws.numel() not in (1, N)
-                or tb.numel() not in (0, N) or (tb.numel() and tb.dtype != tout.dtype)):
+                or tb.numel() not in (0, N) or (tb.numel() and tb.dtype != tout.dtype)
+                or not _one_device_unit_stride(tx, tw, txs, tws, tb, tout)
+                or not triton_launches_on(tx.device, stream)):
             return self._real.cutlass_int8_dequant(*(t.__dlpack__(stream=-1) for t in (tx, tw, txs, tws, tb, tout)),
                                                    dtype_code, stream)
         try:

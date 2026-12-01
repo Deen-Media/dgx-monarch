@@ -139,6 +139,27 @@ def test_chunk_pad_copy_view_keep_bytes_and_row_scales():
         torch.chunk(s, 2, dim=1)
 
 
+def test_a_view_the_wrapper_cannot_express_refuses_rather_than_return_other_bytes():
+    """FSDP2 slices with step 1, flattens to the element count and restrides to the
+    bytes' own strides at offset 0. Anything else would return a wrapper around other
+    bytes than the view asks for, so it refuses."""
+    cls = fsdp_quant.sharded_quant_class()
+    s = cls.from_quantized(_int8_rowwise(8, 4))
+    with pytest.raises(RuntimeError, match="step"):
+        s[::2]
+    assert torch.equal(s[2:6]._qdata, s._qdata[2:6])
+    with pytest.raises(RuntimeError, match="not a row view"):
+        s.view(16)
+    assert tuple(s.view(32).shape) == (32,) and tuple(s.view(-1).shape) == (32,)
+    with pytest.raises(UnsupportedModelError, match="strides"):
+        torch.as_strided(s, s.shape, (1, 8))
+    with pytest.raises(UnsupportedModelError, match="offset"):
+        torch.as_strided(s, s.shape, s.stride(), 4)
+    for offset in (0, None):
+        again = torch.as_strided(s, s.shape, s.stride(), offset)
+        assert again is not s and again._qdata.data_ptr() == s._qdata.data_ptr()
+
+
 @pytest.mark.parametrize("world", [2, 4])
 @pytest.mark.parametrize("rows", range(1, 9))
 @pytest.mark.parametrize("kind", sorted(_LAYOUTS))
