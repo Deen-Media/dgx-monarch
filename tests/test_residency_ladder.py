@@ -440,6 +440,15 @@ def rig(monkeypatch, tmp_path):
     return store, calls
 
 
+def test_a_fresh_load_records_what_its_copy_holds_for_the_swap_credit(rig):
+    """The capacity quote credits a drop with the figure its load recorded, never the file now at its name."""
+    import os
+
+    store, calls = rig
+    store.ensure("m.safetensors", None, STACK, rescue_consent={"id": "abc", "source": "panel"})
+    assert store.current.resident_bytes == os.path.getsize(calls.path) > 0
+
+
 def test_consent_bypasses_the_first_load_stock_consequence(rig):
     store, calls = rig
 

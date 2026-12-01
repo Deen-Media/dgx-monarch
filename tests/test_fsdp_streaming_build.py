@@ -104,6 +104,32 @@ def test_assign_window_restores_the_original_loader(fake_comfy_model_base):
     assert fake_comfy_model_base.BaseModel.load_model_weights is original
 
 
+def test_a_failed_assign_window_leaves_the_pack_reader_in_place(monkeypatch):
+    """The FSDP load enters both windows inside one stack: a failed second entry
+    unwinds the mmap window at once, even while the caller still holds the error."""
+    import safetensors
+
+    from dgx_monarch.actor import store_load
+
+    stock = safetensors.safe_open
+
+    def pack_reader(*args, **kwargs):
+        return stock(*args, **kwargs)
+
+    pack_reader._dgxm_pread = True
+    pack_reader._dgxm_orig = stock
+    monkeypatch.setattr(safetensors, "safe_open", pack_reader)
+    module = types.ModuleType("comfy.model_base")
+    module.BaseModel = type("BaseModel", (), {})  # a ComfyUI without load_model_weights
+    monkeypatch.setitem(sys.modules, "comfy", types.ModuleType("comfy"))
+    monkeypatch.setitem(sys.modules, "comfy.model_base", module)
+    with pytest.raises(AttributeError) as kept:
+        with store_load.fsdp_load_window():
+            pass
+    assert safetensors.safe_open is pack_reader
+    assert kept.value is not None
+
+
 def test_recast_reports_count_and_bytes():
     dm = _WanShaped()
     constructed = fsdp_streaming.constructed_dtypes(dm)

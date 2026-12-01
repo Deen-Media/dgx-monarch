@@ -498,3 +498,34 @@ def test_a_kept_fleet_is_not_refused_on_the_host_of_a_rank_with_its_own_memory(r
     with pytest.raises(backup_agreement.PairBackupRoomError) as refused:
         backup_agreement.settle(mine, _answer(mine.elements, tight), lambda values: 1 / 0)
     assert "every rank kept its weight backup" in str(refused.value) and "rank 1 is 2.0 GiB short" in str(refused.value)
+
+
+@pytest.mark.parametrize("rank", [0, 63, 64, 200, 255])
+def test_every_rank_the_schema_allows_keeps_its_own_id_in_the_margin(rank):
+    """The schema allows 256 ranks; the margin's low bits must carry every one, and an int32 the sum."""
+    from dgx_monarch.config_schema import MAX_WORLD_SIZE
+
+    for room, need in ((0, 4 * GIB), (200 * GIB, 0), (0, None)):
+        value = backup_agreement._margin(room, need, rank)
+        assert backup_agreement._read_margin(value)[1] == rank
+        assert -2 ** 31 <= value < 2 ** 31
+    assert backup_agreement.RANK_SLOTS >= MAX_WORLD_SIZE
+
+
+@pytest.mark.parametrize("world", [2, 24, 32, 64, 256])
+def test_a_room_refusal_stays_typed_and_names_the_tightest_ranks_at_any_world(world):
+    """The text names the short rank and the tightest others by figure, and counts the rest."""
+    fleet = [{"rank": r, "wrong": "", "own": False, "room": (3 + r % 7) * GIB, "unmapped": 2 * GIB,
+              "need": 9 * GIB} for r in range(world)]
+    mine = backup_agreement.Vote(rank=0, room=3 * GIB, need=9 * GIB)
+    with pytest.raises(backup_agreement.PairBackupRoomError) as refused:
+        backup_agreement._refuse_room(-6.0, 1, mine, "kept", fleet)
+    text = str(refused.value)
+    assert "Rank 1 read 4.0 GiB" in text
+    others = world - 1
+    if others > backup_agreement.NAMED_PEERS:
+        assert f"and {others - backup_agreement.NAMED_PEERS} more ranks" in text
+        # The tightest others come first: rank 7 reads 3 GiB, rank 6 reads 9 GiB.
+        assert "rank 7 read 3.0 GiB" in text and "rank 6 read 9.0 GiB" not in text
+    else:
+        assert "more ranks" not in text

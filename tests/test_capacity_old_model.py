@@ -11,6 +11,7 @@ CPU only: no torch, no CUDA, no ComfyUI beyond a stub folder_paths.
 from __future__ import annotations
 
 import ast
+import os
 import sys
 import types
 from dataclasses import replace
@@ -1020,6 +1021,50 @@ def test_a_shard_is_credited_its_arena_only_and_a_cast_the_copy_it_built(monkeyp
     assert facts(cast) == 10 * _GIB
     assert casts == [{"unet_name": OLD, "options": {"weight_dtype": "fp8_e4m3fn"}}]
     assert facts(cast, {"fsdp": True}) == 0
+
+
+def test_a_resident_is_credited_what_its_load_held_not_the_file_now_at_its_name(monkeypatch, tmp_path):
+    """A larger file put under the resident's name must not inflate what the drop is said to return."""
+    from dgx_monarch.actor import model_store, stored_model
+
+    path = tmp_path / "old.safetensors"
+    path.write_bytes(b"\0" * 5000)  # stands for the 5 GiB the resident was loaded from
+    monkeypatch.setattr(model_store, "resolve_model_path", lambda _kind, _name: str(path))
+    monkeypatch.setattr(actor_footprint, "arena_bytes", lambda: 0)
+    loaded = worker_capacity.loaded_copy_bytes("old.safetensors", {})
+    held = stored_model.StoredModel(
+        base_key=("old.safetensors", ()), request_key=(), base_patcher=None, active_patcher=None,
+        quant_kind="bf16", precision_evidence=None, family="krea2", artifact_identity={},
+        resident_bytes=loaded)
+    unproved = stored_model.StoredModel(
+        base_key=("old.safetensors", ()), request_key=(), base_patcher=None, active_patcher=None,
+        quant_kind="bf16", precision_evidence=None, family="krea2", artifact_identity={}, resident_bytes=0)
+    bigger = tmp_path / "old.safetensors.new"
+    bigger.write_bytes(b"\0" * 30000)  # stands for 30 GiB, put in place while the resident stays loaded
+    os.replace(bigger, path)
+    worker = types.SimpleNamespace(topology={})
+
+    def facts(stored):
+        store = types.SimpleNamespace(current=stored, uncond=None)
+        return worker_capacity._resident_facts(worker, store)["resident_bytes"]["cond"]
+
+    assert loaded == 5000 and facts(held) == 5000
+    assert facts(unproved) == 0  # a load that could not prove its file is credited nothing
+
+
+def test_the_load_records_its_copy_only_while_the_file_is_the_one_it_read(monkeypatch, tmp_path):
+    from dgx_monarch.actor import model_store, store_family, store_load
+
+    path = tmp_path / "m.safetensors"
+    path.write_bytes(b"\0" * 4096)
+    monkeypatch.setattr(model_store, "resolve_model_path", lambda _kind, _name: str(path))
+    read = store_family.identity_or_none(str(path))
+    assert store_load._copy_bytes(str(path), "m.safetensors", {}, read, store_family.file_identity) == 4096
+    assert store_load._copy_bytes(str(path), "m.safetensors", {}, None, store_family.file_identity) == 0
+    replaced = tmp_path / "m.new"
+    replaced.write_bytes(b"\0" * 8192)
+    os.replace(replaced, path)
+    assert store_load._copy_bytes(str(path), "m.safetensors", {}, read, store_family.file_identity) == 0
 
 
 def test_a_clear_must_beat_the_shortfall_by_a_margin():

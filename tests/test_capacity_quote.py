@@ -532,6 +532,19 @@ def test_a_pending_slab_retry_is_a_reload_and_is_priced(monkeypatch):
     assert row.slab_measured["probe"] == "worker_slab_load"
 
 
+def test_a_pending_slab_retry_spends_its_price_in_a_two_slot_quote(monkeypatch):
+    """The retry drops the held copy and loads the file again, so the row reads
+    as a swap and the next slot is priced against what the reload takes."""
+    from dgx_monarch.actor import worker_capacity
+
+    _slab(monkeypatch, SLAB_FITS)
+    row = cq.price(**_kwargs(store_snapshot=_resident(), request_key=HELD_KEY,
+                             authoritative_slab_retry=True))
+    assert row.priced and row.use_slab and row.slab_measured["probe"] == "worker_slab_load"
+    assert row.would_load == cq.WOULD_LOAD_SWAP
+    assert worker_capacity._charged_bytes(row) == row.slab_measured["required_bytes"] > 0
+
+
 def test_the_operator_reserve_reaches_the_slab_probe(monkeypatch):
     """The driver and the worker walls charge one floor or they disagree."""
     seen = []

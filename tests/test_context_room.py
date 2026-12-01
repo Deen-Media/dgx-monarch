@@ -273,6 +273,54 @@ def test_meminfo_reads_free_and_available(tmp_path):
     assert context_room.meminfo(str(tmp_path / "absent")) is None
 
 
+def _cgroups(tmp_path, levels: dict[str, dict[str, str]]):
+    """A fake cgroup v2 tree; ``levels`` maps a path under the root to its memory files."""
+    root = tmp_path / "cgroup"
+    for rel, files in levels.items():
+        level = root / rel if rel else root
+        level.mkdir(parents=True, exist_ok=True)
+        for name, text in files.items():
+            (level / name).write_text(text + "\n")
+    proc = tmp_path / "proc_cgroup"
+    proc.write_text("0::/" + max(levels, key=len) + "\n")
+    return str(proc), str(root)
+
+
+def test_the_tightest_cgroup_limit_on_the_way_up_is_the_headroom(tmp_path):
+    proc, root = _cgroups(tmp_path, {
+        "": {},
+        "user.slice": {"memory.max": "max", "memory.high": "max", "memory.current": str(40 * _GIB)},
+        "user.slice/app.slice": {"memory.max": str(30 * _GIB), "memory.current": str(22 * _GIB)},
+        "user.slice/app.slice/dgxm-worker.service": {
+            "memory.max": "max", "memory.high": str(20 * _GIB), "memory.current": str(6 * _GIB)},
+    })
+    assert context_room.cgroup_headroom(proc, root) == 8 * _GIB  # the slice: 30 less 22, under the unit's 14
+
+
+@pytest.mark.parametrize("levels", [
+    {"": {}, "user.slice": {"memory.max": "max", "memory.current": "100"}},  # no limit anywhere
+    {"": {}, "x": {"memory.max": str(_GIB)}},                               # no current to weigh it by
+])
+def test_no_cgroup_limit_or_no_reading_is_no_headroom(tmp_path, levels):
+    proc, root = _cgroups(tmp_path, levels)
+    assert context_room.cgroup_headroom(proc, root) is None
+    assert context_room.cgroup_headroom(str(tmp_path / "absent"), root) is None
+
+
+def test_the_step_never_writes_past_a_cgroup_limit_the_host_reading_would_allow(monkeypatch):
+    """A Worker under MemoryMax= is killed past its limit whatever the host has free."""
+    monkeypatch.setattr(context_room, "meminfo", lambda: (int(4 * _GIB), int(60 * _GIB)))
+    monkeypatch.setattr(context_room, "cgroup_headroom", lambda: int(12 * _GIB))
+    assert context_room.room_reading() == (int(4 * _GIB), int(12 * _GIB))
+    taken: list[int] = []
+    outcome = context_room.make_room(shares=lambda: True, take=taken.append, preload=lambda: None)
+    assert outcome.state == "skipped" and taken == []  # 12 GiB is under the 21 GiB the step needs
+    monkeypatch.setattr(context_room, "cgroup_headroom", lambda: None)
+    assert context_room.room_reading() == (int(4 * _GIB), int(60 * _GIB))
+    monkeypatch.setattr(context_room, "meminfo", lambda: None)
+    assert context_room.room_reading() is None
+
+
 def test_taken_memory_is_written_on_every_page_and_never_locked():
     held = context_room._take(9 * 2 ** 20 + 4096)
     try:

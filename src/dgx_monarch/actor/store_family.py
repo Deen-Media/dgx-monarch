@@ -12,7 +12,8 @@ import contextlib
 import hashlib
 import json
 import os
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
 from typing import Any
 
 # Absolute on purpose: tests/test_consent_store.py loads this file by path,
@@ -103,6 +104,42 @@ def file_identity(path: str) -> str:
         f"{st.st_dev}:{st.st_ino}:{st.st_size}:"
         f"{st.st_mtime_ns}:{st.st_ctime_ns}"
     )
+
+
+def identity_or_none(path: str, identity: Callable[[str], str] = file_identity) -> str | None:
+    """``identity(path)``, or None where the file cannot be read now."""
+    try:
+        return identity(path)
+    except OSError:
+        return None
+
+
+# The file identity a load read under, bound to its path while that load
+# memoizes the family it detected (``loaded_as``): render lifetime, per thread.
+_LOADED = threading.local()
+
+
+@contextlib.contextmanager
+def loaded_as(path: str, identity: str | None) -> Iterator[None]:
+    """Hold ``memoize_family`` for ``path`` to the file identity the load read under.
+
+    The load stats the file before ComfyUI opens it and passes that identity
+    here. A file replaced at any point after, during the load or between its
+    stability check and the memo write, has another identity, and the family
+    this load detected is then filed under nothing rather than under the
+    replacement. None, an identity the load could not read, files nothing.
+    """
+    prior = getattr(_LOADED, "bound", None)
+    _LOADED.bound = (path, identity)
+    try:
+        yield
+    finally:
+        _LOADED.bound = prior
+
+
+def _not_the_loaded_file(path: str, key: str) -> bool:
+    bound = getattr(_LOADED, "bound", None)
+    return bound is not None and bound[0] == path and bound[1] != key
 
 
 def memoized_family(
@@ -286,14 +323,17 @@ def _write_json(path: str, data: dict) -> None:
 
 
 def _memoize_digest(path: str, family: str, *, memo_path: str, limit: int,
-                    logger: Any) -> None:
+                    logger: Any, unchanged: Callable[[], bool] = lambda: True) -> None:
     """Record the header digest beside the memo row, from the same loaded truth.
 
     It runs where ``memoize_family`` runs and nowhere else, under the same two
     locks, so the index holds no identity a load on this box did not earn.
+    ``unchanged`` asks, after the header read, whether the file still has the
+    identity the memo row is keyed by; a file replaced during the read files
+    no digest.
     """
     digest = header_digest(path)
-    if digest is None:
+    if digest is None or not unchanged():
         return
     index_path = _digest_index_path(memo_path)
     index = _read_memo(index_path, logger, _INDEX_LOST)
@@ -331,6 +371,10 @@ def memoize_family(
     """
     try:
         key = identity(path)
+        if _not_the_loaded_file(path, key):
+            safe_call(logger.info, "family memo skipped %s: the file changed after the load read it, "
+                      "so the detected family belongs to bytes no longer at that path", os.path.basename(path))
+            return
         if min_size > 0 and (size or _file_size)(path) < min_size:
             safe_call(logger.info,
                       "family memo skipped %s: below the %d byte checkpoint floor",
@@ -361,7 +405,7 @@ def memoize_family(
                 # the row this load earned.
                 try:
                     _memoize_digest(path, family, memo_path=memo_path,
-                                    limit=limit, logger=logger)
+                                    limit=limit, logger=logger, unchanged=lambda: identity(path) == key)
                 except OSError as exc:
                     safe_call(logger.warning,
                               "family memo side index not persisted (%s)",
