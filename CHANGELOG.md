@@ -2904,6 +2904,10 @@ sections after them list every change.
   minute. Studio's start no longer loads every stored job and operation to
   find the few that were in flight, and the observer's retry pause can no
   longer fail in its own calculation after a long run of faults.
+- Fix: Studio takes a ComfyUI driver whose paths or arguments hold the word
+  "worker", such as a home folder or an output directory of that name; it
+  refused it as a Worker. Only the Worker service's own command
+  (`-m dgx_monarch.cli.worker_loop`) is refused now, in every form.
 - Fix: Studio's diagnostics capture follows the command line's rule for its
   last seconds: a fetch the time left cannot hold is not started, so a healthy
   capture no longer reads partial and its operation unknown. The capture file
