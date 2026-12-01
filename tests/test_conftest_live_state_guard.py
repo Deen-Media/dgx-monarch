@@ -24,6 +24,7 @@ from conftest import (
     LIVE_STATE_ROOTS,
     REAL_LEDGER,
     REAL_STATE,
+    STAND_IN_HOME,
     _entry_mark,
     ledger_loop,
     ledger_names_a_test_process,
@@ -56,9 +57,25 @@ def test_the_guarded_folders_are_the_four_of_the_home_the_session_started_with()
     assert REAL_LEDGER == os.path.join(REAL_STATE, "actor-procs.json")
 
 
-def test_the_session_keeps_the_operators_home():
-    """No stand-in HOME: tests find ~/ComfyUI and the caches where they are."""
-    assert os.path.abspath(os.path.expanduser("~")) == _OPERATOR_HOME
+def test_the_session_runs_in_a_private_home_of_its_own():
+    """Path.home() is not the operator's: every default under ~ lands in the stand-in."""
+    assert Path.home() == Path(STAND_IN_HOME) != Path(_OPERATOR_HOME)
+    assert os.path.expanduser("~") == STAND_IN_HOME == os.environ["HOME"]
+    info = os.lstat(STAND_IN_HOME)
+    assert info.st_uid == os.geteuid() and info.st_mode & 0o077 == 0
+    assert not any(name in os.environ for name in
+                   ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"))
+    for rel in (".local/state/dgx-monarch", ".config/systemd/user", ".config/dgx-monarch",
+                ".local/share/dgx-monarch"):
+        assert not os.path.realpath(Path.home() / rel).startswith(_OPERATOR_HOME + os.sep)
+    # A checkout found through the home is the operator's, by a link.
+    for name in ("ComfyUI", "monarch-env"):
+        real = os.path.join(_OPERATOR_HOME, name)
+        if os.path.isdir(real):
+            assert os.path.realpath(Path.home() / name) == os.path.realpath(real)
+    child = subprocess.run([sys.executable, "-c", "import pathlib; print(pathlib.Path.home())"],
+                           capture_output=True, text=True, check=True)
+    assert child.stdout.strip() == STAND_IN_HOME
 
 
 @pytest.mark.parametrize("write", [
@@ -181,7 +198,8 @@ _INNER = '''\
 import json, os, subprocess, sys, time
 from pathlib import Path
 
-STATE = Path.home() / ".local/state/dgx-monarch"
+# The inner session's operator home (its own HOME at start), not the private one it runs in.
+STATE = Path(os.environ["INNER_OPERATOR_HOME"]) / ".local/state/dgx-monarch"
 
 
 def test_an_unrelated_change_fails_nothing():
@@ -211,7 +229,7 @@ def test_an_inner_run_fails_only_what_is_certainly_its_own_and_notes_the_rest(tm
     (tmp_path / "test_inner_live.py").write_text(_INNER, encoding="utf-8")
     tests = Path(__file__).resolve().parent
     child_pid = tmp_path / "child.pid"
-    env = {**os.environ, "HOME": str(home), "INNER_CHILD_PID_FILE": str(child_pid),
+    env = {**os.environ, "HOME": str(home), "INNER_OPERATOR_HOME": str(home), "INNER_CHILD_PID_FILE": str(child_pid),
            "PYTHONPATH": os.pathsep.join(filter(None, (
                str(tests), str(tests.parent / "src"), os.environ.get("PYTHONPATH"))))}
     env.pop("PYTEST_ADDOPTS", None)

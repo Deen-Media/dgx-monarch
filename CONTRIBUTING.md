@@ -118,15 +118,17 @@ sleeps, and share expensive deterministic setup across tests.
 
 Tests never touch the machine's own Worker. For the whole session `systemctl`,
 `systemd-run`, `loginctl` and `journalctl` meet a stand-in that fails the test
-(request `no_user_manager`, or put your own fake first on `PATH`). Nothing may
-write under `~/.local/state/dgx-monarch`, `~/.config/systemd/user`,
+(request `no_user_manager`, or put your own fake first on `PATH`). The session
+runs with a private `HOME` of its own, holding links to `~/ComfyUI` and
+`~/monarch-env` so the tests that find those checkouts still run; `git`
+config, `~/.cache` and user site-packages are not there. Nothing may write
+under the operator's own `~/.local/state/dgx-monarch`, `~/.config/systemd/user`,
 `~/.config/dgx-monarch` or `~/.local/share/dgx-monarch`: a write from the test
 process is refused and fails the test by name, and so does a real actor ledger
 that names the test process or one of its children. Other changes there during
 a run are listed once at its end, charged to no test, since a live Worker or
-another test run on the machine writes there too. Point `HOME` or the path at
-`tmp_path`, and stand in for anything that starts the actor ledger tracker, a
-daemon thread that outlives its test. Ranks that bind a port picked earlier
+another test run on the machine writes there too. Stand in for anything that
+starts the actor ledger tracker, a daemon thread that outlives its test. Ranks that bind a port picked earlier
 take theirs through `tests/rank_port_helpers.py`, which starts them again on a
 new port when another process took it first.
 

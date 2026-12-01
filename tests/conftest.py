@@ -33,8 +33,8 @@ import pytest
 from hypothesis import settings
 
 _TESTS = Path(__file__).resolve().parent
-# The operator's home, read once as the session starts (a test may set HOME
-# for its own length); the live state guard below protects its folders.
+# The operator's home, read before the live state guard below gives the
+# session a private one; the guard protects its folders.
 _OPERATOR_HOME = os.path.abspath(os.path.expanduser("~"))
 
 
@@ -724,11 +724,24 @@ def service_manager_guard_calls(request):
 # folders of the home this session starts with. A test that writes there can
 # break the live pair: one left the actor ledger tracker running, which wrote
 # the real ledger with the test process as the loop, and every attach on the
-# pair refused until the run ended. The home stays the real one: a stand-in
-# HOME would hide the checkouts tests find through it (~/ComfyUI, for about
-# thirty real-model test files) and the caches under ~/.cache.
+# pair refused until the run ended.
 #
-# A test fails, by name, only for what is certainly its own:
+# First, the session gets a home of its own: a private folder, set as HOME
+# before any test module loads, so every default under ~ (the state, config
+# and share folders, the ~/.cache memos, the Studio files) lands there, in this
+# process and in every process a test starts. The checkouts tests find through
+# the home, ~/ComfyUI and ~/monarch-env, are links to the operator's, so the
+# real-model tests still run. The XDG folder variables are removed so they
+# follow HOME. What the stand-in changes: git reads no ~/.gitconfig, ~/.cache
+# (Hugging Face, Triton, pip) starts empty, a system Python started by a test
+# sees no user site-packages, and the password database still names the real
+# home, so code that reads the account's home from it (Studio's %h, the
+# verified update's "home") still sees the operator's.
+#
+# Then a guard on the operator's own four folders, for the paths that do not
+# go through HOME (one built from the password database, a test that sets HOME
+# back, an absolute path). A test fails, by name, only for what is certainly
+# its own:
 # - In this process, an audit hook refuses each write under those folders
 #   (an open for writing, a create, a rename or replace into them, a remove,
 #   mkdir, link, chmod, utime or truncate) from any thread, before it
@@ -740,7 +753,8 @@ def service_manager_guard_calls(request):
 #   whose loop is this process or a live descendant of it fails the test.
 # Any other change under those folders during a test is not charged to it. A
 # file carries no writer, so the live Worker, another test run on this
-# machine, an operator command and a child of this test all look the same.
+# machine, an operator command and a child of this test all look the same;
+# with the private HOME, a child reaches them only by such a path.
 # Each test ends with a look at the folders (an entry added, removed or
 # changed directly in one of them or in one of its subfolders; a file
 # rewritten in place two levels down is not seen), and what changed goes into
@@ -750,6 +764,31 @@ def service_manager_guard_calls(request):
 _LIVE_STATE_RELS = (".local/state/dgx-monarch", ".config/systemd/user", ".config/dgx-monarch",
                     ".local/share/dgx-monarch")
 _REAL_HOME = _OPERATOR_HOME
+_HOME_CHECKOUTS = ("ComfyUI", "monarch-env")
+
+
+def _install_stand_in_home() -> str:
+    """Give this session a private HOME, with links to the checkouts tests find through it.
+
+    A short folder under /tmp: socket paths built under the home must stay
+    within the 108-byte limit of a Unix socket address.
+    """
+    import shutil
+    import tempfile
+
+    # The same short root as the Worker's own runtime fallback (worker_process_env).
+    home = tempfile.mkdtemp(prefix="dgxm-h", dir="/tmp" if os.path.isdir("/tmp") else None)  # noqa: S108
+    for name in _HOME_CHECKOUTS:
+        if os.path.isdir(os.path.join(_REAL_HOME, name)):
+            os.symlink(os.path.join(_REAL_HOME, name), os.path.join(home, name))
+    for name in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+        os.environ.pop(name, None)
+    os.environ["HOME"] = home
+    atexit.register(shutil.rmtree, home, True)  # removes the links, never what they name
+    return home
+
+
+STAND_IN_HOME = _install_stand_in_home()
 REAL_STATE = os.path.join(_REAL_HOME, _LIVE_STATE_RELS[0])
 REAL_LEDGER = os.path.join(REAL_STATE, "actor-procs.json")
 # The folders the hook refuses, as written and as resolved; the guard's own
@@ -873,7 +912,10 @@ def ledger_names_a_test_process(pid: int, root: int | None = None) -> str | None
     ancestor = pid
     for _ in range(64):
         try:
-            ancestor = int(Path(f"/proc/{ancestor}/stat").read_text().rpartition(")")[2].split()[1])
+            # The builtin open, never Path's methods, which a test may have patched (as for the
+            # service manager guard's log).
+            with open(f"/proc/{ancestor}/stat", encoding="utf-8", errors="replace") as handle:
+                ancestor = int(handle.read().rpartition(")")[2].split()[1])
         except (OSError, ValueError, IndexError):
             return None  # gone, or unreadable: it cannot be tied to this test
         if ancestor == root:

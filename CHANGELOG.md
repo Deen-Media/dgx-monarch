@@ -3184,16 +3184,18 @@ sections after them list every change.
 
 ### Development
 
-- The test battery keeps off the machine's own Worker. Service manager tools
-  meet a stand-in that fails the test, and a write by the test process under
-  the operator's `~/.local/state/dgx-monarch`, `~/.config/systemd/user`,
-  `~/.config/dgx-monarch` or `~/.local/share/dgx-monarch` is refused and fails
-  the test by name, as does a real actor ledger naming the test process or one
-  of its children; other changes there during a run are listed once at its
-  end. A test had left the actor ledger tracker running,
-  which rewrote the real ledger with the test process as the loop until the
-  run ended, and every attach on the real pair refused meanwhile; four Doctor
-  repair tests left a lock file in the real config lock folder on every run.
+- The test battery keeps off the machine's own Worker. It runs with a
+  private `HOME` of its own (with links to `~/ComfyUI` and `~/monarch-env`),
+  service manager tools meet a stand-in that fails the test, and a write by
+  the test process under the operator's `~/.local/state/dgx-monarch`,
+  `~/.config/systemd/user`, `~/.config/dgx-monarch` or
+  `~/.local/share/dgx-monarch` is refused and fails the test by name, as does
+  a real actor ledger naming the test process or one of its children; other
+  changes there during a run are listed once at its end. A test had left the
+  actor ledger tracker running, which rewrote the real ledger with the test
+  process as the loop until the run ended, and every attach on the real pair
+  refused meanwhile; four Doctor repair tests left a lock file in the real
+  config lock folder on every run.
 - Tests whose ranks bind a port picked earlier start them again on a new port
   when another process took it first, instead of failing on EADDRINUSE.
 - CONTRIBUTING.md says what a report from a cluster larger than two Sparks
