@@ -552,6 +552,24 @@ def test_orphan_report_flags_the_fat_clientless_actor_only(tmp_path):
     assert report.orphans[0].gib == 49.1
 
 
+def test_a_loop_child_whose_driver_is_gone_is_reported_as_a_stray(tmp_path):
+    """A failed bring-up's spawn that landed after its loop resumed ran on under the
+    live loop after ComfyUI exited, and no row saw it (leg U1). Its driver marker
+    names a process that is gone on this box; a live driver's child is not reported."""
+    from dgx_monarch.cli import stray_actors
+
+    root = make_proc_root(tmp_path)
+    make_proc(root, 300, argv=LOOP_ARGV, env=SPAWNER_ENV, starttime=100)
+    make_proc(root, 400, argv=("/venv/bin/python", "main.py"), env=SPAWNER_ENV, starttime=200)
+    make_proc(root, 100, ppid=300, starttime=900, driver="777:150")  # its driver is gone
+    make_proc(root, 101, ppid=300, starttime=901, driver="400:200")  # its driver lives
+    make_proc(root, 102, ppid=300, starttime=902)  # no marker: nothing to say
+    found = stray_actors.strays(proc_root=str(root), uid=UID, self_pid=SELF_PID)
+    assert [proc.pid for proc in found] == [100]
+    # The sweep's own classes do not change: nothing here is selected for a signal.
+    assert actor_reaper.orphan_report(proc_root=str(root), uid=UID, self_pid=SELF_PID).orphans == ()
+
+
 def test_attached_actor_under_a_live_loop_is_not_reported(tmp_path):
     root = make_proc_root(tmp_path, established=(7001,))
     make_proc(root, 300, argv=LOOP_ARGV, env=SPAWNER_ENV, starttime=100)

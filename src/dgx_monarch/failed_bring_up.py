@@ -268,6 +268,30 @@ def held_hosts() -> tuple[tuple[str, str], ...]:
     return last[2]
 
 
+def keeps_them_remedy() -> str:
+    """What ends the failed bring-up's processes on the hosts the last check read alive.
+
+    On the pair a spawn that landed after its loop resumed ran on under that
+    live loop; `dgxm restart` ended both in 9.6 s, and a ComfyUI restart ended
+    neither (leg U1). Such a process gets no client lease, so it also exits by
+    itself at its first-lease deadline (actor_lifetime.NO_FIRST_LEASE).
+    """
+    from . import client_lease
+    from .monarch_policy import MonarchPolicy
+
+    last, claims = _LAST_PROOF, _claims_to_prove() or []
+    alive = [address for address, answer in getattr(last[1] if last else None, "per_host", ())
+             if answer == "alive"]
+    where = f" ({', '.join(alive)})" if alive else ""
+    policy = getattr(claims[0][1].config, "monarch", None) if claims else None
+    bound = client_lease.first_lease_s(getattr(policy, "startup_timeout_s", MonarchPolicy().startup_timeout_s))
+    tail = (f"; they also exit by themselves within about {bound:.0f} s of their start, since no "
+            "client ever leased them, and the next check then lifts this") if bound else ""
+    return (f"if a host keeps them{where}, run dgxm restart, which ends them with that host's "
+            "Worker service; a ComfyUI restart does not, since they are children of the Worker "
+            f"loop{tail}")
+
+
 def hold_parts() -> list[tuple[str, str]]:
     """What holds and the remedy that lifts it, one pair per reason the last check held on."""
     held, parts = held_hosts(), []
@@ -312,7 +336,7 @@ def refusal(poison: str, runtime: dict[str, Any] | None = None) -> str:
         return (f"a failed bring-up left processes the driver cannot yet prove gone ({poison}){tail}. "
                 "The attached Worker fleet's own processes keep every host busy, so a render "
                 "cannot lift it: press Reset attached mesh, which resets that fleet and then "
-                "checks every host; restart ComfyUI if a host keeps them")
+                f"checks every host; {keeps_them_remedy()}")
     return (f"a failed bring-up left processes the driver cannot yet prove gone ({poison}){tail}. "
             "It checks every host again at the next render and at Reset attached mesh, and "
-            "builds a fresh fleet once they are gone; restart ComfyUI if a host keeps them")
+            f"builds a fresh fleet once they are gone; {keeps_them_remedy()}")

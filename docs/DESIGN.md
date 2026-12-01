@@ -279,7 +279,10 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
 - torchmonarch's in-process reaping (keepalive orphan timeout, parent death
   signal) stays the fast path. Under it, the driver renews a client lease
   against every live fleet, so an actor whose client is gone exits itself
-  after a bounded grace (300 s by default), and an out-of-process record of
+  after a bounded grace (300 s by default), an actor no client ever spoke to
+  (a failed bring-up's spawn that a frozen loop ran on resuming) exits itself
+  at a first-lease deadline the driver sets in its start environment (the
+  readiness budget, two renewal passes and two minutes), and an out-of-process record of
   loop-spawned actor processes lets `dgxm up`, `down` and `restart` sweep
   survivors by exact identity while `dgxm doctor` names any that remain. The
   grace sits above the 240 s teardown token authority, so an in-flight

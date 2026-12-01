@@ -202,6 +202,21 @@ def test_orphaned_actor_row_is_ok_when_every_actor_has_a_client(monkeypatch):
     assert "2 tracked, 2 attached" in row["detail"]
 
 
+def test_a_stray_actor_under_a_live_loop_warns_with_its_pid_and_the_command(monkeypatch):
+    """Doctor read 0 failures beside two stray bring-up processes (leg U1)."""
+    from dgx_monarch.cli import stray_actors
+    from dgx_monarch.cli.actor_reaper import OrphanReport
+
+    _stub_no_cuda_torch(monkeypatch)
+    _stub_orphan_report(monkeypatch, OrphanReport(tracked=1, attached=0, orphans=()))
+    monkeypatch.setattr(stray_actors, "strays", lambda **_k: (_orphan(pid=2468, provenance="loop_child"),))
+    row = _row(doctor._spark_health_rows(None), "stray actor procs")
+    assert row["status"] == doctor._WARN
+    assert "2468" in row["detail"] and "`dgxm restart` ends them now" in row["detail"]
+    monkeypatch.setattr(stray_actors, "strays", lambda **_k: ())
+    assert not [r for r in doctor._spark_health_rows(None) if r.get("name") == "stray actor procs"]
+
+
 def test_orphaned_actor_probe_is_read_only_against_the_real_proc(monkeypatch):
     # The unstubbed probe runs in these tests and in test_cli's real `doctor`
     # invocation, so it must never shell out or signal anything.

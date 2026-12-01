@@ -192,11 +192,11 @@ class MeshHealth:
             # A live attached fleet's own processes keep every host busy for the proof.
             return ("press Reset attached mesh: it resets the attached fleet first, whose processes "
                     "keep every host busy, then lifts the poison once every host shows the failed "
-                    "bring-up's processes gone; restart ComfyUI if a host keeps them")
+                    f"bring-up's processes gone; {failed_bring_up.keeps_them_remedy()}")
         if self.poison and failed_bring_up.liftable(self.poison):
             return ("start the next render or press Reset attached mesh: once every host shows "
-                    "the failed bring-up's processes gone, a fresh fleet attaches; restart "
-                    "ComfyUI if a host keeps them")
+                    "the failed bring-up's processes gone, a fresh fleet attaches; "
+                    f"{failed_bring_up.keeps_them_remedy()}")
         if self.poison:
             # The poison lives in the driver process, so only a new one attaches.
             return "restart ComfyUI; no attached-mesh reset clears a poisoned transport"

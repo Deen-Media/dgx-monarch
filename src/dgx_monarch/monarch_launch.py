@@ -48,6 +48,11 @@ def actor_environment(config: Any, host: str) -> dict[str, str | None]:
     environment.update(dict.fromkeys(SIGNAL_OTLP_ENV))
     environment[NATIVE_ENV] = "1" if config.rdma_latent_return else "0"
     environment["DGXM_DRIVER"] = os.environ.get("DGXM_DRIVER")
+    from .actor_lifetime import FIRST_LEASE_ENV
+    from .client_lease import first_lease_s
+
+    # A process whose client never speaks to it (a failed bring-up's late spawn) exits itself.
+    environment[FIRST_LEASE_ENV] = f"{first_lease_s(config.monarch.startup_timeout_s):g}"
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
     environment["PYTHONPYCACHEPREFIX"] = SOURCE_ONLY_PYCACHE_PREFIX
     # torch 2.15 maps "nccl" to its nccl2 backend, whose allocator hook takes a

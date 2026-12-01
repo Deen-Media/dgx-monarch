@@ -749,5 +749,16 @@ def _spark_health_rows(config: ClusterConfig | None) -> list[dict]:
         rows.append(_row(_WARN, "orphaned actor procs",
                          "unobserved: the orphan scan did not complete, so any pool held by an "
                          "actor with no live owner is unknown. Run `dgxm reap` to sweep any that exist"))
+    try:  # a failed bring-up's late spawn under a live loop, which no sweep classes as an orphan
+        from . import stray_actors
+
+        if found := stray_actors.strays():
+            rows.append(_row(_WARN, "stray actor procs", (
+                f"{len(found)} actor process(es) under a live Worker loop on this box belong to a driver "
+                f"that is gone (pids {', '.join(str(p.pid) for p in found[:6])}): a bring-up that failed "
+                "while a Worker loop was frozen leaves them. Each exits by itself at its first-lease "
+                "deadline; `dgxm restart` ends them now. This row sees only this box")))
+    except Exception:
+        pass  # the orphan row above already says when the scan cannot run
 
     return rows

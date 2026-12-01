@@ -14,6 +14,7 @@ import dis
 import inspect
 import io
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -223,6 +224,54 @@ def test_a_broken_log_pipe_still_reaches_the_exit():
         exit_hook=exits.append,
     )
     assert exits == [actor_lifetime.REAP_EXIT_CODE]
+
+
+def test_a_process_no_client_ever_spoke_to_exits_at_its_first_lease_deadline():
+    """A failed bring-up's spawn that landed after its loop resumed (leg U1 on the
+    pair) ran for the rest of the session and beyond: no client ever leased it and
+    its parent loop lived on. Given the driver's first-lease bound, it exits itself."""
+    state = _lifetime()
+    state.expect_first_lease(360.0, now=0.0)
+    assert state.observe(now=359.0, ppid=100) is None
+    verdict = state.observe(now=360.0, ppid=100)
+    assert verdict is not None and verdict.trigger == actor_lifetime.NO_FIRST_LEASE
+    assert "within 360s of its start" in verdict.detail
+
+
+@pytest.mark.parametrize("first", [actor_lifetime.MAX_LEASE_S, 0.0], ids=["positive", "disabling"])
+def test_any_word_from_the_client_ends_the_first_lease_deadline(first):
+    """A renewal, even one that disables reaping, is the client speaking: from then on
+    only the lease and parent rules apply, as before."""
+    state = _lifetime()
+    state.expect_first_lease(360.0, now=0.0)
+    state.renew(first, now=10.0)
+    assert state.observe(now=361.0, ppid=100) is None
+    state.expect_first_lease(360.0, now=400.0)  # too late: a client already spoke
+    assert state.observe(now=800.0, ppid=100) is None
+
+
+@pytest.mark.parametrize("value", [None, "", "0", "-5", "nan", "inf", "soon"])
+def test_no_usable_first_lease_bound_sets_no_deadline(value):
+    state = _lifetime()
+    state.expect_first_lease(value, now=0.0)
+    assert state.observe(now=86_400.0, ppid=100) is None
+
+
+def test_the_driver_gives_every_actor_a_first_lease_bound_above_a_healthy_bring_up(monkeypatch):
+    from dgx_monarch import monarch_launch
+    from dgx_monarch.monarch_policy import MonarchPolicy
+
+    monkeypatch.delenv(client_lease.DISABLE_ENV, raising=False)
+    monkeypatch.delenv(client_lease.GRACE_ENV, raising=False)
+    bound = client_lease.first_lease_s(180.0)
+    assert bound == 180.0 + 2 * client_lease.RENEW_INTERVAL_S + client_lease.FIRST_LEASE_MARGIN_S
+    assert bound >= client_lease.DEFAULT_LEASE_S
+    config = SimpleNamespace(monarch=MonarchPolicy(), rdma_latent_return=False)
+    env = monarch_launch.actor_environment(config, "")
+    assert float(env[actor_lifetime.FIRST_LEASE_ENV]) == client_lease.first_lease_s(
+        MonarchPolicy().startup_timeout_s)
+    monkeypatch.setenv(client_lease.DISABLE_ENV, "1")  # reaping off: no deadline either
+    assert monarch_launch.actor_environment(config, "")[actor_lifetime.FIRST_LEASE_ENV] == "0"
 
 
 def test_a_log_stream_nobody_drains_still_reaches_the_exit():

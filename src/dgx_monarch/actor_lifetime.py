@@ -3,7 +3,18 @@
 A daemon thread ends the process on an expired client lease or sustained
 parent loss. Lease expiry is armed only by a positive client renewal. Parent
 loss is armed when the watcher binds, including before the first lease, but a
-held lease outranks it. A non-positive renewal disables both triggers.
+held lease outranks it. A non-positive renewal disables every trigger.
+
+A third trigger covers a process no client ever spoke to: a bring-up that
+failed while its spawn was still queued in a frozen Worker loop, whose spawn
+then landed when the loop resumed (leg U1 on the pair). Nothing holds such a
+process, its parent loop lives on, and it never gets a lease, so neither
+trigger above fires. The driver passes ``FIRST_LEASE_ENV`` in each actor's
+start environment: the longest a healthy bring-up can take from the process's
+start to its first renewal (client_lease.first_lease_s). A process that has
+heard nothing from its client by then, not even a renewal that disables
+reaping, exits itself. Without the variable (a driver that predates it) there
+is no such deadline.
 
 The tick that returns a verdict is the terminal point. A renewal or a cancel
 that arrives after it, before the exit, changes nothing: by then the client
@@ -45,6 +56,8 @@ REAP_MARKER = "dgxm-reap:"
 MARKER_WAIT_S = 1.0
 LEASE_EXPIRY = "lease-expiry"
 PARENT_LOSS = "parent-loss"
+NO_FIRST_LEASE = "no-first-lease"
+FIRST_LEASE_ENV = "DGXM_FIRST_LEASE_S"
 
 
 @dataclass(frozen=True)
@@ -76,6 +89,9 @@ class ActorLifetime:
         self._armed = False
         self._disabled = False
         self._fired = False
+        # When a process no client has spoken to exits itself (FIRST_LEASE_ENV), or None.
+        self._first_lease_by: float | None = None
+        self._first_lease_s = 0.0
         # The verdict a tick returned; set once, under the lock, never cleared.
         self._claimed: Verdict | None = None
 
@@ -120,6 +136,7 @@ class ActorLifetime:
         with self._lock:
             if self._fired or self._claimed is not None:
                 return
+            self._first_lease_by = None  # the client has spoken, whatever it said
             if not math.isfinite(lease) or lease <= 0.0:
                 self._disabled = True
                 self._armed = False
@@ -130,6 +147,24 @@ class ActorLifetime:
             self._armed = True
             self._last_renew = moment
             self._deadline = moment + lease
+
+    def expect_first_lease(self, within_s: Any, *, now: float | None = None) -> None:
+        """Exit unless a first renewal arrives within ``within_s`` seconds (module docstring).
+
+        Anything but a finite positive number sets no deadline. Ignored once a
+        renewal has arrived or a verdict was claimed.
+        """
+        moment = self._clock() if now is None else float(now)
+        try:
+            within = float(within_s)
+        except (TypeError, ValueError):
+            return
+        with self._lock:
+            if (self._fired or self._claimed is not None or self._last_renew is not None
+                    or self._disabled or not math.isfinite(within) or within <= 0.0):
+                return
+            self._first_lease_s = within
+            self._first_lease_by = moment + within
 
     def observe(
         self, *, now: float | None = None, ppid: int | None = None
@@ -174,6 +209,9 @@ class ActorLifetime:
         if self._armed and self._deadline is not None and moment >= self._deadline:
             silence = moment - (self._last_renew if self._last_renew is not None else moment)
             return Verdict(LEASE_EXPIRY, f"no client lease for {silence:.0f}s")
+        if self._first_lease_by is not None and moment >= self._first_lease_by:
+            return Verdict(NO_FIRST_LEASE,
+                           f"no client spoke to this process within {self._first_lease_s:.0f}s of its start")
         return None
 
     def fire(
@@ -280,6 +318,7 @@ def install(
             if alive:
                 return False
         watched.bind()
+        watched.expect_first_lease(os.environ.get(FIRST_LEASE_ENV))  # absent: no deadline
         thread = thread_factory(
             target=_watch,
             args=(watched, tick_s, sleeper),

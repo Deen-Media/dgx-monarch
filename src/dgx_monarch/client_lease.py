@@ -72,6 +72,29 @@ def lease_seconds(environ: Mapping[str, str] | None = None) -> float:
     return value
 
 
+# Above the slowest healthy bring-up's wait from a process's start to its first
+# renewal: the readiness budget, two renewal passes (a new handle is renewed at
+# the next pass) and this margin for the spawn and publication around them.
+FIRST_LEASE_MARGIN_S = 120.0
+
+
+def first_lease_s(startup_timeout_s: float, environ: Mapping[str, str] | None = None) -> float:
+    """What an actor's start environment says about its first renewal (actor_lifetime.FIRST_LEASE_ENV).
+
+    0.0 when reaping is disabled, so no deadline is set; otherwise never less
+    than the lease grace itself.
+    """
+    if lease_seconds(environ) <= 0.0:
+        return 0.0
+    try:
+        startup = max(0.0, float(startup_timeout_s))
+    except (TypeError, ValueError):
+        startup = 0.0
+    if not math.isfinite(startup):
+        return 0.0
+    return max(DEFAULT_LEASE_S, startup + 2 * RENEW_INTERVAL_S + FIRST_LEASE_MARGIN_S)
+
+
 def plant_driver_marker(environ: MutableMapping[str, str] | None = None) -> str:
     """Publish driver identity for inheritance by spawned worker processes.
 
