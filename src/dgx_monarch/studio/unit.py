@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Literal
 
 from ..cli.systemd_unit import quote
+from .driver_service import VENDOR_DIRECTORIES as VENDOR_DIRECTORIES
 from .driver_service import _others_can_write
 from .unit_paths import (
     SPECIFIER_WORDS,
@@ -52,6 +53,9 @@ FOREIGN_UNIT = "Another file already uses the Studio unit name; dgxm studio up w
 UNIT_SYMLINK = "The Studio unit path is a symbolic link; dgxm never writes through a link."
 FOREIGN_DROPIN = "A drop-in changes the Studio unit; remove it, then run dgxm studio up again."
 SHADOWED = "systemd loads the Studio unit from another file or with drop-ins; remove them, then run dgxm studio up again."
+# Filled at print time with down or token --rotate, then the properties that differ.
+LOADED_ELSEWHERE = "systemd does not run dgxm-studio.service from the file dgxm wrote alone, so dgxm studio {command} changed nothing. Remove or unmask any other unit file and remove any drop-in that the properties below name, none of which dgxm wrote, run systemctl --user daemon-reload, then run it again:"
+READBACK = ("LoadState", "FragmentPath", "DropInPaths", "NeedDaemonReload")
 DRIVER_UNIT_UNKNOWN = "[studio] driver_service names a unit that the user manager does not know; install that unit first or remove the key."
 DRIVER_UNIT_ORIGIN = "[studio] driver_service listens on another address or port than [studio] driver; make them match."
 DRIVER_UNIT_NOTE = "Note: Studio cannot read the address from this driver unit's command; check that it serves [studio] driver. Studio's own driver controls and Studio update refuse such a unit."
@@ -75,9 +79,6 @@ NO_ANSWER = "The user manager did not answer; nothing was installed."
 DRIVER_UNIT_STATE = "[studio] driver_service names {unit}, whose LoadState is {state}."
 VENDOR_DROPIN = "Note: systemd also applies a drop-in that this system ships for every user service:"
 
-# Drop-ins under these directories come with the distribution, such as the
-# service.d/10-timeout-abort.conf some ship for every user service.
-VENDOR_DIRECTORIES = (PurePosixPath("/usr/lib/systemd/user"), PurePosixPath("/usr/local/lib/systemd/user"))
 _UNIT_LIMIT = 65536
 
 _UNIT_TEMPLATE = """{marker}
@@ -294,7 +295,7 @@ def _write(path: Path, text: str) -> None:
     directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         info = os.fstat(directory)
-        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        if info.st_uid != os.geteuid() or _others_can_write(info):
             raise SystemExit(UNIT_DIR_UNSAFE)
         temporary = f".{UNIT_NAME}.{secrets.token_hex(8)}.tmp"
         descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
@@ -412,6 +413,24 @@ def judge_readback(props: Mapping[str, str], expected: Path,
         problems.append(f"DropInPaths={' '.join(refused)}")
     notes.extend(f"{VENDOR_DROPIN} {entry}" for entry in entries if entry not in refused)
     return ("; ".join(printable(problem) for problem in problems) if problems else None), notes
+
+
+def judge_loaded(props: Mapping[str, str], expected: Path, environ: Mapping[str, str], *, command: str) -> str | None:
+    """Before ``down`` or ``token --rotate``: the refusal when the manager runs the Studio name from another file.
+
+    ``props`` holds ``READBACK``. ``down`` only stops and removes, so it acts
+    on what the manager loaded from ``expected``, drop-ins and a pending
+    reload included, or on nothing loaded under the name. ``--rotate``
+    restarts the unit, so it needs the readback ``up`` needs.
+    """
+    if command == "down":
+        fragment = props.get("FragmentPath", "")
+        if fragment == str(expected) or (props.get("LoadState") == "not-found" and not fragment):
+            return None
+        detail: str | None = printable(f"FragmentPath={fragment}")
+    else:
+        detail = judge_readback(props, expected, environ)[0]
+    return None if detail is None else f"{LOADED_ELSEWHERE.format(command=command)} {detail}"
 
 
 def judge_removal(props: Mapping[str, str], path: Path | None = None) -> str | None:
