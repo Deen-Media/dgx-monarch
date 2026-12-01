@@ -30,7 +30,7 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
         "version", help="print the dgx-monarch version and its torchmonarch pin"
     ).set_defaults(func=commands["version"])
     diagnostics = sub.add_parser("diagnostics", help="capture bounded sanitized telemetry without changing runtime state")
-    diagnostics.add_argument("--host", default=None, help="existing ComfyUI HOST:PORT")
+    diagnostics.add_argument("--host", default=None, help="existing ComfyUI HOST:PORT, the port required")
     diagnostics.add_argument("--duration-s", type=float, default=30, help="capture window, 0.1-300 seconds")
     diagnostics.add_argument("--max-events", type=int, default=4096, help="maximum retained phase events, 1-20000")
     diagnostics.add_argument("--max-bytes", type=int, default=1048576, help="artifact byte limit, 65536-8388608")
@@ -162,7 +162,7 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
         type=float,
         default=0.0,
         help="only processes orphaned this many seconds, or alive that long "
-        "when nothing recorded a dwell clock for them",
+        "when nothing recorded a dwell clock for them; 0 to 86400 (a day)",
     )
     p_reap.set_defaults(func=commands["reap"])
 
@@ -170,7 +170,7 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
     p_top.add_argument(
         "--host",
         default=None,
-        help="driver ComfyUI host:port (default: a local driver, preferring one with a live mesh; "
+        help="driver ComfyUI HOST:PORT, the port required (default: a local driver, preferring one with a live mesh; "
         "else 127.0.0.1:8188)",
     )
     p_top.add_argument(
@@ -187,7 +187,7 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
     p_gate.add_argument(
         "--host",
         default=None,
-        help="driver ComfyUI host:port (default: a local driver, preferring one with a live mesh; "
+        help="driver ComfyUI HOST:PORT, the port required (default: a local driver, preferring one with a live mesh; "
         "else 127.0.0.1:8188)",
     )
     p_gate.add_argument(
@@ -195,7 +195,8 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
         default=os.path.expanduser("~/ComfyUI/output"),
         help="ComfyUI output directory that holds the gate ledger and reports",
     )
-    p_gate.add_argument("--timeout", type=int, default=1800)
+    p_gate.add_argument("--timeout", type=int, default=1800,
+                        help="seconds to wait for the gate run, 1 to 86400 (a day; default: 1800)")
     gate_action = p_gate.add_mutually_exclusive_group()
     gate_action.add_argument(
         "--last",
@@ -246,7 +247,7 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
     p_update.add_argument(
         "--host",
         default=None,
-        help="ComfyUI host:port to check first; the update refuses while a driver runs there "
+        help="ComfyUI HOST:PORT, the port required, to check first; the update refuses while a driver runs there "
         "(local ports are checked too), and with --verify an explicit --host always refuses",
     )
     p_update.add_argument(
