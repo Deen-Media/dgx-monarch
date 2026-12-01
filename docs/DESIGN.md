@@ -4209,7 +4209,8 @@ Seven seams are held outside the behavioral suite:
      limited to a confirmed, inode/content-rechecked `chmod 0600` of the exact
      config; network/SSH/package/service/process/mesh/power remedies remain manual.
    - `dgxm init`: legacy interactive `cluster.toml` writer; config publication
-     shares the destination lock and exact transaction used by the newer paths.
+     shares the destination lock and exact transaction used by the newer paths,
+     and the whole file passes the config loader before anything is published.
    - `dgxm up / down / status / restart`: Worker service lifecycle (idempotent;
      systemd-backed when its user unit is installed, with a nohup fallback).
      `up` and `down` also sweep worker actor processes that outlived their
@@ -4248,7 +4249,8 @@ Seven seams are held outside the behavioral suite:
      to their fleet digest under host lifecycle locks. Existing core runtime
      versions and files remain protected; other existing dependency changes
      require explicit names. `dgxm sol-smoke` separately runs the opt-in GPU
-     dense control after passive idle checks, without creating a mesh.
+     dense control after passive idle checks, without creating a mesh, and
+     imports the package from the source each host's Worker service runs.
    - `dgxm uninstall`: under the shared config lock, stops Worker services,
      removes units, and offers a checked unlink of the reread config path.
      The ComfyUI node-pack checkout, Python environments, and models stay in place.

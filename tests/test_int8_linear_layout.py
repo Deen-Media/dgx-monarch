@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 import torch
@@ -105,13 +105,48 @@ def test_every_format_of_the_table_has_a_row_by_name():
     assert layout.WEIGHT_ONLY_LAYOUTS == frozenset(layout.WEIGHT_ONLY_FORMATS.values())
 
 
-def test_a_format_ahead_of_a_release_is_in_the_table_and_names_its_comfy_commit():
-    """The seam excuses a listed format only where ComfyUI does not know the
-    name and this table names the ComfyUI commit that adds it."""
-    assert set(layout.FORMATS_AHEAD_OF_A_RELEASE) == {"w3a8_int8", "w5a8_int8"}
-    for name, commit in layout.FORMATS_AHEAD_OF_A_RELEASE.items():
-        assert name in layout.WEIGHT_ONLY_FORMATS
-        assert len(commit) == 40 and set(commit) <= set("0123456789abcdef")
+def test_no_format_of_the_table_is_ahead_of_a_release():
+    """ComfyUI 0.47.0 lists every format of the table, so the list that
+    excuses a format on any ComfyUI is empty, and the two formats it held
+    moved to the release that first lists them. The seam therefore holds the
+    two tables equal on master and on the release. Both stay read-only
+    mappings; the seam checks each entry's shape, and pinning them here
+    makes the next entry change this test too."""
+    assert isinstance(layout.FORMATS_AHEAD_OF_A_RELEASE, MappingProxyType)
+    assert dict(layout.FORMATS_AHEAD_OF_A_RELEASE) == {}
+    assert isinstance(layout.FORMATS_FIRST_RELEASED, MappingProxyType)
+    assert dict(layout.FORMATS_FIRST_RELEASED) == {"w3a8_int8": "0.47.0", "w5a8_int8": "0.47.0"}
+
+
+@pytest.mark.parametrize("reported,excused", [
+    ("0.45.0", True),   # the support floor, which predates both formats
+    ("0.46.3", True),
+    ("0.46.0", True),   # master between releases can report an older version
+    ("0.47.0", False),  # the release that first lists them: absence is a removal
+    ("0.48.1", False),
+    ("1.0.0", False),
+    (None, False),      # a version that cannot be read excuses nothing
+    ("", False),
+    ("0.47", False),
+    ("0.46.3rc1", False),
+    ("v0.46.3", False),
+])
+def test_a_released_format_is_excused_only_on_a_comfyui_older_than_its_release(reported, excused):
+    for name in ("w3a8_int8", "w5a8_int8"):
+        assert layout.absence_excused(name, reported) is excused
+    # A format with no entry is never excused, whatever the version.
+    for name in ("int8_tensorwise", "asym_w4a8_int8", "w6a8_int8", "convrot_w4a4", "w7a8_int8"):
+        assert layout.absence_excused(name, reported) is False
+
+
+def test_a_format_ahead_of_a_release_is_excused_on_any_comfyui(monkeypatch):
+    """The mechanism for the next format that reaches master first: an entry
+    excuses its absence whatever version a ComfyUI reports, unreadable included."""
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    monkeypatch.setattr(layout, "FORMATS_AHEAD_OF_A_RELEASE", MappingProxyType({"w7a8_int8": commit}))
+    for reported in ("0.45.0", "0.47.0", "9.9.9", None):
+        assert layout.absence_excused("w7a8_int8", reported) is True
+        assert layout.absence_excused("w6a8_int8", reported) is False
 
 
 @pytest.mark.parametrize("quant_format", sorted(_FORMATS))
@@ -132,6 +167,16 @@ def test_a_mismatched_or_activation_quantized_format_is_not_wrapped(quant_format
     tree = _Tree()
     tree.linear.quant_format, tree.linear.layout_type = quant_format, layout_type
     assert layout.install(tree) == 0
+
+
+def _child_path(comfy_dir, source):
+    """A child's import path: the ComfyUI checkout and this tree's source, then
+    the parent's own entries, so a comfy-kitchen put ahead of the installed one
+    for this run (the one this ComfyUI pins) reaches the child too."""
+    import os
+
+    inherited = os.environ.get("PYTHONPATH")
+    return f"{comfy_dir}:{source}" + (f":{inherited}" if inherited else "")
 
 
 def test_current_comfy_qtensor_flinear_cpu_fake_backend_matches_inference_reference():
@@ -215,7 +260,7 @@ assert layout.install(nv_tree) == 1
 nv_out = nv_tree.linear._forward(nv_input, nv_weight, None)
 assert type(nv_out) is torch.Tensor and torch.equal(nv_out, torch.tensor([[9]], dtype=torch.bfloat16))
 '''
-    env = os.environ | {"PYTHONPATH": f"{comfy_dir}:{source}"}
+    env = os.environ | {"PYTHONPATH": _child_path(comfy_dir, source)}
     completed = subprocess.run([sys.executable, "-c", code], env=env, text=True,
                                capture_output=True, check=False)
     assert completed.returncode == 0, completed.stderr
@@ -299,7 +344,7 @@ with torch.no_grad():
         print(f"this torch already folds the unwrapped stale view ({unwrapped}); "
               "the wrapper has no expand route to close here")
 """
-    env = os.environ | {"PYTHONPATH": f"{comfy_dir}:{source}", "CUDA_VISIBLE_DEVICES": ""}
+    env = os.environ | {"PYTHONPATH": _child_path(comfy_dir, source), "CUDA_VISIBLE_DEVICES": ""}
     completed = subprocess.run([sys.executable, "-c", code], env=env, text=True,
                                capture_output=True, check=False)
     assert completed.returncode == 0, completed.stderr
@@ -319,9 +364,11 @@ def test_comfy_linear_of_each_weight_only_format_matches_stock_through_the_wrapp
     are only reported: whether they take the dequantizing ``expand`` depends
     on the torch build.
 
-    A format of ``FORMATS_AHEAD_OF_A_RELEASE`` skips on a ComfyUI that does
-    not list it, and only then: the child process says so in a line of its
-    own and exits clean, so a crash is never a skip.
+    A format a ComfyUI does not list skips there only where
+    ``absence_excused`` excuses it for the version that ComfyUI reports
+    (``comfy_checkout_version`` of the checkout the child imported, the reader
+    the seam uses): the child says so in a line of its own and exits clean, so
+    a crash is never a skip.
     """
     import os
     import subprocess
@@ -345,7 +392,9 @@ from comfy.quant_ops import QUANT_ALGOS, QuantizedTensor
 from dgx_monarch.adapters import int8_linear_layout as layout
 
 if name not in QUANT_ALGOS:
-    print(absent)
+    import comfy.quant_ops, inspect, pathlib
+    root = pathlib.Path(inspect.getfile(comfy.quant_ops)).resolve().parent.parent
+    print(absent, json.dumps(layout.comfy_checkout_version(root)))
     sys.exit(0)
 assert QUANT_ALGOS[name].get("quantize_input", True) is False, QUANT_ALGOS[name]
 assert QUANT_ALGOS[name]["comfy_tensor_layout"] == layout_type, QUANT_ALGOS[name]
@@ -401,21 +450,22 @@ for what, view in views.items():
     assert out.shape == stock.shape and torch.equal(out, stock), (name, what)
     print(f"{name} {what}: unwrapped {unwrapped}, equal to stock {torch.equal(bare, stock)}")
 """
-    # The parent's own path entries follow, so a comfy-kitchen put ahead of the
-    # installed one for this run (the release ComfyUI master pins) reaches the child too.
-    inherited = os.environ.get("PYTHONPATH")
-    child_path = f"{comfy_dir}:{source}" + (f":{inherited}" if inherited else "")
-    env = os.environ | {"PYTHONPATH": child_path, "CUDA_VISIBLE_DEVICES": ""}
+    env = os.environ | {"PYTHONPATH": _child_path(comfy_dir, source), "CUDA_VISIBLE_DEVICES": ""}
     argument = json.dumps([quant_format, layout_type, pack, packed_width, _ABSENT])
     completed = subprocess.run([sys.executable, "-c", code, argument], env=env, text=True,
                                capture_output=True, check=False)
     assert completed.returncode == 0, completed.stderr
     lines = completed.stdout.strip().splitlines()
-    if _ABSENT in lines:
-        assert quant_format in layout.FORMATS_AHEAD_OF_A_RELEASE, (
-            f"this ComfyUI does not list {quant_format}, and FORMATS_AHEAD_OF_A_RELEASE does not excuse it")
-        pytest.skip(f"this ComfyUI does not list {quant_format}; ComfyUI commit "
-                    f"{layout.FORMATS_AHEAD_OF_A_RELEASE[quant_format][:9]} adds it")
+    absent = [line for line in lines if line.split(" ", 1)[0] == _ABSENT]
+    if absent:
+        reported = json.loads(absent[-1].split(" ", 1)[1])
+        assert layout.absence_excused(quant_format, reported), (
+            f"this ComfyUI does not list {quant_format} and reports version {reported!r}, and "
+            "neither FORMATS_AHEAD_OF_A_RELEASE nor FORMATS_FIRST_RELEASED excuses that")
+        pytest.skip(f"this ComfyUI ({reported}) does not list {quant_format}, which "
+                    + (f"ComfyUI commit {layout.FORMATS_AHEAD_OF_A_RELEASE[quant_format][:9]} adds"
+                       if quant_format in layout.FORMATS_AHEAD_OF_A_RELEASE
+                       else f"ComfyUI {layout.FORMATS_FIRST_RELEASED[quant_format]} first lists"))
     assert len(lines) >= 4 and all(line.startswith(quant_format) for line in lines[-4:]), completed.stdout
     print(completed.stdout.strip())
 

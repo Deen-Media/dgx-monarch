@@ -10,11 +10,18 @@ from ..config import (
     load_cluster_config,
     render_cluster_toml,
 )
+from ..config_schema import ClusterConfigError, validate_ssh_host
 from ..constants import DEFAULT_NCCL_MASTER_PORT, DEFAULT_WORKER_PORT
 from . import lifecycle
-from .setup_config_io import apply_config, read_snapshot, rollback_config
+from .setup_config_io import apply_config, private_roundtrip, read_snapshot, rollback_config
 from .setup_config_lock import SetupConfigLock, SetupConfigLockUnavailable
 from .setup_config_transaction import ConfigTransaction
+
+
+def _reason(exc: Exception) -> str:
+    """The loader's sentence without the file name it starts with (a private temporary)."""
+    text = str(exc)
+    return text.split(": ", 1)[1] if text.startswith(os.sep) and ": " in text else text
 
 
 def run(args: object) -> int:
@@ -27,6 +34,11 @@ def run(args: object) -> int:
             if hosts:
                 break
             print("enter at least one host")
+            continue
+        try:  # the loader's own check, so a name it refuses is asked again here
+            validate_ssh_host(name, "host name", Path("cluster.toml"))
+        except ClusterConfigError as exc:
+            print(f"  {exc}")
             continue
         while True:
             fabric_ip = input(f"  fabric IP for {name} (worker bind + NCCL): ").strip() or name
@@ -70,17 +82,27 @@ def run(args: object) -> int:
         print("aborted: network isolation was not acknowledged")
         return 2
 
-    text = render_cluster_toml(
-        hosts=hosts,
-        client_ip=client_ip,
-        fabric_profile=profile,
-        master_addr=hosts[0][1],
-        master_port=DEFAULT_NCCL_MASTER_PORT,
-        ssh_key=ssh_key,
-        worker_port=DEFAULT_WORKER_PORT,
-        python_bin=python_bin,
-        transport_security=acknowledgement,
-    )
+    try:
+        # The whole file goes through the loader before anything is published,
+        # so a config that would not load never replaces an earlier one.
+        text = render_cluster_toml(
+            hosts=hosts,
+            client_ip=client_ip,
+            fabric_profile=profile,
+            master_addr=hosts[0][1],
+            master_port=DEFAULT_NCCL_MASTER_PORT,
+            ssh_key=ssh_key,
+            worker_port=DEFAULT_WORKER_PORT,
+            python_bin=python_bin,
+            transport_security=acknowledgement,
+        )
+        private_roundtrip(text)
+    except (ClusterConfigError, ValueError) as exc:
+        print(f"aborted: the config would not load, so nothing was written: {_reason(exc)}")
+        return 2
+    except OSError as exc:
+        print(f"aborted: the config could not be checked before writing, so nothing was written: {exc}")
+        return 1
     config_arg = getattr(args, "config", None)
     selected = Path(config_arg).expanduser() if config_arg else Path.home() / ".config" / "dgx-monarch" / "cluster.toml"
     dest = Path(os.path.abspath(os.fspath(selected)))
@@ -108,7 +130,13 @@ def run(args: object) -> int:
                 else:
                     print("aborted: config durability was not confirmed")
                 return 1
-            config = load_cluster_config(dest)
+            try:
+                config = load_cluster_config(dest)
+            except ClusterConfigError as exc:  # the file changed after the check above
+                restored = rollback_config(mutation)
+                print(f"aborted: the written config did not load ({_reason(exc)}); "
+                      + ("the earlier state is restored" if restored else "restoring the earlier state is uncertain"))
+                return 1
             print(f"wrote {dest}")
 
             lifecycle_ok = True

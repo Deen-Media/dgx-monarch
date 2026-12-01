@@ -1358,7 +1358,7 @@
       "default": null,
       "destination": "host",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
-      "help": "existing ComfyUI HOST:PORT",
+      "help": "existing ComfyUI HOST:PORT, the port required",
       "id": "cli.option.diagnostics.host",
       "interfaces": {
         "cli": {
@@ -2023,7 +2023,7 @@
       "default": null,
       "destination": "host",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
-      "help": "driver ComfyUI host:port (default: a local driver, preferring one with a live mesh; else 127.0.0.1:8188)",
+      "help": "driver ComfyUI HOST:PORT, the port required (default: a local driver, preferring one with a live mesh; else 127.0.0.1:8188)",
       "id": "cli.option.gate.host",
       "interfaces": {
         "cli": {
@@ -2320,7 +2320,7 @@
       "default": 1800,
       "destination": "timeout",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
-      "help": null,
+      "help": "seconds to wait for the gate run, 1 to 86400 (a day; default: 1800)",
       "id": "cli.option.gate.timeout",
       "interfaces": {
         "cli": {
@@ -3004,7 +3004,7 @@
       "default": 0.0,
       "destination": "grace",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
-      "help": "only processes orphaned this many seconds, or alive that long when nothing recorded a dwell clock for them",
+      "help": "only processes orphaned this many seconds, or alive that long when nothing recorded a dwell clock for them; 0 to 86400 (a day)",
       "id": "cli.option.reap.grace",
       "interfaces": {
         "cli": {
@@ -5991,7 +5991,7 @@
       "default": null,
       "destination": "host",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
-      "help": "driver ComfyUI host:port (default: a local driver, preferring one with a live mesh; else 127.0.0.1:8188)",
+      "help": "driver ComfyUI HOST:PORT, the port required (default: a local driver, preferring one with a live mesh; else 127.0.0.1:8188)",
       "id": "cli.option.top.host",
       "interfaces": {
         "cli": {
@@ -6492,7 +6492,7 @@
       "default": null,
       "destination": "host",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
-      "help": "ComfyUI host:port to check first; the update refuses while a driver runs there (local ports are checked too), and with --verify an explicit --host always refuses",
+      "help": "ComfyUI HOST:PORT, the port required, to check first; the update refuses while a driver runs there (local ports are checked too), and with --verify an explicit --host always refuses",
       "id": "cli.option.update.host",
       "interfaces": {
         "cli": {

@@ -107,6 +107,54 @@ def test_post_poll_failure_publishes_and_records_unknown_cycle(monkeypatch):
     assert recorded == [("recording.jsonl", application.ring.ticks[0])]
 
 
+def _palette_app(monkeypatch, tui_app, **kwargs):
+    application = tui_app.DgxmTopApp(**kwargs)
+    monkeypatch.setattr(type(application), "pal", property(lambda _self: {
+        key: key for key in ("good", "warn", "bad", "accent")}), raising=False)
+    monkeypatch.setattr(type(application), "size", types.SimpleNamespace(width=120), raising=False)
+    return application
+
+
+def test_the_render_box_never_reads_idle_from_a_poll_that_missed_the_driver(monkeypatch):
+    tui_app = _app_module(monkeypatch)
+    application = _palette_app(monkeypatch, tui_app)
+    missed = application.draw_render({**_tick(), "render": {"active": False}, "telemetry_error": "URLError"})
+    assert "idle" not in missed.text
+    assert "driver unobserved" in missed.text
+    seen = application.draw_render({**_tick(), "driver_up": True, "render": {"active": False}})
+    assert "idle" in seen.text
+
+
+def test_a_paused_story_shows_its_own_view_not_the_live_error(monkeypatch):
+    tui_app = _app_module(monkeypatch)
+    application = _palette_app(monkeypatch, tui_app)
+    application.ring.push({**_tick(), "driver_up": True,
+                           "render": {"active": True, "started": 1.0}})
+    application.story.last_error = "RuntimeError"  # the live fold failed
+    assert "run story unavailable (RuntimeError)" in application.draw_story(None).text
+    application.paused, application.cursor = True, -1
+    paused = application.draw_story(None).text
+    assert "unavailable" not in paused and "render" in paused
+
+
+def test_the_live_story_never_copies_the_ring(monkeypatch):
+    # The story redraws four times a second; only a paused view folds ticks.
+    tui_app = _app_module(monkeypatch)
+    application = _palette_app(monkeypatch, tui_app)
+
+    class Unreadable:
+        maxlen = 3600
+
+        def __iter__(self):
+            raise AssertionError("the live view copied the ring")
+
+        def __len__(self):
+            return 3600
+
+    application.ring.ticks = Unreadable()
+    assert application.view() is application.story.live
+
+
 def test_redraw_continues_after_a_missing_or_broken_panel(monkeypatch):
     tui_app = _app_module(monkeypatch)
     updates = []

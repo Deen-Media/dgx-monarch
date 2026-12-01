@@ -59,7 +59,10 @@ class PermissionRepair:
 
 
 def _regular_config_fd(path: Path) -> tuple[int, os.stat_result]:
-    flags = os.O_RDONLY
+    # O_NONBLOCK lets the open of a named pipe with no writer return at once,
+    # so the type check below refuses it instead of the open waiting for ever.
+    # It changes nothing for a regular file.
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
     if hasattr(os, "O_CLOEXEC"):
         flags |= os.O_CLOEXEC
     if hasattr(os, "O_NOFOLLOW"):

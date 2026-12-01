@@ -436,6 +436,102 @@ def test_large_capture_never_exceeds_artifact_byte_budget(tmp_path):
     assert result["capture"]["stop_reason"] == "byte_limit"
 
 
+def test_http_fetch_ends_at_its_deadline_while_headers_trickle():
+    # Each header byte arrives inside the per-read timeout, so only one
+    # deadline over the whole exchange ends the fetch on time.
+    import socket
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    stop = threading.Event()
+
+    def serve():
+        conn, _ = listener.accept()
+        try:
+            conn.recv(4096)
+            conn.sendall(b"HTTP/1.1 200 OK\r\n")
+            for byte in b"X-Slow: " + b"a" * 40:
+                if stop.wait(0.2):
+                    break
+                conn.sendall(bytes([byte]))
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(TimeoutError):
+            diagnostics_command.fetch_telemetry(f"127.0.0.1:{listener.getsockname()[1]}", 0.5)
+        elapsed = time.monotonic() - started
+    finally:
+        stop.set()
+        listener.close()
+        thread.join(5)
+    assert elapsed < 3.0, f"a 0.5 s fetch took {elapsed:.2f} s while headers trickled"
+
+
+def test_each_read_waits_only_for_what_remains_of_the_deadline(monkeypatch):
+    # A peer that answers once and falls silent must not hold the next read for
+    # the timeout set at connect: every read's own timeout is what remains.
+    import socket
+
+    clock = [97.5]
+    monkeypatch.setattr(diagnostics_command.time, "monotonic", lambda: clock[0])
+    left, right = socket.socketpair()
+    bounded = diagnostics_command._DeadlineSocket(left.family, left.type, left.proto,
+                                                  fileno=left.detach())
+    timeouts = []
+    real = diagnostics_command._DeadlineSocket.settimeout
+
+    def record(self, value):
+        timeouts.append(value)
+        return real(self, value)
+
+    monkeypatch.setattr(diagnostics_command._DeadlineSocket, "settimeout", record)
+    try:
+        bounded.deadline = 100.0
+        right.sendall(b"xy")
+        buffer = bytearray(1)
+        assert bounded.recv_into(buffer) == 1
+        clock[0] = 99.75
+        assert bounded.recv_into(buffer) == 1
+        clock[0] = 100.0
+        with pytest.raises(TimeoutError):
+            bounded.recv_into(buffer)
+    finally:
+        bounded.close()
+        right.close()
+    assert timeouts == [2.5, 0.25]
+
+
+def test_the_connect_shares_one_deadline_across_every_address(monkeypatch):
+    # create_connection gives each resolved address the whole window; a name
+    # with two addresses that hang would take two windows.
+    import socket
+
+    clock = [100.0]
+    monkeypatch.setattr(diagnostics_command.time, "monotonic", lambda: clock[0])
+    addresses = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 8188)),
+                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.2", 8188))]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_kw: list(addresses))
+    attempts = []
+
+    def hang(self, address):  # no packet leaves: each attempt spends time, then fails
+        attempts.append((address, self.gettimeout()))
+        clock[0] += min(self.gettimeout(), 1.5)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(socket.socket, "connect", hang)
+    with pytest.raises(TimeoutError):
+        diagnostics_command.fetch_telemetry("driver.invalid:8188", 2.0)
+    assert attempts == [(("192.0.2.1", 8188), 2.0), (("192.0.2.2", 8188), 0.5)]
+    assert clock[0] == pytest.approx(102.0)
+
+
 def test_http_fetch_reads_only_fixed_endpoint_and_rejects_oversize(monkeypatch):
     requests = []
 

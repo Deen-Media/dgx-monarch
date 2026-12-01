@@ -171,6 +171,27 @@ def test_sol_exact_plan_and_partial_apply_never_restart(config, monkeypatch):
     assert calls == [("plan", ""), ("read", ""), ("apply", "a" * 64)]
 
 
+def test_studio_sol_smoke_imports_each_hosts_worker_source(config, monkeypatch):
+    # Studio runs the same smoke as the command line: one script per host,
+    # importing the source that host's Worker service runs.
+    from dgx_monarch.cli import sol_smoke
+
+    scripts = []
+    refused = subprocess.CompletedProcess([], 1, "FAILED_SOURCE_LAYOUT\n"
+                                          f"{sol_smoke.SOURCE_EXIT_LINE}1\n", "")
+    monkeypatch.setattr(sol_smoke, "_worker_source", lambda host: f"/plain/{host.name}/src")
+    monkeypatch.setattr(sol_smoke, "run_on_host",
+                        lambda _config, host, script, **_kw: scripts.append((host.name, script)) or refused)
+    cluster = load_cluster_config(config)
+    parameters = parse("sol-smoke", {"idle_maintenance": True})
+    state, receipt = management_sol.execute(
+        "sol-smoke", cluster, parameters, management_sol.preview("sol-smoke", cluster, parameters))
+    assert state == "unknown" and receipt["incomplete_host"] == 0
+    name = cluster.hosts[0].name
+    assert scripts and scripts[0][0] == name and f"DGXM_SMOKE_SOURCE=/plain/{name}/src" in scripts[0][1]
+    assert receipt["reason"].startswith("The Worker source check refused this host: FAILED_SOURCE_LAYOUT")
+
+
 def test_sol_maintenance_requires_explicit_idle_authority(config):
     with pytest.raises(StudioError, match="idle-maintenance"):
         management_sol.execute("sol-smoke", load_cluster_config(config), {"idle_maintenance": False}, {})
