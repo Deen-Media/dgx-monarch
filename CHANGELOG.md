@@ -2904,6 +2904,8 @@ sections after them list every change.
   minute. Studio's start no longer loads every stored job and operation to
   find the few that were in flight, and the observer's retry pause can no
   longer fail in its own calculation after a long run of faults.
+- Fix: `dgxm studio tunnel` reads a sign-in page that names port 0 as no live
+  Studio, as it does a page of any other shape, since no companion binds 0.
 - Fix: Studio reads its workflow catalog once at start, as it does its page,
   so a Studio left open across an update no longer hands the new release's
   templates to the old page.
