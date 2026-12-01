@@ -6433,24 +6433,24 @@ def _hold_weight_only_tables(quant_algos, version, target) -> dict[str, str]:
             f"now lists {released}, so move each from FORMATS_AHEAD_OF_A_RELEASE to "
             "FORMATS_FIRST_RELEASED with this release in adapters/int8_linear_layout.py: an entry "
             "left in the first list would hide the day ComfyUI removes the format")
-        # A release that lists a format proves the format's first release is
-        # this one or older, so an entry naming a later release is wrong: it
-        # would excuse the format's removal on every release before it. Only
-        # a release proves this; a master between releases can report an
+        # No entry may name a release newer than the newest one: a format no
+        # release lists yet belongs on the first list, and an entry naming a
+        # later release would excuse the format's removal on every release
+        # before it. This holds whether or not this release lists the format.
+        # Only a release proves it; a master between releases can report an
         # older version and already list a format.
         reported = int8_linear_layout._release(version)
-        listed = {name: release for name, release in first_released.items() if name in quant_algos}
-        assert reported is not None or not listed, (
-            f"weight-only linear dispatch seam: the newest ComfyUI release lists {sorted(listed)}, "
-            f"and the version it reports ({version!r}) does not read as X.Y.Z, so "
-            "FORMATS_FIRST_RELEASED cannot be held to it: read its comfyui_version.py")
-        late = {name: release for name, release in listed.items()
+        assert reported is not None or not first_released, (
+            f"weight-only linear dispatch seam: the version the newest ComfyUI release reports "
+            f"({version!r}) does not read as X.Y.Z, so FORMATS_FIRST_RELEASED "
+            f"({sorted(first_released)}) cannot be held to it: read its comfyui_version.py")
+        late = {name: release for name, release in first_released.items()
                 if reported is not None and int8_linear_layout._release(release) > reported}
         assert not late, (
-            f"weight-only linear dispatch seam: the newest ComfyUI release ({version}) lists "
-            f"{sorted(late)}, and FORMATS_FIRST_RELEASED in adapters/int8_linear_layout.py names a "
-            f"later first release ({late}): set each entry to {version} or the older release that "
-            "first listed it")
+            f"weight-only linear dispatch seam: the newest ComfyUI release reports {version}, and "
+            f"FORMATS_FIRST_RELEASED in adapters/int8_linear_layout.py names a later first release "
+            f"({late}): set each entry to the release that first listed the format, or, if no "
+            "release lists it yet, move it to FORMATS_AHEAD_OF_A_RELEASE")
     for name in sorted(set(copied) - set(weight_only)):
         assert name not in quant_algos, (
             f"weight-only linear dispatch seam: ComfyUI lists {name!r} as {quant_algos[name]}, no "
@@ -6607,9 +6607,9 @@ def _assert_weight_only_linear_dispatch_seam() -> None:
     it now quantizes, or under another layout, fails. On the canary's release
     entry, which says so in ``DGXM_COMFY_CANARY_TARGET``, a name the first
     list still carries once the release lists it fails too, naming the entry
-    to move, so that list never outlives its reason; so does a format the
-    release lists whose first release in ``FORMATS_FIRST_RELEASED`` is newer
-    than the version the release reports. Nothing else sets that variable,
+    to move, so that list never outlives its reason; so does any entry of
+    ``FORMATS_FIRST_RELEASED`` that names a release newer than the version
+    the release reports. Nothing else sets that variable,
     and a run without it checks as master does. The table checks live in
     ``_hold_weight_only_tables``, which imports no ComfyUI.
 

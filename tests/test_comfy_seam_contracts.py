@@ -376,39 +376,62 @@ def _algos(*, drop=()):
     return algos
 
 
-@pytest.mark.parametrize("target,version,drop,first,fails", [
+_LATE_W3 = {"w3a8_int8": "0.48.0", "w5a8_int8": "0.47.0"}
+_W6_AHEAD = {"w6a8_int8": "0123456789abcdef0123456789abcdef01234567"}
+
+
+@pytest.mark.parametrize("target,version,drop,first,ahead,fails", [
     # The unchanged table: the release and master that list both formats,
     # and an older master that reports 0.46.0 and lists them.
-    ("release", "0.47.0", (), None, None),
-    ("master", "0.47.0", (), None, None),
-    ("master", "0.46.0", (), None, None),
-    (None, "0.46.0", (), None, None),
-    # A supported ComfyUI older than 0.47.0 goes without them.
-    ("master", "0.45.0", ("w3a8_int8", "w5a8_int8"), None, None),
-    ("release", "0.46.3", ("w3a8_int8", "w5a8_int8"), None, None),
+    ("release", "0.47.0", (), None, None, None),
+    ("master", "0.47.0", (), None, None, None),
+    ("master", "0.46.0", (), None, None, None),
+    (None, "0.46.0", (), None, None, None),
+    # A supported ComfyUI older than 0.47.0 goes without them, as a user runs
+    # the seam script (no target) or as master. It cannot be the newest
+    # release, which the release entry tests, since 0.47.0 is out.
+    ("master", "0.45.0", ("w3a8_int8", "w5a8_int8"), None, None, None),
+    (None, "0.46.3", ("w3a8_int8", "w5a8_int8"), None, None, None),
     # At or past 0.47.0, or with no readable version, a missing format fails.
-    ("release", "0.47.0", ("w3a8_int8",), None, "lists 'w3a8_int8', which this ComfyUI does not know"),
-    ("master", "0.48.0", ("w5a8_int8",), None, "lists 'w5a8_int8', which this ComfyUI does not know"),
-    ("master", None, ("w3a8_int8",), None, "does not read as X.Y.Z, which excuses nothing"),
-    # On the release only, an entry newer than a release that lists the format fails.
-    ("release", "0.47.0", (), {"w3a8_int8": "0.48.0", "w5a8_int8": "0.47.0"},
+    ("release", "0.47.0", ("w3a8_int8",), None, None,
+     "lists 'w3a8_int8', which this ComfyUI does not know"),
+    ("master", "0.48.0", ("w5a8_int8",), None, None,
+     "lists 'w5a8_int8', which this ComfyUI does not know"),
+    ("master", None, ("w3a8_int8",), None, None, "does not read as X.Y.Z, which excuses nothing"),
+    # On the release only, an entry newer than the release fails, whether or
+    # not the release lists the format.
+    ("release", "0.47.0", (), _LATE_W3, None, "names a later first release ({'w3a8_int8': '0.48.0'})"),
+    ("release", "0.47.0", ("w3a8_int8",), _LATE_W3, None,
      "names a later first release ({'w3a8_int8': '0.48.0'})"),
-    ("master", "0.47.0", (), {"w3a8_int8": "0.48.0", "w5a8_int8": "0.47.0"}, None),
-    ("release", "0.46.0", (), None, "names a later first release"),
-    ("release", None, (), None, "does not read as X.Y.Z, so FORMATS_FIRST_RELEASED cannot be held"),
-    ("release", "0.47.0", (), {"w3a8_int8": "0.47", "w5a8_int8": "0.47.0"},
+    ("master", "0.47.0", (), _LATE_W3, None, None),
+    ("release", "0.46.0", (), None, None, "names a later first release"),
+    ("release", None, (), None, None, "does not read as X.Y.Z, so FORMATS_FIRST_RELEASED"),
+    ("release", "0.47.0", (), {"w3a8_int8": "0.47", "w5a8_int8": "0.47.0"}, None,
      "FORMATS_FIRST_RELEASED must name formats"),
+    # The ahead-list tripwire, with one of the table's formats moved onto that
+    # list: the release that lists it fails, naming the entry to move; master
+    # that lists it passes; and both entries pass where ComfyUI lacks it.
+    ("release", "0.47.0", (), None, _W6_AHEAD,
+     "now lists ['w6a8_int8'], so move each from FORMATS_AHEAD_OF_A_RELEASE to FORMATS_FIRST_RELEASED"),
+    ("master", "0.47.0", (), None, _W6_AHEAD, None),
+    ("release", "0.47.0", ("w6a8_int8",), None, _W6_AHEAD, None),
+    ("master", "0.47.0", ("w6a8_int8",), None, _W6_AHEAD, None),
+    ("master", None, ("w6a8_int8",), None, _W6_AHEAD, None),
 ])
-def test_the_weight_only_tables_against_a_comfyui(monkeypatch, capsys, target, version, drop, first, fails):
+def test_the_weight_only_tables_against_a_comfyui(monkeypatch, capsys, target, version, drop, first,
+                                                   ahead, fails):
     """The table checks of the weight-only seam, comfy-free, against fake
-    QUANT_ALGOS: what each ComfyUI may go without, and the release entry's
-    check that no first release is later than a release that lists the format."""
+    QUANT_ALGOS: what each ComfyUI may go without, the release entry's check
+    that no first release is later than the release, and the release entry's
+    tripwire for a format still on the ahead list once the release lists it."""
     from types import MappingProxyType
 
     from dgx_monarch.adapters import int8_linear_layout
 
     if first is not None:
         monkeypatch.setattr(int8_linear_layout, "FORMATS_FIRST_RELEASED", MappingProxyType(first))
+    if ahead is not None:
+        monkeypatch.setattr(int8_linear_layout, "FORMATS_AHEAD_OF_A_RELEASE", MappingProxyType(ahead))
     suite = _suite_module("comfy_seam_contracts_tables")
     algos = _algos(drop=drop)
     if fails is None:
