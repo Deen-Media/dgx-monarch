@@ -298,6 +298,39 @@ def test_the_summary_refuses_unbound_or_unpaired_reports(tmp_path):
         module.load_timing_reports(paths, SHA, MANIFEST)
 
 
+def _rewrite(path, change):
+    report = json.loads(Path(path).read_text())
+    change(report)
+    Path(path).write_text(json.dumps(report))
+
+
+@pytest.mark.parametrize("change, reason", [
+    (lambda r: r.update(timing_summary=[]), "cycles 0 and 1 for both owners"),
+    (lambda r: r.update(timing_summary=r["timing_summary"][:1]), "cycles 0 and 1 for both owners"),
+    (lambda r: r["timing_summary"][2]["warm"].pop("32"), "every planned warm size"),
+    (lambda r: r["timing_summary"][1]["warm"]["8"].update(n=1), "the plan's repeats"),
+    (lambda r: r["timing_summary"][3].update(first_use_total_s=float("nan")), "finite positive"),
+    (lambda r: r["timing_summary"][0]["warm"]["32"].update(median_total_s=0.0), "finite positive"),
+])
+def test_the_summary_refuses_a_report_short_of_its_own_plan(tmp_path, change, reason):
+    # The qualifier writes a complete summary, so a short one was edited, cut or
+    # written elsewhere: it is refused, never summarised with the gap dropped.
+    module = _bench()
+    paths = _campaign(module, tmp_path)
+    _rewrite(paths[1], change)
+    with pytest.raises(module.QualificationRefused, match=reason):
+        module.compare_timing(module.load_timing_reports(paths, SHA, MANIFEST))
+
+
+def test_four_empty_reports_make_no_summary(tmp_path):
+    module = _bench()
+    paths = _campaign(module, tmp_path)
+    for path in paths:
+        _rewrite(path, lambda r: r.update(timing_summary=[]))
+    with pytest.raises(module.QualificationRefused):
+        module.compare_timing(module.load_timing_reports(paths, SHA, MANIFEST))
+
+
 def test_the_summary_refuses_one_complete_pair_and_names_the_missing_order(tmp_path, capsys):
     module = _bench()
     paths = _campaign(module, tmp_path)  # mm, mn: message-first; nn, nm: native-first

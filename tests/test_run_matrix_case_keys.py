@@ -1,0 +1,217 @@
+"""Every key a matrix case sets either reaches the render or stops the case.
+
+A case's settings land in its row as the requested cell, so a LoRA stack the
+runner never loaded, or an Init widget it never passed, read as if they had
+run. These tests drive run_case on CPU with stand-ins for the mesh, the
+loaders, the encoder and the sampler, and main up to the first render.
+"""
+from __future__ import annotations
+
+import importlib.util
+import math
+import sys
+import tomllib
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from dgx_monarch import cfg_pair
+from dgx_monarch.nodes import common, loaders, samplers
+from dgx_monarch.telemetry import render_progress
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "benchmark"))
+
+SPEC = importlib.util.spec_from_file_location(
+    "dgxm_benchmark_matrix_case_keys", REPO / "benchmark" / "run_matrix.py")
+assert SPEC and SPEC.loader
+run_matrix = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(run_matrix)
+
+CASE = {
+    "name": "styled", "unet": "base.safetensors", "te": {"name": "te.safetensors", "type": "x"},
+    "topology": "uly2", "width": 16, "height": 16, "steps": 2, "cfg": 1.0,
+    "sampler": "euler", "scheduler": "simple", "seed": 1, "repeats": 1,
+    "prompt": "p", "negative": "",
+}
+
+
+@pytest.fixture
+def fakes(monkeypatch):
+    seen = {"lora_calls": [], "sampled_with": None, "init_options": None}
+    mesh = SimpleNamespace(world=2, attention="TORCH_FLASH", worker_args={},
+                           handle=SimpleNamespace(active_worker_args={"x": 1}))
+
+    def init_tracked_mesh(settings, handles):
+        seen["init_options"] = run_matrix._init_options(settings)
+        return mesh
+
+    class Lora:
+        def load_lora(self, model, lora_name, strength_model, unique_id=None):
+            seen["lora_calls"].append((lora_name, strength_model))
+            return (SimpleNamespace(tag=f"{model.tag}+{lora_name}"),)
+
+    class KSampler:
+        def sample(self, model, *args, **kwargs):
+            seen["sampled_with"] = model.tag
+            return ({"samples": torch.zeros(1, 4, 2, 2)},)
+
+    topology = SimpleNamespace(describe=lambda: "uly2", ulysses=2, ring=1, cfg=1, dp=1,
+                               fsdp=False, world=2)
+    monkeypatch.setattr(run_matrix, "_init_tracked_mesh", init_tracked_mesh)
+    monkeypatch.setattr(run_matrix, "encode_prompts", lambda *a, **k: ("pos", "neg"))
+    monkeypatch.setattr(loaders.DGXMonarchUNETLoader, "load",
+                        lambda self, mesh, unet, dtype: (SimpleNamespace(tag="base"),))
+    monkeypatch.setattr(loaders, "DGXMonarchLoraLoader", Lora)
+    monkeypatch.setattr(samplers, "DGXMonarchKSampler", KSampler)
+    monkeypatch.setattr(common, "resolve_topology", lambda *a, **k: (topology, False, "fake"))
+    monkeypatch.setattr(cfg_pair, "text_rows_differ", lambda *a: False)
+    monkeypatch.setattr(render_progress, "snapshot", lambda: {})
+    return seen
+
+
+def test_a_declared_lora_stack_reaches_the_sampler_in_order(fakes):
+    case = dict(CASE, loras=[{"name": "style.safetensors", "strength": 0.7},
+                             "detail.safetensors",
+                             {"name": "off.safetensors", "strength": 0}])
+    row = run_matrix.run_case(case, {}, {}, [])
+    assert fakes["lora_calls"] == [("style.safetensors", 0.7), ("detail.safetensors", 1.0),
+                                   ("off.safetensors", 0.0)]
+    assert fakes["sampled_with"] == "base+style.safetensors+detail.safetensors+off.safetensors"
+    # The loader applies nothing at strength 0, so the row lists what changed the model.
+    assert row["loras_applied"] == [{"name": "style.safetensors", "strength": 0.7},
+                                    {"name": "detail.safetensors", "strength": 1.0}]
+
+
+def test_a_case_without_loras_loads_none_and_adds_no_field(fakes):
+    row = run_matrix.run_case(dict(CASE), {}, {}, [])
+    assert fakes["lora_calls"] == [] and fakes["sampled_with"] == "base"
+    assert "loras_applied" not in row
+
+
+@pytest.mark.parametrize("loras", [
+    "style.safetensors",
+    [{"strength": 0.5}],
+    [{"name": "", "strength": 0.5}],
+    [{"name": "a.safetensors", "strength": True}],
+    [{"name": "a.safetensors", "strength": math.nan}],
+    [{"name": "a.safetensors", "strength": 101}],
+    [{"name": "a.safetensors", "weight": 0.5}],
+    [7],
+])
+def test_a_lora_entry_the_loader_cannot_take_is_refused(fakes, loras):
+    with pytest.raises(ValueError):
+        run_matrix.run_case(dict(CASE, loras=loras), {}, {}, [])
+    assert fakes["lora_calls"] == [] and fakes["sampled_with"] is None
+
+
+def test_every_init_widget_a_case_sets_reaches_init(fakes):
+    case = dict(CASE, attention="SAGE_AUTO", comfy_managed="on", compile_dit=True,
+                reserve_vram_gb=4, swap_verify=-1, family_adapter="auto")
+    run_matrix.run_case(case, {}, {}, [])
+    assert fakes["init_options"] == {
+        "auto_gate": "first_use", "lora_low_rss": "auto", "slab_weights": "auto",
+        "attention": "SAGE_AUTO", "comfy_managed": "on", "compile_dit": True,
+        "reserve_vram_gb": 4.0, "swap_verify": -1, "family_adapter": "auto",
+    }
+
+
+@pytest.mark.parametrize(("field", "value", "message"), [
+    ("attention", "NOPE", "attention must be one of: "),
+    ("compile_dit", "yes", "compile_dit must be true or false"),
+    ("reserve_vram_gb", -1.0, "reserve_vram_gb must be a number from 0.0 through 64.0"),
+    ("reserve_vram_gb", math.inf, "reserve_vram_gb must be a number from 0.0 through 64.0"),
+    ("reserve_vram_gb", True, "reserve_vram_gb must be a number from 0.0 through 64.0"),
+    ("swap_verify", 1.5, "swap_verify must be an integer from -1 through 64"),
+    ("gpus_per_host", 65, "gpus_per_host must be an integer from 0 through 64"),
+])
+def test_an_init_value_the_widget_would_not_take_is_refused(field, value, message):
+    with pytest.raises(ValueError) as caught:
+        run_matrix._init_options({field: value})
+    assert str(caught.value).startswith(message)
+
+
+def test_the_tracked_mesh_and_init_read_one_gpus_per_host():
+    calls = []
+
+    class Init:
+        def init(self, **kwargs):
+            calls.append(("init", kwargs))
+            return (SimpleNamespace(handle=handle),)
+
+    handle = object()
+    run_matrix._init_tracked_mesh(
+        {"topology": "uly2", "mode": "local", "gpus_per_host": 2}, [],
+        get_mesh_fn=lambda **kwargs: calls.append(("get_mesh", kwargs)) or handle,
+        init_node=Init())
+    assert calls[0] == ("get_mesh", {"config_path": "", "mode": "local", "gpus_per_host": 2})
+    assert calls[1][1]["gpus_per_host"] == 2
+
+
+@pytest.mark.parametrize("key", ["attnetion", "lora", "config_path", "clip_skip"])
+def test_a_key_run_matrix_does_not_apply_stops_the_case(fakes, key):
+    with pytest.raises(ValueError) as caught:
+        run_matrix.run_case(dict(CASE, **{key: "x"}), {}, {}, [])
+    assert key in str(caught.value)
+    assert fakes["sampled_with"] is None
+
+
+def test_the_recorded_only_vae_key_does_not_stop_a_case(fakes):
+    row = run_matrix.run_case(dict(CASE, vae="flux2-vae.safetensors"), {}, {}, [])
+    assert row["status"] == "ok"
+
+
+def _main(monkeypatch, tmp_path, cases: str) -> tuple[int, list]:
+    matrix = tmp_path / "matrix.toml"
+    matrix.write_text(cases)
+    ran = []
+    monkeypatch.setattr(run_matrix, "CLI_ARGS", ["--matrix", str(matrix),
+                                                 "--out", str(tmp_path / "out.json")])
+    monkeypatch.setattr(sys, "argv", ["run_matrix.py"])
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(run_matrix, "run_case", lambda *a, **k: ran.append(a) or {})
+
+    def no_tool(*_args, **_kwargs):
+        raise AssertionError("main went past its case checks to the git and GPU queries")
+
+    monkeypatch.setattr(run_matrix.subprocess, "run", no_tool)
+    monkeypatch.setattr(run_matrix, "_gpu_hardware", no_tool)
+    return run_matrix.main(), ran
+
+
+@pytest.mark.parametrize("name", ["../../escaped", "flux/dev", "a\\\\b", "", ".", ".."])
+def test_main_refuses_a_case_name_that_is_not_one_file_name_before_any_case_runs(
+        monkeypatch, tmp_path, capsys, name):
+    code, ran = _main(monkeypatch, tmp_path,
+                      f'[[case]]\nname = "ok"\n\n[[case]]\nname = "{name}"\n')
+    assert code == 2 and ran == []
+    assert "name" in capsys.readouterr().err
+    assert not (tmp_path / "out.json").exists()
+
+
+def test_main_refuses_an_unapplied_key_before_any_case_runs(monkeypatch, tmp_path, capsys):
+    code, ran = _main(monkeypatch, tmp_path,
+                      '[defaults]\nattnetion = "SAGE_AUTO"\n\n[[case]]\nname = "a"\n')
+    assert code == 2 and ran == []
+    assert "attnetion" in capsys.readouterr().err
+
+
+def test_the_sidecar_writer_refuses_a_name_outside_its_directory(tmp_path):
+    keep = tmp_path / "out" / "keep"
+    with pytest.raises(ValueError):
+        run_matrix._save_latent_npy({"c": {"name": "../../escaped", "latent": torch.zeros(2)}},
+                                    str(keep))
+    assert not (tmp_path / "escaped_latent.npy").exists()
+
+
+MATRICES = sorted([*(REPO / "benchmark").glob("*.toml"),
+                   *(REPO / "benchmark" / "reports").glob("*.toml")])
+
+
+@pytest.mark.parametrize("path", MATRICES, ids=lambda path: path.name)
+def test_every_committed_matrix_passes_the_case_checks(path):
+    doc = tomllib.loads(path.read_text(encoding="utf-8"))
+    defaults = {**doc.get("defaults", {}), "config": "", "mode": "cluster"}
+    assert run_matrix._matrix_problems(doc.get("case", []), defaults) == []

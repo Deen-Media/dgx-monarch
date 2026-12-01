@@ -35,8 +35,9 @@ rest; the summary carries the first-use split per stratum. Measure both orders
 in fresh processes: message then native, then native then message, stamping
 each run with --timing-position first|second. --timing-summary REPORT... pairs
 the four PASS reports by order and prints warmed medians, savings and ratios
-per stratum; it refuses a set that lacks either order and imports neither Torch
-nor Monarch.
+per stratum; it refuses a set that lacks either order or holds a report short
+of its own plan (both cycles and owners, every size, every repeat, positive
+timings), and imports neither Torch nor Monarch.
 Timing evidence carries no host name, IP, PID or home path, and refuses to
 write one. A plan that would stage more than --timing-budget-gib (default 8)
 across both cycles and owners refuses before any process starts, and a timed
@@ -50,6 +51,7 @@ import argparse
 import hashlib
 import importlib.metadata
 import json
+import math
 import os
 import re
 import signal
@@ -644,8 +646,44 @@ def _sizes_mib(text):
     return sizes
 
 
+def _positive_seconds(value):
+    return (isinstance(value, int | float) and not isinstance(value, bool)
+            and math.isfinite(value) and value > 0)
+
+
+def require_plan_complete(report):
+    """Refuse a timing summary that lacks part of the plan its own report names.
+
+    ``timing_summary`` writes one stratum per cycle and owner, every planned
+    warm size in each, ``warm_repeats`` returns per size, and timings measured
+    as positive spans, so a report short of any of them was edited, cut short
+    or written by something else. Summarising it would drop the gap silently.
+    """
+    timing = report["timing"]
+    sizes = timing.get("sizes_mib")
+    repeats = timing.get("warm_repeats")
+    strata = report.get("timing_summary")
+    require(isinstance(sizes, list) and sizes and isinstance(repeats, int) and repeats >= 1
+            and isinstance(strata, list) and all(isinstance(s, dict) for s in strata),
+            "timing report does not state a plan and a summary of strata")
+    planned = {str(size) for size in sizes}
+    require(sorted((s.get("cycle"), s.get("owner_rank")) for s in strata)
+            == [(cycle, owner) for cycle in (0, 1) for owner in (0, 1)],
+            "timing report does not hold cycles 0 and 1 for both owners, once each")
+    for stratum in strata:
+        warm = stratum.get("warm")
+        require(isinstance(warm, dict) and set(warm) == planned,
+                "timing report does not hold every planned warm size and no other")
+        require(all(isinstance(row, dict) and row.get("n") == repeats for row in warm.values()),
+                "timing report holds a warm size with other than the plan's repeats")
+        require(_positive_seconds(stratum.get("first_use_total_s"))
+                and all(_positive_seconds(row.get(key)) for row in warm.values()
+                        for key in ("median_total_s", "min_total_s", "max_total_s")),
+                "timing report holds a timing that is not a finite positive number")
+
+
 def load_timing_reports(paths, sha, manifest):
-    """Read PASS timing reports bound to one source and one timing plan."""
+    """Read PASS timing reports bound to one source and one complete timing plan."""
     reports = [json.loads(Path(path).read_text(encoding="utf-8")) for path in paths]
     plans = set()
     for report in reports:
@@ -659,6 +697,7 @@ def load_timing_reports(paths, sha, manifest):
                 "timing report source differs from --expect-sha/--expect-manifest")
         require(timing.get("order") == timing_order(report["return_mode"], timing.get("position")),
                 "timing report order does not match its mode and position")
+        require_plan_complete(report)
         plans.add((report.get("script_sha256"), tuple(timing.get("sizes_mib", ())),
                    timing.get("warm_repeats")))
     require(len(plans) == 1, "timing reports come from different scripts or timing plans")

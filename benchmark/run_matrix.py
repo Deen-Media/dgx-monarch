@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import functools
 import hashlib
 import json
 import math
@@ -204,21 +205,94 @@ def _route_sampling(settings: dict, *, ksampler, flux2):
     return {"ksampler": ksampler, "flux2": flux2}[_sampling_path(settings)]()
 
 
-def _init_options(settings: dict) -> dict:
-    """Matrix-facing DGXMonarchInit options and their governed defaults."""
-    governed = {
-        "auto_gate": (("first_use", "off"), "first_use"),
-        "lora_low_rss": (("auto", "on", "off"), "auto"),
-        "slab_weights": (("auto", "on", "off"), "auto"),
-    }
-    resolved = {}
-    for name, (choices, default) in governed.items():
-        value = settings.get(name, default)
-        if not isinstance(value, str) or value not in choices:
-            allowed = ", ".join(repr(choice) for choice in choices)
+# The Init safety controls every case passes, at the node's defaults when the
+# case leaves them out: a campaign cell sets all three to isolate stock FSDP.
+_GOVERNED_INIT = ("auto_gate", "lora_low_rss", "slab_weights")
+# Init widgets the runner sets itself: the preset from `topology`, the mode
+# from --mode and the cluster.toml from --config.
+_RUNNER_INIT = frozenset({"topology", "mode", "config_path"})
+
+
+@functools.lru_cache(maxsize=1)
+def _init_widgets() -> dict[str, tuple]:
+    """DGXMonarchInit's own optional widgets a matrix case may set, by name."""
+    from dgx_monarch.nodes.init import DGXMonarchInit
+
+    optional = DGXMonarchInit.INPUT_TYPES().get("optional") or {}
+    return {name: tuple(spec) for name, spec in optional.items() if name not in _RUNNER_INIT}
+
+
+def _widget_value(name: str, spec: tuple, value: object) -> object:
+    """``value`` as the widget ``spec`` takes it, or ValueError naming the widget."""
+    kind = spec[0]
+    options = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+    if isinstance(kind, list | tuple):
+        if not isinstance(value, str) or value not in kind:
+            allowed = ", ".join(repr(choice) for choice in kind)
             raise ValueError(f"{name} must be one of: {allowed}")
-        resolved[name] = value
+        return value
+    if kind == "BOOLEAN":
+        if not isinstance(value, bool):
+            raise ValueError(f"{name} must be true or false")
+        return value
+    if kind in ("INT", "FLOAT"):
+        low, high = options.get("min"), options.get("max")
+        allowed = int if kind == "INT" else int | float
+        if (isinstance(value, bool) or not isinstance(value, allowed)
+                or not math.isfinite(float(value))
+                or (low is not None and value < low) or (high is not None and value > high)):
+            noun = "an integer" if kind == "INT" else "a number"
+            raise ValueError(f"{name} must be {noun} from {low} through {high}")
+        return int(value) if kind == "INT" else float(value)
+    raise ValueError(f"{name} is an Init input of type {kind}, which a matrix case cannot set")
+
+
+def _init_options(settings: dict) -> dict:
+    """The DGXMonarchInit options this case renders with, checked against the node.
+
+    The three safety controls always travel. Every other Init widget travels
+    when the case sets it, so a case that names an attention kernel,
+    compile_dit or comfy_managed renders with it; a value the widget would not
+    take is refused by name, as ComfyUI refuses it before a graph runs.
+    """
+    resolved = {}
+    for name, spec in _init_widgets().items():
+        if name not in settings and name not in _GOVERNED_INIT:
+            continue
+        options = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+        resolved[name] = _widget_value(name, spec, settings.get(name, options.get("default")))
     return resolved
+
+
+# DGXMonarchLoraLoader's strength_model range.
+_LORA_STRENGTH = (-100.0, 100.0)
+
+
+def _lora_stack(settings: dict) -> list[tuple[str, float]]:
+    """The case's LoRA stack in declaration order, as DGXMonarchLoraLoader takes it.
+
+    An entry is a file name, at the loader's default strength 1.0, or a table
+    holding `name` and an optional `strength`.
+    """
+    entries = settings.get("loras", [])
+    if not isinstance(entries, list):
+        raise ValueError("loras must be a list of file names or tables of name and strength")
+    stack = []
+    for entry in entries:
+        if isinstance(entry, str):
+            name, strength = entry, 1.0
+        elif isinstance(entry, dict) and set(entry) <= {"name", "strength"}:
+            name, strength = entry.get("name"), entry.get("strength", 1.0)
+        else:
+            raise ValueError("each loras entry is a file name or a table of name and strength")
+        if not isinstance(name, str) or not name:
+            raise ValueError("each loras entry needs a file name")
+        low, high = _LORA_STRENGTH
+        if (isinstance(strength, bool) or not isinstance(strength, int | float)
+                or not math.isfinite(float(strength)) or not low <= float(strength) <= high):
+            raise ValueError(f"a LoRA strength must be a finite number from {low} through {high}")
+        stack.append((name, float(strength)))
+    return stack
 
 
 def _model_sampling_sd3_shift(settings: dict) -> float | None:
@@ -295,6 +369,71 @@ def _apply_skip_layer_guidance(model, settings: dict, *, patch=None):
 
         patch = DGXMonarchSkipLayerGuidance().patch
     return patch(model, *values)[0]
+
+
+# Every key run_case reads beside the Init widgets. `config` and `mode` come
+# from the command line.
+_CASE_KEYS = frozenset({
+    "name", "unet", "weight_dtype", "te", "prompt", "negative", "topology", "mode", "config",
+    "width", "height", "batch", "steps", "cfg", "sampler", "scheduler", "seed", "repeats",
+    "reference", "sampling_path", "guidance", "loras",
+    "latent_channels", "latent_downscale", "latent_t", "model_sampling_sd3_shift",
+    *_SLG_LAYER_KEYS, *(name for name, _default in _SLG_PERCENT_KEYS),
+})
+# Keys a matrix keeps for its reader that change nothing this runner measures:
+# the latent route never decodes, so `vae` names the decoder a pixel harness
+# beside it uses (benchmark/flux2_cross_topology_matrix.toml).
+_RECORDED_ONLY_KEYS = frozenset({"vae"})
+
+
+def _unapplied_keys(settings: dict) -> list[str]:
+    """The keys a case sets that would ride into its row without reaching the render."""
+    known = _CASE_KEYS | _RECORDED_ONLY_KEYS | set(_init_widgets())
+    return sorted(str(key) for key in settings if key not in known)
+
+
+def _require_applied(settings: dict) -> None:
+    if unapplied := _unapplied_keys(settings):
+        raise ValueError(
+            f"case {settings.get('name')!r} sets {', '.join(unapplied)}, which run_matrix "
+            "does not apply: it reads the keys benchmark/matrix.example.toml names and "
+            "every DGXMonarchInit widget but topology, mode and config_path")
+
+
+def _case_name_problem(name: object) -> str:
+    """Why a case name cannot name its own sidecar file, or "".
+
+    The name joins the --keep-latent-npy directory as one file name, so it must
+    be one: no separator, no parent or current directory.
+    """
+    if not isinstance(name, str) or not name:
+        return f"case name {name!r} is not a non-empty string"
+    if any(mark in name for mark in ("/", "\\", "\0")) or name in (".", ".."):
+        return (f"case name {name!r} is not a single file name; drop the path "
+                "separators, since it names the case's latent sidecar")
+    return ""
+
+
+def _matrix_problems(cases: list, defaults: dict) -> list[str]:
+    """Every reason the matrix cannot run, found before the first case renders."""
+    problems: list[str] = []
+    seen: set[str] = set()
+    for index, case in enumerate(cases):
+        if not isinstance(case, dict):
+            problems.append(f"case {index + 1} is not a table")
+            continue
+        name = case.get("name")
+        if problem := _case_name_problem(name):
+            problems.append(problem)
+        elif name in seen:
+            problems.append(f"case name {name!r} is used twice; every case needs a unique name")
+        else:
+            seen.add(name)
+        try:
+            _require_applied(_case_settings(case, defaults))
+        except ValueError as exc:
+            problems.append(str(exc))
+    return problems
 
 
 def _integer_setting(
@@ -726,7 +865,7 @@ def _init_tracked_mesh(
     handle = get_mesh_fn(
         config_path=config_path,
         mode=mode,
-        gpus_per_host=0,
+        gpus_per_host=init_options.get("gpus_per_host", 0),
     )
     mesh_handles.append(handle)
     (mesh,) = init_node.init(
@@ -784,7 +923,9 @@ def run_case(
     mesh_handles: list,
 ) -> dict:
     merged = _case_settings(case, defaults)
+    _require_applied(merged)
     sampling_path = _sampling_path(merged)
+    lora_stack = _lora_stack(merged)
 
     import torch
     from gates import scored_latent
@@ -794,7 +935,7 @@ def run_case(
         LATENT_DOWNSCALE_METADATA_KEY,
         resolve_topology,
     )
-    from dgx_monarch.nodes.loaders import DGXMonarchUNETLoader
+    from dgx_monarch.nodes.loaders import DGXMonarchLoraLoader, DGXMonarchUNETLoader
     from dgx_monarch.nodes.samplers import DGXMonarchKSampler
     from dgx_monarch.topology import sampler_keeps_uncond_at_cfg1
 
@@ -803,6 +944,9 @@ def run_case(
 
     mesh = _init_tracked_mesh(merged, mesh_handles)
     (model,) = DGXMonarchUNETLoader().load(mesh, merged["unet"], merged.get("weight_dtype", "default"))
+    # The stack a graph would chain after its loader, in declaration order.
+    for lora_name, strength in lora_stack:
+        (model,) = DGXMonarchLoraLoader().load_lora(model, lora_name, strength)
     model = _apply_model_sampling_sd3(model, merged)
     model = _apply_skip_layer_guidance(model, merged)
 
@@ -920,6 +1064,11 @@ def run_case(
     }
     if waiver_runs:  # rendered under an accuracy waiver: never exact output
         row["waiver_runs"] = sorted(waiver_runs)
+    # What the loader applied, beside the request in settings: at strength 0
+    # it returns the model untouched, as stock's LoRA loader does.
+    if applied := [{"name": lora_name, "strength": strength}
+                   for lora_name, strength in lora_stack if strength != 0.0]:
+        row["loras_applied"] = applied
 
     ref_name = merged.get("reference")
     if ref_name:
@@ -943,6 +1092,11 @@ def _save_latent_npy(results: dict[str, dict], keep_dir: str) -> None:
     import numpy as np
 
     out_dir = Path(keep_dir)
+    for row in results.values():
+        # main refuses such a name before any case runs; a caller that skips
+        # main must not write outside the directory either.
+        if problem := _case_name_problem(row.get("name")):
+            raise ValueError(problem)
     out_dir.mkdir(parents=True, exist_ok=True)
     for row in results.values():
         samples = row.get("latent")
@@ -1007,9 +1161,15 @@ def main() -> int:
     results: dict[str, dict] = {}
     mesh_handles: list = []
     cases = matrix.get("case", [])
-    names = [case.get("name") for case in cases]
-    if not cases or None in names or len(names) != len(set(names)):
-        print("the matrix needs at least one case, and every case needs a unique name", file=sys.stderr)
+    if not isinstance(cases, list) or not cases:
+        print("the matrix needs at least one case", file=sys.stderr)
+        return 2
+    # Every case is checked before the first renders: a name that is not one
+    # file name, or a key run_case would record without applying, stops the
+    # matrix here rather than after hours of renders.
+    if problems := _matrix_problems(cases, defaults):
+        for problem in problems:
+            print(problem, file=sys.stderr)
         return 2
     try:
         for case in cases:

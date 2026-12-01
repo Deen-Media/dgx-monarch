@@ -86,6 +86,20 @@ def test_scored_latent_at_cfg_one_keeps_the_cond_leg():
     assert torch.allclose(scored, cond)
 
 
+def test_scored_latent_at_cfg_one_rounds_as_comfys_combine_does():
+    # A cfg++ sampler keeps the uncond leg at cfg 1.0, and ComfyUI's
+    # cfg_function still computes uncond + (cond - uncond) * 1.0, so the latent
+    # the sampler keeps is rounded in its last bits. Returning the cond rows
+    # themselves would differ from stock there. A cond value far below its
+    # uncond loses every bit to that round trip in float32, as stock's does.
+    cond = torch.full((1, 4, 2, 2), 1e-8, dtype=torch.float32)
+    uncond = torch.ones((1, 4, 2, 2), dtype=torch.float32)
+    scored, form = scored_latent(torch.cat([cond, uncond]), 1, 1.0)
+    assert torch.equal(scored, uncond + (cond - uncond) * 1.0)
+    assert not torch.equal(scored, cond)
+    assert form == "cond/uncond pair combined at cfg 1"
+
+
 def test_scored_latent_refuses_a_batch_it_cannot_read():
     with pytest.raises(UnscorableLatentBatch) as caught:
         scored_latent(torch.randn(3, 4, 8, 8), 1, 3.5)
