@@ -1,7 +1,7 @@
 {
   "_meta": {
     "title": "dgx-monarch WanDancer global-to-local bridge, uly2 (ComfyUI API format)",
-    "usage": "POST this whole document to /prompt on a ComfyUI whose custom_nodes has dgx-monarch. Shape-only fixture: checkpoint/VAE/CLIP/audio filenames are placeholders that do not need to resolve to real files (see docs/MODELS.md, issue #137). Node '12' (WanDancerPadKeyframesList) is a stock list-output node. ComfyUI auto-iterates nodes '13' through '17' once per emitted segment; num_segments below (2) is a placeholder the operator must recompute from their staged audio's duration before an acceptance run. This fixture ends at per-segment SaveImage (frames only); combining the per-segment frame batches into one video file is a stock ComfyUI concern (e.g. a video-combine node) and is intentionally left out so the graph stays built only from nodes already covered by this repo's node contract. Wire a combine step downstream of node '16' yourself if you need one file. Two-checkpoint contract (hardware-corrected 2026-07-28): the release ships SEPARATE global and local checkpoints; the global stage samples node '2' (*_global_*) and the local stage samples its own loader node '18' (*_local_*). One shared checkpoint for both stages was the original placeholder shape and is wrong. Filenames follow the public release layout. IMAGE CONDITIONING IS REQUIRED (hardware-measured 2026-07-28): running WanDancer without start_image + clip_vision_output produces non-finite latents on EVERY topology. Stock ComfyUI silently saves the NaN result as all-black frames, while dgx-monarch's output validator refuses it loudly. Node '21' is the reference dancer image: start_image for the global stage, CLIP-vision for both stages (the local stage's start_image/mask come from the bridge node '12')."
+    "usage": "POST this whole document to /prompt on a ComfyUI whose custom_nodes has dgx-monarch. Shape-only fixture: checkpoint/VAE/CLIP/audio filenames are placeholders that do not need to resolve to real files (see docs/MODELS.md, issue #137). Node '12' (WanDancerPadKeyframesList) is a stock list-output node. ComfyUI auto-iterates nodes '13' through '17' once per emitted segment; num_segments below (2) is a placeholder the operator must recompute from their staged audio's duration before an acceptance run. This fixture ends at per-segment SaveImage (frames only); combining the per-segment frame batches into one video file is a stock ComfyUI concern (e.g. a video-combine node) and is intentionally left out so the graph stays built only from nodes already covered by this repo's node contract. Wire a combine step downstream of node '16' yourself if you need one file. Two-checkpoint contract (hardware-corrected 2026-07-28): the release ships SEPARATE global and local checkpoints; the global stage samples node '2' (*_global_*) and the local stage samples its own loader node '18' (*_local_*). The global stage's positive, node '24', encodes node '23', Concatenate Text joining the prompt and node '8''s fps_string after a space, as the shipped WanDancer template and ComfyUI's own graph do; the local stage's positive, node '4', carries no frame rate. One shared checkpoint for both stages was the original placeholder shape and is wrong. Filenames follow the public release layout. IMAGE CONDITIONING IS REQUIRED (hardware-measured 2026-07-28): running WanDancer without start_image + clip_vision_output produces non-finite latents on EVERY topology. Stock ComfyUI silently saves the NaN result as all-black frames, while dgx-monarch's output validator refuses it loudly. Node '21' is the reference dancer image: start_image for the global stage, CLIP-vision for both stages (the local stage's start_image/mask come from the bridge node '12')."
   },
   "prompt": {
   "1": {
@@ -48,6 +48,21 @@
       "text": ""
     }
   },
+  "23": {
+    "class_type": "StringConcatenate",
+    "inputs": {
+      "string_a": "a dancer performing to the beat, medium shot, studio lighting",
+      "string_b": ["8", 1],
+      "delimiter": " "
+    }
+  },
+  "24": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": ["3", 0],
+      "text": ["23", 0]
+    }
+  },
   "6": {
     "class_type": "VAELoader",
     "inputs": {
@@ -71,7 +86,7 @@
   "9": {
     "class_type": "WanDancerVideo",
     "inputs": {
-      "positive": ["4", 0],
+      "positive": ["24", 0],
       "negative": ["5", 0],
       "vae": ["6", 0],
       "width": 480,

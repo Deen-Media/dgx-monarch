@@ -31,6 +31,9 @@ _KNOWN_CLASS_TYPES = frozenset({
     "WanDancerVideo",
     "WanDancerPadKeyframesList",
     "SaveImage",
+    # The global prompt and the frame-rate phrase, joined as the shipped
+    # template and ComfyUI's own graph join them.
+    "StringConcatenate",
     # Required image conditioning (2026-07-28): WanDancer produces
     # non-finite latents without start_image + clip_vision_output.
     "CLIPVisionLoader",
@@ -45,6 +48,25 @@ def _load_prompt() -> dict:
 
 def test_wandancer_bridge_workflow_is_valid_json_with_meta_envelope():
     _load_prompt()
+
+
+def test_the_global_stage_prompt_carries_the_frame_rate_phrase():
+    # The shipped recipe, as ComfyUI's own graph: Concatenate Text joins the
+    # global prompt and the global audio encode's fps_string with a space; the
+    # local stage's prompt carries no frame rate.
+    prompt = _load_prompt()
+    by_class = {}
+    for key, node in prompt.items():
+        by_class.setdefault(node["class_type"], []).append(key)
+    global_video, local_video = sorted(by_class["WanDancerVideo"], key=int)
+    encode = prompt[global_video]["inputs"]["positive"][0]
+    joined, slot = prompt[encode]["inputs"]["text"]
+    assert (prompt[joined]["class_type"], slot) == ("StringConcatenate", 0)
+    audio = prompt[global_video]["inputs"]["audio_encoder_output"][0]
+    assert prompt[joined]["inputs"]["string_b"] == [audio, 1]
+    assert prompt[joined]["inputs"]["delimiter"] == " "
+    local = prompt[local_video]["inputs"]["positive"][0]
+    assert isinstance(prompt[local]["inputs"]["text"], str) and local != encode
 
 
 def test_the_usage_note_names_every_node_comfy_runs_once_a_segment():
