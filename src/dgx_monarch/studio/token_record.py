@@ -8,7 +8,8 @@ earlier token file when the record already named it. It replaces an existing
 file only when the record names that path and that exact content. The record
 is written before the file, so a start stopped between the two leaves a
 record that still names the earlier file and no file it did not write. At
-exit the companion removes only the file this run wrote, then the record.
+exit the companion removes only the file this run wrote, then the record,
+unless a file the record names is still there, as after a failed write.
 Standard library only, so the aiohttp-free CLI can import it.
 """
 from __future__ import annotations
@@ -72,7 +73,20 @@ def claim(state: Path, path: Path, text: str) -> re.Pattern[str]:
 
 
 def forget(state: Path, path: Path) -> None:
-    """Remove the record of path; called at exit after the run's own file is gone."""
-    if _recorded(state, path):
+    """Remove the record of path once no file it names is left there; called at exit.
+
+    When this run's write failed (a full disk, say), an earlier start's file
+    the record names is still at path, so the record stays and the next start
+    can replace that file.
+    """
+    digests = _recorded(state, path)
+    if not digests:
+        return
+    try:
+        found = sign_in.read_private_file(path, _LIMIT)
+        left = found is not None and _digest(found[0].decode("ascii")) in digests
+    except (OSError, ValueError):
+        left = False
+    if not left:
         with suppress(OSError):
             os.unlink(state / RECORD_FILE)

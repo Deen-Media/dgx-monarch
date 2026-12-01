@@ -275,6 +275,31 @@ def test_a_refused_token_file_path_leaves_the_earlier_record_alone(tmp_path, lau
     assert seen["text"] == launch.token + "\n"
 
 
+def test_a_failed_replacement_keeps_the_record_of_the_earlier_file(tmp_path, launch, monkeypatch):
+    # A full disk stops this start's write; the dead start's file stays, so its record must stay too.
+    state = private(tmp_path / "state")
+    target = private(tmp_path / "secrets") / "studio-token"
+    killed_start_leftovers(state, target, "A" * 43 + "\n")
+    replace = sign_in.replace_private
+
+    def full_disk(path, data):
+        if path == target:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return replace(path, data)
+
+    monkeypatch.setattr(sign_in, "replace_private", full_disk)
+    with pytest.raises(SystemExit) as stopped:
+        launcher.main(["--state-dir", str(state), "--token-file", str(target)])
+    assert stopped.value.code == f"Cannot write the owner token file {target}: No space left on device."
+    assert target.read_text() == "A" * 43 + "\n" and (state / token_record.RECORD_FILE).exists()
+    monkeypatch.setattr(sign_in, "replace_private", replace)
+    seen = {}
+    launch.during = lambda: seen.update(text=target.read_text())
+    assert launcher.main(["--state-dir", str(state), "--token-file", str(target)]) == 0
+    assert seen["text"] == launch.token + "\n" and not target.exists()
+    assert not (state / token_record.RECORD_FILE).exists()
+
+
 def test_a_start_stopped_between_record_and_file_keeps_the_earlier_file_replaceable(tmp_path, launch):
     # The record comes first and keeps the file it may replace, so a stop in between strands nothing.
     state = private(tmp_path / "state")
