@@ -21,7 +21,9 @@ from dgx_monarch import stock_widget_drift
 
 REPO = Path(__file__).resolve().parents[2]
 CONTROL = frozenset({"fixed", "increment", "decrement", "randomize"})
-SKIP_TYPES = frozenset({"Note", "MarkdownNote", "Reroute"})
+# Nodes the prompt never holds: notes, a Reroute passed through, and a
+# PrimitiveNode folded into the widget it feeds (_edge_source).
+SKIP_TYPES = frozenset({"Note", "MarkdownNote", "Reroute", "PrimitiveNode"})
 SEED_NAMES = ("seed", "noise_seed")
 WIDGET_KINDS = frozenset({"INT", "FLOAT", "STRING", "BOOLEAN"})
 # Comfy io types that draw a widget under a name of their own. A dynamic combo
@@ -237,8 +239,9 @@ SOURCE_DEPTH = 256
 
 
 def _linked_source(nodes: dict, links: dict, node_id: str, socket: dict,
-                   seen: frozenset) -> list:
-    """The [node id, output slot] the link into ``socket`` reads in the prompt."""
+                   seen: frozenset) -> object:
+    """What the link into ``socket`` reads in the prompt: [node id, output slot],
+    or the value of a PrimitiveNode folded in."""
     link = links.get(socket["link"])
     if link is None:
         raise ValueError(f"node {node_id} input {socket.get('name')!r} names link "
@@ -246,14 +249,15 @@ def _linked_source(nodes: dict, links: dict, node_id: str, socket: dict,
     return _edge_source(nodes, links, str(link[1]), link[2], seen)
 
 
-def _edge_source(nodes: dict, links: dict, node_id: str, slot: int, seen: frozenset) -> list:
+def _edge_source(nodes: dict, links: dict, node_id: str, slot: int, seen: frozenset) -> object:
     """Output ``slot`` of ``node_id`` as the prompt reads it, past Reroutes and bypasses.
 
-    The rule is Studio's (studio/subgraph_compile.py), so the sweep and Studio
-    read one workflow alike: a Reroute passes on its one input, a bypassed node
-    passes on its one linked input of the output's type, and a muted node that
-    feeds a node which runs, or a bypass with no such input or with several, is
-    named here rather than sent to ComfyUI as an edge to a node it never sees.
+    The rule is Studio's (studio/subgraph_compile.py and workflow_compile.py),
+    so the sweep and Studio read one workflow alike: a Reroute passes on its one
+    input, a bypassed node passes on its one linked input of the output's type,
+    a PrimitiveNode hands over its value, and a muted node that feeds a node
+    which runs, or a bypass with no such input or with several, is named here
+    rather than sent to ComfyUI as an edge to a node it never sees.
     """
     if (node_id, slot) in seen or len(seen) > SOURCE_DEPTH:
         raise ValueError(f"node {node_id}: the links through it loop or run too deep")
@@ -281,7 +285,26 @@ def _edge_source(nodes: dict, links: dict, node_id: str, slot: int, seen: frozen
         if slot != 0 or len(sockets) != 1 or sockets[0].get("link") is None:
             raise ValueError(f"node {node_id} (Reroute) has no one connected input to pass on")
         return _linked_source(nodes, links, node_id, sockets[0], seen)
+    if kind == "PrimitiveNode":
+        return _primitive_value(node_id, node, slot)
     return [node_id, slot]
+
+
+def _primitive_value(node_id: str, node: dict, slot: int) -> object:
+    """The value a PrimitiveNode hands the widget it feeds, folded in as Studio folds it.
+
+    The node stores its value first in ``widgets_values``, then at most a seed
+    control word (studio/workflow_compile.py reads it the same way). Anything
+    else, or a value that is not a scalar and would read as a link, is named
+    rather than guessed.
+    """
+    values = node.get("widgets_values")
+    if (slot != 0 or not isinstance(values, list) or not 1 <= len(values) <= 2
+            or (len(values) == 2 and values[1] not in CONTROL)
+            or isinstance(values[0], list | dict)):
+        raise ValueError(f"node {node_id} (PrimitiveNode) does not hold one value and at most "
+                         "a seed control, so the converter cannot fold it into its widget")
+    return values[0]
 
 
 def convert(ui: dict, names: WidgetNames) -> dict:

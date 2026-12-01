@@ -282,10 +282,11 @@ again.
    reads whatever graphs are on disk, so a template edited without a
    re-convert derives cells from the old graph. The converter reads a Reroute
    and a bypassed node the way Studio does: an edge through a Reroute reads
-   its one input, and an edge through a bypassed node reads that node's one
-   linked input of the output's type. A muted node that feeds a node which
-   runs, or a bypass with no such input or with several, fails conversion
-   with the node named.
+   its one input, an edge through a bypassed node reads that node's one
+   linked input of the output's type, and a PrimitiveNode's value is folded
+   into the widget it feeds. A muted node that feeds a node which runs, a
+   bypass with no such input or with several, or a PrimitiveNode holding more
+   than one value and a seed control fails conversion with the node named.
 3. Read the derived cells for the new template in `cells.jsonl` and the counts
    table in `cells_counts.md`. Every cut the derivation made is printed in the
    pruned block, so a template that derived nothing says why.
@@ -387,7 +388,8 @@ can still reach a fidelity compare: `render`, or a refusal with a waiver guard
 that can render on its waived leg. Any other dependent never reads the
 reference, so it runs normally and nothing is pulled for it. Blocking carries
 down the reference chain: a cell two or more links from the crash is blocked
-too.
+too. The flag also lets an FSDP cell's resident twin crash stand on the same
+terms, rather than run the cell again.
 
 `--timeout-s`, or the config's image or video timeout, bounds each leg from
 submission through the last history poll. Each HTTP request gets the time left
@@ -422,9 +424,12 @@ commit, the digest of the runtime source under `src/dgx_monarch`, torch, NCCL
 and the world; the label and capacity-risk basis the cell was scored against;
 the reference spec (its kind, the cell it names, the bar and the probe steps);
 and the converted graph's own digest. The record must also have settled: the
-cell rendered or refused, and so did its resident twin where it has one. A
-timeout, a crash or a transport error is the rig
-saying it was unavailable, not the cell answering, so those re-run. So does a
+cell rendered or refused, and so did its resident twin, warm leg and probe
+leg where it has them. A timeout, a crash or a transport error is the rig
+saying it was unavailable, not the cell answering, so those re-run. A twin,
+warm or probe leg that fails that way twice in a row on the same question
+settles instead: the record counts the attempts under `unanswered`, and the
+second adds a finding naming the leg and the count. So does a
 record a wedged driver wrote, whatever class it carries. The resume reads the
 runner's own wedge signals (section 5) back off the record, so the session that
 ends on one and the record that carries one cannot disagree. The repository
@@ -476,14 +481,21 @@ against another cell reads its files only when they are the ones that cell's
 record names. Files that differ, a reference leg that did not render in its
 record, or a record written before the digests make the compare unproven,
 with the reference named to re-render. A frame is scored by what it shows: a
-palette frame through its palette, a 16-bit frame at full range.
+palette frame through its palette, a 16-bit gray frame at full range. A
+16-bit colour PNG (RGB, RGBA, or gray with alpha) is not scored, since Pillow
+reads it at 8 bits and two frames that differ in the low byte would read
+identical; such a compare reads CHECK, as does a frame against one of another
+bit depth.
 
 An FSDP cell whose resident twin meets a capacity wall (class C, or a
 capacity wall's own refusal) keeps its verdict, with the reason in its notes
-and no fidelity number: that wall is why the FSDP row exists. Any other answer
-of the twin is a finding, also with no fidelity number, and a twin that
+and no fidelity number: that wall is why the FSDP row exists. A twin that
+refuses class K again after the cell's waiver was granted reads CHECK, as a
+compare the harness could not make: the grant does not carry to the twin's
+preset, so nothing was compared and nothing is known to be wrong. Any other
+answer of the twin is a finding, also with no fidelity number, and a twin that
 crashed, timed out or lost its poll leaves the cell unsettled, so a resume
-runs it again.
+runs it again, once ("What re-runs").
 
 Every cell carries `cfg_path`, the cfg-parallel path its renders were expected
 to take: `slice` cuts one batched cond and uncond call across the ranks,
@@ -631,9 +643,10 @@ not leave the queue idle, a prompt submission whose response is lost, a
 recycle still rate limited after three tries, and a transport probe that
 cannot open the session's mesh. The runner writes the reason into `run_summary_<session>.json`
 beside the records and exits non-zero, so the shell around it can restart the
-driver and the worker loops. Restarting both is what clears it. One drain
-answer is not a wedge of the rig: "another client's work is still queued"
-names work the sweep did not queue, which the next leg would wait behind.
+driver and the worker loops. Restarting both is what clears it. One answer of
+the drain and of the cache reset is not a wedge of the rig: "another client's
+work is still queued" names work the sweep did not queue, which the next leg
+would wait behind.
 The session ends on it too, and the remedy is to let that work finish and
 resume, not to restart anything. A
 session-close recycle that does not answer `ok` also exits non-zero, with its

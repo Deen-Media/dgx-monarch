@@ -29,6 +29,18 @@ def audio_for(output_dir: Path, prefix: str) -> list[Path]:
 # every frame is scored by what it shows. Any other mode is not scored.
 EIGHT_BIT_MODES = frozenset({"L", "LA", "RGB", "RGBA"})
 WIDE_MODES = frozenset({"I", "I;16", "I;16L", "I;16B", "I;16N"})
+# PNG colour types Pillow opens at 8 bits per sample when the file holds 16,
+# dropping the low byte; 16-bit gray (type 0) opens at full range.
+NARROWED_PNG = {2: "RGB", 4: "gray and alpha", 6: "RGBA"}
+
+
+def _png_depth(path: Path) -> tuple[int, int] | None:
+    """A PNG's bit depth and colour type from its IHDR, or None for another file."""
+    with open(path, "rb") as stream:
+        head = stream.read(26)
+    if len(head) < 26 or head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
+        return None
+    return head[24], head[25]
 
 
 def _pixels(path: Path):
@@ -36,12 +48,17 @@ def _pixels(path: Path):
 
     Every shipped template saves 8-bit RGB. A save node of an operator's own
     can write a palette or a 16-bit PNG, whose stored values are not what it
-    shows or do not fit int16, so those are converted or widened here. Raises
-    ValueError for a mode the compare does not read.
+    shows or do not fit int16, so those are converted or widened here. A
+    16-bit colour PNG is not: Pillow reads it at 8 bits and drops the low
+    byte, so two different frames would read identical. Raises ValueError for
+    such a file and for a mode the compare does not read.
     """
     import numpy as np
     from PIL import Image
 
+    if (header := _png_depth(path)) and header[0] == 16 and header[1] in NARROWED_PNG:
+        raise ValueError(f"{path.name} is a 16-bit {NARROWED_PNG[header[1]]} PNG, which "
+                         "Pillow reads at 8 bits, so the frame compare does not score it")
     with Image.open(path) as image:
         mode = image.mode
         if mode in ("P", "PA"):

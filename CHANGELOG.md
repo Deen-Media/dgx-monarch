@@ -2897,7 +2897,8 @@ sections after them list every change.
 - Fix: the sweep touches only its own work on a shared driver. A drain after
   a timeout deletes and interrupts the sweep's prompt by its id instead of
   wiping the whole queue, and names other work still queued at its bound,
-  which ends the session with no restart asked for. The consent grant and
+  which ends the session with no restart asked for; the cache reset before a
+  leg names such work the same way. The consent grant and
   dismissal read only cards for a checkpoint the cell loads
   ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
 - Fix: a sweep cell is scored only against the reference files its
@@ -2908,10 +2909,15 @@ sections after them list every change.
   re-render. A selected reference runs before the selected cell that reads
   it ([SWEEP](docs/SWEEP.md#5-reading-results)).
 - Fix: an FSDP sweep cell keeps its verdict past its resident twin only when
-  the twin met a capacity wall. Any other answer of the twin is a finding,
-  and a twin that crashed, timed out or lost its poll leaves the record
-  unsettled, so a resume runs it again
-  ([SWEEP](docs/SWEEP.md#5-reading-results)).
+  the twin met a capacity wall. A twin that refuses class K again after the
+  cell's waiver reads CHECK, since nothing was compared; any other answer of
+  the twin is a finding. A
+  twin, warm or probe leg that crashed, timed out or lost its poll leaves the
+  record unsettled, so a resume runs it again once; at the second such
+  attempt in a row the record settles as a finding naming the leg and the
+  count, where a warm or probe leg used to settle at the first and a twin
+  could re-run on every resume. `--skip-crashed-references` lets a twin's
+  deterministic crash stand ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
 - Fix: sweep records reach the disk whole, through a hidden sibling and one
   rename. A record that does not read no longer stops the resume or the
   report: the resume keeps it as `<id>.json.unreadable<N>` and runs the cell
@@ -2924,12 +2930,15 @@ sections after them list every change.
   The JSON summary carried the driver address unchecked
   ([SWEEP](docs/SWEEP.md#5-reading-results)).
 - Fix: the sweep converter reads an edge through a Reroute or a bypassed
-  node from the node behind it, as Studio does, and names a muted source or
-  an ambiguous bypass. A template that fails to convert or left its folder
+  node from the node behind it, as Studio does, folds a PrimitiveNode's value
+  into the widget it feeds, and names a muted source, an ambiguous bypass or
+  a PrimitiveNode it cannot fold. A template that fails to convert or left its folder
   leaves no graph behind, `matrix --convert` derives no cells after a
   failure, and a run whose cells name a graph that is gone stops before it
   touches the fleet. Media annotated `[output]` or `[temp]` is looked up in that
-  folder, palette and 16-bit frames are scored by what they show, and the
+  folder, palette frames and 16-bit gray frames are scored by what they
+  show, a 16-bit colour PNG, which Pillow reads at 8 bits, is not scored and
+  reads CHECK instead of matching a frame that differs from it, and the
   media generator renames each file only once it is whole
   ([SWEEP](docs/SWEEP.md#3-adding-a-template)).
 - Fix: the native-return timing summary refuses a report short of its own
@@ -2938,7 +2947,9 @@ sections after them list every change.
 - The three campaign pages count records whose resident comparison was
   skipped in a column of their own, which no count showed before, with a
   dated correction on each (3, 5 and 3 primary records); no record or
-  verdict changed. The Chroma pad matrix gains a divisible control under its
+  verdict changed. `tools/campaign_stats.py` reads cell records through the
+  sweep's own reader, so a record cut short is named and left out of an
+  export instead of stopping it. The Chroma pad matrix gains a divisible control under its
   own settings, not yet measured, in place of a pointer to a control that
   differed in cfg, sampler, scheduler and seed.
 - Fix: the protected-test digest now covers module-level xunit hooks,

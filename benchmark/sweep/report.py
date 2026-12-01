@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .compare import audio_line
 from .matrix import FULL_RENDER_BAR, WAIVED_BAR, load_config, shareable
-from .run import read_record
+from .records import read_record
 
 COLUMNS = ("cell", "template", "label", "observed", "legs", "cold", "warm", "nrms",
            "max_abs", "frames", "verdict")

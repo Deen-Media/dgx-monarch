@@ -97,6 +97,47 @@ def test_a_twin_that_crashed_or_timed_out_is_a_finding_that_runs_again(
     assert not run.settled(record)
 
 
+def test_a_twin_that_refuses_k_after_the_cells_waiver_reads_check(monkeypatch, tmp_path):
+    # A waiver cell on an FSDP preset: the cold leg refuses class K, the card is
+    # granted and the waived and warm legs render, but the grant does not carry
+    # to the twin's preset, which refuses class K again. Nothing was compared.
+    from dgx_monarch.refusal import GUARDS
+
+    guard = "sol_attn:checkpoint_pin"
+    out = tmp_path / "out"
+    (out / "graphs").mkdir(parents=True)
+    (out / "graphs" / "t.json").write_text(json.dumps({}))
+    cell = {"id": "abc123", "template": "t", "session": "cluster", "preset": "uly2+fsdp",
+            "mode": "cluster", "attention": "TORCH_FLASH", "label": "refuse:K",
+            "waiver": True, "waiver_guards": [guard], "levers": {}, "loras": [],
+            "unets": {}, "auto_gate": "first_use", "gpus_per_host": 0, "batch": 1,
+            "batch_toggled": False, "batch_node": "", "capacity_risk": False,
+            "probe": False, "audio": False, "timeout_s": 10,
+            "reference": {"kind": "resident-leg", "preset": "uly2", "bar": "bit-identical"}}
+    refused = _answer("refuse", "[dgxm:K] pinned kernel")
+    answers = iter([refused, _answer("render"), _answer("render"), refused])
+    frame = tmp_path / "frame.png"
+    frame.write_bytes(b"not read")
+    monkeypatch.setattr(run, "Sampler", _Sampler)
+    monkeypatch.setattr(run, "queue_and_wait", lambda *args, **kwargs: next(answers))
+    monkeypatch.setattr(run, "grant_pending_consent", lambda driver, cell: {
+        "granted": True, "key": GUARDS[guard].consent_kind})
+    monkeypatch.setattr(run, "frames_for", lambda output_dir, prefix: [frame])
+    monkeypatch.setattr(run, "frame_digests", lambda output_dir, prefix: [])
+    monkeypatch.setattr(run, "wait_for_memory", lambda *args, **kwargs: {"cleared": True})
+    monkeypatch.setattr(run, "journal_lines", lambda host, since: [])
+    monkeypatch.setattr(run, "free_cache", lambda driver: "idle")
+    config = {"driver": "http://fake.invalid", "out_dir": out, "comfy_dir": tmp_path,
+              "sibling": "", "mem_floor_gib": 0.0, "reference": {"nrms_floor": 0.10}}
+    record = run.run_cell(cell, config, {}, "client", type("Args", (), {"timeout_s": 0.0})())
+    assert [record["legs"][name]["outcome"] for name in ("cold", "waived", "warm", "resident")] \
+        == ["refuse:K", "render", "render", "refuse:K"]
+    assert record["verdict"] == "CHECK"
+    assert any(line.startswith("reference compare: ") and "resident twin" in line
+               for line in record["findings"])
+    assert record["fidelity"] == {"skipped": "resident reference refuse:K"}
+
+
 def test_a_twin_that_refuses_another_class_is_a_finding_that_stays(monkeypatch, tmp_path):
     record = _run(monkeypatch, tmp_path, ("refuse", "[dgxm:P] this preset refuses the model"))
     assert record["legs"]["resident"]["outcome"] == "refuse:P"

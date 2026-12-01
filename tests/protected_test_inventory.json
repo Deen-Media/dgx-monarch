@@ -300,6 +300,7 @@
       "test_the_committed_message_columns_read_as_text": "fc90fa03e92471a8"
     },
     "tests/test_campaign_stats.py": {
+      "test_a_record_cut_short_is_named_and_left_out_of_the_export": "0f6cd4db543a6c4d",
       "test_a_rerun_on_the_same_records_is_byte_identical": "99142167ed501d38",
       "test_a_skipped_resident_comparison_has_a_count_of_its_own": "c4506e9a8d33027a",
       "test_check_passes_on_fresh_output_and_fails_on_drift": "59ac8cc1054c2d54",
@@ -3244,7 +3245,8 @@
     "tests/test_sweep_resident_reference.py": {
       "test_a_twin_that_crashed_or_timed_out_is_a_finding_that_runs_again": "ddda9252a5cf9199",
       "test_a_twin_that_hits_a_capacity_wall_keeps_the_verdict": "7aca5590c2fc60f6",
-      "test_a_twin_that_refuses_another_class_is_a_finding_that_stays": "81a922b9eda261aa"
+      "test_a_twin_that_refuses_another_class_is_a_finding_that_stays": "81a922b9eda261aa",
+      "test_a_twin_that_refuses_k_after_the_cells_waiver_reads_check": "782da6e0a269536e"
     },
     "tests/test_sweep_run.py": {
       "test_a_box_that_answers_nothing_is_recorded_and_the_other_box_still_lands": "74f7e305c99c1fef",

@@ -57,6 +57,7 @@ from .matrix import (
     known_wrong_kernel,
     load_config,
 )
+from .records import read_record, write_json
 
 SEED_KEYS, SAVE_CLASSES = ("seed", "noise_seed"), ("SaveImage", "SaveAudioAdvanced")
 # mesh_safety.py raises the activation wall (docs/TROUBLESHOOTING.md #47)
@@ -1257,6 +1258,13 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
             if capacity_answer(reference_refused, leg_record.get("message", "")):
                 record["notes"].append(f"resident reference {reference_refused}")
                 continue
+            if reference_refused == "refuse:K" and (record.get("consent") or {}).get("granted"):
+                # The cell's grant does not carry to the twin's preset, so its
+                # bar compared nothing: an unproven measurement, not a fault.
+                record["findings"].append(
+                    "reference compare: the resident twin refused class K again after the "
+                    "cell's waiver, so nothing was compared")
+                continue
         if leg_record["outcome"] == "refuse:K" and (record.get("consent") or {}).get("granted"):
             # Whether one grant carries to a later leg is the driver's
             # question, not the matrix's, so it rides as a note.
@@ -1275,6 +1283,7 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
     elif rendered and cell["reference"]["kind"] != "none":
         _fidelity(record, cell, output_dir,
                   float(config["reference"].get("nrms_floor", NRMS_FLOOR)), out)
+    note_unanswered(record, cell, latest_attempt(out, cell["id"]))
     settle_verdict(record)
     write_record(out, cell["id"], record)
     if watch is not None:
@@ -1356,43 +1365,6 @@ def settle_verdict(record: dict) -> str:
         record["verdict"] = "CHECK" if all(
             line.startswith(UNPROVEN_FINDINGS) for line in record["findings"]) else "FINDING"
     return record["verdict"]
-
-
-def write_json(path: Path, data: object) -> None:
-    """Write ``data`` as JSON under ``path`` whole or not at all.
-
-    The text goes to a hidden sibling, reaches the disk, then takes the name
-    in one rename, so a kill or a power cut mid-write leaves the old file or
-    the new one, never a cut one. The sibling's name ends in ``.tmp``, so no
-    reader's ``*.json`` glob takes it.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(f".{path.name}.tmp")
-    with open(partial, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps(data, indent=2, default=str))
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(partial, path)
-    folder = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(folder)
-    finally:
-        os.close(folder)
-
-
-def read_record(path: Path) -> dict | None:
-    """A record's contents, {} when there is none, None when it cannot be read.
-
-    An unreadable record was cut short before writes were whole, or edited by
-    hand. It is not settled, so every reader treats it as no answer.
-    """
-    if not path.is_file():
-        return {}
-    try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):  # UnicodeDecodeError and JSONDecodeError are ValueErrors
-        return None
-    return record if isinstance(record, dict) else None
 
 
 def current_record(out: Path, cell_id: str) -> dict:
@@ -1596,7 +1568,7 @@ def with_stale_references(runnable: list[dict], cells: list[dict], out: Path,
             # An unreadable record answers nothing, so the reference is pulled in.
             done = read_record(out / "cells" / f"{target['id']}.json") or {}
             if resumable(done, pin, digest, target["label"], target["reference"],
-                         target.get("capacity_risk_basis")):
+                         target.get("capacity_risk_basis"), skip_crashed=skip_crashed):
                 return None
             if skip_crashed and crashed_on_pin(done, pin, digest, target["label"],
                                                target["reference"],
@@ -1658,17 +1630,85 @@ def answered(outcome: str) -> bool:
     return outcome == "render" or outcome.startswith("refuse:")
 
 
-def settled(done: dict) -> bool:
+# The legs after the cold one whose missing answer leaves a record unsettled:
+# the resident twin the bar reads, the warm render and the one-step probe.
+COUNTED_LEGS = ("resident", "warm", "probe")
+# How many attempts in a row a leg may fail to answer before the record
+# settles as a finding rather than run again on every resume.
+ATTEMPTS_TO_SETTLE = 2
+
+
+def unanswered_leg(record: dict) -> str:
+    """The first counted leg that crashed, timed out or lost its poll, or ""."""
+    legs = record.get("legs") or {}
+    for name in COUNTED_LEGS:
+        leg = legs.get(name)
+        if isinstance(leg, dict) and not answered(str(leg.get("outcome", ""))):
+            return name
+    return ""
+
+
+def latest_attempt(out: Path, cell_id: str) -> dict:
+    """The newest attempt the runner kept for this cell, or {}."""
+    kept = []
+    for path in (out / "cells").glob(f"{cell_id}.attempt*.json"):
+        number = path.name[len(f"{cell_id}.attempt"):-len(".json")]
+        if number.isdigit():
+            kept.append((int(number), path))
+    return (read_record(max(kept)[1]) or {}) if kept else {}
+
+
+def note_unanswered(record: dict, cell: dict, previous: dict) -> None:
+    """Count the attempts in a row whose counted leg gave no answer.
+
+    A crash, a timeout or a lost poll of the twin, the warm leg or the probe
+    leg says the rig did not answer, so the record stays unsettled and a resume
+    runs the cell again. ``previous`` is the attempt kept before this one: when
+    it asked the same question (``record_current_for``) and the same leg failed
+    there too, the count goes on, and at ATTEMPTS_TO_SETTLE the record settles
+    as a finding that names the leg and the count, so a leg that never answers
+    is not run for ever.
+    """
+    leg = unanswered_leg(record)
+    if not leg:
+        return
+    same = bool(previous) and unanswered_leg(previous) == leg and record_current_for(
+        previous, record.get("pin") or {}, str(record.get("graph_digest", "")),
+        cell["label"], cell["reference"], cell.get("capacity_risk_basis"))
+    before = int((previous.get("unanswered") or {}).get("attempts") or 1) if same else 0
+    outcome = str(record["legs"][leg].get("outcome", ""))
+    record["unanswered"] = {"leg": leg, "outcome": outcome, "attempts": before + 1}
+    if before + 1 >= ATTEMPTS_TO_SETTLE:
+        record["findings"].append(
+            f"{leg} leg: {outcome} on {before + 1} attempts in a row; settled as a finding, "
+            "so a resume does not run it again")
+
+
+def twin_crashed(done: dict) -> bool:
+    """A resident twin that crashed in a way a fresh fleet has not answered before."""
+    twin = (done.get("legs") or {}).get("resident") or {}
+    if twin.get("outcome") != "crash":
+        return False
+    return not any(line.strip().endswith(RECOVERABLE_CRASHES)
+                   for line in str(twin.get("exception_type", "")).splitlines())
+
+
+def settled(done: dict, skip_crashed: bool = False) -> bool:
     """A record worth resuming past: a render or a refusal no wedged driver
     wrote. A timeout or a transport error says the rig was unavailable, not
-    that the cell answered, and a crash is not settled either. The resident
-    leg is the reference the cell's bar reads, so a twin that ended any of
-    those ways leaves the cell unsettled too."""
+    that the cell answered, and a crash is not settled either. A counted leg
+    (the resident twin the bar reads, the warm leg, the probe leg) that ended
+    any of those ways leaves the record unsettled too, until it has failed on
+    ATTEMPTS_TO_SETTLE attempts in a row (``note_unanswered``). With
+    ``skip_crashed`` a twin's deterministic crash stands, as a reference's
+    does (``--skip-crashed-references``)."""
     if not answered(str(done.get("observed", ""))):
         return False
-    resident = (done.get("legs") or {}).get("resident")
-    if isinstance(resident, dict) and not answered(str(resident.get("outcome", ""))):
-        return False
+    if leg := unanswered_leg(done):
+        repeated = int((done.get("unanswered") or {}).get("attempts") or 0) >= ATTEMPTS_TO_SETTLE
+        standing = skip_crashed and leg == "resident" and twin_crashed(done)
+        if not (repeated or standing):
+            return False
     return not wedged_answer(done)
 
 
@@ -1710,11 +1750,11 @@ def record_current_for(done: dict, pin: dict, digest: str, label: str, reference
 
 
 def resumable(done: dict, pin: dict, digest: str, label: str, reference: dict,
-              capacity_risk_basis: str | None = None) -> bool:
+              capacity_risk_basis: str | None = None, skip_crashed: bool = False) -> bool:
     """Whether a written record still answers for this session: it describes
     this exact question (``record_current_for``) and it settled."""
     return record_current_for(done, pin, digest, label, reference,
-                              capacity_risk_basis) and settled(done)
+                              capacity_risk_basis) and settled(done, skip_crashed)
 
 
 def crashed_on_pin(done: dict, pin: dict, digest: str, label: str, reference: dict,
@@ -1763,8 +1803,10 @@ def block_crashed_dependents(out: Path, cells: list[dict], pin: dict,
         cell = by_id[cell_id]
         digest = graph_digest(out, cell["template"])
         done = current_record(out, cell_id)
+        # Only --skip-crashed-references blocks a dependent, so its own twin's
+        # deterministic crash stands here as well.
         if resumable(done, pin, digest, cell["label"], cell["reference"],
-                     cell.get("capacity_risk_basis")):
+                     cell.get("capacity_risk_basis"), skip_crashed=True):
             print(f"[{cell_id}] resume: already {done['verdict']}", flush=True)
             continue
         if done:
@@ -1880,7 +1922,8 @@ def main(argv: list[str] | None = None) -> int:
         done = current_record(out, cell["id"])
         digest = graph_digest(out, cell["template"])
         if resumable(done, pin, digest, cell["label"], cell["reference"],
-                     cell.get("capacity_risk_basis")):
+                     cell.get("capacity_risk_basis"),
+                     skip_crashed=args.skip_crashed_references):
             print(f"[{cell['id']}] resume: already {done['verdict']}", flush=True)
             continue
         if done:

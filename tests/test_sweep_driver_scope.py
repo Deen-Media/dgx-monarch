@@ -105,6 +105,20 @@ def test_a_drain_whose_own_prompt_will_not_leave_says_still_busy(comfy_factory, 
     assert driver.drain("http://fake", "p-sweep", bounded_s=30.0) == "still busy"
 
 
+def test_a_cache_reset_behind_other_work_names_that_work(comfy_factory):
+    # The sweep queues nothing while it resets the cache, so whatever is still
+    # on the queue at the bound is another client's, named as the drain names it.
+    comfy_factory(running=["p-other-tab"])
+    answer = driver.free_cache("http://fake", bounded_s=30.0)
+    assert answer == driver.other_work(1)
+    assert "restart" not in answer
+
+
+def test_a_cache_reset_waits_out_other_work_that_finishes(comfy_factory):
+    comfy_factory(running=["p-other-tab"], finishes=["p-other-tab"])
+    assert driver.free_cache("http://fake", bounded_s=30.0) == "idle"
+
+
 def _card(key: str, kind: str, artifact: str) -> dict:
     return {"id": f"p-{key}", "key": key, "kind": kind, "class": "K", "artifact": artifact}
 

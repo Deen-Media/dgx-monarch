@@ -116,6 +116,17 @@ def _run(tmp_path: Path, root_name: str, check: bool = False) -> tuple[Path, lis
     return root, drift
 
 
+def test_a_record_cut_short_is_named_and_left_out_of_the_export(tmp_path, capsys):
+    # The sweep's own reader decides, so a record the runner would run again
+    # is not a traceback here either.
+    cells = tmp_path / "cells"
+    _write_cells(cells)
+    (cells / "ccccccccccc3.json").write_text('{\n  "cell": {"id": "cc', encoding="utf-8")
+    names = [name for name, _record in campaign_stats.load_records(cells)]
+    assert "ccccccccccc3.json" not in names and len(names) == 3
+    assert "ccccccccccc3.json" in capsys.readouterr().err
+
+
 def _export(root: Path) -> Path:
     return root / "benchmark" / "reports" / "fixture_2026-09_cells.csv.gz"
 

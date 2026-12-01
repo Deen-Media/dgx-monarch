@@ -381,22 +381,30 @@ def queue_and_wait(driver: str, graph: dict, client_id: str,
         time.sleep(max(0.0, min(2.0, remaining())))
 
 
-def idle(driver: str, bounded_s: float) -> bool:
-    # A deadline on the monotonic clock: a wall clock stepped by NTP mid-wait
-    # would end it early or stretch it.
+def _still_queued(driver: str, bounded_s: float) -> list[str]:
+    """Poll the queue until it is empty or the bound passes; what it still holds.
+
+    The deadline is on the monotonic clock: a wall clock stepped by NTP
+    mid-wait would end it early or stretch it.
+    """
     deadline = time.monotonic() + bounded_s
-    while time.monotonic() < deadline:
-        queue = get(f"{driver}/queue")
-        if not (queue.get("queue_running") or queue.get("queue_pending")):
-            return True
+    while True:
+        queued = _queued_ids(get(f"{driver}/queue"))
+        if not queued or time.monotonic() >= deadline:
+            return queued
         time.sleep(5)
-    return False
+
+
+def idle(driver: str, bounded_s: float) -> bool:
+    return not _still_queued(driver, bounded_s)
 
 
 def _queued_ids(queue: dict) -> list[str]:
-    """Every prompt id the queue holds, running first. A row is (number, prompt_id, ...)."""
-    return [str(row[1]) for key in ("queue_running", "queue_pending")
-            for row in queue.get(key) or [] if isinstance(row, list | tuple) and len(row) > 1]
+    """Every prompt id the queue holds, running first. A row is (number, prompt_id, ...).
+
+    A row without an id still counts, as work the queue holds."""
+    return [str(row[1]) if isinstance(row, list | tuple) and len(row) > 1 else "?"
+            for key in ("queue_running", "queue_pending") for row in queue.get(key) or []]
 
 
 def other_work(count: int) -> str:
@@ -422,16 +430,9 @@ def drain(driver: str, prompt_id: str, bounded_s: float = 600.0) -> str:
     try:
         post(f"{driver}/queue", {"delete": [prompt_id]}, timeout=60)
         post(f"{driver}/interrupt", {"prompt_id": prompt_id}, timeout=60)
-        deadline = time.monotonic() + bounded_s
-        while True:
-            queued = _queued_ids(get(f"{driver}/queue"))
-            if not queued:
-                return "drained"
-            if time.monotonic() >= deadline:
-                if prompt_id in queued:
-                    return "still busy"
-                return other_work(len(queued))
-            time.sleep(5)
+        if not (queued := _still_queued(driver, bounded_s)):
+            return "drained"
+        return "still busy" if prompt_id in queued else other_work(len(queued))
     except (OSError, ValueError) as exc:
         return f"{type(exc).__name__}: {exc}"
 
@@ -444,14 +445,17 @@ def free_cache(driver: str, bounded_s: float = 120.0) -> str:
     unload_models cannot turn that off because server.py sets that flag only
     when it is true. The next leg therefore loads cold, so the runner never
     calls this before the warm leg, whose moved seed misses the cache instead.
-    The flag is read at the end of a loop turn, hence the wait. The answer is
-    "idle", "still busy" or the transport error; run_cell ends the session on
-    anything but "idle" (run.cache_wedge).
+    The flag is read at the end of a loop turn, hence the wait. The sweep has
+    nothing queued while it resets, so what the queue still holds at the bound
+    is another client's work, named as the drain names it (``other_work``),
+    never as a fault of the rig. The answer is "idle", that line or the
+    transport error; run_cell ends the session on anything but "idle"
+    (run.cache_wedge).
     """
     try:
         post(f"{driver}/free", {"free_memory": True}, timeout=60)
-        if not idle(driver, bounded_s):
-            return "still busy"
+        if queued := _still_queued(driver, bounded_s):
+            return other_work(len(queued))
         time.sleep(2)  # one worker turn past idle
         return "idle"
     except (OSError, ValueError) as exc:

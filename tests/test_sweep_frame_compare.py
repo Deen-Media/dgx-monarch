@@ -59,6 +59,44 @@ def test_sixteen_bit_extremes_do_not_wrap(tmp_path):
     assert result["identical"] is False
 
 
+def _png16(path: Path, channels: int, sample: int, size: int = 4) -> Path:
+    """A 16-bit PNG built byte by byte: Pillow cannot write one in colour."""
+    import struct
+    import zlib
+
+    color_type = {3: 2, 4: 6}[channels]  # RGB or RGBA
+    row = b"\x00" + struct.pack(">H", sample) * (channels * size)  # filter 0, big endian
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+
+    path.write_bytes(b"\x89PNG\r\n\x1a\n"
+                     + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 16, color_type, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(row * size)) + chunk(b"IEND", b""))
+    return path
+
+
+@pytest.mark.parametrize("channels, kind", [(3, "RGB"), (4, "RGBA")])
+def test_sixteen_bit_colour_frames_that_differ_in_the_low_byte_are_not_called_identical(
+        tmp_path, channels, kind):
+    # Pillow opens a 16-bit colour PNG as 8-bit and drops the low byte, so the
+    # compare refuses to score one rather than call two different frames equal.
+    first = _png16(tmp_path / "a_00001_.png", channels, 0x1200)
+    second = _png16(tmp_path / "b_00001_.png", channels, 0x12FF)
+    result = compare.compare_frames([first], [second])
+    assert result.get("identical") is not True
+    assert "error" in result and f"16-bit {kind}" in result["error"], result
+
+
+def test_a_sixteen_bit_colour_frame_against_an_eight_bit_one_is_not_scored(tmp_path):
+    wide = _png16(tmp_path / "a_00001_.png", 3, 0x1200)
+    narrow = tmp_path / "b_00001_.png"
+    Image.fromarray(np.full((4, 4, 3), 0x12, dtype=np.uint8)).save(narrow)
+    result = compare.compare_frames([wide], [narrow])
+    assert "error" in result and "identical" not in result, result
+
+
 def test_an_eight_bit_frame_against_a_sixteen_bit_one_is_not_scored(tmp_path):
     wide = _gray16(tmp_path / "a_00001_.png", 200)
     narrow = tmp_path / "b_00001_.png"

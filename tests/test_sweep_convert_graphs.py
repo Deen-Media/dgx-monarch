@@ -95,6 +95,28 @@ def test_a_link_the_workflow_does_not_hold_is_named():
         convert.convert(ui, _names)
 
 
+def _primitive_into_seed(values: list) -> dict:
+    primitive = _node(5, "PrimitiveNode", outputs=("INT",))
+    primitive["widgets_values"] = values
+    sampler = _node(9, "Sampler", inputs=(("seed", "INT", 20),))
+    sampler["inputs"][0]["widget"] = {"name": "seed"}
+    sampler["widgets_values"] = [7, "fixed"]
+    return {"nodes": [primitive, sampler], "links": [[20, 5, 0, 9, 0, "INT"]]}
+
+
+def test_a_primitive_node_is_folded_into_the_widget_it_feeds():
+    # Studio folds a PrimitiveNode the same way (studio/workflow_compile.py).
+    api = convert.convert(_primitive_into_seed([42, "randomize"]), lambda _class: ["seed"])
+    assert sorted(api) == ["9"]
+    assert api["9"]["inputs"]["seed"] == 42
+
+
+@pytest.mark.parametrize("values", [[], [1, 2, 3], [5, "sideways"], [[1, 2]]])
+def test_a_primitive_node_the_converter_cannot_fold_is_named(values):
+    with pytest.raises(ValueError, match=r"node 5 \(PrimitiveNode\)"):
+        convert.convert(_primitive_into_seed(values), lambda _class: ["seed"])
+
+
 def _template(path: Path, kind: str = "Loader") -> None:
     path.write_text(json.dumps({"nodes": [_node(1, kind)], "links": []}))
 
