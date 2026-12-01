@@ -2890,6 +2890,12 @@ sections after them list every change.
   error, not the broken barrier its peer was left with. The dual-model cfg
   test now hands its gather a non-contiguous view, so it fails if the
   production conversion goes.
+- Fix: one red check in the comfy canary no longer hides the checks after
+  it. Every check after Install now runs once Install has passed, and the
+  job still ends red when any of them failed; the seam script runs every
+  seam and ends naming each broken one. Until now the first failure stopped
+  the run, so a broken seam on the release entry left about fifty checks
+  unrun against ComfyUI 0.47.0 (2026-12-01).
 - Fix: the sweep runner reads a driver answer that urllib cannot parse, such
   as a body cut short or a malformed status line, as a transport error at
   every call, so it ends the session with its summary instead of a traceback

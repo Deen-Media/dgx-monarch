@@ -251,8 +251,10 @@ before ComfyUI 0.45.0 the MiniMax-H3-Image seams say the model is absent
                               calc_cond_batch and BaseModel.apply_model, the
                               path each entry's pre-pad row count rides on cfg2
 
-Runs in the comfy-canary workflow against comfy master, and as a pytest
-wherever comfy is importable (COMFY_DIR overrides the location).
+Runs in the comfy-canary workflow against comfy master and the newest
+release, and as a pytest wherever comfy is importable (COMFY_DIR overrides
+the location). A broken seam does not stop the run: every seam runs, and the
+run fails at the end naming each broken one.
 """
 
 from __future__ import annotations
@@ -262,6 +264,7 @@ import math
 import os
 import pickle
 import sys
+import traceback
 from collections.abc import Callable
 from pathlib import Path
 
@@ -7946,12 +7949,25 @@ def main() -> None:
     _ensure_repo()
     if not SEAMS:
         raise SystemExit("comfy seam contract suite is vacuous")
+    # A broken seam stops nothing: every seam runs, each broken one prints its
+    # traceback where it breaks, and the run ends naming them all, raised
+    # from the first. A seam that broke partway can leave state behind, so
+    # read the first broken seam first: a later one may follow from it.
+    broken: list[tuple[str, Exception]] = []
     for name, check in SEAMS:
         try:
             check()
         except Exception as exc:
-            raise RuntimeError(f"comfy seam contract broken: {name}") from exc
-        print(f"seam ok: {name}")
+            broken.append((name, exc))
+            print(f"seam BROKEN: {name}", flush=True)
+            traceback.print_exc()
+            sys.stderr.flush()
+            continue
+        print(f"seam ok: {name}", flush=True)
+    if broken:
+        names = ", ".join(name for name, _exc in broken)
+        raise RuntimeError(f"comfy seam contract broken ({len(broken)} of {len(SEAMS)} seams): "
+                           f"{names}") from broken[0][1]
     print(f"comfy seam behavioral contracts green: {len(SEAMS)} seams")
 
 

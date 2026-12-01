@@ -276,3 +276,37 @@ def test_the_inference_mode_scan_skips_tests_packs_and_data_folders(tmp_path):
         path.write_text(read)
     (tmp_path / "comfy" / "kept.py").write_text(read)
     assert _mode_scanner()(tmp_path) == {("comfy/kept.py", "<module>", "is_inference_mode_enabled"): 1}
+
+
+def test_a_broken_seam_stops_no_later_seam(monkeypatch, capsys):
+    """One run names every broken seam: the seams after a broken one still
+    run, and the run fails at the end naming each, raised from the first."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("comfy_seam_contracts_main", SUITE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    ran = []
+
+    def seam(name, moved):
+        def check():
+            ran.append(name)
+            if moved:
+                raise AssertionError(f"{name} moved")
+        return check
+
+    monkeypatch.setattr(module, "_ensure_comfy", lambda: None)
+    monkeypatch.setattr(module, "_ensure_repo", lambda: None)
+    monkeypatch.setattr(module, "SEAMS", tuple(
+        (name, seam(name, moved)) for name, moved in
+        (("first", False), ("second", True), ("third", False), ("fourth", True))))
+    with pytest.raises(RuntimeError) as caught:
+        module.main()
+    assert ran == ["first", "second", "third", "fourth"]
+    assert str(caught.value) == "comfy seam contract broken (2 of 4 seams): second, fourth"
+    assert isinstance(caught.value.__cause__, AssertionError)
+    assert str(caught.value.__cause__) == "second moved"
+    out, err = capsys.readouterr()
+    assert "seam ok: third" in out and "seam BROKEN: fourth" in out
+    assert "comfy seam behavioral contracts green" not in out
+    assert "second moved" in err and "fourth moved" in err
