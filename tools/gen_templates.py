@@ -6776,6 +6776,30 @@ def _wan_animate2_bf16_warm_spec() -> dict:
 TEMPLATES["dgx-monarch-wan-animate2-bfloat16-warm"] = _wan_animate2_bf16_warm_spec()
 
 
+# ComfyUI's own graphs for these families can have a text model rewrite the
+# request before it is encoded, behind a switch (comfyui_workflow_templates
+# 0.11.106). These graphs leave that prompt enhancer out and wire nothing in
+# its place, and each note says so at its end, as the Ernie note does in its
+# own words. tests/test_template_note_claims.py holds the list.
+_ENHANCER = ("ComfyUI's own {family} graphs can have {node} rewrite the request before "
+             "it is encoded; that prompt enhancer is not part of this graph, so write "
+             "the full prompt yourself.")
+ENHANCER_LEFT_OUT = {
+    "dgx-monarch-krea2-t2i": _ENHANCER.format(family="Krea 2", node="Generate Text"),
+    **{name: _ENHANCER.format(family="Qwen Image 2.1", node="Generate Text")
+       for name in ("dgx-monarch-qwen-image21-t2i", "dgx-monarch-qwen-image21-edit-rgba",
+                    "dgx-monarch-qwen-image21-edit-mask-rgba")},
+    **{name: _ENHANCER.format(family="LTX 2.3", node="Generate LTX2 Prompt")
+       for name in ("dgx-monarch-ltx-t2v", "dgx-monarch-ltx-i2v-av")},
+    **{name: _ENHANCER.format(family="LTX 2.5", node="Generate LTX2 Prompt")
+       for name in ("dgx-monarch-ltx25-i2v", "dgx-monarch-ltx25-flf2v",
+                    "dgx-monarch-ltx25-i2v-guide")},
+}
+for _name, _sentence in ENHANCER_LEFT_OUT.items():
+    _note_node = next(node for node in TEMPLATES[_name]["nodes"] if node["type"] == "Note")
+    _note_node["note"] = _note_node["note"].rstrip() + " " + _sentence
+
+
 # App Mode layouts. ComfyUI keeps a workflow's App Mode in extra.linearData:
 # `inputs` lists [node id, widget name] pairs in display order, and `outputs`
 # lists the ids of the nodes whose results the app view shows. In

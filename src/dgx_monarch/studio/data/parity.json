@@ -18905,7 +18905,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "4a22705f0d63168ec6bb244276e0946ce7a08dc03df18767e8ba6f3a127c58fb",
+      "digest": "dab38e64c959b7c989bb68f73ce0a7f7f217795c3d7cb2c905bf891aed608293",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-krea2-t2i",
       "interfaces": {
@@ -19274,7 +19274,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "db8f517c36f99fd5f2b4830a8444dccee56872dc5a8d2c485b84cd5c19bd5a7d",
+      "digest": "5be2dfdc923fb0272fc7d0549c521fea7dd5cd6e6b69ffc2ba73fb229df97f84",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-ltx-i2v-av",
       "interfaces": {
@@ -19315,7 +19315,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "0bc94dd4530330a6c6795162ff9da54c7155b2dc76715d4ff6edc15f0aab077a",
+      "digest": "352eac9a782016cd21630a21d2c3113ffa8064f33ff0a59f212723884c0825db",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-ltx-t2v",
       "interfaces": {
@@ -19356,7 +19356,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "d298b2783fa829331ca21b91438766780a6283e570772eeed3d85f87badba6ed",
+      "digest": "a7f4006241cb7fa5e9d83d9eedabca7a0a67d2bb6c4aba3d6752e312f18f476d",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-ltx25-flf2v",
       "interfaces": {
@@ -19397,7 +19397,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "c66e4eac84b0eae9e71bb6f38bd91066f44b99895127865b663b819ec811d4d1",
+      "digest": "93480dde51c23eb8099826899ddfc7e0320b17102d3acac23e125746719cdc78",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-ltx25-i2v",
       "interfaces": {
@@ -19438,7 +19438,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "83ec9d0692732c145610e5404ae15cf0832657a37f325b3326eb21a6090de48a",
+      "digest": "41115924f2cf08260a3f63c6946298fdce3796bf642f645bbd384a1d61a9613f",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-ltx25-i2v-guide",
       "interfaces": {
@@ -20258,7 +20258,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "c931b888d5871f48f6254075e3602045ff190111f0b3e9cffc02072bba68b8cc",
+      "digest": "b8ac552d870b0447df2f4df6b2abbc39cc1ebbceb67501eaacf1f2891ad7630b",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-qwen-image21-edit-mask-rgba",
       "interfaces": {
@@ -20299,7 +20299,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "beda141bf70e9606840e28e9dead1838b08b03af28b9a64ec32b962f2276c87a",
+      "digest": "74fbad4e2ed5b00ec0c6236102912496a111a5c0e11d5388779b63309467f231",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-qwen-image21-edit-rgba",
       "interfaces": {
@@ -20340,7 +20340,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "f0ed5b42d677775c3a64bc7902de2a1241867ed4e604fe6f30fbde2554922e8c",
+      "digest": "e4ec67d2b1f6dc787879e1078c50593fe8c7487127afc39d16a767bd849008e6",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-qwen-image21-t2i",
       "interfaces": {

@@ -901,6 +901,10 @@ sections after them list every change.
   so the global stage encoded another text than the vendor's recipe. Type
   the global prompt in Concatenate Text's first box. This graph has no
   hardware run yet ([MODELS](docs/MODELS.md#model-wandancer)).
+- The notes of the Krea 2, Qwen Image 2.1 and LTX 2.3 and 2.5 templates whose
+  ComfyUI counterparts can rewrite the request with a prompt enhancer now say
+  that this graph leaves the enhancer out, so the prompt is written in full,
+  as the Ernie, FLUX.3 Klein and MOSS-Image notes already said.
 - Studio is a supported interface from this release, beside the CLI, the TUI
   and the ComfyUI panel. Its docs and the capability contract in Settings no
   longer call it a draft. The
