@@ -79,6 +79,7 @@ class Rig:
         self.unit_path = self.home / ".config" / "systemd" / "user" / unit.UNIT_NAME
         self.load, self.active, self.pid, self.start_us = "not-found", "inactive", 0, 0
         self.answers = True        # False: systemctl show times out
+        self.loaded: dict[str, str] = {}  # what the user manager reports beyond the unit file dgxm wrote
         self.start = "ok"          # what a restart does: ok, fail or hang
         self.stops = True          # False: disable --now exits 0 but the unit stays active
         self.driver: dict[str, str] | None = None
@@ -228,7 +229,8 @@ class Rig:
                 "MainPID": str(self.pid if running else 0),
                 "ControlGroup": "/user.slice/app.slice/dgxm-studio.service",
                 "FragmentPath": str(self.unit_path) if self.load == "loaded" else "",
-                "ExecMainStartTimestampMonotonic": str(self.start_us), "DropInPaths": "", "NeedDaemonReload": "no"}
+                "ExecMainStartTimestampMonotonic": str(self.start_us), "DropInPaths": "", "NeedDaemonReload": "no",
+                **self.loaded}
 
     def _restart(self) -> None:
         if self.start == "fail":

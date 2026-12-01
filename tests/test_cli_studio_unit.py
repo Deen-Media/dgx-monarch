@@ -8,6 +8,7 @@ Nothing here imports aiohttp or Pillow.
 """
 from __future__ import annotations
 
+import errno
 import fcntl
 import os
 import shlex
@@ -434,6 +435,8 @@ def test_unit_directory_check_refuses_an_unsafe_systemd_user_directory(tmp_path,
         assert stat.S_IMODE(path.stat().st_mode) == 0o700
     units.chmod(0o755)
     unit_paths.check_unit_directory(units, create=False)
+    # Group write counts when the group holds another account (a private group is the next test's case).
+    private_group(monkeypatch, units, "another-user")
     for mode in (0o775, 0o757):
         units.chmod(mode)
         with pytest.raises(SystemExit, match="must be a directory you own"):
@@ -667,33 +670,125 @@ def test_down_primitives_remove_only_what_dgxm_wrote(home, tmp_path):
     assert (state / sign_in.OWNER_FILE).exists() and (state / sign_in.SIGN_IN_FILE).exists()
 
 
+def test_leftover_sign_in_files_are_removed_while_the_lock_is_held(tmp_path, monkeypatch):
+    # A companion that starts in between must wait for the lock, so its fresh files are never the ones removed.
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    write_token_and_page(state, FIRST, Clock.wall_ns(1000))
+    (state / "companion.lock").write_text("")
+    held = []
+    remove = sign_in.remove_matching
+
+    def removing(path, pattern):
+        probe = os.open(state / "companion.lock", os.O_RDWR)
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held.append(False)
+        except BlockingIOError:
+            held.append(True)
+        finally:
+            os.close(probe)
+        return remove(path, pattern)
+
+    monkeypatch.setattr(sign_in, "remove_matching", removing)
+    assert unit_state.remove_leftovers(state) == [state / sign_in.OWNER_FILE, state / sign_in.SIGN_IN_FILE]
+    assert held == [True, True] and unit_state.lock_probe(state) == "free"
+
+
 # Locks, the busy check and the lock probe
 
 
-def test_unit_lock_refuses_while_held(home):
-    lock = home.root / "state" / "dgx-monarch" / "studio-unit.lock"
+def test_unit_lock_is_one_read_write_file_under_the_unit_s_config_home_whatever_the_state_home(home, monkeypatch):
+    lock = home.root / "config" / "dgx-monarch" / "studio-unit.lock"
+    locked = []
+    real_flock = unit_state.fcntl.flock
+
+    def flock(descriptor, operation):
+        locked.append((os.fstat(descriptor), fcntl.fcntl(descriptor, fcntl.F_GETFL) & os.O_ACCMODE))
+        return real_flock(descriptor, operation)
+
+    monkeypatch.setattr(unit_state.fcntl, "flock", flock)
     with unit_state.unit_lock():
-        assert stat.S_IMODE(lock.stat().st_mode) == 0o600
-        assert stat.S_IMODE(lock.parent.stat().st_mode) == 0o700
+        # flock on an NFS home needs a regular file opened for writing, never a directory.
+        info, mode = locked[0]
+        assert stat.S_ISREG(info.st_mode) and mode == os.O_RDWR and (info.st_dev, info.st_ino) == (
+            lock.stat().st_dev, lock.stat().st_ino)
+        assert stat.S_IMODE(lock.stat().st_mode) == 0o600 and stat.S_IMODE(lock.parent.stat().st_mode) == 0o700
+        # Another shell with another state home names the same unit file, so it meets the same lock.
+        monkeypatch.setenv("XDG_STATE_HOME", str(home.root / "other-state"))
         with pytest.raises(SystemExit) as refused, unit_state.unit_lock():
             pass
         assert str(refused.value) == unit_state.UNIT_BUSY
     with unit_state.unit_lock():
         pass  # released on exit
-    target = home.root / "target"
+    # Nothing lands beside the unit or under either state home.
+    assert not home.units.exists()
+    assert not (home.root / "state").exists() and not (home.root / "other-state").exists()
+
+
+def test_a_lock_that_flock_cannot_take_is_a_refusal_with_its_cause(home, monkeypatch):
+    def no_locks(descriptor, operation):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(unit_state.fcntl, "flock", no_locks)
+    with pytest.raises(SystemExit) as refused, unit_state.unit_lock():
+        pass
+    lock = home.root / "config" / "dgx-monarch" / "studio-unit.lock"
+    assert str(refused.value) == f"{unit_state.UNIT_LOCK_UNSAFE} {lock} (No locks available)"
+
+
+def test_unit_lock_refuses_a_lock_another_account_can_change(home, tmp_path):
+    folder = home.root / "config" / "dgx-monarch"
+    unit_paths.make_private_directories(folder)
+    target = tmp_path / "elsewhere"
     target.write_text("keep\n")
-    lock.unlink()
-    lock.symlink_to(target)
+    (folder / "studio-unit.lock").symlink_to(target)
     with pytest.raises(SystemExit, match=r"^The Studio unit lock must be"), unit_state.unit_lock():
         pass
     assert target.read_text() == "keep\n"
-    lock.unlink()
-    lock.parent.chmod(0o777)
+    (folder / "studio-unit.lock").unlink()
+    folder.chmod(0o777)
     try:
-        with pytest.raises(SystemExit, match=r"^The Studio unit lock must be"), unit_state.unit_lock():
+        with pytest.raises(SystemExit) as refused, unit_state.unit_lock():
             pass
+        assert str(refused.value) == f"{unit_state.UNIT_LOCK_UNSAFE} {folder}"
     finally:
-        lock.parent.chmod(0o700)
+        folder.chmod(0o700)
+
+
+def private_group(monkeypatch, path, *members):
+    """The group of path, holding only this user unless members names others."""
+    import pwd
+
+    owner = pwd.getpwuid(os.getuid()).pw_name
+    group_id = path.stat().st_gid
+    monkeypatch.setattr(driver_service.pwd, "getpwall", lambda: [SimpleNamespace(pw_name=owner, pw_gid=group_id)])
+    monkeypatch.setattr(driver_service.grp, "getgrgid", lambda gid: SimpleNamespace(gr_mem=[owner, *members]))
+
+
+@pytest.mark.parametrize("others", [(), ("another-user",)])
+def test_unit_checks_take_a_private_group_directory_as_the_rest_of_studio_does(home, monkeypatch, others):
+    # umask 002 makes a directory 0775 for a group of only its owner: no other account can write it.
+    unit_paths.make_private_directories(home.units)
+    home.units.chmod(0o775)
+    folder = home.root / "config" / "dgx-monarch"
+    unit_paths.make_private_directories(folder)
+    folder.chmod(0o775)
+    private_group(monkeypatch, home.units, *others)
+    text = unit.render_unit(settings(), RUNTIME, source_digest=DIGEST)
+    if others:
+        with pytest.raises(SystemExit) as refused, unit_state.unit_lock():
+            pass
+        assert str(refused.value) == f"{unit_state.UNIT_LOCK_UNSAFE} {folder}"
+        for check in (lambda: unit_paths.check_unit_directory(home.units, create=False), lambda: unit.publish_unit(text)):
+            with pytest.raises(SystemExit) as refused:
+                check()
+            assert str(refused.value) == unit_paths.UNIT_DIR_UNSAFE
+        assert not home.unit.exists()
+        return
+    with unit_state.unit_lock():
+        unit_paths.check_unit_directory(home.units, create=False)
+        assert unit.publish_unit(text) == "wrote" and home.unit.read_text() == text
 
 
 def test_busy_check(tmp_path, monkeypatch):
@@ -985,8 +1080,8 @@ def test_driver_unit_check_outcomes():
         "no_answer", unit.NO_ANSWER, None)
 
 
-def test_driver_inspect_ignores_reverse_dependencies(tmp_path, monkeypatch):
-    """A driver unit the Studio unit wants gains WantedBy= and Before=; the adapter never reads them."""
+def test_driver_inspect_ignores_the_wanted_by_and_before_the_studio_unit_gives_it(tmp_path, monkeypatch):
+    """A driver unit the Studio unit wants gains WantedBy= and Before=; the adapter never reads those two."""
     from dgx_monarch.studio.driver_service import _MARKERS, _PROPERTIES, DriverService
 
     unit_root = tmp_path / "units"
@@ -1003,7 +1098,7 @@ def test_driver_inspect_ignores_reverse_dependencies(tmp_path, monkeypatch):
     executable.write_bytes(b"fake executable never invoked")
     executable.chmod(0o755)
     service = DriverService(driver_unit.name, origin="http://127.0.0.1:8191")
-    service.owner_root = unit_root
+    service.owner_roots = (unit_root,)
     argv = [str(executable), str(source_root / "main.py"), "--listen", "127.0.0.1", "--port", "8191"]
     fields = dict.fromkeys(_PROPERTIES, "")
     fields.update(Id=driver_unit.name, LoadState="loaded", Transient="no", NeedDaemonReload="no",
