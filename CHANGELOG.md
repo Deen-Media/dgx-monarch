@@ -2892,6 +2892,18 @@ sections after them list every change.
   at most 86400 seconds. A management number too large for a float (a 310-digit integer, say) is a
   field refusal (HTTP 400) in place of an HTTP 500. Studio's status report
   now keeps the `fp8_matrix_mult` setting and its source.
+- Fix: a Studio job that already ended keeps its state when the driver's
+  history or a cancel's outcome says otherwise, and now records the driver's
+  status and the cancel's outcome beside it once, where it dropped both and
+  scanned the job's outputs again every cycle. A queue reply without both of
+  its lists counts as no snapshot, so it can no longer settle a job that
+  then completes as cancelled for good, and a queue row with an empty prompt
+  id no longer makes a new job every cycle ([Studio](docs/STUDIO.md)).
+- Fix: one 404 from ComfyUI's prompt cancel route no longer refuses
+  cancelling running jobs until Studio restarts: Studio asks again after a
+  minute. Studio's start no longer loads every stored job and operation to
+  find the few that were in flight, and the observer's retry pause can no
+  longer fail in its own calculation after a long run of faults.
 
 ### Development
 

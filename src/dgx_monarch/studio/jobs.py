@@ -86,7 +86,8 @@ class Jobs:
         self.runtime_events = RuntimeObservations(store, client)
         # Jobs whose cancellation request is on its way to the driver.
         self.cancel_dispatches: set[str] = set()
-        self.scoped_cancel_unavailable = False
+        # The monotonic time of the last 404 from the prompt cancel route; cancellation asks again after a pause.
+        self.scoped_cancel_missing_since: float | None = None
         self.events_fault: dict[str, Any] | None = None
         # The watcher sets this when the driver reports that a prompt ended, so
         # the observer settles it from history without waiting out its pause.
@@ -107,7 +108,8 @@ class Jobs:
         self.telemetry = {**self.telemetry, "state": "stale" if self.telemetry else "unavailable"}
 
     def _backoff(self, failures: int) -> float:
-        return min(self.backoff_limit, self.backoff_base * 2 ** max(failures - 1, 0))
+        # The exponent is capped first: past about 1,024 failures 2 ** n no longer fits a float.
+        return min(self.backoff_limit, self.backoff_base * 2 ** min(max(failures - 1, 0), 32))
 
     async def catalog(self) -> dict[str, Any]:
         self.schema = object_value(await self.client.request("GET", "/object_info"), "object_info")

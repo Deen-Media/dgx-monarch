@@ -123,6 +123,9 @@ async def reconcile_cycle(owner: Jobs) -> None:
             if not isinstance(queue, dict):
                 raise StudioError("driver_schema", "Driver queue snapshot is malformed.", 502)
             queue_state: dict[str, Any] = {"state": "connected"}
+            if not all(isinstance(queue.get(key), list) for key in ("queue_running", "queue_pending")):
+                # A reply without both lists shows no queue for sure, so nothing reads absent this cycle.
+                queue, queue_state = None, {"state": "malformed", "code": "driver_schema"}
         except StudioError as exc:
             if exc.code != "driver_response_limit":
                 raise
@@ -262,7 +265,9 @@ def _settle_entry(owner: Jobs, prompt_id: str, value: Any, known: dict[str, Any]
                                "reconciliation": {"source": "driver_history", "digest": settled}}
     if job.get("absent") or job.get("absence"):
         updates["absence"] = None
-    store.update("jobs", job["id"], updates)
+    # A job that already ended another way keeps that state; the driver's own status is recorded
+    # beside it once, so the entry is not settled and imported again every cycle.
+    store.update("jobs", job["id"], updates, keep_terminal=True)
     known[prompt_id] = {**job, "prompt_id": prompt_id, "settled_digest": settled, "reconciled": True, "absent": False}
 
 
@@ -319,7 +324,8 @@ def _settle_absent(store: Store, key: str, job: dict[str, Any], snapshot_at: flo
 
 
 def discover(store: Store, entry: Any, known: dict[str, Any]) -> dict[str, Any] | None:
-    if not isinstance(entry, (list, tuple)) or len(entry) < 4 or not isinstance(entry[1], str):
+    # An empty prompt id names no prompt, and known_jobs could never find the job again.
+    if not isinstance(entry, (list, tuple)) or len(entry) < 4 or not isinstance(entry[1], str) or not entry[1]:
         return None
     if entry[1] in known:
         return known[entry[1]]

@@ -1488,7 +1488,11 @@ snapshot. The snapshot is authoritative. The event feed is a notification log:
 it names created jobs, operations and artifacts and the fields an update
 changed. A field too large for an event is listed under `omitted_fields`; read
 it from the snapshot or the record. Terminal job state never regresses; a late
-submission response cannot replace a running state with queued. A job reads
+submission response cannot replace a running state with queued. When the
+driver's history or a cancel's outcome disagrees with a job that already
+ended, the job keeps its state and records the driver's status and the cancel's
+outcome beside it, once. A queue reply without both of its lists counts as no
+snapshot, so nothing reads absent that cycle. A job reads
 succeeded only once the companion has stored the outputs that the driver's
 history lists for it, so a snapshot never shows a succeeded job without them.
 Restarted in-flight operations become unknown and are never automatically re-executed.
@@ -1498,7 +1502,9 @@ the queue and its history. Running-job cancellation uses the driver's atomic
 prompt-specific cancellation route when available. On a driver without that
 route, a queued job falls back to queue deletion under the same cancellation
 intent; a running job is refused, and its intent and every key that joined it
-stay unspent. The
+stay unspent. Studio skips the missing route for a minute after the driver
+answers 404 for it, then asks again, so a ComfyUI updated under a running
+Studio gains running-job cancellation without a Studio restart. The
 adapter never falls back to a global interrupt. Each job retains one durable
 cancellation intent, including after a lost acknowledgement or companion
 restart. Repeating that intent cannot dispatch it again. A reviewed management

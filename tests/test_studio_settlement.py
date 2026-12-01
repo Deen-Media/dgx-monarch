@@ -243,6 +243,68 @@ def test_queue_failure_never_settles_absence(store):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("malformed", [{"queue_running": None, "queue_pending": []},
+                                       {"queue_pending": []}, {"queue_running": [], "queue_pending": "none"}])
+def test_a_queue_reply_without_both_lists_is_no_snapshot(store, malformed):
+    # A legacy delete of a prompt that had just started leaves a request-only receipt; a reply
+    # that lacks its lists must not read as an empty queue and settle the job cancelled for good.
+    saved(store, "job", "queued", "prompt")
+
+    async def scenario():
+        driver = Driver()
+        driver.queue["queue_pending"] = [[1, "prompt", {}, {}]]
+        jobs = Jobs(store, driver)
+        await jobs.cancel("job", {"confirmed": True, "idempotency_key": "cancel"})
+        # The prompt had moved to running, so the delete removed nothing; then one reply is malformed.
+        driver.queue = deepcopy(malformed)
+        await jobs.reconcile()
+        held = store.get("jobs", "job")
+        assert held["state"] == "cancel_requested" and "absence" not in held
+        assert jobs.driver["queue"] == {"state": "malformed", "code": "driver_schema"}
+        driver.queue = {"queue_running": [], "queue_pending": []}
+        driver.history = {"prompt": completed("prompt")}
+        await jobs.reconcile()
+        assert store.get("jobs", "job")["state"] == "succeeded"
+    asyncio.run(scenario())
+
+
+def test_an_empty_prompt_id_row_makes_no_job(store):
+    async def scenario():
+        driver = Driver()
+        driver.queue["queue_pending"] = [[1, "", {}, {}]]
+        jobs = Jobs(store, driver)
+        for _ in range(3):
+            await jobs.reconcile()
+    asyncio.run(scenario())
+    assert store.all("jobs") == []
+
+
+@pytest.mark.parametrize(("held", "history_state"), [("cancelled", "succeeded"), ("failed", "cancelled")])
+def test_a_terminal_job_keeps_its_state_and_records_the_driver_status_once(store, monkeypatch, held, history_state):
+    # Studio and the driver disagree on how the job ended: the state stays, the driver's status is
+    # kept, and the history entry is settled once, not imported again every cycle.
+    saved(store, "job", held, "prompt")
+    entry = completed("prompt")
+    if history_state == "cancelled":
+        entry["status"] = {"completed": False, "status_str": "error", "messages": [
+            ["execution_start", {"prompt_id": "prompt", "timestamp": 1_700_000_000_000}],
+            ["execution_interrupted", {"prompt_id": "prompt", "timestamp": 1_700_000_005_000}]]}
+    imports = []
+    real = reconcile.import_artifacts
+    monkeypatch.setattr(reconcile, "import_artifacts", lambda *args, **kwargs: (imports.append(1), real(*args, **kwargs))[1])
+
+    async def scenario():
+        driver = Driver()
+        driver.history = {"prompt": entry}
+        jobs = Jobs(store, driver)
+        for _ in range(3):
+            await jobs.reconcile()
+    asyncio.run(scenario())
+    job = store.get("jobs", "job")
+    assert job["state"] == held and job["backend_status"] == entry["status"]
+    assert job["reconciliation"]["source"] == "driver_history" and imports == [1]
+
+
 def test_absent_job_revives_when_the_driver_lists_it_again(store):
     saved(store, "job", "queued", "prompt")
 
