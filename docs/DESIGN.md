@@ -300,6 +300,17 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   Worker loop above it, the same session, no ledger row:
   `cli/fleet_placement`); whatever it cannot place still counts. Supervision text, an unanswered
   probe, and every other result leave the latch set. See [TROUBLESHOOTING.md #51](TROUBLESHOOTING.md#51-a-worker-actor-outlives-its-client-and-holds-tens-of-gib) and [#87](TROUBLESHOOTING.md#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn).
+- The driver sets Monarch's proc-state query limit (`get_proc_state_max_idle`)
+  to 15 s in its Runtime layer and reads it back at admission
+  (`monarch_policy._DRIVER_STATE`). Its mesh controllers handle one message at
+  a time, and a stop queues behind their poll of a lost host, which waited
+  Monarch's 1 minute default, so the live box's actors outlived a lost Worker
+  by a minute. 15 s sits above Monarch's own 10 s status-request timeout, which
+  already reads a frozen actor as lost, and far above a healthy agent's reply.
+  Only the driver reads it, so only the driver role sets it, no start
+  environment carries it and a Worker on any package is unaffected. Its variable outranks the Runtime layer, so an
+  operator raises it there, up to the 1 minute the stop budgets hold
+  (`mesh_stop.STOP_IDLE_MAX_S`); every stop bound reads the effective value.
 - `unhandled_fault_hook` is installed when the driver first loads Monarch,
   after policy admission and before any transport call: faults surface as
   ComfyUI toasts and log lines with the actor/host named, never as silent hangs.

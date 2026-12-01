@@ -2716,6 +2716,15 @@ sections after them list every change.
   the live box's actors leave 60 to 70 s into it, so a render that lost a
   Worker mid-render got its error at the stop's timeout, about 105 s after
   the loss.
+- Change: the driver sets Monarch's proc-state query limit to 15 s, where
+  Monarch's default is a minute, and reads it back at every mesh build. A
+  stop after a lost Worker waits behind that query, so the live box's
+  actors now leave under half a minute into it where they took over a
+  minute, the render that met the loss gets its error that much sooner, and
+  every stop figure the driver prints shortens with it. Only the driver sets
+  and reads the limit, so a Worker on any package is unaffected. `HYPERACTOR_MESH_GET_PROC_STATE_MAX_IDLE` where ComfyUI starts
+  still raises it, up to a minute
+  ([TROUBLESHOOTING #4](docs/TROUBLESHOOTING.md#4-supervisionerror--process-exited-with-non-zero-code)).
 - Fix: a Worker lost while nothing runs is stopped as soon as Monarch reports
   its fleet lost, about 30 s after the loss, where nothing happened until a
   status call or the next render asked. A render queued while the driver

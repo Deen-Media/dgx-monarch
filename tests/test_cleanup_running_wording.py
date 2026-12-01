@@ -66,12 +66,15 @@ def _defunct_handle(reconcile_thread=None, started_ago_s: float = 1.0):
     return handle
 
 
-FULL_STOP_S = mesh_stop.RECONCILE_GROUP_S + mesh_stop.ACTOR_STOP_S + mesh_stop.proc_stop_bound_s()
+def _full_stop_s(proc_stop_bound_s: float | None = None) -> float:
+    """The figure, read when it is used: the driver's admission sets Monarch's state limit."""
+    bound = mesh_stop.proc_stop_bound_s() if proc_stop_bound_s is None else proc_stop_bound_s
+    return mesh_stop.RECONCILE_GROUP_S + mesh_stop.ACTOR_STOP_S + bound
 
 
 def _says_only_wait(text: str) -> None:
     assert RUNNING in text and "try again when it ends" in text, text
-    assert f"within about {FULL_STOP_S:.0f} s" in text, text
+    assert f"within about {_full_stop_s():.0f} s" in text, text
     assert "Reset" not in text and "restart ComfyUI" not in text and "lost Worker" not in text, text
 
 
@@ -84,7 +87,7 @@ def test_the_sentences_figure_is_the_whole_cleanups_and_never_less_than_its_phas
     above it, and the lost-Worker WARNING's shorter figure below it.
     """
     figure = reconcile_running.reconcile_stop_limit_s()
-    assert figure == FULL_STOP_S
+    assert figure == _full_stop_s()
     envelope = mesh_stop.shutdown_envelope_s(mesh_stop.RECONCILE_GROUP_S, mesh_stop.proc_stop_bound_s())
     assert figure == envelope - mesh_stop.SHUTDOWN_MARGIN_S
     assert reconcile_running.lost_fleet_stop_s() < figure < mesh_stop.reconcile_join_s()
@@ -114,7 +117,9 @@ def test_a_stall_evictions_cleanup_waits_on_the_gpu_lock_and_ends_inside_the_fig
     assert [(entry["words"], entry["during_cleanup"]) for entry in result["queued"]] == [
         ("fresh", False)], detail
     assert result["group_wait_s"] >= mesh_stop.RECONCILE_GROUP_S - 1.0, detail  # it waited on the lock
-    assert result["figure_s"] == reconcile_running.reconcile_stop_limit_s() == FULL_STOP_S
+    # The probe's driver runs at its own 15 s state limit (monarch_policy._DRIVER_STATE).
+    assert result["proc_stop_bound_s"] == 15.0 + 30.0 + mesh_stop.PROC_STOP_MARGIN_S, detail
+    assert result["figure_s"] == _full_stop_s(result["proc_stop_bound_s"]), detail
     assert result["cleanup_s"] <= result["figure_s"], detail
     assert result["teardown_complete"] is True and result["replacement_blocked"] is None, detail
     # The stop's own words on the call it ended: its reason, or the proc stop's when the actor stop did not land.

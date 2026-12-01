@@ -243,6 +243,8 @@ def test_every_budget_that_holds_the_stop_still_fits(monkeypatch):
     ({"get_proc_state_max_idle": "20s", "proc_stop_max_idle": "10s"}, 25.0),
     ({"get_proc_state_max_idle": "1m 20s", "proc_stop_max_idle": "10s"}, 85.0),
     ({"get_proc_state_max_idle": "soon", "proc_stop_max_idle": "30s"}, 65.0),  # unreadable: the default
+    # The driver's own limit: a stop sent within 8 s of a loss reports when its own 30 s ends.
+    ({"get_proc_state_max_idle": "15s", "proc_stop_max_idle": "30s"}, 35.0),
 ])
 def test_the_cleanup_wait_follows_the_state_limit_and_never_exceeds_the_bound(monkeypatch, values, wait):
     """A stop sent to a lone lost host confirms when Monarch's state query of it ends."""
@@ -250,6 +252,26 @@ def test_the_cleanup_wait_follows_the_state_limit_and_never_exceeds_the_bound(mo
     assert mesh_stop.cleanup_stop_s() == wait <= mesh_stop.proc_stop_bound_s()
     _config(monkeypatch, {"get_proc_state_max_idle": "5m", "proc_stop_max_idle": "30s"})
     assert mesh_stop.cleanup_stop_s() == mesh_stop.proc_stop_bound_s() == mesh_stop.PROC_STOP_DEFAULT_S
+
+
+@pytest.mark.parametrize("state,proc,cleanup,lost,refusal_limit,join", [
+    ("15s", 55.0, 35.0, 60.0, 90.0, 125.0),  # the driver's own limit (monarch_policy._DRIVER_STATE)
+    ("1m", 100.0, 65.0, 105.0, 135.0, 170.0),  # an operator who raised it back to Monarch's default
+])
+def test_every_figure_that_reads_the_state_limit_follows_it(monkeypatch, state, proc, cleanup, lost,
+                                                             refusal_limit, join):
+    """The driver sets the state limit to 15 s and an operator may raise it to 1 min:
+    the bounds, the sums the refusals and the WARNING print, and the admission all follow."""
+    from dgx_monarch import monarch_policy, reconcile_running
+
+    assert monarch_policy._DRIVER_STATE == {"get_proc_state_max_idle": "15s"}
+    _config(monkeypatch, {"get_proc_state_max_idle": state, "proc_stop_max_idle": "30s"})
+    assert mesh_stop.proc_stop_bound_s() == proc and mesh_stop.cleanup_stop_s() == cleanup
+    assert reconcile_running.lost_fleet_stop_s() == lost
+    assert reconcile_running.reconcile_stop_limit_s() == refusal_limit
+    assert f"ends within about {refusal_limit:.0f} s" in reconcile_running.cleanup_running_sentence()
+    assert mesh_stop.reconcile_join_s() == join
+    assert mesh_stop.stop_limits_refusal() is None
 
 
 def test_the_reconcile_join_holds_the_reconciles_whole_shutdown(monkeypatch):

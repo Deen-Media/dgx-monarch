@@ -34,7 +34,10 @@ CLEANUP_STATE_MARGIN_S = 5.0
 # A ProcMesh stop after its host died: under direct spawn Monarch's controller
 # first waits out its state query of the dead host agent (get_proc_state_max_idle),
 # then the stop's own idle limit (proc_stop_max_idle). On CPU a lost host's stop
-# took 52 s where a 30 s wait timed out. Each key, its default and its variable:
+# took 52 s where a 30 s wait timed out. Each key, Monarch's default and its
+# variable. The defaults are the ceiling the budgets hold (STOP_IDLE_MAX_S), so an
+# operator may raise the driver's 15 s state limit back to 1 min; the bounds read
+# the effective values, so at 15 s a proc stop waits 55 s and a cleanup 35 s.
 _STOP_IDLE_KEYS = (("get_proc_state_max_idle", 60.0, "HYPERACTOR_MESH_GET_PROC_STATE_MAX_IDLE"),
                    ("proc_stop_max_idle", 30.0, "HYPERACTOR_MESH_PROC_STOP_MAX_IDLE"))
 STOP_IDLE_MAX_S = sum(default for _key, default, _env in _STOP_IDLE_KEYS)
@@ -109,22 +112,26 @@ def proc_stop_bound_s() -> float:
 def cleanup_stop_s() -> float:
     """The wait for the proc stop of a failed mesh creation's cleanup or bring-up's rollback.
 
-    min(proc_stop_bound_s(), get_proc_state_max_idle + CLEANUP_STATE_MARGIN_S),
-    65 s at Monarch's defaults. On a lone lost host a stop sent more than about
-    8 s after the loss confirms when Monarch's state query of the dead host
-    ends, 68.0 s after the loss at the defaults and 38.0 s at a 30 s state
-    limit; one sent sooner gets Monarch's report 30 s in. So the longest wait
-    a confirmation needs is the state limit, and this wait keeps every one.
-    An unconfirmed cleanup poisons the transport until ComfyUI restarts. With
-    the lost host beside a live one the stop never confirms, and the wait
-    ends on Monarch's report or at this cap, the unknown outcome either way.
+    min(proc_stop_bound_s(), max(get_proc_state_max_idle, proc_stop_max_idle)
+    + CLEANUP_STATE_MARGIN_S): 35 s at the driver's 15 s state limit
+    (monarch_policy._DRIVER_STATE) and 65 s at Monarch's defaults. On a lone
+    lost host a stop sent more than about 8 s after the loss confirms when
+    Monarch's state query of the dead host ends, 68.0 s after the loss at the
+    defaults and 38.0 s at a 30 s state limit; one sent sooner gets Monarch's
+    report when the stop's own idle limit ends, 30 s in. So the longest wait a
+    confirmation needs is the longer of the two limits, and this wait keeps
+    every one. An unconfirmed cleanup poisons the transport until ComfyUI
+    restarts. With the lost host beside a live one the stop never confirms,
+    and the wait ends on Monarch's report or at this cap, the unknown outcome
+    either way.
     """
     limits = _stop_idle_limits()
-    state = next((seconds for key, _env, _raw, seconds in limits
-                  if key == "get_proc_state_max_idle"), None) if limits else None
-    if state is None or state < 0:
-        state = _STOP_IDLE_KEYS[0][1]
-    return min(proc_stop_bound_s(), state + CLEANUP_STATE_MARGIN_S)
+    read = {key: seconds for key, _env, _raw, seconds in limits} if limits else {}
+    longest = 0.0
+    for key, default, _env in _STOP_IDLE_KEYS:
+        seconds = read.get(key)
+        longest = max(longest, seconds if seconds is not None and seconds >= 0 else default)
+    return min(proc_stop_bound_s(), longest + CLEANUP_STATE_MARGIN_S)
 
 
 def stop_limits_refusal() -> str | None:
@@ -227,8 +234,9 @@ def stop_with_reason(handle: Any, reason: str, timeout_s: float) -> None:
 # left (a probe takes 1 to 2 s on the pair), and that probe's own budget is cut
 # to the time left, so no probe outlives the stop's bound (_wait_or_prove). The
 # live host's actors leave when Monarch's controller gives up its state query of
-# the lost host (get_proc_state_max_idle), 60 to 70 s into the stop at its 1 min
-# default and 20 to 25 s at 15 s on the pair, so the slots run every 5 s to the end.
+# the lost host (get_proc_state_max_idle), 60 to 70 s into the stop at Monarch's
+# 1 min default and about 23 s at the driver's 15 s on the pair, so the slots run
+# every 5 s to the end.
 PROOF_AT_S = (2.0, 5.0, 10.0)
 PROOF_EVERY_S = 5.0
 PROOF_BUDGET_S = 20.0

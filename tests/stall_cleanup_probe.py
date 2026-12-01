@@ -59,7 +59,7 @@ class _Lines(logging.Handler):
 
 def main() -> None:
     import dgx_monarch.actor as actor_package
-    from dgx_monarch import mesh, mesh_lease, reconcile_running, worker_box, worker_loss
+    from dgx_monarch import mesh, mesh_lease, mesh_stop, reconcile_running, worker_box, worker_loss
     from dgx_monarch.log import get_logger
 
     actor_package.GPUWorker = _StallWorker  # seam: spawn_worker_fleet spawns the fleet's class from here
@@ -125,6 +125,7 @@ def main() -> None:
         replacement_blocked=getattr(handle, "replacement_blocked", None),
         warned=bool(getattr(handle, worker_box.LOSS_WARNED, False)),
         figure_s=reconcile_running.reconcile_stop_limit_s(),
+        proc_stop_bound_s=mesh_stop.proc_stop_bound_s(),  # the driver's effective state limit in it
         warnings=[line for _at, level, line in lines.lines if level >= logging.WARNING])
     print(json.dumps(record), flush=True)
 
