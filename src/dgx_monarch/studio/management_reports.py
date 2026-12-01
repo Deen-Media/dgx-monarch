@@ -28,6 +28,20 @@ def safe_report(value: Any, depth: int = 0) -> Any:
     return None
 
 
+def fp8_setting(value: Any) -> dict[str, str] | None:
+    """Status's FP8 matrix multiply setting, kept only in the exact words fp8_compute writes.
+
+    Its source names "[worker_args]", which the note sanitizer would redact as
+    a host, so the setting is matched against its known words instead.
+    """
+    from ..fp8_compute import DEFAULT_SOURCE, MODES, WORKER_ARG_SOURCE
+
+    if (isinstance(value, dict) and set(value) == {"value", "source"} and value["value"] in MODES
+            and value["source"] in {DEFAULT_SOURCE, WORKER_ARG_SOURCE}):
+        return {"value": value["value"], "source": value["source"]}
+    return None
+
+
 def command_report(action: str, retained: bytes) -> dict[str, Any] | None:
     if action not in {"status", "doctor"}:
         return None
@@ -35,8 +49,12 @@ def command_report(action: str, retained: bytes) -> dict[str, Any] | None:
         value = json.loads(retained)
     except (ValueError, UnicodeDecodeError):
         return None
+    if not isinstance(value, dict):
+        return None
     keys = {"hosts", "mesh", "readiness"} if action == "status" else {"checks", "summary", "readiness"}
-    return safe_report({key: value[key] for key in keys if key in value}) if isinstance(value, dict) else None
+    report = safe_report({key: value[key] for key in keys if key in value})
+    setting = fp8_setting(value.get("fp8_matrix_mult")) if action == "status" else None
+    return {**report, "fp8_matrix_mult": setting} if setting is not None else report
 
 
 def gate_plan(action: str, parameters: dict[str, Any]) -> dict[str, Any]:

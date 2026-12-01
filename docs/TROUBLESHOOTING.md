@@ -8199,11 +8199,14 @@ startup, before it does anything else
 - Token file: when standard output is not a terminal, the companion writes
   the token to `owner-token` in its state directory. `--token-file` names
   another file. Its directory must exist, belong to the user and grant no
-  group or other access, and the companion replaces only a file that holds an
-  earlier token.
+  group or other access. The companion replaces a file at that path only when
+  its state directory's `token-file.json` records that it wrote that file
+  there, by path and content; a file of a token's shape that it did not write
+  is refused and kept. In the state directory itself `--token-file` can name
+  only `owner-token`.
 - Port: the companion binds its port before it prints anything, so no token
   exists yet when another process holds the port, and it writes no token file
-  or sign-in page.
+  or sign-in page and binds a fresh state directory to no driver origin.
 - Sign-in page: the companion writes `sign-in.html` (mode `0600`) in its state
   directory when the token goes to a file or when it sends the page to a
   browser, and replaces only a page it wrote earlier. Any other file, a
@@ -8298,7 +8301,17 @@ one of these reasons:
   that runs that driver.").
 - Update: `update_config`, `update_driver_service`, `update_repository`,
   `update_controller_source`, `update_release_slot`,
-  `update_release_slot_unknown` and `update_changed` (all 409).
+  `update_release_slot_unknown`, `update_changed`, `update_receipt` ("The
+  receipt path cannot take a new receipt (<reason>), so nothing changed;
+  review the update again with a new path or none."), `update_lock` ("Another
+  dgxm update holds this checkout's update lock, or the lock could not be
+  taken safely, so nothing changed; review the update again once that update
+  ends.") and `update_driver_busy` ("ComfyUI has <n> running and <n> queued
+  prompts, so Studio did not stop it and nothing changed; review the update
+  again once its queue is empty." or "Studio could not read ComfyUI's queue,
+  so it did not stop the driver and nothing changed; review the update again
+  once ComfyUI answers, or stop the driver service yourself first.") (all
+  409).
 - Driver state: `driver.code` reads `studio_storage`, `driver_data`,
   `studio_internal` or `observer_failed`, or the queue reads `over_budget`.
 
@@ -8332,7 +8345,11 @@ refuses Workers that run from release slots. A driver service must serve the
   from ComfyUI; Studio kept the cancellation intent and every key that joined
   it unspent.
 - For `driver_service_identity`, pass the `--driver` origin the unit serves,
-  or select the unit that runs that driver.
+  or select the unit that runs that driver. A driver unit that another
+  service couples to, that a socket, timer or path unit triggers, or that
+  another unit's `OnFailure=` or `OnSuccess=` names refuses until that other
+  unit no longer names it
+  ([STUDIO.md](STUDIO.md#start-studio-with-the-driver)).
 - When `dgxm studio up`, `down` or `token --rotate` is stopping or restarting
   Studio, nothing was accepted or changed; review the operation again once
   Studio answers.
@@ -8340,7 +8357,13 @@ refuses Workers that run from release slots. A driver service must serve the
   `--driver-service`, select the checkout the driver's
   `custom_nodes/dgx-monarch` links to, and start Studio from that checkout.
   After `update_release_slot`, select verified mode. `dgxm update` on the
-  command line has none of these Studio requirements.
+  command line has none of these Studio requirements. A review is applied
+  once, so after each of the next three refusals review the update again.
+  After `update_receipt`, choose a receipt path that does not exist yet in a
+  folder you own. After `update_lock`, wait for the other update to end.
+  After `update_driver_busy`, wait for ComfyUI's queue to empty, or for a
+  ComfyUI that does not answer, stop its service first. Each of these
+  refusals leaves ComfyUI running.
 - For a driver code, read the companion log. The observer and the event
   watcher retry on their own with a pause of up to 30 seconds; free disk space
   for `studio_storage`.
@@ -8686,6 +8709,7 @@ failure shows the driver as unavailable with `driver_unknown`.
 - `The Studio unit path is a symbolic link; dgxm never writes through a link.`
 - `A drop-in changes the Studio unit; remove it, then run dgxm studio up again.`
 - `systemd loads the Studio unit from another file or with drop-ins; remove them, then run dgxm studio up again.`
+- `systemd does not run dgxm-studio.service from the file dgxm wrote alone, so dgxm studio {command} changed nothing. Remove or unmask any other unit file and remove any drop-in that the properties below name, none of which dgxm wrote, run systemctl --user daemon-reload, then run it again:` with `down` or `token --rotate` for `{command}`, followed by the properties that differ
 - `[studio] driver_service names a unit that the user manager does not know; install that unit first or remove the key.`
 - `[studio] driver_service listens on another address or port than [studio] driver; make them match.`
 - `Note: Studio cannot read the address from this driver unit's command; check that it serves [studio] driver. Studio's own driver controls and Studio update refuse such a unit.`
@@ -8701,6 +8725,7 @@ failure shows the driver as unavailable with `driver_unknown`.
 - `Note: the Studio code on disk changed after dgxm studio up started the service; run dgxm studio up to restart Studio on it.`
 - `uninstall refused: dgxm-studio.service is still installed; run dgxm studio down first, then dgxm uninstall.`
 - `Another dgxm studio up, down or token --rotate is running; wait for it.`
+- `The Studio unit lock must be a regular file you own, in a folder you own that no other account can write, and flock must work there:` followed by the path and, when the system gave one, the cause
 - `Studio is running a management operation; wait for it to finish, or stop the service yourself with systemctl --user stop dgxm-studio.service.`
 - `Cannot tell whether Studio is running a management operation; wait, or stop the service yourself with systemctl --user stop dgxm-studio.service.`
 - `PYTHONPATH is set in this shell, so the service would import whatever it names; unset it, then run dgxm studio up again.`
@@ -8753,7 +8778,12 @@ preflight takes more than 60 seconds, `up` exits 75 and installs nothing.
   symbolic link, and refuse while a drop-in sits in `dgxm-studio.service.d` or
   `dgxm-.service.d`, or while systemd loads the unit from another file or
   with a drop-in from a directory this account or the administrator writes.
-  A vendor drop-in under `/usr/lib/systemd/user` only prints a note.
+  A vendor drop-in under `/usr/lib/systemd/user` only prints a note. Before
+  they stop or restart anything, `down` and `token --rotate` ask systemd
+  which file it runs the unit from: `down` refuses a unit loaded from another
+  file than the one dgxm wrote, such as one in `~/.config/systemd/user.control`
+  or a mask, and `--rotate` also refuses a drop-in of this account or a
+  pending reload, as `up` does.
 - Driver unit: `[studio] driver_service` must name a unit the user manager
   knows that serves `[studio] driver`. A unit whose command runs a wrapper
   script only prints the note above.
@@ -8879,7 +8909,8 @@ on the Studio host for a new link."
   when another program on the browser computer holds the port. An ssh command
   or app that forwards without that address listens on `::1` too, opens the
   session after the `Address already in use` line, and a page served on that
-  port would read the token from the link.
+  port would read the token from the link. For a Studio that listens on
+  `::1`, the ssh line, the browse line and the "Keep" line all name `[::1]`.
 - `localhost` in the address bar, or a different local port, fails the Host
   check ([#123](#123-studio-refuses-to-start-or-refuses-the-browsers-host-origin-or-token)).
 
