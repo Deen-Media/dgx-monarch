@@ -91,6 +91,70 @@ def test_a_short_host_name_inside_another_word_neither_redacts_nor_refuses(tmp_p
     assert "dgx-monarch-chroma-t2i" in text and "the label table" in text
 
 
+def test_a_value_left_only_in_the_json_stops_both_writes(tmp_path, monkeypatch):
+    # The Markdown never prints the pin, so a driver address left in the JSON
+    # alone is the case the check of the JSON exists for.
+    monkeypatch.setattr(matrix, "redact_rig", lambda value, identities: value)
+    with pytest.raises(SystemExit):
+        _report(tmp_path, f"http://{SIBLING}-driver:8191", "cold leg: crash")
+    out = tmp_path / "out"
+    assert not (out / "summary_cluster.md").exists()
+    assert not (out / "summary_cluster.json").exists()
+
+
+def _dotted(*parts: int) -> str:
+    return ".".join(str(part) for part in parts)
+
+
+@pytest.mark.parametrize("address", [
+    _dotted(10, 1, 2, 3), _dotted(172, 16, 0, 1), _dotted(172, 31, 255, 1),
+    _dotted(192, 168, 1, 2), _dotted(100, 64, 0, 1), _dotted(100, 127, 255, 1),
+    _dotted(169, 254, 3, 4),
+])
+def test_an_address_in_each_private_range_is_redacted(address):
+    assert matrix.redact_rig(f"peer {address} lost", []) == "peer [host redacted] lost"
+    assert matrix.private_addresses(f"peer {address} lost") == [address]
+
+
+@pytest.mark.parametrize("address", [
+    _dotted(100, 63, 0, 1), _dotted(100, 128, 0, 1), _dotted(172, 15, 0, 1),
+    _dotted(172, 32, 0, 1), _dotted(11, 0, 0, 1), _dotted(127, 0, 0, 1),
+])
+def test_an_address_beside_the_private_ranges_stays(address):
+    assert matrix.redact_rig(f"peer {address} lost", []) == f"peer {address} lost"
+    assert matrix.private_addresses(f"peer {address} lost") == []
+
+
+def test_a_recorded_driver_the_config_does_not_name_is_redacted(tmp_path):
+    # The record was written under another config, with a host-name driver.
+    out = tmp_path / "out"
+    run.write_record(out, "abc123def456", _record("http://rigbox-east:8191", "cold leg: crash"))
+    config = tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path / "comfy"}"\n'
+                      'driver = "http://127.0.0.1:8191"\nattach_pace_s = 1.0\n')
+    assert report.main(["--config", str(config), "--session", "cluster"]) == 0
+    assert "rigbox-east" not in _both(out)
+
+
+ULA = ":".join(["fd7a", "115c", "a1e0"]) + "::12"
+LINK_LOCAL = "fe80::1%enp1s0"
+
+
+def test_private_ipv6_and_a_rig_name_in_another_case_are_redacted(tmp_path):
+    finding = (f"cold leg: peer {ULA} and {LINK_LOCAL} lost; {SIBLING.upper()} and "
+               f"{LOCAL.title()} stopped; ::1 stays")
+    code, out = _report(tmp_path, "http://127.0.0.1:8191", finding)
+    assert code == 0
+    text = _both(out)
+    for gone in (ULA, "fe80::1", SIBLING.upper(), LOCAL.title()):
+        assert gone not in text, gone
+    assert "::1 stays" in text
+
+
+def test_the_check_names_private_ipv6_that_survives():
+    assert matrix.private_addresses(f"a {ULA} b {LINK_LOCAL} c ::1") == sorted([ULA, LINK_LOCAL])
+
+
 def test_a_loopback_driver_stays(tmp_path):
     code, out = _report(tmp_path, "http://127.0.0.1:8191", "cold leg: crash")
     assert code == 0

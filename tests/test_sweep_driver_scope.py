@@ -9,6 +9,7 @@ Every test fakes ComfyUI's queue and consent routes and makes urlopen raise.
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -117,6 +118,52 @@ def test_a_cache_reset_behind_other_work_names_that_work(comfy_factory):
 def test_a_cache_reset_waits_out_other_work_that_finishes(comfy_factory):
     comfy_factory(running=["p-other-tab"], finishes=["p-other-tab"])
     assert driver.free_cache("http://fake", bounded_s=30.0) == "idle"
+
+
+def _session_meeting_other_work(monkeypatch, tmp_path, raised: Exception) -> tuple[int, dict]:
+    from benchmark.sweep import run
+
+    out = tmp_path / "out"
+    (out / "graphs").mkdir(parents=True)
+    (out / "graphs" / "t.json").write_text("{}")
+    cell = {"id": "abc123", "template": "t", "session": "cluster", "sampled_out": False,
+            "label": "render", "klass": "image", "levers": {}, "preset": "auto",
+            "mode": "cluster", "attention": "TORCH_FLASH", "waiver": False,
+            "waiver_guards": [], "reference": {"kind": "none", "bar": "reference"}}
+    (out / "cells.jsonl").write_text(json.dumps(cell) + "\n")
+    config = tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path}"\n')
+    monkeypatch.setattr(run, "session_pin", lambda config: {})
+    monkeypatch.setattr(run, "recycle", lambda driver: "ok")
+    monkeypatch.setattr(run.SessionWatch, "mesh_block", lambda self: {})
+    monkeypatch.setattr(run, "probe_transport", lambda *args, **kwargs: "cluster")
+    monkeypatch.setattr(run, "run_cell", lambda *args, **kwargs: (_ for _ in ()).throw(raised))
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    code = run.main(["--config", str(config), "--session", "cluster"])
+    return code, json.loads((out / "run_summary_cluster.json").read_text())
+
+
+def test_a_session_that_meets_other_work_says_so_apart_from_a_wedge(monkeypatch, tmp_path):
+    # The outer shell restarts the driver on a wedge; on other clients' work a
+    # restart would kill the work the drain spared, so the two never share a
+    # key or an exit code.
+    from benchmark.sweep import run
+
+    reason = f"abc123 warm: the queue would not clear ({driver.other_work(1)})"
+    code, summary = _session_meeting_other_work(monkeypatch, tmp_path,
+                                                driver.OtherClientWork(reason))
+    assert code == run.OTHER_WORK_EXIT and code not in (0, 1)
+    assert summary["wedged"] == "" and "another client's work" in summary["other_work"]
+
+
+def test_run_cell_raises_other_work_for_a_drain_or_cache_answer_naming_it():
+    from benchmark.sweep import run
+
+    for answer in (driver.other_work(2), "still busy"):
+        wedged = run.cache_wedge({"id": "abc123"}, "probe", answer)
+        error = run.session_end(wedged)
+        assert isinstance(error, driver.SessionWedged)
+        assert isinstance(error, driver.OtherClientWork) == (answer != "still busy")
 
 
 def _card(key: str, kind: str, artifact: str) -> dict:

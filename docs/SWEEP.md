@@ -480,7 +480,13 @@ records the name, size and SHA-256 of every file it saved, and a compare
 against another cell reads its files only when they are the ones that cell's
 record names. Files that differ, a reference leg that did not render in its
 record, or a record written before the digests make the compare unproven,
-with the reference named to re-render. A frame is scored by what it shows: a
+with the reference named to re-render. The runner does that itself where it
+can: when a selected cell reads a reference of its own session whose record
+rendered but cannot vouch for its files, it renders that reference again
+first, even though its record would resume, and runs the dependent again
+too, even one whose record had settled, so it scores in the same session. A
+reference in the other session cannot run there, so the
+dependent's CHECK line names it. A frame is scored by what it shows: a
 palette frame through its palette, a 16-bit gray frame at full range. A
 16-bit colour PNG (RGB, RGBA, or gray with alpha) is not scored, since Pillow
 reads it at 8 bits and two frames that differ in the low byte would read
@@ -615,8 +621,11 @@ answer, per-leg outcomes, cold and warm times, the fidelity numbers, the frame c
 the verdict, then the findings, then the floorless measurements under their own
 headings, then each audio comparison under its own heading. Both files are
 redacted the same way: private paths, this box's host name, the driver's and
-the sibling's hosts as the config names them, and any private IPv4 address
-become placeholders, while a loopback driver stays. Both are checked before
+the sibling's hosts as the config names them, the driver each record names,
+and any private IPv4 address (10/8, 172.16/12, 192.168/16, 100.64/10,
+169.254/16) or private IPv6 address (fc00::/7, fe80::/10) become
+placeholders, while loopback stays. A host name matches whole and in any
+case, so one inside a longer name, such as a template's, stays. Both are checked before
 either is written, and neither is written if a private value remains in
 either. The counts table `cells_counts.md` passes the same redaction. The
 per-cell records are not redacted: they carry the driver address and are
@@ -647,8 +656,10 @@ driver and the worker loops. Restarting both is what clears it. One answer of
 the drain and of the cache reset is not a wedge of the rig: "another client's
 work is still queued" names work the sweep did not queue, which the next leg
 would wait behind.
-The session ends on it too, and the remedy is to let that work finish and
-resume, not to restart anything. A
+The session ends on it too, but under its own key: the summary names it under
+`other_work`, leaves `wedged` empty, and the runner exits 3 rather than 1, so
+a shell that restarts on exit 1 leaves that work alone. The remedy is to let
+that work finish and resume, not to restart anything. A
 session-close recycle that does not answer `ok` also exits non-zero, with its
 answer in the summary's `close_recycle` beside the cell counts; no cell record
 changes.

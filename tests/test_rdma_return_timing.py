@@ -310,6 +310,10 @@ def _rewrite(path, change):
     (lambda r: r["timing_summary"][2]["warm"].pop("32"), "every planned warm size"),
     (lambda r: r["timing_summary"][1]["warm"]["8"].update(n=1), "the plan's repeats"),
     (lambda r: r["timing_summary"][3].update(first_use_total_s=float("nan")), "finite positive"),
+    (lambda r: r["timing_summary"][0].pop("cycle"), "integer cycle and owner"),
+    (lambda r: r["timing_summary"][1].pop("owner_rank"), "integer cycle and owner"),
+    (lambda r: r["timing_summary"][2].update(cycle="1"), "integer cycle and owner"),
+    (lambda r: r["timing_summary"][2].update(owner_rank=True), "integer cycle and owner"),
     (lambda r: r["timing_summary"][0]["warm"]["32"].update(median_total_s=0.0), "finite positive"),
 ])
 def test_the_summary_refuses_a_report_short_of_its_own_plan(tmp_path, change, reason):

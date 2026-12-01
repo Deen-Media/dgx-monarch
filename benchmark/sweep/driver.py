@@ -49,6 +49,18 @@ class SessionWedged(RuntimeError):
     """A timed-out prompt would not clear, so nothing after it is measurable."""
 
 
+class OtherClientWork(SessionWedged):
+    """The queue holds work the sweep did not queue, so the next leg would wait behind it.
+
+    It ends the session as a wedge does, but the rig is sound: the remedy is
+    to let that work finish and resume, never the driver restart a wedge asks
+    for, which would kill the very work the drain spared.
+    """
+
+
+OTHER_WORK = "another client's work is still queued"
+
+
 def _answer(request: urllib.request.Request | str, timeout: float) -> dict:
     """The driver's JSON answer. An answer urllib cannot read, such as a body cut short or a
     malformed status line, raises ConnectionError like any other transport fault: urllib
@@ -409,7 +421,7 @@ def _queued_ids(queue: dict) -> list[str]:
 
 def other_work(count: int) -> str:
     """drain's answer when work the sweep did not queue is still on the driver."""
-    return (f"another client's work is still queued ({count} prompt(s)); the sweep needs "
+    return (f"{OTHER_WORK} ({count} prompt(s)); the sweep needs "
             "the driver to itself, so let that work finish, then resume")
 
 

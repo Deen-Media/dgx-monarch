@@ -667,7 +667,9 @@ def require_plan_complete(report):
             and isinstance(strata, list) and all(isinstance(s, dict) for s in strata),
             "timing report does not state a plan and a summary of strata")
     planned = {str(size) for size in sizes}
-    require(sorted((s.get("cycle"), s.get("owner_rank")) for s in strata)
+    require(all(type(s.get("cycle")) is int and type(s.get("owner_rank")) is int for s in strata),
+            "timing report holds a stratum without an integer cycle and owner")
+    require(sorted((s["cycle"], s["owner_rank"]) for s in strata)
             == [(cycle, owner) for cycle in (0, 1) for owner in (0, 1)],
             "timing report does not hold cycles 0 and 1 for both owners, once each")
     for stratum in strata:

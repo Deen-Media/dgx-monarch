@@ -2969,7 +2969,8 @@ sections after them list every change.
   a timeout deletes and interrupts the sweep's prompt by its id instead of
   wiping the whole queue, and names other work still queued at its bound,
   which ends the session with no restart asked for; the cache reset before a
-  leg names such work the same way. The consent grant and
+  leg names such work the same way. Such a session writes `other_work` in its
+  summary, not `wedged`, and exits 3, not 1. The consent grant and
   dismissal read only cards for a checkpoint the cell loads
   ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
 - Fix: a sweep cell is scored only against the reference files its
@@ -2977,8 +2978,10 @@ sections after them list every change.
   SHA-256 of every file it saved; files another wave or a later run replaced
   in ComfyUI's shared output folder, a reference leg that did not render, or
   a record from before the digests read CHECK and name the reference to
-  re-render. A selected reference runs before the selected cell that reads
-  it ([SWEEP](docs/SWEEP.md#5-reading-results)).
+  re-render. A reference of the same session whose record cannot vouch for
+  its files is rendered again before the selected cell that reads it, so
+  that cell scores in the same session. A selected reference runs before the
+  selected cell that reads it ([SWEEP](docs/SWEEP.md#5-reading-results)).
 - Fix: an FSDP sweep cell keeps its verdict past its resident twin only when
   the twin met a capacity wall. A twin that refuses class K again after the
   cell's waiver reads CHECK, since nothing was compared; any other answer of
@@ -2996,8 +2999,9 @@ sections after them list every change.
   clock, and a memory sampler that will not stop is reported without an
   error that ended the session.
 - Fix: both sweep report files and `cells_counts.md` redact this box's host
-  name, the driver's and the sibling's hosts and any private IPv4 address,
-  and neither report file is written if a private value survives in either.
+  name, the driver's and the sibling's hosts in any case, the driver each
+  record names and any private IPv4 or IPv6 address, and neither report file
+  is written if a private value survives in either.
   The JSON summary carried the driver address unchecked
   ([SWEEP](docs/SWEEP.md#5-reading-results)).
 - Fix: the sweep converter reads an edge through a Reroute or a bypassed

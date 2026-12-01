@@ -380,6 +380,12 @@ _CASE_KEYS = frozenset({
     "latent_channels", "latent_downscale", "latent_t", "model_sampling_sd3_shift",
     *_SLG_LAYER_KEYS, *(name for name, _default in _SLG_PERCENT_KEYS),
 })
+# Keys one sampling route reads and the other does not. A [defaults] block can
+# serve cases on both routes, so these are not refused: a row names the ones
+# its route left unread under settings_not_applied, beside its settings. The
+# flux2 route samples at cfg 1 off Flux2Scheduler's sigmas with the positive
+# alone; the ksampler route has no guidance input.
+_ROUTE_UNREAD = {"flux2": ("cfg", "negative", "scheduler"), "ksampler": ("guidance",)}
 # Keys a matrix keeps for its reader that change nothing this runner measures:
 # the latent route never decodes, so `vae` names the decoder a pixel harness
 # beside it uses (benchmark/flux2_cross_topology_matrix.toml).
@@ -429,10 +435,19 @@ def _matrix_problems(cases: list, defaults: dict) -> list[str]:
             problems.append(f"case name {name!r} is used twice; every case needs a unique name")
         else:
             seen.add(name)
+        merged = _case_settings(case, defaults)
         try:
-            _require_applied(_case_settings(case, defaults))
+            _require_applied(merged)
         except ValueError as exc:
             problems.append(str(exc))
+        # The value checks run_case applies before it renders, run here for
+        # every case, so a bad value in a later case stops the matrix too.
+        for check in (_sampling_path, _init_options, _lora_stack,
+                      _model_sampling_sd3_shift, _skip_layer_guidance_settings):
+            try:
+                check(merged)
+            except ValueError as exc:
+                problems.append(f"case {merged.get('name')!r}: {exc}")
     return problems
 
 
@@ -1069,6 +1084,8 @@ def run_case(
     if applied := [{"name": lora_name, "strength": strength}
                    for lora_name, strength in lora_stack if strength != 0.0]:
         row["loras_applied"] = applied
+    if unread := sorted(key for key in _ROUTE_UNREAD[sampling_path] if key in merged):
+        row["settings_not_applied"] = unread
 
     ref_name = merged.get("reference")
     if ref_name:

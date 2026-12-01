@@ -611,8 +611,9 @@ identity, GPU UUID, and private paths before the destination is opened;
 ([run_matrix.py](../benchmark/run_matrix.py),
 [tests](../tests/test_run_matrix_sanitize.py)). The sweep's shared report, both
 its Markdown and its JSON, and its counts table pass the same redaction and
-lose this box's host name, the driver's and the sibling's hosts and any
-private IPv4 address too; neither report file is written while a private value
+lose this box's host name, the driver's and the sibling's hosts, the driver each
+record names, and any private IPv4 or IPv6 address too; neither report file is
+written while a private value
 remains in either ([report.py](../benchmark/sweep/report.py),
 [tests](../tests/test_sweep_report_redaction.py)). CI also scans every Git-tracked
 working-tree file for structural workstation residue and common credential

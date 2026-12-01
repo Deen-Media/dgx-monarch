@@ -198,6 +198,55 @@ def test_main_refuses_an_unapplied_key_before_any_case_runs(monkeypatch, tmp_pat
     assert "attnetion" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("second", [
+    'attention = "NOPE"', "reserve_vram_gb = -3", 'loras = "style.safetensors"',
+    'loras = [{ name = "a.safetensors", weight = 0.5 }]', 'sampling_path = "other"',
+    "model_sampling_sd3_shift = -1", 'slg_single_layers = 22',
+])
+def test_main_refuses_a_value_a_later_case_cannot_render_before_any_case_runs(
+        monkeypatch, tmp_path, capsys, second):
+    code, ran = _main(monkeypatch, tmp_path,
+                      f'[[case]]\nname = "a"\n\n[[case]]\nname = "b"\n{second}\n')
+    assert code == 2 and ran == []
+    assert "'b'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("route, keys, unused", [
+    ("flux2", {"cfg": 3.5, "scheduler": "beta", "negative": "blurry"},
+     ["cfg", "negative", "scheduler"]),
+    ("ksampler", {"guidance": 4.0}, ["guidance"]),
+])
+def test_a_key_the_route_does_not_read_is_named_beside_the_settings(fakes, monkeypatch, route,
+                                                                     keys, unused):
+    # A [defaults] block can serve both routes, so a route's unread keys stay
+    # in the row's settings, named under settings_not_applied.
+    import types
+
+    def stub(name: str, **members) -> None:
+        monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(**members))
+
+    stub("node_helpers", conditioning_set_values=lambda conditioning, values: conditioning)
+    stub("comfy_extras")
+    stub("comfy_extras.nodes_custom_sampler",
+         RandomNoise=types.SimpleNamespace(execute=lambda noise_seed: ("noise",)),
+         KSamplerSelect=types.SimpleNamespace(execute=lambda sampler_name: ("sampler",)))
+    stub("comfy_extras.nodes_flux",
+         Flux2Scheduler=types.SimpleNamespace(execute=lambda steps, width, height: ("sigmas",)))
+    from dgx_monarch.nodes import guiders
+    monkeypatch.setattr(guiders.DGXMonarchBasicGuider, "get_guider",
+                        lambda self, model, conditioning: ("guider",))
+    monkeypatch.setattr(samplers.DGXMonarchSamplerCustom, "sample",
+                        lambda self, *args: ({"samples": torch.zeros(1, 4, 2, 2)},
+                                             {"samples": torch.zeros(1, 4, 2, 2)}))
+    row = run_matrix.run_case(dict(CASE, sampling_path=route, **keys), {}, {}, [])
+    assert row["settings_not_applied"] == unused
+
+
+def test_a_case_whose_route_reads_every_key_it_sets_adds_no_field(fakes):
+    case = {key: value for key, value in CASE.items() if key != "guidance"}
+    assert "settings_not_applied" not in run_matrix.run_case(case, {}, {}, [])
+
+
 def test_the_sidecar_writer_refuses_a_name_outside_its_directory(tmp_path):
     keep = tmp_path / "out" / "keep"
     with pytest.raises(ValueError):

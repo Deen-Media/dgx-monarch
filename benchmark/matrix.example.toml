@@ -15,7 +15,9 @@ prompt = "a lighthouse on a rocky coast at golden hour, dramatic clouds, oil pai
 negative = ""
 
 # Sampling defaults to the DGXMonarchKSampler route. A Flux2-dev case needs its
-# official custom-sampler route, guidance, sampler, and latent:
+# official custom-sampler route, guidance, sampler, and latent. That route does
+# not read cfg, scheduler or the negative, and the ksampler route does not read
+# guidance; a row lists such keys it carried under settings_not_applied:
 # sampling_path = "flux2"
 # guidance = 4.0
 # sampler = "euler"

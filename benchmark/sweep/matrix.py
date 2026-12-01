@@ -1782,26 +1782,35 @@ PRIVATE_IPV4 = re.compile(
     r"(?<![0-9.])(?:10\." + _OCTET + r"|192\.168|172\.(?:1[6-9]|2[0-9]|3[01])"
     r"|100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])|169\.254)"
     r"\." + _OCTET + r"\." + _OCTET + r"(?![0-9])(?!\.[0-9])")
+# The private IPv6 blocks: unique local fc00::/7 (Tailscale's fd7a: among them)
+# and link-local fe80::/10, with a zone such as %enp1s0. At least two colons,
+# so a word that starts like one is not an address. Loopback ::1 is not here.
+PRIVATE_IPV6 = re.compile(
+    r"(?<![0-9A-Za-z:.])(?:f[cd][0-9A-Fa-f]{2}|fe[89abAB][0-9A-Fa-f])"
+    r"(?::(?:[0-9A-Fa-f]{1,4})?){2,7}(?:%[A-Za-z0-9_.-]+)?(?![0-9A-Za-z])")
 
 
 def private_addresses(text: str) -> list[str]:
-    """Every private IPv4 address in ``text``."""
-    return sorted({match.group(0) for match in PRIVATE_IPV4.finditer(text)})
+    """Every private IPv4 and IPv6 address in ``text``."""
+    return sorted({match.group(0) for pattern in (PRIVATE_IPV4, PRIVATE_IPV6)
+                   for match in pattern.finditer(text)})
 
 
-def rig_identities(config: dict) -> list[str]:
+def rig_identities(config: dict, drivers: Iterable[str] = ()) -> list[str]:
     """The rig's own names a shared file must not carry, longest first.
 
-    This box's host name, and the driver's and the sibling's hosts as the
-    config names them (an ssh target's account too). Loopback names no
-    machine, so it stays.
+    This box's host name, the driver's and the sibling's hosts as the config
+    names them (an ssh target's account too), and each driver ``drivers``
+    names: the records' own pins, which another config may have written.
+    Loopback names no machine, so it stays.
     """
     hostname = socket.gethostname()
     names = {hostname, hostname.split(".")[0]}
-    driver = str(config.get("driver") or "").strip().rstrip("/")
-    parts = urllib.parse.urlsplit(driver)
-    if parts.hostname and parts.hostname not in LOOPBACK:
-        names.update({driver, parts.netloc, parts.hostname})
+    for url in (config.get("driver"), *drivers):
+        driver = str(url or "").strip().rstrip("/")
+        parts = urllib.parse.urlsplit(driver)
+        if parts.hostname and parts.hostname not in LOOPBACK:
+            names.update({driver, parts.netloc, parts.hostname})
     sibling = str(config.get("sibling") or "").strip()
     if sibling:
         account, _, host = sibling.rpartition("@")
@@ -1815,13 +1824,14 @@ def _whole_name(name: str) -> re.Pattern:
 
     A dot may follow, so a qualified name matches its host too; a letter,
     digit, underscore or hyphen on either side makes it part of another word,
-    such as a short host name inside a template's name.
+    such as a short host name inside a template's name. Case does not count,
+    as it does not in a host name.
     """
-    return re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])")
+    return re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])", re.IGNORECASE)
 
 
 def redact_rig(value: object, identities: list[str]) -> object:
-    """A copy with every rig name and private IPv4 address in a string replaced."""
+    """A copy with every rig name and private address in a string replaced."""
     if isinstance(value, dict):
         return {redact_rig(key, identities): redact_rig(item, identities)
                 for key, item in value.items()}
@@ -1831,21 +1841,23 @@ def redact_rig(value: object, identities: list[str]) -> object:
         return value
     for name in identities:
         value = _whole_name(name).sub(HOST_REDACTED, value)
-    return PRIVATE_IPV4.sub(HOST_REDACTED, value)
+    return PRIVATE_IPV6.sub(HOST_REDACTED, PRIVATE_IPV4.sub(HOST_REDACTED, value))
 
 
-def shareable(payload: dict, config: dict) -> tuple[dict, Callable[[str], list[str]]]:
+def shareable(payload: dict, config: dict,
+              drivers: Iterable[str] = ()) -> tuple[dict, Callable[[str], list[str]]]:
     """The payload as a shared file may carry it, and the check every file must pass.
 
     The matrix runner's redactor takes private paths and host keys; this rig's
-    names and private addresses go too. The check returns what survives in one
-    serialized file, read the way each was redacted: a private path as a
-    substring, a rig name as a whole name, and any private IPv4 address. Each
+    names (``rig_identities``, with the records' own ``drivers``) and private
+    addresses go too. The check returns what survives in one serialized file,
+    read the way each was redacted: a private path as a substring, a rig name
+    as a whole name in any case, and any private IPv4 or IPv6 address. Each
     caller runs it on every file before writing any: the sweep report's two
     files and the counts table.
     """
     run_matrix = run_matrix_module()
-    identities = rig_identities(config)
+    identities = rig_identities(config, drivers)
     path_secrets = list(run_matrix.private_path_secrets(payload))
 
     def survivors(text: str) -> list[str]:

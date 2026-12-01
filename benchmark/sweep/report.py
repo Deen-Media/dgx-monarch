@@ -161,7 +161,9 @@ def main(argv: list[str] | None = None) -> int:
     out = config["out_dir"]
     records = records_for(out, args.session)
     payload = build(records, args.session, unreadable_records(out))
-    sanitized, survivors = shareable(payload, config)
+    # A record carries the driver it ran against, which today's config may not name.
+    drivers = sorted({str((record.get("pin") or {}).get("driver") or "") for record in records})
+    sanitized, survivors = shareable(payload, config, drivers)
     text = render(sanitized)
     serialized = json.dumps(sanitized, indent=2, default=str)
     # Both files are shared, so both are checked before either is written.
