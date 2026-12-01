@@ -381,7 +381,7 @@ def stable_file_identity(path: str, *, label: str, loaded_at: Any = False) -> di
             f"resident artifact {label} path was not direct and absolute")
     fd: int | None = None
     try:
-        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+        flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)  # a FIFO opens, then fails S_ISREG
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
         before_path = os.lstat(path)

@@ -252,7 +252,7 @@ def auto_gate_required(
         if token in _state._AUTO_GATE_RUNNING:
             released = _state._AUTO_GATE_CONDITION.wait_for(
                 lambda: token not in _state._AUTO_GATE_RUNNING,
-                timeout=_state._AUTO_GATE_WAIT_S,
+                timeout=_state.auto_gate_wait_s(),
             )
             if not released:
                 if fsdp_proof_required:
@@ -331,7 +331,7 @@ def maybe_auto_gate(
             if token in _state._AUTO_GATE_RUNNING:
                 released = _state._AUTO_GATE_CONDITION.wait_for(
                     lambda: token not in _state._AUTO_GATE_RUNNING,
-                    timeout=_state._AUTO_GATE_WAIT_S,
+                    timeout=_state.auto_gate_wait_s(),
                 )
                 if not released:
                     if fsdp_proof_required:

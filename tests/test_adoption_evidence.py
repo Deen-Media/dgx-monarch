@@ -274,6 +274,28 @@ def test_full_content_identity_rejects_symlinks_and_multiple_links(tmp_path):
             str(target), label="model-0-artifact-0")
 
 
+def test_full_content_identity_refuses_a_named_pipe_without_waiting_for_a_writer(tmp_path):
+    """A FIFO at the checkpoint path used to block the open until something
+    wrote to it; it opens at once now and fails the regular-file check."""
+    pipe = tmp_path / "model.safetensors"
+    os.mkfifo(pipe)
+    outcome: list[BaseException | None] = []
+
+    def identify():
+        try:
+            adoption_evidence.stable_file_identity(str(pipe), label="model-0-artifact-0")
+            outcome.append(None)
+        except BaseException as exc:
+            outcome.append(exc)
+
+    reader = threading.Thread(target=identify, daemon=True)
+    reader.start()
+    reader.join(timeout=10)
+    assert not reader.is_alive(), "the identity read waited on a named pipe"
+    assert isinstance(outcome[0], adoption_evidence.ResidentAdoptionEvidenceError)
+    assert "one owner-held regular file" in str(outcome[0])
+
+
 def test_full_hash_cache_is_exact_stat_keyed_and_advises_each_chunk(
     tmp_path, monkeypatch
 ):

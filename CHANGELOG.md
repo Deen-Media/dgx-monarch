@@ -2110,6 +2110,12 @@ sections after them list every change.
   PASS from one session to the next: the gate read its commit as "unknown"
   there, so it ran the check again every session. A packed branch ref now
   matches by its whole name.
+- A malformed `DGXM_AUTO_GATE_WAIT` (a word, `nan`, `inf`, a negative) no
+  longer stops the whole node pack from loading: the setting is read when a
+  render waits for another render's identity check, and such a value waits
+  the default 1800 s with one warning.
+- The resident-adoption evidence refuses a named pipe at a checkpoint path at
+  once; its read used to wait for a writer that never came.
 - The gate ledger reads under a shared lock, so a panel poll or a loader check
   that lands while a ceremony appends no longer reads one half-written row as
   damage. The first row of a new ledger syncs its folder before any other
