@@ -125,6 +125,30 @@ def test_an_address_beside_the_private_ranges_stays(address):
     assert matrix.private_addresses(f"peer {address} lost") == []
 
 
+def _v6(*groups: str, zone: str = "") -> str:
+    return ":".join(groups) + (f"%{zone}" if zone else "")
+
+
+@pytest.mark.parametrize("address", [
+    _v6("fc00", "", "1"), _v6("FC00", "", "1"), _v6("fdff", "", "2"), _v6("FD7A", "115C", "", "12"),
+    _v6("fe80", "", "1"), _v6("FE80", "", "1", zone="enp1s0"), _v6("Fe9f", "", "1"),
+    _v6("FEBF", "", "1"),
+])
+def test_a_private_ipv6_address_in_any_case_is_redacted(address):
+    # An address is read without regard to case, as tools print either.
+    assert matrix.redact_rig(f"peer {address} lost", []) == "peer [host redacted] lost"
+    assert matrix.private_addresses(f"peer {address} lost") == [address]
+
+
+@pytest.mark.parametrize("text", [
+    _v6("fbff", "", "1"), _v6("FBFF", "", "1"), _v6("fec0", "", "1"), _v6("FEC0", "", "1"),
+    _v6("", "", "1"), "FC00:", "FEED:beef", "FE80",
+])
+def test_ipv6_beside_the_private_blocks_stays(text):
+    assert matrix.redact_rig(f"peer {text} lost", []) == f"peer {text} lost"
+    assert matrix.private_addresses(f"peer {text} lost") == []
+
+
 def test_a_recorded_driver_the_config_does_not_name_is_redacted(tmp_path):
     # The record was written under another config, with a host-name driver.
     out = tmp_path / "out"

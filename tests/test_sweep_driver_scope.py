@@ -161,6 +161,35 @@ def test_a_session_that_meets_other_work_says_so_apart_from_a_wedge(monkeypatch,
     assert summary["wedged"] == "" and "another client's work" in summary["other_work"]
 
 
+def test_a_session_ending_on_other_work_leaves_the_fleet_to_that_work(monkeypatch, tmp_path):
+    # A render of the other client holds the lease, so the driver would refuse
+    # the close recycle with a 409; recycling the fleet under queued work
+    # would take it from that work. The session skips it and still exits 3.
+    from benchmark.sweep import run
+
+    asked = []
+    monkeypatch.setattr(run, "close_recycle",
+                        lambda driver_url: asked.append(driver_url) or "http 409")
+    reason = f"abc123 probe: the cache reset before this leg did not settle ({driver.other_work(1)})"
+    code, summary = _session_meeting_other_work(monkeypatch, tmp_path,
+                                                driver.OtherClientWork(reason))
+    assert code == run.OTHER_WORK_EXIT
+    assert asked == []
+    assert summary["close_recycle"] == run.CLOSE_LEFT_TO_OTHER_WORK
+    assert summary["wedged"] == "" and summary["other_work"]
+
+
+def test_a_wedged_session_still_recycles_at_close(monkeypatch, tmp_path):
+    from benchmark.sweep import run
+
+    asked = []
+    monkeypatch.setattr(run, "close_recycle",
+                        lambda driver_url: asked.append(driver_url) or "ok")
+    code, summary = _session_meeting_other_work(
+        monkeypatch, tmp_path, driver.SessionWedged("abc123 warm: the queue would not clear"))
+    assert code == 1 and len(asked) == 1 and summary["close_recycle"] == "ok"
+
+
 @pytest.mark.parametrize("raised, code, key", [
     (driver.OtherClientWork(f"the transport probe did not leave the queue "
                             f"({driver.other_work(1)})"), 3, "other_work"),

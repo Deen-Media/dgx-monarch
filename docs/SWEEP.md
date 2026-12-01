@@ -418,7 +418,9 @@ evicts it. If that recycle does not answer `ok`, the session summary's
 `close_recycle` names what it answered and the runner exits non-zero. A
 response the runner cannot read, a body that is not JSON or one cut short,
 is such an answer. The fleet may still be up, so restart the driver and the
-worker loops before the next session. The cell records stand.
+worker loops before the next session. The cell records stand. A session that
+ends on another client's work (section 5) leaves the fleet to that work: it
+skips the recycle, `close_recycle` says so, and the runner exits 3.
 
 **What re-runs.** A resume keeps a record when all of these match: the ComfyUI
 commit, the digest of the runtime source under `src/dgx_monarch`, torch, NCCL
@@ -626,9 +628,9 @@ headings, then each audio comparison under its own heading. Both files are
 redacted the same way: private paths, this box's host name, the driver's and
 the sibling's hosts as the config names them, the driver each record names,
 and any private IPv4 address (10/8, 172.16/12, 192.168/16, 100.64/10,
-169.254/16) or private IPv6 address (fc00::/7, fe80::/10) become
-placeholders, while loopback stays. A host name matches whole and in any
-case, so one inside a longer name, such as a template's, stays. Both are checked before
+169.254/16) or private IPv6 address (fc00::/7, fe80::/10, in either case)
+become placeholders, while loopback stays. A host name matches whole and in
+any case, so one inside a longer name, such as a template's, stays. Both are checked before
 either is written, and neither is written if a private value remains in
 either. The counts table `cells_counts.md` passes the same redaction. The
 per-cell records are not redacted: they carry the driver address and are
@@ -661,8 +663,11 @@ cache reset is not a wedge of the rig: "another client's work is still queued"
 names work the sweep did not queue, which the next leg would wait behind.
 The session ends on it too, but under its own key: the summary names it under
 `other_work`, leaves `wedged` empty, and the runner exits 3 rather than 1, so
-a shell that restarts on exit 1 leaves that work alone. The remedy is to let
-that work finish and resume, not to restart anything. A
+a shell that restarts on exit 1 leaves that work alone. Such a session skips
+the close recycle too, since a render of that work holds the fleet's lease
+and its queued work would lose the fleet, and the summary's `close_recycle`
+says so. The remedy is to let that work finish and resume, not to restart
+anything. A
 session-close recycle that does not answer `ok` also exits non-zero, with its
 answer in the summary's `close_recycle` beside the cell counts; no cell record
 changes.

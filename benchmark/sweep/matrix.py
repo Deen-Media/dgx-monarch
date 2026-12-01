@@ -1785,9 +1785,10 @@ PRIVATE_IPV4 = re.compile(
 # The private IPv6 blocks: unique local fc00::/7 (Tailscale's fd7a: among them)
 # and link-local fe80::/10, with a zone such as %enp1s0. At least two colons,
 # so a word that starts like one is not an address. Loopback ::1 is not here.
+# Matched without regard to case, as tools print either.
 PRIVATE_IPV6 = re.compile(
-    r"(?<![0-9A-Za-z:.])(?:f[cd][0-9A-Fa-f]{2}|fe[89abAB][0-9A-Fa-f])"
-    r"(?::(?:[0-9A-Fa-f]{1,4})?){2,7}(?:%[A-Za-z0-9_.-]+)?(?![0-9A-Za-z])")
+    r"(?<![0-9a-z:.])(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f])"
+    r"(?::(?:[0-9a-f]{1,4})?){2,7}(?:%[a-z0-9_.-]+)?(?![0-9a-z])", re.IGNORECASE)
 
 
 def private_addresses(text: str) -> list[str]:

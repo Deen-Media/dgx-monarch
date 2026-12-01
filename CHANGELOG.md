@@ -2962,15 +2962,22 @@ sections after them list every change.
   loader in order and lists them under `loras_applied`, where before it
   rendered the base model and recorded the stack, and it passes every
   DGXMonarchInit widget a case sets, such as `attention` or `compile_dit`,
-  checked against the widget. A key it would only have recorded, or a case
-  name that is not one file name (the latent sidecar used it as a path),
-  stops the matrix before the first case renders.
+  checked against the widget. Before the first case renders it checks every
+  case: a key it does not know, a case name that is not one file name (the
+  latent sidecar used it as a path), or a bad value for the sampling route,
+  an Init widget, the LoRA stack, the SD3 shift or the Skip Layer Guidance
+  widgets stops the matrix. `vae` is kept for the reader and changes nothing
+  measured. A key the case's route does not read (cfg, scheduler and the
+  negative on the flux2 route, guidance on the ksampler route) stays in the
+  row and is named under `settings_not_applied`, since one `[defaults]`
+  block can serve both routes.
 - Fix: the sweep touches only its own work on a shared driver. A drain after
   a timeout deletes and interrupts the sweep's prompt by its id instead of
   wiping the whole queue, and names other work still queued at its bound,
   which ends the session with no restart asked for; the cache reset before a
   leg and the transport probe at session open name such work the same way.
-  Such a session writes `other_work` in its
+  Such a session skips the close recycle, which would take the fleet from
+  that work, and writes `other_work` in its
   summary, not `wedged`, and exits 3, not 1. The consent grant and
   dismissal read only cards for a checkpoint the cell loads
   ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
@@ -3004,8 +3011,8 @@ sections after them list every change.
   error that ended the session.
 - Fix: both sweep report files and `cells_counts.md` redact this box's host
   name, the driver's and the sibling's hosts in any case, the driver each
-  record names and any private IPv4 or IPv6 address, and neither report file
-  is written if a private value survives in either.
+  record names and any private IPv4 or IPv6 address (IPv6 in either case),
+  and neither report file is written if a private value survives in either.
   The JSON summary carried the driver address unchecked
   ([SWEEP](docs/SWEEP.md#5-reading-results)).
 - Fix: the sweep converter reads an edge through a Reroute or a bypassed

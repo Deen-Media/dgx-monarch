@@ -1497,6 +1497,8 @@ REJECT_RUN = 3
 # The runner's exit code when the session ended on another client's work and
 # on nothing a restart has to clear: 1 asks for a driver restart, this does not.
 OTHER_WORK_EXIT = 3
+# The summary's close_recycle when that session left the fleet to the other work.
+CLOSE_LEFT_TO_OTHER_WORK = "skipped: another client's work holds the driver"
 
 
 def rejection_scope(message: str) -> str:
@@ -2083,8 +2085,14 @@ def main(argv: list[str] | None = None) -> int:
         time.sleep(cooldown)
     # Release the mesh before the operator stops the driver: a driver killed
     # with a live mesh strands its actors and the next session's first render
-    # spins in a collective until the stall guard evicts it.
-    if runnable:
+    # spins in a collective until the stall guard evicts it. Not under another
+    # client's work: its running render holds the lease (the driver refuses
+    # with a 409), its queued work would lose the fleet, and the driver is not
+    # to be stopped until that work ends.
+    if runnable and summary["other_work"]:
+        summary["close_recycle"] = CLOSE_LEFT_TO_OTHER_WORK
+        print(f"session close recycle: {CLOSE_LEFT_TO_OTHER_WORK}", flush=True)
+    elif runnable:
         summary["close_recycle"] = close_recycle(config["driver"])
         print(f"session close recycle: {summary['close_recycle']}", flush=True)
     if rejected:
@@ -2094,7 +2102,7 @@ def main(argv: list[str] | None = None) -> int:
               f"{sum(len(ids) for ids in rejected.values())} cells skipped; names in {path}")
     summary["rejected_templates"] = sorted(rejected)
     print(f"session summary in {write_summary(out, args.session, summary)}")
-    closed = summary["close_recycle"] in ("", "ok")
+    closed = summary["close_recycle"] in ("", "ok", CLOSE_LEFT_TO_OTHER_WORK)
     if summary["wedged"] or rejected or not closed:
         return 1
     return OTHER_WORK_EXIT if summary["other_work"] else 0
