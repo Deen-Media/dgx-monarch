@@ -118,13 +118,18 @@ sleeps, and share expensive deterministic setup across tests.
 
 Tests never touch the machine's own Worker. For the whole session `systemctl`,
 `systemd-run`, `loginctl` and `journalctl` meet a stand-in that fails the test
-(request `no_user_manager`, or put your own fake first on `PATH`), and nothing
-may write under `~/.local/state/dgx-monarch`, `~/.config/systemd/user`,
-`~/.config/dgx-monarch` or `~/.local/share/dgx-monarch` of the home the run
-starts with: a write from the test process is refused, one from a process it
-started is found when the test ends, and either fails the test by name. Point
-`HOME` or the path at `tmp_path`, and stand in for anything that starts the
-actor ledger tracker, a daemon thread that outlives its test.
+(request `no_user_manager`, or put your own fake first on `PATH`). The session
+runs with a private `HOME` of its own, holding links to `~/ComfyUI` and
+`~/monarch-env` so the tests that find those checkouts still run; `git`
+config, `~/.cache` and user site-packages are not there. Nothing may write
+under `~/.local/state/dgx-monarch`, `~/.config/systemd/user`,
+`~/.config/dgx-monarch` or `~/.local/share/dgx-monarch` of the operator's own
+home: a write from the test process is refused, one from a process it started
+is found when the test ends, and either fails the test by name. Stand in for
+anything that starts the actor ledger tracker, a daemon thread that outlives
+its test. Ranks that bind a port picked earlier take theirs through
+`tests/rank_port_helpers.py`, which starts them again on a new port when
+another process took it first.
 
 Protected tests are listed in `tests/protected_test_inventory.json`. Their
 digests cover normalized test source and the module-level helpers, fixtures,
