@@ -11,6 +11,7 @@ import re
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from typing import Any
 
 from . import proc_stops, retired_meshes
@@ -218,11 +219,16 @@ def stop_with_reason(handle: Any, reason: str, timeout_s: float) -> None:
 
 
 # When a stop after a reported Worker death asks every host whether the fleet's
-# processes are gone, in seconds after the proc stop is sent. A slot is used
-# only when a whole fleet probe (PROOF_BUDGET_S, mesh_liveness's fleet budget)
-# fits in the time the stop's wait has left when the slot comes, so the proof
-# never lengthens a stop (_wait_or_prove): a restart heal's 2 s stop asks nothing.
+# processes are gone, in seconds after the proc stop is sent: these slots, then
+# one every PROOF_EVERY_S after the last of them, up to the stop's own bound. A
+# slot is used only when a whole fleet probe (PROOF_BUDGET_S, mesh_liveness's
+# fleet budget) fits in the time the stop's wait has left when the slot comes,
+# so the proof never lengthens a stop (_wait_or_prove): a restart heal's 2 s
+# stop asks nothing. On the pair the live host's actors leave about 60 to 70 s
+# into the stop, after Monarch's controller gives up its state query of the
+# lost host (get_proc_state_max_idle, 1 min), so the slots must reach past it.
 PROOF_AT_S = (2.0, 5.0, 10.0, 20.0, 40.0)
+PROOF_EVERY_S = 5.0
 PROOF_BUDGET_S = 20.0
 PROOF_POLL_S = 0.05  # how often a wait beside a running probe looks at the stop
 PROVEN_GONE = object()  # what stop_procs returns when the proof ended its wait
@@ -264,7 +270,7 @@ def _wait_or_prove(ended: Any, wait_s: float, proof: Any) -> bool:
         ended.wait(wait_s)
         return False
     started = time.monotonic()
-    for at in PROOF_AT_S:
+    for at in proof_slots():
         if ended.wait(max(0.0, at - (time.monotonic() - started))):
             return False
         if time.monotonic() - started + PROOF_BUDGET_S > wait_s:
@@ -278,6 +284,15 @@ def _wait_or_prove(ended: Any, wait_s: float, proof: Any) -> bool:
             return not ended.is_set()
     ended.wait(max(0.0, wait_s - (time.monotonic() - started)))
     return False
+
+
+def proof_slots() -> Iterator[float]:
+    """PROOF_AT_S, then one slot every PROOF_EVERY_S without end; _wait_or_prove stops at the bound."""
+    yield from PROOF_AT_S
+    last = PROOF_AT_S[-1] if PROOF_AT_S else 0.0
+    while True:
+        last += PROOF_EVERY_S
+        yield last
 
 
 class _Answer:
@@ -297,8 +312,10 @@ def _ask_beside(proof: Any) -> _Answer:
         finally:
             answer.done.set()
 
+    from .driver_exit import carrying_quiet
+
     try:
-        threading.Thread(target=ask, name="dgxm-stop-proof", daemon=True).start()
+        threading.Thread(target=carrying_quiet(ask), name="dgxm-stop-proof", daemon=True).start()
     except RuntimeError:
         ask()
     return answer
@@ -325,7 +342,7 @@ def stop_procs(procs: Any, reason: str, timeout_s: float,
     ends; during interpreter shutdown, which starts no thread, it runs here.
 
     ``proof`` (stop_with_reason gives one after a reported Worker death) is
-    asked at the PROOF_AT_S slots that fit while the wait runs; when it shows
+    asked at the slots (proof_slots) that fit while the wait runs; when it shows
     the processes gone on every host the wait ends there, as a stop that freed
     what it had to free, and returns PROVEN_GONE. The stop stays registered,
     so Monarch's later report on it is kept quiet. On a pair a lost host's stop

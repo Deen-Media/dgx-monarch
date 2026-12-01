@@ -387,3 +387,38 @@ def test_a_driver_refused_before_its_admission_still_keeps_the_torchmonarch_it_l
     installed(TORCHMONARCH_PIN)
     with pytest.raises(RuntimeError, match=r"this process loaded torchmonarch 0\.0\.1"):
         monarch_capabilities.assert_supported_runtime()
+
+
+@pytest.mark.parametrize("loaded", [False, True], ids=["native_not_loaded", "native_loaded"])
+def test_a_first_admission_refused_before_monarch_loads_leaves_no_policy_behind(
+        isolated_environ, monkeypatch, loaded):
+    """A first attach refused after the policy was applied left it and its variables
+    set, so an RDMA edit to cluster.toml was refused "restart this process" though
+    no native code had read them. Undone while Monarch's binding is not loaded;
+    once it is, the variables are in effect and stay."""
+    from dgx_monarch import monarch_capabilities, monarch_diagnostics, monarch_policy
+    from dgx_monarch.config import ClusterConfigError
+
+    monkeypatch.setattr(monarch_policy, "_ACTIVE", None)
+    monkeypatch.setattr(monarch_capabilities, "note_loaded_version", lambda: None)
+    if not loaded:
+        monkeypatch.delitem(sys.modules, "monarch._rust_bindings", raising=False)
+    else:
+        monkeypatch.setitem(sys.modules, "monarch._rust_bindings", SimpleNamespace())
+    before = dict(os.environ)
+
+    def refuse(*_a):
+        raise ClusterConfigError("refused before the native import")
+
+    monkeypatch.setattr(monarch_diagnostics, "configure_policy", refuse)
+    with pytest.raises(ClusterConfigError):
+        launch.prepare_driver(config())
+    if loaded:
+        assert monarch_policy._ACTIVE is not None
+        assert os.environ.get(monarch_policy.POLICY_ENV) is not None
+    else:
+        assert monarch_policy._ACTIVE is None and dict(os.environ) == before
+        edited = replace(config(), monarch=MonarchPolicy(rdma=RdmaPolicy(
+            host_targets=(("a", "nic:mlx5_2"), ("b", "nic:mlx5_3")))))
+        with pytest.raises(ClusterConfigError, match="refused before"):  # not "restart this process"
+            launch.prepare_driver(edited)

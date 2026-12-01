@@ -372,6 +372,23 @@ def test_the_liveness_proof_never_lengthens_a_stop():
     assert asked == []
 
 
+def test_the_liveness_proof_keeps_asking_until_the_stops_own_bound():
+    """On the pair the live host's actors leave 60 to 70 s into a stop after a death
+    (Monarch's state query of the lost host runs out first), past the last fixed
+    slot. The slots go on at a steady interval to the last one a whole probe fits
+    in, so a stop ends within one interval of the processes leaving, not at its bound."""
+    import itertools
+
+    reconcile_wait = mesh_stop.proc_stop_bound_s() + mesh_stop.ACTOR_STOP_S
+    slots = list(itertools.takewhile(
+        lambda at: at + mesh_stop.PROOF_BUDGET_S <= reconcile_wait, mesh_stop.proof_slots()))
+    assert slots[:len(mesh_stop.PROOF_AT_S)] == list(mesh_stop.PROOF_AT_S)
+    later = slots[len(mesh_stop.PROOF_AT_S):]
+    assert later and all(b - a == mesh_stop.PROOF_EVERY_S for a, b in zip(slots[4:], later, strict=False))
+    assert slots[-1] + mesh_stop.PROOF_EVERY_S + mesh_stop.PROOF_BUDGET_S > reconcile_wait
+    assert slots[-1] >= 75.0  # past the live host's actors, measured at 60 to 70 s into the stop
+
+
 def test_a_cancellation_in_the_actor_stop_still_propagates():
     import asyncio
 

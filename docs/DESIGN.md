@@ -256,8 +256,15 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   has an unconfirmed stop: every fleet of one session counts as sharing
   machines, since a machine's addresses cannot be told apart. A stop
   after a reported Worker death ends as soon as every host shows the fleet's
-  processes gone (`mesh_stop.stop_procs`), and a status poll that meets a dead
-  fleet starts its cleanup without waiting for it. A cluster bring-up that
+  processes gone (`mesh_stop.stop_procs`, which asks at fixed slots and then
+  every 5 s up to the stop's own bound), and a status poll that meets a dead
+  fleet starts its cleanup without waiting for it. The fault hook starts the
+  same cleanup when Monarch reports a held fleet's Worker mesh with crashed
+  ranks (`fault_cleanup`), so an idle loss needs no one to ask. A render that
+  meets a running cleanup waits for it, within that cleanup's own limit and
+  holding no lock, and then decides as after any ended stop
+  (`cleanup_wait`); a capacity quote never waits for it, so its deadline is
+  the wait it states. A cluster bring-up that
   failed with a Worker's loss poisons the session only until every host shows
   the processes it spawned gone (`failed_bring_up`): the next render and the
   Reset ask. One that failed before every rank's process started may still

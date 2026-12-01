@@ -353,6 +353,34 @@ def restore_admitted(saved: tuple[dict[str, Any], str | None]) -> None:
             os.environ[POLICY_ENV] = token
 
 
+def environment_before(policy: MonarchPolicy, host: str = "") -> dict[str, str | None]:
+    """The current values of every variable ``apply_policy`` and the exporter set would write."""
+    keys = {*policy_environment(replace(policy, rdma=policy.rdma.resolved(host))),
+            POLICY_ENV, "OTEL_EXPORTER_OTLP_ENDPOINT"}
+    return {key: os.environ.get(key) for key in sorted(keys)}
+
+
+def forget_first_policy(saved: dict[str, str | None]) -> bool:
+    """Undo a first ``apply_policy`` whose admission failed before Monarch's native runtime loaded.
+
+    Nothing native read those variables yet, so a corrected cluster.toml is
+    admitted afresh, where the policy left behind refused any transport change
+    until a restart. Once the binding is loaded the variables are in effect and
+    nothing is undone. Returns whether it undid the policy.
+    """
+    global _ACTIVE
+    with _LOCK:
+        if "monarch._rust_bindings" in sys.modules or _ACTIVE is None:
+            return False
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        _ACTIVE = None
+        return True
+
+
 def _native_settings(policy: MonarchPolicy) -> dict[str, Any]:
     expected = asdict(policy.rdma)
     expected.pop("host_targets")

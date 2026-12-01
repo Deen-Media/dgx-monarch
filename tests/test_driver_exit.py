@@ -207,6 +207,99 @@ def test_once_exit_began_only_the_reconcile_thread_is_quiet(monkeypatch):
     assert [r.getMessage() for r in capture.records][-1] == "a line from another thread at exit"
 
 
+def _logged_from_a_stop(on_loop: bool, logger_name: str, monkeypatch) -> list[str]:
+    """Inside quiet_at_exit, with the exit begun, log one ERROR the way a heal's stop does:
+    through run_blocking_off_loop, inline off a loop and on a scratch thread on one."""
+    import asyncio
+
+    from dgx_monarch import mesh_runtime
+    from dgx_monarch.log import get_logger
+
+    logger, capture = get_logger(logger_name), _Records()
+    logger.addHandler(capture)
+
+    def stop() -> None:
+        logger.error("proc stop on detach failed: %r", ValueError("client stopped"))
+
+    def render() -> None:
+        with driver_exit.quiet_at_exit():
+            _exit_begins(monkeypatch)
+            mesh_runtime.run_blocking_off_loop(stop, 5.0, "dgxm-shutdown")
+
+    async def node() -> None:
+        render()
+
+    try:
+        asyncio.run(node()) if on_loop else render()
+    finally:
+        logger.removeHandler(capture)
+    return [f"{r.threadName}: {r.getMessage()}" for r in capture.records]
+
+
+@pytest.mark.parametrize("logger_name", ["dgx_monarch.mesh", "dgx_monarch.mesh_runtime",
+                                         "dgx_monarch.worker_box", "dgx_monarch.cli.lifecycle"])
+@pytest.mark.parametrize("on_loop", [False, True], ids=["off_loop", "on_comfys_loop"])
+def test_a_renders_stop_at_exit_is_quiet_on_its_scratch_thread_and_every_pack_logger(
+        monkeypatch, on_loop, logger_name):
+    """On ComfyUI's event loop the heal's stop runs on a `dgxm-shutdown` scratch thread,
+    which the quiet mark of the render's thread did not reach: "proc stop on detach failed:
+    ValueError(... client stopped)" printed after the exit notice (HW-6, E9e1 on the pair).
+    The mark goes with the thread now, and every pack logger honours it."""
+    assert _logged_from_a_stop(on_loop, logger_name, monkeypatch) == []
+
+
+def test_before_the_exit_a_quiet_threads_stop_still_logs(monkeypatch):
+    import asyncio
+
+    from dgx_monarch import mesh_runtime
+    from dgx_monarch.log import get_logger
+
+    logger, capture = get_logger("dgx_monarch.mesh"), _Records()
+    logger.addHandler(capture)
+
+    async def node() -> None:
+        with driver_exit.quiet_at_exit():
+            mesh_runtime.run_blocking_off_loop(lambda: logger.error("a stop failed"), 5.0, "dgxm-shutdown")
+
+    try:
+        asyncio.run(node())
+    finally:
+        logger.removeHandler(capture)
+    assert [r.getMessage() for r in capture.records] == ["a stop failed"]
+
+
+@pytest.mark.parametrize("exiting", [True, False], ids=["exiting", "not_exiting"])
+def test_a_node_whose_call_the_exit_cut_holds_and_prints_nothing(monkeypatch, exiting):
+    """Ctrl+C during a render: Monarch's exit step ends the call in flight, and the
+    node raised the raw "Endpoint call dgxm_worker.sample() failed ..." error, which
+    ComfyUI printed with a traceback after the exit notice (HW-6, E9d on the pair).
+    The node holds as a node that starts at exit does; at the bound only, it raises
+    the exit's words, chained from the call's error. Not exiting, the error is raised as before."""
+    import time
+
+    from dgx_monarch.nodes.refusal_lead import lead_with_refusal
+
+    monkeypatch.setattr(driver_exit, "HOLD_AT_EXIT_S", 0.3)
+    cut = RuntimeError("Endpoint call dgxm_worker.sample() failed, The actor ... have failed")
+
+    @lead_with_refusal
+    def sample() -> None:
+        if exiting:
+            _exit_begins(monkeypatch)  # the notice comes while the render runs
+        raise cut
+
+    started = time.monotonic()
+    with pytest.raises(Exception) as raised:
+        sample()
+    if exiting:
+        assert time.monotonic() - started >= 0.3  # held, not raised at once
+        assert isinstance(raised.value, driver_exit.DriverExitingError)
+        assert str(raised.value).startswith(driver_exit.STOPPED_HERE)
+        assert raised.value.__cause__ is cut
+    else:
+        assert raised.value is cut and time.monotonic() - started < 0.3
+
+
 def test_the_exit_wrappers_sit_on_the_functions_the_eviction_and_the_reconcile_run():
     """A rename in mesh_helpers or mesh_teardown must not leave a path unwrapped."""
     from dgx_monarch import mesh_teardown

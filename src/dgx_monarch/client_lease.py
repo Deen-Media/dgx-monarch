@@ -85,6 +85,11 @@ def plant_driver_marker(environ: MutableMapping[str, str] | None = None) -> str:
     marker = proc_identity.driver_identity()
     if marker:
         target[DRIVER_ENV] = marker
+    else:
+        # A marker inherited from another driver names a process that may be
+        # dead, which would let the sweep read this live driver's actors as
+        # orphans. No marker reads as `held`.
+        target.pop(DRIVER_ENV, None)
     # Empty is fail-closed as `held`; an unusable pair could falsely identify
     # this live driver's fleet as abandoned.
     return marker
@@ -98,12 +103,14 @@ def outstanding_leases(handle: Any, *, abandoned: bool = True) -> int:
     total = 0
     names = ("sample_leases", "abandoned_sample_leases") if abandoned else ("sample_leases",)
     for name in names:
-        leases = getattr(handle, name, None)
-        values = getattr(leases, "values", None)
-        if values is None:
+        leases: Any = getattr(handle, name, None)
+        if leases is None or getattr(leases, "values", None) is None:
             continue
         try:
-            total += sum(int(count) for count in values())
+            # A private copy first: a render thread registers and retires leases
+            # under the handle lock, which this renewer does not take.
+            counts = list((dict(leases) if isinstance(leases, dict) else leases).values())
+            total += sum(int(count) for count in counts)
         except (TypeError, ValueError):
             continue
     return total

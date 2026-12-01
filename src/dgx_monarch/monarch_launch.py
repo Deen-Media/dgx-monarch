@@ -175,7 +175,14 @@ def prepare_driver(config: Any) -> Admission | None:
     from .mesh import install_fault_hook
     from .monarch_capabilities import assert_supported_runtime, note_loaded_version
     from .monarch_diagnostics import configure_policy, requested_refusal, start_refusal
-    from .monarch_policy import activate_native_policy, admit_native_targets, admitted, apply_policy
+    from .monarch_policy import (
+        activate_native_policy,
+        admit_native_targets,
+        admitted,
+        apply_policy,
+        environment_before,
+        forget_first_policy,
+    )
     from .monarch_policy_io import driver_host
 
     host, native = driver_host(config), config.rdma_latent_return
@@ -190,6 +197,7 @@ def prepare_driver(config: Any) -> Admission | None:
         note_loaded_version()
         raise
     previous = admitted()
+    before = environment_before(config.monarch, host) if previous is None else {}
     try:
         apply_policy(config.monarch, host, role="driver", native_enabled=native)
         _refuse_export(requested_refusal(configure_policy(diagnostics), diagnostics))
@@ -204,6 +212,8 @@ def prepare_driver(config: Any) -> Admission | None:
         # follow before the admission reads the version: keep what was loaded.
         note_loaded_version()
         restore_driver(previous)
+        if previous is None:  # a first admission Monarch's native runtime never read is undone
+            forget_first_policy(before)
         raise
     return previous
 

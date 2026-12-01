@@ -182,6 +182,27 @@ def test_a_stop_whose_processes_are_proven_gone_ends_there_and_keeps_its_late_re
     procs.finish.set()
 
 
+def test_a_stop_whose_processes_leave_after_the_fixed_slots_ends_at_the_next_probe(monkeypatch):
+    """Scaled: the live host's actors leave after the last fixed slot. The proof keeps
+    asking at its steady interval, so the stop ends at the next probe, not at its bound."""
+    monkeypatch.setattr(mesh_stop, "PROOF_AT_S", (0.05, 0.1))
+    monkeypatch.setattr(mesh_stop, "PROOF_EVERY_S", 0.1)
+    monkeypatch.setattr(mesh_stop, "PROOF_BUDGET_S", 0.01)
+    procs = _Procs()  # its Future never finishes on its own
+    started = time.monotonic()
+    asked: list[float] = []
+
+    def proof() -> bool:
+        asked.append(time.monotonic() - started)
+        return asked[-1] >= 0.5  # the processes leave half a second in
+
+    assert mesh_stop.stop_procs(procs, "dgx-monarch client detach", 3.0,
+                                proof=proof) is mesh_stop.PROVEN_GONE
+    assert time.monotonic() - started < 2.0  # well before the 8 s wait (3 s and the actor stop's 5 s)
+    assert len(asked) >= 5
+    procs.finish.set()
+
+
 def test_a_stop_with_no_proof_or_a_proof_that_never_says_gone_keeps_its_bound(monkeypatch):
     monkeypatch.setattr(mesh_stop, "PROOF_AT_S", (0.05, 0.1))
     monkeypatch.setattr(mesh_stop, "PROOF_BUDGET_S", 0.01)

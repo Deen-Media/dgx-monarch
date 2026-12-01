@@ -225,6 +225,44 @@ def test_a_broken_log_pipe_still_reaches_the_exit():
     assert exits == [actor_lifetime.REAP_EXIT_CODE]
 
 
+def test_a_log_stream_nobody_drains_still_reaches_the_exit():
+    """The marker was written before the exit, so a full pipe or a socket whose
+    reader stopped blocked the write and the actor kept its GPU memory past its
+    lease. The exit now waits for the write at most MARKER_WAIT_S."""
+    import fcntl
+    import os
+    import threading
+    import time
+
+    read_end, write_end = os.pipe()
+    flags = fcntl.fcntl(write_end, fcntl.F_GETFL)
+    fcntl.fcntl(write_end, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+    try:
+        while True:
+            os.write(write_end, b"x" * 4096)
+    except BlockingIOError:
+        pass
+    fcntl.fcntl(write_end, fcntl.F_SETFL, flags)  # blocking again, as an inherited stderr is
+    sink = os.fdopen(write_end, "w", buffering=1)
+    exits: list[int] = []
+    verdict = actor_lifetime.Verdict(actor_lifetime.LEASE_EXPIRY, "no client lease for 300s")
+    firing = threading.Thread(target=_lifetime().fire, args=(verdict,),
+                              kwargs={"sink": sink, "exit_hook": exits.append}, daemon=True)
+    firing.start()
+    firing.join(actor_lifetime.MARKER_WAIT_S + 1.5)
+    reached = list(exits)
+    os.set_blocking(read_end, False)  # drain so every blocked writer finishes and leaves nothing behind
+    deadline = time.monotonic() + 5.0
+    while (firing.is_alive() or any(t.name == "dgxm-reap-marker" and t.is_alive()
+                                    for t in threading.enumerate())) and time.monotonic() < deadline:
+        try:
+            os.read(read_end, 65536)
+        except BlockingIOError:
+            time.sleep(0.01)
+    os.close(read_end)
+    assert reached == [actor_lifetime.REAP_EXIT_CODE], "the exit waited on a stream nobody drains"
+
+
 def test_the_grace_ladder_keeps_the_armor_and_monarch_ahead_of_us():
     # The protective inequality is the grace minus one renewal interval: the
     # last renewal can land a full interval before a teardown token is minted.

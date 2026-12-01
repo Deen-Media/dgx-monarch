@@ -29,6 +29,48 @@ from render_sessions_helpers import (
 )
 
 
+@pytest.mark.parametrize("name", ["DGXM_RENDER_SESSION_TIMEOUT", "DGXM_PIPELINE_ABORT_TIMEOUT"])
+def test_a_malformed_session_timeout_never_stops_the_pack_loading(name):
+    """Both timeouts were read with a bare float() at import, so `10s` stopped
+    ComfyUI loading every node of the pack. They are read at use now."""
+    import os
+    import subprocess
+    import sys
+
+    env = {**os.environ, name: "10s", "CUDA_VISIBLE_DEVICES": ""}
+    result = subprocess.run(
+        [sys.executable, "-c", "import dgx_monarch.mesh_session, dgx_monarch.nodes.pipeline"],
+        env=env, capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr[-2000:]
+
+
+@pytest.mark.parametrize("raw,expected", [("10s", 10.0), ("nan", 10.0), ("-3", 0.0), ("2.5", 2.5),
+                                          ("inf", threading.TIMEOUT_MAX)])
+def test_the_session_claim_timeout_is_read_at_use(monkeypatch, raw, expected):
+    monkeypatch.setenv("DGXM_RENDER_SESSION_TIMEOUT", raw)
+    assert RenderSession()._timeout_s == expected
+
+
+def test_an_infinite_session_timeout_waits_for_a_contended_claim():
+    """inf reached Condition.acquire as is, which raised OverflowError where a
+    contender should wait for the owner's lock."""
+    state = session_mod._HandleSessionState(threading.RLock())
+    holding, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with state.condition:
+            holding.set()
+            release.wait(5)
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    assert holding.wait(5)
+    threading.Timer(0.2, release.set).start()
+    session = RenderSession(timeout_s=float("inf"))
+    assert session_mod._claim_owner(state, object(), session._timeout_s) is True
+    holder.join(5)
+
+
 def test_real_handle_allows_one_logical_session_at_a_time():
     handle = _real_handle()
     owner = RenderSession(timeout_s=0)

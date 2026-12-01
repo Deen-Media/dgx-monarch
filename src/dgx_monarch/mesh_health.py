@@ -92,6 +92,14 @@ class MeshHealth:
         return bool(self.poison)
 
     @property
+    def heals_on_next_render(self) -> bool:
+        """Whether the next render clears this by itself: a stop that timed out after a
+        Worker's death, which that render's door releases on the liveness proof
+        (mesh_liveness.try_release) and replaces; an abandoned sample does not hold it."""
+        return (not self.poison and not self.pending and self.verdict == "blocked"
+                and self.block_cause == mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH)
+
+    @property
     def dirty(self) -> bool:
         if self.poison:
             return True
@@ -205,6 +213,10 @@ class MeshHealth:
                     "is unconfirmed or its state cannot be read, it refuses with a typed error that "
                     "says to restart ComfyUI. "
                     "The sidebar Reset attached mesh cannot reach a fleet the cache never held")
+        if self.heals_on_next_render:
+            return ("nothing to do: the next render checks every host and, once the old "
+                    "Worker processes are gone, replaces this fleet by itself; if a host "
+                    "still holds them, that render names it")
         if self.verdict in _UNUSABLE_VERDICTS and not self.busy_phase:
             base = ("reset the attached mesh; restart ComfyUI if that stop cannot "
                     "be confirmed")
@@ -231,6 +243,8 @@ class MeshHealth:
             "poisoned": self.poisoned,
             "reason": self.reason,
             "remedy": self.remedy,
+            # dgxm status and doctor read this: the next render clears the state itself.
+            "heals_on_next_render": self.dirty and self.heals_on_next_render,
         }
 
 

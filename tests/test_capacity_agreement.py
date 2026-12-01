@@ -1235,3 +1235,30 @@ def test_the_batch_answer_lands_above_the_footprint_card(loader_rig, monkeypatch
             _mesh(loader_rig.handle, preset="dp2"), "flux2.safetensors",
             unique_id=_DP2_LOADER, prompt=_dp2_graph(1))
     assert loader_rig.events == []
+
+
+def _reply_rows(*slots: str) -> list[dict]:
+    return [RankPrice(verdict="fits", rung="stock_fits", reason="fits", slot=slot).to_row()
+            for slot in slots]
+
+
+@pytest.mark.parametrize(("reply", "silent"), [
+    ({"world": 7, "quotes": _reply_rows("cond")}, "answered for a fleet of 7 ranks"),
+    ({"world": 2, "quotes": _reply_rows("cond", "cond")}, "returned a quote row twice for one slot"),
+    ({"world": 2, "quotes": _reply_rows("uncond")},
+     "returned a quote row for a slot this request did not ask for"),
+])
+def test_a_reply_that_cannot_be_this_ranks_inventory_reads_as_silent(reply, silent):
+    """A doubled slot, a slot nobody asked for or another world was accepted as a
+    full answer; a Worker on this build never sends one, so it is a fault, not a price."""
+    answer = capacity_agreement._answer_from(0, {"host": "box0", "rank": 0, **reply}, 0.1,
+                                             slots=frozenset({"cond"}), world=2)
+    assert answer.silent == silent and answer.quotes == ()
+
+
+@pytest.mark.parametrize("slots", [("cond",), ("uncond",), ("cond", "uncond")])
+def test_a_dm_cfg2_rank_that_prices_only_its_own_slot_still_answers(slots):
+    answer = capacity_agreement._answer_from(
+        1, {"host": "box1", "rank": 1, "world": 2, "setup": True, "quotes": _reply_rows(*slots)},
+        0.1, slots=frozenset({"cond", "uncond"}), world=2)
+    assert answer.silent == "" and [quote.slot for quote in answer.quotes] == list(slots)

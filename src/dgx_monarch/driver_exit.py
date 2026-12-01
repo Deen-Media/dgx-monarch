@@ -19,15 +19,21 @@ failure that the exit itself caused. The stop is not changed. A render's own
 thread is quiet the same way while it runs a stop of its own inside
 ``quiet_at_exit`` (the restart heal and the pinned retire in restart_reattach):
 the loggers that path writes through (``QUIET_LOGGERS``) drop its records once
-the flag is set. So no daemon thread of the driver's writes to stderr while the
-interpreter shuts down.
+the flag is set, and so does every other pack logger (``log.get_logger`` reads
+``quiet_thread``); a helper thread such a thread starts carries its mark
+(``carrying_quiet``: the scratch thread a stop runs on from ComfyUI's event
+loop, the stop's proof threads). So no daemon thread of the driver's writes to
+stderr while the interpreter shuts down.
 
 Nothing new starts on the Workers once the flag is set. A render, load or node
 that starts then (ComfyUI's prompt worker takes every queued prompt until the
 interpreter stops it) waits at its node's wrapper (``nodes.refusal_lead``) or at
 the top of ``mesh.get_mesh`` and ``mesh.ensure_live`` (``hold_at_entry``) until
 the process ends; only the first
-to reach ``HOLD_AT_EXIT_S`` raises. Past the entry, each new send (a price, a setup,
+to reach ``HOLD_AT_EXIT_S`` raises. A node already running whose work fails once the
+exit has begun (the render whose call Monarch's exit step cut) holds the same way at
+its node's wrapper (``hold_after_failure``), so ComfyUI prints no error and no
+traceback after the notice. Past the entry, each new send (a price, a setup,
 a policy update, a dispatch, an all-rank call, an RDMA read, a reset, the stop
 ``mesh.get_mesh`` sends for a config change, the restart detour's stop of the
 stale fleet) raises ``DriverExitingError`` (``refuse_new_call``), and the
@@ -83,16 +89,45 @@ _QUIET_THREADS: set[int] = set()
 QUIET_LOGGERS = ("dgx_monarch.mesh", "dgx_monarch.mesh_liveness", "dgx_monarch.restart_reattach")
 
 
+def quiet_thread(record: Any) -> bool:
+    """Whether the record comes from the reconcile's thread or a thread inside ``quiet_at_exit``.
+
+    ``log.get_logger``'s filter reads this on every pack logger once the exit
+    has begun, so a quiet thread writes through none of them, whichever module
+    its stop reaches (the attach trace's ``mesh_runtime``, ``worker_box``).
+    """
+    return record.threadName == RECONCILE_THREAD or record.thread in _QUIET_THREADS
+
+
 def _quiet_reconcile(record: Any) -> bool:
     """The filter: once exit has begun, the reconcile's thread, and a thread
     inside ``quiet_at_exit``, log nothing."""
     if not _EXITING.is_set():
         return True
-    return not (record.threadName == RECONCILE_THREAD or record.thread in _QUIET_THREADS)
+    return not quiet_thread(record)
 
 
 for _name in QUIET_LOGGERS:
     get_logger(_name).addFilter(_quiet_reconcile)
+
+
+def carrying_quiet(fn: Callable[[], _T]) -> Callable[[], _T]:
+    """``fn`` for a helper thread the calling thread starts: quiet at exit when the caller is.
+
+    On ComfyUI's event loop a stop runs on a scratch thread
+    (``mesh_runtime.run_blocking_off_loop``), and the stop's own waits and
+    proofs run on threads of their own (``mesh_stop``); those threads carry
+    the mark of the thread that started them, so a render's heal, or the
+    reconcile, stays quiet through them.
+    """
+    if threading.get_ident() not in _QUIET_THREADS and threading.current_thread().name != RECONCILE_THREAD:
+        return fn
+
+    def run() -> _T:
+        with quiet_at_exit():
+            return fn()
+
+    return run
 
 
 @contextmanager
@@ -227,15 +262,38 @@ def hold_at_entry(handle: Any = None) -> None:
     owned = getattr(lock, "_is_owned", None)
     if callable(owned) and owned():
         raise DriverExitingError(NOT_STARTED)
+    _hold(NOT_STARTED, None)
+
+
+STOPPED_HERE = (f"{REFUSAL_OPENING} this render, load or node stops here: Monarch's exit step "
+                "stopped the Worker actors under it")
+
+
+def hold_after_failure(cause: BaseException) -> None:
+    """Hold a node whose work failed once the exit had begun, as an entry at exit holds.
+
+    The outermost node wrapper (``nodes.refusal_lead``) calls this for any error
+    its node raised after the notice: the call Monarch's exit step cut, or a
+    refusal the exit raised. ComfyUI would print it, with a traceback, after the
+    notice that already says what happened; held, it prints nothing and the
+    process ends. Only at ``HOLD_AT_EXIT_S`` does it raise the exit's words, from
+    ``cause``. Returns at once, doing nothing, while the driver is not exiting.
+    """
+    if _EXITING.is_set():
+        _hold(STOPPED_HERE, cause)
+
+
+def _hold(text: str, cause: BaseException | None) -> None:
+    """Wait for the process to end; the first to reach the bound raises ``text``, later ones only wait."""
     if not _REFUSED_AT_BOUND.is_set():
         _PROCESS_ENDS.wait(HOLD_AT_EXIT_S)
         with _LOCK:
             first = not _REFUSED_AT_BOUND.is_set()
             _REFUSED_AT_BOUND.set()
         if first:
-            raise DriverExitingError(f"{NOT_STARTED} (it waited {HOLD_AT_EXIT_S:.0f} s for the process to end)")
+            raise DriverExitingError(f"{text} (it waited {HOLD_AT_EXIT_S:.0f} s for the process to end)") from cause
     _PROCESS_ENDS.wait(HOLD_AFTER_REFUSAL_S)  # no bound outside tests: no second refusal
-    raise DriverExitingError(NOT_STARTED)
+    raise DriverExitingError(text) from cause
 
 
 def skipped_at_exit(fn: _F) -> _F:

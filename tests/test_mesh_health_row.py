@@ -126,6 +126,34 @@ def test_a_blocked_replacement_is_dirty_and_asks_for_a_restart():
     assert "restart ComfyUI" in health.remedy
 
 
+@pytest.mark.parametrize("abandoned", [{}, {3: 1}], ids=["no_lease", "abandoned_lease"])
+def test_a_stop_that_timed_out_after_a_death_says_the_next_render_replaces_it(abandoned):
+    """After a mid-render loss doctor printed FAIL "Every attach fails until this
+    clears" and status exited 1, while the next render released the latch on the
+    liveness proof and attached at once (D1-N3 on the pair, 5 of 5). The rows say
+    what the driver does next, doctor warns and status exits 0 for it."""
+    from dgx_monarch import mesh_teardown
+
+    handle = _handle(replacement_blocked="proc stop timed out", abandoned_sample_leases=abandoned)
+    handle._block_cause = mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
+    block = mesh_health.health_of([handle]).as_dict()
+    assert block["state"] == "dirty" and block["heals_on_next_render"] is True
+    assert "replaces this fleet by itself" in block["remedy"] and "Reset" not in block["remedy"]
+    kind, detail = mesh_health_row.doctor_verdict(block)
+    assert kind == "warn" and "Every attach fails" not in detail
+    assert "the next render checks every host" in mesh_health_row.status_line(block)
+
+
+@pytest.mark.parametrize("cause", ["stop_timeout_deliberate", "stop_reported_failure", None])
+def test_every_other_blocked_stop_still_fails_doctor(cause):
+    handle = _handle(replacement_blocked="proc stop failed")
+    if cause is not None:
+        handle._block_cause = cause
+    block = mesh_health.health_of([handle]).as_dict()
+    assert block["heals_on_next_render"] is False
+    assert mesh_health_row.doctor_verdict(block)[0] == "fail"
+
+
 def test_a_lost_teardown_outcome_is_dirty():
     for handle in (_handle(setup_cleanup_state=_lost()), _handle(defunct=True)):
         health = mesh_health.health_of([handle])

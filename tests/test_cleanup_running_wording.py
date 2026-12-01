@@ -96,9 +96,10 @@ def test_a_stall_evictions_cleanup_waits_on_the_gpu_lock_and_ends_inside_the_fig
 
     The render's collect stalls on a step that holds the Worker's GPU lock, so
     the eviction's reconcile finds the Worker alive and its group teardown
-    waits its whole phase on that lock before the actor and proc stops. Each
-    render queued meanwhile gets the sentence, and the cleanup ends inside its
-    figure. Neither the stall's text nor the one the stop leaves on the held
+    waits its whole phase on that lock before the actor and proc stops. A
+    render queued meanwhile waits for the cleanup, which ends inside its
+    figure, and then attaches a fresh fleet: it was refused with the sentence
+    until the stop ended. Neither the stall's text nor the one the stop leaves on the held
     call reads as a lost Worker, so the WARNING with its shorter figure is not
     logged.
     """
@@ -109,9 +110,9 @@ def test_a_stall_evictions_cleanup_waits_on_the_gpu_lock_and_ends_inside_the_fig
     result = records[-1]
     assert result["stall"].startswith("SampleStallError: render stalled:"), detail
     assert result["stall_words"] is None and result["stall_loss"] is False, detail
-    assert result["reconcile_started"] and result["refusals"], detail
-    for refusal in result["refusals"]:
-        _says_only_wait(refusal)
+    assert result["reconcile_started"], detail
+    assert [(entry["words"], entry["during_cleanup"]) for entry in result["queued"]] == [
+        ("fresh", False)], detail
     assert result["group_wait_s"] >= mesh_stop.RECONCILE_GROUP_S - 1.0, detail  # it waited on the lock
     assert result["figure_s"] == reconcile_running.reconcile_stop_limit_s() == FULL_STOP_S
     assert result["cleanup_s"] <= result["figure_s"], detail
@@ -135,23 +136,45 @@ def _recycled(handle, lock_timeout_s: float = 10.0):
     return outcome, capture.records
 
 
-def test_a_render_queued_while_the_cleanup_runs_is_told_to_try_again(reconcile):
+def _ends_after(seconds: float) -> threading.Thread:
+    """A reconcile thread that ends on its own, as one whose stop ends does."""
+    thread = threading.Thread(target=time.sleep, args=(seconds,), name="dgxm-reconcile-stop", daemon=True)
+    thread.start()
+    return thread
+
+
+def test_a_caller_that_does_not_wait_is_told_to_try_again(reconcile):
+    """A status poll or the panel reads the sentence; it never waits for the stop."""
     handle = _defunct_handle(reconcile)
-    with pytest.raises(mesh.MeshAttachError) as caught:
+    with reconcile_running.caller_does_not_wait(), pytest.raises(mesh.MeshAttachError) as caught:
         mesh.ensure_live(handle)
     _says_only_wait(str(caught.value))
 
 
-def test_get_mesh_on_an_unresolved_predecessor_while_its_cleanup_runs(isolated_mesh_runtime, monkeypatch,  # noqa: F811
-                                                                     reconcile):
+def test_a_render_queued_while_the_cleanup_runs_waits_for_it_then_reads_its_outcome():
+    """It was refused with the sentence until the stop ended (decision reversed in 1.5.0:
+    a render waits for the cleanup, cleanup_wait). Here the stop ends with no outcome,
+    so after the wait the render reads that outcome's words, not the sentence."""
+    handle = _defunct_handle(_ends_after(0.5))
+    started = time.monotonic()
+    with pytest.raises(mesh.MeshAttachError) as caught:
+        mesh.ensure_live(handle)
+    assert time.monotonic() - started >= 0.4
+    assert RUNNING not in str(caught.value)
+
+
+def test_get_mesh_on_an_unresolved_predecessor_waits_while_its_cleanup_runs(isolated_mesh_runtime,  # noqa: F811
+                                                                          monkeypatch):
     monkeypatch.setattr(mesh, "spawn_worker_fleet", _spawn_returning(_ProcMesh()))
     monkeypatch.setattr(mesh.mesh_helpers, "start_client_lease", lambda: True)
     first = mesh.get_mesh(mode="local", gpus_per_host=1)
     first.defunct = True
-    _running(first, reconcile)
+    _running(first, _ends_after(0.5))
+    started = time.monotonic()
     with pytest.raises(mesh.MeshAttachError) as caught:
         mesh.get_mesh(mode="local", gpus_per_host=1)
-    _says_only_wait(str(caught.value))
+    assert time.monotonic() - started >= 0.4
+    assert RUNNING not in str(caught.value)
 
 
 def test_a_reset_while_the_cleanup_holds_the_lock_waits_and_logs_no_error(reconcile):

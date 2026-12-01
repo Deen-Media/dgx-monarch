@@ -104,6 +104,48 @@ def test_detailed_recycle_reports_active_lease_without_stopping_procs(monkeypatc
     assert handle.defunct is False
 
 
+def test_a_reset_sent_while_an_interrupt_lands_waits_for_it(monkeypatch):
+    """A Reset 3 ms after an interrupt was refused at once on the pair, though the
+    interrupt landed 5 to 6 s later and a Reset then recycled (HW-10, leg T6). It
+    waits for the interrupt, holding no lock, and then resets."""
+    import threading
+    import time
+    import types
+
+    from dgx_monarch import cancel_landing, mesh_rpc
+    from dgx_monarch import mesh as mesh_mod
+
+    class _Stop:
+        def get(self, timeout=None):
+            return None
+
+    handle = _idle_handle(mesh_mod, stop=lambda reason: _Stop())
+    handle.workers = types.SimpleNamespace(
+        cancel_sample=types.SimpleNamespace(broadcast=lambda render_id: None))
+    handle.sample_leases = {7: 1}
+    monkeypatch.setattr(mesh_mod, "_MESHES", {("k",): handle})
+    mesh_rpc.cancel_sample(handle, "render-1", 10.0, False, mesh_rpc.log)  # the user's interrupt
+    threading.Timer(0.4, lambda: handle.sample_leases.clear()).start()  # the interrupt lands
+
+    started = time.monotonic()
+    outcome = handle._recycle_detailed_impl()
+
+    assert time.monotonic() - started >= 0.3
+    assert outcome.status is mesh_mod.RecycleStatus.RECYCLED and handle.defunct is True
+    # Not landed within its window: the refusal says the interrupt is on its way.
+    stuck = _idle_handle(mesh_mod, stop=lambda reason: _Stop())
+    stuck.sample_leases = {8: 1}
+    monkeypatch.setattr(cancel_landing, "LANDING_S", 0.3)
+    cancel_landing.note_sent(stuck)
+    outcome = stuck._recycle_detailed_impl()
+    assert outcome.status is mesh_mod.RecycleStatus.ACTIVE_WORK
+    assert "the interrupt this driver sent 0 s ago has not landed yet" in outcome.detail
+    # With no interrupt sent, the refusal keeps its words.
+    quiet = _idle_handle(mesh_mod, stop=lambda reason: _Stop())
+    quiet.sample_leases = {9: 1}
+    assert "sample/result ownership" in quiet._recycle_detailed_impl().detail
+
+
 def test_detailed_recycle_reports_rooted_rdma_job_as_active_work(monkeypatch):
     from dgx_monarch import mesh as mesh_mod
     from dgx_monarch import rdma_read_job

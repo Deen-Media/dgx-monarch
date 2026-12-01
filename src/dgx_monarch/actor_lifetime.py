@@ -41,6 +41,8 @@ MIN_LEASE_S = REAP_GRACE_S
 MAX_LEASE_S = 3600.0
 REAP_EXIT_CODE = 66
 REAP_MARKER = "dgxm-reap:"
+# How long the exit waits for its marker line to be written before it leaves anyway.
+MARKER_WAIT_S = 1.0
 LEASE_EXPIRY = "lease-expiry"
 PARENT_LOSS = "parent-loss"
 
@@ -181,20 +183,35 @@ class ActorLifetime:
         sink: Any | None = None,
         exit_hook: Callable[[int], None] | None = None,
     ) -> bool:
-        """Announce and exit once without raising."""
+        """Announce and exit once without raising.
+
+        The marker is written from a throwaway thread that the exit waits for at
+        most ``MARKER_WAIT_S``: a stream nobody drains (a full pipe or a socket
+        whose reader stopped) blocks the write, and the exit must still come,
+        since it is what frees the process's GPU memory.
+        """
         with self._lock:
             if self._fired:
                 return False
             self._fired = True
         stream = sys.stderr if sink is None else sink
         leave = os._exit if exit_hook is None else exit_hook
-        try:
-            stream.write(
-                f"{REAP_MARKER} actor pid={self._getpid()} exiting, "
+        line = (f"{REAP_MARKER} actor pid={self._getpid()} exiting, "
                 f"{verdict.trigger}, {verdict.detail}\n")
-            stream.flush()
+
+        def write() -> None:
+            try:
+                stream.write(line)
+                stream.flush()
+            except BaseException:
+                # The inherited stream may belong to the dead parent.
+                pass
+
+        try:
+            writer = threading.Thread(target=write, name="dgxm-reap-marker", daemon=True)
+            writer.start()
+            writer.join(MARKER_WAIT_S)
         except BaseException:
-            # The inherited stream may belong to the dead parent.
             pass
         finally:
             # Bypass a possibly wedged runtime and CUDA/atexit teardown.

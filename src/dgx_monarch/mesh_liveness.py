@@ -370,6 +370,14 @@ def fleet_gone(handle: Any, *, runner: Callable[..., Any] | None = None,
     return evidence.answer == GONE
 
 
+def release_after_cleanup(handle: Any) -> bool:
+    """``try_release`` once a running cleanup of this fleet has ended (cleanup_wait); a render's door."""
+    from . import cleanup_wait
+
+    cleanup_wait.join_running(handle)
+    return try_release(handle)
+
+
 def try_release(handle: Any, *, runner: Callable[..., Any] | None = None,
                 scanner: Callable[[], Any] | None = None) -> bool:
     """Clear an eligible stop-timeout latch after proving all workers are gone.
