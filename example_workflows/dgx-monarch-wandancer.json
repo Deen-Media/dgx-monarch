@@ -13,7 +13,7 @@
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -79,11 +79,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    596
    ],
    "size": [
-    315,
-    80
+    502,
+    110
    ],
    "flags": {},
    "order": 1,
@@ -102,11 +102,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    607,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -145,7 +145,7 @@
    "id": 4,
    "type": "DGXMonarchModelSamplingSD3",
    "pos": [
-    760,
+    958,
     80
    ],
    "size": [
@@ -186,11 +186,11 @@
    "id": 5,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
-    270
+    607,
+    596
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -230,7 +230,7 @@
    "type": "CLIPLoader",
    "pos": [
     80,
-    460
+    940
    ],
    "size": [
     315,
@@ -265,12 +265,12 @@
    "id": 7,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    460
+    607,
+    940
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 6,
@@ -303,12 +303,12 @@
    "id": 8,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    650
+    607,
+    1328
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 7,
@@ -341,12 +341,12 @@
    "id": 9,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    840
+    607,
+    1518
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 8,
@@ -381,7 +381,7 @@
    "type": "VAELoader",
    "pos": [
     80,
-    650
+    1328
    ],
    "size": [
     315,
@@ -416,7 +416,7 @@
    "type": "CLIPVisionLoader",
    "pos": [
     80,
-    840
+    1518
    ],
    "size": [
     315,
@@ -449,11 +449,11 @@
    "type": "LoadImage",
    "pos": [
     80,
-    1030
+    1708
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 11,
@@ -489,11 +489,11 @@
    "type": "LoadAudio",
    "pos": [
     80,
-    1220
+    2084
    ],
    "size": [
     315,
-    118
+    330
    ],
    "flags": {},
    "order": 12,
@@ -523,8 +523,8 @@
    "id": 14,
    "type": "CLIPVisionEncode",
    "pos": [
-    420,
-    1030
+    607,
+    1708
    ],
    "size": [
     315,
@@ -568,8 +568,8 @@
    "id": 15,
    "type": "WanDancerEncodeAudio",
    "pos": [
-    420,
-    1220
+    607,
+    2084
    ],
    "size": [
     315,
@@ -613,8 +613,8 @@
    "id": 16,
    "type": "WanDancerVideo",
    "pos": [
-    760,
-    460
+    958,
+    940
    ],
    "size": [
     315,
@@ -704,8 +704,8 @@
    "id": 17,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1100,
-    270
+    1298,
+    596
    ],
    "size": [
     315,
@@ -772,8 +772,8 @@
    "id": 18,
    "type": "LatentCutToBatch",
    "pos": [
-    1440,
-    270
+    1638,
+    596
    ],
    "size": [
     315,
@@ -811,8 +811,8 @@
    "id": 19,
    "type": "VAEDecode",
    "pos": [
-    1780,
-    270
+    1978,
+    596
    ],
    "size": [
     315,
@@ -852,8 +852,8 @@
    "id": 20,
    "type": "WanDancerPadKeyframesList",
    "pos": [
-    2120,
-    270
+    2318,
+    596
    ],
    "size": [
     315,
@@ -913,8 +913,8 @@
    "id": 21,
    "type": "WanDancerEncodeAudio",
    "pos": [
-    2120,
-    650
+    2318,
+    1328
    ],
    "size": [
     315,
@@ -958,8 +958,8 @@
    "id": 22,
    "type": "ImageFromBatch",
    "pos": [
-    2120,
-    840
+    2318,
+    1518
    ],
    "size": [
     315,
@@ -997,8 +997,8 @@
    "id": 23,
    "type": "CLIPVisionEncode",
    "pos": [
-    2460,
-    840
+    2658,
+    1518
    ],
    "size": [
     315,
@@ -1040,8 +1040,8 @@
    "id": 24,
    "type": "WanDancerVideo",
    "pos": [
-    2460,
-    460
+    2658,
+    940
    ],
    "size": [
     315,
@@ -1131,8 +1131,8 @@
    "id": 25,
    "type": "DGXMonarchKSampler",
    "pos": [
-    2800,
-    270
+    2998,
+    596
    ],
    "size": [
     315,
@@ -1199,8 +1199,8 @@
    "id": 26,
    "type": "VAEDecode",
    "pos": [
-    3140,
-    270
+    3338,
+    596
    ],
    "size": [
     315,
@@ -1240,12 +1240,12 @@
    "id": 27,
    "type": "SaveImage",
    "pos": [
-    3480,
-    270
+    3678,
+    596
    ],
    "size": [
     315,
-    96
+    282
    ],
    "flags": {},
    "order": 26,

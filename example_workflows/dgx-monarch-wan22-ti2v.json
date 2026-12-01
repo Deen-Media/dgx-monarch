@@ -13,7 +13,7 @@
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    596
    ],
    "size": [
-    315,
-    80
+    402,
+    110
    ],
    "flags": {},
    "order": 1,
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    507,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -144,7 +144,7 @@
    "id": 4,
    "type": "DGXMonarchModelSamplingSD3",
    "pos": [
-    760,
+    858,
     80
    ],
    "size": [
@@ -186,7 +186,7 @@
    "type": "CLIPLoader",
    "pos": [
     80,
-    460
+    976
    ],
    "size": [
     315,
@@ -220,12 +220,12 @@
    "id": 6,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    460
+    507,
+    976
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 5,
@@ -258,12 +258,12 @@
    "id": 7,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    650
+    507,
+    1166
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 6,
@@ -297,7 +297,7 @@
    "type": "VAELoader",
    "pos": [
     80,
-    840
+    1400
    ],
    "size": [
     315,
@@ -329,8 +329,8 @@
    "id": 9,
    "type": "Wan22ImageToVideoLatent",
    "pos": [
-    760,
-    650
+    858,
+    1166
    ],
    "size": [
     315,
@@ -375,8 +375,8 @@
    "id": 10,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1100,
-    270
+    1198,
+    596
    ],
    "size": [
     315,
@@ -443,8 +443,8 @@
    "id": 11,
    "type": "VAEDecode",
    "pos": [
-    1440,
-    270
+    1538,
+    596
    ],
    "size": [
     315,
@@ -484,8 +484,8 @@
    "id": 12,
    "type": "CreateVideo",
    "pos": [
-    1780,
-    270
+    1878,
+    596
    ],
    "size": [
     315,
@@ -543,12 +543,12 @@
    "id": 13,
    "type": "SaveVideo",
    "pos": [
-    2120,
-    270
+    2218,
+    596
    ],
    "size": [
     315,
-    140
+    330
    ],
    "flags": {},
    "order": 12,

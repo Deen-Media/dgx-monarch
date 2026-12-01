@@ -13,7 +13,7 @@
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    596
    ],
    "size": [
-    315,
-    80
+    469,
+    110
    ],
    "flags": {},
    "order": 1,
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    574,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -145,7 +145,7 @@
    "type": "CLIPLoader",
    "pos": [
     80,
-    460
+    940
    ],
    "size": [
     315,
@@ -179,7 +179,7 @@
    "type": "VAELoader",
    "pos": [
     80,
-    650
+    1130
    ],
    "size": [
     315,
@@ -212,12 +212,12 @@
    "id": 6,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    460
+    574,
+    940
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 5,
@@ -251,8 +251,8 @@
    "id": 7,
    "type": "ConditioningZeroOut",
    "pos": [
-    420,
-    650
+    574,
+    1130
    ],
    "size": [
     315,
@@ -288,11 +288,11 @@
    "type": "LoadImage",
    "pos": [
     80,
-    840
+    1320
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 7,
@@ -326,8 +326,8 @@
    "id": 9,
    "type": "ImageScaleToTotalPixels",
    "pos": [
-    420,
-    840
+    574,
+    1320
    ],
    "size": [
     315,
@@ -366,8 +366,8 @@
    "id": 10,
    "type": "VAEEncode",
    "pos": [
-    760,
-    840
+    925,
+    1320
    ],
    "size": [
     315,
@@ -409,8 +409,8 @@
    "id": 11,
    "type": "ReferenceLatent",
    "pos": [
-    760,
-    460
+    925,
+    940
    ],
    "size": [
     315,
@@ -450,8 +450,8 @@
    "id": 12,
    "type": "ReferenceLatent",
    "pos": [
-    760,
-    650
+    925,
+    1130
    ],
    "size": [
     315,
@@ -491,8 +491,8 @@
    "id": 13,
    "type": "LatentMultiply",
    "pos": [
-    760,
-    1030
+    925,
+    1696
    ],
    "size": [
     315,
@@ -529,8 +529,8 @@
    "id": 14,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1100,
-    270
+    1265,
+    596
    ],
    "size": [
     315,
@@ -597,8 +597,8 @@
    "id": 15,
    "type": "VAEDecode",
    "pos": [
-    1440,
-    270
+    1605,
+    596
    ],
    "size": [
     315,
@@ -638,12 +638,12 @@
    "id": 16,
    "type": "SaveImage",
    "pos": [
-    1780,
-    270
+    1945,
+    596
    ],
    "size": [
     315,
-    96
+    282
    ],
    "flags": {},
    "order": 15,
@@ -675,11 +675,11 @@
    "type": "LoadImage",
    "pos": [
     80,
-    1220
+    1886
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 16,
@@ -713,8 +713,8 @@
    "id": 18,
    "type": "ImageScaleToTotalPixels",
    "pos": [
-    420,
-    1220
+    574,
+    1886
    ],
    "size": [
     315,
@@ -753,8 +753,8 @@
    "id": 19,
    "type": "VAEEncode",
    "pos": [
-    760,
-    1220
+    925,
+    1886
    ],
    "size": [
     315,
@@ -795,8 +795,8 @@
    "id": 20,
    "type": "ReferenceLatent",
    "pos": [
-    1100,
-    460
+    1265,
+    940
    ],
    "size": [
     315,
@@ -836,8 +836,8 @@
    "id": 21,
    "type": "ReferenceLatent",
    "pos": [
-    1100,
-    650
+    1265,
+    1130
    ],
    "size": [
     315,

@@ -871,6 +871,14 @@ sections after them list every change.
   placed the 10 files the input folder lacked, removed none, and left the 12
   files already there under demo names as they were
   ([VALIDATION](docs/VALIDATION.md#demo-inputs-first-start)).
+- Every shipped template now opens with no node drawn over another. The
+  generator put its rows a fixed 190 pixels apart, so the note that explains
+  each graph sat on the Init node, and the frontend, which grows a node to
+  fit its widgets and its title when a graph loads, drew more nodes over
+  their neighbours. Each node is now saved at no less than the size the
+  frontend draws it, with room for the picture a loader shows on opening and
+  a save node shows after a render, and each row and column of the graph
+  starts past the largest node before it.
 - Studio is a supported interface from this release, beside the CLI, the TUI
   and the ComfyUI panel. Its docs and the capability contract in Settings no
   longer call it a draft. The

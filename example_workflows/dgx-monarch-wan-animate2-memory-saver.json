@@ -13,7 +13,7 @@
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -79,11 +79,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    596
    ],
    "size": [
-    315,
-    80
+    519,
+    110
    ],
    "flags": {},
    "order": 1,
@@ -102,11 +102,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    624,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -145,7 +145,7 @@
    "id": 4,
    "type": "DGXMonarchLoraLoader",
    "pos": [
-    760,
+    975,
     80
    ],
    "size": [
@@ -188,7 +188,7 @@
    "id": 5,
    "type": "DGXMonarchModelSamplingSD3",
    "pos": [
-    1100,
+    1315,
     80
    ],
    "size": [
@@ -230,7 +230,7 @@
    "type": "CLIPLoader",
    "pos": [
     80,
-    460
+    786
    ],
    "size": [
     315,
@@ -265,12 +265,12 @@
    "id": 7,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    460
+    624,
+    786
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 6,
@@ -303,12 +303,12 @@
    "id": 8,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    650
+    624,
+    1166
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 7,
@@ -341,12 +341,12 @@
    "id": 9,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    840
+    624,
+    1840
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 8,
@@ -380,7 +380,7 @@
    "type": "VAELoader",
    "pos": [
     80,
-    1030
+    2030
    ],
    "size": [
     315,
@@ -413,7 +413,7 @@
    "type": "CLIPVisionLoader",
    "pos": [
     80,
-    1220
+    2220
    ],
    "size": [
     315,
@@ -446,11 +446,11 @@
    "type": "LoadImage",
    "pos": [
     80,
-    1410
+    2410
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 11,
@@ -486,11 +486,11 @@
    "type": "LoadVideo",
    "pos": [
     80,
-    1600
+    2786
    ],
    "size": [
     315,
-    96
+    306
    ],
    "flags": {},
    "order": 12,
@@ -518,8 +518,8 @@
    "id": 14,
    "type": "GetVideoComponents",
    "pos": [
-    420,
-    1600
+    624,
+    2786
    ],
    "size": [
     315,
@@ -582,8 +582,8 @@
    "id": 15,
    "type": "ImageScale",
    "pos": [
-    420,
-    1790
+    624,
+    3142
    ],
    "size": [
     315,
@@ -625,8 +625,8 @@
    "id": 16,
    "type": "GetImageSize",
    "pos": [
-    760,
-    1790
+    975,
+    3142
    ],
    "size": [
     315,
@@ -675,8 +675,8 @@
    "id": 17,
    "type": "CLIPVisionEncode",
    "pos": [
-    420,
-    1220
+    624,
+    2220
    ],
    "size": [
     315,
@@ -718,8 +718,8 @@
    "id": 18,
    "type": "ImageFromBatch",
    "pos": [
-    760,
-    1600
+    975,
+    2786
    ],
    "size": [
     315,
@@ -757,8 +757,8 @@
    "id": 19,
    "type": "CLIPVisionEncode",
    "pos": [
-    760,
-    1220
+    975,
+    2220
    ],
    "size": [
     315,
@@ -800,11 +800,11 @@
    "id": 20,
    "type": "WanAnimate2ToVideo",
    "pos": [
-    1100,
-    650
+    1315,
+    1166
    ],
    "size": [
-    315,
+    341,
     624
    ],
    "flags": {},
@@ -937,8 +937,8 @@
    "id": 21,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1440,
-    460
+    1681,
+    786
    ],
    "size": [
     315,
@@ -1005,8 +1005,8 @@
    "id": 22,
    "type": "TrimVideoLatent",
    "pos": [
-    1780,
-    460
+    2021,
+    786
    ],
    "size": [
     315,
@@ -1048,8 +1048,8 @@
    "id": 23,
    "type": "DGXMonarchClearVRAM",
    "pos": [
-    2120,
-    460
+    2361,
+    786
    ],
    "size": [
     315,
@@ -1102,8 +1102,8 @@
    "id": 24,
    "type": "VAEDecode",
    "pos": [
-    2460,
-    460
+    2701,
+    786
    ],
    "size": [
     315,
@@ -1143,8 +1143,8 @@
    "id": 25,
    "type": "CreateVideo",
    "pos": [
-    2800,
-    460
+    3041,
+    786
    ],
    "size": [
     315,
@@ -1202,12 +1202,12 @@
    "id": 26,
    "type": "SaveVideo",
    "pos": [
-    3140,
-    460
+    3381,
+    786
    ],
    "size": [
     315,
-    140
+    330
    ],
    "flags": {},
    "order": 25,

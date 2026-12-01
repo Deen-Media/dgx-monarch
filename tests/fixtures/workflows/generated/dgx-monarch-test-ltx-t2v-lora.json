@@ -13,7 +13,7 @@
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    596
    ],
    "size": [
-    315,
-    80
+    477,
+    110
    ],
    "flags": {},
    "order": 1,
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    582,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -145,7 +145,7 @@
    "type": "DualCLIPLoader",
    "pos": [
     80,
-    460
+    928
    ],
    "size": [
     315,
@@ -180,12 +180,12 @@
    "id": 5,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    460
+    582,
+    928
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 4,
@@ -218,12 +218,12 @@
    "id": 6,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    650
+    582,
+    1118
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 5,
@@ -256,8 +256,8 @@
    "id": 7,
    "type": "LTXVConditioning",
    "pos": [
-    760,
-    460
+    933,
+    928
    ],
    "size": [
     315,
@@ -307,8 +307,8 @@
    "id": 8,
    "type": "EmptyLTXVLatentVideo",
    "pos": [
-    760,
-    650
+    933,
+    1118
    ],
    "size": [
     315,
@@ -342,8 +342,8 @@
    "id": 9,
    "type": "ManualSigmas",
    "pos": [
-    760,
-    840
+    933,
+    1308
    ],
    "size": [
     315,
@@ -374,8 +374,8 @@
    "id": 10,
    "type": "KSamplerSelect",
    "pos": [
-    420,
-    840
+    582,
+    1308
    ],
    "size": [
     315,
@@ -406,8 +406,8 @@
    "id": 11,
    "type": "RandomNoise",
    "pos": [
-    420,
-    1030
+    582,
+    1498
    ],
    "size": [
     315,
@@ -439,7 +439,7 @@
    "id": 12,
    "type": "DGXMonarchCFGGuider",
    "pos": [
-    1100,
+    1273,
     80
    ],
    "size": [
@@ -490,8 +490,8 @@
    "id": 13,
    "type": "DGXMonarchSamplerCustom",
    "pos": [
-    1100,
-    270
+    1273,
+    596
    ],
    "size": [
     315,
@@ -553,8 +553,8 @@
    "id": 14,
    "type": "VAELoader",
    "pos": [
-    1100,
-    650
+    1273,
+    1118
    ],
    "size": [
     315,
@@ -585,8 +585,8 @@
    "id": 15,
    "type": "VAEDecode",
    "pos": [
-    1440,
-    270
+    1613,
+    596
    ],
    "size": [
     315,
@@ -626,12 +626,12 @@
    "id": 16,
    "type": "SaveImage",
    "pos": [
-    1780,
-    270
+    1953,
+    596
    ],
    "size": [
     315,
-    96
+    282
    ],
    "flags": {},
    "order": 15,
@@ -662,8 +662,8 @@
    "id": 17,
    "type": "DGXMonarchLoraLoader",
    "pos": [
-    420,
-    1220
+    582,
+    1688
    ],
    "size": [
     315,

@@ -13,7 +13,7 @@
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    596
    ],
    "size": [
-    315,
-    80
+    326,
+    110
    ],
    "flags": {},
    "order": 1,
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    431,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -145,7 +145,7 @@
    "type": "DualCLIPLoader",
    "pos": [
     80,
-    460
+    940
    ],
    "size": [
     315,
@@ -179,12 +179,12 @@
    "id": 5,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    460
+    431,
+    940
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 4,
@@ -217,8 +217,8 @@
    "id": 6,
    "type": "FluxGuidance",
    "pos": [
-    760,
-    460
+    782,
+    940
    ],
    "size": [
     315,
@@ -256,8 +256,8 @@
    "id": 7,
    "type": "ConditioningZeroOut",
    "pos": [
-    760,
-    650
+    782,
+    1130
    ],
    "size": [
     315,
@@ -292,8 +292,8 @@
    "id": 8,
    "type": "EmptySD3LatentImage",
    "pos": [
-    420,
-    650
+    431,
+    1130
    ],
    "size": [
     315,
@@ -326,8 +326,8 @@
    "id": 9,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1100,
-    270
+    1122,
+    596
    ],
    "size": [
     315,
@@ -394,8 +394,8 @@
    "id": 10,
    "type": "VAELoader",
    "pos": [
-    1100,
-    650
+    1122,
+    1130
    ],
    "size": [
     315,
@@ -426,8 +426,8 @@
    "id": 11,
    "type": "VAEDecode",
    "pos": [
-    1440,
-    270
+    1462,
+    596
    ],
    "size": [
     315,
@@ -467,12 +467,12 @@
    "id": 12,
    "type": "SaveImage",
    "pos": [
-    1780,
-    270
+    1802,
+    596
    ],
    "size": [
     315,
-    96
+    282
    ],
    "flags": {},
    "order": 11,

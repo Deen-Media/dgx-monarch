@@ -13,7 +13,7 @@
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    596
    ],
    "size": [
-    315,
-    80
+    435,
+    110
    ],
    "flags": {},
    "order": 1,
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    540,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -144,7 +144,7 @@
    "id": 4,
    "type": "DGXMonarchLoraLoader",
    "pos": [
-    760,
+    891,
     80
    ],
    "size": [
@@ -187,7 +187,7 @@
    "id": 5,
    "type": "DGXMonarchModelSamplingSD3",
    "pos": [
-    1100,
+    1235,
     80
    ],
    "size": [
@@ -229,7 +229,7 @@
    "type": "CLIPLoader",
    "pos": [
     80,
-    460
+    940
    ],
    "size": [
     315,
@@ -263,12 +263,12 @@
    "id": 7,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    460
+    540,
+    940
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 6,
@@ -301,12 +301,12 @@
    "id": 8,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    650
+    540,
+    1130
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 7,
@@ -340,7 +340,7 @@
    "type": "VAELoader",
    "pos": [
     80,
-    1220
+    2428
    ],
    "size": [
     315,
@@ -373,11 +373,11 @@
    "type": "LoadVideo",
    "pos": [
     80,
-    840
+    1716
    ],
    "size": [
     315,
-    96
+    306
    ],
    "flags": {},
    "order": 9,
@@ -405,8 +405,8 @@
    "id": 11,
    "type": "GetVideoComponents",
    "pos": [
-    420,
-    840
+    540,
+    1716
    ],
    "size": [
     315,
@@ -466,11 +466,11 @@
    "type": "LoadVideo",
    "pos": [
     80,
-    1030
+    2072
    ],
    "size": [
     315,
-    96
+    306
    ],
    "flags": {},
    "order": 11,
@@ -498,8 +498,8 @@
    "id": 13,
    "type": "GetVideoComponents",
    "pos": [
-    420,
-    1030
+    540,
+    2072
    ],
    "size": [
     315,
@@ -559,11 +559,11 @@
    "type": "LoadImage",
    "pos": [
     80,
-    650
+    1130
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 13,
@@ -599,11 +599,11 @@
    "type": "LoadImage",
    "pos": [
     80,
-    1410
+    2618
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 14,
@@ -637,8 +637,8 @@
    "id": 16,
    "type": "CLIPVisionLoader",
    "pos": [
-    420,
-    1220
+    540,
+    2428
    ],
    "size": [
     315,
@@ -669,8 +669,8 @@
    "id": 17,
    "type": "CLIPVisionEncode",
    "pos": [
-    760,
-    1220
+    891,
+    2428
    ],
    "size": [
     315,
@@ -712,11 +712,11 @@
    "id": 18,
    "type": "WanSCAILToVideo",
    "pos": [
-    760,
-    650
+    891,
+    1130
    ],
    "size": [
-    315,
+    319,
     536
    ],
    "flags": {},
@@ -821,8 +821,8 @@
    "id": 19,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1440,
-    270
+    1575,
+    596
    ],
    "size": [
     315,
@@ -889,8 +889,8 @@
    "id": 20,
    "type": "VAEDecode",
    "pos": [
-    1780,
-    270
+    1915,
+    596
    ],
    "size": [
     315,
@@ -930,12 +930,12 @@
    "id": 21,
    "type": "SaveImage",
    "pos": [
-    2120,
-    270
+    2255,
+    596
    ],
    "size": [
     315,
-    96
+    282
    ],
    "flags": {},
    "order": 20,

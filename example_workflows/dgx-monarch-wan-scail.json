@@ -13,7 +13,7 @@
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    596
    ],
    "size": [
-    315,
-    80
+    469,
+    110
    ],
    "flags": {},
    "order": 1,
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    574,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -144,7 +144,7 @@
    "id": 4,
    "type": "DGXMonarchModelSamplingSD3",
    "pos": [
-    760,
+    925,
     80
    ],
    "size": [
@@ -186,7 +186,7 @@
    "type": "CLIPLoader",
    "pos": [
     80,
-    460
+    940
    ],
    "size": [
     315,
@@ -220,12 +220,12 @@
    "id": 6,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    460
+    574,
+    940
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 5,
@@ -258,12 +258,12 @@
    "id": 7,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    650
+    574,
+    1130
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 6,
@@ -297,11 +297,11 @@
    "type": "LoadImage",
    "pos": [
     80,
-    650
+    1130
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 7,
@@ -337,7 +337,7 @@
    "type": "CLIPVisionLoader",
    "pos": [
     80,
-    840
+    1716
    ],
    "size": [
     315,
@@ -368,8 +368,8 @@
    "id": 10,
    "type": "CLIPVisionEncode",
    "pos": [
-    420,
-    840
+    574,
+    1716
    ],
    "size": [
     315,
@@ -412,7 +412,7 @@
    "type": "VAELoader",
    "pos": [
     80,
-    1030
+    1906
    ],
    "size": [
     315,
@@ -444,11 +444,11 @@
    "id": 12,
    "type": "WanSCAILToVideo",
    "pos": [
-    760,
-    650
+    925,
+    1130
    ],
    "size": [
-    315,
+    319,
     536
    ],
    "flags": {},
@@ -553,8 +553,8 @@
    "id": 13,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1100,
-    270
+    1269,
+    596
    ],
    "size": [
     315,
@@ -621,8 +621,8 @@
    "id": 14,
    "type": "VAEDecode",
    "pos": [
-    1440,
-    270
+    1609,
+    596
    ],
    "size": [
     315,
@@ -662,12 +662,12 @@
    "id": 15,
    "type": "SaveImage",
    "pos": [
-    1780,
-    270
+    1949,
+    596
    ],
    "size": [
     315,
-    96
+    282
    ],
    "flags": {},
    "order": 14,

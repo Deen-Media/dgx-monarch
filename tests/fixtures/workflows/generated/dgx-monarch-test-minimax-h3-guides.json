@@ -13,7 +13,7 @@
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    596
    ],
    "size": [
-    315,
-    80
+    477,
+    110
    ],
    "flags": {},
    "order": 1,
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    582,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -145,7 +145,7 @@
    "type": "CLIPLoader",
    "pos": [
     80,
-    460
+    940
    ],
    "size": [
     315,
@@ -180,7 +180,7 @@
    "type": "VAELoader",
    "pos": [
     80,
-    650
+    1296
    ],
    "size": [
     315,
@@ -215,7 +215,7 @@
    "type": "VAELoader",
    "pos": [
     80,
-    840
+    1486
    ],
    "size": [
     315,
@@ -247,11 +247,11 @@
    "type": "LoadImage",
    "pos": [
     80,
-    1030
+    1742
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 6,
@@ -285,8 +285,8 @@
    "id": 8,
    "type": "MiniMaxH3ImageToVideo",
    "pos": [
-    420,
-    460
+    582,
+    940
    ],
    "size": [
     315,
@@ -347,8 +347,8 @@
    "id": 9,
    "type": "EmptyMiniMaxH3LatentAV",
    "pos": [
-    760,
-    650
+    933,
+    1296
    ],
    "size": [
     315,
@@ -383,8 +383,8 @@
    "id": 10,
    "type": "MiniMaxH3AddGuide",
    "pos": [
-    760,
-    840
+    933,
+    1486
    ],
    "size": [
     315,
@@ -446,12 +446,12 @@
    "id": 11,
    "type": "CLIPTextEncode",
    "pos": [
-    760,
-    460
+    933,
+    940
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 10,
@@ -484,8 +484,8 @@
    "id": 12,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1100,
-    270
+    1273,
+    596
    ],
    "size": [
     315,
@@ -553,8 +553,8 @@
    "id": 13,
    "type": "VAEDecode",
    "pos": [
-    1440,
-    270
+    1613,
+    596
    ],
    "size": [
     315,
@@ -594,8 +594,8 @@
    "id": 14,
    "type": "VAEDecodeAudio",
    "pos": [
-    1440,
-    460
+    1613,
+    940
    ],
    "size": [
     315,
@@ -635,12 +635,12 @@
    "id": 15,
    "type": "SaveImage",
    "pos": [
-    1780,
-    270
+    1953,
+    596
    ],
    "size": [
     315,
-    96
+    282
    ],
    "flags": {},
    "order": 14,
@@ -671,12 +671,12 @@
    "id": 16,
    "type": "SaveAudioAdvanced",
    "pos": [
-    1780,
-    460
+    1953,
+    940
    ],
    "size": [
     315,
-    118
+    306
    ],
    "flags": {},
    "order": 15,
@@ -709,11 +709,11 @@
    "type": "LoadImage",
    "pos": [
     80,
-    1220
+    2118
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 16,
@@ -747,8 +747,8 @@
    "id": 18,
    "type": "MiniMaxH3AddGuide",
    "pos": [
-    760,
-    1030
+    933,
+    1742
    ],
    "size": [
     315,

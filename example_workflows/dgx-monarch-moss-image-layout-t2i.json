@@ -13,7 +13,7 @@
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    596
    ],
    "size": [
-    315,
-    80
+    418,
+    110
    ],
    "flags": {},
    "order": 1,
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    523,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -145,7 +145,7 @@
    "type": "CLIPLoader",
    "pos": [
     80,
-    460
+    940
    ],
    "size": [
     315,
@@ -180,7 +180,7 @@
    "type": "VAELoader",
    "pos": [
     80,
-    650
+    1130
    ],
    "size": [
     315,
@@ -212,11 +212,11 @@
    "type": "PrimitiveStringMultiline",
    "pos": [
     80,
-    840
+    1320
    ],
    "size": [
     315,
-    80
+    110
    ],
    "flags": {},
    "order": 5,
@@ -243,8 +243,8 @@
    "id": 7,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    460
+    523,
+    940
    ],
    "size": [
     315,
@@ -289,12 +289,12 @@
    "id": 8,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    650
+    523,
+    1130
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 7,
@@ -327,11 +327,11 @@
    "id": 9,
    "type": "DGXMonarchSkipLayerGuidance",
    "pos": [
-    760,
+    874,
     80
    ],
    "size": [
-    315,
+    318,
     162
    ],
    "flags": {},
@@ -374,8 +374,8 @@
    "id": 10,
    "type": "EmptyFlux2LatentImage",
    "pos": [
-    760,
-    650
+    874,
+    1130
    ],
    "size": [
     315,
@@ -408,8 +408,8 @@
    "id": 11,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1100,
-    270
+    1217,
+    596
    ],
    "size": [
     315,
@@ -476,8 +476,8 @@
    "id": 12,
    "type": "VAEDecode",
    "pos": [
-    1440,
-    270
+    1557,
+    596
    ],
    "size": [
     315,
@@ -517,12 +517,12 @@
    "id": 13,
    "type": "SaveImage",
    "pos": [
-    1780,
-    270
+    1897,
+    596
    ],
    "size": [
     315,
-    96
+    282
    ],
    "flags": {},
    "order": 12,

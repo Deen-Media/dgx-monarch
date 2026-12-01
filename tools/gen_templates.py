@@ -17,6 +17,7 @@ import argparse
 import contextlib
 import functools
 import json
+import math
 import os
 import sys
 import types
@@ -33,7 +34,7 @@ if _ADDED_SRC:
     sys.path.insert(0, _SRC)
 try:
     from dgx_monarch.demo_inputs import shipped as shipped_demo_inputs
-    from dgx_monarch.nodes import NODE_CLASS_MAPPINGS
+    from dgx_monarch.nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS
     from dgx_monarch.nodes.expander_prompt import TROUBLESHOOTING as EXPANDER_ENTRY
     from dgx_monarch.stock_widget_drift import NEWER as NAMED_STOCK
 finally:
@@ -695,6 +696,113 @@ def _workflow_id(title: str) -> str:
     return title.lower().replace(" ", "-").replace(":", "")
 
 
+# Node geometry. When the frontend loads a graph it grows every node to at
+# least the size LGraphNode.computeSize gives (comfyui_frontend_package 1.58.5,
+# loadGraphData), so a node saved smaller is drawn larger than saved and can
+# cover its neighbour. Each node is saved at no less than that size, and the
+# grid below places nodes by the size they are drawn at. computeSize: one slot
+# row of 20 for each input or output on the busier side, at least one; each
+# widget row 20 high, a multi-line text box at least 50, each followed by a gap
+# of 4; 8 under the last widget and 6 at the foot. The title bar, 30 high, sits
+# above a node's pos, outside its size. The width covers the title, 30 + 9.9 +
+# its text; the slot labels, 40 + 5 + the longest input and output label; and
+# a wired widget's label beside its value, 104 more. Text width uses the
+# frontend's own estimate, 0.6 of the font size a character (14 px titles, 12
+# px labels), which is wider than the Inter text it draws. A text box gets 72,
+# not the 50 this frontend computes: ComfyUI's own templates, saved by earlier
+# and later frontends, hold no CLIP Text Encode under 100 high and no three-box
+# Replace Text under 260, so a frontend that draws text boxes taller fits too.
+SLOT_HEIGHT = 20
+WIDGET_ROW = 20 + 4
+MULTILINE_ROW = 72 + 4
+TITLE_HEIGHT = 30
+TITLE_CHAR = 14 * 0.6
+LABEL_CHAR = 12 * 0.6
+WIDGET_VALUE_WIDTH = 42 + 2 * (15 + 6 + 10)
+# A node that shows a picture, a clip, a track or a text grows once it holds
+# one: a loader as soon as the graph opens, a save or preview node after a
+# render. The canvas image preview is at least 220 high, the other previews
+# less; each node below gets that much room.
+PREVIEW_ROW = 220 + 4
+PREVIEW_NODES = frozenset({"LoadImageMask", "SaveImage", "PreviewImage", "SaveWEBM", "SaveVideo",
+                           "SaveAudioAdvanced", "PreviewAny"})
+NODE_WIDTH = 315
+# The grid a spec's (col, row) names: a column 340 right of the one before and
+# a row 190 below, or more where the nodes before are wider or taller, keeping
+# 25 beside a node and 20 under it before the next title bar.
+COLUMN_PITCH, ROW_PITCH = 340, 190
+COLUMN_GAP, ROW_GAP = 25, 20
+# Stock text boxes the frontend draws multi-line (multiline in ComfyUI's input
+# spec; tests/test_template_layout.py holds this to the recorded schema).
+STOCK_MULTILINE = {
+    "CLIPTextEncode": {"text"},
+    "CLIPTextEncodeKandinsky5": {"clip_l", "qwen25_7b"},
+    "MiniMaxH3ImageConditioning": {"prompt"},
+    "MiniMaxH3ImageToVideo": {"prompt"},
+    "PH3ImageConditioning": {"prompt"},
+    "PrimitiveStringMultiline": {"value"},
+    "RegexExtract": {"string", "regex_pattern"},
+    "RegexReplace": {"string", "regex_pattern", "replace"},
+    "StringCompare": {"string_a", "string_b"},
+    "StringReplace": {"string", "find", "replace"},
+    "StringTrim": {"string"},
+    "TextEncodeMageFlowEdit": {"prompt", "negative_prompt"},
+    "TextEncodeQwenImage21": {"prompt", "negative_prompt"},
+    "TextGenerateV2": {"prompt"},
+}
+
+
+def _multiline(ntype: str, wname: str) -> bool:
+    if ntype == "Note":
+        return True
+    if ntype in STOCK:
+        return wname in STOCK_MULTILINE.get(ntype, ())
+    return bool(_widget_options(ntype, wname).get("multiline"))
+
+
+def _drawn_size(ntype: str, title: str, sockets: list, outputs: list,
+                names: list[str]) -> list[int]:
+    """[width, height] no smaller than the frontend draws this node at on load.
+
+    ``names`` are the node's widget rows, a Note's one text box included. The
+    height the generator saved before it sized nodes this way stays the floor,
+    so no node loses room this estimate leaves out.
+    """
+    slot_inputs = [name for name, _kind, widget in sockets if not widget]
+    rows = [MULTILINE_ROW if _multiline(ntype, name) else WIDGET_ROW for name in names]
+    height = SLOT_HEIGHT * max(len(slot_inputs), len(outputs), 1) + 6
+    if rows:
+        height += sum(rows) + 8
+    if "upload" in names or ntype in PREVIEW_NODES:
+        height += PREVIEW_ROW
+    saved = 30 + 22 * (len(sockets) + len(outputs) + len(names))
+    labels = [name.rpartition(".")[2] for name in names if name != CONTROL_WIDGET]
+    width = max(
+        NODE_WIDTH,
+        TITLE_HEIGHT * 1.33 + TITLE_CHAR * len(title),
+        40 + 5 + LABEL_CHAR * (max(map(len, slot_inputs), default=0)
+                               + max((len(name) for name, _kind in outputs), default=0)),
+        WIDGET_VALUE_WIDTH + LABEL_CHAR * max(map(len, labels), default=0),
+    )
+    return [math.ceil(width), max(80, saved, height)]
+
+
+def _grid(cells: list[tuple[int, int]], sizes: list[list[int]]) -> list[list[int]]:
+    """The pos of each node: its spec cell, moved right of the widest node of
+    every column before it and below the tallest node of every row above."""
+    widest: dict[int, int] = {}
+    tallest: dict[int, int] = {}
+    for (col, row), (width, height) in zip(cells, sizes, strict=True):
+        widest[col] = max(widest.get(col, 0), width)
+        tallest[row] = max(tallest.get(row, 0), height)
+    left, top = {0: 80}, {0: 80}
+    for col in range(1, max(widest) + 1):
+        left[col] = left[col - 1] + max(COLUMN_PITCH, widest.get(col - 1, 0) + COLUMN_GAP)
+    for row in range(1, max(tallest) + 1):
+        top[row] = top[row - 1] + max(ROW_PITCH, tallest.get(row - 1, 0) + TITLE_HEIGHT + ROW_GAP)
+    return [[left[col], top[row]] for col, row in cells]
+
+
 @_with_comfy_stubs
 def build(spec: dict) -> dict:
     """spec: {title, nodes: [{key, type, widgets:{name:value}, wire:{input: (key, out_idx)},
@@ -722,10 +830,14 @@ def build(spec: dict) -> dict:
             node_links.setdefault((key_to_id[src_key], out_idx), []).append(link_id)
             node_links[("in", nid, inp)] = link_id
 
+    cells = [tuple(n["pos"]) for n in spec["nodes"]]
+    shared = sorted({cell for cell in cells if cells.count(cell) > 1})
+    if shared:
+        raise ValueError(f"{spec['title']}: two nodes share grid cell(s) {shared}")
+    sizes = []
     for order, n in enumerate(spec["nodes"]):
         nid = key_to_id[n["key"]]
         ntype = n["type"]
-        col, row = n["pos"]
         widgets = n.get("widgets", {})
         names = [] if ntype == "Note" else _node_widget_names(ntype, widgets)
         if ntype == "Note":
@@ -757,21 +869,24 @@ def build(spec: dict) -> dict:
         outputs = [{"name": name, "type": kind, "slot_index": i,
                     "links": node_links.get((nid, i), [])}
                    for i, (name, kind) in enumerate(_outputs(ntype))]
+        if ntype == "Note":
+            title = "DGX Monarch | " + spec["title"].removeprefix("DGX Monarch ")
+        else:
+            # A node the reader must tell from its twins carries its own title.
+            title = n.get("title") or NODE_DISPLAY_NAME_MAPPINGS.get(ntype, ntype)
+        sizes.append(_drawn_size(ntype, title, sockets[n["key"]], _outputs(ntype),
+                                 ["text"] if ntype == "Note" else names))
         node_out = {
             "id": nid, "type": ntype,
-            "pos": [80 + col * 340, 80 + row * 190],
-            "size": [315, max(80, 30 + 22 * (len(inputs) + len(outputs) + len(wv)))],
+            "pos": None,  # placed below, once every node's size is known
+            "size": sizes[-1],
             "flags": {}, "order": order, "mode": 0,
             "inputs": inputs, "outputs": outputs,
             "properties": {"Node name for S&R": ntype},
             "widgets_values": wv,
         }
-        if ntype == "Note":
-            title = spec["title"].removeprefix("DGX Monarch ")
-            node_out["title"] = f"DGX Monarch | {title}"
-        elif "title" in n:
-            # A node the reader must tell from its twins carries its own title.
-            node_out["title"] = n["title"]
+        if ntype == "Note" or "title" in n:
+            node_out["title"] = title
         if ntype in NODE_CLASS_MAPPINGS or ntype in NAMED_STOCK:
             # This is the name-to-value map web/js/dgx_monarch_widgets.js saves,
             # so a widget added after release never sends a shipped template
@@ -780,6 +895,8 @@ def build(spec: dict) -> dict:
             # newer widgets restores the rest by name.
             node_out["dgxm_widgets"] = dict(zip(names, wv, strict=True))
         nodes_out.append(node_out)
+    for node_out, pos in zip(nodes_out, _grid(cells, sizes), strict=True):
+        node_out["pos"] = pos
     # A testing-only spec carries no layout, so its graph keeps an empty extra.
     extra = (_app_mode_extra(spec["app_mode"], spec["nodes"], key_to_id)
              if "app_mode" in spec else {})

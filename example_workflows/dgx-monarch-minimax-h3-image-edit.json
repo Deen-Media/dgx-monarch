@@ -13,7 +13,7 @@
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    596
    ],
    "size": [
-    315,
-    80
+    410,
+    110
    ],
    "flags": {},
    "order": 1,
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    515,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -145,7 +145,7 @@
    "type": "CLIPLoader",
    "pos": [
     80,
-    460
+    940
    ],
    "size": [
     315,
@@ -179,7 +179,7 @@
    "type": "CLIPLoader",
    "pos": [
     80,
-    650
+    1262
    ],
    "size": [
     315,
@@ -213,7 +213,7 @@
    "type": "VAELoader",
    "pos": [
     80,
-    840
+    1760
    ],
    "size": [
     315,
@@ -245,12 +245,12 @@
    "id": 7,
    "type": "PrimitiveStringMultiline",
    "pos": [
-    420,
-    460
+    515,
+    940
    ],
    "size": [
     315,
-    80
+    110
    ],
    "flags": {},
    "order": 6,
@@ -282,12 +282,12 @@
    "id": 8,
    "type": "PrimitiveStringMultiline",
    "pos": [
-    420,
-    650
+    515,
+    1262
    ],
    "size": [
     315,
-    80
+    110
    ],
    "flags": {},
    "order": 7,
@@ -315,12 +315,12 @@
    "id": 9,
    "type": "PrimitiveStringMultiline",
    "pos": [
-    420,
-    840
+    515,
+    1760
    ],
    "size": [
     315,
-    80
+    110
    ],
    "flags": {},
    "order": 8,
@@ -348,12 +348,12 @@
    "id": 10,
    "type": "StringReplace",
    "pos": [
-    760,
-    650
+    866,
+    1262
    ],
    "size": [
     315,
-    162
+    262
    ],
    "flags": {},
    "order": 9,
@@ -400,11 +400,11 @@
    "type": "LoadImage",
    "pos": [
     80,
-    1030
+    2044
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 10,
@@ -438,8 +438,8 @@
    "id": 12,
    "type": "ResizeImageMaskNode",
    "pos": [
-    420,
-    1030
+    515,
+    2044
    ],
    "size": [
     315,
@@ -478,8 +478,8 @@
    "id": 13,
    "type": "ResizeImageMaskNode",
    "pos": [
-    760,
-    1030
+    866,
+    2044
    ],
    "size": [
     315,
@@ -520,8 +520,8 @@
    "id": 14,
    "type": "GetImageSize",
    "pos": [
-    1100,
-    1030
+    1225,
+    2044
    ],
    "size": [
     315,
@@ -570,8 +570,8 @@
    "id": 15,
    "type": "TextGenerateV2",
    "pos": [
-    1100,
-    650
+    1225,
+    1262
    ],
    "size": [
     315,
@@ -644,12 +644,12 @@
    "id": 16,
    "type": "RegexExtract",
    "pos": [
-    1440,
-    650
+    1702,
+    1262
    ],
    "size": [
     315,
-    228
+    306
    ],
    "flags": {},
    "order": 15,
@@ -691,12 +691,12 @@
    "id": 17,
    "type": "RegexReplace",
    "pos": [
-    420,
-    1220
+    515,
+    2420
    ],
    "size": [
     315,
-    228
+    358
    ],
    "flags": {},
    "order": 16,
@@ -739,12 +739,12 @@
    "id": 18,
    "type": "StringTrim",
    "pos": [
-    760,
-    840
+    866,
+    1760
    ],
    "size": [
     315,
-    118
+    134
    ],
    "flags": {},
    "order": 17,
@@ -781,12 +781,12 @@
    "id": 19,
    "type": "StringCompare",
    "pos": [
-    1100,
-    840
+    1225,
+    1760
    ],
    "size": [
     315,
-    162
+    234
    ],
    "flags": {},
    "order": 18,
@@ -825,11 +825,11 @@
    "id": 20,
    "type": "ComfySwitchNode",
    "pos": [
-    1440,
-    840
+    1702,
+    1760
    ],
    "size": [
-    315,
+    444,
     140
    ],
    "flags": {},
@@ -877,12 +877,12 @@
    "id": 21,
    "type": "StringTrim",
    "pos": [
-    420,
-    1410
+    515,
+    2828
    ],
    "size": [
     315,
-    118
+    134
    ],
    "flags": {},
    "order": 20,
@@ -919,12 +919,12 @@
    "id": 22,
    "type": "StringCompare",
    "pos": [
-    760,
-    1410
+    866,
+    2828
    ],
    "size": [
     315,
-    162
+    234
    ],
    "flags": {},
    "order": 21,
@@ -963,11 +963,11 @@
    "id": 23,
    "type": "ComfySwitchNode",
    "pos": [
-    1100,
-    1410
+    1225,
+    2828
    ],
    "size": [
-    315,
+    452,
     140
    ],
    "flags": {},
@@ -1015,11 +1015,11 @@
    "id": 24,
    "type": "ComfySwitchNode",
    "pos": [
-    760,
-    460
+    866,
+    940
    ],
    "size": [
-    315,
+    334,
     118
    ],
    "flags": {},
@@ -1060,12 +1060,12 @@
    "id": 25,
    "type": "PreviewAny",
    "pos": [
-    1100,
-    460
+    1225,
+    940
    ],
    "size": [
     315,
-    80
+    250
    ],
    "flags": {},
    "order": 24,
@@ -1094,8 +1094,8 @@
    "id": 26,
    "type": "MiniMaxH3ImageConditioning",
    "pos": [
-    1440,
-    460
+    1702,
+    940
    ],
    "size": [
     315,
@@ -1177,8 +1177,8 @@
    "id": 27,
    "type": "ConditioningZeroOut",
    "pos": [
-    1780,
-    460
+    2171,
+    940
    ],
    "size": [
     315,
@@ -1213,8 +1213,8 @@
    "id": 28,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1780,
-    270
+    2171,
+    596
    ],
    "size": [
     315,
@@ -1281,8 +1281,8 @@
    "id": 29,
    "type": "VAEDecode",
    "pos": [
-    2460,
-    270
+    2851,
+    596
    ],
    "size": [
     315,
@@ -1322,12 +1322,12 @@
    "id": 30,
    "type": "SaveImage",
    "pos": [
-    2800,
-    270
+    3191,
+    596
    ],
    "size": [
     315,
-    96
+    282
    ],
    "flags": {},
    "order": 29,
