@@ -1,13 +1,12 @@
 """dgxm doctor: preflight checks of the driver, this box and every configured host, one row per check."""
 from __future__ import annotations
 
-import ipaddress
 import os
 import shutil
 import socket
 
 from .. import TORCHMONARCH_PIN, fabric_rails, xfuser_build
-from ..config import ClusterConfig, format_tcp_address, tcp_endpoint
+from ..config import ClusterConfig, format_tcp_address
 from . import (
     actor_nccl_row,
     doctor_nccl,
@@ -21,10 +20,12 @@ from . import (
     mesh_health_row,
     probe_certainty,
     sol_attn_row,
+    transport_security_row,
     vae_decode_row,
     xfuser_row,
 )
 from .advertised_address import hostname_row, unresolved_row
+from .comfy_ports import comfy_tree as _comfy_tree
 from .comfy_ports import find_comfy_ports as _find_comfy_ports
 from .doctor_nccl import normalize_proto as _normalize_nccl_proto
 from .doctor_nccl import uses_ll as _uses_nccl_ll
@@ -46,40 +47,7 @@ def _env_tokens(line: str) -> dict[str, str]:
     }
 
 
-def _transport_security_row(config: ClusterConfig | None) -> dict:
-    if config is None or not config.hosts:
-        return _row(_OK, "worker transport security", "local mode; no Worker service listener")
-    if config.transport_security != "trusted_fabric":
-        return _row(
-            _FAIL,
-            "worker transport security",
-            "torchmonarch worker transports have no peer authentication at the "
-            "API dgx-monarch calls. Source-restrict all traffic on the whole "
-            "dedicated fabric interface to the driver and cluster peers; a rule "
-            "covering port 26600 alone isolates nothing, because spawned actors "
-            "allocate secondary dynamic ports. Then set "
-            '`cluster.transport_security = "trusted_fabric"` (SECURITY.md).',
-        )
-    public = []
-    for host in config.hosts:
-        address, _ = tcp_endpoint(host.address)
-        if ipaddress.ip_address(address).is_global:
-            public.append(address)
-    if public:
-        return _row(
-            _WARN,
-            "worker transport security",
-            f"trusted_fabric acknowledged, but globally routable worker IPs are configured: "
-            f"{', '.join(public)}. Verify the whole fabric interface is source-restricted to "
-            "the driver and cluster peers, not one listener port (SECURITY.md).",
-        )
-    return _row(
-        _OK,
-        "worker transport security",
-        "trusted_fabric acknowledged; the whole dedicated fabric interface must stay "
-        "source-restricted to the driver and cluster peers, since spawned actors allocate "
-        "secondary dynamic ports (SECURITY.md)",
-    )
+_transport_security_row = transport_security_row.doctor_row
 
 
 def _parse_version(v: str):
@@ -95,6 +63,15 @@ def _parse_version(v: str):
         return tuple(int(x) for x in str(v).split(".") if x.isdigit())
 
 
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _argv(system: dict) -> list[str]:
+    argv = system.get("argv")
+    return [str(a) for a in argv] if isinstance(argv, list) else []
+
+
 def classify_frontend_skew(system: dict, resolve_latest=None) -> tuple[str, str]:
     """Frontend and backend compatibility verdict from a /system_stats payload.
 
@@ -105,9 +82,10 @@ def classify_frontend_skew(system: dict, resolve_latest=None) -> tuple[str, str]
     spec resolves through `resolve_latest(owner_repo)` to the newest downloaded
     copy under `web_custom_versions`. Without the flag, it comes from the
     installed `comfyui-frontend-package`. Returns (status, detail); a non-OK
-    detail says what to do."""
-    required = (system or {}).get("required_frontend_version")
-    argv = [str(a) for a in (system or {}).get("argv") or []]
+    detail says what to do. A field of another type reads as absent."""
+    system = system if isinstance(system, dict) else {}
+    required = _text(system.get("required_frontend_version"))
+    argv = _argv(system)
     served = None
     source = "comfyui-frontend-package"
     moving_target = False
@@ -124,9 +102,10 @@ def classify_frontend_skew(system: dict, resolve_latest=None) -> tuple[str, str]
         elif tag:
             served = tag
     else:
-        for pkg in (system or {}).get("comfy_package_versions") or []:
-            if pkg.get("name") == "comfyui-frontend-package":
-                served = pkg.get("installed")
+        packages = system.get("comfy_package_versions")
+        for pkg in packages if isinstance(packages, list) else []:
+            if isinstance(pkg, dict) and pkg.get("name") == "comfyui-frontend-package":
+                served = _text(pkg.get("installed"))
                 break
     if not required or not served:
         return (_WARN,
@@ -199,12 +178,28 @@ def _frontend_skew_row() -> dict:
         try:
             with urllib.request.urlopen(
                     f"http://{candidate}/system_stats", timeout=2) as r:
-                system = (json.load(r) or {}).get("system") or {}
-        except Exception:
-            continue
+                payload = json.load(r)
+        except Exception as exc:
+            payload, error = None, type(exc).__name__
+        else:
+            error = "no system field"
+        system = payload.get("system") if isinstance(payload, dict) else None
         if not system:
+            # The folder rule decides only how a candidate with no reading reads: a
+            # found process that runs from a ComfyUI checkout is unknown, never "none
+            # found"; another `main.py --port` program, or a fixed port with no
+            # process, stays out. A reply with a `system` field is read whatever it says.
+            if pid is not None and _comfy_tree(pid):
+                verdicts.append((_WARN, candidate, f"unobserved: ComfyUI (pid {pid}) on port {port} gave "
+                                 f"no readable /system_stats reply within 2 s ({error}), so its served "
+                                 "frontend is unknown; re-run doctor once it answers (docs/TROUBLESHOOTING.md #19)"))
             continue
-        argv = [str(a) for a in system.get("argv") or []]
+        if not isinstance(system, dict):
+            verdicts.append((_WARN, candidate, "unobserved: /system_stats answered with a `system` "
+                             "field doctor cannot read, so the served frontend is unknown; if the "
+                             "canvas is blank, suspect frontend/backend skew (docs/TROUBLESHOOTING.md #19)"))
+            continue
+        argv = _argv(system)
         comfy_dir = ""
         if argv:
             argv0 = argv[0]

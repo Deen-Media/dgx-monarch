@@ -84,7 +84,9 @@ Illustrative dashboard using sample data, not a benchmark result.
   the last render's model, duration and steps, then the gate ledger's count of
   each verdict. A step count the driver does not send reads `unknown`, with no
   progress bar or estimate. The label names the active stage, such as
-  `gate proof 2 of 2-4`, `cross-residency check`, or `render`.
+  `gate proof 2 of 2-4`, `cross-residency check`, or `render`. A poll that did
+  not reach the driver, or could not read its telemetry, reads
+  `driver unobserved`, never `idle`.
 * **Driver phases:** under the render line, in `dgxm top` and in the sidebar,
   `Recent driver phases:` names the driver's last four completed phases, such
   as `attach`, `readiness`, `collect` or `recycle`, each with its seconds, and
@@ -97,7 +99,13 @@ Illustrative dashboard using sample data, not a benchmark result.
 * **Run summary:** a first-use request runs NCCL setup, loads the model, and
   performs the gate's reference and residency checks before rendering. The
   summary lists each stage, its duration, and the total until the
-  next request.
+  next request. A poll that misses the driver neither ends nor starts a stage:
+  the open stage stays open, the summary reads `driver unobserved` in place of
+  `running`, and the next good poll carries on with every stage kept. When a
+  stage's time is then measured from the polls rather than by the driver, as
+  after a driver that died mid-render came back, the stage and the total say
+  how many of their seconds no poll observed, such as `render 60.0s (58s
+  unobserved)`.
 * **Health, activity, and maintenance:** healthy rendering shows `Health READY`
   and `Activity RENDERING`, with a message to wait before maintenance. Other
   active mesh work shows `BUSY`; activity does not hide unknown health or a
@@ -202,7 +210,15 @@ back on `LIVE` when it returns; only a later live poll publishes. A malformed
 response or a normalization failure records a fresh `UNKNOWN` tick instead of
 leaving an older healthy tick on screen. If only the run story fails, its block
 shows `run story unavailable (<exception type>)` and the other panels keep
-redrawing.
+redrawing; a paused or replayed view reads its own fold, so a live failure does
+not blank it. `s` writes its copy of the history on a worker thread, and a
+save that fails, such as in a folder the account cannot write, reads
+`recording not saved: <reason>` in a notice. One save runs at a time: a press
+while one runs says it saved nothing. Each save creates its own file,
+`dgxm-top-<date>-<time>.jsonl`, with `-2`, `-3` and on added when that name is
+taken, and never writes into a file that is already there; `l` reads a ledger field that is
+missing or null as `?`. Neither ends the dashboard. A replay refuses a row
+whose `t` is not a number, naming its line.
 
 ## Keys
 

@@ -195,7 +195,12 @@ jobs:
           if [ "$commit" = "$master" ]; then
             echo "::notice::ComfyUI $tag is master's commit, so both entries test the same code."
           fi
+      # Every check step below runs once Install has passed, whether or not an
+      # earlier check failed, so one red check hides none after it. The job
+      # still ends red when any step failed; no step uses continue-on-error,
+      # which would turn a failure green.
       - name: Install
+        id: install
         run: |
           # PEP 639 requires setuptools>=77 with --no-build-isolation; torch
           # requires <82. Install within both constraints.
@@ -211,38 +216,46 @@ jobs:
             -e .[dev] --no-build-isolation
           python -c 'from importlib.metadata import version; actual = version("xfuser"); assert actual == "0.8.0", actual'
       - name: Import entrypoint and assert Comfy touchpoint manifest (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: python tests/canary/comfy_entrypoint_canary.py
       - name: Seam behavioral contracts vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFY_DIR: ../ComfyUI
         run: python tests/canary/comfy_seam_contracts.py
       - name: Bake equivalence vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFY_DIR: ../ComfyUI
         run: python tests/canary/bake_equivalence_canary.py
       # The cast-time LoRA bake against comfy.ops' own cast (#145): the keys it
       # leaves to the classic bake, the installed patcher and the lazy swap's verify.
       - name: Cast-time LoRA bake vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFY_DIR: ../ComfyUI
         run: pytest -q tests/test_lora_cast_time.py tests/test_lora_partial_load.py
       - name: Slab hook surfaces vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFY_DIR: ../ComfyUI
         run: python tests/canary/slab_hook_canary.py
       # Check every committed template against master's node schemas to catch
       # added, removed or retyped widgets; import checks do not cover templates.
       - name: Template widgets vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: python tests/canary/template_widget_canary.py
       - name: Native MP4 video and audio export (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: python tests/canary/video_export_canary.py
       - name: CPU-safe worker import smoke and API workflow schema
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
           # Start ComfyUI with --cpu. This checks package discovery; xFuser's
@@ -260,6 +273,7 @@ jobs:
       # These tests drive a tiny real comfy Chroma through the cfg2 pad trim.
       # The regular CI job has no ComfyUI, so they skip there.
       - name: Chroma cfg2 pad trim vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_chroma_cfg_pad_forward.py
@@ -267,6 +281,7 @@ jobs:
       # and the cfg split: the stamped pad cut and a zeroed negative, each rank
       # held to stock's call. They skip in the regular CI job.
       - name: cfg2 pad stamp and zeroed negative vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: >-
@@ -276,6 +291,7 @@ jobs:
       # ComfyUI's extra_conds hands it on; each branch against the real
       # sharded forward. It skips in the regular CI job.
       - name: Sequence tag vs comfy's extra_conds and the sharded forwards (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_sequence_tag_forwards.py
@@ -284,6 +300,7 @@ jobs:
       # under the shared nvfp4 scale with NaN pad rows. They skip in the
       # regular CI job.
       - name: Pad rows and the shared nvfp4 scale vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: >-
@@ -293,12 +310,14 @@ jobs:
       # Verify the spatial latent ratio from ComfyUI's checkpoint detection.
       # The real-ComfyUI cases skip in ordinary CI, which has no ComfyUI checkout.
       - name: Auto-topology latent ratio vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_auto_latent_downscale.py
       # Check which ComfyUI Linear families Chroma's torch.nn.Linear selection
       # admits. Optional cublas_ops is not installed and remains unchecked.
       - name: Chroma text projection selection vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_chroma_text_projections.py
@@ -310,6 +329,7 @@ jobs:
       # The third holds its two family tests against ComfyUI's own detection:
       # the gate refuses wherever ComfyUI still builds the refused model.
       - name: Dropped-scale header gate vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFY_DIR: ../ComfyUI
           COMFYUI_DIR: ../ComfyUI
@@ -320,6 +340,7 @@ jobs:
       # class comfy.model_base defines is asked both ways, so a subclass a new
       # ComfyUI adds refuses under a force from its first day.
       - name: Forced family vs auto on every comfy model class (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFY_DIR: ../ComfyUI
           COMFYUI_DIR: ../ComfyUI
@@ -327,6 +348,7 @@ jobs:
       # A LoRA key on a parameter the FSDP wrap replicates bakes to ComfyUI's
       # own patch_weight_to_device bits on a one-rank gloo group.
       - name: FSDP LoRA replicated-parameter bake vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFY_DIR: ../ComfyUI
           COMFYUI_DIR: ../ComfyUI
@@ -336,6 +358,7 @@ jobs:
       # row-count-independent CPU GEMM results; otherwise that check skips
       # with a reason while the negative control still runs.
       - name: Ideogram4 sharded forward vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_ideogram4_stock_equivalence.py
@@ -343,6 +366,7 @@ jobs:
       # Pin the six Qwen-Image text-projection paths and their accepted Linear
       # families. A renamed path would leave a projection sharded with only a log.
       - name: Qwen-Image text projection selection vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_qwen_text_projections.py
@@ -350,16 +374,19 @@ jobs:
       # samplers do. The regular CI job has no ComfyUI, so the real-comfy half
       # of this file skips there.
       - name: Worker latent size tags vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_worker_latent_size_tags.py
       - name: Mage forward vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFY_DIR: ../ComfyUI
         run: pytest -q tests/test_mage_flow_comfy_differential.py
       # Check exact two-rank Ulysses HunyuanVideo output against stock ComfyUI.
       # Skip without ComfyUI or when CPU GEMM results vary with shard row count.
       - name: Hunyuan two-rank forward vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_hunyuan_stock_equivalence.py
@@ -367,6 +394,7 @@ jobs:
       # Compare copied q/k preparation against ComfyUI's ErnieImageModel
       # to catch upstream behavior changes.
       - name: Ernie-Image pure-Ulysses forward vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_ernie_stock_equivalence.py
@@ -375,10 +403,12 @@ jobs:
       # the LoRA key map and bakes on a tiny real model. The cond-branch file
       # holds the extra_conds bind and the inference-tensor persistence canary.
       - name: FLUX.3 sharded forward and LoRA vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_flux3_comfy_exactness.py
       - name: FLUX.3 cond branch and persistence canary vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_flux3_cond_branch.py
@@ -387,6 +417,7 @@ jobs:
       # at stock's rows, and preprocess_token_masks and the forward under a
       # real FSDP2 wrap. The file skips on a release before UltraTex.
       - name: Flux UltraTex views under Ulysses and FSDP vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_flux_views_comfy_exactness.py
@@ -395,6 +426,7 @@ jobs:
       # token_keep, and a render with no masks must get stock's figure. The
       # regular CI job has no ComfyUI, so all but one case skip there.
       - name: UltraTex held-rows price vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_held_rows_price.py
@@ -404,6 +436,7 @@ jobs:
       # and the attributes and the branch the image test reads must still be
       # there. The regular CI job has no ComfyUI, so these cases skip there.
       - name: One image a VAE encode vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_vae_encode_item.py
@@ -413,6 +446,7 @@ jobs:
       # lines of comfy's decode and loader that the trigger mirrors must still
       # read as they do. The regular CI job has no ComfyUI, so these skip there.
       - name: Decode relief vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_vae_decode_relief.py
@@ -420,6 +454,7 @@ jobs:
       # inference mode, stock's model calls on the Worker's KSampler path, and
       # the persistence canary with LoRA units on the llm_adapter.
       - name: Anima text branch and persistence canary vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_anima_cond_branch.py
@@ -429,6 +464,7 @@ jobs:
       # Qwen step also checks the writable prefix cache refusal against
       # master's forward.
       - name: Qwen Image 2.1 native forward vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFY_DIR: ../ComfyUI
         run: pytest -q tests/test_qwen_image21_adapter.py tests/test_qwen_image21_prefix_cache.py
@@ -437,11 +473,13 @@ jobs:
       # real Flux block launches at stock's rows with stock's output, and two
       # Gloo ranks launch every Qwen Image 2.1 norm at stock's rows.
       - name: Flux-family and Qwen Image 2.1 fused-norm parity vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFY_DIR: ../ComfyUI
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_adaln_parity_blocks.py
       - name: Wan Animate 2 native forward vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFY_DIR: ../ComfyUI
         run: >-
@@ -452,6 +490,7 @@ jobs:
       # If CPU GEMM results vary with row count, skip the sharded equality check
       # with a reason; still run the seam and selection tests.
       - name: Lens sharded forward and stock seams vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_lens_comfy_exactness.py tests/test_lens_text_projections.py
@@ -459,6 +498,7 @@ jobs:
       # and unpadded, the LoRA key map and bakes, and ComfyUI's own Skip Layer
       # Guidance on a tiny real model. The parity file's GPU half skips here.
       - name: MOSS-Image sharded forward vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_moss_image_comfy_exactness.py tests/test_moss_image_parity.py
@@ -466,6 +506,7 @@ jobs:
       # against two rank threads, every gate and fused AdaLN call at its
       # stream's stock rows, the paired rope, and each rank's output.
       - name: LTX stock-row parity vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_ltx_comfy_exactness.py
@@ -473,6 +514,7 @@ jobs:
       # clone and reaches MOSS-Image's sharded forward end to end; the LoRA
       # shape guard reads ComfyUI's own shape predicate.
       - name: Skip Layer Guidance carrier and LoRA shape guard vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFY_DIR: ../ComfyUI
           COMFYUI_DIR: ../ComfyUI
@@ -484,6 +526,7 @@ jobs:
       # The MiniMax H3 context-window carrier installs ComfyUI's node on the
       # render clone, and the deadline counts the windows ComfyUI's handler runs.
       - name: MiniMax H3 context-window carrier vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_h3_context_windows_comfy.py
@@ -493,6 +536,7 @@ jobs:
       # stacked PDD head and the block loop's prefetch calls to stock's on the
       # installed ComfyUI, and the adapter's grid to stock's pdd_grid.
       - name: MiniMax H3 shift carrier and p-h3-image forward vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: >-
@@ -501,12 +545,14 @@ jobs:
       # MiniMax-H3-Image (ComfyUI 0.45.0): the sharded forward against stock at
       # world 1 and through the threaded two-rank harness, pad rows excluded.
       - name: MiniMax-H3-Image sharded forward vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_minimax_h3_image_comfy.py tests/test_h3_image_row_check_tool.py
       # The Wan 2.2 TI2V 5B start image gives per-frame timesteps; the Wan
       # sequence-parallel forward must hand every token stock's on one rank.
       - name: Wan 2.2 TI2V per-frame timesteps vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_wan22_ti2v_templates.py
@@ -514,6 +560,7 @@ jobs:
       # list lets the others keep slab residency. Read each family's DiT class
       # from comfy's source, without importing it, to catch a renamed list.
       - name: compile_dit block lists vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_compile_surface.py
@@ -525,6 +572,7 @@ jobs:
       # latent, a CPU decode, an unreadable environment and quantized layers.
       # The regular CI job has no ComfyUI, so they skip there.
       - name: Worker-assisted VAE decode split vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_vae_decode_split_comfy.py tests/test_vae_decode_driver_side.py
@@ -534,6 +582,7 @@ jobs:
       # file holds the key renames ComfyUI's model configs make at load. The
       # regular CI job has no ComfyUI, so their real-ComfyUI cases skip there.
       - name: Driver memory reading and load renames vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_driver_uma_memory.py tests/test_load_renames.py
@@ -541,6 +590,7 @@ jobs:
       # audio path, and builds it from a sigma grid it has no default for. The
       # detector's row and the upstream gate's grid refusal rest on those facts.
       - name: MiniMax-H3-Image detection vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_minimax_h3_image_comfy_detection.py
@@ -551,6 +601,7 @@ jobs:
       # LoRA clone before the next forward; the same file drives a real patcher
       # through it.
       - name: Attention pins through slab residency and ComfyUI's restore vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_attention_pin_slab_comfy.py
@@ -558,6 +609,7 @@ jobs:
       # ComfyUI's calc_cond_batch; two Gloo ranks with the agreement must take
       # the leanest rank's batch. The regular CI job has no ComfyUI, so it skips.
       - name: Cond batch agreement vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_cond_batch_agreement.py
@@ -566,6 +618,7 @@ jobs:
       # package move past that set, so it is re-validated (docs/MODELS.md)
       # instead of every box quietly falling back to stock CUTLASS.
       - name: comfy-kitchen release vs the INT8 GEMM kernel's validated set (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_int8_gemm_kitchen_version.py
@@ -574,12 +627,12 @@ jobs:
       # a clause it reproduces is gone from this ComfyUI, so the table and the
       # docs are re-read instead of quietly going wrong.
       - name: FP8 operations rule vs comfy (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_fp8_paths_tool.py
-      # Keep the formula check last so its failure cannot prevent earlier
-      # canaries from running; no step uses continue-on-error.
       - name: Render-memory formula vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           # Use COMFY_DIR, not PYTHONPATH: the test selects ComfyUI's CPU path
           # before adding the checkout. PYTHONPATH lets pytest import
@@ -602,10 +655,12 @@ jobs:
       # between ComfyUI's own nodes_latent and nodes_post_processing. Each case
       # runs the real loader in a child process. The regular CI job skips them.
       - name: Custom node packs load after ComfyUI's extras vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_custom_node_comfy_order.py
       - name: Real-comfy test files in one process (cross-file leaks, CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFY_DIR: ../ComfyUI
           COMFYUI_DIR: ../ComfyUI

@@ -43,6 +43,82 @@ def test_sageattention_row_present_when_no_cuda_device(monkeypatch):
     assert "no CUDA device" in row["detail"]
 
 
+def _stub_cuda_torch(monkeypatch):
+    torch_stub = types.ModuleType("torch")
+    torch_stub.cuda = types.SimpleNamespace(is_available=lambda: True)
+    monkeypatch.setitem(sys.modules, "torch", torch_stub)
+
+
+class _SageImportFails:
+    """A finder that makes `import sageattention` raise the given error."""
+
+    def __init__(self, error):
+        self.error = error
+
+    def find_spec(self, name, path=None, target=None):
+        if name == "sageattention":
+            raise self.error
+        return None
+
+
+@pytest.mark.parametrize("error", [
+    # An extension built against an earlier torch: the loader names no module.
+    ImportError("_fused.so: undefined symbol: _ZN3c106detail14torchCheckFailEPKcS2_jRKSs"),
+    # The package is there, but one of its own parts or dependencies is not.
+    ModuleNotFoundError("No module named 'sageattention._qattn_sm90'", name="sageattention._qattn_sm90"),
+    ModuleNotFoundError("No module named 'triton'", name="triton"),
+], ids=["stale-abi", "missing-part", "missing-dependency"])
+def test_an_installed_sage_that_cannot_import_is_a_failure(monkeypatch, error):
+    # ComfyUI reads only an ImportError naming sageattention itself as "not
+    # installed"; anything else stops its launch under --use-sage-attention.
+    from dgx_monarch.cli import doctor_probes
+
+    _stub_cuda_torch(monkeypatch)
+    monkeypatch.delitem(sys.modules, "sageattention", raising=False)
+    monkeypatch.setattr(sys, "meta_path", [_SageImportFails(error), *sys.meta_path])
+    status, name, detail = doctor_probes.sage_kernel_row(sys.executable)
+    assert (status, name) == (doctor._FAIL, "sageattention")
+    assert detail.startswith("installed but broken on this torch")
+    assert "rebuild sageattention against the installed torch" in detail
+
+
+def test_a_sage_that_is_not_installed_stays_ok(monkeypatch):
+    from dgx_monarch.cli import doctor_probes
+
+    _stub_cuda_torch(monkeypatch)
+    absent = ModuleNotFoundError("No module named 'sageattention'", name="sageattention")
+    monkeypatch.delitem(sys.modules, "sageattention", raising=False)
+    monkeypatch.setattr(sys, "meta_path", [_SageImportFails(absent), *sys.meta_path])
+    status, _name, detail = doctor_probes.sage_kernel_row(sys.executable)
+    assert status == doctor._OK
+    assert detail.startswith("not installed")
+
+
+def test_the_fallback_count_reads_the_driver_log_a_line_at_a_time(monkeypatch, tmp_path):
+    # The log can grow for months; the row must never hold all of it at once.
+    import io
+
+    from dgx_monarch.cli import doctor_probes
+
+    lines = ["Error running sage attention: boom\n", "Error running sage attention: "
+             "Unsupported head_dim 72\n", "ordinary line\n"] * 3
+
+    class _LineStream(io.StringIO):
+        def read(self, *_args):
+            raise AssertionError("the row read the whole log at once")
+
+        def readlines(self, *_args):
+            raise AssertionError("the row read the whole log at once")
+
+    log = tmp_path / "driver.log"
+    log.write_text("".join(lines))
+    monkeypatch.setattr(doctor_probes, "open", lambda *_a, **_kw: _LineStream("".join(lines)),
+                        raising=False)
+    status, _name, detail = doctor_probes.sage_fallback_row(str(log))
+    assert status == doctor._WARN
+    assert detail.startswith("3 real fallback(s)")
+
+
 def test_default_doctor_never_dispatches_cuda_or_sage_work(monkeypatch):
     calls: list[str] = []
 
@@ -95,6 +171,28 @@ def test_python_dev_headers_row_present_when_sysconfig_fails(monkeypatch):
     row = _row(rows, "python dev headers")
     assert row["status"] == doctor._WARN
     assert "probe unavailable" in row["detail"]
+
+
+@pytest.mark.parametrize("reader", ["doctor", "sol"])
+def test_the_header_rows_read_the_folder_triton_compiles_against(monkeypatch, tmp_path, reader):
+    # Debian's system Python defaults to its own posix_local scheme; Triton
+    # (and the INT8 GEMM row) read posix_prefix there, so every row must too.
+    import sysconfig
+
+    from dgx_monarch.cli import doctor_probes, sol_attn_prerequisites
+
+    local, prefix = tmp_path / "local", tmp_path / "prefix"
+    local.mkdir()
+    prefix.mkdir()
+    (prefix / "Python.h").write_text("/* header */")
+    folders = {"posix_local": str(local), "posix_prefix": str(prefix)}
+    monkeypatch.setattr(sysconfig, "get_default_scheme", lambda: "posix_local")
+    monkeypatch.setattr(sysconfig, "get_paths",
+                        lambda scheme="posix_local", *_a, **_kw: {"include": folders[scheme]})
+    if reader == "doctor":
+        assert doctor_probes.python_headers_row()[0] == doctor._OK
+    else:
+        assert sol_attn_prerequisites.header_state() == "present"
 
 
 def test_board_hotspots_row_present_when_the_verdict_raises(monkeypatch):
