@@ -170,7 +170,6 @@ def test_port_range_accepts_its_ends(port):
     ("", "must name a systemd user service, such as comfyui.service"),
     (42, "must name a systemd user service, such as comfyui.service"),
     ("dgxm-worker.service", "must not name a Worker unit"),
-    ("ComfyWORKER.service", "must not name a Worker unit"),
     ("dgxm-studio.service", "must not name dgxm-studio.service"),
 ])
 def test_driver_service_name_rules(unit, message):
@@ -178,10 +177,19 @@ def test_driver_service_name_rules(unit, message):
 
 
 # A template instance, joined at run time so the leak check does not read it as an email address.
+# "worker" in a name the user chose is no Worker unit; only the unit the product installs is.
 @pytest.mark.parametrize("unit", ["comfyui.service", "comfyui-driver.service", "@".join(("comfyui", "8191.service")),
-                                  "a_b.c.service"])
+                                  "a_b.c.service", "ComfyWORKER.service", "comfyui-worker.service",
+                                  "DGXM-WORKER.service"])
 def test_driver_service_names_that_pass(unit):
     assert validate_studio_table({"driver_service": unit}, PATH)["driver_service"] == unit
+
+
+def test_the_refused_worker_units_are_the_ones_the_product_installs():
+    from dgx_monarch.cli import lifecycle_systemd, worker_health
+    from dgx_monarch.config_schema import WORKER_UNITS
+
+    assert {lifecycle_systemd.UNIT_NAME, worker_health._UNIT_NAME} == WORKER_UNITS
 
 
 def test_driver_service_validation_shares_the_unit_pattern():
@@ -194,6 +202,8 @@ def test_driver_service_validation_shares_the_unit_pattern():
         driver_service.validate_unit_name("comfyui")
     with pytest.raises(StudioError, match="Worker services cannot be selected"):
         driver_service.validate_unit_name("dgxm-worker.service")
+    for chosen in ("comfyui-worker.service", "ComfyWORKER.service"):
+        driver_service.validate_unit_name(chosen)
 
 
 @pytest.mark.parametrize("command", [

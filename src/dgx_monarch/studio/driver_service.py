@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..cli.proc_identity import LOOP_MODULE
-from ..config_schema import DRIVER_UNIT_PATTERN
+from ..config_schema import DRIVER_UNIT_PATTERN, WORKER_UNITS
 from .contracts import StudioError, digest
 
 # Couplings that would carry a stop, restart or start of the driver to another service, or undo a stop:
@@ -56,7 +56,7 @@ def _refuse(message: str) -> StudioError:
 def validate_unit_name(unit: str) -> None:
     if not DRIVER_UNIT_PATTERN.fullmatch(unit):
         raise _refuse("Select an existing systemd user service by exact unit name.")
-    if "worker" in unit.lower():
+    if unit in WORKER_UNITS:
         raise _refuse("Persistent Monarch Worker services cannot be selected as the ComfyUI driver.")
 
 

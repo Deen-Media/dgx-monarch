@@ -216,6 +216,45 @@ def test_a_browser_on_a_slow_link_receives_the_whole_file(tmp_path, monkeypatch,
     assert asyncio.run(scenario()) == size
 
 
+def test_a_file_past_the_media_cap_answers_busy_at_once(tmp_path, monkeypatch):
+    from dgx_monarch.studio import comfy as comfy_module
+
+    monkeypatch.setattr(comfy_module, "MEDIA_STREAMS", 1, raising=False)
+    held = asyncio.Event()
+
+    async def view(request):
+        response = web.StreamResponse()
+        await response.prepare(request)
+        await response.write(b"x" * 1024)
+        await held.wait()
+        return response
+
+    async def scenario():
+        driver = web.Application()
+        driver.router.add_get("/view", view)
+        async with TestServer(driver) as upstream:
+            store = Store(tmp_path / "state")
+            for name in ("one", "two"):
+                store.create("artifacts", {"id": name, "job_id": "j", "filename": f"{name}.mp4", "subfolder": "",
+                                           "type": "output"})
+            hosts: set[str] = set()
+            client = ComfyClient(str(upstream.make_url("/")).rstrip("/"))
+            app = create_app(store, client, TOKEN, allowed_hosts=hosts, poll=False)
+            try:
+                async with TestClient(TestServer(app)) as browser:
+                    hosts.add(str(browser.make_url("/")).split("://", 1)[1].rstrip("/"))
+                    first = await browser.get("/api/v1/artifacts/one/file", headers=HEADERS)
+                    assert first.status == 200 and await first.content.read(1024)  # then stops reading
+                    second = await asyncio.wait_for(browser.get("/api/v1/artifacts/two/file", headers=HEADERS), 2)
+                    body = await second.json()
+                    held.set()
+                    first.close()
+                    return second.status, body["error"]["code"]
+            finally:
+                store.close()
+    assert asyncio.run(scenario()) == (503, "media_busy")
+
+
 def fixture_driver() -> web.Application:
     """The routes the observer reads, answering as an idle driver."""
     def fixed(value):

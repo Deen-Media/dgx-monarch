@@ -2911,6 +2911,13 @@ sections after them list every change.
   retried. It used to settle such a job as cancelled, though a driver restart
   could have dropped the prompt with nothing cancelled. Jobs already settled
   cancelled keep that state.
+- Fix: Studio reads media from the driver on a connection pool of its own, at
+  most 8 at once, and answers `media_busy` (503) past that. A browser that
+  stopped reading a video held a connection from the pool Studio reads the
+  queue on, and enough of them made those reads fail.
+- Fix: `studio.driver_service` and Studio's driver service control refuse
+  only the Worker unit the product installs, `dgxm-worker.service`; a unit
+  name of your own with "worker" in it is accepted.
 - Fix: Studio takes a ComfyUI driver whose paths or arguments hold the word
   "worker", such as a home folder or an output directory of that name; it
   refused it as a Worker. Only the Worker service's own command

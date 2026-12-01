@@ -110,6 +110,49 @@ def test_a_stalled_media_stream_still_ends(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_held_media_streams_never_take_the_connections_studio_reads_the_queue_on(monkeypatch):
+    # A browser that stops reading holds its stream open. Media runs on a pool of its own with a
+    # cap: a stream past the cap answers busy at once, and the queue read still answers.
+    import aiohttp
+
+    from dgx_monarch.studio import comfy as comfy_module
+
+    monkeypatch.setattr(comfy_module, "MEDIA_STREAMS", 2, raising=False)
+    held = asyncio.Event()
+
+    async def view(request):
+        response = web.StreamResponse()
+        await response.prepare(request)
+        await response.write(b"x" * 1024)
+        await held.wait()  # the browser this relays to has stopped reading
+        return response
+
+    async def queue(_request):
+        return web.json_response({"queue_running": [], "queue_pending": []})
+
+    async def scenario():
+        async with driver(("GET", "/view", view), ("GET", "/queue", queue)) as client:
+            # The control session gets a single connection, so one stream on it would block the read.
+            await client.session.close()
+            client.session = aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=1),
+                                                   timeout=aiohttp.ClientTimeout(total=5))
+            streams = [await client.media(OUTPUT, to_browser=True) for _ in range(2)]
+            try:
+                with pytest.raises(StudioError) as caught:
+                    await asyncio.wait_for(client.media(OUTPUT, to_browser=True), 2)
+                assert (caught.value.code, caught.value.status) == ("media_busy", 503)
+                assert await asyncio.wait_for(client.request("GET", "/queue"), 2) == {
+                    "queue_running": [], "queue_pending": []}
+                streams.pop().release()
+                streams.append(await asyncio.wait_for(client.media(OUTPUT, to_browser=True), 2))
+            finally:
+                held.set()
+                for stream in streams:
+                    stream.release()
+            assert client.media_open == 0
+    asyncio.run(scenario())
+
+
 def test_a_media_request_that_reaches_no_driver_is_a_studio_error():
     import socket
 

@@ -244,7 +244,7 @@ driver_command = "bash /home/user/start-comfyui.sh"
 |---|---|---|
 | `driver` | none | The ComfyUI driver origin on this computer. An `http` or `https` origin with a host and nothing else: no user, password, path (not even `/`), query, fragment or `%`. The host is a `127.0.0.0/8` address, `[::1]` or `localhost`; a listen address such as `0.0.0.0` is refused. It must already be in canonical form (lowercase host, no default port), and a refusal names the canonical spelling. |
 | `port` | `8220` | Studio's own loopback port, 1024 to 65535. The SSH tunnel forwards this port. |
-| `driver_service` | none | A ComfyUI systemd user unit that the Studio unit starts first ([Start Studio with the driver](#start-studio-with-the-driver)). It must name a `.service` unit, not a Worker unit and not `dgxm-studio.service`. |
+| `driver_service` | none | A ComfyUI systemd user unit that the Studio unit starts first ([Start Studio with the driver](#start-studio-with-the-driver)). It must name a `.service` unit, not the Worker unit `dgxm-worker.service` and not `dgxm-studio.service`; "worker" elsewhere in a name you chose is fine. |
 | `driver_command` | none | Text the Driver not running panel shows as the command that starts your driver ([When the driver is not running](#when-the-driver-is-not-running)). 1 to 512 printable ASCII characters. Studio never runs it, and every token holder can read it, so it must hold no secret. |
 
 Prefer `127.0.0.1` to `localhost`; they are different origins to Studio. A
@@ -1537,7 +1537,11 @@ console lines/128 KiB, 240 chart samples and one hour, a 32 MiB thumbnail cache
 budget, a 64 MiB media display limit, and 1,024 grid combinations. A media
 file streams at the browser's pace with no total time limit; it ends only when
 the driver sends nothing for 20 seconds. With the driver down, the file and
-thumbnail routes answer `driver_not_running` or `driver_unknown` (503). Every
+thumbnail routes answer `driver_not_running` or `driver_unknown` (503). Media
+reads from the driver (a file, a thumbnail source, a Send to edit copy) run on a
+connection pool of their own, apart from the one Studio reads the queue on, and
+at most 8 at once, so a browser that stops reading can never block Studio's own
+reads; a ninth answers `media_busy` (503) at once rather than waiting. Every
 companion error, including the 4 MiB request limit and an unexpected failure,
 returns JSON `{"error": {"code", "message"}}`. Workflow and draft import read
 files up to twice `request_bytes` and refuse an encoded request above

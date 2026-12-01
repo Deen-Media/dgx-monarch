@@ -335,6 +335,9 @@ DEFAULT_STUDIO_DRIVER = "http://127.0.0.1:8188"
 DEFAULT_STUDIO_PORT = 8220
 # A systemd user service by exact name; used with fullmatch.
 DRIVER_UNIT_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]*\.service")
+# The Worker units the product installs, by exact name: every release has written this one. A
+# driver unit's name is the user's to choose, so "worker" elsewhere in it names no Worker.
+WORKER_UNITS = frozenset({"dgxm-worker.service"})
 _ORIGIN_LIMIT = 2048
 _COMMAND_LIMIT = 512
 _DRIVER_SHAPE = ("studio.driver must be an http or https origin with a host and no user, path, query, "
@@ -451,7 +454,7 @@ def validate_studio_table(values: object, path: Path) -> StudioTable:
         if not isinstance(unit, str) or not DRIVER_UNIT_PATTERN.fullmatch(unit):
             raise ClusterConfigError(
                 f"{path}: studio.driver_service must name a systemd user service, such as comfyui.service")
-        if "worker" in unit.lower():
+        if unit in WORKER_UNITS:
             raise ClusterConfigError(f"{path}: studio.driver_service must not name a Worker unit")
         if unit == "dgxm-studio.service":
             raise ClusterConfigError(f"{path}: studio.driver_service must not name dgxm-studio.service")
