@@ -28,9 +28,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from .. import worker_proc_id
 from . import actor_ledger
 from . import proc_identity as pi
+from .actor_liveness import LIVENESS_MAX_PIDS as LIVENESS_MAX_PIDS
+from .actor_liveness import LIVENESS_SCHEMA as LIVENESS_SCHEMA
+from .actor_liveness import liveness as liveness
+from .actor_parent import ParentUnreadable, settle_parent
 
 FAT_ANON_GIB = 4.0
 SWEEP_TERM_WAIT_S = 10.0
@@ -76,6 +79,8 @@ class ActorProc:
     argv_tail: str
     # Whether a marker-only scan keeps this one: carried, never re-derived.
     strictly_marked: bool = False
+    # Its parent exists but could not be read: a sweep signals nothing.
+    parent_unread: bool = False
 
     @property
     def orphan(self) -> bool:
@@ -212,8 +217,11 @@ def _classify(
     established: int,
     sizes: bool = True,
 ) -> ActorProc:
-    parent = procs.get(info.ppid)
-    if info.ppid <= 1 or parent is None:
+    info, parent, unread = settle_parent(info, procs, proc_root)
+    if unread:
+        # A parent that is there but will not read may be a live owner.
+        provenance = HELD
+    elif info.ppid <= 1 or parent is None:
         provenance = ORPHAN
     elif _loop_owned(parent.argv, addresses):
         # An actor cannot be a child of a loop that started after it: that is
@@ -255,6 +263,7 @@ def _classify(
     gib = (pi.pool_gib(info.pid, proc_root)
            if sizes and rss_gib >= FAT_ANON_GIB else 0.0)
     return ActorProc(
+        parent_unread=unread,
         strictly_marked=info.dgxm_owned or (info.pid, info.starttime) in rows,
         pid=info.pid, starttime=info.starttime, ppid=info.ppid, gib=gib,
         rss_gib=rss_gib, established=established, provenance=provenance,
@@ -313,8 +322,28 @@ def _signal(
     """Recheck identity, UID and marker against procfs, then signal.
 
     A process may exit and its PID may be reused between the initial scan and this
-    call. Never signal using the scan's identity evidence alone.
+    call. Never signal using the scan's identity evidence alone. On the real
+    process table the process is held by a pidfd opened before the check, so
+    the signal reaches the process that was checked or nothing, never a later
+    process that took its number.
     """
+    handle = None
+    if killer is os.kill and proc_root == pi.PROC_ROOT and hasattr(os, "pidfd_open"):
+        try:
+            handle = os.pidfd_open(target.pid)
+        except ProcessLookupError:
+            return  # gone already, which is the goal
+        except OSError:
+            handle = None  # a kernel without pidfds: the numeric signal below
+    if handle is not None:
+        try:
+            if pi.confirmed(target.pid, target.starttime, uid, proc_root):
+                signal.pidfd_send_signal(handle, sig)
+        except OSError:
+            pass  # it exited after the check
+        finally:
+            os.close(handle)
+        return
     if not pi.confirmed(target.pid, target.starttime, uid, proc_root):
         return
     try:
@@ -346,6 +375,10 @@ def run_sweep(
         proc_root=proc_root, ledger_file=ledger_file, uid=uid, self_pid=self_pid,
         loop_addresses=loop_addresses, require_marker=require_marker,
     )
+    unread = next((proc for proc in candidates if proc.parent_unread), None)
+    if unread is not None:
+        # Whether a live owner holds that actor is unknown: signal nothing.
+        raise ParentUnreadable(unread.pid, unread.ppid)
     targets = select_targets(
         candidates, all_loop_children=all_loop_children, grace_s=grace_s)
     summary: dict[str, Any] = {
@@ -399,117 +432,6 @@ def orphan_report(
         attached=sum(1 for proc in candidates if proc.established > 0),
         orphans=orphans,
     )
-
-
-LIVENESS_SCHEMA = 1
-LIVENESS_MAX_PIDS = 32
-
-
-def liveness(
-    *,
-    proc_root: str = pi.PROC_ROOT,
-    ledger_file: str | None = None,
-    uid: int | None = None,
-    self_pid: int | None = None,
-    loop_addresses: tuple[str, ...] = (),
-) -> dict[str, Any]:
-    """Report whether this host still holds worker actors, without signals or smaps.
-
-    Count every actor regardless of provenance or address attribution: an orphan
-    may have lost both and must still block driver replacement. Disable the marker
-    requirement so unreadable environments or missing ledger rows cannot hide
-    actors; return the stricter count separately as ``actors_marked``.
-
-    Unidentifiable processes count as unreadable, so the caller reports unknown
-    rather than gone. This includes empty cmdline/environ reads and sufficiently
-    large processes with a refused environ read and no Python module in argv
-    (``proc_identity.unreadable_to_us``).
-    """
-    uid = os.getuid() if uid is None else uid
-    self_pid = os.getpid() if self_pid is None else self_pid
-    # One scan gives both `actors` and `actors_marked`; a second scan would
-    # double every procfs read on a starved host. A zombie whose thread group
-    # is empty is not an actor here: it has released every page, so counting
-    # one would answer alive. A zombie leader whose other threads still run
-    # holds every page, so it stays (proc_identity.zombie_group).
-    actors = [proc for proc in scan(
-        proc_root=proc_root, ledger_file=ledger_file, uid=uid,
-        self_pid=self_pid, loop_addresses=loop_addresses,
-        require_marker=False, sizes=False)
-        if pi.zombie_group(proc.pid, proc_root) in (None, "threads")]
-    marked = sum(1 for proc in actors if proc.strictly_marked)
-    actor_pids = {proc.pid for proc in actors}
-
-    excluded = {self_pid, 1, 0, *pi.ancestry(self_pid, proc_root)}
-    zombies = unreadable = 0
-    boot = pi.boot_id(proc_root)
-    # Each live Worker loop's listener generation (worker_proc_id.derive's first 12 digits),
-    # for failed_bring_up; None whenever one cannot be named, so a list is never short.
-    loops: list[str] | None = [] if boot else None
-    for pid in pi.iter_pids(proc_root):
-        if pid in excluded:
-            continue
-        stat = pi.read_stat(pid, proc_root)
-        if stat is None or pi.read_uid(pid, proc_root) != uid:
-            continue
-        empty = pi.reads_empty(pid, proc_root)
-        group = pi.zombie_group(pid, proc_root)
-        if group is not None:
-            info = pi.proc_info(pid, proc_root)
-            ours = empty or (info is not None and info.marked)
-            if group == "gone":
-                zombies += int(ours)
-            elif ours and pid not in actor_pids:
-                # A leader that exited while its other threads run (its reads
-                # come back empty), or a group that will not read: it may still
-                # hold every page, so the host answers unknown, never gone.
-                unreadable += 1
-            continue
-        if loops is not None and pi.loop_argv_address(pi.read_argv(pid, proc_root)) is not None:
-            loops = [*loops, worker_proc_id.derive(boot, pid, stat[1])[:12]] if stat[1] > 0 else None
-        if pi.unreadable_to_us(pid, stat[1], empty, proc_root):
-            unreadable += 1
-
-    ledger = actor_ledger.read_ledger(ledger_file, proc_root=proc_root)
-    rows_alive = sum(
-        1 for row in ledger.get("actors") or []
-        if pi.alive_and_not_zombie(row["pid"], row["starttime"], proc_root))
-    written = float(ledger.get("written_at") or 0.0)
-    loop = ledger.get("loop")
-    loop_alive: bool | None = None
-    if isinstance(loop, dict):
-        # The loop record passes through unvalidated; Infinity reads as None here.
-        loop_pid = actor_ledger.ledger_int(loop.get("pid") or 0)
-        loop_start = actor_ledger.ledger_int(loop.get("starttime") or 0)
-        if loop_pid is not None and loop_start is not None:
-            loop_alive = pi.alive_and_not_zombie(loop_pid, loop_start, proc_root)
-            named = loop_alive and boot and loop_start > 0 and worker_proc_id.derive(boot, loop_pid, loop_start)[:12]
-            loops = loops if not loop_alive or named in (loops or ()) else None  # a live loop argv missed
-    return {
-        "schema": LIVENESS_SCHEMA,
-        "actors": len(actors),
-        "actors_marked": marked,
-        # Every own-uid zombie whose thread group is empty, not only actor
-        # zombies: the kernel frees its mm, so both reads come back empty and
-        # nothing identifies it any more. A stray zombie from an unrelated
-        # command raises this count. A zombie leader with live threads counts
-        # in `unreadable` (or `actors`) instead.
-        "zombies": zombies,
-        "unreadable": unreadable,
-        "ledger_rows_alive": rows_alive,
-        "ledger_boot_ok": bool(boot) and str(ledger.get("boot_id", "")) == boot,
-        # Age of the tracker's last write. Negative when no ledger has been
-        # written at all, which is not the same as an old one.
-        "ledger_age_s": (round(max(time.time() - written, 0.0), 1)
-                         if written > 0 else -1.0),
-        "loop_alive": loop_alive,
-        "loop_gens": loops,
-        "pids": [
-            {"pid": proc.pid, "provenance": proc.provenance,
-             "argv_tail": proc.argv_tail}
-            for proc in actors[:LIVENESS_MAX_PIDS]
-        ],
-    }
 
 
 def summary_fields(summary: dict[str, Any]) -> str:
@@ -574,6 +496,10 @@ def main(argv: list[str] | None = None) -> int:
     addresses = tuple(args.loop_address)
     try:
         return _run_mode(args, addresses)
+    except ParentUnreadable as exc:
+        print(f"actor_reaper: {exc.strerror}, so whether a live owner holds that actor is "
+              "unknown; nothing was signalled", file=sys.stderr)
+        return 1
     except pi.ProcListingError as exc:
         # No line and a failed exit: the liveness probe reads unknown and the
         # sweep reports its host unaccounted for, never an empty host.
