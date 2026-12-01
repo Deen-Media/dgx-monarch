@@ -299,9 +299,11 @@ endpoints:
 - `sample(request, progress_port)`: the denoise loop; streams progress (§5.8);
   leader returns latents, peers return None. A cancel (`cancel_sample`) stops
   every rank at the same point: on a fleet locked step for step by its own
-  collectives (FSDP, or sequence or cfg parallelism without data parallelism)
-  every rank crosses its cancel flag in one one-element exchange at each step
-  boundary, and before the sampler a cancelled rank crosses a cancel vote in the
+  collectives (FSDP, or sequence or cfg parallelism) every rank crosses its
+  cancel flag in one one-element exchange at each step boundary, over the ranks
+  that share its model calls (beside data parallelism, its own data-parallel
+  group, so a group whose adaptive sampler takes other steps never waits on
+  another), and before the sampler a cancelled rank crosses a cancel vote in the
   exchange its peers reach first, which they read as their own cancel
   (`actor/cancel_agreement.py`). No rank is left inside a collective by a
   cancel; the driver still treats an interrupted render's lease as abandoned.

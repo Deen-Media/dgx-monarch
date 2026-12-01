@@ -28,11 +28,22 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 @pytest.mark.parametrize("topology,world,locked", [
     ({"ulysses": 2}, 2, True), ({"ring": 2}, 2, True), ({"cfg": 2}, 2, True),
     ({"ulysses": 2, "fsdp": True}, 2, True), ({"dp": 2, "fsdp": True}, 2, True),
-    ({"dp": 2}, 2, False), ({"dp": 2, "ulysses": 2}, 4, False), ({"ulysses": 2}, 1, False), ({}, 2, False),
+    ({"dp": 2, "ulysses": 2}, 4, True), ({"dp": 2, "cfg": 2}, 4, True),
+    ({"dp": 2}, 2, False), ({"ulysses": 2}, 1, False), ({}, 2, False),
 ])
 def test_only_a_fleet_locked_step_for_step_crosses_the_flag(topology, world, locked):
     """Pure dp runs no collective inside a step and an adaptive sampler may step apart there."""
     assert cancel_agreement.step_locked(topology, world) is locked
+
+
+@pytest.mark.parametrize("topology,kind", [
+    ({"ulysses": 2}, "world"), ({"ulysses": 2, "fsdp": True, "dp": 2}, "world"),
+    ({"ulysses": 2, "dp": 2}, "sp"), ({"cfg": 2, "dp": 2}, "cfg"), ({"ulysses": 2, "cfg": 2, "dp": 2}, "replica"),
+])
+def test_beside_data_parallelism_the_flag_crosses_over_the_group_that_shares_the_calls(topology, kind):
+    event = threading.Event()
+    cancel_agreement.bind(event, types.SimpleNamespace(topology=topology, world=4))
+    assert event.agree_at_step == kind
 
 
 def test_an_unbound_render_reads_its_own_flag_and_crosses_nothing(monkeypatch):

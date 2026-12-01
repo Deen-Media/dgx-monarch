@@ -3004,9 +3004,13 @@ sections after them list every change.
   Workers see the cancel at different moments, and one could stop a step
   before its peer, which then waited inside its next exchange until the fleet
   was recycled. On a fleet locked step for step (FSDP, sequence or cfg
-  parallelism) the Workers now cross the cancel at each step boundary, and a
-  Worker cancelled before sampling passes the cancel to its peers in the first
-  exchange they reach. The driver still recycles after an interrupt for now.
+  parallelism) the Workers now cross the cancel at each step boundary, beside
+  data parallelism within each data-parallel group, and a Worker cancelled
+  before sampling passes the cancel to its peers in the first exchange they
+  reach. The driver still recycles after an interrupt for now.
+- Fix: a slab arena's memory descriptor closes on exec, so a process a Worker
+  starts never inherits it, and a stock-load refusal on a discrete GPU no
+  longer suggests slab_weights=on, which cannot turn slab residency on there.
 
 ### Development
 

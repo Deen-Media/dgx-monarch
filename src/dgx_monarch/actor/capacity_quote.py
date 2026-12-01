@@ -25,7 +25,7 @@ from ..capacity_fit import (
     preflight_wall_measured,
 )
 from ..log import get_logger
-from . import actor_footprint, store_family
+from . import actor_footprint, slab_posture, store_family
 from .rescue_offer import CAST_SLAB_REFUSAL, COLD_MEMO_CLAUSE, build_descriptor, rescue_blocker
 
 log = get_logger(__name__)
@@ -507,7 +507,7 @@ def price(
         fsdp_launch=fsdp_launch, compile_dit=compile_blocks_slab,
         explicit_stock=explicit_stock,
         blocked_reason=blocked_reason or (compile_block_reason if compile_blocks_slab else ""),
-        slab_fit=slab_fit,
+        slab_fit=slab_fit, discrete=slab_posture.gpu_is_discrete(),
     )
     both = {"measured": fit.measured(), "checkpoint_bytes": size, "priced": True,
             "slab_measured": slab_fit.measured() if slab_fit.applies else None}
