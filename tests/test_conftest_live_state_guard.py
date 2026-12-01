@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -23,11 +24,12 @@ from conftest import (
     LIVE_STATE_ROOTS,
     REAL_LEDGER,
     REAL_STATE,
-    STAND_IN_HOME,
     _entry_mark,
+    ledger_loop,
     ledger_names_a_test_process,
     live_state_changes,
     live_state_marks,
+    live_state_notice,
 )
 
 
@@ -54,25 +56,9 @@ def test_the_guarded_folders_are_the_four_of_the_home_the_session_started_with()
     assert REAL_LEDGER == os.path.join(REAL_STATE, "actor-procs.json")
 
 
-def test_the_session_runs_in_a_private_home_of_its_own():
-    """Path.home() is not the operator's: every default under ~ lands in the stand-in."""
-    assert Path.home() == Path(STAND_IN_HOME) != Path(_OPERATOR_HOME)
-    assert os.path.expanduser("~") == STAND_IN_HOME == os.environ["HOME"]
-    info = os.lstat(STAND_IN_HOME)
-    assert info.st_uid == os.geteuid() and info.st_mode & 0o077 == 0
-    assert not any(name in os.environ for name in
-                   ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"))
-    for rel in (".local/state/dgx-monarch", ".config/systemd/user", ".config/dgx-monarch",
-                ".local/share/dgx-monarch"):
-        assert not os.path.realpath(Path.home() / rel).startswith(_OPERATOR_HOME + os.sep)
-    # A checkout found through the home is the operator's, by a link.
-    for name in ("ComfyUI", "monarch-env"):
-        real = os.path.join(_OPERATOR_HOME, name)
-        if os.path.isdir(real):
-            assert os.path.realpath(Path.home() / name) == os.path.realpath(real)
-    child = subprocess.run([sys.executable, "-c", "import pathlib; print(pathlib.Path.home())"],
-                           capture_output=True, text=True, check=True)
-    assert child.stdout.strip() == STAND_IN_HOME
+def test_the_session_keeps_the_operators_home():
+    """No stand-in HOME: tests find ~/ComfyUI and the caches where they are."""
+    assert os.path.abspath(os.path.expanduser("~")) == _OPERATOR_HOME
 
 
 @pytest.mark.parametrize("write", [
@@ -156,17 +142,95 @@ def test_a_ledger_that_names_this_process_or_its_child_is_found(tmp_path):
     ledger = tmp_path / "actor-procs.json"
     _ledger(ledger, 1)
     mark = _entry_mark(str(ledger))
-    assert ledger_names_a_test_process(str(ledger), mark) is None
+    assert ledger_loop(str(ledger), mark) is None  # not rewritten since
     _ledger(ledger, os.getpid())
-    assert "this test process" in ledger_names_a_test_process(str(ledger), mark)
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    assert ledger_loop(str(ledger), mark) == os.getpid()
+    assert "this test process" in ledger_names_a_test_process(os.getpid())
+    grandchild = subprocess.Popen(
+        [sys.executable, "-c", "import subprocess, sys, time; "
+         "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+         "print(p.pid, flush=True); time.sleep(30)"], stdout=subprocess.PIPE, text=True)
+    loop = None
     try:
-        _ledger(ledger, child.pid)
-        assert "a process this test started" in ledger_names_a_test_process(str(ledger), None)
+        loop = int(grandchild.stdout.readline())
+        assert "a process this test started" in ledger_names_a_test_process(grandchild.pid)
+        assert "a process this test started" in ledger_names_a_test_process(loop)
     finally:
-        child.kill()
-        child.wait()
-    assert "exited during this test" in ledger_names_a_test_process(str(ledger), None)
-    # pid 1, alive and no child of this run, is the live Worker's case: not this run's.
-    _ledger(ledger, 1)
-    assert ledger_names_a_test_process(str(ledger), None) is None
+        if loop is not None:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(loop, signal.SIGKILL)
+        grandchild.kill()
+        grandchild.wait()
+    # A loop that has exited, or one that is no descendant (pid 1, as the live
+    # Worker's), cannot be tied to this test.
+    assert ledger_names_a_test_process(grandchild.pid) is None
+    assert ledger_names_a_test_process(1) is None
+
+
+def test_the_notice_names_each_change_how_often_and_between_which_tests():
+    seen = [("t1", "changed /s/config-locks"), ("t2", "added /s/x"), ("t5", "changed /s/config-locks")]
+    lines = live_state_notice(seen)
+    assert lines[0].startswith("Changes under the operator's live state folders during this run")
+    assert "  changed /s/config-locks: 2 time(s), during t1 .. t5" in lines
+    assert "  added /s/x: 1 time(s), during t2" in lines
+    assert "a child process of those tests did" in lines[-1]
+    assert live_state_notice([]) == []
+
+
+_INNER = '''\
+import json, os, subprocess, sys, time
+from pathlib import Path
+
+STATE = Path.home() / ".local/state/dgx-monarch"
+
+
+def test_an_unrelated_change_fails_nothing():
+    subprocess.run(["sh", "-c", 'touch "$1/written-by-another-process"', "-", str(STATE)], check=True)
+
+
+def test_a_ledger_naming_a_child_of_this_test_fails_it():
+    # The child must still run when the test ends; the outer test stops it.
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    Path(os.environ["INNER_CHILD_PID_FILE"]).write_text(str(child.pid))
+    record = json.dumps({"version": 1, "loop": {"pid": child.pid}})
+    subprocess.run(["sh", "-c", 'printf %s "$2" > "$1/actor-procs.json"', "-", str(STATE), record], check=True)
+
+
+def test_a_write_from_this_process_fails_it():
+    try:
+        (STATE / "in-process").write_text("x")
+    except PermissionError:
+        pass
+'''
+
+
+def test_an_inner_run_fails_only_what_is_certainly_its_own_and_notes_the_rest(tmp_path):
+    """Both halves through this conftest, with the inner session's home under tmp_path."""
+    home = tmp_path / "home"
+    (home / ".local/state/dgx-monarch").mkdir(parents=True)
+    (tmp_path / "test_inner_live.py").write_text(_INNER, encoding="utf-8")
+    tests = Path(__file__).resolve().parent
+    child_pid = tmp_path / "child.pid"
+    env = {**os.environ, "HOME": str(home), "INNER_CHILD_PID_FILE": str(child_pid),
+           "PYTHONPATH": os.pathsep.join(filter(None, (
+               str(tests), str(tests.parent / "src"), os.environ.get("PYTHONPATH"))))}
+    env.pop("PYTEST_ADDOPTS", None)
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "-p", "conftest", "-p", "no:cacheprovider", "-q", "-rA",
+             "--rootdir", str(tmp_path), "--basetemp", str(tmp_path / "inner-tmp"),
+             str(tmp_path / "test_inner_live.py")],
+            cwd=tmp_path, capture_output=True, text=True, env=env, timeout=600)
+    finally:
+        if child_pid.exists():  # the inner test's child, which outlived its run
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(child_pid.read_text()), signal.SIGKILL)
+    out = result.stdout
+    assert result.returncode == 1, out[-3000:] + result.stderr[-2000:]
+    assert "PASSED test_inner_live.py::test_an_unrelated_change_fails_nothing" in out
+    assert "ERROR test_inner_live.py::test_a_ledger_naming_a_child_of_this_test_fails_it" in out
+    assert "a process this test started" in out
+    assert "ERROR test_inner_live.py::test_a_write_from_this_process_fails_it" in out
+    assert "Changes under the operator's live state folders during this run, charged to no test:" in out
+    assert f"added {home}/.local/state/dgx-monarch/written-by-another-process: 1 time(s), during " \
+           "test_inner_live.py::test_an_unrelated_change_fails_nothing" in out

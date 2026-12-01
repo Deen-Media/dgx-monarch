@@ -33,8 +33,8 @@ import pytest
 from hypothesis import settings
 
 _TESTS = Path(__file__).resolve().parent
-# The operator's home, read before the live state guard below gives the
-# session a stand-in one.
+# The operator's home, read once as the session starts (a test may set HOME
+# for its own length); the live state guard below protects its folders.
 _OPERATOR_HOME = os.path.abspath(os.path.expanduser("~"))
 
 
@@ -96,13 +96,16 @@ def pytest_ignore_collect(collection_path, config):
 
 
 def pytest_terminal_summary(terminalreporter):
-    """Say which modules a missing optional dependency kept out of the run."""
+    """Say which modules a missing optional dependency kept out of the run, and what changed
+    under the operator's live state folders without a test to charge (the live state guard)."""
     for pattern, missing in _LEFT_OUT:
         if _LEFT_OUT_COUNTS[pattern]:
             terminalreporter.write_line(
                 f"Left out {_LEFT_OUT_COUNTS[pattern]} module(s) matching tests/{pattern}: "
                 f"{' and '.join(missing)} not installed; install the dev extra to run them."
             )
+    for line in live_state_notice(LIVE_STATE_SEEN):
+        terminalreporter.write_line(line)
 
 
 def pytest_collection_finish(session):
@@ -721,22 +724,11 @@ def service_manager_guard_calls(request):
 # folders of the home this session starts with. A test that writes there can
 # break the live pair: one left the actor ledger tracker running, which wrote
 # the real ledger with the test process as the loop, and every attach on the
-# pair refused until the run ended.
+# pair refused until the run ended. The home stays the real one: a stand-in
+# HOME would hide the checkouts tests find through it (~/ComfyUI, for about
+# thirty real-model test files) and the caches under ~/.cache.
 #
-# First, the session gets a home of its own: a private folder, set as HOME
-# before any test module loads, so every default under ~ (the state, config
-# and share folders, the ~/.cache memos, the Studio files) lands there, in this
-# process and in every process a test starts. The checkouts tests find through
-# the home, ~/ComfyUI and ~/monarch-env, are links to the operator's, so the
-# real-model tests still run. The XDG folder variables are removed so they
-# follow HOME. What the stand-in changes: git reads no ~/.gitconfig, ~/.cache
-# (Hugging Face, Triton, pip) starts empty, a system Python started by a test
-# sees no user site-packages, and the password database still names the real
-# home, so code that reads the account's home from it (Studio's %h, the
-# verified update's "home") still sees the operator's.
-#
-# Then a guard on the operator's four folders, in two parts, both failing the
-# test by name:
+# A test fails, by name, only for what is certainly its own:
 # - In this process, an audit hook refuses each write under those folders
 #   (an open for writing, a create, a rename or replace into them, a remove,
 #   mkdir, link, chmod, utime or truncate) from any thread, before it
@@ -744,45 +736,20 @@ def service_manager_guard_calls(request):
 #   teardown, since code that swallows the error, as the ledger writer does,
 #   would otherwise pass. An os.open relative to a dir_fd carries no folder
 #   in its audit event, so the hook cannot judge it.
-# - For processes a test starts, which the hook cannot see, each test ends
-#   with a look at those folders: an entry added, removed or changed directly
-#   in one of them or in one of its subfolders, or a real ledger whose loop is
-#   this process, one of its children or a process that exited during the
-#   test, fails the test. A file rewritten in place two levels down is not
-#   seen. The live Worker's own places are left out: its ledger (judged by
-#   the loop it names), its runtime folder and the hardware-evidence folder.
-# The guard still matters with the stand-in: a path built from the password
-# database, a test that sets HOME back, or an absolute path reaches the
-# operator's folders without HOME.
+# - The real ledger names its writer: a ledger rewritten during the test
+#   whose loop is this process or a live descendant of it fails the test.
+# Any other change under those folders during a test is not charged to it. A
+# file carries no writer, so the live Worker, another test run on this
+# machine, an operator command and a child of this test all look the same.
+# Each test ends with a look at the folders (an entry added, removed or
+# changed directly in one of them or in one of its subfolders; a file
+# rewritten in place two levels down is not seen), and what changed goes into
+# one notice at the end of the session. The live Worker's own places are left
+# out: its ledger, its runtime folder and the hardware-evidence folder.
 
 _LIVE_STATE_RELS = (".local/state/dgx-monarch", ".config/systemd/user", ".config/dgx-monarch",
                     ".local/share/dgx-monarch")
 _REAL_HOME = _OPERATOR_HOME
-_HOME_CHECKOUTS = ("ComfyUI", "monarch-env")
-
-
-def _install_stand_in_home() -> str:
-    """Give this session a private HOME, with links to the checkouts tests find through it.
-
-    A short folder under /tmp: socket paths built under the home must stay
-    within the 108-byte limit of a Unix socket address.
-    """
-    import shutil
-    import tempfile
-
-    # The same short root as the Worker's own runtime fallback (worker_process_env).
-    home = tempfile.mkdtemp(prefix="dgxm-h", dir="/tmp" if os.path.isdir("/tmp") else None)  # noqa: S108
-    for name in _HOME_CHECKOUTS:
-        if os.path.isdir(os.path.join(_REAL_HOME, name)):
-            os.symlink(os.path.join(_REAL_HOME, name), os.path.join(home, name))
-    for name in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
-        os.environ.pop(name, None)
-    os.environ["HOME"] = home
-    atexit.register(shutil.rmtree, home, True)  # removes the links, never what they name
-    return home
-
-
-STAND_IN_HOME = _install_stand_in_home()
 REAL_STATE = os.path.join(_REAL_HOME, _LIVE_STATE_RELS[0])
 REAL_LEDGER = os.path.join(REAL_STATE, "actor-procs.json")
 # The folders the hook refuses, as written and as resolved; the guard's own
@@ -793,6 +760,8 @@ LIVE_STATE_ROOTS: list[str] = sorted({
 # The live Worker writes these itself; the ledger is judged by the loop it names.
 _LIVE_WRITERS_OWN = re.compile(r"actor-procs\.json(\.\d+\.(\d+|nostat)\.\d+\.tmp)?|runtime|hardware-evidence")
 LIVE_STATE_WRITES: list[str] = []
+# (test, change) for each change under the folders that no test is charged with.
+LIVE_STATE_SEEN: list[tuple[str, str]] = []
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 # Audit event: the (path index, dir_fd index or None) pairs it writes.
 _WRITE_EVENTS = {
@@ -885,26 +854,29 @@ def live_state_changes(before: dict[str, tuple | None], roots: Sequence[str]) ->
         for path in before.keys() | after.keys() if before.get(path) != after.get(path))
 
 
-def ledger_names_a_test_process(path: str, mark_before: tuple | None) -> str | None:
-    """Why the ledger at ``path``, rewritten since ``mark_before``, names a loop this run made, or None."""
+def ledger_loop(path: str, mark_before: tuple | None) -> int | None:
+    """The loop pid of the ledger at ``path`` when it was rewritten since ``mark_before``, else None."""
     if _entry_mark(path) == mark_before:
         return None
     try:
         with open(path, encoding="utf-8") as handle:
-            loop = json.load(handle).get("loop") or {}
-        pid = int(loop["pid"])
+            return int(json.load(handle)["loop"]["pid"])
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
-    if pid == os.getpid():
+
+
+def ledger_names_a_test_process(pid: int, root: int | None = None) -> str | None:
+    """Why a loop pid is this test process (``root``) or a live descendant of it, or None."""
+    root = os.getpid() if root is None else root
+    if pid == root:
         return f"the real ledger names this test process ({pid}) as the loop"
     ancestor = pid
     for _ in range(64):
         try:
-            text = Path(f"/proc/{ancestor}/stat").read_text()
-        except OSError:
-            return None if ancestor != pid else f"the real ledger names a loop ({pid}) that exited during this test"
-        ancestor = int(text.rpartition(")")[2].split()[1])
-        if ancestor == os.getpid():
+            ancestor = int(Path(f"/proc/{ancestor}/stat").read_text().rpartition(")")[2].split()[1])
+        except (OSError, ValueError, IndexError):
+            return None  # gone, or unreadable: it cannot be tied to this test
+        if ancestor == root:
             return f"the real ledger names a process this test started ({pid}) as the loop"
         if ancestor <= 1:
             return None
@@ -913,23 +885,39 @@ def ledger_names_a_test_process(path: str, mark_before: tuple | None) -> str | N
 
 @pytest.fixture(autouse=True)
 def _no_test_writes_the_live_state(request):
-    """Fail a test that wrote, or whose processes wrote, under the operator's live state folders."""
+    """Fail a test for a live state write that is certainly its own; note every other change."""
     start = len(LIVE_STATE_WRITES)
     roots = (REAL_STATE, *(os.path.join(_REAL_HOME, rel) for rel in _LIVE_STATE_RELS[1:]))
     marks, ledger = live_state_marks(roots), _entry_mark(REAL_LEDGER)
     request.node.live_state_writes_start = start
     yield
-    refused = LIVE_STATE_WRITES[request.node.live_state_writes_start:]
-    found = [*refused, *live_state_changes(marks, roots)]
-    named = ledger_names_a_test_process(REAL_LEDGER, ledger)
+    LIVE_STATE_SEEN.extend((request.node.nodeid, change) for change in live_state_changes(marks, roots))
+    found = LIVE_STATE_WRITES[request.node.live_state_writes_start:]
+    pid = ledger_loop(REAL_LEDGER, ledger)
+    named = None if pid is None else ledger_names_a_test_process(pid)
     if named:
-        found.append(named)
+        found = [*found, named]
+    elif pid is not None and not os.path.exists(f"/proc/{pid}"):
+        LIVE_STATE_SEEN.append((request.node.nodeid, f"the real ledger named a loop ({pid}) that has exited"))
     assert not found, (
         f"this test wrote, or a process it started wrote, under the operator's live state "
-        f"({len(found)}; the first: {found[0][:300]}). Point HOME or the path at tmp_path. The hook "
-        "refused this process's writes; another process's change was found after the fact, and "
-        "one made on this machine outside the test during it (an operator command, a deploy) "
-        "reads the same")
+        f"({len(found)}; the first: {found[0][:300]}). Point HOME or the path at tmp_path")
+
+
+def live_state_notice(seen: Sequence[tuple[str, str]]) -> list[str]:
+    """The end-of-session lines for changes under the live folders that no test was charged with."""
+    if not seen:
+        return []
+    by_path: dict[str, list[str]] = {}
+    for test, change in seen:
+        by_path.setdefault(change, []).append(test)
+    lines = ["Changes under the operator's live state folders during this run, charged to no test:"]
+    for change, tests in sorted(by_path.items()):
+        lines.append(f"  {change}: {len(tests)} time(s), during {tests[0]}"
+                     + (f" .. {tests[-1]}" if len(tests) > 1 else ""))
+    lines.append("If nothing else on this machine was writing there (a live Worker, another test run, "
+                 "an operator command), a child process of those tests did.")
+    return lines
 
 
 @pytest.fixture

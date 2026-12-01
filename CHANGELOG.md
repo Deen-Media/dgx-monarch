@@ -2474,7 +2474,10 @@ sections after them list every change.
 ### Operations
 
 - The Worker's actor ledger tracker keeps the ledger path of the home it
-  started with, instead of reading `HOME` again on every tick.
+  started with, instead of reading `HOME` again on every tick. A Worker loop
+  no longer overwrites the record of another live loop of the same account:
+  the first keeps it, and the second says it could not publish its id and
+  refuses attaches until the first exits.
 - Worker commands now find Worker loops of the calling account only, and a
   process lookup that fails (pgrep or pkill exiting with a fault) reads as
   UNKNOWN, never as a stopped loop: `dgxm down` no longer reports a host down
@@ -3181,13 +3184,13 @@ sections after them list every change.
 
 ### Development
 
-- The test battery keeps off the machine's own Worker. It runs with a
-  private `HOME` of its own (with links to `~/ComfyUI` and `~/monarch-env`),
-  service manager tools meet a stand-in that fails the test, and a write
-  under the operator's `~/.local/state/dgx-monarch`, `~/.config/systemd/user`,
-  `~/.config/dgx-monarch` or `~/.local/share/dgx-monarch` fails the test by
-  name: refused when the test process makes it, found at the test's end when a
-  process it started does. A test had left the actor ledger tracker running,
+- The test battery keeps off the machine's own Worker. Service manager tools
+  meet a stand-in that fails the test, and a write by the test process under
+  the operator's `~/.local/state/dgx-monarch`, `~/.config/systemd/user`,
+  `~/.config/dgx-monarch` or `~/.local/share/dgx-monarch` is refused and fails
+  the test by name, as does a real actor ledger naming the test process or one
+  of its children; other changes there during a run are listed once at its
+  end. A test had left the actor ledger tracker running,
   which rewrote the real ledger with the test process as the loop until the
   run ended, and every attach on the real pair refused meanwhile; four Doctor
   repair tests left a lock file in the real config lock folder on every run.
