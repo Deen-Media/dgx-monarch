@@ -2821,6 +2821,21 @@ sections after them list every change.
   itself; its undo step names the earlier file too. The launcher and Sol
   install blocks now put the plan and the apply in separate blocks, so a
   paste never applies a plan nobody read.
+- A Studio update reads ComfyUI's queue just before it stops the driver
+  service and refuses, leaving ComfyUI running, while a prompt runs or waits
+  there or when the queue does not answer; a render sent after the review is
+  no longer cut off ([Studio](docs/STUDIO.md)).
+- A Studio update checks its receipt path at review, before it stops the
+  driver and in its controller, and refuses a taken or unwritable path before
+  any change. A path taken after those checks no longer shows a finished
+  update as unknown or leaves ComfyUI stopped: the update reads as it ended,
+  and the operation record keeps the receipt and says the file was not
+  written. The record shows the sentence that says where the hosts were left
+  whole, in its own field.
+- A Studio update or review refused because another `dgxm update` holds the
+  update lock now reads "refused before any change" in place of "unknown,
+  needs reconciliation", and a refused legacy update no longer says it never
+  fetched.
 
 ### Development
 

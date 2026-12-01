@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -26,9 +27,10 @@ LOADER = _LOADER.replace("from dgx_monarch.cli.update_bootstrap import _child",
                          "from dgx_monarch.studio.update_controller import child as _child")
 SOURCE = Path(__file__).resolve().parents[1]
 
-# The legacy backend returns these exits only before it fetches, merges,
-# installs or restarts anything: a refusal, or a probe that never answered.
-# Exit 1 covers failures both before and after the checkout moves.
+# The legacy backend returns these exits only before it merges, installs or
+# restarts anything: a refusal, or a probe that never answered. One refusal
+# comes after its fetch moved remote-tracking refs. Exit 1 covers failures
+# both before and after the checkout moves.
 LEGACY_NO_CHANGE_EXITS = frozenset({2, probe_certainty.UNKNOWN_EXIT})
 # The isolated controller exits with this code when its read-only admission
 # refuses, before it runs any backend.
@@ -37,6 +39,8 @@ CONTROLLER_REFUSED_EXIT = 2
 PRE_MUTATION_STEPS = frozenset({"target_resolution", "repository_guard", "activity_guard", "release_staging",
                                 "confirmation", "pre_stop_recheck", "stage_cleanup"})
 STDERR_NAME = "controller-stderr.log"
+# Where the child records its receipt publication, after the settlement.
+PUBLICATION_NAME = "receipt-publication.json"
 STDERR_TAIL_BYTES = 16384
 STDERR_LINES = 6
 INTERRUPTED_BYTES = 65536
@@ -208,8 +212,9 @@ def _admit(request: dict[str, Any], reviewed: dict[str, Any]) -> tuple[Path, Any
     from ..cli.update_inspect import inspect_checkout
     from ..config import load_cluster_config
     from .management_repository import RepositoryOps
-    from .management_update import checkout_identity, driver_checkout
+    from .management_update import checkout_identity, driver_checkout, receipt_destination
 
+    receipt_destination(reviewed.get("receipt_path"))
     if binding(None) != reviewed["controller"]:
         raise StudioError("update_changed", "Isolated controller source or interpreter differs from review.", 409)
     lock = os.fstat(request["lock_fd"])
@@ -254,7 +259,8 @@ def _legacy(request: dict[str, Any], reviewed: dict[str, Any], repo: Path, confi
     if code == 0:
         outcome, message = "legacy_updated", "Legacy update completed."
     elif code in LEGACY_NO_CHANGE_EXITS:
-        outcome, message = "legacy_refused", "Legacy update refused before it fetched, installed or restarted anything."
+        outcome, message = ("legacy_refused", "Legacy update refused before it merged, installed or restarted "
+                            "anything; the checkout, packages and Workers are unchanged.")
     else:
         outcome, message = "legacy_incomplete", "Legacy update did not finish; the checkout, packages or Workers may have changed."
     return UpdateResult(code, outcome, message, {"mode": "legacy", "exit_code": code,
@@ -289,13 +295,43 @@ def child(root: Path, manifest: dict[str, Any]) -> int:
             result = _legacy(request, reviewed, repo, config)
         else:
             result = execute_verified_update(UpdateRequest(reviewed["release"]["target_sha"]), ReviewedUpdate(ops, reviewed["release"]))
-        if reviewed.get("receipt_path"):
-            from ..cli.operator_receipt import write_receipt
-            write_receipt(result.receipt, reviewed["receipt_path"])
     except BaseException as exc:
         receipt = interrupted_receipt(exc)
         if receipt:
             _write_private(root / "interrupted.json", json.dumps(dict(receipt)).encode())
         raise
+    # The settlement is kept first, so a receipt path taken after the last
+    # check never turns a finished update into an unknown one.
     _write_private(root / "result.json", json.dumps(asdict(result)).encode())
+    if reviewed.get("receipt_path"):
+        _publish(root, result, reviewed["receipt_path"])
     return result.exit_code
+
+
+def _publish(root: Path, result: UpdateResult, path: str) -> None:
+    """Publish the receipt and record how that went; the outcome never changes the exit code."""
+    from ..cli.operator_receipt import write_receipt
+
+    try:
+        record = {"state": "published", "path": str(write_receipt(result.receipt, path))}
+    except (Exception, KeyboardInterrupt) as exc:
+        # The settlement is already kept, so any failure here is recorded, never raised.
+        record = {"state": "failed", "path": path, "reason": type(exc).__name__}
+    with suppress(OSError):
+        _write_private(root / PUBLICATION_NAME, json.dumps(record).encode())
+
+
+def receipt_publication(prepared: dict[str, Any], path: str | None) -> dict[str, str] | None:
+    """Whether the child wrote the reviewed receipt file: published, failed, not_written or unknown."""
+    if not path:
+        return None
+    try:
+        record = json.loads(_regular_bytes(Path(prepared["path"]) / PUBLICATION_NAME))
+    except FileNotFoundError:
+        return {"state": "not_written", "path": path}
+    except (OSError, ValueError):
+        return {"state": "unknown", "path": path}
+    if (not isinstance(record, dict) or record.get("state") not in {"published", "failed"}
+            or not all(isinstance(value, str) for value in record.values())):
+        return {"state": "unknown", "path": path}
+    return {"state": record["state"], "path": path, **({"reason": record["reason"]} if "reason" in record else {})}

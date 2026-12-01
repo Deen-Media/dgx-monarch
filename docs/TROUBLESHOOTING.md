@@ -8272,7 +8272,16 @@ one of these reasons:
   that runs that driver.").
 - Update: `update_config`, `update_driver_service`, `update_repository`,
   `update_controller_source`, `update_release_slot`,
-  `update_release_slot_unknown` and `update_changed` (all 409).
+  `update_release_slot_unknown`, `update_changed`, `update_receipt` ("The
+  receipt path cannot take a new receipt (<reason>), so nothing changed;
+  choose a new path or leave the field empty."), `update_lock` ("Another dgxm
+  update holds this checkout's update lock, or the lock could not be taken
+  safely, so nothing changed; try again once that update ends.") and
+  `update_driver_busy` ("ComfyUI has <n> running and <n> queued prompts, so
+  Studio did not stop it and nothing changed; apply again once its queue is
+  empty." or "Studio could not read ComfyUI's queue, so it did not stop the
+  driver and nothing changed; apply again once ComfyUI answers, or stop the
+  driver service yourself and review again.") (all 409).
 - Driver state: `driver.code` reads `studio_storage`, `driver_data`,
   `studio_internal` or `observer_failed`, or the queue reads `over_budget`.
 
@@ -8314,7 +8323,12 @@ refuses Workers that run from release slots. A driver service must serve the
   `--driver-service`, select the checkout the driver's
   `custom_nodes/dgx-monarch` links to, and start Studio from that checkout.
   After `update_release_slot`, select verified mode. `dgxm update` on the
-  command line has none of these Studio requirements.
+  command line has none of these Studio requirements. After `update_receipt`,
+  choose a receipt path that does not exist yet in a folder you own. After
+  `update_lock`, wait for the other update to end. After
+  `update_driver_busy`, wait for ComfyUI's queue to empty, or for a ComfyUI
+  that does not answer, stop its service and review the update again. Each of
+  these refusals leaves ComfyUI running.
 - For a driver code, read the companion log. The observer and the event
   watcher retry on their own with a pause of up to 30 seconds; free disk space
   for `studio_storage`.

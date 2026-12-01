@@ -173,10 +173,20 @@ dgx_monarch source differs from that checkout. The default verified mode runs
 the existing verified transaction. Legacy mode runs the original in-place
 update, and its review first refuses a cluster whose Workers run from release
 slots. Both modes run in a frozen controller with the driver unit's interpreter.
-Studio stops the driver unit first and starts it again only after the update
+Before it stops a running driver unit, Studio reads ComfyUI's queue and
+refuses, leaving ComfyUI running, while a prompt runs or waits there or when
+the queue does not answer. It starts the driver again only after the update
 succeeds or the backend refuses before it changes anything; any other outcome
 leaves the driver stopped and keeps the controller and the backend's reason for
-recovery.
+recovery. A receipt path is checked at review, again before the driver stops
+and once more in the controller, and a path that is taken or cannot be written
+refuses before any change. A path taken after those checks never changes the
+outcome: the update reads as it ended, the driver starts again as above, and
+the operation record says the file was not written and keeps the receipt. The
+record shows, whole and apart from the update's message, the sentence that
+says which release each host runs after an update that stopped short. Another
+`dgxm update` that holds the checkout's update lock is a refusal before any
+change.
 
 The generated inventory maps all 126 CLI command and option rows. 101 map to
 typed actions, parameters, selectors, launch context or presentation behavior.

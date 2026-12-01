@@ -237,6 +237,64 @@ def test_child_rechecks_review_before_typed_backend(tmp_path, monkeypatch, drift
             assert hosts == [None]
 
 
+@pytest.mark.parametrize("published", ["written", "FileExistsError", "PermissionError", "KeyboardInterrupt"])
+def test_child_keeps_the_settlement_before_it_publishes_the_receipt(tmp_path, monkeypatch, published):
+    """A receipt path taken after the last check cannot turn a finished update into an unknown one."""
+    from dgx_monarch.cli import operator_receipt, update_transaction
+
+    monkeypatch.setattr(controller.signal, "signal", lambda *args: None)
+    destination = tmp_path / "receipts" / "update.json"
+    reviewed = {"mode": "verified", "release": {"target_sha": "a" * 40}, "receipt_path": str(destination)}
+    monkeypatch.setattr(controller, "_admit", lambda request, review: (tmp_path, "config", object()))
+    finished = {"status": "succeeded", "steps": steps("worker_stop", "driver_commit")}
+    monkeypatch.setattr(update_transaction, "execute_verified_update",
+                        lambda request, proxy: UpdateResult(0, "updated", "verified update completed", finished))
+    order = []
+
+    def write_receipt(receipt, path=None, **kwargs):
+        order.append(("receipt", (root / "result.json").exists()))
+        if published == "written":
+            return Path(path)
+        raise {"FileExistsError": FileExistsError, "PermissionError": PermissionError,
+               "KeyboardInterrupt": KeyboardInterrupt}[published]("receipt not written")
+    monkeypatch.setattr(operator_receipt, "write_receipt", write_receipt)
+    root = tmp_path / "controller"
+    root.mkdir(mode=0o700)
+    assert controller.child(root, {"request": {"reviewed": reviewed}}) == 0
+    # The settlement was on disk before the publication began.
+    assert order == [("receipt", True)]
+    settled = controller.settled_result(root, 0)
+    assert settled.code == "updated" and controller.settlement("verified", settled) == "succeeded"
+    record = controller.receipt_publication({"path": str(root)}, str(destination))
+    if published == "written":
+        assert record == {"state": "published", "path": str(destination)}
+    else:
+        assert record == {"state": "failed", "path": str(destination), "reason": published}
+
+
+def test_publication_record_reads_not_written_or_unknown(tmp_path):
+    root = tmp_path / "controller"
+    root.mkdir(mode=0o700)
+    prepared = {"path": str(root)}
+    assert controller.receipt_publication(prepared, None) is None
+    assert controller.receipt_publication(prepared, "/receipts/update.json") == {
+        "state": "not_written", "path": "/receipts/update.json"}
+    (root / controller.PUBLICATION_NAME).write_text("{")
+    assert controller.receipt_publication(prepared, "/receipts/update.json") == {
+        "state": "unknown", "path": "/receipts/update.json"}
+
+
+def test_legacy_refusal_after_its_fetch_never_says_nothing_was_fetched(monkeypatch):
+    from dgx_monarch.cli import legacy_update
+
+    # The reviewed-candidate check returns 2 after the fetch moved remote-tracking refs.
+    monkeypatch.setattr(legacy_update, "_run_locked", lambda *args, **kwargs: 2)
+    reviewed = {"legacy_candidate": ["a" * 40, "b" * 40], "release": {"target_sha": "a" * 40, "source_manifest": "c" * 64}}
+    result = controller._legacy({"driver_host": None}, reviewed, Path("/checkout"), "config")
+    assert result.code == "legacy_refused" and "fetch" not in result.message
+    assert "checkout, packages and Workers" in result.message
+
+
 @pytest.mark.parametrize("mode", ["legacy", "verified"])
 def test_prepare_requires_configuration_in_every_mode(tmp_path, monkeypatch, mode):
     _, reviewed = source_fixture(tmp_path, monkeypatch)

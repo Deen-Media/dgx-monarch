@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import pytest
 
 from dgx_monarch.cli import comfy_ports, legacy_update, update_activity, update_command
+from dgx_monarch.cli.update_end_state import END_STATES, RESTORE_UNCONFIRMED, is_end_sentence
 from dgx_monarch.cli.update_inspect import inspect_checkout
 from dgx_monarch.cli.update_lock import UpdateLock
 from dgx_monarch.cli.update_release import ReleaseMetadata
@@ -93,6 +94,23 @@ def scratch(tmp_path):
                 "config": {"executable": str(python), "source_files": [{"path": str(comfy / "main.py")}]}}
     return SimpleNamespace(root=tmp_path, checkout=checkout.resolve(), config=config, state=state, python=python,
                            identity=identity, prior=git(checkout, "rev-parse", "HEAD"), target=git(seed, "rev-parse", "HEAD"))
+
+
+IDLE = {"queue_running": [], "queue_pending": []}
+
+
+class Queue:
+    """The driver client: it answers only ComfyUI's queue, with what the test sets."""
+
+    def __init__(self, answer=None):
+        self.answer, self.asked = IDLE if answer is None else answer, 0
+
+    async def request(self, method, path, data=None):
+        assert (method, path, data) == ("GET", "/queue", None)
+        self.asked += 1
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
 
 
 class OwnerDriver:
@@ -239,7 +257,7 @@ def wire_scratch_update(scratch, monkeypatch, *, refuse_stage=False):
 def test_studio_verified_apply_on_scratch_checkout_and_bare_origin(scratch, monkeypatch, stopped_driver_ports, refuse_stage):
     log = wire_scratch_update(scratch, monkeypatch, refuse_stage=refuse_stage)
     driver = OwnerDriver(scratch.identity)
-    updates = management_update.Updates(scratch.config, driver, ORIGIN, scratch.state)
+    updates = management_update.Updates(scratch.config, driver, ORIGIN, scratch.state, Queue())
     parameters = parse("update", {"repo": str(scratch.checkout), "stop_driver": True, "restore_driver": True})
     plan = updates.preview(parameters)
     assert plan["mode"] == "verified" and plan["release"]["target_sha"] == scratch.target
@@ -271,7 +289,7 @@ def test_scratch_apply_with_a_named_host_is_refused_by_the_real_guard(scratch, m
     monkeypatch.setattr(update_command, "SystemUpdateOps", lambda repo, config, **kwargs:
                         scratch_ops(repo, config, **{**kwargs, "driver_host": f"127.0.0.1:{stopped_driver_ports}"}))
     driver = OwnerDriver(scratch.identity)
-    updates = management_update.Updates(scratch.config, driver, ORIGIN, scratch.state)
+    updates = management_update.Updates(scratch.config, driver, ORIGIN, scratch.state, Queue())
     parameters = parse("update", {"repo": str(scratch.checkout), "stop_driver": True, "restore_driver": True})
     state, receipt = asyncio.run(updates.execute(parameters, updates.preview(parameters), lambda value: None))
     assert log[0] == ("driver_host", f"127.0.0.1:{stopped_driver_ports}")
@@ -295,7 +313,8 @@ def mocked_execution(tmp_path, monkeypatch):
                 "controller": {"executable": "bound"}}
     driver = OwnerDriver(identity)
     ops = SimpleNamespace(repo=repo.resolve(), repo_snapshot=lambda target: RepoSnapshot("a" * 40, True, True))
-    updates = management_update.Updates(tmp_path / "cluster.toml", driver, ORIGIN, tmp_path)
+    queue = Queue()
+    updates = management_update.Updates(tmp_path / "cluster.toml", driver, ORIGIN, tmp_path, queue)
     monkeypatch.setattr(updates, "operations", lambda parameters: ops)
     monkeypatch.setattr(management_update, "UpdateLock", lambda path: nullcontext(SimpleNamespace(fileno=lambda: 123)))
     monkeypatch.setattr(management_update, "checkout_identity", lambda path: reviewed["checkout"])
@@ -308,7 +327,7 @@ def mocked_execution(tmp_path, monkeypatch):
         hosts.append(host)
         return {"private": "controller"}
     monkeypatch.setattr(update_controller, "prepare", prepare)
-    return SimpleNamespace(updates=updates, reviewed=reviewed, driver=driver, hosts=hosts)
+    return SimpleNamespace(updates=updates, reviewed=reviewed, driver=driver, hosts=hosts, queue=queue)
 
 
 def verified(status, *names, code="refused"):
@@ -395,3 +414,143 @@ def test_preview_refuses_a_companion_running_other_source_than_the_checkout(scra
     with pytest.raises(StudioError, match="differs from the selected checkout") as refused:
         updates.preview(parameters)
     assert refused.value.code == "update_controller_source"
+
+
+def receipts_folder(scratch):
+    folder = scratch.root / "receipts"
+    folder.mkdir(mode=0o700)
+    return folder
+
+
+def test_a_taken_receipt_path_refuses_at_review_and_again_before_the_driver_stops(scratch, monkeypatch, stopped_driver_ports):
+    log = wire_scratch_update(scratch, monkeypatch)
+    driver = OwnerDriver(scratch.identity)
+    updates = management_update.Updates(scratch.config, driver, ORIGIN, scratch.state, Queue())
+    folder = receipts_folder(scratch)
+    (folder / "earlier.json").write_text("an earlier receipt\n")
+    with pytest.raises(StudioError) as refused:
+        updates.preview(parse("update", {"repo": str(scratch.checkout), "stop_driver": True, "restore_driver": True,
+                                         "receipt": str(folder / "earlier.json")}))
+    assert refused.value.code == "update_receipt" and "already exists" in str(refused.value)
+    parameters = parse("update", {"repo": str(scratch.checkout), "stop_driver": True, "restore_driver": True,
+                                  "receipt": str(folder / "update.json")})
+    plan = updates.preview(parameters)
+    assert plan["receipt_path"] == str(folder / "update.json")
+    (folder / "update.json").write_text("taken after the review\n")
+    state, receipt = asyncio.run(updates.execute(parameters, plan, lambda value: None))
+    # Refused before the stop: ComfyUI keeps running and nothing moved.
+    assert (state, receipt["refusal"]["code"]) == ("failed", "update_receipt")
+    assert driver.calls == [] and "stop_workers" not in log
+    assert git(scratch.checkout, "rev-parse", "HEAD") == scratch.prior
+    assert (folder / "update.json").read_text() == "taken after the review\n"
+
+
+@pytest.mark.parametrize("taken", [False, True])
+def test_a_finished_update_stays_finished_when_its_receipt_cannot_be_written(scratch, monkeypatch, stopped_driver_ports,
+                                                                           taken):
+    from dgx_monarch.cli import update_transaction
+
+    wire_scratch_update(scratch, monkeypatch)
+    destination = receipts_folder(scratch) / "update.json"
+    real = update_transaction.execute_verified_update
+
+    def execute(request, ops):
+        result = real(request, ops)
+        if taken:
+            destination.write_text("another writer took the path after every check\n")
+        return result
+    monkeypatch.setattr(update_transaction, "execute_verified_update", execute)
+    driver = OwnerDriver(scratch.identity)
+    updates = management_update.Updates(scratch.config, driver, ORIGIN, scratch.state, Queue())
+    parameters = parse("update", {"repo": str(scratch.checkout), "stop_driver": True, "restore_driver": True,
+                                  "receipt": str(destination)})
+    state, receipt = asyncio.run(updates.execute(parameters, updates.preview(parameters), lambda value: None))
+    # The update finished, so it reads finished and ComfyUI starts again, receipt file or not.
+    assert (state, receipt["settlement"], receipt["update"]["status"]) == ("succeeded", "succeeded", "succeeded")
+    assert driver.calls == ["stop", "start"] and git(scratch.checkout, "rev-parse", "HEAD") == scratch.target
+    if taken:
+        assert receipt["receipt_publication"] == {"state": "failed", "path": str(destination),
+                                                  "reason": "FileExistsError",
+                                                  "note": management_update.RECEIPT_NOT_WRITTEN}
+        assert destination.read_text() == "another writer took the path after every check\n"
+    else:
+        assert receipt["receipt_publication"] == {"state": "published", "path": str(destination)}
+        assert json.loads(destination.read_text())["status"] == "succeeded"
+
+
+def test_every_end_state_sentence_is_recognized_with_and_without_its_prefix():
+    for sentence in END_STATES.values():
+        assert is_end_sentence(sentence) and is_end_sentence(RESTORE_UNCONFIRMED + sentence)
+        assert not is_end_sentence(sentence[:-1]) and not is_end_sentence(f"note: {sentence}")
+
+
+@pytest.mark.parametrize("prefix", ["", RESTORE_UNCONFIRMED])
+@pytest.mark.parametrize("key", sorted(END_STATES))
+def test_the_end_state_sentence_is_shown_whole(mocked_execution, monkeypatch, key, prefix):
+    case = mocked_execution
+    sentence = prefix + END_STATES[key]
+    head = "worker start was not confirmed after the new release was activated; services remain fail-closed"
+    receipt = verified("failed", "activity_guard", "worker_stop", "activation")
+    receipt["notes"] = ["start_failed", sentence, "a later note"]
+    monkeypatch.setattr(update_controller, "run", lambda prepared: UpdateResult(1, "start_failed", f"{head}. {sentence}",
+                                                                                receipt))
+    parameters = {"mode": "verified", "stop_driver": True, "restore_driver": True, "privileged_process_inspection": False}
+    state, kept = asyncio.run(case.updates.execute(parameters, case.reviewed, lambda value: None))
+    assert (state, kept["settlement"]) == ("failed", "settled_after_change")
+    assert kept["result_message"] == head and kept["end_state"] == sentence
+    # The recovery names where the hosts were left, not a restore the steps never confirmed.
+    assert sentence in kept["recovery"] and "Driver restoration was not attempted" in kept["recovery"]
+
+
+@pytest.mark.parametrize(("answer", "reason"), [
+    ({"queue_running": [[1, "prompt-a", {}, {}, []]], "queue_pending": []}, "1 running and 0 queued"),
+    ({"queue_running": [], "queue_pending": [[2, "prompt-b"], [3, "prompt-c"]]}, "0 running and 2 queued"),
+    (StudioError("driver_unavailable", "The driver did not answer.", 502), "could not read"),
+    (StudioError("driver_response_limit", "The driver answer is too large.", 502), "could not read"),
+    ({"queue_running": []}, "could not read"),
+    (["not", "a", "queue"], "could not read"),
+])
+def test_a_busy_or_unread_driver_queue_refuses_before_the_driver_stops(mocked_execution, monkeypatch, answer, reason):
+    case = mocked_execution
+    case.queue.answer = answer
+    monkeypatch.setattr(update_controller, "run", lambda prepared: pytest.fail("the update ran"))
+    parameters = {"mode": "verified", "stop_driver": True, "restore_driver": True, "privileged_process_inspection": False}
+    state, receipt = asyncio.run(case.updates.execute(parameters, case.reviewed, lambda value: None))
+    assert (state, receipt["refusal"]["code"]) == ("failed", "update_driver_busy")
+    assert reason in receipt["refusal"]["message"]
+    # Nothing was stopped, so ComfyUI keeps running; only the frozen controller is removed.
+    assert case.driver.calls == ["cleanup"] and case.queue.asked == 1 and receipt["controller_cleaned"] is True
+
+
+def test_a_stopped_driver_needs_no_queue_answer(mocked_execution, monkeypatch):
+    case = mocked_execution
+    case.reviewed["driver_identity"]["state"] = case.driver.state = "inactive"
+    case.queue.answer = StudioError("driver_unavailable", "The driver did not answer.", 502)
+    result = UpdateResult(0, "updated", "done", verified("succeeded", "activity_guard", "worker_stop"))
+    monkeypatch.setattr(update_controller, "run", lambda prepared: result)
+    parameters = {"mode": "verified", "stop_driver": False, "restore_driver": False, "privileged_process_inspection": False}
+    state, _receipt = asyncio.run(case.updates.execute(parameters, case.reviewed, lambda value: None))
+    assert state == "succeeded" and case.queue.asked == 0 and case.driver.calls == ["cleanup"]
+
+
+def test_an_update_lock_held_elsewhere_refuses_before_any_change(mocked_execution, monkeypatch, tmp_path):
+    case = mocked_execution
+    root = tmp_path / "locks"
+    monkeypatch.setattr(management_update, "UpdateLock", lambda path: UpdateLock(path, state_root=root))
+    monkeypatch.setattr(update_controller, "run", lambda prepared: pytest.fail("the update ran"))
+    parameters = {"mode": "verified", "stop_driver": True, "restore_driver": True, "privileged_process_inspection": False}
+    with UpdateLock(case.updates.operations(parameters).repo, state_root=root):
+        state, receipt = asyncio.run(case.updates.execute(parameters, case.reviewed, lambda value: None))
+    assert (state, receipt["refusal"]["code"]) == ("failed", "update_lock")
+    assert "nothing changed" in receipt["refusal"]["message"]
+    assert case.driver.calls == [] and case.hosts == [] and case.queue.asked == 0
+
+
+def test_review_refuses_while_another_update_holds_the_lock(scratch, monkeypatch):
+    root = scratch.root / "locks"
+    monkeypatch.setattr(management_update, "UpdateLock", lambda path: UpdateLock(path, state_root=root))
+    updates = management_update.Updates(scratch.config, OwnerDriver(scratch.identity), ORIGIN, scratch.state, Queue())
+    parameters = parse("update", {"repo": str(scratch.checkout), "stop_driver": True})
+    with UpdateLock(scratch.checkout, state_root=root), pytest.raises(StudioError) as refused:
+        updates.preview(parameters)
+    assert refused.value.code == "update_lock"

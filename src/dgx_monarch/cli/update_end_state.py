@@ -40,6 +40,7 @@ END_STATES: Mapping[str, str] = {
         "staging area was not confirmed."),
 }
 _RESTORE_AFTER = frozenset({"activation", "worker_start", "doctor", "cluster_smoke", "exact_readback", "driver_commit"})
+RESTORE_UNCONFIRMED = "The restore was not confirmed. "
 
 
 class _Step(Protocol):
@@ -55,8 +56,13 @@ def end_sentence(steps: Sequence[_Step]) -> str:
     """The sentence for ``end_state``, saying first when a restore of the old release fell short."""
     key = end_state(steps)
     restoring = any(step.name in _RESTORE_AFTER and step.status == "failed" for step in steps)
-    prefix = "The restore was not confirmed. " if restoring and key != "old_running" else ""
+    prefix = RESTORE_UNCONFIRMED if restoring and key != "old_running" else ""
     return prefix + END_STATES[key]
+
+
+def is_end_sentence(note: object) -> bool:
+    """Whether a receipt note is a sentence ``end_sentence`` returns, so a reader can show it whole."""
+    return isinstance(note, str) and note.removeprefix(RESTORE_UNCONFIRMED) in END_STATES.values()
 
 
 def end_state(steps: Sequence[_Step]) -> str:
