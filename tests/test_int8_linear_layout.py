@@ -365,9 +365,10 @@ def test_comfy_linear_of_each_weight_only_format_matches_stock_through_the_wrapp
     on the torch build.
 
     A format a ComfyUI does not list skips there only where
-    ``absence_excused`` excuses it for the version that ComfyUI reports (read
-    from the comfyui_version.py of the checkout the child imported): the child
-    says so in a line of its own and exits clean, so a crash is never a skip.
+    ``absence_excused`` excuses it for the version that ComfyUI reports
+    (``comfy_checkout_version`` of the checkout the child imported, the reader
+    the seam uses): the child says so in a line of its own and exits clean, so
+    a crash is never a skip.
     """
     import os
     import subprocess
@@ -391,18 +392,9 @@ from comfy.quant_ops import QUANT_ALGOS, QuantizedTensor
 from dgx_monarch.adapters import int8_linear_layout as layout
 
 if name not in QUANT_ALGOS:
-    import ast, comfy.quant_ops, inspect, pathlib
-    reported = None
-    try:
-        root = pathlib.Path(inspect.getfile(comfy.quant_ops)).resolve().parent.parent
-        for node in ast.parse((root / "comfyui_version.py").read_text(encoding="utf-8")).body:
-            if (isinstance(node, ast.Assign) and len(node.targets) == 1
-                    and getattr(node.targets[0], "id", None) == "__version__"
-                    and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)):
-                reported = node.value.value
-    except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
-        reported = None
-    print(absent, json.dumps(reported))
+    import comfy.quant_ops, inspect, pathlib
+    root = pathlib.Path(inspect.getfile(comfy.quant_ops)).resolve().parent.parent
+    print(absent, json.dumps(layout.comfy_checkout_version(root)))
     sys.exit(0)
 assert QUANT_ALGOS[name].get("quantize_input", True) is False, QUANT_ALGOS[name]
 assert QUANT_ALGOS[name]["comfy_tensor_layout"] == layout_type, QUANT_ALGOS[name]

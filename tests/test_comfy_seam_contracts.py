@@ -310,3 +310,112 @@ def test_a_broken_seam_stops_no_later_seam(monkeypatch, capsys):
     assert "seam ok: third" in out and "seam BROKEN: fourth" in out
     assert "comfy seam behavioral contracts green" not in out
     assert "second moved" in err and "fourth moved" in err
+
+
+def _suite_module(name):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, SUITE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _fake_checkout(root, version_source):
+    """A checkout with comfy/quant_ops.py and, unless None, a root comfyui_version.py."""
+    import types
+
+    (root / "comfy").mkdir(parents=True)
+    (root / "comfy" / "quant_ops.py").write_text("QUANT_ALGOS = {}\n")
+    if version_source is not None:
+        (root / "comfyui_version.py").write_text(version_source)
+    quant_ops = types.ModuleType("comfy.quant_ops")
+    quant_ops.__file__ = str(root / "comfy" / "quant_ops.py")
+    return quant_ops
+
+
+@pytest.mark.parametrize("source,reported", [
+    ('# generated\n__version__ = "0.47.0"\n', "0.47.0"),
+    ('__version__ = "0.45.0"\n', "0.45.0"),
+    (None, None),                                       # no comfyui_version.py
+    ("__version__ = get_version()\n", None),            # not a plain string literal
+    ("__version__ = 47\n", None),
+    ('__version__ = "0.46.3"\n__version__ = read()\n', None),  # the last assignment wins
+    ('__version__ = "0.47.0\n', None),                  # a syntax error
+])
+def test_the_seam_reads_the_version_the_checkout_itself_reports(tmp_path, source, reported):
+    """The weight-only seam excuses a missing format by the version this
+    ComfyUI reports, so the reader must answer for the checkout the seam
+    imported comfy.quant_ops from: its root comfyui_version.py, and nothing
+    when that file is missing or holds no plain string."""
+    suite = _suite_module("comfy_seam_contracts_version")
+    assert suite._comfy_reported_version(_fake_checkout(tmp_path / "checkout", source)) == reported
+
+
+def test_a_stale_comfyui_version_elsewhere_does_not_answer_for_the_checkout(tmp_path, monkeypatch):
+    import types
+
+    stale = tmp_path / "stale"
+    stale.mkdir()
+    (stale / "comfyui_version.py").write_text('__version__ = "0.46.3"\n')
+    monkeypatch.syspath_prepend(str(stale))
+    module = types.ModuleType("comfyui_version")
+    module.__version__ = "0.46.3"
+    monkeypatch.setitem(sys.modules, "comfyui_version", module)
+    suite = _suite_module("comfy_seam_contracts_stale")
+    quant_ops = _fake_checkout(tmp_path / "checkout", '__version__ = "0.47.0"\n')
+    assert suite._comfy_reported_version(quant_ops) == "0.47.0"
+
+
+def _algos(*, drop=()):
+    from dgx_monarch.adapters import int8_linear_layout
+
+    algos = {name: {"comfy_tensor_layout": layout, "quantize_input": False}
+             for name, layout in int8_linear_layout.WEIGHT_ONLY_FORMATS.items() if name not in drop}
+    algos["float8_e4m3fn"] = {"comfy_tensor_layout": "TensorCoreFP8E4M3Layout"}
+    return algos
+
+
+@pytest.mark.parametrize("target,version,drop,first,fails", [
+    # The unchanged table: the release and master that list both formats,
+    # and an older master that reports 0.46.0 and lists them.
+    ("release", "0.47.0", (), None, None),
+    ("master", "0.47.0", (), None, None),
+    ("master", "0.46.0", (), None, None),
+    (None, "0.46.0", (), None, None),
+    # A supported ComfyUI older than 0.47.0 goes without them.
+    ("master", "0.45.0", ("w3a8_int8", "w5a8_int8"), None, None),
+    ("release", "0.46.3", ("w3a8_int8", "w5a8_int8"), None, None),
+    # At or past 0.47.0, or with no readable version, a missing format fails.
+    ("release", "0.47.0", ("w3a8_int8",), None, "lists 'w3a8_int8', which this ComfyUI does not know"),
+    ("master", "0.48.0", ("w5a8_int8",), None, "lists 'w5a8_int8', which this ComfyUI does not know"),
+    ("master", None, ("w3a8_int8",), None, "does not read as X.Y.Z, which excuses nothing"),
+    # On the release only, an entry newer than a release that lists the format fails.
+    ("release", "0.47.0", (), {"w3a8_int8": "0.48.0", "w5a8_int8": "0.47.0"},
+     "names a later first release ({'w3a8_int8': '0.48.0'})"),
+    ("master", "0.47.0", (), {"w3a8_int8": "0.48.0", "w5a8_int8": "0.47.0"}, None),
+    ("release", "0.46.0", (), None, "names a later first release"),
+    ("release", None, (), None, "does not read as X.Y.Z, so FORMATS_FIRST_RELEASED cannot be held"),
+    ("release", "0.47.0", (), {"w3a8_int8": "0.47", "w5a8_int8": "0.47.0"},
+     "FORMATS_FIRST_RELEASED must name formats"),
+])
+def test_the_weight_only_tables_against_a_comfyui(monkeypatch, capsys, target, version, drop, first, fails):
+    """The table checks of the weight-only seam, comfy-free, against fake
+    QUANT_ALGOS: what each ComfyUI may go without, and the release entry's
+    check that no first release is later than a release that lists the format."""
+    from types import MappingProxyType
+
+    from dgx_monarch.adapters import int8_linear_layout
+
+    if first is not None:
+        monkeypatch.setattr(int8_linear_layout, "FORMATS_FIRST_RELEASED", MappingProxyType(first))
+    suite = _suite_module("comfy_seam_contracts_tables")
+    algos = _algos(drop=drop)
+    if fails is None:
+        listed = suite._hold_weight_only_tables(algos, version, target)
+        assert set(listed) == set(int8_linear_layout.WEIGHT_ONLY_FORMATS) - set(drop)
+        assert capsys.readouterr().out.count("so its row does not run here") == len(drop)
+    else:
+        with pytest.raises(AssertionError) as caught:
+            suite._hold_weight_only_tables(algos, version, target)
+        assert fails in " ".join(str(caught.value).split())

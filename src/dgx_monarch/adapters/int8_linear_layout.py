@@ -16,8 +16,10 @@ these layouts is flattened to rows here and the output is viewed back.
 from __future__ import annotations
 
 import functools
+import os
 import re
 from collections.abc import Mapping
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
@@ -58,6 +60,32 @@ FORMATS_FIRST_RELEASED: Mapping[str, str] = MappingProxyType({
     "w3a8_int8": "0.47.0",
     "w5a8_int8": "0.47.0",
 })
+
+
+def comfy_checkout_version(root: str | os.PathLike[str]) -> str | None:
+    """The version a ComfyUI checkout reports for itself.
+
+    That is the string literal last assigned to ``__version__`` in the
+    ``comfyui_version.py`` at ``root``, the file ComfyUI reads its own version
+    from. The file is read, never imported, so a ``comfyui_version`` module
+    elsewhere on the path or already imported cannot answer for this checkout.
+    None when the file is missing or unreadable, does not parse, or its last
+    ``__version__`` is not a plain string literal.
+    """
+    import ast
+
+    try:
+        tree = ast.parse(Path(root, "comfyui_version.py").read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+        return None
+    value: str | None = None
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "__version__"):
+            constant = node.value
+            value = (constant.value if isinstance(constant, ast.Constant)
+                     and isinstance(constant.value, str) else None)
+    return value
 
 
 def _release(version: str | None) -> tuple[int, int, int] | None:
