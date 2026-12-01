@@ -431,6 +431,27 @@ def test_a_render_closed_after_a_gap_says_how_much_of_its_time_was_unobserved():
     assert "total 60s, 58s of it unobserved" in line
 
 
+def test_a_gap_is_charged_to_each_stage_only_for_its_own_part_of_the_gap():
+    # Missed polls from t=3 to 60, and the first good poll at t=61 carries a
+    # notice stamped t=40 that opened the next stage inside the gap.
+    story = RunStory()
+    story.observe({"t": 1.0, "events": [{"kind": "notice", "phase": "gate", "note": "", "t": 1.0}]})
+    story.observe({"t": 2.0, "events": [{"kind": "notice", "phase": "gate_proof",
+                                         "note": "proof render 1", "t": 2.0}]})
+    for t in range(3, 61):
+        story.observe({"t": float(t), "driver_up": False, "events": [], "render": {"active": False}})
+    story.observe({"t": 61.0, "events": [{"kind": "notice", "phase": "gate_cross",
+                                          "note": "cross-residency check", "t": 40.0}]})
+    story.observe({"t": 70.0, "events": [{"kind": "notice", "phase": "gate_done",
+                                          "note": "gate PASS", "t": 70.0}]})
+    legs = {leg.label: leg for leg in story.story().legs}
+    proof, cross = legs["gate proof 1"], legs["cross-residency check"]
+    assert proof.seconds == pytest.approx(38.0) and proof.unobserved_s == pytest.approx(37.0)
+    assert cross.seconds == pytest.approx(30.0) and cross.unobserved_s == pytest.approx(21.0)
+    assert all(leg.unobserved_s <= leg.seconds for leg in story.story().legs)
+    assert story.story().unobserved_s == pytest.approx(58.0)
+
+
 def test_a_render_the_driver_timed_keeps_its_exact_time_after_a_gap():
     story = RunStory()
     run = _Run(story)

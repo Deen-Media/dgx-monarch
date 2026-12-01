@@ -2851,8 +2851,10 @@ sections after them list every change.
   row, and any other field of the wrong type reads as absent.
 - Doctor's frontend row reads unobserved, naming the pid and port, for a
   ComfyUI that does not answer `/system_stats` within 2 s, where it read "no
-  running ComfyUI found" and OK. Only a process that runs from a ComfyUI
-  checkout counts; another `python main.py --port N` program stays out.
+  running ComfyUI found" and OK. For a process that gives no reading, only
+  one that runs from a ComfyUI checkout counts; another `python main.py
+  --port N` program stays out. A reply with ComfyUI's `system` field is read
+  wherever the process runs from.
 - Removing the config file at uninstall, from the command line or Studio,
   checks just before the removal that the folder still names the file that
   was reviewed, and keeps a file put there since. A check that compared the
@@ -2870,9 +2872,11 @@ sections after them list every change.
 - `dgxm gate --timeout` takes 1 to 86400 seconds (a day) and `dgxm reap
   --grace` 0 to 86400, as Studio bounds the same fields; anything else, a
   negative, infinite or not-a-number grace included, is refused with a line
-  that names the limit. An explicit `--host` for `dgxm gate`, `dgxm top` and
-  `dgxm update` must be `HOST:PORT` (a name or address and an optional port); a user, a
-  path, a query or white space is refused before any request. The gate's
+  that names the limit. An explicit `--host` for `dgxm gate`, `dgxm top`,
+  `dgxm update` and `dgxm diagnostics` must be `HOST:PORT` with the port,
+  and only an IPv6 address goes in brackets (`[::1]:8188`); a bare host, a
+  user, a path, a query or white space is refused before any request, where
+  a bare host went to port 80 in gate and top and to 8188 in diagnostics. The gate's
   wait now runs on the monotonic clock, so a wall clock stepped during the
   wait neither ends nor stretches it, and the gate closes each response it
   reads.
@@ -2882,12 +2886,16 @@ sections after them list every change.
   same ownership check `dgxm up` makes. They ran an isolated Python with no
   path to the package, so the smoke failed to import wherever
   `cluster.python` lacked an editable install, and elsewhere imported that
-  install rather than the Worker's release. A source the check refuses stops
-  the smoke with the check's own words, and a missing source folder with the
-  advice to run `dgxm up`.
+  install rather than the Worker's release. The check, the bind to the real
+  folder and the import all run under the host's lifecycle lock, and a link
+  a writer outside the lock moves meanwhile refuses the run. A source the
+  check refuses stops the smoke with the check's own words, a missing source
+  folder with the advice to run `dgxm up`, and a held lock with its cause.
 - `dgxm diagnostics` holds each telemetry read to its window over the whole
   exchange, headers included: a server that sent a header byte now and then
-  could hold one read for several times its window.
+  could hold one read for several times its window. The connect shares the
+  same window across every address a name resolves to, where each address
+  had the whole window.
 - `dgxm top` no longer reads one failed telemetry poll as the end of a live
   render: the run summary keeps the open stage, and the gate stages before
   it, and reads `driver unobserved` until the next good poll; the render box
@@ -2904,7 +2912,8 @@ sections after them list every change.
 - `dgxm top` no longer exits on `s` in a folder it cannot write or on `l`
   with a ledger row whose verdict is null: the save runs on a worker thread
   from a copy of the history and a failure reads `recording not saved` in a
-  notice, and a missing or null ledger field reads `?`. A paused or replayed
+  notice, one save runs at a time, each into a new file it creates (a taken
+  name gets `-2` and on), and a missing or null ledger field reads `?`. A paused or replayed
   run summary shows its own view even when the live one failed, a replay
   refuses a row whose `t` is not a number, and the header and event ticker
   skip loop and event entries of another shape. The live view no longer

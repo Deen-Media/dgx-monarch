@@ -213,7 +213,10 @@ shows `run story unavailable (<exception type>)` and the other panels keep
 redrawing; a paused or replayed view reads its own fold, so a live failure does
 not blank it. `s` writes its copy of the history on a worker thread, and a
 save that fails, such as in a folder the account cannot write, reads
-`recording not saved: <reason>` in a notice; `l` reads a ledger field that is
+`recording not saved: <reason>` in a notice. One save runs at a time: a press
+while one runs says it saved nothing. Each save creates its own file,
+`dgxm-top-<date>-<time>.jsonl`, with `-2`, `-3` and on added when that name is
+taken, and never writes into a file that is already there; `l` reads a ledger field that is
 missing or null as `?`. Neither ends the dashboard. A replay refuses a row
 whose `t` is not a number, naming its line.
 

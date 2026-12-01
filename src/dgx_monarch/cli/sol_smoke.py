@@ -37,6 +37,12 @@ RESULT_PREFIX = "DGXM_SOL_SMOKE="
 SOURCE_EXIT_LINE = "dgxm_sol_smoke_source_exit="
 # The one line of a run whose Worker source folder does not exist.
 NO_SOURCE = "DGXM_SOL_SMOKE_NO_SOURCE"
+# The one line of a run whose Worker source link moved while it was checked or bound.
+MOVED = "DGXM_SOL_SMOKE_SOURCE_MOVED"
+MOVED_REFUSAL = ("the Worker source link on that host moved while the smoke checked it, which only "
+                 "a writer outside the lifecycle lock can do; run the smoke again")
+# The one line of a run that met another lifecycle operation holding the lock.
+LOCK_BUSY = "DGXM_SOL_SMOKE_LOCK_BUSY"
 
 
 def kernel_control(torch: Any, sol_attn: Callable[..., Any], get_backend: Callable[..., str],
@@ -106,27 +112,44 @@ def _worker_source(host: HostConfig) -> str:
     return shlex.quote(str(_pkg_src_dir())) if _is_local(host) else f'"$HOME/{MANAGED_SRC_REL}"'
 
 
+_LOCK_MARKER = "DGXM_SOL_SMOKE_LOCKED_PAYLOAD"
+# Take the host's lifecycle lock without waiting (a lifecycle operation in
+# progress refuses the smoke), then run the payload under it; the lock is held
+# until the payload ends.
+_LOCKED_RUN = lifecycle_lock_source() + r'''
+import subprocess, sys
+from pathlib import Path
+try:
+    lock_fd = acquire_lifecycle_lock(Path.home(), nonblocking=True)
+except BlockingIOError:
+    print("DGXM_SOL_SMOKE_LOCK_BUSY")
+    raise SystemExit(1)
+raise SystemExit(subprocess.run(["/bin/bash", "-s"], input=sys.stdin.buffer.read()).returncode)
+'''
+
+
 def smoke_script(config: ClusterConfig, host: HostConfig, plain_source: str) -> str:
     """Guard and kernel share a process under the ordinary host lifecycle lock.
 
     ``-I`` drops PYTHONPATH, so the script puts the Worker's own source on
     ``sys.path``: the source the host's Worker service imports, chosen by the
     ownership check ``dgxm up`` runs (``managed_source_probe``), and
-    ``plain_source`` for a plain install. The shell binds the checked folder
-    to its real path; under the lock nothing cooperating can move it, and a
-    folder that moved between the check and the lock refuses the run.
+    ``plain_source`` for a plain install. The lock is taken first, and the
+    check, the bind to the real folder and the import all run under it, as
+    ``dgxm up``'s own check does. The link's real folder is read before the
+    check and again after it, and once more by the Python, so a link that a
+    writer outside the lock moves at any of those points refuses the run.
     """
     from .sol_install_guard import PROBE_SOURCE
 
-    source = ("from __future__ import annotations\n" + lifecycle_lock_source() + "\n" + PROBE_SOURCE + "\n"
-              + inspect.getsource(kernel_control) + '''
+    source = ("from __future__ import annotations\n" + PROBE_SOURCE + "\n"
+              + inspect.getsource(kernel_control) + f'''
 import json, os, sys
-from pathlib import Path
-lock_fd = acquire_lifecycle_lock(Path.home(), nonblocking=True)
 require_idle()
 worker_source, checked = sys.argv[1], sys.argv[2]
 if os.path.realpath(worker_source) != checked:
-    raise SystemExit("the Worker source moved after its ownership check; run the smoke again")
+    print({MOVED!r})
+    raise SystemExit(1)
 sys.path.insert(0, checked)
 from dgx_monarch.cli.worker_process_env import filter_worker_environment
 filter_worker_environment(os.environ)
@@ -136,18 +159,29 @@ from dgx_monarch.adapters.sol_attention_backend import enable_cute_on_gb10
 result = kernel_control(torch, sol_attn, get_sol_attn_backend, enable_cute_on_gb10)
 print("DGXM_SOL_SMOKE=" + json.dumps(result, allow_nan=False))
 ''')
-    return f'''set -eu
+    payload = f'''set -eu
 {_pybin_shell(config.python_bin)}
+DGXM_SMOKE_LINK="$HOME/{MANAGED_SRC_REL}"
+DGXM_SMOKE_BEFORE=$(cd "$DGXM_SMOKE_LINK" 2>/dev/null && pwd -P) || DGXM_SMOKE_BEFORE=
 DGXM_SMOKE_STATUS=0
 DGXM_SMOKE_KIND=$(
 {managed_source_probe(config, host)}) || DGXM_SMOKE_STATUS=$?
 case "$DGXM_SMOKE_STATUS:$DGXM_SMOKE_KIND" in
-  0:MANAGED|{POLICY_STALE_EXIT}:{POLICY_STALE}) DGXM_SMOKE_SOURCE="$HOME/{MANAGED_SRC_REL}";;
+  0:MANAGED|{POLICY_STALE_EXIT}:{POLICY_STALE}) DGXM_SMOKE_SOURCE="$DGXM_SMOKE_LINK";;
   0:PLAIN) DGXM_SMOKE_SOURCE={plain_source};;
   *) printf '%s\\n' "$DGXM_SMOKE_KIND"; echo "{SOURCE_EXIT_LINE}$DGXM_SMOKE_STATUS"; exit 1;;
 esac
 DGXM_SMOKE_REAL=$(cd "$DGXM_SMOKE_SOURCE" 2>/dev/null && pwd -P) || {{ echo {NO_SOURCE}; exit 1; }}
+if [ "$DGXM_SMOKE_SOURCE" = "$DGXM_SMOKE_LINK" ] && [ "$DGXM_SMOKE_REAL" != "$DGXM_SMOKE_BEFORE" ]; then
+  echo {MOVED}
+  exit 1
+fi
 "$PYBIN" -I -c {shlex.quote(source)} "$DGXM_SMOKE_SOURCE" "$DGXM_SMOKE_REAL"'''
+    if f"\n{_LOCK_MARKER}\n" in payload:
+        raise ValueError("invalid Sol smoke payload")
+    return (f"set -eu\n{_pybin_shell(config.python_bin)}\n"
+            f'"$PYBIN" -I -S -B -c {shlex.quote(_LOCKED_RUN)} <<\'{_LOCK_MARKER}\'\n'
+            f"{payload}\n{_LOCK_MARKER}")
 
 
 def host_script(config: ClusterConfig, host: HostConfig) -> str:
@@ -161,6 +195,11 @@ def source_refusal(stdout: str) -> str | None:
     if lines == [NO_SOURCE]:
         return ("the source folder that host's Worker service imports does not exist there; "
                 "`dgxm up` copies the package into it")
+    if lines == [MOVED]:
+        return MOVED_REFUSAL
+    if lines == [LOCK_BUSY]:
+        return ("another lifecycle operation holds that host's lifecycle lock (a `dgxm up`, "
+                "`down`, `restart` or update); run the smoke when it ends")
     code = lines[-1][len(SOURCE_EXIT_LINE):] if lines and lines[-1].startswith(SOURCE_EXIT_LINE) else ""
     if not code.isdigit():
         return None

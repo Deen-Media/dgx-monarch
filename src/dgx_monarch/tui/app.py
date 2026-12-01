@@ -20,7 +20,7 @@ from rich.text import Text
 from ..studio.presentation import format_metric
 from .braille import EVENT_STYLES, bar, braille_rows
 from .brand import header_layout, measured_activity, supports_unicode
-from .data import Poller, RingStore, event_time, save_ticks
+from .data import Poller, RingStore, event_time, save_new_recording
 from .hosts_panel import hosts_text
 from .presentation import (
     THEMES,
@@ -117,6 +117,7 @@ class DgxmTopApp:
                 self._polling = False
                 self._view_generation = 0
                 self._last_poll_error: str | None = None
+                self._saving = False  # one `s` save at a time
 
             @property
             def pal(self):
@@ -398,18 +399,26 @@ class DgxmTopApp:
                 # Textual ends the app on an action's exception, and an hour of
                 # ticks is a large write. Copy the ring here and write it from a
                 # worker, so the action returns at once and the dashboard keeps
-                # drawing and taking keys; a failed write is a notice.
-                path = time.strftime("dgxm-top-%Y%m%d-%H%M%S.jsonl")
-                self.run_worker(self._save_snapshot(path, list(self.ring.ticks)),
+                # drawing and taking keys; a failed write is a notice. One save
+                # runs at a time, and each writes a file it creates itself.
+                if self._saving:
+                    self.notify("a save is still running; this press saved nothing",
+                                title="save", timeout=5)
+                    return
+                self._saving = True
+                stem = time.strftime("dgxm-top-%Y%m%d-%H%M%S")
+                self.run_worker(self._save_snapshot(stem, list(self.ring.ticks)),
                                 group="snapshot", exit_on_error=False)
 
-            async def _save_snapshot(self, path: str, ticks: list):
+            async def _save_snapshot(self, stem: str, ticks: list):
                 try:
-                    n = await asyncio.to_thread(save_ticks, path, ticks)
+                    path, n = await asyncio.to_thread(save_new_recording, stem, ticks)
                 except (OSError, TypeError, ValueError) as exc:
                     self.notify(f"recording not saved: {exc}", title="save error",
                                 severity="error", timeout=10)
                     return
+                finally:
+                    self._saving = False
                 self.notify(f"saved {n} ticks to {path}")
 
             def action_ledger(self):

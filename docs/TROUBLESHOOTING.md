@@ -1491,9 +1491,11 @@ Pin the frontend version in persistent launchers; doctor warns on `@latest`
 even while the versions match. The row reads `unobserved` (a WARN) when a
 ComfyUI it found, named by pid and port, did not answer `/system_stats` within
 2 s, or answered with a reply it could not read: the served frontend is then
-unknown, so run doctor again once ComfyUI answers. Only a process that runs
-from a ComfyUI checkout (`comfy/` and `nodes.py` beside its `main.py`) counts;
-another program started as `python main.py --port N` stays out of the row.
+unknown, so run doctor again once ComfyUI answers. For a process that gives
+no reading, only one that runs from a ComfyUI checkout (`comfy/` and
+`nodes.py` beside its `main.py`) counts as found; another program started as
+`python main.py --port N` stays out of the row. A reply that carries ComfyUI's
+`system` field is always read, wherever the process runs from.
 
 ## 20. "value... is not available" on a DGX Monarch node after an update
 

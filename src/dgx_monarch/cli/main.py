@@ -77,6 +77,9 @@ def cmd_version(_args) -> int:
 def cmd_diagnostics(args) -> int:
     from .diagnostics_command import run
 
+    # The same HOST:PORT rule as gate, top and update, port included.
+    if getattr(args, "host", None) is not None and not _host_ok(args.host):
+        return 2
     return run(args, resolve_host=_resolve_driver_host)
 
 

@@ -9,9 +9,10 @@ import os
 import re
 from collections.abc import Iterable
 
-HOST_SHAPE = "--host must be HOST:PORT, such as 127.0.0.1:8188 or [::1]:8188, with no user, path or query"
-# A name or IPv4 address, or a bracketed IPv6 address, then an optional port.
-_HOST = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9][A-Za-z0-9._-]*)(?::([0-9]{1,5}))?")
+HOST_SHAPE = ("--host must be HOST:PORT with the port, such as 127.0.0.1:8188, or an IPv6 "
+              "address in brackets such as [::1]:8188, with no user, path or query")
+# A name or IPv4 address, or a bracketed IPv6 address, then the port.
+_HOST = re.compile(r"(?:\[([^\]]+)\]|[A-Za-z0-9][A-Za-z0-9._-]*):([0-9]{1,5})")
 
 _INIT_NODE = "DGXMonarchInit"
 _INIT_CATEGORY = "DGX Monarch"
@@ -236,11 +237,20 @@ def checked_host(host: str) -> str:
 
     The value goes into ``http://{host}/...`` URLs, so anything beyond a host
     and a port (a user, a path, a query, white space) is refused rather than
-    letting it change the request.
+    letting it change the request. The port is required, so no caller has to
+    pick a default for a bare host, and only an IPv6 address goes in brackets,
+    as the URL parser accepts nothing else there.
     """
+    import ipaddress
+
     match = _HOST.fullmatch(host) if isinstance(host, str) else None
-    if match is None or (match.group(2) is not None and not 1 <= int(match.group(2)) <= 65535):
+    if match is None or not 1 <= int(match.group(2)) <= 65535:
         raise ValueError(HOST_SHAPE)
+    if match.group(1) is not None:
+        try:
+            ipaddress.IPv6Address(match.group(1))
+        except ValueError:
+            raise ValueError(HOST_SHAPE) from None
     return host
 
 

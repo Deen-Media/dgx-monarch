@@ -245,15 +245,36 @@ def test_a_comfyui_that_does_not_answer_is_unobserved_not_absent(monkeypatch):
             "doctor once it answers (docs/TROUBLESHOOTING.md #19)")
 
 
-def test_a_main_py_that_is_not_a_comfyui_tree_stays_out_of_the_row(monkeypatch):
+def test_a_silent_main_py_that_is_not_a_comfyui_tree_stays_out_of_the_row(monkeypatch):
     from dgx_monarch.cli import doctor
 
     monkeypatch.setattr(doctor, "_find_comfy_ports", lambda: {8195: 4321})
     monkeypatch.setattr(doctor, "_comfy_tree", lambda _pid: False)
-    for reply in (TimeoutError("timed out"), {"system": ["x"]}):
+    for reply in (TimeoutError("timed out"), {"devices": []}):
         _answers(monkeypatch, {8195: reply})
         row = doctor._frontend_skew_row()
         assert row["status"] == _OK and row["detail"].startswith("no running ComfyUI found")
+
+
+@pytest.mark.parametrize("tree", [False, None, True])
+def test_a_comfyui_that_answers_is_classified_whatever_the_folder_rule_says(monkeypatch, tree):
+    # A real ComfyUI can fail the folder rule (a symlinked main.py, a working
+    # folder in another mount namespace); its own reply still decides the row.
+    from dgx_monarch.cli import doctor
+
+    monkeypatch.setattr(doctor, "_find_comfy_ports", lambda: {8195: 4321})
+    monkeypatch.setattr(doctor, "_comfy_tree", lambda _pid: tree)
+    skewed = {"system": {"required_frontend_version": "1.45.20", "argv": ["main.py"],
+                         "comfy_package_versions": [{"name": "comfyui-frontend-package",
+                                                     "installed": "1.30.0"}]}}
+    _answers(monkeypatch, {8195: skewed})
+    row = doctor._frontend_skew_row()
+    assert row["status"] == _WARN
+    assert row["detail"].startswith("127.0.0.1:8195: serving frontend 1.30.0, older than the "
+                                    "backend's required 1.45.20")
+    _answers(monkeypatch, {8195: {"system": ["x"]}})
+    assert doctor._frontend_skew_row()["detail"].startswith(
+        "127.0.0.1:8195: unobserved: /system_stats answered with a `system` field")
 
 
 def test_a_comfyui_tree_is_read_from_the_process(monkeypatch, tmp_path):

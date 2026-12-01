@@ -165,21 +165,27 @@ def test_a_day_is_still_accepted(monkeypatch):
 @pytest.mark.parametrize("host", [
     "user@127.0.0.1:8188", "127.0.0.1:8188/prompt", "127.0.0.1:8188?x=1", "127.0.0.1:8188#x",
     "127.0.0.1:99999", "127.0.0.1:port", "a b:8188", "",
+    # One rule for every caller: the port is required, and only an IPv6 literal
+    # goes in brackets.
+    "127.0.0.1", "localhost", "[1.2.3.4]:8188", "[:]:8188", "[::1]",
 ])
-@pytest.mark.parametrize("command", [["gate"], ["top"], ["update"], ["update", "--verify"]])
+@pytest.mark.parametrize("command", [
+    ["gate"], ["top"], ["update"], ["update", "--verify"], ["diagnostics", "--output", "capture.json"]])
 def test_an_explicit_host_must_be_host_and_port(monkeypatch, capsys, command, host):
     import urllib.request
 
-    from dgx_monarch.cli import legacy_update
+    from dgx_monarch.cli import diagnostics_command, legacy_update
 
     monkeypatch.setattr(urllib.request, "urlopen", lambda *_a, **_kw: pytest.fail("a request was sent"))
     monkeypatch.setattr(legacy_update, "run", lambda *_a, **_kw: pytest.fail("the update ran"))
     monkeypatch.setattr(cli, "_require_config", lambda _args: pytest.fail("the update read its config"))
+    monkeypatch.setattr(diagnostics_command, "run", lambda *_a, **_kw: pytest.fail("the capture ran"))
     assert main([*command, "--host", host]) == 2
     assert "--host must be HOST:PORT" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("host", ["127.0.0.1:8188", "[::1]:8188", "driver-box.local:8191", "127.0.0.1"])
+@pytest.mark.parametrize("host", [
+    "127.0.0.1:8188", "[::1]:8188", "[::ffff:1.2.3.4]:80", "driver-box.local:8191", "localhost:8188"])
 def test_a_well_formed_host_passes(host):
     from dgx_monarch.cli import comfy_ports
 

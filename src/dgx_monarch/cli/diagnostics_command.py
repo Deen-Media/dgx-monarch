@@ -38,18 +38,40 @@ class _DeadlineConnection(http.client.HTTPConnection):
         self._deadline = deadline
 
     def connect(self) -> None:
-        super().connect()
-        plain = self.sock
-        bounded = _DeadlineSocket(plain.family, plain.type, plain.proto, fileno=plain.detach())
-        bounded.deadline = self._deadline
-        bounded.settimeout(max(0.001, self._deadline - time.monotonic()))
-        self.sock = bounded
+        """Try each resolved address in turn with only what remains of the deadline.
+
+        ``socket.create_connection`` gives every address the whole timeout, so a
+        name with several unreachable addresses took that many windows.
+        """
+        last: OSError | None = None
+        for family, kind, proto, _name, address in socket.getaddrinfo(
+                self.host, self.port, 0, socket.SOCK_STREAM):
+            remaining = self._deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            bounded = _DeadlineSocket(family, kind, proto)
+            bounded.deadline = self._deadline
+            try:
+                bounded.settimeout(remaining)
+                bounded.connect(address)
+            except OSError as exc:
+                bounded.close()
+                last = exc
+                continue
+            bounded.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.sock = bounded
+            return
+        if last is not None and not isinstance(last, TimeoutError):
+            raise last
+        raise TimeoutError(_LATE)
 
 
 def fetch_telemetry(host: str, timeout_s: float) -> object:
     """Fetch fixed-path JSON without redirects, with a byte and time budget.
 
-    One deadline bounds the connect, the request, the headers and the body.
+    One deadline bounds the connects to every resolved address, the request,
+    the headers and the body. Resolving the name is the one step it does not
+    bound; the driver is named by an address or a local name in practice.
     """
     parsed = urlsplit(f"http://{host}")
     if (not parsed.hostname or parsed.username or parsed.password or parsed.path

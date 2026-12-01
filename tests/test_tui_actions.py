@@ -53,10 +53,10 @@ def test_a_snapshot_that_cannot_be_written_is_a_notice_not_an_exit(tmp_path, mon
     path = _recording(tmp_path)
 
     def refuse(app_module):
-        def unwritable(_path, _ticks):
+        def unwritable(_stem, _ticks):
             raise PermissionError(13, "Permission denied")
 
-        monkeypatch.setattr(app_module, "save_ticks", unwritable)
+        monkeypatch.setattr(app_module, "save_new_recording", unwritable)
 
     notices = _press(monkeypatch, path, "s", refuse)
     assert len(notices) == 1
@@ -71,13 +71,13 @@ def test_a_snapshot_writes_a_copy_of_the_ring_off_the_event_loop(tmp_path, monke
     calls = []
 
     def watch(app_module):
-        real = data.save_ticks
+        real = data.save_new_recording
 
-        def save(target, ticks):
+        def save(stem, ticks):
             calls.append(type(ticks))
-            return real(target, ticks)
+            return real(stem, ticks)
 
-        monkeypatch.setattr(app_module, "save_ticks", save)
+        monkeypatch.setattr(app_module, "save_new_recording", save)
 
     notices = _press(monkeypatch, path, "s", watch)
     assert calls == [list]
@@ -96,14 +96,14 @@ def test_the_dashboard_keeps_drawing_and_taking_keys_while_a_save_runs(tmp_path,
     started = threading.Event()
     state = {}
 
-    def slow_save(_path, ticks):
+    def slow_save(stem, ticks):
         started.set()
         # True only when the test released it while this save still ran, that
         # is, after the dashboard drew and took a key during the save.
         state["during"] = release.wait(5)
-        return len(ticks)
+        return f"{stem}.jsonl", len(ticks)
 
-    monkeypatch.setattr(app_module, "save_ticks", slow_save)
+    monkeypatch.setattr(app_module, "save_new_recording", slow_save)
 
     async def run():
         app = app_module.DgxmTopApp(replay=path)
@@ -132,6 +132,73 @@ def test_the_dashboard_keeps_drawing_and_taking_keys_while_a_save_runs(tmp_path,
     finally:
         release.set()
     assert state.get("during") is True
+
+
+def test_two_presses_during_a_held_save_never_share_one_file(tmp_path, monkeypatch):
+    # Every "saved" notice must name its own file, and every saved file must
+    # replay: two saves writing one path at once left a file replay refused.
+    import re
+    import threading
+
+    path = _recording(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    app_module = importlib.reload(importlib.import_module("dgx_monarch.tui.app"))
+    release, started = threading.Event(), threading.Event()
+    real_open = data._private_record_stream
+    opens = []
+
+    def held_open(target, **kwargs):
+        opens.append(target)
+        if len(opens) == 1:  # hold the first save between its press and its write
+            started.set()
+            release.wait(5)
+        return real_open(target, **kwargs)
+
+    monkeypatch.setattr(data, "_private_record_stream", held_open)
+    notices: list[str] = []
+
+    async def run():
+        app = app_module.DgxmTopApp(replay=path)
+        app.notify = lambda message, **_kw: notices.append(str(message))
+        async with app.run_test(size=(100, 42)) as pilot:
+            await pilot.pause()
+            await pilot.press("s")
+            for _ in range(100):
+                await pilot.pause(0.02)
+                if started.is_set():
+                    break
+            await pilot.press("s")
+            await pilot.pause(0.2)
+            release.set()
+            for _ in range(100):
+                await pilot.pause(0.05)
+                if len(notices) >= 2:
+                    break
+
+    try:
+        asyncio.run(run())
+    finally:
+        release.set()
+    saved = [match.group(1) for note in notices if (match := re.match(r"saved \d+ ticks to (\S+)$", note))]
+    assert len(notices) == 2 and saved
+    assert len(saved) == len(set(saved))
+    files = sorted(name.name for name in tmp_path.iterdir() if name.name.startswith("dgxm-top-"))
+    assert files == sorted(saved)
+    assert all(len(RingStore.load(str(tmp_path / name)).ticks) == 1 for name in files)
+
+
+def test_a_new_recording_never_takes_an_existing_name(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    foreign = tmp_path / "dgxm-top-x.jsonl"
+    foreign.write_text("not ours\n")
+    foreign.chmod(0o600)
+    ticks = [{"t": 1.0}]
+    first = data.save_new_recording("dgxm-top-x", ticks)
+    second = data.save_new_recording("dgxm-top-x", ticks)
+    assert first == ("dgxm-top-x-2.jsonl", 1) and second == ("dgxm-top-x-3.jsonl", 1)
+    assert foreign.read_text() == "not ours\n"
+    assert all(len(RingStore.load(str(tmp_path / name)).ticks) == 1 for name, _n in (first, second))
 
 
 def test_the_ledger_key_reads_a_malformed_row_as_unknown(tmp_path, monkeypatch):

@@ -40,8 +40,9 @@ class Leg:
     start: float
     seconds: float | None = None
     # Seconds of this leg's time when no poll reached the driver; 0 when the
-    # driver's own wall time measured the leg.
+    # driver's own wall time measured the leg (``measured``).
     unobserved_s: float = 0.0
+    measured: bool = False
 
 
 @dataclass(frozen=True)
@@ -163,16 +164,27 @@ class RunStory:
             if self._gap_from is None:
                 self._gap_from = self._stamp(None, tick)
             return
-        if self._gap_from is not None:
-            # The open leg's time now holds a span no poll saw; it says so
-            # unless the driver's own wall time later measures the leg.
-            gap = max(0.0, self._stamp(None, tick) - self._gap_from)
-            self._gap_from = None
-            leg = self._open_leg()
-            if leg is not None:
-                self._legs[-1] = replace(leg, unobserved_s=leg.unobserved_s + gap)
         render = tick.get("render")
         self._render_edge(render if isinstance(render, dict) else {}, tick)
+        if self._gap_from is not None:
+            # Charged only now, after this tick's notices and render edge have set
+            # every stage's span: a notice stamped inside the gap splits it.
+            self._charge_gap(self._gap_from, self._stamp(None, tick))
+            self._gap_from = None
+
+    def _charge_gap(self, start: float, end: float) -> None:
+        """Add to each stage the part of the missed span ``[start, end]`` inside its own span.
+
+        A stage the driver's wall time measured keeps its exact time; an open
+        stage counts up to ``end``. No stage is charged more than it lasted.
+        """
+        for index, leg in enumerate(self._legs):
+            if leg.measured:
+                continue
+            leg_end = end if leg.seconds is None else leg.start + leg.seconds
+            overlap = min(leg_end, end) - max(leg.start, start)
+            if overlap > 0:
+                self._legs[index] = replace(leg, unobserved_s=leg.unobserved_s + overlap)
 
     def _notice(self, event: object, tick: dict) -> None:
         if not isinstance(event, dict) or event.get("kind") != "notice":
@@ -275,7 +287,7 @@ class RunStory:
             return
         self._legs[-1] = replace(
             leg, seconds=max(0.0, at - leg.start) if seconds is None else max(0.0, seconds),
-            unobserved_s=leg.unobserved_s if seconds is None else 0.0)
+            unobserved_s=leg.unobserved_s if seconds is None else 0.0, measured=seconds is not None)
         self._last_end = at
 
     def _begin(self) -> None:

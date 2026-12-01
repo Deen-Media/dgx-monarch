@@ -175,11 +175,6 @@ def _frontend_skew_row() -> dict:
     verdicts: list[tuple[str, str, str]] = []   # (status, host:port, detail)
     for port, pid in _find_comfy_ports().items():
         candidate = f"127.0.0.1:{port}"
-        # A found process must run from a ComfyUI checkout; another `main.py --port`
-        # program stays out. The fixed default ports (no pid) count only if they answer.
-        tree = None if pid is None else _comfy_tree(pid)
-        if tree is False:
-            continue
         try:
             with urllib.request.urlopen(
                     f"http://{candidate}/system_stats", timeout=2) as r:
@@ -190,7 +185,11 @@ def _frontend_skew_row() -> dict:
             error = "no system field"
         system = payload.get("system") if isinstance(payload, dict) else None
         if not system:
-            if tree:  # a ComfyUI is there but gave no reading: unknown, never "none found"
+            # The folder rule decides only how a candidate with no reading reads: a
+            # found process that runs from a ComfyUI checkout is unknown, never "none
+            # found"; another `main.py --port` program, or a fixed port with no
+            # process, stays out. A reply with a `system` field is read whatever it says.
+            if pid is not None and _comfy_tree(pid):
                 verdicts.append((_WARN, candidate, f"unobserved: ComfyUI (pid {pid}) on port {port} gave "
                                  f"no readable /system_stats reply within 2 s ({error}), so its served "
                                  "frontend is unknown; re-run doctor once it answers (docs/TROUBLESHOOTING.md #19)"))
