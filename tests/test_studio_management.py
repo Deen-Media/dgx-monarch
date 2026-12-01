@@ -326,6 +326,14 @@ def test_update_confirmation_compares_all_reviewed_release_hashes():
         proxy.resolve_target("main")
 
 
+class IdleQueue:
+    """The driver client an update asks before it stops ComfyUI: the queue reads empty."""
+
+    async def request(self, method, path, data=None):
+        assert (method, path) == ("GET", "/queue")
+        return {"queue_running": [], "queue_pending": []}
+
+
 @pytest.mark.parametrize(("stop_ok", "update_ok", "environment_drift", "actions"), [
     (False, True, False, ["stop"]), (True, False, False, ["stop", "update"]),
     (True, True, False, ["stop", "update", "start"]), (True, True, True, ["stop", "update"]),
@@ -342,7 +350,7 @@ def test_update_restores_only_after_exact_success(store, config, tmp_path, monke
         def inspect(self):
             return {**identity, "state": "inactive" if "stop" in calls else "active"}
     ops = SimpleNamespace(repo=store.directory, repo_snapshot=lambda target: RepoSnapshot("a" * 40, True, True))
-    manager = management_update.Updates(config, OwnerDriver(), Driver.origin, store.directory)
+    manager = management_update.Updates(config, OwnerDriver(), Driver.origin, store.directory, IdleQueue())
     monkeypatch.setattr(manager, "operations", lambda parameters: ops)
     monkeypatch.setattr(management_update, "checkout_identity", lambda path: reviewed["checkout"])
     monkeypatch.setattr(management_update, "inspect_checkout", lambda *args: (ReleaseMetadata(**reviewed["prior_release"]), ()))

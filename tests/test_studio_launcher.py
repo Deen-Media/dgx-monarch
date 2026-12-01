@@ -32,7 +32,7 @@ from dgx_monarch import studio_resource_validation
 from dgx_monarch.studio import __main__ as launcher
 from dgx_monarch.studio import launch as launch_module
 from dgx_monarch.studio import server as server_module
-from dgx_monarch.studio import sign_in
+from dgx_monarch.studio import sign_in, token_record
 
 OWNER_FILE = "owner-token"
 SESSION_VARIABLES = ("DISPLAY", "WAYLAND_DISPLAY", "SSH_CONNECTION", "TMUX", "STY")
@@ -210,6 +210,122 @@ def test_token_file_cleanup_never_removes_a_file_someone_else_put_there(tmp_path
     launch.during = replace
     assert launcher.main(["--state-dir", str(tmp_path / "state"), "--token-file", str(target)]) == 0
     assert target.read_text() == "not the companion's"
+
+
+@pytest.mark.parametrize("secret", ["0123456789abcdef" * 4 + "\n", "A" * 43 + "\n", "k" * 128])
+def test_a_named_token_file_path_never_replaces_or_removes_a_token_shaped_secret(tmp_path, launch, secret):
+    # A key of a token's shape is not an earlier token: only a file this companion wrote there is.
+    state = private(tmp_path / "state")
+    target = private(tmp_path / "keys") / "api_key"
+    target.write_text(secret)
+    target.chmod(0o600)
+    with pytest.raises(SystemExit) as stopped:
+        launcher.main(["--state-dir", str(state), "--token-file", str(target)])
+    assert stopped.value.code == sign_in.TOKEN_FILE_TAKEN
+    assert target.read_text() == secret and launch.run is None
+    assert lock_is_free(state) and not (state / token_record.RECORD_FILE).exists()
+
+
+def killed_start_leftovers(state, target, text):
+    """What a start stopped by SIGKILL leaves: its record, then its token file (no exit step ran)."""
+    token_record.claim(state, target, text)
+    target.write_text(text)
+    target.chmod(0o600)
+
+
+@pytest.mark.parametrize("written_over", [False, True])
+def test_a_named_token_file_is_replaced_only_when_this_companion_wrote_it(tmp_path, launch, written_over):
+    state = private(tmp_path / "state")
+    target = private(tmp_path / "secrets") / "studio-token"
+    killed_start_leftovers(state, target, "A" * 43 + "\n")
+    if written_over:
+        # Another program wrote a token-shaped value over it in place, keeping the inode.
+        with open(target, "w") as stream:
+            stream.write("B" * 43 + "\n")
+        with pytest.raises(SystemExit) as stopped:
+            launcher.main(["--state-dir", str(state), "--token-file", str(target)])
+        assert stopped.value.code == sign_in.TOKEN_FILE_TAKEN and target.read_text() == "B" * 43 + "\n"
+        return
+    seen = {}
+    launch.during = lambda: seen.update(text=target.read_text())
+    assert launcher.main(["--state-dir", str(state), "--token-file", str(target)]) == 0
+    assert seen["text"] == launch.token + "\n"
+    # This start wrote the file, so its exit removes the file and the record.
+    assert not target.exists() and not (state / token_record.RECORD_FILE).exists()
+
+
+@pytest.mark.parametrize("refused", ["taken", "missing_directory", "state_file"])
+def test_a_refused_token_file_path_leaves_the_earlier_record_alone(tmp_path, launch, refused):
+    # A start refused at another path must not strand the file a killed start left at the first one.
+    state = private(tmp_path / "state")
+    target = private(tmp_path / "secrets") / "studio-token"
+    killed_start_leftovers(state, target, "A" * 43 + "\n")
+    other = {"taken": private(tmp_path / "keys") / "api_key", "missing_directory": tmp_path / "absent" / "token",
+             "state_file": state / "operations.lock"}[refused]
+    if refused == "taken":
+        other.write_text("k" * 64 + "\n")
+        other.chmod(0o600)
+    with pytest.raises(SystemExit):
+        launcher.main(["--state-dir", str(state), "--token-file", str(other)])
+    if refused == "state_file":
+        assert not other.exists()  # the token never became operations.lock
+    seen = {}
+    launch.during = lambda: seen.update(text=target.read_text())
+    assert launcher.main(["--state-dir", str(state), "--token-file", str(target)]) == 0
+    assert seen["text"] == launch.token + "\n"
+
+
+def test_a_failed_replacement_keeps_the_record_of_the_earlier_file(tmp_path, launch, monkeypatch):
+    # A full disk stops this start's write; the dead start's file stays, so its record must stay too.
+    state = private(tmp_path / "state")
+    target = private(tmp_path / "secrets") / "studio-token"
+    killed_start_leftovers(state, target, "A" * 43 + "\n")
+    replace = sign_in.replace_private
+
+    def full_disk(path, data):
+        if path == target:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return replace(path, data)
+
+    monkeypatch.setattr(sign_in, "replace_private", full_disk)
+    with pytest.raises(SystemExit) as stopped:
+        launcher.main(["--state-dir", str(state), "--token-file", str(target)])
+    assert stopped.value.code == f"Cannot write the owner token file {target}: No space left on device."
+    assert target.read_text() == "A" * 43 + "\n" and (state / token_record.RECORD_FILE).exists()
+    monkeypatch.setattr(sign_in, "replace_private", replace)
+    seen = {}
+    launch.during = lambda: seen.update(text=target.read_text())
+    assert launcher.main(["--state-dir", str(state), "--token-file", str(target)]) == 0
+    assert seen["text"] == launch.token + "\n" and not target.exists()
+    assert not (state / token_record.RECORD_FILE).exists()
+
+
+def test_a_start_stopped_between_record_and_file_keeps_the_earlier_file_replaceable(tmp_path, launch):
+    # The record comes first and keeps the file it may replace, so a stop in between strands nothing.
+    state = private(tmp_path / "state")
+    target = private(tmp_path / "secrets") / "studio-token"
+    killed_start_leftovers(state, target, "A" * 43 + "\n")
+    assert token_record.claim(state, target, "B" * 43 + "\n").fullmatch("A" * 43 + "\n")
+    seen = {}
+    launch.during = lambda: seen.update(text=target.read_text())
+    assert launcher.main(["--state-dir", str(state), "--token-file", str(target)]) == 0
+    assert seen["text"] == launch.token + "\n" and not target.exists()
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_exit_never_removes_a_file_another_program_rewrote_in_place(tmp_path, launch, named):
+    # Same inode, other content: the companion did not write what is there now, so it stays.
+    state = private(tmp_path / "state")
+    target = private(tmp_path / "secrets") / "studio-token" if named else state / OWNER_FILE
+
+    def rewrite():
+        with open(target, "w") as stream:
+            stream.write("B" * 43 + "\n")
+
+    launch.during = rewrite
+    argv = ["--state-dir", str(state), *(["--token-file", str(target)] if named else [])]
+    assert launcher.main(argv) == 0
+    assert target.read_text() == "B" * 43 + "\n"
 
 
 def test_token_file_must_be_absolute(tmp_path, launch, monkeypatch):
@@ -513,6 +629,25 @@ def test_a_busy_port_exits_with_one_line_before_any_token_exists(tmp_path, launc
     assert launch.run is None
     assert not {OWNER_FILE, sign_in.SIGN_IN_FILE} & state_names(state)
     assert lock_is_free(state)
+
+
+def test_a_first_start_on_a_busy_port_leaves_the_state_directory_unbound(tmp_path, launch, monkeypatch):
+    # The listener comes before the driver binding, so a mistyped --driver on a busy port binds nothing.
+    state = tmp_path / "state"
+    listener = sign_in.bind_listener
+
+    def busy(host, port):
+        raise SystemExit(sign_in.PORT_IN_USE)
+
+    monkeypatch.setattr(sign_in, "bind_listener", busy)
+    with pytest.raises(SystemExit) as stopped:
+        launcher.main(["--state-dir", str(state), "--driver", "http://127.0.0.1:9188"])
+    assert stopped.value.code == sign_in.PORT_IN_USE and launch.store is None
+    monkeypatch.setattr(sign_in, "bind_listener", listener)
+    seen = {}
+    launch.during = lambda: seen.update(bound=launch.store.bound_driver())
+    assert launcher.main(["--state-dir", str(state), "--driver", "http://127.0.0.1:8188"]) == 0
+    assert seen == {"bound": "http://127.0.0.1:8188"}
 
 
 def test_a_held_lock_is_retried_before_the_companion_refuses(tmp_path, launch):

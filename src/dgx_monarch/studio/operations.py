@@ -101,8 +101,7 @@ def command_arguments(action: str, parameters: dict[str, Any]) -> list[str]:
         args += ["--receipt", absolute_path(parameters["receipt"])]
     if action.startswith("reap."):
         args += ["--grace", str(parameters["grace_s"])]
-    if action.startswith("gate."):
-        args += ["--report-dir", str(Path(parameters["report_dir"]).expanduser()), "--timeout", str(parameters["timeout_s"])]
+    # The gate.* actions never come here: they are typed fields that management.execute runs itself.
     return args
 
 
@@ -277,7 +276,7 @@ class Operations:
         value = {**plan, "id": identifier(), "review_id": operation_id, "state": "applying"}
         # The admitted operation holds the operations lock shared until it settles; no await runs in between.
         hold = operations_lock.hold(self.store.directory)
-        created = False
+        handed = False  # True once the task's done callback owns the hold
         try:
             value, created = reserve_review(self.store, request.get("idempotency_key"),
                                             {**request, "operation_id": operation_id}, value)
@@ -286,8 +285,9 @@ class Operations:
                 self.tasks.add(task)
                 task.add_done_callback(self.tasks.discard)
                 task.add_done_callback(lambda _task: operations_lock.release(hold))
+                handed = True
         finally:
-            if not created:
+            if not handed:
                 operations_lock.release(hold)
         return value
 

@@ -66,7 +66,10 @@ the token to `owner-token` and the sign-in page to `sign-in.html` (both mode
 0600) in the state directory and prints only their paths. The companion removes
 both files when it exits. While it runs, `dgxm studio open` turns them into a
 link. `--token-file /absolute/path`, a `dgxm-studio` option, writes the token
-to another file instead, whose directory must belong to you with mode 0700.
+to another file instead, whose directory must belong to you with mode 0700. It
+replaces a file already at that path only when the state directory records that
+the companion wrote it there. At exit it removes the file only while it is still
+the file its own run wrote and still holds that run's token.
 Treat the token as a local password. It changes on each launch, and it can land
 in terminal scrollback, the token file and the browser's session storage. The
 sign-in link holds the token, and the browser keeps it in its history; treat it
@@ -149,7 +152,16 @@ with `consent_source` set to `studio`, where a panel click records `panel`. A
 Sol install review with no plan token reuses the
 staging of a live review of the same plan. Each review first removes, on every
 host, staging that only expired or replaced Studio reviews used; staging an
-apply used and staging for a token you supplied stay.
+apply used and staging for a token you supplied stay. Staging sits under the
+SSH user's home on each host, so a review removes it after the interpreter, a
+Worker address or the host order changed. Staging made on other machines,
+another host's SSH name or user, is left alone and listed as `other_hosts`,
+never as removed: only those machines hold it, and a review that reaches them
+again removes it. A gate
+operation's `timeout_s` is at most 86400 seconds, so a gate run that hangs
+frees Studio's locks within a day, and a reap's `grace_s` is at most 86400
+seconds. The status operation's report keeps the
+`fp8_matrix_mult` setting and its source, as `dgxm status --json` prints them.
 
 The optional `--driver-service` setting names an already installed owner-managed
 ComfyUI systemd user unit. It neither installs a unit nor grants permissions.
@@ -173,10 +185,21 @@ dgx_monarch source differs from that checkout. The default verified mode runs
 the existing verified transaction. Legacy mode runs the original in-place
 update, and its review first refuses a cluster whose Workers run from release
 slots. Both modes run in a frozen controller with the driver unit's interpreter.
-Studio stops the driver unit first and starts it again only after the update
+Before it stops a running driver unit, Studio reads ComfyUI's queue and
+refuses, leaving ComfyUI running, while a prompt runs or waits there or when
+the queue does not answer. It starts the driver again only after the update
 succeeds or the backend refuses before it changes anything; any other outcome
 leaves the driver stopped and keeps the controller and the backend's reason for
-recovery.
+recovery. A receipt path is checked at review, again before the driver stops
+and once more in the controller, and a path that is taken or cannot be written
+refuses before any change. A path taken after those checks never changes the
+outcome: the update reads as it ended, the driver starts again as above, and
+the operation record keeps the receipt and says, under `receipt_publication`,
+whether the file was written, was not, or cannot be told. The record shows,
+whole and apart from the update's message, the sentence that
+says which release each host runs after an update that stopped short. Another
+`dgxm update` that holds the checkout's update lock is a refusal before any
+change.
 
 The generated inventory maps all 126 CLI command and option rows. 101 map to
 typed actions, parameters, selectors, launch context or presentation behavior.
@@ -412,19 +435,24 @@ address, the token file path and the sign-in page path, plus any startup
 refusal. The token, the link and the content of `sign-in.html` never reach it.
 `journalctl --user -u dgxm-studio.service -n 20` shows the latest lines.
 
-Lock and busy check. `up`, `down` and `token --rotate` take a per-user lock,
-`~/.local/state/dgx-monarch/studio-unit.lock`, against each other. Before they
-stop or restart the service, they take `operations.lock` in its state
+Lock and busy check. `up`, `down` and `token --rotate` take a lock against
+each other, `studio-unit.lock` in the dgx-monarch folder of the config home
+the unit lives under (`~/.config/dgx-monarch/studio-unit.lock`), so two shells
+with different state homes still take turns. It is a regular file opened for
+writing, as flock needs on an NFS home, and a lock that cannot be taken is a
+refusal that names the file and the cause. Before
+they stop or restart the service, they take `operations.lock` in its state
 directory, which the companion holds for each review it prepares and each
 operation it runs, from the moment it accepts one until it settles. While a
 review or operation holds it they refuse; once they hold it, the companion
 refuses new reviews and operations with `operation_unavailable` until the
-restart or stop has finished. They create that file when it is missing, as
-they create `studio-unit.lock`, and a command that ends for any reason releases
-both. They also read the service's control group and refuse while any process
-other than the companion runs there, such as an update controller, a
-management command or a status report, and print one line per process. Wait for
-it to finish, or stop the service yourself with
+restart or stop has finished. They create both lock files when they are
+missing, and a command that ends for any reason releases both locks. A
+group-writable unit or lock folder counts as safe only when its group holds no
+other account, as everywhere else in Studio. They also read the service's control group and
+refuse while any process other than the companion runs there, such as an
+update controller, a management command or a status report, and print one
+line per process. Wait for it to finish, or stop the service yourself with
 `systemctl --user stop dgxm-studio.service`. `down` removes the unit file only
 after systemd reports the service stopped; when the stop fails it keeps the
 file and says so.
@@ -545,8 +573,17 @@ you stopped to free memory comes back; `up` and `--rotate` then print
 Studio's driver controls and Studio update accept a driver unit that runs an
 absolute Python and an absolute ComfyUI `main.py` directly, with no
 `ExecStartPre` or other extra commands, no `EnvironmentFile=`,
-`KillMode=mixed`, no dependency on another `.service`, and a name without
-`worker`. This one copies the exports and the arguments of
+`KillMode=mixed`, no dependency on another `.service` in either direction
+(another service's `PartOf=`, `BindsTo=`, `Requires=`, `Requisite=`,
+`Upholds=` or `Conflicts=` naming the driver refuses too; the Studio unit's
+own `Wants=` does not), no socket, timer or path unit that triggers it and no
+unit whose `OnFailure=` or `OnSuccess=` names it (either would start the
+driver again after a stop), and a name without `worker`. Its file and its
+drop-ins must sit in `~/.config/systemd/user` (or under an absolute
+`XDG_CONFIG_HOME` that the Studio process itself sees), except a drop-in the
+distribution ships under `/usr/lib/systemd/user` or
+`/usr/local/lib/systemd/user`, which the review records like the unit file.
+This one copies the exports and the arguments of
 `scripts/comfy-driver.sh`. Replace `/home/user` and the interpreter with yours:
 
 ```ini
