@@ -12,8 +12,8 @@ from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import Any
 
-from ..config_schema import DEFAULT_STUDIO_DRIVER, DEFAULT_STUDIO_PORT
-from . import driver_hint, launch, sign_in
+from ..config_schema import DEFAULT_STUDIO_DRIVER, DEFAULT_STUDIO_PORT, canonical_driver_origin
+from . import driver_hint, launch, sign_in, token_record
 from .contracts import StudioError
 
 # Moved to launch and sign_in, where dgxm studio shares them; kept importable here.
@@ -137,7 +137,16 @@ def _deliver(args: argparse.Namespace, token: str, state: Path, token_file: Path
         print(f"Owner token: {token}", flush=True)
     else:
         target = token_file or state / OWNER_FILE
-        _write(target, f"{token}\n", state, cleanup, earlier=EARLIER_TOKEN, taken=sign_in.TOKEN_FILE_TAKEN,
+        earlier = EARLIER_TOKEN
+        if target != state / OWNER_FILE:
+            # A path the user named: replace only a file the state directory's record shows this companion wrote.
+            cleanup.callback(token_record.forget, state, target)
+            try:
+                earlier = token_record.claim(state, target, f"{token}\n")
+            except OSError as exc:
+                raise SystemExit(f"Cannot write the owner token file record {state / token_record.RECORD_FILE}: "
+                                 f"{exc.strerror or exc}.") from exc
+        _write(target, f"{token}\n", state, cleanup, earlier=earlier, taken=sign_in.TOKEN_FILE_TAKEN,
                cannot="Cannot write the owner token file")
         print(f"Owner token file (mode 0600): {target}", flush=True)
     if args.allow_management:
@@ -222,15 +231,20 @@ def main(argv: list[str] | None = None) -> int:
                              driver_service=args.driver_service, driver_start=start)
             token = secrets.token_urlsafe(32)
             host = f"[{args.host}]" if ":" in args.host else args.host
+            # A directory bound to another driver refuses before the bind. A fresh one is bound only in
+            # create_app, after the bind, so a launch that cannot listen leaves it unbound.
+            bound = store.bound_driver()
+            if bound is not None and bound != canonical_driver_origin(client.origin):
+                raise SystemExit("\n".join([launch.OTHER_ORIGIN, *launch.mismatch_lines(directory, bound, client.origin)]))
+            # Bind before any token exists outside this process, so a link never names a port another process holds.
+            sock = sign_in.bind_listener(args.host, args.port)
+            cleanup.callback(sock.close)
             try:
                 app = create_app(store, client, token, allowed_hosts={f"{host}:{args.port}"}, operations=ops)
             except StudioError as exc:
                 if exc.code != "driver_identity_mismatch":
                     raise
                 raise SystemExit(_mismatch(exc, store, directory, client.origin)) from exc
-            # Bind before any token exists outside this process, so a link never names a port another process holds.
-            sock = sign_in.bind_listener(args.host, args.port)
-            cleanup.callback(sock.close)
             print(f"Studio: http://{host}:{args.port}", flush=True)
             _deliver(args, token, directory, token_file, cleanup)
             web.run_app(app, sock=sock, access_log=None, print=None)

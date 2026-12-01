@@ -667,6 +667,31 @@ def test_down_primitives_remove_only_what_dgxm_wrote(home, tmp_path):
     assert (state / sign_in.OWNER_FILE).exists() and (state / sign_in.SIGN_IN_FILE).exists()
 
 
+def test_leftover_sign_in_files_are_removed_while_the_lock_is_held(tmp_path, monkeypatch):
+    # A companion that starts in between must wait for the lock, so its fresh files are never the ones removed.
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    write_token_and_page(state, FIRST, Clock.wall_ns(1000))
+    (state / "companion.lock").write_text("")
+    held = []
+    remove = sign_in.remove_matching
+
+    def removing(path, pattern):
+        probe = os.open(state / "companion.lock", os.O_RDWR)
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held.append(False)
+        except BlockingIOError:
+            held.append(True)
+        finally:
+            os.close(probe)
+        return remove(path, pattern)
+
+    monkeypatch.setattr(sign_in, "remove_matching", removing)
+    assert unit_state.remove_leftovers(state) == [state / sign_in.OWNER_FILE, state / sign_in.SIGN_IN_FILE]
+    assert held == [True, True] and unit_state.lock_probe(state) == "free"
+
+
 # Locks, the busy check and the lock probe
 
 

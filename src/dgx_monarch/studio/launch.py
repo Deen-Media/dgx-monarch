@@ -44,6 +44,9 @@ WORKDIR_CONFIG = ("dgxm studio up does not write a cluster.toml found in the wor
 MOVE_STATE = ("To use the new driver with fresh records, move the old ones aside, then start Studio again: "
               "mv {state} {state}-{suffix}")
 BOUND_ELSEWHERE = "This state directory is bound to {bound}; this launch asked for {asked}."
+# The store's own driver binding refusal, which dgxm studio up and the companion read before they bind anything.
+OTHER_ORIGIN = ("This state directory belongs to a different driver origin. "
+                "Use its original driver or choose a separate --state-dir.")
 # The dgxm-studio --check phrase for a missing extra; dgxm studio up refuses a service whose check prints it.
 EXTRA_MISSING = "studio extra not installed"
 XDG_STATE_RELATIVE = "XDG_STATE_HOME must be an absolute path; unset it or pass an absolute --state-dir."

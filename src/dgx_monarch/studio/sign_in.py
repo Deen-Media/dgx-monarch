@@ -27,10 +27,12 @@ from .contracts import StudioError
 # The owner token lands here, mode 0600, when stdout is not a terminal.
 OWNER_FILE = "owner-token"
 SIGN_IN_FILE = "sign-in.html"
-# Files the companion keeps in its state directory; --token-file can never name one.
+# Files the companion keeps in its state directory. --token-file can name none of
+# them: in the state directory the token writer takes only OWNER_FILE.
 STATE_FILES = frozenset({"companion.lock", "studio.sqlite3", "studio.sqlite3-wal", "studio.sqlite3-shm",
-                         SIGN_IN_FILE})
-# An existing token file is replaced only when it holds an earlier token, never another secret.
+                         SIGN_IN_FILE, "operations.lock", "token-file.json"})
+# The state directory's own owner-token is replaced only when it holds an earlier
+# token; a path the user names needs the record in studio/token_record.py.
 EARLIER_TOKEN = re.compile(r"[A-Za-z0-9_-]{32,128}\n?")
 LINK = re.compile(r"http://(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\]):\d{1,5}/#token=[A-Za-z0-9_-]{32,128}")
 
@@ -218,11 +220,11 @@ def write_private_file(path: Path, text: str, state: Path, *, earlier: re.Patter
     The directory must exist, belong to this user with mode 0700 and not be a
     symlink. A file already at path is replaced only when it is private and
     fully matches earlier (an earlier launch's file); anything else raises
-    StudioError("token_file", taken). A path naming one of STATE_FILES in the
-    state directory is refused, except the state directory's own sign-in.html
-    when earlier is SIGN_IN_PAGE: that is the companion writing its page. The
-    text is written to an O_EXCL temporary file, fsynced, then renamed over
-    path.
+    StudioError("token_file", taken). In the state directory only OWNER_FILE
+    may be written, and the state directory's own sign-in.html when earlier
+    is SIGN_IN_PAGE: that is the companion writing its page. Every other
+    name there, each of STATE_FILES and any file a later release adds, is
+    refused.
     """
     data = text.encode("ascii")
     directory = path.parent
@@ -235,11 +237,17 @@ def write_private_file(path: Path, text: str, state: Path, *, earlier: re.Patter
                                         "mode 0700 and must not be a symlink.")
     in_state = os.path.realpath(directory) == os.path.realpath(state)
     own_page = in_state and path.name == SIGN_IN_FILE and earlier is SIGN_IN_PAGE
-    if in_state and path.name in STATE_FILES and not own_page:
+    if in_state and path.name != OWNER_FILE and not own_page:
         raise StudioError("token_file", "The owner token file cannot replace a companion state file.")
     old = _private_text(path, _TOKEN_LIMIT, taken)
     if old is not None and earlier.fullmatch(old[0]) is None:
         raise StudioError("token_file", taken)
+    return replace_private(path, data)
+
+
+def replace_private(path: Path, data: bytes) -> tuple[int, int]:
+    """Write data to an O_EXCL mode 0600 temporary file beside path, fsync it, rename it over path."""
+    directory = path.parent
     temporary = directory / f".{path.name}.{secrets.token_hex(8)}.tmp"
     descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:

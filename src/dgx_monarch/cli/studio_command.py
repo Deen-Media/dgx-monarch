@@ -31,8 +31,7 @@ ENABLE_FAILED = "systemctl --user enable dgxm-studio.service failed:"
 INSTALLED_FAILED = "dgxm-studio.service is installed but failed; starting Studio in this terminal."
 INSTALLED_INACTIVE = "dgxm-studio.service is installed but inactive; starting Studio in this terminal."
 UNREADABLE_BINDING = "Could not read the state directory's driver binding; the service refuses at start if it differs."
-OTHER_ORIGIN = ("This state directory belongs to a different driver origin. "
-                "Use its original driver or choose a separate --state-dir.")
+OTHER_ORIGIN = launch.OTHER_ORIGIN
 OPEN_HINT = "Run dgxm studio or dgxm studio open to open it in a browser."
 ROTATED = "Issued a new token. Tabs signed in with the old one must use the new link."
 REMOVED = "Stopped Studio and removed its unit. Studio's records stay in {state}; dgxm studio up starts it again."

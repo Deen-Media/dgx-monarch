@@ -2836,6 +2836,15 @@ sections after them list every change.
   update lock now reads "refused before any change" in place of "unknown,
   needs reconciliation", and a refused legacy update no longer says it never
   fetched.
+- `dgxm-studio --token-file` no longer replaces, and at exit removes, an
+  existing file at that path because it has a token's shape: it replaces only
+  a file its state directory records it wrote there, by path and content. In
+  the state directory itself it can name only `owner-token`, so the token can
+  never land in `operations.lock` ([Studio](docs/STUDIO.md)).
+- `dgxm studio down` holds the companion's lock while it removes a dead
+  token file and sign-in page, so a Studio started at that moment keeps its
+  fresh sign-in link. A first Studio start that meets a busy port no longer
+  binds its new state directory to the driver address it was given.
 
 ### Development
 

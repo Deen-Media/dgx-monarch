@@ -203,15 +203,18 @@ def _state_directory(state: Path) -> Path | None:
     return path
 
 
-def lock_probe(state: Path) -> Literal["absent", "held", "free"]:
-    """Whether a companion holds the state lock, without creating the lock or following a link."""
+@contextlib.contextmanager
+def _state_lock(state: Path) -> Iterator[Literal["absent", "held", "free"]]:
+    """The state lock's answer; on "free" this process holds the lock until the block ends."""
     directory = _state_directory(state)
     if directory is None:
-        return "absent"
+        yield "absent"
+        return
     try:
         descriptor = os.open(directory / LOCK_FILE, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
-        return "absent"
+        yield "absent"
+        return
     except OSError as exc:
         raise SystemExit(f"Cannot use the state directory {state}: {exc.strerror or exc}.") from exc
     try:
@@ -220,14 +223,20 @@ def lock_probe(state: Path) -> Literal["absent", "held", "free"]:
             raise SystemExit(STATE_PRIVATE)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            answer: Literal["held", "free"] = "free"
         except BlockingIOError:
-            return "held"
+            answer = "held"
         except OSError as exc:
             raise SystemExit(f"Cannot use the state directory {state}: {exc.strerror or exc}.") from exc
-        fcntl.flock(descriptor, fcntl.LOCK_UN)
-        return "free"
+        yield answer
     finally:
-        os.close(descriptor)
+        os.close(descriptor)  # closing the descriptor releases the lock
+
+
+def lock_probe(state: Path) -> Literal["absent", "held", "free"]:
+    """Whether a companion holds the state lock, without creating the lock or following a link."""
+    with _state_lock(state) as answer:
+        return answer
 
 
 @contextlib.contextmanager
@@ -443,16 +452,17 @@ def driver_unit_check(unit: str, origin: str, *, run: Run | None = None) -> tupl
 
 
 def remove_leftovers(state: Path) -> list[Path]:
-    """After ``down``: remove a dead token file and sign-in page, only while no companion holds the lock."""
-    from .sign_in import EARLIER_TOKEN, OWNER_FILE, SIGN_IN_FILE, SIGN_IN_PAGE, remove_matching
+    """After ``down``: remove a dead token file and sign-in page, holding the lock so no companion starts meanwhile."""
+    from . import sign_in
 
-    if lock_probe(state) != "free":
-        return []
     removed: list[Path] = []
-    for name, pattern in ((OWNER_FILE, EARLIER_TOKEN), (SIGN_IN_FILE, SIGN_IN_PAGE)):
-        path = state / name
-        if remove_matching(path, pattern):
-            removed.append(path)
+    with _state_lock(state) as answer:
+        if answer != "free":
+            return []
+        for name, pattern in ((sign_in.OWNER_FILE, sign_in.EARLIER_TOKEN), (sign_in.SIGN_IN_FILE, sign_in.SIGN_IN_PAGE)):
+            path = state / name
+            if sign_in.remove_matching(path, pattern):
+                removed.append(path)
     return removed
 
 

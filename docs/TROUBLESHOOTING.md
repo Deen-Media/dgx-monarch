@@ -8173,11 +8173,14 @@ startup, before it does anything else
 - Token file: when standard output is not a terminal, the companion writes
   the token to `owner-token` in its state directory. `--token-file` names
   another file. Its directory must exist, belong to the user and grant no
-  group or other access, and the companion replaces only a file that holds an
-  earlier token.
+  group or other access. The companion replaces a file at that path only when
+  its state directory's `token-file.json` records that it wrote that file
+  there, by path and content; a file of a token's shape that it did not write
+  is refused and kept. In the state directory itself `--token-file` can name
+  only `owner-token`.
 - Port: the companion binds its port before it prints anything, so no token
   exists yet when another process holds the port, and it writes no token file
-  or sign-in page.
+  or sign-in page and binds a fresh state directory to no driver origin.
 - Sign-in page: the companion writes `sign-in.html` (mode `0600`) in its state
   directory when the token goes to a file or when it sends the page to a
   browser, and replaces only a page it wrote earlier. Any other file, a

@@ -66,7 +66,9 @@ the token to `owner-token` and the sign-in page to `sign-in.html` (both mode
 0600) in the state directory and prints only their paths. The companion removes
 both files when it exits. While it runs, `dgxm studio open` turns them into a
 link. `--token-file /absolute/path`, a `dgxm-studio` option, writes the token
-to another file instead, whose directory must belong to you with mode 0700.
+to another file instead, whose directory must belong to you with mode 0700. It
+replaces a file already at that path only when the state directory records that
+the companion wrote it there, and removes only the file its own run wrote.
 Treat the token as a local password. It changes on each launch, and it can land
 in terminal scrollback, the token file and the browser's session storage. The
 sign-in link holds the token, and the browser keeps it in its history; treat it
