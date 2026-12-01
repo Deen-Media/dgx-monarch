@@ -147,6 +147,66 @@ def test_capabilities_carry_driver_start(tmp_path, start):
     assert set(body["driver_start"]) == {"command", "source", "config"}
 
 
+@pytest.mark.parametrize("route", ["file", "thumbnail"])
+def test_the_file_and_thumbnail_routes_answer_driver_not_running(tmp_path, route):
+    # A gallery viewed while ComfyUI is down reads "start the driver" (503), not an internal error (500).
+    async def scenario():
+        store = Store(tmp_path / "state")
+        store.create("artifacts", {"id": "clip", "job_id": "j", "filename": "out.png", "subfolder": "", "type": "output"})
+        client = ComfyClient(f"http://127.0.0.1:{closed_port()}")
+        hosts: set[str] = set()
+        app = create_app(store, client, TOKEN, allowed_hosts=hosts, poll=False)
+        try:
+            async with TestClient(TestServer(app)) as browser:
+                hosts.add(str(browser.make_url("/")).split("://", 1)[1].rstrip("/"))
+                response = await browser.get(f"/api/v1/artifacts/clip/{route}", headers=HEADERS)
+                return response.status, await response.json()
+        finally:
+            store.close()
+    status, body = asyncio.run(scenario())
+    assert (status, body["error"]["code"], body["error"]["message"]) == (503, "driver_not_running", DRIVER_NOT_RUNNING)
+
+
+def test_a_browser_on_a_slow_link_receives_the_whole_file(tmp_path, monkeypatch):
+    # The browser's pace reaches the driver-side read; a stream longer than one request bound still ends whole.
+    from dgx_monarch.studio import comfy as comfy_module
+
+    monkeypatch.setattr(comfy_module, "REQUEST_TIMEOUT_S", 1.0)
+    # Larger than the socket buffers between the two hops, so the driver-side read waits on the browser.
+    size = 32 * 1024 * 1024
+    body = b"x" * size
+
+    async def view(_request):
+        return web.Response(body=body, content_type="video/mp4")
+
+    async def scenario():
+        driver = web.Application()
+        driver.router.add_get("/view", view)
+        async with TestServer(driver) as upstream:
+            store = Store(tmp_path / "state")
+            store.create("artifacts", {"id": "clip", "job_id": "j", "filename": "clip.mp4", "subfolder": "",
+                                       "type": "output"})
+            hosts: set[str] = set()
+            client = ComfyClient(str(upstream.make_url("/")).rstrip("/"))
+            app = create_app(store, client, TOKEN, allowed_hosts=hosts, poll=False)
+            try:
+                async with TestClient(TestServer(app)) as browser:
+                    hosts.add(str(browser.make_url("/")).split("://", 1)[1].rstrip("/"))
+                    response = await browser.get("/api/v1/artifacts/clip/file", headers=HEADERS)
+                    assert response.status == 200
+                    received = 0
+                    try:
+                        while chunk := await response.content.read(512 * 1024):
+                            received += len(chunk)
+                            await asyncio.sleep(0.05)  # about 10 MiB/s, so the whole file takes over 3 s
+                    except aiohttp.ClientPayloadError:
+                        pass  # the stream was cut; the count below says how much arrived
+                    return received
+            finally:
+                store.close()
+    assert asyncio.run(scenario()) == size
+
+
 def fixture_driver() -> web.Application:
     """The routes the observer reads, answering as an idle driver."""
     def fixed(value):

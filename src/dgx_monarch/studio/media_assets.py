@@ -14,9 +14,18 @@ from typing import Any
 import aiohttp
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from .comfy import ComfyClient, safe_descriptor
+from .comfy import ComfyClient, safe_descriptor, transport_failure
 from .contracts import StudioError, identifier, timestamp
 from .store import Store
+
+# The codes transport_failure gives a driver exchange that failed in transport.
+TRANSPORT_CODES = frozenset({"driver_not_running", "driver_unknown"})
+
+
+def _copy_failed() -> StudioError:
+    """A copy that could not read the output: a failure the user can act on, with its own code."""
+    return StudioError("asset_copy", "The output could not be read from the driver, so no copy was made. "
+                       "Check the driver connection and use Send to edit again.", 503)
 
 UPLOAD_BYTES = 2 * 1024 * 1024
 # The one decoded-size rule for uploads and thumbnails: Studio decodes at most
@@ -197,13 +206,12 @@ class MediaAssets:
                             raise StudioError("asset_limit", "The output exceeds the 65 MiB backstop. " + _DOWNSCALE, 413)
                 finally:
                     response.release()
-            except StudioError:
-                raise
+            except StudioError as exc:
+                if exc.code not in TRANSPORT_CODES:
+                    raise
+                raise _copy_failed() from exc
             except (aiohttp.ClientError, TimeoutError, OSError) as exc:
-                raise StudioError(
-                    "asset_copy",
-                    "The output could not be read from the driver, so no copy was made. "
-                    "Check the driver connection and use Send to edit again.", 503) from exc
+                raise _copy_failed() from exc
             data, metadata = await asyncio.to_thread(normalized, bytes(raw))
             return await self._store(data, metadata, "input", replace=replace, source_artifact_id=identity)
 
@@ -268,6 +276,9 @@ class MediaAssets:
                     raw.extend(chunk)
                     if len(raw) > SOURCE_BYTES:
                         raise StudioError("thumbnail_limit", "Source exceeds the 65 MiB thumbnail backstop.", 413)
+            except (aiohttp.ClientError, TimeoutError) as exc:
+                # The driver went away or stalled mid-read: a driver state (503), not an internal error.
+                raise transport_failure(exc) from exc
             finally:
                 response.release()
             result = await asyncio.to_thread(thumbnail, bytes(raw))

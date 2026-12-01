@@ -39,6 +39,14 @@ MAINTENANCE_PATHS = frozenset({"/dgxm/recycle", "/dgxm/consent"})
 MAINTENANCE_MARGIN_S = 20.0
 
 
+def transport_failure(exc: BaseException) -> StudioError:
+    """The refusal for a driver exchange that failed in transport: not running, or unknown."""
+    if isinstance(exc, aiohttp.ClientConnectorError) and getattr(exc.os_error, "errno", None) == errno.ECONNREFUSED:
+        # Nothing accepted the connection, so the request never reached a driver.
+        return StudioError("driver_not_running", DRIVER_NOT_RUNNING, 503)
+    return StudioError("driver_unknown", "The driver did not return a complete response; reconcile before retrying.", 503)
+
+
 def request_timeout(method: str, path: str) -> float:
     """Seconds Studio waits for one driver answer on this route."""
     if method == "POST" and path in MAINTENANCE_PATHS:
@@ -283,19 +291,25 @@ class ComfyClient:
         except StudioError:
             raise
         except (aiohttp.ClientError, TimeoutError, ValueError, RecursionError, OverflowError) as exc:
-            if (isinstance(exc, aiohttp.ClientConnectorError)
-                    and getattr(exc.os_error, "errno", None) == errno.ECONNREFUSED):
-                # Nothing accepted the connection, so the request never reached a driver.
-                raise StudioError("driver_not_running", DRIVER_NOT_RUNNING, 503) from exc
             # ValueError covers malformed JSON, bad UTF-8 and integers past the
             # digit limit; RecursionError covers JSON nested too deeply.
-            raise StudioError("driver_unknown", "The driver did not return a complete response; "
-                              "reconcile before retrying.", 503) from exc
+            raise transport_failure(exc) from exc
 
     async def media(self, descriptor: dict[str, Any]) -> aiohttp.ClientResponse:
+        """The driver's /view answer for one output, headers read and body still to stream.
+
+        A large video on a slow link can outlast one request bound, so the stream
+        has no total limit: only connecting and each read are bounded, and a
+        driver that stops sending ends it. Callers read the body and map its errors.
+        """
         if self.session is None:
             raise StudioError("driver_offline", "Driver is unavailable.", 503)
-        response = await self.session.get(self.origin + "/view", params=safe_descriptor(descriptor), allow_redirects=False)
+        timeout = aiohttp.ClientTimeout(total=None, connect=REQUEST_TIMEOUT_S, sock_read=REQUEST_TIMEOUT_S)
+        try:
+            response = await self.session.get(self.origin + "/view", params=safe_descriptor(descriptor),
+                                              allow_redirects=False, timeout=timeout)
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            raise transport_failure(exc) from exc
         if response.status != 200:
             response.release()
             raise StudioError("artifact_unavailable", "Driver cannot serve this artifact.", 404)

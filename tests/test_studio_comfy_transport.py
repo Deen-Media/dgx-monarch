@@ -47,6 +47,83 @@ def raw_json(body: bytes, status: int = 200):
     return handler
 
 
+OUTPUT = {"filename": "out.mp4", "subfolder": "", "type": "output"}
+
+
+def test_a_media_stream_longer_than_one_request_bound_reaches_its_end(monkeypatch):
+    # A large video sent at a slow but steady pace is not cut at the request bound; only a stalled read is.
+    from dgx_monarch.studio import comfy as comfy_module
+
+    monkeypatch.setattr(comfy_module, "REQUEST_TIMEOUT_S", 0.6)
+
+    async def view(request):
+        response = web.StreamResponse()
+        await response.prepare(request)
+        for _ in range(6):
+            await response.write(b"x" * 1024)
+            await asyncio.sleep(0.25)
+        await response.write_eof()
+        return response
+
+    async def scenario():
+        async with driver(("GET", "/view", view)) as client:
+            upstream = await client.media(OUTPUT)
+            received = 0
+            try:
+                async for chunk in upstream.content.iter_chunked(65536):
+                    received += len(chunk)
+            finally:
+                upstream.release()
+            return received
+    assert asyncio.run(scenario()) == 6144
+
+
+def test_a_stalled_media_stream_still_ends(monkeypatch):
+    from dgx_monarch.studio import comfy as comfy_module
+
+    monkeypatch.setattr(comfy_module, "REQUEST_TIMEOUT_S", 0.3)
+    stalled = asyncio.Event()
+
+    async def view(request):
+        response = web.StreamResponse()
+        await response.prepare(request)
+        await response.write(b"x" * 1024)
+        await stalled.wait()  # the driver sends nothing more
+        return response
+
+    async def scenario():
+        async with driver(("GET", "/view", view)) as client:
+            upstream = await client.media(OUTPUT)
+            try:
+                with pytest.raises((TimeoutError, OSError)):
+                    async for _chunk in upstream.content.iter_chunked(65536):
+                        pass
+            finally:
+                upstream.release()
+                stalled.set()
+    asyncio.run(scenario())
+
+
+def test_a_media_request_that_reaches_no_driver_is_a_studio_error():
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    async def scenario():
+        client = ComfyClient(f"http://127.0.0.1:{port}")
+        await client.start()
+        try:
+            with pytest.raises(StudioError) as caught:
+                await client.media(OUTPUT)
+            return caught.value
+        finally:
+            await client.close()
+    error = asyncio.run(scenario())
+    assert (error.code, error.status) == ("driver_not_running", 503)
+
+
 def test_atomic_cancel_endpoint_has_no_global_fallback_and_binds_safe_path():
     async def scenario():
         seen = []

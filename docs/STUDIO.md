@@ -1522,7 +1522,10 @@ companion's browser event feed replays at most 4,096 events and 8 MiB of event
 payload (`event_count` and `event_bytes`), and each event is limited to 64 KiB
 (`event_max_bytes`). Other limits are 400 browser
 console lines/128 KiB, 240 chart samples and one hour, a 32 MiB thumbnail cache
-budget, a 64 MiB media display limit, and 1,024 grid combinations. Every
+budget, a 64 MiB media display limit, and 1,024 grid combinations. A media
+file streams at the browser's pace with no total time limit; it ends only when
+the driver sends nothing for 20 seconds. With the driver down, the file and
+thumbnail routes answer `driver_not_running` or `driver_unknown` (503). Every
 companion error, including the 4 MiB request limit and an unexpected failure,
 returns JSON `{"error": {"code", "message"}}`. Workflow and draft import read
 files up to twice `request_bytes` and refuse an encoded request above
