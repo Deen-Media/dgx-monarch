@@ -12,6 +12,7 @@ import subprocess
 from ..config import ClusterConfig
 from .lifecycle_generation import invalidate_generation_command_shell
 from .lifecycle_host import refuse_local_other_account, sync_verdict, transport_acknowledged
+from .lifecycle_scripts import start_checks_shell
 from .lifecycle_systemd import UNIT_NAME, UNIT_REFUSALS, manager_unit_check_shell
 from .lifecycle_systemd import systemd_worker_unit as _systemd_worker_unit
 from .lifecycle_systemd import unit_ownership_probe as _unit_ownership_probe
@@ -20,7 +21,7 @@ from .lifecycle_systemd import unit_refusal as _unit_refusal
 from .lifecycle_systemd import unit_removal_leftovers as _unit_removal_leftovers
 from .lifecycle_systemd import unit_remove_script as _unit_remove_script
 from .lifecycle_systemd import validate_unit_arguments as _validate_unit_arguments
-from .loop_lookup import LOOKUP_UNKNOWN, loop_lookup_shell
+from .loop_lookup import FOREIGN_ACCOUNT_DETAIL, FOREIGN_ACCOUNT_LOOP, LOOKUP_UNKNOWN, LOOKUP_UNKNOWN_DETAIL
 from .worker_health import loop_regex
 
 
@@ -74,10 +75,12 @@ def install_systemd(config: ClusterConfig) -> bool:
         # with no drop-in, before any loop is stopped or started. `restart`, not
         # `enable --now`, so a unit already running under an old address or
         # policy is replaced by the new one.
-        script = loop_lookup_shell() + f"""
+        # The start's own checks (process lookups, another account's loop, the
+        # manager's view) run before the first change, as in a start and a restart.
+        script = f"""
 set -eu
 {_unit_ownership_probe(legacy_unit)}
-{manager_unit_check_shell(refuse_dropins=True)}
+{start_checks_shell(pattern, UNIT_NAME)}
 {invalidate_generation_command_shell()} || exit $?
 {_unit_publish_script(unit)}
 echo UNIT_PUBLISHED
@@ -113,12 +116,20 @@ echo "LINGER=$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null 
                 "last session on that host ends. Enable it there, then retry: sudo loginctl enable-linger $USER"
             )
             continue
-        if any(line.startswith(UNIT_REFUSALS) for line in result.stdout.splitlines()):
+        lines = result.stdout.splitlines()
+        if FOREIGN_ACCOUNT_LOOP in lines or LOOKUP_UNKNOWN in lines:
+            ok = False
+            cause = FOREIGN_ACCOUNT_DETAIL if FOREIGN_ACCOUNT_LOOP in lines else LOOKUP_UNKNOWN_DETAIL
+            print(f"  {host.name}: FAILED ({cause}); nothing was changed there")
+            continue
+        if any(line.startswith(UNIT_REFUSALS) for line in lines):
             ok = False
             print(f"  {host.name}: {_unit_refusal(result.stdout)}")
             if "UNIT_PUBLISHED" in result.stdout.splitlines():
-                print("    The new unit file is in place but was not enabled or started; "
-                      "after the fix, rerun dgxm install-service.")
+                print("    The new unit file is in place but was not enabled or started, and no loop "
+                      "was stopped; after the fix, rerun dgxm install-service.")
+            else:
+                print("    Nothing was changed there.")
             continue
         ok &= active
         print(f"  {host.name}: systemd unit {'active' if active else 'FAILED'}")

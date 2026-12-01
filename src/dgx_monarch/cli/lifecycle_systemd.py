@@ -245,7 +245,7 @@ def unit_refusal(stdout: str) -> str:
                 f"{line[len('REFUSED_FOREIGN_FRAGMENT'):].strip() or 'no file'}, not from the "
                 "file this lifecycle manages; a redirected config folder or a copy in another "
                 "unit folder does this. Remove or rename that file, run systemctl --user "
-                "daemon-reload, then rerun. No Worker was started or stopped)"
+                "daemon-reload, then rerun)"
             )
         if line.startswith("REFUSED_FOREIGN_DROPIN"):
             names = line[len("REFUSED_FOREIGN_DROPIN"):].split()
@@ -255,7 +255,7 @@ def unit_refusal(stdout: str) -> str:
                 + ", ".join(names) + ". A drop-in can replace ExecStart, so "
                 "the unit body alone proves nothing about the command systemd "
                 "runs. Remove those files, run systemctl --user daemon-reload, "
-                "then rerun. No Worker was started or stopped)"
+                "then rerun)"
             )
     if "REFUSED_SETUP_UNIT" in stdout:
         return (

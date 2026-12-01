@@ -27,7 +27,11 @@ import dgx_monarch
 
 pytest.importorskip("monarch.actor")
 
-SUFFIX = f"_dgxm_loaded_version_test_{os.getpid()}"
+# The listener probe asks the user manager about the Worker unit; these tests
+# get the answer of a machine with none, never this machine's own.
+pytestmark = pytest.mark.usefixtures("no_user_manager")
+
+SUFFIX =f"_dgxm_loaded_version_test_{os.getpid()}"
 # A version no release carries.
 OTHER = "0.0.1"
 

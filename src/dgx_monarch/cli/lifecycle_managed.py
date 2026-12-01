@@ -13,8 +13,8 @@ from ..config import ClusterConfig, HostConfig
 from ..log import get_logger
 from .lifecycle_host import LifecycleResult
 from .lifecycle_lock import locked_script
-from .lifecycle_systemd import MANAGED_SRC_REL, systemd_worker_unit
-from .loop_lookup import FOREIGN_ACCOUNT_DETAIL, FOREIGN_ACCOUNT_LOOP
+from .lifecycle_systemd import MANAGED_SRC_REL, UNIT_NAME, UNIT_REFUSALS, systemd_worker_unit, unit_refusal
+from .loop_lookup import FOREIGN_ACCOUNT_DETAIL, FOREIGN_ACCOUNT_LOOP, LOOKUP_UNKNOWN, LOOKUP_UNKNOWN_DETAIL
 
 log = get_logger(__name__)
 _SENTINEL = "u-000000000000-0000000000000000"
@@ -382,13 +382,29 @@ def restart_preflight(config: ClusterConfig, runner: Runner) -> bool:
     while that one stays unknown: an unanswered probe refuses too, as the
     check before an attach refuses a host it could not observe.
     """
+    from .lifecycle_scripts import start_checks_shell
+    from .worker_health import loop_regex
+
     refusals = []
     for host in config.hosts:
+        # The start's own checks come first, so restart never stops a Worker
+        # that its start would then refuse.
+        script = start_checks_shell(loop_regex(host), UNIT_NAME) + managed_source_probe(config, host)
         try:
-            result = runner(config, host, locked_script(config.python_bin, managed_source_probe(config, host)))
+            result = runner(config, host, locked_script(config.python_bin, script))
         except (OSError, subprocess.TimeoutExpired) as exc:
             refusals.append(f"{host.name}: the managed source probe got no answer ({type(exc).__name__}), "
                             "so that host could not be stopped either; fix the host or SSH fault, then rerun")
+            continue
+        lines = result.stdout.splitlines()
+        if any(line.startswith(UNIT_REFUSALS) for line in lines):
+            refusals.append(f"{host.name}: {unit_refusal(result.stdout)}")
+            continue
+        if FOREIGN_ACCOUNT_LOOP in lines:
+            refusals.append(start_failure_detail(host.name, result).strip())
+            continue
+        if LOOKUP_UNKNOWN in lines:
+            refusals.append(f"{host.name}: UNKNOWN ({LOOKUP_UNKNOWN_DETAIL})")
             continue
         kind = probe_kind(result)
         if kind is None:

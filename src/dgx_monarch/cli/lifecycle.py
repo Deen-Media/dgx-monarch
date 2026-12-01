@@ -206,7 +206,8 @@ def up(
             continue
         if _unit_refused(result.stdout):
             ok = _combine_result(ok, False)
-            print(f"  {host.name}: FAILED {_unit_refusal(result.stdout)}")
+            # The start's checks run before it changes anything, so this is what it did.
+            print(f"  {host.name}: FAILED {_unit_refusal(result.stdout)}; this start stopped and started nothing there")
             continue
         terminal = _terminal_marker_result(
             result.stdout,
@@ -358,6 +359,14 @@ def restart(config: ClusterConfig, sync: bool = True) -> LifecycleResult:
     # come before the stop, so a refused restart leaves the workers running.
     if not start_preflight(config) or not restart_preflight(config, run_on_host):
         return False
+    if sync:
+        # The package goes out before any stop, so a copy that fails stops nothing.
+        for host in config.hosts:
+            synced = sync_package(config, host)
+            if synced is not True:
+                print(f"  {host.name}: {sync_verdict(synced, 'no Worker was stopped')}")
+                print("restart refused before stopping any Worker service")
+                return synced
     stopped: list[HostConfig] = []
     result = down(config, stopped=stopped)
     if result is not True:
@@ -368,10 +377,15 @@ def restart(config: ClusterConfig, sync: bool = True) -> LifecycleResult:
             print(f"restart: the stop did not finish on every host; starting again the Worker services "
                   f"it stopped or began to stop ({names}), so none is left down")
             time.sleep(1)
-            up(config, sync=sync, only=frozenset(host.address for host in stopped))
+            up(config, sync=False, only=frozenset(host.address for host in stopped))
         return result
     time.sleep(1)
-    return up(config, sync=sync)
+    started = up(config, sync=False)
+    if started is not True:
+        # Say what this restart did, from what it recorded: every stop finished.
+        print("restart: every Worker service above was stopped, and the start did not finish on "
+              "every host (see its lines); dgxm up starts them once the cause is fixed")
+    return started
 
 
 def ensure_torchmonarch_pin(config: ClusterConfig, pin: str) -> bool:

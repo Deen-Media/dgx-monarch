@@ -1,13 +1,15 @@
 """A Worker unit rendered for an earlier policy is stale, not foreign.
 
 Every case runs the generated source probe against a private fake HOME. No
-test here starts systemd, contacts a host, or executes a start or stop script.
+test here starts systemd, contacts a host, or executes a start or stop script;
+restart's preflight meets a fake systemctl (``_quiet_user_manager``).
 """
 from __future__ import annotations
 
 import base64
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from dataclasses import replace
@@ -100,13 +102,35 @@ def render(kind: str, config: ClusterConfig = BASE, token: str = TOKEN) -> str:
     return text.replace(suffix(config) + '\n', '\n') if kind == 'tokenless' else text
 
 
+@pytest.fixture(autouse=True)
+def _quiet_user_manager(monkeypatch, tmp_path_factory):
+    """An explicit fake systemctl, ahead of the battery's guard, for every script these tests run.
+
+    Restart's preflight runs the start's own checks, which reload the user
+    manager and ask it about the unit. The fake answers both with nothing and
+    exit 0, as a manager with no such unit loaded would. The scripts run in a
+    shell the lifecycle lock starts, which inherits PATH but no shell function,
+    so the fake is a file first on PATH.
+    """
+    bindir = tmp_path_factory.mktemp('fake-systemctl')
+    (bindir / 'systemctl').write_text('#!/bin/sh\nexit 0\n')
+    (bindir / 'systemctl').chmod(0o700)
+    monkeypatch.setenv('PATH', f"{bindir}:{os.environ['PATH']}")
+
+
 def run(script: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(['bash', '-s'], input=script, text=True, capture_output=True)
 
 
 def probe_only(_config, _host, script, timeout=60):
-    """Run a read-only probe; refuse to execute anything that drives systemd."""
-    assert 'systemctl' not in script, 'a start or stop script reached the test runner'
+    """Run a read-only probe; refuse to execute anything that starts or stops a Worker.
+
+    Restart's preflight runs the start's own checks, which reload the user
+    manager and ask it about the unit; the fake systemctl on PATH answers
+    them (``_quiet_user_manager``).
+    """
+    for verb in ('start', 'stop', 'restart', 'enable', 'disable'):
+        assert f'systemctl --user {verb} ' not in script, 'a start or stop script reached the test runner'
     return run(script)
 
 
@@ -418,8 +442,11 @@ def test_restart_refuses_a_stale_host_before_stopping_any_worker(installed, monk
     out = capsys.readouterr().out
     assert '  worker: POLICY_STALE: ' in out and POLICY_REMEDY in out
     assert out.rstrip().endswith('restart refused before stopping any Worker service')
+    # The package, when restart copies it, goes out before the stop; the start then copies nothing.
+    # A managed release slot needs no copy, so the sync answers at its source check.
+    monkeypatch.setattr(lifecycle, '_is_local', lambda _host: False)
     assert lifecycle.restart(BASE, sync=sync) is True
-    assert events == ['down', f'up:{sync}']
+    assert events == ['down', 'up:False']
 
 
 def test_restart_refuses_a_foreign_unit_before_stopping_any_worker(installed, monkeypatch, capsys):

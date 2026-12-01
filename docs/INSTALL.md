@@ -1988,7 +1988,11 @@ the current policy
 ([TROUBLESHOOTING #113](TROUBLESHOOTING.md#113-lifecycle-commands-refuse-with-policy_stale-after-a-policy-edit)).
 When a host's check goes unanswered, as after an SSH transport error, restart
 refuses before it stops any Worker: that host could not be stopped either,
-and the others would be left down. When a stop still does not finish on
+and the others would be left down. Restart also runs the start's own checks
+before any stop (a failed process lookup, another account's loop on the
+address, and for a unit the user manager running it from another file or
+with a drop-in), and copies the package before any stop, so it never stops a
+Worker its start would then refuse. When a stop still does not finish on
 every host, restart starts again every Worker it did stop, so none is left
 down, and reports the others.
 

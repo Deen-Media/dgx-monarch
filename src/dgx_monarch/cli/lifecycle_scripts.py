@@ -30,6 +30,35 @@ def clear_failed_unit_shell(unit_name: str) -> str:
   fi"""
 
 
+def start_checks_shell(pattern: str, unit_name: str) -> str:
+    """Everything a start refuses on, checked before it changes anything.
+
+    The same text runs in a start, before its generation marker or any loop
+    changes, and in restart's preflight, before any stop, so the two cannot
+    drift: a restart never stops a Worker its start would then refuse. A
+    process lookup that fails, another account's loop on the address, and,
+    for a unit, the manager running it from another file or with a drop-in it
+    lists. The manager is reloaded first, so it reads what the start will.
+    """
+    quoted = shlex.quote(pattern)
+    return loop_lookup_shell() + f"""
+if dgxm_foreign_loop {quoted} >/dev/null; then
+  echo "FOREIGN_LOOP_PID $DGXM_FOREIGN_PID"
+  echo {FOREIGN_ACCOUNT_LOOP}
+  exit 1
+elif [ $? -ne 1 ]; then
+  echo {LOOKUP_UNKNOWN}
+  exit 75
+fi
+dgxm_loop_pids {quoted} >/dev/null || [ $? -eq 1 ] || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
+UNIT="$HOME/.config/systemd/user/{unit_name}"
+if [ -f "$UNIT" ] || [ -L "$UNIT" ]; then
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+{manager_unit_check_shell(refuse_dropins=True)}
+fi
+"""
+
+
 def build_start_script(
     config: ClusterConfig,
     host: HostConfig,
@@ -56,20 +85,7 @@ fi
 '''
     guard = managed_start_guard(config, host, pythonpath, allow_stale=generation is not None)
     quoted = shlex.quote(pattern)
-    # Both lookups run before the first stop or signal, so an unknown or a
-    # second account's loop refuses while everything is still as it was.
-    lookups = loop_lookup_shell() + f"""
-if dgxm_foreign_loop {quoted} >/dev/null; then
-  echo "FOREIGN_LOOP_PID $DGXM_FOREIGN_PID"
-  echo {FOREIGN_ACCOUNT_LOOP}
-  exit 1
-elif [ $? -ne 1 ]; then
-  echo {LOOKUP_UNKNOWN}
-  exit 75
-fi
-dgxm_loop_pids {quoted} >/dev/null || [ $? -eq 1 ] || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
-"""
-    script = guard + lookups + fenced_unit + start_generation_shell(
+    script = guard + start_checks_shell(pattern, unit_name) + fenced_unit + start_generation_shell(
         generation, pattern, host.address, unit_name
     ) + owned_listener_probe_shell(host, pattern) + f"""
 set -u
@@ -79,7 +95,6 @@ UNIT="{unit_path}"
 if [ -f "$UNIT" ]; then
   systemctl --user set-environment PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX={shlex.quote(SOURCE_ONLY_PYCACHE_PREFIX)}
   systemctl --user daemon-reload
-  {manager_unit_check_shell(refuse_dropins=True)}
   systemctl --user stop {unit_name} 2>/dev/null || true
   dgxm_loop_signal {quoted} || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
   sleep 0.5

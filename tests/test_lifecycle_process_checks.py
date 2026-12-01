@@ -317,6 +317,24 @@ def test_a_stop_is_never_refused_for_a_drop_in(monkeypatch, tmp_path, capsys, wi
     assert "worker: down" in capsys.readouterr().out
 
 
+def test_install_refuses_another_accounts_loop_before_any_change(monkeypatch, tmp_path, capsys):
+    """Install stops a nohup loop and restarts the unit, so it checks what a start checks first."""
+    init_uid = next(line.split()[2] for line in Path("/proc/1/status").read_text().splitlines()
+                    if line.startswith("Uid:"))
+    if init_uid == str(os.geteuid()):
+        pytest.skip("pid 1 runs under this test's own account here")
+    home = _private_home(tmp_path)
+    tools, calls = _manager(tmp_path, "")
+    _tool(tools, "pgrep", 'case " $* " in *" -u "*) exit 1;; esac\necho 1\n')
+    _install_here(monkeypatch, home, tools)
+    config, _host = _fleet()
+
+    assert lifecycle.install_systemd(config) is False
+    assert "another account runs a Worker loop on this address" in capsys.readouterr().out
+    assert not (home / ".config/systemd/user/dgxm-worker.service").exists()
+    assert "restart" not in calls.read_text().split()
+
+
 def test_install_notes_a_drop_in_the_distribution_ships_and_goes_on(monkeypatch, tmp_path, capsys):
     home = _private_home(tmp_path)
     tools, calls = _manager(tmp_path, "DropInPaths=/usr/lib/systemd/user/service.d/10-timeout-abort.conf\\n")
@@ -326,6 +344,69 @@ def test_install_notes_a_drop_in_the_distribution_ships_and_goes_on(monkeypatch,
     lifecycle.install_systemd(config)
     assert "REFUSED_FOREIGN_DROPIN" not in capsys.readouterr().out
     assert "restart" in calls.read_text().split()
+
+
+def test_restart_refuses_before_any_stop_what_its_start_would_refuse(monkeypatch, tmp_path, capsys):
+    """A drop-in the manager lists outside the scanned folders: restart stops nothing, names it, returns False.
+
+    One set_property drop-in under user.control (no root needed) and one under
+    /etc: the start would refuse both after the stop, so the restart refuses first.
+    """
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    listed = (f"{home}/.config/systemd/user.control/dgxm-worker.service.d/50-MemoryMax.conf "
+              "/etc/systemd/user/service.d/10-site.conf")
+    tools, calls = _manager(tmp_path, f"LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths={listed}\\n")
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet(sys.executable)
+
+    assert lifecycle.restart(config, sync=False) is False
+    out = capsys.readouterr().out
+    assert "REFUSED_FOREIGN_DROPIN" in out and "50-MemoryMax.conf" in out and "/etc/systemd/user/service.d/10-site.conf" in out
+    assert out.rstrip().endswith("restart refused before stopping any Worker service")
+    words = calls.read_text().split()
+    assert "stop" not in words and "start" not in words
+
+
+@pytest.mark.parametrize("synced", [False, None])
+def test_restart_copies_the_package_before_any_stop(monkeypatch, capsys, synced):
+    """A copy that fails or goes unobserved stops nothing; the start that follows a stop copies nothing."""
+    events: list[str] = []
+    monkeypatch.setattr(lifecycle, "restart_preflight", lambda *_a: True)
+    monkeypatch.setattr(lifecycle, "sync_package", lambda *_a: events.append("sync") or synced)
+    monkeypatch.setattr(lifecycle, "down", lambda _config, **_kwargs: events.append("down") or True)
+    monkeypatch.setattr(lifecycle, "up", lambda _config, *, sync, **_kwargs: events.append(f"up:{sync}") or True)
+    config, _host = _fleet()
+
+    assert lifecycle.restart(config, sync=True) is synced
+    assert events == ["sync"]
+    assert capsys.readouterr().out.rstrip().endswith("restart refused before stopping any Worker service")
+
+
+def test_a_refused_start_leaves_the_generation_marker_as_it_was(monkeypatch, tmp_path):
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    marker = home / ".local/state/dgx-monarch/worker-generation"
+    marker.write_text("prior-authority\n", encoding="ascii")
+    tools, _calls = _manager(tmp_path, f"LoadState=loaded\\nFragmentPath={unit}\\n"
+                                       "DropInPaths=/etc/systemd/user/service.d/10-site.conf\\n")
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet(sys.executable)
+
+    assert lifecycle.up(config, sync=False) is False
+    assert marker.read_text(encoding="ascii") == "prior-authority\n"
+
+
+def test_a_restart_whose_start_fails_after_a_full_stop_says_what_it_did(monkeypatch, capsys):
+    """Every line states what the command recorded: here every stop finished and the start did not."""
+    monkeypatch.setattr(lifecycle, "restart_preflight", lambda *_a: True)
+    monkeypatch.setattr(lifecycle, "down", lambda _config, **_kwargs: True)
+    monkeypatch.setattr(lifecycle, "up", lambda _config, **_kwargs: False)
+    monkeypatch.setattr(lifecycle.time, "sleep", lambda _s: None)
+    config, _host = _fleet()
+
+    assert lifecycle.restart(config, sync=False) is False
+    assert "every Worker service above was stopped, and the start did not finish" in capsys.readouterr().out
 
 
 def test_a_start_notes_a_drop_in_the_distribution_ships_and_goes_on(monkeypatch, tmp_path, capsys):
