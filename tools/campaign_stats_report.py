@@ -206,9 +206,10 @@ def _speedup_text(values: list[float | None]) -> str:
 
 
 def fidelity_table(rows: list[Row], key: Callable[[Row], tuple], names: list[str]) -> list[str]:
-    scored = [r for r in rows if r.get("fidelity.bar")]
+    # A skipped comparison has no bar; it groups under "skipped", never out of sight.
+    scored = [r for r in rows if r.get("fidelity.bar") or skipped_compare(r)]
     body = []
-    for keys, members in group(scored, lambda r: (r.get("fidelity.bar", ""), *key(r))):
+    for keys, members in group(scored, lambda r: (r.get("fidelity.bar") or "skipped", *key(r))):
         nrms = [num(r.get("fidelity.nrms")) for r in members]
         max_abs = [num(r.get("fidelity.max_abs")) for r in members]
         with_score = [r for r in members if r.get("fidelity.nrms")]
@@ -403,7 +404,28 @@ def ordered(campaigns: dict[str, list[Row]]) -> list[str]:
     return [n for n in CAMPAIGNS if n in campaigns] + sorted(n for n in campaigns if n not in CAMPAIGNS)
 
 
-def family_overview(rows: list[Row], campaign_title: str) -> list[str]:
+def skipped_compare(row: Row) -> bool:
+    """A record whose planned comparison could not run, so it holds a reason and no bar."""
+    return bool(row.get("fidelity.skipped"))
+
+
+def _skipped_column_correction(rows: list[Row]) -> str:
+    return ("**Correction (2026-12-01).** Until this date the table below left the "
+            f"{sum(skipped_compare(r) for r in rows)} primary records whose comparison was "
+            "skipped, because the FSDP cell's resident twin refused for capacity, out of both the "
+            "scored and the missing-score counts. They now have a column of their own; no record, "
+            "verdict or number changed.")
+
+
+# Dated corrections to campaign pages already published, by campaign. A page is
+# regenerated from the same export, so a count that moved says when and why.
+CORRECTIONS: dict[str, tuple[Callable[[list[Row]], str], ...]] = dict.fromkeys(
+    ("stable_source_2026-09", "sweep349_2026-09", "followon_2026-09"),
+    (_skipped_column_correction,))
+
+
+def family_overview(rows: list[Row], campaign_title: str,
+                    corrections: tuple[Callable[[list[Row]], str], ...] = ()) -> list[str]:
     """All primary outcomes, without pooling incompatible timing or fidelity recipes."""
     body = []
     for (family,), members in group(rows, lambda r: (r.get("cell.family", ""),)):
@@ -411,13 +433,19 @@ def family_overview(rows: list[Row], campaign_title: str) -> list[str]:
         observed = Counter(r.get("observed", "") for r in members)
         scored = sum(num(r.get("fidelity.nrms")) is not None for r in members)
         missing = sum(bool(r.get("fidelity.bar")) and num(r.get("fidelity.nrms")) is None for r in members)
+        skipped = sum(skipped_compare(r) for r in members)
         anchor = "".join(c for c in family_title(family, campaign_title).lower() if c.isalnum() or c in " -_")
         label = f'<a id="{anchor.replace(" ", "-")}"></a>{family}'
         body.append([label, str(len(members)), *[str(verdicts[k]) for k in VERDICTS],
-                     str(observed["crash"]), str(scored), str(missing)])
+                     str(observed["crash"]), str(scored), str(missing), str(skipped)])
+    notes = [line for correction in corrections for line in (correction(rows), "")]
     return ["## Families", "",
             "Every primary record is counted below, including refusals and failures. Crashes are also "
             "FINDINGs. Scored records have a numeric comparison; that count includes failed comparisons. "
-            "Missing scores count named comparisons without a number. Different recipes and comparison "
-            "methods are not pooled into a speed or accuracy average.", "",
-            *table(["family", "primary", *VERDICTS, "crashed", "scored", "missing score"], body)]
+            "Missing scores count named comparisons without a number. Skipped comparisons count records "
+            "whose comparison could not run because its reference did not render, such as an FSDP cell "
+            "whose resident twin refused for capacity; each keeps the reason and has no score. Different "
+            "recipes and comparison methods are not pooled into a speed or accuracy average.", "",
+            *notes,
+            *table(["family", "primary", *VERDICTS, "crashed", "scored", "missing score",
+                    "skipped compare"], body)]

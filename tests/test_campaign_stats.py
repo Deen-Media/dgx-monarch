@@ -229,4 +229,28 @@ def test_family_overview_keeps_failed_and_unscored_records():
         {"cell.family": "example", "verdict": "PASS-capacity", "observed": "refuse:C"},
     ]
     text = "\n".join(report.family_overview(rows, "Fixture"))
-    assert '| <a id="example-fixture"></a>example | 5 | 1 | 1 | 2 | 1 | 1 | 2 | 1 |' in text
+    assert '| <a id="example-fixture"></a>example | 5 | 1 | 1 | 2 | 1 | 1 | 2 | 1 | 0 |' in text
+
+
+def test_a_skipped_resident_comparison_has_a_count_of_its_own():
+    # A cell whose resident twin met a capacity wall keeps its PASS with no bar
+    # and no number; it is in neither the scored nor the missing count, so the
+    # table names it in a column of its own.
+    report = _load("campaign_stats_report")
+    rows = [{"cell.family": "flux2", "verdict": "PASS", "observed": "render",
+             "cell.reference.kind": "resident-leg", "cell.reference.bar": "bit-identical",
+             "fidelity.skipped": "resident reference refuse:C"}]
+    text = "\n".join(report.family_overview(rows, "Fixture"))
+    assert "| scored | missing score | skipped compare |" in text
+    assert '| <a id="flux2-fixture"></a>flux2 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |' in text
+    summary = json.loads(_load("campaign_stats_index").summary_json(
+        {"fixture": [dict(row, attempt="0", cell_id="c1") for row in rows]}))
+    assert summary["fixture"]["groups"][0]["fidelity"]["skipped"] == 1
+
+
+def test_the_corrected_pages_say_when_and_what_moved():
+    report = _load("campaign_stats_report")
+    rows = [{"cell.family": "flux2", "verdict": "PASS", "observed": "render",
+             "fidelity.skipped": "resident reference refuse:C"}] * 3
+    text = "\n".join(report.family_overview(rows, "Fixture", report.CORRECTIONS["followon_2026-09"]))
+    assert "**Correction (2026-12-01).**" in text and "3 primary records" in text

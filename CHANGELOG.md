@@ -2887,6 +2887,60 @@ sections after them list every change.
 - Fix: the sweep's audio note says when the samples differ, and the
   bit-identical bar says it holds the frames only
   ([SWEEP](docs/SWEEP.md#5-reading-results)).
+- Fix: `benchmark/run_matrix.py` loads a case's `loras` through the LoRA
+  loader in order and lists them under `loras_applied`, where before it
+  rendered the base model and recorded the stack, and it passes every
+  DGXMonarchInit widget a case sets, such as `attention` or `compile_dit`,
+  checked against the widget. A key it would only have recorded, or a case
+  name that is not one file name (the latent sidecar used it as a path),
+  stops the matrix before the first case renders.
+- Fix: the sweep touches only its own work on a shared driver. A drain after
+  a timeout deletes and interrupts the sweep's prompt by its id instead of
+  wiping the whole queue, and names other work still queued at its bound,
+  which ends the session with no restart asked for. The consent grant and
+  dismissal read only cards for a checkpoint the cell loads
+  ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
+- Fix: a sweep cell is scored only against the reference files its
+  reference's record names. Each rendered leg records the name, size and
+  SHA-256 of every file it saved; files another wave or a later run replaced
+  in ComfyUI's shared output folder, a reference leg that did not render, or
+  a record from before the digests read CHECK and name the reference to
+  re-render. A selected reference runs before the selected cell that reads
+  it ([SWEEP](docs/SWEEP.md#5-reading-results)).
+- Fix: an FSDP sweep cell keeps its verdict past its resident twin only when
+  the twin met a capacity wall. Any other answer of the twin is a finding,
+  and a twin that crashed, timed out or lost its poll leaves the record
+  unsettled, so a resume runs it again
+  ([SWEEP](docs/SWEEP.md#5-reading-results)).
+- Fix: sweep records reach the disk whole, through a hidden sibling and one
+  rename. A record that does not read no longer stops the resume or the
+  report: the resume keeps it as `<id>.json.unreadable<N>` and runs the cell
+  again, and the report lists it. The sweep's waits run on the monotonic
+  clock, and a memory sampler that will not stop is reported without an
+  error that ended the session.
+- Fix: both sweep report files and `cells_counts.md` redact this box's host
+  name, the driver's and the sibling's hosts and any private IPv4 address,
+  and neither report file is written if a private value survives in either.
+  The JSON summary carried the driver address unchecked
+  ([SWEEP](docs/SWEEP.md#5-reading-results)).
+- Fix: the sweep converter reads an edge through a Reroute or a bypassed
+  node from the node behind it, as Studio does, and names a muted source or
+  an ambiguous bypass. A template that fails to convert or left its folder
+  leaves no graph behind, `matrix --convert` derives no cells after a
+  failure, and a run whose cells name a graph that is gone stops before it
+  touches the fleet. Media annotated `[output]` or `[temp]` is looked up in that
+  folder, palette and 16-bit frames are scored by what they show, and the
+  media generator renames each file only once it is whole
+  ([SWEEP](docs/SWEEP.md#3-adding-a-template)).
+- Fix: the native-return timing summary refuses a report short of its own
+  plan, and the Chroma numerics probe copies only the layers `--layers`
+  keeps.
+- The three campaign pages count records whose resident comparison was
+  skipped in a column of their own, which no count showed before, with a
+  dated correction on each (3, 5 and 3 primary records); no record or
+  verdict changed. The Chroma pad matrix gains a divisible control under its
+  own settings, not yet measured, in place of a pointer to a control that
+  differed in cfg, sampler, scheduler and seed.
 - Fix: the protected-test digest now covers module-level xunit hooks,
   `__test__`, `pytest_generate_tests`, a skip or importorskip that runs at
   import under any name, through a helper of the module, in a class body or

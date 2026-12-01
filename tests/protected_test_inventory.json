@@ -301,11 +301,13 @@
     },
     "tests/test_campaign_stats.py": {
       "test_a_rerun_on_the_same_records_is_byte_identical": "99142167ed501d38",
+      "test_a_skipped_resident_comparison_has_a_count_of_its_own": "c4506e9a8d33027a",
       "test_check_passes_on_fresh_output_and_fails_on_drift": "59ac8cc1054c2d54",
-      "test_family_overview_keeps_failed_and_unscored_records": "14bc8f82a50ff500",
+      "test_family_overview_keeps_failed_and_unscored_records": "371b577846f88e91",
       "test_one_row_per_record_and_one_sorted_column_per_field": "4e264914666e4309",
       "test_private_names_are_replaced_everywhere_and_public_ones_kept": "edfd4c2e05ceb793",
       "test_the_committed_report_matches_the_committed_exports": "0a45b9a173552405",
+      "test_the_corrected_pages_say_when_and_what_moved": "2e0911058f5fc776",
       "test_the_nccl_stamp_note_shows_only_for_build_value_records_before_the_change": "c97cc8fbf5785325",
       "test_the_report_pairs_a_cell_with_its_one_gpu_reference": "416ee26785aa8eed"
     },
