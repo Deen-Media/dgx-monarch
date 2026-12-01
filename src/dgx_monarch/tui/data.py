@@ -173,13 +173,13 @@ class RingStore:
         return self.ticks[index]
 
     def save(self, path: str) -> int:
-        with _private_record_stream(path, append=False) as f:
-            for tick in self.ticks:
-                f.write(json.dumps(tick, default=str) + "\n")
-        return len(self.ticks)
+        return save_ticks(path, list(self.ticks))
 
     @classmethod
     def load(cls, path: str) -> RingStore:
+        """Every row is an object whose ``t`` is a finite number: the header's clock
+        and the run summary's stamps read it. Other fields of another shape are
+        left to each panel, which draws its own error line."""
         ring = cls()
         with open(path) as f:
             for line_no, line in enumerate(f, 1):
@@ -188,10 +188,21 @@ class RingStore:
                         tick = json.loads(line)
                     except json.JSONDecodeError as exc:
                         raise ValueError(f"{path}:{line_no}: invalid recording JSON: {exc}") from exc
-                    if not isinstance(tick, dict) or "t" not in tick:
-                        raise ValueError(f"{path}:{line_no}: recording row must be an object with `t`")
+                    stamp = tick.get("t") if isinstance(tick, dict) else None
+                    if (isinstance(stamp, bool) or not isinstance(stamp, (int, float))
+                            or not math.isfinite(stamp)):
+                        raise ValueError(
+                            f"{path}:{line_no}: recording row must be an object with a numeric `t`")
                     ring.push(tick)
         return ring
+
+
+def save_ticks(path: str, ticks: list) -> int:
+    """Write ``ticks`` (a copy, never the live ring) as one owner-only recording."""
+    with _private_record_stream(path, append=False) as f:
+        for tick in ticks:
+            f.write(json.dumps(tick, default=str) + "\n")
+    return len(ticks)
 
 
 def _configured_loops(config_path: str | None = None) -> tuple[str, ...]:

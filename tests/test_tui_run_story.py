@@ -374,6 +374,37 @@ def test_the_leg_list_is_capped():
     assert default.story().truncated is True
 
 
+def test_one_failed_poll_neither_ends_a_live_render_nor_drops_its_gate_legs():
+    # A poll that did not reach the driver carries render {"active": False};
+    # read as the render ending, it closed the leg and the next good poll
+    # began a new story without the gate legs before it.
+    story = RunStory()
+    run = _Run(story)
+    run.notice("gate", "identity gate running (2-4 proof renders)")
+    run.notice("gate_proof", "proof render 1")
+    run.render(20.0, ceremony=True)
+    run.notice("gate_done", "gate PASS in 30.0s, render starting")
+    live = run.begin(ceremony=True)
+    run.t += 2.0
+    run.feed({"t": run.t, "driver_up": False, "events": [], "render": {"active": False},
+              "telemetry_error": "URLError"})
+    gap = story.story()
+    assert gap.complete is False
+    assert gap.legs[-1].kind == "render" and gap.legs[-1].seconds is None
+    line = "".join(text for text, _style in story_spans(gap))
+    assert "render …   driver unobserved" in line and "running" not in line
+
+    run.t += 2.0
+    run.feed(_tick(run.t, render=live))
+    told = story.story()
+    assert _labels(told) == ["gate setup", "gate proof 1", "render"]
+    assert told.complete is False
+    assert told.unobserved is False
+    run.end(40.0, ceremony=True)
+    assert story.story().complete is True
+    assert story.story().legs[-1].seconds == pytest.approx(40.0)
+
+
 def test_story_track_surfaces_a_narrator_failure_without_raising():
     track = StoryTrack()
 
@@ -386,6 +417,26 @@ def test_story_track_surfaces_a_narrator_failure_without_raising():
     assert track.observe({"t": 1.0}) is False
     assert track.last_error == "RuntimeError"
     assert "private narration detail" not in track.last_error
+
+
+def test_a_paused_fold_that_fails_is_named_never_raised(monkeypatch):
+    track = StoryTrack()
+    ticks = [_tick(1.0), _tick(2.0, render={"active": True, "started": 2.0})]
+    real = RunStory.observe
+
+    def fails_on_the_render(self, tick):
+        if isinstance(tick, dict) and tick.get("render", {}).get("active"):
+            raise RuntimeError("private fold detail")
+        return real(self, tick)
+
+    monkeypatch.setattr(RunStory, "observe", fails_on_the_render)
+    view = track.view(ticks, -1)
+    assert view.story() is None
+    assert track.view_error == "RuntimeError"
+    monkeypatch.setattr(RunStory, "observe", real)
+    track.view(ticks[:1], -1)
+    assert track.view_error is None
+    assert track.view([], None) is track.live and track.view_error is None
 
 
 def test_malformed_ticks_are_dropped_never_raised_on():

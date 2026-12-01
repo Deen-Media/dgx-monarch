@@ -2873,6 +2873,26 @@ sections after them list every change.
 - `dgxm diagnostics` holds each telemetry read to its window over the whole
   exchange, headers included: a server that sent a header byte now and then
   could hold one read for several times its window.
+- `dgxm top` no longer reads one failed telemetry poll as the end of a live
+  render: the run summary keeps the open stage, and the gate stages before
+  it, and reads `driver unobserved` until the next good poll; the render box
+  reads `driver unobserved` for that poll instead of `idle`. It marked the
+  render complete for that poll and then began a new summary without the
+  earlier stages.
+- `dgxm top`'s event row under the rail graphs puts each marker under its own
+  tick from the first tick on; until the graph's window filled, markers sat
+  at the left while their samples drew at the right. A null or malformed
+  `events` field and a panel too narrow for the row no longer turn the rails
+  panel into an error line.
+- `dgxm top` no longer exits on `s` in a folder it cannot write or on `l`
+  with a ledger row whose verdict is null: the save runs on a worker thread
+  from a copy of the history and a failure reads `recording not saved` in a
+  notice, and a missing or null ledger field reads `?`. A paused or replayed
+  run summary shows its own view even when the live one failed, a replay
+  refuses a row whose `t` is not a number, and the header and event ticker
+  skip loop and event entries of another shape. The live view no longer
+  copies the whole history at every redraw, and the header reuses one
+  console to measure its lines.
 
 ### Development
 
