@@ -12,6 +12,7 @@ wedge. Every driver call is faked.
 from __future__ import annotations
 
 import json
+import socket
 import sys
 from pathlib import Path
 
@@ -24,6 +25,14 @@ if str(REPO) not in sys.path:
 from benchmark.sweep import driver, run  # noqa: E402
 
 PIN = {"comfy_commit": "c", "source_digest": "d", "torch": "t", "nccl": "n", "world": 2}
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("a test reached the network")
+    monkeypatch.setattr(driver.urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
 
 
 class _Sampler:

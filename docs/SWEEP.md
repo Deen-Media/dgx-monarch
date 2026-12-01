@@ -389,7 +389,8 @@ that can render on its waived leg. Any other dependent never reads the
 reference, so it runs normally and nothing is pulled for it. Blocking carries
 down the reference chain: a cell two or more links from the crash is blocked
 too. The flag also lets an FSDP cell's resident twin crash stand on the same
-terms, rather than run the cell again.
+terms, rather than run the cell again, when the twin is the cell's only
+counted leg that gave no answer.
 
 `--timeout-s`, or the config's image or video timeout, bounds each leg from
 submission through the last history poll. Each HTTP request gets the time left
@@ -426,12 +427,13 @@ the reference spec (its kind, the cell it names, the bar and the probe steps);
 and the converted graph's own digest. The record must also have settled: the
 cell rendered or refused, and so did its resident twin, warm, probe and
 waived legs where it has them. A timeout, a crash or a transport error is the
-rig saying it was unavailable, not the cell answering, so those re-run, with
-one limit: when two attempts in a row on the same question each end with
-such a leg, whichever leg it is, the second settles as a finding that names
-its legs and the count, which the record keeps under `unanswered`. A record a
-wedged driver wrote always re-runs, whatever class it carries and however
-many attempts came before it. The resume reads the
+rig saying it was unavailable, not the cell answering, so those re-run. The
+cell's own timeout or crash always re-runs. The twin, warm, probe and waived
+legs have one limit: when two attempts in a row on the same question each
+leave one of those legs unanswered, whichever leg it is, the second settles as
+a finding that names its legs and the count, which the record keeps under
+`unanswered`. A record a wedged driver wrote always re-runs, whatever class it
+carries and however many attempts came before it. The resume reads the
 runner's own wedge signals (section 5) back off the record, so the session that
 ends on one and the record that carries one cannot disagree. The repository
 commit is not part of that identity, because a harness-only commit would then
@@ -654,9 +656,9 @@ recycle still rate limited after three tries, and a transport probe that
 cannot open the session's mesh. The runner writes the reason into `run_summary_<session>.json`
 beside the records and exits non-zero, so the shell around it can restart the
 driver and the worker loops. Restarting both is what clears it. One answer of
-the drain and of the cache reset is not a wedge of the rig: "another client's
-work is still queued" names work the sweep did not queue, which the next leg
-would wait behind.
+the drain (after a leg, the clear graph or the transport probe) and of the
+cache reset is not a wedge of the rig: "another client's work is still queued"
+names work the sweep did not queue, which the next leg would wait behind.
 The session ends on it too, but under its own key: the summary names it under
 `other_work`, leaves `wedged` empty, and the runner exits 3 rather than 1, so
 a shell that restarts on exit 1 leaves that work alone. The remedy is to let

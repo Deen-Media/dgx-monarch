@@ -1160,7 +1160,11 @@ def probe_transport(config: dict, session: str, client_id: str,
                             f"{type(exc).__name__}: {exc}") from exc
     outcome, message = classify_history(entry, state == "timeout")
     if state:
-        drain(driver, prompt_id)
+        drained = drain(driver, prompt_id)
+        if OTHER_WORK in drained:
+            # The probe waited behind work the sweep did not queue: the rig may
+            # be sound, and a restart would kill that work.
+            raise OtherClientWork(f"the transport probe did not leave the queue ({drained})")
         outcome = state if state != "timeout" else outcome
     if watch is not None:
         watch.message(message)
@@ -1964,6 +1968,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"session open recycle: {answer}", flush=True)
             print("transport probe: "
                   f"{probe_transport(config, args.session, client_id, watch)}", flush=True)
+        except OtherClientWork as exc:
+            print(f"OtherClientWork: {exc}", flush=True)
+            summary["other_work"] = str(exc)
+            print(f"another client's work; summary in "
+                  f"{write_summary(out, args.session, summary)}")
+            return OTHER_WORK_EXIT
         except SessionWedged as exc:
             print(f"SessionWedged: {exc}", flush=True)
             summary["wedged"] = str(exc)

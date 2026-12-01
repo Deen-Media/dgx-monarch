@@ -3117,14 +3117,14 @@
       "test_unwaivable_and_plain_failures_read_without_invented_structure": "ca827b81b7ebdcd7"
     },
     "tests/test_sweep_leg_attempts.py": {
-      "test_a_cache_reset_behind_other_work_ends_the_session_as_other_work": "a324a52ef086ee6e",
-      "test_a_leg_with_no_answer_reruns_once_then_settles_as_a_finding": "41832bebcffbf59a",
-      "test_a_probe_leg_that_crashes_counts_the_same_way": "47ac2b6ee754fe3e",
-      "test_a_waived_leg_with_no_answer_reruns_once_then_settles": "eef7b4f6440d84b6",
-      "test_an_attempt_on_another_build_starts_the_count_again": "fc1e580fd7441833",
-      "test_skip_crashed_references_lets_a_twins_crash_stand": "f9ca6f9f292c5643",
-      "test_skip_crashed_references_retries_a_twin_crash_a_fresh_fleet_answers": "cbdd0c03b6085fa6",
-      "test_the_count_is_the_records_whichever_leg_fails": "689518b208696f28"
+      "test_a_cache_reset_behind_other_work_ends_the_session_as_other_work": "cc69d5f41cf0c520",
+      "test_a_leg_with_no_answer_reruns_once_then_settles_as_a_finding": "7ead41ea69b63671",
+      "test_a_probe_leg_that_crashes_counts_the_same_way": "3d7b4306ca7aa89a",
+      "test_a_waived_leg_with_no_answer_reruns_once_then_settles": "7b49242dc3511c89",
+      "test_an_attempt_on_another_build_starts_the_count_again": "d02edecdb2e94ade",
+      "test_skip_crashed_references_lets_a_twins_crash_stand": "9236f12bcde2a2b8",
+      "test_skip_crashed_references_retries_a_twin_crash_a_fresh_fleet_answers": "f5873796a83d9826",
+      "test_the_count_is_the_records_whichever_leg_fails": "25560b60d3554dff"
     },
     "tests/test_sweep_matrix.py": {
       "test_a_box_that_gives_no_reading_is_recorded_not_waited_on": "7480ed4464841a53",

@@ -2969,7 +2969,8 @@ sections after them list every change.
   a timeout deletes and interrupts the sweep's prompt by its id instead of
   wiping the whole queue, and names other work still queued at its bound,
   which ends the session with no restart asked for; the cache reset before a
-  leg names such work the same way. Such a session writes `other_work` in its
+  leg and the transport probe at session open name such work the same way.
+  Such a session writes `other_work` in its
   summary, not `wedged`, and exits 3, not 1. The consent grant and
   dismissal read only cards for a checkpoint the cell loads
   ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
@@ -2991,8 +2992,10 @@ sections after them list every change.
   such attempt in a row, whichever leg failed, the record settles as a
   finding naming the legs and the count, where a warm, probe or waived leg
   used to settle at the first and a twin could re-run on every resume. A
-  record a wedged driver wrote still always re-runs. `--skip-crashed-references` lets a twin's
-  deterministic crash stand ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
+  record a wedged driver wrote still always re-runs, and so does the cell's
+  own timeout or crash. `--skip-crashed-references` lets a twin's
+  deterministic crash stand when the twin is the only unanswered leg
+  ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
 - Fix: sweep records reach the disk whole, through a hidden sibling and one
   rename. A record that does not read no longer stops the resume or the
   report: the resume keeps it as `<id>.json.unreadable<N>` and runs the cell

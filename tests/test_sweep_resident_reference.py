@@ -4,7 +4,8 @@ The resident leg is the cell's reference, the same preset without the shards,
 and a capacity wall there is the reason the FSDP row exists, so a cell whose
 twin refuses for capacity keeps its verdict with no fidelity number. Any other
 answer of the twin is a finding, and a twin that crashed, timed out or lost
-its poll leaves the bar unanswered, so a resume runs the cell again.
+its poll leaves the bar unanswered, so a resume runs the cell again, until
+the attempt rule settles it (test_sweep_leg_attempts.py).
 """
 from __future__ import annotations
 

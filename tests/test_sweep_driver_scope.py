@@ -120,8 +120,12 @@ def test_a_cache_reset_waits_out_other_work_that_finishes(comfy_factory):
     assert driver.free_cache("http://fake", bounded_s=30.0) == "idle"
 
 
-def _session_meeting_other_work(monkeypatch, tmp_path, raised: Exception) -> tuple[int, dict]:
+def _session_meeting_other_work(monkeypatch, tmp_path, raised: Exception,
+                                at_open: bool = False) -> tuple[int, dict]:
     from benchmark.sweep import run
+
+    def meet(*_args, **_kwargs):
+        raise raised
 
     out = tmp_path / "out"
     (out / "graphs").mkdir(parents=True)
@@ -136,8 +140,9 @@ def _session_meeting_other_work(monkeypatch, tmp_path, raised: Exception) -> tup
     monkeypatch.setattr(run, "session_pin", lambda config: {})
     monkeypatch.setattr(run, "recycle", lambda driver: "ok")
     monkeypatch.setattr(run.SessionWatch, "mesh_block", lambda self: {})
-    monkeypatch.setattr(run, "probe_transport", lambda *args, **kwargs: "cluster")
-    monkeypatch.setattr(run, "run_cell", lambda *args, **kwargs: (_ for _ in ()).throw(raised))
+    monkeypatch.setattr(run, "probe_transport",
+                        meet if at_open else lambda *args, **kwargs: "cluster")
+    monkeypatch.setattr(run, "run_cell", meet)
     monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
     code = run.main(["--config", str(config), "--session", "cluster"])
     return code, json.loads((out / "run_summary_cluster.json").read_text())
@@ -154,6 +159,39 @@ def test_a_session_that_meets_other_work_says_so_apart_from_a_wedge(monkeypatch,
                                                 driver.OtherClientWork(reason))
     assert code == run.OTHER_WORK_EXIT and code not in (0, 1)
     assert summary["wedged"] == "" and "another client's work" in summary["other_work"]
+
+
+@pytest.mark.parametrize("raised, code, key", [
+    (driver.OtherClientWork(f"the transport probe did not leave the queue "
+                            f"({driver.other_work(1)})"), 3, "other_work"),
+    (driver.SessionWedged("the driver would not open a cluster mesh (timeout)"), 1, "wedged"),
+])
+def test_the_session_open_probe_keeps_other_work_apart_from_a_wedge(
+        monkeypatch, tmp_path, raised, code, key):
+    got, summary = _session_meeting_other_work(monkeypatch, tmp_path, raised, at_open=True)
+    assert got == code
+    assert summary[key] == str(raised)
+    assert summary["other_work" if key == "wedged" else "wedged"] == ""
+
+
+@pytest.mark.parametrize("answer, other", [
+    (driver.other_work(1), True),
+    ("still busy", False),
+])
+def test_a_transport_probe_behind_other_work_says_so(monkeypatch, answer, other):
+    from benchmark.sweep import run
+
+    monkeypatch.setattr(run, "clear_graph", lambda driver_url, mode: {})
+    monkeypatch.setattr(run, "queue_and_wait",
+                        lambda *args, **kwargs: (300.0, None, "timeout", "p-probe"))
+    drained = []
+    monkeypatch.setattr(run, "drain",
+                        lambda driver_url, prompt_id: drained.append(prompt_id) or answer)
+    with pytest.raises(driver.SessionWedged) as raised:
+        run.probe_transport({"driver": "http://fake"}, "cluster", "client")
+    assert drained == ["p-probe"]
+    assert isinstance(raised.value, driver.OtherClientWork) is other
+    assert ("another client's work" in str(raised.value)) is other
 
 
 def test_run_cell_raises_other_work_for_a_drain_or_cache_answer_naming_it():

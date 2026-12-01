@@ -25,8 +25,8 @@ def _row(record: dict) -> dict:
         "cell": cell["id"], "label": cell["label"], "verdict": record.get("verdict", ""),
         "template": f"{cell['template']} {cell['preset']} {cell['attention']}",
         "observed": record.get("observed", "not-run"),
-        # The verdict scores the cold leg; a warm or probe leg that crashed
-        # would otherwise leave no mark on the table.
+        # The verdict scores the cold leg; a later leg that crashed would
+        # otherwise leave no mark on the table.
         "legs": " ".join(f"{name}={leg.get('outcome', '')}" for name, leg in legs.items()),
         "cold": legs.get("cold", {}).get("wall_s", ""),
         "warm": legs.get("warm", {}).get("wall_s", ""),
