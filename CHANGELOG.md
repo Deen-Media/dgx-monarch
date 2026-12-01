@@ -224,6 +224,14 @@ sections after them list every change.
   under Utilities, and the tester's fourth round renamed Operation to Job
   category and changed Send to edit, the viewer and the telemetry panel. The
   `studio` extra does not change ([Studio](docs/STUDIO.md)).
+- The Wan FlowRVS template now runs its checkpoint in bf16, where ComfyUI's
+  default picked fp16, so it computes another result than before; a workflow
+  saved from the older template keeps the default until you set the loader's
+  `weight_dtype` ([MODELS](docs/MODELS.md#model-wan-flowrvs)).
+- The WanDancer template's global prompt now ends with the frame-rate phrase
+  WanDancer Encode Audio writes, as ComfyUI's own graph does, so its global
+  stage encodes another text than before; a workflow saved from the older
+  template keeps its typed prompt ([MODELS](docs/MODELS.md#model-wandancer)).
 
 **New, and what ships off.**
 
