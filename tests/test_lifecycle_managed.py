@@ -73,7 +73,9 @@ def test_foreign_layout_refused_before_sync(tmp_path, monkeypatch, damage):
         site.rename(base / 'saved')
         site.symlink_to(base / 'saved')
     result = run(managed_source_probe(config, host))
-    assert result.returncode != 0 and result.stdout.strip() == 'FAILED_SOURCE_LAYOUT'
+    # A drop-in refusal names the file it found before its verdict.
+    found = ['FOUND ~/.config/systemd/user/dgxm-worker.service.d/foreign.conf'] if damage == 'dropin' else []
+    assert result.returncode != 0 and result.stdout.splitlines() == [*found, 'FAILED_SOURCE_LAYOUT']
     monkeypatch.setattr(lifecycle, '_is_local', lambda host: False)
     monkeypatch.setattr(lifecycle, 'run_on_host', lambda c, h, script, timeout=60: run(script))
     assert lifecycle.sync_package(config, host) is False
