@@ -661,17 +661,22 @@ def _service_manager_guard_verdict(node) -> str | None:
             f"{calls[0][:200]}); install an explicit fake ahead of the guard")
 
 
-# The guard reads its log through os and the builtin open, never Path's methods:
-# a test may monkeypatch those (one fails any Path.read_bytes), and an autouse
-# fixture that requests monkeypatch keeps the patch in place until after this
-# guard's teardown has run.
+# The guard reads its log with the open and stat this conftest found when it
+# loaded, never names a test can replace: tests monkeypatch Path's reads (one
+# fails any Path.read_bytes), builtins.open (one fails any open, another hands
+# back text for "rb") and os functions, and an autouse fixture that requests
+# monkeypatch keeps such a patch in place until after this guard's teardown.
+_GUARD_OPEN = open
+_GUARD_STAT = os.stat
+
+
 def _service_manager_guard_size() -> int:
-    return os.stat(SERVICE_MANAGER_GUARD_LOG).st_size
+    return _GUARD_STAT(SERVICE_MANAGER_GUARD_LOG).st_size
 
 
 def _service_manager_guard_calls_since(node) -> list[str]:
     """The guard calls logged since ``node``'s mark, which then moves to the end of the log."""
-    with open(SERVICE_MANAGER_GUARD_LOG, "rb") as handle:
+    with _GUARD_OPEN(SERVICE_MANAGER_GUARD_LOG, "rb") as handle:
         data = handle.read()
     start, node.service_manager_guard_start = node.service_manager_guard_start, len(data)
     return [line for line in data[start:].decode("utf-8", "replace").splitlines() if line]

@@ -118,6 +118,9 @@ def test_the_guard_reads_its_log_past_a_test_that_patched_path(monkeypatch, serv
 
     for name in ("read_bytes", "read_text", "stat", "open"):
         monkeypatch.setattr(Path, name, refuse)
+    # And the names test_tui_tick_robustness and the meminfo tests replace.
+    monkeypatch.setattr("builtins.open", refuse)
+    monkeypatch.setattr(os, "stat", refuse)
     node = SimpleNamespace(service_manager_guard_start=_service_manager_guard_size())
     subprocess.run(["systemctl", "--user", "show"], capture_output=True)
     assert len(_service_manager_guard_calls_since(node)) == 1
