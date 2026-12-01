@@ -396,6 +396,17 @@ sections after them list every change.
   loaded on either Worker; the other forms, and `dp2+fsdp`, `uly2+fsdp` and
   `cfg2+fsdp` on four Sparks or more, have not run on hardware
   ([VALIDATION](docs/VALIDATION.md#release-test-v5-07cc636)).
+- A Studio update refuses, before it stops ComfyUI, while ComfyUI's queue
+  holds a prompt or does not answer, and refuses a receipt path that is taken
+  or cannot be written; each asks for a new review. `dgxm studio down` and
+  `token --rotate` refuse when systemd runs `dgxm-studio.service` from
+  another file than the one dgxm wrote, and name it. Studio's driver controls
+  refuse a driver unit that another service's `PartOf=`, `BindsTo=`,
+  `Requires=`, `Requisite=`, `Upholds=` or `Conflicts=` names, that a socket,
+  timer or path unit triggers, or that another unit's `OnFailure=` or
+  `OnSuccess=` names
+  ([TROUBLESHOOTING #124](docs/TROUBLESHOOTING.md#124-studio-refuses-a-submission-retry-upload-cancellation-operation-or-update),
+  [TROUBLESHOOTING #132](docs/TROUBLESHOOTING.md#132-dgxm-studio-up-refuses-or-the-always-on-studio-does-not-start)).
 
 ### Everyday use
 
@@ -2834,6 +2845,66 @@ sections after them list every change.
   itself; its undo step names the earlier file too. The launcher and Sol
   install blocks now put the plan and the apply in separate blocks, so a
   paste never applies a plan nobody read.
+- Fix: a Studio update reads ComfyUI's queue just before it stops the
+  driver service and refuses, leaving ComfyUI running, while a prompt runs or
+  waits there or when the queue does not answer; a render sent after the
+  review is no longer cut off ([Studio](docs/STUDIO.md)).
+- Fix: a Studio update checks its receipt path at review, before it stops
+  the driver and in its controller, and refuses a taken or unwritable path
+  before any change. A path taken after those checks no longer shows a
+  finished update as unknown or leaves ComfyUI stopped: the update reads as
+  it ended, and the operation record keeps the receipt and says whether the
+  file was written, was not, or cannot be told. The record shows the
+  sentence that says where the hosts were left whole, in its own field.
+- Fix: a Studio update or review refused because another `dgxm update` holds
+  the update lock now reads "refused before any change" in place of
+  "unknown, needs reconciliation", and a refused legacy update no longer
+  says it never fetched.
+- Fix: `dgxm-studio --token-file` no longer replaces, and at exit removes,
+  an existing file at that path because it has a token's shape: it replaces
+  only a file its state directory records it wrote there, by path and
+  content, and at exit removes a file only while it still holds this run's
+  token, so a file another program rewrote in place stays. In the state
+  directory itself it can name only `owner-token`, so the token can never
+  land in `operations.lock` ([Studio](docs/STUDIO.md)).
+- Fix: `dgxm studio down` holds the companion's lock while it removes a dead
+  token file and sign-in page, so a Studio started at that moment keeps its
+  fresh sign-in link. A first Studio start that meets a busy port no longer
+  binds its new state directory to the driver address it was given.
+- Fix: `dgxm studio up`, `down` and `token --rotate` now take their lock,
+  `studio-unit.lock`, in the dgx-monarch folder of the config home the
+  Studio unit lives under, where they took it under the state home, so two
+  shells with different `XDG_STATE_HOME` values take turns. A lock that
+  cannot be taken is a refusal with its cause. `down` and `--rotate` first ask systemd which file it runs
+  `dgxm-studio.service` from and refuse, changing nothing, when it is not the
+  file dgxm wrote; `--rotate` also refuses a drop-in of this account or a
+  pending reload, as `up` does. Those checks, and the unit file write, take a
+  directory that is group-writable only through a group of the owner alone,
+  as the rest of Studio does ([Studio](docs/STUDIO.md#keep-studio-running)).
+- Fix: Studio's driver controls and Studio update now also refuse a driver
+  unit that another service's `PartOf=`, `BindsTo=`, `Requires=`,
+  `Requisite=`, `Upholds=` or `Conflicts=` names, so a stop or restart never
+  carries to a service nobody reviewed, and one that a socket, timer or path
+  unit triggers or another unit's `OnFailure=` or `OnSuccess=` names, which
+  would start it again after a stop. They accept a
+  drop-in the distribution ships for every user service and record it with
+  the review, accept a driver unit under an absolute `XDG_CONFIG_HOME` the
+  Studio process sees, refuse a unit path with `..` parts, and read each
+  identity file once through a descriptor that follows no link
+  ([Studio](docs/STUDIO.md#start-studio-with-the-driver)).
+- Fix: a Sol install review no longer marks staging made on other machines
+  (another host's SSH name or user) as removed after asking only the current
+  hosts; it lists that staging as `other_hosts` and leaves it for a review
+  that reaches those machines. Staging on the same machines is still removed
+  after the interpreter, a Worker address or the host order changed.
+- Fix: Studio reads cluster.toml once for its `[studio]` table and its hosts,
+  and `dgxm studio tunnel` reads its port once, so a save at that instant can
+  no longer mix two versions of the file. The tunnel's last advice line
+  names `[::1]` for a Studio that listens there.
+- Fix: a Studio gate operation's `timeout_s` and a reap's `grace_s` are now
+  at most 86400 seconds. A management number too large for a float (a 310-digit integer, say) is a
+  field refusal (HTTP 400) in place of an HTTP 500. Studio's status report
+  now keeps the `fp8_matrix_mult` setting and its source.
 
 ### Development
 

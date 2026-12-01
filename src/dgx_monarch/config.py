@@ -338,11 +338,11 @@ def _host_from_table(h, path: Path, index: int) -> HostConfig:
     )
 
 
-def load_cluster_config(path: str | Path) -> ClusterConfig:
+def load_cluster_config(path: str | Path, data: bytes | None = None) -> ClusterConfig:
     path = Path(path).expanduser()
     try:
-        with open(path, "rb") as f:
-            raw = tomllib.load(f)
+        # data: the file's bytes, when a caller that checked the file already read them; one version, one read.
+        raw = tomllib.loads((path.read_bytes() if data is None else data).decode())
     except tomllib.TOMLDecodeError as exc:
         raise ClusterConfigError(f"{path}: invalid TOML: {exc}") from exc
 

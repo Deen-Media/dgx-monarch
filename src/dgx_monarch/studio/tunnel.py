@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +29,7 @@ BAD_HOST = ("tunnel takes an SSH host name, an IP address or user@host; it refus
 NAME_THE_HOST = ("Name the Studio host the way the browser computer reaches it, for example "
                  "dgxm studio tunnel studio-host or dgxm studio tunnel user@studio-host.")
 NO_SSH = "ssh was not found on PATH."
+# Printed with the address Studio listens on; this IPv4 form is the one the docs quote.
 SAME_ADDRESS = "Keep 127.0.0.1 and the same port on both ends; Studio refuses localhost and any other port."
 FORWARD_FAILED = ("If ssh says \"Address already in use\" or \"Could not request local forwarding\", another "
                   "program on that computer holds the port: close the session if it opened, free the port, and do "
@@ -119,7 +119,7 @@ def run_tunnel(host: str | None, port: int | None, run: bool, config: Path | Non
         sign_lines = [SIGN_IN_BY_OPEN]
     head = [PORT_LINE.format(port=chosen, source=source), RUN_THIS]
     tail = [sign_in.another_way_line(chosen, target=target), BROWSE.format(address=f"http://{target}:{chosen}/"),
-            *sign_lines, SAME_ADDRESS, FORWARD_FAILED]
+            *sign_lines, SAME_ADDRESS.replace("127.0.0.1", target, 1), FORWARD_FAILED]
     if not run:
         print("\n".join([*head, "  " + forward, *tail]), file=stdout)
         return 0
@@ -140,20 +140,17 @@ def _configured_port(config: Path | None, stderr: TextIO) -> int | None:
     A broken or missing config prints one note line and never blocks: the
     tunnel line then carries the default port.
     """
+    named: set[str] = set()
     try:
         path, _source = launch.find_studio_config(str(config) if config is not None else None)
         if path is None:
             return None
-        table = launch.read_studio_config(path)
+        table = launch.read_studio_config(path, named=named)
     except (ClusterConfigError, OSError) as exc:
         print(CONFIG_NOTE.format(error=exc), file=stderr)
         return None
-    # The table fills in the default; only a port the file names counts as its own.
-    try:
-        named = tomllib.loads(path.read_text(encoding="utf-8")).get("studio", {})
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
-        return None
-    return table["port"] if isinstance(named, dict) and "port" in named else None
+    # The table fills in the default; only a port the file names counts as its own, from the same read.
+    return table["port"] if "port" in named else None
 
 
 def _local_studio() -> _Studio | None:
