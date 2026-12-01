@@ -2093,14 +2093,33 @@ optimizations before dispatching the requested render.
   keeps one record per graph and at most 16; past that, the oldest record gives
   its graph the settings it asked for before it drops, and its own combination
   reads its denial again at its next render.
-- An abort on an undeliverable Worker actor (`WorkerDeliveryError`: a Worker
-  loop restarted under the mesh, issue #47) disables the combination's levers
-  like any ordinary abort but sends no worker-policy update. The actors that
-  would take it are gone, and the stale mesh refuses every price until it is
-  replaced.
+- A fault of the Worker fleet is no verdict about the model (since 1.5, a
+  reversal on purpose: on the pair one killed actor cost a model its PASS and
+  the session its levers). A lost or restarted Worker, a call the actors never
+  received, or a mesh torn down or replaced under the ceremony, read by type
+  from a closed list in `nodes/gate_retest.py`, ends the ceremony with one
+  appended row that withdraws its `RETESTING` row, every process verdict back
+  as it was, and no lever taken: the render follows the gate ledger as it
+  stood, a PASS standing there included. The Identity Gate node answers with
+  the error, after `dgxm restart` with "The Worker loops restarted; queue
+  again". This holds only while no comparison has counted against the model
+  (inconclusive swap evidence, proof renders that differ, a failed
+  cross-residency leg); after one, the abort is an ordinary one. Because a
+  fault inside a proof leg can come from the fast path itself, the automatic
+  path stops checking a combination for the session after two such faults in a
+  row once its proof renders began, and renders it on stock residency by
+  authorization alone (under FSDP, which has no stock, the class P refusal),
+  with one line that names the Identity Gate node; a completed ceremony clears
+  the count, and a fault before any proof render (a render refused at attach)
+  counts for nothing. A render that waited for such a ceremony follows the
+  ledger the same way. `dgxm gate --repair` and the consent quarantine read the
+  withdrawn pair as absent, through the same `entries_with_integrity`.
+- An ordinary abort on an undeliverable Worker actor (`WorkerDeliveryError`,
+  issue #47) sends no worker-policy update: the actors that would take it are
+  gone, and the stale mesh refuses every price until it is replaced.
 
 A capacity stop before the proof render is no abort and takes nothing
-("Where the ceremony cannot help" below). An abort leaves the earlier
+("Where the ceremony cannot help" below). An ordinary abort leaves the earlier
 `RETESTING` row in place. These limits do not clear a measured FAIL:
 invariant 2 preserves that quarantine across sessions until the Gate protocol
 or package version changes. A legacy unscoped FAIL remains.
@@ -3925,13 +3944,18 @@ cast was priced, `dgx-monarch-wan22-t2v`, whose two stages swap in the cond
 slot, refused its stage 2 at 58.7 GiB available against 60.9 GiB, where the
 hardware had rendered it with 39.9 GiB left at its lowest. Credited, stage 2
 needs 34.3 GiB. The Worker's own ladder prices after its drop, so it never
-needs the credit. The identity gate's stock reference leg leaves such a
-resident: after a slab PASS under `slab_weights` auto, the policy returns
-from off to `auto` over the stock copy that leg loaded, the store keeps it
-(`actor/store_residency.policy_keeps_resident`), and the user's render
-reuses it, so slab residency engages at the next fresh load of that file,
-through the family memo; the PASS proved the two residencies bit-identical,
-and on 2026-11-13 (40af2d7) the head Worker held about 23 GiB in either one.
+needs the credit. The identity gate's stock reference leg can leave such a
+resident. Since 1.5 a slab PASS drops the stock copy that leg loaded with the
+Workers' own unload when every rank's status reports that one model held
+whole (`nodes/gate_cross_mode.return_to_proved_residency`), so the user's
+render loads the slab residency the gate proved. A copy a rank holds only in
+part, or beside a second model, stays, because the store-wide unload would
+offload its device part to the host: the policy returns from off to `auto`
+over it, the store keeps it (`actor/store_residency.policy_keeps_resident`),
+and the user's render reuses it, so slab residency engages at the next fresh
+load of that file, through the family memo; the PASS proved the two
+residencies bit-identical, and on 2026-11-13 (40af2d7) the head Worker held
+about 23 GiB in either one.
 
 **The driver host's own prices count the same drop.** The loader preflight and
 the render-site checks that charge a pending DiT load (the driver footprint,
@@ -4839,7 +4863,7 @@ an enforced requirement. The current exceptions are:
 | `actor/model_store.py` | 511 | the store's one `ensure`: reuse, the two swaps, the in-place fallback's single call before any drop, and the fresh load, in the order they must be tried |
 | `comfy_surface.py` | 533 | one executable inventory of every stock ComfyUI touchpoint, deliberately flat so a failing canary identifies the changed API |
 | `adapters/fsdp.py` | 589 | the FSDP launch contract in one place: admitted kinds and profiles, the live precision rescan, the wrap with ignored islands and quantized shards, the streaming shard build hand-off, and the shard-build price |
-| `nodes/gate_identity.py` | 583 | canonical normal/Fleet capability construction, proof-scope binding, authorization, and typed denial |
+| `nodes/gate_identity.py` | 524 | canonical normal/Fleet capability construction, proof-scope binding, authorization, and typed denial; the explicit-slab sibling contexts live in `nodes/gate_slab_siblings.py` |
 | `nodes/loader_preflight.py` | 593 | the loader-site capacity answer in one place: the two windows, the residency ladder they are priced against and the slab rescue offer |
 | `runtime_provenance.py` | 596 | stdlib-only exact Git/source inventory, loaded-origin validation, and runtime snapshot boundary |
 | `adapters/flux_family.py` | 560 | the flux-family adapters and the sharded forwards they install |

@@ -12,8 +12,11 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+from ..gate_contexts import context_label
 from ..transfer_utils import safe_call
+from . import gate_retest
 from .gate_ceremony import CeremonyEvidence
+from .gate_cross_mode import return_to_proved_residency
 from .gate_proof_request import report_fields
 
 # What a rank's swap cycle reports with no LoRA stack (actor/gate_cycle.py).
@@ -154,7 +157,10 @@ def publish_ceremony_verdict(
             )
         else:
             runtime["log"].info("identity gate PASS (%s): its proof renders are bit-identical "
-                     "(%s, %d loras)", origin, model.unet_name, len(stack))
+                     "(%s, %d loras; %s)", origin, model.unet_name, len(stack),
+                     context_label(json.dumps(capability_context, sort_keys=True, default=str)))
+            return_to_proved_residency(handle, slab_proof, cross_mode, model.unet_name,
+                                       runtime["log"])
     elif verdict == "INCONCLUSIVE":
         runtime["_gate_identity"].record_inconclusive(
             result, slab_proof, original_worker_args, fsdp_scope=fsdp_proof_scope)
@@ -203,12 +209,13 @@ def publish_ceremony_verdict(
         # The next dispatch of this combination turns comfy_managed off for
         # the whole Init node (nodes/render_quarantine), so say so here too.
         managed = residency_mode.WORKER_ARG in (getattr(model.mesh, "worker_args", None) or {})
-        runtime["log"].error("QUARANTINING: %s switched off for %s in this capability context; other "
+        runtime["log"].error("QUARANTINING: %s switched off for %s in this capability context (%s); other "
                   "checkpoints on this Init node keep their lora_low_rss and slab_weights.%s The gate "
                   "ledger keeps the FAIL for later sessions. Renders of this combination use comfy's stock "
                   "path where one exists; a live comfy_managed worker refuses them until a mesh reset. Report "
                   "this with your comfy commit and dgxm status.", " + ".join(levers),
                   f"{model.unet_name} (combination {key})",  # a dual proof's own key
+                  context_label(json.dumps(capability_context, sort_keys=True, default=str)),
                   " The next dispatch of this combination turns comfy_managed off for the whole Init node."
                   if managed else "")
         quarantined = runtime["_model_with_worker_overrides"](model, quarantined_args, handle=handle)
@@ -245,6 +252,12 @@ def publish_ceremony_verdict(
         for process_context in verdict_contexts
     ]
     result["_gate_tokens"] = process_tokens
+    if evidence.retest is not None:
+        # A context the retest denied and this verdict does not cover (an explicit-on
+        # sibling a PASS without slab never ran) reads as it did before the retest, so
+        # its first render runs its own ceremony; its RETESTING row still says so.
+        evidence.retest.lift(process_tokens)
+        gate_retest.clear_fleet_aborts(process_tokens)  # a completed ceremony
     if origin != "auto_first_use":
         # Explicit ceremonies publish their newest normal/Fleet verdict as one
         # process-local transaction before ledger I/O. Auto publication waits

@@ -222,20 +222,11 @@ def _ledger_summary() -> dict:
     try:
         import folder_paths
 
-        from ..gate_audit import audit_rows, trust_rows
+        from ..gate_contexts import ledger_summary
         from ..gate_ledger import GateLedger
 
-        entries = GateLedger(folder_paths.get_output_directory()).entries()
-        # Audit rows (waivers, capacity certificates) are evidence, never
-        # verdicts. Counting them here would show WAIVER as a gate verdict in
-        # the panel, and `dgxm top` reads the same field.
-        latest: dict = {e.get("key"): e for e in trust_rows(entries)}
-        counts: dict = {}
-        for e in latest.values():
-            counts[e.get("verdict", "?")] = counts.get(e.get("verdict", "?"), 0) + 1
-        waivers = {e.get("key"): e for e in audit_rows(entries)}
-        return {"combinations": counts, "waivers": len(waivers),
-                "latest": sorted(latest.values(), key=lambda e: e.get("time", ""))[-8:]}
+        # Verdicts per combination and context; audit rows count apart (gate_contexts).
+        return ledger_summary(GateLedger(folder_paths.get_output_directory()).entries())
     except Exception:
         return {}
 

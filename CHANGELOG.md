@@ -2126,6 +2126,53 @@ sections after them list every change.
   is tagged class P and names the model, the topology preset, the verdict that
   stands, and what to do next: a topology without `+fsdp`, `auto_gate=off`, or
   the Identity Gate node to try the proof again. It was an untagged error.
+- A fault of the Worker fleet during an identity check costs the model nothing.
+  On the pair one killed actor turned a PASS into RETESTING for good and turned
+  `lora_low_rss` and `slab_weights` off for the session, after which each LoRA
+  strength change could cost 80 to 100 s; every render refused while the
+  driver stopped a lost fleet did the same; and the Identity Gate node after
+  `dgxm restart` waited 52 s and failed untyped. Now such a check withdraws its
+  RETESTING row with one appended row, keeps every verdict and setting as it
+  was, and the render follows the gate ledger as it stood; the Identity Gate
+  node answers "The Worker loops restarted; queue again". After two such
+  faults in a row once a check's proof renders began, the automatic check of
+  that combination rests for the session and renders it on stock residency
+  (under FSDP, which has no stock, the render refuses class P and names what
+  works), saying so and naming the Identity Gate node
+  ([TROUBLESHOOTING #2](docs/TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)).
+- After an identity gate PASS that proved slab residency, the session uses
+  slab residency. The check's last proof render loads the model on stock
+  residency to compare, and that copy stayed for the session: more memory,
+  and with the levers off a LoRA change could cost 80 to 100 s. When every
+  rank holds that one model whole, the PASS now drops it with the Workers' own
+  unload, which copies nothing on unified memory, and the next render loads
+  the proved residency (on Krea2 FP8 about 4 s once). A copy held only in part,
+  or beside a second model, stays as before, since its drop would copy weights
+  to the host. After INCONCLUSIVE or FAIL the stock copy stays.
+- A check under `slab_weights` off or comfy-managed residency no longer
+  revokes the `slab_weights` on contexts it never runs, so an earlier PASS
+  there stands; under `auto`, a PASS that did not run slab no longer leaves
+  those contexts refused for the session: their first render runs its own
+  check.
+- A default Init with `lora_low_rss` turned off gets the in-place LoRA bake
+  that a default render's PASS allows, where the classic bake does not fit.
+  The permission read the stock policy the render fell back to for want of a
+  lora-off PASS, which is the very case it exists for, so it was never sent
+  and the refusal's advice looped.
+- Every view of the gate ledger names the context a verdict was read in, and
+  keeps one row per combination and context: `dgxm gate list`, the panel's
+  summary, the Cluster Status node, Studio's gate inspection, the first-use
+  notice ("this model+stack combination on topology uly2 is ...") and its
+  closing verdict, the PASS and quarantine log lines, the normal render's and
+  Fleet's stock fallback lines, and the stock refusal that says no PASS
+  stands ("(stale, read in the context topology uly2, slab on, low-RSS
+  auto)"). A view kept only the newest row per
+  combination, so a RETESTING row under one preset read as the state of a
+  render under another, which kept its own PASS.
+- Fleet KSampler and the Identity Gate node give a combination the levers its
+  graph asked for when another combination's aborted check had turned them
+  off, as the samplers already did, so that check no longer changes their
+  capability context.
 - A model on an explicit topology loads once when its first render runs the
   identity gate. The UNET loader placed it on every rank, the gate dropped it
   a moment later, and the first proof render loaded the file again: about half

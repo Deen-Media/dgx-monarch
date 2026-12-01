@@ -63,8 +63,12 @@ RESCUE_RESULT_KEY = "capacity_rescue"
 NO_QUARANTINE_VERDICTS = frozenset({
     None, "PASS", "DUAL_MODEL_STOCK", NO_MATERIAL_VERDICT,
     KNOWN_WRONG_ABORT_VERDICT, CAPACITY_STOP_DISPATCH_VERDICT,
-    CAPACITY_RESCUE_DISPATCH_VERDICT, "FAIL",
+    CAPACITY_RESCUE_DISPATCH_VERDICT, "FAIL", "ERROR_FLEET_FAULT",
 })
+# The fifth dispatcher-only verdict: a fault of the fleet stopped the check, or
+# stopped it twice already this session (nodes/gate_retest.py). It recorded
+# nothing and takes no lever; the render follows the ledger as it stood.
+FLEET_FAULT_DISPATCH_VERDICT = "ERROR_FLEET_FAULT"
 
 # First-use state, distinct from ledger verdicts to prevent trust comparisons.
 GRANTED_STATE = "granted_no_material"
@@ -256,6 +260,26 @@ def remember_known_wrong_abort(tokens: Iterable[tuple[str, ...]]) -> None:
             # classifications answer the same question, so one token never
             # carries both.
             _NO_MATERIAL_TOKENS.pop(key, None)
+
+
+def classification(token: tuple[str, ...]) -> str | None:
+    """The token's remembered kind: no material, a class K abort, or None."""
+    key = tuple(token)
+    with _LOCK:
+        return ("no_material" if _NO_MATERIAL_TOKENS.get(key)
+                else "known_wrong" if _KNOWN_WRONG_ABORT_TOKENS.get(key) else None)
+
+
+def restore_classification(token: tuple[str, ...], kind: str | None) -> None:
+    """Put back what ``classification`` read for one token."""
+    key = tuple(token)
+    with _LOCK:
+        _NO_MATERIAL_TOKENS.pop(key, None)
+        _KNOWN_WRONG_ABORT_TOKENS.pop(key, None)
+        if kind == "no_material":
+            _NO_MATERIAL_TOKENS[key] = True
+        elif kind == "known_wrong":
+            _KNOWN_WRONG_ABORT_TOKENS[key] = True
 
 
 def forget_known_wrong_aborts() -> None:

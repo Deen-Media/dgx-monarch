@@ -42,6 +42,33 @@ def record_process_gate_verdicts(
         trim_session(_state)  # the one capped store here (gate_token_lifetimes)
 
 
+def snapshot_process_gate_verdicts(tokens) -> dict:
+    """What each token reads now: its denial, its session verdict and its classification."""
+    from .common import gate_inconclusive
+
+    with _state._AUTO_GATE_LOCK:
+        return {tuple(token): (_state._PROCESS_GATE_DENIALS.get(tuple(token)),
+                               _state._AUTO_GATE_SESSION.get(tuple(token)),
+                               gate_inconclusive.classification(tuple(token)))
+                for token in dict.fromkeys(tuple(token) for token in tokens)}
+
+
+def restore_process_gate_verdicts(snapshot: dict) -> None:
+    """Give each token back exactly what ``snapshot_process_gate_verdicts`` read."""
+    from .common import gate_inconclusive
+
+    with _state._AUTO_GATE_LOCK:
+        denials = dict(_state._PROCESS_GATE_DENIALS)
+        for token, (denial, verdict, kind) in snapshot.items():
+            for store, value in ((denials, denial), (_state._AUTO_GATE_SESSION, verdict)):
+                if value is None:
+                    store.pop(token, None)
+                else:
+                    store[token] = value
+            gate_inconclusive.restore_classification(token, kind)
+        _state._PROCESS_GATE_DENIALS = denials  # one copy-on-write store, as the publish
+
+
 def process_gate_verdict(token: tuple[str, ...]) -> str | None:
     with _state._AUTO_GATE_LOCK:
         return process_gate_verdict_locked(token)

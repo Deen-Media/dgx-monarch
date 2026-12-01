@@ -19,6 +19,18 @@ _AUTO_GATE_LOCK = threading.Lock()
 _AUTO_GATE_CONDITION = threading.Condition(_AUTO_GATE_LOCK)
 
 
+def raise_cleanup_cancellation(primary: BaseException | None, cleanup: BaseException,
+                               label: str) -> None:
+    """Raise a cleanup's own cancellation unless the primary error outranks it."""
+    from ..transfer_utils import raise_with_distinct_cause, reconcile_error
+
+    if primary is None:
+        raise cleanup
+    winner, cause = reconcile_error(primary, cleanup, label)
+    if winner is cleanup:
+        raise_with_distinct_cause(winner, cause)
+
+
 def restore_auto_gate_active(previous: bool) -> BaseException | None:
     """Restore thread-local recursion state across a one-shot interruption."""
     first_error: BaseException | None = None

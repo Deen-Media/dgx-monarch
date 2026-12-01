@@ -12,10 +12,11 @@ import sys
 from typing import Any, NoReturn
 
 from ..driver_exit import DriverExitingError
-from ..transfer_utils import raise_with_distinct_cause, reconcile_error, safe_call
+from ..transfer_utils import safe_call
 from ..worker_runtime import WorkerRuntimeMismatch
 from . import adaptive_steps, h3_ring_pad
 from . import gate_process_state as _state
+from . import gate_retest as _gate_retest
 from .gate_abort import fsdp_pass_refusal
 from .gate_capacity_stop import CeremonyCapacityStop
 from .gate_fsdp import (
@@ -44,6 +45,7 @@ _FSDP_DENIAL_REASONS = {
     "completed": "automatic FSDP execution denied by the completed clean-reload Gate verdict {verdict}",
     "cached": "automatic FSDP execution denied by the cached clean-reload Gate verdict {verdict}",
     "claim": "automatic FSDP clean-reload Gate claim timed out",
+    "fleet": "automatic FSDP execution denied: faults of the Worker fleet cut its Gate check short twice in a row this session, and no Gate PASS stands",
 }
 
 
@@ -56,17 +58,10 @@ def _deny_automatic_fsdp(source: str, verdict: str | None = None) -> NoReturn:
             f"_FSDP_DENIAL_REASONS, which carries {sorted(_FSDP_DENIAL_REASONS)}"
         )
     reason = template.format(verdict=verdict)  # typed: the text names what to do next
-    if verdict is None:
-        raise fsdp_pass_refusal(reason)
-    raise fsdp_pass_refusal(reason, verdict=verdict)
+    raise fsdp_pass_refusal(reason, **({} if verdict is None else {"verdict": verdict}))
 
 
-def _raise_cleanup_cancellation(primary: BaseException | None, cleanup: BaseException, label: str) -> None:
-    if primary is None:
-        raise cleanup
-    winner, cause = reconcile_error(primary, cleanup, label)
-    if winner is cleanup:
-        raise_with_distinct_cause(winner, cause)
+_raise_cleanup_cancellation = _state.raise_cleanup_cancellation
 
 
 def auto_gate_context(
@@ -306,7 +301,7 @@ def maybe_auto_gate(
     uncond = request.get("uncond_model")
     dual = () if uncond is None else (uncond,)  # a dual render proves both slots
     claimed_token: tuple[str, ...] | None = None
-    fsdp_proof_required = fsdp_resolved = False
+    fsdp_proof_required = fsdp_resolved = ceremony_ran = False
     try:
         context = _auto_gate_context(
             model, request.get("kind", ""), latent, cfg_value, *dual)
@@ -323,6 +318,9 @@ def maybe_auto_gate(
             _deny_automatic_fsdp("durable", "FAIL")
         if state in ("pass", "fail", gate_inconclusive.GRANTED_STATE):
             return gate_inconclusive.granted_verdict(state)
+        if _gate_retest.fleet_aborts(token) >= _gate_retest.FLEET_ABORT_LIMIT:
+            verdict = _gate_retest.cut_twice(model, uncond, fsdp=fsdp_proof_required or fsdp_resolved)
+            return _deny_automatic_fsdp("fleet") if fsdp_proof_required or fsdp_resolved else verdict
         with _state._AUTO_GATE_CONDITION:
             if token in _state._AUTO_GATE_SESSION:
                 cached = _process_gate_verdict_locked(token)
@@ -341,7 +339,10 @@ def maybe_auto_gate(
                     log.error(
                         "auto-gate claim wait timed out; forcing stock residency")
                     return "ERROR"
-                completed = _process_gate_verdict_locked(token) or "ERROR"
+                completed = _process_gate_verdict_locked(token)
+                if completed is None and _gate_retest.waited_on_withdrawal(token, fsdp=fsdp_proof_required):
+                    return gate_inconclusive.FLEET_FAULT_DISPATCH_VERDICT  # it recorded nothing
+                completed = completed or "ERROR"
                 if fsdp_proof_required and completed != "PASS":
                     _deny_automatic_fsdp("completed", completed)
                 return gate_inconclusive.cached_verdict(token, completed)
@@ -360,8 +361,8 @@ def maybe_auto_gate(
         fsdp_return_guard: dict[str, Any] = {}
         try:
             note = torch_change(_ledger_dir, token) if state == "stale" else None
-            gate_started(state, note)  # inside the try whose finally closes it
-            _state._AUTO_GATE_ACTIVE.on = True
+            gate_started(state, note, getattr(getattr(model, "mesh", None), "topology_preset", None))
+            _state._AUTO_GATE_ACTIVE.on = ceremony_ran = True
             result = run_identity_ceremony(
                 model,
                 light,
@@ -378,11 +379,8 @@ def maybe_auto_gate(
                 actual_token = tuple(result.get("_gate_token") or ())
                 current: Any = _auto_gate_context(
                     model, light["kind"], latent, cfg_value, *dual)
-                token_matches = (
-                    actual_token == token
-                    and current is not None
-                    and current[1] == actual_token
-                )
+                token_matches = (actual_token == token and current is not None
+                                 and current[1] == actual_token)
                 if not token_matches:
                     log.error(
                         "auto-gate artifact/context changed across the ceremony; "
@@ -439,7 +437,8 @@ def maybe_auto_gate(
             active_primary = sys.exception()
             safe_call(gate_finished, ceremony_result,
                       isinstance(active_primary, CeremonyCapacityStop)
-                      and not (fsdp_proof_required or fsdp_resolved))
+                      and not (fsdp_proof_required or fsdp_resolved),
+                      _gate_retest.recorded_nothing(active_primary))
             if (
                 fsdp_return_guard.get("cleanup_required", False)
                 and not fsdp_return_guard.get("accepted", False)
@@ -478,6 +477,8 @@ def maybe_auto_gate(
     except Exception as exc:
         from .consent_waiver import ceremony_abort_reason, settle_aborted_ceremony
 
+        if _gate_retest.recorded_nothing(exc) or (not ceremony_ran and _gate_retest.fleet_fault(exc)):
+            return _gate_retest.fleet_dispatch(model, uncond, exc, fsdp=fsdp_proof_required or fsdp_resolved)
         # A refusal that already answered keeps its own class and remedy. The
         # ceremony has settled it and removed its provisional denial, so wrapping
         # it here would replace a typed answer with an untyped abort.

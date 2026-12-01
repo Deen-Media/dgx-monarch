@@ -24,13 +24,12 @@ class DGXMonarchStatus:
         payload: dict[str, object] = {"workers": results}
         try:
             from ..gate_audit import trust_rows
+            from ..gate_contexts import latest_by_context
             from ..gate_ledger import GateLedger
             from .gate import _ledger_dir
 
-            entries = trust_rows(GateLedger(_ledger_dir()).entries())
-            latest: dict[object, dict] = {}
-            for e in entries:
-                latest[e.get("key")] = e
+            # Counted per combination and context, where each verdict holds.
+            latest = latest_by_context(trust_rows(GateLedger(_ledger_dir()).entries()))
             counts: dict[str, int] = {}
             for e in latest.values():
                 counts[e.get("verdict", "?")] = counts.get(e.get("verdict", "?"), 0) + 1

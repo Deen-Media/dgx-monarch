@@ -335,10 +335,12 @@ def _submit_render_guarded(
         if request.get("uncond_model") is None:
             consent_waiver.assert_ceremony_not_blocked(
                 model, handle, authorization)
-        model = model_with_worker_overrides(
+        # The permission reads the graph's own policy (after any FAIL quarantine), never the
+        # stock fallback authorization takes when no lora-off PASS exists: that is its case.
+        requested_model, model = model, model_with_worker_overrides(
             model, authorization.worker_args, handle=handle)
         stamp_in_place_bake_permission(  # only an exact gate PASS lets a Worker bake a classic stack in place
-            request, model, handle, resolved_topology=topo, resolved_attention=sample_attention)
+            request, requested_model, handle, resolved_topology=topo, resolved_attention=sample_attention)
         spec = model.mesh
         validate_render_topology(model, topo, latent["samples"], request)
         topology_label = topo.describe()

@@ -807,10 +807,15 @@ def test_the_auto_gate_returns_no_ceremony_and_writes_no_row():
 
 
 def test_an_aborted_ceremony_on_this_guard_leaves_both_levers_alone():
-    """Mirrors the class-U rescue exemption: one named guard, read from the tag."""
-    text = (SRC / "nodes/gate_ceremony.py").read_text()
-    assert "is_sol_waiver_refusal(exc)" in text
-    assert "not fsdp_proof_scope and not sol_waiver_abort" in text
+    """Mirrors the class-U rescue exemption: one named guard, read from the tag.
+
+    The residency abort moved to nodes/gate_retest.py for gate_ceremony's line
+    limit; the ceremony hands it every non-FSDP abort."""
+    text = (SRC / "nodes/gate_retest.py").read_text()
+    assert "if is_sol_waiver_refusal(exc):" in text
+    assert text.index("if is_sol_waiver_refusal(exc):") < text.index('runtime["_force_stock_quarantine"]')
+    assert "elif not fsdp_proof_scope:\n            ceremony_error = gate_retest.settle_residency_abort(" in (
+        SRC / "nodes/gate_ceremony.py").read_text()
 
 
 def test_the_abort_exemption_reads_the_tag_not_the_message():

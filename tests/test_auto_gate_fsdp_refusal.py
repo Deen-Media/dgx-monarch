@@ -1084,7 +1084,7 @@ def test_an_fsdp_lora_proof_passes_on_the_context_every_later_session_asks_for(
 
     assert result["verdict"] == "PASS", result["inconclusive_reasons"]
     assert "slab_weights" not in model.mesh.worker_args  # no session quarantine
-    exercised = [record for record in ledger.records if record[3] == "PASS"][0]
+    exercised = next(record for record in ledger.records if record[3] == "PASS")
     assert "slab_weights" not in exercised[5]["worker_args"]  # the graph's own context
     durable = gate_ledger.GateLedger(str(tmp_path / "durable"))
     for key, artifacts, commit, verdict, detail, context in ledger.records:

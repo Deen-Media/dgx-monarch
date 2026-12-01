@@ -23,7 +23,7 @@ import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from . import __version__, gate_ledger_io, runtime_provenance
+from . import __version__, gate_ledger_io, gate_ledger_withdrawal, runtime_provenance
 from .gate_artifacts import artifact_signature as artifact_signature
 from .log import get_logger
 from .runtime_identity import comfy_checkout_root
@@ -221,7 +221,8 @@ class GateLedger:
                 )
                 continue
             entries.append((line_number, entry))
-        return entries, last_damage_line
+        # A retest a fleet fault withdrew reads as if it never ran (gate_ledger_withdrawal).
+        return gate_ledger_withdrawal.drop_withdrawn(entries), last_damage_line
 
     def entries(self) -> list[dict]:
         """Public non-authoritative view of intact, structurally valid rows."""
@@ -450,5 +451,27 @@ class GateLedger:
             raise GateLedgerWriteError(
                 f"could not durably begin identity-gate retest in {self.path!r}"
             ) from exc
+
+    def withdraw_retest(self, key: str, artifacts: str | ArtifactSetSignature, commit: str,
+                        contexts: Iterable[dict | str], retest_id: str, detail: dict) -> bool:
+        """Withdraw one retest a fleet fault cut short; False when the row is not durable.
+
+        The row repeats the retest's identity as ``begin_retest_required`` wrote
+        it in this process, so a reader pairs the two (``gate_ledger_withdrawal``);
+        without the row the retest's denial stands.
+        """
+        try:
+            retest = {"key": key, "comfy": commit, gate_ledger_withdrawal.RETEST_ID: retest_id,
+                      "artifacts": getattr(artifacts, "current", artifacts),
+                      "blocked_contexts": list(dict.fromkeys(
+                          self._context_value(context) for context in contexts)),
+                      "gate_protocol": GATE_PROTOCOL_VERSION, "dgx_monarch": __version__,
+                      "dgx_source": runtime_provenance.cached_dgx_source_manifest_sha256()}
+            self._append(gate_ledger_withdrawal.withdrawal_row(
+                retest, detail, time.strftime("%Y-%m-%d %H:%M:%S")), strict_lock=True)
+        except (OSError, RuntimeError, TypeError, ValueError, RecursionError) as exc:
+            log.warning("identity-gate retest was not withdrawn (%r); its denial stands", exc)
+            return False
+        return True
 
     _entries, _scan_entries = entries, entries_with_integrity

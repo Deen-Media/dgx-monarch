@@ -272,6 +272,28 @@ def test_the_remembered_records_are_bounded():
             == gate_quarantine_scope._RECORD_LIMIT)
 
 
+def test_every_entry_that_reads_the_graphs_levers_starts_from_what_the_graph_asked():
+    """A session quarantine lives in the graph's shared policy dict, so every path
+    that dispatches or proves another combination gives that one its levers back
+    first: the sequential and pipelined renders, the seed sweep, Fleet and the
+    Identity Gate node. Otherwise the quarantine changed their capability context."""
+    import inspect
+
+    from dgx_monarch.nodes import common, fleet, gate_node, pipeline, samplers
+
+    def before(source: str, first: str, then: str) -> bool:
+        return first in source and source.index(first) < source.index(then)
+
+    assert before(inspect.getsource(common.run_render),
+                  "_restore_requested_levers(model", "_maybe_auto_gate(")
+    assert "common._restore_requested_levers(model" in inspect.getsource(pipeline)
+    assert "_restore_requested_levers(model)" in inspect.getsource(samplers)
+    fleet_source = inspect.getsource(fleet)
+    assert before(fleet_source, "restore_requested_levers(spec)", "ensure_live(mesh.handle)")
+    assert before(inspect.getsource(gate_node), "restore_requested_levers(model)",
+                  "runtime.run_identity_ceremony(")
+
+
 def test_a_record_dropped_past_the_bound_gives_its_graph_the_levers_it_asked_for(
         monkeypatch, caplog):
     """DESIGN: the next combination through a graph starts with the graph's requested
@@ -363,11 +385,16 @@ def test_an_unproven_abort_still_pushes_the_stock_policy(monkeypatch):
     assert pushes == [{"slab_weights": False, "lora_low_rss": False}]
 
 
-def test_a_delivery_failure_abort_takes_the_levers_and_pushes_nothing(monkeypatch):
+def test_a_kept_delivery_failure_abort_takes_the_levers_and_pushes_nothing(monkeypatch):
     """Issue #47: a gate leg on a mesh whose Worker loops restarted ends on the
     price wait's fast refusal. The actors that would take the stock policy are
-    gone, and a 600 s push to them would hold the abort, so none is sent; the
-    combination's levers still go off, as for any unproven abort."""
+    gone, and a 600 s push to them would hold the abort, so none is sent.
+
+    Reversed on purpose since 1.5 for every other case: a fleet fault is no
+    verdict, so a ceremony it cuts short withdraws its retest and never comes
+    here (nodes/gate_retest.py, tests/test_gate_fleet_faults.py). It still comes
+    here when a comparison had already counted against the model before the
+    fault; then the levers go off, as for any unproven abort."""
     from dgx_monarch.delivery_faults import WorkerDeliveryError
 
     pushes = []
@@ -602,6 +629,8 @@ def test_every_no_quarantine_verdict_is_a_verdict_the_render_path_can_see():
         gate_inconclusive.CAPACITY_RESCUE_DISPATCH_VERDICT,
         # FAIL quarantines each dispatch of its own combination, never the graph.
         "FAIL",
+        # A fault of the fleet stopped the check: no verdict, no lever (gate_retest).
+        gate_inconclusive.FLEET_FAULT_DISPATCH_VERDICT,
     })
 
 

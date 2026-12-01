@@ -526,6 +526,122 @@ def test_retest_guard_atomically_denies_every_context_until_exact_finals(
     ] == ["inconclusive"] * 3
 
 
+_RETEST_CONTEXTS = [
+    {"kind": "normal", "worker_args": {}},
+    {"kind": "fleet", "worker_args": {}},
+    {"kind": "normal", "worker_args": {"slab_weights": True}},
+]
+
+
+def _withdrawable_retest(tmp_path):
+    """A PASS, an INCONCLUSIVE and no row at all, then one retest over the three."""
+    led = GateLedger(str(tmp_path))
+    led.record("k", "sig", "commit", "PASS", context=_RETEST_CONTEXTS[0])
+    led.record("k", "sig", "commit", "INCONCLUSIVE", context=_RETEST_CONTEXTS[1])
+    before = [led.lookup_with_integrity("k", "sig", "commit", context)
+              for context in _RETEST_CONTEXTS]
+    led.begin_retest_required("k", "sig", "commit", _RETEST_CONTEXTS,
+                              {"phase": "ceremony-preflight", "retest_id": "a" * 32})
+    assert [led.lookup("k", "sig", "commit", context)
+            for context in _RETEST_CONTEXTS] == ["inconclusive"] * 3
+    return led, before
+
+
+def test_a_withdrawn_retest_reads_exactly_as_the_ledger_stood_before_it(tmp_path):
+    """A fleet fault is no verdict: its withdrawal restores each context it denied,
+    the PASS, the INCONCLUSIVE and the absent row alike, and every reader sees
+    neither row. A process killed before the withdrawal keeps the denial above."""
+    led, before = _withdrawable_retest(tmp_path)
+
+    assert led.withdraw_retest("k", "sig", "commit", _RETEST_CONTEXTS, "a" * 32,
+                               {"reason": "a fleet fault"}) is True
+    restarted = GateLedger(str(tmp_path))
+    assert [restarted.lookup_with_integrity("k", "sig", "commit", context)
+            for context in _RETEST_CONTEXTS] == before
+    assert [entry["verdict"] for entry in restarted.entries()] == ["PASS", "INCONCLUSIVE"]
+    with open(restarted.path, encoding="utf-8") as handle:  # append-only: all four rows remain
+        assert [json.loads(line)["verdict"] for line in handle] == [
+            "PASS", "INCONCLUSIVE", "RETESTING", "WITHDRAWN"]
+
+
+@pytest.mark.parametrize("change", ["id", "contexts", "source", "commit", "earlier"])
+def test_a_withdrawal_that_does_not_match_its_retest_exactly_withdraws_nothing(
+        tmp_path, monkeypatch, change):
+    led, _before = _withdrawable_retest(tmp_path)
+    retest_id, contexts, commit = "a" * 32, _RETEST_CONTEXTS, "commit"
+    if change == "id":
+        retest_id = "b" * 32
+    elif change == "contexts":
+        contexts = _RETEST_CONTEXTS[:2]
+    elif change == "commit":
+        commit = "other"
+    elif change == "source":
+        cached = ledger_mod.runtime_provenance.cached_dgx_source_manifest_sha256
+        monkeypatch.setattr(ledger_mod.runtime_provenance,
+                            "cached_dgx_source_manifest_sha256", lambda: "f" * 64)
+    if change == "earlier":  # a withdrawal can only follow its retest
+        led2 = GateLedger(str(tmp_path / "earlier"))
+        assert led2.withdraw_retest("k", "sig", "commit", contexts, retest_id, {})
+        led2.begin_retest_required("k", "sig", "commit", contexts, {"retest_id": retest_id})
+        led = led2
+    else:
+        assert led.withdraw_retest("k", "sig", commit, contexts, retest_id, {})
+    if change == "source":
+        monkeypatch.setattr(ledger_mod.runtime_provenance,
+                            "cached_dgx_source_manifest_sha256", cached)
+    assert [led.lookup("k", "sig", "commit", context)
+            for context in _RETEST_CONTEXTS] == ["inconclusive"] * 3
+    assert all(entry["verdict"] != "WITHDRAWN" for entry in led.entries())
+
+
+def test_a_reader_that_does_not_know_a_withdrawal_still_reads_the_denial(tmp_path, monkeypatch):
+    """A build without the pairing sees an audit row it never matches to a combination."""
+    from dgx_monarch import gate_ledger_withdrawal
+    from dgx_monarch.gate_audit_vocab import trust_rows
+
+    led, _before = _withdrawable_retest(tmp_path)
+    assert led.withdraw_retest("k", "sig", "commit", _RETEST_CONTEXTS, "a" * 32, {})
+    monkeypatch.setattr(gate_ledger_withdrawal, "drop_withdrawn", lambda entries: entries)
+    assert [led.lookup("k", "sig", "commit", context)
+            for context in _RETEST_CONTEXTS] == ["inconclusive"] * 3
+    assert led.lookup("k", "sig", "commit") == "inconclusive"
+    assert [row["verdict"] for row in trust_rows(led.entries())] == [
+        "PASS", "INCONCLUSIVE", "RETESTING"]
+
+
+def test_a_withdrawal_that_cannot_be_written_leaves_the_denial(tmp_path, monkeypatch):
+    led, _before = _withdrawable_retest(tmp_path)
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("read-only output directory")
+
+    monkeypatch.setattr(led, "_append", refuse)
+    assert led.withdraw_retest("k", "sig", "commit", _RETEST_CONTEXTS, "a" * 32, {}) is False
+    assert [led.lookup("k", "sig", "commit", context)
+            for context in _RETEST_CONTEXTS] == ["inconclusive"] * 3
+
+
+def test_repair_and_the_consent_quarantine_read_a_withdrawn_retest_as_absent(
+        tmp_path, monkeypatch):
+    """`dgxm gate --repair` finds no open transaction in a withdrawn retest and the
+    consent quarantine reads the PASS it had held; a withdrawal that names another
+    retest leaves both reading as today."""
+    from dgx_monarch.cli.gate_repair import find_orphans
+    from dgx_monarch.nodes import consent_quarantine
+
+    paths = types.ModuleType("folder_paths")
+    paths.get_output_directory = lambda: str(tmp_path)
+    monkeypatch.setitem(sys.modules, "folder_paths", paths)
+    led, _before = _withdrawable_retest(tmp_path)
+    assert led.withdraw_retest("k", "sig", "commit", _RETEST_CONTEXTS, "b" * 32, {})
+    assert len(find_orphans(led.entries_with_integrity()[0])[0]) == 1
+    assert consent_quarantine.quarantine_decision("k", "sig", _RETEST_CONTEXTS[0]).state == "denied"
+
+    assert led.withdraw_retest("k", "sig", "commit", _RETEST_CONTEXTS, "a" * 32, {})
+    assert find_orphans(led.entries_with_integrity()[0]) == ([], 0)
+    assert consent_quarantine.quarantine_decision("k", "sig", _RETEST_CONTEXTS[0]).state == "clear"
+
+
 def test_a_terminal_inconclusive_supersedes_one_blocked_context_only(tmp_path):
     """The abort arm closes its transaction one context at a time (2026-09-02).
 

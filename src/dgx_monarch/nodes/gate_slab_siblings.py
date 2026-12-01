@@ -15,8 +15,8 @@ def equivalent_slab_mode_contexts(model, handle, slab_proof, verdict, cross_mode
                                   resolved_attention: str | None = None) -> list[dict]:
     """The explicit-on sibling context an auto-mode slab PASS also covers.
 
-    One direction only, auto to on. A ceremony whose effective policy was not
-    explicit True, and whose workers all reported slab residency in a vouched
+    One direction only, auto to on. A ceremony whose effective policy was auto
+    (neither explicit True nor False), and whose workers all reported slab residency in a vouched
     family, has already run what explicit True resolves to on these workers:
     ``worker_env.slab_mode_effective`` (FSDP) and ``capacity_quote.price``
     (compile) gate True as they gate auto, and this context binds both. The
@@ -31,9 +31,16 @@ def equivalent_slab_mode_contexts(model, handle, slab_proof, verdict, cross_mode
     of the ceremony slab residency ran. A swap-lineage FAIL with no failing
     cross leg says nothing about a sibling it never rendered.
     """
+    from .. import residency_mode
+
     effective = dict(effective_worker_args)
     if effective.get("slab_weights") is True:
         return []  # on -> auto is hardware-dependent; never stamped
+    if effective.get("slab_weights") is False or residency_mode.requested(effective):
+        # Explicit off and comfy-managed residency never run the slab path, so a
+        # ceremony under either neither revokes nor stamps the on contexts: an
+        # earlier PASS there stands, and no denial is left behind for them.
+        return []
     if verdict == "PASS":
         from ..actor.model_store import SLAB_VOUCHED_FAMILIES
 
