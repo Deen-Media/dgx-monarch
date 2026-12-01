@@ -2320,7 +2320,7 @@
       "default": 1800,
       "destination": "timeout",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
-      "help": null,
+      "help": "seconds to wait for the gate run, 1 to 86400 (a day; default: 1800)",
       "id": "cli.option.gate.timeout",
       "interfaces": {
         "cli": {
@@ -3004,7 +3004,7 @@
       "default": 0.0,
       "destination": "grace",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
-      "help": "only processes orphaned this many seconds, or alive that long when nothing recorded a dwell clock for them",
+      "help": "only processes orphaned this many seconds, or alive that long when nothing recorded a dwell clock for them; 0 to 86400 (a day)",
       "id": "cli.option.reap.grace",
       "interfaces": {
         "cli": {

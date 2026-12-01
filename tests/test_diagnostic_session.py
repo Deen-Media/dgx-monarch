@@ -371,6 +371,44 @@ def test_large_capture_never_exceeds_artifact_byte_budget(tmp_path):
     assert result["capture"]["stop_reason"] == "byte_limit"
 
 
+def test_http_fetch_ends_at_its_deadline_while_headers_trickle():
+    # Each header byte arrives inside the per-read timeout, so only one
+    # deadline over the whole exchange ends the fetch on time.
+    import socket
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    stop = threading.Event()
+
+    def serve():
+        conn, _ = listener.accept()
+        try:
+            conn.recv(4096)
+            conn.sendall(b"HTTP/1.1 200 OK\r\n")
+            for byte in b"X-Slow: " + b"a" * 40:
+                if stop.wait(0.2):
+                    break
+                conn.sendall(bytes([byte]))
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(TimeoutError):
+            diagnostics_command.fetch_telemetry(f"127.0.0.1:{listener.getsockname()[1]}", 0.5)
+        elapsed = time.monotonic() - started
+    finally:
+        stop.set()
+        listener.close()
+        thread.join(5)
+    assert elapsed < 3.0, f"a 0.5 s fetch took {elapsed:.2f} s while headers trickled"
+
+
 def test_http_fetch_reads_only_fixed_endpoint_and_rejects_oversize(monkeypatch):
     requests = []
 

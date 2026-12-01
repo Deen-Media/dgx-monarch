@@ -162,7 +162,7 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
         type=float,
         default=0.0,
         help="only processes orphaned this many seconds, or alive that long "
-        "when nothing recorded a dwell clock for them",
+        "when nothing recorded a dwell clock for them; 0 to 86400 (a day)",
     )
     p_reap.set_defaults(func=commands["reap"])
 
@@ -195,7 +195,8 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
         default=os.path.expanduser("~/ComfyUI/output"),
         help="ComfyUI output directory that holds the gate ledger and reports",
     )
-    p_gate.add_argument("--timeout", type=int, default=1800)
+    p_gate.add_argument("--timeout", type=int, default=1800,
+                        help="seconds to wait for the gate run, 1 to 86400 (a day; default: 1800)")
     gate_action = p_gate.add_mutually_exclusive_group()
     gate_action.add_argument(
         "--last",

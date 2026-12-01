@@ -2838,6 +2838,41 @@ sections after them list every change.
   with a traceback (which a verified update read as a failed doctor step):
   a `system` field doctor cannot read gives an unobserved (WARN) frontend
   row, and any other field of the wrong type reads as absent.
+- Removing the config file at uninstall, from the command line or Studio,
+  checks just before the removal that the folder still names the file that
+  was reviewed, and keeps a file put there since. A check that compared the
+  folder with itself, and so could never fail, is gone.
+- `dgxm launcher --apply` reports the real error when it cannot create its
+  temporary file, such as a full disk, where it reported a missing file, and
+  a failed cleanup never hides the first error; its lock and folder close on
+  every path.
+- `dgxm init` asks again for a host name the config loader refuses (such as
+  one with `@`), and checks the whole file with the loader before it writes
+  anything: a config that would not load, such as one with an IPv4-mapped
+  address, is refused with the loader's reason and leaves an earlier config
+  as it was. It published such a file over the earlier one and then ended
+  with a traceback.
+- `dgxm gate --timeout` takes 1 to 86400 seconds (a day) and `dgxm reap
+  --grace` 0 to 86400, as Studio bounds the same fields; anything else, a
+  negative, infinite or not-a-number grace included, is refused with a line
+  that names the limit. An explicit `--host` for `dgxm gate` and `dgxm top`
+  must be `HOST:PORT` (a name or address and an optional port); a user, a
+  path, a query or white space is refused before any request. The gate's
+  wait now runs on the monotonic clock, so a wall clock stepped during the
+  wait neither ends nor stretches it, and the gate closes each response it
+  reads.
+- `dgxm sol-smoke`, and Studio's Sol smoke, import dgx-monarch on each host
+  from the source that host's Worker service runs (its release slot, its
+  synced copy, or this checkout for a Worker on this machine), chosen by the
+  same ownership check `dgxm up` makes. They ran an isolated Python with no
+  path to the package, so the smoke failed to import wherever
+  `cluster.python` lacked an editable install, and elsewhere imported that
+  install rather than the Worker's release. A source the check refuses stops
+  the smoke with the check's own words, and a missing source folder with the
+  advice to run `dgxm up`.
+- `dgxm diagnostics` holds each telemetry read to its window over the whole
+  exchange, headers included: a server that sent a header byte now and then
+  could hold one read for several times its window.
 
 ### Development
 

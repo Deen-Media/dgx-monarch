@@ -1082,7 +1082,10 @@ dgxm sol-smoke --idle-maintenance
 ```
 
 This verifies kernel execution, finite output and a dense SDPA comparison. It
-does not validate approximate attention or a full model render. New actors
+does not validate approximate attention or a full model render. On each host
+it imports dgx-monarch from the source that host's Worker service runs, after
+the same ownership check `dgxm up` makes, so it needs no editable install in
+`cluster.python`; a source that check refuses stops the smoke there. New actors
 must start after dependency changes; keep existing meshes stopped, and follow
 [troubleshooting 84](TROUBLESHOOTING.md#84-a-sol-attn-render-refuses-with-a-waiver-card-or-stalls-on-its-first-call)
 for prerequisites and recycling.

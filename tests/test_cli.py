@@ -132,6 +132,101 @@ def test_gate_actions_are_explicit_defaulted_and_mutually_exclusive(
     capsys.readouterr()
 
 
+@pytest.mark.parametrize("argv", [
+    ["gate", "--timeout", "86401"],
+    ["gate", "--timeout", "0"],
+    ["reap", "--grace", "86401"],
+    ["reap", "--grace", "-1"],
+    ["reap", "--grace", "nan"],
+    ["reap", "--grace", "inf"],
+], ids=["gate-past-a-day", "gate-zero", "reap-past-a-day", "reap-negative", "reap-nan", "reap-inf"])
+def test_gate_timeout_and_reap_grace_are_bounded_at_a_day(monkeypatch, capsys, argv):
+    from dgx_monarch.cli import actor_sweep
+
+    monkeypatch.setattr(cli, "_cmd_gate_impl", lambda _args: pytest.fail("the gate ran"))
+    monkeypatch.setattr(actor_sweep, "reap_command", lambda *_a, **_kw: pytest.fail("the reap ran"))
+    assert main(argv) == 2
+    err = capsys.readouterr().err
+    assert "86400" in err and "a day" in err
+
+
+def test_a_day_is_still_accepted(monkeypatch):
+    from dgx_monarch.cli import actor_sweep
+
+    seen = []
+    monkeypatch.setattr(cli, "_cmd_gate_impl", lambda args: seen.append(args.timeout) or 0)
+    monkeypatch.setattr(actor_sweep, "reap_command",
+                        lambda _config, **kwargs: seen.append(kwargs["grace_s"]) or True)
+    assert main(["gate", "--timeout", "86400"]) == 0
+    assert main(["reap", "--grace", "86400"]) == 0
+    assert seen == [86400, 86400.0]
+
+
+@pytest.mark.parametrize("host", [
+    "user@127.0.0.1:8188", "127.0.0.1:8188/prompt", "127.0.0.1:8188?x=1", "127.0.0.1:8188#x",
+    "127.0.0.1:99999", "127.0.0.1:port", "a b:8188", "",
+])
+@pytest.mark.parametrize("command", ["gate", "top"])
+def test_an_explicit_host_must_be_host_and_port(monkeypatch, capsys, command, host):
+    import urllib.request
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *_a, **_kw: pytest.fail("a request was sent"))
+    assert main([command, "--host", host]) == 2
+    assert "--host must be HOST:PORT" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1:8188", "[::1]:8188", "driver-box.local:8191", "127.0.0.1"])
+def test_a_well_formed_host_passes(host):
+    from dgx_monarch.cli import comfy_ports
+
+    assert comfy_ports.checked_host(host) == host
+
+
+def test_the_gate_closes_every_response_and_times_its_wait_on_the_monotonic_clock(
+        monkeypatch, tmp_path, capsys):
+    import io
+    import json
+    import time
+    import urllib.request
+
+    from dgx_monarch.cli import gate_last
+
+    opened: list[io.BytesIO] = []
+    polls = 0
+    now = [0.0]
+
+    def urlopen(target, timeout=None):
+        nonlocal polls
+        url = getattr(target, "full_url", target)
+        if url.endswith("/history?max_items=1"):
+            body = {"p": {"prompt": [0, "p", {}]}}
+        elif url.endswith("/prompt"):
+            body = {"prompt_id": "gate-run"}
+        else:
+            polls += 1
+            if polls > 5:
+                raise OSError("the wait ignored its deadline")
+            now[0] += 60.0  # each poll moves the monotonic clock a minute
+            body = {}
+        stream = io.BytesIO(json.dumps(body).encode())
+        opened.append(stream)
+        return stream
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(gate_last, "latest_entry", lambda _history: ("p", {}))
+    monkeypatch.setattr(gate_last, "source_graph", lambda _entry: {})
+    monkeypatch.setattr(gate_last, "identity_gate", lambda _graph, _run: ({}, {"1": {}}))
+    monkeypatch.setattr(time, "time", lambda: 0.0)  # a wall clock stepped back never ends the wait
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    args = SimpleNamespace(gate_action="last", host="127.0.0.1:8195", report_dir=str(tmp_path),
+                           timeout=150, apply=False)
+    assert cli._cmd_gate_impl(args) == 2
+    assert "gate timed out" in capsys.readouterr().out
+    assert polls == 3
+    assert opened and all(stream.closed for stream in opened)
+
+
 def test_gate_list_uses_the_public_ledger_diagnostic_api(monkeypatch, tmp_path):
     from dgx_monarch import gate_ledger
 
@@ -193,6 +288,67 @@ def test_init_does_not_self_attest_an_unconfirmed_trusted_fabric(monkeypatch, tm
     dest = tmp_path / "cluster.toml"
     assert cli.cmd_init(SimpleNamespace(config=str(dest))) == 2
     assert not dest.exists()
+
+
+def test_legacy_init_asks_again_for_a_host_name_the_loader_refuses(monkeypatch, tmp_path, capsys):
+    answers = iter([
+        "user@worker", "worker", "10.0.0.2", "1", "",
+        "", "", "", "",
+        "trusted_fabric", "n", "n",
+    ])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
+    dest = tmp_path / "cluster.toml"
+    assert cli.cmd_init(SimpleNamespace(config=str(dest))) == 0
+    from dgx_monarch.config import load_cluster_config
+
+    assert "must not contain '@'" in capsys.readouterr().out
+    assert [host.name for host in load_cluster_config(dest).hosts] == ["worker"]
+
+
+def test_legacy_init_checks_the_whole_config_before_replacing_a_good_one(monkeypatch, tmp_path, capsys):
+    # Each answer passes its own prompt, but the loader refuses the second
+    # host's IPv4-mapped address: nothing may be published, and the earlier
+    # config must survive byte for byte.
+    answers = iter([
+        "worker", "10.0.0.2", "1",
+        "worker2", "::ffff:10.0.0.3", "1", "",
+        "", "", "", "",
+        "trusted_fabric", "y",
+    ])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
+    dest = tmp_path / "cluster.toml"
+    dest.write_text("# the earlier good config\n")
+    dest.chmod(0o600)
+    assert cli.cmd_init(SimpleNamespace(config=str(dest))) == 2
+    assert dest.read_text() == "# the earlier good config\n"
+    out = capsys.readouterr().out
+    assert "aborted: the config would not load, so nothing was written" in out
+    assert "IPv4-mapped" in out
+
+
+def test_legacy_init_restores_the_earlier_config_when_the_written_one_does_not_load(
+        monkeypatch, tmp_path, capsys):
+    from dgx_monarch.cli import legacy_init
+    from dgx_monarch.config import ClusterConfigError
+
+    answers = iter([
+        "worker", "10.0.0.2", "1", "",
+        "", "", "", "",
+        "trusted_fabric", "y",
+    ])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
+    dest = tmp_path / "cluster.toml"
+    dest.write_text("# the earlier good config\n")
+    dest.chmod(0o600)
+
+    def changed_after_the_check(path):
+        raise ClusterConfigError(f"{path}: invalid TOML")
+
+    monkeypatch.setattr(legacy_init, "load_cluster_config", changed_after_the_check)
+    assert cli.cmd_init(SimpleNamespace(config=str(dest))) == 1
+    assert dest.read_text() == "# the earlier good config\n"
+    assert "aborted: the written config did not load (invalid TOML); the earlier state is restored" in (
+        capsys.readouterr().out)
 
 
 def test_legacy_init_refuses_a_contended_config_destination(monkeypatch, tmp_path):
