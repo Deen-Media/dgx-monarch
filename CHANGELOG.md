@@ -1380,6 +1380,19 @@ sections after them list every change.
   install on it runs every INT8 linear on CUTLASS with a WARNING until the
   kernel is checked on it ([CONCEPTS](docs/CONCEPTS.md#model-words),
   [Models](docs/MODELS.md#int8-gemm-kernel)).
+- ComfyUI 0.47.0, tagged on 2026-11-30, lists `w3a8_int8` and `w5a8_int8`,
+  so no format the pack wraps is ahead of a ComfyUI release any more. The
+  comfy canary now holds the pack's list of weight-only formats equal to
+  ComfyUI's on master and on the newest release alike, and runs each
+  format's own row on both. On a ComfyUI that reports a version older than
+  0.47.0, such as 0.45 or 0.46, the seam script lets the two formats be
+  absent; a ComfyUI at 0.47.0 or later that lacks one fails, and so does one
+  whose version cannot be read. ComfyUI 0.47.0 also pins comfy-kitchen 0.2.42,
+  as master does: an install that follows its requirements runs every INT8
+  linear on CUTLASS with a WARNING until the INT8 GEMM kernel is checked on
+  that release, and until then the canary's comfy-kitchen check is red
+  against the release as well as master (2026-12-01,
+  [Models](docs/MODELS.md#int8-gemm-kernel)).
 - A Worker now reads the right kind off a loaded file of four formats it took
   for another. A file of ComfyUI's 3, 5 or 6 bit grouped formats
   (`w3a8_int8`, `w5a8_int8`, `w6a8_int8`) reads `w4a8` once loaded, as its
@@ -2908,6 +2921,93 @@ sections after them list every change.
   itself; its undo step names the earlier file too. The launcher and Sol
   install blocks now put the plan and the apply in separate blocks, so a
   paste never applies a plan nobody read.
+- `dgxm doctor --repair` refuses a named pipe at the config path at once,
+  where it waited on the pipe until Ctrl-C.
+- Doctor's `sageattention` row fails, with the import error and the rebuild
+  advice, for a Sage build that is installed but cannot import (a build from
+  before a torch update, or one missing a part or a dependency), as
+  TROUBLESHOOTING entry 89 says. It read such a build as "not installed" and
+  OK; only the package itself missing reads that way now, as ComfyUI reads it
+  at launch.
+- Doctor's `sageattention fallbacks` row counts the driver log one line at a
+  time, where it read the whole log into memory first.
+- Doctor's `actor NCCL backend` row reads unobserved (WARN) when torch does
+  not import in doctor's interpreter, and confirms only the actor start
+  setting; it read OK and said local actors import that torch.
+- A `/system_stats` reply of an unexpected shape no longer ends `dgxm doctor`
+  with a traceback (which a verified update read as a failed doctor step):
+  a `system` field doctor cannot read gives an unobserved (WARN) frontend
+  row, and any other field of the wrong type reads as absent.
+- Doctor's frontend row reads unobserved, naming the pid and port, for a
+  ComfyUI that does not answer `/system_stats` within 2 s, where it read "no
+  running ComfyUI found" and OK. For a process that gives no reading, only
+  one that runs from a ComfyUI checkout counts; another `python main.py
+  --port N` program stays out. A reply with ComfyUI's `system` field is read
+  wherever the process runs from.
+- Removing the config file at uninstall, from the command line or Studio,
+  checks just before the removal that the folder still names the file that
+  was reviewed, and keeps a file put there since. A check that compared the
+  folder with itself, and so could never fail, is gone.
+- `dgxm launcher --apply` reports the real error when it cannot create its
+  temporary file, such as a full disk, where it reported a missing file, and
+  a failed cleanup never hides the first error; its lock and folder close on
+  every path.
+- `dgxm init` asks again for a host name the config loader refuses (such as
+  one with `@`), and checks the whole file with the loader before it writes
+  anything: a config that would not load, such as one with an IPv4-mapped
+  address, is refused with the loader's reason and leaves an earlier config
+  as it was. It published such a file over the earlier one and then ended
+  with a traceback.
+- `dgxm gate --timeout` takes 1 to 86400 seconds (a day) and `dgxm reap
+  --grace` 0 to 86400, as Studio bounds the same fields; anything else, a
+  negative, infinite or not-a-number grace included, is refused with a line
+  that names the limit. An explicit `--host` for `dgxm gate`, `dgxm top`,
+  `dgxm update` and `dgxm diagnostics` must be `HOST:PORT` with the port,
+  and only an IPv6 address goes in brackets (`[::1]:8188`); a bare host, a
+  user, a path, a query or white space is refused before any request, where
+  a bare host went to port 80 in gate and top and to 8188 in diagnostics. The gate's
+  wait now runs on the monotonic clock, so a wall clock stepped during the
+  wait neither ends nor stretches it, and the gate closes each response it
+  reads.
+- `dgxm sol-smoke`, and Studio's Sol smoke, import dgx-monarch on each host
+  from the source that host's Worker service runs (its release slot, its
+  synced copy, or this checkout for a Worker on this machine), chosen by the
+  same ownership check `dgxm up` makes. They ran an isolated Python with no
+  path to the package, so the smoke failed to import wherever
+  `cluster.python` lacked an editable install, and elsewhere imported that
+  install rather than the Worker's release. The check, the bind to the real
+  folder and the import all run under the host's lifecycle lock, and a link
+  a writer outside the lock moves meanwhile refuses the run. A source the
+  check refuses stops the smoke with the check's own words, a missing source
+  folder with the advice to run `dgxm up`, and a held lock with its cause.
+- `dgxm diagnostics` holds each telemetry read to its window over the whole
+  exchange, headers included: a server that sent a header byte now and then
+  could hold one read for several times its window. The connect shares the
+  same window across every address a name resolves to, where each address
+  had the whole window.
+- `dgxm top` no longer reads one failed telemetry poll as the end of a live
+  render: the run summary keeps the open stage, and the gate stages before
+  it, and reads `driver unobserved` until the next good poll; the render box
+  reads `driver unobserved` for that poll instead of `idle`. It marked the
+  render complete for that poll and then began a new summary without the
+  earlier stages. A stage timed from the polls across such a gap, as after a
+  driver that died mid-render came back, says how many of its seconds, and
+  of the total, no poll observed.
+- `dgxm top`'s event row under the rail graphs puts each marker under its own
+  tick from the first tick on; until the graph's window filled, markers sat
+  at the left while their samples drew at the right. A null or malformed
+  `events` field and a panel too narrow for the row no longer turn the rails
+  panel into an error line.
+- `dgxm top` no longer exits on `s` in a folder it cannot write or on `l`
+  with a ledger row whose verdict is null: the save runs on a worker thread
+  from a copy of the history and a failure reads `recording not saved` in a
+  notice, one save runs at a time, each into a new file it creates (a taken
+  name gets `-2` and on), and a missing or null ledger field reads `?`. A paused or replayed
+  run summary shows its own view even when the live one failed, a replay
+  refuses a row whose `t` is not a number, and the header and event ticker
+  skip loop and event entries of another shape. The live view no longer
+  copies the whole history at every redraw, and the header reuses one
+  console to measure its lines.
 - Fix: a Studio update reads ComfyUI's queue just before it stops the
   driver service and refuses, leaving ComfyUI running, while a prompt runs or
   waits there or when the queue does not answer; a render sent after the
@@ -3027,6 +3127,12 @@ sections after them list every change.
   error, not the broken barrier its peer was left with. The dual-model cfg
   test now hands its gather a non-contiguous view, so it fails if the
   production conversion goes.
+- Fix: one red check in the comfy canary no longer hides the checks after
+  it. Every check after Install now runs once Install has passed, and the
+  job still ends red when any of them failed; the seam script runs every
+  seam and ends naming each broken one. Until now the first failure stopped
+  the run, so a broken seam on the release entry left about fifty checks
+  unrun against ComfyUI 0.47.0 (2026-12-01).
 - Fix: the sweep runner reads a driver answer that urllib cannot parse, such
   as a body cut short or a malformed status line, as a transport error at
   every call, so it ends the session with its summary instead of a traceback

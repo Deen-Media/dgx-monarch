@@ -49,6 +49,41 @@ def test_a_cluster_points_at_each_hosts_env_row():
                              "TORCH_DIST_USE_NCCL2=0")
 
 
+@pytest.mark.parametrize("config", [None, _cluster()], ids=["local", "cluster"])
+def test_a_torch_that_does_not_import_is_unobserved_not_ok(monkeypatch, config):
+    # The row must not claim actors import a torch this interpreter cannot import.
+    import sys
+
+    monkeypatch.setitem(sys.modules, "torch", None)
+    status, name, detail = actor_nccl_row.doctor_row(config)
+    assert (status, name) == (WARN, "actor NCCL backend")
+    assert detail.startswith("unobserved: torch does not import in this interpreter "
+                             "(ModuleNotFoundError), so this row cannot say which NCCL backend ")
+    assert detail.endswith("every actor starts with TORCH_DIST_USE_NCCL2=0; the torch CUDA "
+                           "row names the import error")
+    assert "here, and" not in detail
+
+
+def test_a_torch_that_does_not_import_still_fails_a_missing_pin(monkeypatch):
+    import sys
+
+    original = monarch_launch.actor_environment
+
+    def unpinned(config, host):
+        environment = original(config, host)
+        environment.pop("TORCH_DIST_USE_NCCL2")
+        return environment
+
+    monkeypatch.setattr(monarch_launch, "actor_environment", unpinned)
+    monkeypatch.setitem(sys.modules, "torch", None)
+    status, _, detail = actor_nccl_row.doctor_row(None)
+    assert status == FAIL
+    assert detail == ("torch does not import in this interpreter (ModuleNotFoundError), and the "
+                      "actor start environment lacks TORCH_DIST_USE_NCCL2=0, so torch 2.15 or "
+                      "later aborts the first process group under cudaMallocAsync "
+                      "(docs/TROUBLESHOOTING.md #143)")
+
+
 def test_the_row_reads_this_interpreters_torch_by_default():
     assert actor_nccl_row.doctor_row(None)[2].startswith(f"torch {torch.__version__} here")
 

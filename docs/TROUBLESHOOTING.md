@@ -1513,7 +1513,14 @@ row names both versions and the fix: pin the launcher flag to the version
 the backend requires (`--front-end-version Comfy-Org/ComfyUI_frontend@X.Y.Z`)
 or update the ComfyUI checkout so the backend targets the newer frontend.
 Pin the frontend version in persistent launchers; doctor warns on `@latest`
-even while the versions match.
+even while the versions match. The row reads `unobserved` (a WARN) when a
+ComfyUI it found, named by pid and port, did not answer `/system_stats` within
+2 s, or answered with a reply it could not read: the served frontend is then
+unknown, so run doctor again once ComfyUI answers. For a process that gives
+no reading, only one that runs from a ComfyUI checkout (`comfy/` and
+`nodes.py` beside its `main.py`) counts as found; another program started as
+`python main.py --port N` stays out of the row. A reply that carries ComfyUI's
+`system` field is always read, wherever the process runs from.
 
 ## 20. "value... is not available" on a DGX Monarch node after an update
 
@@ -6042,6 +6049,11 @@ package cannot run on this torch. The usual causes are a build from before a
 torch bump (a stale ABI) and a PyPI wheel that shadowed the local build when a
 custom node's requirements pulled it in. ComfyUI does not stop on either: it
 logs `Error running sage attention` and samples on torch attention, slower.
+The row also fails, with no kernel run, when the installed package does not
+import at all, such as an extension built against an earlier torch (an
+undefined symbol) or one that lacks a part or a dependency; under
+`--use-sage-attention` ComfyUI then stops at launch with the same import
+error. Only the package itself missing reads `not installed`.
 That is what the second row counts from the driver log
 (`~/comfyui-monarch.log`); lines that carry `Unsupported head_dim` are the
 normal per-shape fallback and are not counted.
@@ -9522,7 +9534,8 @@ reach this path.
   `TORCH_DIST_USE_NCCL2=0`, which torch 2.15 reads when it is imported and
   which maps `nccl` back to the legacy ProcessGroupNCCL. torch 2.12 ignores it.
 - Check `dgxm doctor`: its `actor NCCL backend` row reads ok and names the
-  torch the actors import.
+  torch the actors import. It reads `unobserved` when torch does not import in
+  doctor's own Python; the `torch CUDA` row beside it names that error.
 - Do not set the variable by hand. The Worker service clears its environment,
   the Worker loop drops variables it does not know, and `[fabric.*]` tables in
   cluster.toml take only `NCCL_`, `GLOO_` and `UCX_` keys, so the launcher is
