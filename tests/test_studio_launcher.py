@@ -287,6 +287,22 @@ def test_a_start_stopped_between_record_and_file_keeps_the_earlier_file_replacea
     assert seen["text"] == launch.token + "\n" and not target.exists()
 
 
+@pytest.mark.parametrize("named", [True, False])
+def test_exit_never_removes_a_file_another_program_rewrote_in_place(tmp_path, launch, named):
+    # Same inode, other content: the companion did not write what is there now, so it stays.
+    state = private(tmp_path / "state")
+    target = private(tmp_path / "secrets") / "studio-token" if named else state / OWNER_FILE
+
+    def rewrite():
+        with open(target, "w") as stream:
+            stream.write("B" * 43 + "\n")
+
+    launch.during = rewrite
+    argv = ["--state-dir", str(state), *(["--token-file", str(target)] if named else [])]
+    assert launcher.main(argv) == 0
+    assert target.read_text() == "B" * 43 + "\n"
+
+
 def test_token_file_must_be_absolute(tmp_path, launch, monkeypatch):
     monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit) as stopped:

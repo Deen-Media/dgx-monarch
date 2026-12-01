@@ -8320,8 +8320,9 @@ refuses Workers that run from release slots. A driver service must serve the
   it unspent.
 - For `driver_service_identity`, pass the `--driver` origin the unit serves,
   or select the unit that runs that driver. A driver unit that another
-  service couples to, or that a socket, timer or path unit triggers, refuses
-  until that other unit no longer names it
+  service couples to, that a socket, timer or path unit triggers, or that
+  another unit's `OnFailure=` or `OnSuccess=` names refuses until that other
+  unit no longer names it
   ([STUDIO.md](STUDIO.md#start-studio-with-the-driver)).
 - When `dgxm studio up`, `down` or `token --rotate` is stopping or restarting
   Studio, nothing was accepted or changed; review the operation again once
@@ -8698,6 +8699,7 @@ failure shows the driver as unavailable with `driver_unknown`.
 - `Note: the Studio code on disk changed after dgxm studio up started the service; run dgxm studio up to restart Studio on it.`
 - `uninstall refused: dgxm-studio.service is still installed; run dgxm studio down first, then dgxm uninstall.`
 - `Another dgxm studio up, down or token --rotate is running; wait for it.`
+- `The Studio unit lock must be a regular file you own, in a folder you own that no other account can write, and flock must work there:` followed by the path and, when the system gave one, the cause
 - `Studio is running a management operation; wait for it to finish, or stop the service yourself with systemctl --user stop dgxm-studio.service.`
 - `Cannot tell whether Studio is running a management operation; wait, or stop the service yourself with systemctl --user stop dgxm-studio.service.`
 - `PYTHONPATH is set in this shell, so the service would import whatever it names; unset it, then run dgxm studio up again.`

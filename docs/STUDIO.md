@@ -68,7 +68,8 @@ both files when it exits. While it runs, `dgxm studio open` turns them into a
 link. `--token-file /absolute/path`, a `dgxm-studio` option, writes the token
 to another file instead, whose directory must belong to you with mode 0700. It
 replaces a file already at that path only when the state directory records that
-the companion wrote it there, and removes only the file its own run wrote.
+the companion wrote it there. At exit it removes the file only while it is still
+the file its own run wrote and still holds that run's token.
 Treat the token as a local password. It changes on each launch, and it can land
 in terminal scrollback, the token file and the browser's session storage. The
 sign-in link holds the token, and the browser keeps it in its history; treat it
@@ -151,9 +152,12 @@ with `consent_source` set to `studio`, where a panel click records `panel`. A
 Sol install review with no plan token reuses the
 staging of a live review of the same plan. Each review first removes, on every
 host, staging that only expired or replaced Studio reviews used; staging an
-apply used and staging for a token you supplied stay. Staging made for another
-host list is left alone and listed as `other_hosts`, never as removed: only
-those hosts hold it, and a review on that host list removes it. A gate
+apply used and staging for a token you supplied stay. Staging sits under the
+SSH user's home on each host, so a review removes it after the interpreter, a
+Worker address or the host order changed. Staging made on other machines,
+another host's SSH name or user, is left alone and listed as `other_hosts`,
+never as removed: only those machines hold it, and a review that reaches them
+again removes it. A gate
 operation's `timeout_s` is at most 86400 seconds, so a gate run that hangs
 frees Studio's locks within a day, and a reap's `grace_s` is at most 86400
 seconds. The status operation's report keeps the
@@ -431,19 +435,21 @@ address, the token file path and the sign-in page path, plus any startup
 refusal. The token, the link and the content of `sign-in.html` never reach it.
 `journalctl --user -u dgxm-studio.service -n 20` shows the latest lines.
 
-Lock and busy check. `up`, `down` and `token --rotate` lock the directory that
-holds the unit file, `~/.config/systemd/user`, against each other, so two
-shells with different state homes still take turns; they create that
-directory, mode 0700, when it is missing, and write no lock file in it. Before
+Lock and busy check. `up`, `down` and `token --rotate` take a lock against
+each other, `studio-unit.lock` in the dgx-monarch folder of the config home
+the unit lives under (`~/.config/dgx-monarch/studio-unit.lock`), so two shells
+with different state homes still take turns. It is a regular file opened for
+writing, as flock needs on an NFS home, and a lock that cannot be taken is a
+refusal that names the file and the cause. Before
 they stop or restart the service, they take `operations.lock` in its state
 directory, which the companion holds for each review it prepares and each
 operation it runs, from the moment it accepts one until it settles. While a
 review or operation holds it they refuse; once they hold it, the companion
 refuses new reviews and operations with `operation_unavailable` until the
-restart or stop has finished. They create that file when it is missing, and a
-command that ends for any reason releases both locks. A group-writable unit
-directory counts as safe only when its group holds no other account, as
-everywhere else in Studio. They also read the service's control group and
+restart or stop has finished. They create both lock files when they are
+missing, and a command that ends for any reason releases both locks. A
+group-writable unit or lock folder counts as safe only when its group holds no
+other account, as everywhere else in Studio. They also read the service's control group and
 refuse while any process other than the companion runs there, such as an
 update controller, a management command or a status report, and print one
 line per process. Wait for it to finish, or stop the service yourself with
@@ -570,8 +576,9 @@ absolute Python and an absolute ComfyUI `main.py` directly, with no
 `KillMode=mixed`, no dependency on another `.service` in either direction
 (another service's `PartOf=`, `BindsTo=`, `Requires=`, `Requisite=`,
 `Upholds=` or `Conflicts=` naming the driver refuses too; the Studio unit's
-own `Wants=` does not), no socket, timer or path unit that triggers it (it
-would start the driver again after a stop), and a name without `worker`. Its file and its
+own `Wants=` does not), no socket, timer or path unit that triggers it and no
+unit whose `OnFailure=` or `OnSuccess=` names it (either would start the
+driver again after a stop), and a name without `worker`. Its file and its
 drop-ins must sit in `~/.config/systemd/user` (or under an absolute
 `XDG_CONFIG_HOME` that the Studio process itself sees), except a drop-in the
 distribution ships under `/usr/lib/systemd/user` or

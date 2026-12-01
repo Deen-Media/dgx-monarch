@@ -103,14 +103,16 @@ def _write(path: Path, text: str, state: Path, cleanup: ExitStack, *, earlier: A
         identity = sign_in.write_private_file(path, text, state, earlier=earlier, taken=taken)
     except OSError as exc:
         raise SystemExit(f"{cannot} {path}: {exc.strerror or exc}.") from exc
-    cleanup.callback(_remove_private_file, path, identity)
+    cleanup.callback(_remove_private_file, path, identity, text)
 
 
-def _remove_private_file(path: Path, identity: tuple[int, int]) -> None:
-    # A token is valid for one launch; remove the file this launch wrote, never a replacement.
-    with suppress(OSError):
+def _remove_private_file(path: Path, identity: tuple[int, int], text: str) -> None:
+    # A token is valid for one launch. Remove the file this launch wrote while it still holds what this
+    # launch wrote: never a replacement, and never a file another program rewrote in place.
+    with suppress(OSError, ValueError):
+        found = sign_in.read_private_file(path, len(text) + 1)
         info = os.lstat(path)
-        if (info.st_dev, info.st_ino) == identity:
+        if found is not None and found[0] == text.encode("ascii") and (info.st_dev, info.st_ino) == identity:
             os.unlink(path)
 
 

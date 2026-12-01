@@ -140,6 +140,40 @@ def test_staging_made_for_another_host_list_is_never_marked_removed(operations, 
     assert [row["state"] for row in third["adapter_plan"]["staging_cleanup"]] == ["removed", "other_hosts"]
 
 
+SAME_MACHINES = {
+    "interpreter": ClusterConfig(hosts=CLUSTER.hosts, python_bin="/usr/bin/python3"),
+    "worker address": ClusterConfig(hosts=(HostConfig("alpha", "tcp://192.0.2.1:26600"),
+                                           HostConfig("beta", "tcp://192.0.2.9:26600")), python_bin=sys.executable),
+    "host order": ClusterConfig(hosts=tuple(reversed(CLUSTER.hosts)), python_bin=sys.executable),
+}
+
+
+@pytest.mark.parametrize("change", sorted(SAME_MACHINES))
+def test_staging_on_the_same_machines_is_removed_after_another_setting_changed(operations, hosts, monkeypatch,
+                                                                              change):
+    # Staging sits under the SSH user's home on each host, so only the SSH name and user decide who holds it.
+    first = review(operations)
+    old = first["adapter_plan"]["token"]
+    expire(operations, first)
+    monkeypatch.setattr(management, "load_cluster_config", lambda path: SAME_MACHINES[change])
+    second = review(operations)
+    assert sorted(hosts.discards) == [("alpha", [old]), ("beta", [old])]
+    assert second["adapter_plan"]["staging_cleanup"][0]["state"] == "removed"
+    assert operations.store.get("operations", first["id"])["staging_discard"]["state"] == "removed"
+
+
+def test_a_review_without_a_staging_host_record_matches_its_whole_fleet(operations, hosts, monkeypatch):
+    # A review written before staging_hosts was recorded keeps the stricter match it was made with.
+    first = review(operations)
+    plan = {key: value for key, value in first["adapter_plan"].items() if key != "staging_hosts"}
+    operations.store.update("operations", first["id"], {"adapter_plan": plan})
+    expire(operations, first)
+    monkeypatch.setattr(management, "load_cluster_config", lambda path: SAME_MACHINES["interpreter"])
+    second = review(operations)
+    assert hosts.discards == []
+    assert second["adapter_plan"]["staging_cleanup"] == [{"token": plan["token"], "state": "other_hosts", "hosts": []}]
+
+
 def test_an_unknown_removal_is_retried_at_the_next_review(operations, hosts):
     first = review(operations)
     expire(operations, first)

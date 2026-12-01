@@ -35,12 +35,13 @@ from .unit import (
     NO_ANSWER,
     UNIT_NAME,
 )
-from .unit_paths import UNIT_DIR_UNSAFE, UnitRuntime, check_unit_directory, printable, service_command
+from .unit_paths import UnitRuntime, make_private_directories, printable, service_command
 
 UNIT_BUSY = "Another dgxm studio up, down or token --rotate is running; wait for it."
 BUSY = "Studio is running a management operation; wait for it to finish, or stop the service yourself with systemctl --user stop dgxm-studio.service."
 BUSY_UNKNOWN = "Cannot tell whether Studio is running a management operation; wait, or stop the service yourself with systemctl --user stop dgxm-studio.service."
-# Filled at print time by the service command check.
+# Filled at print time by the service command check and the unit lock's own checks.
+UNIT_LOCK_UNSAFE = "The Studio unit lock must be a regular file you own, in a folder you own that no other account can write, and flock must work there:"
 CHECK_FAILED = "The service command cannot start the companion:"
 CHECK_TIMEOUT = "The service command did not finish its check in 60 seconds; nothing was installed."
 # The store's own refusals (studio/store.py private_directory), for the read-only walk.
@@ -49,6 +50,7 @@ STATE_PRIVATE = "State directory must belong to this user with mode 0700."
 
 ACTIVE_STATES = frozenset({"active", "activating", "reloading", "deactivating"})
 LOCK_FILE = "companion.lock"
+UNIT_LOCK_FILE = "studio-unit.lock"
 _STATUS_PROPERTIES = ("LoadState", "ActiveState", "SubState", "MainPID", "ControlGroup", "FragmentPath",
                       "ExecMainStartTimestampMonotonic")
 
@@ -241,26 +243,49 @@ def lock_probe(state: Path) -> Literal["absent", "held", "free"]:
 def unit_lock() -> Iterator[None]:
     """Serialize ``up``, ``down`` and ``token --rotate``; held refuses with ``UNIT_BUSY``.
 
-    The lock is the directory that holds the unit file, so every shell that
-    names the same unit meets the same lock, whatever its state home, and no
-    file is added beside the unit. The directory is made 0700 when missing.
+    The lock is ``studio-unit.lock`` in the dgx-monarch folder of the config
+    home the unit file lives under, so every shell that names the same unit
+    meets the same lock, whatever its state home. It is a regular file opened
+    read-write, which flock needs on an NFS home; the folder is made 0700 when
+    missing. Any other failure is UNIT_LOCK_UNSAFE with its path and cause.
     """
     from .unit import unit_path
 
-    directory = unit_path().parent
-    check_unit_directory(directory, create=True)
+    directory = unit_path().parents[2] / "dgx-monarch"
+    path = directory / UNIT_LOCK_FILE
     try:
-        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        make_private_directories(directory)
+        parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError as exc:
-        raise SystemExit(UNIT_DIR_UNSAFE) from exc
+        raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory} ({exc.strerror or exc})") from exc
+    descriptor = -1
     try:
+        folder = os.fstat(parent)
+        if folder.st_uid != os.geteuid() or _others_can_write(folder):
+            raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory}")
+        descriptor = os.open(UNIT_LOCK_FILE, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
         info = os.fstat(descriptor)
-        if info.st_uid != os.geteuid() or _others_can_write(info):
-            raise SystemExit(UNIT_DIR_UNSAFE)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or _others_can_write(info):
+            raise SystemExit(f"{UNIT_LOCK_UNSAFE} {path}")
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit(UNIT_BUSY) from None
+        # The name must still be the file locked, or two commands could hold two files.
+        final = os.stat(UNIT_LOCK_FILE, dir_fd=parent, follow_symlinks=False)
+        if (final.st_dev, final.st_ino) != (info.st_dev, info.st_ino):
+            raise SystemExit(f"{UNIT_LOCK_UNSAFE} {path}")
+    except OSError as exc:
+        if descriptor >= 0:
+            os.close(descriptor)
+        raise SystemExit(f"{UNIT_LOCK_UNSAFE} {path} ({exc.strerror or exc})") from exc
+    except BaseException:
+        if descriptor >= 0:
+            os.close(descriptor)
+        raise
+    finally:
+        os.close(parent)
+    try:
         yield
     finally:
         os.close(descriptor)

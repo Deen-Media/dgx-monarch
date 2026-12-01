@@ -29,11 +29,14 @@ from .contracts import StudioError, digest
 # such as the Studio unit's own, carries none of these.
 _COUPLINGS = ("Conflicts", "PartOf", "BindsTo", "PropagatesStopTo", "Requires", "Wants", "Requisite", "OnFailure",
               "OnSuccess", "ConsistsOf", "BoundBy", "RequiredBy", "RequisiteOf", "UpheldBy", "ConflictedBy")
+# Units of any type that would start the driver again after a stop: a socket, timer or path unit that
+# triggers it, and a unit whose OnFailure= or OnSuccess= names it.
+_STARTERS = ("TriggeredBy", "OnFailureOf", "OnSuccessOf")
 _PROPERTIES = (
     "Id", "LoadState", "ActiveState", "SubState", "FragmentPath", "DropInPaths", "NeedDaemonReload",
     "ExecStart", "ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost", "ExecReload", "ExecCondition",
     "MainPID", "ControlGroup", "User", "Transient", "InvocationID", "UnitFileState", "Restart",
-    *_COUPLINGS, "TriggeredBy", "EnvironmentFiles", "KillMode",
+    *_COUPLINGS, *_STARTERS, "EnvironmentFiles", "KillMode",
 )
 # Drop-ins under these directories come with the distribution, such as the
 # service.d/10-timeout-abort.conf some ship for every user service.
@@ -290,9 +293,10 @@ class DriverService:
         for name in _COUPLINGS:
             if any(item.endswith(".service") for item in fields[name].split()):
                 raise _refuse("Driver lifecycle is coupled to another service; this adapter cannot control it safely.")
-        if fields["TriggeredBy"].split():
-            raise _refuse("A socket, timer or path unit triggers the driver, so it would be started again after a "
-                          "stop; this adapter cannot control it safely.")
+        if any(fields[name].split() for name in _STARTERS):
+            raise _refuse("Another unit would start the driver again after a stop: a socket, timer or path unit "
+                          "that triggers it, or a unit whose OnFailure= or OnSuccess= names it; this adapter "
+                          "cannot control it safely.")
         unit_files = [self._unit_file(fields["FragmentPath"])]
         try:
             drop_ins = shlex.split(fields["DropInPaths"])

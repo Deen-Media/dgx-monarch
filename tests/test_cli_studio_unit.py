@@ -8,6 +8,7 @@ Nothing here imports aiohttp or Pillow.
 """
 from __future__ import annotations
 
+import errno
 import fcntl
 import os
 import shlex
@@ -697,9 +698,22 @@ def test_leftover_sign_in_files_are_removed_while_the_lock_is_held(tmp_path, mon
 # Locks, the busy check and the lock probe
 
 
-def test_unit_lock_is_the_unit_directory_whatever_the_state_home(home, monkeypatch):
+def test_unit_lock_is_one_read_write_file_under_the_unit_s_config_home_whatever_the_state_home(home, monkeypatch):
+    lock = home.root / "config" / "dgx-monarch" / "studio-unit.lock"
+    locked = []
+    real_flock = unit_state.fcntl.flock
+
+    def flock(descriptor, operation):
+        locked.append((os.fstat(descriptor), fcntl.fcntl(descriptor, fcntl.F_GETFL) & os.O_ACCMODE))
+        return real_flock(descriptor, operation)
+
+    monkeypatch.setattr(unit_state.fcntl, "flock", flock)
     with unit_state.unit_lock():
-        assert stat.S_IMODE(home.units.stat().st_mode) == 0o700
+        # flock on an NFS home needs a regular file opened for writing, never a directory.
+        info, mode = locked[0]
+        assert stat.S_ISREG(info.st_mode) and mode == os.O_RDWR and (info.st_dev, info.st_ino) == (
+            lock.stat().st_dev, lock.stat().st_ino)
+        assert stat.S_IMODE(lock.stat().st_mode) == 0o600 and stat.S_IMODE(lock.parent.stat().st_mode) == 0o700
         # Another shell with another state home names the same unit file, so it meets the same lock.
         monkeypatch.setenv("XDG_STATE_HOME", str(home.root / "other-state"))
         with pytest.raises(SystemExit) as refused, unit_state.unit_lock():
@@ -707,28 +721,39 @@ def test_unit_lock_is_the_unit_directory_whatever_the_state_home(home, monkeypat
         assert str(refused.value) == unit_state.UNIT_BUSY
     with unit_state.unit_lock():
         pass  # released on exit
-    # The lock writes nothing beside the unit, under either state home.
-    assert list(home.units.iterdir()) == []
+    # Nothing lands beside the unit or under either state home.
+    assert not home.units.exists()
     assert not (home.root / "state").exists() and not (home.root / "other-state").exists()
 
 
-def test_unit_lock_refuses_a_unit_directory_another_account_can_change(home, tmp_path):
-    target = tmp_path / "elsewhere"
-    target.mkdir(mode=0o700)
-    home.units.parent.mkdir(parents=True, mode=0o700)
-    home.units.symlink_to(target)
+def test_a_lock_that_flock_cannot_take_is_a_refusal_with_its_cause(home, monkeypatch):
+    def no_locks(descriptor, operation):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(unit_state.fcntl, "flock", no_locks)
     with pytest.raises(SystemExit) as refused, unit_state.unit_lock():
         pass
-    assert str(refused.value) == unit_paths.UNIT_DIR_UNSAFE and list(target.iterdir()) == []
-    home.units.unlink()
-    home.units.mkdir(mode=0o700)
-    home.units.chmod(0o777)
+    lock = home.root / "config" / "dgx-monarch" / "studio-unit.lock"
+    assert str(refused.value) == f"{unit_state.UNIT_LOCK_UNSAFE} {lock} (No locks available)"
+
+
+def test_unit_lock_refuses_a_lock_another_account_can_change(home, tmp_path):
+    folder = home.root / "config" / "dgx-monarch"
+    unit_paths.make_private_directories(folder)
+    target = tmp_path / "elsewhere"
+    target.write_text("keep\n")
+    (folder / "studio-unit.lock").symlink_to(target)
+    with pytest.raises(SystemExit, match=r"^The Studio unit lock must be"), unit_state.unit_lock():
+        pass
+    assert target.read_text() == "keep\n"
+    (folder / "studio-unit.lock").unlink()
+    folder.chmod(0o777)
     try:
         with pytest.raises(SystemExit) as refused, unit_state.unit_lock():
             pass
-        assert str(refused.value) == unit_paths.UNIT_DIR_UNSAFE
+        assert str(refused.value) == f"{unit_state.UNIT_LOCK_UNSAFE} {folder}"
     finally:
-        home.units.chmod(0o700)
+        folder.chmod(0o700)
 
 
 def private_group(monkeypatch, path, *members):
@@ -746,12 +771,15 @@ def test_unit_checks_take_a_private_group_directory_as_the_rest_of_studio_does(h
     # umask 002 makes a directory 0775 for a group of only its owner: no other account can write it.
     unit_paths.make_private_directories(home.units)
     home.units.chmod(0o775)
+    folder = home.root / "config" / "dgx-monarch"
+    unit_paths.make_private_directories(folder)
+    folder.chmod(0o775)
     private_group(monkeypatch, home.units, *others)
     text = unit.render_unit(settings(), RUNTIME, source_digest=DIGEST)
     if others:
         with pytest.raises(SystemExit) as refused, unit_state.unit_lock():
             pass
-        assert str(refused.value) == unit_paths.UNIT_DIR_UNSAFE
+        assert str(refused.value) == f"{unit_state.UNIT_LOCK_UNSAFE} {folder}"
         for check in (lambda: unit_paths.check_unit_directory(home.units, create=False), lambda: unit.publish_unit(text)):
             with pytest.raises(SystemExit) as refused:
                 check()
@@ -1052,8 +1080,8 @@ def test_driver_unit_check_outcomes():
         "no_answer", unit.NO_ANSWER, None)
 
 
-def test_driver_inspect_ignores_reverse_dependencies(tmp_path, monkeypatch):
-    """A driver unit the Studio unit wants gains WantedBy= and Before=; the adapter never reads them."""
+def test_driver_inspect_ignores_the_wanted_by_and_before_the_studio_unit_gives_it(tmp_path, monkeypatch):
+    """A driver unit the Studio unit wants gains WantedBy= and Before=; the adapter never reads those two."""
     from dgx_monarch.studio.driver_service import _MARKERS, _PROPERTIES, DriverService
 
     unit_root = tmp_path / "units"

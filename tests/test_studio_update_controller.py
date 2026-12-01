@@ -181,7 +181,7 @@ def test_changed_controller_source_refuses_preparation(tmp_path, monkeypatch):
         controller.prepare(tmp_path / "state", config, tmp_path, reviewed, "localhost:8188", False, 123)
 
 
-@pytest.mark.parametrize("drift", [None, "config", "controller", "checkout", "prior", "driver_link"])
+@pytest.mark.parametrize("drift", [None, "config", "controller", "checkout", "prior", "driver_link", "receipt"])
 def test_child_rechecks_review_before_typed_backend(tmp_path, monkeypatch, drift):
     from dgx_monarch import config as config_module
     from dgx_monarch.cli import update_command, update_inspect, update_transaction
@@ -191,8 +191,11 @@ def test_child_rechecks_review_before_typed_backend(tmp_path, monkeypatch, drift
     config, reviewed = source_fixture(tmp_path, monkeypatch)
     metadata = ReleaseMetadata("a" * 40, "1", "0.6.0", "b" * 64, "c" * 64)
     identity, bound = driver_fixture(tmp_path, tmp_path)
+    receipts = tmp_path / "receipts"
+    receipts.mkdir(mode=0o700)
     reviewed.update(mode="verified", checkout={"exact": "checkout"}, prior_release=asdict(metadata),
-                    release={"target_sha": "d" * 40}, driver_identity=identity, driver_checkout=bound)
+                    release={"target_sha": "d" * 40}, driver_identity=identity, driver_checkout=bound,
+                    receipt_path=str(receipts / "update.json"))
     calls, hosts = [], []
     backend = SimpleNamespace(repo_snapshot=lambda target: RepoSnapshot("a" * 40, drift != "prior", True),
                               resolve_target=lambda target: calls.append("resolve") or target)
@@ -221,6 +224,9 @@ def test_child_rechecks_review_before_typed_backend(tmp_path, monkeypatch, drift
             link = Path(bound["link"])
             link.unlink()
             link.symlink_to(tmp_path / "state")
+        if drift == "receipt":
+            # Taken after Studio's own check and before the child runs.
+            (receipts / "update.json").write_text("another receipt\n")
         if drift:
             # Admission only reads, so its refusal is retained as a definite no-change settlement.
             assert controller.child(root, manifest) == 2
@@ -228,6 +234,9 @@ def test_child_rechecks_review_before_typed_backend(tmp_path, monkeypatch, drift
             assert calls == [] and settled["code"] == "controller_refused"
             assert settled["receipt"]["mutation_started"] is False and settled["receipt"]["refusal"]
             assert controller.settlement("verified", UpdateResult(**settled)) == "refused"
+            if drift == "receipt":
+                assert settled["receipt"]["refusal"] == "update_receipt"
+                assert (receipts / "update.json").read_text() == "another receipt\n"
         else:
             assert controller.child(root, manifest) == 0
             assert calls == ["resolve", "update"]

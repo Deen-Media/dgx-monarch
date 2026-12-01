@@ -83,7 +83,7 @@ def test_the_service_manager_answer_is_read_by_name_never_by_position(driver, mo
     monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: SimpleNamespace(
         returncode=0, stdout="\n".join(f"{key}={value}" for key, value in answer).encode()))
     assert DriverService._show(service) == fields
-    for missing in ("TriggeredBy", "ConflictedBy", "UpheldBy"):
+    for missing in ("TriggeredBy", "OnFailureOf", "OnSuccessOf", "ConflictedBy", "UpheldBy"):
         answer = [(key, value) for key, value in reversed(fields.items()) if key != missing]
         with pytest.raises(StudioError, match="omitted required"):
             DriverService._show(service)
@@ -92,12 +92,15 @@ def test_the_service_manager_answer_is_read_by_name_never_by_position(driver, mo
         DriverService._show(service)
 
 
-@pytest.mark.parametrize("trigger", ["comfyui.socket", "comfyui-nightly.timer", "comfyui.path"])
-def test_a_driver_unit_another_unit_can_start_again_is_refused(driver, trigger):
-    # A socket, timer or path unit would start the driver again after Studio stops it.
+@pytest.mark.parametrize(("name", "unit"), [
+    ("TriggeredBy", "comfyui.socket"), ("TriggeredBy", "comfyui-nightly.timer"), ("TriggeredBy", "comfyui.path"),
+    ("OnFailureOf", "watchdog.service"), ("OnSuccessOf", "nightly-render.service"), ("OnFailureOf", "alert.target"),
+])
+def test_a_driver_unit_another_unit_can_start_again_is_refused(driver, name, unit):
+    # A trigger, or another unit's OnFailure= or OnSuccess=, would start the driver again after Studio stops it.
     service, fields, _, _ = driver
-    fields["TriggeredBy"] = trigger
-    with pytest.raises(StudioError, match="started again"):
+    fields[name] = unit
+    with pytest.raises(StudioError, match="start the driver again"):
         service.inspect()
 
 
@@ -169,6 +172,13 @@ def test_vendor_dropins_are_recorded_and_other_system_dropins_refused(driver, mo
         fields["DropInPaths"] = elsewhere
         with pytest.raises(StudioError, match="current owner"):
             service.inspect()
+    # Only a drop-in may sit there: the driver's own unit file under a vendor directory is not the owner's.
+    vendor_unit = tmp_path / "usr-lib-systemd-user" / unit.name
+    vendor_unit.write_text(unit.read_text())
+    vendor_unit.chmod(0o644)
+    fields.update(DropInPaths="", FragmentPath=str(vendor_unit))
+    with pytest.raises(StudioError, match="current owner"):
+        service.inspect()
 
 
 def test_a_unit_under_xdg_config_home_is_the_owner_s_own(tmp_path, monkeypatch):
