@@ -58,6 +58,7 @@ DUAL_STREAM_SCALE_ROLES = scale_rows.by_pattern([
     (r"transformer_blocks\.\d+\.(attn\.(add_q_proj|add_k_proj|add_v_proj|to_add_out)"
      r"|txt_mlp\.[\w.]+)", "text"),
     (r"transformer_blocks\.\d+\.(attn\.(to_q|to_k|to_v|to_out\.\d+)|img_mlp\.[\w.]+)", "image"),
+    (r"transformer_blocks\.\d+\.(img_mod|txt_mod)\.\d+", None),
 ])
 
 

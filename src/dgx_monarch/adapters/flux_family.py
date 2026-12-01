@@ -55,6 +55,8 @@ FLUX_SCALE_ROLES = scale_rows.by_pattern([
     (r"double_blocks\.\d+\.(img_attn\.(qkv|proj)|img_mlp\.\d+)", "image"),
     (r"double_blocks\.\d+\.(txt_attn\.(qkv|proj)|txt_mlp\.\d+)", "text"),
     (r"single_blocks\.\d+\.(linear1|linear2)", "joint"),
+    # The modulation reads the per-batch vector, never a shard (scale_rows.by_pattern).
+    (r"double_blocks\.\d+\.(img_mod|txt_mod)\.lin|single_blocks\.\d+\.modulation\.lin", None),
 ])
 
 

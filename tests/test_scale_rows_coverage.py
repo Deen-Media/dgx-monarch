@@ -81,6 +81,28 @@ def test_every_sharding_adapter_scopes_the_scale_or_says_why_not():
     assert not sorted(scoped & set(NO_SCOPE)), "listed as unscoped but sets a scope"
 
 
+def test_a_wrapped_linear_no_row_names_refuses_in_a_scope_and_passes_outside_one():
+    """Every Linear a block loop runs is a row of its family's table, as a stream or as
+    a deliberate None. One no row names (a module ComfyUI renamed or added) refuses
+    under the shared scale instead of taking its whole input, pads and all."""
+    import pytest
+    import torch
+
+    from dgx_monarch.adapters import scale_rows
+    from dgx_monarch.adapters.base import UnsupportedModelError
+
+    role = scale_rows.by_pattern([(r"blocks\.\d+\.q", "x"), (r"blocks\.\d+\.mod", None)])
+    assert role("blocks.0.q") == "x" and role("blocks.1.mod") is None
+    assert role("blocks.0.renamed") == scale_rows.UNLISTED
+    value = torch.ones(1, 4, 2)
+    assert scale_rows.spans("blocks.0.renamed", value) == (value,)  # no scope: one GPU
+    with scale_rows.real_rows(role, {"x": scale_rows.stream((3, 4), rank=0, world=1)}):
+        assert scale_rows.spans("blocks.1.mod", value) == (value,)
+        assert [span.shape[1] for span in scale_rows.spans("blocks.0.q", value)] == [3]
+        with pytest.raises(UnsupportedModelError, match="no row of this family's role table"):
+            scale_rows.spans("blocks.0.renamed", value)
+
+
 def test_every_scoped_adapter_has_a_scale_test():
     scoped = {path.name for path in ADAPTERS.glob("*.py")
               if _calls(path, "real_rows") and path.name != "scale_rows.py"}

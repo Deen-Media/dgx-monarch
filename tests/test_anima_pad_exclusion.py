@@ -29,6 +29,7 @@ from dgx_monarch.adapters.base import InjectionContext
 from pad_rows_comfy_helpers import (
     WORLD,
     ScaleRecorder,
+    assert_every_block_linear_named,
     assert_ring_pad_refusal,
     assert_scales_match,
     fabric_max,
@@ -39,6 +40,7 @@ from pad_rows_comfy_helpers import (
     plain,
     real_comfy,
     replicas,
+    role_table_of,
     run_ranks,
     same,
 )
@@ -190,6 +192,7 @@ def test_the_shared_nvfp4_scale_counts_only_real_rows(monkeypatch, comfy_cosmos,
     to the one GPU's amax, the padded H rows (NaN here) left out of both the
     flattened attention inputs and the MLP's grid."""
     model = _toy(comfy_cosmos)
+    assert_every_block_linear_named(model, role_table_of(AnimaAdapter))
     inputs = _inputs(latent, 1)
     recorder = ScaleRecorder(monkeypatch)
     stock = replicas(model, 1)[0]

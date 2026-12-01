@@ -47,6 +47,9 @@ _KANDINSKY5_SUPPORTED_EXACT = ("Kandinsky5", "Kandinsky5Image")
 _SCALE_ROLES = scale_rows.by_pattern([
     (r"visual_transformer_blocks\.\d+\.(self_attention\.\w+|cross_attention\.(to_query|out_layer)"
      r"|feed_forward\.\w+)", "visual"),
+    (r"visual_transformer_blocks\.\d+\.(cross_attention\.(to_key|to_value)"
+     r"|visual_modulation\.out_layer)", None),
+    (r"text_transformer_blocks\.\d+\.[\w.]+", None),
 ])
 
 

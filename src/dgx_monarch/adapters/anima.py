@@ -53,6 +53,7 @@ log = get_logger(__name__)
 _SCALE_ROLES = scale_rows.by_pattern([
     (r"blocks\.\d+\.(self_attn\.\w+|cross_attn\.(q_proj|output_proj))", "tokens"),
     (r"blocks\.\d+\.mlp\.\w+", "grid"),
+    (r"blocks\.\d+\.(cross_attn\.(k_proj|v_proj)|adaln_modulation_\w+\.\d+)", None),
 ])
 
 

@@ -260,6 +260,7 @@ class ScaleRecorder:
 
         def inject_usp(adapter, diffusion_model, ctx):
             original(adapter, diffusion_model, ctx)
+            assert_every_block_linear_named(diffusion_model, role_table_of(adapter_cls))
             ScaleRecorder.install(diffusion_model, reduce)
 
         monkeypatch.setattr(adapter_cls, "inject_usp", inject_usp)
@@ -286,6 +287,37 @@ class ScaleRecorder:
         coverage = qas.install(model, {"ulysses": 2}, family="test",
                                reducers={"sp": reduce or (lambda value: value)})
         return coverage.wrapped
+
+
+def role_table_of(adapter_cls):
+    """The role table the family's module defines or imports (its one ``*SCALE_ROLES``)."""
+    import sys
+
+    module = sys.modules[adapter_cls.__module__]
+    tables = {id(value): value for name, value in vars(module).items()
+              if name.endswith("SCALE_ROLES") and callable(value)}
+    assert len(tables) == 1, (adapter_cls.__name__, sorted(tables))
+    return next(iter(tables.values()))
+
+
+def assert_every_block_linear_named(model, role) -> None:
+    """Every Linear inside the model's block lists is a row of its role table.
+
+    A stream or a deliberate None: a Linear no row names would refuse under the
+    shared scale (scale_rows.UNLISTED), so the walk names the stock model's own
+    modules against the table before any forward runs.
+    """
+    import re
+
+    from dgx_monarch.adapters import scale_rows
+    from dgx_monarch.adapters.fsdp_blocks import BLOCK_LIST_ATTRS
+
+    unlisted = sorted({re.sub(r"\.\d+\.", ".N.", name, count=1)
+                       for name, module in model.named_modules()
+                       if isinstance(module, torch.nn.Linear)
+                       and any(name.startswith(f"{attr}.") for attr in BLOCK_LIST_ATTRS)
+                       and role(name) == scale_rows.UNLISTED})
+    assert not unlisted, f"Linears no row of the role table names: {unlisted}"
 
 
 def fabric_max(harness):

@@ -148,6 +148,7 @@ def video_frames(cell: list, frames: int):
 # and WanDancer's audio injector reads the replicated audio embedding.
 WAN_SCALE_ROLES = scale_rows.by_pattern([
     (r"blocks\.\d+\.(self_attn\.(q|k|v|o)|cross_attn\.(q|o)|ffn\.\d+)", "x"),
+    (r"blocks\.\d+\.cross_attn\.(k|v|k_img|v_img)|music_injector\.injector\.\d+\.\w+", None),
 ])
 
 

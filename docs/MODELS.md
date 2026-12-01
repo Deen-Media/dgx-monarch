@@ -2859,7 +2859,11 @@ ComfyUI makes, and it does not lift a family's accuracy refusal
 the driver sends, an absent key reading on, because it decides whether a rank
 issues a collective, and since 1.5.0
 only the real rows of a sharded stream enter the scale, never the rows padded
-on to divide it; `log_act_scale` only logs. What is proven, and where: on CPU,
+on to divide it. Each family names every Linear its sharded block loop runs,
+either with the stream it reads or as one that reads a replicated or per-batch
+input, so a Linear the name list does not know (a module a newer ComfyUI
+renamed or added) refuses, class P, instead of taking its padded input into the
+scale; `log_act_scale` only logs. What is proven, and where: on CPU,
 with ComfyUI's own model classes, each family's test shows every rank's scale
 equals the amax a one-GPU forward takes for the same layer; on the pair, the
 logs show only that the ranks agree, which the reduction guarantees. The render

@@ -24,6 +24,7 @@ from dgx_monarch.adapters.kandinsky5 import Kandinsky5Adapter
 from pad_rows_comfy_helpers import (
     WORLD,
     ScaleRecorder,
+    assert_every_block_linear_named,
     assert_ring_pad_refusal,
     assert_scales_match,
     fabric_max,
@@ -34,6 +35,7 @@ from pad_rows_comfy_helpers import (
     plain,
     real_comfy,
     replicas,
+    role_table_of,
     run_ranks,
     same,
 )
@@ -181,6 +183,7 @@ def test_the_shared_nvfp4_scale_counts_only_real_rows(monkeypatch, comfy_kandins
     scale that cut the replicated cross-attention keys and values as if they
     were the visual stream would lose it."""
     model = _toy(comfy_kandinsky5)
+    assert_every_block_linear_named(model, role_table_of(Kandinsky5Adapter))
     inputs = _inputs(latent, 1)
     inputs[2][:, -1] *= 100.0
     recorder = ScaleRecorder(monkeypatch)

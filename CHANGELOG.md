@@ -2488,6 +2488,11 @@ sections after them list every change.
   shard-local that their stock forward would run on a rank's own rows. Before,
   most forwards dropped such an override unread and ran such a hook on local
   rows. No shipped graph can carry either to a Worker today.
+- Under the shared NVFP4 activation scale, a sharded Linear that its family's
+  list of Linears does not name refuses, class P. Before, a module a newer
+  ComfyUI renamed could take its pad rows into the scale while other layers of
+  the same stream still matched. Every Linear of today's models is named, so
+  nothing that renders today changes.
 
 ### Operations
 
