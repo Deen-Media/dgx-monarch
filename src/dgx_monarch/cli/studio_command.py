@@ -280,6 +280,7 @@ def _token(args: argparse.Namespace) -> int:
     with unit_state.unit_lock():
         # Read again under the lock: an up or down that finished in between changed what runs.
         installed, status = _rotatable()
+        _loaded_ours("token --rotate")
         with operations_lock.quiesced(_state_dir(installed), status):
             driver, origin = installed.get("driver-service"), installed.get("driver", "")
             before = unit_state.driver_unit_check(driver, origin, run=_run)[2] if driver else None
@@ -333,6 +334,16 @@ def _manager() -> None:
         _refuse(unit.NO_USER_MANAGER)
     if answer != "ok":
         _refuse(unit.NO_ANSWER, code=UNKNOWN)
+
+
+def _loaded_ours(command: str) -> None:
+    """Refuse unless the user manager runs the Studio unit from the file dgxm wrote (``unit.judge_loaded``)."""
+    props = unit_state.show_unit(unit.READBACK, run=_run)
+    if props is None:
+        _refuse(LOST_ANSWER, code=UNKNOWN)
+    refusal = unit.judge_loaded(props, unit.unit_path(), os.environ, command=command)
+    if refusal is not None:
+        _refuse(refusal)
 
 
 def _owned(ownership: str) -> None:
@@ -403,8 +414,7 @@ def _install(args: argparse.Namespace, hold: contextlib.ExitStack) -> int:
     text = unit.render_unit(settings, runtime, source_digest=digest)
     verb = "Unchanged" if unit.publish_unit(text) == "unchanged" else "Wrote"
     _say(f"{verb} {target}" + (f" (starts with {driver})" if driver else ""))
-    props = None if _systemctl("daemon-reload") is None else unit_state.show_unit(
-        ("LoadState", "FragmentPath", "DropInPaths", "NeedDaemonReload"), run=_run)
+    props = None if _systemctl("daemon-reload") is None else unit_state.show_unit(unit.READBACK, run=_run)
     if props is None:
         _refuse(LOST_ANSWER, code=UNKNOWN)
     refusal, vendor = unit.judge_readback(props, target, os.environ)
@@ -445,6 +455,7 @@ def _remove(hold: contextlib.ExitStack) -> int:
         _say(unit.NO_UNIT)
         return 0
     _owned(ownership)
+    _loaded_ours("down")
     installed = unit.unit_settings(unit.read_owned_unit() or "")
     status = _status()
     if status is None:

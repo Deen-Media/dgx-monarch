@@ -2845,6 +2845,23 @@ sections after them list every change.
   token file and sign-in page, so a Studio started at that moment keeps its
   fresh sign-in link. A first Studio start that meets a busy port no longer
   binds its new state directory to the driver address it was given.
+- `dgxm studio up`, `down` and `token --rotate` now lock the directory that
+  holds the Studio unit, so two shells with different `XDG_STATE_HOME` values
+  take turns, and no longer write `studio-unit.lock` under the state home.
+  `down` and `--rotate` first ask systemd which file it runs
+  `dgxm-studio.service` from and refuse, changing nothing, when it is not the
+  file dgxm wrote; `--rotate` also refuses a drop-in of this account or a
+  pending reload, as `up` does. Those checks, and the unit file write, take a
+  directory that is group-writable only through a group of the owner alone,
+  as the rest of Studio does ([Studio](docs/STUDIO.md#keep-studio-running)).
+- Studio's driver controls and Studio update now also refuse a driver unit
+  that another service's `PartOf=`, `BindsTo=`, `Requires=`, `Requisite=`,
+  `Upholds=` or `Conflicts=` names, so a stop or restart never carries to a
+  service nobody reviewed. They accept a drop-in the distribution ships for
+  every user service and record it with the review, accept a driver unit under
+  an absolute `XDG_CONFIG_HOME` the Studio process sees, refuse a unit path
+  with `..` parts, and read each identity file once through a descriptor that
+  follows no link ([Studio](docs/STUDIO.md#start-studio-with-the-driver)).
 
 ### Development
 

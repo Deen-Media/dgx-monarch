@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .contracts import StudioError
-from .driver_service import _direct_command, listen_endpoint, origin_mismatch
+from .driver_service import _direct_command, _others_can_write, listen_endpoint, origin_mismatch
 from .unit import (
     DRIVER_UNIT_NOTE,
     DRIVER_UNIT_ORIGIN,
@@ -35,7 +35,7 @@ from .unit import (
     NO_ANSWER,
     UNIT_NAME,
 )
-from .unit_paths import UnitRuntime, make_private_directories, printable, service_command
+from .unit_paths import UNIT_DIR_UNSAFE, UnitRuntime, check_unit_directory, printable, service_command
 
 UNIT_BUSY = "Another dgxm studio up, down or token --rotate is running; wait for it."
 BUSY = "Studio is running a management operation; wait for it to finish, or stop the service yourself with systemctl --user stop dgxm-studio.service."
@@ -43,14 +43,12 @@ BUSY_UNKNOWN = "Cannot tell whether Studio is running a management operation; wa
 # Filled at print time by the service command check and the unit lock's own checks.
 CHECK_FAILED = "The service command cannot start the companion:"
 CHECK_TIMEOUT = "The service command did not finish its check in 60 seconds; nothing was installed."
-UNIT_LOCK_UNSAFE = "The Studio unit lock must be a regular file you own, in a directory you own that no other account can write:"
 # The store's own refusals (studio/store.py private_directory), for the read-only walk.
 STATE_SYMLINK = "State directories cannot be symlinks."
 STATE_PRIVATE = "State directory must belong to this user with mode 0700."
 
 ACTIVE_STATES = frozenset({"active", "activating", "reloading", "deactivating"})
 LOCK_FILE = "companion.lock"
-UNIT_LOCK_FILE = "studio-unit.lock"
 _STATUS_PROPERTIES = ("LoadState", "ActiveState", "SubState", "MainPID", "ControlGroup", "FragmentPath",
                       "ExecMainStartTimestampMonotonic")
 
@@ -241,43 +239,28 @@ def lock_probe(state: Path) -> Literal["absent", "held", "free"]:
 
 @contextlib.contextmanager
 def unit_lock() -> Iterator[None]:
-    """Serialize ``up``, ``down`` and ``token --rotate`` for this user; held refuses with ``UNIT_BUSY``."""
-    from .launch import default_state_dir
+    """Serialize ``up``, ``down`` and ``token --rotate``; held refuses with ``UNIT_BUSY``.
 
-    directory = default_state_dir().parent
+    The lock is the directory that holds the unit file, so every shell that
+    names the same unit meets the same lock, whatever its state home, and no
+    file is added beside the unit. The directory is made 0700 when missing.
+    """
+    from .unit import unit_path
+
+    directory = unit_path().parent
+    check_unit_directory(directory, create=True)
     try:
-        make_private_directories(directory)
-        parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError as exc:
-        raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory}") from exc
-    descriptor = -1
+        raise SystemExit(UNIT_DIR_UNSAFE) from exc
     try:
-        info = os.fstat(parent)
-        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
-            raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory}")
-        try:
-            descriptor = os.open(UNIT_LOCK_FILE, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
-                                 dir_fd=parent)
-            lock = os.fstat(descriptor)
-            if not stat.S_ISREG(lock.st_mode) or lock.st_uid != os.geteuid():
-                raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory / UNIT_LOCK_FILE}")
-            os.fchmod(descriptor, 0o600)
-        except OSError as exc:
-            raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory / UNIT_LOCK_FILE}") from exc
+        info = os.fstat(descriptor)
+        if info.st_uid != os.geteuid() or _others_can_write(info):
+            raise SystemExit(UNIT_DIR_UNSAFE)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit(UNIT_BUSY) from None
-        final = os.stat(UNIT_LOCK_FILE, dir_fd=parent, follow_symlinks=False)
-        if (final.st_dev, final.st_ino) != (lock.st_dev, lock.st_ino):
-            raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory / UNIT_LOCK_FILE}")
-    except BaseException:
-        if descriptor >= 0:
-            os.close(descriptor)
-        raise
-    finally:
-        os.close(parent)
-    try:
         yield
     finally:
         os.close(descriptor)

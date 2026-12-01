@@ -8677,6 +8677,7 @@ failure shows the driver as unavailable with `driver_unknown`.
 - `The Studio unit path is a symbolic link; dgxm never writes through a link.`
 - `A drop-in changes the Studio unit; remove it, then run dgxm studio up again.`
 - `systemd loads the Studio unit from another file or with drop-ins; remove them, then run dgxm studio up again.`
+- `systemd runs dgxm-studio.service from another file than the one dgxm wrote, with a drop-in of this account or with a pending reload, so dgxm studio down changed nothing; remove or unmask that file and any such drop-in, run systemctl --user daemon-reload, then run it again:` (or `token --rotate` in place of `down`), followed by the properties that differ
 - `[studio] driver_service names a unit that the user manager does not know; install that unit first or remove the key.`
 - `[studio] driver_service listens on another address or port than [studio] driver; make them match.`
 - `Note: Studio cannot read the address from this driver unit's command; check that it serves [studio] driver. Studio's own driver controls and Studio update refuse such a unit.`
@@ -8744,7 +8745,12 @@ preflight takes more than 60 seconds, `up` exits 75 and installs nothing.
   symbolic link, and refuse while a drop-in sits in `dgxm-studio.service.d` or
   `dgxm-.service.d`, or while systemd loads the unit from another file or
   with a drop-in from a directory this account or the administrator writes.
-  A vendor drop-in under `/usr/lib/systemd/user` only prints a note.
+  A vendor drop-in under `/usr/lib/systemd/user` only prints a note. Before
+  they stop or restart anything, `down` and `token --rotate` ask systemd
+  which file it runs the unit from: `down` refuses a unit loaded from another
+  file than the one dgxm wrote, such as one in `~/.config/systemd/user.control`
+  or a mask, and `--rotate` also refuses a drop-in of this account or a
+  pending reload, as `up` does.
 - Driver unit: `[studio] driver_service` must name a unit the user manager
   knows that serves `[studio] driver`. A unit whose command runs a wrapper
   script only prints the note above.

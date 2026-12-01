@@ -434,6 +434,8 @@ def test_unit_directory_check_refuses_an_unsafe_systemd_user_directory(tmp_path,
         assert stat.S_IMODE(path.stat().st_mode) == 0o700
     units.chmod(0o755)
     unit_paths.check_unit_directory(units, create=False)
+    # Group write counts when the group holds another account (a private group is the next test's case).
+    private_group(monkeypatch, units, "another-user")
     for mode in (0o775, 0o757):
         units.chmod(mode)
         with pytest.raises(SystemExit, match="must be a directory you own"):
@@ -695,30 +697,70 @@ def test_leftover_sign_in_files_are_removed_while_the_lock_is_held(tmp_path, mon
 # Locks, the busy check and the lock probe
 
 
-def test_unit_lock_refuses_while_held(home):
-    lock = home.root / "state" / "dgx-monarch" / "studio-unit.lock"
+def test_unit_lock_is_the_unit_directory_whatever_the_state_home(home, monkeypatch):
     with unit_state.unit_lock():
-        assert stat.S_IMODE(lock.stat().st_mode) == 0o600
-        assert stat.S_IMODE(lock.parent.stat().st_mode) == 0o700
+        assert stat.S_IMODE(home.units.stat().st_mode) == 0o700
+        # Another shell with another state home names the same unit file, so it meets the same lock.
+        monkeypatch.setenv("XDG_STATE_HOME", str(home.root / "other-state"))
         with pytest.raises(SystemExit) as refused, unit_state.unit_lock():
             pass
         assert str(refused.value) == unit_state.UNIT_BUSY
     with unit_state.unit_lock():
         pass  # released on exit
-    target = home.root / "target"
-    target.write_text("keep\n")
-    lock.unlink()
-    lock.symlink_to(target)
-    with pytest.raises(SystemExit, match=r"^The Studio unit lock must be"), unit_state.unit_lock():
+    # The lock writes nothing beside the unit, under either state home.
+    assert list(home.units.iterdir()) == []
+    assert not (home.root / "state").exists() and not (home.root / "other-state").exists()
+
+
+def test_unit_lock_refuses_a_unit_directory_another_account_can_change(home, tmp_path):
+    target = tmp_path / "elsewhere"
+    target.mkdir(mode=0o700)
+    home.units.parent.mkdir(parents=True, mode=0o700)
+    home.units.symlink_to(target)
+    with pytest.raises(SystemExit) as refused, unit_state.unit_lock():
         pass
-    assert target.read_text() == "keep\n"
-    lock.unlink()
-    lock.parent.chmod(0o777)
+    assert str(refused.value) == unit_paths.UNIT_DIR_UNSAFE and list(target.iterdir()) == []
+    home.units.unlink()
+    home.units.mkdir(mode=0o700)
+    home.units.chmod(0o777)
     try:
-        with pytest.raises(SystemExit, match=r"^The Studio unit lock must be"), unit_state.unit_lock():
+        with pytest.raises(SystemExit) as refused, unit_state.unit_lock():
             pass
+        assert str(refused.value) == unit_paths.UNIT_DIR_UNSAFE
     finally:
-        lock.parent.chmod(0o700)
+        home.units.chmod(0o700)
+
+
+def private_group(monkeypatch, path, *members):
+    """The group of path, holding only this user unless members names others."""
+    import pwd
+
+    owner = pwd.getpwuid(os.getuid()).pw_name
+    group_id = path.stat().st_gid
+    monkeypatch.setattr(driver_service.pwd, "getpwall", lambda: [SimpleNamespace(pw_name=owner, pw_gid=group_id)])
+    monkeypatch.setattr(driver_service.grp, "getgrgid", lambda gid: SimpleNamespace(gr_mem=[owner, *members]))
+
+
+@pytest.mark.parametrize("others", [(), ("another-user",)])
+def test_unit_checks_take_a_private_group_directory_as_the_rest_of_studio_does(home, monkeypatch, others):
+    # umask 002 makes a directory 0775 for a group of only its owner: no other account can write it.
+    unit_paths.make_private_directories(home.units)
+    home.units.chmod(0o775)
+    private_group(monkeypatch, home.units, *others)
+    text = unit.render_unit(settings(), RUNTIME, source_digest=DIGEST)
+    if others:
+        with pytest.raises(SystemExit) as refused, unit_state.unit_lock():
+            pass
+        assert str(refused.value) == unit_paths.UNIT_DIR_UNSAFE
+        for check in (lambda: unit_paths.check_unit_directory(home.units, create=False), lambda: unit.publish_unit(text)):
+            with pytest.raises(SystemExit) as refused:
+                check()
+            assert str(refused.value) == unit_paths.UNIT_DIR_UNSAFE
+        assert not home.unit.exists()
+        return
+    with unit_state.unit_lock():
+        unit_paths.check_unit_directory(home.units, create=False)
+        assert unit.publish_unit(text) == "wrote" and home.unit.read_text() == text
 
 
 def test_busy_check(tmp_path, monkeypatch):
@@ -1028,7 +1070,7 @@ def test_driver_inspect_ignores_reverse_dependencies(tmp_path, monkeypatch):
     executable.write_bytes(b"fake executable never invoked")
     executable.chmod(0o755)
     service = DriverService(driver_unit.name, origin="http://127.0.0.1:8191")
-    service.owner_root = unit_root
+    service.owner_roots = (unit_root,)
     argv = [str(executable), str(source_root / "main.py"), "--listen", "127.0.0.1", "--port", "8191"]
     fields = dict.fromkeys(_PROPERTIES, "")
     fields.update(Id=driver_unit.name, LoadState="loaded", Transient="no", NeedDaemonReload="no",

@@ -424,19 +424,22 @@ address, the token file path and the sign-in page path, plus any startup
 refusal. The token, the link and the content of `sign-in.html` never reach it.
 `journalctl --user -u dgxm-studio.service -n 20` shows the latest lines.
 
-Lock and busy check. `up`, `down` and `token --rotate` take a per-user lock,
-`~/.local/state/dgx-monarch/studio-unit.lock`, against each other. Before they
-stop or restart the service, they take `operations.lock` in its state
+Lock and busy check. `up`, `down` and `token --rotate` lock the directory that
+holds the unit file, `~/.config/systemd/user`, against each other, so two
+shells with different state homes still take turns; they create that
+directory, mode 0700, when it is missing, and write no lock file in it. Before
+they stop or restart the service, they take `operations.lock` in its state
 directory, which the companion holds for each review it prepares and each
 operation it runs, from the moment it accepts one until it settles. While a
 review or operation holds it they refuse; once they hold it, the companion
 refuses new reviews and operations with `operation_unavailable` until the
-restart or stop has finished. They create that file when it is missing, as
-they create `studio-unit.lock`, and a command that ends for any reason releases
-both. They also read the service's control group and refuse while any process
-other than the companion runs there, such as an update controller, a
-management command or a status report, and print one line per process. Wait for
-it to finish, or stop the service yourself with
+restart or stop has finished. They create that file when it is missing, and a
+command that ends for any reason releases both locks. A group-writable unit
+directory counts as safe only when its group holds no other account, as
+everywhere else in Studio. They also read the service's control group and
+refuse while any process other than the companion runs there, such as an
+update controller, a management command or a status report, and print one
+line per process. Wait for it to finish, or stop the service yourself with
 `systemctl --user stop dgxm-studio.service`. `down` removes the unit file only
 after systemd reports the service stopped; when the stop fails it keeps the
 file and says so.
@@ -557,8 +560,15 @@ you stopped to free memory comes back; `up` and `--rotate` then print
 Studio's driver controls and Studio update accept a driver unit that runs an
 absolute Python and an absolute ComfyUI `main.py` directly, with no
 `ExecStartPre` or other extra commands, no `EnvironmentFile=`,
-`KillMode=mixed`, no dependency on another `.service`, and a name without
-`worker`. This one copies the exports and the arguments of
+`KillMode=mixed`, no dependency on another `.service` in either direction
+(another service's `PartOf=`, `BindsTo=`, `Requires=`, `Requisite=`,
+`Upholds=` or `Conflicts=` naming the driver refuses too; the Studio unit's
+own `Wants=` does not), and a name without `worker`. Its file and its
+drop-ins must sit in `~/.config/systemd/user` (or under an absolute
+`XDG_CONFIG_HOME` that the Studio process itself sees), except a drop-in the
+distribution ships under `/usr/lib/systemd/user` or
+`/usr/local/lib/systemd/user`, which the review records like the unit file.
+This one copies the exports and the arguments of
 `scripts/comfy-driver.sh`. Replace `/home/user` and the interpreter with yours:
 
 ```ini
