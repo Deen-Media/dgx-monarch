@@ -8,7 +8,7 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
@@ -79,11 +79,11 @@
    "type": "Note",
    "pos": [
     80,
-    596
+    80
    ],
    "size": [
-    469,
-    110
+    560,
+    152
    ],
    "flags": {},
    "order": 1,
@@ -102,7 +102,7 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    574,
+    1020,
     80
    ],
    "size": [
@@ -145,7 +145,7 @@
    "id": 4,
    "type": "DGXMonarchModelSamplingSD3",
    "pos": [
-    925,
+    1371,
     80
    ],
    "size": [
@@ -186,7 +186,7 @@
    "id": 5,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    574,
+    1020,
     596
    ],
    "size": [
@@ -229,7 +229,7 @@
    "id": 6,
    "type": "DGXMonarchModelSamplingSD3",
    "pos": [
-    925,
+    1371,
     596
    ],
    "size": [
@@ -270,7 +270,7 @@
    "id": 7,
    "type": "CLIPLoader",
    "pos": [
-    80,
+    680,
     1006
    ],
    "size": [
@@ -305,7 +305,7 @@
    "id": 8,
    "type": "CLIPTextEncode",
    "pos": [
-    574,
+    1020,
     1006
    ],
    "size": [
@@ -344,7 +344,7 @@
    "id": 9,
    "type": "CLIPTextEncode",
    "pos": [
-    574,
+    1020,
     1196
    ],
    "size": [
@@ -383,7 +383,7 @@
    "id": 10,
    "type": "EmptyHunyuanLatentVideo",
    "pos": [
-    925,
+    1371,
     1196
    ],
    "size": [
@@ -418,7 +418,7 @@
    "id": 11,
    "type": "DGXMonarchKSamplerAdvanced",
    "pos": [
-    1265,
+    1711,
     80
    ],
    "size": [
@@ -492,7 +492,7 @@
    "id": 12,
    "type": "DGXMonarchKSamplerAdvanced",
    "pos": [
-    1265,
+    1711,
     596
    ],
    "size": [
@@ -566,7 +566,7 @@
    "id": 13,
    "type": "VAELoader",
    "pos": [
-    1265,
+    1711,
     1196
    ],
    "size": [
@@ -598,7 +598,7 @@
    "id": 14,
    "type": "VAEDecode",
    "pos": [
-    1605,
+    2051,
     596
    ],
    "size": [
@@ -639,7 +639,7 @@
    "id": 15,
    "type": "SaveImage",
    "pos": [
-    1945,
+    2391,
     596
    ],
    "size": [
@@ -675,7 +675,7 @@
    "id": 16,
    "type": "DGXMonarchLoraLoader",
    "pos": [
-    574,
+    1020,
     1386
    ],
    "size": [
@@ -718,7 +718,7 @@
    "id": 17,
    "type": "DGXMonarchLoraLoader",
    "pos": [
-    574,
+    1020,
     1576
    ],
    "size": [

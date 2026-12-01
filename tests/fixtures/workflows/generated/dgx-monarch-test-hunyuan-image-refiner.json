@@ -8,7 +8,7 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
@@ -79,11 +79,11 @@
    "type": "Note",
    "pos": [
     80,
-    596
+    80
    ],
    "size": [
-    553,
-    110
+    560,
+    242
    ],
    "flags": {},
    "order": 1,
@@ -102,7 +102,7 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    658,
+    1020,
     80
    ],
    "size": [
@@ -145,7 +145,7 @@
    "id": 4,
    "type": "DualCLIPLoader",
    "pos": [
-    80,
+    680,
     940
    ],
    "size": [
@@ -180,7 +180,7 @@
    "id": 5,
    "type": "CLIPTextEncode",
    "pos": [
-    658,
+    1020,
     940
    ],
    "size": [
@@ -220,7 +220,7 @@
    "id": 6,
    "type": "ConditioningZeroOut",
    "pos": [
-    1009,
+    1371,
     940
    ],
    "size": [
@@ -257,7 +257,7 @@
    "id": 7,
    "type": "EmptyHunyuanImageLatent",
    "pos": [
-    1009,
+    1371,
     1174
    ],
    "size": [
@@ -291,7 +291,7 @@
    "id": 8,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1349,
+    1711,
     596
    ],
    "size": [
@@ -359,7 +359,7 @@
    "id": 9,
    "type": "VAELoader",
    "pos": [
-    1349,
+    1711,
     1174
    ],
    "size": [
@@ -391,7 +391,7 @@
    "id": 10,
    "type": "VAEDecode",
    "pos": [
-    1689,
+    2051,
     596
    ],
    "size": [
@@ -432,7 +432,7 @@
    "id": 11,
    "type": "SaveImage",
    "pos": [
-    2029,
+    2391,
     596
    ],
    "size": [
@@ -468,7 +468,7 @@
    "id": 12,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    658,
+    1020,
     596
    ],
    "size": [
@@ -511,7 +511,7 @@
    "id": 13,
    "type": "VAELoader",
    "pos": [
-    80,
+    680,
     1174
    ],
    "size": [
@@ -544,7 +544,7 @@
    "id": 14,
    "type": "VAEEncode",
    "pos": [
-    2369,
+    2731,
     596
    ],
    "size": [
@@ -585,7 +585,7 @@
    "id": 15,
    "type": "HunyuanRefinerLatent",
    "pos": [
-    2369,
+    2731,
     940
    ],
    "size": [
@@ -649,7 +649,7 @@
    "id": 16,
    "type": "DGXMonarchKSampler",
    "pos": [
-    2709,
+    3071,
     596
    ],
    "size": [
@@ -717,7 +717,7 @@
    "id": 17,
    "type": "VAEDecode",
    "pos": [
-    3049,
+    3411,
     596
    ],
    "size": [

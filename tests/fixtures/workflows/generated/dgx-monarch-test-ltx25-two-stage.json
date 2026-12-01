@@ -8,7 +8,7 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    596
+    80
    ],
    "size": [
-    511,
-    110
+    560,
+    242
    ],
    "flags": {},
    "order": 1,
@@ -101,7 +101,7 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    616,
+    1020,
     80
    ],
    "size": [
@@ -145,7 +145,7 @@
    "id": 4,
    "type": "CLIPLoader",
    "pos": [
-    80,
+    680,
     928
    ],
    "size": [
@@ -180,7 +180,7 @@
    "id": 5,
    "type": "CLIPTextEncode",
    "pos": [
-    616,
+    1020,
     928
    ],
    "size": [
@@ -218,7 +218,7 @@
    "id": 6,
    "type": "CLIPTextEncode",
    "pos": [
-    616,
+    1020,
     1284
    ],
    "size": [
@@ -256,7 +256,7 @@
    "id": 7,
    "type": "LTXVConditioning",
    "pos": [
-    967,
+    1371,
     928
    ],
    "size": [
@@ -309,7 +309,7 @@
    "id": 8,
    "type": "VAELoader",
    "pos": [
-    80,
+    680,
     1474
    ],
    "size": [
@@ -342,7 +342,7 @@
    "id": 9,
    "type": "VAELoader",
    "pos": [
-    80,
+    680,
     1664
    ],
    "size": [
@@ -375,7 +375,7 @@
    "id": 10,
    "type": "EmptyLTXVLatentVideo",
    "pos": [
-    616,
+    1020,
     1474
    ],
    "size": [
@@ -410,7 +410,7 @@
    "id": 11,
    "type": "LTXVEmptyLatentAudio",
    "pos": [
-    616,
+    1020,
     1664
    ],
    "size": [
@@ -450,7 +450,7 @@
    "id": 12,
    "type": "LTXVConcatAVLatent",
    "pos": [
-    967,
+    1371,
     1474
    ],
    "size": [
@@ -491,7 +491,7 @@
    "id": 13,
    "type": "ManualSigmas",
    "pos": [
-    967,
+    1371,
     1664
    ],
    "size": [
@@ -523,7 +523,7 @@
    "id": 14,
    "type": "KSamplerSelect",
    "pos": [
-    616,
+    1020,
     1854
    ],
    "size": [
@@ -555,7 +555,7 @@
    "id": 15,
    "type": "RandomNoise",
    "pos": [
-    616,
+    1020,
     2044
    ],
    "size": [
@@ -588,7 +588,7 @@
    "id": 16,
    "type": "DGXMonarchCFGGuider",
    "pos": [
-    1307,
+    1711,
     80
    ],
    "size": [
@@ -639,7 +639,7 @@
    "id": 17,
    "type": "DGXMonarchSamplerCustom",
    "pos": [
-    1307,
+    1711,
     596
    ],
    "size": [
@@ -702,7 +702,7 @@
    "id": 18,
    "type": "VAEDecodeTiled",
    "pos": [
-    1647,
+    2051,
     596
    ],
    "size": [
@@ -748,7 +748,7 @@
    "id": 19,
    "type": "LTXVAudioVAEDecode",
    "pos": [
-    1647,
+    2051,
     928
    ],
    "size": [
@@ -789,7 +789,7 @@
    "id": 20,
    "type": "SaveImage",
    "pos": [
-    1987,
+    2391,
     596
    ],
    "size": [
@@ -825,7 +825,7 @@
    "id": 21,
    "type": "SaveAudioAdvanced",
    "pos": [
-    1987,
+    2391,
     928
    ],
    "size": [
@@ -862,7 +862,7 @@
    "id": 22,
    "type": "LatentUpscaleModelLoader",
    "pos": [
-    80,
+    680,
     1854
    ],
    "size": [
@@ -894,7 +894,7 @@
    "id": 23,
    "type": "LTXVSeparateAVLatent",
    "pos": [
-    2327,
+    2731,
     80
    ],
    "size": [
@@ -938,7 +938,7 @@
    "id": 24,
    "type": "LTXVLatentUpsampler",
    "pos": [
-    2327,
+    2731,
     596
    ],
    "size": [
@@ -984,7 +984,7 @@
    "id": 25,
    "type": "LTXVConcatAVLatent",
    "pos": [
-    2327,
+    2731,
     928
    ],
    "size": [
@@ -1025,7 +1025,7 @@
    "id": 26,
    "type": "ManualSigmas",
    "pos": [
-    2327,
+    2731,
     1284
    ],
    "size": [
@@ -1057,7 +1057,7 @@
    "id": 27,
    "type": "KSamplerSelect",
    "pos": [
-    2327,
+    2731,
     1474
    ],
    "size": [
@@ -1089,7 +1089,7 @@
    "id": 28,
    "type": "RandomNoise",
    "pos": [
-    2327,
+    2731,
     1664
    ],
    "size": [
@@ -1122,7 +1122,7 @@
    "id": 29,
    "type": "DGXMonarchCFGGuider",
    "pos": [
-    2667,
+    3071,
     80
    ],
    "size": [
@@ -1173,7 +1173,7 @@
    "id": 30,
    "type": "DGXMonarchSamplerCustom",
    "pos": [
-    2667,
+    3071,
     596
    ],
    "size": [
@@ -1236,7 +1236,7 @@
    "id": 31,
    "type": "LTXVSeparateAVLatent",
    "pos": [
-    3007,
+    3411,
     80
    ],
    "size": [

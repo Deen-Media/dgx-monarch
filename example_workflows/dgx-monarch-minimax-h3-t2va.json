@@ -8,7 +8,7 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    790,
     80
    ],
    "size": [
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    596
+    80
    ],
    "size": [
     670,
-    110
+    272
    ],
    "flags": {},
    "order": 1,
@@ -101,7 +101,7 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    775,
+    1130,
     80
    ],
    "size": [
@@ -144,7 +144,7 @@
    "id": 4,
    "type": "CLIPLoader",
    "pos": [
-    80,
+    790,
     940
    ],
    "size": [
@@ -179,7 +179,7 @@
    "id": 5,
    "type": "VAELoader",
    "pos": [
-    80,
+    790,
     1296
    ],
    "size": [
@@ -212,7 +212,7 @@
    "id": 6,
    "type": "VAELoader",
    "pos": [
-    80,
+    790,
     1486
    ],
    "size": [
@@ -244,7 +244,7 @@
    "id": 7,
    "type": "MiniMaxH3ImageToVideo",
    "pos": [
-    775,
+    1130,
     940
    ],
    "size": [
@@ -306,7 +306,7 @@
    "id": 8,
    "type": "CLIPTextEncode",
    "pos": [
-    1126,
+    1481,
     940
    ],
    "size": [
@@ -344,7 +344,7 @@
    "id": 9,
    "type": "EmptyMiniMaxH3LatentAV",
    "pos": [
-    1126,
+    1481,
     1296
    ],
    "size": [
@@ -378,7 +378,7 @@
    "id": 10,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1466,
+    1821,
     596
    ],
    "size": [
@@ -447,7 +447,7 @@
    "id": 11,
    "type": "VAEDecode",
    "pos": [
-    1806,
+    2161,
     596
    ],
    "size": [
@@ -488,7 +488,7 @@
    "id": 12,
    "type": "VAEDecodeAudio",
    "pos": [
-    1806,
+    2161,
     940
    ],
    "size": [
@@ -529,7 +529,7 @@
    "id": 13,
    "type": "SaveImage",
    "pos": [
-    2146,
+    2501,
     596
    ],
    "size": [
@@ -565,7 +565,7 @@
    "id": 14,
    "type": "SaveAudioAdvanced",
    "pos": [
-    2146,
+    2501,
     940
    ],
    "size": [

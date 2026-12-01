@@ -8,7 +8,7 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    942,
     80
    ],
    "size": [
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    596
+    80
    ],
    "size": [
     822,
-    110
+    287
    ],
    "flags": {},
    "order": 1,
@@ -101,7 +101,7 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    927,
+    1282,
     80
    ],
    "size": [
@@ -144,7 +144,7 @@
    "id": 4,
    "type": "CLIPLoader",
    "pos": [
-    80,
+    942,
     940
    ],
    "size": [
@@ -179,7 +179,7 @@
    "id": 5,
    "type": "VAELoader",
    "pos": [
-    80,
+    942,
     1296
    ],
    "size": [
@@ -213,7 +213,7 @@
    "id": 6,
    "type": "VAELoader",
    "pos": [
-    80,
+    942,
     1486
    ],
    "size": [
@@ -245,7 +245,7 @@
    "id": 7,
    "type": "LoadImage",
    "pos": [
-    80,
+    942,
     1742
    ],
    "size": [
@@ -284,7 +284,7 @@
    "id": 8,
    "type": "MiniMaxH3ImageToVideo",
    "pos": [
-    927,
+    1282,
     940
    ],
    "size": [
@@ -346,7 +346,7 @@
    "id": 9,
    "type": "EmptyMiniMaxH3LatentAV",
    "pos": [
-    1278,
+    1633,
     1296
    ],
    "size": [
@@ -381,7 +381,7 @@
    "id": 10,
    "type": "MiniMaxH3AddGuide",
    "pos": [
-    1278,
+    1633,
     1486
    ],
    "size": [
@@ -444,7 +444,7 @@
    "id": 11,
    "type": "CLIPTextEncode",
    "pos": [
-    1278,
+    1633,
     940
    ],
    "size": [
@@ -482,7 +482,7 @@
    "id": 12,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1618,
+    1973,
     596
    ],
    "size": [
@@ -551,7 +551,7 @@
    "id": 13,
    "type": "VAEDecode",
    "pos": [
-    1958,
+    2313,
     596
    ],
    "size": [
@@ -592,7 +592,7 @@
    "id": 14,
    "type": "VAEDecodeAudio",
    "pos": [
-    1958,
+    2313,
     940
    ],
    "size": [
@@ -633,7 +633,7 @@
    "id": 15,
    "type": "SaveImage",
    "pos": [
-    2298,
+    2653,
     596
    ],
    "size": [
@@ -669,7 +669,7 @@
    "id": 16,
    "type": "SaveAudioAdvanced",
    "pos": [
-    2298,
+    2653,
     940
    ],
    "size": [

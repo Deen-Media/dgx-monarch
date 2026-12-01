@@ -8,7 +8,7 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    596
+    80
    ],
    "size": [
-    315,
-    110
+    560,
+    152
    ],
    "flags": {},
    "order": 1,
@@ -101,7 +101,7 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    1020,
     80
    ],
    "size": [
@@ -144,7 +144,7 @@
    "id": 4,
    "type": "DGXMonarchModelSamplingMiniMaxH3",
    "pos": [
-    771,
+    1371,
     80
    ],
    "size": [
@@ -187,7 +187,7 @@
    "id": 5,
    "type": "CLIPLoader",
    "pos": [
-    80,
+    680,
     928
    ],
    "size": [
@@ -221,7 +221,7 @@
    "id": 6,
    "type": "CLIPLoader",
    "pos": [
-    80,
+    680,
     1118
    ],
    "size": [
@@ -255,7 +255,7 @@
    "id": 7,
    "type": "VAELoader",
    "pos": [
-    80,
+    680,
     1440
    ],
    "size": [
@@ -288,7 +288,7 @@
    "id": 8,
    "type": "PrimitiveStringMultiline",
    "pos": [
-    420,
+    1020,
     928
    ],
    "size": [
@@ -321,7 +321,7 @@
    "id": 9,
    "type": "TextGenerateV2",
    "pos": [
-    420,
+    1020,
     1118
    ],
    "size": [
@@ -383,7 +383,7 @@
    "id": 10,
    "type": "ComfySwitchNode",
    "pos": [
-    771,
+    1371,
     928
    ],
    "size": [
@@ -427,7 +427,7 @@
    "id": 11,
    "type": "PreviewAny",
    "pos": [
-    771,
+    1371,
     1118
    ],
    "size": [
@@ -461,7 +461,7 @@
    "id": 12,
    "type": "PH3ImageConditioning",
    "pos": [
-    771,
+    1371,
     1440
    ],
    "size": [
@@ -522,7 +522,7 @@
    "id": 13,
    "type": "DGXMonarchBasicGuider",
    "pos": [
-    1139,
+    1739,
     80
    ],
    "size": [
@@ -564,7 +564,7 @@
    "id": 14,
    "type": "KSamplerSelect",
    "pos": [
-    1139,
+    1739,
     928
    ],
    "size": [
@@ -596,7 +596,7 @@
    "id": 15,
    "type": "RandomNoise",
    "pos": [
-    1139,
+    1739,
     1118
    ],
    "size": [
@@ -629,7 +629,7 @@
    "id": 16,
    "type": "ManualSigmas",
    "pos": [
-    1139,
+    1739,
     1440
    ],
    "size": [
@@ -661,7 +661,7 @@
    "id": 17,
    "type": "DGXMonarchSamplerCustom",
    "pos": [
-    1479,
+    2079,
     596
    ],
    "size": [
@@ -724,7 +724,7 @@
    "id": 18,
    "type": "VAEDecode",
    "pos": [
-    1819,
+    2419,
     596
    ],
    "size": [
@@ -765,7 +765,7 @@
    "id": 19,
    "type": "SaveImage",
    "pos": [
-    2159,
+    2759,
     596
    ],
    "size": [

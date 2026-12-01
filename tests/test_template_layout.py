@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import sys
+import textwrap
 from itertools import combinations
 from pathlib import Path
 
@@ -111,6 +112,30 @@ def test_no_node_is_saved_smaller_than_the_frontend_draws_it(path):
             small.append(f"{node['id']} {node['type']}: saved {node['size']}, "
                          f"drawn at least [{width:.0f}, {height:.0f}]")
     assert not small, f"{path.name}: " + "; ".join(small)
+
+
+def _note_needs(node: dict) -> float:
+    """The height a Note's box needs to show all its text with no scroll bar.
+
+    The frontend's default text box: monospace at 10 px, about 6.02 px a
+    character, 15 px a line (line height 1.5); 40 px of the node's width and
+    24 px of its height go to margins, padding and a scroll bar; one slot row
+    above, and the widget's 4 + 8 + 6 below.
+    """
+    per_line = int((node["size"][0] - 40) / (10 * 0.602))
+    text = node["widgets_values"][0]
+    lines = sum(max(1, len(textwrap.wrap(part, per_line))) for part in text.split("\n"))
+    return 20 + lines * 15 + 24 + 4 + 8 + 6
+
+
+@pytest.mark.parametrize("path", EVERY_TEMPLATE, ids=lambda path: path.stem)
+def test_every_note_shows_its_whole_text(path):
+    # The note explains the graph; a reader should not have to scroll a small
+    # box to read it. A note longer than the generator's cap fails here by name.
+    short = [f"{node['id']}: saved {node['size'][1]}, needs {_note_needs(node):.0f}"
+             for node in _graph(path)["nodes"]
+             if node["type"] == "Note" and node["size"][1] < _note_needs(node)]
+    assert not short, f"{path.name}: " + "; ".join(short)
 
 
 @pytest.mark.parametrize("path", EVERY_TEMPLATE, ids=lambda path: path.stem)

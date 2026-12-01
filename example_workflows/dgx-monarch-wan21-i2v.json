@@ -8,7 +8,7 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    596
+    80
    ],
    "size": [
-    343,
-    110
+    560,
+    572
    ],
    "flags": {},
    "order": 1,
@@ -101,7 +101,7 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    448,
+    1020,
     80
    ],
    "size": [
@@ -144,7 +144,7 @@
    "id": 4,
    "type": "DGXMonarchModelSamplingSD3",
    "pos": [
-    799,
+    1371,
     80
    ],
    "size": [
@@ -185,7 +185,7 @@
    "id": 5,
    "type": "CLIPLoader",
    "pos": [
-    80,
+    680,
     940
    ],
    "size": [
@@ -220,7 +220,7 @@
    "id": 6,
    "type": "CLIPTextEncode",
    "pos": [
-    448,
+    1020,
     940
    ],
    "size": [
@@ -258,7 +258,7 @@
    "id": 7,
    "type": "CLIPTextEncode",
    "pos": [
-    448,
+    1020,
     1130
    ],
    "size": [
@@ -296,7 +296,7 @@
    "id": 8,
    "type": "VAELoader",
    "pos": [
-    80,
+    680,
     1474
    ],
    "size": [
@@ -329,7 +329,7 @@
    "id": 9,
    "type": "CLIPVisionLoader",
    "pos": [
-    80,
+    680,
     1664
    ],
    "size": [
@@ -361,7 +361,7 @@
    "id": 10,
    "type": "LoadImage",
    "pos": [
-    80,
+    680,
     1854
    ],
    "size": [
@@ -401,7 +401,7 @@
    "id": 11,
    "type": "CLIPVisionEncode",
    "pos": [
-    448,
+    1020,
     1664
    ],
    "size": [
@@ -444,7 +444,7 @@
    "id": 12,
    "type": "WanImageToVideo",
    "pos": [
-    799,
+    1371,
     1130
    ],
    "size": [
@@ -521,7 +521,7 @@
    "id": 13,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1139,
+    1711,
     596
    ],
    "size": [
@@ -589,7 +589,7 @@
    "id": 14,
    "type": "VAEDecode",
    "pos": [
-    1479,
+    2051,
     596
    ],
    "size": [
@@ -630,7 +630,7 @@
    "id": 15,
    "type": "SaveImage",
    "pos": [
-    1819,
+    2391,
     596
    ],
    "size": [

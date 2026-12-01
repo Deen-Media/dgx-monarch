@@ -8,7 +8,7 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    596
+    80
    ],
    "size": [
-    334,
-    110
+    560,
+    437
    ],
    "flags": {},
    "order": 1,
@@ -101,7 +101,7 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    439,
+    1020,
     80
    ],
    "size": [
@@ -144,7 +144,7 @@
    "id": 4,
    "type": "DualCLIPLoader",
    "pos": [
-    80,
+    680,
     928
    ],
    "size": [
@@ -180,7 +180,7 @@
    "id": 5,
    "type": "CLIPTextEncode",
    "pos": [
-    439,
+    1020,
     928
    ],
    "size": [
@@ -218,7 +218,7 @@
    "id": 6,
    "type": "CLIPTextEncode",
    "pos": [
-    439,
+    1020,
     1118
    ],
    "size": [
@@ -256,7 +256,7 @@
    "id": 7,
    "type": "LTXVConditioning",
    "pos": [
-    790,
+    1371,
     928
    ],
    "size": [
@@ -307,7 +307,7 @@
    "id": 8,
    "type": "EmptyLTXVLatentVideo",
    "pos": [
-    790,
+    1371,
     1118
    ],
    "size": [
@@ -342,7 +342,7 @@
    "id": 9,
    "type": "ManualSigmas",
    "pos": [
-    790,
+    1371,
     1308
    ],
    "size": [
@@ -374,7 +374,7 @@
    "id": 10,
    "type": "KSamplerSelect",
    "pos": [
-    439,
+    1020,
     1308
    ],
    "size": [
@@ -406,7 +406,7 @@
    "id": 11,
    "type": "RandomNoise",
    "pos": [
-    439,
+    1020,
     1498
    ],
    "size": [
@@ -439,7 +439,7 @@
    "id": 12,
    "type": "DGXMonarchCFGGuider",
    "pos": [
-    1130,
+    1711,
     80
    ],
    "size": [
@@ -490,7 +490,7 @@
    "id": 13,
    "type": "DGXMonarchSamplerCustom",
    "pos": [
-    1130,
+    1711,
     596
    ],
    "size": [
@@ -553,7 +553,7 @@
    "id": 14,
    "type": "VAELoader",
    "pos": [
-    1130,
+    1711,
     1118
    ],
    "size": [
@@ -585,7 +585,7 @@
    "id": 15,
    "type": "VAEDecode",
    "pos": [
-    1470,
+    2051,
     596
    ],
    "size": [
@@ -626,7 +626,7 @@
    "id": 16,
    "type": "SaveImage",
    "pos": [
-    1810,
+    2391,
     596
    ],
    "size": [

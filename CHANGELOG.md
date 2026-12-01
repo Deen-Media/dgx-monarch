@@ -888,7 +888,9 @@ sections after them list every change.
   their neighbours. Each node is now saved at no less than the size the
   frontend draws it, with room for the picture a loader shows on opening and
   a save node shows after a render, and each row and column of the graph
-  starts past the largest node before it.
+  starts past the largest node before it. The note now stands at the left of
+  the graph, sized to show its whole text at the frontend's default text size
+  with no scroll bar.
 - The stand-in masks the pack places for the Wan SCAIL-2 template now follow
   the Replacement Mode the template runs: the driving mask draws the figure
   on white and the reference mask on black, each in blue, the first color

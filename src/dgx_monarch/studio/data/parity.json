@@ -18044,7 +18044,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "d7724c03084a17dc1a3f0081b5c81355a1827b2b648b4b229ab224df2171faab",
+      "digest": "005e635c95059bf5b47b0a3ed17722e14bc4fc5867212daf44d3687786b729fa",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-anima-t2i",
       "interfaces": {
@@ -18085,7 +18085,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "3fe8f8967e539e585a23119a451f77f897985873674ca2fa0ffa294dea333462",
+      "digest": "d8584d780b2b78ca1b309bf32afdab14190d437bdf0960b7096b9410e29250e9",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-boogu-t2i",
       "interfaces": {
@@ -18126,7 +18126,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "352ab8b9ff6d831141542144edb24e376f9aa26c193f2e3de34d8a309fec1519",
+      "digest": "3e962025fb6e079524cbe63144ac05b9aaacef7efb3d03677600dfb891fc4b2e",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-chroma-t2i",
       "interfaces": {
@@ -18167,7 +18167,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "e153c68348e3b268389a673a7ebf2597ad8a86c879e1ef572ac172c7a53d09b9",
+      "digest": "f7aecec43f466d10564a66a44c7d1977ffc9587755d0ae67239eeebf6fa346ab",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-cogvideox-i2v",
       "interfaces": {
@@ -18208,7 +18208,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "cc52b0c236e514ed524890b70d13c32e79dd75c47d56d30943ab22ebd4cb0f96",
+      "digest": "ac56b11fe88715e4058eab3e0c4ed32df6d372358854954b8295cc22458d4d40",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-cogvideox-t2v",
       "interfaces": {
@@ -18249,7 +18249,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "633f2d2487f53723f6e1959bba40f56984535fa1fa40b62ccd250c47ce429fc8",
+      "digest": "d4d300c3bda99e90e331f3b3a4716afef3c009ce56997866f7aa68689f81fd22",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-dual-spark-split",
       "interfaces": {
@@ -18290,7 +18290,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "fd1c698689a29f29c66d342a37002a81a6be5d3848ef2bcb52c10fb82f92c0a7",
+      "digest": "6fe840770c9e5a788a505a6ccf89de407c2ad39475c6f6c800058b79057f0682",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-ernie-t2i",
       "interfaces": {
@@ -18331,7 +18331,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "6d9f367776858da0d195e9fdd666167e63aa01870cb4506c01ddabb40039ccf5",
+      "digest": "87e2ceab44072ffda9a4c375523e37873c5369c23cd4a145a9264c986130b68d",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-fleet",
       "interfaces": {
@@ -18372,7 +18372,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "3264a93a8c4dbbd1c0042043e6a6d44743cc7d0c6de0739ff3790807cc6c5d03",
+      "digest": "d8935e5cbf09232a3a54dd34f714334af0af3e6b09b813216ad05affb28de719",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-flux1-t2i",
       "interfaces": {
@@ -18413,7 +18413,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "050f06a2b2b4a84c1e16ba364815708df10e6242ecf3f72f7f564ed726d6fe96",
+      "digest": "c86cb87f7732e00b78f647ee20175da8ba76f76685d25179201eef164643287a",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-flux2-t2i",
       "interfaces": {
@@ -18454,7 +18454,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "4064bd226818b2629d86521d3f4fa2dec20a3822fe205e4979fc4e0bf57c5a45",
+      "digest": "9bcea914cd233f82a4b41a34f83788958a657a1fc8acf24ce91c1ad9f82359da",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-flux3-klein-base-edit",
       "interfaces": {
@@ -18495,7 +18495,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "65df28d0f4edf535a9bd582e8903068cfead65488f864edf121604fdf4f75fd8",
+      "digest": "e116f99d9b9a8632ad9d5b236d2015454dd0e4c9dcb264857bd81cdab606aa07",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-flux3-klein-base-t2i",
       "interfaces": {
@@ -18536,7 +18536,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "601fdb82112fce2fab6ff151d88d2c817180484e242d818defb92ee7dddca11c",
+      "digest": "d7fc1b4e6329275acce49dbee88643c289a28ecf7746c2f9b9352b58fd0cd5b2",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-flux3-klein-edit",
       "interfaces": {
@@ -18577,7 +18577,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "fae9f981ab81ef87c21127684fcaa28d795afb7e768f5fdaca1da74fc02d607f",
+      "digest": "9eb147792cb5a2593d2edbde8884e1e2b038164c98464c61bcd9789127f0e2bf",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-flux3-klein-t2i",
       "interfaces": {
@@ -18618,7 +18618,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "22ce33bcc78ba016c52ebd0b7b5e76746b9ea6c92986d43f5ac17ee76f50759f",
+      "digest": "c408297a68c32989bac4dcca9b2cfde4e44ed39c98af4ce0e11366cf74f31f8f",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-hunyuan-image",
       "interfaces": {
@@ -18659,7 +18659,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "01b8e68517119d725af7b9eae0ad1a1d822eedf50144cbe52980e085de564013",
+      "digest": "f2e74bcf862b49610a589bd63aa79fe5b76821b93e87d6dfb7ff564f92c1802e",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-hunyuan-video",
       "interfaces": {
@@ -18700,7 +18700,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "f4466da53e5282440e6e26914d49abc5a8bfe7f536c6218e18f6535d24de1f83",
+      "digest": "9572aa4343e398a1aa2e05b2920c751934894db453a3f6ca753b2d9320368943",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-identity-gate",
       "interfaces": {
@@ -18741,7 +18741,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "db95b101da5523d3f4ebf8eba434424ab00041acc062ddbd97742fd07d2f56c6",
+      "digest": "b67511970cd63f0c14e94111e5004d85a0e6bc0afe334176608aa3afd9422419",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-ideogram4-t2i",
       "interfaces": {
@@ -18782,7 +18782,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "1287a0a20561c907a70d1de145596adae16b74b3717b6184fd63e65868ef1d0c",
+      "digest": "8fe8664d26d45ba7aff917a24577321aae72858938f74ec8e82c1c0d3cb5e278",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-kandinsky5-image",
       "interfaces": {
@@ -18823,7 +18823,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "e0875d53783d2e1a5e06a28b280293ef7b6ca15f48a17e7c3521a3402623f85e",
+      "digest": "1088b80ccf4547231f9e220397c4d3c753d98b8644a796a5b86e30c27d3f312d",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-kandinsky5-video-lite",
       "interfaces": {
@@ -18864,7 +18864,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "3f5a02addd5d014b7d300a817d39ba188c72d83c6975349b3838ef2b2afd19a4",
+      "digest": "b60d32cb345a524d09225f9cf2ca3b952f4b827ee793e34042ba77042d89469f",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-kandinsky5-video-pro",
       "interfaces": {
@@ -18905,7 +18905,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "dab38e64c959b7c989bb68f73ce0a7f7f217795c3d7cb2c905bf891aed608293",
+      "digest": "c1810069dc7e7f940a374e4b67bbc342fe1fa727eb3f1f81bdf2a5b9ec80debd",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-krea2-t2i",
       "interfaces": {
@@ -18946,7 +18946,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "6019dc4985ddb50bc655750ba7d435f039717e39c7c14d80dcf87841e34a7533",
+      "digest": "cafa2ecd74774c7f3616df1debb547cdb7c61872651ff3a9880f0e1daf7281c3",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-kroma-t2i",
       "interfaces": {
@@ -18987,7 +18987,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "22a2b9208d9178119142d047e4ee39cceac52730d77245bb872456a77ef0b9d8",
+      "digest": "1c51fffb1522d65cbae92b243d7d18bb8505d3bde923c09eba36f9967f3d0236",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-kroma-t2i-int8",
       "interfaces": {
@@ -19028,7 +19028,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "51a878546b6e1b31e34bfd4ab67753f7315cf36cbad3d71c19cde8ad9e6144c1",
+      "digest": "f418fc96d858be55fa79c77c67bfdd1c718eeb6bf58a6bdbd9baa2e42fab635d",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-kroma-t2i-upscale",
       "interfaces": {
@@ -19069,7 +19069,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "73b6b15b066284a8a1596eedf10d3c95af83256900e36860e4fb434a7e80574f",
+      "digest": "abcb36a13be268896e31e41c79f891eb84ce0d552a4b07d325beef358448d391",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-kromoss-t2i",
       "interfaces": {
@@ -19110,7 +19110,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "e749a5863bd3b31879218bfc30e76a5ce64b6b06ab74141d1c8b0b434c43404e",
+      "digest": "5a204e007c91fe0816d100f2b649656aa1ea02e223b9764d0792824892a3252a",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-kromoss-t2i-turbo",
       "interfaces": {
@@ -19151,7 +19151,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "6065d271d38fb9607fd72bec83475bbd9fdbaa661fa9e7307cfcb8cd26599495",
+      "digest": "4895d499b58c1ad43948317456c553ee57c9bba6895004cb41161d2747095406",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-lens-t2i",
       "interfaces": {
@@ -19192,7 +19192,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "ccfdd2def8fe46ed5576b0b5c8582ea2425db17c45c9b789076468fa499de5e3",
+      "digest": "47f723b2e77d93255fc3520f299454adf39eb17d868aca4454ea510c372a38f7",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-longcat-t2i",
       "interfaces": {
@@ -19233,7 +19233,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "7890f09675a1f687e1c7f3b908e3e420d7a9efdad55f52ff61f743ad22c155c9",
+      "digest": "ca6d326957f269e627bb6d9ae7d4b53ddbff5138d973b08fb3b8c76c7fc48628",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-lora-low-rss",
       "interfaces": {
@@ -19274,7 +19274,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "5be2dfdc923fb0272fc7d0549c521fea7dd5cd6e6b69ffc2ba73fb229df97f84",
+      "digest": "49b02b946524c9f9407b9cac5c2dab519c491aa15b4a7b8b7eb8f99ac7c58654",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-ltx-i2v-av",
       "interfaces": {
@@ -19315,7 +19315,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "352eac9a782016cd21630a21d2c3113ffa8064f33ff0a59f212723884c0825db",
+      "digest": "3f99255c2bfa20e92d12383f0e7aeb693ae50052d17ed079204c30afe74b7066",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-ltx-t2v",
       "interfaces": {
@@ -19356,7 +19356,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "a7f4006241cb7fa5e9d83d9eedabca7a0a67d2bb6c4aba3d6752e312f18f476d",
+      "digest": "24862914f66a9c662d0941a6e80e7fbea506d1807704f64bb719f8d4f113dee3",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-ltx25-flf2v",
       "interfaces": {
@@ -19397,7 +19397,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "93480dde51c23eb8099826899ddfc7e0320b17102d3acac23e125746719cdc78",
+      "digest": "207c7673b987e2d6c451e6c198dbe5b8dbd7d09f5f5bdd9211a4dae7b9558119",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-ltx25-i2v",
       "interfaces": {
@@ -19438,7 +19438,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "41115924f2cf08260a3f63c6946298fdce3796bf642f645bbd384a1d61a9613f",
+      "digest": "6159017d85065fe178331b08b0ec9761ab8b85fedb34bc82f8569ccaba779a64",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-ltx25-i2v-guide",
       "interfaces": {
@@ -19479,7 +19479,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "0996f287e62b3cffcfcbe34645be88313cddca56d7842bb1763d1142b339bffa",
+      "digest": "6995cb57ebd6d12541828e3ae8efce4e601ba287c12988f763e79abdf3815759",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-ltx25-t2v",
       "interfaces": {
@@ -19520,7 +19520,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "e89a9b7fd90b7d613d5fc4885825098217be492d853ca71dda80d58ef421b90a",
+      "digest": "ee597425b18aff6e2730a07065f5b09e810ab500851931d1b364debc02cef7d9",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-mage-flow-edit",
       "interfaces": {
@@ -19561,7 +19561,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "75b931889ad8e735ddce033096fbab94262881df96ada632eb3c32f753f61f86",
+      "digest": "a7866fccce5a0c1a4cbb1d104818f3478deca736f56b78073bc0d36e441f5f6c",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-mage-flow-edit-turbo",
       "interfaces": {
@@ -19602,7 +19602,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "81c77505d49170201073199472e1884e4d6d2b103efc66f9ebf371f35988793e",
+      "digest": "138ad4bdb9dcd88e3c20865d8018b3f24ac35d114b01f153d741241df6eaaa68",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-mage-flow-t2i",
       "interfaces": {
@@ -19643,7 +19643,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "799e6b7395007216ffa3ec281da9177b03e5e737e69883efbc5ede6d68e1841a",
+      "digest": "110ce1a1d345cc4380d7ad99067ac25eac2dbd85951e4f50c8706e7be394c5e0",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-mage-flow-t2i-turbo",
       "interfaces": {
@@ -19684,7 +19684,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "2c84d1b392e29c5731fdc9b5bf8ca1093674deeeac6389e110735f4d46ee6ce5",
+      "digest": "cd8128924b5993559c66557bb78ecaf696323a7a2dafc4dacfe35d3b6b5a1501",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-minimax-h3-guide",
       "interfaces": {
@@ -19725,7 +19725,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "4169b53bf26c7a578bc48cb3f8488de0523df43345c0a496ad1c0f515527f1c9",
+      "digest": "46e0f2e52d3e22384247d1fb1d54c42d1c28ef99b24bc4667d16a0cb3125c23a",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-minimax-h3-image-edit",
       "interfaces": {
@@ -19766,7 +19766,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "7f28b9ca03dead15a148b9a7785873e133bd4f1efcee301c1275c3a01fc66d17",
+      "digest": "8053f150dd148eed125d7160016d676eadd6ab3d59b3101f2c1f922dac18037c",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-minimax-h3-image-t2i",
       "interfaces": {
@@ -19807,7 +19807,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "5f45caacb9c1bd7f2847b36272b30238f561d0ff1dc5477fa58806859288b476",
+      "digest": "f17dcafa1c8d622c64e0cc90ce54e9bbf0aee6592265e9f304410f6d4ebc8821",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-minimax-h3-mp4",
       "interfaces": {
@@ -19848,7 +19848,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "8cb08af0ca1895c48663a2d0a36e28bc447329c9d01d44f6d04e547369993046",
+      "digest": "403ff6d5269aee12c90caf95f97fe1f3d5821932d2963fae14d0b994fb9a8cab",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-minimax-h3-t2va",
       "interfaces": {
@@ -19889,7 +19889,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "fdaf644b9bf07e0b8469e331d7377e2f7962fc654f580aa461da15092563089a",
+      "digest": "ca09204458c9eb1aacd00e8ce807d69a851f5495b3b7bfe49adebbd3aaa03a6e",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-moss-image-base-t2i",
       "interfaces": {
@@ -19930,7 +19930,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "850658d66683edcfe01be813d6ae8f63286bfceed6d3625ef16ce9edb5a707ee",
+      "digest": "ae27d330738b6f8d23d832daab66257247fb37f9e5bbfc5dc7231c1efe9bb571",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-moss-image-layout-t2i",
       "interfaces": {
@@ -19971,7 +19971,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "f989fadfea06de0a91eb9ebeda3eff1c685af4a56c72e7636be4f41895a21226",
+      "digest": "ad1a8b75dde798992ad3458ee2e48698d6a72f95870ce6970d2301e8de06f197",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-moss-image-t2i",
       "interfaces": {
@@ -20012,7 +20012,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "942f8b2cc38a13d65c8d2fda2f6c58c4f61849caa7cf7e5eed0faf08908028a2",
+      "digest": "d8d980a027d8cf9daea4e60ab85b9db5382863241187bfc7a99a1c9232ea548b",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-omnigen2-t2i",
       "interfaces": {
@@ -20053,7 +20053,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "d4c8065acf8b04831951eeac514bb2d25058aa08c0ca24d28d7420d3ba840a94",
+      "digest": "85fe93a3f5b80e36fe617cdc7dd2737d483605ca748c41a3c67643688348d648",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-p-h3-image",
       "interfaces": {
@@ -20094,7 +20094,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "ad73cf61addb5be44e62b123dc2e2def7f5d465743e1ad7f02eaffcd0fbb0b62",
+      "digest": "71253f73674b9a48e019441ab10ff75ffeb190060ae62fd2d27d62ea79f6f15f",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-pid-4k",
       "interfaces": {
@@ -20135,7 +20135,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "1dac95cfed1d84230b21d37149437a7a3bc99e07fef25097fa1f61f16b47bb7a",
+      "digest": "f6e7803f2b251877d49399b860a6a56256fc97a7f6e96730981433d333245445",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-pixeldit-t2i",
       "interfaces": {
@@ -20176,7 +20176,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "21f93bf9f5d68e800246266293c30045ce4ad27a19e1e91ed669f6311fc027ac",
+      "digest": "66580a5c8380f6cbc56e04b6df651504841509ce69570aa425467ec9c291deee",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-quickstart",
       "interfaces": {
@@ -20217,7 +20217,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "d0f4cb459d3408197be29bccb144666828dcc3d82f24309961ae7019fd07e91a",
+      "digest": "5d46ce8148878bb945fdb64f8d4b79829c2111d6f1cea5cc60890192a40d322a",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-qwen-image-t2i",
       "interfaces": {
@@ -20258,7 +20258,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "b8ac552d870b0447df2f4df6b2abbc39cc1ebbceb67501eaacf1f2891ad7630b",
+      "digest": "71130c70ceef9c5899c1fadde997f9b22608ab6ade18233c78c16fc1d55c2e28",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-qwen-image21-edit-mask-rgba",
       "interfaces": {
@@ -20299,7 +20299,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "74fbad4e2ed5b00ec0c6236102912496a111a5c0e11d5388779b63309467f231",
+      "digest": "888347b55801559bf3552dd2284a9434972331648c5d0857364b675f2142e814",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-qwen-image21-edit-rgba",
       "interfaces": {
@@ -20340,7 +20340,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "e4ec67d2b1f6dc787879e1078c50593fe8c7487127afc39d16a767bd849008e6",
+      "digest": "e4037526041d54f4020b1e943752b43ceb2e0bf213485d3842dab76afa1debce",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-qwen-image21-t2i",
       "interfaces": {
@@ -20381,7 +20381,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "b6579375027b4209426af98cc92c2680512dee65964447b3330776f5c1115e2b",
+      "digest": "d145e878836738d87bef344641bbafde3024447d78924b28aab62e728e08353f",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-radiance-t2i",
       "interfaces": {
@@ -20422,7 +20422,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "8b8c8f66be5202958052225d25f9a5fb76063e31a692f0c723ae012d705ef205",
+      "digest": "90f0ea6a77380b65df8ad83c7971608367ad80d9334ea969bc603ca40928d552",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-wan-animate2",
       "interfaces": {
@@ -20463,7 +20463,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "6712c2fb0d774dc15cbbde00703e1eb1832e389bea177ae0b723d88e1668ab54",
+      "digest": "9f6cc311e64eccd5cb4698a440cafae801b3ff8298ef2d885a266e3919453816",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-wan-animate2-base-quality",
       "interfaces": {
@@ -20504,7 +20504,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "86fad83dd9b0c3b7b217d3e073de9b653bb675aa19892cbd5caf199aac069c56",
+      "digest": "f0acc3b24717f8ceeffa6d056cebf34d0f9bb01ffe2efb0b7054b993e85a0051",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-wan-animate2-bfloat16-warm",
       "interfaces": {
@@ -20545,7 +20545,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "c615bd43775fcc0e156e600a71040950dd75ae9243a985c14c554a54a123fe29",
+      "digest": "93701951248fa1b40735a5fea139251a89519f12983c9d7ab7eb81f209f31baa",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-wan-animate2-distilled",
       "interfaces": {
@@ -20586,7 +20586,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "9bbbe8aaee04e6684a8c027fbcfdb272fdb7d105a48d98b5c25a33b846bc079d",
+      "digest": "1f19979218c124f549d8fa4ab4772a84bcb8c1571d54ac010759fdcc03c1081b",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-wan-animate2-memory-saver",
       "interfaces": {
@@ -20627,7 +20627,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "652c2c33114e80880f40488a2d49420b1cff2d8430d615939c616e4613b1b547",
+      "digest": "b8c8dcb774141cf571ee075caaeb6ee0ea85901a431356a61d0c2361106a6593",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-wan-bernini",
       "interfaces": {
@@ -20668,7 +20668,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "f65f88a0d35994620f7152a7cb098e7488b80402ac3a3366dab29242acbf6cd5",
+      "digest": "3daa53853518f1b5d39c9cac6be5bf6983675b188c13a7894f605d0c828ce9d3",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-wan-flowrvs",
       "interfaces": {
@@ -20709,7 +20709,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "d4e5eaac4a635c7f64fdfa29a3de270494d4126757d590e1f9e9ef5b0cc36769",
+      "digest": "b806bf548496137c543dc6e8fa55604da622a53286b35af7bcd745b3f4249e96",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-wan-scail",
       "interfaces": {
@@ -20750,7 +20750,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "e45cda6f2ce4c013708f0ecb9c13f9f36378d98f2308d9964440ebd0ad374175",
+      "digest": "7ecd7db644020a74e2efeeb62a0abb6007fd4506765be67d2cf515388323bad3",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-wan-scail2",
       "interfaces": {
@@ -20791,7 +20791,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "48252c0fd44f67484ab176f198256808fd89414fa5dfc9fd2295fe232a1559a7",
+      "digest": "825bc9264898e2c7ed305c63aed908cae48e907eb27b4bd3416b1af981e03add",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-wan-t2v",
       "interfaces": {
@@ -20832,7 +20832,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "19d89149c4a434c936597fa94621303968dbdf01b1c0651d62b14f5eabce7e36",
+      "digest": "4a129e54769afdb0980381de119b1a42464ed41acd5549139237b7a646632f15",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-wan21-i2v",
       "interfaces": {
@@ -20873,7 +20873,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "01f5de1cbb805b26878e982d37a989f6d3b02fcb4c9630a820c4af96a1f34f2a",
+      "digest": "f672a06ea4acd9cf9de81640b1d5747709623819e1ffce20103063414efb70ea",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-wan22-i2v",
       "interfaces": {
@@ -20914,7 +20914,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "4fd4be5925f2f09e720867d0c47b44344416a7824b62eb1d0f13f49b975ce981",
+      "digest": "4d634a415f35df14ae92548080b3eb31a8a38fe08b63c1db486c5f73b31e1bb4",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-wan22-t2v",
       "interfaces": {
@@ -20955,7 +20955,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "a743744fadb69a771e32852ca2398724a785e17ece635964c0b1489cd77a4081",
+      "digest": "935387a1a013c8fb9e35137dfa7f55e441b194101827e5068a722c86a9f153c7",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-wan22-ti2v",
       "interfaces": {
@@ -20996,7 +20996,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "fd9d55729d73d805ddfc0b5de8cc4b5deb38b98ea59ddeb7458f41383134016d",
+      "digest": "6cea67dfa1eef687c52b690a285703a24bb7f4a6ef525a182d6e1a539acb77a8",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-wandancer",
       "interfaces": {
@@ -21037,7 +21037,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "5efd98ed69cee887e621746069057665928231a484ea69a8b5535c52ba1d97d6",
+      "digest": "5cf131fa7a88964ec61323dfd48ed43500e3e7523da1fc47e7436bb3d69ddd40",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-zimage-dct-t2i",
       "interfaces": {
@@ -21078,7 +21078,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "12da607feade5ecdc569a0423ffb8a90940dec956264983e0d01b8cec39fa1c0",
+      "digest": "834d885fc5c7be23dff918619f770d47cc35bcb63da26f8d5f3a7472e7d7887b",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-zimage-t2i",
       "interfaces": {

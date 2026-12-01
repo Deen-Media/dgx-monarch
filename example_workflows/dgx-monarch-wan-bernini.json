@@ -8,7 +8,7 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    698,
     80
    ],
    "size": [
@@ -79,11 +79,11 @@
    "type": "Note",
    "pos": [
     80,
-    596
+    80
    ],
    "size": [
     578,
-    110
+    602
    ],
    "flags": {},
    "order": 1,
@@ -102,7 +102,7 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    683,
+    1038,
     80
    ],
    "size": [
@@ -145,7 +145,7 @@
    "id": 4,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    683,
+    1038,
     596
    ],
    "size": [
@@ -188,7 +188,7 @@
    "id": 5,
    "type": "DGXMonarchModelSamplingSD3",
    "pos": [
-    1034,
+    1389,
     80
    ],
    "size": [
@@ -229,7 +229,7 @@
    "id": 6,
    "type": "DGXMonarchModelSamplingSD3",
    "pos": [
-    1034,
+    1389,
     596
    ],
    "size": [
@@ -270,7 +270,7 @@
    "id": 7,
    "type": "CLIPLoader",
    "pos": [
-    80,
+    698,
     1006
    ],
    "size": [
@@ -305,7 +305,7 @@
    "id": 8,
    "type": "CLIPTextEncode",
    "pos": [
-    683,
+    1038,
     1006
    ],
    "size": [
@@ -343,7 +343,7 @@
    "id": 9,
    "type": "CLIPTextEncode",
    "pos": [
-    683,
+    1038,
     1372
    ],
    "size": [
@@ -381,7 +381,7 @@
    "id": 10,
    "type": "VAELoader",
    "pos": [
-    80,
+    698,
     1562
    ],
    "size": [
@@ -414,7 +414,7 @@
    "id": 11,
    "type": "BerniniConditioning",
    "pos": [
-    1034,
+    1389,
     1006
    ],
    "size": [
@@ -494,7 +494,7 @@
    "id": 12,
    "type": "DGXMonarchKSamplerAdvanced",
    "pos": [
-    1374,
+    1729,
     80
    ],
    "size": [
@@ -568,7 +568,7 @@
    "id": 13,
    "type": "DGXMonarchKSamplerAdvanced",
    "pos": [
-    1374,
+    1729,
     596
    ],
    "size": [
@@ -642,7 +642,7 @@
    "id": 14,
    "type": "VAEDecode",
    "pos": [
-    1714,
+    2069,
     596
    ],
    "size": [
@@ -683,7 +683,7 @@
    "id": 15,
    "type": "SaveImage",
    "pos": [
-    2054,
+    2409,
     596
    ],
    "size": [

@@ -8,7 +8,7 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    596
+    80
    ],
    "size": [
-    502,
-    110
+    560,
+    407
    ],
    "flags": {},
    "order": 1,
@@ -101,7 +101,7 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    607,
+    1020,
     80
    ],
    "size": [
@@ -144,7 +144,7 @@
    "id": 4,
    "type": "CLIPLoader",
    "pos": [
-    80,
+    680,
     786
    ],
    "size": [
@@ -178,7 +178,7 @@
    "id": 5,
    "type": "VAELoader",
    "pos": [
-    80,
+    680,
     1394
    ],
    "size": [
@@ -211,7 +211,7 @@
    "id": 6,
    "type": "LoadImage",
    "pos": [
-    607,
+    1020,
     1394
    ],
    "size": [
@@ -250,7 +250,7 @@
    "id": 7,
    "type": "LoadImageMask",
    "pos": [
-    607,
+    1020,
     1770
    ],
    "size": [
@@ -283,7 +283,7 @@
    "id": 8,
    "type": "JoinImageWithAlpha",
    "pos": [
-    958,
+    1371,
     1394
    ],
    "size": [
@@ -324,7 +324,7 @@
    "id": 9,
    "type": "TextEncodeQwenImage21",
    "pos": [
-    958,
+    1371,
     786
    ],
    "size": [
@@ -465,7 +465,7 @@
    "id": 10,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1638,
+    2051,
     786
    ],
    "size": [
@@ -533,7 +533,7 @@
    "id": 11,
    "type": "VAEDecode",
    "pos": [
-    1978,
+    2391,
     786
    ],
    "size": [
@@ -574,7 +574,7 @@
    "id": 12,
    "type": "SaveImage",
    "pos": [
-    2318,
+    2731,
     786
    ],
    "size": [

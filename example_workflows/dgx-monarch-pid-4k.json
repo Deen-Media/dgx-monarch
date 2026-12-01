@@ -8,7 +8,7 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    596
+    80
    ],
    "size": [
-    410,
-    110
+    560,
+    392
    ],
    "flags": {},
    "order": 1,
@@ -101,7 +101,7 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    515,
+    1020,
     80
    ],
    "size": [
@@ -144,7 +144,7 @@
    "id": 4,
    "type": "CLIPLoader",
    "pos": [
-    80,
+    680,
     940
    ],
    "size": [
@@ -178,7 +178,7 @@
    "id": 5,
    "type": "CLIPTextEncode",
    "pos": [
-    515,
+    1020,
     940
    ],
    "size": [
@@ -217,7 +217,7 @@
    "id": 6,
    "type": "ConditioningZeroOut",
    "pos": [
-    866,
+    1371,
     940
    ],
    "size": [
@@ -253,7 +253,7 @@
    "id": 7,
    "type": "LoadImage",
    "pos": [
-    80,
+    680,
     1130
    ],
    "size": [
@@ -292,7 +292,7 @@
    "id": 8,
    "type": "ImageScale",
    "pos": [
-    515,
+    1020,
     1130
    ],
    "size": [
@@ -333,7 +333,7 @@
    "id": 9,
    "type": "VAELoader",
    "pos": [
-    80,
+    680,
     1506
    ],
    "size": [
@@ -365,7 +365,7 @@
    "id": 10,
    "type": "VAEEncode",
    "pos": [
-    515,
+    1020,
     1506
    ],
    "size": [
@@ -406,7 +406,7 @@
    "id": 11,
    "type": "PiDConditioning",
    "pos": [
-    866,
+    1371,
     1130
    ],
    "size": [
@@ -450,7 +450,7 @@
    "id": 12,
    "type": "EmptyChromaRadianceLatentImage",
    "pos": [
-    866,
+    1371,
     1506
    ],
    "size": [
@@ -484,7 +484,7 @@
    "id": 13,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1206,
+    1711,
     596
    ],
    "size": [
@@ -552,7 +552,7 @@
    "id": 14,
    "type": "VAELoader",
    "pos": [
-    1206,
+    1711,
     1130
    ],
    "size": [
@@ -584,7 +584,7 @@
    "id": 15,
    "type": "VAEDecode",
    "pos": [
-    1546,
+    2051,
     596
    ],
    "size": [
@@ -625,7 +625,7 @@
    "id": 16,
    "type": "SaveImage",
    "pos": [
-    1886,
+    2391,
     596
    ],
    "size": [

@@ -8,7 +8,7 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    596
+    80
    ],
    "size": [
-    410,
-    110
+    560,
+    1172
    ],
    "flags": {},
    "order": 1,
@@ -101,7 +101,7 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    515,
+    1020,
     80
    ],
    "size": [
@@ -144,7 +144,7 @@
    "id": 4,
    "type": "CLIPLoader",
    "pos": [
-    80,
+    680,
     940
    ],
    "size": [
@@ -178,7 +178,7 @@
    "id": 5,
    "type": "CLIPLoader",
    "pos": [
-    80,
+    680,
     1262
    ],
    "size": [
@@ -212,7 +212,7 @@
    "id": 6,
    "type": "VAELoader",
    "pos": [
-    80,
+    680,
     1760
    ],
    "size": [
@@ -245,7 +245,7 @@
    "id": 7,
    "type": "PrimitiveStringMultiline",
    "pos": [
-    515,
+    1020,
     940
    ],
    "size": [
@@ -282,7 +282,7 @@
    "id": 8,
    "type": "PrimitiveStringMultiline",
    "pos": [
-    515,
+    1020,
     1262
    ],
    "size": [
@@ -315,7 +315,7 @@
    "id": 9,
    "type": "PrimitiveStringMultiline",
    "pos": [
-    515,
+    1020,
     1760
    ],
    "size": [
@@ -348,7 +348,7 @@
    "id": 10,
    "type": "StringReplace",
    "pos": [
-    866,
+    1371,
     1262
    ],
    "size": [
@@ -399,7 +399,7 @@
    "id": 11,
    "type": "LoadImage",
    "pos": [
-    80,
+    680,
     2044
    ],
    "size": [
@@ -438,7 +438,7 @@
    "id": 12,
    "type": "ResizeImageMaskNode",
    "pos": [
-    515,
+    1020,
     2044
    ],
    "size": [
@@ -478,7 +478,7 @@
    "id": 13,
    "type": "ResizeImageMaskNode",
    "pos": [
-    866,
+    1371,
     2044
    ],
    "size": [
@@ -520,7 +520,7 @@
    "id": 14,
    "type": "GetImageSize",
    "pos": [
-    1225,
+    1730,
     2044
    ],
    "size": [
@@ -570,7 +570,7 @@
    "id": 15,
    "type": "TextGenerateV2",
    "pos": [
-    1225,
+    1730,
     1262
    ],
    "size": [
@@ -644,7 +644,7 @@
    "id": 16,
    "type": "RegexExtract",
    "pos": [
-    1702,
+    2207,
     1262
    ],
    "size": [
@@ -691,7 +691,7 @@
    "id": 17,
    "type": "RegexReplace",
    "pos": [
-    515,
+    1020,
     2420
    ],
    "size": [
@@ -739,7 +739,7 @@
    "id": 18,
    "type": "StringTrim",
    "pos": [
-    866,
+    1371,
     1760
    ],
    "size": [
@@ -781,7 +781,7 @@
    "id": 19,
    "type": "StringCompare",
    "pos": [
-    1225,
+    1730,
     1760
    ],
    "size": [
@@ -825,7 +825,7 @@
    "id": 20,
    "type": "ComfySwitchNode",
    "pos": [
-    1702,
+    2207,
     1760
    ],
    "size": [
@@ -877,7 +877,7 @@
    "id": 21,
    "type": "StringTrim",
    "pos": [
-    515,
+    1020,
     2828
    ],
    "size": [
@@ -919,7 +919,7 @@
    "id": 22,
    "type": "StringCompare",
    "pos": [
-    866,
+    1371,
     2828
    ],
    "size": [
@@ -963,7 +963,7 @@
    "id": 23,
    "type": "ComfySwitchNode",
    "pos": [
-    1225,
+    1730,
     2828
    ],
    "size": [
@@ -1015,7 +1015,7 @@
    "id": 24,
    "type": "ComfySwitchNode",
    "pos": [
-    866,
+    1371,
     940
    ],
    "size": [
@@ -1060,7 +1060,7 @@
    "id": 25,
    "type": "PreviewAny",
    "pos": [
-    1225,
+    1730,
     940
    ],
    "size": [
@@ -1094,7 +1094,7 @@
    "id": 26,
    "type": "MiniMaxH3ImageConditioning",
    "pos": [
-    1702,
+    2207,
     940
    ],
    "size": [
@@ -1177,7 +1177,7 @@
    "id": 27,
    "type": "ConditioningZeroOut",
    "pos": [
-    2171,
+    2676,
     940
    ],
    "size": [
@@ -1213,7 +1213,7 @@
    "id": 28,
    "type": "DGXMonarchKSampler",
    "pos": [
-    2171,
+    2676,
     596
    ],
    "size": [
@@ -1281,7 +1281,7 @@
    "id": 29,
    "type": "VAEDecode",
    "pos": [
-    2851,
+    3356,
     596
    ],
    "size": [
@@ -1322,7 +1322,7 @@
    "id": 30,
    "type": "SaveImage",
    "pos": [
-    3191,
+    3696,
     596
    ],
    "size": [

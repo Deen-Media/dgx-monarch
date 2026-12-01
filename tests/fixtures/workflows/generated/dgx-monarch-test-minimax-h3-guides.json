@@ -8,7 +8,7 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    596
+    80
    ],
    "size": [
-    477,
-    110
+    560,
+    197
    ],
    "flags": {},
    "order": 1,
@@ -101,7 +101,7 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    582,
+    1020,
     80
    ],
    "size": [
@@ -144,7 +144,7 @@
    "id": 4,
    "type": "CLIPLoader",
    "pos": [
-    80,
+    680,
     940
    ],
    "size": [
@@ -179,7 +179,7 @@
    "id": 5,
    "type": "VAELoader",
    "pos": [
-    80,
+    680,
     1296
    ],
    "size": [
@@ -214,7 +214,7 @@
    "id": 6,
    "type": "VAELoader",
    "pos": [
-    80,
+    680,
     1486
    ],
    "size": [
@@ -246,7 +246,7 @@
    "id": 7,
    "type": "LoadImage",
    "pos": [
-    80,
+    680,
     1742
    ],
    "size": [
@@ -285,7 +285,7 @@
    "id": 8,
    "type": "MiniMaxH3ImageToVideo",
    "pos": [
-    582,
+    1020,
     940
    ],
    "size": [
@@ -347,7 +347,7 @@
    "id": 9,
    "type": "EmptyMiniMaxH3LatentAV",
    "pos": [
-    933,
+    1371,
     1296
    ],
    "size": [
@@ -383,7 +383,7 @@
    "id": 10,
    "type": "MiniMaxH3AddGuide",
    "pos": [
-    933,
+    1371,
     1486
    ],
    "size": [
@@ -446,7 +446,7 @@
    "id": 11,
    "type": "CLIPTextEncode",
    "pos": [
-    933,
+    1371,
     940
    ],
    "size": [
@@ -484,7 +484,7 @@
    "id": 12,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1273,
+    1711,
     596
    ],
    "size": [
@@ -553,7 +553,7 @@
    "id": 13,
    "type": "VAEDecode",
    "pos": [
-    1613,
+    2051,
     596
    ],
    "size": [
@@ -594,7 +594,7 @@
    "id": 14,
    "type": "VAEDecodeAudio",
    "pos": [
-    1613,
+    2051,
     940
    ],
    "size": [
@@ -635,7 +635,7 @@
    "id": 15,
    "type": "SaveImage",
    "pos": [
-    1953,
+    2391,
     596
    ],
    "size": [
@@ -671,7 +671,7 @@
    "id": 16,
    "type": "SaveAudioAdvanced",
    "pos": [
-    1953,
+    2391,
     940
    ],
    "size": [
@@ -708,7 +708,7 @@
    "id": 17,
    "type": "LoadImage",
    "pos": [
-    80,
+    680,
     2118
    ],
    "size": [
@@ -747,7 +747,7 @@
    "id": 18,
    "type": "MiniMaxH3AddGuide",
    "pos": [
-    933,
+    1371,
     1742
    ],
    "size": [

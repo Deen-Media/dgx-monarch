@@ -20,6 +20,7 @@ import json
 import math
 import os
 import sys
+import textwrap
 import types
 from collections.abc import Callable, Iterator
 
@@ -792,7 +793,34 @@ def _drawn_size(ntype: str, title: str, sockets: list, outputs: list,
     return [math.ceil(width), max(80, saved, height)]
 
 
-def _grid(cells: list[tuple[int, int]], sizes: list[list[int]]) -> list[list[int]]:
+# The Note shows its whole text without a scroll bar. Its box holds monospace
+# text at the frontend's default textarea size (Comfy.TextareaWidget.FontSize,
+# 10 px, about 6.02 px a character) wrapped at the box's width, less 40 for its
+# margins, padding and a scroll bar, at 15 px a line (line height 1.5, the Vue
+# renderer's; the canvas renderer sets less), plus 24 of padding around the
+# text. The Note stands in a lane of its own left of the grid, so its height
+# moves no row and its width no column. NOTE_HEIGHT_CAP is what the longest
+# shipped note, MiniMax-H3-Image edit's, needs (1172), rounded up to the next
+# hundred; tests/test_template_layout.py fails on any note that needs more.
+NOTE_WIDTH = 560
+NOTE_CHAR = 10 * 0.602
+NOTE_LINE = 15
+NOTE_TEXT_INSET, NOTE_TEXT_PAD = 40, 24
+NOTE_HEIGHT_CAP = 1200
+LANE_GAP = 40
+
+
+def _note_size(text: str, title: str, floor: list[int]) -> list[int]:
+    """[width, height] of a Note whose box shows all of ``text``, up to the cap."""
+    width = max(NOTE_WIDTH, floor[0])
+    per_line = int((width - NOTE_TEXT_INSET) / NOTE_CHAR)
+    lines = sum(max(1, len(textwrap.wrap(paragraph, per_line))) for paragraph in text.split("\n"))
+    height = SLOT_HEIGHT + lines * NOTE_LINE + NOTE_TEXT_PAD + 4 + 8 + 6
+    return [width, max(floor[1], min(height, NOTE_HEIGHT_CAP))]
+
+
+def _grid(cells: list[tuple[int, int]], sizes: list[list[int]],
+          origin: int = 80) -> list[list[int]]:
     """The pos of each node: its spec cell, moved right of the widest node of
     every column before it and below the tallest node of every row above."""
     widest: dict[int, int] = {}
@@ -800,7 +828,7 @@ def _grid(cells: list[tuple[int, int]], sizes: list[list[int]]) -> list[list[int
     for (col, row), (width, height) in zip(cells, sizes, strict=True):
         widest[col] = max(widest.get(col, 0), width)
         tallest[row] = max(tallest.get(row, 0), height)
-    left, top = {0: 80}, {0: 80}
+    left, top = {0: origin}, {0: 80}
     for col in range(1, max(widest) + 1):
         left[col] = left[col - 1] + max(COLUMN_PITCH, widest.get(col - 1, 0) + COLUMN_GAP)
     for row in range(1, max(tallest) + 1):
@@ -881,6 +909,8 @@ def build(spec: dict) -> dict:
             title = n.get("title") or NODE_DISPLAY_NAME_MAPPINGS.get(ntype, ntype)
         sizes.append(_drawn_size(ntype, title, sockets[n["key"]], _outputs(ntype),
                                  ["text"] if ntype == "Note" else names))
+        if ntype == "Note":
+            sizes[-1] = _note_size(wv[0], title, sizes[-1])
         node_out = {
             "id": nid, "type": ntype,
             "pos": None,  # placed below, once every node's size is known
@@ -900,8 +930,17 @@ def build(spec: dict) -> dict:
             # newer widgets restores the rest by name.
             node_out["dgxm_widgets"] = dict(zip(names, wv, strict=True))
         nodes_out.append(node_out)
-    for node_out, pos in zip(nodes_out, _grid(cells, sizes), strict=True):
-        node_out["pos"] = pos
+    # Notes first, in the lane, one under another; then the grid right of it.
+    notes = [i for i, node_out in enumerate(nodes_out) if node_out["type"] == "Note"]
+    top = 80
+    for i in notes:
+        nodes_out[i]["pos"] = [80, top]
+        top += sizes[i][1] + TITLE_HEIGHT + ROW_GAP
+    rest = [i for i in range(len(nodes_out)) if i not in notes]
+    origin = 80 + (max(sizes[i][0] for i in notes) + LANE_GAP if notes else 0)
+    for i, pos in zip(rest, _grid([cells[i] for i in rest], [sizes[i] for i in rest], origin),
+                      strict=True):
+        nodes_out[i]["pos"] = pos
     # A testing-only spec carries no layout, so its graph keeps an empty extra.
     extra = (_app_mode_extra(spec["app_mode"], spec["nodes"], key_to_id)
              if "app_mode" in spec else {})

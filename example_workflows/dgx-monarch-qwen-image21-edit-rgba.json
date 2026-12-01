@@ -8,7 +8,7 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    596
+    80
    ],
    "size": [
-    477,
-    110
+    560,
+    422
    ],
    "flags": {},
    "order": 1,
@@ -101,7 +101,7 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    582,
+    1020,
     80
    ],
    "size": [
@@ -144,7 +144,7 @@
    "id": 4,
    "type": "CLIPLoader",
    "pos": [
-    80,
+    680,
     786
    ],
    "size": [
@@ -178,7 +178,7 @@
    "id": 5,
    "type": "VAELoader",
    "pos": [
-    80,
+    680,
     1394
    ],
    "size": [
@@ -211,7 +211,7 @@
    "id": 6,
    "type": "LoadImage",
    "pos": [
-    582,
+    1020,
     1584
    ],
    "size": [
@@ -252,7 +252,7 @@
    "id": 7,
    "type": "LoadImage",
    "pos": [
-    933,
+    1371,
     1584
    ],
    "size": [
@@ -293,7 +293,7 @@
    "id": 8,
    "type": "LoadImage",
    "pos": [
-    1273,
+    1711,
     1584
    ],
    "size": [
@@ -334,7 +334,7 @@
    "id": 9,
    "type": "LoadImage",
    "pos": [
-    1613,
+    2051,
     1584
    ],
    "size": [
@@ -375,7 +375,7 @@
    "id": 10,
    "type": "LoadImage",
    "pos": [
-    1953,
+    2391,
     1584
    ],
    "size": [
@@ -416,7 +416,7 @@
    "id": 11,
    "type": "LoadImage",
    "pos": [
-    582,
+    1020,
     1960
    ],
    "size": [
@@ -457,7 +457,7 @@
    "id": 12,
    "type": "LoadImage",
    "pos": [
-    933,
+    1371,
     1960
    ],
    "size": [
@@ -498,7 +498,7 @@
    "id": 13,
    "type": "LoadImage",
    "pos": [
-    1273,
+    1711,
     1960
    ],
    "size": [
@@ -539,7 +539,7 @@
    "id": 14,
    "type": "LoadImage",
    "pos": [
-    1613,
+    2051,
     1960
    ],
    "size": [
@@ -580,7 +580,7 @@
    "id": 15,
    "type": "LoadImage",
    "pos": [
-    1953,
+    2391,
     1960
    ],
    "size": [
@@ -621,7 +621,7 @@
    "id": 16,
    "type": "JoinImageWithAlpha",
    "pos": [
-    582,
+    1020,
     2336
    ],
    "size": [
@@ -662,7 +662,7 @@
    "id": 17,
    "type": "JoinImageWithAlpha",
    "pos": [
-    933,
+    1371,
     2336
    ],
    "size": [
@@ -703,7 +703,7 @@
    "id": 18,
    "type": "JoinImageWithAlpha",
    "pos": [
-    1273,
+    1711,
     2336
    ],
    "size": [
@@ -744,7 +744,7 @@
    "id": 19,
    "type": "JoinImageWithAlpha",
    "pos": [
-    1613,
+    2051,
     2336
    ],
    "size": [
@@ -785,7 +785,7 @@
    "id": 20,
    "type": "JoinImageWithAlpha",
    "pos": [
-    1953,
+    2391,
     2336
    ],
    "size": [
@@ -826,7 +826,7 @@
    "id": 21,
    "type": "JoinImageWithAlpha",
    "pos": [
-    582,
+    1020,
     2526
    ],
    "size": [
@@ -867,7 +867,7 @@
    "id": 22,
    "type": "JoinImageWithAlpha",
    "pos": [
-    933,
+    1371,
     2526
    ],
    "size": [
@@ -908,7 +908,7 @@
    "id": 23,
    "type": "JoinImageWithAlpha",
    "pos": [
-    1273,
+    1711,
     2526
    ],
    "size": [
@@ -949,7 +949,7 @@
    "id": 24,
    "type": "JoinImageWithAlpha",
    "pos": [
-    1613,
+    2051,
     2526
    ],
    "size": [
@@ -990,7 +990,7 @@
    "id": 25,
    "type": "JoinImageWithAlpha",
    "pos": [
-    1953,
+    2391,
     2526
    ],
    "size": [
@@ -1031,7 +1031,7 @@
    "id": 26,
    "type": "TextEncodeQwenImage21",
    "pos": [
-    933,
+    1371,
     786
    ],
    "size": [
@@ -1172,7 +1172,7 @@
    "id": 27,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1613,
+    2051,
     786
    ],
    "size": [
@@ -1240,7 +1240,7 @@
    "id": 28,
    "type": "VAEDecode",
    "pos": [
-    1953,
+    2391,
     786
    ],
    "size": [
@@ -1281,7 +1281,7 @@
    "id": 29,
    "type": "SaveImage",
    "pos": [
-    2293,
+    2731,
     786
    ],
    "size": [

@@ -8,7 +8,7 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    596
+    80
    ],
    "size": [
-    410,
-    110
+    560,
+    452
    ],
    "flags": {},
    "order": 1,
@@ -101,7 +101,7 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    515,
+    1020,
     80
    ],
    "size": [
@@ -144,7 +144,7 @@
    "id": 4,
    "type": "DualCLIPLoader",
    "pos": [
-    80,
+    680,
     940
    ],
    "size": [
@@ -179,7 +179,7 @@
    "id": 5,
    "type": "CLIPTextEncode",
    "pos": [
-    515,
+    1020,
     940
    ],
    "size": [
@@ -218,7 +218,7 @@
    "id": 6,
    "type": "ConditioningZeroOut",
    "pos": [
-    866,
+    1371,
     940
    ],
    "size": [
@@ -254,7 +254,7 @@
    "id": 7,
    "type": "EmptyHunyuanImageLatent",
    "pos": [
-    866,
+    1371,
     1130
    ],
    "size": [
@@ -288,7 +288,7 @@
    "id": 8,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1206,
+    1711,
     596
    ],
    "size": [
@@ -356,7 +356,7 @@
    "id": 9,
    "type": "VAELoader",
    "pos": [
-    1206,
+    1711,
     1130
    ],
    "size": [
@@ -388,7 +388,7 @@
    "id": 10,
    "type": "VAEDecode",
    "pos": [
-    1546,
+    2051,
     596
    ],
    "size": [
@@ -429,7 +429,7 @@
    "id": 11,
    "type": "SaveImage",
    "pos": [
-    1886,
+    2391,
     596
    ],
    "size": [
