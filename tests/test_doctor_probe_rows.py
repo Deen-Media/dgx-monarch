@@ -212,7 +212,7 @@ def test_a_stray_actor_under_a_live_loop_warns_with_its_pid_and_the_command(monk
     monkeypatch.setattr(stray_actors, "strays", lambda **_k: (_orphan(pid=2468, provenance="loop_child"),))
     row = _row(doctor._spark_health_rows(None), "stray actor procs")
     assert row["status"] == doctor._WARN
-    assert "2468" in row["detail"] and "`dgxm restart` ends them now" in row["detail"]
+    assert "2468" in row["detail"] and "`dgxm restart` ends them all now" in row["detail"]
     monkeypatch.setattr(stray_actors, "strays", lambda **_k: ())
     assert not [r for r in doctor._spark_health_rows(None) if r.get("name") == "stray actor procs"]
 

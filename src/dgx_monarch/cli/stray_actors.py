@@ -12,8 +12,11 @@ A pid and start time name a process only on that box in that boot, so only a
 doctor there judges the marker: on this box from its own process table, on
 every other host from the loop children doctor's per-host probe lists. A
 marker of another boot, or none, says nothing. Nothing here signals anything;
-``dgxm restart`` ends them with their loop, and each also exits by itself at
-its first-lease deadline (``actor_lifetime.NO_FIRST_LEASE``).
+``dgxm restart`` ends them with their loop. A killed ComfyUI leaves strays too:
+its leased actors, which exit when their lease runs out. One never leased exits
+at its first-lease deadline (``actor_lifetime.NO_FIRST_LEASE``) unless an older
+Worker package set it up (the deadline stands down once the pack runs) or an
+older driver started it (the old start command arms none).
 """
 from __future__ import annotations
 
@@ -99,10 +102,12 @@ PROBE_SOURCE = probe_source()
 def _row(name: str, where: str, pids: Iterable[int | str]) -> tuple[str, str, str]:
     shown = [str(pid) for pid in pids]
     return (WARN, name, (
-        f"{len(shown)} actor process(es) under a live Worker loop on {where} belong to a driver "
-        f"that is gone (pids {', '.join(shown[:6])}): a bring-up that failed while a Worker loop "
-        "was frozen leaves them. Each exits by itself at its first-lease deadline; `dgxm restart` "
-        "ends them now"))
+        f"{len(shown)} actor process(es) under a live Worker loop on {where} were started by a "
+        f"driver that is gone (pids {', '.join(shown[:6])}): a ComfyUI that was killed leaves "
+        "them, and so does a bring-up that failed while a Worker loop was frozen. One its driver "
+        "leased exits when that lease runs out; one it never leased exits at its first-lease "
+        "deadline, unless an older Worker package set it up or an older driver started it: those "
+        "have none. `dgxm restart` ends them all now"))
 
 
 def host_rows(host_name: str, lines: list[str], *,

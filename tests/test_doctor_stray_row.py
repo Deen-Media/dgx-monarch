@@ -71,7 +71,24 @@ def test_another_hosts_child_whose_driver_is_gone_here_warns(tmp_path):
     status, name, detail = rows[0]
     assert (status, name) == (WARN, "h2 stray actor procs")
     assert "1 actor process(es)" in detail and "on h2" in detail and "pids 10)" in detail
-    assert "`dgxm restart` ends them now" in detail
+    assert "`dgxm restart` ends them all now" in detail
+
+
+def test_the_row_says_what_is_true_of_every_stray_it_lists(tmp_path):
+    """A killed ComfyUI leaves leased actors that exit at their lease; no bring-up failed
+    there. A stray its driver never leased exits at its first-lease deadline, unless an
+    older Worker package set it up or an older driver started it. The row says the
+    driver is gone and the rule for each case."""
+    rows = _rows(tmp_path, PREFIX + "boot=boot-h2 10/777:150/boot-abc")
+    local = stray_actors._row(stray_actors.ROW_NAME, "this box", [11])
+    for _status, _name, detail in (rows[0], local):
+        assert "were started by a driver that is gone" in detail
+        assert "a ComfyUI that was killed" in detail
+        assert "One its driver leased exits when that lease runs out" in detail
+        assert "one it never leased exits at its first-lease deadline" in detail
+        assert "unless an older Worker package set it up or an older driver started it" in detail
+        assert detail.endswith("`dgxm restart` ends them all now")
+        assert "Each exits by itself" not in detail
 
 
 def test_a_marker_doctor_cannot_judge_says_nothing(tmp_path):
