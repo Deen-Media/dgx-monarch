@@ -1373,7 +1373,10 @@ sections after them list every change.
   so no format the pack wraps is ahead of a ComfyUI release any more. The
   comfy canary now holds the pack's list of weight-only formats equal to
   ComfyUI's on master and on the newest release alike, and runs each
-  format's own row on both. ComfyUI 0.47.0 also pins comfy-kitchen 0.2.42,
+  format's own row on both. On a ComfyUI that reports a version older than
+  0.47.0, such as 0.45 or 0.46, the seam script lets the two formats be
+  absent; a ComfyUI at 0.47.0 or later that lacks one fails, and so does one
+  whose version cannot be read. ComfyUI 0.47.0 also pins comfy-kitchen 0.2.42,
   as master does: an install that follows its requirements runs every INT8
   linear on CUTLASS with a WARNING until the INT8 GEMM kernel is checked on
   that release, and until then the canary's comfy-kitchen check is red

@@ -6376,6 +6376,26 @@ def _assert_dynamic_prompt_asymmetry_seam() -> None:
 # release entry changes a check, in the weight-only linear dispatch seam.
 _CANARY_TARGET_ENV = "DGXM_COMFY_CANARY_TARGET"
 
+
+def _comfy_reported_version(quant_ops) -> str | None:
+    """The version this ComfyUI reports for itself: ``__version__`` in the
+    comfyui_version.py at the root of the checkout ``quant_ops`` was imported
+    from, the module ComfyUI reads its own version from. None when that file
+    is missing or sets no plain string."""
+    import ast
+
+    path = Path(inspect.getfile(quant_ops)).resolve().parent.parent / "comfyui_version.py"
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+        return None
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "__version__"
+                and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)):
+            return node.value.value
+    return None
+
 # How each weight-only format packs a [64, 256] weight for its row: the layout,
 # what ``QuantizedTensor.from_float`` takes, the comfy_quant record beside
 # ``format``, and the packed width in bytes. A format ComfyUI adds has no entry
@@ -6502,15 +6522,18 @@ def _assert_weight_only_linear_dispatch_seam() -> None:
     The table is held to ComfyUI's from both sides. Every format ComfyUI
     lists with ``quantize_input`` False must be in the pack's table with
     ComfyUI's layout. A name the pack lists and this ComfyUI does not must be
-    one this ComfyUI does not know at all and must be in
-    ``FORMATS_AHEAD_OF_A_RELEASE``, which names the ComfyUI commit that adds
-    it: the pack follows ComfyUI master and its newest release, and a format
-    can reach master first. A format ComfyUI lists with an activation it now
-    quantizes, or under another layout, fails. On the canary's release entry,
-    which says so in ``DGXM_COMFY_CANARY_TARGET``, a name that list still
-    carries once the release lists it fails too, naming the entry to drop, so
-    the list never outlives its reason. Nothing else sets that variable, and
-    a run without it checks as master does.
+    one this ComfyUI does not know at all, and must be excused: either it is
+    in ``FORMATS_AHEAD_OF_A_RELEASE``, which names the ComfyUI commit that
+    adds it, since the pack follows ComfyUI master and its newest release and
+    a format can reach master first; or it is in ``FORMATS_FIRST_RELEASED``
+    and this ComfyUI reports a version older than the first release that
+    lists it, since a supported ComfyUI can predate a format. A version that
+    cannot be read excuses nothing. A format ComfyUI lists with an activation
+    it now quantizes, or under another layout, fails. On the canary's release
+    entry, which says so in ``DGXM_COMFY_CANARY_TARGET``, a name the first
+    list still carries once the release lists it fails too, naming the entry
+    to move, so that list never outlives its reason. Nothing else sets that
+    variable, and a run without it checks as master does.
 
     A shared layout class is no proof that a format is exact, so every format
     this ComfyUI lists then gets a row of its own (``_weight_only_format_row``).
@@ -6518,6 +6541,7 @@ def _assert_weight_only_linear_dispatch_seam() -> None:
     import json
 
     import comfy.ops
+    import comfy.quant_ops as quant_ops
     import torch
     from comfy.quant_ops import QUANT_ALGOS, QuantizedTensor
 
@@ -6528,6 +6552,7 @@ def _assert_weight_only_linear_dispatch_seam() -> None:
                    if config.get("quantize_input", True) is False}
     copied = dict(int8_linear_layout.WEIGHT_ONLY_FORMATS)
     ahead = dict(int8_linear_layout.FORMATS_AHEAD_OF_A_RELEASE)
+    first_released = dict(int8_linear_layout.FORMATS_FIRST_RELEASED)
     unlisted = {name: layout for name, layout in weight_only.items() if copied.get(name) != layout}
     assert not unlisted, (
         "weight-only linear dispatch seam: ComfyUI's formats that quantize no activation are "
@@ -6538,27 +6563,42 @@ def _assert_weight_only_linear_dispatch_seam() -> None:
             for commit in ahead.values()), (
         "weight-only linear dispatch seam: FORMATS_AHEAD_OF_A_RELEASE must name formats of "
         f"WEIGHT_ONLY_FORMATS, each with the full ComfyUI commit that adds it, got {ahead}")
+    assert set(first_released) <= set(copied) and not set(first_released) & set(ahead) and all(
+            isinstance(release, str) and int8_linear_layout._release(release) is not None
+            for release in first_released.values()), (
+        "weight-only linear dispatch seam: FORMATS_FIRST_RELEASED must name formats of "
+        "WEIGHT_ONLY_FORMATS that FORMATS_AHEAD_OF_A_RELEASE does not, each with the first "
+        f"ComfyUI release, as X.Y.Z, that lists it, got {first_released}")
+    version = _comfy_reported_version(quant_ops)
     if os.environ.get(_CANARY_TARGET_ENV) == "release":
         # The newest release: a name it lists is no longer ahead of a release,
-        # and its entry would go on excusing the name if ComfyUI later dropped
-        # it. So the entry has to go now, and the list empties itself back to
-        # the plain equality of the two tables.
+        # and its entry would go on excusing the name on any ComfyUI if ComfyUI
+        # later dropped it. So the entry moves now to FORMATS_FIRST_RELEASED,
+        # which excuses it only on a ComfyUI older than this release.
         released = sorted(name for name in ahead if name in QUANT_ALGOS)
         assert not released, (
-            f"weight-only linear dispatch seam: the newest ComfyUI release now lists {released}, "
-            "so drop each from FORMATS_AHEAD_OF_A_RELEASE in adapters/int8_linear_layout.py: an "
-            "entry left there would hide the day ComfyUI removes the format")
+            f"weight-only linear dispatch seam: the newest ComfyUI release ({version or 'its version unread'}) "
+            f"now lists {released}, so move each from FORMATS_AHEAD_OF_A_RELEASE to "
+            "FORMATS_FIRST_RELEASED with this release in adapters/int8_linear_layout.py: an entry "
+            "left in the first list would hide the day ComfyUI removes the format")
     for name in sorted(set(copied) - set(weight_only)):
         assert name not in QUANT_ALGOS, (
             f"weight-only linear dispatch seam: ComfyUI lists {name!r} as {QUANT_ALGOS[name]}, no "
             "longer a format that quantizes no activation, and adapters/int8_linear_layout.py "
             "still wraps it as one")
-        assert name in ahead, (
+        assert int8_linear_layout.absence_excused(name, version), (
             f"weight-only linear dispatch seam: adapters/int8_linear_layout.py lists {name!r}, "
-            "which this ComfyUI does not know, and FORMATS_AHEAD_OF_A_RELEASE does not name the "
-            "ComfyUI commit that adds it")
-        print(f"weight-only linear dispatch seam: this ComfyUI does not list {name!r} (ComfyUI "
-              f"commit {ahead[name][:9]} adds it), so its row does not run here")
+            "which this ComfyUI does not know. FORMATS_AHEAD_OF_A_RELEASE does not name the "
+            "ComfyUI commit that adds it, and "
+            + (f"this ComfyUI reports {version}, which FORMATS_FIRST_RELEASED does not place before "
+               "the first release that lists it" if int8_linear_layout._release(version)
+               else f"this ComfyUI's version ({version!r}) does not read as X.Y.Z, which excuses "
+                    "nothing")
+            + ": if ComfyUI dropped the format, drop it from WEIGHT_ONLY_FORMATS")
+        print(f"weight-only linear dispatch seam: this ComfyUI ({version}) does not list {name!r} ("
+              + (f"ComfyUI commit {ahead[name][:9]} adds it" if name in ahead
+                 else f"ComfyUI {first_released[name]} first lists it")
+              + "), so its row does not run here")
     source = inspect.getsource(comfy.ops.mixed_precision_ops)
     for phrase in ('.get("quantize_input", True)', "if _use_quantized and quantize_input:",
                    "input.reshape(-1, input_shape[-1])",
