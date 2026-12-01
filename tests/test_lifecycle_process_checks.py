@@ -298,17 +298,23 @@ def test_a_start_with_no_unit_reads_no_drop_in(tmp_path, folder):
     assert probe_kind(result) == "PLAIN", result.stdout
 
 
+@pytest.mark.parametrize("empty", [False, True], ids=["drop-in", "empty-folder"])
 @pytest.mark.parametrize("with_unit", [False, True], ids=["no-unit", "unit"])
-def test_a_stop_is_never_refused_for_a_drop_in(monkeypatch, tmp_path, capsys, with_unit):
-    """A drop-in shapes a start, not a stop: neither the nohup form nor a unit is kept from stopping."""
+def test_a_stop_is_never_refused_for_a_drop_in(monkeypatch, tmp_path, capsys, with_unit, empty):
+    """A drop-in shapes a start, not a stop: neither the nohup form nor a unit is kept from stopping.
+
+    The empty folder is the head's own layout: an empty dgxm-worker.service.d.
+    """
     home = _private_home(tmp_path)
     for folder in (".config/systemd/user/service.d", ".config/systemd/user/dgxm-worker.service.d"):
         (home / folder).mkdir(parents=True)
-        (home / folder / "10-env.conf").write_text("[Service]\nEnvironment=FOO=1\n")
+        if not empty:
+            (home / folder / "10-env.conf").write_text("[Service]\nEnvironment=FOO=1\n")
     show = ""
     if with_unit:
         unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
-        show = f"LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=/etc/systemd/user/service.d/x.conf\\n"
+        listed = "" if empty else "/etc/systemd/user/service.d/x.conf"
+        show = f"LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths={listed}\\n"
     tools, _calls = _manager(tmp_path, show)
     _stop_here(monkeypatch, home, tools)
     config, _host = _fleet()
@@ -354,18 +360,115 @@ def test_restart_refuses_before_any_stop_what_its_start_would_refuse(monkeypatch
     """
     home = _private_home(tmp_path)
     unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
-    listed = (f"{home}/.config/systemd/user.control/dgxm-worker.service.d/50-MemoryMax.conf "
-              "/etc/systemd/user/service.d/10-site.conf")
+    control = home / ".config/systemd/user.control/dgxm-worker.service.d/50-MemoryMax.conf"
+    control.parent.mkdir(parents=True)
+    control.write_text("[Service]\nMemoryMax=1G\n", encoding="ascii")
+    listed = f"{control} /etc/systemd/user/service.d/10-site.conf"
     tools, calls = _manager(tmp_path, f"LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths={listed}\\n")
     _stop_here(monkeypatch, home, tools)
     config, _host = _fleet(sys.executable)
 
     assert lifecycle.restart(config, sync=False) is False
     out = capsys.readouterr().out
-    assert "REFUSED_FOREIGN_DROPIN" in out and "50-MemoryMax.conf" in out and "/etc/systemd/user/service.d/10-site.conf" in out
+    assert "REFUSED_FOREIGN_DROPIN" in out
+    # S5: this account's file gets its command; the one it does not own, its owner.
+    assert f"remove it with: rm -- {control}; " in out
+    assert ("only the machine's administrator can remove /etc/systemd/user/service.d/10-site.conf, "
+            "which this account does not own. Then run systemctl --user daemon-reload and rerun") in out
     assert out.rstrip().endswith("restart refused before stopping any Worker service")
     words = calls.read_text().split()
     assert "stop" not in words and "start" not in words
+
+
+def test_down_clears_a_unit_its_stop_left_failed(monkeypatch, tmp_path, capsys):
+    """A stop that ran into the unit's stop timeout leaves it failed (leg 2); down clears it and says so."""
+    from dgx_monarch.cli.loop_lookup import CLEARED_FAILED_DETAIL
+
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    tools, calls = _manager(tmp_path, "")
+    flag = tmp_path / "stopped"
+    _tool(tools, "systemctl", f'echo "$*" >> "{calls}"\ncase " $* " in\n'
+          f'  *" --value "*) if [ -e "{flag}" ]; then echo failed; else echo active; fi;;\n'
+          f'  *" show "*) printf "LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=\\n";;\n'
+          f'  *" stop "*) : > "{flag}";;\n'
+          '  *" is-active "*) echo failed; exit 3;;\nesac\nexit 0\n')
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet()
+
+    assert lifecycle.down(config) is True
+    assert "--user reset-failed dgxm-worker.service" in calls.read_text().splitlines()
+    out = capsys.readouterr().out
+    assert "worker: down" in out and CLEARED_FAILED_DETAIL in out
+
+
+def _restart_with_one_stop(monkeypatch, stop):
+    """Restart two hosts whose preflight passes; the first host's stop run ends as ``stop`` says."""
+    from dgx_monarch.cli.lifecycle_scripts import STOP_RUN_TIMEOUT_S
+
+    first, second = HostConfig("worker", "tcp://192.0.2.10:26600"), HostConfig("worker-b", "tcp://192.0.2.11:26600")
+    config = ClusterConfig(hosts=(first, second), transport_security="trusted_fabric")
+    timeouts: list[int] = []
+    started: list[tuple[str, ...]] = []
+
+    def run_host(_config, host, _script, timeout=60):
+        timeouts.append(timeout)
+        if host is first:
+            return stop(timeout)
+        return subprocess.CompletedProcess([], 255, "", "")
+
+    monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
+    monkeypatch.setattr(lifecycle, "restart_preflight", lambda *_a: True)
+    monkeypatch.setattr(lifecycle, "run_on_host", run_host)
+    monkeypatch.setattr(lifecycle, "up", lambda _config, *, sync, only=None: started.append(
+        tuple(sorted(only)) if only is not None else ("all",)) or True)
+    monkeypatch.setattr(lifecycle.time, "sleep", lambda _s: None)
+    assert lifecycle.restart(config, sync=False) is None
+    assert timeouts == [STOP_RUN_TIMEOUT_S, STOP_RUN_TIMEOUT_S]
+    return started
+
+
+def _timed_out(output):
+    def stop(timeout):
+        raise subprocess.TimeoutExpired("ssh", timeout, output=output)
+    return stop
+
+
+@pytest.mark.parametrize(("stop", "again"), [
+    (lambda _t: subprocess.CompletedProcess([], 255, "STOP_BEGAN\n", ""), True),
+    (lambda _t: subprocess.CompletedProcess([], 255, "", ""), False),
+    (_timed_out(b"STOP_BEGAN\n"), True),
+    (_timed_out(None), True),
+    (_timed_out(b""), False),
+], ids=["exit-255-after-it-began", "exit-255-before", "timeout-after-it-began", "timeout-nothing-read",
+        "timeout-before"])
+def test_restart_starts_again_every_host_whose_stop_began_whatever_its_end(monkeypatch, capsys, stop, again):
+    started = _restart_with_one_stop(monkeypatch, stop)
+    out = capsys.readouterr().out
+    if again:
+        assert started == [("tcp://192.0.2.10:26600",)]
+        assert "starting again the Worker services it stopped or began to stop (worker)" in out
+    else:
+        assert started == [] and "starting again" not in out
+
+
+def test_a_stop_run_outlasts_every_unit_stop_timeout_and_the_sweep():
+    """The legacy unit sets no TimeoutStopSec (systemd's 90 s applies); the others set less."""
+    import importlib
+    import inspect
+    import re
+
+    from dgx_monarch.cli.lifecycle_scripts import STOP_RUN_TIMEOUT_S, UNIT_STOP_TIMEOUT_S
+    from dgx_monarch.cli.lifecycle_systemd import systemd_worker_unit
+
+    config, host = _fleet()
+    assert "TimeoutStopSec" not in systemd_worker_unit(config, host, marked=False, local=False)
+    # Every other unit writer: the hardened unit, guided setup, the verified update and its library.
+    writers = ("lifecycle_hardened", "setup_services_platform", "update_installation", "lifecycle_managed")
+    texts = [inspect.getsource(importlib.import_module(f"dgx_monarch.cli.{name}")) for name in writers]
+    set_values = [int(value) for text in texts for value in re.findall(r"TimeoutStopSec=(\d+)", text)]
+    assert set_values and max(set_values) <= UNIT_STOP_TIMEOUT_S == 90
+    assert STOP_RUN_TIMEOUT_S > UNIT_STOP_TIMEOUT_S + actor_sweep.SWEEP_TIMEOUT_S
 
 
 @pytest.mark.parametrize("synced", [False, None])

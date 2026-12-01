@@ -711,6 +711,9 @@ def test_ownership_sees_a_leftover_drop_in_before_setup_changes_anything(
     if expected is False:
         named = f"~/{folder}/old.conf" if folder else listed
         assert payload["override_paths"] == [named]
+        # A file this account wrote is its own to remove; one the manager lists
+        # elsewhere that does not exist here, as in this test, is not.
+        assert payload["override_not_owned"] == ([] if folder else [listed])
 
 
 def test_the_ownership_reply_names_the_drop_ins_that_block_setup(capsys) -> None:
@@ -719,12 +722,26 @@ def test_the_ownership_reply_names_the_drop_ins_that_block_setup(capsys) -> None
     names = ("unit_absent", "systemd_inactive", "worker_absent", "listener_absent", "actors_absent",
              "source_absent", "systemd_available", "enablement_absent")
     payload = {"ordinal": 1, **dict.fromkeys(names, True), "overrides_absent": False,
-               "override_paths": ["~/.config/systemd/user/service.d/old.conf"]}
+               "override_paths": ["~/.config/systemd/user/service.d/old.conf", "/etc/systemd/user/service.d/site.conf"],
+               "override_not_owned": ["/etc/systemd/user/service.d/site.conf"]}
     owned = ownership_from_reply(scripts.STATE_MARKER + json.dumps(payload) + "\n", 1, "worker", scripts.STATE_MARKER)
     assert owned.overrides_absent is False
     out = capsys.readouterr().out
     assert "worker: drop-ins systemd would read" in out
-    assert "~/.config/systemd/user/service.d/old.conf" in out
+    assert "remove it with: rm -- ~/.config/systemd/user/service.d/old.conf" in out
+    assert ("only the machine's administrator can remove /etc/systemd/user/service.d/site.conf, "
+            "which this account does not own") in out
+
+
+def test_an_ownership_reply_whose_not_owned_list_strays_is_unknown(capsys) -> None:
+    from dgx_monarch.cli.setup_services_evidence import ownership_from_reply
+
+    names = ("unit_absent", "systemd_inactive", "worker_absent", "listener_absent", "actors_absent",
+             "source_absent", "systemd_available", "enablement_absent")
+    payload = {"ordinal": 1, **dict.fromkeys(names, True), "overrides_absent": False,
+               "override_paths": [], "override_not_owned": ["/etc/elsewhere.conf"]}
+    owned = ownership_from_reply(scripts.STATE_MARKER + json.dumps(payload) + "\n", 1, "worker", scripts.STATE_MARKER)
+    assert owned.overrides_absent is None and capsys.readouterr().out == ""
 
 
 @pytest.mark.parametrize(("listed", "started"), [
@@ -743,7 +760,8 @@ def test_activation_starts_nothing_when_the_manager_lists_a_drop_in_after_the_re
         assert published.returncode == 0 and published.stdout.strip() == "PUBLISHED"
         return
     assert published.returncode == 42 and "PUBLISHED" not in published.stdout
-    assert f"FOUND {listed}" in published.stdout.splitlines()
+    # The manager lists a file this account does not own (here, none at that path).
+    assert f"FOUND_NOT_OWNED {listed}" in published.stdout.splitlines()
     assert not (Path(env["DGXM_TEST_PROC"]) / "123").exists()
 
 

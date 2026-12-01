@@ -1993,8 +1993,11 @@ before any stop (a failed process lookup, another account's loop on the
 address, and for a unit the user manager running it from another file or
 with a drop-in), and copies the package before any stop, so it never stops a
 Worker its start would then refuse. When a stop still does not finish on
-every host, restart starts again every Worker it did stop, so none is left
-down, and reports the others.
+every host, restart starts again every Worker whose stop began, even when the
+connection then dropped or the stop did not answer in time, so none is left
+down, and reports the others. A stop waits long enough for the longest unit
+stop (systemd's default of 90 s for a unit `dgxm install-service` wrote) and
+the actor sweep after it.
 
 A clean successful update removes its temporary controller snapshot. Failed
 or interrupted runs retain it and print its recovery location. Preserve it

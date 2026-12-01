@@ -27,7 +27,7 @@ from .lifecycle_host import validate_stop_arguments as _validate_stop_arguments
 from .lifecycle_host import validated_ssh_identity as _validated_ssh_identity
 from .lifecycle_lock import locked_rsync_path, locked_script
 from .lifecycle_managed import prepare_source_sync, restart_preflight, start_failure_detail
-from .lifecycle_scripts import STOP_BEGAN, build_start_script, build_stop_script
+from .lifecycle_scripts import STOP_BEGAN, STOP_RUN_TIMEOUT_S, build_start_script, build_stop_script
 from .lifecycle_scripts import worker_loop_args as _loop_args
 from .lifecycle_systemd import MANAGED_SRC_REL as _MANAGED_SRC_REL
 from .lifecycle_systemd import UNIT_NAME as _UNIT_NAME
@@ -286,14 +286,26 @@ def _stop_host(
             config,
             host,
             locked_script(config.python_bin, script, generation_fence=True),
-            timeout=75,
+            timeout=STOP_RUN_TIMEOUT_S,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired as exc:
+        # The run outlasted every unit's stop timeout and the sweep. What it
+        # printed before then says whether the stop began; with nothing read,
+        # it may have, and a restart starts the host again.
+        partial = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else exc.stdout
+        began = partial is None or STOP_BEGAN in partial.splitlines()
+        if stopped is not None and began:
+            stopped.append(host)
+        print(f"  {host.name}: UNKNOWN (the stop did not answer within {STOP_RUN_TIMEOUT_S} s"
+              + ("; it may have stopped the Worker)" if began else "; it had changed nothing)"))
+        return None
+    except OSError:
         print(f"  {host.name}: UNKNOWN (lifecycle transport unavailable)")
         return None
     lines = result.stdout.splitlines()
-    if stopped is not None and STOP_BEGAN in lines and result.returncode != 255:
-        # The stop changed this host, whatever its end: a restart starts it again.
+    if stopped is not None and STOP_BEGAN in lines:
+        # The stop changed this host, whatever its end, a lost transport
+        # (exit 255) included: a restart starts it again.
         stopped.append(host)
     unknown = (
         "lifecycle transport exited 255" if result.returncode == 255

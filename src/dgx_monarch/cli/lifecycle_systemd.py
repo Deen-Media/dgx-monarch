@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import shlex
+from collections.abc import Collection, Sequence
 from pathlib import Path
 
 from ..config import ClusterConfig, HostConfig
@@ -144,6 +146,7 @@ for DGXM_VIEW_PATH in $DGXM_VIEW_DROPINS; do
 done
 if [ -n "$DGXM_VIEW_FOREIGN" ]; then
   echo "REFUSED_FOREIGN_DROPIN$DGXM_VIEW_FOREIGN"
+""" + dropin_owner_lines("DGXM_VIEW_FOREIGN") + """
   exit 1
 fi""" if refuse_dropins else ""
     return f"""
@@ -156,6 +159,42 @@ if [ "$DGXM_VIEW_LOAD" = loaded ] && [ "$DGXM_VIEW_FRAGMENT" != "$UNIT" ]; then
   exit 1
 fi{dropins}
 """
+
+
+def dropin_owner_lines(variable: str) -> str:
+    """Print ``DROPIN_NOT_OWNED <path>`` for each drop-in in ``$variable`` this account does not own.
+
+    A path is home relative, or absolute outside home. The refusal then says
+    who can remove each file: this account, with the command, or only the
+    machine's administrator.
+    """
+    return f"""for DGXM_OWNER_PATH in ${variable}; do
+  case "$DGXM_OWNER_PATH" in /*) DGXM_OWNER_ABS=$DGXM_OWNER_PATH;; *) DGXM_OWNER_ABS=$HOME/$DGXM_OWNER_PATH;; esac
+  [ -O "$DGXM_OWNER_ABS" ] || echo "DROPIN_NOT_OWNED $DGXM_OWNER_PATH"
+done"""
+
+
+def dropin_removal(paths: Sequence[str], not_owned: Collection[str]) -> str:
+    """Say who can remove each drop-in: this account, with the command, or only the administrator.
+
+    A path is absolute, or home relative with or without a leading ``~/``.
+    """
+    def shown(path: str) -> str:
+        return path if path.startswith("/") else f"~/{path.removeprefix('~/')}"
+
+    def argument(path: str) -> str:
+        return shlex.quote(path) if path.startswith("/") else f"~/{shlex.quote(path.removeprefix('~/'))}"
+
+    yours = [path for path in paths if path not in not_owned]
+    theirs = [path for path in paths if path in not_owned]
+    steps = []
+    if yours:
+        steps.append("remove " + ("it" if len(yours) == 1 else "them") + " with: rm -- "
+                     + " ".join(map(argument, yours)))
+    if theirs:
+        steps.append("only the machine's administrator can remove " + ", ".join(map(shown, theirs))
+                     + ", which this account does not own")
+    return "; ".join(steps) + ". Then run systemctl --user daemon-reload and rerun"
 
 
 def unit_dropin_scan() -> str:
@@ -199,6 +238,7 @@ def unit_ownership_probe(legacy_unit: str, *, allow_setup_token: bool = False) -
     dropin_verdict = "" if allow_setup_token else """
 if [ -n "$DGXM_DROPINS" ]; then
   echo "REFUSED_FOREIGN_DROPIN$DGXM_DROPINS"
+""" + dropin_owner_lines("DGXM_DROPINS") + """
   exit 1
 fi
 """
@@ -249,13 +289,14 @@ def unit_refusal(stdout: str) -> str:
             )
         if line.startswith("REFUSED_FOREIGN_DROPIN"):
             names = line[len("REFUSED_FOREIGN_DROPIN"):].split()
+            not_owned = {other[len("DROPIN_NOT_OWNED "):] for other in stdout.splitlines()
+                         if other.startswith("DROPIN_NOT_OWNED ")}
             return (
                 f"REFUSED_FOREIGN_DROPIN (systemd reads these drop-ins for "
                 f"{UNIT_NAME} and this lifecycle wrote none of them: "
-                + ", ".join(names) + ". A drop-in can replace ExecStart, so "
-                "the unit body alone proves nothing about the command systemd "
-                "runs. Remove those files, run systemctl --user daemon-reload, "
-                "then rerun)"
+                + ", ".join(name if name.startswith("/") else f"~/{name}" for name in names)
+                + ". A drop-in can replace ExecStart, so the unit body alone proves nothing "
+                "about the command systemd runs. " + dropin_removal(names, not_owned) + ")"
             )
     if "REFUSED_SETUP_UNIT" in stdout:
         return (

@@ -20,6 +20,12 @@ from .loop_lookup import CLEARED_FAILED_UNIT, FOREIGN_ACCOUNT_LOOP, LOOKUP_UNKNO
 
 # Printed by a stop script just before its first change.
 STOP_BEGAN = "STOP_BEGAN"
+# The longest a Worker unit's stop can wait: the legacy unit sets no
+# TimeoutStopSec, so systemd's default of 90 s applies (setup and update units
+# set 20 s, the hardened unit 30 s). A stop script's run must outlast it and the
+# actor sweep that follows, or a hung Worker always ends as a run timeout.
+UNIT_STOP_TIMEOUT_S = 90
+STOP_RUN_TIMEOUT_S = UNIT_STOP_TIMEOUT_S + actor_sweep.SWEEP_TIMEOUT_S + 15
 
 
 def clear_failed_unit_shell(unit_name: str) -> str:

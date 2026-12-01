@@ -15,6 +15,7 @@ from ..runtime_provenance import SOURCE_ONLY_PYCACHE_PREFIX, dgx_source_manifest
 from . import comfy_ports, lifecycle
 from . import setup_services_scripts as scripts
 from .lifecycle_generation import systemd_generation_invalidator
+from .lifecycle_systemd import dropin_removal
 from .setup_services import (
     ActivitySnapshot,
     FleetPhaseResult,
@@ -291,12 +292,14 @@ class SystemSetupServiceOps:
                     ),
                     90,
                 )
-                found = [line[len("FOUND "):] for line in (activated.stdout if activated else "").splitlines()
-                         if line.startswith("FOUND ")][:32]
+                found = [line.partition(" ") for line in (activated.stdout if activated else "").splitlines()
+                         if line.startswith(("FOUND ", "FOUND_NOT_OWNED "))][:32]
                 if found:
                     # A drop-in only the manager saw after the reload stopped the start.
+                    paths = [path for _word, _sep, path in found]
                     print(f"  {host.name}: the user manager lists drop-ins for dgxm-worker.service, so setup "
-                          f"started nothing: {', '.join(found)}; remove them, then rerun")
+                          f"started nothing: {', '.join(paths)}; "
+                          + dropin_removal(paths, {path for word, _sep, path in found if word == "FOUND_NOT_OWNED"}))
                 state = self._probe_activation(host, ordinal)
                 certainty = (
                     ServiceCertainty.SUCCEEDED

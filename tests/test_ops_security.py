@@ -2105,8 +2105,9 @@ def test_a_sweep_transport_timeout_is_unknown_without_exception_detail(
     """A timeout is not a version problem, so it is not a note.
 
     The kill ladder takes at most SWEEP_TERM_WAIT_S plus SWEEP_KILL_WAIT_S
-    (15 s), well inside the 75 s timeout `down` gives its stop-and-sweep
-    payload, so reaching it means the host is wedged or a target is stuck in
+    (15 s), well inside the timeout `down` gives its stop-and-sweep payload
+    (STOP_RUN_TIMEOUT_S, which also outlasts every unit's stop timeout), so
+    reaching it means the host is wedged or a target is stuck in
     uninterruptible sleep: the state that must not print `down`.
     """
     host = HostConfig("worker", "tcp://10.0.0.2:26600")
@@ -2121,7 +2122,7 @@ def test_a_sweep_transport_timeout_is_unknown_without_exception_detail(
     monkeypatch.setattr(lifecycle, "run_on_host", run_host)
     assert lifecycle.down(config) is None
     out = capsys.readouterr().out
-    assert "UNKNOWN (lifecycle transport unavailable)" in out
+    assert "UNKNOWN (the stop did not answer within" in out
     assert "timed out" not in out
 
 

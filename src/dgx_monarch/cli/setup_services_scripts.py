@@ -161,11 +161,17 @@ def overrides():
          and not path.startswith(('/usr/lib/systemd/user/','/usr/local/lib/systemd/user/'))]
  return not found,found
 overrides_absent,override_paths=overrides()
+def not_owned(path):
+ # The refusal says who can remove each file: this account, or only the administrator.
+ try: return os.stat(path,follow_symlinks=False).st_uid!=os.geteuid()
+ except OSError: return True
+shown_paths={{path:path.replace(str(pathlib.Path.home()),'~',1) for path in override_paths[:32]}}
 payload={{'ordinal':{ordinal},'unit_absent':unit_absent,'systemd_inactive':inactive,
  'worker_absent':worker_absent,'listener_absent':listener_absent(address),'actors_absent':actors_absent,
  'source_absent':not os.path.lexists(base/'src'),'systemd_available':systemd_available,
  'enablement_absent':enablement_absent,'overrides_absent':overrides_absent,
- 'override_paths':[path.replace(str(pathlib.Path.home()),'~',1) for path in override_paths][:32]}}
+ 'override_paths':list(shown_paths.values()),
+ 'override_not_owned':[shown for path,shown in shown_paths.items() if not_owned(path)]}}
 print('{STATE_MARKER}'+json.dumps(payload,sort_keys=True,separators=(',',':')))
 PY
 """

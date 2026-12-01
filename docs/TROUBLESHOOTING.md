@@ -6051,11 +6051,14 @@ the shared `service.d`, under each of `~/.config/systemd/user`,
 every user service, the Worker's included, so it is refused too, as the
 verified update refuses it. Drop-ins in other folders reach the check through
 the user manager's `DropInPaths`. One under root-owned `/etc/systemd/user` is
-refused like the others; this user lifecycle cannot remove it, so ask whoever
-manages the host. One the distribution ships under `/usr/lib/systemd/user` or
+refused like the others, as the verified update refuses it. One the
+distribution ships under `/usr/lib/systemd/user` or
 `/usr/local/lib/systemd/user` is no leftover of an install: start, install and
 setup note it and go on, as Studio does. Every refusal names the files it
-found. If the effective command differs from the unit body, inspect
+found and says who can remove each: for a file your account owns, the `rm`
+command; for one it does not own, such as a file under `/etc`, that only the
+machine's administrator can, with its path. Then run `systemctl --user
+daemon-reload` and rerun. If the effective command differs from the unit body, inspect
 `systemctl --user cat dgxm-worker.service` for all applied overrides.
 
 **Cause:** standalone lifecycle commands mutate only an absent unit, a unit
@@ -7354,8 +7357,8 @@ RDMA acceptance.
 guided setup or a verified update wrote, `dgxm restart`, `dgxm up` and
 auto-heal refuse with `POLICY_STALE` and point here. `dgxm doctor` fails the
 host's `worker policy` row with `STALE`. The Worker services keep running:
-restart checks every host before it stops any of them, unless a host's check
-goes unanswered.
+restart checks every host before it stops any of them, and a host whose check
+goes unanswered is a refusal too, so it stops none.
 
 **Cause:** each Worker unit carries the policy resolved from cluster.toml as
 `--runtime-policy` arguments, plus `--native-rdma` when native return is on.

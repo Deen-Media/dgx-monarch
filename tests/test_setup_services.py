@@ -293,6 +293,7 @@ class ScriptFleet:
         self.reserve_absent: set[str] = set()
         self.activation_state: dict[str, str] = {}
         self.compensation_state: dict[str, str] = {}
+        self.activation_reply: dict[str, tuple[str, int]] = {}
 
     def __call__(
         self, _config: ClusterConfig, host: HostConfig, script: str, _timeout: int = 60
@@ -312,6 +313,7 @@ class ScriptFleet:
                 "enablement_absent": True,
                 "overrides_absent": True,
                 "override_paths": [],
+                "override_not_owned": [],
             }
             return _completed(scripts.STATE_MARKER + json.dumps(payload) + "\n")
         if "def finish(created):" in script:
@@ -326,7 +328,7 @@ class ScriptFleet:
             return _completed(self.compensation_state.get(name, "COMPENSATED") + "\n")
         if "print('PUBLISHED')" in script:
             self.events.append(("activate", name))
-            return _completed("PUBLISHED\n")
+            return _completed(*self.activation_reply.get(name, ("PUBLISHED\n", 0)))
         if "actual!=expected" in script:
             self.events.append(("verify", name))
             return _completed("MATCH\n")
@@ -573,6 +575,26 @@ def test_platform_foreign_reservation_stays_definite_without_foreign_cleanup(
     assert result.code == "stage_failed" and result.compensated is True
     assert ("cleanup", "node-2") not in fleet.events
     assert [name for event, name in fleet.events if event == "cleanup"] == ["node-1", "node-3"]
+
+
+def test_platform_says_who_can_remove_each_drop_in_the_manager_lists(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Setup started nothing; the line gives this account's file its command and the other its owner."""
+    request = _request(tmp_path, 1, start=True)
+    fleet, commands = ScriptFleet(), Commands()
+    ops = _system_ops(request, fleet, commands)
+    assert ops.stage().verdict() is ServiceCertainty.SUCCEEDED
+    fleet.activation_reply["node-1"] = (
+        "FOUND /home/user/.config/systemd/user.control/dgxm-worker.service.d/50-MemoryMax.conf\n"
+        "FOUND_NOT_OWNED /etc/systemd/user/service.d/10-site.conf\n", 42)
+    fleet.activation_state["node-1"] = "PRIOR"
+    ops.activate()
+    out = capsys.readouterr().out
+    assert "so setup started nothing: /home/user/.config/systemd/user.control/" in out
+    assert "remove it with: rm -- /home/user/.config/systemd/user.control/dgxm-worker.service.d/50-MemoryMax.conf" in out
+    assert ("only the machine's administrator can remove /etc/systemd/user/service.d/10-site.conf, "
+            "which this account does not own. Then run systemctl --user daemon-reload and rerun") in out
 
 
 def test_platform_cleanup_rechecks_after_ambiguous_compensation(tmp_path: Path) -> None:

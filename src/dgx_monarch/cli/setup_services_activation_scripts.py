@@ -225,7 +225,10 @@ shown=dict(line.partition('=')[::2] for line in row.stdout.splitlines() if '=' i
 listed=[path for path in (shown.get('DropInPaths') or '').split()
         if not path.startswith(('/usr/lib/systemd/user/','/usr/local/lib/systemd/user/'))]
 if row is None or row.returncode or shown.get('DropInPaths') is None or listed:
- for path in listed: print('FOUND '+path)
+ for path in listed:
+  try: mine=os.stat(path,follow_symlinks=False).st_uid==os.geteuid()
+  except OSError: mine=False
+  print(('FOUND ' if mine else 'FOUND_NOT_OWNED ')+path)
  raise SystemExit(42)
 if start:
  release_generation_fence(generationfd); generationfd=None
