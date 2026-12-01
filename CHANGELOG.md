@@ -2465,14 +2465,22 @@ sections after them list every change.
   run by the user manager from that file; every start, install and guided
   setup refuses a drop-in in the unit's own, the dash or the shared
   `service.d` folder, or one the manager lists (TROUBLESHOOTING entry 90).
+  A Worker run without a unit reads no drop-in, so none refuses its start.
+  Each refusal names the files and says who can remove each: the `rm`
+  command for one the account owns, the administrator for one it does not.
 - `dgxm install-service` checks the user manager again after its reload and
   restarts the unit, so a unit running under an earlier address is replaced.
 - A Worker unit that a stop left `failed` is cleared and reported, in
   `dgxm down`, a failed start's settlement, guided setup's compensation and
   the verified update's stop, instead of being read as still running.
-- `dgxm restart` refuses before any stop when a host's check gets no answer,
-  and when a stop does not finish on every host it starts again every Worker
-  it stopped; the driver's restart after a failed attach takes the same path.
+- `dgxm restart` refuses before any stop when a host's check gets no answer
+  or when its start would refuse (the same checks the start runs, the user
+  manager's view of the unit included), and copies the package before any
+  stop. When a stop does not finish on every host it starts again every
+  Worker whose stop began, after a lost connection or a stop that did not
+  answer in time too; the driver's restart after a failed attach takes the
+  same path. A stop now waits up to 150 s, past the 90 s a unit's stop can
+  take and the actor sweep.
 - The actor sweep holds an actor whose parent cannot be read, signals nothing
   on that host and says why; it signals through a pidfd, and it skips a host
   only when its package has no reaper module, not when the reaper cannot load
