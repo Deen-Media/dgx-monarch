@@ -11,6 +11,7 @@ from collections.abc import Callable
 
 from ..config import ClusterConfig, HostConfig
 from ..log import get_logger
+from . import private_group
 from .lifecycle_host import LifecycleResult
 from .lifecycle_lock import locked_script
 from .lifecycle_systemd import MANAGED_SRC_REL, UNIT_NAME, UNIT_REFUSALS, systemd_worker_unit, unit_refusal
@@ -107,7 +108,8 @@ def safe(path,kind):
  info=path.lstat(); forbidden=0o022
  if kind is stat.S_ISDIR and info.st_mode&0o020 and info.st_gid==os.getegid():
   group=grp.getgrgid(info.st_gid); user=pwd.getpwuid(os.geteuid()).pw_name
-  if group.gr_name==user and set(group.gr_mem)<={user} and all(entry.pw_uid==os.geteuid() for entry in pwd.getpwall() if entry.pw_gid==info.st_gid):
+  if (group.gr_name==user and set(group.gr_mem)<={user} and not has_access_list(str(path))
+      and all(entry.pw_uid==os.geteuid() for entry in pwd.getpwall() if entry.pw_gid==info.st_gid)):
    forbidden=0o002
  if info.st_uid!=os.geteuid() or info.st_mode&forbidden: raise ValueError('unsafe ownership')
  if not kind(info.st_mode): raise ValueError('unexpected file type')
@@ -170,7 +172,7 @@ def external_setup(text,target,raw):
    import grp,pwd
    group=grp.getgrgid(info.st_gid); current=pwd.getpwuid(os.geteuid()).pw_name
    users={entry.pw_name for entry in pwd.getpwall() if entry.pw_gid==info.st_gid}|set(group.gr_mem)
-   if users-{current}: raise ValueError('shared checkout group')
+   if users-{current} or has_access_list(str(path)): raise ValueError('shared checkout group')
   if proof.get(prefix+'_dev')!=info.st_dev or proof.get(prefix+'_ino')!=info.st_ino:
    raise ValueError('checkout identity changed')
  value=('PYTHONPATH='+raw).replace('%','%%').replace('\\','\\\\').replace('"','\\"')
@@ -253,7 +255,8 @@ except (OSError,ValueError,IndexError,KeyError,RecursionError): print('FAILED_SO
             hashlib.sha256((systemd_worker_unit(config, host, marked=False, local=local) + tail).encode()).hexdigest()
             for local in (True, False) for tail in ("", "\n")),
     }
-    code = "".join(f"{name}={value!r}\n" for name, value in constants.items()) + code
+    code = ("".join(f"{name}={value!r}\n" for name, value in constants.items())
+            + private_group.ACCESS_LIST_SOURCE + code)
     python = shlex.quote(config.python_bin)
     return (
         f'PYBIN={python}\n'

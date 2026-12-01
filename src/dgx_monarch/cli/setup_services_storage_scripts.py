@@ -48,7 +48,7 @@ import atexit,fcntl,json,os,pathlib,stat,sys
 leaf,token,ordinal,digest=sys.argv[1],sys.argv[2],int(sys.argv[3]),sys.argv[4]
 home=pathlib.Path.home(); created=[]; owned=[]; committed=False
 hi=home.stat()
-if home.is_symlink() or not home.is_dir() or hi.st_uid!=os.geteuid() or others_can_write(hi): raise SystemExit(20)
+if home.is_symlink() or not home.is_dir() or hi.st_uid!=os.geteuid() or others_can_write(hi,str(home)): raise SystemExit(20)
 # The Worker's lock folders stay strictly private: the unit's own helper checks them so.
 strict={{home/'.local',home/'.local/state',home/'.local/state/dgx-monarch'}}
 def rollback():
@@ -66,7 +66,7 @@ def ensure(parent,name):
  except FileExistsError: pass
  info=path.lstat()
  if (stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.geteuid()
-     or (info.st_mode&0o022 if path in strict else others_can_write(info))): raise SystemExit(21)
+     or (info.st_mode&0o022 if path in strict else others_can_write(info,str(path)))): raise SystemExit(21)
  if fresh:
   created.append({{'path':str(path.relative_to(home)),'dev':info.st_dev,'ino':info.st_ino}})
   owned.append((path,info.st_dev,info.st_ino,'dir'))

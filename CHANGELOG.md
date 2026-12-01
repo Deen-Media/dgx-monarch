@@ -2520,6 +2520,10 @@ sections after them list every change.
 - A guided setup cleanup cut off part way is finished by the next cleanup.
 - Guided setup and the Sol-Attn install accept a 0775 folder writable only by
   the account's own group; the Worker's lock folders stay strictly private.
+  A folder that carries a POSIX access list is refused there, as in the
+  managed-source check, the setup activation and the verified update: its
+  group bits show the list's mask, and a named entry may let another account
+  write.
   Sol-Attn wheels are held to the driver pin's member and size bounds.
 
 - A normal ComfyUI exit (Ctrl+C, or the server closing by itself) now stops

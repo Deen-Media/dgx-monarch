@@ -295,6 +295,7 @@ def test_managed_ownership_private_primary_group_only(
     code = shlex.split(script.partition(' -c ')[2])[0]
     namespace = {}
     exec(compile(code.partition('try: verdict()')[0], '<fixture ownership probe>', 'exec'), namespace)  # noqa: S102 - definitions from our generated probe
+    namespace['has_access_list'] = lambda _where: False  # these fake paths carry no access list
     users = [SimpleNamespace(pw_uid=1000, pw_gid=1000)]
     if other_primary:
         users.append(SimpleNamespace(pw_uid=1001, pw_gid=1000))

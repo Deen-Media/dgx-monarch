@@ -14,6 +14,24 @@ import subprocess
 from pathlib import Path
 
 
+# A copy of private_group.has_access_list (a test holds the two texts equal):
+# this module travels to the host as its own text and imports nothing of the package.
+def has_access_list(where):
+    """True when ``where`` (a path, not followed, or a descriptor) carries a POSIX access list, or that cannot be read."""
+    import errno
+    import os
+    try:
+        if isinstance(where, int):
+            os.getxattr(where, 'system.posix_acl_access')
+        else:
+            os.getxattr(where, 'system.posix_acl_access', follow_symlinks=False)
+    except AttributeError:
+        return True
+    except OSError as exc:
+        return exc.errno not in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP)
+    return True
+
+
 def checked(path: Path, *, directory: bool = False) -> os.stat_result:
     info = path.lstat()
     kind = stat.S_ISDIR if directory else stat.S_ISREG
@@ -21,7 +39,10 @@ def checked(path: Path, *, directory: bool = False) -> os.stat_result:
     if directory and info.st_gid == os.getegid():
         group = grp.getgrgid(info.st_gid)
         user = pwd.getpwuid(os.geteuid()).pw_name
-        if group.gr_name == user and set(group.gr_mem) <= {user} and all(entry.pw_uid == os.geteuid() for entry in pwd.getpwall() if entry.pw_gid == info.st_gid):
+        # An access list's mask shows as the group bits, and a named entry may give
+        # another account write: the private group passes only with no list.
+        if (group.gr_name == user and set(group.gr_mem) <= {user} and not has_access_list(str(path))
+                and all(entry.pw_uid == os.geteuid() for entry in pwd.getpwall() if entry.pw_gid == info.st_gid)):
             forbidden = 0o002
     if not kind(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & forbidden:
         raise ValueError("installation ownership changed")

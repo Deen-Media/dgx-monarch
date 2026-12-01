@@ -71,17 +71,18 @@ home=pathlib.Path.home(); token=os.environ['DGXM_TOKEN']; ordinal=int(os.environ
 {privileged_process_source(privileged_process_inspection)}
 digest=os.environ['DGXM_DIGEST']; start=os.environ['DGXM_START']=='1'; address=os.environ['DGXM_ADDRESS']
 managed=os.environ['DGXM_MANAGED']=='1'
-def unsafe(info):
+def unsafe(info,where):
+ # has_access_list comes with the manifest verifier above (private_group's rule).
  if info.st_uid!=os.geteuid() or info.st_mode&0o002: return True
  if not info.st_mode&0o020: return False
  try:
   current=pwd.getpwuid(os.geteuid()).pw_name; group=grp.getgrgid(info.st_gid)
   users={{entry.pw_name for entry in pwd.getpwall() if entry.pw_gid==info.st_gid}}|set(group.gr_mem)
  except KeyError: return True
- return bool(users-{{current}})
+ return bool(users-{{current}}) or has_access_list(where)
 def directory(path):
  info=path.lstat()
- if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or unsafe(info): raise SystemExit(30)
+ if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or unsafe(info,str(path)): raise SystemExit(30)
  return path,info
 base,base_info=directory(home/'.local/share/dgx-monarch'); releases,_=directory(base/'releases')
 slot,slot_info=directory(releases/f'{{token}}-{{ordinal}}'); slot_site,slot_site_info=directory(slot/'site')
@@ -303,14 +304,14 @@ if generationfd is None: print('UNKNOWN'); raise SystemExit(0)
 {verifier}
 {lifecycle_lock}
 {privileged_process_source(privileged_process_inspection)}
-def unsafe(info):
+def unsafe(info,where):
  if info.st_uid!=os.geteuid() or info.st_mode&0o002: return True
  if not info.st_mode&0o020: return False
  try:
   current=pwd.getpwuid(os.geteuid()).pw_name; group=grp.getgrgid(info.st_gid)
   users={{entry.pw_name for entry in pwd.getpwall() if entry.pw_gid==info.st_gid}}|set(group.gr_mem)
  except KeyError: return True
- return bool(users-{{current}})
+ return bool(users-{{current}}) or has_access_list(where)
 home=pathlib.Path.home(); base=home/'.local/share/dgx-monarch'; unit=home/'.config/systemd/user/dgxm-worker.service'
 {generation}
 txn=home/'.local/state/dgx-monarch/setup/{token}-{ordinal}'
@@ -451,10 +452,10 @@ def source_current():
        and (archived_site.st_dev,archived_site.st_ino)==(slot_record.get('site_dev'),slot_record.get('site_ino'))
        and marker==slot_record)
   si=source.lstat(); pi=package.lstat()
-  site_ok=(stat.S_ISDIR(si.st_mode) and not stat.S_ISLNK(si.st_mode) and not unsafe(si))
+  site_ok=(stat.S_ISDIR(si.st_mode) and not stat.S_ISLNK(si.st_mode) and not unsafe(si,str(source)))
   if data.get('managed_source'):
    site_ok=site_ok and (si.st_dev,si.st_ino)==(slot_record.get('site_dev'),slot_record.get('site_ino'))
-  return (location_ok and site_ok and stat.S_ISDIR(pi.st_mode) and not stat.S_ISLNK(pi.st_mode) and not unsafe(pi)
+  return (location_ok and site_ok and stat.S_ISDIR(pi.st_mode) and not stat.S_ISLNK(pi.st_mode) and not unsafe(pi,str(package))
       and trusted_manifest(package)==data.get('source_manifest'))
  except (OSError,RuntimeError,ValueError): return False
 while True:

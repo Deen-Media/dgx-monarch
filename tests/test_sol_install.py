@@ -133,13 +133,15 @@ def test_a_private_group_venv_passes_and_a_shared_group_one_does_not(tmp_path, m
 
     user = pwd.getpwuid(os.geteuid()).pw_name
     info = os.stat_result((0o040775, 0, 0, 0, os.geteuid(), 4242, 0, 0, 0, 0))
+    where = str(tmp_path)  # a folder with no access list
+    monkeypatch.setattr(private_group, "has_access_list", lambda _where: False)
     monkeypatch.setattr(pwd, "getpwall", lambda: [Row(pw_name=user, pw_gid=4242)])
     monkeypatch.setattr(grp, "getgrgid", lambda _gid: Row(gr_mem=[]))
-    assert private_group.others_can_write(info) is False
+    assert private_group.others_can_write(info, where) is False
     monkeypatch.setattr(grp, "getgrgid", lambda _gid: Row(gr_mem=["someone-else"]))
-    assert private_group.others_can_write(info) is True
-    assert private_group.others_can_write(os.stat_result((0o040757, 0, 0, 0, 0, 0, 0, 0, 0, 0))) is True
-    assert private_group.others_can_write(os.stat_result((0o040755, 0, 0, 0, 0, 0, 0, 0, 0, 0))) is False
+    assert private_group.others_can_write(info, where) is True
+    assert private_group.others_can_write(os.stat_result((0o040757, 0, 0, 0, 0, 0, 0, 0, 0, 0)), where) is True
+    assert private_group.others_can_write(os.stat_result((0o040755, 0, 0, 0, 0, 0, 0, 0, 0, 0)), where) is False
 
 
 def test_the_remote_sol_source_carries_the_private_group_rule():

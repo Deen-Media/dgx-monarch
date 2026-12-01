@@ -652,7 +652,7 @@ def test_reserve_takes_a_private_group_folder_but_not_a_shared_or_lock_one(
     (home / folder).mkdir(parents=True)
     home.chmod(0o700)
     (home / folder).chmod(mode)
-    if mode == 0o775 and others_can_write((home / folder).stat()):
+    if mode == 0o775 and others_can_write((home / folder).stat(), str(home / folder)):
         pytest.skip("this account's group has other members here, so 0775 is shared")
     env = dict(os.environ, HOME=str(home))
     result = _run(scripts.build_reserve_script(sys.executable, TOKEN, 1, "d" * 64), env)

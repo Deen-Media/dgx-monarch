@@ -109,13 +109,14 @@ def scheme_roots() -> set[Path]:
             raise SolInstallError("installation scheme escapes virtual environment")
         # A venv made under a 0002 umask is 0775 by the account's private group.
         info = prefix.lstat()
-        if info.st_uid != os.geteuid() or others_can_write(info):
+        if info.st_uid != os.geteuid() or others_can_write(info, str(prefix)):
             raise SolInstallError("virtual environment not owned by current user")
         path = prefix
         for part in root.relative_to(prefix).parts:
             path = path / part
             info = path.lstat()
-            if path.is_symlink() or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or others_can_write(info):
+            if (path.is_symlink() or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                    or others_can_write(info, str(path))):
                 raise SolInstallError("unsafe virtual environment scheme directory")
     return roots
 
