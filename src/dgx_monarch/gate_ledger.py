@@ -23,7 +23,7 @@ import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from . import __version__, runtime_provenance
+from . import __version__, gate_ledger_io, runtime_provenance
 from .gate_artifacts import artifact_signature as artifact_signature
 from .log import get_logger
 from .runtime_identity import comfy_checkout_root
@@ -125,22 +125,12 @@ def artifact_set_signature(signatures: Iterable[str]) -> ArtifactSetSignature:
 
 
 def comfy_commit() -> str:
-    """Best-effort commit of the ComfyUI code checkout (no subprocess: read .git directly)."""
+    """Best-effort commit of the ComfyUI code checkout (no subprocess: read .git directly).
+
+    A clone, a linked worktree and a submodule all read; anything else is "unknown".
+    """
     try:
-        git = os.path.join(comfy_checkout_root(), ".git")
-        head = open(os.path.join(git, "HEAD")).read().strip()
-        if head.startswith("ref: "):
-            ref = head[5:]
-            ref_path = os.path.join(git, ref)
-            if os.path.exists(ref_path):
-                return open(ref_path).read().strip()[:12]
-            packed = os.path.join(git, "packed-refs")
-            if os.path.exists(packed):
-                for line in open(packed):
-                    if line.strip().endswith(ref):
-                        return line.split()[0][:12]
-            return "unknown"
-        return head[:12]
+        return gate_ledger_io.comfy_commit_at(str(comfy_checkout_root()))
     except Exception:
         return "unknown"
 
@@ -199,37 +189,38 @@ class GateLedger:
         entries: list[tuple[int, dict]] = []
         last_damage_line = 0
         try:
-            with open(self.path, "rb") as f:
-                for line_number, line in enumerate(f, 1):
-                    if not line.strip():
-                        continue
-                    try:
-                        # Decode inside the line-local refusal boundary. Text-mode
-                        # iteration decodes ahead of this try and lets one invalid
-                        # UTF-8 byte erase every intact verdict in the file.
-                        entry = json.loads(line.decode("utf-8"))
-                    except (TypeError, ValueError, RecursionError):
-                        last_damage_line = line_number
-                        log.warning(
-                            "gate ledger %s has a damaged record on line %d; "
-                            "preserving the remaining intact history",
-                            self.path, line_number,
-                        )
-                        continue
-                    if not self._valid_entry_schema(entry):
-                        last_damage_line = line_number
-                        log.warning(
-                            "gate ledger %s has an invalid record schema on line %d; "
-                            "preserving the remaining intact history",
-                            self.path, line_number,
-                        )
-                        continue
-                    entries.append((line_number, entry))
+            # Read under the shared lock: a live writer's row is never seen half written.
+            lines = gate_ledger_io.read_lines(self.path)
         except FileNotFoundError:
             return [], 0
         except OSError as exc:
             raise GateLedgerReadError(
                 f"could not read identity-gate ledger {self.path!r}") from exc
+        for line_number, line in enumerate(lines, 1):
+            if not line.strip():
+                continue
+            try:
+                # Decode inside the line-local refusal boundary. Text-mode
+                # iteration decodes ahead of this try and lets one invalid
+                # UTF-8 byte erase every intact verdict in the file.
+                entry = json.loads(line.decode("utf-8"))
+            except (TypeError, ValueError, RecursionError):
+                last_damage_line = line_number
+                log.warning(
+                    "gate ledger %s has a damaged record on line %d; "
+                    "preserving the remaining intact history",
+                    self.path, line_number,
+                )
+                continue
+            if not self._valid_entry_schema(entry):
+                last_damage_line = line_number
+                log.warning(
+                    "gate ledger %s has an invalid record schema on line %d; "
+                    "preserving the remaining intact history",
+                    self.path, line_number,
+                )
+                continue
+            entries.append((line_number, entry))
         return entries, last_damage_line
 
     def entries(self) -> list[dict]:
@@ -307,12 +298,13 @@ class GateLedger:
         if wanted_context is not None and verdict in ("PASS", "INCONCLUSIVE", "RETESTING"):
             current_source = runtime_provenance.cached_dgx_source_manifest_sha256()
             if latest.get("dgx_source") != current_source:
+                # Exact-context rows only: a RETESTING row has no context of its own.
                 prior_boundary = next((pair for pair in reversed(artifact_entries)
                     if pair[1].get("gate_protocol") == GATE_PROTOCOL_VERSION
                     and pair[1].get("dgx_monarch") == __version__
                     and pair[1].get("capability_context") == wanted_context
                     and (pair[1].get("verdict") == "FAIL" or (
-                        pair[1].get("verdict") in ("PASS", "INCONCLUSIVE", "RETESTING")
+                        pair[1].get("verdict") in ("PASS", "INCONCLUSIVE")
                         and pair[1].get("dgx_source") == current_source))), None)
                 if (prior_boundary is not None
                         and prior_boundary[1].get("verdict") == "FAIL"):
@@ -406,80 +398,16 @@ class GateLedger:
         return entry
 
     def _append(self, entry: dict, *, strict_lock: bool) -> None:
-        directory = os.path.dirname(self.path)
-        os.makedirs(directory, exist_ok=True)
-        fresh = not os.path.exists(self.path)
-        with open(self.path, "a+b") as f:
-            # One advisory lock covers the complete JSONL record across
-            # ComfyUI processes sharing an output directory. A trust-critical
-            # RETESTING transaction refuses to proceed without that lock.
-            locked = False
-            try:
-                import fcntl
-
-                try:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-                    locked = True
-                except OSError:
-                    if strict_lock:
-                        raise
-            except ImportError as exc:
-                # Windows has no fcntl; non-strict records retain O_APPEND plus
-                # one write as the best available local-file primitive there.
-                if strict_lock:
-                    raise OSError(
-                        "identity-gate retest requires advisory file locking"
-                    ) from exc
-            try:
-                # If a prior process died mid-record, terminate that damaged
-                # line before appending. Otherwise the next valid JSON object
-                # would be glued to the torn tail and readers would lose both.
-                f.seek(0, os.SEEK_END)
-                if f.tell():
-                    f.seek(-1, os.SEEK_END)
-                    if f.read(1) != b"\n":
-                        f.write(b"\n")
-                payload = (json.dumps(entry, separators=(",", ":")) + "\n").encode()
-                f.write(payload)
-                f.flush()
-                os.fsync(f.fileno())
-            finally:
-                if locked:
-                    try:
-                        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-                    except OSError:
-                        pass
-        if fresh:
-            # The file's bytes are on disk, but a new file's name is only in the
-            # parent's page cache, and a power cut there takes the whole ledger.
-            # The consent memo syncs its parent, and consent_routes writes this
-            # audit row before that memo, so without this sync a crash could
-            # keep the memo and lose the row. Later appends need no sync: the
-            # name is already durable.
-            self._fsync_directory(directory)
-
-    @staticmethod
-    def _fsync_directory(directory: str) -> None:
-        """Persist the new ledger name, or leave the row durable without it."""
-        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-        try:
-            directory_fd = os.open(directory or ".", flags)
-        except OSError as exc:
-            log.debug("ledger directory not syncable: %r", exc)
-            return
-        try:
-            os.fsync(directory_fd)
-        except OSError as exc:
-            log.debug("ledger directory sync failed: %r", exc)
-        finally:
-            os.close(directory_fd)
+        """One durable row, or OSError (``gate_ledger_io.append_row``)."""
+        gate_ledger_io.append_row(self.path, entry, strict_lock=strict_lock)
 
     def record(self, key: str, artifacts: str | ArtifactSetSignature, commit: str, verdict: str,
                detail: dict | None = None, context: dict | str | None = None) -> bool:
+        """Append one row; False when it is not durable (an audit row then refuses its grant)."""
         entry = self._entry(key, artifacts, commit, verdict, detail, context)
         try:
             self._append(entry, strict_lock=False)
-        except OSError as exc:
+        except (OSError, TypeError, ValueError, RecursionError) as exc:
             log.warning("gate ledger not writable (%r); verdicts will not persist", exc)
             return False
         return True

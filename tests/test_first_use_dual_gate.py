@@ -90,8 +90,10 @@ def test_the_ideogram_graph_gates_both_slots_on_first_use_then_renders_and_skips
         binding = proof["_dgxm_artifact_binding"]
         assert binding["uncond_model_request"] == uncond.request_dict()
         assert len(binding["artifact_sets"]) == 2
-    # One cycle, on the conditional slot: neither slot carries a LoRA stack.
-    assert [kwargs.get("slot") for _args, kwargs in handle.cycle_calls] == [None]
+    # Neither slot carries a LoRA stack, and each still reports its family and
+    # residency: the unconditional slot's report comes with an empty stack.
+    assert [kwargs.get("slot") for _args, kwargs in handle.cycle_calls] == [None, "uncond"]
+    assert handle.cycle_calls[1][0][2] == []
     (report,) = rows(tmp_path, REPORTS)
     assert (report["origin"], report["verdict"]) == ("auto_first_use", "INCONCLUSIVE")
     # The verdict sits under the dual key, which no single-model lookup reads.
@@ -181,8 +183,9 @@ def test_an_unconditional_lora_runs_its_own_cycle_on_its_own_slot(
 ):
     graph = doc(IDEOGRAM)
     latent = torch.zeros(1, 4, 8, 8)
-    uncond_rows = swapped_rows("ideogram4") if swapped else cycle_rows(
-        conclusive=False, family="ideogram4", slab_active=False, certificate=None,
+    # The same family as the conditional slot's rows: one dual proof covers one family.
+    uncond_rows = swapped_rows() if swapped else cycle_rows(
+        conclusive=False, family="unvouched", slab_active=False, certificate=None,
         transitions={"load": "load", "nudge": "load", "back": "load"},
         reason="swaps fell back to reload")
     handle, _topology, _dispatched = mesh_rig(
@@ -410,3 +413,99 @@ def test_an_unproven_dual_ceremony_quarantines_the_pair_not_its_conditional_mode
     assert "slab_weights" not in dispatched[-1]["worker_args"]
     assert "lora_low_rss" not in dispatched[-1]["worker_args"]
     gate_quarantine_scope.reset_quarantine_scope()
+
+
+class _FoldHandle:
+    """A world-2 fleet whose every swap cycle answers ``rows`` and records the call."""
+
+    world, setup_generation = 2, 3
+
+    def __init__(self, rows):
+        self.rows, self.calls = rows, []
+
+    def call_all(self, method, *args, **kwargs):
+        self.calls.append((method, args, kwargs))
+        return copy.deepcopy(self.rows)
+
+
+def _slot_rows(**fields) -> list[dict]:
+    return [{"rank": rank, "world": 2, "setup_generation": 3, "family": "ideogram4",
+             "slab_active": False, "conclusive": True, **fields} for rank in range(2)]
+
+
+def _fold(uncond_rows, *, cond_rows=None, uncond_loras=(("style.safetensors", 0.5),)):
+    from dgx_monarch.nodes import gate_dual
+
+    handle = _FoldHandle(uncond_rows)
+    request = {"uncond_model": {"unet_name": "u.safetensors", "options": {}, "loras": [
+        {"name": name, "strength": strength} for name, strength in uncond_loras]}}
+    folded = gate_dual.fold_uncond_cycle(
+        handle, cond_rows if cond_rows is not None else _slot_rows(), request,
+        {"artifact_sets": [{}, {"digest": "u"}]}, None)
+    return folded, handle
+
+
+@pytest.mark.parametrize("field", ["conclusive", "slab_active", "no_material"])
+def test_a_worker_report_that_says_true_in_words_is_not_true(field):
+    """Only a real True counts as Worker evidence; the text "false" is not one."""
+    from types import SimpleNamespace
+
+    from dgx_monarch.nodes import gate_inconclusive, slab_proof
+
+    handle = SimpleNamespace(world=2, setup_generation=3)
+    words = _slot_rows(**{"slab_active": True, "no_material": True, field: "false"})
+    _cycle, complete, conclusive, _reasons, active, _any, _family = slab_proof._cycle_state(
+        words, handle)
+    assert complete
+    if field == "conclusive":
+        assert conclusive is False
+    if field == "slab_active":
+        assert active is False
+    if field == "no_material":
+        proof = SimpleNamespace(cycle=words, complete=True, family="ideogram4")
+        assert gate_inconclusive.cycle_had_nothing_to_swap(proof) is False
+    if field == "conclusive":  # the dual fold reads both slots the same way
+        folded, _handle = _fold(_slot_rows(), cond_rows=words)
+        assert all(row["conclusive"] is False for row in folded)
+        folded, _handle = _fold(words)
+        assert all(row["conclusive"] is False for row in folded)
+
+
+@pytest.mark.parametrize("uncond_rows", [
+    "not a list",
+    _slot_rows()[:1],
+    [{**_slot_rows()[0]}, {**_slot_rows()[0]}],  # rank 0 twice, rank 1 missing
+    _slot_rows(world=4),
+    _slot_rows(setup_generation=2),
+], ids=["not-a-list", "one-rank", "duplicate-rank", "wrong-world", "old-generation"])
+def test_an_unconditional_report_that_does_not_cover_the_fleet_proves_nothing(uncond_rows):
+    folded, _handle = _fold(uncond_rows)
+    assert len(folded) == 2
+    assert all(row["conclusive"] is False and row.get("reason") for row in folded)
+
+
+@pytest.mark.parametrize(("fields", "words"), [
+    ({"family": "krea2"}, "family"),
+    ({"slab_active": True}, "residency"),
+])
+def test_two_slots_that_report_another_family_or_residency_earn_no_dual_proof(fields, words):
+    """One proof covers one family and one residency; a cross-family pair stays unproven."""
+    folded, _handle = _fold(_slot_rows(**fields))
+    assert all(row["conclusive"] is False and words in row["reason"] for row in folded)
+    folded, _handle = _fold(_slot_rows())  # the same family and residency: the control
+    assert all(row["conclusive"] is True for row in folded)
+
+
+def test_an_unconditional_slot_with_no_stack_still_reports_its_family_and_residency():
+    """Its report has nothing to swap, so it neither proves nor spoils the fold."""
+    nothing = _slot_rows(conclusive=False, no_material=True,
+                         reason="no lora stack: lazy swap is not applicable")
+    folded, handle = _fold(nothing, uncond_loras=())
+    ((method, args, kwargs),) = handle.calls
+    assert (method, args[2], kwargs["slot"]) == ("gate_swap_cycle", [], "uncond")
+    assert all(row["conclusive"] is True for row in folded)  # the cond slot's swaps stand
+    folded, _handle = _fold(_slot_rows(conclusive=False, no_material=True, family="krea2"),
+                            uncond_loras=())
+    assert all(row["conclusive"] is False and "family" in row["reason"] for row in folded)
+    both_empty, _handle = _fold(nothing, cond_rows=nothing, uncond_loras=())
+    assert all(row["conclusive"] is False and row["no_material"] is True for row in both_empty)

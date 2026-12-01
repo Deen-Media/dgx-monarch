@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 import types
 
 import pytest
@@ -72,6 +73,61 @@ def test_malformed_context_is_rejected(mutate):
         adoption_evidence.validate_context(value)
 
 
+def _after_the_files_changed() -> float:
+    """A load time later than any file change so far, past the kernel's coarse clock."""
+    time.sleep(0.05)
+    return time.time()
+
+
+def test_worker_evidence_refuses_a_file_changed_after_the_resident_loaded_it(tmp_path):
+    """The full hash is of the file now; it binds the resident only while the file
+    has not changed since the load. An edit outside the bounded identity's sample
+    windows passes that identity, so the evidence refuses it by the file's ctime."""
+    from dgx_monarch.gate_artifacts import artifact_signature
+
+    checkpoint = tmp_path / "model.safetensors"
+    loaded = bytes(b"\x11" * (8 << 20))
+    checkpoint.write_bytes(loaded)
+
+    def identity(_name, _loras):
+        return {"artifacts": [{"kind": "diffusion_models",
+                               "signature": artifact_signature(str(checkpoint))}]}
+
+    expected = identity(None, None)
+    resident = types.SimpleNamespace(artifact_identity=expected, slab=None,
+                                     loaded_at=_after_the_files_changed())
+    worker = types.SimpleNamespace(
+        store=types.SimpleNamespace(current=resident, uncond=None, lora_low_rss=True),
+        _setup_generation=7, rank=0, world=1,
+        topology={"ulysses": 1, "ring": 1, "cfg": 1, "dp": 1}, _active_worker_args={})
+    request = {
+        "kind": "ksampler",
+        "model": {"unet_name": checkpoint.name, "options": {}, "loras": [],
+                  "model_sampling": None},
+        "_dgxm_render_id": "d" * 32,
+        "_dgxm_normal_residency_mode": "required",
+        adoption_evidence.CONTEXT_REQUEST_KEY: _context(),
+    }
+
+    def build():
+        return adoption_evidence.build_worker_evidence(
+            worker, request, [expected], resolver=lambda _kind, _name: str(checkpoint),
+            identity_fn=identity)
+
+    assert build()["models"][0]["artifacts"][0]["sha256"] == hashlib.sha256(loaded).hexdigest()
+    edited = bytearray(loaded)
+    edited[2 << 20:(2 << 20) + 4096] = b"\x22" * 4096  # outside every sample window
+    time.sleep(0.05)
+    checkpoint.write_bytes(bytes(edited))
+    assert identity(None, None) == expected  # the bounded identity cannot see it
+    with pytest.raises(adoption_evidence.ResidentAdoptionEvidenceError,
+                       match="changed after the resident loaded it"):
+        build()
+    resident.loaded_at = None  # a resident with no load time proves nothing either
+    with pytest.raises(adoption_evidence.ResidentAdoptionEvidenceError):
+        build()
+
+
 def test_stable_full_content_hash_and_worker_evidence_are_path_free(tmp_path):
     checkpoint = tmp_path / "private-model-name.sft"
     lora = tmp_path / "private-lora-name.sft"
@@ -96,6 +152,7 @@ def test_stable_full_content_hash_and_worker_evidence_are_path_free(tmp_path):
     resident = types.SimpleNamespace(
         artifact_identity=expected,
         slab=object(),
+        loaded_at=_after_the_files_changed(),  # a resident loads after its files are written
     )
     worker = types.SimpleNamespace(
         store=types.SimpleNamespace(

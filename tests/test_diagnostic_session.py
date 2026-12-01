@@ -80,6 +80,37 @@ def test_event_limit_retains_partial_capture(tmp_path):
     assert capture.export(tmp_path / "limited.json").stat().st_size <= capture.max_bytes
 
 
+def test_a_capture_that_stopped_takes_no_later_stream_and_keeps_its_first_reason():
+    """Once one stream meets a bound, the snapshot's later streams add nothing:
+    a smaller worker event that would still fit is not kept, and the reason the
+    capture names is the bound it met first."""
+    def payload(capture, driver_duration, worker_duration):
+        identity = {"source_manifest_sha256": "a" * 64}
+
+        def block(duration):
+            return {"schema": 1, "available": True, "sequence": 1, "recent": [{
+                "sequence": 1, "phase": "collect", "outcome": "ok", "return_mode": "message",
+                "duration_s": duration, "finished_at": capture.started_at + 1.0}]}
+        return {"diagnostics": block(driver_duration), "diagnostic_identity": identity,
+                "workers": [{"diagnostics": block(worker_duration), "diagnostic_identity": identity,
+                             "rank": 0, "world": 1}]}
+
+    long, short = 0.123456789123, 0.5
+    probe = sessions.Capture(max_bytes=65_536)
+    probe.ingest(payload(probe, long, short))
+    driver_cost, worker_cost = (
+        len(json.dumps(event, separators=(",", ":")).encode()) + 1
+        for event in probe.report()["traceEvents"])
+    assert driver_cost > worker_cost  # the case: the second stream's event is smaller
+
+    capture = sessions.Capture(max_bytes=65_536)
+    capture._event_bytes = capture.max_bytes // 2 - worker_cost  # room for the worker's alone
+    capture.ingest(payload(capture, long, short))
+    report = capture.report()
+    assert report["traceEvents"] == []
+    assert report["capture"]["stop_reason"] == "byte_limit"
+
+
 def test_missing_identity_is_partial_not_a_runtime_attestation():
     capture = sessions.Capture()
     payload = _payload(capture)

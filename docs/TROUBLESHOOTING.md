@@ -2197,7 +2197,11 @@ Ordinary renders that do not opt into this private proof scope are unaffected.
 
 **Cause:** the proof contract authorizes exactly one render submission and
 requires every rank to report the same request-bound resident model and
-full-content artifact identities. A reused or malformed context, missing rank,
+full-content artifact identities. A full hash is of the file as it is now, so
+it binds the resident only while the file is unchanged since the resident
+loaded it: a file whose change time is not older than that load ("changed
+after the resident loaded it") is refused, even where the change missed the
+bounded identity's sample windows. A reused or malformed context, missing rank,
 changed artifact, stale setup generation, request drift, or disagreeing worker
 evidence is damaged proof rather than permission to continue. Multi-render
 pipeline surfaces cannot preserve this one-shot authority.
@@ -3519,7 +3523,8 @@ preset's loader node placed it or left it to the ceremony and no operator's
 drop (a Clear VRAM node at `hard`, a configuration change, the capacity
 rescue's slot drop) came since the loader node last ran for it or a load of
 it last completed. A request that cannot fit gets no proof render. The ceremony records one
-INCONCLUSIVE capacity row and takes no lever, the driver log carries one
+INCONCLUSIVE capacity row (or says it could not, when the gate ledger is not
+writable) and takes no lever, the driver log carries one
 `identity gate skipped` line with this refusal, the render runs on stock
 residency, and the next request of the combination checks again. Each proof
 render then meets the guard once more, after the one before it filled the

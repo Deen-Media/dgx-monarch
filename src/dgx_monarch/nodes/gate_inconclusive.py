@@ -86,8 +86,8 @@ def cycle_had_nothing_to_swap(slab_proof: Any) -> bool:
         or getattr(slab_proof, "family", None) is None
     ):
         return False
-    return all(
-        isinstance(row, dict) and bool(row.get(CYCLE_KEY)) for row in cycle
+    return all(  # only a real True: a reply carrying the text "false" is not one
+        isinstance(row, dict) and row.get(CYCLE_KEY) is True for row in cycle
     )
 
 

@@ -76,9 +76,10 @@ def _cycle_state(raw_cycle: list, handle) -> tuple[
     reasons.update(str(result["reason"]) for result in cycle if result.get("reason"))
     if family is None:
         reasons.add("workers did not report one consistent resident family")
+    # Only a real True is evidence: a reply carrying the text "false" is not.
     conclusive = complete and family is not None and all(
-        bool(result.get("conclusive")) for result in cycle)
-    reported_active = [bool(result.get("slab_active")) for result in cycle]
+        result.get("conclusive") is True for result in cycle)
+    reported_active = [result.get("slab_active") is True for result in cycle]
     active = complete and all(reported_active)
     return (
         cycle,

@@ -74,7 +74,7 @@ KIND_GUARD_PREFIXES: dict[str, str] = {
     "waive-known-wrong:sol-attn": "sol_attn",
     "waive-known-wrong:shard-quant": "shard_quant_scale",
 }
-_SCOPE_RE = re.compile(r"^[a-z0-9_]+$")
+_SCOPE_RE = re.compile(r"[a-z0-9_]+")  # fullmatch only: "$" passes a final newline
 
 ACTIONS = frozenset({"grant", "use", "revoke"})
 CONSENT_SOURCES = frozenset({"panel", "env", "auto_rescue", "cli", "studio"})
@@ -107,7 +107,7 @@ CERTIFICATE_WIRE_KEYS = (
 # Opens the tail ``gate_audit_evidence.measured_tag`` appends to a refusal.
 MEASURED_TAG_PREFIX = "[dgxm:measured "
 
-_HEX_RE = re.compile(r"^[0-9a-f]+$")
+_HEX_RE = re.compile(r"[0-9a-f]+")  # fullmatch only, as _SCOPE_RE
 
 
 class GateAuditError(RuntimeError):
@@ -172,7 +172,7 @@ def check_text(value: object, field: str, *, limit: int | None = None) -> str:
 
 def check_hex(value: object, field: str, length: int) -> str:
     text = check_text(value, field)
-    if len(text) != length or not _HEX_RE.match(text):
+    if len(text) != length or not _HEX_RE.fullmatch(text):
         raise ValueError(f"{field} must be {length} lowercase hex characters")
     return text
 
@@ -197,8 +197,8 @@ def check_guard(kind: str, guard: object) -> str | None:
     prefix = KIND_GUARD_PREFIXES.get(kind)
     if prefix is not None:
         text = check_text(guard, "target_guard")
-        base, _, scope = text.partition(":")
-        if base != prefix or (scope and not _SCOPE_RE.match(scope)):
+        base, colon, scope = text.partition(":")
+        if base != prefix or (colon and not _SCOPE_RE.fullmatch(scope)):
             raise ValueError(
                 f"target_guard for {kind} must be {prefix!r} or {prefix}:<scope>, got {text!r}")
         return text

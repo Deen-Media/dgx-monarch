@@ -11,6 +11,7 @@ artifact bytes.
 """
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from ..log import get_logger
@@ -29,9 +30,12 @@ _ABSENT = object()
 # Session lifetime, one record per policy dict. A record retires when a
 # different combination takes its levers back. The list is bounded because each
 # record holds its graph's policy dict alive; past the limit the oldest record
-# drops and its graph keeps the quarantine for every combination.
+# gives its graph the levers it asked for, then drops. Its own combination's
+# next render reads the process verdict again and re-decides its quarantine.
+# _LOCK guards the list and every policy dict a record names.
 _RECORDS: list[dict[str, Any]] = []
 _RECORD_LIMIT = 16
+_LOCK = threading.Lock()
 
 
 def measured_abort_guard(cause: BaseException | None) -> str | None:
@@ -110,6 +114,20 @@ def _record_for(worker_args: Any) -> dict[str, Any] | None:
     return None
 
 
+def _give_back(record: dict[str, Any]) -> list[str]:
+    """Put back each lever the graph asked for that still reads as the quarantine left it."""
+    worker_args, restored = record["worker_args"], []
+    for lever, value in record["requested"].items():
+        if worker_args.get(lever) is not _OFF:
+            continue  # Somebody set this after the quarantine; leave it.
+        if value is _ABSENT:
+            worker_args.pop(lever, None)
+        else:
+            worker_args[lever] = value
+        restored.append(lever)
+    return restored
+
+
 def write_scoped_quarantine(
     model: Any, levers: dict[str, bool], cause: BaseException | None = None,
     uncond: dict | None = None,
@@ -128,32 +146,46 @@ def write_scoped_quarantine(
             "graph", combination_label(model, uncond), guard)
         return []
     worker_args = model.mesh.worker_args
-    changed = [lever for lever in levers if worker_args.get(lever) is not _OFF]
-    requested = {
-        lever: (worker_args[lever] if lever in worker_args else _ABSENT)
-        for lever in changed
-    }
-    # One dict operation is the graph's atomic quarantine publication.  An
-    # asynchronous exception at the Python line boundary therefore cannot
-    # expose one lever disabled while the other remains risky.
-    worker_args.update(**levers)
+    dropped = None
+    with _LOCK:
+        changed = [lever for lever in levers if worker_args.get(lever) is not _OFF]
+        requested = {
+            lever: (worker_args[lever] if lever in worker_args else _ABSENT)
+            for lever in changed
+        }
+        # One dict operation is the graph's atomic quarantine publication.  An
+        # asynchronous exception at the Python line boundary therefore cannot
+        # expose one lever disabled while the other remains risky.
+        worker_args.update(**levers)
+        if changed:
+            dropped = _remember(model, worker_args, requested, abort_class(cause), uncond)
     if changed:
-        _remember(model, worker_args, requested, abort_class(cause), uncond)
         log.error(
             "auto-gate could not complete for %s on %s; %s disabled for that "
             "combination for the rest of this session",
             combination_label(model, uncond), abort_class(cause), ", ".join(changed))
+    if dropped is not None and dropped[1]:
+        log.warning(
+            "the session quarantine for %s was the oldest of %d and gave %s back to its "
+            "graph; that combination's next render reads its process verdict again",
+            dropped[0], _RECORD_LIMIT, ", ".join(sorted(dropped[1])))
     return changed
 
 
 def _remember(model: Any, worker_args: Any, requested: dict[str, Any],
-              cause: str = "an unproved verdict", uncond: dict | None = None) -> None:
-    """Bind this quarantine to the combination whose ceremony aborted."""
+              cause: str = "an unproved verdict", uncond: dict | None = None,
+              ) -> tuple[str, list[str]] | None:
+    """Bind this quarantine to its combination; return what a dropped record gave back.
+
+    The caller holds ``_LOCK``.
+    """
+    dropped = None
     try:
         record = _record_for(worker_args)
         if record is None:
             if len(_RECORDS) >= _RECORD_LIMIT:
-                del _RECORDS[0]
+                oldest = _RECORDS.pop(0)
+                dropped = (str(oldest.get("label", "a combination")), _give_back(oldest))
             record = {"worker_args": worker_args, "requested": {}}
             _RECORDS.append(record)
         # Keep the first value seen for each lever. A second quarantine on the
@@ -166,6 +198,7 @@ def _remember(model: Any, worker_args: Any, requested: dict[str, Any],
     except BaseException as exc:  # An unscoped quarantine is still a quarantine.
         log.warning(
             "an unproven quarantine was not bound to its combination (%r)", exc)
+    return dropped
 
 
 def session_blocker(worker_args: Any) -> str:
@@ -176,7 +209,8 @@ def session_blocker(worker_args: Any) -> str:
     set. Empty when the graph itself set slab_weights off, or nothing is known.
     """
     try:
-        record = None if worker_args is None else _record_for(worker_args)
+        with _LOCK:
+            record = None if worker_args is None else _record_for(worker_args)
         if (record is None or "slab_weights" not in record["requested"]
                 or worker_args.get("slab_weights") is not _OFF):
             return ""
@@ -202,18 +236,13 @@ def restore_requested_levers(model: Any, uncond: dict | None = None) -> list[str
     try:
         worker_args: Any = getattr(
             getattr(model, "mesh", None), "worker_args", None)
-        record = None if worker_args is None else _record_for(worker_args)
-        if record is None or record.get("combination") == combination(model, uncond):
-            return []
-        for lever, value in record["requested"].items():
-            if worker_args.get(lever) is not _OFF:
-                continue  # Somebody set this after the quarantine; leave it.
-            if value is _ABSENT:
-                worker_args.pop(lever, None)
-            else:
-                worker_args[lever] = value
-            restored.append(lever)
-        _RECORDS.remove(record)
+        asking = combination(model, uncond)
+        with _LOCK:
+            record = None if worker_args is None else _record_for(worker_args)
+            if record is None or record.get("combination") == asking:
+                return []
+            restored = _give_back(record)
+            _RECORDS.remove(record)
     except BaseException as exc:  # A stale quarantine is the safe direction.
         log.warning("the graph's requested levers were not restored (%r)", exc)
         return []
@@ -227,4 +256,5 @@ def restore_requested_levers(model: Any, uncond: dict | None = None) -> list[str
 
 def reset_quarantine_scope() -> None:
     """Forget every remembered quarantine (driver teardown, tests)."""
-    _RECORDS.clear()
+    with _LOCK:
+        _RECORDS.clear()

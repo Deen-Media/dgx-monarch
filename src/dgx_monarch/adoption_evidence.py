@@ -364,9 +364,11 @@ def _advise_full_read_dontneed(fd: int, offset: int = 0, length: int = 0) -> Non
         pass
 
 
-def stable_file_identity(path: str, *, label: str) -> dict[str, str]:
+def stable_file_identity(path: str, *, label: str, loaded_at: Any = False) -> dict[str, str]:
     """Hash one exact regular file and return path-free identity evidence.
 
+    With ``loaded_at`` (a resident's load time, never None) a file whose ctime
+    is not older refuses: its hash would not be of the bytes that resident loaded.
     Error text names only the bounded caller-provided role label, never
     ``path`` or an ``OSError`` representation, which could disclose model paths.
     """
@@ -394,6 +396,8 @@ def stable_file_identity(path: str, *, label: str) -> dict[str, str]:
         ):
             raise ResidentAdoptionEvidenceError(
                 f"resident artifact {label} was not one owner-held regular file")
+        if loaded_at is not False and not (type(loaded_at) is float and before_fd.st_ctime < loaded_at):
+            raise ResidentAdoptionEvidenceError(f"resident artifact {label} changed after the resident loaded it")
 
         path_digest = hashlib.sha256(path.encode("utf-8")).hexdigest()
         stat_digest = hashlib.sha256(
@@ -512,8 +516,8 @@ def build_worker_evidence(
             artifact_rows.append({
                 "kind": kind,
                 "ordinal": ordinal,
-                **stable_file_identity(
-                    path, label=f"model-{model_index}-artifact-{ordinal}"),
+                **stable_file_identity(path, label=f"model-{model_index}-artifact-{ordinal}",
+                                       loaded_at=getattr(resident, "loaded_at", None)),
             })
         # Bracket the full reads with the same worker-local bounded identity
         # check that authorized the resident.  This catches request/file drift

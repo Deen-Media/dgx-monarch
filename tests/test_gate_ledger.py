@@ -650,7 +650,9 @@ def test_existing_ledger_read_error_is_not_clean_unknown(
     def unreadable(*_args, **_kwargs):
         raise PermissionError("denied")
 
-    monkeypatch.setattr(ledger_mod, "open", unreadable, raising=False)
+    from dgx_monarch import gate_ledger_io  # the locked read lives there
+
+    monkeypatch.setattr(gate_ledger_io, "open", unreadable, raising=False)
     with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
         led.lookup("k", "sig", "commit")
 
@@ -1222,16 +1224,97 @@ def test_the_first_append_to_a_fresh_directory_syncs_the_directory(tmp_path, mon
     assert synced == [False]
 
 
-def test_a_directory_that_will_not_sync_leaves_the_row_written(tmp_path, monkeypatch):
-    """Durability of the name is unknown; the row itself is on disk either way."""
+@pytest.mark.parametrize("failure", ["open", "fsync"])
+def test_a_first_row_whose_directory_will_not_sync_is_not_reported_durable(
+        tmp_path, monkeypatch, failure):
+    """The row is on disk, but its file's name may not survive a power cut, so the
+    write answers False: an audit row then refuses its grant and no consent is saved
+    without its row. A later append to the same file needs no directory sync."""
     gate = GateLedger(str(tmp_path / "fresh"))
+    real_open, real_fsync = os.open, os.fsync
 
-    def refuse(path, flags):
-        raise OSError("no directory handle here")
+    def refuse_open(path, flags, *args):
+        if flags & getattr(os, "O_DIRECTORY", 0):
+            raise OSError("no directory handle here")
+        return real_open(path, flags, *args)
 
-    monkeypatch.setattr(ledger_mod.os, "open", refuse)
-    assert gate.record("combo", "sig", "commit", "PASS")
+    def refuse_fsync(fd):
+        if os.fstat(fd).st_mode & 0o170000 == 0o040000:
+            raise OSError(5, "directory sync failed")
+        return real_fsync(fd)
+
+    if failure == "open":
+        monkeypatch.setattr(ledger_mod.os, "open", refuse_open)
+    else:
+        monkeypatch.setattr(ledger_mod.os, "fsync", refuse_fsync)
+    assert gate.record("combo", "sig", "commit", "PASS") is False
     assert gate.lookup("combo", "sig", "commit") == "pass"
+    assert gate.record("combo", "sig", "commit", "FAIL") is True
+
+
+def test_the_first_writer_syncs_the_new_name_before_it_lets_go_of_the_lock(
+        tmp_path, monkeypatch):
+    """No second writer can take the lock, append and return before the name is durable."""
+    import fcntl
+
+    from dgx_monarch import gate_ledger_io
+
+    events: list[str] = []
+    real_flock, real_sync = fcntl.flock, gate_ledger_io.fsync_directory
+
+    def flock(fd, operation):
+        if operation == fcntl.LOCK_UN:
+            events.append("unlock")
+        return real_flock(fd, operation)
+
+    def sync(directory):
+        events.append("directory synced")
+        return real_sync(directory)
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+    monkeypatch.setattr(gate_ledger_io, "fsync_directory", sync)
+    assert GateLedger(str(tmp_path / "fresh")).record("combo", "sig", "commit", "PASS")
+    assert events == ["directory synced", "unlock"]
+
+
+def test_a_reader_waits_for_a_live_writer_and_never_reads_its_half_row(tmp_path):
+    """A writer holds the exclusive lock through its whole row; a reader takes the
+    shared one, so it reads the row whole or not at all, never as damage."""
+    import fcntl
+    import threading
+    import time as time_mod
+
+    gate = GateLedger(str(tmp_path))
+    assert gate.record("combo", "sig", "commit", "PASS")
+    row = (json.dumps({"key": "combo", "artifacts": "sig", "comfy": "commit",
+                       "verdict": "FAIL"}) + "\n").encode()
+    seen: list = []
+    with open(gate.path, "a+b") as writer:
+        fcntl.flock(writer.fileno(), fcntl.LOCK_EX)
+        writer.write(row[:20])
+        writer.flush()
+        reader = threading.Thread(target=lambda: seen.append(gate.entries_with_integrity()))
+        reader.start()
+        time_mod.sleep(0.2)
+        assert reader.is_alive(), "the reader did not wait for the writer's lock"
+        writer.write(row[20:])
+        writer.flush()
+        fcntl.flock(writer.fileno(), fcntl.LOCK_UN)
+    reader.join(timeout=10)
+    ((entries, damage),) = seen
+    assert damage == 0
+    assert [entry["verdict"] for _line, entry in entries] == ["PASS", "FAIL"]
+
+
+def test_a_non_finite_detail_is_written_as_null_in_strict_json(tmp_path):
+    """No writer sends one today; a FAIL row that did must still be written."""
+    gate = GateLedger(str(tmp_path))
+    assert gate.record("combo", "sig", "commit", "FAIL", {"max_abs_latent_diff": float("nan")})
+    with open(gate.path, encoding="utf-8") as handle:
+        text = handle.read()
+    assert "NaN" not in text
+    assert json.loads(text)["max_abs_latent_diff"] is None
+    assert gate.lookup("combo", "sig", "commit") == "fail"
 
 
 def _git_branch_head(root, commit):
@@ -1271,6 +1354,47 @@ def test_comfy_commit_reads_the_code_checkout_under_base_directory(tmp_path, mon
     link.symlink_to(checkout, target_is_directory=True)
     folder_paths.__file__ = str(link / "folder_paths.py")
     assert ledger_mod.comfy_commit() == "a" * 12
+
+
+def test_comfy_commit_reads_a_linked_worktree_and_a_submodule(tmp_path, monkeypatch):
+    """A worktree's or submodule's ``.git`` is a file naming the git dir; a worktree's
+    git dir names the shared one, where its branch lives, in ``commondir``."""
+    repo = tmp_path / "repo"
+    _git_branch_head(repo, "c" * 40)
+    worktree_git = repo / ".git" / "worktrees" / "ComfyUI"
+    worktree_git.mkdir(parents=True)
+    (worktree_git / "HEAD").write_text("ref: refs/heads/master\n")
+    (worktree_git / "commondir").write_text("../..\n")
+    checkout = tmp_path / "ComfyUI"
+    checkout.mkdir()
+    (checkout / ".git").write_text(f"gitdir: {worktree_git}\n")
+    _folder_paths_stub(monkeypatch, base_path=checkout, module_file=checkout / "folder_paths.py")
+    assert ledger_mod.comfy_commit() == "c" * 12
+
+    module_git = tmp_path / "parent" / ".git" / "modules" / "ComfyUI"
+    _git_branch_head(module_git.parent, "d" * 40)  # a decoy one level up
+    (module_git / "refs" / "heads").mkdir(parents=True)
+    (module_git / "HEAD").write_text("ref: refs/heads/master\n")
+    (module_git / "refs" / "heads" / "master").write_text("e" * 40 + "\n")
+    submodule = tmp_path / "parent" / "ComfyUI"
+    submodule.mkdir(parents=True)
+    (submodule / ".git").write_text("gitdir: ../.git/modules/ComfyUI\n")
+    _folder_paths_stub(monkeypatch, base_path=submodule, module_file=submodule / "folder_paths.py")
+    assert ledger_mod.comfy_commit() == "e" * 12
+
+
+def test_comfy_commit_matches_a_packed_ref_by_its_whole_name(tmp_path, monkeypatch):
+    checkout = tmp_path / "ComfyUI"
+    git = checkout / ".git"
+    git.mkdir(parents=True)
+    (git / "HEAD").write_text("ref: refs/heads/master\n")
+    (git / "packed-refs").write_text(
+        "# pack-refs with: peeled fully-peeled sorted\n"
+        + "f" * 40 + " refs/remotes/mirror/refs/heads/master\n"
+        + "^" + "9" * 40 + "\n"
+        + "1" * 40 + " refs/heads/master\n")
+    _folder_paths_stub(monkeypatch, base_path=checkout, module_file=checkout / "folder_paths.py")
+    assert ledger_mod.comfy_commit() == "1" * 12
 
 
 def test_comfy_commit_is_unknown_only_when_the_checkout_has_no_git(tmp_path, monkeypatch):

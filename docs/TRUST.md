@@ -7,9 +7,9 @@ canonical package-source manifest, and capability context. It does not
 establish that every use of the checkpoint or family is safe. The
 identity fields and lookup selectors are enforced in
 [`gate_ledger.py:106-124`](../src/dgx_monarch/gate_ledger.py#L106-L124 "anchor:artifact_set_signature"),
-[`gate_ledger.py:148-151`](../src/dgx_monarch/gate_ledger.py#L148-L151 "anchor:combo_key"),
+[`gate_ledger.py:138-141`](../src/dgx_monarch/gate_ledger.py#L138-L141 "anchor:combo_key"),
 [`gate_ledger.py:63-70`](../src/dgx_monarch/gate_ledger.py#L63-L70 "anchor:gate_verdict_token"), and
-[`gate_ledger.py:259-342`](../src/dgx_monarch/gate_ledger.py#L259-L342 "anchor:lookup_with_integrity"), with
+[`gate_ledger.py:250-334`](../src/dgx_monarch/gate_ledger.py#L250-L334 "anchor:lookup_with_integrity"), with
 coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "anchor:test_combo_key_ignores_lora_order_and_detects_name_change"),
 [`test_gate_ledger.py:132-136`](../tests/test_gate_ledger.py#L132-L136 "anchor:test_artifact_set_signature_binds_every_entry_without_truncation"),
 [`test_gate_ledger.py:139-144`](../tests/test_gate_ledger.py#L139-L144 "anchor:test_artifact_set_signature_is_an_explicit_copyable_value"),
@@ -20,9 +20,9 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
 [`test_gate_ledger.py:312-344`](../tests/test_gate_ledger.py#L312-L344 "anchor:test_burned_v4_rows_read_stale_not_current_trust"),
 [`test_gate_ledger.py:347-351`](../tests/test_gate_ledger.py#L347-L351 "anchor:test_recorded_unknown_commit_never_grants_pass"), and
 [`test_gate_ledger.py:354-361`](../tests/test_gate_ledger.py#L354-L361 "anchor:test_contextual_pass_is_invalidated_by_package_version"),
-[`test_gate_ledger.py:987-1014`](../tests/test_gate_ledger.py#L987-L1014 "anchor:test_contextual_authority_and_token_bind_exact_dgx_source"),
-[`test_gate_ledger.py:1017-1044`](../tests/test_gate_ledger.py#L1017-L1044 "anchor:test_contextual_legacy_authority_without_dgx_source_reads_stale"), and
-[`test_gate_ledger.py:1047-1089`](../tests/test_gate_ledger.py#L1047-L1089 "anchor:test_same_version_source_change_invalidates_after_process_cache_reset").
+[`test_gate_ledger.py:989-1016`](../tests/test_gate_ledger.py#L989-L1016 "anchor:test_contextual_authority_and_token_bind_exact_dgx_source"),
+[`test_gate_ledger.py:1019-1046`](../tests/test_gate_ledger.py#L1019-L1046 "anchor:test_contextual_legacy_authority_without_dgx_source_reads_stale"), and
+[`test_gate_ledger.py:1049-1091`](../tests/test_gate_ledger.py#L1049-L1091 "anchor:test_same_version_source_change_invalidates_after_process_cache_reset").
 
 > **Re-verify these invariants when changing gate code.** Changes to the ledger,
 > ceremony, artifact binding, slab proof, automatic gate, quarantine, Fleet
@@ -34,7 +34,7 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
 
 - A **combination** is the checkpoint name, sorted loader-option entries, and
   sorted LoRA-name list. The production key construction is
-  [`gate_ledger.py:148-151`](../src/dgx_monarch/gate_ledger.py#L148-L151 "anchor:combo_key") and
+  [`gate_ledger.py:138-141`](../src/dgx_monarch/gate_ledger.py#L138-L141 "anchor:combo_key") and
   [`gate.py:98-103`](../src/dgx_monarch/nodes/gate.py#L98-L103 "anchor:_combo_of"); ordering and
   name-change behavior are covered by
   [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "anchor:test_combo_key_ignores_lora_order_and_detects_name_change").
@@ -80,10 +80,10 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
   implemented in
   [`gate_ledger.py:53-60`](../src/dgx_monarch/gate_ledger.py#L53-L60 "anchor:_canonical_capability_context")
   and covered by
-  [`test_gate_ledger.py:728-751`](../tests/test_gate_ledger.py#L728-L751 "anchor:test_capability_token_and_ledger_share_strict_canonical_encoding"),
-  [`test_gate_ledger.py:754-771`](../tests/test_gate_ledger.py#L754-L771 "anchor:test_capability_context_rejects_opaque_metadata_before_grant_or_record"),
-  [`test_gate_ledger.py:774-786`](../tests/test_gate_ledger.py#L774-L786 "anchor:test_capability_context_rejects_non_finite_numbers"), and
-  [`test_gate_ledger.py:789-800`](../tests/test_gate_ledger.py#L789-L800 "anchor:test_capability_context_rejects_non_json_container_shapes").
+  [`test_gate_ledger.py:730-753`](../tests/test_gate_ledger.py#L730-L753 "anchor:test_capability_token_and_ledger_share_strict_canonical_encoding"),
+  [`test_gate_ledger.py:756-773`](../tests/test_gate_ledger.py#L756-L773 "anchor:test_capability_context_rejects_opaque_metadata_before_grant_or_record"),
+  [`test_gate_ledger.py:776-788`](../tests/test_gate_ledger.py#L776-L788 "anchor:test_capability_context_rejects_non_finite_numbers"), and
+  [`test_gate_ledger.py:791-802`](../tests/test_gate_ledger.py#L791-L802 "anchor:test_capability_context_rejects_non_json_container_shapes").
 - A **dgx-monarch source identity** is the cached canonical SHA-256 manifest of
   the import-capable package tree. Each new process computes it on first use;
   it is a process identity, not a live filesystem monitor. Editable installs
@@ -104,11 +104,11 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
   [`runtime_provenance.py:102-141`](../src/dgx_monarch/runtime_provenance.py#L102-L141 "anchor:_source_inventory"),
   [`runtime_provenance.py:230-233`](../src/dgx_monarch/runtime_provenance.py#L230-L233 "anchor:cached_dgx_source_manifest_sha256"),
   [`gate_ledger.py:63-70`](../src/dgx_monarch/gate_ledger.py#L63-L70 "anchor:gate_verdict_token"),
-  [`gate_ledger.py:379-406`](../src/dgx_monarch/gate_ledger.py#L379-L406 "anchor:_entry"), and
-  [`gate_ledger.py:259-342`](../src/dgx_monarch/gate_ledger.py#L259-L342 "anchor:lookup_with_integrity"), covered by
-  [`test_gate_ledger.py:987-1014`](../tests/test_gate_ledger.py#L987-L1014 "anchor:test_contextual_authority_and_token_bind_exact_dgx_source"),
-  [`test_gate_ledger.py:1017-1044`](../tests/test_gate_ledger.py#L1017-L1044 "anchor:test_contextual_legacy_authority_without_dgx_source_reads_stale"), and
-  [`test_gate_ledger.py:1047-1089`](../tests/test_gate_ledger.py#L1047-L1089 "anchor:test_same_version_source_change_invalidates_after_process_cache_reset"),
+  [`gate_ledger.py:371-398`](../src/dgx_monarch/gate_ledger.py#L371-L398 "anchor:_entry"), and
+  [`gate_ledger.py:250-334`](../src/dgx_monarch/gate_ledger.py#L250-L334 "anchor:lookup_with_integrity"), covered by
+  [`test_gate_ledger.py:989-1016`](../tests/test_gate_ledger.py#L989-L1016 "anchor:test_contextual_authority_and_token_bind_exact_dgx_source"),
+  [`test_gate_ledger.py:1019-1046`](../tests/test_gate_ledger.py#L1019-L1046 "anchor:test_contextual_legacy_authority_without_dgx_source_reads_stale"), and
+  [`test_gate_ledger.py:1049-1091`](../tests/test_gate_ledger.py#L1049-L1091 "anchor:test_same_version_source_change_invalidates_after_process_cache_reset"),
   [`test_runtime_provenance.py:132-149`](../tests/test_runtime_provenance.py#L132-L149 "anchor:test_source_inventory_rejects_unreadable_included_subtree"),
   [`test_gate_orchestration.py:3594-3612`](../tests/test_gate_orchestration.py#L3594-L3612 "anchor:test_normal_render_source_manifest_failure_forces_stock_without_grant"), and
   [`test_fleet.py:1473-1501`](../tests/test_fleet.py#L1473-L1501 "anchor:test_fleet_source_manifest_failure_forces_stock_without_a_grant").
@@ -122,16 +122,16 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
    package-source manifest. `begin_retest_required()` stamps `RETESTING` with
    the protocol, version, and manifest, and lists its blocked contexts. The
    implementation is
-   [`gate_ledger.py:379-406`](../src/dgx_monarch/gate_ledger.py#L379-L406 "anchor:_entry") and
-   [`gate_ledger.py:477-485`](../src/dgx_monarch/gate_ledger.py#L477-L485 "anchor:record");
+   [`gate_ledger.py:371-398`](../src/dgx_monarch/gate_ledger.py#L371-L398 "anchor:_entry") and
+   [`gate_ledger.py:404-413`](../src/dgx_monarch/gate_ledger.py#L404-L413 "anchor:record");
    row normalization and stamps are covered by
    [`test_gate_ledger.py:209-213`](../tests/test_gate_ledger.py#L209-L213 "anchor:test_record_normalizes_explicit_artifact_set_to_current_digest"),
    [`test_gate_ledger.py:248-270`](../tests/test_gate_ledger.py#L248-L270 "anchor:test_pass_is_bound_to_protocol_version_and_capability_context") and
-   [`test_gate_ledger.py:987-1014`](../tests/test_gate_ledger.py#L987-L1014 "anchor:test_contextual_authority_and_token_bind_exact_dgx_source").
+   [`test_gate_ledger.py:989-1016`](../tests/test_gate_ledger.py#L989-L1016 "anchor:test_contextual_authority_and_token_bind_exact_dgx_source").
    A write `OSError` is logged. The covered pre-open failure leaves no row;
    durable reuse depends only on what a later lookup finds on disk. The
    failure path is
-   [`gate_ledger.py:477-485`](../src/dgx_monarch/gate_ledger.py#L477-L485 "anchor:record"),
+   [`gate_ledger.py:404-413`](../src/dgx_monarch/gate_ledger.py#L404-L413 "anchor:record"),
    covered by
    [`test_gate_ledger.py:475-488`](../tests/test_gate_ledger.py#L475-L488 "anchor:test_record_write_failure_logs_and_leaves_no_durable_row").
 2. On supported Linux systems, the append attempts one advisory lock around the
@@ -139,8 +139,12 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
    unlocked append if `fcntl` or locking is unavailable, but the
    trust-critical `RETESTING` transaction fails closed unless it obtains the
    advisory-lock primitive. A torn prior tail is terminated before the new row,
-   then the file is flushed and `fsync`ed. The write path is
-   [`gate_ledger.py:408-459`](../src/dgx_monarch/gate_ledger.py#L408-L459 "anchor:_append");
+   then the file is flushed and `fsync`ed. The first row of a new file syncs its
+   directory before the lock is released, and a failed sync fails the append,
+   so `record()` answers False and an audit row refuses its grant; readers take
+   the shared lock, so a live writer's row is never read half written. The
+   write path is
+   [`gate_ledger_io.py:111-146`](../src/dgx_monarch/gate_ledger_io.py#L111-L146 "anchor:append_row");
    partial-record recovery, concurrent writers, and strict-lock refusal are
    covered by
    [`test_runtime_remediation.py:27-40`](../tests/test_runtime_remediation.py#L27-L40 "anchor:test_gate_ledger_ignores_only_torn_jsonl_record"),
@@ -150,8 +154,8 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
    with the exact row that produced it; `lookup()` only projects the state. This
    prevents a concurrent append from pairing one verdict with another row's
    quarantine levers. The single-read contract is
-   [`gate_ledger.py:259-342`](../src/dgx_monarch/gate_ledger.py#L259-L342 "anchor:lookup_with_integrity")
-   and [`gate_ledger.py:351-354`](../src/dgx_monarch/gate_ledger.py#L351-L354 "anchor:lookup"), and is
+   [`gate_ledger.py:250-334`](../src/dgx_monarch/gate_ledger.py#L250-L334 "anchor:lookup_with_integrity")
+   and [`gate_ledger.py:343-346`](../src/dgx_monarch/gate_ledger.py#L343-L346 "anchor:lookup"), and is
    covered by
    [`test_gate_ledger.py:372-388`](../tests/test_gate_ledger.py#L372-L388 "anchor:test_lookup_with_entry_pairs_state_with_its_exact_row")
    and [`test_gate_ledger.py:391-399`](../tests/test_gate_ledger.py#L391-L399 "anchor:test_lookup_delegates_to_single_read_implementation").
@@ -162,7 +166,7 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
    a current `RETESTING` guard is `inconclusive`; a known-commit `PASS` is
    `pass`; a known-commit `INCONCLUSIVE` is `inconclusive`.
    The state machine is
-   [`gate_ledger.py:259-342`](../src/dgx_monarch/gate_ledger.py#L259-L342 "anchor:lookup_with_integrity") and is
+   [`gate_ledger.py:250-334`](../src/dgx_monarch/gate_ledger.py#L250-L334 "anchor:lookup_with_integrity") and is
    covered by
    [`test_gate_ledger.py:216-229`](../tests/test_gate_ledger.py#L216-L229 "anchor:test_lookup_semantics"),
    [`test_gate_ledger.py:347-351`](../tests/test_gate_ledger.py#L347-L351 "anchor:test_recorded_unknown_commit_never_grants_pass"),
@@ -185,27 +189,27 @@ therefore cannot resurrect older authority. An otherwise valid guard with an
 absent or different package-source identity reads stale and cannot bridge
 process authority. The schema, strict append, and its
 placement before ceremony side effects are
-[`gate_ledger.py:160-189`](../src/dgx_monarch/gate_ledger.py#L160-L189 "anchor:_valid_entry_schema"),
-[`gate_ledger.py:487-524`](../src/dgx_monarch/gate_ledger.py#L487-L524 "anchor:begin_retest_required"), and
+[`gate_ledger.py:150-179`](../src/dgx_monarch/gate_ledger.py#L150-L179 "anchor:_valid_entry_schema"),
+[`gate_ledger.py:415-452`](../src/dgx_monarch/gate_ledger.py#L415-L452 "anchor:begin_retest_required"), and
 [`gate_ceremony.py:212-257`](../src/dgx_monarch/nodes/gate_ceremony.py#L212-L257 "anchor:gather_ceremony_evidence").
 Atomic multi-context denial, malformed-guard refusal, strict write/lock
 failure, and side-effect ordering are covered by
 [`test_gate_ledger.py:491-526`](../tests/test_gate_ledger.py#L491-L526 "anchor:test_retest_guard_atomically_denies_every_context_until_exact_finals"),
 [`test_gate_ledger.py:583-607`](../tests/test_gate_ledger.py#L583-L607 "anchor:test_retest_guard_missing_runtime_identity_cannot_resurrect_older_pass"),
-[`test_gate_ledger.py:1017-1044`](../tests/test_gate_ledger.py#L1017-L1044 "anchor:test_contextual_legacy_authority_without_dgx_source_reads_stale"),
+[`test_gate_ledger.py:1019-1046`](../tests/test_gate_ledger.py#L1019-L1046 "anchor:test_contextual_legacy_authority_without_dgx_source_reads_stale"),
 [`test_gate_ledger.py:610-623`](../tests/test_gate_ledger.py#L610-L623 "anchor:test_retest_guard_write_failure_is_not_best_effort"),
 [`test_gate_ledger.py:626-640`](../tests/test_gate_ledger.py#L626-L640 "anchor:test_retest_guard_requires_lock_support_but_record_remains_best_effort"),
-[`test_gate_ledger.py:1137-1154`](../tests/test_gate_ledger.py#L1137-L1154 "anchor:test_retest_source_manifest_failure_is_typed_and_writes_nothing"),
+[`test_gate_ledger.py:1139-1156`](../tests/test_gate_ledger.py#L1139-L1156 "anchor:test_retest_source_manifest_failure_is_typed_and_writes_nothing"),
 [`test_gate_orchestration.py:1706-1735`](../tests/test_gate_orchestration.py#L1706-L1735 "anchor:test_ceremony_durably_guards_every_potential_grant_before_unload"), and
 [`test_gate_orchestration.py:1738-1764`](../tests/test_gate_orchestration.py#L1738-L1764 "anchor:test_required_retest_guard_failure_aborts_before_any_ceremony_leg").
 
 Context-free rows remain readable for legacy reporting, but runtime trust
 callers provide a context, so a historical context-free `PASS` reads stale and
 requires a new proof. That boundary is explicit at
-[`gate_ledger.py:259-342`](../src/dgx_monarch/gate_ledger.py#L259-L342 "anchor:lookup_with_integrity") and is
+[`gate_ledger.py:250-334`](../src/dgx_monarch/gate_ledger.py#L250-L334 "anchor:lookup_with_integrity") and is
 covered by
 [`test_gate_ledger.py:248-270`](../tests/test_gate_ledger.py#L248-L270 "anchor:test_pass_is_bound_to_protocol_version_and_capability_context") and
-[`test_gate_ledger.py:1157-1182`](../tests/test_gate_ledger.py#L1157-L1182 "anchor:test_source_failure_preserves_unscoped_diagnostics_and_audit_rows").
+[`test_gate_ledger.py:1159-1184`](../tests/test_gate_ledger.py#L1159-L1184 "anchor:test_source_failure_preserves_unscoped_diagnostics_and_audit_rows").
 
 ## Protocol invariants
 
@@ -260,23 +264,23 @@ copied from historical evidence.
    backfill: the JSONL keeps every older row, and older rows stay stale.
    The burn and selector are
    [`gate_ledger.py:50-50`](../src/dgx_monarch/gate_ledger.py#L50-L50 "anchor:GATE_PROTOCOL_VERSION") and
-   [`gate_ledger.py:259-342`](../src/dgx_monarch/gate_ledger.py#L259-L342 "anchor:lookup_with_integrity"); stale v5 and v6
+   [`gate_ledger.py:250-334`](../src/dgx_monarch/gate_ledger.py#L250-L334 "anchor:lookup_with_integrity"); stale v5 and v6
    authority, both rejected v4 shapes, and the v7-to-v8, v8-to-v9, v9-to-v10,
    v11-to-v12, v12-to-v13, and v13-to-v14 burns are covered by
    [`test_gate_ledger.py:273-289`](../tests/test_gate_ledger.py#L273-L289 "anchor:test_v5_pass_without_frozen_transaction_inputs_reads_stale") and
    [`test_gate_ledger.py:292-309`](../tests/test_gate_ledger.py#L292-L309 "anchor:test_divergent_v6_lineages_read_stale_under_current_protocol"),
-   [`test_gate_ledger.py:803-831`](../tests/test_gate_ledger.py#L803-L831 "anchor:test_v7_pass_without_fsdp_clean_reload_reads_stale_under_v8"),
-   [`test_gate_ledger.py:834-861`](../tests/test_gate_ledger.py#L834-L861 "anchor:test_v8_pass_without_the_byte_verify_rule_reads_stale_under_v9"),
-   [`test_gate_ledger.py:960-984`](../tests/test_gate_ledger.py#L960-L984 "anchor:test_v9_cross_mode_pass_without_repeat_identity_reads_stale_under_v10"),
+   [`test_gate_ledger.py:805-833`](../tests/test_gate_ledger.py#L805-L833 "anchor:test_v7_pass_without_fsdp_clean_reload_reads_stale_under_v8"),
+   [`test_gate_ledger.py:836-863`](../tests/test_gate_ledger.py#L836-L863 "anchor:test_v8_pass_without_the_byte_verify_rule_reads_stale_under_v9"),
+   [`test_gate_ledger.py:962-986`](../tests/test_gate_ledger.py#L962-L986 "anchor:test_v9_cross_mode_pass_without_repeat_identity_reads_stale_under_v10"),
    [`test_gate_ledger.py:312-344`](../tests/test_gate_ledger.py#L312-L344 "anchor:test_burned_v4_rows_read_stale_not_current_trust"),
-   [`test_gate_ledger.py:864-888`](../tests/test_gate_ledger.py#L864-L888 "anchor:test_v11_pass_reads_stale_under_v12"),
-   [`test_gate_ledger.py:892-917`](../tests/test_gate_ledger.py#L892-L917 "anchor:test_v12_pass_reads_stale_under_v13"), and
-   [`test_gate_ledger.py:920-957`](../tests/test_gate_ledger.py#L920-L957 "anchor:test_v13_pass_reads_stale_under_v14").
+   [`test_gate_ledger.py:866-890`](../tests/test_gate_ledger.py#L866-L890 "anchor:test_v11_pass_reads_stale_under_v12"),
+   [`test_gate_ledger.py:894-919`](../tests/test_gate_ledger.py#L894-L919 "anchor:test_v12_pass_reads_stale_under_v13"), and
+   [`test_gate_ledger.py:922-959`](../tests/test_gate_ledger.py#L922-L959 "anchor:test_v13_pass_reads_stale_under_v14").
 2. **PASS binds to capability context, protocol version, package version, and
    canonical package-source manifest; any change re-proves.** Contextual rows
    are stamped and selected at
-   [`gate_ledger.py:259-342`](../src/dgx_monarch/gate_ledger.py#L259-L342 "anchor:lookup_with_integrity") and
-   [`gate_ledger.py:477-485`](../src/dgx_monarch/gate_ledger.py#L477-L485 "anchor:record").
+   [`gate_ledger.py:250-334`](../src/dgx_monarch/gate_ledger.py#L250-L334 "anchor:lookup_with_integrity") and
+   [`gate_ledger.py:404-413`](../src/dgx_monarch/gate_ledger.py#L404-L413 "anchor:record").
    One ceremony also resolves and claims one handle before entering the gate
    engine, freezes the complete effective worker policy into a clone pinned to
    that handle, and uses that clone for every render and capability context.
@@ -318,22 +322,22 @@ copied from historical evidence.
    [`test_gate_ledger.py:273-289`](../tests/test_gate_ledger.py#L273-L289 "anchor:test_v5_pass_without_frozen_transaction_inputs_reads_stale"),
    [`test_gate_ledger.py:312-344`](../tests/test_gate_ledger.py#L312-L344 "anchor:test_burned_v4_rows_read_stale_not_current_trust"), and
    [`test_gate_ledger.py:354-361`](../tests/test_gate_ledger.py#L354-L361 "anchor:test_contextual_pass_is_invalidated_by_package_version"),
-   [`test_gate_ledger.py:987-1014`](../tests/test_gate_ledger.py#L987-L1014 "anchor:test_contextual_authority_and_token_bind_exact_dgx_source"),
-   [`test_gate_ledger.py:1017-1044`](../tests/test_gate_ledger.py#L1017-L1044 "anchor:test_contextual_legacy_authority_without_dgx_source_reads_stale"), and
-   [`test_gate_ledger.py:1047-1089`](../tests/test_gate_ledger.py#L1047-L1089 "anchor:test_same_version_source_change_invalidates_after_process_cache_reset").
+   [`test_gate_ledger.py:989-1016`](../tests/test_gate_ledger.py#L989-L1016 "anchor:test_contextual_authority_and_token_bind_exact_dgx_source"),
+   [`test_gate_ledger.py:1019-1046`](../tests/test_gate_ledger.py#L1019-L1046 "anchor:test_contextual_legacy_authority_without_dgx_source_reads_stale"), and
+   [`test_gate_ledger.py:1049-1091`](../tests/test_gate_ledger.py#L1049-L1091 "anchor:test_same_version_source_change_invalidates_after_process_cache_reset").
 3. **Same-context FAIL is sticky; automatic gating does not retry it into PASS
    without an identity change.** Stickiness is scoped to the same combination,
    artifact, current protocol/package/context, and survives both ComfyUI commit
    uncertainty and package-source drift; source identity constrains grants, not
    quarantine. An explicit ceremony may supersede it with a newer row. Lookup
    enforces this at
-   [`gate_ledger.py:259-342`](../src/dgx_monarch/gate_ledger.py#L259-L342 "anchor:lookup_with_integrity"), and
+   [`gate_ledger.py:250-334`](../src/dgx_monarch/gate_ledger.py#L250-L334 "anchor:lookup_with_integrity"), and
    the automatic path accepts `fail` as terminal at
    [`auto_gate.py:284-494`](../src/dgx_monarch/nodes/auto_gate.py#L284-L494 "anchor:maybe_auto_gate").
    Coverage is
    [`test_gate_ledger.py:364-369`](../tests/test_gate_ledger.py#L364-L369 "anchor:test_fail_quarantine_is_sticky_across_commit_uncertainty"),
-   [`test_gate_ledger.py:1047-1089`](../tests/test_gate_ledger.py#L1047-L1089 "anchor:test_same_version_source_change_invalidates_after_process_cache_reset"),
-   [`test_gate_ledger.py:1094-1128`](../tests/test_gate_ledger.py#L1094-L1128 "anchor:test_foreign_source_row_cannot_displace_sticky_fail_or_revive_older_pass"), and
+   [`test_gate_ledger.py:1049-1091`](../tests/test_gate_ledger.py#L1049-L1091 "anchor:test_same_version_source_change_invalidates_after_process_cache_reset"),
+   [`test_gate_ledger.py:1096-1130`](../tests/test_gate_ledger.py#L1096-L1130 "anchor:test_foreign_source_row_cannot_displace_sticky_fail_or_revive_older_pass"), and
    [`test_gate_orchestration.py:1252-1278`](../tests/test_gate_orchestration.py#L1252-L1278 "anchor:test_persisted_fail_quarantines_fresh_model_before_setup").
 4. **`auto` to explicit `on` stamping is one-directional.** A sibling
    grant is emitted only for `PASS`, all-rank active slab residency, a passing
@@ -359,7 +363,7 @@ copied from historical evidence.
    cross-leg boundary is
    [`test_gate_orchestration.py:2174-2193`](../tests/test_gate_orchestration.py#L2174-L2193 "anchor:test_cross_residency_divergence_under_auto_revokes_the_explicit_on_sibling") and
    [`test_gate_orchestration.py:2196-2223`](../tests/test_gate_orchestration.py#L2196-L2223 "anchor:test_lazy_swap_failure_under_auto_leaves_the_explicit_on_sibling_untested"). The conditions are
-   [`slab_proof.py:24-91`](../src/dgx_monarch/nodes/slab_proof.py#L24-L91 "anchor:_cycle_state") and
+   [`slab_proof.py:24-92`](../src/dgx_monarch/nodes/slab_proof.py#L24-L92 "anchor:_cycle_state") and
    [`gate_identity.py:524-583`](../src/dgx_monarch/nodes/gate_identity.py#L524-L583 "anchor:equivalent_slab_mode_contexts")
    and the rows are written at
    [`gate_verdict.py:208-257`](../src/dgx_monarch/nodes/gate_verdict.py#L208-L257 "anchor:publish_ceremony_verdict"). Positive,
@@ -405,8 +409,8 @@ copied from historical evidence.
    world and bind that world plus the current setup generation. It refuses
    malformed, duplicate, stale, unexpected, unvouched, or partial residency before
    comparison at
-   [`slab_proof.py:24-91`](../src/dgx_monarch/nodes/slab_proof.py#L24-L91 "anchor:_cycle_state") and
-   [`slab_proof.py:94-177`](../src/dgx_monarch/nodes/slab_proof.py#L94-L177 "anchor:establish").
+   [`slab_proof.py:24-92`](../src/dgx_monarch/nodes/slab_proof.py#L24-L92 "anchor:_cycle_state") and
+   [`slab_proof.py:95-178`](../src/dgx_monarch/nodes/slab_proof.py#L95-L178 "anchor:establish").
    For a valid proof, every worker must then leave slab before a fresh stock
    load at [`gate_ceremony.py:241-262`](../src/dgx_monarch/nodes/gate_ceremony.py#L241-L262 "anchor:gather_ceremony_evidence").
    FSDP disables slab residency, and it takes a LoRA stack only with
@@ -423,7 +427,7 @@ copied from historical evidence.
    LoRA/slab quarantine lever. The worker cycle, complete-rank proof, and
    verdict binding are
    [`gate_fsdp_cycle.py:59-193`](../src/dgx_monarch/actor/gate_fsdp_cycle.py#L59-L193 "anchor:run"),
-   [`gate_fsdp.py:313-477`](../src/dgx_monarch/nodes/gate_fsdp.py#L313-L477 "anchor:establish"), and
+   [`gate_fsdp.py:313-483`](../src/dgx_monarch/nodes/gate_fsdp.py#L313-L483 "anchor:establish"), and
    [`gate_verdict.py:128-236`](../src/dgx_monarch/nodes/gate_verdict.py#L128-L236 "anchor:publish_ceremony_verdict"), with coverage in
    [`test_gate_fsdp_cycle_unit.py:61-87`](../tests/test_gate_fsdp_cycle_unit.py#L61-L87 "anchor:test_fsdp_reload_cycle_proves_one_fresh_ready_non_slab_load"),
    [`test_gate_fsdp_proof.py:63-67`](../tests/test_gate_fsdp_proof.py#L63-L67 "anchor:test_fsdp_reload_proof_accepts_complete_exact_rank_evidence"), and
@@ -444,7 +448,7 @@ copied from historical evidence.
    [`test_fsdp_capacity.py:1278-1278`](../tests/test_fsdp_capacity.py#L1278-L1278 "anchor:test_worker_live_scan_observes_dtype_mutation_during_compile_preparation").
    Normal stock/swap and slab/fresh comparisons route through the same
    fail-closed comparator at
-   [`latent_identity.py:58-118`](../src/dgx_monarch/nodes/latent_identity.py#L58-L118 "anchor:compare_latents").
+   [`latent_identity.py:66-127`](../src/dgx_monarch/nodes/latent_identity.py#L66-L127 "anchor:compare_latents").
    A passing slab-versus-stock cross comparison cannot replace the same-residency
    repeat: v10 permits PASS only when A and B are also exactly identical. If the
    cross comparison passes but A/B diverges, the ceremony is INCONCLUSIVE and
@@ -506,7 +510,7 @@ copied from historical evidence.
    carries it. The two residency levers go off on a per-dispatch clone, so
    other checkpoints on the same Init node keep their own; `comfy_managed`, a
    bootstrap policy, goes off for the whole Init node. Both happen at
-   [`render_quarantine.py:75-192`](../src/dgx_monarch/nodes/render_quarantine.py#L75-L192 "anchor:_enforce_persisted_quarantine").
+   [`render_quarantine.py:76-200`](../src/dgx_monarch/nodes/render_quarantine.py#L76-L200 "anchor:_enforce_persisted_quarantine").
    Lever selection, successful row content, and exact-row recovery are covered by
    [`test_gate_orchestration.py:355-445`](../tests/test_gate_orchestration.py#L355-L445 "anchor:test_canonical_failure_quarantines_and_persists"),
    [`test_gate_orchestration.py:1252-1278`](../tests/test_gate_orchestration.py#L1252-L1278 "anchor:test_persisted_fail_quarantines_fresh_model_before_setup"),
@@ -521,7 +525,7 @@ copied from historical evidence.
    [`test_gating_off_posture.py:163-222`](../tests/test_gating_off_posture.py#L163-L222 "anchor:test_the_submit_dispatches_the_quarantine_clone_with_gating_off"),
    and a measured FAIL leaving that dict unchanged under both the explicit and
    the automatic first-use origin by
-   [`test_quarantine_scope.py:748-787`](../tests/test_quarantine_scope.py#L748-L787 "anchor:test_a_measured_fail_on_a_leaves_bs_levers").
+   [`test_quarantine_scope.py:774-813`](../tests/test_quarantine_scope.py#L774-L813 "anchor:test_a_measured_fail_on_a_leaves_bs_levers").
 8. **Fleet is fail-closed.** Fleet bypasses normal `run_render` gating, so only
    an exact separately scoped world-1 `pass` carries a risky-residency grant;
    every other state, lookup error, and source-manifest failure forces `slab_weights=False` and
@@ -565,7 +569,7 @@ copied from historical evidence.
    LoRA-less slab gating and submit ordering are covered by
    [`test_gate_orchestration.py:1083-1130`](../tests/test_gate_orchestration.py#L1083-L1130 "anchor:test_low_rss_off_does_not_suppress_slab_gate"),
    [`test_first_use_custom_gate.py:54-96`](../tests/test_first_use_custom_gate.py#L54-L96 "anchor:test_each_custom_graph_gates_on_first_use_then_renders_and_skips_after"),
-   [`test_first_use_dual_gate.py:71-105`](../tests/test_first_use_dual_gate.py#L71-L105 "anchor:test_the_ideogram_graph_gates_both_slots_on_first_use_then_renders_and_skips_after"),
+   [`test_first_use_dual_gate.py:71-107`](../tests/test_first_use_dual_gate.py#L71-L107 "anchor:test_the_ideogram_graph_gates_both_slots_on_first_use_then_renders_and_skips_after"),
    [`test_gate_orchestration.py:956-980`](../tests/test_gate_orchestration.py#L956-L980 "anchor:test_full_render_is_submitted_only_after_unproven_paths_are_quarantined"),
    [`test_pipeline.py:427-453`](../tests/test_pipeline.py#L427-L453 "anchor:test_pipeline_gates_before_first_unproven_submit_and_quarantines"), and the
    packed end-to-end first-use path at
@@ -582,20 +586,20 @@ copied from historical evidence.
     needed to re-prove that identity, but the same single-scan result marks a
     process-local PASS unsafe until healing. Existing ledgers that cannot be
     read raise a typed error rather than looking empty. The paths are
-    [`gate_ledger.py:160-189`](../src/dgx_monarch/gate_ledger.py#L160-L189 "anchor:_valid_entry_schema"),
-    [`gate_ledger.py:191-233`](../src/dgx_monarch/gate_ledger.py#L191-L233 "anchor:entries_with_integrity"),
-    [`gate_ledger.py:259-342`](../src/dgx_monarch/gate_ledger.py#L259-L342 "anchor:lookup_with_integrity"), and
-    [`gate_ledger.py:408-459`](../src/dgx_monarch/gate_ledger.py#L408-L459 "anchor:_append").
+    [`gate_ledger.py:150-179`](../src/dgx_monarch/gate_ledger.py#L150-L179 "anchor:_valid_entry_schema"),
+    [`gate_ledger.py:181-224`](../src/dgx_monarch/gate_ledger.py#L181-L224 "anchor:entries_with_integrity"),
+    [`gate_ledger.py:250-334`](../src/dgx_monarch/gate_ledger.py#L250-L334 "anchor:lookup_with_integrity"), and
+    [`gate_ledger_io.py:111-146`](../src/dgx_monarch/gate_ledger_io.py#L111-L146 "anchor:append_row").
     Torn-tail, 16-writer, unreadable-ledger, positional-healing, and schema
     regressions are
     [`test_runtime_remediation.py:27-40`](../tests/test_runtime_remediation.py#L27-L40 "anchor:test_gate_ledger_ignores_only_torn_jsonl_record"),
     [`test_gate_ledger.py:453-472`](../tests/test_gate_ledger.py#L453-L472 "anchor:test_record_concurrent_writers_preserve_every_row"),
-    [`test_gate_ledger.py:643-655`](../tests/test_gate_ledger.py#L643-L655 "anchor:test_existing_ledger_read_error_is_not_clean_unknown"),
-    [`test_gate_ledger.py:658-667`](../tests/test_gate_ledger.py#L658-L667 "anchor:test_damaged_newer_row_cannot_resurrect_an_older_pass"),
-    [`test_gate_ledger.py:670-683`](../tests/test_gate_ledger.py#L670-L683 "anchor:test_unscoped_damage_does_not_pollute_an_absent_identity_state"),
-    [`test_gate_ledger.py:686-695`](../tests/test_gate_ledger.py#L686-L695 "anchor:test_unscoped_damage_does_not_pollute_an_unmatched_identity_state"),
-    [`test_gate_ledger.py:698-706`](../tests/test_gate_ledger.py#L698-L706 "anchor:test_later_exact_pass_heals_older_damage"), and
-    [`test_gate_ledger.py:709-725`](../tests/test_gate_ledger.py#L709-L725 "anchor:test_non_dict_and_invalid_schema_rows_taint_older_positive_authority").
+    [`test_gate_ledger.py:643-657`](../tests/test_gate_ledger.py#L643-L657 "anchor:test_existing_ledger_read_error_is_not_clean_unknown"),
+    [`test_gate_ledger.py:660-669`](../tests/test_gate_ledger.py#L660-L669 "anchor:test_damaged_newer_row_cannot_resurrect_an_older_pass"),
+    [`test_gate_ledger.py:672-685`](../tests/test_gate_ledger.py#L672-L685 "anchor:test_unscoped_damage_does_not_pollute_an_absent_identity_state"),
+    [`test_gate_ledger.py:688-697`](../tests/test_gate_ledger.py#L688-L697 "anchor:test_unscoped_damage_does_not_pollute_an_unmatched_identity_state"),
+    [`test_gate_ledger.py:700-708`](../tests/test_gate_ledger.py#L700-L708 "anchor:test_later_exact_pass_heals_older_damage"), and
+    [`test_gate_ledger.py:711-727`](../tests/test_gate_ledger.py#L711-L727 "anchor:test_non_dict_and_invalid_schema_rows_taint_older_positive_authority").
 11. **Every risky normal render carries a dispatch-scoped grant, not merely a
     ledger PASS.** The grant binds the complete primary request and its detailed
     artifact set, effective policy, physical config, resolved topology/attention,
@@ -606,8 +610,8 @@ copied from historical evidence.
     inherits primary-only evidence, and one the dual proof cannot reach
     (cfg-parallel, FSDP, comfy-managed or `auto_gate=off`) is stamped complete
     stock residency
-    ([`gate_dual.py:135-173`](../src/dgx_monarch/nodes/gate_dual.py#L135-L173 "anchor:authorize_dual"), [`test_first_use_dual_gate.py:108-141`](../tests/test_first_use_dual_gate.py#L108-L141 "anchor:test_a_conditional_lora_earns_a_dual_pass_and_a_grant_the_worker_accepts"), and
-    [`test_first_use_dual_gate.py:144-175`](../tests/test_first_use_dual_gate.py#L144-L175 "anchor:test_the_worker_refuses_a_dual_grant_that_does_not_bind_both_slots")). Driver and
+    ([`gate_dual.py:159-197`](../src/dgx_monarch/nodes/gate_dual.py#L159-L197 "anchor:authorize_dual"), [`test_first_use_dual_gate.py:110-143`](../tests/test_first_use_dual_gate.py#L110-L143 "anchor:test_a_conditional_lora_earns_a_dual_pass_and_a_grant_the_worker_accepts"), and
+    [`test_first_use_dual_gate.py:146-177`](../tests/test_first_use_dual_gate.py#L146-L177 "anchor:test_the_worker_refuses_a_dual_grant_that_does_not_bind_both_slots")). Driver and
     worker preflight re-derive the bound values, while every normal request
     explicitly selects `required`, `stock`, `operator_off`, `gate_internal`, or
     `capacity_consent`; a missing/stale grant cannot fall through to risky auto
@@ -620,7 +624,7 @@ copied from historical evidence.
     Authorization, setup binding, driver validation, and
     worker revalidation are
     [`gate_identity.py:344-483`](../src/dgx_monarch/nodes/gate_identity.py#L344-L483 "anchor:authorize_normal_render"),
-    [`render_submit.py:227-470`](../src/dgx_monarch/nodes/render_submit.py#L227-L470 "anchor:_submit_render_guarded"),
+    [`render_submit.py:228-471`](../src/dgx_monarch/nodes/render_submit.py#L228-L471 "anchor:_submit_render_guarded"),
     [`mesh_residency.py:96-161`](../src/dgx_monarch/mesh_residency.py#L96-L161 "anchor:assert_normal_render_residency_mode"),
     [`mesh_residency.py:253-397`](../src/dgx_monarch/mesh_residency.py#L253-L397 "anchor:assert_normal_render_residency_grant"),
     [`mesh_rpc.py:273-396`](../src/dgx_monarch/mesh_rpc.py#L273-L396 "anchor:verify_request_artifacts"), and
@@ -681,7 +685,7 @@ copied from historical evidence.
     [`test_gate_orchestration.py:3875-3900`](../tests/test_gate_orchestration.py#L3875-L3900 "anchor:test_post_provenance_malformed_row_cannot_publish_a_terminal_row").
     Later normal and Fleet workers independently recompute the same source-bound
     token before model load. Source-token and driver/worker skew are covered by
-    [`test_gate_ledger.py:1047-1089`](../tests/test_gate_ledger.py#L1047-L1089 "anchor:test_same_version_source_change_invalidates_after_process_cache_reset"),
+    [`test_gate_ledger.py:1049-1091`](../tests/test_gate_ledger.py#L1049-L1091 "anchor:test_same_version_source_change_invalidates_after_process_cache_reset"),
     [`test_runtime_remediation.py:1737-1774`](../tests/test_runtime_remediation.py#L1737-L1774 "anchor:test_fleet_grant_rejects_driver_worker_source_manifest_mismatch"), and
     [`test_runtime_remediation.py:1777-1803`](../tests/test_runtime_remediation.py#L1777-L1803 "anchor:test_normal_grant_rejects_driver_worker_source_manifest_mismatch").
 13. **v9 audit rows are permanent evidence and can never become authority.**
@@ -704,20 +708,20 @@ copied from historical evidence.
     stays unwaived and the ordinary worker guard refuses if it fires;
     active records are never evicted, and waived output cannot return without
     the records required for its permanent use row. This boundary is
-    [`consent_waiver.py:276-319`](../src/dgx_monarch/nodes/consent_waiver.py#L276-L319 "anchor:stamp_request") and
-    [`consent_waiver.py:322-344`](../src/dgx_monarch/nodes/consent_waiver.py#L322-L344 "anchor:_remember_audit"), covered by
-    [`test_accuracy_waivers.py:704-717`](../tests/test_accuracy_waivers.py#L704-L717 "anchor:test_a_513th_outstanding_waived_dispatch_is_not_stamped").
+    [`consent_waiver.py:280-323`](../src/dgx_monarch/nodes/consent_waiver.py#L280-L323 "anchor:stamp_request") and
+    [`consent_waiver.py:326-349`](../src/dgx_monarch/nodes/consent_waiver.py#L326-L349 "anchor:_remember_audit"), covered by
+    [`test_accuracy_waivers.py:738-751`](../tests/test_accuracy_waivers.py#L738-L751 "anchor:test_a_513th_outstanding_waived_dispatch_is_not_stamped").
     The vocabulary, builders and namespace are
     [`gate_audit_vocab.py:20-20`](../src/dgx_monarch/gate_audit_vocab.py#L20-L20 "anchor:AUDIT_KEY_PREFIX") and
     [`gate_audit.py:218-226`](../src/dgx_monarch/gate_audit.py#L218-L226 "anchor:record_waiver"), and the
     neutrality, non-damage, no-grant and no-displacement properties are covered
     by
-    [`test_ledger_v9.py:246-268`](../tests/test_ledger_v9.py#L246-L268 "anchor:test_audit_context_can_never_equal_a_trust_context"),
-    [`test_ledger_v9.py:271-283`](../tests/test_ledger_v9.py#L271-L283 "anchor:test_audit_rows_are_trust_neutral"),
-    [`test_ledger_v9.py:286-295`](../tests/test_ledger_v9.py#L286-L295 "anchor:test_audit_rows_are_not_damage"),
-    [`test_ledger_v9.py:298-305`](../tests/test_ledger_v9.py#L298-L305 "anchor:test_audit_context_lookup_never_grants"), and
-    [`test_ledger_v9.py:308-325`](../tests/test_ledger_v9.py#L308-L325 "anchor:test_waiver_row_never_becomes_latest_for_a_gated_combo"), and
-    [`test_gate_ledger.py:1157-1182`](../tests/test_gate_ledger.py#L1157-L1182 "anchor:test_source_failure_preserves_unscoped_diagnostics_and_audit_rows").
+    [`test_ledger_v9.py:269-291`](../tests/test_ledger_v9.py#L269-L291 "anchor:test_audit_context_can_never_equal_a_trust_context"),
+    [`test_ledger_v9.py:294-306`](../tests/test_ledger_v9.py#L294-L306 "anchor:test_audit_rows_are_trust_neutral"),
+    [`test_ledger_v9.py:309-318`](../tests/test_ledger_v9.py#L309-L318 "anchor:test_audit_rows_are_not_damage"),
+    [`test_ledger_v9.py:321-328`](../tests/test_ledger_v9.py#L321-L328 "anchor:test_audit_context_lookup_never_grants"), and
+    [`test_ledger_v9.py:331-348`](../tests/test_ledger_v9.py#L331-L348 "anchor:test_waiver_row_never_becomes_latest_for_a_gated_combo"), and
+    [`test_gate_ledger.py:1159-1184`](../tests/test_gate_ledger.py#L1159-L1184 "anchor:test_source_failure_preserves_unscoped_diagnostics_and_audit_rows").
 14. **A consent is an availability grant, never an accuracy grant.** A consent
     memo permits a residency change so a render can run. It does not establish
     output accuracy. It cannot clear a quarantine: the authoritative
@@ -801,16 +805,16 @@ copied from historical evidence.
     then stays in the ledger only as audit history. These rules are implemented in
     [`consent_quarantine.py:346-419`](../src/dgx_monarch/nodes/consent_quarantine.py#L346-L419 "anchor:quarantine_decisions") and
     [`consent_routes.py:144-172`](../src/dgx_monarch/nodes/consent_routes.py#L144-L172 "anchor:_live_rows"), and covered by
-    [`test_consent_endpoints.py:479-497`](../tests/test_consent_endpoints.py#L479-L497 "anchor:test_accept_refuses_a_card_after_persisted_gate_fail"),
-    [`test_consent_endpoints.py:500-521`](../tests/test_consent_endpoints.py#L500-L521 "anchor:test_consent_state_omits_quarantined_rows_without_mutating_them"),
-    [`test_consent_endpoints.py:524-548`](../tests/test_consent_endpoints.py#L524-L548 "anchor:test_consent_state_uses_one_memo_snapshot_for_rows_and_quarantine"),
-    [`test_consent_endpoints.py:551-569`](../tests/test_consent_endpoints.py#L551-L569 "anchor:test_fail_then_pass_allows_the_fresh_consent"),
-    [`test_consent_endpoints.py:572-587`](../tests/test_consent_endpoints.py#L572-L587 "anchor:test_pass_in_another_capability_context_does_not_clear_fail"),
-    [`test_consent_endpoints.py:590-621`](../tests/test_consent_endpoints.py#L590-L621 "anchor:test_unscoped_pass_cannot_clear_unscoped_fail_for_contextual_consent"),
-    [`test_consent_endpoints.py:624-652`](../tests/test_consent_endpoints.py#L624-L652 "anchor:test_stale_contextual_pass_cannot_clear_compatible_historical_fail"),
-    [`test_consent_endpoints.py:659-672`](../tests/test_consent_endpoints.py#L659-L672 "anchor:test_retesting_after_fail_preserves_quarantine_and_consumes_card"),
-    [`test_consent_endpoints.py:675-696`](../tests/test_consent_endpoints.py#L675-L696 "anchor:test_inconclusive_after_fail_preserves_quarantine_and_revokes"),
-    [`test_consent_endpoints.py:725-755`](../tests/test_consent_endpoints.py#L725-L755 "anchor:test_foreign_source_terminal_cannot_mask_older_fail"),
+    [`test_consent_endpoints.py:501-519`](../tests/test_consent_endpoints.py#L501-L519 "anchor:test_accept_refuses_a_card_after_persisted_gate_fail"),
+    [`test_consent_endpoints.py:522-543`](../tests/test_consent_endpoints.py#L522-L543 "anchor:test_consent_state_omits_quarantined_rows_without_mutating_them"),
+    [`test_consent_endpoints.py:546-570`](../tests/test_consent_endpoints.py#L546-L570 "anchor:test_consent_state_uses_one_memo_snapshot_for_rows_and_quarantine"),
+    [`test_consent_endpoints.py:573-591`](../tests/test_consent_endpoints.py#L573-L591 "anchor:test_fail_then_pass_allows_the_fresh_consent"),
+    [`test_consent_endpoints.py:594-609`](../tests/test_consent_endpoints.py#L594-L609 "anchor:test_pass_in_another_capability_context_does_not_clear_fail"),
+    [`test_consent_endpoints.py:612-643`](../tests/test_consent_endpoints.py#L612-L643 "anchor:test_unscoped_pass_cannot_clear_unscoped_fail_for_contextual_consent"),
+    [`test_consent_endpoints.py:646-674`](../tests/test_consent_endpoints.py#L646-L674 "anchor:test_stale_contextual_pass_cannot_clear_compatible_historical_fail"),
+    [`test_consent_endpoints.py:681-694`](../tests/test_consent_endpoints.py#L681-L694 "anchor:test_retesting_after_fail_preserves_quarantine_and_consumes_card"),
+    [`test_consent_endpoints.py:697-718`](../tests/test_consent_endpoints.py#L697-L718 "anchor:test_inconclusive_after_fail_preserves_quarantine_and_revokes"),
+    [`test_consent_endpoints.py:747-777`](../tests/test_consent_endpoints.py#L747-L777 "anchor:test_foreign_source_terminal_cannot_mask_older_fail"),
     [`test_consent_wiring.py:399-421`](../tests/test_consent_wiring.py#L399-L421 "anchor:test_unscoped_pass_cannot_clear_unscoped_fail_for_live_projection"),
     [`test_consent_wiring.py:424-449`](../tests/test_consent_wiring.py#L424-L449 "anchor:test_stale_contextual_pass_cannot_clear_fail_for_live_projection"), and
     [`test_consent_wiring.py:453-475`](../tests/test_consent_wiring.py#L453-L475 "anchor:test_foreign_source_terminal_cannot_mask_fail_for_live_projection").
@@ -836,7 +840,7 @@ copied from historical evidence.
     was allowed; the FAIL
     records what was later proven unsafe and governs trust lookup. Quarantine
     after a certified load fails is covered by
-    [`test_ledger_v9.py:510-533`](../tests/test_ledger_v9.py#L510-L533 "anchor:test_a_certified_load_that_later_fails_still_quarantines").
+    [`test_ledger_v9.py:533-556`](../tests/test_ledger_v9.py#L533-L556 "anchor:test_a_certified_load_that_later_fails_still_quarantines").
 15. **An approximate attention kernel skips the ceremony instead of passing
    it.** The ceremony compares residency under one kernel, so it cannot judge an
    approximate one. Under the Sol-Attn kernel no ceremony runs, no ledger row is
@@ -867,7 +871,7 @@ copied from historical evidence.
   boundaries are
   [`gate_identity.py:286-299`](../src/dgx_monarch/nodes/gate_identity.py#L286-L299 "anchor:model_for_request"),
   [`gate_identity.py:344-483`](../src/dgx_monarch/nodes/gate_identity.py#L344-L483 "anchor:authorize_normal_render"),
-  [`render_submit.py:227-470`](../src/dgx_monarch/nodes/render_submit.py#L227-L470 "anchor:_submit_render_guarded"),
+  [`render_submit.py:228-471`](../src/dgx_monarch/nodes/render_submit.py#L228-L471 "anchor:_submit_render_guarded"),
   [`mesh_rpc.py:273-396`](../src/dgx_monarch/mesh_rpc.py#L273-L396 "anchor:verify_request_artifacts"),
   [`worker_authorization.py:9-65`](../src/dgx_monarch/actor/worker_authorization.py#L9-L65 "anchor:verify_sample_artifact_authorization"), and
   [`worker_authorization.py:145-155`](../src/dgx_monarch/actor/worker_authorization.py#L145-L155 "anchor:assert_resident_artifact_identity"), with source-skew coverage in
@@ -876,13 +880,13 @@ copied from historical evidence.
 - A persisted runtime grant exists only when contextual lookup selects a
   current row and returns `pass` for a known matching ComfyUI commit and
   package-source manifest. The exact selection checks are
-  [`gate_ledger.py:259-342`](../src/dgx_monarch/gate_ledger.py#L259-L342 "anchor:lookup_with_integrity"), with
+  [`gate_ledger.py:250-334`](../src/dgx_monarch/gate_ledger.py#L250-L334 "anchor:lookup_with_integrity"), with
   coverage in
   [`test_gate_ledger.py:216-229`](../tests/test_gate_ledger.py#L216-L229 "anchor:test_lookup_semantics"),
   [`test_gate_ledger.py:248-270`](../tests/test_gate_ledger.py#L248-L270 "anchor:test_pass_is_bound_to_protocol_version_and_capability_context"),
   [`test_gate_ledger.py:347-351`](../tests/test_gate_ledger.py#L347-L351 "anchor:test_recorded_unknown_commit_never_grants_pass"),
   [`test_gate_ledger.py:354-361`](../tests/test_gate_ledger.py#L354-L361 "anchor:test_contextual_pass_is_invalidated_by_package_version"), and
-  [`test_gate_ledger.py:1047-1089`](../tests/test_gate_ledger.py#L1047-L1089 "anchor:test_same_version_source_change_invalidates_after_process_cache_reset").
+  [`test_gate_ledger.py:1049-1091`](../tests/test_gate_ledger.py#L1049-L1091 "anchor:test_same_version_source_change_invalidates_after_process_cache_reset").
 - For automatic first use, `unknown`, `stale`, or uncached `inconclusive` starts
   the canonical ceremony before the full render. A returned PASS is discarded
   if the artifact/context token changed during that ceremony. This is enforced
@@ -901,7 +905,7 @@ copied from historical evidence.
   [`auto_gate.py:284-494`](../src/dgx_monarch/nodes/auto_gate.py#L284-L494 "anchor:maybe_auto_gate") and, for the best-effort append,
   [`gate_verdict.py:232-263`](../src/dgx_monarch/nodes/gate_verdict.py#L232-L263 "anchor:publish_ceremony_verdict"), covered by
   [`test_gate_ledger.py:491-526`](../tests/test_gate_ledger.py#L491-L526 "anchor:test_retest_guard_atomically_denies_every_context_until_exact_finals"),
-  [`test_gate_ledger.py:1017-1044`](../tests/test_gate_ledger.py#L1017-L1044 "anchor:test_contextual_legacy_authority_without_dgx_source_reads_stale"),
+  [`test_gate_ledger.py:1019-1046`](../tests/test_gate_ledger.py#L1019-L1046 "anchor:test_contextual_legacy_authority_without_dgx_source_reads_stale"),
   [`test_gate_orchestration.py:3387-3413`](../tests/test_gate_orchestration.py#L3387-L3413 "anchor:test_known_commit_pass_can_be_session_cached_when_persistence_fails"), and
   [`test_gate_orchestration.py:235-257`](../tests/test_gate_orchestration.py#L235-L257 "anchor:test_auto_gate_does_not_cache_unconsumable_pass_over_retesting").
 - An unknown-ComfyUI PASS follows the same session-only rule and never becomes
@@ -934,9 +938,9 @@ copied from historical evidence.
   normal authorization convert lookup errors, an unreadable ledger's typed read
   error included, to stock residency. The
   denial, positional scan, and fail-closed consumers are
-  [`gate_ledger.py:160-189`](../src/dgx_monarch/gate_ledger.py#L160-L189 "anchor:_valid_entry_schema"),
-  [`gate_ledger.py:191-233`](../src/dgx_monarch/gate_ledger.py#L191-L233 "anchor:entries_with_integrity"),
-  [`gate_ledger.py:259-342`](../src/dgx_monarch/gate_ledger.py#L259-L342 "anchor:lookup_with_integrity"),
+  [`gate_ledger.py:150-179`](../src/dgx_monarch/gate_ledger.py#L150-L179 "anchor:_valid_entry_schema"),
+  [`gate_ledger.py:181-224`](../src/dgx_monarch/gate_ledger.py#L181-L224 "anchor:entries_with_integrity"),
+  [`gate_ledger.py:250-334`](../src/dgx_monarch/gate_ledger.py#L250-L334 "anchor:lookup_with_integrity"),
   [`gate_identity.py:344-483`](../src/dgx_monarch/nodes/gate_identity.py#L344-L483 "anchor:authorize_normal_render"), and
   [`fleet_policy.py:26-155`](../src/dgx_monarch/nodes/fleet_policy.py#L26-L155 "anchor:_fleet_worker_policy").
 - Process-local FAIL, INCONCLUSIVE, and ERROR verdicts are retained separately
@@ -999,9 +1003,9 @@ copied from historical evidence.
   capacity checks refuse before its `RETESTING` row has not aborted: it writes
   one terminal INCONCLUSIVE row, publishes no process-local verdict and takes
   no lever, and the render it gates dispatches stock
-  ([`gate_capacity_stop.py:103-150`](../src/dgx_monarch/nodes/gate_capacity_stop.py#L103-L150 "anchor:record_capacity_stop"),
-  [`test_gate_capacity_stop.py:103-130`](../tests/test_gate_capacity_stop.py#L103-L130 "anchor:test_a_request_that_cannot_fit_runs_no_proof_render"),
-  [`test_gate_capacity_stop.py:273-308`](../tests/test_gate_capacity_stop.py#L273-L308 "anchor:test_the_automatic_path_renders_stock_and_the_next_request_checks_again")).
+  ([`gate_capacity_stop.py:103-155`](../src/dgx_monarch/nodes/gate_capacity_stop.py#L103-L155 "anchor:record_capacity_stop"),
+  [`test_gate_capacity_stop.py:107-134`](../tests/test_gate_capacity_stop.py#L107-L134 "anchor:test_a_request_that_cannot_fit_runs_no_proof_render"),
+  [`test_gate_capacity_stop.py:282-317`](../tests/test_gate_capacity_stop.py#L282-L317 "anchor:test_the_automatic_path_renders_stock_and_the_next_request_checks_again")).
   Early aborts, late post-A
   validation errors, and terminal A/B FAIL each attempt exactly one all-rank
   unload while retaining their exact cleanup authority. Two cases need no
@@ -1153,16 +1157,16 @@ PASS changes. A burn makes older contextual PASS grants stale;
 sticky FAIL applies only after current protocol/package/context selection. The
 policy and selector are
 [`gate_ledger.py:50-50`](../src/dgx_monarch/gate_ledger.py#L50-L50 "anchor:GATE_PROTOCOL_VERSION") and
-[`gate_ledger.py:259-342`](../src/dgx_monarch/gate_ledger.py#L259-L342 "anchor:lookup_with_integrity"), and the
+[`gate_ledger.py:250-334`](../src/dgx_monarch/gate_ledger.py#L250-L334 "anchor:lookup_with_integrity"), and the
 v4/v5/v6-to-v7 history, the v7-to-v8, v8-to-v9, and v9-to-v10 burns are covered by
 [`test_gate_ledger.py:273-289`](../tests/test_gate_ledger.py#L273-L289 "anchor:test_v5_pass_without_frozen_transaction_inputs_reads_stale") and
 [`test_gate_ledger.py:292-309`](../tests/test_gate_ledger.py#L292-L309 "anchor:test_divergent_v6_lineages_read_stale_under_current_protocol"),
-[`test_gate_ledger.py:803-831`](../tests/test_gate_ledger.py#L803-L831 "anchor:test_v7_pass_without_fsdp_clean_reload_reads_stale_under_v8"),
-[`test_gate_ledger.py:834-861`](../tests/test_gate_ledger.py#L834-L861 "anchor:test_v8_pass_without_the_byte_verify_rule_reads_stale_under_v9"),
-[`test_gate_ledger.py:960-984`](../tests/test_gate_ledger.py#L960-L984 "anchor:test_v9_cross_mode_pass_without_repeat_identity_reads_stale_under_v10"), and
+[`test_gate_ledger.py:805-833`](../tests/test_gate_ledger.py#L805-L833 "anchor:test_v7_pass_without_fsdp_clean_reload_reads_stale_under_v8"),
+[`test_gate_ledger.py:836-863`](../tests/test_gate_ledger.py#L836-L863 "anchor:test_v8_pass_without_the_byte_verify_rule_reads_stale_under_v9"),
+[`test_gate_ledger.py:962-986`](../tests/test_gate_ledger.py#L962-L986 "anchor:test_v9_cross_mode_pass_without_repeat_identity_reads_stale_under_v10"), and
 [`test_gate_ledger.py:312-344`](../tests/test_gate_ledger.py#L312-L344 "anchor:test_burned_v4_rows_read_stale_not_current_trust").
 The v11-to-v12 burn is covered by
-[`test_gate_ledger.py:864-888`](../tests/test_gate_ledger.py#L864-L888 "anchor:test_v11_pass_reads_stale_under_v12").
+[`test_gate_ledger.py:866-890`](../tests/test_gate_ledger.py#L866-L890 "anchor:test_v11_pass_reads_stale_under_v12").
 
 One bump carries every new row shape and PASS-semantic change at once. v9
 introduces the `WAIVER` and `CAPACITY_CERTIFIED` audit rows together, with every

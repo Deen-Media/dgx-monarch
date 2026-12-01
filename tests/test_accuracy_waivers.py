@@ -444,6 +444,40 @@ def test_a_dispatch_the_driver_cannot_join_writes_no_row_but_still_stamps(rig):
     assert [row for row in rig.ledger.entries() if row.get("action") == "use"] == []
 
 
+def test_a_use_row_with_no_guard_names_none_not_the_word(monkeypatch):
+    """An empty guard is no guard: the row says None, never the text "None"."""
+    recorded = []
+    monkeypatch.setattr(consent_routes, "record_waiver",
+                        lambda **kwargs: recorded.append(kwargs) or "audit:x")
+    monkeypatch.setattr(consent_waiver, "_PENDING_AUDIT", {"r": {
+        "combo_key": "c" * 24, "artifacts": "a" * 64, "unet_name": "m.safetensors",
+        "file_identity": "1:2:3", "loras": 0, "memo_context": {}, "capability_context": {}}})
+    consent_waiver._record_use_row({"run_id": "r", "kind": RING_KIND, "guard": ""})
+    assert recorded and recorded[0]["target_guard"] is None
+
+
+def test_the_bounded_tables_hold_their_bound_under_concurrent_writers(monkeypatch):
+    """The check and the insert are one step, so racing writers never pass the bound."""
+    import threading
+
+    monkeypatch.setattr(consent_waiver, "_CEREMONY_BLOCKERS", {})
+    barrier = threading.Barrier(8)
+
+    def write(worker: int) -> None:
+        barrier.wait()
+        for index in range(200):
+            consent_waiver.remember_ceremony_blocker(f"combo-{worker}-{index}", RING_PAD)
+            assert len(consent_waiver._CEREMONY_BLOCKERS) <= consent_waiver._CEREMONY_BLOCKER_LIMIT
+
+    threads = [threading.Thread(target=write, args=(worker,)) for worker in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(consent_waiver._CEREMONY_BLOCKERS) == consent_waiver._CEREMONY_BLOCKER_LIMIT
+    assert isinstance(consent_waiver._LOCK, type(threading.Lock()))
+
+
 def test_every_rank_reporting_one_guard_is_one_waiver(rig):
     spent = {"guard": RING_PAD, "kind": RING_KIND, "consent_id": "d" * 32,
              "consent_source": "panel", "run_id": "r", "stamp": "s"}

@@ -382,13 +382,15 @@ Fleet grant whose build is not its own (`worker_runtime.py`). The context still
 names one build, so a pair that matches keeps its PASS rows. A dual-model
 render is proven as one unit. Its ceremony renders the dual request itself,
 runs a swap cycle on each slot that carries a LoRA stack, and writes its
-verdict under a combination key and an artifact digest that name both slots (`gate_dual_identity.py`). A single-model
+verdict under a combination key and an artifact digest that name both slots (`gate_dual_identity.py`). Every rank
+reports each slot's family and residency, and two slots that report another
+family or another residency earn no dual proof. A single-model
 PASS therefore never grants a dual render, and a dual PASS never grants a render
 of either model alone; the dual grant binds both artifact sets, and the Worker
-recomputes both before it accepts one. At dispatch a dual render reads two FAIL
-keys, the pair's own and its conditional model's single key, and either FAIL
-turns its levers off: a FAIL on that model alone is the same model on the same
-residency path (`nodes/render_quarantine.py`). Where that proof cannot run, a dual render
+recomputes both before it accepts one. At dispatch a dual render reads three FAIL
+keys, the pair's own and each slot's single key, and any FAIL turns its levers
+off: a FAIL on either model alone is that model on the same residency path
+(`nodes/render_quarantine.py`). Where that proof cannot run, a dual render
 keeps complete stock residency (`nodes/gate_dual.py`). On a cfg-parallel
 topology each rank holds one of the two models and cannot cycle the other. Under
 FSDP the clean-reload proof reloads one slot, so automatic FSDP refuses a dual
@@ -2087,7 +2089,10 @@ optimizations before dispatching the requested render.
   dispatch stock when none exists.
 - An ordinary abort affects only the combination tested. The next combination
   through the graph starts with the graph's requested settings. The aborted
-  combination remains denied until its next Gate run resolves it.
+  combination remains denied until its next Gate run resolves it. The session
+  keeps one record per graph and at most 16; past that, the oldest record gives
+  its graph the settings it asked for before it drops, and its own combination
+  reads its denial again at its next render.
 - An abort on an undeliverable Worker actor (`WorkerDeliveryError`: a Worker
   loop restarted under the mesh, issue #47) disables the combination's levers
   like any ordinary abort but sends no worker-policy update. The actors that
@@ -4832,7 +4837,6 @@ an enforced requirement. The current exceptions are:
 | `capacity_agreement.py` | 567 | the driver's collection, its one pure decision function and the fleet card it composes |
 | `actor/worker.py` | 509 | ordered checks and adapter installation for each freshly loaded base in `_inject_for_topology` |
 | `actor/model_store.py` | 511 | the store's one `ensure`: reuse, the two swaps, the in-place fallback's single call before any drop, and the fresh load, in the order they must be tried |
-| `gate_ledger.py` | 527 | the ledger's protocol number and its burn history live together, so the record of why a version was retired cannot drift from the number itself |
 | `comfy_surface.py` | 533 | one executable inventory of every stock ComfyUI touchpoint, deliberately flat so a failing canary identifies the changed API |
 | `adapters/fsdp.py` | 589 | the FSDP launch contract in one place: admitted kinds and profiles, the live precision rescan, the wrap with ignored islands and quantized shards, the streaming shard build hand-off, and the shard-build price |
 | `nodes/gate_identity.py` | 583 | canonical normal/Fleet capability construction, proof-scope binding, authorization, and typed denial |

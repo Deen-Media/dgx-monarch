@@ -217,3 +217,33 @@ def test_preflight_runs_before_worker_dispatch(monkeypatch):
         render_submit._submit_render_guarded(
             model, request, latent, cfg_value=8.0, steps_hint=20, seq=0, depth=1,
             progress_on_step=None, handoff=None, guard=SubmitRenderGuard())
+
+
+@pytest.mark.parametrize("first_refusal", ["old_model", "busy"])
+def test_a_healed_retry_still_runs_the_reference_preflight(monkeypatch, first_refusal):
+    """Each attempt's body pops the reading off the request so no Worker sees it;
+    the submission holds it between attempts, as it holds the equal-pair reading,
+    so the retry on the fresh fleet still refuses at once on the driver."""
+    from dgx_monarch import mesh_setup
+    from dgx_monarch.nodes import old_model_clear, render_submit
+    from dgx_monarch.old_model import OldModelRefusal
+
+    seen: list = []
+
+    def guarded(_model, request, *_args, **_kwargs):
+        seen.append(request.pop("_dgxm_krea2_ref_preflight", None))
+        if len(seen) == 1:
+            raise (OldModelRefusal("an old model is in the way") if first_refusal == "old_model"
+                   else mesh_setup.LifecycleBusyError("busy"))
+        return "pending"
+
+    monkeypatch.setattr(render_submit, "_submit_render_guarded", guarded)
+    monkeypatch.setattr(render_submit, "run_guarded_submit", lambda _guard, body, _fail: body())
+    monkeypatch.setattr(render_submit, "_heal_abandoned_wedge_once", lambda *_args: True)
+    monkeypatch.setattr(old_model_clear, "clear_for_retry", lambda *_args, **_kwargs: True)
+    model = types.SimpleNamespace(mesh=types.SimpleNamespace(handle=None))
+    request = {"kind": "ksampler", "_dgxm_krea2_ref_preflight": (True, "index_timestep_zero")}
+    assert render_submit.submit_render(model, request, {}, 4.0, 1,
+                                       _claimed_adoption_context=None) == "pending"
+    assert seen == [(True, "index_timestep_zero")] * 2
+    assert "_dgxm_krea2_ref_preflight" not in request

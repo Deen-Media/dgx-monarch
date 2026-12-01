@@ -15,7 +15,7 @@ CEILINGS = {
     # FSDP and capacity pricing are deliberately centralized for exact accounting.
     "adapters/fsdp.py": 589, "actor/capacity_quote.py": 539,
     "capacity_classic_bake.py": 523, "actor/worker_capacity.py": 518,
-    "capacity_agreement.py": 567, "gate_ledger.py": 527,
+    "capacity_agreement.py": 567,
     "nodes/gate_identity.py": 583, "nodes/loader_preflight.py": 593,
     "runtime_provenance.py": 596, "adapters/flux_family.py": 560,
 }

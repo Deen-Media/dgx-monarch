@@ -2082,8 +2082,39 @@ sections after them list every change.
   refuses under `auto_gate=first_use`, now because the clean-reload proof
   reloads one model, and comfy-managed residency still refuses it. A dual check
   that cannot finish turns slab and low-RSS off for that pair alone, and a FAIL
-  recorded for the pair or for its conditional model turns them off for the
-  dual render ([TROUBLESHOOTING #61](docs/TROUBLESHOOTING.md#61-the-first-render-took-minutes-and-the-next-one-took-seconds)).
+  recorded for the pair or for either of its two models turns them off for the
+  dual render. Both slots report their family and residency to the check, and
+  two slots that report another family or another residency earn no dual
+  PASS; a Worker reply that does not cover every rank once, or that says
+  "true" or "false" in words, proves nothing ([TROUBLESHOOTING #61](docs/TROUBLESHOOTING.md#61-the-first-render-took-minutes-and-the-next-one-took-seconds)).
+- The identity gate compares its proof latents byte for byte, as its PASS
+  says. It compared values, so two latents that differed only in the sign of
+  a zero passed; they now end FAIL, with a difference of 0.0.
+- When the identity gate's capacity check stops a ceremony and the gate ledger
+  cannot take its row (a read-only or full output folder), the refusal says
+  the row could not be recorded, where it said it recorded one.
+- The driver's own check of an FSDP clean-reload proof requires the baseline
+  and the reload to name one checkpoint kind on every rank; it admitted a
+  baseline kind that contradicted the reload, and ranks that named different
+  kinds, from a Worker that misreports.
+- A Krea2 or MOSS reference-image render whose first attempt was retried (an
+  old model cleared, Workers restarted, a busy fleet healed) refuses at once
+  on the driver again when its topology cannot take the references; the
+  retry had lost the driver's reading and was refused by the Worker only
+  after setup and load.
+- After seventeen graphs each saw an identity check abort in one session, the
+  first graph no longer stays on stock residency for every model until ComfyUI
+  restarts: the oldest of the 16 session records gives its graph the settings
+  it asked for before it drops.
+- A ComfyUI run from a Git worktree or a submodule keeps its identity gate
+  PASS from one session to the next: the gate read its commit as "unknown"
+  there, so it ran the check again every session. A packed branch ref now
+  matches by its whole name.
+- The gate ledger reads under a shared lock, so a panel poll or a loader check
+  that lands while a ceremony appends no longer reads one half-written row as
+  damage. The first row of a new ledger syncs its folder before any other
+  writer can return, and a sync that fails fails that write, so a consent is
+  never saved without its audit row; a non-finite number is written as null.
 - A model on an explicit topology loads once when its first render runs the
   identity gate. The UNET loader placed it on every rank, the gate dropped it
   a moment later, and the first proof render loaded the file again: about half

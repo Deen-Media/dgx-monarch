@@ -838,3 +838,61 @@ def test_loaded_module_origins_reject_pre_policy_bytecode_cache(tmp_path: Path):
             source_cache_prefix=provenance.SOURCE_ONLY_PYCACHE_PREFIX,
             _module_items=(("comfy.samplers", sampler),),
         )
+
+
+def test_loaded_module_origins_reject_a_cache_path_that_climbs_out_of_the_prefix(
+        tmp_path: Path):
+    """The prefix check is lexical, so a ".." in the cache path is refused outright."""
+    dgx_root, comfy_root, dgx_allowed, comfy_allowed = _origin_fixture(tmp_path)
+    sampler = _loaded_source_module(
+        "comfy.samplers", comfy_root / "comfy" / "samplers.py"
+    )
+    sampler.__cached__ = (
+        f"{provenance.SOURCE_ONLY_PYCACHE_PREFIX}/../../outside/samplers.pyc")
+
+    with pytest.raises(RuntimeError, match="predates the source-only"):
+        module_origins.loaded_module_origins_sha256(
+            dgx_root=dgx_root,
+            comfy_root=comfy_root,
+            dgx_allowed_paths=dgx_allowed,
+            comfy_allowed_paths=comfy_allowed,
+            source_cache_prefix=provenance.SOURCE_ONLY_PYCACHE_PREFIX,
+            _module_items=(("comfy.samplers", sampler),),
+        )
+
+
+def _namespace_package(name: str, *paths: Path) -> types.ModuleType:
+    """A namespace package as the import system builds one: no file, a path."""
+    module = types.ModuleType(name)
+    module.__file__ = None
+    module.__path__ = [str(path) for path in paths]
+    return module
+
+
+def test_an_unnamed_namespace_package_inside_a_tree_gets_its_own_row(tmp_path: Path):
+    """A namespace package runs no code, but its path is still attested, by its tree."""
+    dgx_root, comfy_root, dgx_allowed, comfy_allowed = _origin_fixture(tmp_path)
+    inside = _namespace_package("helpers", comfy_root / "comfy")
+    rows = module_origins.loaded_module_origins(
+        dgx_root=dgx_root, comfy_root=comfy_root, dgx_allowed_paths=dgx_allowed,
+        comfy_allowed_paths=comfy_allowed,
+        source_cache_prefix=provenance.SOURCE_ONLY_PYCACHE_PREFIX,
+        _module_items=(("helpers", inside),))
+    assert rows == [{"name": "helpers", "scope": "comfyui", "package_path": "comfy"}]
+
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    assert module_origins.loaded_module_origins(  # a package outside both trees stays out
+        dgx_root=dgx_root, comfy_root=comfy_root, dgx_allowed_paths=dgx_allowed,
+        comfy_allowed_paths=comfy_allowed,
+        source_cache_prefix=provenance.SOURCE_ONLY_PYCACHE_PREFIX,
+        _module_items=(("elsewhere", _namespace_package("elsewhere", outside)),)) == []
+
+    unattested = comfy_root / "notes"
+    unattested.mkdir()
+    with pytest.raises(RuntimeError, match="attested import surface"):
+        module_origins.loaded_module_origins(
+            dgx_root=dgx_root, comfy_root=comfy_root, dgx_allowed_paths=dgx_allowed,
+            comfy_allowed_paths=comfy_allowed,
+            source_cache_prefix=provenance.SOURCE_ONLY_PYCACHE_PREFIX,
+            _module_items=(("notes", _namespace_package("notes", unattested)),))
