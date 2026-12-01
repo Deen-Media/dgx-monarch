@@ -34,6 +34,9 @@ def _from_that_interrupt(handle: Any) -> bool:
 
     A render queued after the interrupt holds a lease the interrupt never
     touched: neither the wait nor the refusal's words may lay it on the interrupt.
+    Each lease that retires since is taken off the interrupt's count
+    (lease_retired), so a render that takes a lease on the same setup after the
+    interrupted one retired is not counted as the interrupt's.
     """
     then = getattr(handle, LEASES_AT, None)
     now = _leases(handle)
@@ -57,6 +60,22 @@ def note_sent(handle: Any) -> None:
     try:
         setattr(handle, LEASES_AT, _leases(handle))
         setattr(handle, SENT_AT, time.monotonic())
+    except Exception:
+        pass
+
+
+def lease_retired(handle: Any, generation: Any) -> None:
+    """One lease of this setup generation retired: take it off the interrupt's count; never raises.
+
+    Leases are counts, so which render's lease retired is not known. Taking it
+    off either way never lays a later render on the interrupt; if a later
+    render's lease retires first, a Reset refuses at once where it could have
+    waited, as it did before the interrupt was stamped.
+    """
+    try:
+        then = getattr(handle, LEASES_AT, None)
+        if isinstance(then, dict) and int(then.get(generation, 0)) > 0:
+            setattr(handle, LEASES_AT, {**then, generation: int(then[generation]) - 1})
     except Exception:
         pass
 

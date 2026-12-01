@@ -49,6 +49,7 @@ def actor_environment(config: Any, host: str) -> dict[str, str | None]:
     environment.update(dict.fromkeys(SIGNAL_OTLP_ENV))
     environment[NATIVE_ENV] = "1" if config.rdma_latent_return else "0"
     environment["DGXM_DRIVER"] = os.environ.get("DGXM_DRIVER")
+    environment["DGXM_DRIVER_BOOT"] = os.environ.get("DGXM_DRIVER_BOOT")
     from .actor_lifetime import FIRST_LEASE_ENV
     from .client_lease import first_lease_s
 

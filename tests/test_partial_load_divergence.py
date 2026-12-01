@@ -1,6 +1,6 @@
 """The cross-rank partial-load guard: exchange first, then every rank refuses.
 
-The hazard, measured on hardware 2026-08-12 (leg L9c of out/ltx25_ladder): a
+The hazard, measured on hardware 2026-08-12 (out/ltx25_ladder): a
 bf16 DiT with a baked LoRA stack under forced-stock residency put one box of
 the pair into ComfyUI's partial-load regime while the other full-loaded, and
 the two ranks then computed different weights. The cross-rank latent canary

@@ -333,8 +333,14 @@ def test_the_driver_marker_is_not_planted_when_it_cannot_be_proved(monkeypatch):
     assert client_lease.plant_driver_marker(environ) == ""
     assert client_lease.DRIVER_ENV not in environ
     monkeypatch.setattr(proc_identity, "driver_identity", lambda: "4242:99")
+    monkeypatch.setattr(proc_identity, "boot_id", lambda: "boot-here")
     assert client_lease.plant_driver_marker(environ) == "4242:99"
     assert environ[client_lease.DRIVER_ENV] == "4242:99"
+    # The boot the pair belongs to rides beside it, so only this box judges it.
+    assert environ[client_lease.DRIVER_BOOT_ENV] == "boot-here"
+    monkeypatch.setattr(proc_identity, "boot_id", lambda: "")
+    client_lease.plant_driver_marker(environ)
+    assert client_lease.DRIVER_BOOT_ENV not in environ
 
 
 def test_a_driver_that_cannot_prove_itself_drops_an_inherited_marker(monkeypatch):
@@ -342,9 +348,10 @@ def test_a_driver_that_cannot_prove_itself_drops_an_inherited_marker(monkeypatch
     passed on to this driver's actors, it would let the sweep read a live
     render's processes as orphans. With no reading of its own, none is passed on."""
     monkeypatch.setattr(proc_identity, "driver_identity", lambda: "")
-    environ = {client_lease.DRIVER_ENV: "4242:99"}
+    environ = {client_lease.DRIVER_ENV: "4242:99", client_lease.DRIVER_BOOT_ENV: "boot-there"}
     assert client_lease.plant_driver_marker(environ) == ""
     assert client_lease.DRIVER_ENV not in environ
+    assert client_lease.DRIVER_BOOT_ENV not in environ
 
 
 def test_a_lease_map_that_changes_during_the_count_does_not_end_the_pass():

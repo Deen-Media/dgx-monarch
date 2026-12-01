@@ -1274,6 +1274,21 @@ def test_after_a_fleet_setup_a_reply_is_checked_against_the_world_its_worker_was
     assert capacity_reply.world_set_up(SimpleNamespace(worker_capabilities=[{"world": 1}, {"world": 2}])) is None
 
 
+def test_a_request_slot_a_worker_reads_as_cond_is_asked_as_cond():
+    """A Worker prices a spec whose slot is missing, None or unknown as "cond"; read
+    otherwise, its honest "cond" row would be a slot the request did not ask for."""
+    from dgx_monarch import capacity_reply
+    from dgx_monarch.actor import capacity_quote
+
+    assert capacity_reply.WORKER_SLOTS == capacity_quote.SLOTS
+    request = {"specs": [{"unet_name": "a"}, {"slot": None}, {"slot": "base"}, {"slot": "uncond"}]}
+    assert capacity_reply.requested_slots(request) == frozenset({"cond", "uncond"})
+    answer = capacity_agreement._answer_from(
+        0, {"host": "box0", "rank": 0, "world": 2, "quotes": _reply_rows("cond")}, 0.1,
+        slots=capacity_reply.requested_slots({"specs": [{"slot": None}]}), world=2)
+    assert answer.silent == ""
+
+
 @pytest.mark.parametrize("slots", [("cond",), ("uncond",), ("cond", "uncond")])
 def test_a_dm_cfg2_rank_that_prices_only_its_own_slot_still_answers(slots):
     answer = capacity_agreement._answer_from(

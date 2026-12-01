@@ -71,9 +71,13 @@ ACTOR_MODULE = "monarch._src.actor.bootstrap_main"
 # resuming) never reaches install(). This program arms the first-lease deadline
 # at the process's start, from FIRST_LEASE_ENV in the start environment the
 # driver gave the spawn (a spawn that lands late carries it too), imports
-# nothing of the pack (the host's package version does not matter here), and
-# then runs the module named after "-m" as ``python -m`` would. install() adopts
-# it: the deadline still counts from the process's start. Standard library only.
+# nothing of the pack, and then runs the module named after "-m" as ``python
+# -m`` would. install() adopts it: the deadline still counts from the
+# process's start. The start command comes from the driver but install() from
+# the host's package, and a Worker on an older package never adopts; so at its
+# deadline the watcher stands down in any process that imported the pack: its
+# bootstrap ran, in whatever version, and that version's own lease governs it.
+# Only a process the pack never reached exits. Standard library only.
 EARLY_ENTRY = f'''
 import os, runpy, sys, threading, time, types
 def _dgxm_arm():
@@ -87,7 +91,7 @@ def _dgxm_arm():
     state.started, state.within, state.adopted = time.monotonic(), within, threading.Event()
     sys.modules["{EARLY_MODULE}"] = state
     def watch():
-        if state.adopted.wait(within):
+        if state.adopted.wait(within) or "dgx_monarch" in sys.modules:
             return
         line = ("{REAP_MARKER} actor pid=%d exiting, {NO_FIRST_LEASE}, no client spoke to "
                 "this process within %.0fs of its start\\n" % (os.getpid(), within))

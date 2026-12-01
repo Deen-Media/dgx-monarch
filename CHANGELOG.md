@@ -2762,10 +2762,13 @@ sections after them list every change.
   and the session refused every render until ComfyUI restarted, which did
   not end that process either. An actor that no client ever leases now exits
   by itself at its first-lease deadline (360 s at the defaults), so the next
-  render lifts the poison; the refusal, the Reset answer, `dgxm status` and
+  render lifts the poison (an actor whose Worker runs an older package keeps
+  that package's own lease, so a driver updated first loses no fleet); the refusal, the Reset answer, `dgxm status` and
   `dgxm doctor` name the hosts that still hold it and `dgxm restart`, which
-  ends it at once, where they said to restart ComfyUI; and `dgxm doctor`
-  lists such a process on the driver's box once its driver is gone.
+  ends it at once, where they said to restart ComfyUI; and `dgxm doctor`,
+  run on the driver's box, lists such a process on every host once its
+  driver is gone. Each actor now carries the boot id of its driver's box
+  (`DGXM_DRIVER_BOOT`), so a doctor on another box says nothing of it.
 - Fix: an older Worker beside one that could not read its own source digest
   is refused as two builds; a capacity reply that names a slot twice, a slot
   the request did not ask for, or another fleet size reads as a rank that did

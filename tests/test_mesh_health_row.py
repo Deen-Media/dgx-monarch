@@ -165,6 +165,9 @@ def test_after_a_check_that_found_a_host_holding_them_the_state_blocks_and_every
     assert mesh_health_row.doctor_verdict(block)[0] == "fail"
     assert f"answered {answer}" in block["reason"] and ": gone" in block["reason"]
     assert not block["remedy"].startswith("nothing to do")
+    line = mesh_health_row.status_line(block)
+    assert f"; the last check of its processes answered {answer} (" in line, line
+    assert ".." not in line and "; The" not in line
     for door in (mesh_teardown.GET_MESH_DOOR, mesh_teardown.ENSURE_LIVE_DOOR):
         text = mesh_teardown.blocked_refusal(handle, door)
         assert f"The last check of its processes answered {answer} (" in text, text

@@ -4768,8 +4768,9 @@ first-lease deadline (the readiness budget, two renewal passes and two
 minutes: 360 s at the defaults), and the next check then lifts the poison;
 `dgxm restart` ends it at once with its loop (9.6 s on the pair), where a
 ComfyUI restart does not. The refusal, the Reset answer and the mesh row name
-the hosts the last check read alive, and `dgxm doctor` lists such a process on
-the driver's box as a stray actor once its driver is gone. A host that cannot list its loops is
+the hosts the last check read alive, and `dgxm doctor`, run on the driver's
+box, lists such a process on any host as a stray actor once its driver is
+gone (a `<host> stray actor procs` row for each other host). A host that cannot list its loops is
 named too: run `dgxm up`, which syncs the current package (one too old to
 list loops is the usual cause) and restarts the Worker service on every host;
 a Worker restart on that host alone (`dgxm restart`) clears only a live loop

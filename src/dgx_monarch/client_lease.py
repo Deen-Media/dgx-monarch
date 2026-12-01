@@ -32,6 +32,8 @@ MAX_LEASE_S = actor_lifetime.MAX_LEASE_S
 GRACE_ENV = "DGXM_REAP_GRACE_S"
 DISABLE_ENV = "DGXM_DISABLE_ACTOR_REAPER"
 DRIVER_ENV = "DGXM_DRIVER"
+# The boot the marker's pid and start time belong to (cli/stray_actors.py).
+DRIVER_BOOT_ENV = "DGXM_DRIVER_BOOT"
 MAX_CONSECUTIVE_FAILURES = 3
 # A raised cast never arrived, so retry inside the grace while bounding faults
 # from a fleet that remains unreachable.
@@ -113,6 +115,11 @@ def plant_driver_marker(environ: MutableMapping[str, str] | None = None) -> str:
         # dead, which would let the sweep read this live driver's actors as
         # orphans. No marker reads as `held`.
         target.pop(DRIVER_ENV, None)
+    boot = proc_identity.boot_id() if marker else ""
+    if boot:
+        target[DRIVER_BOOT_ENV] = boot
+    else:
+        target.pop(DRIVER_BOOT_ENV, None)
     # Empty is fail-closed as `held`; an unusable pair could falsely identify
     # this live driver's fleet as abandoned.
     return marker

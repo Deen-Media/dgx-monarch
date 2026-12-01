@@ -555,15 +555,20 @@ def test_orphan_report_flags_the_fat_clientless_actor_only(tmp_path):
 def test_a_loop_child_whose_driver_is_gone_is_reported_as_a_stray(tmp_path):
     """A failed bring-up's spawn that landed after its loop resumed ran on under the
     live loop after ComfyUI exited, and no row saw it (on the pair). Its driver marker
-    names a process that is gone on this box; a live driver's child is not reported."""
+    names a process that is gone on this box; a live driver's child is not reported.
+    A marker planted on another box or boot, or one with no boot, names nothing here."""
     from dgx_monarch.cli import stray_actors
 
-    root = make_proc_root(tmp_path)
+    root = make_proc_root(tmp_path)  # boot "boot-abc"
+    here = (*OWNED_ENV, "DGXM_DRIVER_BOOT=boot-abc")
     make_proc(root, 300, argv=LOOP_ARGV, env=SPAWNER_ENV, starttime=100)
     make_proc(root, 400, argv=("/venv/bin/python", "main.py"), env=SPAWNER_ENV, starttime=200)
-    make_proc(root, 100, ppid=300, starttime=900, driver="777:150")  # its driver is gone
-    make_proc(root, 101, ppid=300, starttime=901, driver="400:200")  # its driver lives
+    make_proc(root, 100, ppid=300, starttime=900, env=here, driver="777:150")  # its driver is gone
+    make_proc(root, 101, ppid=300, starttime=901, env=here, driver="400:200")  # its driver lives
     make_proc(root, 102, ppid=300, starttime=902)  # no marker: nothing to say
+    make_proc(root, 103, ppid=300, starttime=903, driver="777:150",
+              env=(*OWNED_ENV, "DGXM_DRIVER_BOOT=boot-other"))  # another box's driver
+    make_proc(root, 104, ppid=300, starttime=904, driver="777:150")  # no boot: unknown
     found = stray_actors.strays(proc_root=str(root), uid=UID, self_pid=SELF_PID)
     assert [proc.pid for proc in found] == [100]
     # The sweep's own classes do not change: nothing here is selected for a signal.

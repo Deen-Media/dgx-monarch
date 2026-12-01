@@ -171,6 +171,33 @@ def test_a_lease_taken_after_the_interrupt_is_never_laid_on_it(monkeypatch):
     assert "interrupt" not in handle._recycle_detailed_impl().detail
 
 
+def test_a_lease_on_the_same_setup_after_the_interrupted_render_retired_is_never_laid_on_it():
+    """The interrupted render's lease retires, then the next render on the same setup
+    takes one: the counts match the interrupt's again, but that lease is the new
+    render's, so the Reset neither waits up to 15 s nor blames the interrupt."""
+    import time
+
+    from dgx_monarch import cancel_landing, mesh_setup
+    from dgx_monarch import mesh as mesh_mod
+
+    class _Stop:
+        def get(self, timeout=None):
+            return None
+
+    handle = _idle_handle(mesh_mod, stop=lambda reason: _Stop())
+    handle.sample_leases = {7: 1}
+    interrupted = mesh_setup.SetupBoundFuture("wire", handle, 7)
+    cancel_landing.note_sent(handle)  # the interrupt, while that render held generation 7's lease
+    interrupted.release()  # it landed; its lease retires through the real retirement
+    assert handle.sample_leases == {}
+    handle.sample_leases[7] = 1  # the next render on the same setup generation
+    started = time.monotonic()
+    outcome = handle._recycle_detailed_impl()
+    assert time.monotonic() - started < 0.5
+    assert outcome.status is mesh_mod.RecycleStatus.ACTIVE_WORK
+    assert "sample/result ownership" in outcome.detail and "interrupt" not in outcome.detail
+
+
 def test_detailed_recycle_reports_rooted_rdma_job_as_active_work(monkeypatch):
     from dgx_monarch import mesh as mesh_mod
     from dgx_monarch import rdma_read_job

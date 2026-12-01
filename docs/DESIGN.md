@@ -285,7 +285,10 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   at a first-lease deadline the driver sets in its start environment (the
   readiness budget, two renewal passes and two minutes), armed by the start
   command itself before Monarch's own bootstrap (`actor_lifetime.EARLY_ENTRY`),
-  since Monarch runs the pack's setup only once a whole proc mesh resolves, and an out-of-process record of
+  since Monarch runs the pack's setup only once a whole proc mesh resolves
+  (the command comes from the driver and the setup from the host's package,
+  so it stands down in any process that imported the pack, and an older
+  package's own lease governs that process), and an out-of-process record of
   loop-spawned actor processes lets `dgxm up`, `down` and `restart` sweep
   survivors by exact identity while `dgxm doctor` names any that remain. The
   grace sits above the 240 s teardown token authority, so an in-flight

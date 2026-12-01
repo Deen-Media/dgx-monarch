@@ -332,6 +332,7 @@
       "test_a_refusal_outranks_a_rescue_on_another_rank": "fbd188a7e752e789",
       "test_a_reply_cannot_answer_for_a_rank_the_driver_did_not_ask": "0d1cf5817b400a7f",
       "test_a_reply_that_cannot_be_this_ranks_inventory_reads_as_silent": "1116ae9860852e5a",
+      "test_a_request_slot_a_worker_reads_as_cond_is_asked_as_cond": "aac75e3b2481a084",
       "test_a_rescue_offer_priced_over_a_resident_says_so_too": "2283c1e8367780cd",
       "test_a_reserve_this_rank_cannot_read_charges_nothing": "f4e1f0ec6226e678",
       "test_a_reuse_that_read_its_box_prints_that_reading": "d80b625fe47a84ec",

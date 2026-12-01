@@ -109,10 +109,11 @@ def _reason(block: Mapping) -> str:
 
 
 def _remedy(block: Mapping) -> str:
+    # Every caller ends it with ". See": a remedy's own closing period would double it.
     return str(
         block.get("remedy")
         or "reset the attached mesh; restart the worker service only if teardown is unconfirmed"
-    )
+    ).rstrip(".")
 
 
 def _busy(block: Mapping) -> str:

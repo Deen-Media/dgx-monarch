@@ -49,12 +49,18 @@ def world_set_up(handle: Any) -> int | None:
     return only if isinstance(only, int) and not isinstance(only, bool) else None
 
 
+# A Worker, in every release, prices a spec whose slot is not one of these as
+# "cond" (actor/worker_capacity._slot_of), so the request is read the same way.
+WORKER_SLOTS = ("cond", "uncond")
+
+
 def requested_slots(request: Any) -> frozenset[str] | None:
-    """The slots a quote request names, or None when it names none (a probe's empty request)."""
+    """The slots a quote request names, as a Worker reads them, or None when it names none (a probe's empty request)."""
     specs = request.get("specs") if isinstance(request, dict) else None
     if not isinstance(specs, list) or not specs:
         return None
-    return frozenset(str(spec.get("slot", "cond")) for spec in specs if isinstance(spec, dict))
+    return frozenset(str(spec["slot"]) if spec.get("slot") in WORKER_SLOTS else "cond"
+                     for spec in specs if isinstance(spec, dict))
 
 
 def descriptor(quote: Any) -> ConsentDescriptor | None:

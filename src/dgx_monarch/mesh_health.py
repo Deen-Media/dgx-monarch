@@ -68,6 +68,11 @@ def _plural(count: int, noun: str) -> str:
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
+def _lower_first(text: str) -> str:
+    """A sentence read as a clause after a semicolon."""
+    return text[:1].lower() + text[1:]
+
+
 @dataclass(frozen=True)
 class MeshHealth:
     """The driver's own view of its cached fleet, as facts plus one verdict."""
@@ -178,7 +183,7 @@ class MeshHealth:
             parts.append(
                 "an earlier attached-mesh process stop failed, so replacement "
                 "is blocked" + (f" ({label})" if label else "")
-                + (f"; {self.last_check.strip().rstrip('.')}" if self.last_check else "")
+                + (f"; {_lower_first(self.last_check.strip().rstrip('.'))}" if self.last_check else "")
             )
         elif self.verdict == "unresolved" and not self.busy_phase:
             parts.append("the previous teardown outcome is unresolved")

@@ -257,8 +257,12 @@ def test_no_usable_first_lease_bound_sets_no_deadline(value):
     assert state.observe(now=86_400.0, ppid=100) is None
 
 
-def _start(tmp_path, body: str, lease_s: str | None):
-    """Run the actors' start arguments with a stand-in for Monarch's module; no Monarch starts."""
+def _start(tmp_path, body: str, lease_s: str | None, package: str | None = None):
+    """Run the actors' start arguments with a stand-in for Monarch's module; no Monarch starts.
+
+    ``package`` is the source root whose dgx_monarch the stand-in imports (the host's
+    package); this checkout's by default.
+    """
     import os
     import subprocess
     from pathlib import Path
@@ -267,7 +271,8 @@ def _start(tmp_path, body: str, lease_s: str | None):
     args = actor_lifetime.start_args()
     args[args.index(actor_lifetime.ACTOR_MODULE)] = "stand_in_bootstrap"
     env = {key: value for key, value in os.environ.items() if key != actor_lifetime.FIRST_LEASE_ENV}
-    env["PYTHONPATH"] = os.pathsep.join((str(tmp_path), str(Path(actor_lifetime.__file__).parents[1])))
+    env["PYTHONPATH"] = os.pathsep.join(
+        (str(tmp_path), package or str(Path(actor_lifetime.__file__).parents[1])))
     if lease_s is not None:
         env[actor_lifetime.FIRST_LEASE_ENV] = lease_s
     return subprocess.run([sys.executable, *args], env=env, capture_output=True, text=True, timeout=60)
@@ -313,6 +318,27 @@ def test_install_adopts_the_start_commands_deadline_and_a_lease_then_holds_it(tm
             "actor_lifetime.renew(600.0)\ntime.sleep(1.5)\n")
     result = _start(tmp_path, body, "0.8")
     assert result.returncode == 0, result.stderr[-2000:]
+
+
+def test_a_worker_on_an_older_package_keeps_its_healthy_actor_past_the_deadline(tmp_path):
+    """The start command comes from the driver, install() from the host's package. A
+    Worker on an older package installs its own watcher and takes renewals but never
+    adopts the deadline: its healthy actors exited at 360 s, every fleet. The watcher
+    stands down in any process that imported the pack; the older lease then governs."""
+    older = tmp_path / "older"
+    (older / "dgx_monarch").mkdir(parents=True)
+    (older / "dgx_monarch" / "__init__.py").write_text("")
+    (older / "dgx_monarch" / "actor_lifetime.py").write_text(
+        "def install():\n    return True\n\n\ndef renew(lease_s):\n    return None\n")
+    body = ("import time\nfrom dgx_monarch import actor_lifetime\n"
+            "assert actor_lifetime.install() is True and not hasattr(actor_lifetime, 'EARLY_MODULE')\n"
+            "actor_lifetime.renew(600.0)\ntime.sleep(1.5)\nprint('survived', flush=True)\n")
+    result = _start(tmp_path, body, "0.5", package=str(older))
+    assert result.returncode == 0 and "survived" in result.stdout, result.stderr[-2000:]
+    assert actor_lifetime.NO_FIRST_LEASE not in result.stderr
+    # A process the pack never reached still exits, whatever package its host has.
+    result = _start(tmp_path, "import time\ntime.sleep(30)\n", "0.5", package=str(older))
+    assert result.returncode == actor_lifetime.REAP_EXIT_CODE, result.stderr[-2000:]
 
 
 def test_the_driver_gives_every_actor_a_first_lease_bound_above_a_healthy_bring_up(monkeypatch):
