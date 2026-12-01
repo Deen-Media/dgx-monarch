@@ -366,9 +366,23 @@ A loop that cannot write its record says so in its log:
 worker service could not publish its id in the actor ledger; driver attaches refuse until it can (docs/TROUBLESHOOTING.md #2)
 ```
 
-Check that `~/.local/state/dgx-monarch/` on that host is writable by the
-user the Worker service runs as. The loop's tracker writes the record again
-every 5 s, so the next render after the fix attaches.
+It has two causes. The first: `~/.local/state/dgx-monarch/` on that host is
+not writable by the user the Worker service runs as; make it writable. The
+second: another live loop of this account on that machine holds the record.
+One account keeps one loop record per machine, the first live loop keeps it
+until it exits, and a second loop writes nothing over it (two Worker loops of
+one account on one machine are outside the supported layout). Find the holder
+by the pid in the record, then stop that loop:
+
+```bash
+python3 -c "import json, os; print(json.load(open(os.path.expanduser('~/.local/state/dgx-monarch/actor-procs.json')))['loop'])"
+ps -o pid,lstart,args -p <pid>
+```
+
+Either way, the loop's tracker writes the record again every 5 s, so the next
+render after the fix attaches. The same wait follows a restart of a loop run
+without a unit (`dgxm up` on a nohup Worker) whose old loop is slow to exit:
+attaches refuse until the old loop exits, plus one 5 s tick.
 
 A loop that restarts between the read and the dial costs one attempt: the
 host bounces the old id at once, but the attempt still waits out the config

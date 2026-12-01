@@ -103,6 +103,21 @@ def test_a_write_in_this_process_is_refused_before_it_happens(tmp_path, live_sta
     assert len(refused) == 1 and refused[0].startswith(_this_test()), refused
 
 
+def test_a_replace_through_a_directory_descriptor_is_refused(tmp_path, live_state_guard_writes):
+    """The audit event names the folder only by its descriptor; the guard reads the folder it names."""
+    (tmp_path / "outside").write_text("x")
+    with _guarded(tmp_path / "state") as root:
+        folder = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with pytest.raises(PermissionError, match="live state"):
+                os.replace(tmp_path / "outside", "moved", dst_dir_fd=folder)
+        finally:
+            os.close(folder)
+    assert os.listdir(tmp_path / "state") == [] and (tmp_path / "outside").exists()
+    refused = live_state_guard_writes()
+    assert len(refused) == 1 and f"{tmp_path / 'state' / 'moved'}" in refused[0]
+
+
 def test_a_read_is_allowed(tmp_path, live_state_guard_writes):
     (tmp_path / "state").mkdir()
     (tmp_path / "state" / "ledger").write_text("{}")
@@ -142,6 +157,22 @@ def test_a_write_from_another_process_is_found_after_the_fact(tmp_path):
                     str(root)], check=True)
     assert live_state_changes(marks, [str(root)]) == [
         f"added {root}/new", f"changed {root}", f"changed {root}/cluster.toml", f"changed {root}/config-locks"]
+
+
+def test_the_live_worker_s_ledger_writes_add_nothing_to_the_notice(tmp_path):
+    """The Worker renames a temporary file into its folder every 60 s; only other entries count."""
+    root = tmp_path / "state"
+    root.mkdir()
+    (root / "actor-procs.json").write_text("{}")
+    marks = live_state_marks([str(root)], live_writer=str(root))
+    for rewrite in range(3):  # the ledger writer's own steps: a temporary file, then a rename over the ledger
+        temporary = root / f"actor-procs.json.{os.getpid()}.4242.{rewrite}.tmp"
+        temporary.write_text("{}")
+        os.replace(temporary, root / "actor-procs.json")
+    assert live_state_changes(marks, [str(root)], live_writer=str(root)) == []
+    (root / "config-locks").mkdir()
+    assert live_state_changes(marks, [str(root)], live_writer=str(root)) == [
+        f"added {root}/config-locks", f"changed {root}"]
 
 
 def test_a_folder_another_process_creates_is_found(tmp_path):
@@ -201,6 +232,24 @@ def test_the_guard_reads_past_a_test_that_patched_open_os_and_path(tmp_path, mon
     assert ledger_loop(str(ledger), None) == os.getpid()
     assert "this test process" in ledger_names_a_test_process(os.getpid())
     assert live_state_marks([str(tmp_path / "state")])[str(tmp_path / "state")] is not None
+
+
+def test_a_killed_session_s_stand_in_is_removed_by_the_next_and_a_live_one_stays(tmp_path):
+    from conftest import remove_stale_stand_in_homes
+
+    gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"],
+                          capture_output=True, text=True, check=True)
+    dead = tmp_path / f"dgxm-h{gone.stdout.strip()}-abcdefgh"
+    live = tmp_path / f"dgxm-h{os.getpid()}-abcdefgh"
+    target = tmp_path / "checkout"
+    for folder in (dead, live, target):
+        folder.mkdir()
+    (dead / "ComfyUI").symlink_to(target)  # a link goes; what it names stays
+    (tmp_path / "dgxm-h-unrelated").mkdir()
+    assert remove_stale_stand_in_homes(str(tmp_path)) == [str(dead)]
+    assert not dead.exists() and live.exists() and target.exists()
+    assert (tmp_path / "dgxm-h-unrelated").exists()
+    assert os.path.basename(STAND_IN_HOME).startswith(f"dgxm-h{os.getpid()}-")
 
 
 def test_the_notice_names_each_change_how_often_and_between_which_tests():

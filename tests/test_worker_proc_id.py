@@ -188,6 +188,26 @@ def test_the_first_live_loop_keeps_the_record_and_a_second_publishes_once_it_exi
     assert actor_ledger.read_ledger(home=str(tmp_path))["loop"]["pid"] == os.getpid()
 
 
+def test_a_reused_pid_does_not_hold_the_record(tmp_path):
+    """The record names a live pid whose start time is not the recorded loop's: that loop is gone."""
+    import subprocess
+    import sys
+
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        assert actor_ledger.publish_loop(ADDRESS_A, proc_id=worker_proc_id.current(), loop_pid=other.pid,
+                                         home=str(tmp_path))
+        path = tmp_path / actor_ledger.LEDGER_REL
+        record = json.loads(path.read_text())
+        record["loop"]["starttime"] += 1  # the pid lives, as another process than the recorded loop
+        path.write_text(json.dumps(record))
+        assert actor_ledger.publish_loop(ADDRESS_B, proc_id=worker_proc_id.current(), home=str(tmp_path)) is True
+        assert actor_ledger.read_ledger(home=str(tmp_path))["loop"]["pid"] == os.getpid()
+    finally:
+        other.kill()
+        other.wait()
+
+
 def test_a_loop_rewrites_its_own_record(tmp_path):
     value = worker_proc_id.current()
     assert actor_ledger.publish_loop(ADDRESS_A, proc_id=value, home=str(tmp_path))

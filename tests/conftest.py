@@ -736,7 +736,10 @@ def service_manager_guard_calls(request):
 # (Hugging Face, Triton, pip) starts empty, a system Python started by a test
 # sees no user site-packages, and the password database still names the real
 # home, so code that reads the account's home from it (Studio's %h, the
-# verified update's "home") still sees the operator's.
+# verified update's "home") still sees the operator's. The folder is
+# /tmp/dgxm-h<pid>-<random>; a session killed before its atexit handler
+# leaves it behind, and the next session removes this account's folders
+# whose pid no longer runs.
 #
 # Then a guard on the operator's own four folders, for the paths that do not
 # go through HOME (one built from the password database, a test that sets HOME
@@ -767,17 +770,55 @@ _REAL_HOME = _OPERATOR_HOME
 _HOME_CHECKOUTS = ("ComfyUI", "monarch-env")
 
 
+_STAND_IN_NAME = re.compile(r"dgxm-h(\d+)-[A-Za-z0-9_]{8}")
+
+
+def remove_stale_stand_in_homes(root: str) -> list[str]:
+    """Remove this account's stand-in homes under ``root`` whose session process is gone.
+
+    A session killed before its atexit handler runs leaves its folder behind.
+    The folder name carries the session's pid; a folder of this account whose
+    pid no longer runs is a dead session's and goes, links only (rmtree never
+    follows a link). A folder whose pid runs, another session's or a reused
+    pid, stays.
+    """
+    import shutil
+
+    removed = []
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return removed
+    for name in names:
+        match = _STAND_IN_NAME.fullmatch(name)
+        path = os.path.join(root, name)
+        try:
+            info = os.lstat(path)
+        except OSError:
+            continue
+        if (match is None or not stat_module.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                or os.path.exists(f"/proc/{match.group(1)}")):
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+        removed.append(path)
+    return removed
+
+
 def _install_stand_in_home() -> str:
     """Give this session a private HOME, with links to the checkouts tests find through it.
 
-    A short folder under /tmp: socket paths built under the home must stay
-    within the 108-byte limit of a Unix socket address.
+    A short folder under /tmp, ``dgxm-h<pid>-<random>``: socket paths built
+    under the home must stay within the 108-byte limit of a Unix socket
+    address. The session's atexit handler removes it; a session killed before
+    that leaves it behind, and the next session removes it.
     """
     import shutil
     import tempfile
 
     # The same short root as the Worker's own runtime fallback (worker_process_env).
-    home = tempfile.mkdtemp(prefix="dgxm-h", dir="/tmp" if os.path.isdir("/tmp") else None)  # noqa: S108
+    root = "/tmp" if os.path.isdir("/tmp") else tempfile.gettempdir()  # noqa: S108
+    remove_stale_stand_in_homes(root)
+    home = tempfile.mkdtemp(prefix=f"dgxm-h{os.getpid()}-", dir=root)
     for name in _HOME_CHECKOUTS:
         if os.path.isdir(os.path.join(_REAL_HOME, name)):
             os.symlink(os.path.join(_REAL_HOME, name), os.path.join(home, name))
@@ -870,30 +911,36 @@ def _entry_mark(path: str) -> tuple | None:
     return (info.st_ino, info.st_mtime_ns, info.st_size, stat_module.S_ISDIR(info.st_mode))
 
 
-def live_state_marks(roots: Sequence[str]) -> dict[str, tuple | None]:
+def live_state_marks(roots: Sequence[str], live_writer: str | None = None) -> dict[str, tuple | None]:
     """Each folder and each entry directly in it, then in each subfolder of it, with its mark.
 
-    A subfolder's own mark changes when an entry in it is added, removed or
-    renamed, so its contents need no listing.
+    A folder's own mark is the list of its entries, not its mtime: the live
+    Worker's ledger write renames a temporary file into ``live_writer`` (the
+    real state folder by default), which changes that folder's mtime alone,
+    and its own entries are left out. A subfolder's mark changes when an entry
+    in it is added, removed or renamed, so its contents need no listing.
     """
+    live_writer = REAL_STATE if live_writer is None else live_writer
     marks: dict[str, tuple | None] = {}
     for root in roots:
-        marks[root] = _entry_mark(root)
-        if marks[root] is None or not marks[root][3]:
+        info = _entry_mark(root)
+        marks[root] = info
+        if info is None or not info[3]:
             continue
         try:
             names = _GUARD_LISTDIR(root)
         except OSError:
             continue
-        for name in names:
-            if root == REAL_STATE and _LIVE_WRITERS_OWN.fullmatch(name):
-                continue
+        kept = sorted(name for name in names if not (root == live_writer and _LIVE_WRITERS_OWN.fullmatch(name)))
+        marks[root] = ("folder", info[0], tuple(kept))
+        for name in kept:
             marks[os.path.join(root, name)] = _entry_mark(os.path.join(root, name))
     return marks
 
 
-def live_state_changes(before: dict[str, tuple | None], roots: Sequence[str]) -> list[str]:
-    after = live_state_marks(roots)
+def live_state_changes(before: dict[str, tuple | None], roots: Sequence[str],
+                       live_writer: str | None = None) -> list[str]:
+    after = live_state_marks(roots, live_writer)
     return sorted(
         f"{'added' if before.get(path) is None else 'removed' if after.get(path) is None else 'changed'} {path}"
         for path in before.keys() | after.keys() if before.get(path) != after.get(path))

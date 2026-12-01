@@ -121,7 +121,10 @@ Tests never touch the machine's own Worker. For the whole session `systemctl`,
 (request `no_user_manager`, or put your own fake first on `PATH`). The session
 runs with a private `HOME` of its own, holding links to `~/ComfyUI` and
 `~/monarch-env` so the tests that find those checkouts still run; `git`
-config, `~/.cache` and user site-packages are not there. Nothing may write
+config, `~/.cache` and user site-packages are not there. It is
+`/tmp/dgxm-h<pid>-<random>`: a session killed before it exits cleanly leaves
+it behind, and the next session removes the folders of sessions that no
+longer run. Nothing may write
 under the operator's own `~/.local/state/dgx-monarch`, `~/.config/systemd/user`,
 `~/.config/dgx-monarch` or `~/.local/share/dgx-monarch`: a write from the test
 process is refused and fails the test by name, and so does a real actor ledger

@@ -24,12 +24,18 @@ def test_ranks_start_again_on_a_new_port_when_one_lost_theirs(monkeypatch):
 
 
 def test_a_rank_that_fails_otherwise_fails_the_test_at_once_and_ends_the_others():
+    """One attempt only: starting again on any failure would let a flaky real fault pass later."""
     started = time.monotonic()
+    attempts: list[str] = []
+
+    def ranks_on(port: str) -> list[list[str]]:
+        attempts.append(port)
+        return [[sys.executable, "-c", "import sys; sys.stderr.write('no port problem'); sys.exit(3)"],
+                [sys.executable, "-c", "import time; time.sleep(60)"]]
+
     with pytest.raises(AssertionError, match="rank 0 exited 3: no port problem"):
-        rank_port_helpers.run_ranks(
-            lambda _port: [[sys.executable, "-c", "import sys; sys.stderr.write('no port problem'); sys.exit(3)"],
-                           [sys.executable, "-c", "import time; time.sleep(60)"]],
-            env={"PATH": "/usr/bin:/bin"}, timeout=60)
+        rank_port_helpers.run_ranks(ranks_on, env={"PATH": "/usr/bin:/bin"}, timeout=60)
+    assert len(attempts) == 1
     assert time.monotonic() - started < 30
 
 
@@ -54,5 +60,16 @@ def test_a_store_this_process_binds_takes_a_new_port_when_its_first_is_lost():
 
     port, store = rank_port_helpers.with_free_port(bind)
     assert store == "store" and port == tried[1] and len(tried) == 2
+
+
+def test_a_store_that_fails_otherwise_binds_once():
+    """Any other error ends the test on its one attempt."""
+    tried: list[int] = []
+
+    def bind(port: int) -> str:
+        tried.append(port)
+        raise RuntimeError("other")
+
     with pytest.raises(RuntimeError, match="other"):
-        rank_port_helpers.with_free_port(lambda _port: (_ for _ in ()).throw(RuntimeError("other")))
+        rank_port_helpers.with_free_port(bind)
+    assert len(tried) == 1
