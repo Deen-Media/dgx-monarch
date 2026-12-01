@@ -109,6 +109,21 @@ def test_an_inner_run_fails_the_test_that_called_systemctl_and_names_it(tmp_path
     assert "PASSED test_inner_guard.py::test_it_calls_nothing" in result.stdout
 
 
+def test_the_guard_reads_its_log_past_a_test_that_patched_path(monkeypatch, service_manager_guard_calls):
+    """A test may make Path's reads fail (test_studio_driver_service does); the teardown read must not."""
+    from conftest import _service_manager_guard_calls_since, _service_manager_guard_size
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("a Path read")
+
+    for name in ("read_bytes", "read_text", "stat", "open"):
+        monkeypatch.setattr(Path, name, refuse)
+    node = SimpleNamespace(service_manager_guard_start=_service_manager_guard_size())
+    subprocess.run(["systemctl", "--user", "show"], capture_output=True)
+    assert len(_service_manager_guard_calls_since(node)) == 1
+    assert len(service_manager_guard_calls()) == 1
+
+
 def test_a_fake_installed_ahead_of_the_guard_answers_instead(tmp_path, monkeypatch, service_manager_guard_calls):
     fake = tmp_path / "systemctl"
     fake.write_text("#!/bin/sh\necho fake\n")

@@ -646,7 +646,7 @@ def _no_test_reaches_a_service_manager(request):
     A test that checks the guard itself reads its calls through
     ``service_manager_guard_calls`` and clears them there.
     """
-    request.node.service_manager_guard_start = SERVICE_MANAGER_GUARD_LOG.stat().st_size
+    request.node.service_manager_guard_start = _service_manager_guard_size()
     yield
     verdict = _service_manager_guard_verdict(request.node)
     assert verdict is None, verdict
@@ -661,9 +661,18 @@ def _service_manager_guard_verdict(node) -> str | None:
             f"{calls[0][:200]}); install an explicit fake ahead of the guard")
 
 
+# The guard reads its log through os and the builtin open, never Path's methods:
+# a test may monkeypatch those (one fails any Path.read_bytes), and an autouse
+# fixture that requests monkeypatch keeps the patch in place until after this
+# guard's teardown has run.
+def _service_manager_guard_size() -> int:
+    return os.stat(SERVICE_MANAGER_GUARD_LOG).st_size
+
+
 def _service_manager_guard_calls_since(node) -> list[str]:
     """The guard calls logged since ``node``'s mark, which then moves to the end of the log."""
-    data = SERVICE_MANAGER_GUARD_LOG.read_bytes()
+    with open(SERVICE_MANAGER_GUARD_LOG, "rb") as handle:
+        data = handle.read()
     start, node.service_manager_guard_start = node.service_manager_guard_start, len(data)
     return [line for line in data[start:].decode("utf-8", "replace").splitlines() if line]
 
