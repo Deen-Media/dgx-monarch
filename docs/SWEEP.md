@@ -424,13 +424,14 @@ commit, the digest of the runtime source under `src/dgx_monarch`, torch, NCCL
 and the world; the label and capacity-risk basis the cell was scored against;
 the reference spec (its kind, the cell it names, the bar and the probe steps);
 and the converted graph's own digest. The record must also have settled: the
-cell rendered or refused, and so did its resident twin, warm leg and probe
-leg where it has them. A timeout, a crash or a transport error is the rig
-saying it was unavailable, not the cell answering, so those re-run. A twin,
-warm or probe leg that fails that way twice in a row on the same question
-settles instead: the record counts the attempts under `unanswered`, and the
-second adds a finding naming the leg and the count. So does a
-record a wedged driver wrote, whatever class it carries. The resume reads the
+cell rendered or refused, and so did its resident twin, warm, probe and
+waived legs where it has them. A timeout, a crash or a transport error is the
+rig saying it was unavailable, not the cell answering, so those re-run, with
+one limit: when two attempts in a row on the same question each end with
+such a leg, whichever leg it is, the second settles as a finding that names
+its legs and the count, which the record keeps under `unanswered`. A record a
+wedged driver wrote always re-runs, whatever class it carries and however
+many attempts came before it. The resume reads the
 runner's own wedge signals (section 5) back off the record, so the session that
 ends on one and the record that carries one cannot disagree. The repository
 commit is not part of that identity, because a harness-only commit would then

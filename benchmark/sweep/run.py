@@ -1687,21 +1687,20 @@ def answered(outcome: str) -> bool:
 
 
 # The legs after the cold one whose missing answer leaves a record unsettled:
-# the resident twin the bar reads, the warm render and the one-step probe.
-COUNTED_LEGS = ("resident", "warm", "probe")
-# How many attempts in a row a leg may fail to answer before the record
-# settles as a finding rather than run again on every resume.
+# the resident twin the bar reads, the warm render, the one-step probe and the
+# retry under a granted waiver.
+COUNTED_LEGS = ("resident", "warm", "probe", "waived")
+# How many attempts in a row may end with a counted leg unanswered before the
+# record settles as a finding rather than run again on every resume.
 ATTEMPTS_TO_SETTLE = 2
 
 
-def unanswered_leg(record: dict) -> str:
-    """The first counted leg that crashed, timed out or lost its poll, or ""."""
+def unanswered_legs(record: dict) -> dict[str, str]:
+    """Each counted leg that crashed, timed out or lost its poll, with its outcome."""
     legs = record.get("legs") or {}
-    for name in COUNTED_LEGS:
-        leg = legs.get(name)
-        if isinstance(leg, dict) and not answered(str(leg.get("outcome", ""))):
-            return name
-    return ""
+    return {name: str(legs[name].get("outcome", "")) for name in COUNTED_LEGS
+            if isinstance(legs.get(name), dict)
+            and not answered(str(legs[name].get("outcome", "")))}
 
 
 def latest_attempt(out: Path, cell_id: str) -> dict:
@@ -1715,29 +1714,31 @@ def latest_attempt(out: Path, cell_id: str) -> dict:
 
 
 def note_unanswered(record: dict, cell: dict, previous: dict) -> None:
-    """Count the attempts in a row whose counted leg gave no answer.
+    """Count the attempts in a row on which some counted leg gave no answer.
 
-    A crash, a timeout or a lost poll of the twin, the warm leg or the probe
-    leg says the rig did not answer, so the record stays unsettled and a resume
-    runs the cell again. ``previous`` is the attempt kept before this one: when
-    it asked the same question (``record_current_for``) and the same leg failed
-    there too, the count goes on, and at ATTEMPTS_TO_SETTLE the record settles
-    as a finding that names the leg and the count, so a leg that never answers
-    is not run for ever.
+    A crash, a timeout or a lost poll of the twin, the warm, probe or waived
+    leg says the rig did not answer, so the record stays unsettled and a
+    resume runs the cell again. ``previous`` is the attempt kept before this
+    one: when it asked the same question (``record_current_for``) and a
+    counted leg failed there too, whichever leg it was, the count goes on. At
+    ATTEMPTS_TO_SETTLE the record settles as a finding that names this
+    attempt's legs and the count, so a cell whose legs take turns failing is
+    not run for ever either.
     """
-    leg = unanswered_leg(record)
-    if not leg:
+    legs = unanswered_legs(record)
+    if not legs:
         return
-    same = bool(previous) and unanswered_leg(previous) == leg and record_current_for(
+    same = bool(previous) and bool(unanswered_legs(previous)) and record_current_for(
         previous, record.get("pin") or {}, str(record.get("graph_digest", "")),
         cell["label"], cell["reference"], cell.get("capacity_risk_basis"))
-    before = int((previous.get("unanswered") or {}).get("attempts") or 1) if same else 0
-    outcome = str(record["legs"][leg].get("outcome", ""))
-    record["unanswered"] = {"leg": leg, "outcome": outcome, "attempts": before + 1}
-    if before + 1 >= ATTEMPTS_TO_SETTLE:
+    # A kept attempt from before the count was written counts as the first.
+    attempts = (int((previous.get("unanswered") or {}).get("attempts") or 1) + 1) if same else 1
+    record["unanswered"] = {"legs": legs, "attempts": attempts}
+    if attempts >= ATTEMPTS_TO_SETTLE:
+        named = ", ".join(f"{name} leg {outcome}" for name, outcome in legs.items())
         record["findings"].append(
-            f"{leg} leg: {outcome} on {before + 1} attempts in a row; settled as a finding, "
-            "so a resume does not run it again")
+            f"{named}: a leg gave no answer on {attempts} attempts in a row; settled as a "
+            "finding, so a resume does not run it again")
 
 
 def twin_crashed(done: dict) -> bool:
@@ -1753,16 +1754,17 @@ def settled(done: dict, skip_crashed: bool = False) -> bool:
     """A record worth resuming past: a render or a refusal no wedged driver
     wrote. A timeout or a transport error says the rig was unavailable, not
     that the cell answered, and a crash is not settled either. A counted leg
-    (the resident twin the bar reads, the warm leg, the probe leg) that ended
-    any of those ways leaves the record unsettled too, until it has failed on
-    ATTEMPTS_TO_SETTLE attempts in a row (``note_unanswered``). With
-    ``skip_crashed`` a twin's deterministic crash stands, as a reference's
-    does (``--skip-crashed-references``)."""
+    (the resident twin the bar reads, the warm, probe or waived leg) that
+    ended any of those ways leaves the record unsettled too, until the record
+    has ended so on ATTEMPTS_TO_SETTLE attempts in a row (``note_unanswered``).
+    With ``skip_crashed`` a twin's deterministic crash stands, as a
+    reference's does (``--skip-crashed-references``), when it is the only
+    unanswered leg. A record a wedged driver wrote is never settled."""
     if not answered(str(done.get("observed", ""))):
         return False
-    if leg := unanswered_leg(done):
+    if legs := unanswered_legs(done):
         repeated = int((done.get("unanswered") or {}).get("attempts") or 0) >= ATTEMPTS_TO_SETTLE
-        standing = skip_crashed and leg == "resident" and twin_crashed(done)
+        standing = skip_crashed and set(legs) == {"resident"} and twin_crashed(done)
         if not (repeated or standing):
             return False
     return not wedged_answer(done)

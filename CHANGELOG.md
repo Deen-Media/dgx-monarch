@@ -2986,11 +2986,12 @@ sections after them list every change.
   the twin met a capacity wall. A twin that refuses class K again after the
   cell's waiver reads CHECK, since nothing was compared; any other answer of
   the twin is a finding. A
-  twin, warm or probe leg that crashed, timed out or lost its poll leaves the
-  record unsettled, so a resume runs it again once; at the second such
-  attempt in a row the record settles as a finding naming the leg and the
-  count, where a warm or probe leg used to settle at the first and a twin
-  could re-run on every resume. `--skip-crashed-references` lets a twin's
+  twin, warm, probe or waived leg that crashed, timed out or lost its poll
+  leaves the record unsettled, so a resume runs it again once; at the second
+  such attempt in a row, whichever leg failed, the record settles as a
+  finding naming the legs and the count, where a warm, probe or waived leg
+  used to settle at the first and a twin could re-run on every resume. A
+  record a wedged driver wrote still always re-runs. `--skip-crashed-references` lets a twin's
   deterministic crash stand ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
 - Fix: sweep records reach the disk whole, through a hidden sibling and one
   rename. A record that does not read no longer stops the resume or the
