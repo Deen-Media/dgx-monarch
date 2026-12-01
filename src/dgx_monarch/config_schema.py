@@ -219,7 +219,9 @@ def validate_worker_args(values: object, *, context: str = "worker_args",
 
 
 _FABRIC_KEY = re.compile(r"(?:NCCL|GLOO|UCX)_[A-Z0-9_]+\Z")
-_DANGEROUS_FABRIC_TOKENS = frozenset({"FILE", "PLUGIN"})
+# FILE and DEST name a path the library writes (NCCL_DEBUG_FILE, UCX_STATS_DEST
+# "file:..."), PLUGIN a library it loads, COMMAND a program it runs (UCX_GDB_COMMAND).
+_DANGEROUS_FABRIC_TOKENS = frozenset({"FILE", "DEST", "PLUGIN", "COMMAND"})
 
 
 def _dangerous_fabric_key(key: str) -> bool:
@@ -254,6 +256,8 @@ def validate_fabric_env(values: object, profile: str, path: Path | None = None) 
                 "arbitrary path and is not permitted")
         if not isinstance(value, (str, int, float, bool)):
             raise ClusterConfigError(f"{location} {key} must be a scalar value")
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ClusterConfigError(f"{location} {key} must be a finite number (got {value!r})")
         rendered = "1" if value is True else "0" if value is False else str(value)
         if len(rendered) > 4096 or any(ord(ch) < 32 or ord(ch) == 127 for ch in rendered):
             raise ClusterConfigError(
@@ -339,6 +343,7 @@ _ORIGIN_LIMIT = 2048
 _COMMAND_LIMIT = 512
 _DRIVER_SHAPE = ("studio.driver must be an http or https origin with a host and no user, path, query, "
                  "fragment or zone")
+_DRIVER_PORT = "studio.driver names port 0, which no driver listens on; use the port ComfyUI serves"
 _DRIVER_LISTEN = ("studio.driver names a listen address; use the address a client connects to, "
                   "such as http://127.0.0.1:8191")
 _DRIVER_LOCAL = ("studio.driver must name this computer (127.0.0.1, [::1] or localhost); "
@@ -397,7 +402,7 @@ def validate_driver_origin(value: str, *, local_only: bool) -> str:
 
     The rules of the [studio] driver key: at most 2048 printable characters,
     http or https, a host, no user, password, path other than an empty one or
-    "/", query or fragment, a port urlsplit can parse, no "%" anywhere (no IPv6
+    "/", query or fragment, a port urlsplit can parse and not 0, no "%" anywhere (no IPv6
     zone), no listen-everywhere address, and the value must equal
     canonical_driver_origin(value), so "http://127.0.0.1:8191/" is refused with
     the slashless form named. With local_only the host must also be a
@@ -412,9 +417,11 @@ def validate_driver_origin(value: str, *, local_only: bool) -> str:
         raise ValueError(_DRIVER_SHAPE)
     try:
         parsed = urlsplit(value)
-        _ = parsed.port  # urlsplit checks the port only when it is read
+        port = parsed.port  # urlsplit checks the port only when it is read
     except ValueError as exc:
         raise ValueError(_DRIVER_SHAPE) from exc
+    if port == 0:
+        raise ValueError(_DRIVER_PORT)
     host = parsed.hostname or ""
     if (parsed.scheme not in {"http", "https"} or not host or "@" in parsed.netloc
             or parsed.path not in {"", "/"} or parsed.query or parsed.fragment):

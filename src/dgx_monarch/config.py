@@ -11,12 +11,15 @@ import ipaddress
 import json
 import os
 import tomllib
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import config_schema as _schema
 from .constants import DEFAULT_NCCL_MASTER_PORT, DEFAULT_RDMA_MIN_BYTES, DEFAULT_WORKER_PORT
+from .fabric_rails import detect_roce_rails as detect_roce_rails  # the rails a profile names
+from .fabric_rails import fixup_fabric_ifaces as fixup_fabric_ifaces
 from .monarch_policy import MonarchPolicy, parse_policy
 
 ClusterConfigError = _schema.ClusterConfigError
@@ -154,69 +157,6 @@ FABRIC_PROFILES: dict[str, dict[str, str]] = {
 }
 
 
-def detect_roce_rails(sys_root: str = "/sys") -> list[tuple[str, str]]:
-    """(netdev, rdma_device) pairs for RDMA-capable ports that are UP.
-
-    The mapping comes from sysfs: every rdma device exposes its paired netdev
-    under /sys/class/infiniband/<dev>/device/net/. Sorted case-insensitively
-    by rdma device so the primary rail is stable across boxes.
-    """
-    rails: list[tuple[str, str]] = []
-    ib_root = os.path.join(sys_root, "class", "infiniband")
-    if not os.path.isdir(ib_root):
-        return rails
-    for rdma_dev in os.listdir(ib_root):
-        net_dir = os.path.join(ib_root, rdma_dev, "device", "net")
-        if not os.path.isdir(net_dir):
-            continue
-        for netdev in os.listdir(net_dir):
-            try:
-                with open(os.path.join(sys_root, "class", "net", netdev, "operstate")) as f:
-                    oper = f.read().strip()
-            except OSError:
-                continue
-            if oper == "up":
-                rails.append((netdev, rdma_dev))
-    rails.sort(key=lambda pair: pair[1].lower())
-    return rails
-
-
-def fixup_fabric_ifaces(env: dict[str, str], sys_root: str = "/sys") -> tuple[dict[str, str], str]:
-    """Resolve a profile that names an absent or down interface.
-
-    An active configured interface passes through unchanged. Otherwise sysfs
-    supplies the active RDMA rails used to rewrite socket and HCA variables.
-    The note is empty only when the configured interface is up or unset.
-    """
-    want = env.get("NCCL_SOCKET_IFNAME", "")
-    if not want:
-        return env, ""
-    try:
-        with open(os.path.join(sys_root, "class", "net", want, "operstate")) as f:
-            if f.read().strip() == "up":
-                return env, ""
-        state = "not up"
-    except OSError:
-        state = "absent"
-    rails = detect_roce_rails(sys_root)
-    if not rails:
-        return env, (
-            f"fabric profile interface {want!r} is {state} on this host and no UP RDMA rails "
-            "were detected. NCCL will likely fail; check cabling and the fabric profile"
-        )
-    healed = dict(env)
-    primary = rails[0][0]
-    for key in ("NCCL_SOCKET_IFNAME", "GLOO_SOCKET_IFNAME", "UCX_NET_DEVICES"):
-        if key in healed:
-            healed[key] = primary
-    if "NCCL_IB_HCA" in healed:
-        healed["NCCL_IB_HCA"] = ",".join(rdma for _, rdma in rails)
-    return healed, (
-        f"fabric profile interface {want!r} is {state} on this host; the cable may be in the other "
-        f"QSFP port set. Rails that are up, {rails}, replace the configured socket, UCX and HCA names"
-    )
-
-
 @dataclass(frozen=True)
 class HostConfig:
     name: str                 # ssh-reachable name or IP; hosts[0]'s also tells whether rank 0 shares the driver box
@@ -277,6 +217,23 @@ def default_config_paths() -> list[Path]:
     paths.append(Path.cwd() / "cluster.toml")
     paths.append(Path.home() / ".config" / "dgx-monarch" / "cluster.toml")
     return paths
+
+
+def one_box_per_host(hosts: Iterable[tuple[str, str]], where: str = "") -> None:
+    """Refuse two [[hosts]] entries with one ssh name or one fabric IP.
+
+    Each entry is a box running one Worker service, which binds one address and
+    is reached by one ssh name; a second entry for either is a copied line, and
+    the fleet would count one box twice. ``hosts`` gives (name, IP) pairs.
+    """
+    seen: dict[tuple[str, str], str] = {}
+    for name, ip in hosts:
+        for kind, value in (("ssh name", repr(name)), ("fabric address", ip)):
+            if (kind, value) in seen:
+                raise ClusterConfigError(
+                    f"{where}the {kind} {value} for two hosts ({seen[(kind, value)]!r} and {name!r}); "
+                    "each [[hosts]] entry is one box running one Worker service, so give each its own")
+            seen[(kind, value)] = name
 
 
 def find_config_path(explicit: str | None = None) -> Path | None:
@@ -367,6 +324,7 @@ def load_cluster_config(path: str | Path, data: bytes | None = None) -> ClusterC
             f"{path}: no [[hosts]] entries. A cluster config needs at least one host; "
             "for single-box multi-GPU, switch the Init node to local mode instead."
         )
+    one_box_per_host(((host.name, tcp_endpoint(host.address)[0]) for host in hosts), f"{path}: ")
     gpu_counts = {host.gpus for host in hosts}
     if len(gpu_counts) != 1:
         raise ClusterConfigError(
@@ -569,8 +527,8 @@ def render_cluster_toml(
     _schema.validate_plain_string(python_bin, "python", Path("cluster.toml"), nonempty=True)
     _schema.validate_plain_string(ssh_key, "ssh_key", Path("cluster.toml"))
 
-    def literal_ip(
-        value: str, field: str, *, reject_mapped: bool = False,
+    def literal_ip(  # the loader refuses the IPv4-mapped spelling everywhere, and so does this
+        value: str, field: str, *, reject_mapped: bool = True,
     ) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
         if not isinstance(value, str):
             raise ClusterConfigError(
@@ -593,7 +551,7 @@ def render_cluster_toml(
         return ip
 
     client = literal_ip(client_ip, "client_ip")
-    master = literal_ip(master_addr, "master_addr", reject_mapped=True)
+    master = literal_ip(master_addr, "master_addr")
 
     def host_block(name: str, address: str, gpus: int) -> str:
         if not isinstance(name, str) or not name:
@@ -619,6 +577,8 @@ def render_cluster_toml(
     host_blocks = "".join(
         host_block(name, address, gpus) for name, address, gpus in hosts
     )
+    one_box_per_host(
+        (name, ipaddress.ip_address(address).compressed) for name, address, _gpus in hosts)
     gpu_counts = {gpus for _name, _address, gpus in hosts}
     if len(gpu_counts) != 1:
         raise ClusterConfigError("heterogeneous gpus-per-host is not supported")

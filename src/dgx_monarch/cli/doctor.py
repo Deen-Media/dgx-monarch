@@ -6,7 +6,7 @@ import os
 import shutil
 import socket
 
-from .. import TORCHMONARCH_PIN, xfuser_build
+from .. import TORCHMONARCH_PIN, fabric_rails, xfuser_build
 from ..config import ClusterConfig, format_tcp_address, tcp_endpoint
 from . import (
     actor_nccl_row,
@@ -445,8 +445,7 @@ def _doctor_rows(config: ClusterConfig | None) -> list[dict]:
         # probe as a new print line: each consumer below selects its own line by prefix.
         comfy_dir = host.comfy_dir or config.comfy_dir or "~/ComfyUI"
         comfy_dir_literal = repr(comfy_dir)
-        wanted_iface_literal = repr(
-            config.resolved_fabric_env().get("NCCL_SOCKET_IFNAME", ""))
+        wanted_iface = config.resolved_fabric_env().get("NCCL_SOCKET_IFNAME", "")  # NCCL's selector
         script = f"""
 {_pybin_shell(config.python_bin)}
 {worker_context(config, host)}
@@ -463,13 +462,7 @@ except Exception:
     tv = "MISSING"
 proto = ",".join(p.strip().upper() for p in os.environ.get("NCCL_PROTO", "").split(",") if p.strip())
 print(f"torchmonarch={{tm}} torch={{tv}} comfy={{os.path.isdir(os.path.expanduser({comfy_dir_literal}))}} nccl_proto={{proto or 'unset'}}")
-want = {wanted_iface_literal}
-try:
-    iface = open(f"/sys/class/net/{{want}}/operstate").read().strip() if want else "unset"
-except FileNotFoundError:
-    iface = "absent"
-except OSError:
-    iface = "unread"
+{fabric_rails.probe_source(wanted_iface)}
 active = 0
 for state_path in glob.glob("/sys/class/infiniband/*/ports/*/state"):
     try:
