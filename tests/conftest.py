@@ -856,9 +856,15 @@ def _refuse_live_state_writes(event: str, args: tuple) -> None:
 sys.addaudithook(_refuse_live_state_writes)
 
 
+# Like the service manager guard, this guard reads with the functions found at
+# load, never names a test can replace until after its teardown.
+_GUARD_LSTAT = os.lstat
+_GUARD_LISTDIR = os.listdir
+
+
 def _entry_mark(path: str) -> tuple | None:
     try:
-        info = os.lstat(path)
+        info = _GUARD_LSTAT(path)
     except OSError:
         return None
     return (info.st_ino, info.st_mtime_ns, info.st_size, stat_module.S_ISDIR(info.st_mode))
@@ -876,7 +882,7 @@ def live_state_marks(roots: Sequence[str]) -> dict[str, tuple | None]:
         if marks[root] is None or not marks[root][3]:
             continue
         try:
-            names = os.listdir(root)
+            names = _GUARD_LISTDIR(root)
         except OSError:
             continue
         for name in names:
@@ -898,7 +904,7 @@ def ledger_loop(path: str, mark_before: tuple | None) -> int | None:
     if _entry_mark(path) == mark_before:
         return None
     try:
-        with open(path, encoding="utf-8") as handle:
+        with _GUARD_OPEN(path, encoding="utf-8") as handle:
             return int(json.load(handle)["loop"]["pid"])
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
@@ -912,9 +918,7 @@ def ledger_names_a_test_process(pid: int, root: int | None = None) -> str | None
     ancestor = pid
     for _ in range(64):
         try:
-            # The builtin open, never Path's methods, which a test may have patched (as for the
-            # service manager guard's log).
-            with open(f"/proc/{ancestor}/stat", encoding="utf-8", errors="replace") as handle:
+            with _GUARD_OPEN(f"/proc/{ancestor}/stat", encoding="utf-8", errors="replace") as handle:
                 ancestor = int(handle.read().rpartition(")")[2].split()[1])
         except (OSError, ValueError, IndexError):
             return None  # gone, or unreadable: it cannot be tied to this test

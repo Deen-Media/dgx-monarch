@@ -184,6 +184,25 @@ def test_a_ledger_that_names_this_process_or_its_child_is_found(tmp_path):
     assert ledger_names_a_test_process(1) is None
 
 
+def test_the_guard_reads_past_a_test_that_patched_open_os_and_path(tmp_path, monkeypatch):
+    """Tests patch these names until after the guard's teardown; its own reads must not care."""
+    ledger = tmp_path / "actor-procs.json"
+    _ledger(ledger, os.getpid())
+    (tmp_path / "state").mkdir()
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("a patched read")
+
+    for name in ("read_bytes", "read_text", "stat", "open"):
+        monkeypatch.setattr(Path, name, refuse)
+    for name in ("lstat", "listdir", "stat"):
+        monkeypatch.setattr(os, name, refuse)
+    monkeypatch.setattr("builtins.open", refuse)
+    assert ledger_loop(str(ledger), None) == os.getpid()
+    assert "this test process" in ledger_names_a_test_process(os.getpid())
+    assert live_state_marks([str(tmp_path / "state")])[str(tmp_path / "state")] is not None
+
+
 def test_the_notice_names_each_change_how_often_and_between_which_tests():
     seen = [("t1", "changed /s/config-locks"), ("t2", "added /s/x"), ("t5", "changed /s/config-locks")]
     lines = live_state_notice(seen)
