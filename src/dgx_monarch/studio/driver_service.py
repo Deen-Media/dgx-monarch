@@ -33,7 +33,7 @@ _PROPERTIES = (
     "Id", "LoadState", "ActiveState", "SubState", "FragmentPath", "DropInPaths", "NeedDaemonReload",
     "ExecStart", "ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost", "ExecReload", "ExecCondition",
     "MainPID", "ControlGroup", "User", "Transient", "InvocationID", "UnitFileState", "Restart",
-    *_COUPLINGS, "EnvironmentFiles", "KillMode",
+    *_COUPLINGS, "TriggeredBy", "EnvironmentFiles", "KillMode",
 )
 # Drop-ins under these directories come with the distribution, such as the
 # service.d/10-timeout-abort.conf some ship for every user service.
@@ -240,6 +240,7 @@ class DriverService:
             raise _refuse("The selected driver service cannot be inspected.")
         try:
             lines = result.stdout.decode("utf-8").splitlines()
+            # systemd prints the properties in its own order, so they are read by name only.
             fields = dict(line.split("=", 1) for line in lines)
         except (UnicodeError, ValueError) as exc:
             raise _refuse("The user service manager returned an unsupported identity record.") from exc
@@ -289,6 +290,9 @@ class DriverService:
         for name in _COUPLINGS:
             if any(item.endswith(".service") for item in fields[name].split()):
                 raise _refuse("Driver lifecycle is coupled to another service; this adapter cannot control it safely.")
+        if fields["TriggeredBy"].split():
+            raise _refuse("A socket, timer or path unit triggers the driver, so it would be started again after a "
+                          "stop; this adapter cannot control it safely.")
         unit_files = [self._unit_file(fields["FragmentPath"])]
         try:
             drop_ins = shlex.split(fields["DropInPaths"])

@@ -8319,7 +8319,10 @@ refuses Workers that run from release slots. A driver service must serve the
   from ComfyUI; Studio kept the cancellation intent and every key that joined
   it unspent.
 - For `driver_service_identity`, pass the `--driver` origin the unit serves,
-  or select the unit that runs that driver.
+  or select the unit that runs that driver. A driver unit that another
+  service couples to, or that a socket, timer or path unit triggers, refuses
+  until that other unit no longer names it
+  ([STUDIO.md](STUDIO.md#start-studio-with-the-driver)).
 - When `dgxm studio up`, `down` or `token --rotate` is stopping or restarting
   Studio, nothing was accepted or changed; review the operation again once
   Studio answers.

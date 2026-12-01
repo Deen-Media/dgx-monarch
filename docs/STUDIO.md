@@ -155,7 +155,8 @@ apply used and staging for a token you supplied stay. Staging made for another
 host list is left alone and listed as `other_hosts`, never as removed: only
 those hosts hold it, and a review on that host list removes it. A gate
 operation's `timeout_s` is at most 86400 seconds, so a gate run that hangs
-frees Studio's locks within a day. The status operation's report keeps the
+frees Studio's locks within a day, and a reap's `grace_s` is at most 86400
+seconds. The status operation's report keeps the
 `fp8_matrix_mult` setting and its source, as `dgxm status --json` prints them.
 
 The optional `--driver-service` setting names an already installed owner-managed
@@ -569,7 +570,8 @@ absolute Python and an absolute ComfyUI `main.py` directly, with no
 `KillMode=mixed`, no dependency on another `.service` in either direction
 (another service's `PartOf=`, `BindsTo=`, `Requires=`, `Requisite=`,
 `Upholds=` or `Conflicts=` naming the driver refuses too; the Studio unit's
-own `Wants=` does not), and a name without `worker`. Its file and its
+own `Wants=` does not), no socket, timer or path unit that triggers it (it
+would start the driver again after a stop), and a name without `worker`. Its file and its
 drop-ins must sit in `~/.config/systemd/user` (or under an absolute
 `XDG_CONFIG_HOME` that the Studio process itself sees), except a drop-in the
 distribution ships under `/usr/lib/systemd/user` or

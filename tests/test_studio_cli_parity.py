@@ -233,6 +233,15 @@ def test_a_gate_operation_timeout_has_an_upper_bound(action):
     assert parse(action, {})["timeout_s"] == 1800
 
 
+@pytest.mark.parametrize("action", ["reap.preview", "reap.apply"])
+def test_a_reap_grace_has_an_upper_bound(action):
+    assert parse(action, {"grace_s": 86400.0})["grace_s"] == 86400.0
+    for grace in (86400.5, 1e300):
+        with pytest.raises(StudioError, match="grace_s"):
+            parse(action, {"grace_s": grace})
+    assert parse(action, {})["grace_s"] == 0.0
+
+
 def test_record_append_and_replay_path_are_review_bound(tmp_path):
     class Client:
         origin = "http://127.0.0.1:8188"

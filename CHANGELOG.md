@@ -402,7 +402,8 @@ sections after them list every change.
   `token --rotate` refuse when systemd runs `dgxm-studio.service` from
   another file than the one dgxm wrote, and name it. Studio's driver controls
   refuse a driver unit that another service's `PartOf=`, `BindsTo=`,
-  `Requires=`, `Requisite=`, `Upholds=` or `Conflicts=` names
+  `Requires=`, `Requisite=`, `Upholds=` or `Conflicts=` names, or that a
+  socket, timer or path unit triggers
   ([TROUBLESHOOTING #124](docs/TROUBLESHOOTING.md#124-studio-refuses-a-submission-retry-upload-cancellation-operation-or-update),
   [TROUBLESHOOTING #132](docs/TROUBLESHOOTING.md#132-dgxm-studio-up-refuses-or-the-always-on-studio-does-not-start)).
 
@@ -2866,11 +2867,12 @@ sections after them list every change.
 - Fix: Studio's driver controls and Studio update now also refuse a driver
   unit that another service's `PartOf=`, `BindsTo=`, `Requires=`,
   `Requisite=`, `Upholds=` or `Conflicts=` names, so a stop or restart never
-  carries to a service nobody reviewed. They accept a drop-in the
-  distribution ships for every user service and record it with the review,
-  accept a driver unit under an absolute `XDG_CONFIG_HOME` the Studio process
-  sees, refuse a unit path with `..` parts, and read each identity file once
-  through a descriptor that follows no link
+  carries to a service nobody reviewed, and one that a socket, timer or path
+  unit triggers, which would start it again after a stop. They accept a
+  drop-in the distribution ships for every user service and record it with
+  the review, accept a driver unit under an absolute `XDG_CONFIG_HOME` the
+  Studio process sees, refuse a unit path with `..` parts, and read each
+  identity file once through a descriptor that follows no link
   ([Studio](docs/STUDIO.md#start-studio-with-the-driver)).
 - Fix: a Sol install review no longer marks staging made for another host
   list as removed after asking only the current hosts; it lists that staging
@@ -2879,8 +2881,8 @@ sections after them list every change.
   and `dgxm studio tunnel` reads its port once, so a save at that instant can
   no longer mix two versions of the file. The tunnel's last advice line
   names `[::1]` for a Studio that listens there.
-- Fix: a Studio gate operation's `timeout_s` is now at most 86400 seconds. A
-  management number too large for a float (a 310-digit integer, say) is a
+- Fix: a Studio gate operation's `timeout_s` and a reap's `grace_s` are now
+  at most 86400 seconds. A management number too large for a float (a 310-digit integer, say) is a
   field refusal (HTTP 400) in place of an HTTP 500. Studio's status report
   now keeps the `fp8_matrix_mult` setting and its source.
 

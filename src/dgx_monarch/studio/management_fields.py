@@ -10,6 +10,9 @@ from .contracts import StudioError, finite
 # one-rank 362-frame render: 3990.7 s, then 637.4 s of gate proof renders,
 # VALIDATION.md) and still frees the locks.
 GATE_TIMEOUT_MAX = 86400
+# A reap spares actors orphaned for less than its grace. A day is far past any
+# grace a sweep needs; a larger number would only make the reap spare everything.
+REAP_GRACE_MAX = 86400
 
 
 def field(name: str, kind: str = "STRING", **values: Any) -> dict[str, Any]:
@@ -60,8 +63,8 @@ COMMAND_FIELDS = {
     "doctor.repair": [field("receipt")],
     "workers.up": [field("no_sync", "BOOLEAN", default=False)],
     "workers.restart": [field("no_sync", "BOOLEAN", default=False)],
-    "reap.preview": [field("grace_s", "FLOAT", default=0.0, min=0)],
-    "reap.apply": [field("grace_s", "FLOAT", default=0.0, min=0)],
+    "reap.preview": [field("grace_s", "FLOAT", default=0.0, min=0, max=REAP_GRACE_MAX)],
+    "reap.apply": [field("grace_s", "FLOAT", default=0.0, min=0, max=REAP_GRACE_MAX)],
     **{action: [field("report_dir", default="~/ComfyUI/output"),
                 field("timeout_s", "INT", default=1800, min=1, max=GATE_TIMEOUT_MAX)]
        for action in ("gate.inspect", "gate.repair.preview", "gate.repair.apply")},

@@ -75,6 +75,32 @@ def test_service_manager_read_uses_fixed_property_allowlist(driver, monkeypatch)
         DriverService._show(service)
 
 
+def test_the_service_manager_answer_is_read_by_name_never_by_position(driver, monkeypatch):
+    # systemd 255 prints the properties in its own order, not the order asked for.
+    service, fields, _, _ = driver
+    fields.update(RequiredBy="", RequisiteOf="", TriggeredBy="", KillMode="control-group")
+    answer = list(reversed(fields.items()))
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: SimpleNamespace(
+        returncode=0, stdout="\n".join(f"{key}={value}" for key, value in answer).encode()))
+    assert DriverService._show(service) == fields
+    for missing in ("TriggeredBy", "ConflictedBy", "UpheldBy"):
+        answer = [(key, value) for key, value in reversed(fields.items()) if key != missing]
+        with pytest.raises(StudioError, match="omitted required"):
+            DriverService._show(service)
+    answer = [*reversed(fields.items()), ("Unasked", "x")]
+    with pytest.raises(StudioError, match="omitted required"):
+        DriverService._show(service)
+
+
+@pytest.mark.parametrize("trigger", ["comfyui.socket", "comfyui-nightly.timer", "comfyui.path"])
+def test_a_driver_unit_another_unit_can_start_again_is_refused(driver, trigger):
+    # A socket, timer or path unit would start the driver again after Studio stops it.
+    service, fields, _, _ = driver
+    fields["TriggeredBy"] = trigger
+    with pytest.raises(StudioError, match="started again"):
+        service.inspect()
+
+
 @pytest.mark.parametrize("name", ["monarch-worker.service", "dgxm-workers.service", "--bad.service", "comfy.service;reboot", "../comfy.service"])
 def test_worker_and_invalid_unit_names_refused(name):
     with pytest.raises(StudioError):
