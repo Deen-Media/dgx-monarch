@@ -39,7 +39,7 @@ def _press(monkeypatch, path, key, prepare=None) -> list[tuple[str, dict]]:
         async with app.run_test(size=(100, 42)) as pilot:
             await pilot.pause()
             await pilot.press(key)
-            for _ in range(20):  # a snapshot writes on a worker thread
+            for _ in range(100):  # a snapshot writes on a worker thread
                 await pilot.pause(0.05)
                 if notices:
                     break
@@ -84,6 +84,54 @@ def test_a_snapshot_writes_a_copy_of_the_ring_off_the_event_loop(tmp_path, monke
     assert notices and notices[0][0].startswith("saved 1 ticks to dgxm-top-")
     saved = [name for name in tmp_path.iterdir() if name.name.startswith("dgxm-top-")]
     assert len(saved) == 1 and next(iter(RingStore.load(str(saved[0])).ticks))["t"] == 100
+
+
+def test_the_dashboard_keeps_drawing_and_taking_keys_while_a_save_runs(tmp_path, monkeypatch):
+    import threading
+
+    path = _recording(tmp_path)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    app_module = importlib.reload(importlib.import_module("dgx_monarch.tui.app"))
+    release = threading.Event()
+    started = threading.Event()
+    state = {}
+
+    def slow_save(_path, ticks):
+        started.set()
+        # True only when the test released it while this save still ran, that
+        # is, after the dashboard drew and took a key during the save.
+        state["during"] = release.wait(5)
+        return len(ticks)
+
+    monkeypatch.setattr(app_module, "save_ticks", slow_save)
+
+    async def run():
+        app = app_module.DgxmTopApp(replay=path)
+        app.notify = lambda *_a, **_kw: None
+        async with app.run_test(size=(100, 42)) as pilot:
+            await pilot.pause()
+            await pilot.press("s")
+            for _ in range(50):
+                await pilot.pause(0.02)
+                if started.is_set():
+                    break
+            assert started.is_set()
+            frame, theme = app.frame, app.theme_name
+            await pilot.pause(0.6)  # the redraw timer runs every 0.25 s
+            await pilot.press("t")
+            await pilot.pause()
+            assert app.frame > frame and app.theme_name != theme
+            release.set()
+            for _ in range(50):
+                await pilot.pause(0.02)
+                if "during" in state:
+                    break
+
+    try:
+        asyncio.run(run())
+    finally:
+        release.set()
+    assert state.get("during") is True
 
 
 def test_the_ledger_key_reads_a_malformed_row_as_unknown(tmp_path, monkeypatch):

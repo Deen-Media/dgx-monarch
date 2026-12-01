@@ -203,3 +203,77 @@ def test_a_system_field_doctor_cannot_read_is_an_unobserved_row(monkeypatch, rep
     assert (row["status"], row["name"]) == (_WARN, "frontend/backend skew")
     assert row["detail"].startswith("127.0.0.1:8188: unobserved: /system_stats answered with a "
                                     "`system` field doctor cannot read")
+
+
+def _answers(monkeypatch, replies):
+    """urlopen that answers each port from ``replies`` (an exception is raised)."""
+    import io
+    import json
+    import urllib.request
+
+    class _Reply(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    def urlopen(url, timeout=None):
+        port = int(url.split(":")[2].split("/")[0])
+        reply = replies[port]
+        if isinstance(reply, BaseException):
+            raise reply
+        return _Reply(json.dumps(reply).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+
+
+def test_a_comfyui_that_does_not_answer_is_unobserved_not_absent(monkeypatch):
+    # Reading "no running ComfyUI found" and OK for a ComfyUI that is there
+    # but silent would show an unknown as healthy.
+    from dgx_monarch.cli import doctor
+
+    monkeypatch.setattr(doctor, "_find_comfy_ports", lambda: {8188: None, 8195: 4321})
+    monkeypatch.setattr(doctor, "_comfy_tree", lambda pid: pid == 4321)
+    for reply, error in ((TimeoutError("timed out"), "TimeoutError"), ({"devices": []}, "no system field")):
+        _answers(monkeypatch, {8188: OSError("refused"), 8195: reply})
+        row = doctor._frontend_skew_row()
+        assert row["status"] == _WARN
+        assert row["detail"] == (
+            f"127.0.0.1:8195: unobserved: ComfyUI (pid 4321) on port 8195 gave no readable "
+            f"/system_stats reply within 2 s ({error}), so its served frontend is unknown; re-run "
+            "doctor once it answers (docs/TROUBLESHOOTING.md #19)")
+
+
+def test_a_main_py_that_is_not_a_comfyui_tree_stays_out_of_the_row(monkeypatch):
+    from dgx_monarch.cli import doctor
+
+    monkeypatch.setattr(doctor, "_find_comfy_ports", lambda: {8195: 4321})
+    monkeypatch.setattr(doctor, "_comfy_tree", lambda _pid: False)
+    for reply in (TimeoutError("timed out"), {"system": ["x"]}):
+        _answers(monkeypatch, {8195: reply})
+        row = doctor._frontend_skew_row()
+        assert row["status"] == _OK and row["detail"].startswith("no running ComfyUI found")
+
+
+def test_a_comfyui_tree_is_read_from_the_process(monkeypatch, tmp_path):
+    from dgx_monarch.cli import comfy_ports
+
+    tree, other = tmp_path / "ComfyUI", tmp_path / "app"
+    for folder in (tree, other):
+        folder.mkdir()
+        (folder / "main.py").write_text("")
+    (tree / "comfy").mkdir()
+    (tree / "nodes.py").write_text("")
+    processes = {
+        1: SimpleNamespace(cmdline=lambda: ["python", "main.py", "--port", "8195"], cwd=lambda: str(tree)),
+        2: SimpleNamespace(cmdline=lambda: ["python", str(tree / "main.py")], cwd=lambda: "/"),
+        3: SimpleNamespace(cmdline=lambda: ["python", "main.py", "--port", "8195"], cwd=lambda: str(other)),
+    }
+
+    def unreadable():
+        raise PermissionError("denied")
+
+    processes[4] = SimpleNamespace(cmdline=unreadable, cwd=unreadable)
+    monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(Process=lambda pid: processes[pid]))
+    assert [comfy_ports.comfy_tree(pid) for pid in (1, 2, 3, 4)] == [True, True, False, None]

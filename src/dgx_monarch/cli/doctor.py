@@ -25,6 +25,7 @@ from . import (
     xfuser_row,
 )
 from .advertised_address import hostname_row, unresolved_row
+from .comfy_ports import comfy_tree as _comfy_tree
 from .comfy_ports import find_comfy_ports as _find_comfy_ports
 from .doctor_nccl import normalize_proto as _normalize_nccl_proto
 from .doctor_nccl import uses_ll as _uses_nccl_ll
@@ -174,14 +175,25 @@ def _frontend_skew_row() -> dict:
     verdicts: list[tuple[str, str, str]] = []   # (status, host:port, detail)
     for port, pid in _find_comfy_ports().items():
         candidate = f"127.0.0.1:{port}"
+        # A found process must run from a ComfyUI checkout; another `main.py --port`
+        # program stays out. The fixed default ports (no pid) count only if they answer.
+        tree = None if pid is None else _comfy_tree(pid)
+        if tree is False:
+            continue
         try:
             with urllib.request.urlopen(
                     f"http://{candidate}/system_stats", timeout=2) as r:
                 payload = json.load(r)
-        except Exception:
-            continue
+        except Exception as exc:
+            payload, error = None, type(exc).__name__
+        else:
+            error = "no system field"
         system = payload.get("system") if isinstance(payload, dict) else None
         if not system:
+            if tree:  # a ComfyUI is there but gave no reading: unknown, never "none found"
+                verdicts.append((_WARN, candidate, f"unobserved: ComfyUI (pid {pid}) on port {port} gave "
+                                 f"no readable /system_stats reply within 2 s ({error}), so its served "
+                                 "frontend is unknown; re-run doctor once it answers (docs/TROUBLESHOOTING.md #19)"))
             continue
         if not isinstance(system, dict):
             verdicts.append((_WARN, candidate, "unobserved: /system_stats answered with a `system` "

@@ -166,12 +166,16 @@ def test_a_day_is_still_accepted(monkeypatch):
     "user@127.0.0.1:8188", "127.0.0.1:8188/prompt", "127.0.0.1:8188?x=1", "127.0.0.1:8188#x",
     "127.0.0.1:99999", "127.0.0.1:port", "a b:8188", "",
 ])
-@pytest.mark.parametrize("command", ["gate", "top"])
+@pytest.mark.parametrize("command", [["gate"], ["top"], ["update"], ["update", "--verify"]])
 def test_an_explicit_host_must_be_host_and_port(monkeypatch, capsys, command, host):
     import urllib.request
 
+    from dgx_monarch.cli import legacy_update
+
     monkeypatch.setattr(urllib.request, "urlopen", lambda *_a, **_kw: pytest.fail("a request was sent"))
-    assert main([command, "--host", host]) == 2
+    monkeypatch.setattr(legacy_update, "run", lambda *_a, **_kw: pytest.fail("the update ran"))
+    monkeypatch.setattr(cli, "_require_config", lambda _args: pytest.fail("the update read its config"))
+    assert main([*command, "--host", host]) == 2
     assert "--host must be HOST:PORT" in capsys.readouterr().err
 
 

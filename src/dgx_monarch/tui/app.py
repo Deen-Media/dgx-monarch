@@ -394,12 +394,16 @@ class DgxmTopApp:
                 names = list(THEMES)
                 self.theme_name = names[(names.index(self.theme_name) + 1) % len(names)]
 
-            async def action_snapshot(self):
+            def action_snapshot(self):
                 # Textual ends the app on an action's exception, and an hour of
-                # ticks is a large write: copy the ring here, write it on a
-                # thread, and report a failed write in a notice.
+                # ticks is a large write. Copy the ring here and write it from a
+                # worker, so the action returns at once and the dashboard keeps
+                # drawing and taking keys; a failed write is a notice.
                 path = time.strftime("dgxm-top-%Y%m%d-%H%M%S.jsonl")
-                ticks = list(self.ring.ticks)
+                self.run_worker(self._save_snapshot(path, list(self.ring.ticks)),
+                                group="snapshot", exit_on_error=False)
+
+            async def _save_snapshot(self, path: str, ticks: list):
                 try:
                     n = await asyncio.to_thread(save_ticks, path, ticks)
                 except (OSError, TypeError, ValueError) as exc:

@@ -405,6 +405,46 @@ def test_one_failed_poll_neither_ends_a_live_render_nor_drops_its_gate_legs():
     assert story.story().legs[-1].seconds == pytest.approx(40.0)
 
 
+def _missed(run, seconds):
+    run.t += seconds
+    run.feed({"t": run.t, "driver_up": False, "events": [], "render": {"active": False},
+              "telemetry_error": "URLError"})
+
+
+def test_a_render_closed_after_a_gap_says_how_much_of_its_time_was_unobserved():
+    # The driver died mid-render and came back with no record of it: the leg
+    # closes at the first good poll, so its time holds the outage, and says so.
+    story = RunStory()
+    run = _Run(story)
+    run.begin()
+    _missed(run, 2.0)
+    _missed(run, 28.0)
+    run.t += 30.0
+    run.feed(_tick(run.t))
+    told = story.story()
+    assert told.complete is True
+    leg = told.legs[-1]
+    assert leg.seconds == pytest.approx(60.0) and leg.unobserved_s == pytest.approx(58.0)
+    assert told.unobserved_s == pytest.approx(58.0)
+    line = "".join(text for text, _style in story_spans(told))
+    assert "render 60.0s (58s unobserved)" in line
+    assert "total 60s, 58s of it unobserved" in line
+
+
+def test_a_render_the_driver_timed_keeps_its_exact_time_after_a_gap():
+    story = RunStory()
+    run = _Run(story)
+    live = run.begin()
+    _missed(run, 5.0)
+    run.t += 5.0
+    run.feed(_tick(run.t, render=live))
+    run.end(30.0)
+    told = story.story()
+    assert told.legs[-1].seconds == pytest.approx(30.0)
+    assert told.legs[-1].unobserved_s == 0.0 and told.unobserved_s == 0.0
+    assert "unobserved" not in "".join(text for text, _style in story_spans(told))
+
+
 def test_story_track_surfaces_a_narrator_failure_without_raising():
     track = StoryTrack()
 

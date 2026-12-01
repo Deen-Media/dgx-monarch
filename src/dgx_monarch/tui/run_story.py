@@ -39,6 +39,9 @@ class Leg:
     label: str
     start: float
     seconds: float | None = None
+    # Seconds of this leg's time when no poll reached the driver; 0 when the
+    # driver's own wall time measured the leg.
+    unobserved_s: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -53,6 +56,8 @@ class Story:
     gate_note: str | None
     # The newest tick did not reach the driver, so an open leg's state is unknown.
     unobserved: bool = False
+    # How much of the total no poll observed (the legs' unobserved seconds).
+    unobserved_s: float = 0.0
 
 
 def _number(value: object) -> float | None:
@@ -70,7 +75,10 @@ def _proof_index(note: str, fallback: int) -> int:
 
 def leg_seconds(leg: Leg) -> str:
     """Format elapsed seconds, or a pending marker for an unfinished phase."""
-    return "…" if leg.seconds is None else f"{leg.seconds:.1f}s"
+    if leg.seconds is None:
+        return "…"
+    gap = f" ({leg.unobserved_s:.0f}s unobserved)" if leg.unobserved_s > 0 else ""
+    return f"{leg.seconds:.1f}s{gap}"
 
 
 def story_spans(story: Story | None) -> tuple[tuple[str, str], ...]:
@@ -87,7 +95,8 @@ def story_spans(story: Story | None) -> tuple[tuple[str, str], ...]:
     if story.truncated:
         spans.append(("  …", "dim"))
     total = story.total_s if story.complete else None
-    spans.append((f"   total {total:.0f}s", "good") if total is not None
+    gap = f", {story.unobserved_s:.0f}s of it unobserved" if story.unobserved_s > 0 else ""
+    spans.append((f"   total {total:.0f}s{gap}", "good") if total is not None
                  else ("   driver unobserved", "warn") if story.unobserved
                  else ("   running", "warn"))
     if story.gate_note:
@@ -111,6 +120,7 @@ class RunStory:
         self._rendering = False
         self._started: float | None = None
         self._unobserved = False
+        self._gap_from: float | None = None  # stamp of the first tick of a run of missed polls
 
     def story(self) -> Story | None:
         """Return the current or most recent run, or None before any run."""
@@ -120,7 +130,8 @@ class RunStory:
                  else max(0.0, self._last_end - self._legs[0].start))
         return Story(legs=tuple(self._legs), total_s=total, complete=self._complete,
                      ceremony=self._saw_gate, truncated=self._truncated,
-                     gate_note=self._gate_note, unobserved=self._unobserved)
+                     gate_note=self._gate_note, unobserved=self._unobserved,
+                     unobserved_s=sum(leg.unobserved_s for leg in self._legs))
 
     def live_label(self, render: object) -> str:
         """Return the display label for the active render."""
@@ -149,7 +160,17 @@ class RunStory:
         # reading: it neither ends a render nor starts one.
         self._unobserved = tick.get("driver_up") is False
         if self._unobserved:
+            if self._gap_from is None:
+                self._gap_from = self._stamp(None, tick)
             return
+        if self._gap_from is not None:
+            # The open leg's time now holds a span no poll saw; it says so
+            # unless the driver's own wall time later measures the leg.
+            gap = max(0.0, self._stamp(None, tick) - self._gap_from)
+            self._gap_from = None
+            leg = self._open_leg()
+            if leg is not None:
+                self._legs[-1] = replace(leg, unobserved_s=leg.unobserved_s + gap)
         render = tick.get("render")
         self._render_edge(render if isinstance(render, dict) else {}, tick)
 
@@ -253,7 +274,8 @@ class RunStory:
         if leg is None:
             return
         self._legs[-1] = replace(
-            leg, seconds=max(0.0, at - leg.start) if seconds is None else max(0.0, seconds))
+            leg, seconds=max(0.0, at - leg.start) if seconds is None else max(0.0, seconds),
+            unobserved_s=leg.unobserved_s if seconds is None else 0.0)
         self._last_end = at
 
     def _begin(self) -> None:

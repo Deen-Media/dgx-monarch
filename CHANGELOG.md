@@ -2838,6 +2838,10 @@ sections after them list every change.
   with a traceback (which a verified update read as a failed doctor step):
   a `system` field doctor cannot read gives an unobserved (WARN) frontend
   row, and any other field of the wrong type reads as absent.
+- Doctor's frontend row reads unobserved, naming the pid and port, for a
+  ComfyUI that does not answer `/system_stats` within 2 s, where it read "no
+  running ComfyUI found" and OK. Only a process that runs from a ComfyUI
+  checkout counts; another `python main.py --port N` program stays out.
 - Removing the config file at uninstall, from the command line or Studio,
   checks just before the removal that the folder still names the file that
   was reviewed, and keeps a file put there since. A check that compared the
@@ -2855,8 +2859,8 @@ sections after them list every change.
 - `dgxm gate --timeout` takes 1 to 86400 seconds (a day) and `dgxm reap
   --grace` 0 to 86400, as Studio bounds the same fields; anything else, a
   negative, infinite or not-a-number grace included, is refused with a line
-  that names the limit. An explicit `--host` for `dgxm gate` and `dgxm top`
-  must be `HOST:PORT` (a name or address and an optional port); a user, a
+  that names the limit. An explicit `--host` for `dgxm gate`, `dgxm top` and
+  `dgxm update` must be `HOST:PORT` (a name or address and an optional port); a user, a
   path, a query or white space is refused before any request. The gate's
   wait now runs on the monotonic clock, so a wall clock stepped during the
   wait neither ends nor stretches it, and the gate closes each response it
@@ -2878,7 +2882,9 @@ sections after them list every change.
   it, and reads `driver unobserved` until the next good poll; the render box
   reads `driver unobserved` for that poll instead of `idle`. It marked the
   render complete for that poll and then began a new summary without the
-  earlier stages.
+  earlier stages. A stage timed from the polls across such a gap, as after a
+  driver that died mid-render came back, says how many of its seconds, and
+  of the total, no poll observed.
 - `dgxm top`'s event row under the rail graphs puts each marker under its own
   tick from the first tick on; until the graph's window filled, markers sat
   at the left while their samples drew at the right. A null or malformed

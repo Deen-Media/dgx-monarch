@@ -331,6 +331,9 @@ def cmd_install_service(args) -> int:
 
 
 def cmd_update(args) -> int:
+    # The same HOST:PORT as gate and top; checked before any config or host is touched.
+    if getattr(args, "host", None) is not None and not _host_ok(args.host):
+        return 2
     if getattr(args, "verify", False):
         from .update_command import run_verified_update
 

@@ -101,7 +101,11 @@ Illustrative dashboard using sample data, not a benchmark result.
   summary lists each stage, its duration, and the total until the
   next request. A poll that misses the driver neither ends nor starts a stage:
   the open stage stays open, the summary reads `driver unobserved` in place of
-  `running`, and the next good poll carries on with every stage kept.
+  `running`, and the next good poll carries on with every stage kept. When a
+  stage's time is then measured from the polls rather than by the driver, as
+  after a driver that died mid-render came back, the stage and the total say
+  how many of their seconds no poll observed, such as `render 60.0s (58s
+  unobserved)`.
 * **Health, activity, and maintenance:** healthy rendering shows `Health READY`
   and `Activity RENDERING`, with a message to wait before maintenance. Other
   active mesh work shows `BUSY`; activity does not hide unknown health or a

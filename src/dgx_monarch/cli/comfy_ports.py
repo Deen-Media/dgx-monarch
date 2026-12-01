@@ -5,6 +5,7 @@ this discovery path so each row probes the same candidates.
 """
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Iterable
 
@@ -53,6 +54,30 @@ def looks_like_comfy(cmdline: list) -> bool:
         any("comfy" in arg.lower() for arg in args)
         or ("main.py" in main_args and _has_valid_port_flag(args))
     )
+
+
+def _holds_comfy_checkout(folder: str) -> bool:
+    return os.path.isdir(os.path.join(folder, "comfy")) and os.path.isfile(os.path.join(folder, "nodes.py"))
+
+
+def comfy_tree(pid: int) -> bool | None:
+    """Whether process ``pid`` runs ComfyUI from a ComfyUI checkout, or None when unreadable.
+
+    The script's folder, or the working folder a bare ``main.py`` runs from,
+    must hold ``comfy/`` and ``nodes.py`` beside it. ``looks_like_comfy`` admits
+    any ``python main.py --port N``, so this tells ComfyUI from another program.
+    """
+    try:
+        import psutil
+
+        process = psutil.Process(pid)
+        args = [str(arg) for arg in process.cmdline()]
+        cwd = str(process.cwd())
+    except Exception:
+        return None
+    scripts = [arg for arg in args if os.path.basename(arg) == "main.py"]
+    folders = {os.path.dirname(os.path.join(cwd, script)) for script in scripts} | {cwd}
+    return any(_holds_comfy_checkout(folder) for folder in folders)
 
 
 class _NeverRaised(Exception):
