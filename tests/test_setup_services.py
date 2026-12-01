@@ -54,7 +54,8 @@ def _phase(*values: ServiceCertainty | None, changed: bool = True) -> FleetPhase
 
 
 def _clear(count: int) -> tuple[HostOwnership, ...]:
-    return tuple(HostOwnership(index, True, True, True, True, True, True, True, True) for index in range(1, count + 1))
+    return tuple(HostOwnership(index, True, True, True, True, True, True, True, True, True)
+                 for index in range(1, count + 1))
 
 
 class FakeOps:
@@ -151,10 +152,22 @@ def test_activity_guard_blocks_before_mutation(
 
 def test_preexisting_inactive_unit_is_a_refusal(tmp_path: Path) -> None:
     ops = FakeOps(1)
-    ops.ownership = [(HostOwnership(1, False, True, True, True, True, True, True, True),)]
+    ops.ownership = [(HostOwnership(1, False, True, True, True, True, True, True, True, True),)]
     result = execute_setup_services(_request(tmp_path, 1), ops=ops)
     assert result.code == "ownership_conflict"
     assert "stage" not in ops.events
+
+
+def test_a_leftover_drop_in_is_a_refusal_before_any_change(tmp_path: Path) -> None:
+    """A drop-in left from an earlier install would shape the new Worker while setup reported success."""
+    ops = FakeOps(1)
+    ops.ownership = [(HostOwnership(1, True, True, True, True, True, True, True, True, False),)]
+    result = execute_setup_services(_request(tmp_path, 1), ops=ops)
+    assert result.code == "ownership_conflict"
+    assert "stage" not in ops.events
+    ops = FakeOps(1)
+    ops.ownership = [(HostOwnership(1, True, True, True, True, True, True, True, True, None),)]
+    assert execute_setup_services(_request(tmp_path, 1), ops=ops).code == "ownership_unknown"
 
 
 def test_stage_recheck_activate_order_and_sanitized_receipt(tmp_path: Path) -> None:
@@ -297,9 +310,10 @@ class ScriptFleet:
                 "source_absent": True,
                 "systemd_available": True,
                 "enablement_absent": True,
+                "overrides_absent": True,
             }
             return _completed(scripts.STATE_MARKER + json.dumps(payload) + "\n")
-        if "state='CLEANED'" in script:
+        if "def finish(created):" in script:
             self.events.append(("cleanup", name))
             self.cleaned.add(name)
             return _completed("CLEANED\n")

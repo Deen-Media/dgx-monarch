@@ -53,9 +53,13 @@ def validate_unit_arguments(config: ClusterConfig) -> None:
 def systemd_worker_unit(
     config: ClusterConfig, host: HostConfig, *, marked: bool = True,
     managed_source: bool = False, update_token: str | None = None,
-    site_packages: str | None = None,
+    site_packages: str | None = None, local: bool | None = None,
 ) -> str:
-    """Render the exact unit this lifecycle installs for one host."""
+    """Render the exact unit this lifecycle installs for one host.
+
+    ``local`` renders the colocated or the remote form without a locality
+    lookup; left None, the lookup decides.
+    """
     if update_token is not None:
         if re.fullmatch(r"u-[0-9a-f]{12}-[0-9a-f]{16}", update_token) is None:
             raise ValueError("invalid update token")
@@ -68,7 +72,10 @@ def systemd_worker_unit(
             config, host, source=f"%h/{MANAGED_SRC_REL}", site_packages=site_packages,
             home="%h", user="%u", marked=marked, update_token=update_token,
         )
-    local = False if managed_source else is_local(host)
+    if managed_source:
+        local = False
+    elif local is None:
+        local = is_local(host)
     pythonpath = str(package_src_dir()) if local else f"%h/{MANAGED_SRC_REL}"
     exec_args = unit_exec_args(config, host)
     environment = systemd_quote(
@@ -100,14 +107,45 @@ WantedBy=default.target
 """
 
 
-# Scan both dgxm-worker.service.d and the dash-prefix dgxm-.service.d in
-# user-owned search paths. Include XDG_RUNTIME_DIR: runtime overrides survive
-# canonical unit replacement. Exclude /etc and /usr/lib, which this user-level
-# lifecycle cannot manage, and service.d, which applies beyond this unit.
-# An unset XDG_RUNTIME_DIR falls back to an absent path.
+# Scan dgxm-worker.service.d, the dash-prefix dgxm-.service.d and the shared
+# service.d in user-owned search paths: a drop-in in any of them shapes the
+# command systemd runs for the Worker, as the verified update also holds.
+# Include XDG_RUNTIME_DIR: runtime overrides survive canonical unit
+# replacement. Exclude /etc and /usr/lib, which this user-level lifecycle
+# cannot manage; the manager's own DropInPaths answer covers those
+# (``manager_unit_check_shell``). An unset XDG_RUNTIME_DIR falls back to an
+# absent path.
 _UNIT_SEARCH_DIRS = ("$HOME/.config/systemd/user", "$HOME/.local/share/systemd/user",
                      "${XDG_RUNTIME_DIR:-/nonexistent}/systemd/user")
-_DROPIN_DIRS = (f"{UNIT_NAME}.d", f"{UNIT_NAME.split('-', 1)[0]}-.service.d")
+DROPIN_DIRS = (f"{UNIT_NAME}.d", f"{UNIT_NAME.split('-', 1)[0]}-.service.d", "service.d")
+_DROPIN_DIRS = DROPIN_DIRS
+# The first words of a host script's refusal of the Worker unit or its overrides.
+UNIT_REFUSALS = ("REFUSED_FOREIGN_UNIT", "REFUSED_FOREIGN_FRAGMENT", "REFUSED_FOREIGN_DROPIN")
+
+
+def manager_unit_check_shell(*, refuse_dropins: bool) -> str:
+    """Refuse when the user manager runs the Worker unit from another file, or with drop-ins.
+
+    A redirected config folder can make systemd load a unit other than the
+    one checked by path, and the manager also lists drop-ins in folders this
+    lifecycle does not scan. Expects ``UNIT`` set. A manager that does not
+    answer adds nothing: the systemctl call that follows fails on its own.
+    """
+    dropins = """
+if [ -n "$DGXM_VIEW_DROPINS" ]; then
+  echo "REFUSED_FOREIGN_DROPIN $DGXM_VIEW_DROPINS"
+  exit 1
+fi""" if refuse_dropins else ""
+    return f"""
+DGXM_VIEW=$(systemctl --user show {UNIT_NAME} --property=LoadState --property=FragmentPath --property=DropInPaths --no-pager 2>/dev/null) || DGXM_VIEW=""
+DGXM_VIEW_LOAD=$(printf '%s\\n' "$DGXM_VIEW" | sed -n 's/^LoadState=//p')
+DGXM_VIEW_FRAGMENT=$(printf '%s\\n' "$DGXM_VIEW" | sed -n 's/^FragmentPath=//p')
+DGXM_VIEW_DROPINS=$(printf '%s\\n' "$DGXM_VIEW" | sed -n 's/^DropInPaths=//p')
+if [ "$DGXM_VIEW_LOAD" = loaded ] && [ "$DGXM_VIEW_FRAGMENT" != "$UNIT" ]; then
+  echo "REFUSED_FOREIGN_FRAGMENT $DGXM_VIEW_FRAGMENT"
+  exit 1
+fi{dropins}
+"""
 
 
 def unit_dropin_scan() -> str:
@@ -191,6 +229,14 @@ fi
 def unit_refusal(stdout: str) -> str:
     """Name the cause the probe printed, so an operator reads more than FAILED."""
     for line in stdout.splitlines():
+        if line.startswith("REFUSED_FOREIGN_FRAGMENT"):
+            return (
+                f"REFUSED_FOREIGN_FRAGMENT (systemd runs {UNIT_NAME} from "
+                f"{line[len('REFUSED_FOREIGN_FRAGMENT'):].strip() or 'no file'}, not from the "
+                "file this lifecycle manages; a redirected config folder or a copy in another "
+                "unit folder does this. Remove or rename that file, run systemctl --user "
+                "daemon-reload, then rerun. No Worker was started or stopped)"
+            )
         if line.startswith("REFUSED_FOREIGN_DROPIN"):
             names = line[len("REFUSED_FOREIGN_DROPIN"):].split()
             return (
@@ -198,8 +244,8 @@ def unit_refusal(stdout: str) -> str:
                 f"{UNIT_NAME} and this lifecycle wrote none of them: "
                 + ", ".join(names) + ". A drop-in can replace ExecStart, so "
                 "the unit body alone proves nothing about the command systemd "
-                "runs. Remove those files, then rerun. No source, generation, "
-                "service, or unit change)"
+                "runs. Remove those files, run systemctl --user daemon-reload, "
+                "then rerun. No Worker was started or stopped)"
             )
     if "REFUSED_SETUP_UNIT" in stdout:
         return (

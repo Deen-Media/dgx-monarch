@@ -283,9 +283,10 @@ def test_ssh_and_rsync_use_option_boundaries_and_ipv6_safe_target(monkeypatch, t
     commands = []
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
     monkeypatch.setattr(lifecycle, "_pkg_src_dir", lambda: tmp_path / "src")
+    # The source probe answers its one word; the mkdir that follows ignores it.
     monkeypatch.setattr(
         lifecycle, "run_on_host",
-        lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, "", ""),
+        lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, "PLAIN\n", ""),
     )
     monkeypatch.setattr(
         lifecycle.subprocess, "run",
@@ -348,7 +349,11 @@ def test_systemd_unit_quotes_python_without_sed_interpolation(monkeypatch):
     assert "/usr/bin/flock" not in systemd_generation_invalidator()
     assert scripts[1].index("ExecStartPre=") < scripts[1].index("ExecStart=")
     assert "UMask=0077" in scripts[1]
-    assert scripts[1].index("worker-generation") < scripts[1].index("enable --now")
+    # `restart`, not `enable --now`: a unit already running under an old
+    # address is replaced by the one just published.
+    assert "enable --now" not in scripts[1]
+    assert (scripts[1].index("worker-generation") < scripts[1].index("systemctl --user enable")
+            < scripts[1].index("systemctl --user restart"))
 
 
 def test_nohup_start_sets_private_umask_before_log_redirect(monkeypatch):
@@ -372,7 +377,8 @@ def test_nohup_start_sets_private_umask_before_log_redirect(monkeypatch):
     assert "PYTHONPYCACHEPREFIX=/proc/self/fd/2147483647" in scripts[0]
     assert "${PYTHONPATH:-}" not in scripts[0]
     assert "dgxm_owned_listener_ready" in scripts[0]
-    assert 'readlink "$DGXM_LOOP_FD"' in scripts[0]
+    # One readlink over every descriptor of the loop.
+    assert 'readlink -- "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/fd/"*' in scripts[0]
     assert scripts[0].index("worker-generation") < scripts[0].index("nohup")
 
 
@@ -907,12 +913,12 @@ def test_systemd_ownership_probe_runs_with_no_runtime_dir_set(tmp_path):
     assert (result.returncode, result.stdout.strip()) == (0, "UNIT_OWNED")
 
 
-def test_systemd_ownership_probe_ignores_the_box_wide_service_drop_in(tmp_path):
-    """`service.d` applies to every user service, not only this one.
+def test_systemd_ownership_probe_refuses_the_shared_service_drop_in(tmp_path):
+    """`service.d` applies to every user service, the Worker's included.
 
-    systemd reads it for this unit too, but a file there says nothing about
-    who edited this service, and refusing would stop an install over an
-    unrelated setting the operator meant to keep.
+    A file there can replace the Worker's ExecStart as surely as one in the
+    unit's own folder, and the verified update already refuses it; the legacy
+    installer now refuses it the same way.
     """
     host = HostConfig("worker", "tcp://10.0.0.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
@@ -927,7 +933,8 @@ def test_systemd_ownership_probe_ignores_the_box_wide_service_drop_in(tmp_path):
 
     result = _probe_verdict(tmp_path, legacy)
 
-    assert (result.returncode, result.stdout.strip()) == (0, "UNIT_OWNED")
+    assert result.returncode != 0
+    assert result.stdout.strip() == "REFUSED_FOREIGN_DROPIN .config/systemd/user/service.d/10-limits.conf"
 
 
 def test_systemd_ownership_probe_accepts_an_empty_drop_in_directory(tmp_path):
@@ -1289,13 +1296,14 @@ def test_down_does_not_sweep_when_the_loop_stop_failed(monkeypatch):
 def test_restart_never_starts_after_an_unconfirmed_stop(monkeypatch, stopped):
     events: list[str] = []
     config = ClusterConfig()
+    # No host's loop was reported stopped, so nothing is started again.
     monkeypatch.setattr(
-        lifecycle, "down", lambda _config: events.append("down") or stopped
+        lifecycle, "down", lambda _config, **_kwargs: events.append("down") or stopped
     )
     monkeypatch.setattr(
         lifecycle,
         "up",
-        lambda _config, *, sync: events.append(f"up:{sync}") or True,
+        lambda _config, *, sync, **_kwargs: events.append(f"up:{sync}") or True,
     )
     monkeypatch.setattr(
         lifecycle.time,
@@ -1311,12 +1319,12 @@ def test_restart_starts_only_after_a_confirmed_stop(monkeypatch):
     events: list[str] = []
     config = ClusterConfig()
     monkeypatch.setattr(
-        lifecycle, "down", lambda _config: events.append("down") or True
+        lifecycle, "down", lambda _config, **_kwargs: events.append("down") or True
     )
     monkeypatch.setattr(
         lifecycle,
         "up",
-        lambda _config, *, sync: events.append(f"up:{sync}") or True,
+        lambda _config, *, sync, **_kwargs: events.append(f"up:{sync}") or True,
     )
     monkeypatch.setattr(
         lifecycle.time,
@@ -1640,10 +1648,42 @@ def test_generation_start_refuses_a_legacy_unfenced_systemd_unit_before_mutation
         lifecycle,
         "run_on_host",
         lambda _config, _host, script, timeout=60: subprocess.run(
-            ["bash", "-c", script],
+            ["bash", "-s"],
+            input=script,
             capture_output=True,
             text=True,
             timeout=timeout,
+            env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+        ),
+    )
+
+    # A unit no release wrote is refused by the source check, before the fence
+    # check and before any change: definitely not started.
+    assert lifecycle.up(config, sync=False, generation=UPDATE_GENERATION) is False
+    assert marker.read_text(encoding="ascii") == "prior-authority\n"
+    assert unit.is_file()
+
+
+def test_generation_start_refuses_an_unfenced_unit_of_an_earlier_release_before_mutation(
+    monkeypatch, tmp_path: Path,
+):
+    """A marked unit from before the fence existed still meets the fence check, unknown."""
+    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
+    units = tmp_path / ".config/systemd/user"
+    units.mkdir(parents=True)
+    unit = units / "dgxm-worker.service"
+    unit.write_text("# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n", encoding="utf-8")
+    state = tmp_path / ".local/state/dgx-monarch"
+    state.mkdir(parents=True)
+    marker = state / "worker-generation"
+    marker.write_text("prior-authority\n", encoding="ascii")
+    monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
+    monkeypatch.setattr(lifecycle, "locked_script", lambda _python, script, **_kwargs: script)
+    monkeypatch.setattr(
+        lifecycle, "run_on_host",
+        lambda _config, _host, script, timeout=60: subprocess.run(
+            ["bash", "-s"], input=script, capture_output=True, text=True, timeout=timeout,
             env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
         ),
     )
@@ -2004,6 +2044,35 @@ def test_a_host_without_the_reaper_module_does_not_fail_down(monkeypatch):
             [], 1, "", "No module named dgx_monarch.cli.actor_reaper\n"),
     ])
     assert lifecycle.down(config)
+
+
+@pytest.mark.parametrize(("stderr", "skipped"), [
+    # Python's own words for a package that has no reaper module yet.
+    ("/usr/bin/python3: No module named dgx_monarch.cli.actor_reaper\n", True),
+    # A reaper that cannot import its own parts ran no sweep.
+    ("Traceback (most recent call last):\nModuleNotFoundError: No module named "
+     "'dgx_monarch.cli.actor_ledger'\n", False),
+    ("Traceback (most recent call last):\nModuleNotFoundError: No module named "
+     "'dgx_monarch.cli.proc_identity'\n", False),
+    ("Traceback (most recent call last):\nImportError: cannot import name 'actor_ledger' "
+     "from 'dgx_monarch.cli'\n", False),
+    # No package at all where the sweep looks: nothing could count the actors.
+    ("/usr/bin/python3: Error while finding module specification for "
+     "'dgx_monarch.cli.actor_reaper' (ModuleNotFoundError: No module named 'dgx_monarch')\n", False),
+    # A missing module named somewhere else in the text does not count either.
+    ("No module named dgx_monarch.cli.actor_reaper\nTraceback (most recent call last):\n"
+     "ModuleNotFoundError: No module named 'numpy'\n", False),
+], ids=["predates", "ledger", "proc-identity", "import-error", "no-package", "other-module"])
+def test_only_a_package_without_the_reaper_is_a_skipped_sweep(monkeypatch, capsys, stderr, skipped):
+    config, _scripts = _sweep_capture(monkeypatch, [
+        subprocess.CompletedProcess([], 0, "DONE_SYSTEMD\n", ""),
+        subprocess.CompletedProcess([], 1, "", stderr),
+    ])
+    assert lifecycle.down(config) is skipped
+    output = capsys.readouterr().out
+    assert ("actor sweep skipped (host package predates" in output) is skipped
+    assert ("unaccounted for" in output) is not skipped
+    assert ("`dgxm up` syncs it, then rerun" in output) is ("No module named 'dgx_monarch')" in stderr)
 
 
 def test_a_sweep_that_prints_no_contract_line_does_not_fail_the_host(monkeypatch):

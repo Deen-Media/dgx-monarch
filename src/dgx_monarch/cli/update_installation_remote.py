@@ -196,6 +196,12 @@ def snapshot(unit: Path, live: Path, python_bin: str, address: str) -> dict[str,
 
 def stopped(unit: Path, *, allow_stale: bool = False) -> None:
     fields = unit_state(unit, allow_stale=True) if allow_stale else unit_state(unit)
+    if fields.get("ActiveState") == "failed" and fields.get("MainPID") == "0" and fields.get("Job") in ("", "0"):
+        # A stop that ran past its timeout leaves the unit failed with nothing
+        # running. Clear that state and read the unit again.
+        if subprocess.run(["systemctl", "--user", "reset-failed", unit.name], capture_output=True, timeout=10).returncode:
+            raise ValueError("Worker unit stays failed")
+        fields = unit_state(unit, allow_stale=True) if allow_stale else unit_state(unit)
     if fields.get("MainPID") != "0" or fields.get("ActiveState") != "inactive" or fields.get("SubState") != "dead" or fields.get("Job") not in ("", "0"):
         raise ValueError("Worker stop was not confirmed")
 

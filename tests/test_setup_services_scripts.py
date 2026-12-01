@@ -51,6 +51,7 @@ case "$1" in
   [ -z "${DGXM_TEST_SHOW_HOOK:-}" ] || "$DGXM_TEST_SHOW_HOOK"
   if [ -f "$unit" ]; then echo LoadState=loaded; echo FragmentPath="$unit"
   else echo LoadState=not-found; echo FragmentPath=; fi
+  echo DropInPaths="${DGXM_TEST_DROPIN_PATHS:-}"
   state=""; [ -z "${DGXM_TEST_STATE_FILE:-}" ] || [ ! -f "$DGXM_TEST_STATE_FILE" ] || state=$(cat "$DGXM_TEST_STATE_FILE")
   if [ "$state" = activating ]; then echo ActiveState=activating; echo SubState=start-pre; echo MainPID=0
   elif $alive; then echo ActiveState=active; echo SubState=running; echo MainPID=123
@@ -637,6 +638,29 @@ def test_reserve_exception_removes_only_exact_owned_bootstrap_state(tmp_path: Pa
     assert not (home / f".local/state/dgx-monarch/setup/{TOKEN}-1").exists()
 
 
+@pytest.mark.parametrize(("folder", "mode", "reserved"), [
+    (".config", 0o775, True),   # made under a 0002 umask, writable only by the account's own group
+    (".config", 0o757, False),  # other accounts can write it
+    (".local", 0o775, False),   # a Worker lock folder stays strictly private
+])
+def test_reserve_takes_a_private_group_folder_but_not_a_shared_or_lock_one(
+    tmp_path: Path, folder: str, mode: int, reserved: bool,
+) -> None:
+    from dgx_monarch.cli.private_group import others_can_write
+
+    home = tmp_path / "home"
+    (home / folder).mkdir(parents=True)
+    home.chmod(0o700)
+    (home / folder).chmod(mode)
+    if mode == 0o775 and others_can_write((home / folder).stat()):
+        pytest.skip("this account's group has other members here, so 0775 is shared")
+    env = dict(os.environ, HOME=str(home))
+    result = _run(scripts.build_reserve_script(sys.executable, TOKEN, 1, "d" * 64), env)
+    assert (result.returncode == 0 and result.stdout.strip() == "RESERVED") is reserved
+    if not reserved:
+        assert result.returncode == 21
+
+
 @pytest.mark.parametrize(("code", "text", "expected"), [
     (1, "disabled", True), (1, "not-found", True), (4, "not-found", True),
     (4, "", None), (4, "disabled", None), (5, "not-found", None),
@@ -653,6 +677,40 @@ def test_ownership_rc4_requires_literal_not_found(
         if line.startswith(scripts.STATE_MARKER)
     ))
     assert payload["enablement_absent"] is expected
+
+
+@pytest.mark.parametrize(("folder", "listed", "expected"), [
+    (None, "", True),
+    (".config/systemd/user/dgxm-worker.service.d", "", False),
+    (".config/systemd/user/service.d", "", False),
+    (".local/share/systemd/user/dgxm-.service.d", "", False),
+    (None, "/etc/systemd/user/dgxm-worker.service.d/old.conf", False),
+], ids=["none", "own-folder", "shared-folder", "dash-folder", "manager-lists-one"])
+def test_ownership_sees_a_leftover_drop_in_before_setup_changes_anything(
+    tmp_path: Path, folder: str | None, listed: str, expected: bool,
+) -> None:
+    env, _digest, address, _site = _prepare(tmp_path, local=True)
+    env.update(DGXM_TEST_DROPIN_PATHS=listed, XDG_RUNTIME_DIR=str(tmp_path / "no-runtime"))
+    if folder is not None:
+        (Path(env["HOME"]) / folder).mkdir(parents=True)
+        (Path(env["HOME"]) / folder / "old.conf").write_text("[Service]\nEnvironment=PYTHONPATH=/old\n")
+    result = _run(scripts.build_ownership_script(sys.executable, address, 1, local_source=True), env)
+    assert result.returncode == 0
+    payload = json.loads(next(
+        line.removeprefix(scripts.STATE_MARKER) for line in result.stdout.splitlines()
+        if line.startswith(scripts.STATE_MARKER)
+    ))
+    assert payload["overrides_absent"] is expected
+
+
+def test_activation_starts_nothing_when_the_manager_lists_a_drop_in_after_the_reload(tmp_path: Path) -> None:
+    """A drop-in only the manager can see stops the start; compensation then removes the unit."""
+    prepared = _prepare(tmp_path, local=False)
+    env = prepared[0]
+    env["DGXM_TEST_DROPIN_PATHS"] = "/etc/systemd/user/service.d/old.conf"
+    published = _activate(prepared, start=True, local=False)
+    assert published.returncode == 42 and "PUBLISHED" not in published.stdout
+    assert not (Path(env["DGXM_TEST_PROC"]) / "123").exists()
 
 
 @pytest.mark.parametrize(("code", "text"), [(4, ""), (4, "disabled"), (5, "not-found")])
@@ -703,3 +761,76 @@ def test_compensation_retains_recovery_after_ambiguous_unit_removal(
     again = _run(script, guarded)
     assert again.stdout.strip() == "UNKNOWN"
     assert count.read_text() == "x"
+
+
+def _failing_stop_systemctl(root: Path, env: dict[str, str]) -> dict[str, str]:
+    """Put a systemctl in front that leaves the unit ``failed`` after its stop.
+
+    A stop that runs past its timeout ends that way under systemd; only
+    ``reset-failed`` clears it. Every other call goes to the usual stand-in.
+    """
+    front = root / "front"
+    front.mkdir()
+    wrapper = front / "systemctl"
+    wrapper.write_text(
+        f"""#!/bin/sh
+flag="$DGXM_TEST_FAILED_FLAG"
+case " $* " in
+ *" reset-failed "*) printf r >> "$DGXM_TEST_RESETS"; rm -f -- "$flag"; exit 0;;
+ *" stop "*) {root / 'bin' / 'systemctl'} "$@"; status=$?; : > "$flag"; exit $status;;
+ *" show "*)
+  if [ -f "$flag" ]; then
+   {root / 'bin' / 'systemctl'} "$@" | sed -e 's/^ActiveState=inactive$/ActiveState=failed/' -e 's/^SubState=dead$/SubState=failed/'
+  else
+   {root / 'bin' / 'systemctl'} "$@"
+  fi;;
+ *) exec {root / 'bin' / 'systemctl'} "$@";;
+esac
+""",
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o700)
+    return dict(env, PATH=f"{front}:{env['PATH']}", DGXM_TEST_FAILED_FLAG=str(root / "failed"),
+                DGXM_TEST_RESETS=str(root / "resets"))
+
+
+@pytest.mark.parametrize("cut", ["after-the-first-record", "before-the-folder-goes"])
+def test_a_cleanup_cut_off_part_way_is_finished_by_the_next(tmp_path: Path, cut: str) -> None:
+    """A power loss or a kill in the middle of a cleanup leaves nothing a later cleanup cannot finish."""
+    env, digest, _address, _candidate = _stage(tmp_path, start=False, local=False)
+    compensated = _run(scripts.build_compensate_script(sys.executable, TOKEN, 1, digest), env)
+    assert compensated.stdout.strip() == "COMPENSATED"
+    home = Path(env["HOME"])
+    script = scripts.build_cleanup_script(sys.executable, TOKEN, 1, digest)
+    stop_here = {
+        # The transaction is renamed, then the run dies after its first unlink.
+        "after-the-first-record": "(tomb/'slot.json').unlink(); raise SystemExit(9)",
+        # Everything but the emptied folder itself is gone when the run dies.
+        "before-the-folder-goes": ("[(tomb/name).unlink() for name in sorted(allowed_names - {'reservation.json'}) "
+                                   "if os.path.lexists(tomb/name)]; remove_created(created); "
+                                   "(tomb/'reservation.json').unlink(); raise SystemExit(9)"),
+    }[cut]
+    cut_off = _run(script.replace("print(finish(created))\nPY", stop_here + "\nPY"), env)
+    assert cut_off.returncode == 9
+    tomb = home / f".local/state/dgx-monarch/.setup-cleanup-{TOKEN}-1"
+    assert tomb.is_dir() and not (home / f".local/state/dgx-monarch/setup/{TOKEN}-1").exists()
+
+    finished = _run(script, env)
+
+    assert finished.returncode == 0 and finished.stdout.strip() == "CLEANED", finished.stderr
+    assert not tomb.exists()
+    assert not (home / scripts.release_rel(TOKEN, 1)).exists()
+    again = _run(script, env)
+    assert again.stdout.strip() == "UNKNOWN"
+
+
+def test_compensation_clears_a_unit_its_stop_left_failed(tmp_path: Path) -> None:
+    """A unit left failed by the stop holds nothing; compensation clears it and completes."""
+    env, digest, _address, _candidate = _stage(tmp_path, start=True, local=False)
+    failing = _failing_stop_systemctl(tmp_path, env)
+
+    compensated = _run(scripts.build_compensate_script(sys.executable, TOKEN, 1, digest), failing)
+
+    assert compensated.returncode == 0 and compensated.stdout.strip() == "COMPENSATED"
+    assert (tmp_path / "resets").read_text() == "r"
+    assert not _generation_path(env).exists()

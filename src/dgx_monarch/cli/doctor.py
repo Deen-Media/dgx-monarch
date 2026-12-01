@@ -31,6 +31,7 @@ from .doctor_nccl import uses_ll as _uses_nccl_ll
 from .doctor_worker_context import env_failure_row, worker_context, worker_source_rows
 from .hwmon import board_hotspot_verdict
 from .lifecycle import _pybin_shell, _tcp_probe, run_on_host
+from .lifecycle_host import local_other_account
 from .probe_certainty import probe_row as _row
 from .worker_health import passive_worker_health, worker_service_row
 
@@ -436,6 +437,9 @@ def _doctor_rows(config: ClusterConfig | None) -> list[dict]:
     sol_install: dict[str, dict[str, str]] = {}
     int8_gemm: dict[str, dict[str, str]] = {}  # empty, so unobserved, until a host's probe answers
     nccl_libs: dict[str, dict[str, str]] = {}
+    other_account = local_other_account(config)  # its Worker rows would read this account's
+    if other_account is not None:
+        rows.append(_row(probe_certainty.FAIL, "Worker host account", other_account, "", False))
     for host in config.hosts:
         health = passive_worker_health(config, host, runner=run_on_host)
         rows.append(_row(*worker_service_row(host.name, host.address, health)))

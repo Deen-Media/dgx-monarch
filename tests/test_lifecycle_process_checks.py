@@ -1,0 +1,552 @@
+"""Lifecycle scripts read this account's Worker loops one way, and never read a failed lookup as "none".
+
+Every script runs here against stand-in ``pgrep``, ``pkill`` and ``systemctl``
+on a private PATH and HOME, with the actor sweep replaced by a fixed summary
+line, so nothing here can signal or stop a real process.
+"""
+from __future__ import annotations
+
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from dgx_monarch.cli import actor_sweep, lifecycle
+from dgx_monarch.cli.lifecycle_generation import (
+    _GENERATION_LIBRARY,
+    _OPERATIONS_LIBRARY,
+    require_generation_shell,
+)
+from dgx_monarch.cli.loop_lookup import FOREIGN_ACCOUNT_LOOP, LOOKUP_UNKNOWN
+from dgx_monarch.cli.worker_health import _proc_listener_target, passive_worker_health
+from dgx_monarch.config import ClusterConfig, HostConfig
+
+SWEEP_OK = "ACTOR_SWEEP reaped=0 killed=0 left=0 tracked=0 gib=0.0 pids=-"
+GENERATION = "u-0123456789ab-0123456789abcdef"
+
+
+def _private_home(tmp_path: Path) -> Path:
+    """A HOME whose state folders are private whatever the test root's parents are."""
+    home = tmp_path / "home"
+    state = home / ".local" / "state" / "dgx-monarch"
+    state.mkdir(parents=True)
+    for directory in (home, home / ".local", home / ".local/state", state):
+        directory.chmod(0o700)
+    return home
+
+
+def _tool(directory: Path, name: str, body: str) -> None:
+    directory.mkdir(exist_ok=True)
+    path = directory / name
+    path.write_text("#!/bin/sh\n" + body, encoding="ascii")
+    path.chmod(0o700)
+
+
+def _fleet(python_bin: str = "python3") -> tuple[ClusterConfig, HostConfig]:
+    host = HostConfig("worker", "tcp://192.0.2.10:26600")
+    return ClusterConfig(hosts=(host,), transport_security="trusted_fabric", python_bin=python_bin), host
+
+
+def _run_scripts_here(monkeypatch, home: Path, tools: Path, calls: Path) -> None:
+    """Run each lifecycle script in bash with stand-ins; systemctl only records its call."""
+    monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
+    monkeypatch.setattr(lifecycle, "locked_script", lambda _python, script, **_kwargs: script)
+    monkeypatch.setattr(actor_sweep, "sweep_script", lambda *_a, **_k: f"\necho '{SWEEP_OK}'\n")
+
+    def run_host(_config, _host, script, timeout=60):
+        functions = f'systemctl() {{ echo "systemctl $*" >> "{calls}"; return 0; }}\n'
+        # On stdin, as the real runner sends it: a start script is too long
+        # to pass safely as one argument.
+        return subprocess.run(
+            ["bash", "-s"], input=functions + script, capture_output=True, text=True, timeout=timeout,
+            env={"HOME": str(home), "PATH": f"{tools}:/usr/bin:/bin"},
+        )
+
+    monkeypatch.setattr(lifecycle, "run_on_host", run_host)
+
+
+@pytest.mark.parametrize("fault", [2, 3])
+def test_a_stop_whose_loop_lookup_fails_is_unknown_not_down(monkeypatch, tmp_path, capsys, fault):
+    home = _private_home(tmp_path)
+    tools = tmp_path / "bin"
+    _tool(tools, "pkill", "exit 1\n")
+    _tool(tools, "pgrep", f"exit {fault}\n")
+    _run_scripts_here(monkeypatch, home, tools, tmp_path / "calls")
+    config, _host = _fleet()
+
+    assert lifecycle.down(config) is None
+    output = capsys.readouterr().out
+    assert "UNKNOWN (the Worker loop lookup failed there" in output
+    assert "worker: down" not in output
+
+
+def test_a_stop_whose_signal_fails_is_unknown_not_down(monkeypatch, tmp_path, capsys):
+    home = _private_home(tmp_path)
+    tools = tmp_path / "bin"
+    _tool(tools, "pkill", "exit 3\n")
+    _tool(tools, "pgrep", "exit 1\n")
+    _run_scripts_here(monkeypatch, home, tools, tmp_path / "calls")
+    config, _host = _fleet()
+
+    assert lifecycle.down(config) is None
+    assert "UNKNOWN (the Worker loop lookup failed there" in capsys.readouterr().out
+
+
+def test_another_accounts_loop_does_not_fail_this_accounts_stop(monkeypatch, tmp_path, capsys):
+    """Only the account filter decides: pgrep answers a pid only when asked for every account."""
+    home = _private_home(tmp_path)
+    tools = tmp_path / "bin"
+    _tool(tools, "pkill", 'case " $* " in *" -u "*) exit 1;; esac\nexit 0\n')
+    _tool(tools, "pgrep", 'case " $* " in *" -u "*) exit 1;; esac\necho 4242\n')
+    _run_scripts_here(monkeypatch, home, tools, tmp_path / "calls")
+    config, _host = _fleet()
+
+    assert lifecycle.down(config) is True
+    assert "worker: down" in capsys.readouterr().out
+
+
+def test_a_stop_whose_first_lookup_fails_changes_nothing(monkeypatch, tmp_path, capsys):
+    """The lookup runs before the unit stop and the generation change, so a fault refuses first."""
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    marker = home / ".local/state/dgx-monarch/worker-generation"
+    marker.write_text("prior-authority\n", encoding="ascii")
+    tools, calls = _manager(tmp_path, f"LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=\\n")
+    _tool(tools, "pgrep", "exit 3\n")
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet()
+    began: list[HostConfig] = []
+
+    assert lifecycle.down(config, stopped=began) is None
+    assert "UNKNOWN (the Worker loop lookup failed there" in capsys.readouterr().out
+    assert "stop" not in (calls.read_text() if calls.exists() else "").split()
+    assert marker.read_text(encoding="ascii") == "prior-authority\n"
+    assert began == []
+
+
+def test_a_stop_that_began_and_then_lost_its_lookup_is_one_a_restart_starts_again(monkeypatch, tmp_path):
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    tools, calls = _manager(tmp_path, f"LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=\\n")
+    count = tmp_path / "pgrep-calls"
+    _tool(tools, "pgrep", f'printf x >> "{count}"\n[ "$(wc -c < "{count}")" -le 1 ] && exit 1\nexit 3\n')
+    _stop_here(monkeypatch, home, tools)
+    config, host = _fleet()
+    began: list[HostConfig] = []
+
+    assert lifecycle.down(config, stopped=began) is None
+    assert "stop" in calls.read_text().split()
+    assert began == [host]
+
+
+def test_a_generation_bound_stop_refuses_when_the_lookup_fails(tmp_path):
+    """A 0:0 marker (a quarantined start) must not match a lookup that failed."""
+    home = _private_home(tmp_path)
+    boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    (home / ".local/state/dgx-monarch/worker-generation").write_text(
+        f"DGXM_WORKER_GENERATION_V1\n{GENERATION}\n{boot_id}\n0:0\n", encoding="ascii")
+    tools = tmp_path / "bin"
+    _tool(tools, "pgrep", "exit 3\n")
+
+    result = subprocess.run(
+        ["bash", "-c", require_generation_shell(GENERATION, "exact-pattern")],
+        capture_output=True, text=True, env={"HOME": str(home), "PATH": f"{tools}:/usr/bin:/bin"},
+    )
+
+    assert result.returncode == 75
+    assert LOOKUP_UNKNOWN in result.stdout.splitlines()
+
+
+def test_a_start_refuses_another_accounts_loop_before_it_stops_anything(monkeypatch, tmp_path, capsys):
+    """Pid 1 belongs to root, so it stands in for another account's loop on this address."""
+    init_uid = next(line.split()[2] for line in Path("/proc/1/status").read_text().splitlines()
+                    if line.startswith("Uid:"))
+    if init_uid == str(os.geteuid()):
+        pytest.skip("pid 1 runs under this test's own account here")
+    home = _private_home(tmp_path)
+    tools = tmp_path / "bin"
+    _tool(tools, "pkill", "exit 1\n")
+    _tool(tools, "pgrep", 'case " $* " in *" -u "*) exit 1;; esac\necho 1\n')
+    calls = tmp_path / "calls"
+    _run_scripts_here(monkeypatch, home, tools, calls)
+    config, _host = _fleet(sys.executable)
+
+    assert lifecycle.up(config, sync=False) is False
+    output = capsys.readouterr().out
+    assert f"{FOREIGN_ACCOUNT_LOOP}: another account runs a Worker loop on this address" in output
+    assert not calls.exists()
+
+
+def _unit(home: Path, text: str) -> Path:
+    unit = home / ".config/systemd/user/dgxm-worker.service"
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text(text, encoding="utf-8")
+    return unit
+
+
+def _manager(tmp_path: Path, show: str) -> tuple[Path, Path]:
+    """A stand-in systemctl whose ``show`` answers ``show`` and that records every call."""
+    tools = tmp_path / "bin"
+    calls = tmp_path / "calls"
+    _tool(tools, "systemctl", f'echo "$*" >> "{calls}"\ncase " $* " in *" show "*) printf "{show}";; esac\nexit 0\n')
+    _tool(tools, "pkill", "exit 1\n")
+    _tool(tools, "pgrep", "exit 1\n")
+    return tools, calls
+
+
+def _stop_here(monkeypatch, home: Path, tools: Path) -> None:
+    monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
+    monkeypatch.setattr(lifecycle, "locked_script", lambda _python, script, **_kwargs: script)
+    monkeypatch.setattr(actor_sweep, "sweep_script", lambda *_a, **_k: f"\necho '{SWEEP_OK}'\n")
+    monkeypatch.setattr(lifecycle, "run_on_host", lambda _c, _h, script, timeout=60: subprocess.run(
+        ["bash", "-s"], input=script, capture_output=True, text=True, timeout=timeout,
+        env={"HOME": str(home), "PATH": f"{tools}:/usr/bin:/bin"}))
+
+
+@pytest.mark.parametrize("head", ["# dgxm-managed-unit-v1\n", "# dgxm-setup-token=s-0123456789abcdef ordinal=1 "
+                                  "source=" + "0" * 64 + "\n", "# dgxm-update-token=" + GENERATION + "\n"])
+def test_a_stop_acts_on_a_unit_any_release_wrote(monkeypatch, tmp_path, head):
+    home = _private_home(tmp_path)
+    unit = _unit(home, head + "[Service]\nExecStart=/bin/true\n")
+    tools, calls = _manager(tmp_path, f"LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=\\n")
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet()
+
+    assert lifecycle.down(config) is True
+    assert "--user stop dgxm-worker.service" in calls.read_text()
+
+
+@pytest.mark.parametrize(("text", "show", "refusal"), [
+    ("[Service]\nExecStart=/usr/bin/another-program\n", "", "REFUSED_FOREIGN_UNIT"),
+    ("# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n",
+     "LoadState=loaded\\nFragmentPath=/elsewhere/dgxm-worker.service\\nDropInPaths=\\n",
+     "REFUSED_FOREIGN_FRAGMENT (systemd runs dgxm-worker.service from /elsewhere/dgxm-worker.service"),
+], ids=["unit-no-release-wrote", "manager-runs-another-file"])
+def test_a_stop_refuses_a_unit_it_cannot_show_is_its_own_before_any_change(
+    monkeypatch, tmp_path, capsys, text, show, refusal,
+):
+    home = _private_home(tmp_path)
+    _unit(home, text)
+    marker = home / ".local/state/dgx-monarch/worker-generation"
+    marker.write_text("prior-authority\n", encoding="ascii")
+    tools, calls = _manager(tmp_path, show)
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet()
+
+    assert lifecycle.down(config) is False
+    output = capsys.readouterr().out
+    assert f"worker: FAILED {refusal}" in output and "systemctl --user stop dgxm-worker.service" in output
+    assert "stop" not in (calls.read_text() if calls.exists() else "").split()
+    assert marker.read_text(encoding="ascii") == "prior-authority\n"
+
+
+@pytest.mark.parametrize(("unit_text", "dropin", "kind"), [
+    ("# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n", None, "PLAIN"),
+    ("[Service]\nExecStart=/usr/bin/another-program\n", None, "FAILED_SOURCE_LAYOUT"),
+    ("# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n", ".config/systemd/user/service.d", "FAILED_SOURCE_LAYOUT"),
+    ("# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n", ".local/share/systemd/user/dgxm-worker.service.d",
+     "FAILED_SOURCE_LAYOUT"),
+], ids=["marked", "unit-no-release-wrote", "shared-drop-in", "own-drop-in"])
+def test_a_plain_start_takes_only_a_unit_some_release_wrote_and_no_drop_in(tmp_path, unit_text, dropin, kind):
+    from dgx_monarch.cli.lifecycle_managed import managed_source_probe, probe_kind
+
+    home = _private_home(tmp_path)
+    (home / ".local/share/dgx-monarch/src").mkdir(parents=True)
+    _unit(home, unit_text)
+    if dropin is not None:
+        (home / dropin).mkdir(parents=True)
+        (home / dropin / "override.conf").write_text("[Service]\nExecStart=\nExecStart=/bin/false\n")
+    config, host = _fleet(sys.executable)
+    result = subprocess.run(["bash", "-s"], input=managed_source_probe(config, host), capture_output=True,
+                            text=True, env={"HOME": str(home), "PATH": "/usr/bin:/bin",
+                                            "XDG_RUNTIME_DIR": str(tmp_path / "no-runtime")})
+
+    assert probe_kind(result) == kind
+
+
+def test_a_start_refuses_a_drop_in_the_manager_lists_before_it_stops_anything(monkeypatch, tmp_path, capsys):
+    """A drop-in in a folder this account cannot write still shapes the Worker; the manager names it."""
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    tools, calls = _manager(
+        tmp_path, f"LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=/etc/systemd/user/service.d/x.conf\\n")
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet(sys.executable)
+
+    assert lifecycle.up(config, sync=False) is False
+    assert "REFUSED_FOREIGN_DROPIN" in capsys.readouterr().out
+    assert "stop" not in calls.read_text().split() and "start" not in calls.read_text().split()
+
+
+def _install_here(monkeypatch, home: Path, tools: Path) -> None:
+    from dgx_monarch.cli import lifecycle_units
+
+    _stop_here(monkeypatch, home, tools)
+    monkeypatch.setattr(lifecycle, "sync_package", lambda *_a: True)
+    assert lifecycle.install_systemd is lifecycle_units.install_systemd
+
+
+def test_install_refuses_a_unit_the_manager_runs_from_another_file_before_any_change(monkeypatch, tmp_path, capsys):
+    """A redirected config folder: the manager runs a different file than the one checked by path."""
+    home = _private_home(tmp_path)
+    tools, calls = _manager(tmp_path, "LoadState=loaded\\nFragmentPath=/elsewhere/dgxm-worker.service\\n")
+    _install_here(monkeypatch, home, tools)
+    config, _host = _fleet()
+
+    assert lifecycle.install_systemd(config) is False
+    assert "REFUSED_FOREIGN_FRAGMENT" in capsys.readouterr().out
+    assert not (home / ".config/systemd/user/dgxm-worker.service").exists()
+    assert calls.read_text().split().count("show") == 1
+
+
+def test_install_checks_the_manager_again_after_the_reload_and_starts_nothing(monkeypatch, tmp_path, capsys):
+    """A drop-in only the manager sees after the reload stops the install before any loop changes."""
+    home = _private_home(tmp_path)
+    tools = tmp_path / "bin"
+    calls = tmp_path / "calls"
+    reloaded = tmp_path / "reloaded"
+    _tool(tools, "systemctl", f'echo "$*" >> "{calls}"\n'
+          f'case " $* " in *" daemon-reload "*) : > "{reloaded}";; *" show "*)\n'
+          f'  [ -f "{reloaded}" ] && printf "DropInPaths=/etc/systemd/user/service.d/x.conf\\n";; esac\nexit 0\n')
+    _tool(tools, "pkill", "exit 1\n")
+    _tool(tools, "pgrep", "exit 1\n")
+    _install_here(monkeypatch, home, tools)
+    config, _host = _fleet()
+
+    assert lifecycle.install_systemd(config) is False
+    output = capsys.readouterr().out
+    assert "REFUSED_FOREIGN_DROPIN" in output and "/etc/systemd/user/service.d/x.conf" in output
+    assert "in place but was not enabled or started" in output
+    words = calls.read_text().split()
+    assert "enable" not in words and "restart" not in words
+
+
+@pytest.mark.parametrize("command", ["up", "down", "restart", "status", "install_systemd",
+                                     "units_are_removable", "reap"])
+def test_every_command_refuses_a_local_host_that_names_another_account(monkeypatch, capsys, command):
+    """One account per Worker host: a local entry naming another SSH user would act on or report the wrong Worker."""
+    host = HostConfig("localhost", "tcp://127.0.0.1:26600", ssh_user="someone-else")
+    config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
+    touched: list[object] = []
+    monkeypatch.setattr(lifecycle, "run_on_host", lambda *a, **k: touched.append(a) or pytest.fail("host work"))
+    monkeypatch.setattr(lifecycle, "sync_package", lambda *a: touched.append(a) or pytest.fail("sync"))
+    monkeypatch.setattr(actor_sweep.actor_reaper, "run_sweep", lambda **_k: pytest.fail("local sweep"))
+
+    if command == "reap":
+        assert actor_sweep.reap_command(config) is False
+    elif command == "status":
+        assert lifecycle.status(config) == []
+    elif command == "up":
+        assert lifecycle.up(config, sync=False) is False
+    elif command == "restart":
+        assert lifecycle.restart(config, sync=False) is False
+    else:
+        assert getattr(lifecycle, command)(config) is False
+    assert "names SSH user someone-else" in capsys.readouterr().out
+    assert touched == []
+
+
+def test_the_account_sentence_names_only_a_local_entry_with_another_user():
+    """Doctor shows the same sentence as a FAIL row; a remote entry or the caller's own name is fine."""
+    import pwd
+
+    from dgx_monarch.cli.lifecycle_host import local_other_account
+
+    me = pwd.getpwuid(os.geteuid()).pw_name
+    other = ClusterConfig(hosts=(HostConfig("localhost", "tcp://127.0.0.1:26600", ssh_user="someone-else"),))
+    mine = ClusterConfig(hosts=(HostConfig("localhost", "tcp://127.0.0.1:26600", ssh_user=me),))
+    assert "names SSH user someone-else" in (local_other_account(other) or "")
+    assert local_other_account(mine) is None
+    assert local_other_account(ClusterConfig(hosts=(HostConfig("localhost", "tcp://127.0.0.1:26600"),))) is None
+
+
+class _Listener:
+    """A child that holds a loopback LISTEN socket; the test terminates it."""
+
+    def __init__(self) -> None:
+        self.process = subprocess.Popen(
+            [sys.executable, "-c",
+             "import socket,sys;s=socket.socket();s.bind(('127.0.0.1',0));s.listen();"
+             "print(s.getsockname()[1],flush=True);sys.stdin.read()"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.port = int(self.process.stdout.readline())
+
+    def close(self) -> None:
+        self.process.stdin.close()
+        self.process.terminate()
+        self.process.wait(timeout=10)
+
+
+@pytest.fixture
+def listener():
+    held = _Listener()
+    try:
+        yield held
+    finally:
+        held.close()
+
+
+def _passive(tmp_path: Path, address: str, pid: int) -> dict:
+    tools = tmp_path / "bin"
+    _tool(tools, "pgrep", f"echo {pid}\n")
+    host = HostConfig("worker", address)
+    config = ClusterConfig(hosts=(host,))
+
+    def runner(_config, _host, script, timeout=30):
+        return subprocess.run(
+            ["bash", "-c", script], capture_output=True, text=True, timeout=timeout,
+            env={"HOME": str(tmp_path), "PATH": f"{tools}:/usr/bin:/bin"},
+        )
+
+    return passive_worker_health(config, host, runner=runner)
+
+
+def test_a_port_held_by_another_process_is_not_a_healthy_worker(tmp_path, listener):
+    """The loop the lookup names runs, the port listens, but the listener is not the loop's."""
+    loop = subprocess.Popen([sys.executable, "-c", "import sys;sys.stdin.read()"], stdin=subprocess.PIPE)
+    try:
+        health = _passive(tmp_path, f"tcp://127.0.0.1:{listener.port}", loop.pid)
+    finally:
+        loop.stdin.close()
+        loop.wait(timeout=10)
+
+    assert (health["running"], health["listening"], health["owner"]) == (True, True, False)
+    assert health["healthy"] is False
+    assert "not this Worker loop" in health["mode"]
+
+
+def test_a_loop_that_owns_its_listener_is_healthy(tmp_path, listener):
+    health = _passive(tmp_path, f"tcp://127.0.0.1:{listener.port}", listener.process.pid)
+
+    assert (health["running"], health["listening"], health["owner"]) == (True, True, True)
+    assert health["healthy"] is True
+
+
+def _library(monkeypatch, tmp_path: Path, source: str) -> dict:
+    monkeypatch.setenv("HOME", str(_private_home(tmp_path)))
+    api: dict = {}
+    exec(compile(source, "<dgxm-generation>", "exec"), api)  # noqa: S102
+    return api
+
+
+class _OneClosedDescriptor:
+    """``os`` for the helper, with one descriptor closed between the listing and its read."""
+
+    def __init__(self, closed: str) -> None:
+        self._closed = closed
+
+    def readlink(self, path):
+        if str(path).endswith("/" + self._closed):
+            raise FileNotFoundError(path)
+        return os.readlink(path)
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
+@pytest.mark.parametrize(("source", "owned"), [(_OPERATIONS_LIBRARY, True), (_GENERATION_LIBRARY, False)],
+                         ids=["operations", "frozen"])
+def test_a_descriptor_closed_during_the_read_leaves_the_listener_owned(monkeypatch, tmp_path, source, owned):
+    """The frozen unit helper keeps its old reading; the operations read the fixed one."""
+    api = _library(monkeypatch, tmp_path, source)
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    other = os.open(os.devnull, os.O_RDONLY)
+    try:
+        api["os"] = _OneClosedDescriptor(str(other))
+        table, endpoint = _proc_listener_target(f"tcp://127.0.0.1:{server.getsockname()[1]}")
+        assert api["owns_listener"](str(os.getpid()), table, endpoint) is owned
+    finally:
+        os.close(other)
+        server.close()
+
+
+def _function_source(program: str, name: str) -> str:
+    start = program.index(f"\ndef {name}(") + 1
+    end = program.index("\ndef ", start)
+    return program[start:end] + "\n"
+
+
+@pytest.mark.parametrize("reader", ["activation", "probe"])
+def test_setups_listener_readers_skip_a_descriptor_closed_during_the_read(reader):
+    """Guided setup's two listener readers keep a live listener owned through a closed descriptor."""
+    from dgx_monarch.cli import setup_services_activation_scripts as activation
+
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    other = os.open(os.devnull, os.O_RDONLY)
+    address = f"tcp://127.0.0.1:{server.getsockname()[1]}"
+    try:
+        if reader == "activation":
+            program = activation.build_activate_script(
+                "python3", "s-" + "c" * 16, 1, "d" * 64, "[Unit]\n", address, start_service=True)
+            source = _function_source(program, "endpoint_listener") + _function_source(program, "fd_sockets")
+            call = "endpoint_listener"
+        else:
+            program = activation._header("s-" + "c" * 16, 1, "d" * 64, lock=False)
+            source = _function_source(program, "listener")
+            call = "listener"
+        api: dict = {"address": address, "data": {"address": address}}
+        exec("import ipaddress,os,pathlib\n" + source, api)  # noqa: S102
+        api["os"] = _OneClosedDescriptor(str(other))
+        assert api[call](os.getpid()) is True
+    finally:
+        os.close(other)
+        server.close()
+
+
+class _Systemd:
+    """``subprocess`` for the helper: a unit whose stop leaves it in one state, and pkill."""
+
+    DEVNULL = subprocess.DEVNULL
+    TimeoutExpired = subprocess.TimeoutExpired
+
+    def __init__(self, after_stop: str) -> None:
+        self.state = "active"
+        self.after_stop = after_stop
+        self.calls: list[list[str]] = []
+
+    def run(self, argv, **_kwargs):
+        self.calls.append(list(argv))
+        stdout = ""
+        if argv[:3] == ["systemctl", "--user", "stop"]:
+            self.state = self.after_stop
+        elif argv[:3] == ["systemctl", "--user", "reset-failed"]:
+            self.state = "inactive"
+        elif argv[:3] == ["systemctl", "--user", "show"]:
+            sub = {"failed": "failed", "inactive": "dead"}.get(self.state, "running")
+            stdout = f"ActiveState={self.state}\nSubState={sub}\nMainPID=0\nJob=\n"
+        return subprocess.CompletedProcess(argv, 1 if argv[0] == "pkill" else 0, stdout, "")
+
+
+@pytest.mark.parametrize("after_stop", ["failed", "inactive"])
+def test_a_failed_start_is_settled_whether_its_stop_leaves_the_unit_failed_or_inactive(
+    monkeypatch, tmp_path, capsys, after_stop,
+):
+    """Both answers systemd can give after a stop settle the start; only failed needs clearing."""
+    api = _library(monkeypatch, tmp_path, _OPERATIONS_LIBRARY)
+    systemd = _Systemd(after_stop)
+    api["subprocess"] = systemd
+    api["time"] = type("Clock", (), {"sleep": staticmethod(lambda _s: None)})
+    pattern = "dgxm-test-no-such-loop-" + os.urandom(8).hex()
+
+    assert api["quiesce"]("systemd", pattern, "dgxm-worker.service", "-") is True
+    resets = [call for call in systemd.calls if call[:3] == ["systemctl", "--user", "reset-failed"]]
+    assert len(resets) == (1 if after_stop == "failed" else 0)
+    assert ("CLEARED_FAILED_UNIT" in capsys.readouterr().out) is (after_stop == "failed")
+    kill = next(call for call in systemd.calls if call[0] == "pkill")
+    assert kill[:3] == ["pkill", "-u", str(os.geteuid())]
+
+
+def test_the_frozen_helper_still_reads_a_failed_unit_as_unsettled(monkeypatch, tmp_path):
+    """What the fix changes: the unit's own helper never cleared a failed state."""
+    api = _library(monkeypatch, tmp_path, _GENERATION_LIBRARY)
+    api["subprocess"] = _Systemd("failed")
+    api["time"] = type("Clock", (), {"sleep": staticmethod(lambda _s: None)})
+
+    assert api["quiesce"]("systemd", "dgxm-test-no-such-loop", "dgxm-worker.service", "-") is False

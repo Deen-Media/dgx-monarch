@@ -15,6 +15,19 @@ from .lifecycle_generation import (
 )
 from .lifecycle_host import owned_listener_probe_shell
 from .lifecycle_managed import managed_start_guard
+from .lifecycle_systemd import manager_unit_check_shell, systemd_worker_unit, unit_ownership_probe
+from .loop_lookup import CLEARED_FAILED_UNIT, FOREIGN_ACCOUNT_LOOP, LOOKUP_UNKNOWN, loop_lookup_shell
+
+# Printed by a stop script just before its first change.
+STOP_BEGAN = "STOP_BEGAN"
+
+
+def clear_failed_unit_shell(unit_name: str) -> str:
+    """Clear a ``failed`` state a stop left, so no later check reads it as running."""
+    return f"""if [ "$(systemctl --user show {unit_name} --property=ActiveState --value 2>/dev/null)" = failed ] && \\
+      systemctl --user reset-failed {unit_name} 2>/dev/null; then
+    echo {CLEARED_FAILED_UNIT}
+  fi"""
 
 
 def build_start_script(
@@ -42,7 +55,20 @@ if [ -f "$UNIT" ] && ! grep -Fqx -- {directive} "$UNIT"; then
 fi
 '''
     guard = managed_start_guard(config, host, pythonpath, allow_stale=generation is not None)
-    script = guard + fenced_unit + start_generation_shell(
+    quoted = shlex.quote(pattern)
+    # Both lookups run before the first stop or signal, so an unknown or a
+    # second account's loop refuses while everything is still as it was.
+    lookups = loop_lookup_shell() + f"""
+if dgxm_foreign_loop {quoted} >/dev/null; then
+  echo {FOREIGN_ACCOUNT_LOOP}
+  exit 1
+elif [ $? -ne 1 ]; then
+  echo {LOOKUP_UNKNOWN}
+  exit 75
+fi
+dgxm_loop_pids {quoted} >/dev/null || [ $? -eq 1 ] || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
+"""
+    script = guard + lookups + fenced_unit + start_generation_shell(
         generation, pattern, host.address, unit_name
     ) + owned_listener_probe_shell(host, pattern) + f"""
 set -u
@@ -52,8 +78,9 @@ UNIT="{unit_path}"
 if [ -f "$UNIT" ]; then
   systemctl --user set-environment PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX={shlex.quote(SOURCE_ONLY_PYCACHE_PREFIX)}
   systemctl --user daemon-reload
+  {manager_unit_check_shell(refuse_dropins=True)}
   systemctl --user stop {unit_name} 2>/dev/null || true
-  pkill -f -- {shlex.quote(pattern)} 2>/dev/null || true
+  dgxm_loop_signal {quoted} || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
   sleep 0.5
   systemctl --user start {unit_name}
   sleep 1.5
@@ -78,7 +105,7 @@ else
   fi
   : >> "{log_path}"
   chmod 600 "{log_path}"
-  pkill -f -- {shlex.quote(pattern)} 2>/dev/null || true
+  dgxm_loop_signal {quoted} || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
   sleep 0.5
   export PYTHONPATH={pythonpath}
   if [ "$DGXM_SOURCE_KIND" = MANAGED ]; then export PYTHONPATH="$DGXM_START_SOURCE"; fi
@@ -116,7 +143,39 @@ def build_stop_script(
         else require_generation_shell(required_generation, pattern)
     )
     settled = "" if required_generation is None else settle_generation_shell()
-    script = guard + f"""
+    quoted = shlex.quote(pattern)
+    # Before any change, the unit stopped by name must be one dgx-monarch wrote
+    # (any release's marker or token), and the one the manager runs.
+    from . import lifecycle
+
+    legacy = systemd_worker_unit(config, host, marked=False, local=lifecycle._is_local(host) is True)
+    owned = f"""
+if [ -f "$HOME/.config/systemd/user/{unit_name}" ] || [ -L "$HOME/.config/systemd/user/{unit_name}" ]; then
+{unit_ownership_probe(legacy, allow_setup_token=True)}
+{manager_unit_check_shell(refuse_dropins=False)}
+fi
+"""
+    # A lookup that fails before any change refuses while all is as it was.
+    # STOP_BEGAN marks the first change, so a restart knows which hosts it
+    # must start again whatever their stop's end.
+    looked = f"""
+dgxm_loop_pids {quoted} >/dev/null || [ $? -eq 1 ] || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
+echo {STOP_BEGAN}
+"""
+    # Only exit 1 from the lookup means no loop is left; a failed lookup says
+    # nothing about the process, so the stop reports UNKNOWN, never done.
+    script = loop_lookup_shell() + owned + looked + guard + f"""
+dgxm_loop_gone() {{
+  dgxm_loop_signal {quoted} || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
+  sleep 0.5
+  if dgxm_loop_pids {quoted} >/dev/null; then
+    echo "$1"
+    exit 1
+  elif [ $? -ne 1 ]; then
+    echo {LOOKUP_UNKNOWN}
+    exit 75
+  fi
+}}
 UNIT="$HOME/.config/systemd/user/{unit_name}"
 if [ -f "$UNIT" ]; then
   if ! systemctl --user stop {unit_name}; then
@@ -127,21 +186,12 @@ if [ -f "$UNIT" ]; then
     echo FAILED_SYSTEMD_ACTIVE
     exit 1
   fi
-  pkill -f -- {shlex.quote(pattern)} 2>/dev/null || true
-  sleep 0.5
-  if pgrep -f -- {shlex.quote(pattern)} >/dev/null; then
-    echo FAILED_STRAY_ACTIVE
-    exit 1
-  fi
+  {clear_failed_unit_shell(unit_name)}
+  dgxm_loop_gone FAILED_STRAY_ACTIVE
   {settled}
   echo DONE_SYSTEMD
 else
-  pkill -f -- {shlex.quote(pattern)} 2>/dev/null || true
-  sleep 0.5
-  if pgrep -f -- {shlex.quote(pattern)} >/dev/null; then
-    echo FAILED_NOHUP_ACTIVE
-    exit 1
-  fi
+  dgxm_loop_gone FAILED_NOHUP_ACTIVE
   {settled}
   echo DONE_NOHUP
 fi

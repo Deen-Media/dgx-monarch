@@ -285,6 +285,10 @@ PROBE_ANSWERS = {
     'lock_wrapper': (1, '', 'Traceback (most recent call last):\n  File "<string>", line 22\nRuntimeError: unsafe lock parent\n',
                      'FAILED_LIFECYCLE_LOCK', 'lifecycle lock wrapper failed'),
     'other_exit': (2, '', '', 'FAILED_SOURCE_PROBE', 'exited without a verdict'),
+    # A clean exit whose output is not the probe's one word, such as a line a
+    # shell start-up file printed, is no verdict; it never reads as PLAIN.
+    'banner_before_word': (0, 'Welcome to the host\nMANAGED\n', '', 'FAILED_SOURCE_PROBE', 'exited without a verdict'),
+    'empty_clean_exit': (0, '', '', 'FAILED_SOURCE_PROBE', 'exited without a verdict'),
 }
 
 
@@ -389,8 +393,8 @@ def test_restart_refuses_any_definite_probe_failure_before_stopping(monkeypatch,
 def _record_lifecycle(monkeypatch, runner=probe_only) -> list[str]:
     events: list[str] = []
     monkeypatch.setattr(lifecycle, 'run_on_host', runner)
-    monkeypatch.setattr(lifecycle, 'down', lambda _config: events.append('down') or True)
-    monkeypatch.setattr(lifecycle, 'up', lambda _config, *, sync: events.append(f'up:{sync}') or True)
+    monkeypatch.setattr(lifecycle, 'down', lambda _config, **_kwargs: events.append('down') or True)
+    monkeypatch.setattr(lifecycle, 'up', lambda _config, *, sync, **_kwargs: events.append(f'up:{sync}') or True)
     monkeypatch.setattr(lifecycle.time, 'sleep', lambda _seconds: None)
     return events
 
@@ -418,15 +422,42 @@ def test_restart_refuses_a_foreign_unit_before_stopping_any_worker(installed, mo
 
 
 @pytest.mark.parametrize('answer', [OSError('no route'), subprocess.TimeoutExpired('ssh', 60), 255])
-def test_an_unanswered_source_probe_keeps_the_existing_restart_order(monkeypatch, answer):
+def test_an_unanswered_source_probe_refuses_the_restart_before_any_stop(monkeypatch, capsys, answer):
+    """A host that gives no answer cannot be stopped either: stopping the rest would leave them down."""
     def runner(_config, _host, _script, timeout=60):
         if isinstance(answer, BaseException):
             raise answer
         return subprocess.CompletedProcess([], answer, '', '')
 
     events = _record_lifecycle(monkeypatch, runner)
-    assert lifecycle.restart(BASE, sync=False) is True
-    assert events == ['down', 'up:False']
+    assert lifecycle.restart(BASE, sync=False) is False
+    assert events == []
+    out = capsys.readouterr().out
+    assert 'could not be stopped either' in out
+    assert out.rstrip().endswith('restart refused before stopping any Worker service')
+
+
+@pytest.mark.parametrize('stop', [None, False])
+def test_a_restart_whose_stop_did_not_finish_everywhere_starts_again_what_it_stopped(monkeypatch, capsys, stop):
+    """The reachable Worker is never left down: only the hosts whose loop stopped start again."""
+    second = HostConfig(name='worker-b', address='tcp://10.0.0.3:26600')
+    config = ClusterConfig(hosts=(HOST, second), python_bin=sys.executable, transport_security='trusted_fabric')
+    started: list[tuple[str, ...]] = []
+
+    def down(_config, *, stopped):
+        stopped.append(HOST)
+        return stop
+
+    monkeypatch.setattr(lifecycle_managed, 'restart_preflight', lambda *_a: True)
+    monkeypatch.setattr(lifecycle, 'restart_preflight', lambda *_a: True)
+    monkeypatch.setattr(lifecycle, 'down', down)
+    monkeypatch.setattr(lifecycle, 'up', lambda _config, *, sync, only=None: started.append(
+        tuple(sorted(only)) if only is not None else ('all',)) or True)
+    monkeypatch.setattr(lifecycle.time, 'sleep', lambda _seconds: None)
+
+    assert lifecycle.restart(config, sync=False) is stop
+    assert started == [(HOST.address,)]
+    assert 'starting again the Worker services it stopped or began to stop (worker)' in capsys.readouterr().out
 
 
 def test_up_refuses_a_stale_host_at_its_source_check(installed, monkeypatch, capsys):

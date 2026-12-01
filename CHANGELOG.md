@@ -2449,6 +2449,42 @@ sections after them list every change.
 
 ### Operations
 
+- Worker commands now find Worker loops of the calling account only, and a
+  process lookup that fails (pgrep or pkill exiting with a fault) reads as
+  UNKNOWN, never as a stopped loop: `dgxm down` no longer reports a host down
+  on a lookup that failed. `dgxm up` refuses a Worker loop of another account
+  on the same address before it stops anything, and says that one account per
+  Worker host is supported.
+- `dgxm status` and Doctor call a Worker healthy only when its own loop owns
+  the listening socket; a port held by another process reads `foreign` and
+  fails the row.
+- A host entry that is this machine but names another SSH user is refused by
+  up, down, restart, status, install-service, uninstall and reap, before any
+  host is touched.
+- `dgxm down` and `dgxm up` act only on a Worker unit some release wrote,
+  run by the user manager from that file; every start, install and guided
+  setup refuses a drop-in in the unit's own, the dash or the shared
+  `service.d` folder, or one the manager lists (TROUBLESHOOTING entry 90).
+- `dgxm install-service` checks the user manager again after its reload and
+  restarts the unit, so a unit running under an earlier address is replaced.
+- A Worker unit that a stop left `failed` is cleared and reported, in
+  `dgxm down`, a failed start's settlement, guided setup's compensation and
+  the verified update's stop, instead of being read as still running.
+- `dgxm restart` refuses before any stop when a host's check gets no answer,
+  and when a stop does not finish on every host it starts again every Worker
+  it stopped; the driver's restart after a failed attach takes the same path.
+- The actor sweep holds an actor whose parent cannot be read, signals nothing
+  on that host and says why; it signals through a pidfd, and it skips a host
+  only when its package has no reaper module, not when the reaper cannot load
+  its own parts.
+- The sweep, Doctor's orphan report, the verified update's actor count and
+  the idle check before a Sol-Attn install see a process whose leader exited
+  while its threads run.
+- A guided setup cleanup cut off part way is finished by the next cleanup.
+- Guided setup and the Sol-Attn install accept a 0775 folder writable only by
+  the account's own group; the Worker's lock folders stay strictly private.
+  Sol-Attn wheels are held to the driver pin's member and size bounds.
+
 - A normal ComfyUI exit (Ctrl+C, or the server closing by itself) now stops
   the Workers' actors through Monarch's own exit step, and the driver logs no
   error, whether or not a call is in flight: it logs one INFO line as the exit

@@ -164,7 +164,8 @@ def test_sync_uses_remote_user_managed_path(monkeypatch, tmp_path):
 
     def run_host(_config, _host, script, timeout=60):
         remote_scripts.append(script)
-        return subprocess.CompletedProcess([], 0, "", "")
+        # The source probe answers its one word; the mkdir that follows ignores it.
+        return subprocess.CompletedProcess([], 0, "PLAIN\n", "")
 
     def run_command(command, **_kwargs):
         commands.append(command)
@@ -432,7 +433,7 @@ def test_a_package_sync_nobody_watched_end_is_unknown_not_failed(
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
     monkeypatch.setattr(
         lifecycle, "run_on_host",
-        lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, "", ""))
+        lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, "PLAIN\n", ""))
     monkeypatch.setattr(
         lifecycle.subprocess, "run",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(failure))

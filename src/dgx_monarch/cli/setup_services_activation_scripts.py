@@ -144,10 +144,16 @@ def endpoint_listener(pid=0):
          if len(p:=row.split())>9 and p[3]=='0A' and p[1].split(':')[0] in addresses
          and p[1].split(':')[1]==wanted}}
   if not pid: return bool(found)
-  owned={{os.readlink(fd).removeprefix('socket:[').removesuffix(']') for fd in (pathlib.Path('/proc')/str(pid)/'fd').iterdir()
-         if os.readlink(fd).startswith('socket:[')}}
-  return bool(found & owned)
+  return bool(found & fd_sockets(pid))
  except (AttributeError,OSError,ValueError): return None
+def fd_sockets(pid):
+ # A descriptor closed between the listing and its read says nothing about the listener.
+ owned=set()
+ for fd in (pathlib.Path('/proc')/str(pid)/'fd').iterdir():
+  try: value=os.readlink(fd)
+  except FileNotFoundError: continue
+  if value.startswith('socket:['): owned.add(value.removeprefix('socket:[').removesuffix(']'))
+ return owned
 def runtime_clear():
  if {privileged_process_inspection!r}:
   _,actors,workers=_privileged_process_facts(DGXM_INSPECTOR_SHA)
@@ -212,6 +218,11 @@ if start: os.link(data['enable_tmp'],'dgxm-worker.service',src_dir_fd=txnfd,dst_
 for fd in (txnfd,basefd,unitfd,wantsfd): os.close(fd)
 row=run(['systemctl','--user','daemon-reload'])
 if row is None or row.returncode: raise SystemExit(35)
+# The manager now reads the new unit: one drop-in it lists, even in a folder
+# the ownership check could not scan, and nothing starts (compensation removes the unit).
+row=run(['systemctl','--user','show','dgxm-worker.service','--property=DropInPaths','--no-pager'])
+shown=dict(line.partition('=')[::2] for line in row.stdout.splitlines() if '=' in line) if row is not None else {{}}
+if row is None or row.returncode or shown.get('DropInPaths') is None or shown['DropInPaths'].strip(): raise SystemExit(42)
 if start:
  release_generation_fence(generationfd); generationfd=None
  row=run(['systemctl','--user','start','dgxm-worker.service'],30)
@@ -390,8 +401,12 @@ def listener(pid=0):
   found={{p[9] for path,addresses in matches for row in pathlib.Path(path).read_text().splitlines()[1:]
          if len(p:=row.split())>9 and p[3]=='0A' and p[1].split(':')[0] in addresses and p[1].split(':')[1]==wanted}}
   if not pid: return bool(found)
-  owned={{os.readlink(fd).removeprefix('socket:[').removesuffix(']') for fd in (pathlib.Path('/proc')/str(pid)/'fd').iterdir()
-         if os.readlink(fd).startswith('socket:[')}}
+  owned=set()
+  for fd in (pathlib.Path('/proc')/str(pid)/'fd').iterdir():
+   # A descriptor closed between the listing and its read says nothing about the listener.
+   try: value=os.readlink(fd)
+   except FileNotFoundError: continue
+   if value.startswith('socket:['): owned.add(value.removeprefix('socket:[').removesuffix(']'))
   return bool(found & owned)
  except (AttributeError,OSError,ValueError): return None
 def birth(pid):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import shlex
@@ -13,6 +14,7 @@ from ..log import get_logger
 from .lifecycle_host import LifecycleResult
 from .lifecycle_lock import locked_script
 from .lifecycle_systemd import MANAGED_SRC_REL, systemd_worker_unit
+from .loop_lookup import FOREIGN_ACCOUNT_DETAIL, FOREIGN_ACCOUNT_LOOP
 
 log = get_logger(__name__)
 _SENTINEL = "u-000000000000-0000000000000000"
@@ -173,24 +175,31 @@ def external_setup(text,target,raw):
    raise ValueError('checkout identity changed')
  value=('PYTHONPATH='+raw).replace('%','%%').replace('\\','\\\\').replace('"','\\"')
  return setup_unit(text,'Environment="'+value+'"')
+def overrides():
+ # The unit's own, the dash and the shared drop-in folders all shape the command systemd runs.
+ for root in (home/'.config/systemd/user',home/'.local/share/systemd/user',pathlib.Path(os.environ.get('XDG_RUNTIME_DIR','/nonexistent'))/'systemd/user'):
+  for name in ('dgxm-worker.service.d','dgxm-.service.d','service.d'):
+   directory=root/name
+   if directory.is_symlink() or (directory.exists() and any(directory.iterdir())):
+    raise ValueError('unit override')
 def classify():
  text=''
  if unit.exists() or unit.is_symlink():
   if unit.is_symlink(): raise ValueError('unit symlink')
   text=unit.read_text()
+ overrides()
  if not src.is_symlink():
   if text.startswith('# dgxm-update-token='): raise ValueError('update link absent')
   if src.exists() and not src.is_dir(): raise ValueError('source not directory')
+  # A plain start stops and starts the unit by name: it must be one some release wrote.
+  if (text and not text.startswith(('# dgxm-managed-unit-v1\n','# dgxm-setup-token=s-'))
+      and hashlib.sha256(text.encode()).hexdigest() not in LEGACY_DIGESTS):
+   raise ValueError('foreign unit')
   return 'PLAIN'
  parents(src); parents(unit); safe(unit,stat.S_ISREG)
  if src.lstat().st_uid!=os.geteuid(): raise ValueError('link owner')
  raw=os.readlink(src); target=pathlib.Path(raw)
  if not target.is_absolute(): target=base/target
- for root in (home/'.config/systemd/user',home/'.local/share/systemd/user',pathlib.Path(os.environ.get('XDG_RUNTIME_DIR','/nonexistent'))/'systemd/user'):
-  for name in ('dgxm-worker.service.d','dgxm-.service.d'):
-   directory=root/name
-   if directory.is_symlink() or (directory.exists() and any(directory.iterdir())):
-    raise ValueError('unit override')
  try: relative=target.relative_to(base)
  except ValueError:
   return external_setup(text,target,raw)
@@ -226,6 +235,10 @@ except (OSError,ValueError,IndexError,KeyError,RecursionError): print('FAILED_SO
         "CANONICAL": canonical, "SENTINEL": _SENTINEL, "POLICY_SUFFIX": POLICY_SUFFIX,
         "SHAPE": _shape(policy_dict(MonarchPolicy())), "STALE_EXIT": POLICY_STALE_EXIT,
         "LEGACY_IS_CURRENT": legacy_policy_is_current(config, host),
+        # Digests, not texts: the probe travels as one argument, which the kernel bounds.
+        "LEGACY_DIGESTS": tuple(
+            hashlib.sha256((systemd_worker_unit(config, host, marked=False, local=local) + tail).encode()).hexdigest()
+            for local in (True, False) for tail in ("", "\n")),
     }
     code = "".join(f"{name}={value!r}\n" for name, value in constants.items()) + code
     python = shlex.quote(config.python_bin)
@@ -258,11 +271,16 @@ esac
 
 
 def probe_kind(result: subprocess.CompletedProcess[str]) -> str | None:
-    """MANAGED, PLAIN, POLICY_STALE or a FAILED_* verdict; None when unanswered."""
+    """MANAGED, PLAIN, POLICY_STALE or a FAILED_* verdict; None when unanswered.
+
+    The probe prints one word. Anything else on a clean exit, such as a line a
+    shell start-up file printed, is no verdict, never PLAIN: a plain sync to a
+    release slot would fail at rsync with an error that names nothing.
+    """
     if result.returncode == 255:
         return None
-    if result.returncode == 0:
-        return "MANAGED" if result.stdout.strip() == "MANAGED" else "PLAIN"
+    if result.returncode == 0 and result.stdout.strip() in ("MANAGED", "PLAIN"):
+        return result.stdout.strip()
     if result.returncode == POLICY_STALE_EXIT and result.stdout.strip() == POLICY_STALE:
         return POLICY_STALE
     return probe_failure(result)
@@ -340,17 +358,24 @@ def restart_preflight(config: ClusterConfig, runner: Runner) -> bool:
     """Probe every host's source before a restart stops any Worker service.
 
     ``up`` would refuse a stale or foreign source only after the stop and leave
-    that Worker down, so refuse here instead. An unanswered probe keeps the old
-    order, and ``down`` then reports that host itself.
+    that Worker down, so refuse here instead. A host whose probe got no answer
+    cannot be stopped either, so stopping the others would leave them down
+    while that one stays unknown: an unanswered probe refuses too, as the
+    check before an attach refuses a host it could not observe.
     """
     refusals = []
     for host in config.hosts:
         try:
             result = runner(config, host, locked_script(config.python_bin, managed_source_probe(config, host)))
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            refusals.append(f"{host.name}: the managed source probe got no answer ({type(exc).__name__}), "
+                            "so that host could not be stopped either; fix the host or SSH fault, then rerun")
             continue
         kind = probe_kind(result)
-        if kind is not None and kind not in ("MANAGED", "PLAIN"):
+        if kind is None:
+            refusals.append(f"{probe_refusal(host.name, None)}, so that host could not be stopped either; "
+                            "fix the host or SSH fault, then rerun")
+        elif kind not in ("MANAGED", "PLAIN"):
             refusals.append(probe_refusal(host.name, kind, result))
     for line in refusals:
         print(f"  {line}")
@@ -363,6 +388,8 @@ def start_failure_detail(host_name: str, result: subprocess.CompletedProcess[str
     """The lines ``up`` prints under a host whose start reported failure."""
     if POLICY_STALE in result.stdout.splitlines():
         return f"    {probe_refusal(host_name, POLICY_STALE)}"
+    if FOREIGN_ACCOUNT_LOOP in result.stdout.splitlines():
+        return f"    {host_name}: {FOREIGN_ACCOUNT_LOOP}: {FOREIGN_ACCOUNT_DETAIL}"
     return f"    stdout: {result.stdout.strip()}\n    stderr: {result.stderr.strip()}"
 
 

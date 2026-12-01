@@ -141,10 +141,23 @@ if shown and shown.returncode==0:
  elif active in ('active','activating','deactivating','reloading','failed'): inactive=False
 unit_absent=False if os.path.lexists(unit) else (None if loaded is None else not loaded)
 base=pathlib.Path.home()/'.local/share/dgx-monarch'
+def overrides_absent():
+ # A leftover drop-in would shape the new Worker's command: the unit's own,
+ # the dash and the shared service.d folders, and whatever the manager lists.
+ home=pathlib.Path.home()
+ for root in (home/'.config/systemd/user',home/'.local/share/systemd/user',pathlib.Path(os.environ.get('XDG_RUNTIME_DIR','/nonexistent'))/'systemd/user'):
+  for name in ('dgxm-worker.service.d','dgxm-.service.d','service.d'):
+   folder=root/name
+   try:
+    if folder.is_symlink() or (folder.is_dir() and any(folder.iterdir())): return False
+   except OSError: return None
+ shown=run(['systemctl','--user','show','dgxm-worker.service','--property=DropInPaths','--no-pager'])
+ if shown is None or shown.returncode: return None
+ return not any(line.startswith('DropInPaths=') and line.strip()!='DropInPaths=' for line in shown.stdout.splitlines())
 payload={{'ordinal':{ordinal},'unit_absent':unit_absent,'systemd_inactive':inactive,
  'worker_absent':worker_absent,'listener_absent':listener_absent(address),'actors_absent':actors_absent,
  'source_absent':not os.path.lexists(base/'src'),'systemd_available':systemd_available,
- 'enablement_absent':enablement_absent}}
+ 'enablement_absent':enablement_absent,'overrides_absent':overrides_absent()}}
 print('{STATE_MARKER}'+json.dumps(payload,sort_keys=True,separators=(',',':')))
 PY
 """

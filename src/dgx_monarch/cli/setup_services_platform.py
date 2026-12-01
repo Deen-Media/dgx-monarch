@@ -61,7 +61,7 @@ def _completed(
 
 
 def _unknown_ownership(ordinal: int) -> HostOwnership:
-    return HostOwnership(ordinal, None, None, None, None, None, None, None, None)
+    return HostOwnership(ordinal, None, None, None, None, None, None, None, None, None)
 
 
 def _word(result: subprocess.CompletedProcess[str] | None, allowed: frozenset[str]) -> str | None:
@@ -178,6 +178,7 @@ class SystemSetupServiceOps:
             "source_absent",
             "systemd_available",
             "enablement_absent",
+            "overrides_absent",
         )
         if (
             not isinstance(payload, dict)

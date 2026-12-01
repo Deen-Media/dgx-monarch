@@ -6,6 +6,7 @@ import re
 import shlex
 
 from .lifecycle_lock import lifecycle_lock_source
+from .loop_lookup import LOOKUP_UNKNOWN, loop_lookup_shell
 from .systemd_unit import quote as systemd_quote
 from .worker_health import _proc_listener_target
 
@@ -166,9 +167,67 @@ if operation=='active':
 raise SystemExit(64)
 '''
 _GENERATION_HELPER = _GENERATION_LIBRARY + _GENERATION_DISPATCH
+# The unit's ExecStartPre= line embeds this runner, and every check of an
+# installed unit compares its bytes with what this release renders, so the
+# helper above is frozen: fixes go below, into the operations runner only.
 _GENERATION_RUNNER = (
     "import base64;exec(compile(base64.b64decode("
     + repr(base64.b64encode(_GENERATION_HELPER.encode("utf-8")).decode("ascii"))
+    + "),'<dgxm-generation>','exec'))"
+)
+# Redefinitions the operations run after the frozen library. A Worker that
+# opens and closes a file during the listener read still owns its listener;
+# the kill matches this account only, as ``matching`` does; and a unit its
+# stop left ``failed`` is cleared and then checked again, never read as a
+# Worker that is still running.
+_GENERATION_FIXES = '''\
+def owns_listener(pid,proc_table,endpoint):
+ try:
+  rows=pathlib.Path(proc_table).read_text(encoding='ascii').splitlines()[1:]
+  inodes={parts[9] for row in rows if len(parts:=row.split())>9 and parts[1]==endpoint and parts[3]=='0A'}
+  if not inodes: return False
+  owned=set()
+  for item in (pathlib.Path('/proc')/pid/'fd').iterdir():
+   try: value=os.readlink(item)
+   except FileNotFoundError: continue
+   if value.startswith('socket:['): owned.add(value.removeprefix('socket:[').removesuffix(']'))
+  return bool(inodes&owned)
+ except (OSError,UnicodeError): return False
+def unit_fields(unit):
+ try:
+  row=subprocess.run(['systemctl','--user','show',unit,'--property=ActiveState','--property=SubState','--property=MainPID','--property=Job','--no-pager'],capture_output=True,text=True,timeout=5)
+ except (OSError,subprocess.TimeoutExpired): return None
+ if row.returncode: return None
+ return {key:value for line in row.stdout.splitlines() for key,sep,value in (line.partition('='),) if sep}
+def inactive_unit(unit):
+ fields=unit_fields(unit)
+ if fields is not None and fields.get('ActiveState')=='failed' and fields.get('MainPID')=='0' and fields.get('Job') in ('','0'):
+  try: cleared=subprocess.run(['systemctl','--user','reset-failed',unit],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
+  except (OSError,subprocess.TimeoutExpired): return False
+  if cleared.returncode: return False
+  print('CLEARED_FAILED_UNIT',flush=True); fields=unit_fields(unit)
+ return (fields is not None and fields.get('ActiveState')=='inactive' and fields.get('SubState')=='dead'
+         and fields.get('MainPID')=='0' and fields.get('Job') in ('','0'))
+def quiesce(mode,pattern,unit,expected):
+ try:
+  if mode=='systemd':
+   stopped=subprocess.run(['systemctl','--user','stop',unit],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
+   if stopped.returncode: return False
+  killed=subprocess.run(['pkill','-u',str(os.geteuid()),'-f','--',pattern],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
+  if killed.returncode not in (0,1): return False
+ except (OSError,subprocess.TimeoutExpired): return False
+ time.sleep(.5); pids=matching(pattern)
+ if pids!=[]: return False
+ if mode=='systemd' and not inactive_unit(unit): return False
+ if expected!='-' and not write_marker(expected,'0','0'): return False
+ if expected=='-' and not remove_marker(): return False
+ time.sleep(.1)
+ return matching(pattern)==[] and (mode!='systemd' or inactive_unit(unit))
+'''
+_OPERATIONS_LIBRARY = _GENERATION_LIBRARY + _GENERATION_FIXES
+_OPERATIONS_RUNNER = (
+    "import base64;exec(compile(base64.b64decode("
+    + repr(base64.b64encode((_OPERATIONS_LIBRARY + _GENERATION_DISPATCH).encode("utf-8")).decode("ascii"))
     + "),'<dgxm-generation>','exec'))"
 )
 _DURABLE_DIR_RUNNER = (
@@ -179,7 +238,7 @@ _DURABLE_DIR_RUNNER = (
 
 
 def _helper_command(*args: str) -> str:
-    values = (SYSTEM_PYTHON, "-I", "-S", "-B", "-c", _GENERATION_RUNNER, *args)
+    values = (SYSTEM_PYTHON, "-I", "-S", "-B", "-c", _OPERATIONS_RUNNER, *args)
     return " ".join(shlex.quote(value) for value in values)
 
 
@@ -196,7 +255,7 @@ def generation_quarantine_argv(
         raise ValueError("worker start mode is invalid")
     token = "-" if generation is None else validate_generation(generation)
     return (
-        SYSTEM_PYTHON, "-I", "-S", "-B", "-c", _GENERATION_RUNNER,
+        SYSTEM_PYTHON, "-I", "-S", "-B", "-c", _OPERATIONS_RUNNER,
         "quarantine", token, pattern, mode, unit_name,
     )
 
@@ -259,14 +318,19 @@ def require_generation_shell(generation: str, pattern: str) -> str:
     """Refuse changes unless the recorded Worker generation matches under its lock."""
     rendered = shlex.quote(validate_generation(generation))
     quoted_pattern = shlex.quote(pattern)
-    return f'''\
+    return loop_lookup_shell() + f'''\
 DGXM_GENERATION_FILE="$HOME/{GENERATION_MARKER_REL}"
 DGXM_EXPECTED_GENERATION={rendered}
 DGXM_GENERATION_MATCHED=false
 if [ -f "$DGXM_GENERATION_FILE" ] && [ ! -L "$DGXM_GENERATION_FILE" ]; then
   mapfile -t DGXM_GENERATION_LINES < "$DGXM_GENERATION_FILE"
   DGXM_BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)
-  DGXM_LOOP_PIDS=$(pgrep -f -- {quoted_pattern} 2>/dev/null || true)
+  DGXM_PIDS_STATUS=0
+  DGXM_LOOP_PIDS=$(dgxm_loop_pids {quoted_pattern} 2>/dev/null) || DGXM_PIDS_STATUS=$?
+  if [ "$DGXM_PIDS_STATUS" -gt 1 ]; then
+    echo {LOOKUP_UNKNOWN}
+    exit 75
+  fi
   set -- $DGXM_LOOP_PIDS
   if [ "${{#DGXM_GENERATION_LINES[@]}}" -eq 4 ] && \
       [ "${{DGXM_GENERATION_LINES[0]}}" = {GENERATION_FORMAT!r} ] && \
