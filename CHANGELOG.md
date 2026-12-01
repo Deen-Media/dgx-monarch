@@ -1424,6 +1424,19 @@ sections after them list every change.
   install on it runs every INT8 linear on CUTLASS with a WARNING until the
   kernel is checked on it ([CONCEPTS](docs/CONCEPTS.md#model-words),
   [Models](docs/MODELS.md#int8-gemm-kernel)).
+- ComfyUI 0.47.0, tagged on 2026-11-30, lists `w3a8_int8` and `w5a8_int8`,
+  so no format the pack wraps is ahead of a ComfyUI release any more. The
+  comfy canary now holds the pack's list of weight-only formats equal to
+  ComfyUI's on master and on the newest release alike, and runs each
+  format's own row on both. On a ComfyUI that reports a version older than
+  0.47.0, such as 0.45 or 0.46, the seam script lets the two formats be
+  absent; a ComfyUI at 0.47.0 or later that lacks one fails, and so does one
+  whose version cannot be read. ComfyUI 0.47.0 also pins comfy-kitchen 0.2.42,
+  as master does: an install that follows its requirements runs every INT8
+  linear on CUTLASS with a WARNING until the INT8 GEMM kernel is checked on
+  that release, and until then the canary's comfy-kitchen check is red
+  against the release as well as master (2026-12-01,
+  [Models](docs/MODELS.md#int8-gemm-kernel)).
 - A Worker now reads the right kind off a loaded file of four formats it took
   for another. A file of ComfyUI's 3, 5 or 6 bit grouped formats
   (`w3a8_int8`, `w5a8_int8`, `w6a8_int8`) reads `w4a8` once loaded, as its
@@ -2995,6 +3008,12 @@ sections after them list every change.
   error, not the broken barrier its peer was left with. The dual-model cfg
   test now hands its gather a non-contiguous view, so it fails if the
   production conversion goes.
+- Fix: one red check in the comfy canary no longer hides the checks after
+  it. Every check after Install now runs once Install has passed, and the
+  job still ends red when any of them failed; the seam script runs every
+  seam and ends naming each broken one. Until now the first failure stopped
+  the run, so a broken seam on the release entry left about fifty checks
+  unrun against ComfyUI 0.47.0 (2026-12-01).
 - Fix: the sweep runner reads a driver answer that urllib cannot parse, such
   as a body cut short or a malformed status line, as a transport error at
   every call, so it ends the session with its summary instead of a traceback
