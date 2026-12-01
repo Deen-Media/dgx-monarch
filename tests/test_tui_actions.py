@@ -181,11 +181,49 @@ def test_two_presses_during_a_held_save_never_share_one_file(tmp_path, monkeypat
     finally:
         release.set()
     saved = [match.group(1) for note in notices if (match := re.match(r"saved \d+ ticks to (\S+)$", note))]
-    assert len(notices) == 2 and saved
+    assert notices[0] == "a save is still running; this press saved nothing"
+    assert len(notices) == 2 and len(saved) == 1
     assert len(saved) == len(set(saved))
     files = sorted(name.name for name in tmp_path.iterdir() if name.name.startswith("dgxm-top-"))
     assert files == sorted(saved)
     assert all(len(RingStore.load(str(tmp_path / name)).ticks) == 1 for name in files)
+
+
+@pytest.mark.parametrize("first", ["finished", "failed"])
+def test_a_press_after_a_save_has_ended_saves_again(tmp_path, monkeypatch, first):
+    # The one-save guard must clear when a save ends, however it ends.
+    path = _recording(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    app_module = importlib.reload(importlib.import_module("dgx_monarch.tui.app"))
+    calls = []
+
+    def save(stem, ticks):
+        calls.append(stem)
+        if first == "failed" and len(calls) == 1:
+            raise PermissionError(13, "Permission denied")
+        return data.save_new_recording(stem, ticks)
+
+    monkeypatch.setattr(app_module, "save_new_recording", save)
+    notices: list[str] = []
+
+    async def run():
+        app = app_module.DgxmTopApp(replay=path)
+        app.notify = lambda message, **_kw: notices.append(str(message))
+        async with app.run_test(size=(100, 42)) as pilot:
+            await pilot.pause()
+            for presses in (1, 2):
+                await pilot.press("s")
+                for _ in range(100):
+                    await pilot.pause(0.05)
+                    if len(notices) >= presses:
+                        break
+
+    asyncio.run(run())
+    assert len(calls) == 2 and len(notices) == 2
+    assert notices[0].startswith("recording not saved: " if first == "failed" else "saved 1 ticks to ")
+    assert notices[1].startswith("saved 1 ticks to ")
+    assert "still running" not in " ".join(notices)
 
 
 def test_a_new_recording_never_takes_an_existing_name(tmp_path, monkeypatch):

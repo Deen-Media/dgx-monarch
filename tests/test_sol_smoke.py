@@ -244,13 +244,16 @@ def test_a_link_moved_right_after_the_check_answers_is_refused(tmp_path, monkeyp
 def test_a_link_moved_after_the_shell_bound_it_is_refused_by_the_python(tmp_path, monkeypatch):
     import sys
 
-    # The interpreter re-points the link just before the smoke's own Python starts.
+    # The interpreter re-points the link just before the smoke's own Python
+    # starts, and on no other call (the lock wrapper, the stub check), so only
+    # the Python's own recheck can catch it: the shell's checks all passed.
     wrapper = tmp_path / "python-moving-the-link"
     wrapper.write_text(
         "#!/bin/sh\n"
-        'if [ "$2" = "-c" ] && [ "$1" = "-I" ] && [ "$#" -eq 5 ]; then\n'
-        '  ln -sfn "$HOME/.local/share/dgx-monarch/releases/r2/site" "$HOME/.local/share/dgx-monarch/src"\n'
-        "fi\n"
+        'case "$3" in\n'
+        '  *DGXM_SOL_SMOKE=*) ln -sfn "$HOME/.local/share/dgx-monarch/releases/r2/site" '
+        '"$HOME/.local/share/dgx-monarch/src";;\n'
+        "esac\n"
         f'exec {shlex.quote(sys.executable)} "$@"\n')
     wrapper.chmod(0o755)
     _home, completed = _run_managed(tmp_path, monkeypatch, _stub_check("MANAGED", 0),

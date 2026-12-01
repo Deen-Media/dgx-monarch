@@ -452,6 +452,38 @@ def test_a_gap_is_charged_to_each_stage_only_for_its_own_part_of_the_gap():
     assert story.story().unobserved_s == pytest.approx(58.0)
 
 
+def _missed_from_3_to_60(story):
+    for t in range(3, 61):
+        story.observe({"t": float(t), "driver_up": False, "events": [], "render": {"active": False}})
+
+
+def test_a_render_that_started_inside_the_gap_splits_the_charge_with_the_stage_before_it():
+    # The first good poll shows a render that started at t=40, inside the gap:
+    # the load before it owns the gap up to 40 and the render the rest.
+    story = RunStory()
+    story.observe({"t": 1.0, "events": [{"kind": "notice", "phase": "deferred",
+                                         "note": "load_model on first render", "t": 1.0}]})
+    _missed_from_3_to_60(story)
+    story.observe({"t": 61.0, "events": [], "render": {"active": True, "started": 40.0}})
+    load, render = story.story().legs
+    assert (load.kind, render.kind) == ("load", "render")
+    assert load.seconds == pytest.approx(39.0) and load.unobserved_s == pytest.approx(37.0)
+    assert render.seconds is None and render.unobserved_s == pytest.approx(21.0)
+
+
+def test_a_render_the_driver_timed_inside_the_gap_is_charged_nothing():
+    # It began before the gap and ended inside it; the driver's own wall time
+    # measured it, so no poll's absence touches its time.
+    story = RunStory()
+    story.observe({"t": 2.0, "events": [], "render": {"active": True, "started": 2.0}})
+    _missed_from_3_to_60(story)
+    story.observe({"t": 61.0, "events": [], "render": {
+        "active": False, "last": {"ended_at": 30.0, "wall_s": 28.0}}})
+    (render,) = story.story().legs
+    assert render.seconds == pytest.approx(28.0) and render.measured is True
+    assert render.unobserved_s == 0.0 and story.story().unobserved_s == 0.0
+
+
 def test_a_render_the_driver_timed_keeps_its_exact_time_after_a_gap():
     story = RunStory()
     run = _Run(story)
