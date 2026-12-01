@@ -1510,8 +1510,11 @@ and its history. Queue deletion, the fallback on a driver without that route,
 never says whether it removed anything: the prompt may have started, or a
 restart may have dropped it. Its job reads unknown, with a note saying so, until
 the driver shows the prompt gone from both its queue and its history, and then
-reads lost, never cancelled. A lost job made no output and can be retried as a
-new job. A job an earlier release settled as cancelled this way keeps that
+reads lost, never cancelled. Studio cannot tell whether a lost prompt ran
+first, since the driver's history is bounded and can drop a finished prompt
+before Studio looks; a lost job can be retried as a new job. A job with no queue
+deletion behind it that the driver shows gone stays unknown, for the same
+reason. A job an earlier release settled as cancelled this way keeps that
 state. Running-job cancellation uses the driver's atomic
 prompt-specific cancellation route when available. On a driver without that
 route, a queued job falls back to queue deletion under the same cancellation

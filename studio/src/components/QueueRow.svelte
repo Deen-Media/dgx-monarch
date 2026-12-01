@@ -82,9 +82,8 @@
         Studio asked this ComfyUI to delete the queued prompt. It has no route that confirms a
         cancel, so the job reads unknown until the driver shows the prompt gone, and then lost.
       </p>{:else if job.state === 'lost'}<p class="muted">
-        The driver holds this prompt in neither its queue nor its history, and it made no output.{job.external
-          ? ''
-          : ' Retry runs it again as a new job.'}
+        The driver holds this prompt in neither its queue nor its history, so Studio cannot tell
+        whether it ran before it went.{job.external ? '' : ' Retry runs it again as a new job.'}
       </p>{/if}
     {#if failure}<FailureDetails
         {failure}

@@ -131,9 +131,12 @@ test('a queue deletion reads unknown until the driver shows the prompt gone, the
   assert.match(visibleText(lost), /lost/);
   assert.match(
     visibleText(lost),
-    /The driver holds this prompt in neither its queue nor its history, and it made no output\. Retry runs it again as a new job\./,
+    /The driver holds this prompt in neither its queue nor its history, so Studio cannot tell whether it ran before it went\. Retry runs it again as a new job\./,
   );
   assert.doesNotMatch(retryButton(lost), /disabled/);
+  // A prompt that ran to its end can leave a bounded history before Studio looks, so the row
+  // never says the lost job made nothing.
+  assert.doesNotMatch(visibleText(lost), /no output/);
   const imported = await row({ job: job('lost', { external: true }), open: true });
   assert.match(retryButton(imported), /disabled/);
   assert.doesNotMatch(visibleText(imported), /Retry runs it again/);
