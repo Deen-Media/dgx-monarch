@@ -249,14 +249,19 @@ def test_a_stop_refuses_a_unit_it_cannot_show_is_its_own_before_any_change(
     ("# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n", ".config/systemd/user/service.d", "FAILED_SOURCE_LAYOUT"),
     ("# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n", ".local/share/systemd/user/dgxm-worker.service.d",
      "FAILED_SOURCE_LAYOUT"),
-], ids=["marked", "unit-no-release-wrote", "shared-drop-in", "own-drop-in"])
+    # An empty drop-in folder, as the head of the pair has, holds no override.
+    ("# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n", "empty:.config/systemd/user/dgxm-worker.service.d",
+     "PLAIN"),
+], ids=["marked", "unit-no-release-wrote", "shared-drop-in", "own-drop-in", "empty-own-folder"])
 def test_a_plain_start_takes_only_a_unit_some_release_wrote_and_no_drop_in(tmp_path, unit_text, dropin, kind):
     from dgx_monarch.cli.lifecycle_managed import managed_source_probe, probe_kind
 
     home = _private_home(tmp_path)
     (home / ".local/share/dgx-monarch/src").mkdir(parents=True)
     _unit(home, unit_text)
-    if dropin is not None:
+    if dropin is not None and dropin.startswith("empty:"):
+        (home / dropin.removeprefix("empty:")).mkdir(parents=True)
+    elif dropin is not None:
         (home / dropin).mkdir(parents=True)
         (home / dropin / "override.conf").write_text("[Service]\nExecStart=\nExecStart=/bin/false\n")
     config, host = _fleet(sys.executable)

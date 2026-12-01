@@ -268,7 +268,12 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   or is interrupted after its send latches the mesh DIRTY until a recycle
   (`mesh_rpc.call_all_bound`). `dgxm up` restarts wedged Worker services
   idempotently, and the driver restarts dead services before attaching
-  (`auto_heal`).
+  (`auto_heal`). After the last attach attempt fails, the driver restarts
+  every Worker service without asking for proof that a loop is dead, on
+  purpose: loops that look alive while every attach times out (TROUBLESHOOTING
+  entry 2) end only through that restart. Like every restart, it refuses a
+  host it cannot reach before stopping any Worker, and it starts again every
+  Worker whose stop began.
 - torchmonarch's in-process reaping (keepalive orphan timeout, parent death
   signal) stays the fast path. Under it, the driver renews a client lease
   against every live fleet, so an actor whose client is gone exits itself

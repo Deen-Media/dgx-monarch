@@ -685,13 +685,17 @@ def test_ownership_rc4_requires_literal_not_found(
     (".config/systemd/user/service.d", "", False),
     (".local/share/systemd/user/dgxm-.service.d", "", False),
     (None, "/etc/systemd/user/dgxm-worker.service.d/old.conf", False),
-], ids=["none", "own-folder", "shared-folder", "dash-folder", "manager-lists-one"])
+    # An empty drop-in folder, as the head of the pair has, holds no override.
+    ("empty:.config/systemd/user/dgxm-worker.service.d", "", True),
+], ids=["none", "own-folder", "shared-folder", "dash-folder", "manager-lists-one", "empty-own-folder"])
 def test_ownership_sees_a_leftover_drop_in_before_setup_changes_anything(
     tmp_path: Path, folder: str | None, listed: str, expected: bool,
 ) -> None:
     env, _digest, address, _site = _prepare(tmp_path, local=True)
     env.update(DGXM_TEST_DROPIN_PATHS=listed, XDG_RUNTIME_DIR=str(tmp_path / "no-runtime"))
-    if folder is not None:
+    if folder is not None and folder.startswith("empty:"):
+        (Path(env["HOME"]) / folder.removeprefix("empty:")).mkdir(parents=True)
+    elif folder is not None:
         (Path(env["HOME"]) / folder).mkdir(parents=True)
         (Path(env["HOME"]) / folder / "old.conf").write_text("[Service]\nEnvironment=PYTHONPATH=/old\n")
     result = _run(scripts.build_ownership_script(sys.executable, address, 1, local_source=True), env)

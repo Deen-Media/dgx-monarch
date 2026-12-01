@@ -903,9 +903,13 @@ later settlement only reads state back and never issues a second stop; exact
 inactive readback (`inactive`/`dead`, `MainPID=0`, no queued job, and zero
 Worker/actor/listener runtime) may finish removing owned artifacts. Missing or
 replaced generation or intent authority stays `partial` and keeps the
-artifacts for inspection. A stop that leaves the unit `failed`, as one that
-runs past its timeout does, holds nothing; setup clears that state and reads
-the unit again. A cleanup renames its checked transaction to
+artifacts for inspection. A stop that leaves the unit `failed` holds
+nothing; setup clears that state and reads the unit again. On systemd 255 a
+stop that runs past its timeout ends `failed` with `Result=timeout` until
+`systemctl --user reset-failed`, while a crash on start under the Worker's
+`Restart=on-failure` reads `activating` and then `inactive` after a stop, never
+`failed`. `dgxm down`, a failed start's settlement and the verified update's
+stop clear and report that state the same way. A cleanup renames its checked transaction to
 `~/.local/state/dgx-monarch/.setup-cleanup-<token>-<host>` before it removes
 anything, so a cleanup cut off part way is finished by the next one.
 

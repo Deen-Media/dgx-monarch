@@ -179,7 +179,10 @@ _GENERATION_RUNNER = (
 # opens and closes a file during the listener read still owns its listener;
 # the kill matches this account only, as ``matching`` does; and a unit its
 # stop left ``failed`` is cleared and then checked again, never read as a
-# Worker that is still running.
+# Worker that is still running. Measured on systemd 255: a stop that runs past
+# TimeoutStopSec leaves ActiveState=failed, Result=timeout, MainPID=0 until
+# reset-failed clears it, while a crash on start under Restart=on-failure
+# reads activating (auto-restart) and inactive after a stop, never failed.
 _GENERATION_FIXES = '''\
 def owns_listener(pid,proc_table,endpoint):
  try:
