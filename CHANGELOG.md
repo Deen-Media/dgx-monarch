@@ -1369,6 +1369,16 @@ sections after them list every change.
   install on it runs every INT8 linear on CUTLASS with a WARNING until the
   kernel is checked on it ([CONCEPTS](docs/CONCEPTS.md#model-words),
   [Models](docs/MODELS.md#int8-gemm-kernel)).
+- ComfyUI 0.47.0, tagged on 2026-11-30, lists `w3a8_int8` and `w5a8_int8`,
+  so no format the pack wraps is ahead of a ComfyUI release any more. The
+  comfy canary now holds the pack's list of weight-only formats equal to
+  ComfyUI's on master and on the newest release alike, and runs each
+  format's own row on both. ComfyUI 0.47.0 also pins comfy-kitchen 0.2.42,
+  as master does: an install that follows its requirements runs every INT8
+  linear on CUTLASS with a WARNING until the INT8 GEMM kernel is checked on
+  that release, and until then the canary's comfy-kitchen check is red
+  against the release as well as master (2026-12-01,
+  [Models](docs/MODELS.md#int8-gemm-kernel)).
 - A Worker now reads the right kind off a loaded file of four formats it took
   for another. A file of ComfyUI's 3, 5 or 6 bit grouped formats
   (`w3a8_int8`, `w5a8_int8`, `w6a8_int8`) reads `w4a8` once loaded, as its

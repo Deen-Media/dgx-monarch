@@ -37,17 +37,17 @@ WEIGHT_ONLY_FORMATS: Mapping[str, str] = MappingProxyType({
     "w6a8_int8": "AsymW4A8Int8Layout",
 })
 WEIGHT_ONLY_LAYOUTS = frozenset(WEIGHT_ONLY_FORMATS.values())
-# Formats of the table that ComfyUI master carries and its newest release may
-# not, each with the ComfyUI commit that adds it. The pack follows both, so the
-# seam lets a ComfyUI that does not know one of these names go without it, and
-# no other name. A listed name does nothing where no Linear carries it. Drop an
-# entry as soon as the newest ComfyUI release lists its format: the canary's
-# release entry fails from that day, naming the entry, so that an empty list
-# leaves the two tables held equal.
-FORMATS_AHEAD_OF_A_RELEASE: Mapping[str, str] = MappingProxyType({
-    "w3a8_int8": "a88593173fa3eb31fa25f2ad2db9521f7bb74744",
-    "w5a8_int8": "a88593173fa3eb31fa25f2ad2db9521f7bb74744",
-})
+# Formats of the table that ComfyUI master carries and its newest release does
+# not yet, each with the full ComfyUI commit that adds it. The pack follows
+# both, so the seam lets a ComfyUI that does not know one of these names go
+# without it, and no other name. A listed name does nothing where no Linear
+# carries it. Drop an entry as soon as the newest ComfyUI release lists its
+# format: the canary's release entry fails from that day, naming the entry.
+# The list is empty since ComfyUI 0.47.0 lists every format of the table, so
+# the seam holds the two tables equal on master and on the release alike, and
+# a format either one lacks fails there. Add an entry only when a format
+# reaches master before a release.
+FORMATS_AHEAD_OF_A_RELEASE: Mapping[str, str] = MappingProxyType({})
 
 
 def _is_weight_only_quantized(weight: Any) -> bool:

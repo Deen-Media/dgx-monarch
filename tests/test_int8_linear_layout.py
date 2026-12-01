@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 import torch
@@ -105,13 +105,17 @@ def test_every_format_of_the_table_has_a_row_by_name():
     assert layout.WEIGHT_ONLY_LAYOUTS == frozenset(layout.WEIGHT_ONLY_FORMATS.values())
 
 
-def test_a_format_ahead_of_a_release_is_in_the_table_and_names_its_comfy_commit():
-    """The seam excuses a listed format only where ComfyUI does not know the
-    name and this table names the ComfyUI commit that adds it."""
-    assert set(layout.FORMATS_AHEAD_OF_A_RELEASE) == {"w3a8_int8", "w5a8_int8"}
-    for name, commit in layout.FORMATS_AHEAD_OF_A_RELEASE.items():
-        assert name in layout.WEIGHT_ONLY_FORMATS
-        assert len(commit) == 40 and set(commit) <= set("0123456789abcdef")
+def test_no_format_of_the_table_is_ahead_of_a_release():
+    """ComfyUI 0.47.0 lists every format of the table, so the list that
+    excuses a format a ComfyUI does not know is empty: the seam holds the two
+    tables equal on master and on the release, and the row of a format a
+    ComfyUI lacks fails instead of skipping. The list stays a read-only
+    mapping for the next format that reaches master first; the seam checks
+    that each entry is a format of the table with the full ComfyUI commit
+    that adds it, and pinning the list here makes that entry change this
+    test too."""
+    assert isinstance(layout.FORMATS_AHEAD_OF_A_RELEASE, MappingProxyType)
+    assert dict(layout.FORMATS_AHEAD_OF_A_RELEASE) == {}
 
 
 @pytest.mark.parametrize("quant_format", sorted(_FORMATS))
@@ -132,6 +136,16 @@ def test_a_mismatched_or_activation_quantized_format_is_not_wrapped(quant_format
     tree = _Tree()
     tree.linear.quant_format, tree.linear.layout_type = quant_format, layout_type
     assert layout.install(tree) == 0
+
+
+def _child_path(comfy_dir, source):
+    """A child's import path: the ComfyUI checkout and this tree's source, then
+    the parent's own entries, so a comfy-kitchen put ahead of the installed one
+    for this run (the one this ComfyUI pins) reaches the child too."""
+    import os
+
+    inherited = os.environ.get("PYTHONPATH")
+    return f"{comfy_dir}:{source}" + (f":{inherited}" if inherited else "")
 
 
 def test_current_comfy_qtensor_flinear_cpu_fake_backend_matches_inference_reference():
@@ -215,7 +229,7 @@ assert layout.install(nv_tree) == 1
 nv_out = nv_tree.linear._forward(nv_input, nv_weight, None)
 assert type(nv_out) is torch.Tensor and torch.equal(nv_out, torch.tensor([[9]], dtype=torch.bfloat16))
 '''
-    env = os.environ | {"PYTHONPATH": f"{comfy_dir}:{source}"}
+    env = os.environ | {"PYTHONPATH": _child_path(comfy_dir, source)}
     completed = subprocess.run([sys.executable, "-c", code], env=env, text=True,
                                capture_output=True, check=False)
     assert completed.returncode == 0, completed.stderr
@@ -299,7 +313,7 @@ with torch.no_grad():
         print(f"this torch already folds the unwrapped stale view ({unwrapped}); "
               "the wrapper has no expand route to close here")
 """
-    env = os.environ | {"PYTHONPATH": f"{comfy_dir}:{source}", "CUDA_VISIBLE_DEVICES": ""}
+    env = os.environ | {"PYTHONPATH": _child_path(comfy_dir, source), "CUDA_VISIBLE_DEVICES": ""}
     completed = subprocess.run([sys.executable, "-c", code], env=env, text=True,
                                capture_output=True, check=False)
     assert completed.returncode == 0, completed.stderr
@@ -401,11 +415,7 @@ for what, view in views.items():
     assert out.shape == stock.shape and torch.equal(out, stock), (name, what)
     print(f"{name} {what}: unwrapped {unwrapped}, equal to stock {torch.equal(bare, stock)}")
 """
-    # The parent's own path entries follow, so a comfy-kitchen put ahead of the
-    # installed one for this run (the release ComfyUI master pins) reaches the child too.
-    inherited = os.environ.get("PYTHONPATH")
-    child_path = f"{comfy_dir}:{source}" + (f":{inherited}" if inherited else "")
-    env = os.environ | {"PYTHONPATH": child_path, "CUDA_VISIBLE_DEVICES": ""}
+    env = os.environ | {"PYTHONPATH": _child_path(comfy_dir, source), "CUDA_VISIBLE_DEVICES": ""}
     argument = json.dumps([quant_format, layout_type, pack, packed_width, _ABSENT])
     completed = subprocess.run([sys.executable, "-c", code, argument], env=env, text=True,
                                capture_output=True, check=False)
