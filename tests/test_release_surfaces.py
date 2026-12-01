@@ -434,6 +434,27 @@ def test_comfy_canary_runs_the_seam_behavioral_contracts():
     ).read_text(), "the seam suite must ship in the reviewable source distribution"
 
 
+def test_comfy_canary_runs_every_check_after_an_earlier_failure():
+    """One red check must hide none after it. When ComfyUI 0.47.0 turned the
+    release entry red at its seam step, about fifty later checks never ran,
+    and a red comfy-kitchen step on master hid the three checks after it.
+    Every step after Install runs once Install has passed, unless the run was
+    cancelled, and no step turns a failure green, so the job still ends red
+    when any step failed."""
+    workflow = yaml.safe_load((REPO / ".github" / "workflows" / "comfy-canary.yml").read_text())
+    job = workflow["jobs"]["import-against-comfy"]
+    steps = job["steps"]
+    install = [step.get("name") for step in steps].index("Install")
+    assert steps[install].get("id") == "install"
+    checks = steps[install + 1:]
+    assert len(checks) >= 50
+    unguarded = [step["name"] for step in checks
+                 if step.get("if") != "${{ !cancelled() && steps.install.outcome == 'success' }}"]
+    assert not unguarded, f"these checks would not run after an earlier failure: {unguarded}"
+    assert "continue-on-error" not in job
+    assert not [step.get("name") for step in steps if "continue-on-error" in step]
+
+
 def test_public_source_has_no_hardware_route():
     workflows = REPO / ".github" / "workflows"
     assert not (workflows / "hardware-smoke.yml").exists()
