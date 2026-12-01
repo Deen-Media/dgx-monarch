@@ -167,13 +167,19 @@ def test_the_file_and_thumbnail_routes_answer_driver_not_running(tmp_path, route
     assert (status, body["error"]["code"], body["error"]["message"]) == (503, "driver_not_running", DRIVER_NOT_RUNNING)
 
 
-def test_a_browser_on_a_slow_link_receives_the_whole_file(tmp_path, monkeypatch):
-    # The browser's pace reaches the driver-side read; a stream longer than one request bound still ends whole.
+@pytest.mark.parametrize("size,pause_s", [
+    pytest.param(32 * 1024 * 1024, 0.0, id="steady-slow-link"),
+    pytest.param(32 * 1024 * 1024, 2.5, id="pause-with-most-still-to-send"),
+    pytest.param(256 * 1024, 2.5, id="pause-with-the-rest-buffered"),
+])
+def test_a_browser_on_a_slow_link_receives_the_whole_file(tmp_path, monkeypatch, size, pause_s):
+    # The browser's pace reaches the driver-side read; a stream longer than one request bound
+    # still ends whole, and so does one whose browser stops reading for longer than that bound.
     from dgx_monarch.studio import comfy as comfy_module
 
     monkeypatch.setattr(comfy_module, "REQUEST_TIMEOUT_S", 1.0)
-    # Larger than the socket buffers between the two hops, so the driver-side read waits on the browser.
-    size = 32 * 1024 * 1024
+    # 32 MiB is larger than the socket buffers between the two hops, so the driver-side read
+    # waits on the browser; 256 KiB lets the driver finish sending while the browser pauses.
     body = b"x" * size
 
     async def view(_request):
@@ -194,11 +200,14 @@ def test_a_browser_on_a_slow_link_receives_the_whole_file(tmp_path, monkeypatch)
                     hosts.add(str(browser.make_url("/")).split("://", 1)[1].rstrip("/"))
                     response = await browser.get("/api/v1/artifacts/clip/file", headers=HEADERS)
                     assert response.status == 200
-                    received = 0
+                    received, pause = 0, pause_s
                     try:
-                        while chunk := await response.content.read(512 * 1024):
+                        while chunk := await response.content.read(512 * 1024 if size > 1024 * 1024 else 64 * 1024):
                             received += len(chunk)
-                            await asyncio.sleep(0.05)  # about 10 MiB/s, so the whole file takes over 3 s
+                            if pause:
+                                await asyncio.sleep(pause)  # the browser stops reading past the bound, once
+                                pause = 0.0
+                            await asyncio.sleep(0.05)  # about 10 MiB/s, so 32 MiB takes over 3 s
                     except aiohttp.ClientPayloadError:
                         pass  # the stream was cut; the count below says how much arrived
                     return received

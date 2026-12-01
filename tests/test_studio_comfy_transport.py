@@ -50,8 +50,10 @@ def raw_json(body: bytes, status: int = 200):
 OUTPUT = {"filename": "out.mp4", "subfolder": "", "type": "output"}
 
 
-def test_a_media_stream_longer_than_one_request_bound_reaches_its_end(monkeypatch):
-    # A large video sent at a slow but steady pace is not cut at the request bound; only a stalled read is.
+@pytest.mark.parametrize("to_browser", [True, False])
+def test_a_media_stream_longer_than_one_request_bound_reaches_its_end(monkeypatch, to_browser):
+    # A large video relayed to a browser at a slow but steady pace is not cut at the request bound;
+    # only a stalled read is. A body Studio reads for itself (a thumbnail, a copy) keeps that bound.
     from dgx_monarch.studio import comfy as comfy_module
 
     monkeypatch.setattr(comfy_module, "REQUEST_TIMEOUT_S", 0.6)
@@ -67,7 +69,7 @@ def test_a_media_stream_longer_than_one_request_bound_reaches_its_end(monkeypatc
 
     async def scenario():
         async with driver(("GET", "/view", view)) as client:
-            upstream = await client.media(OUTPUT)
+            upstream = await client.media(OUTPUT, to_browser=to_browser)
             received = 0
             try:
                 async for chunk in upstream.content.iter_chunked(65536):
@@ -75,7 +77,11 @@ def test_a_media_stream_longer_than_one_request_bound_reaches_its_end(monkeypatc
             finally:
                 upstream.release()
             return received
-    assert asyncio.run(scenario()) == 6144
+    if to_browser:
+        assert asyncio.run(scenario()) == 6144
+    else:
+        with pytest.raises(TimeoutError):
+            asyncio.run(scenario())
 
 
 def test_a_stalled_media_stream_still_ends(monkeypatch):
@@ -93,7 +99,7 @@ def test_a_stalled_media_stream_still_ends(monkeypatch):
 
     async def scenario():
         async with driver(("GET", "/view", view)) as client:
-            upstream = await client.media(OUTPUT)
+            upstream = await client.media(OUTPUT, to_browser=True)
             try:
                 with pytest.raises((TimeoutError, OSError)):
                     async for _chunk in upstream.content.iter_chunked(65536):

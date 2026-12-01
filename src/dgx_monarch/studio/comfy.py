@@ -295,16 +295,19 @@ class ComfyClient:
             # digit limit; RecursionError covers JSON nested too deeply.
             raise transport_failure(exc) from exc
 
-    async def media(self, descriptor: dict[str, Any]) -> aiohttp.ClientResponse:
+    async def media(self, descriptor: dict[str, Any], *, to_browser: bool = False) -> aiohttp.ClientResponse:
         """The driver's /view answer for one output, headers read and body still to stream.
 
-        A large video on a slow link can outlast one request bound, so the stream
-        has no total limit: only connecting and each read are bounded, and a
-        driver that stops sending ends it. Callers read the body and map its errors.
+        A body Studio reads for itself keeps the session's total bound. One relayed
+        ``to_browser`` moves at the browser's pace, and a large video on a slow
+        link can outlast that bound, so it has none: only connecting and each read
+        are bounded, and a driver that stops sending ends it. Callers read the body
+        and map its errors.
         """
         if self.session is None:
             raise StudioError("driver_offline", "Driver is unavailable.", 503)
-        timeout = aiohttp.ClientTimeout(total=None, connect=REQUEST_TIMEOUT_S, sock_read=REQUEST_TIMEOUT_S)
+        timeout = aiohttp.ClientTimeout(total=None, connect=REQUEST_TIMEOUT_S,
+                                        sock_read=REQUEST_TIMEOUT_S) if to_browser else self.session.timeout
         try:
             response = await self.session.get(self.origin + "/view", params=safe_descriptor(descriptor),
                                               allow_redirects=False, timeout=timeout)

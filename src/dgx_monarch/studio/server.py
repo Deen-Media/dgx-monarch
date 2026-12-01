@@ -356,7 +356,7 @@ def create_app(store: Store, client: ComfyClient, token: str, *, allowed_hosts: 
             from .live_preview import preview_frame
             data, content_type = preview_frame(store, artifact["id"])
             return web.Response(body=data, content_type=content_type)
-        upstream = await client.media(artifact)
+        upstream = await client.media(artifact, to_browser=True)
         limit = MEDIA_LIMIT
         if upstream.content_length and upstream.content_length > limit:
             upstream.release()
