@@ -2916,8 +2916,10 @@ sections after them list every change.
   of their own, so a cancel, the lease heartbeat and the latent handoff
   acknowledgement no longer wait behind them, as they could for seconds on
   slow storage or a slow `nvidia-smi`. A read stuck on dead storage holds only
-  that thread: the answers behind it come back unknown after a stated limit
-  (a capacity quote makes no claim), and the Worker's exit never waits on it
+  that thread: the first answer behind it comes back unknown after a stated
+  limit and every later one at once until the read returns, a capacity quote
+  that cannot answer refuses the render class C as a rank that does not answer
+  in time does, and the Worker's exit never waits on the stuck read
   ([TROUBLESHOOTING #58](docs/TROUBLESHOOTING.md#58-worker-status-poll-timed-out-while-a-render-is-in-flight)).
   A custom node pack that fails to import gets a hint that names its cause: a
   circular import, a module of another version or a native library that

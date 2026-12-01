@@ -73,12 +73,7 @@ def not_ready(local_error: Exception) -> NoReturn:
     # Best effort, for the reason rank_readiness.not_ready spells out: the box
     # that just ran short is the one whose exchange can fail to allocate, and
     # the typed cause has to outlive the flag.
-    try:
-        rank_readiness.exchange_ready(False)
-    except Exception as exc:
-        log.warning(
-            "readiness flag not crossed (%r); the peer will wait on the group "
-            "timeout", exc)
+    rank_readiness.cross_not_ready(log)
     raise local_error
 
 

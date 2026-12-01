@@ -228,6 +228,10 @@ def one_box_per_host(hosts: Iterable[tuple[str, str]], where: str = "") -> None:
     """
     seen: dict[tuple[str, str], str] = {}
     for name, ip in hosts:
+        try:
+            ip = ipaddress.ip_address(ip).compressed  # one address however it is spelled
+        except ValueError:
+            pass
         for kind, value in (("ssh name", repr(name)), ("fabric address", ip)):
             if (kind, value) in seen:
                 raise ClusterConfigError(

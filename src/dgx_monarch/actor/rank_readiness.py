@@ -166,13 +166,24 @@ def not_ready(local_error: Exception) -> NoReturn:
     # that error through would hand the operator a CUDA or NCCL error in place
     # of the typed cause, and the peer, which gets no flag either way, would
     # wait out the group timeout regardless. So the local cause always wins.
+    cross_not_ready()
+    raise local_error
+
+
+def cross_not_ready(journal: Any = None) -> None:
+    """Cross this rank's not-ready flag, best effort, and journal (``journal``, else this module's log) what it did."""
+    from .sampling import RenderCancelledError
+
+    journal = journal or log
     try:
         exchange_ready(False)
+    except RenderCancelledError:
+        # The flag was crossed and met a peer's cancel: every rank stops here, none waits.
+        journal.info("readiness flag crossed; a peer was cancelled, so every rank stops at this exchange")
     except Exception as exc:
-        log.warning(
+        journal.warning(
             "readiness flag not crossed (%r); the peer will wait on the group "
             "timeout", exc)
-    raise local_error
 
 
 # The close of the peer refusal where the failing rank's own cause leads it

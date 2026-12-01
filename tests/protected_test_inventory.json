@@ -2638,11 +2638,14 @@
     },
     "tests/test_rank_readiness.py": {
       "test_a_broken_exchange_never_replaces_the_local_cause": "59ede4f9cb0e0912",
+      "test_a_cancel_landing_after_the_readiness_exchange_reaches_the_sampler": "54f19eb33f144b0f",
       "test_a_cancelled_render_crosses_its_cancel_never_the_ready_flag": "e78c23e0eb9b66d6",
+      "test_a_failed_rank_that_meets_a_peers_cancel_says_so_and_names_no_wait": "55c23fb9c4eacb1c",
       "test_a_kernel_this_rank_cannot_run_refuses_on_every_rank_before_the_load": "668113efbfc10a71",
       "test_a_single_rank_and_an_fsdp_fleet_owe_no_exchange": "e71c077e20eebb31",
       "test_a_single_rank_render_issues_no_readiness_exchange": "743ced37e60b449e",
       "test_a_whole_model_fleet_that_loaded_everywhere_samples": "1e473a927ad7ad31",
+      "test_an_fsdp_failure_after_this_rank_has_exchanged_votes_nothing": "5cd4924d827ce41d",
       "test_an_fsdp_fleet_issues_no_readiness_exchange": "a7277d808cf8598b",
       "test_an_fsdp_rank_that_fails_before_sampling_votes_in_the_guards_exchange": "86fac793f49a55af",
       "test_both_shapes_issue_one_and_the_same_exchange": "35955f0f4a2bf243",
@@ -2660,10 +2663,12 @@
       "test_the_predicate_never_raises_on_a_worker_that_answers_nothing": "9f3372616d7c970a",
       "test_the_selector_never_raises": "f3fc29c8c808f170",
       "test_the_selector_picks_one_shape_per_topology": "935f1672f6e892a9",
-      "test_two_real_fsdp_ranks_where_both_fail_before_any_exchange_both_answer_at_once": "a11d07c8115307aa",
-      "test_two_real_ranks_one_refuses_late_and_the_peer_answers_at_once": "fb8403cbf3c18ba7",
-      "test_two_real_ranks_with_no_readiness_exchange_meet_the_failed_vote_in_the_guard": "225e6af98116761e",
-      "test_without_the_exchange_the_same_two_ranks_strand_the_healthy_one": "3ebf4f349412f1fe"
+      "test_two_real_fsdp_ranks_where_both_fail_before_any_exchange_both_answer_at_once": "e8c2751e4f538cc7",
+      "test_two_real_ranks_one_refuses_late_and_the_peer_answers_at_once": "c7002349e4307692",
+      "test_two_real_ranks_where_one_refuses_its_authorization_before_the_load": "7feaee875e283b33",
+      "test_two_real_ranks_with_no_readiness_exchange_meet_the_failed_vote_in_the_guard": "d4915eb1d04dda3e",
+      "test_two_renders_on_one_thread_the_second_ones_early_failure_still_votes": "9e8bb72d1e2be2ad",
+      "test_without_the_exchange_the_same_two_ranks_strand_the_healthy_one": "1d1a4fff9c15799d"
     },
     "tests/test_refusal_classes.py": {
       "test_class_rules_hold_at_every_classified_site": "4b8ae7729d0b5a6f",

@@ -20,9 +20,13 @@ A read stuck on dead storage holds this thread. Each endpoint therefore waits
 a stated limit (``Limit``), below the driver's own wait for that call, and
 then answers ``IoThreadStalled``: the answer is unknown, never a guessed
 value. A read still queued when its caller stops waiting is skipped, never run
-late, and a read asked while the thread is held past the limit of the read in
-hand answers at once. The thread is a daemon, so the actor's exit never waits
-on a stuck read (a ``ThreadPoolExecutor`` thread is joined at exit).
+late. A caller that stops waiting marks the thread stalled by the read in hand
+(its own, or one queued before it), and every read asked while that mark
+stands, or while the read in hand has run past its own limit, answers at once;
+the mark clears when that read returns. A read that raises a TimeoutError of
+its own passes it through, never reported as a stall. The thread is a daemon, so
+the actor's exit never waits on a stuck read (a ``ThreadPoolExecutor`` thread
+is joined at exit).
 """
 from __future__ import annotations
 
@@ -30,6 +34,7 @@ import asyncio
 import concurrent.futures
 import contextvars
 import functools
+import itertools
 import queue
 import threading
 import time
@@ -52,7 +57,16 @@ IDENTITY = Limit("the artifact identity", 110.0)  # mesh_rpc waits 120 s for art
 
 
 class IoThreadStalled(TimeoutError):
-    """Typed: this actor's I/O thread did not answer within the stated limit, so the answer is unknown."""
+    """Typed: this actor's I/O thread did not answer within the stated limit, so the answer is unknown.
+
+    ``held_by`` names the read in hand when the caller gave up ("" when none
+    was), and ``held_s`` how long it had run.
+    """
+
+    def __init__(self, message: str, held_by: str = "", held_s: float = 0.0) -> None:
+        super().__init__(message)
+        self.held_by = held_by
+        self.held_s = held_s
 
 
 class _IoThread:
@@ -60,29 +74,49 @@ class _IoThread:
 
     def __init__(self) -> None:
         self._reads: queue.SimpleQueue = queue.SimpleQueue()
-        self.in_hand: tuple[Limit, float] | None = None  # the read running and its monotonic start
+        self._tokens = itertools.count()  # submission order: a read's token is its place in the queue
+        self._lock = threading.Lock()  # the read in hand and the stall mark change together
+        self.in_hand: tuple[Limit, float, int] | None = None  # the read running, its start, its token
+        self.stalled: int | None = None  # the token of a read in hand some caller stopped waiting for
         threading.Thread(target=self._run, name="dgxm-io", daemon=True).start()
 
-    def submit(self, fn: Any, limit: Limit) -> concurrent.futures.Future:
+    def submit(self, fn: Any, limit: Limit) -> tuple[concurrent.futures.Future, int]:
         future: concurrent.futures.Future = concurrent.futures.Future()
-        self._reads.put((future, fn, limit))
-        return future
+        token = next(self._tokens)
+        self._reads.put((future, fn, limit, token))
+        return future, token
 
     def held(self) -> tuple[str, float, bool]:
-        """The read in hand, how long it has run, and whether that is past its own limit."""
-        in_hand = self.in_hand
+        """The read in hand, how long it has run, and whether it is known stuck.
+
+        Known stuck: a caller stopped waiting for it (``mark_stalled``), or it
+        has run past its own limit.
+        """
+        with self._lock:
+            in_hand, stalled = self.in_hand, self.stalled
         if in_hand is None:
             return "", 0.0, False
-        limit, started = in_hand
+        limit, started, token = in_hand
         ran = time.monotonic() - started
-        return limit.what, ran, ran > limit.seconds
+        return limit.what, ran, stalled == token or ran > limit.seconds
+
+    def mark_stalled(self, waited_for: int) -> None:
+        """A caller stopped waiting for read ``waited_for``: mark the read in hand stalled.
+
+        Only a read submitted no later than the caller's own held it up; one the
+        thread took after the caller's read was skipped is not marked.
+        """
+        with self._lock:
+            if self.in_hand is not None and self.in_hand[2] <= waited_for:
+                self.stalled = self.in_hand[2]
 
     def _run(self) -> None:
         while True:
-            future, fn, limit = self._reads.get()
+            future, fn, limit, token = self._reads.get()
             if not future.set_running_or_notify_cancel():
                 continue  # its caller stopped waiting: skipped, never run late
-            self.in_hand = (limit, time.monotonic())
+            with self._lock:
+                self.in_hand = (limit, time.monotonic(), token)
             try:
                 result = fn()
             except BaseException as exc:  # the caller re-raises it; this thread serves the next read
@@ -90,7 +124,10 @@ class _IoThread:
             else:
                 future.set_result(result)
             finally:
-                self.in_hand = None
+                with self._lock:
+                    self.in_hand = None
+                    if self.stalled == token:
+                        self.stalled = None  # the stuck read returned: the thread serves again
 
 
 def executor(worker: Any) -> _IoThread:
@@ -111,7 +148,7 @@ def _stalled(limit: Limit, io: _IoThread, waited: float | None) -> IoThreadStall
         f"this Worker's I/O thread did not answer {limit.what}{within}{held}. A read is stuck "
         "there, as a checkpoint on slow or dead storage or a hung nvidia-smi does, so the answer "
         "is unknown. Check the storage this Worker reads models from; the Worker answers again "
-        "once the read returns.")
+        "once the read returns.", held_by=what, held_s=ran)
 
 
 async def off_loop(worker: Any, fn: Any, *args: Any, limit: Limit) -> Any:
@@ -124,9 +161,12 @@ async def off_loop(worker: Any, fn: Any, *args: Any, limit: Limit) -> Any:
     if io.held()[2]:
         raise _stalled(limit, io, None)
     ctx = contextvars.copy_context()
-    future = io.submit(functools.partial(ctx.run, fn, *args), limit)
+    future, token = io.submit(functools.partial(ctx.run, fn, *args), limit)
     try:
         return await asyncio.wait_for(asyncio.wrap_future(future), limit.seconds)
     except TimeoutError:
+        if future.done() and not future.cancelled():
+            return future.result()  # the read answered, or raised a TimeoutError of its own: never a stall
         future.cancel()  # a read still queued is skipped; one running finishes unread
+        io.mark_stalled(token)
         raise _stalled(limit, io, limit.seconds) from None

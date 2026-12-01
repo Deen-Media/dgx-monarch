@@ -193,8 +193,6 @@ def run_sample(
     run_custom,
     latent_signature,
 ) -> dict:
-    if worker._setup_key is None:
-        raise RuntimeError("sample before setup(): the Init node must run first")
     # A rank that sees the cancel stops where its peers stop too: inside the load
     # guard below, by crossing it, and on a fleet at the first step boundary after
     # the readiness exchange (actor/cancel_agreement.py).
@@ -206,9 +204,6 @@ def run_sample(
     if request.get("uncond_model"):
         uncond_sampling = normalize_model_sampling(
             request["uncond_model"].get("model_sampling"))
-    expected_artifacts = worker_env.verify_sample_artifact_authorization(
-        worker, request, request_artifact_identity)
-    worker_env.activate_accuracy_waivers(request)  # before any load or injection
     from .sampling import RenderCancelledError
 
     # dm-cfg2 residency: cfg rank 0 keeps only the conditional checkpoint and cfg
@@ -232,6 +227,14 @@ def run_sample(
     from ..adapters import quant_activation_scale
     pins = None
     try:
+        # Inside the guard: a rank refusing alone here (no setup, a file replaced
+        # on this box after the parity preflight) still crosses the exchange its
+        # peers reach, so they refuse at once instead of waiting out the stall budget.
+        if worker._setup_key is None:
+            raise RuntimeError("sample before setup(): the Init node must run first")
+        expected_artifacts = worker_env.verify_sample_artifact_authorization(
+            worker, request, request_artifact_identity)
+        worker_env.activate_accuracy_waivers(request)  # before any load or injection
         raise_if_sample_cancelled(cancel_event)
         if request.get("sage_kernel"):
             # Resolve the per-render kernel (sage or sol; the request field is

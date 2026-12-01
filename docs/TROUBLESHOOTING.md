@@ -3703,12 +3703,15 @@ render logs the note. Let the load finish before you investigate.
 reads (checkpoint headers, the family memo, `nvidia-smi`) on one thread of its
 own, and each answer waits a stated limit there: 8 s for status, 25 s for the
 capacity quote, 110 s for a file identity, each below the driver's own wait. A
-read stuck on slow or dead storage holds that thread, so the reads behind it
-answer this error after their limit, and at once while the stuck read is past
-its own limit: the answer is unknown, never a guessed figure, and a capacity
-quote makes no claim. The message names the read that holds the thread. Check
-the storage that Worker reads models from; it answers again once the read
-returns, and stopping the Worker never waits on that read.
+read stuck on slow or dead storage holds that thread, so the read behind it
+answers this error after its limit, and every read after that answers at once
+until the stuck read returns: the answer is unknown, never a guessed figure.
+A capacity quote that cannot answer reads as a rank that could not answer, and
+the render refuses class C ("could not price the load: ... has held its I/O
+thread"), as it refuses a rank that does not answer in time. The message names
+the read that holds the thread. Check the storage that Worker reads models
+from; it answers again once the read returns, and stopping the Worker never
+waits on that read.
 
 ## 59. `board hotspots` says the box has no temperature sensors, or names a hot one
 

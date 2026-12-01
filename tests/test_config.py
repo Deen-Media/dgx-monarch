@@ -574,6 +574,16 @@ def test_two_hosts_that_name_one_box_are_refused(tmp_path: Path, second: str, fr
             client_ip="192.0.2.11", fabric_profile="dgx-spark-pair", master_addr="192.0.2.11")
 
 
+def test_one_ipv6_address_spelled_two_ways_is_one_box(tmp_path: Path):
+    """The loader compares addresses as the setup does, compressed, not as written."""
+    path = tmp_path / "cluster.toml"
+    path.write_text('[cluster]\nfabric_profile = "dgx-spark-pair"\n\n'
+                    '[[hosts]]\nname = "spark-a"\naddress = "tcp://[fd00::11]:26600"\n\n'
+                    '[[hosts]]\nname = "spark-b"\naddress = "tcp://[fd00:0:0::11]:26600"\n')
+    with pytest.raises(ClusterConfigError, match="fd00::11 for two hosts"):
+        load_cluster_config(path)
+
+
 @pytest.mark.parametrize("key,value,fragment", [
     ("UCX_STATS_DEST", '"file:/var/tmp/x"', "may load code or write an arbitrary path"),
     ("UCX_MEMTRACK_DEST", '"file:/var/tmp/y"', "may load code or write an arbitrary path"),

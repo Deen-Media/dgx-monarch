@@ -253,8 +253,13 @@ def test_a_slow_read_never_holds_the_actor_loop(monkeypatch, endpoint_name):
 
 @pytest.mark.parametrize("endpoint_name", ["artifact_identity", "capacity_quote", "status"])
 def test_a_stuck_read_answers_unknown_after_its_limit(monkeypatch, endpoint_name):
-    """Status and the identity raise the typed stall; the quote, which never raises, answers no claim."""
-    from dgx_monarch.actor import capacity_quote, store_identity, worker_capacity, worker_io, worker_status
+    """Status and the identity raise the typed stall; the quote, which never raises, answers no rows.
+
+    No rows, never a no-claim row: the driver admits a no-claim row and refuses a rank
+    that could not answer (tests/test_worker_io.py drives the reply through the driver).
+    """
+    from dgx_monarch import capacity_agreement
+    from dgx_monarch.actor import store_identity, worker_capacity, worker_io, worker_status
 
     worker = _slow_read_worker()
     release = threading.Event()
@@ -273,9 +278,10 @@ def test_a_stuck_read_answers_unknown_after_its_limit(monkeypatch, endpoint_name
     try:
         if endpoint_name == "capacity_quote":
             reply = asyncio.run(_body(GPUWorker.capacity_quote)(worker, *args))
-            assert [row["verdict"] for row in reply["quotes"]] == [capacity_quote.VERDICT_NO_CLAIM] * 2
-            assert all("did not answer the capacity quote within 0.2 s" in row["reason"] for row in reply["quotes"])
-            assert "guessed" not in reply
+            assert reply["quotes"] == [] and "guessed" not in reply
+            assert reply["stalled"]["held_by"] == "the capacity quote"
+            answer = capacity_agreement._answer_from(0, reply, 0.2)
+            assert answer.silent.startswith("could not price the load: the capacity quote has held its I/O thread")
         else:
             with pytest.raises(worker_io.IoThreadStalled, match="the answer is unknown"):
                 asyncio.run(_body(getattr(GPUWorker, endpoint_name))(worker, *args))

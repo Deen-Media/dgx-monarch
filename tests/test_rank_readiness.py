@@ -136,6 +136,21 @@ def test_a_broken_exchange_never_replaces_the_local_cause(monkeypatch, module, c
                for line in recorder.warnings), recorder.warnings
 
 
+@pytest.mark.parametrize("module", [rank_readiness, dm_cfg2_residency])
+def test_a_failed_rank_that_meets_a_peers_cancel_says_so_and_names_no_wait(monkeypatch, module):
+    """The flag was crossed and the peer stopped: no rank waits on the group timeout."""
+    infos: list[str] = []
+    recorder = _Recorder()
+    recorder.info = lambda message, *args: infos.append(message % args)
+    monkeypatch.setattr(partial_load_guard, "_distributed_world", lambda: 2)
+    monkeypatch.setattr(partial_load_guard, "_all_ranks_full", lambda _flag: partial_load_guard.CANCELLED)
+    monkeypatch.setattr(module, "log", recorder)
+    with pytest.raises(RuntimeError, match="this box could not load"):
+        module.not_ready(RuntimeError("this box could not load"))
+    assert recorder.warnings[1:] == [], recorder.warnings  # only the load failure's own line
+    assert any("a peer was cancelled" in line for line in infos), infos
+
+
 def test_both_shapes_issue_one_and_the_same_exchange(monkeypatch):
     """dm-cfg2 and the generic shape must not drift into two collectives.
 
@@ -442,6 +457,92 @@ def test_a_cancelled_render_crosses_its_cancel_never_the_ready_flag(monkeypatch)
     assert voted == [[partial_load_guard.CANCELLED]]
 
 
+def _fleet_run(fake_run_sample, worker, monkeypatch):
+    """``run_sample_in_fleet`` around ``fake_run_sample``, with no seam of the real body."""
+    monkeypatch.setattr(sample_protocol, "run_sample", fake_run_sample)
+    return sample_fleet.run_sample_in_fleet(worker, _request(), None, None)
+
+
+def _exchange_alone(monkeypatch):
+    """The guard's real one-flag exchange, its all-reduce a no-op on this one process."""
+    import torch.distributed as dist
+
+    monkeypatch.setattr(dist, "all_reduce", lambda tensor, op=None, group=None: None)
+    partial_load_guard._all_ranks_full(True)
+
+
+def test_an_fsdp_failure_after_this_rank_has_exchanged_votes_nothing(monkeypatch):
+    """Its peer is past that exchange; a one-flag vote would meet the peer's next all-gather."""
+    voted: list[bool] = []
+    monkeypatch.setattr(partial_load_guard, "vote_prepare_failed", voted.append)
+
+    def fails_after_the_guard(*a, **k):
+        _exchange_alone(monkeypatch)
+        raise RuntimeError("failed after the guard's exchange")
+
+    with pytest.raises(RuntimeError, match="after the guard"):
+        _fleet_run(fails_after_the_guard, _worker(ulysses=2, fsdp=True), monkeypatch)
+    assert voted == []
+
+    def fails_before_any_exchange(*a, **k):
+        raise RuntimeError("failed before any exchange")
+
+    with pytest.raises(RuntimeError, match="before any exchange"):
+        _fleet_run(fails_before_any_exchange, _worker(ulysses=2, fsdp=True), monkeypatch)
+    assert voted == [False]
+
+
+def test_two_renders_on_one_thread_the_second_ones_early_failure_still_votes(monkeypatch):
+    """Each render starts with no exchange made: the last render's exchange never mutes this one's vote."""
+    voted: list[bool] = []
+    monkeypatch.setattr(partial_load_guard, "vote_prepare_failed", voted.append)
+
+    def renders(*a, **k):
+        _exchange_alone(monkeypatch)
+        return {"rendered": True}
+
+    assert _fleet_run(renders, _worker(ulysses=2, fsdp=True), monkeypatch) == {"rendered": True}
+
+    def fails_early(*a, **k):
+        raise RuntimeError("the second render failed before any exchange")
+
+    with pytest.raises(RuntimeError, match="second render"):
+        _fleet_run(fails_early, _worker(ulysses=2, fsdp=True), monkeypatch)
+    assert voted == [False]
+
+
+def test_a_cancel_landing_after_the_readiness_exchange_reaches_the_sampler(monkeypatch):
+    """A rank that stopped there alone would leave its peer in the guard's exchange.
+
+    The cancel lands during the readiness exchange: the rank goes on to the
+    sampler, whose first step boundary crosses it with the peer (cancel_agreement).
+    """
+    import threading
+
+    protocol = _run_env(monkeypatch)
+    monkeypatch.setattr(protocol.store_fsdp, "ensure", _ensure_ok)
+    event = threading.Event()
+
+    def ready_while_the_cancel_lands():
+        event.set()
+
+    monkeypatch.setattr(rank_readiness, "ready_or_raise", ready_while_the_cancel_lands)
+    reached: list[bool] = []
+
+    def sampler(patcher, request, progress_port, cancel_event=None, dp_cond_exempt_keys=frozenset()):
+        reached.append(cancel_event.is_set())
+        return (torch.zeros(1, 2), None)
+
+    protocol.run_sample(
+        _worker(ulysses=2), _request(), None, event,
+        equalize_cond_lengths=lambda *a: (None, None),
+        model_sampling_render_clone=lambda pat, s: types.SimpleNamespace(model=pat.model, cloned_from=pat),
+        request_artifact_identity=lambda name, loras: {"id": name},
+        run_ksampler=sampler, run_custom=lambda *a, **k: (torch.zeros(1, 2), None),
+        latent_signature=lambda s: {"sig": 1})
+    assert reached == [True]
+
+
 def test_the_exchange_is_the_first_collective_of_the_render():
     """Nothing collective may run between the load and the exchange.
 
@@ -517,6 +618,11 @@ adapters_pkg.adapter_for = lambda model, override=None: types.SimpleNamespace(
 sampling._dp_info = lambda: (0, 1)
 adoption_evidence.build_worker_evidence = lambda *a, **k: None
 
+if mode == "auth_refuse" and rank == 1:
+    def _replaced_after_preflight(w, r, fn):
+        raise RuntimeError("a checkpoint identity changed after the driver's parity preflight on this box")
+    worker_env.verify_sample_artifact_authorization = _replaced_after_preflight
+
 if mode == "no_exchange":
     # No post-load readiness exchange (as under FSDP), and no failed vote either:
     # the shape before both, where the healthy rank strands.
@@ -530,7 +636,7 @@ class _Model:
 
 
 def ensure(worker, unet_name, options, loras, slot="cond", **kw):
-    if rank == 1:
+    if rank == 1 and mode != "auth_refuse":
         raise RuntimeError("the second box could not place the weights")
     return (types.SimpleNamespace(model=_Model()), "hot")
 
@@ -641,6 +747,19 @@ def test_two_real_ranks_one_refuses_late_and_the_peer_answers_at_once(tmp_path):
     assert "a peer rank could not load" in head["message"]
     assert parse_refusal_tag(head["message"]).refusal_class.value == "P"
     assert head["elapsed_s"] < 4.0, "the healthy rank must not wait on the timeout"
+
+
+def test_two_real_ranks_where_one_refuses_its_authorization_before_the_load(tmp_path):
+    """A file replaced on one box after the parity preflight: that rank refuses before it loads.
+
+    Its refusal runs inside the load guard, so it crosses the readiness flag and
+    the peer, which loaded, refuses well inside the 5 s group timeout. Both stay
+    alive after answering, as actors do.
+    """
+    head, peer = _two_ranks(tmp_path, mode="auth_refuse", hold_s=8.0, wait_s=120)
+    assert peer["outcome"] == "RuntimeError" and "parity preflight" in peer["message"]
+    assert head["outcome"] == "PeerLoadFailureError"
+    assert head["elapsed_s"] < 4.0, (head, peer)
 
 
 def test_two_real_ranks_with_no_readiness_exchange_meet_the_failed_vote_in_the_guard(tmp_path):

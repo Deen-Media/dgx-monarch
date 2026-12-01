@@ -81,6 +81,52 @@ def test_a_read_asked_while_the_thread_is_held_past_its_limit_answers_at_once():
     assert text.startswith("this Worker's I/O thread did not answer status; the capacity quote has held it for")
 
 
+def test_the_stall_mark_clears_when_the_stuck_read_returns():
+    """The read a caller gave up on returns: the thread serves the next read as before."""
+    worker = SimpleNamespace()
+    release = threading.Event()
+
+    async def exercise():
+        with pytest.raises(IoThreadStalled):
+            await worker_io.off_loop(worker, lambda: release.wait(timeout=20), limit=Limit("the quote", 0.2))
+        release.set()
+        # Taken after the stuck read in queue order, so done means that read has returned.
+        behind, _token = worker_io.executor(worker).submit(lambda: "behind", Limit("behind", 5.0))
+        assert behind.result(timeout=10) == "behind"
+        return await worker_io.off_loop(worker, lambda: "answered", limit=Limit("status", 5.0))
+
+    assert asyncio.run(exercise()) == "answered"
+
+
+def test_a_read_that_raises_a_timeout_of_its_own_is_never_reported_as_a_stall():
+    def own():
+        raise TimeoutError("the read's own timeout")
+
+    with pytest.raises(TimeoutError, match="the read's own timeout") as raised:
+        asyncio.run(worker_io.off_loop(SimpleNamespace(), own, limit=Limit("status", 5.0)))
+    assert not isinstance(raised.value, IoThreadStalled)
+
+
+def test_a_stalled_quote_is_a_rank_that_could_not_answer_and_the_driver_refuses(monkeypatch):
+    """A no-claim row would admit the load beside a stuck box; a rank that cannot answer refuses class C."""
+    from dgx_monarch import capacity_agreement
+    from dgx_monarch.actor import worker_capacity
+
+    release = threading.Event()
+    monkeypatch.setattr(worker_capacity, "quote", lambda worker, request: release.wait(timeout=20) or {})
+    monkeypatch.setattr(worker_io, "QUOTE", Limit("the capacity quote", 0.2))
+    request = {"specs": [{"unet_name": "model.safetensors", "slot": "cond"}]}
+    try:
+        replies = [asyncio.run(worker_capacity.quote_off_loop(
+            SimpleNamespace(rank=rank, world=2, _setup_key=object()), request)) for rank in (0, 1)]
+    finally:
+        release.set()
+    answers = [capacity_agreement._answer_from(rank, reply, 0.2) for rank, reply in enumerate(replies)]
+    with pytest.raises(capacity_agreement.FleetQuoteUnavailableError) as raised:
+        capacity_agreement.decide(answers, 2, unet_name="model.safetensors")
+    assert "could not price the load: the capacity quote has held its I/O thread" in str(raised.value)
+
+
 _EXIT_CHILD = r'''
 import asyncio, importlib.util, sys, threading, types
 spec = importlib.util.spec_from_file_location("worker_io", sys.argv[1])
