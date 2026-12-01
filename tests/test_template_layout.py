@@ -10,7 +10,9 @@ boxes of at least 50, each with a gap of 4; 8 under the widgets and 6 at the
 foot; a title as wide as 30 + 9.9 + its text at the frontend's own 0.6 em a
 character), with room for the preview a loader shows when the graph opens and
 a save node shows after a render (the canvas image preview is at least 220
-high). Then no two drawn rectangles may overlap.
+high; a video preview is as wide as the node and as tall as the clip's shape
+makes it, so a video node needs the room of a 9:16 portrait clip at its
+width). Then no two drawn rectangles may overlap.
 
 The sizes are read from the committed files and the recorded driver schema
 (tests/fixtures/studio/object_info_bundled.json), not from the generator, so
@@ -35,9 +37,11 @@ SCHEMA = json.loads((REPO / "tests" / "fixtures" / "studio" / "object_info_bundl
                     .read_text(encoding="utf-8"))
 TITLE_BAR = 30
 UPLOADS = ("image_upload", "video_upload", "audio_upload")
-# Output nodes the frontend gives a preview once a render returns.
+# Output nodes the frontend gives a preview once a render returns, and those
+# among them whose preview is a clip.
 SHOWS_RESULT = frozenset({"SaveImage", "PreviewImage", "SaveWEBM", "SaveVideo",
                           "SaveAudioAdvanced", "PreviewAny"})
+SAVES_VIDEO = frozenset({"SaveWEBM", "SaveVideo"})
 
 
 def _specs(ntype: str) -> dict:
@@ -61,6 +65,24 @@ def _previews(ntype: str) -> bool:
                                         for flag in UPLOADS)
 
 
+def _shows_video(ntype: str) -> bool:
+    return ntype in SAVES_VIDEO or any(_options(spec).get("video_upload")
+                                       for spec in _specs(ntype).values())
+
+
+def _preview_room(ntype: str, width: float) -> float:
+    """The height a node's preview adds, at the width the node is drawn.
+
+    A video preview takes the node's width and the clip's shape (useNodeVideo:
+    the width over the clip's aspect, at least 64), so a video node needs the
+    room a 9:16 portrait clip takes at its width. Every other preview needs
+    the canvas image preview's 220. Each takes a gap of 4.
+    """
+    if _shows_video(ntype):
+        return width * 16 / 9 + 4
+    return 220 + 4 if _previews(ntype) else 0
+
+
 def _least_size(node: dict) -> tuple[float, float]:
     """The smallest [width, height] the frontend can draw this node at."""
     ntype = node["type"]
@@ -68,14 +90,13 @@ def _least_size(node: dict) -> tuple[float, float]:
     slots = [socket for socket in node.get("inputs") or [] if "widget" not in socket]
     outputs = node.get("outputs") or []
     rows = len(node.get("widgets_values") or [])
-    height = 20 * max(len(slots), len(outputs), 1) + 6
-    if rows:
-        height += 24 * rows + 30 * _text_boxes(ntype) + 8
-    if _previews(ntype):
-        height += 220 + 4
     width = max(TITLE_BAR * 1.33 + 14 * 0.6 * len(title),
                 45 + 12 * 0.6 * (max((len(s["name"]) for s in slots), default=0)
                                  + max((len(o["name"]) for o in outputs), default=0)))
+    height = 20 * max(len(slots), len(outputs), 1) + 6
+    if rows:
+        height += 24 * rows + 30 * _text_boxes(ntype) + 8
+    height += _preview_room(ntype, max(width, node["size"][0]))
     return width, height
 
 

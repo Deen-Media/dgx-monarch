@@ -726,11 +726,23 @@ LABEL_CHAR = 12 * 0.6
 WIDGET_VALUE_WIDTH = 42 + 2 * (15 + 6 + 10)
 # A node that shows a picture, a clip, a track or a text grows once it holds
 # one: a loader as soon as the graph opens, a save or preview node after a
-# render. The canvas image preview is at least 220 high, the other previews
-# less; each node below gets that much room.
+# render. The canvas image preview is at least 220 high and the audio and text
+# previews less, so those nodes get 224. A video preview takes the node's
+# width and the clip's shape (useNodeVideo: width over the clip's aspect, at
+# least 64), so a video node gets the room a 9:16 portrait clip takes at its
+# width: 560 at 315, past the 546 the shipped 480x832 clip takes.
 PREVIEW_ROW = 220 + 4
 PREVIEW_NODES = frozenset({"LoadImageMask", "SaveImage", "PreviewImage", "SaveWEBM", "SaveVideo",
                            "SaveAudioAdvanced", "PreviewAny"})
+VIDEO_PREVIEW_NODES = frozenset({"LoadVideo", "SaveVideo", "SaveWEBM"})
+VIDEO_PORTRAIT = 16 / 9
+
+
+def _preview_room(ntype: str, names: list[str], width: int) -> int:
+    """The height a node's preview adds once it shows one, at the node's width."""
+    if ntype in VIDEO_PREVIEW_NODES:
+        return math.ceil(width * VIDEO_PORTRAIT) + 4
+    return PREVIEW_ROW if "upload" in names or ntype in PREVIEW_NODES else 0
 NODE_WIDTH = 315
 # The grid a spec's (col, row) names: a column 340 right of the one before and
 # a row 190 below, or more where the nodes before are wider or taller, keeping
@@ -779,18 +791,17 @@ def _drawn_size(ntype: str, title: str, sockets: list, outputs: list,
     height = SLOT_HEIGHT * max(len(slot_inputs), len(outputs), 1) + 6
     if rows:
         height += sum(rows) + 8
-    if "upload" in names or ntype in PREVIEW_NODES:
-        height += PREVIEW_ROW
     saved = 30 + 22 * (len(sockets) + len(outputs) + len(names))
     labels = [name.rpartition(".")[2] for name in names if name != CONTROL_WIDGET]
-    width = max(
+    width = math.ceil(max(
         NODE_WIDTH,
         TITLE_HEIGHT * 1.33 + TITLE_CHAR * len(title),
         40 + 5 + LABEL_CHAR * (max(map(len, slot_inputs), default=0)
                                + max((len(name) for name, _kind in outputs), default=0)),
         WIDGET_VALUE_WIDTH + LABEL_CHAR * max(map(len, labels), default=0),
-    )
-    return [math.ceil(width), max(80, saved, height)]
+    ))
+    height += _preview_room(ntype, names, width)
+    return [width, max(80, saved, height)]
 
 
 # The Note shows its whole text without a scroll bar. Its box holds monospace

@@ -33829,7 +33829,7 @@
       }
     },
     {
-      "digest": "f17dcafa1c8d622c64e0cc90ce54e9bbf0aee6592265e9f304410f6d4ebc8821",
+      "digest": "a9a0e7b02af0d28c941ad442fc157edcd89e7ca966b14be10170f26f1295c019",
       "id": "workflow.dgx-monarch-minimax-h3-mp4",
       "name": "dgx-monarch-minimax-h3-mp4",
       "source": "example_workflows/dgx-monarch-minimax-h3-mp4.json",
@@ -34175,7 +34175,7 @@
             ],
             "pos": [
               680,
-              976
+              1316
             ],
             "properties": {
               "Node name for S&R": "CLIPLoader"
@@ -34210,7 +34210,7 @@
             ],
             "pos": [
               680,
-              1276
+              1616
             ],
             "properties": {
               "Node name for S&R": "VAELoader"
@@ -34242,7 +34242,7 @@
             ],
             "pos": [
               680,
-              1466
+              1806
             ],
             "properties": {
               "Node name for S&R": "VAELoader"
@@ -34301,7 +34301,7 @@
             ],
             "pos": [
               1020,
-              976
+              1316
             ],
             "properties": {
               "Node name for S&R": "MiniMaxH3ImageToVideo"
@@ -34342,7 +34342,7 @@
             ],
             "pos": [
               1371,
-              976
+              1316
             ],
             "properties": {
               "Node name for S&R": "CLIPTextEncode"
@@ -34374,7 +34374,7 @@
             ],
             "pos": [
               1371,
-              1276
+              1616
             ],
             "properties": {
               "Node name for S&R": "EmptyMiniMaxH3LatentAV"
@@ -34529,7 +34529,7 @@
             ],
             "pos": [
               2051,
-              976
+              1316
             ],
             "properties": {
               "Node name for S&R": "VAEDecodeAudio"
@@ -34629,7 +34629,7 @@
             },
             "size": [
               315,
-              330
+              670
             ],
             "type": "SaveVideo",
             "widgets_values": [
@@ -45493,7 +45493,7 @@
       }
     },
     {
-      "digest": "9f6cc311e64eccd5cb4698a440cafae801b3ff8298ef2d885a266e3919453816",
+      "digest": "305e0db23a9f8f8c2fcd68e699f775f2b43bf4776a706255e6daf2768342c7c1",
       "id": "workflow.dgx-monarch-wan-animate2-base-quality",
       "name": "dgx-monarch-wan-animate2-base-quality",
       "source": "example_workflows/dgx-monarch-wan-animate2-base-quality.json",
@@ -46123,7 +46123,7 @@
             ],
             "pos": [
               1020,
-              1166
+              1506
             ],
             "properties": {
               "Node name for S&R": "CLIPTextEncode"
@@ -46161,7 +46161,7 @@
             ],
             "pos": [
               1020,
-              1840
+              2180
             ],
             "properties": {
               "Node name for S&R": "CLIPTextEncode"
@@ -46194,7 +46194,7 @@
             ],
             "pos": [
               680,
-              2030
+              2370
             ],
             "properties": {
               "Node name for S&R": "VAELoader"
@@ -46227,7 +46227,7 @@
             ],
             "pos": [
               680,
-              2220
+              2560
             ],
             "properties": {
               "Node name for S&R": "CLIPVisionLoader"
@@ -46266,7 +46266,7 @@
             ],
             "pos": [
               680,
-              2410
+              2750
             ],
             "properties": {
               "Node name for S&R": "LoadImage"
@@ -46299,14 +46299,14 @@
             ],
             "pos": [
               680,
-              2786
+              3126
             ],
             "properties": {
               "Node name for S&R": "LoadVideo"
             },
             "size": [
               315,
-              306
+              646
             ],
             "type": "LoadVideo",
             "widgets_values": [
@@ -46366,7 +46366,7 @@
             ],
             "pos": [
               1020,
-              2786
+              3126
             ],
             "properties": {
               "Node name for S&R": "GetVideoComponents"
@@ -46404,7 +46404,7 @@
             ],
             "pos": [
               1020,
-              3142
+              3822
             ],
             "properties": {
               "Node name for S&R": "ImageScale"
@@ -46459,7 +46459,7 @@
             ],
             "pos": [
               1371,
-              3142
+              3822
             ],
             "properties": {
               "Node name for S&R": "GetImageSize"
@@ -46500,7 +46500,7 @@
             ],
             "pos": [
               1020,
-              2220
+              2560
             ],
             "properties": {
               "Node name for S&R": "CLIPVisionEncode"
@@ -46538,7 +46538,7 @@
             ],
             "pos": [
               1371,
-              2786
+              3126
             ],
             "properties": {
               "Node name for S&R": "ImageFromBatch"
@@ -46582,7 +46582,7 @@
             ],
             "pos": [
               1371,
-              2220
+              2560
             ],
             "properties": {
               "Node name for S&R": "CLIPVisionEncode"
@@ -46711,7 +46711,7 @@
             ],
             "pos": [
               1711,
-              1166
+              1506
             ],
             "properties": {
               "Node name for S&R": "WanAnimate2ToVideo"
@@ -46973,7 +46973,7 @@
             },
             "size": [
               315,
-              330
+              670
             ],
             "type": "SaveVideo",
             "widgets_values": [
@@ -46988,7 +46988,7 @@
       }
     },
     {
-      "digest": "f0acc3b24717f8ceeffa6d056cebf34d0f9bb01ffe2efb0b7054b993e85a0051",
+      "digest": "be90826165bbe87fe2d72c6b214455059c59259e7184b4e0894c1f8a32b960de",
       "id": "workflow.dgx-monarch-wan-animate2-bfloat16-warm",
       "name": "dgx-monarch-wan-animate2-bfloat16-warm",
       "source": "example_workflows/dgx-monarch-wan-animate2-bfloat16-warm.json",
@@ -47690,7 +47690,7 @@
             ],
             "pos": [
               1020,
-              1166
+              1506
             ],
             "properties": {
               "Node name for S&R": "CLIPTextEncode"
@@ -47728,7 +47728,7 @@
             ],
             "pos": [
               1020,
-              1840
+              2180
             ],
             "properties": {
               "Node name for S&R": "CLIPTextEncode"
@@ -47761,7 +47761,7 @@
             ],
             "pos": [
               680,
-              2030
+              2370
             ],
             "properties": {
               "Node name for S&R": "VAELoader"
@@ -47794,7 +47794,7 @@
             ],
             "pos": [
               680,
-              2220
+              2560
             ],
             "properties": {
               "Node name for S&R": "CLIPVisionLoader"
@@ -47833,7 +47833,7 @@
             ],
             "pos": [
               680,
-              2410
+              2750
             ],
             "properties": {
               "Node name for S&R": "LoadImage"
@@ -47866,14 +47866,14 @@
             ],
             "pos": [
               680,
-              2786
+              3126
             ],
             "properties": {
               "Node name for S&R": "LoadVideo"
             },
             "size": [
               315,
-              306
+              646
             ],
             "type": "LoadVideo",
             "widgets_values": [
@@ -47933,7 +47933,7 @@
             ],
             "pos": [
               1020,
-              2786
+              3126
             ],
             "properties": {
               "Node name for S&R": "GetVideoComponents"
@@ -47971,7 +47971,7 @@
             ],
             "pos": [
               1020,
-              3142
+              3822
             ],
             "properties": {
               "Node name for S&R": "ImageScale"
@@ -48026,7 +48026,7 @@
             ],
             "pos": [
               1371,
-              3142
+              3822
             ],
             "properties": {
               "Node name for S&R": "GetImageSize"
@@ -48067,7 +48067,7 @@
             ],
             "pos": [
               1020,
-              2220
+              2560
             ],
             "properties": {
               "Node name for S&R": "CLIPVisionEncode"
@@ -48105,7 +48105,7 @@
             ],
             "pos": [
               1371,
-              2786
+              3126
             ],
             "properties": {
               "Node name for S&R": "ImageFromBatch"
@@ -48149,7 +48149,7 @@
             ],
             "pos": [
               1371,
-              2220
+              2560
             ],
             "properties": {
               "Node name for S&R": "CLIPVisionEncode"
@@ -48278,7 +48278,7 @@
             ],
             "pos": [
               1711,
-              1166
+              1506
             ],
             "properties": {
               "Node name for S&R": "WanAnimate2ToVideo"
@@ -48594,7 +48594,7 @@
             },
             "size": [
               315,
-              330
+              670
             ],
             "type": "SaveVideo",
             "widgets_values": [
@@ -48609,7 +48609,7 @@
       }
     },
     {
-      "digest": "93701951248fa1b40735a5fea139251a89519f12983c9d7ab7eb81f209f31baa",
+      "digest": "efc8cefa4a8374f5085effe065978029c2202e25e19a79bc88093285b68a2a92",
       "id": "workflow.dgx-monarch-wan-animate2-distilled",
       "name": "dgx-monarch-wan-animate2-distilled",
       "source": "example_workflows/dgx-monarch-wan-animate2-distilled.json",
@@ -49239,7 +49239,7 @@
             ],
             "pos": [
               1020,
-              1166
+              1506
             ],
             "properties": {
               "Node name for S&R": "CLIPTextEncode"
@@ -49277,7 +49277,7 @@
             ],
             "pos": [
               1020,
-              1840
+              2180
             ],
             "properties": {
               "Node name for S&R": "CLIPTextEncode"
@@ -49310,7 +49310,7 @@
             ],
             "pos": [
               680,
-              2030
+              2370
             ],
             "properties": {
               "Node name for S&R": "VAELoader"
@@ -49343,7 +49343,7 @@
             ],
             "pos": [
               680,
-              2220
+              2560
             ],
             "properties": {
               "Node name for S&R": "CLIPVisionLoader"
@@ -49382,7 +49382,7 @@
             ],
             "pos": [
               680,
-              2410
+              2750
             ],
             "properties": {
               "Node name for S&R": "LoadImage"
@@ -49415,14 +49415,14 @@
             ],
             "pos": [
               680,
-              2786
+              3126
             ],
             "properties": {
               "Node name for S&R": "LoadVideo"
             },
             "size": [
               315,
-              306
+              646
             ],
             "type": "LoadVideo",
             "widgets_values": [
@@ -49482,7 +49482,7 @@
             ],
             "pos": [
               1020,
-              2786
+              3126
             ],
             "properties": {
               "Node name for S&R": "GetVideoComponents"
@@ -49520,7 +49520,7 @@
             ],
             "pos": [
               1020,
-              3142
+              3822
             ],
             "properties": {
               "Node name for S&R": "ImageScale"
@@ -49575,7 +49575,7 @@
             ],
             "pos": [
               1371,
-              3142
+              3822
             ],
             "properties": {
               "Node name for S&R": "GetImageSize"
@@ -49616,7 +49616,7 @@
             ],
             "pos": [
               1020,
-              2220
+              2560
             ],
             "properties": {
               "Node name for S&R": "CLIPVisionEncode"
@@ -49654,7 +49654,7 @@
             ],
             "pos": [
               1371,
-              2786
+              3126
             ],
             "properties": {
               "Node name for S&R": "ImageFromBatch"
@@ -49698,7 +49698,7 @@
             ],
             "pos": [
               1371,
-              2220
+              2560
             ],
             "properties": {
               "Node name for S&R": "CLIPVisionEncode"
@@ -49827,7 +49827,7 @@
             ],
             "pos": [
               1711,
-              1166
+              1506
             ],
             "properties": {
               "Node name for S&R": "WanAnimate2ToVideo"
@@ -50089,7 +50089,7 @@
             },
             "size": [
               315,
-              330
+              670
             ],
             "type": "SaveVideo",
             "widgets_values": [
@@ -50104,7 +50104,7 @@
       }
     },
     {
-      "digest": "1f19979218c124f549d8fa4ab4772a84bcb8c1571d54ac010759fdcc03c1081b",
+      "digest": "cf79d5df4a0b3846be4e6162e9dddbfa2d9580ae8282554cba09e14037b4db9f",
       "id": "workflow.dgx-monarch-wan-animate2-memory-saver",
       "name": "dgx-monarch-wan-animate2-memory-saver",
       "source": "example_workflows/dgx-monarch-wan-animate2-memory-saver.json",
@@ -50806,7 +50806,7 @@
             ],
             "pos": [
               1020,
-              1166
+              1506
             ],
             "properties": {
               "Node name for S&R": "CLIPTextEncode"
@@ -50844,7 +50844,7 @@
             ],
             "pos": [
               1020,
-              1840
+              2180
             ],
             "properties": {
               "Node name for S&R": "CLIPTextEncode"
@@ -50877,7 +50877,7 @@
             ],
             "pos": [
               680,
-              2030
+              2370
             ],
             "properties": {
               "Node name for S&R": "VAELoader"
@@ -50910,7 +50910,7 @@
             ],
             "pos": [
               680,
-              2220
+              2560
             ],
             "properties": {
               "Node name for S&R": "CLIPVisionLoader"
@@ -50949,7 +50949,7 @@
             ],
             "pos": [
               680,
-              2410
+              2750
             ],
             "properties": {
               "Node name for S&R": "LoadImage"
@@ -50982,14 +50982,14 @@
             ],
             "pos": [
               680,
-              2786
+              3126
             ],
             "properties": {
               "Node name for S&R": "LoadVideo"
             },
             "size": [
               315,
-              306
+              646
             ],
             "type": "LoadVideo",
             "widgets_values": [
@@ -51049,7 +51049,7 @@
             ],
             "pos": [
               1020,
-              2786
+              3126
             ],
             "properties": {
               "Node name for S&R": "GetVideoComponents"
@@ -51087,7 +51087,7 @@
             ],
             "pos": [
               1020,
-              3142
+              3822
             ],
             "properties": {
               "Node name for S&R": "ImageScale"
@@ -51142,7 +51142,7 @@
             ],
             "pos": [
               1371,
-              3142
+              3822
             ],
             "properties": {
               "Node name for S&R": "GetImageSize"
@@ -51183,7 +51183,7 @@
             ],
             "pos": [
               1020,
-              2220
+              2560
             ],
             "properties": {
               "Node name for S&R": "CLIPVisionEncode"
@@ -51221,7 +51221,7 @@
             ],
             "pos": [
               1371,
-              2786
+              3126
             ],
             "properties": {
               "Node name for S&R": "ImageFromBatch"
@@ -51265,7 +51265,7 @@
             ],
             "pos": [
               1371,
-              2220
+              2560
             ],
             "properties": {
               "Node name for S&R": "CLIPVisionEncode"
@@ -51394,7 +51394,7 @@
             ],
             "pos": [
               1711,
-              1166
+              1506
             ],
             "properties": {
               "Node name for S&R": "WanAnimate2ToVideo"
@@ -51710,7 +51710,7 @@
             },
             "size": [
               315,
-              330
+              670
             ],
             "type": "SaveVideo",
             "widgets_values": [
@@ -51725,7 +51725,7 @@
       }
     },
     {
-      "digest": "90f0ea6a77380b65df8ad83c7971608367ad80d9334ea969bc603ca40928d552",
+      "digest": "910b78303e2905522189af8e1ffa244d8f91c73db37f0c5e1ef94edfafeb5f07",
       "id": "workflow.dgx-monarch-wan-animate2",
       "name": "dgx-monarch-wan-animate2",
       "source": "example_workflows/dgx-monarch-wan-animate2.json",
@@ -52410,7 +52410,7 @@
             ],
             "pos": [
               1020,
-              1166
+              1506
             ],
             "properties": {
               "Node name for S&R": "CLIPTextEncode"
@@ -52448,7 +52448,7 @@
             ],
             "pos": [
               1020,
-              1840
+              2180
             ],
             "properties": {
               "Node name for S&R": "CLIPTextEncode"
@@ -52481,7 +52481,7 @@
             ],
             "pos": [
               680,
-              2030
+              2370
             ],
             "properties": {
               "Node name for S&R": "VAELoader"
@@ -52514,7 +52514,7 @@
             ],
             "pos": [
               680,
-              2220
+              2560
             ],
             "properties": {
               "Node name for S&R": "CLIPVisionLoader"
@@ -52553,7 +52553,7 @@
             ],
             "pos": [
               680,
-              2410
+              2750
             ],
             "properties": {
               "Node name for S&R": "LoadImage"
@@ -52586,14 +52586,14 @@
             ],
             "pos": [
               680,
-              2786
+              3126
             ],
             "properties": {
               "Node name for S&R": "LoadVideo"
             },
             "size": [
               315,
-              306
+              646
             ],
             "type": "LoadVideo",
             "widgets_values": [
@@ -52653,7 +52653,7 @@
             ],
             "pos": [
               1020,
-              2786
+              3126
             ],
             "properties": {
               "Node name for S&R": "GetVideoComponents"
@@ -52691,7 +52691,7 @@
             ],
             "pos": [
               1020,
-              3142
+              3822
             ],
             "properties": {
               "Node name for S&R": "ImageScale"
@@ -52746,7 +52746,7 @@
             ],
             "pos": [
               1371,
-              3142
+              3822
             ],
             "properties": {
               "Node name for S&R": "GetImageSize"
@@ -52787,7 +52787,7 @@
             ],
             "pos": [
               1020,
-              2220
+              2560
             ],
             "properties": {
               "Node name for S&R": "CLIPVisionEncode"
@@ -52825,7 +52825,7 @@
             ],
             "pos": [
               1371,
-              2786
+              3126
             ],
             "properties": {
               "Node name for S&R": "ImageFromBatch"
@@ -52869,7 +52869,7 @@
             ],
             "pos": [
               1371,
-              2220
+              2560
             ],
             "properties": {
               "Node name for S&R": "CLIPVisionEncode"
@@ -52998,7 +52998,7 @@
             ],
             "pos": [
               1711,
-              1166
+              1506
             ],
             "properties": {
               "Node name for S&R": "WanAnimate2ToVideo"
@@ -53260,7 +53260,7 @@
             },
             "size": [
               315,
-              330
+              670
             ],
             "type": "SaveVideo",
             "widgets_values": [
@@ -54235,7 +54235,7 @@
       }
     },
     {
-      "digest": "3daa53853518f1b5d39c9cac6be5bf6983675b188c13a7894f605d0c828ce9d3",
+      "digest": "f6ae315806b44a446647c8723c18ba8d39a4b0696a8f0ceb2fc3d08d4e037b98",
       "id": "workflow.dgx-monarch-wan-flowrvs",
       "name": "dgx-monarch-wan-flowrvs",
       "source": "example_workflows/dgx-monarch-wan-flowrvs.json",
@@ -54704,7 +54704,7 @@
             },
             "size": [
               315,
-              306
+              646
             ],
             "type": "LoadVideo",
             "widgets_values": [
@@ -54835,7 +54835,7 @@
             ],
             "pos": [
               1371,
-              1486
+              1826
             ],
             "properties": {
               "Node name for S&R": "ImageScale"
@@ -54881,7 +54881,7 @@
             ],
             "pos": [
               1711,
-              1486
+              1826
             ],
             "properties": {
               "Node name for S&R": "VAEEncode"
@@ -54912,7 +54912,7 @@
             ],
             "pos": [
               1711,
-              1698
+              2038
             ],
             "properties": {
               "Node name for S&R": "VAELoader"
@@ -56058,7 +56058,7 @@
       }
     },
     {
-      "digest": "7ecd7db644020a74e2efeeb62a0abb6007fd4506765be67d2cf515388323bad3",
+      "digest": "1c6acd4b7eaab9b67ef766a9d381ba32ccf5ef25fa643a79516f24a0114b10ad",
       "id": "workflow.dgx-monarch-wan-scail2",
       "name": "dgx-monarch-wan-scail2",
       "source": "example_workflows/dgx-monarch-wan-scail2.json",
@@ -56683,7 +56683,7 @@
             ],
             "pos": [
               680,
-              2428
+              3108
             ],
             "properties": {
               "Node name for S&R": "VAELoader"
@@ -56722,7 +56722,7 @@
             },
             "size": [
               315,
-              306
+              646
             ],
             "type": "LoadVideo",
             "widgets_values": [
@@ -56808,14 +56808,14 @@
             ],
             "pos": [
               680,
-              2072
+              2412
             ],
             "properties": {
               "Node name for S&R": "LoadVideo"
             },
             "size": [
               315,
-              306
+              646
             ],
             "type": "LoadVideo",
             "widgets_values": [
@@ -56871,7 +56871,7 @@
             ],
             "pos": [
               1020,
-              2072
+              2412
             ],
             "properties": {
               "Node name for S&R": "GetVideoComponents"
@@ -56947,7 +56947,7 @@
             ],
             "pos": [
               680,
-              2618
+              3298
             ],
             "properties": {
               "Node name for S&R": "LoadImage"
@@ -56980,7 +56980,7 @@
             ],
             "pos": [
               1020,
-              2428
+              3108
             ],
             "properties": {
               "Node name for S&R": "CLIPVisionLoader"
@@ -57023,7 +57023,7 @@
             ],
             "pos": [
               1371,
-              2428
+              3108
             ],
             "properties": {
               "Node name for S&R": "CLIPVisionEncode"
@@ -60731,7 +60731,7 @@
       }
     },
     {
-      "digest": "935387a1a013c8fb9e35137dfa7f55e441b194101827e5068a722c86a9f153c7",
+      "digest": "1c3eba5032f869ab6dd9ff3f1902605b10dc56d0d5f079a5e4730558e58d8b60",
       "id": "workflow.dgx-monarch-wan22-ti2v",
       "name": "dgx-monarch-wan22-ti2v",
       "source": "example_workflows/dgx-monarch-wan22-ti2v.json",
@@ -61094,7 +61094,7 @@
             ],
             "pos": [
               680,
-              976
+              1316
             ],
             "properties": {
               "Node name for S&R": "CLIPLoader"
@@ -61134,7 +61134,7 @@
             ],
             "pos": [
               1020,
-              976
+              1316
             ],
             "properties": {
               "Node name for S&R": "CLIPTextEncode"
@@ -61172,7 +61172,7 @@
             ],
             "pos": [
               1020,
-              1166
+              1506
             ],
             "properties": {
               "Node name for S&R": "CLIPTextEncode"
@@ -61205,7 +61205,7 @@
             ],
             "pos": [
               680,
-              1400
+              1740
             ],
             "properties": {
               "Node name for S&R": "VAELoader"
@@ -61248,7 +61248,7 @@
             ],
             "pos": [
               1371,
-              1166
+              1506
             ],
             "properties": {
               "Node name for S&R": "Wan22ImageToVideoLatent"
@@ -61462,7 +61462,7 @@
             },
             "size": [
               315,
-              330
+              670
             ],
             "type": "SaveVideo",
             "widgets_values": [

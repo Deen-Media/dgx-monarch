@@ -303,7 +303,7 @@
    "type": "CLIPTextEncode",
    "pos": [
     1020,
-    1166
+    1506
    ],
    "size": [
     315,
@@ -341,7 +341,7 @@
    "type": "CLIPTextEncode",
    "pos": [
     1020,
-    1840
+    2180
    ],
    "size": [
     315,
@@ -379,7 +379,7 @@
    "type": "VAELoader",
    "pos": [
     680,
-    2030
+    2370
    ],
    "size": [
     315,
@@ -412,7 +412,7 @@
    "type": "CLIPVisionLoader",
    "pos": [
     680,
-    2220
+    2560
    ],
    "size": [
     315,
@@ -445,7 +445,7 @@
    "type": "LoadImage",
    "pos": [
     680,
-    2410
+    2750
    ],
    "size": [
     315,
@@ -485,11 +485,11 @@
    "type": "LoadVideo",
    "pos": [
     680,
-    2786
+    3126
    ],
    "size": [
     315,
-    306
+    646
    ],
    "flags": {},
    "order": 12,
@@ -518,7 +518,7 @@
    "type": "GetVideoComponents",
    "pos": [
     1020,
-    2786
+    3126
    ],
    "size": [
     315,
@@ -582,7 +582,7 @@
    "type": "ImageScale",
    "pos": [
     1020,
-    3142
+    3822
    ],
    "size": [
     315,
@@ -625,7 +625,7 @@
    "type": "GetImageSize",
    "pos": [
     1371,
-    3142
+    3822
    ],
    "size": [
     315,
@@ -675,7 +675,7 @@
    "type": "CLIPVisionEncode",
    "pos": [
     1020,
-    2220
+    2560
    ],
    "size": [
     315,
@@ -718,7 +718,7 @@
    "type": "ImageFromBatch",
    "pos": [
     1371,
-    2786
+    3126
    ],
    "size": [
     315,
@@ -757,7 +757,7 @@
    "type": "CLIPVisionEncode",
    "pos": [
     1371,
-    2220
+    2560
    ],
    "size": [
     315,
@@ -800,7 +800,7 @@
    "type": "WanAnimate2ToVideo",
    "pos": [
     1711,
-    1166
+    1506
    ],
    "size": [
     341,
@@ -1152,7 +1152,7 @@
    ],
    "size": [
     315,
-    330
+    670
    ],
    "flags": {},
    "order": 24,

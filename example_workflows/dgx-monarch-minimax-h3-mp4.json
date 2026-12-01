@@ -145,7 +145,7 @@
    "type": "CLIPLoader",
    "pos": [
     680,
-    976
+    1316
    ],
    "size": [
     315,
@@ -180,7 +180,7 @@
    "type": "VAELoader",
    "pos": [
     680,
-    1276
+    1616
    ],
    "size": [
     315,
@@ -213,7 +213,7 @@
    "type": "VAELoader",
    "pos": [
     680,
-    1466
+    1806
    ],
    "size": [
     315,
@@ -245,7 +245,7 @@
    "type": "MiniMaxH3ImageToVideo",
    "pos": [
     1020,
-    976
+    1316
    ],
    "size": [
     315,
@@ -307,7 +307,7 @@
    "type": "CLIPTextEncode",
    "pos": [
     1371,
-    976
+    1316
    ],
    "size": [
     315,
@@ -345,7 +345,7 @@
    "type": "EmptyMiniMaxH3LatentAV",
    "pos": [
     1371,
-    1276
+    1616
    ],
    "size": [
     315,
@@ -489,7 +489,7 @@
    "type": "VAEDecodeAudio",
    "pos": [
     2051,
-    976
+    1316
    ],
    "size": [
     315,
@@ -593,7 +593,7 @@
    ],
    "size": [
     315,
-    330
+    670
    ],
    "flags": {},
    "order": 13,

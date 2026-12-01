@@ -873,7 +873,11 @@ sections after them list every change.
   folder already there, so a template such as the Qwen Image 2.1 masked edit
   no longer opens on a fresh install with a missing `qwen21_source.png`. They
   are drawn shapes, a stick figure and a synthetic music loop that show the
-  graph runs; load your own for real work. A demo file you delete comes back
+  graph runs; load your own for real work. The Wan SCAIL-2 template's two
+  masks are drawn as its Replacement Mode reads them: the figure in blue, the
+  first color Create SCAIL-2 Colored Mask gives a character, on white in the
+  driving mask and on black in the reference mask, and the template's note
+  names those colors. A demo file you delete comes back
   at the next start unless `DGXM_DEMO_INPUTS=off` is set, which skips the
   copy ([INSTALL.md](docs/INSTALL.md#install-from-source)), and
   `tools/gen_demo_inputs.py` draws the files again. At a first start on
@@ -886,19 +890,12 @@ sections after them list every change.
   each graph sat on the Init node, and the frontend, which grows a node to
   fit its widgets and its title when a graph loads, drew more nodes over
   their neighbours. Each node is now saved at no less than the size the
-  frontend draws it, with room for the picture a loader shows on opening and
-  a save node shows after a render, and each row and column of the graph
+  frontend draws it, with room for the picture or clip a loader shows on
+  opening and a save node shows after a render (a video node, the room a
+  portrait clip takes at the node's width), and each row and column of the graph
   starts past the largest node before it. The note now stands at the left of
   the graph, sized to show its whole text at the frontend's default text size
   with no scroll bar.
-- The stand-in masks the pack places for the Wan SCAIL-2 template now follow
-  the Replacement Mode the template runs: the driving mask draws the figure
-  on white and the reference mask on black, each in blue, the first color
-  Create SCAIL-2 Colored Mask gives a character. Both were a white figure on
-  black, which ComfyUI's SCAIL-2 node reads as the white identity on the
-  wrong ground. The template's note now says which colors the masks take.
-  An older copy of either file in ComfyUI's input folder stays as it is:
-  delete it and the pack places the new one at the next start.
 - The Wan FlowRVS template now runs its checkpoint in bf16, the precision
   every tensor in the file holds, where ComfyUI's default picked fp16; its
   note had asked you to set the loader by hand. Its default prompt now names

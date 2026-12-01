@@ -340,7 +340,7 @@
    "type": "VAELoader",
    "pos": [
     680,
-    2428
+    3108
    ],
    "size": [
     315,
@@ -377,7 +377,7 @@
    ],
    "size": [
     315,
-    306
+    646
    ],
    "flags": {},
    "order": 9,
@@ -466,11 +466,11 @@
    "type": "LoadVideo",
    "pos": [
     680,
-    2072
+    2412
    ],
    "size": [
     315,
-    306
+    646
    ],
    "flags": {},
    "order": 11,
@@ -499,7 +499,7 @@
    "type": "GetVideoComponents",
    "pos": [
     1020,
-    2072
+    2412
    ],
    "size": [
     315,
@@ -599,7 +599,7 @@
    "type": "LoadImage",
    "pos": [
     680,
-    2618
+    3298
    ],
    "size": [
     315,
@@ -638,7 +638,7 @@
    "type": "CLIPVisionLoader",
    "pos": [
     1020,
-    2428
+    3108
    ],
    "size": [
     315,
@@ -670,7 +670,7 @@
    "type": "CLIPVisionEncode",
    "pos": [
     1371,
-    2428
+    3108
    ],
    "size": [
     315,

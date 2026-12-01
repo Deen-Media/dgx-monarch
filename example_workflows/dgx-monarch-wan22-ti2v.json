@@ -186,7 +186,7 @@
    "type": "CLIPLoader",
    "pos": [
     680,
-    976
+    1316
    ],
    "size": [
     315,
@@ -221,7 +221,7 @@
    "type": "CLIPTextEncode",
    "pos": [
     1020,
-    976
+    1316
    ],
    "size": [
     315,
@@ -259,7 +259,7 @@
    "type": "CLIPTextEncode",
    "pos": [
     1020,
-    1166
+    1506
    ],
    "size": [
     315,
@@ -297,7 +297,7 @@
    "type": "VAELoader",
    "pos": [
     680,
-    1400
+    1740
    ],
    "size": [
     315,
@@ -330,7 +330,7 @@
    "type": "Wan22ImageToVideoLatent",
    "pos": [
     1371,
-    1166
+    1506
    ],
    "size": [
     315,
@@ -548,7 +548,7 @@
    ],
    "size": [
     315,
-    330
+    670
    ],
    "flags": {},
    "order": 12,
