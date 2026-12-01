@@ -4,6 +4,7 @@ CPU only: valid JSON with the API-format envelope, only allowlisted stock and
 Monarch node classes, no `reference_latent` input, and two sampler stages
 joined by stock nodes. It never submits the graph or touches hardware.
 """
+import json
 import os
 
 from workflow_pin_helpers import assert_uses_only_known_node_classes, load_workflow_prompt
@@ -44,6 +45,25 @@ def _load_prompt() -> dict:
 
 def test_wandancer_bridge_workflow_is_valid_json_with_meta_envelope():
     _load_prompt()
+
+
+def test_the_usage_note_names_every_node_comfy_runs_once_a_segment():
+    # ComfyUI runs every node downstream of a list output once per item, so
+    # the range the note gives ends at the last of them, the per-segment save.
+    with open(WORKFLOW, encoding="utf-8") as fh:
+        usage = json.load(fh)["_meta"]["usage"]
+    prompt = _load_prompt()
+    (pad,) = [key for key, node in prompt.items()
+              if node["class_type"] == "WanDancerPadKeyframesList"]
+    downstream, frontier = set(), {pad}
+    while frontier:
+        frontier = {key for key, node in prompt.items() for value in node["inputs"].values()
+                    if isinstance(value, list) and value and value[0] in frontier} - downstream
+        downstream |= frontier
+    ids = sorted(downstream, key=int)
+    assert ids == [str(index) for index in range(int(ids[0]), int(ids[-1]) + 1)]
+    assert prompt[ids[-1]]["class_type"] == "SaveImage"
+    assert f"nodes '{ids[0]}' through '{ids[-1]}' once per emitted segment" in usage
 
 
 def test_wandancer_bridge_workflow_uses_only_known_node_classes():
