@@ -1,0 +1,136 @@
+"""The sweep touches only its own prompt and its own cards on a shared driver.
+
+Another ComfyUI tab, Studio or a script can queue work on the driver a sweep
+uses. A drain after a timeout removes and interrupts the sweep's prompt by its
+id and leaves the rest of the queue alone; other work still queued at the
+bound is named, so the session ends without anything being wiped. A consent
+card is granted or dismissed only when it names a checkpoint of this cell.
+Every test fakes ComfyUI's queue and consent routes and makes urlopen raise.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from benchmark.sweep import driver  # noqa: E402
+
+from dgx_monarch.refusal import GUARDS  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("a test reached the network")
+    monkeypatch.setattr(driver.urllib.request, "urlopen", refuse)
+
+
+class FakeComfy:
+    """ComfyUI's /queue, /interrupt and consent routes as server.py implements them."""
+
+    def __init__(self, running=(), pending=(), cards=(), finishes=()):
+        self.running, self.pending = list(running), list(pending)
+        self.cards, self.finishes = list(cards), set(finishes)
+        self.posts: list[tuple[str, dict]] = []
+        self.clock = 0.0
+
+    def post(self, url, body, headers=None, timeout=120.0):
+        route = url.rsplit("/", 1)[-1]
+        self.posts.append((route, body))
+        if route == "queue":
+            if body.get("clear"):
+                self.pending = []  # PromptQueue.wipe_queue
+            self.pending = [p for p in self.pending if p not in body.get("delete", [])]
+        elif route == "interrupt" and body.get("prompt_id") in self.running:
+            self.running.remove(body["prompt_id"])
+        elif route == "consent":
+            self.cards = [card for card in self.cards if card["key"] != body["key"]]
+        return {}
+
+    def get(self, url, timeout=60.0):
+        if url.endswith("/queue"):
+            # Work another client queued finishes while the drain waits.
+            self.running = [p for p in self.running if p not in self.finishes]
+            return {"queue_running": [[0, p, {}, {}, []] for p in self.running],
+                    "queue_pending": [[1, p, {}, {}, []] for p in self.pending]}
+        if url.endswith("/dgxm/consents"):
+            return {"pending": list(self.cards), "active": []}
+        raise AssertionError(url)
+
+    def monotonic(self) -> float:
+        return self.clock
+
+    def sleep(self, seconds: float) -> None:
+        self.clock += seconds
+
+
+@pytest.fixture
+def comfy_factory(monkeypatch):
+    def make(**kwargs) -> FakeComfy:
+        comfy = FakeComfy(**kwargs)
+        monkeypatch.setattr(driver, "post", comfy.post)
+        monkeypatch.setattr(driver, "get", comfy.get)
+        monkeypatch.setattr(driver.time, "monotonic", comfy.monotonic)
+        monkeypatch.setattr(driver.time, "sleep", comfy.sleep)
+        return comfy
+    return make
+
+
+@pytest.mark.parametrize("where", ["running", "pending"])
+def test_a_drain_stops_its_own_prompt_and_spares_another_clients(comfy_factory, where):
+    comfy = comfy_factory(**{where: ["p-sweep"]}, pending=["p-other-tab"]) if where == "running" \
+        else comfy_factory(pending=["p-sweep", "p-other-tab"])
+    answer = driver.drain("http://fake", "p-sweep", bounded_s=30.0)
+    assert comfy.pending == ["p-other-tab"] and "p-sweep" not in comfy.running
+    assert not [body for route, body in comfy.posts if route == "queue" and body.get("clear")]
+    # The other work is still queued at the bound: not drained, and named.
+    assert answer != "drained" and "another client's work" in answer
+
+
+def test_a_drain_waits_out_other_work_that_finishes_inside_the_bound(comfy_factory):
+    comfy = comfy_factory(running=["p-sweep", "p-other-tab"], finishes=["p-other-tab"])
+    assert driver.drain("http://fake", "p-sweep", bounded_s=30.0) == "drained"
+    assert comfy.running == []
+
+
+def test_a_drain_whose_own_prompt_will_not_leave_says_still_busy(comfy_factory, monkeypatch):
+    comfy = comfy_factory(running=["p-sweep"])
+    monkeypatch.setattr(comfy, "post", lambda url, body, headers=None, timeout=120.0: {})
+    monkeypatch.setattr(driver, "post", comfy.post)
+    assert driver.drain("http://fake", "p-sweep", bounded_s=30.0) == "still busy"
+
+
+def _card(key: str, kind: str, artifact: str) -> dict:
+    return {"id": f"p-{key}", "key": key, "kind": kind, "class": "K", "artifact": artifact}
+
+
+GUARD = "sol_attn:checkpoint_pin"
+KIND = GUARDS[GUARD].consent_kind
+CELL = {"waiver_guards": [GUARD], "unets": {"4": "mine.safetensors"}}
+
+
+def test_a_grant_refuses_a_card_for_another_checkpoint(comfy_factory):
+    comfy = comfy_factory(cards=[_card("k-1", KIND, "someone_elses.safetensors")])
+    answer = driver.grant_pending_consent("http://fake", CELL)
+    assert answer["granted"] is False and comfy.posts == []
+
+
+def test_a_grant_takes_this_cells_card_beside_another_checkpoints(comfy_factory):
+    comfy = comfy_factory(cards=[_card("k-1", KIND, "someone_elses.safetensors"),
+                                 _card("k-2", KIND, "sub/mine.safetensors")])
+    answer = driver.grant_pending_consent("http://fake", CELL)
+    assert answer["granted"] is True and answer["key"] == "k-2"
+    assert comfy.posts == [("consent", {"action": "accept", "key": "k-2", "id": "p-k-2"})]
+
+
+def test_a_dismissal_spares_a_card_for_another_checkpoint(comfy_factory):
+    comfy = comfy_factory(cards=[_card("k-1", "waive-known-wrong:ring-pad", "someone_elses.safetensors"),
+                                 _card("k-2", "waive-known-wrong:ring-pad", "mine.safetensors")])
+    answer = driver.dismiss_pending_consent("http://fake", CELL)
+    assert answer["dismissed"] == ["waive-known-wrong:ring-pad"]
+    assert [card["key"] for card in comfy.cards] == ["k-1"]

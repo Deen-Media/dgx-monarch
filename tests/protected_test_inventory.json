@@ -3239,11 +3239,16 @@
       "test_the_upstream_refusal_is_the_configured_comfy_checkouts": "dc5860908ec4b159",
       "test_wan_scail_refuses_cfg_parallel_and_ring_past_world_two": "10b8411a347fac46"
     },
+    "tests/test_sweep_resident_reference.py": {
+      "test_a_twin_that_crashed_or_timed_out_is_a_finding_that_runs_again": "ddda9252a5cf9199",
+      "test_a_twin_that_hits_a_capacity_wall_keeps_the_verdict": "7aca5590c2fc60f6",
+      "test_a_twin_that_refuses_another_class_is_a_finding_that_stays": "81a922b9eda261aa"
+    },
     "tests/test_sweep_run.py": {
       "test_a_box_that_answers_nothing_is_recorded_and_the_other_box_still_lands": "74f7e305c99c1fef",
       "test_a_cache_reset_that_leaves_the_queue_busy_ends_the_session": "12d80477950b42f4",
       "test_a_capacity_risk_keeps_non_capacity_outcomes_as_findings": "e80f39d17142733e",
-      "test_a_card_no_cell_grants_is_dismissed_so_the_next_grant_finds_one": "8157febfe21c125e",
+      "test_a_card_no_cell_grants_is_dismissed_so_the_next_grant_finds_one": "c3f91ebb0fcb80e7",
       "test_a_cell_scored_against_a_pinned_reference_names_the_reference": "1502aa1be4e8c95d",
       "test_a_cfg_cell_that_did_not_split_reads_check": "b3c5b2353a835e39",
       "test_a_cold_leg_that_passed_never_survives_a_waived_leg_that_crashed": "45fc5959057df03e",
@@ -3279,7 +3284,7 @@
       "test_a_waiver_use_row_must_name_the_rendered_leg": "5ee07a0a9ef4cdab",
       "test_a_waiver_use_without_a_valid_render_identity_keeps_the_bar": "be726a5fff8088f6",
       "test_a_wall_just_inside_the_band_still_reads_as_no_split": "8ba66acc819f1f7d",
-      "test_a_wedged_session_writes_its_reason_and_exits_non_zero": "e8455b2a208e75f5",
+      "test_a_wedged_session_writes_its_reason_and_exits_non_zero": "f7e079b9cac0ce38",
       "test_an_audio_compare_the_probe_could_not_make_is_reported": "7625f620689cdc25",
       "test_an_unreadable_session_open_recycle_is_written_and_the_session_goes_on": "2fdee559e8e2ba13",
       "test_an_unusable_submit_response_ends_the_session_before_polling": "19f5968ad0dfd92e",

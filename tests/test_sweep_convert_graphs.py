@@ -1,0 +1,177 @@
+"""The sweep converter keeps every edge connected and the graph folder current.
+
+A Reroute and a bypassed node are not in the API prompt, so an edge through
+one reads the node behind it, as Studio's own compiler reads it; an edge that
+cannot be resolved names its node at conversion. A template that does not
+convert, or left its folder, leaves no graph behind for the matrix to derive
+cells from, and the matrix's convert form stops on a failure. CPU only: no
+driver, no ComfyUI import.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from benchmark.sweep import convert, driver, matrix  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("a test reached the network")
+    monkeypatch.setattr(driver.urllib.request, "urlopen", refuse)
+
+
+def _names(_node_class: str) -> list[str]:
+    return []
+
+
+def _node(node_id, kind, inputs=(), outputs=(), mode=0):
+    return {"id": node_id, "type": kind, "mode": mode, "widgets_values": [],
+            "inputs": [{"name": name, "type": kind_, "link": link} for name, kind_, link in inputs],
+            "outputs": [{"name": kind_.lower(), "type": kind_} for kind_ in outputs]}
+
+
+def _loader_to_sampler(middle: list[dict], links: list[list]) -> dict:
+    nodes = [_node(1, "Loader", outputs=("MODEL", "CLIP")), *middle,
+             _node(9, "Sampler", inputs=(("model", "MODEL", links[-1][0]),))]
+    return {"nodes": nodes, "links": links}
+
+
+def test_an_edge_through_reroutes_reads_the_node_behind_them():
+    ui = _loader_to_sampler(
+        [_node(2, "Reroute", inputs=(("", "*", 10),), outputs=("MODEL",)),
+         _node(3, "Reroute", inputs=(("", "*", 11),), outputs=("MODEL",))],
+        [[10, 1, 0, 2, 0, "MODEL"], [11, 2, 0, 3, 0, "MODEL"], [12, 3, 0, 9, 0, "MODEL"]])
+    api = convert.convert(ui, _names)
+    assert sorted(api) == ["1", "9"]
+    assert api["9"]["inputs"]["model"] == ["1", 0]
+
+
+def test_an_edge_through_a_bypassed_node_reads_its_input_of_the_output_type():
+    ui = _loader_to_sampler(
+        [_node(2, "LoraLoader", mode=4, inputs=(("model", "MODEL", 10), ("clip", "CLIP", 11)),
+               outputs=("MODEL", "CLIP"))],
+        [[10, 1, 0, 2, 0, "MODEL"], [11, 1, 1, 2, 1, "CLIP"], [12, 2, 0, 9, 0, "MODEL"]])
+    api = convert.convert(ui, _names)
+    assert sorted(api) == ["1", "9"]
+    assert api["9"]["inputs"]["model"] == ["1", 0]
+
+
+def test_a_bypass_with_no_single_input_of_its_output_type_is_named():
+    ui = _loader_to_sampler(
+        [_node(2, "Blend", mode=4, inputs=(("a", "MODEL", 10), ("b", "MODEL", 11)),
+               outputs=("MODEL",))],
+        [[10, 1, 0, 2, 0, "MODEL"], [11, 1, 0, 2, 1, "MODEL"], [12, 2, 0, 9, 0, "MODEL"]])
+    with pytest.raises(ValueError, match=r"node 2 \(Blend\) is bypassed"):
+        convert.convert(ui, _names)
+
+
+def test_a_muted_node_that_feeds_a_live_one_is_named():
+    ui = _loader_to_sampler(
+        [_node(2, "ModelPatch", mode=2, inputs=(("model", "MODEL", 10),), outputs=("MODEL",))],
+        [[10, 1, 0, 2, 0, "MODEL"], [11, 2, 0, 9, 0, "MODEL"]])
+    with pytest.raises(ValueError, match=r"node 2 \(ModelPatch\) is muted"):
+        convert.convert(ui, _names)
+
+
+def test_a_muted_node_nothing_reads_is_left_out():
+    ui = {"nodes": [_node(1, "Loader", outputs=("MODEL",)),
+                    _node(2, "Preview", mode=2, inputs=(("model", "MODEL", 10),))],
+          "links": [[10, 1, 0, 2, 0, "MODEL"]]}
+    assert sorted(convert.convert(ui, _names)) == ["1"]
+
+
+def test_a_link_the_workflow_does_not_hold_is_named():
+    ui = {"nodes": [_node(9, "Sampler", inputs=(("model", "MODEL", 77),))], "links": []}
+    with pytest.raises(ValueError, match="link 77"):
+        convert.convert(ui, _names)
+
+
+def _template(path: Path, kind: str = "Loader") -> None:
+    path.write_text(json.dumps({"nodes": [_node(1, kind)], "links": []}))
+
+
+def test_a_failed_or_removed_template_leaves_no_graph_behind(tmp_path):
+    templates, out = tmp_path / "templates", tmp_path / "graphs"
+    templates.mkdir()
+    _template(templates / "kept.json")
+    (templates / "broken.json").write_text(json.dumps({"no_nodes_key": True}))
+    out.mkdir()
+    for stem in ("kept", "broken", "removed"):
+        (out / f"{stem}.json").write_text("{}")
+    graphs, failed = convert.convert_dir([templates], out, _names)
+    assert sorted(graphs) == ["kept"]
+    assert [line.split(":")[0] for line in failed] == ["broken"]
+    assert sorted(path.name for path in out.glob("*.json")) == ["kept.json"]
+
+
+def test_an_absent_template_folder_is_a_failure_and_removes_nothing_it_cannot_renew(tmp_path):
+    present, absent, out = tmp_path / "present", tmp_path / "absent", tmp_path / "graphs"
+    present.mkdir()
+    _template(present / "kept.json")
+    (present / "broken.json").write_text(json.dumps({"no_nodes_key": True}))
+    out.mkdir()
+    for stem in ("kept", "broken", "from_absent"):
+        (out / f"{stem}.json").write_text("{}")
+    graphs, failed = convert.convert_dir([present, absent], out, _names)
+    assert sorted(graphs) == ["kept"]
+    assert any("absent" in line and "folder" in line for line in failed)
+    # A template that failed is stale for certain; a graph whose folder could
+    # not be read may still be current, so it stays for the next conversion.
+    assert sorted(path.name for path in out.glob("*.json")) == ["from_absent.json", "kept.json"]
+
+
+def test_a_run_whose_cells_name_a_removed_graph_stops_before_the_fleet(tmp_path, monkeypatch,
+                                                                       capsys):
+    # convert removed the graph of a template that failed, and cells.jsonl was
+    # not derived again: the runner names it before it recycles anything.
+    from benchmark.sweep import run
+
+    out = tmp_path / "out"
+    (out / "graphs").mkdir(parents=True)
+    (out / "graphs" / "kept.json").write_text("{}")
+    cell = {"id": "abc", "session": "cluster", "sampled_out": False, "label": "render",
+            "klass": "image", "waiver": False, "waiver_guards": [],
+            "reference": {"kind": "none"}}
+    (out / "cells.jsonl").write_text("\n".join(json.dumps(dict(cell, id=i, template=t))
+                                               for i, t in (("a1", "kept"), ("b2", "gone"))))
+    config = tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path / "comfy"}"\n'
+                      'attach_pace_s = 1.0\n')
+
+    def no_fleet(*_args, **_kwargs):
+        raise AssertionError("the runner touched the fleet")
+
+    monkeypatch.setattr(run, "session_pin", lambda config: {})
+    monkeypatch.setattr(run, "recycle", no_fleet)
+    monkeypatch.setattr(run, "run_cell", no_fleet)
+    assert run.main(["--config", str(config), "--session", "cluster"]) == 1
+    assert "no converted graph for gone" in capsys.readouterr().out
+    summary = json.loads((out / "run_summary_cluster.json").read_text())
+    assert summary["missing_graphs"] == ["gone"]
+
+
+def test_the_convert_form_of_the_matrix_stops_on_a_failed_template(tmp_path, monkeypatch, capsys):
+    templates, out = tmp_path / "templates", tmp_path / "out"
+    templates.mkdir()
+    (templates / "broken.json").write_text(json.dumps({"no_nodes_key": True}))
+    config = tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path / "comfy"}"\n'
+                      f'template_dirs = ["{templates}"]\nattach_pace_s = 1.0\n')
+    monkeypatch.setattr(convert, "widget_source", lambda driver_url: (_names, "repo"))
+
+    def no_build(*_args, **_kwargs):
+        raise AssertionError("the matrix derived cells after a failed conversion")
+
+    monkeypatch.setattr(matrix, "build_cells", no_build)
+    assert matrix.main(["--config", str(config), "--convert"]) == 1
+    assert "broken" in capsys.readouterr().err
+    assert not (out / "cells.jsonl").exists()

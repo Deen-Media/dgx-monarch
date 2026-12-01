@@ -13,6 +13,7 @@ import ctypes
 import hashlib
 import http.client
 import json
+import os
 import shlex
 import subprocess
 import threading
@@ -23,7 +24,13 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import NamedTuple
 
-from .compare import audio_compare_available, audio_line, compare_outputs, frames_for
+from .compare import (
+    audio_compare_available,
+    audio_for,
+    audio_line,
+    compare_outputs,
+    frames_for,
+)
 from .convert import set_probe_steps
 from .driver import (
     GraphRejected,
@@ -242,14 +249,20 @@ class Sampler(threading.Thread):
             self.error = f"{type(exc).__name__}: {exc}"
 
     def close(self) -> None:
-        """Stop and join past the sibling ssh bound, and say so if it hangs."""
+        """Stop and join past the sibling ssh bound, and say so if it hangs.
+
+        A thread that outlived the join may still file a read error, so its
+        errors are read only once it has stopped; while it runs, the summary
+        is the hang itself.
+        """
         self.stop.set()
         self.join(timeout=20)
-        for name, failure in self.read_errors.items():
-            self.summary.setdefault(name, {})["read_error"] = failure
         if self.is_alive():
             self.summary = {"memory_error": "the sampler thread did not stop"}
-        elif self.error:
+            return
+        for name, failure in self.read_errors.items():
+            self.summary.setdefault(name, {})["read_error"] = failure
+        if self.error:
             self.summary = {"memory_error": self.error}
 
 
@@ -292,8 +305,9 @@ def wait_for_memory(hosts: list[str], floor_gib: float, bounded_s: float) -> dic
     recorded and the wait returns at once: read as zero, it would hold every
     cell to the deadline and report the floor unmet. A floor that has not moved
     for FLOOR_STALL_POLLS polls returns early, marked stalled, so the caller
-    can replace the fleet rather than wait out the window."""
-    deadline = time.time() + bounded_s
+    can replace the fleet rather than wait out the window. The window runs on
+    the monotonic clock, which a wall clock stepped mid-wait does not move."""
+    deadline = time.monotonic() + bounded_s
     lows: list[float] = []
     while True:
         readings, errors = {}, {}
@@ -304,7 +318,7 @@ def wait_for_memory(hosts: list[str], floor_gib: float, bounded_s: float) -> dic
             else:
                 readings[host or "head"] = values.get("MemAvailable", 0.0)
         low = min(readings.values(), default=0.0)
-        if errors or low >= floor_gib or time.time() > deadline:
+        if errors or low >= floor_gib or time.monotonic() > deadline:
             return {"readings": readings, "errors": errors, "floor_gib": floor_gib,
                     "cleared": bool(readings) and not errors and low >= floor_gib}
         lows.append(round(low, 1))
@@ -313,7 +327,7 @@ def wait_for_memory(hosts: list[str], floor_gib: float, bounded_s: float) -> dic
                     "cleared": False, "stalled": len(lows)}
         print(f"memory floor: {low:.1f} GiB available < {floor_gib:.0f} floor "
               f"({', '.join(f'{k} {v:.1f}' for k, v in readings.items())}); "
-              f"{int(deadline - time.time())} s left", flush=True)
+              f"{int(deadline - time.monotonic())} s left", flush=True)
         time.sleep(15)
 
 
@@ -405,12 +419,16 @@ def leg_plan(cell: dict) -> list[tuple[str, str, str, int, int | None]]:
     return plan
 
 
+def capacity_answer(observed: str, message: str = "") -> bool:
+    """Whether a leg's answer is a capacity wall: class C, or a wall's own text."""
+    return observed == "refuse:C" or any(wall in message for wall in CAPACITY_WALLS)
+
+
 def verdict_for(cell: dict, observed: str, message: str = "") -> tuple[str, str]:
     if cell["label"] == observed:
         return "PASS", ""
     detail = f"expected {cell['label']}, got {observed}"
-    if cell.get("capacity_risk") and (observed == "refuse:C"
-                                      or any(wall in message for wall in CAPACITY_WALLS)):
+    if cell.get("capacity_risk") and capacity_answer(observed, message):
         # Every wall prices bytes against free memory, which the matrix cannot
         # know: activations for a ref-pose family, the driver host's own stack
         # beside the weights, the whole checkpoint for a 60 GiB-class file.
@@ -433,6 +451,30 @@ def seeded_nodes(graph: dict) -> list[str]:
     """The nodes whose seed the warm leg shifts: the ones the cache must not serve."""
     return sorted(node_id for node_id, node in graph.items()
                   if any(isinstance((node.get("inputs") or {}).get(key), int) for key in SEED_KEYS))
+
+
+def frame_digests(output_dir: Path, prefix: str) -> list[dict]:
+    """Name, size and SHA-256 of every file a compare reads under ``prefix``.
+
+    ComfyUI's output folder is shared by every wave, and a cell id is the same
+    in every out directory, so the record keeps what its leg saved: a later
+    compare against this leg then reads only these files.
+    """
+    found: list[dict] = []
+    for path in [*frames_for(output_dir, prefix), *audio_for(output_dir, prefix)]:
+        digest = hashlib.sha256()
+        try:
+            with open(path, "rb") as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+                size = os.fstat(handle.fileno()).st_size
+        except OSError as exc:
+            # A file that left between the listing and the read vouches for
+            # nothing: no later read of that name can match this entry.
+            found.append({"file": path.name, "error": type(exc).__name__})
+            continue
+        found.append({"file": path.name, "bytes": size, "sha256": digest.hexdigest()})
+    return found
 
 
 def run_leg(cell: dict, config: dict, client_id: str, leg: str, patched: dict,
@@ -468,6 +510,9 @@ def run_leg(cell: dict, config: dict, client_id: str, leg: str, patched: dict,
     record.update({"wall_s": round(wall, 1), "outcome": outcome,
                    "message": message[-MESSAGE_KEEP:],
                    "memory": sampler.summary, "frames": len(frames_for(output_dir, prefix))})
+    if outcome == "render":
+        # What a later compare against this leg may read (reference_files_moved).
+        record["frame_digests"] = frame_digests(output_dir, prefix)
     print(f"[{cell['id']}] {leg}: {outcome} in {wall:.1f} s", flush=True)
     return record
 
@@ -576,7 +621,10 @@ def stale_reference(record: dict, reference: dict, out: Path | None) -> str:
     if not path.is_file():
         return (f"reference cell {reference['cell']} has no record in this session or "
                 "the other; run it in its own session before this cell")
-    done = json.loads(path.read_text())
+    done = read_record(path)
+    if done is None:
+        return (f"reference cell {reference['cell']}'s record cannot be read; name it to "
+                "re-render before this cell")
     old = done.get("pin") or {}
     mine = record.get("pin") or {}
     moved = [key for key in RESUME_KEYS if old.get(key) != mine.get(key)]
@@ -592,6 +640,36 @@ def stale_reference(record: dict, reference: dict, out: Path | None) -> str:
             "name it to re-render before this cell")
 
 
+def reference_files_moved(reference: dict, leg: str, output_dir: Path, out: Path | None) -> str:
+    """Why the reference leg's files on disk are not the ones its record names, or "".
+
+    ComfyUI's output folder is shared by every wave and a cell id is the same
+    in every out directory, so another wave, or a later run of the reference
+    cell, replaces the files this wave's reference record describes; the pin
+    and graph checks in stale_reference cannot see that. A record whose leg
+    did not render, or that predates the digests, vouches for no file, so it
+    is not read as verified either.
+    """
+    if reference.get("kind") == "resident-leg" or out is None:
+        return ""  # this cell's own leg, saved in this run
+    name = reference["cell"]
+    done = read_record(out / "cells" / f"{name}.json") or {}
+    leg_record = (done.get("legs") or {}).get(leg) or {}
+    if leg_record.get("outcome") != "render":
+        return (f"reference cell {name}'s {leg} leg did not render in its record "
+                f"({leg_record.get('outcome') or 'not run'}); name it to re-render before "
+                "this cell")
+    recorded = leg_record.get("frame_digests")
+    if not isinstance(recorded, list):
+        return (f"reference cell {name}'s record names no files for its {leg} leg (it was "
+                "written before records kept them); name it to re-render before this cell")
+    if frame_digests(output_dir, f"sweep_{name}_{leg}") != recorded:
+        return (f"the files of reference cell {name}'s {leg} leg on disk are not the ones its "
+                "record names: another wave or a later run replaced them; name it to "
+                "re-render before this cell")
+    return ""
+
+
 def _fidelity(record: dict, cell: dict, output_dir: Path, floor: float,
               out: Path | None = None) -> None:
     reference = cell["reference"]
@@ -601,7 +679,8 @@ def _fidelity(record: dict, cell: dict, output_dir: Path, floor: float,
     else:
         leg = "probe" if reference.get("probe_steps") and cell["probe"] else "warm"
         against = f"sweep_{reference['cell']}_{leg}"
-    if stale := stale_reference(record, reference, out):
+    if stale := (stale_reference(record, reference, out)
+                 or reference_files_moved(reference, leg, output_dir, out)):
         fidelity: dict = {"error": stale}
     else:
         fidelity = compare_outputs(output_dir, f"sweep_{cell['id']}_{leg}", against, cell["audio"])
@@ -724,9 +803,9 @@ def cfg_split_note(record: dict, cell: dict, out: Path) -> str:
         return ""
     path = out / "cells" / f"{cell['reference']['cell']}.json"
     if not path.is_file() or stale_reference(record, cell["reference"], out):
-        return ""  # a wall from another build prices nothing here
-    against = json.loads(path.read_text())
-    if int(against["cell"].get("resolved_cfg") or 1) != 1:
+        return ""  # a wall from another build, or no readable record, prices nothing here
+    against = read_record(path) or {}
+    if int((against.get("cell") or {}).get("resolved_cfg") or 1) != 1:
         return ""  # a lever cell scores against the auto row, which may be cfg too
     single = ((against.get("legs") or {}).get("warm") or {})
     if single.get("outcome") != "render" or not single.get("wall_s"):
@@ -903,12 +982,13 @@ class SessionWatch:
     def __init__(self, driver: str, pace_s: float) -> None:
         self.driver, self.pace_s = driver, float(pace_s)
         self.refused_recycles = 0
-        self.replaced_at = 0.0
+        # When the last replacement was, on the monotonic clock; None owes no pace.
+        self.replaced_at: float | None = None
         self.dirty_block: dict = {}
 
     def recycled(self, answer: str) -> None:
         """Record one recycle answer and start the pace the next attach owes."""
-        self.replaced_at = time.time()
+        self.replaced_at = time.monotonic()
         self.refused_recycles = self.refused_recycles + 1 if answer == RECYCLE_BUSY else 0
         if self.refused_recycles >= WEDGE_RECYCLE_RUN:
             raise self._wedged(
@@ -944,10 +1024,10 @@ class SessionWatch:
         attach raise a WEDGE_TEXTS message. The wedge is the text match and the
         503 run; a dirty read rides in their reason.
         """
-        if not self.replaced_at:
+        if self.replaced_at is None:
             return
-        left = self.pace_s - (time.time() - self.replaced_at)
-        self.replaced_at = 0.0
+        left = self.pace_s - (time.monotonic() - self.replaced_at)
+        self.replaced_at = None
         if left > 0:
             print(f"attach pace: waiting {left:.0f} s after the fleet replacement", flush=True)
             time.sleep(left)
@@ -1056,7 +1136,7 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
     stale = [path for path in output_dir.glob(f"sweep_{cell['id']}_*") if path.is_file()]
     for path in stale:
         path.unlink()
-    began, bound = time.time(), 600.0
+    began, bound = time.monotonic(), 600.0
     floor = wait_for_memory(hosts, config["mem_floor_gib"], bound)
     floor_reset: dict = {}
     if floor.get("stalled"):
@@ -1069,7 +1149,7 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
         floor_reset["reason"] = f"the floor stopped moving within {floor['stalled']} polls"
         print(f"[{cell['id']}] floor reset: recycle {floor_reset['recycle']}", flush=True)
         floor = wait_for_memory(hosts, config["mem_floor_gib"],
-                                max(60.0, bound - (time.time() - began)))
+                                max(60.0, bound - (time.monotonic() - began)))
     record: dict = {"cell": cell, "pin": pin, "started": started, "legs": {},
                     "graph_digest": graph_digest(out, cell["template"]),
                     "reset": reset or {}, "floor_reset": floor_reset,
@@ -1113,7 +1193,7 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
                     # A class K refusal raises a card this cell will not grant.
                     # Left pending, it makes the next grant of its kind
                     # ambiguous (dismiss_pending_consent says why).
-                    record["consent_dismissed"] = dismiss_pending_consent(driver)
+                    record["consent_dismissed"] = dismiss_pending_consent(driver, cell)
                 break
             record["consent"] = grant_pending_consent(driver, cell)
             record.setdefault("cache_bust", {})["waived"] = busted = free_cache(driver)
@@ -1129,7 +1209,7 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
             rendered = waived["outcome"] == "render"
             if not rendered:
                 if waived["outcome"] == "refuse:K":
-                    record["consent_dismissed"] = dismiss_pending_consent(driver)
+                    record["consent_dismissed"] = dismiss_pending_consent(driver, cell)
                 granted = record["consent"].get("granted")
                 record["findings"].append(
                     f"waiver {'granted' if granted else 'not granted'}, "
@@ -1171,9 +1251,12 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
         if name == "resident" and leg_record["outcome"] != "render":
             # The resident leg is this cell's reference, not a leg under test,
             # and the capacity wall it hits is the reason the FSDP row exists.
+            # Any other answer of the twin, a crash or a timeout among them,
+            # is a finding below, never a note on a PASS.
             reference_refused = leg_record["outcome"]
-            record["notes"].append(f"resident reference {reference_refused}")
-            continue
+            if capacity_answer(reference_refused, leg_record.get("message", "")):
+                record["notes"].append(f"resident reference {reference_refused}")
+                continue
         if leg_record["outcome"] == "refuse:K" and (record.get("consent") or {}).get("granted"):
             # Whether one grant carries to a later leg is the driver's
             # question, not the matrix's, so it rides as a note.
@@ -1275,9 +1358,63 @@ def settle_verdict(record: dict) -> str:
     return record["verdict"]
 
 
+def write_json(path: Path, data: object) -> None:
+    """Write ``data`` as JSON under ``path`` whole or not at all.
+
+    The text goes to a hidden sibling, reaches the disk, then takes the name
+    in one rename, so a kill or a power cut mid-write leaves the old file or
+    the new one, never a cut one. The sibling's name ends in ``.tmp``, so no
+    reader's ``*.json`` glob takes it.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f".{path.name}.tmp")
+    with open(partial, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(data, indent=2, default=str))
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(partial, path)
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
+
+
+def read_record(path: Path) -> dict | None:
+    """A record's contents, {} when there is none, None when it cannot be read.
+
+    An unreadable record was cut short before writes were whole, or edited by
+    hand. It is not settled, so every reader treats it as no answer.
+    """
+    if not path.is_file():
+        return {}
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # UnicodeDecodeError and JSONDecodeError are ValueErrors
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def current_record(out: Path, cell_id: str) -> dict:
+    """This cell's record, or {} when there is none to resume past.
+
+    An unreadable one is kept as evidence under ``<id>.json.unreadable<N>``, a
+    name neither the record glob nor the attempt glob reads, so the cell runs
+    again and the report stops listing it.
+    """
+    path = out / "cells" / f"{cell_id}.json"
+    done = read_record(path)
+    if done is None:
+        count = len(list(path.parent.glob(f"{path.name}.unreadable*")))
+        kept = path.with_name(f"{path.name}.unreadable{count + 1}")
+        path.rename(kept)
+        print(f"[{cell_id}] its record could not be read; kept as {kept.name}", flush=True)
+        return {}
+    return done
+
+
 def write_record(out: Path, cell_id: str, record: dict) -> None:
-    (out / "cells").mkdir(parents=True, exist_ok=True)
-    (out / "cells" / f"{cell_id}.json").write_text(json.dumps(record, indent=2, default=str))
+    write_json(out / "cells" / f"{cell_id}.json", record)
 
 
 def write_summary(out: Path, session: str, summary: dict) -> Path:
@@ -1287,7 +1424,7 @@ def write_summary(out: Path, session: str, summary: dict) -> Path:
     reason names what a driver and worker-loop restart has to clear.
     """
     path = out / f"run_summary_{session}.json"
-    path.write_text(json.dumps(summary, indent=2, default=str))
+    write_json(path, summary)
     return path
 
 
@@ -1417,8 +1554,10 @@ def with_stale_references(runnable: list[dict], cells: list[dict], out: Path,
     """Order stale references before dependents and report blocked cells.
 
     Pull each non-resumable reference once, before its first dependent. A selected
-    runnable reference is treated as fresh unless its own chain is blocked. Walk
-    chains to their roots so shared references have one consistent outcome.
+    runnable reference is treated as fresh unless its own chain is blocked, and
+    runs before its first dependent too, wherever the selection lists it: a
+    dependent that ran first would read the reference's old record and files.
+    Walk chains to their roots so shared references have one consistent outcome.
 
     With ``skip_crashed``, retain deterministic crashes for the same pin instead of
     rerunning them in each dependent's session. Block only dependents that can
@@ -1430,7 +1569,7 @@ def with_stale_references(runnable: list[dict], cells: list[dict], out: Path,
     """
     by_id = {cell["id"]: cell for cell in cells}
     runnable_ids = {cell["id"] for cell in runnable}
-    queued: set[str] = set()
+    placed: set[str] = set()
     ordered: list[dict] = []
     pulled: list[str] = []
     blocked: dict[str, str] = {}
@@ -1454,8 +1593,8 @@ def with_stale_references(runnable: list[dict], cells: list[dict], out: Path,
             return None
         if target["id"] not in runnable_ids:
             digest = graph_digest(out, target["template"])
-            path = out / "cells" / f"{target['id']}.json"
-            done = json.loads(path.read_text()) if path.is_file() else {}
+            # An unreadable record answers nothing, so the reference is pulled in.
+            done = read_record(out / "cells" / f"{target['id']}.json") or {}
             if resumable(done, pin, digest, target["label"], target["reference"],
                          target.get("capacity_risk_basis")):
                 return None
@@ -1473,14 +1612,16 @@ def with_stale_references(runnable: list[dict], cells: list[dict], out: Path,
             blocked[cell_id] = blocker
             memo[cell_id] = blocker
             return blocker
-        if target["id"] not in runnable_ids and target["id"] not in queued:
-            queued.add(target["id"])
+        if target["id"] not in placed:
+            placed.add(target["id"])
             ordered.append(target)
-            pulled.append(target["id"])
+            if target["id"] not in runnable_ids:
+                pulled.append(target["id"])
         return None
 
     for cell in runnable:
-        if blocker_for(cell) is None:
+        if cell["id"] not in placed and blocker_for(cell) is None:
+            placed.add(cell["id"])
             ordered.append(cell)
     return ordered, pulled, blocked
 
@@ -1512,12 +1653,21 @@ def wedged_answer(done: dict) -> str:
     return ""
 
 
+def answered(outcome: str) -> bool:
+    """A render or a refusal: an answer, where anything else says the rig was unavailable."""
+    return outcome == "render" or outcome.startswith("refuse:")
+
+
 def settled(done: dict) -> bool:
     """A record worth resuming past: a render or a refusal no wedged driver
     wrote. A timeout or a transport error says the rig was unavailable, not
-    that the cell answered, and a crash is not settled either."""
-    observed = str(done.get("observed", ""))
-    if not (observed == "render" or observed.startswith("refuse:")):
+    that the cell answered, and a crash is not settled either. The resident
+    leg is the reference the cell's bar reads, so a twin that ended any of
+    those ways leaves the cell unsettled too."""
+    if not answered(str(done.get("observed", ""))):
+        return False
+    resident = (done.get("legs") or {}).get("resident")
+    if isinstance(resident, dict) and not answered(str(resident.get("outcome", ""))):
         return False
     return not wedged_answer(done)
 
@@ -1612,8 +1762,7 @@ def block_crashed_dependents(out: Path, cells: list[dict], pin: dict,
     for cell_id, crashed_id in blocked.items():
         cell = by_id[cell_id]
         digest = graph_digest(out, cell["template"])
-        path = out / "cells" / f"{cell_id}.json"
-        done = json.loads(path.read_text()) if path.is_file() else {}
+        done = current_record(out, cell_id)
         if resumable(done, pin, digest, cell["label"], cell["reference"],
                      cell.get("capacity_risk_basis")):
             print(f"[{cell_id}] resume: already {done['verdict']}", flush=True)
@@ -1677,7 +1826,7 @@ def main(argv: list[str] | None = None) -> int:
         runnable, cells, out, pin, skip_crashed=args.skip_crashed_references)
     if blocked:
         pruned["blocked_on_crashed_reference"] = block_crashed_dependents(out, cells, pin, blocked)
-    (out / f"run_pruned_{args.session}.json").write_text(json.dumps(pruned, indent=2))
+    write_json(out / f"run_pruned_{args.session}.json", pruned)
     cooldown = config["cooldown_s"] if args.cooldown_s is None else args.cooldown_s
     watch = SessionWatch(config["driver"], config["attach_pace_s"])
     summary: dict = {"session": args.session, "pin": pin, "runnable": len(runnable),
@@ -1690,6 +1839,18 @@ def main(argv: list[str] | None = None) -> int:
               "that reaches a reference compare scores CHECK at best; install the dev extra first", flush=True)
     print("pruned: " + ", ".join(f"{len(ids)} {reason}" for reason, ids in pruned.items())
           + f"; names in {out / f'run_pruned_{args.session}.json'}")
+    # A conversion removes the graph of a template that failed or left its
+    # folder, while cells.jsonl still names its cells until the matrix is
+    # derived again. Stop before the fleet is touched, rather than meet the
+    # missing file mid-session.
+    if missing := sorted({cell["template"] for cell in runnable
+                          if not (out / "graphs" / f"{cell['template']}.json").is_file()}):
+        summary["missing_graphs"] = missing
+        print(f"no converted graph for {', '.join(missing)}; convert the templates and "
+              "derive the matrix again (python -m benchmark.sweep.matrix --config <cfg> "
+              f"--convert) before running; summary in {write_summary(out, args.session, summary)}",
+              flush=True)
+        return 1
     # An earlier session may have left the fleet latched on a comfy_managed
     # value, and that latch outlives every graph.
     if runnable:
@@ -1716,8 +1877,7 @@ def main(argv: list[str] | None = None) -> int:
             rejected[cell["template"]].append(cell["id"])
             print(f"[{cell['id']}] skipped: {cell['template']} was rejected", flush=True)
             continue
-        existing = out / "cells" / f"{cell['id']}.json"
-        done = json.loads(existing.read_text()) if existing.exists() else {}
+        done = current_record(out, cell["id"])
         digest = graph_digest(out, cell["template"])
         if resumable(done, pin, digest, cell["label"], cell["reference"],
                      cell.get("capacity_risk_basis")):
@@ -1779,7 +1939,7 @@ def main(argv: list[str] | None = None) -> int:
         if record["observed"] == "graph-rejected":
             rejected.setdefault(cell["template"], [])
             scope = rejection_scope(record.get("rejection", ""))
-            now = time.time()
+            now = time.monotonic()
             unscoped = [seen for seen in unscoped if now - seen <= REJECT_WINDOW_S]
             if scope != "template":
                 unscoped.append(now)
@@ -1802,7 +1962,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"session close recycle: {summary['close_recycle']}", flush=True)
     if rejected:
         path = out / f"run_rejected_{args.session}.json"
-        path.write_text(json.dumps(rejected, indent=2))
+        write_json(path, rejected)
         print(f"{len(rejected)} template(s) rejected, "
               f"{sum(len(ids) for ids in rejected.values())} cells skipped; names in {path}")
     summary["rejected_templates"] = sorted(rejected)

@@ -24,10 +24,49 @@ def audio_for(output_dir: Path, prefix: str) -> list[Path]:
                   for path in Path(output_dir).glob(f"{prefix}_*.{suffix}"))
 
 
-def compare_frames(candidate: list[Path], reference: list[Path]) -> dict:
-    """Frame-set difference as NRMS and max_abs over int16 pixel differences."""
+# Pillow modes the frame compare scores, by the bit depth of their samples. A
+# palette frame is read through its palette and a one-bit frame as gray, so
+# every frame is scored by what it shows. Any other mode is not scored.
+EIGHT_BIT_MODES = frozenset({"L", "LA", "RGB", "RGBA"})
+WIDE_MODES = frozenset({"I", "I;16", "I;16L", "I;16B", "I;16N"})
+
+
+def _pixels(path: Path):
+    """One frame's samples as int64, and its bit depth ("8-bit" or "wide").
+
+    Every shipped template saves 8-bit RGB. A save node of an operator's own
+    can write a palette or a 16-bit PNG, whose stored values are not what it
+    shows or do not fit int16, so those are converted or widened here. Raises
+    ValueError for a mode the compare does not read.
+    """
     import numpy as np
     from PIL import Image
+
+    with Image.open(path) as image:
+        mode = image.mode
+        if mode in ("P", "PA"):
+            keeps_alpha = mode == "PA" or "transparency" in image.info
+            image = image.convert("RGBA" if keeps_alpha else "RGB")
+        elif mode == "1":
+            image = image.convert("L")
+        if image.mode in EIGHT_BIT_MODES:
+            depth = "8-bit"
+        elif image.mode in WIDE_MODES:
+            depth = "wide"
+        else:
+            raise ValueError(f"{path.name} is a mode {mode} image, which the frame compare "
+                             "does not score")
+        return np.asarray(image, dtype=np.int64), depth
+
+
+def compare_frames(candidate: list[Path], reference: list[Path]) -> dict:
+    """Frame-set difference as NRMS and max_abs over the frames' own pixel values.
+
+    A frame the compare cannot read, a mode it does not score, or a pair of
+    frames of different bit depth is an error (an unproven compare), never a
+    number.
+    """
+    import numpy as np
 
     if not candidate or not reference:
         return {"error": f"missing frames ({len(candidate)} vs {len(reference)})"}
@@ -37,11 +76,17 @@ def compare_frames(candidate: list[Path], reference: list[Path]) -> dict:
     total = reference_energy = 0.0
     samples = max_abs = 0
     for left, right in zip(candidate, reference, strict=True):
-        first = np.asarray(Image.open(left), dtype=np.int16)
-        second = np.asarray(Image.open(right), dtype=np.int16)
+        try:
+            first, first_depth = _pixels(left)
+            second, second_depth = _pixels(right)
+        except (OSError, ValueError) as exc:
+            return {"error": f"frame not scored: {type(exc).__name__}: {exc}"}
+        if first_depth != second_depth:
+            return {"error": f"bit depth {first_depth} ({left.name}) != reference "
+                             f"{second_depth} ({right.name})"}
         if first.shape != second.shape:
             return {"error": f"shape {first.shape} != reference {second.shape}"}
-        diff = (first - second).astype(np.int32)
+        diff = first - second
         total += float((diff.astype(np.float64) ** 2).sum())
         reference_energy += float((second.astype(np.float64) ** 2).sum())
         samples += diff.size

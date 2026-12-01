@@ -1,0 +1,119 @@
+"""The sweep's shared report, Markdown and JSON alike, carries no name of the rig.
+
+The report is the file an operator pastes on a pull request, so the driver's
+and the sibling's hosts, this box's host name and any private address in a
+finding are redacted in both files, and both are checked before either is
+written. Loopback stays: it names no machine. Host names here are fictional
+and every address is built at run time, so this file itself holds none.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from benchmark.sweep import matrix, report, run  # noqa: E402
+
+SIBLING = "rigbox-north"
+LOCAL = "rigbox-south"
+ADDRESS = ".".join(["192", "168", "40", "7"])
+
+
+@pytest.fixture(autouse=True)
+def _this_box(monkeypatch):
+    monkeypatch.setattr(matrix.socket, "gethostname", lambda: f"{LOCAL}.lan")
+
+
+def _record(driver: str, finding: str) -> dict:
+    return {"cell": {"id": "abc123def456", "label": "render", "template": "flux_dev",
+                     "preset": "uly2", "attention": "TORCH_FLASH", "session": "cluster"},
+            "pin": {"comfy_commit": "1" * 40, "source_digest": "3" * 16, "torch": "2.15.0",
+                    "nccl": "2.32.3", "gate_protocol_version": "9", "driver": driver, "world": 2},
+            "verdict": "FINDING", "observed": "crash",
+            "legs": {"cold": {"outcome": "crash", "wall_s": 1.0}},
+            "findings": [finding], "fidelity": {}}
+
+
+def _report(tmp_path: Path, driver: str, finding: str) -> tuple[int, Path]:
+    out = tmp_path / "out"
+    run.write_record(out, "abc123def456", _record(driver, finding))
+    config = tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path / "comfy"}"\n'
+                      f'driver = "{driver}"\nsibling = "operator@{SIBLING}"\n'
+                      'attach_pace_s = 1.0\n')
+    return report.main(["--config", str(config), "--session", "cluster"]), out
+
+
+def _both(out: Path) -> str:
+    return (out / "summary_cluster.md").read_text() + (out / "summary_cluster.json").read_text()
+
+
+def test_a_driver_off_loopback_leaves_neither_file(tmp_path):
+    code, out = _report(tmp_path, f"http://{SIBLING}-driver:8191", "cold leg: crash")
+    assert code == 0
+    assert f"{SIBLING}-driver" not in _both(out)
+    assert json.loads((out / "summary_cluster.json").read_text())["pin"]["driver"] \
+        == "[host redacted]"
+
+
+def test_rig_names_and_private_addresses_in_a_finding_are_redacted(tmp_path):
+    finding = (f"cold leg: the Worker on {SIBLING} at {ADDRESS} stopped answering; "
+               f"{LOCAL} kept running")
+    code, out = _report(tmp_path, "http://127.0.0.1:8191", finding)
+    assert code == 0
+    text = _both(out)
+    assert SIBLING not in text and LOCAL not in text and ADDRESS not in text
+    assert "operator" not in text
+    assert "the Worker on [host redacted] at [host redacted] stopped answering" in text
+
+
+def test_a_short_host_name_inside_another_word_neither_redacts_nor_refuses(tmp_path,
+                                                                          monkeypatch):
+    # A box named like the first part of a template name, and a two-letter ssh
+    # account: the check reads a rig name as the redaction does, whole, so a
+    # report whose rows merely contain those letters is written as it is.
+    monkeypatch.setattr(matrix.socket, "gethostname", lambda: "dgx")
+    out = tmp_path / "out"
+    record = _record("http://127.0.0.1:8191", "cold leg: crash on the label table")
+    record["cell"]["template"] = "dgx-monarch-chroma-t2i"
+    run.write_record(out, "abc123def456", record)
+    config = tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path / "comfy"}"\n'
+                      f'sibling = "ab@{SIBLING}"\nattach_pace_s = 1.0\n')
+    assert report.main(["--config", str(config), "--session", "cluster"]) == 0
+    text = _both(out)
+    assert "dgx-monarch-chroma-t2i" in text and "the label table" in text
+
+
+def test_a_loopback_driver_stays(tmp_path):
+    code, out = _report(tmp_path, "http://127.0.0.1:8191", "cold leg: crash")
+    assert code == 0
+    assert json.loads((out / "summary_cluster.json").read_text())["pin"]["driver"] \
+        == "http://127.0.0.1:8191"
+
+
+def test_a_name_the_redaction_misses_stops_both_writes(tmp_path, monkeypatch):
+    monkeypatch.setattr(matrix, "redact_rig", lambda value, identities: value)
+    with pytest.raises(SystemExit):
+        _report(tmp_path, "http://127.0.0.1:8191", f"cold leg: {SIBLING} stopped")
+    out = tmp_path / "out"
+    assert not (out / "summary_cluster.md").exists()
+    assert not (out / "summary_cluster.json").exists()
+
+
+def test_the_counts_table_carries_no_rig_name(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    config = tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path / "comfy"}"\n'
+                      f'sibling = "{SIBLING}"\nattach_pace_s = 1.0\n')
+    monkeypatch.setattr(matrix, "build_cells", lambda config: (
+        [], [f"flux_dev: the header read on {SIBLING} at {ADDRESS} failed"], []))
+    assert matrix.main(["--config", str(config)]) == 0
+    table = (out / "cells_counts.md").read_text()
+    assert SIBLING not in table and ADDRESS not in table and "[host redacted]" in table

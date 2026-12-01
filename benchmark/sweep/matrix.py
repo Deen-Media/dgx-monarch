@@ -25,10 +25,12 @@ import json
 import logging
 import os
 import re
+import socket
 import sys
 import tomllib
+import urllib.parse
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -515,31 +517,39 @@ def text_token_counts(prompts: dict[str, str], family: str, count_tokens) -> dic
 # and says which files are missing.
 MEDIA_INPUTS = {"LoadImage": "image", "LoadImageMask": "image",
                 "LoadVideo": "file", "LoadAudio": "audio"}
-# Comfy annotates a file picked from another folder. The annotation is
-# stripped before lookup; a subfolder path resolves under the input folder.
-MEDIA_ANNOTATIONS = (" [input]", " [output]", " [temp]")
+# Comfy annotates a file picked from another folder, and reads the file from
+# the folder the annotation names (folder_paths.get_annotated_filepath); a
+# plain name is the input folder's. A subfolder path resolves under that folder.
+MEDIA_ANNOTATIONS = {" [input]": "input", " [output]": "output", " [temp]": "temp"}
 
 
 def missing_media(graph: dict, input_dir: Path) -> list[str]:
-    """The media files this graph names that the input folder does not hold.
+    """The media files this graph names that ComfyUI's folders do not hold.
 
-    An input converted to a link carries a list rather than a name, so it
-    claims nothing here: the file it resolves to is not in the graph. A folder
-    that does not exist answers nothing either, since every name would read as
-    missing and the whole video half of the sweep would prune itself.
+    The output and temp folders sit beside ``input_dir`` under ComfyUI's root,
+    where the runner reads every leg's output too. A missing file from another
+    folder keeps its annotation in the answer. An input converted to a link
+    carries a list rather than a name, so it claims nothing here: the file it
+    resolves to is not in the graph. A folder that does not exist answers
+    nothing either, since every name would read as missing and the whole video
+    half of the sweep would prune itself.
     """
-    if not input_dir.is_dir():
-        return []
+    roots = {"input": input_dir, "output": input_dir.parent / "output",
+             "temp": input_dir.parent / "temp"}
     missing = []
     for node in graph.values():
         widget = MEDIA_INPUTS.get(node.get("class_type", ""))
         name = node.get("inputs", {}).get(widget) if widget else None
         if not isinstance(name, str) or not name:
             continue
-        for annotation in MEDIA_ANNOTATIONS:
-            name = name[:-len(annotation)] if name.endswith(annotation) else name
-        if not (input_dir / name).exists():
-            missing.append(name)
+        folder = "input"
+        for annotation, where in MEDIA_ANNOTATIONS.items():
+            if name.endswith(annotation):
+                name, folder = name[:-len(annotation)], where
+                break
+        root = roots[folder]
+        if root.is_dir() and not (root / name).exists():
+            missing.append(name if folder == "input" else f"{name} [{folder}]")
     return sorted(set(missing))
 
 
@@ -1565,9 +1575,10 @@ def build_cells(config: dict, count_tokens=None) -> tuple[list[dict], list[str],
         te_gib = resident_text_encoder_gib(graph, config["comfy_dir"])
         absent = missing_media(graph, config["comfy_dir"] / "input")
         if absent:
-            pruned.append(f"{template}: names media the input folder does not hold "
+            pruned.append(f"{template}: names media the input folder does not hold, or "
+                          "the output or temp folder its annotation names "
                           f"({', '.join(absent)}), so comfy rejects the graph and none "
-                          "of its cells can run; add the files to the input folder, or "
+                          "of its cells can run; add the files to those folders, or "
                           "use its testing-only twin on synthetic media if it has one")
             continue
         sets, dropped = artifact_sets(facts["unets"], files,
@@ -1761,6 +1772,90 @@ def run_matrix_module():
     return module
 
 
+HOST_REDACTED = "[host redacted]"
+# Names that point back at the machine reading them, so they identify no rig.
+LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
+_OCTET = r"(?:25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})"
+# The private IPv4 ranges a rig's addresses come from: RFC 1918, carrier-grade
+# NAT (Tailscale among its users) and link-local. Loopback is not among them.
+PRIVATE_IPV4 = re.compile(
+    r"(?<![0-9.])(?:10\." + _OCTET + r"|192\.168|172\.(?:1[6-9]|2[0-9]|3[01])"
+    r"|100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])|169\.254)"
+    r"\." + _OCTET + r"\." + _OCTET + r"(?![0-9])(?!\.[0-9])")
+
+
+def private_addresses(text: str) -> list[str]:
+    """Every private IPv4 address in ``text``."""
+    return sorted({match.group(0) for match in PRIVATE_IPV4.finditer(text)})
+
+
+def rig_identities(config: dict) -> list[str]:
+    """The rig's own names a shared file must not carry, longest first.
+
+    This box's host name, and the driver's and the sibling's hosts as the
+    config names them (an ssh target's account too). Loopback names no
+    machine, so it stays.
+    """
+    hostname = socket.gethostname()
+    names = {hostname, hostname.split(".")[0]}
+    driver = str(config.get("driver") or "").strip().rstrip("/")
+    parts = urllib.parse.urlsplit(driver)
+    if parts.hostname and parts.hostname not in LOOPBACK:
+        names.update({driver, parts.netloc, parts.hostname})
+    sibling = str(config.get("sibling") or "").strip()
+    if sibling:
+        account, _, host = sibling.rpartition("@")
+        names.update({sibling, host, account})
+    names = {name for name in names if len(name) > 1 and name.lower() not in LOOPBACK}
+    return sorted(names, key=lambda name: (-len(name), name))
+
+
+def _whole_name(name: str) -> re.Pattern:
+    """``name`` as a whole name, as the RDMA qualifier's disclosure guard reads one.
+
+    A dot may follow, so a qualified name matches its host too; a letter,
+    digit, underscore or hyphen on either side makes it part of another word,
+    such as a short host name inside a template's name.
+    """
+    return re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])")
+
+
+def redact_rig(value: object, identities: list[str]) -> object:
+    """A copy with every rig name and private IPv4 address in a string replaced."""
+    if isinstance(value, dict):
+        return {redact_rig(key, identities): redact_rig(item, identities)
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_rig(item, identities) for item in value]
+    if not isinstance(value, str):
+        return value
+    for name in identities:
+        value = _whole_name(name).sub(HOST_REDACTED, value)
+    return PRIVATE_IPV4.sub(HOST_REDACTED, value)
+
+
+def shareable(payload: dict, config: dict) -> tuple[dict, Callable[[str], list[str]]]:
+    """The payload as a shared file may carry it, and the check every file must pass.
+
+    The matrix runner's redactor takes private paths and host keys; this rig's
+    names and private addresses go too. The check returns what survives in one
+    serialized file, read the way each was redacted: a private path as a
+    substring, a rig name as a whole name, and any private IPv4 address. Each
+    caller runs it on every file before writing any: the sweep report's two
+    files and the counts table.
+    """
+    run_matrix = run_matrix_module()
+    identities = rig_identities(config)
+    path_secrets = list(run_matrix.private_path_secrets(payload))
+
+    def survivors(text: str) -> list[str]:
+        return [*run_matrix.leaked_secrets(text, path_secrets),
+                *(name for name in identities if _whole_name(name).search(text)),
+                *private_addresses(text)]
+
+    return redact_rig(run_matrix.sanitize_report(payload), identities), survivors
+
+
 def counts_table(cells: list[dict]) -> str:
     lines = []
     for axis in ("label", "klass", "family"):
@@ -1790,8 +1885,14 @@ def main(argv: list[str] | None = None) -> int:
 
         names, source = widget_source(config["driver"])
         graphs, failed = convert_dir(config["template_dirs"], config["out_dir"] / "graphs", names)
-        print(f"converted {len(graphs)} templates with the {source} widget map"
-              + "".join(f"\nnot converted: {line}" for line in failed))
+        print(f"converted {len(graphs)} templates with the {source} widget map")
+        if failed:
+            # The matrix would derive a campaign without these templates, or
+            # from a graph they no longer match, so it stops here.
+            print("".join(f"not converted: {line}\n" for line in failed)
+                  + "no cells derived: fix or remove these templates and convert again",
+                  file=sys.stderr)
+            return 1
     try:
         cells, pruned, unmatched = build_cells(config)
     except ConfigError as exc:
@@ -1808,14 +1909,13 @@ def main(argv: list[str] | None = None) -> int:
         for cell in cells:
             handle.write(json.dumps(cell, sort_keys=True) + "\n")
     # The counts table is text an operator pastes elsewhere, so it passes the
-    # redactor and the write refuses when a private value survives.
-    run_matrix = run_matrix_module()
+    # report's redactors, and the write refuses when a private value survives.
     payload = {"model_dir": str(config["model_dir"]), "out_dir": str(out),
                "comfy_dir": str(config["comfy_dir"]), "driver": config["driver"],
                "sibling": config["sibling"], "table": table}
-    secrets = list(run_matrix.private_path_secrets(payload))
-    table = run_matrix.sanitize_report(payload)["table"]
-    if leaked := run_matrix.leaked_secrets(table, secrets):
+    sanitized, survivors = shareable(payload, config)
+    table = sanitized["table"]
+    if leaked := survivors(table):
         parser.error(f"{len(leaked)} private value(s) survive in the counts table")
     (out / "cells_counts.md").write_text(table)
     print(f"wrote {out / 'cells.jsonl'}")

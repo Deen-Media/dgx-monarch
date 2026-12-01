@@ -57,7 +57,7 @@ def test_each_call_answers_an_unreadable_driver_answer_as_a_transport_error(brok
         assert broken in driver.drain(url, "prompt")
         assert broken in driver.recycle(url)
         assert broken in driver.grant_pending_consent(url, {"waiver_guards": ()})["detail"]
-        assert broken in driver.dismiss_pending_consent(url)["detail"]
+        assert broken in driver.dismiss_pending_consent(url, {"unets": {}})["detail"]
         # A lost submit wedges the session, as the docstring says.
         with pytest.raises(driver.SessionWedged, match=broken):
             driver.queue_and_wait(url, {}, "client", 30)

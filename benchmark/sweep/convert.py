@@ -230,18 +230,74 @@ def widget_source(driver: str | None, repo: Path = REPO) -> tuple[WidgetNames, s
     return repo_widget_names(repo), "repo"
 
 
+# LiteGraph's node modes the prompt leaves out: a muted node runs nothing, and
+# a bypassed one hands its input through to whatever reads its output.
+MUTED, BYPASSED = 2, 4
+SOURCE_DEPTH = 256
+
+
+def _linked_source(nodes: dict, links: dict, node_id: str, socket: dict,
+                   seen: frozenset) -> list:
+    """The [node id, output slot] the link into ``socket`` reads in the prompt."""
+    link = links.get(socket["link"])
+    if link is None:
+        raise ValueError(f"node {node_id} input {socket.get('name')!r} names link "
+                         f"{socket['link']}, which the workflow does not hold")
+    return _edge_source(nodes, links, str(link[1]), link[2], seen)
+
+
+def _edge_source(nodes: dict, links: dict, node_id: str, slot: int, seen: frozenset) -> list:
+    """Output ``slot`` of ``node_id`` as the prompt reads it, past Reroutes and bypasses.
+
+    The rule is Studio's (studio/subgraph_compile.py), so the sweep and Studio
+    read one workflow alike: a Reroute passes on its one input, a bypassed node
+    passes on its one linked input of the output's type, and a muted node that
+    feeds a node which runs, or a bypass with no such input or with several, is
+    named here rather than sent to ComfyUI as an edge to a node it never sees.
+    """
+    if (node_id, slot) in seen or len(seen) > SOURCE_DEPTH:
+        raise ValueError(f"node {node_id}: the links through it loop or run too deep")
+    seen = seen | {(node_id, slot)}
+    node = nodes.get(node_id)
+    if node is None:
+        # A node the workflow does not list passes as the link names it, as it
+        # always did; ComfyUI names it when it validates the prompt.
+        return [node_id, slot]
+    kind = node.get("type")
+    if node.get("mode") == MUTED:
+        raise ValueError(f"node {node_id} ({kind}) is muted and feeds a node that runs")
+    if node.get("mode") == BYPASSED:
+        outputs, sockets = node.get("outputs") or [], node.get("inputs") or []
+        wanted = outputs[slot].get("type") if 0 <= slot < len(outputs) else None
+        through = [socket for socket in sockets
+                   if wanted is not None and socket.get("type") == wanted
+                   and socket.get("link") is not None]
+        if len(through) != 1:
+            raise ValueError(f"node {node_id} ({kind}) is bypassed, and its output {slot} has "
+                             f"{len(through)} linked inputs of type {wanted} to pass on, not one")
+        return _linked_source(nodes, links, node_id, through[0], seen)
+    if kind == "Reroute":
+        sockets = node.get("inputs") or []
+        if slot != 0 or len(sockets) != 1 or sockets[0].get("link") is None:
+            raise ValueError(f"node {node_id} (Reroute) has no one connected input to pass on")
+        return _linked_source(nodes, links, node_id, sockets[0], seen)
+    return [node_id, slot]
+
+
 def convert(ui: dict, names: WidgetNames) -> dict:
     """UI workflow dict to the API graph the /prompt endpoint takes."""
-    links = {link[0]: [str(link[1]), link[2]] for link in ui.get("links", [])}
+    links = {link[0]: link for link in ui.get("links", [])}
+    nodes = {str(node["id"]): node for node in ui["nodes"]}
     api: dict[str, dict] = {}
     for node in ui["nodes"]:
         node_class = node["type"]
-        if node_class in SKIP_TYPES or node.get("mode") in (2, 4):
+        if node_class in SKIP_TYPES or node.get("mode") in (MUTED, BYPASSED):
             continue
         inputs: dict = {}
         for slot in node.get("inputs") or []:
             if slot.get("link") is not None:
-                inputs[slot["name"]] = list(links[slot["link"]])
+                inputs[slot["name"]] = _linked_source(nodes, links, str(node["id"]), slot,
+                                                      frozenset())
         values = list(node.get("widgets_values") or [])
         order = names(node_class)
         linked = dict(inputs)
@@ -400,23 +456,36 @@ def set_probe_steps(graph: dict, steps: int) -> None:
 
 def convert_dir(template_dirs: list[Path], out_dir: Path,
                 names: WidgetNames) -> tuple[dict[str, Path], list[str]]:
-    """Convert every template. Returns the written graphs and the ones that failed."""
+    """Convert every template. Returns the written graphs and the ones that failed.
+
+    The matrix derives cells from every graph in ``out_dir``, so a graph must
+    never outlive its template: one whose template failed to convert goes, and
+    when every template folder was read, so does one whose template is gone.
+    An absent template folder is a failure, and then a graph this run did not
+    write stays, since it may be that folder's and still current.
+    """
     graphs: dict[str, Path] = {}
     failed: list[str] = []
     out_dir.mkdir(parents=True, exist_ok=True)
     for directory in template_dirs:
         if not directory.is_dir():
-            print(f"template dir absent, skipped: {directory}")
+            failed.append(f"{directory.name}: the template folder is absent ({directory})")
             continue
         for path in sorted(directory.glob("*.json")):
             try:
                 api = convert(json.loads(path.read_text()), names)
             except (KeyError, OSError, ValueError) as exc:
                 failed.append(f"{path.stem}: {type(exc).__name__}: {exc}")
+                if path.stem not in graphs:
+                    (out_dir / f"{path.stem}.json").unlink(missing_ok=True)
                 continue
             target = out_dir / f"{path.stem}.json"
             target.write_text(json.dumps(api, indent=1))
             graphs[path.stem] = target
+    if all(directory.is_dir() for directory in template_dirs):
+        for stale in out_dir.glob("*.json"):
+            if stale.stem not in graphs:
+                stale.unlink()
     return graphs, failed
 
 
