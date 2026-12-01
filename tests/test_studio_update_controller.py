@@ -272,16 +272,19 @@ def test_child_keeps_the_settlement_before_it_publishes_the_receipt(tmp_path, mo
         assert record == {"state": "failed", "path": str(destination), "reason": published}
 
 
-def test_publication_record_reads_not_written_or_unknown(tmp_path):
+def test_a_missing_or_unreadable_publication_record_is_unknown_never_not_written(tmp_path):
+    # The child may end after the file was written and before its record was.
     root = tmp_path / "controller"
     root.mkdir(mode=0o700)
     prepared = {"path": str(root)}
+    unknown = {"state": "unknown", "path": "/receipts/update.json"}
     assert controller.receipt_publication(prepared, None) is None
-    assert controller.receipt_publication(prepared, "/receipts/update.json") == {
-        "state": "not_written", "path": "/receipts/update.json"}
-    (root / controller.PUBLICATION_NAME).write_text("{")
-    assert controller.receipt_publication(prepared, "/receipts/update.json") == {
-        "state": "unknown", "path": "/receipts/update.json"}
+    assert controller.receipt_publication(prepared, "/receipts/update.json") == unknown
+    assert controller.receipt_publication({"private": "controller"}, "/receipts/update.json") == unknown
+    for written in ("{", json.dumps({"state": "maybe"}), json.dumps({"state": "failed", "reason": 7})):
+        (root / controller.PUBLICATION_NAME).write_text(written)
+        assert controller.receipt_publication(prepared, "/receipts/update.json") == unknown
+        (root / controller.PUBLICATION_NAME).unlink()
 
 
 def test_legacy_refusal_after_its_fetch_never_says_nothing_was_fetched(monkeypatch):

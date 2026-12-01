@@ -8277,14 +8277,15 @@ one of these reasons:
   `update_controller_source`, `update_release_slot`,
   `update_release_slot_unknown`, `update_changed`, `update_receipt` ("The
   receipt path cannot take a new receipt (<reason>), so nothing changed;
-  choose a new path or leave the field empty."), `update_lock` ("Another dgxm
-  update holds this checkout's update lock, or the lock could not be taken
-  safely, so nothing changed; try again once that update ends.") and
-  `update_driver_busy` ("ComfyUI has <n> running and <n> queued prompts, so
-  Studio did not stop it and nothing changed; apply again once its queue is
-  empty." or "Studio could not read ComfyUI's queue, so it did not stop the
-  driver and nothing changed; apply again once ComfyUI answers, or stop the
-  driver service yourself and review again.") (all 409).
+  review the update again with a new path or none."), `update_lock` ("Another
+  dgxm update holds this checkout's update lock, or the lock could not be
+  taken safely, so nothing changed; review the update again once that update
+  ends.") and `update_driver_busy` ("ComfyUI has <n> running and <n> queued
+  prompts, so Studio did not stop it and nothing changed; review the update
+  again once its queue is empty." or "Studio could not read ComfyUI's queue,
+  so it did not stop the driver and nothing changed; review the update again
+  once ComfyUI answers, or stop the driver service yourself first.") (all
+  409).
 - Driver state: `driver.code` reads `studio_storage`, `driver_data`,
   `studio_internal` or `observer_failed`, or the queue reads `over_budget`.
 
@@ -8326,12 +8327,13 @@ refuses Workers that run from release slots. A driver service must serve the
   `--driver-service`, select the checkout the driver's
   `custom_nodes/dgx-monarch` links to, and start Studio from that checkout.
   After `update_release_slot`, select verified mode. `dgxm update` on the
-  command line has none of these Studio requirements. After `update_receipt`,
-  choose a receipt path that does not exist yet in a folder you own. After
-  `update_lock`, wait for the other update to end. After
-  `update_driver_busy`, wait for ComfyUI's queue to empty, or for a ComfyUI
-  that does not answer, stop its service and review the update again. Each of
-  these refusals leaves ComfyUI running.
+  command line has none of these Studio requirements. A review is applied
+  once, so after each of the next three refusals review the update again.
+  After `update_receipt`, choose a receipt path that does not exist yet in a
+  folder you own. After `update_lock`, wait for the other update to end.
+  After `update_driver_busy`, wait for ComfyUI's queue to empty, or for a
+  ComfyUI that does not answer, stop its service first. Each of these
+  refusals leaves ComfyUI running.
 - For a driver code, read the companion log. The observer and the event
   watcher retry on their own with a pause of up to 30 seconds; free disk space
   for `studio_storage`.
@@ -8677,7 +8679,7 @@ failure shows the driver as unavailable with `driver_unknown`.
 - `The Studio unit path is a symbolic link; dgxm never writes through a link.`
 - `A drop-in changes the Studio unit; remove it, then run dgxm studio up again.`
 - `systemd loads the Studio unit from another file or with drop-ins; remove them, then run dgxm studio up again.`
-- `systemd runs dgxm-studio.service from another file than the one dgxm wrote, with a drop-in of this account or with a pending reload, so dgxm studio down changed nothing; remove or unmask that file and any such drop-in, run systemctl --user daemon-reload, then run it again:` (or `token --rotate` in place of `down`), followed by the properties that differ
+- `systemd does not run dgxm-studio.service from the file dgxm wrote alone, so dgxm studio {command} changed nothing. Remove or unmask any other unit file and remove any drop-in that the properties below name, none of which dgxm wrote, run systemctl --user daemon-reload, then run it again:` with `down` or `token --rotate` for `{command}`, followed by the properties that differ
 - `[studio] driver_service names a unit that the user manager does not know; install that unit first or remove the key.`
 - `[studio] driver_service listens on another address or port than [studio] driver; make them match.`
 - `Note: Studio cannot read the address from this driver unit's command; check that it serves [studio] driver. Studio's own driver controls and Studio update refuse such a unit.`
@@ -8876,7 +8878,8 @@ on the Studio host for a new link."
   when another program on the browser computer holds the port. An ssh command
   or app that forwards without that address listens on `::1` too, opens the
   session after the `Address already in use` line, and a page served on that
-  port would read the token from the link.
+  port would read the token from the link. For a Studio that listens on
+  `::1`, the ssh line, the browse line and the "Keep" line all name `[::1]`.
 - `localhost` in the address bar, or a different local port, fails the Host
   check ([#123](#123-studio-refuses-to-start-or-refuses-the-browsers-host-origin-or-token)).
 

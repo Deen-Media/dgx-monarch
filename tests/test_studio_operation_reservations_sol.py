@@ -120,6 +120,26 @@ def test_replaced_staging_is_removed_even_before_its_review_expires(operations, 
     assert hosts.discards == [("alpha", [old]), ("beta", [old])]
 
 
+def test_staging_made_for_another_host_list_is_never_marked_removed(operations, hosts, monkeypatch):
+    first = review(operations)
+    old = first["adapter_plan"]["token"]
+    expire(operations, first)
+    swapped = ClusterConfig(hosts=(HostConfig("alpha", "tcp://192.0.2.1:26600"),
+                                   HostConfig("gamma", "tcp://192.0.2.3:26600")), python_bin=sys.executable)
+    monkeypatch.setattr(management, "load_cluster_config", lambda path: swapped)
+    second = review(operations)
+    # Only the host list the staging was made on holds it, so the new list is never asked and nothing is marked.
+    assert hosts.discards == [] and "staging_discard" not in operations.store.get("operations", first["id"])
+    assert second["adapter_plan"]["staging_cleanup"] == [{"token": old, "state": "other_hosts", "hosts": []}]
+    expire(operations, second)
+    monkeypatch.setattr(management, "load_cluster_config", lambda path: CLUSTER)
+    third = review(operations)
+    # Back on its own host list, the old staging is removed; the swapped list's own staging waits for its hosts.
+    assert hosts.discards == [("alpha", [old]), ("beta", [old])]
+    assert operations.store.get("operations", first["id"])["staging_discard"]["state"] == "removed"
+    assert [row["state"] for row in third["adapter_plan"]["staging_cleanup"]] == ["removed", "other_hosts"]
+
+
 def test_an_unknown_removal_is_retried_at_the_next_review(operations, hosts):
     first = review(operations)
     expire(operations, first)

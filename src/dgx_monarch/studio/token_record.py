@@ -49,16 +49,22 @@ def claim(state: Path, path: Path, text: str) -> re.Pattern[str]:
     """Record that text goes to path, before it is written; the pattern of the file it may replace.
 
     The pattern matches only the content the record already named for path,
-    read now, so a file Studio did not write there is refused as taken.
-    Raises OSError when the record cannot be written.
+    read now, so a file Studio did not write there is refused as taken. A
+    path the writer refuses anyway, or a file there the record does not name,
+    leaves the record as it was, so an earlier start's file at another path
+    stays replaceable. Raises StudioError for a refused directory and OSError
+    when the record cannot be written.
     """
+    sign_in.check_target(path, state)
     try:
         found = sign_in.read_private_file(path, _LIMIT)
         old = found[0].decode("ascii") if found is not None else None
     except (OSError, ValueError):
-        old = None
+        return NOTHING
     earlier, keep = NOTHING, []
-    if old is not None and _digest(old) in _recorded(state, path):
+    if old is not None:
+        if _digest(old) not in _recorded(state, path):
+            return NOTHING
         earlier, keep = re.compile(re.escape(old)), [_digest(old)]
     record = {"path": str(path), "sha256": [*keep, _digest(text)]}
     sign_in.replace_private(state / RECORD_FILE, json.dumps(record).encode("ascii"))

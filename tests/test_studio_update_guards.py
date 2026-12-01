@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import pytest
 
 from dgx_monarch.cli import comfy_ports, legacy_update, update_activity, update_command
+from dgx_monarch.cli.receipt_sanitize import sanitize_note
 from dgx_monarch.cli.update_end_state import END_STATES, RESTORE_UNCONFIRMED, is_end_sentence
 from dgx_monarch.cli.update_inspect import inspect_checkout
 from dgx_monarch.cli.update_lock import UpdateLock
@@ -478,10 +479,38 @@ def test_a_finished_update_stays_finished_when_its_receipt_cannot_be_written(scr
         assert json.loads(destination.read_text())["status"] == "succeeded"
 
 
+@pytest.mark.parametrize(("result", "expected"), [
+    # Refused at admission: no update ran, so there was no receipt to publish and no claim is made.
+    (UpdateResult(2, "controller_refused", "taken", {"mutation_started": False}), None),
+    # No settlement: whether the child reached the receipt is unknown, and the record says so.
+    (UpdateResult(1, "controller_unsettled", "missing", {}),
+     {"state": "unknown", "note": management_update.RECEIPT_UNKNOWN}),
+    # Settled, but no publication record: the file may exist, so it is unknown, never "not written".
+    (UpdateResult(0, "updated", "done", verified("succeeded", "activity_guard", "worker_stop")),
+     {"state": "unknown", "note": management_update.RECEIPT_UNKNOWN}),
+])
+def test_the_receipt_publication_claims_only_what_the_controller_shows(mocked_execution, monkeypatch, tmp_path,
+                                                                     result, expected):
+    case = mocked_execution
+    folder = tmp_path / "receipts"
+    folder.mkdir(mode=0o700)
+    case.reviewed["receipt_path"] = str(folder / "update.json")
+    monkeypatch.setattr(update_controller, "run", lambda prepared: result)
+    parameters = {"mode": "verified", "stop_driver": True, "restore_driver": True, "privileged_process_inspection": False}
+    _state, receipt = asyncio.run(case.updates.execute(parameters, case.reviewed, lambda value: None))
+    if expected is None:
+        assert "receipt_publication" not in receipt
+    else:
+        assert receipt["receipt_publication"] == {**expected, "path": str(folder / "update.json")}
+
+
 def test_every_end_state_sentence_is_recognized_with_and_without_its_prefix():
     for sentence in END_STATES.values():
         assert is_end_sentence(sentence) and is_end_sentence(RESTORE_UNCONFIRMED + sentence)
         assert not is_end_sentence(sentence[:-1]) and not is_end_sentence(f"note: {sentence}")
+        # The receipt keeps each sentence as a sanitized note, so the note matches only if sanitizing keeps it whole.
+        for whole in (sentence, RESTORE_UNCONFIRMED + sentence):
+            assert sanitize_note(whole) == whole
 
 
 @pytest.mark.parametrize("prefix", ["", RESTORE_UNCONFIRMED])

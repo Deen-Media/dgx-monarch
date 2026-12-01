@@ -227,6 +227,15 @@ def write_private_file(path: Path, text: str, state: Path, *, earlier: re.Patter
     refused.
     """
     data = text.encode("ascii")
+    check_target(path, state, page=earlier is SIGN_IN_PAGE)
+    old = _private_text(path, _TOKEN_LIMIT, taken)
+    if old is not None and earlier.fullmatch(old[0]) is None:
+        raise StudioError("token_file", taken)
+    return replace_private(path, data)
+
+
+def check_target(path: Path, state: Path, *, page: bool = False) -> None:
+    """The directory and state-directory refusals of write_private_file, before anything is written."""
     directory = path.parent
     try:
         info = os.lstat(directory)
@@ -236,13 +245,8 @@ def write_private_file(path: Path, text: str, state: Path, *, earlier: re.Patter
         raise StudioError("token_file", "The owner token file directory must belong to this user with "
                                         "mode 0700 and must not be a symlink.")
     in_state = os.path.realpath(directory) == os.path.realpath(state)
-    own_page = in_state and path.name == SIGN_IN_FILE and earlier is SIGN_IN_PAGE
-    if in_state and path.name != OWNER_FILE and not own_page:
+    if in_state and path.name != OWNER_FILE and not (page and path.name == SIGN_IN_FILE):
         raise StudioError("token_file", "The owner token file cannot replace a companion state file.")
-    old = _private_text(path, _TOKEN_LIMIT, taken)
-    if old is not None and earlier.fullmatch(old[0]) is None:
-        raise StudioError("token_file", taken)
-    return replace_private(path, data)
 
 
 def replace_private(path: Path, data: bytes) -> tuple[int, int]:

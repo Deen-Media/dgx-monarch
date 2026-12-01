@@ -54,7 +54,7 @@ UNIT_SYMLINK = "The Studio unit path is a symbolic link; dgxm never writes throu
 FOREIGN_DROPIN = "A drop-in changes the Studio unit; remove it, then run dgxm studio up again."
 SHADOWED = "systemd loads the Studio unit from another file or with drop-ins; remove them, then run dgxm studio up again."
 # Filled at print time with down or token --rotate, then the properties that differ.
-LOADED_ELSEWHERE = "systemd runs dgxm-studio.service from another file than the one dgxm wrote, with a drop-in of this account or with a pending reload, so dgxm studio {command} changed nothing; remove or unmask that file and any such drop-in, run systemctl --user daemon-reload, then run it again:"
+LOADED_ELSEWHERE = "systemd does not run dgxm-studio.service from the file dgxm wrote alone, so dgxm studio {command} changed nothing. Remove or unmask any other unit file and remove any drop-in that the properties below name, none of which dgxm wrote, run systemctl --user daemon-reload, then run it again:"
 READBACK = ("LoadState", "FragmentPath", "DropInPaths", "NeedDaemonReload")
 DRIVER_UNIT_UNKNOWN = "[studio] driver_service names a unit that the user manager does not know; install that unit first or remove the key."
 DRIVER_UNIT_ORIGIN = "[studio] driver_service listens on another address or port than [studio] driver; make them match."

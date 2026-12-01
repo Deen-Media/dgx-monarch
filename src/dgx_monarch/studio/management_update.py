@@ -42,16 +42,18 @@ REVIEW_SCOPE = {
                "package contract and dependency admission, fast-forward merge, driver pin and editable install, Worker "
                "pin, Worker restart and Doctor. It stages no release and has no rollback."),
 }
+# A review is applied once, so each refusal below asks for a new review.
 UPDATE_LOCKED = ("Another dgxm update holds this checkout's update lock, or the lock could not be taken safely, so "
-                 "nothing changed; try again once that update ends.")
-RECEIPT_TAKEN = ("The receipt path cannot take a new receipt ({reason}), so nothing changed; choose a new path or "
-                 "leave the field empty.")
+                 "nothing changed; review the update again once that update ends.")
+RECEIPT_TAKEN = ("The receipt path cannot take a new receipt ({reason}), so nothing changed; review the update "
+                 "again with a new path or none.")
 DRIVER_BUSY = ("ComfyUI has {running} running and {queued} queued prompts, so Studio did not stop it and nothing "
-               "changed; apply again once its queue is empty.")
-DRIVER_UNREAD = ("Studio could not read ComfyUI's queue, so it did not stop the driver and nothing changed; apply "
-                 "again once ComfyUI answers, or stop the driver service yourself and review again.")
+               "changed; review the update again once its queue is empty.")
+DRIVER_UNREAD = ("Studio could not read ComfyUI's queue, so it did not stop the driver and nothing changed; review "
+                 "the update again once ComfyUI answers, or stop the driver service yourself first.")
 RECEIPT_NOT_WRITTEN = ("The receipt file was not written; this operation record keeps the update's receipt under "
                        "update.")
+RECEIPT_UNKNOWN = "Studio cannot tell whether the receipt file was written; look for it at this path."
 DRIVER_SERVICE_REQUIRED = ("Update requires the ComfyUI driver service selected with --driver-service, which binds "
                            "the driver's interpreter and checkout.")
 RESTART_POLICY = ("Restore the stopped driver only after the update succeeds or the backend refuses before it changes "
@@ -352,10 +354,13 @@ class Updates:
             receipt.update(update=dict(result.receipt), result_code=result.code, result_message=sanitize_note(message),
                            **({"end_state": ending} if ending else {}),
                            settlement=outcome, controller_stderr=update_controller.stderr_tail(prepared))
-            publication = update_controller.receipt_publication(prepared, reviewed.get("receipt_path"))
+            # A controller that refused at admission ran no update, so it had no receipt to publish.
+            publication = (None if result.code == "controller_refused" else
+                           update_controller.receipt_publication(prepared, reviewed.get("receipt_path")))
             if publication is not None:
-                receipt["receipt_publication"] = publication if publication["state"] == "published" else {
-                    **publication, "note": RECEIPT_NOT_WRITTEN}
+                notes = {"failed": RECEIPT_NOT_WRITTEN, "unknown": RECEIPT_UNKNOWN}
+                receipt["receipt_publication"] = {**publication, **(
+                    {"note": notes[publication["state"]]} if publication["state"] in notes else {})}
             checkpoint(receipt)
             if outcome == "unknown":
                 return "unknown", {**receipt, "recovery": "The update outcome is unknown; driver restoration was suppressed. "

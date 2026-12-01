@@ -254,6 +254,27 @@ def test_a_named_token_file_is_replaced_only_when_this_companion_wrote_it(tmp_pa
     assert not target.exists() and not (state / token_record.RECORD_FILE).exists()
 
 
+@pytest.mark.parametrize("refused", ["taken", "missing_directory", "state_file"])
+def test_a_refused_token_file_path_leaves_the_earlier_record_alone(tmp_path, launch, refused):
+    # A start refused at another path must not strand the file a killed start left at the first one.
+    state = private(tmp_path / "state")
+    target = private(tmp_path / "secrets") / "studio-token"
+    killed_start_leftovers(state, target, "A" * 43 + "\n")
+    other = {"taken": private(tmp_path / "keys") / "api_key", "missing_directory": tmp_path / "absent" / "token",
+             "state_file": state / "operations.lock"}[refused]
+    if refused == "taken":
+        other.write_text("k" * 64 + "\n")
+        other.chmod(0o600)
+    with pytest.raises(SystemExit):
+        launcher.main(["--state-dir", str(state), "--token-file", str(other)])
+    if refused == "state_file":
+        assert not other.exists()  # the token never became operations.lock
+    seen = {}
+    launch.during = lambda: seen.update(text=target.read_text())
+    assert launcher.main(["--state-dir", str(state), "--token-file", str(target)]) == 0
+    assert seen["text"] == launch.token + "\n"
+
+
 def test_a_start_stopped_between_record_and_file_keeps_the_earlier_file_replaceable(tmp_path, launch):
     # The record comes first and keeps the file it may replace, so a stop in between strands nothing.
     state = private(tmp_path / "state")

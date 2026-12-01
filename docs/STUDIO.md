@@ -151,7 +151,12 @@ with `consent_source` set to `studio`, where a panel click records `panel`. A
 Sol install review with no plan token reuses the
 staging of a live review of the same plan. Each review first removes, on every
 host, staging that only expired or replaced Studio reviews used; staging an
-apply used and staging for a token you supplied stay.
+apply used and staging for a token you supplied stay. Staging made for another
+host list is left alone and listed as `other_hosts`, never as removed: only
+those hosts hold it, and a review on that host list removes it. A gate
+operation's `timeout_s` is at most 86400 seconds, so a gate run that hangs
+frees Studio's locks within a day. The status operation's report keeps the
+`fp8_matrix_mult` setting and its source, as `dgxm status --json` prints them.
 
 The optional `--driver-service` setting names an already installed owner-managed
 ComfyUI systemd user unit. It neither installs a unit nor grants permissions.
@@ -184,8 +189,9 @@ recovery. A receipt path is checked at review, again before the driver stops
 and once more in the controller, and a path that is taken or cannot be written
 refuses before any change. A path taken after those checks never changes the
 outcome: the update reads as it ended, the driver starts again as above, and
-the operation record says the file was not written and keeps the receipt. The
-record shows, whole and apart from the update's message, the sentence that
+the operation record keeps the receipt and says, under `receipt_publication`,
+whether the file was written, was not, or cannot be told. The record shows,
+whole and apart from the update's message, the sentence that
 says which release each host runs after an update that stopped short. Another
 `dgxm update` that holds the checkout's update lock is a refusal before any
 change.

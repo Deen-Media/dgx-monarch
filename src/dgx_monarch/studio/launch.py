@@ -117,15 +117,18 @@ def _read_private_config(path: Path) -> bytes:
         os.close(descriptor)
 
 
-def read_studio_config(config: Path | None, notes: list[str] | None = None) -> StudioTable:
+def read_studio_config(config: Path | None, notes: list[str] | None = None,
+                       named: set[str] | None = None) -> StudioTable:
     """Read the [studio] table of one private cluster.toml, with defaults filled in.
 
     No file, or a file without the table, gives the defaults. The file must be
     a regular file this user owns that no other account can write
     (CONFIG_NOT_PRIVATE). The root keys and the table are checked here; a file
-    with [[hosts]] must also load through load_cluster_config. A file with no
-    [[hosts]] is a local-mode file: NO_HOSTS_NOTE is appended to notes and
-    reading goes on. Every refusal is a ClusterConfigError naming the file.
+    with [[hosts]] must also load through load_cluster_config, from the same
+    bytes, so the table and the hosts come from one version of the file. A
+    file with no [[hosts]] is a local-mode file: NO_HOSTS_NOTE is appended to
+    notes and reading goes on. ``named`` receives the keys the file's own
+    [studio] table names. Every refusal is a ClusterConfigError naming the file.
     """
     if config is None:
         return _defaults()
@@ -138,9 +141,11 @@ def read_studio_config(config: Path | None, notes: list[str] | None = None) -> S
     validate_root_keys(raw, path)
     table = validate_studio_table(raw["studio"], path) if "studio" in raw else _defaults()
     if raw.get("hosts"):
-        load_cluster_config(path)
+        load_cluster_config(path, data)
     elif notes is not None:
         notes.append(NO_HOSTS_NOTE)
+    if named is not None and isinstance(raw.get("studio"), dict):
+        named.update(raw["studio"])
     return table
 
 

@@ -322,13 +322,17 @@ def _publish(root: Path, result: UpdateResult, path: str) -> None:
 
 
 def receipt_publication(prepared: dict[str, Any], path: str | None) -> dict[str, str] | None:
-    """Whether the child wrote the reviewed receipt file: published, failed, not_written or unknown."""
+    """Whether the child wrote the reviewed receipt file after a settled update: published, failed or unknown.
+
+    A missing record is unknown, never "not written": the child may have
+    ended after the file was written and before its record was.
+    """
     if not path:
         return None
     try:
+        if not isinstance(prepared.get("path"), str):
+            raise ValueError("no private controller")
         record = json.loads(_regular_bytes(Path(prepared["path"]) / PUBLICATION_NAME))
-    except FileNotFoundError:
-        return {"state": "not_written", "path": path}
     except (OSError, ValueError):
         return {"state": "unknown", "path": path}
     if (not isinstance(record, dict) or record.get("state") not in {"published", "failed"}

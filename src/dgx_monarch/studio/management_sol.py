@@ -132,8 +132,13 @@ def reusable_token(documents: list[dict[str, Any]], allowed: list[str], identity
     return None
 
 
-def abandoned_tokens(documents: list[dict[str, Any]], now: float) -> list[str]:
-    """Studio-minted tokens that no live review, apply or earlier removal claims."""
+def abandoned_tokens(documents: list[dict[str, Any]], now: float, identity: str | None = None) -> list[str]:
+    """Studio-minted tokens that no live review, apply or earlier removal claims.
+
+    With ``identity``, only tokens staged on that host list: only those hosts
+    hold the staging, so only they can say it is gone. The filter comes
+    before the bound, so another list's tokens never crowd this one's out.
+    """
     applied = {_plan(document).get("token") for document in documents if document.get("review_id")}
     reviews = _reviews(documents)
     grouped: dict[str, list[dict[str, Any]]] = {}
@@ -141,15 +146,23 @@ def abandoned_tokens(documents: list[dict[str, Any]], now: float) -> list[str]:
         grouped.setdefault(_plan(review)["token"], []).append(review)
     tokens = [token for token, group in grouped.items()
               if token not in applied and not any(review.get("consumed_by") or review.get("staging_discard") for review in group)
-              and not any(_live(review, reviews, now) for review in group)]
+              and not any(_live(review, reviews, now) for review in group)
+              and (identity is None or all(_plan(review).get("fleet_identity") == identity for review in group))]
     return sorted(tokens)[:sol_staging.DISCARD_LIMIT]
 
 
 def discard_abandoned(store: Store, config: ClusterConfig, documents: list[dict[str, Any]], now: float) -> list[dict[str, Any]]:
-    """Remove abandoned staging on every host; an unknown outcome is retried at the next review."""
-    tokens = abandoned_tokens(documents, now)
+    """Remove abandoned staging on every host; an unknown outcome is retried at the next review.
+
+    Staging made for another host list is reported as ``other_hosts`` and
+    left unmarked: these hosts never held it, and a review on that host list
+    removes it.
+    """
+    tokens = abandoned_tokens(documents, now, fleet_identity(config))
+    elsewhere = [{"token": token, "state": "other_hosts", "hosts": []}
+                 for token in abandoned_tokens(documents, now) if token not in tokens]
     if not tokens:
-        return []
+        return elsewhere
     outcomes: list[dict[str, str] | None] = []
     for host in config.hosts:
         try:
@@ -167,7 +180,7 @@ def discard_abandoned(store: Store, config: ClusterConfig, documents: list[dict[
                     store.update("operations", review["id"], {"staging_discard": {"state": state, "at": timestamp()}})
         rows.append({"token": token, "state": state,
                      "hosts": [{"ordinal": index, "outcome": value or "unknown"} for index, value in enumerate(hosts)]})
-    return rows
+    return rows + elsewhere
 
 
 def review_install(store: Store, config: ClusterConfig, parameters: dict[str, Any]) -> dict[str, Any]:

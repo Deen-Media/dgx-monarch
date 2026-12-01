@@ -40,7 +40,7 @@ from .unit_paths import UNIT_DIR_UNSAFE, UnitRuntime, check_unit_directory, prin
 UNIT_BUSY = "Another dgxm studio up, down or token --rotate is running; wait for it."
 BUSY = "Studio is running a management operation; wait for it to finish, or stop the service yourself with systemctl --user stop dgxm-studio.service."
 BUSY_UNKNOWN = "Cannot tell whether Studio is running a management operation; wait, or stop the service yourself with systemctl --user stop dgxm-studio.service."
-# Filled at print time by the service command check and the unit lock's own checks.
+# Filled at print time by the service command check.
 CHECK_FAILED = "The service command cannot start the companion:"
 CHECK_TIMEOUT = "The service command did not finish its check in 60 seconds; nothing was installed."
 # The store's own refusals (studio/store.py private_directory), for the read-only walk.

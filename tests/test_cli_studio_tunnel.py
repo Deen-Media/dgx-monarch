@@ -149,7 +149,7 @@ def block(port: int, source: str, forward: str, sign: list[str], target: str = "
     """The printed lines, in order."""
     return [PORT_LINE.format(port=port, source=source), RUN_THIS, "  " + forward,
             sign_in.another_way_line(port, target=target), BROWSE.format(address=f"http://{target}:{port}/"),
-            *sign, SAME_ADDRESS, FORWARD_FAILED]
+            *sign, SAME_ADDRESS.replace("127.0.0.1", target), FORWARD_FAILED]
 
 
 def test_the_printed_lines_keep_their_text():
@@ -271,6 +271,21 @@ def test_port_from_the_config_the_usual_search_finds(rig, table, port, source):
     code, out, err = rig.call("studio-host")
     assert (code, err) == (0, [])
     assert out == block(port, source, sign_in.forward_line("studio-host", port), [SIGN_IN_BY_OPEN])
+
+
+def test_the_port_and_whether_the_file_names_it_come_from_one_read(rig, monkeypatch):
+    path = rig.config("[studio]\nport = 8230\n")
+    first_read = launch._read_private_config
+
+    def read_then_replaced(file):
+        data = first_read(file)
+        path.write_text("[studio]\ndriver = \"http://127.0.0.1:8188\"\n")  # a save in between names no port
+        return data
+
+    monkeypatch.setattr(launch, "_read_private_config", read_then_replaced)
+    code, out, err = rig.call("studio-host")
+    assert (code, err) == (0, [])
+    assert out == block(8230, FROM_CONFIG, sign_in.forward_line("studio-host", 8230), [SIGN_IN_BY_OPEN])
 
 
 def test_port_from_a_typed_config_wins_over_the_search(rig):
@@ -411,6 +426,8 @@ def test_a_companion_on_ipv6_loopback_gets_the_bracketed_target(rig):
     assert (code, err) == (0, [])
     assert out[2] == "  ssh -o ExitOnForwardFailure=yes -L [::1]:8233:[::1]:8233 user@192.0.2.10"
     assert out[4] == "Then browse: http://[::1]:8233/"
+    # The footer names the address both ends keep, as the lines above it do.
+    assert out[-2] == "Keep [::1] and the same port on both ends; Studio refuses localhost and any other port."
     assert out == block(8233, FROM_STUDIO, sign_in.forward_line(SESSION_HOST, 8233, target="::1"),
                         [LINK_FOLLOWS, "  " + url], target="[::1]")
 
