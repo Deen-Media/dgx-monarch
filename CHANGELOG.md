@@ -2904,6 +2904,10 @@ sections after them list every change.
   minute. Studio's start no longer loads every stored job and operation to
   find the few that were in flight, and the observer's retry pause can no
   longer fail in its own calculation after a long run of faults.
+- Fix: Studio checks a runtime event page whole before it stores any of it,
+  and stores its events, gap and cursor together; a page refused part way
+  stored its first events, and a corrected replay of them was then refused
+  as a conflict.
 - Fix: Studio streams a large output to a browser on a slow link to its end;
   a 20 second limit on the whole transfer cut it, and now only a driver that
   stops sending for 20 seconds ends it. With ComfyUI down, the file and

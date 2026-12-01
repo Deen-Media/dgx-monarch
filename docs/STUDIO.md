@@ -1382,6 +1382,9 @@ metadata. These are payload
 bounds, not measurements of Python process memory. Producer restarts, expired
 leases, eviction and omitted events create explicit coverage gaps. Capture is
 not retroactive, and reconnecting cannot reconstruct a missing native ACK.
+The companion checks each page whole before it stores any of it, then stores
+its events, any gap and the new cursor together, so a page it refuses leaves
+nothing behind and a corrected replay of the same sequence numbers is accepted.
 
 The owner-private companion database retains received events and complete
 per-render records. Deduplication and producer watermarks survive replay-window
