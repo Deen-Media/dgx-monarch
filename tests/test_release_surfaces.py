@@ -32,6 +32,7 @@ COMMITTED_BENCHMARK_FILES = {
     "benchmark/sweep/media.py",
     "benchmark/sweep/memhog.py",
     "benchmark/sweep/memsample.py",
+    "benchmark/sweep/records.py",
     "benchmark/sweep/report.py",
     "benchmark/sweep/run.py",
     "benchmark/sweep/sweep.example.toml",
