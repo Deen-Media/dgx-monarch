@@ -1226,11 +1226,16 @@ def _logging_now() -> dict[str, tuple]:
 
 
 def _first_configuration(was: tuple, now: tuple) -> bool:
-    """A node-pack logger meeting get_logger for the first time (log.get_logger)."""
+    """A node-pack logger meeting get_logger for the first time (log.get_logger).
+
+    get_logger sets INFO. The level may also read as the test found it: a
+    caplog level set on the logger before its module was first imported in
+    the same test hands back that level (NOTSET) after the import set INFO.
+    """
     if len(now) != len(_LOGGER_UNTOUCHED):
         return False  # logging.disable
     level, disabled, propagate, handlers, configured = now
-    return (was == _LOGGER_UNTOUCHED and configured and level == logging.INFO
+    return (was == _LOGGER_UNTOUCHED and configured and level in (logging.INFO, was[0])
             and not disabled and propagate is False and len(handlers) == 1)
 
 
@@ -1345,7 +1350,9 @@ class _LoggingGuard:
                          + (f" ({note})" if note else ""))
         lines.append("Code that runs in this process hands back what it changes: a "
                      "level raised for one call is lowered again when the call ends, "
-                     "and a test that must change logging restores what it found.")
+                     "and a test that must change logging restores what it found. "
+                     "If a library adds a handler to the root logger when it is first "
+                     "imported, the test named is the one that imported it first.")
         return "\n".join(lines)
 
     @pytest.hookimpl(specname="pytest_runtest_teardown", wrapper=True)

@@ -126,6 +126,34 @@ TESTS = {
         def test_the_fixtures_change_is_back():
             assert logging.getLogger("dgx_monarch.kept").propagate is True
     ''',
+    # A module that configures its logger at import, as log.get_logger does.
+    "late_pack.py": '''
+        import logging
+
+        log = logging.getLogger("dgx_monarch.late")
+        if not getattr(log, "_dgxm_configured", False):
+            log.addHandler(logging.StreamHandler())
+            log.setLevel(logging.INFO)
+            log.propagate = False
+            log._dgxm_configured = True
+    ''',
+    "test_g_late_import.py": '''
+        import logging
+
+
+        def test_a_caplog_level_set_before_the_first_import(caplog):
+            # caplog hands back the NOTSET it found, after the import set INFO.
+            caplog.set_level(logging.DEBUG, logger="dgx_monarch.late")
+            import late_pack  # noqa: F401
+
+
+        def test_the_package_logger_stays_configured():
+            logger = logging.getLogger("dgx_monarch.late")
+            assert getattr(logger, "_dgxm_configured", False) is True
+            # pytest's own capture handlers ride along during the call; the package's is one.
+            own = [h for h in logger.handlers if type(h).__module__ == "logging"]
+            assert logger.propagate is False and len(own) == 1
+    ''',
 }
 
 
@@ -167,8 +195,12 @@ def test_each_leak_is_named_and_put_back_and_clean_tests_pass(tmp_path):
     assert "ERROR tests/test_e_fixture_leak.py::test_the_fixture_ends_here" in out
     assert ("the module-scoped fixture 'never_restored' finished here without putting it back"
             in out)
-    # Every test that reads the state after a leak passes: the guard put it back.
+    assert ("If a library adds a handler to the root logger when it is first imported, "
+            "the test named is the one that imported it first") in out
+    # Every test that reads the state after a leak passes: the guard put it back,
+    # and left a logger the package configured during a test as it was configured.
     assert "FAILED" not in out
-    assert "4 errors" in out and "14 passed" in out
+    assert "test_g_late_import.py" not in out.split("short test summary info")[-1]
+    assert "4 errors" in out and "16 passed" in out
     assert "test_d_clean.py" not in out.split("short test summary info")[-1]
     assert "logging guard: the session ends" not in out
