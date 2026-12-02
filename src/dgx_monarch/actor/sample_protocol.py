@@ -241,8 +241,8 @@ def run_sample(
             # named sage_kernel for wire compatibility) before a fresh model
             # injects its family attention. A Sage render must not construct the
             # Wan TORCH_FLASH treatment because setup's default was flash. Inside
-            # the guard: a kernel this rank cannot build, or a Sage kernel whose
-            # package it lacks, refuses on every rank before any collective.
+            # the guard: a kernel this rank cannot build refuses on every rank
+            # before any collective (a missing Sage package is checked after the load).
             worker._attn.configure(
                 request["sage_kernel"],
                 bool(request.get("sync_ulysses", True)),
@@ -250,10 +250,6 @@ def run_sample(
                 world=worker.world,
                 setup_generation=worker._setup_generation,
             )
-            if int(worker.topology.get("ulysses", 1)) * int(worker.topology.get("ring", 1)) > 1:
-                from ..adapters.attention_capability import raise_if_unbuilt
-
-                raise_if_unbuilt(getattr(worker._attn, "effective_kernel", None) or request["sage_kernel"], None)
             raise_if_sample_cancelled(cancel_event)
         dm2_slot = dual_model_cfg2_slot(worker, request)
         if dm2_slot == "uncond":
@@ -297,6 +293,15 @@ def run_sample(
                     sample_request=request)
                 worker_env.assert_resident_artifact_identity(
                     worker, "uncond", expected_artifacts[1])
+        if request.get("sage_kernel") and int(worker.topology.get("ulysses", 1)) * int(
+                worker.topology.get("ring", 1)) > 1:
+            # After the load, still inside the guard: only the loaded family's head dimension
+            # says which kernel runs (SAGE_AUTO is TORCH_FLASH at 256). A fresh load's
+            # injection checked it already; a reuse is checked here, where a Sage kernel
+            # whose package this rank lacks refuses on every rank before any collective.
+            from ..adapters.attention_capability import raise_if_unbuilt
+
+            raise_if_unbuilt(getattr(worker._attn, "effective_kernel", None) or request["sage_kernel"], None)
         # Class K, and the driver retires the sample lease consumed: the bar
         # refuses a sharded nvfp4 render of a family measured past the fidelity
         # floor, the install's record is rank identical, and grants are live.

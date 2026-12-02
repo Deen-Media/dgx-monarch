@@ -6114,9 +6114,11 @@ when that log rotates.
 **A sharded render refuses with `SAGE_AUTO cannot run the sharded attention on
 this Worker: it needs SageAttention`.** The Worker's Python on that box cannot
 import `sageattention`. xFuser builds a Sage kernel without the package and the
-kernel would fail at its first attention call, after the model loaded, while
-the other box waited in its next exchange; the Worker now refuses before the
-load, and every rank refuses with it. Install `sageattention` into the Worker
+kernel would fail at its first attention call, while the other box waited in
+its next exchange; the Worker now refuses once the loaded model says the Sage
+kernel really runs, before any exchange, and every rank refuses with it. A
+model whose head dimension Sage cannot carry (Ideogram4, 256) runs on
+TORCH_FLASH instead and needs no SageAttention. Install `sageattention` into the Worker
 Python on every host (as above), or pick TORCH_FLASH with the Init node's
 attention input. A kernel that fails to build on one Worker refuses the same
 way (`the attention kernel ... could not be built on this Worker`): the Worker

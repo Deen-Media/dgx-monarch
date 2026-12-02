@@ -3225,8 +3225,10 @@ sections after them list every change.
   before its first exchange of the render votes the same way in the first
   exchange its peer reaches, so two Workers that both fail early each answer.
 - Fix: a sharded render on a Worker whose Python lacks `sageattention` now
-  refuses on every rank before the load, where that Worker failed at its first
-  attention call and the other waited up to the stall limit; and an attention
+  refuses on every rank before any exchange, once the loaded model says the
+  Sage kernel runs, where that Worker failed at its first attention call and
+  the other waited up to the stall limit; a model whose head dimension Sage
+  cannot carry (Ideogram4) still runs on TORCH_FLASH; and an attention
   kernel that fails to build for one render refuses, where the Worker kept its
   previous kernel and could render under another kernel's record
   ([TROUBLESHOOTING #89](docs/TROUBLESHOOTING.md#89-doctors-sageattention-row-fails-its-kernel-probe-or-counts-fallbacks)).

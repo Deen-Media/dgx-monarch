@@ -359,8 +359,8 @@ class _Dispatch:
 
 
 @pytest.mark.parametrize("why", ["build", "missing sage"])
-def test_a_kernel_this_rank_cannot_run_refuses_on_every_rank_before_the_load(monkeypatch, why):
-    """The switch runs inside the load guard: a refusal here joins the readiness exchange."""
+def test_a_kernel_this_rank_cannot_run_refuses_on_every_rank_inside_the_load_guard(monkeypatch, why):
+    """The switch and the package check run inside the load guard: a refusal joins the readiness exchange."""
     from dgx_monarch.adapters import attention_capability
     from dgx_monarch.adapters.base import UnsupportedModelError
 
@@ -381,7 +381,90 @@ def test_a_kernel_this_rank_cannot_run_refuses_on_every_rank_before_the_load(mon
     request = dict(_request(), sage_kernel="SAGE_AUTO")
     with pytest.raises(UnsupportedModelError, match="SAGE_AUTO"):
         _run(protocol, worker, request)
-    assert crossed == [False] and loads == []
+    # A build that fails refuses before the load; a missing Sage package after it, once the
+    # loaded family's head dimension says SAGE_AUTO really runs (here a reused resident).
+    assert crossed == [False] and loads == ([] if why == "build" else [1])
+
+
+def _sage_less_fleet(monkeypatch, head_dim):
+    """A fresh uly2 Worker whose Python lacks SageAttention, with a real dispatcher.
+
+    Its load does what ``GPUWorker._inject_for_topology`` does on a fresh load: bind
+    the family's head dimension, then check the kernel that will run. A reuse binds
+    nothing. ``head_dim`` is one dimension for every load, or a list, one per fresh
+    load (a request whose ``model`` names another file loads fresh). Returns the
+    sample-path module, the worker, the loads and the crossings.
+    """
+    from dgx_monarch.actor import attention_dispatch
+    from dgx_monarch.adapters import attention_capability
+
+    protocol = _run_env(monkeypatch)
+    monkeypatch.setattr(attention_capability, "_MISSING_PACKAGE", {})
+    monkeypatch.setattr(attention_capability, "_sage_importable", lambda: False)
+    monkeypatch.setattr("dgx_monarch.adapters.make_usp_attention", lambda kernel, _sync: ("built", kernel))
+    worker = _worker(ulysses=2)
+    worker._setup_generation = 1
+    worker._attn = attention_dispatch._AttentionDispatch()
+    # Setup configures before any model loads, so no head dimension is known yet.
+    worker._attn.configure("SAGE_AUTO", True, topology=worker.topology, world=2, setup_generation=1)
+    loads: list[str] = []
+    dims = list(head_dim) if isinstance(head_dim, list) else [head_dim]
+    resident: list[str] = []
+
+    def load(worker_, unet_name, *a, **k):
+        fresh = resident[-1:] != [unet_name]  # another file than the resident loads fresh
+        loads.append("load" if fresh else "reuse")
+        if fresh:
+            resident.append(unet_name)
+            dim = dims[min(len(resident), len(dims)) - 1]
+            worker._attn.bind_capability(f"family-{dim}", dim)
+            attention_capability.raise_if_unbuilt(worker._attn.effective_kernel, dim)
+        return _ensure_ok()
+
+    monkeypatch.setattr(protocol.store_fsdp, "ensure", load)
+    crossed: list[bool] = []
+    monkeypatch.setattr(partial_load_guard, "all_ranks_true", lambda flag: crossed.append(flag) or flag)
+    return protocol, worker, loads, crossed
+
+
+def test_a_fresh_worker_without_sage_renders_a_family_sage_cannot_carry_on_torch_flash(monkeypatch):
+    """Head dimension 256 (Ideogram4, the one family that declares more than SAGE_AUTO's 128):
+    SAGE_AUTO is substituted by TORCH_FLASH, which needs no SageAttention, first render and warm."""
+    protocol, worker, loads, crossed = _sage_less_fleet(monkeypatch, 256)
+    request = dict(_request(), sage_kernel="SAGE_AUTO")
+    _run(protocol, worker, request)
+    assert worker._attn.effective_kernel == "TORCH_FLASH" and worker._attn._impl == ("built", "TORCH_FLASH")
+    _run(protocol, worker, dict(_request(), sage_kernel="SAGE_AUTO"))  # the second render, warm
+    assert loads == ["load", "reuse"] and crossed == [True, True]
+
+
+def test_a_fresh_worker_without_sage_refuses_a_family_that_keeps_sage_on_every_rank(monkeypatch):
+    """Head dimension 128 keeps SAGE_AUTO: the first render refuses at its load, inside the
+    guard, so every rank refuses together; a warm render refuses before it loads anything."""
+    from dgx_monarch.adapters.base import UnsupportedModelError
+
+    protocol, worker, loads, crossed = _sage_less_fleet(monkeypatch, 128)
+    for render in ("first", "warm"):
+        with pytest.raises(UnsupportedModelError, match="SAGE_AUTO cannot run the sharded attention") as refused:
+            _run(protocol, worker, dict(_request(), sage_kernel="SAGE_AUTO"))
+        assert "it needs SageAttention" in str(refused.value), render
+    # The first refuses at its load's injection, the warm one after its reuse: both inside the guard.
+    assert loads == ["load", "reuse"] and crossed == [False, False]
+
+
+def test_a_warm_worker_without_sage_switching_to_a_family_sage_cannot_carry_renders(monkeypatch):
+    """The binding a refused head-128 family left behind never refuses the next family's load:
+    the check reads the head dimension of the model this render loaded."""
+    from dgx_monarch.adapters.base import UnsupportedModelError
+
+    protocol, worker, loads, crossed = _sage_less_fleet(monkeypatch, [128, 256])
+    with pytest.raises(UnsupportedModelError, match="SAGE_AUTO cannot run the sharded attention"):
+        _run(protocol, worker, dict(_request(), sage_kernel="SAGE_AUTO"))
+    wide = dict(_request(), sage_kernel="SAGE_AUTO")
+    wide["model"] = dict(wide["model"], unet_name="ideogram4.safetensors")
+    _run(protocol, worker, wide)
+    assert worker._attn.effective_kernel == "TORCH_FLASH"
+    assert loads == ["load", "load"] and crossed == [False, True]
 
 
 def test_an_fsdp_rank_that_fails_before_sampling_votes_in_the_guards_exchange(monkeypatch):
