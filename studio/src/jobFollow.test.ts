@@ -96,8 +96,8 @@ test('a choice the user made after submitting, or an open comparison, keeps the 
   assert.deepEqual(replay(comparing.follow, [done]).shown, [null]);
 });
 
-test('a failed or cancelled job shows no result', () => {
-  for (const state of ['failed', 'cancelled']) {
+test('a failed, cancelled or lost job shows no result', () => {
+  for (const state of ['failed', 'cancelled', 'lost']) {
     const { follow, shown } = replay(ownFollow('mine'), [
       [[job('mine', state)], [output('partial', 'mine')]],
     ]);

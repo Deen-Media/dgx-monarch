@@ -9,14 +9,58 @@ make test and gate patches on model_store invisible to the load.
 """
 from __future__ import annotations
 
+import contextlib
 import os
+from collections.abc import Iterator
 from typing import Any
 
 from .. import attention_pins, fp8_compute, lora_quant_guard, residency_mode
 from ..compile_policy import compile_dit_blocks_slab, compile_dit_is_known_noop
 from ..constants import TRANSITION_LOAD
 from ..transfer_utils import raise_with_distinct_cause, reconcile_error
-from . import actor_footprint, in_place_fallback, load_fault, store_detect, store_identity, store_residency
+from . import (
+    actor_footprint,
+    in_place_fallback,
+    load_fault,
+    store_detect,
+    store_family,
+    store_identity,
+    store_residency,
+)
+
+
+@contextlib.contextmanager
+def fsdp_load_window() -> Iterator[None]:
+    """The FSDP load's two windows, entered inside one stack.
+
+    The mmap window keeps the state dict file-backed (pread_backend.mmap_load_window)
+    and the assign window makes those file tensors the parameters, so nothing is
+    committed before each block is sharded (actor/fsdp_streaming.py). Both are
+    entered inside the ``with``: when the second cannot be entered, the stack
+    unwinds the first at once, and the pack's reader is back before the error
+    leaves, however long a caller keeps it.
+    """
+    from . import fsdp_streaming, pread_backend
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(pread_backend.mmap_load_window())
+        stack.enter_context(fsdp_streaming.assign_load_window())
+        yield
+
+
+def _copy_bytes(path: str, unet_name: str, options: dict | None, loaded_identity: str | None,
+                identity) -> int:
+    """What this load's copy holds, for the capacity quote's swap credit (worker_capacity).
+
+    Read now, beside the file the load read: where the file at the path is no
+    longer that file (another identity), 0 is recorded and no credit follows.
+    """
+    from . import worker_capacity
+
+    if loaded_identity is None or store_family.identity_or_none(path, identity) != loaded_identity:
+        return 0
+    figure = worker_capacity.loaded_copy_bytes(unet_name, options)
+    return 0 if store_family.identity_or_none(path, identity) != loaded_identity else figure
 
 
 def fresh_load(
@@ -52,6 +96,7 @@ def fresh_load(
         _detect_checkpoint_kind,
         _detect_family,
         _detect_live_precision,
+        _file_identity,
         _merge_and_free,
         _slab_capable_path,
         _to_comfy_model_options,
@@ -81,6 +126,8 @@ def fresh_load(
     )
     # Before anything reads them: the evidence binds the resident to these files.
     opened_keys = store_identity.opened_stat_keys(unet_name, lora_stack, resolve_model_path)
+    # The family memo files this load's family under this identity only (store_family.loaded_as).
+    loaded_identity = store_family.identity_or_none(path, _file_identity)
     # [worker_args] fp8_matrix_mult decides whether this build passes comfy's
     # fp8_optimizations, the actors' form of --fast fp8_matrix_mult, and the
     # build logs the operations class comfy picks (fp8_compute.py).
@@ -139,21 +186,8 @@ def fresh_load(
                 load_path, model_options, comfy_sd.load_diffusion_model, unet_name,
                 handoff=slab_handoff)
         else:
-            import contextlib
-
-            load_window: contextlib.AbstractContextManager[object]
-            if fsdp_checkpoint_proof is not None:
-                # The mmap window keeps the state dict file-backed
-                # (pread_backend.mmap_load_window) and the assign window makes
-                # those file tensors the parameters, so nothing is committed
-                # before each block is sharded (actor/fsdp_streaming.py).
-                from . import fsdp_streaming, pread_backend
-
-                load_window = contextlib.ExitStack()
-                load_window.enter_context(pread_backend.mmap_load_window())
-                load_window.enter_context(fsdp_streaming.assign_load_window())
-            else:
-                load_window = contextlib.nullcontext()
+            load_window: contextlib.AbstractContextManager[object] = (
+                fsdp_load_window() if fsdp_checkpoint_proof is not None else contextlib.nullcontext())
             with load_window:
                 base = comfy_sd.load_diffusion_model(load_path, model_options=model_options)
         if fsdp_checkpoint_proof is not None:
@@ -203,7 +237,8 @@ def fresh_load(
             # identity and read by the plain `auto` residency path, so writing
             # a claimed family here would hand it to a later session that set
             # no override.
-            memoize_family(path, family)
+            with store_family.loaded_as(path, loaded_identity):
+                memoize_family(path, family)
         compile_requested = os.environ.get("DGXM_COMPILE_DIT") == "1"
         auto_retry = decision.auto_retry_eligible and family in SLAB_VOUCHED_FAMILIES
         explicit_noop_retry = (
@@ -329,6 +364,7 @@ def fresh_load(
             fsdp_checkpoint_pin=fsdp_checkpoint_pin,
             residency_rung=decision.rung,
             base_baked=base_baked,
+            resident_bytes=_copy_bytes(path, unet_name, options, loaded_identity, _file_identity),
         )
         load_ownership.prepare_adoption(store, slot_attr, stored)
         setattr(store, slot_attr, stored)

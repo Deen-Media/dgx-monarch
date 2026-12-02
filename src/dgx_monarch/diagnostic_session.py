@@ -205,7 +205,7 @@ class Capture:
                 value = worker.get(key)
                 if type(value) is int and 0 <= value <= 4096:
                     row[key] = value
-            for key in ("nccl", "setup_cleanup_failed"):
+            for key in ("nccl", "setup_cleanup_failed", "setup_in_progress"):
                 if type(worker.get(key)) is bool:
                     row[key] = worker[key]
             topology.append(row)
@@ -291,6 +291,17 @@ def validate_destination(destination: str | Path) -> Path:
     return output
 
 
+def fetch_window(remaining_s: float, slowest_s: float) -> float | None:
+    """The deadline for the next fetch, or ``None`` to sleep out the time left.
+
+    A last window shorter than the slowest fetch so far is slept, not polled: a
+    fetch that slow would lose its race with the deadline and read as a gap.
+    The command line's collect and Studio's diagnostics share this rule.
+    """
+    window = min(_FETCH_WINDOW_S, remaining_s)
+    return None if window < min(slowest_s, _FETCH_WINDOW_S) else window
+
+
 def collect(fetch: Callable[[float], object], *, duration_s: float = 30,
             max_events: int = 4096, max_bytes: int = 1_048_576) -> Capture:
     """Poll an existing endpoint; ``fetch`` must honor its supplied deadline.
@@ -309,9 +320,9 @@ def collect(fetch: Callable[[float], object], *, duration_s: float = 30,
     slowest = 0.0
     try:
         while not capture.done:
-            window = min(_FETCH_WINDOW_S, capture.remaining_s)
-            if window < min(slowest, _FETCH_WINDOW_S):
-                time.sleep(window)
+            window = fetch_window(capture.remaining_s, slowest)
+            if window is None:
+                time.sleep(capture.remaining_s)
                 continue
             started = time.monotonic()
             try:

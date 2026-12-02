@@ -66,6 +66,8 @@ from __future__ import annotations
 
 import importlib.abc
 import importlib.machinery
+import sys
+import threading
 from collections.abc import Callable, Sequence
 from types import ModuleType
 from typing import Any, cast
@@ -251,12 +253,34 @@ class Finder(importlib.abc.MetaPathFinder):
 
     def __init__(self, on_exec: Callable[[str, ModuleType], None]) -> None:
         self._on_exec = on_exec
+        self._busy = threading.local()
+
+    def _spec_past_this_hook(self, fullname: str, path: Sequence[str] | None,
+                             target: ModuleType | None) -> importlib.machinery.ModuleSpec | None:
+        """The spec the import system would find with this hook taken out.
+
+        Every other finder on ``sys.meta_path`` is asked in its order, as the
+        import system asks them, so a package served by an editable install's
+        own finder (PEP 660) is found where sys.path holds no copy, and wins
+        where it would win. A finder that asks the import system again while
+        it looks does not reach this hook a second time.
+        """
+        self._busy.name = fullname
+        try:
+            for finder in list(sys.meta_path):
+                find = None if finder is self else getattr(finder, "find_spec", None)
+                spec = None if find is None else find(fullname, path, target)
+                if spec is not None:
+                    return spec
+            return None
+        finally:
+            self._busy.name = None
 
     def find_spec(self, fullname: str, path: Sequence[str] | None,
                   target: ModuleType | None = None) -> importlib.machinery.ModuleSpec | None:
-        if fullname not in (TARGET, TOP):
+        if fullname not in (TARGET, TOP) or getattr(self._busy, "name", None) == fullname:
             return None
-        spec = importlib.machinery.PathFinder.find_spec(fullname, path)
+        spec = self._spec_past_this_hook(fullname, path, target)
         if spec is None or spec.loader is None:
             return None
         loader, on_exec = spec.loader, self._on_exec

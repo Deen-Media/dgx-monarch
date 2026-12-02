@@ -5,6 +5,8 @@ from __future__ import annotations
 import inspect
 from typing import Any
 
+from .cli.private_group import ACCESS_LIST_SOURCE, has_access_list
+
 
 def validate_studio_resources(root: str, require_all: bool = True) -> dict[str, str]:
     """Read literal hashes, without importing or executing candidate Python code.
@@ -40,7 +42,9 @@ def validate_studio_resources(root: str, require_all: bool = True) -> dict[str, 
                     members = {entry.pw_name for entry in pwd.getpwall() if entry.pw_gid == before.st_gid} | set(group.gr_mem)
                 except KeyError as exc:
                     raise RuntimeError("unknown Studio resource group ownership") from exc
-                if members - {owner}:
+                # An access list's mask shows as the group bits: with one, a named entry
+                # may let another account write though the group is private.
+                if members - {owner} or has_access_list(descriptor):
                     raise RuntimeError("Studio resource is writable by another owner")
             chunks, total = [], 0
             while chunk := os.read(descriptor, 1024 * 1024):
@@ -107,8 +111,12 @@ def validate_studio_resources(root: str, require_all: bool = True) -> dict[str, 
 
 
 def studio_resource_validation_source() -> str:
-    """Embed this fixed validator in isolated scripts, never candidate imports."""
-    return inspect.getsource(validate_studio_resources)
+    """Embed this fixed validator in isolated scripts, never candidate imports.
+
+    The text also defines ``has_access_list`` (cli/private_group), after the
+    validator, which calls it only when it runs.
+    """
+    return inspect.getsource(validate_studio_resources) + "\n\n" + ACCESS_LIST_SOURCE
 
 
 # The manifest rules validate_studio_resources applies, repeated here because that

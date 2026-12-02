@@ -11,6 +11,8 @@ CUTLASS is tests/test_int8_gemm_triton_equality.py, on a GPU.
 """
 from __future__ import annotations
 
+import importlib.abc
+import importlib.util
 import inspect
 import logging
 import subprocess
@@ -545,6 +547,39 @@ def test_the_import_hook_applies_the_mode_set_before_comfy_kitchen_loads(option,
     assert int8_gemm.active_mode() == mode
     assert [level for level, _ in lines] == ["INFO"]
     assert f"(int8_gemm={mode}, from [worker_args] int8_gemm)" in lines[0][1]
+
+
+class _EditableFinder(importlib.abc.MetaPathFinder):
+    """How a PEP 660 editable install serves a package: a meta path finder, not a sys.path entry."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+
+    def find_spec(self, fullname, path, target=None):
+        if fullname != "comfy_kitchen":
+            return None
+        package = self._root / "comfy_kitchen"
+        return importlib.util.spec_from_file_location(
+            fullname, package / "__init__.py", submodule_search_locations=[str(package)])
+
+
+def test_an_editable_comfy_kitchen_takes_the_hook_too(option, lines, tmp_path):
+    """The hook finds the package the way the import system would, past its own entry."""
+    _fake_kitchen_on_disk(tmp_path)
+    # Ahead of sys.path's own finder, as an editable install's finder wins over a
+    # wheel; the hook still goes first. The fixture restores sys.meta_path.
+    sys.meta_path.insert(0, _EditableFinder(tmp_path))
+    int8_gemm.install_actor()
+    assert isinstance(sys.meta_path[0], vendored.Finder)
+    int8_gemm.configure_from_worker_args({"int8_gemm": "triton"})
+
+    import comfy_kitchen
+    from comfy_kitchen.backends import cuda
+
+    assert Path(comfy_kitchen.__file__).is_relative_to(tmp_path)
+    assert isinstance(cuda._C, vendored.CProxy)
+    assert bool(getattr(comfy_kitchen.int8_linear, "_ck_compile_safe", False))
+    assert int8_gemm.active_mode() == "triton"
 
 
 def test_installing_twice_registers_one_hook(option):

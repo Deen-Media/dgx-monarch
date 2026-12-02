@@ -19,6 +19,7 @@ from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, TypedDict, cast, overload
 
+from .private_group import others_can_write
 from .sol_install_guard import require_idle
 from .sol_install_inventory import distribution_inventory
 from .sol_install_protected_links import protected_leaf_fingerprint
@@ -106,14 +107,16 @@ def scheme_roots() -> set[Path]:
     for root in roots:
         if not root.is_relative_to(prefix):
             raise SolInstallError("installation scheme escapes virtual environment")
+        # A venv made under a 0002 umask is 0775 by the account's private group.
         info = prefix.lstat()
-        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        if info.st_uid != os.geteuid() or others_can_write(info, str(prefix)):
             raise SolInstallError("virtual environment not owned by current user")
         path = prefix
         for part in root.relative_to(prefix).parts:
             path = path / part
             info = path.lstat()
-            if path.is_symlink() or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            if (path.is_symlink() or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                    or others_can_write(info, str(path))):
                 raise SolInstallError("unsafe virtual environment scheme directory")
     return roots
 
@@ -277,6 +280,16 @@ def wheel_identity(path: Path, protected_paths: Collection[str], replaceable_pat
     name, version, _, _ = parse_wheel_filename(path.name)
     wheel_destinations: set[str] = set()
     with zipfile.ZipFile(path) as archive:
+        # The driver pin's bounds: no link, special or encrypted member, no
+        # repeated path, and a bounded member count and unpacked size.
+        members = archive.infolist()
+        names = [member.filename for member in members]
+        if len(members) > 100_000 or sum(member.file_size for member in members) > 8 * 1024**3:
+            raise SolInstallError("wheel exceeds the member or size bound")
+        if len(set(names)) != len(names) or any(
+                member.flag_bits & 1 or stat.S_IFMT(member.external_attr >> 16) not in (0, stat.S_IFREG, stat.S_IFDIR)
+                for member in members):
+            raise SolInstallError("wheel holds a repeated, link, special or encrypted member")
         metadata_files = [item for item in archive.namelist() if item.endswith(".dist-info/METADATA")]
         if len(metadata_files) != 1:
             raise SolInstallError("wheel metadata ambiguous")

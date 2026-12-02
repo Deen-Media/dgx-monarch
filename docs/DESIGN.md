@@ -276,7 +276,12 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   or is interrupted after its send latches the mesh DIRTY until a recycle
   (`mesh_rpc.call_all_bound`). `dgxm up` restarts wedged Worker services
   idempotently, and the driver restarts dead services before attaching
-  (`auto_heal`).
+  (`auto_heal`). After the last attach attempt fails, the driver restarts
+  every Worker service without asking for proof that a loop is dead, on
+  purpose: loops that look alive while every attach times out (TROUBLESHOOTING
+  entry 2) end only through that restart. Like every restart, it refuses a
+  host it cannot reach, and anything its start would refuse, before stopping
+  any Worker, and it starts again every Worker whose stop began.
 - torchmonarch's in-process reaping (keepalive orphan timeout, parent death
   signal) stays the fast path. Under it, the driver renews a client lease
   against every live fleet, so an actor whose client is gone exits itself
@@ -327,13 +332,28 @@ endpoints:
   `unload()`: §5.5 state machine. A LoRA stack is part of the load request, not
   a separate endpoint.
 - `sample(request, progress_port)`: the denoise loop; streams progress (§5.8);
-  leader returns latents, peers return None.
+  leader returns latents, peers return None. A cancel (`cancel_sample`) stops
+  every rank at the same point: on a fleet locked step for step by its own
+  collectives (FSDP, or sequence or cfg parallelism) every rank crosses its
+  cancel flag in one one-element exchange at each step boundary, over the ranks
+  that share its model calls (beside data parallelism, its own data-parallel
+  group, so a group whose adaptive sampler takes other steps never waits on
+  another), and before the sampler a cancelled rank crosses a cancel vote in the
+  exchange its peers reach first, which they read as their own cancel
+  (`actor/cancel_agreement.py`). No rank is left inside a collective by a
+  cancel; the driver still treats an interrupted render's lease as abandoned.
 - `status()`: VRAM/UMA snapshot, resident model key, topology, NCCL initialized.
-  It runs inline on the actor's event loop and never waits on the GPU thread:
-  it reads torch's device figures only while the GPU lock is free, and while a
-  load or a sample holds the lock it answers with the figures it last read,
-  marked `stale` with their age (`age_s`). A stale mark means a busy Worker,
-  not a dead one.
+  It never waits on the GPU thread: it reads torch's device figures on the
+  actor's event loop, only while the GPU lock is free, and while a load or a
+  sample holds the lock it answers with the figures it last read, marked
+  `stale` with their age (`age_s`). A stale mark means a busy Worker, not a
+  dead one. Its slower reads (host statistics, which run `nvidia-smi`) wait on
+  the Worker's I/O thread, as do `artifact_identity` and `capacity_quote`, so
+  none of them holds the event loop where cancel, the lease heartbeat and the
+  latent handoff acknowledgement run. Each waits a stated limit there, below
+  the driver's own wait for it, and a read stuck past it answers typed and
+  unknown (`actor/worker_io.py`); the thread is a daemon, so the actor's exit
+  never waits on a stuck read.
 - `provenance_baseline(setup_generation, artifact_manifest=None)`: Gate's
   setup-token-bound rank/world/package-source queue barrier for the exact READY
   generation. With a manifest it also returns strict saved pre-READY setup and
@@ -1853,8 +1873,9 @@ hidden `UNIQUE_ID`; no node reads its value, but it is part of that contract.
   off, and nothing calls `ProcMesh.logging_option` to forward them.
 - `DGXMonarchStatus` reads actor `status()` payloads; `dgxm top` and the browser
   sidebar show the live telemetry view. `dgxm status` is the cheaper lifecycle
-  check: the host runner verifies the exact Worker service process
-  and its exact passive `/proc/net/tcp{,6}` LISTEN entry. It never connects to
+  check: the host runner verifies that the exact Worker service process of
+  this account owns its exact passive `/proc/net/tcp{,6}` LISTEN entry, read
+  through the loop's own socket descriptors. It never connects to
   the Monarch protocol socket as a readiness probe. Its one driver-side row is
   mesh health, read over the telemetry route: lease and teardown state decides
   whether a render can attach and no host probe can see it, but the CLI must
@@ -3996,7 +4017,10 @@ admits what a rank's own ladder refuses after its drop: an uncast resident is
 credited its file, a cast one each float tensor at the smaller of its stored
 and its cast size (ComfyUI builds fp32 auxiliaries at the cast's width on a
 copying load, and a widening cast is unmeasured), and a cast one whose header
-cannot be read nothing. The price's own cast figure is an upper bound and is
+cannot be read nothing. Each figure is read when the resident loads, from the
+file that load read (`StoredModel.resident_bytes`), and never again from the
+path: a file replaced under the same name afterwards, of another size, does
+not change what the drop is credited. The price's own cast figure is an upper bound and is
 never a credit, and the sentences say the drop "frees at least" the credit. The
 quote endpoint runs outside the GPU lock, so its figures are bound to the
 request key the snapshot publishes for each slot: a slot whose resident changed
@@ -4759,6 +4783,8 @@ dgx-monarch/
 │       ├── lifecycle_lock.py   # shared per-user service-mutation serialization
 │       ├── lifecycle_scripts.py # lock-held Worker start/stop payload builders
 │       ├── lifecycle_systemd.py # canonical legacy unit + ownership proof
+│       ├── lifecycle_units.py  # install-service and uninstall unit commands
+│       ├── loop_lookup.py      # this account's Worker loop processes, one shell reading
 │       ├── listener_generation.py # which process holds a loop's LISTEN socket,
 │       │                       #   how long it has held it, the id it serves,
 │       │                       #   and the doctor row
@@ -4799,6 +4825,8 @@ dgx-monarch/
 │       ├── setup_services_compensation_script.py # intent-latched owned cleanup
 │       ├── setup_services_generation.py # embedded generation marker/fence helpers
 │       ├── setup_services_platform.py # concrete SSH/systemd transaction adapter
+│       ├── setup_services_evidence.py # what setup must see on a host before any change
+│       ├── private_group.py    # one rule for folders only this account can write
 │       ├── setup_services_activation_scripts.py # exact systemd effect scripts
 │       ├── setup_services_manifest_script.py # trusted remote manifest/JSON reader
 │       ├── setup_services_scripts.py # bounded remote ownership/effect scripts
@@ -4917,7 +4945,7 @@ an enforced requirement. The current exceptions are:
 |---|---:|---|
 | `mesh.py` | 690 | driver mesh lifecycle, actor dispatch, teardown, and recovery orchestration; deliberate-recycle outcomes live in `mesh_recycle.py`, creation publication in `mesh_creation.py`, worker-policy broadcast and process-group setup in `mesh_setup_transition.py`, behavior probes in `monarch_semantics.py`, and diagnostic composition in `error_utils.py` |
 | `cli/doctor.py` | 765 | user-facing preflight plus the hardware failure catalogue |
-| `cli/actor_reaper.py` | 603 | procfs actor identity, orphan provenance, the termination sequence, the doctor report, and the read-only liveness answer the driver asks after a stop times out |
+| `cli/actor_reaper.py` | 603 | procfs actor identity, orphan provenance, the termination sequence and the doctor report; the read-only liveness answer the driver asks after a stop times out lives in `actor_liveness.py`, and a candidate's parent is settled in `actor_parent.py` |
 | `adoption_evidence.py` | 726 | opt-in, request-bound resident-adoption authority, full-file identity/cache, and strict worker/result validation; the render path retains only narrow integration hooks; the stat record and the load's stat keys live in `gate_artifacts.py` |
 | `actor/unbake.py` | 692 | byte-verified checkpoint capture/restore engine |
 | `config.py` | 638 | typed cluster schema, fabric profiles, validation, and TOML rendering; strict table-key vocabulary lives in `config_schema.py` |

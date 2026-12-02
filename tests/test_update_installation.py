@@ -196,7 +196,7 @@ def test_legacy_rollback_start_records_real_generation_identity(layout, monkeypa
     import sys
     import time
 
-    from dgx_monarch.cli.lifecycle_generation import _GENERATION_LIBRARY, generation_prestart_argv
+    from dgx_monarch.cli.lifecycle_generation import _OPERATIONS_LIBRARY, generation_prestart_argv
     from dgx_monarch.cli.update_installation_start import start_restored
     from dgx_monarch.cli.worker_health import _proc_listener_target
 
@@ -214,7 +214,7 @@ def test_legacy_rollback_start_records_real_generation_identity(layout, monkeypa
         path.mkdir(exist_ok=True)
         path.chmod(0o700)
     generation = {}
-    exec(_GENERATION_LIBRARY, generation)  # noqa: S102
+    exec(_OPERATIONS_LIBRARY, generation)  # noqa: S102
     socket_reservation = socket.socket()
     socket_reservation.bind(("127.0.0.1", 0))
     port = socket_reservation.getsockname()[1]
@@ -849,6 +849,74 @@ def test_real_unit_state_accepts_stale_only_for_compensation(tmp_path, monkeypat
             remote.unit_state(unit, allow_stale=allow_stale)
 
 
+@pytest.mark.parametrize(("listed", "accepted"), [
+    ("", True),
+    ("/usr/lib/systemd/user/service.d/10-timeout-abort.conf", True),
+    ("/usr/local/lib/systemd/user/dgxm-worker.service.d/site.conf", True),
+    ("/etc/systemd/user/service.d/10-site.conf", False),
+    ("/usr/lib/systemd/user/service.d/10-timeout-abort.conf /etc/systemd/user/service.d/10-site.conf", False),
+    (None, False),
+], ids=["none", "vendor", "local-vendor", "administrator", "vendor-and-administrator", "not-shown"])
+def test_the_update_accepts_a_drop_in_the_distribution_ships_and_refuses_any_other(
+    tmp_path, monkeypatch, listed, accepted,
+):
+    """As dgxm up, install-service and guided setup do: one shared tuple of vendor folders."""
+    import subprocess
+
+    from dgx_monarch.cli import lifecycle_systemd, setup_services_scripts
+
+    unit = tmp_path / "dgxm-worker.service"
+    shown = "" if listed is None else f"DropInPaths={listed}\n"
+    fields = f"FragmentPath={unit}\n{shown}NeedDaemonReload=no\nMainPID=0\nActiveState=inactive\nSubState=dead\nJob=\n"
+    monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, fields, ""))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "no-runtime"))
+    if accepted:
+        assert remote.unit_state(unit)["DropInPaths"] == listed
+    else:
+        with pytest.raises(ValueError, match="unit overrides"):
+            remote.unit_state(unit)
+    assert remote.VENDOR_DROPIN_DIRS == ("/usr/lib/systemd/user/", "/usr/local/lib/systemd/user/")
+    assert "/usr/lib/systemd/user/*|/usr/local/lib/systemd/user/*)" in lifecycle_systemd.manager_unit_check_shell(
+        refuse_dropins=True)
+    assert repr(remote.VENDOR_DROPIN_DIRS) in setup_services_scripts.build_ownership_script(
+        sys.executable, "tcp://192.0.2.10:26600", 1, local_source=True)
+
+
+@pytest.mark.parametrize("after_stop", ["failed", "inactive"])
+def test_a_stop_that_left_the_unit_failed_is_cleared_and_confirmed(tmp_path, monkeypatch, after_stop):
+    """Whichever state systemd leaves after a stop, a unit with nothing running reads as stopped."""
+    import subprocess
+    unit = tmp_path / "dgxm-worker.service"
+    state = {"active": after_stop}
+    calls: list[list[str]] = []
+
+    def run(argv, *_args, **_kwargs):
+        calls.append(list(argv))
+        if argv[:3] == ["systemctl", "--user", "reset-failed"]:
+            state["active"] = "inactive"
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        sub = "failed" if state["active"] == "failed" else "dead"
+        fields = (f"FragmentPath={unit}\nDropInPaths=\nNeedDaemonReload=no\nMainPID=0\n"
+                  f"ActiveState={state['active']}\nSubState={sub}\nJob=\nControlGroup=\n")
+        return subprocess.CompletedProcess(argv, 0, fields, "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    remote.stopped(unit)
+    resets = [call for call in calls if call[:3] == ["systemctl", "--user", "reset-failed"]]
+    assert len(resets) == (1 if after_stop == "failed" else 0)
+
+
+def test_a_failed_unit_that_will_not_clear_is_not_a_confirmed_stop(tmp_path, monkeypatch):
+    import subprocess
+    unit = tmp_path / "dgxm-worker.service"
+    fields = (f"FragmentPath={unit}\nDropInPaths=\nNeedDaemonReload=no\nMainPID=0\n"
+              "ActiveState=failed\nSubState=failed\nJob=\nControlGroup=\n")
+    monkeypatch.setattr(subprocess, "run", lambda argv, *_a, **_k: subprocess.CompletedProcess(
+        argv, 1 if "reset-failed" in argv else 0, fields, ""))
+    with pytest.raises(ValueError, match="stays failed"):
+        remote.stopped(unit)
+
+
 def test_hardened_remote_legacy_home_specifier_is_recognized(monkeypatch):
     host = HostConfig(name="peer", address="tcp://192.0.2.10:26600")
     config = ClusterConfig(hosts=[host], python_bin="~/venv/bin/python")
@@ -979,5 +1047,7 @@ def test_prior_start_payload_runs_the_generation_library_without_its_dispatch():
     install.start_prior_installation(config, host, TOKEN, {}, run, "", TOKEN)
     payload = scripts[0].split("<<'DGXM_PRIOR_START'\n", 1)[1].rsplit("DGXM_PRIOR_START\n", 1)[0]
     compile(payload, "prior-start", "exec")
-    assert "exec(" + repr(generation._GENERATION_LIBRARY) + ", generation_api)" in payload
+    # The frozen library plus the fixes the operations runner applies after it.
+    assert generation._OPERATIONS_LIBRARY.startswith(generation._GENERATION_LIBRARY)
+    assert "exec(" + repr(generation._OPERATIONS_LIBRARY) + ", generation_api)" in payload
     assert "operation=sys.argv[1]" not in payload

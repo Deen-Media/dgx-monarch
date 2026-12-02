@@ -92,6 +92,9 @@ _KNOWN_NODE_TYPES = frozenset({
     "StringReplace",
     "StringTrim",
     "StringCompare",
+    # WanDancer joins its global prompt and the frame-rate phrase, as ComfyUI's
+    # own WanDancer graph does.
+    "StringConcatenate",
     "RegexExtract",
     "RegexReplace",
     "TextEncodeMageFlowEdit",
@@ -1250,3 +1253,66 @@ def test_accelerated_wan_default_keeps_actors_warm_and_memory_saver_releases():
     assert source("VAEDecode", "vae") == [nodes["VAELoader"]["id"], 0]
     unet, = [node for node in doc["nodes"] if node["type"] == "DGXMonarchUNETLoader"]
     assert unet["dgxm_widgets"]["unet_name"] == "wan_animate_2_bf16.safetensors"
+
+
+@pytest.mark.parametrize("path", [TEMPLATE_DIR / "dgx-monarch-wan-flowrvs.json",
+                                  TESTING_DIR / "dgx-monarch-test-wan-flowrvs.json"],
+                         ids=lambda path: path.stem)
+def test_flowrvs_loads_its_bf16_checkpoint_as_bf16(path: Path):
+    # Every tensor in the FlowRVS checkpoint is bf16, and ComfyUI's default for
+    # the Wan family on this GPU is fp16, so the graph sets the loader itself
+    # rather than asking the user to.
+    doc = _load(path)
+    unet, = [node for node in doc["nodes"] if node["type"] == "DGXMonarchUNETLoader"]
+    assert unet["dgxm_widgets"]["weight_dtype"] == "bf16"
+    note, = [node["widgets_values"][0] for node in doc["nodes"] if node["type"] == "Note"]
+    assert "set the loader's weight_dtype" not in note
+
+
+@pytest.mark.parametrize("path", [TEMPLATE_DIR / "dgx-monarch-wandancer.json",
+                                  TESTING_DIR / "dgx-monarch-test-wandancer.json"],
+                         ids=lambda path: path.stem)
+def test_wandancer_appends_the_frame_rate_phrase_to_its_global_prompt(path: Path):
+    # ComfyUI's own WanDancer graph joins the global prompt and the global
+    # audio encode's fps_string with Concatenate Text, a space between, and
+    # encodes the result; the local prompt carries no frame rate.
+    doc = _load(path)
+    nodes = {node["id"]: node for node in doc["nodes"]}
+    links = {link[0]: link for link in doc["links"]}
+
+    def source(node: dict, name: str) -> tuple[dict, int]:
+        port = next(item for item in node["inputs"] if item["name"] == name)
+        assert port["link"] is not None, f"{node['type']}.{name} is not wired"
+        link = links[port["link"]]
+        return nodes[link[1]], link[2]
+
+    samplers = sorted((node for node in nodes.values() if node["type"] == "WanDancerVideo"),
+                      key=lambda node: node["id"])
+    global_video = next(node for node in samplers
+                        if source(node, "start_image")[0]["type"] == "LoadImage")
+    encode, _ = source(global_video, "positive")
+    joined, slot = source(encode, "text")
+    assert (joined["type"], slot) == ("StringConcatenate", 0)
+    audio, slot = source(joined, "string_b")
+    assert (audio["type"], slot) == ("WanDancerEncodeAudio", 1)
+    assert audio is source(global_video, "audio_encoder_output")[0]
+    assert joined["widgets_values"][2] == " "
+    assert joined["widgets_values"][0].startswith("一个人正在跳舞")
+    local_video = next(node for node in samplers if node is not global_video)
+    local, _ = source(local_video, "positive")
+    assert not any(item["name"] == "text" for item in local["inputs"])
+
+
+def test_flowrvs_asks_for_the_object_its_stand_in_clip_draws():
+    # The referring expression has to name something in the clip, or the mask
+    # it returns is of nothing. The clip the pack places is a red box crossing
+    # a backdrop (tools/gen_demo_inputs.py).
+    av = pytest.importorskip("av", reason="PyAV, ComfyUI's video reader, is absent here")
+    doc = _load(TEMPLATE_DIR / "dgx-monarch-wan-flowrvs.json")
+    video, = [node for node in doc["nodes"] if node["type"] == "LoadVideo"]
+    prompt, = [node["widgets_values"][0] for node in doc["nodes"] if node["type"] == "CLIPTextEncode"]
+    assert "red box" in prompt and "person" not in prompt
+    with av.open(str(TEMPLATE_DIR / "input" / video["widgets_values"][0])) as container:
+        frame = next(container.decode(video=0)).to_ndarray(format="rgb24").astype(int)
+    red = (frame[..., 0] > 150) & (frame[..., 1] < 90) & (frame[..., 2] < 90)
+    assert red.mean() > 0.02, "the stand-in clip holds no red box"

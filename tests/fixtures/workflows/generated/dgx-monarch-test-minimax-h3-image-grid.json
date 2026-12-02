@@ -8,12 +8,12 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    80
    ],
    "size": [
-    315,
-    80
+    560,
+    212
    ],
    "flags": {},
    "order": 1,
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    1020,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -144,8 +144,8 @@
    "id": 4,
    "type": "CLIPLoader",
    "pos": [
-    80,
-    460
+    680,
+    928
    ],
    "size": [
     315,
@@ -178,8 +178,8 @@
    "id": 5,
    "type": "CLIPLoader",
    "pos": [
-    80,
-    650
+    680,
+    1228
    ],
    "size": [
     315,
@@ -212,8 +212,8 @@
    "id": 6,
    "type": "VAELoader",
    "pos": [
-    80,
-    840
+    680,
+    1704
    ],
    "size": [
     315,
@@ -245,12 +245,12 @@
    "id": 7,
    "type": "PrimitiveStringMultiline",
    "pos": [
-    420,
-    460
+    1020,
+    928
    ],
    "size": [
     315,
-    80
+    110
    ],
    "flags": {},
    "order": 6,
@@ -282,12 +282,12 @@
    "id": 8,
    "type": "PrimitiveStringMultiline",
    "pos": [
-    420,
-    650
+    1020,
+    1228
    ],
    "size": [
     315,
-    80
+    110
    ],
    "flags": {},
    "order": 7,
@@ -315,12 +315,12 @@
    "id": 9,
    "type": "PrimitiveStringMultiline",
    "pos": [
-    420,
-    840
+    1020,
+    1704
    ],
    "size": [
     315,
-    80
+    110
    ],
    "flags": {},
    "order": 8,
@@ -348,12 +348,12 @@
    "id": 10,
    "type": "StringReplace",
    "pos": [
-    760,
-    650
+    1371,
+    1228
    ],
    "size": [
     315,
-    162
+    262
    ],
    "flags": {},
    "order": 9,
@@ -399,8 +399,8 @@
    "id": 11,
    "type": "TextGenerateV2",
    "pos": [
-    1100,
-    650
+    1730,
+    1228
    ],
    "size": [
     315,
@@ -468,12 +468,12 @@
    "id": 12,
    "type": "RegexExtract",
    "pos": [
-    1440,
-    650
+    2207,
+    1228
    ],
    "size": [
     315,
-    228
+    306
    ],
    "flags": {},
    "order": 11,
@@ -515,12 +515,12 @@
    "id": 13,
    "type": "RegexReplace",
    "pos": [
-    420,
-    1220
+    1020,
+    2178
    ],
    "size": [
     315,
-    228
+    358
    ],
    "flags": {},
    "order": 12,
@@ -563,12 +563,12 @@
    "id": 14,
    "type": "StringTrim",
    "pos": [
-    760,
-    840
+    1371,
+    1704
    ],
    "size": [
     315,
-    118
+    134
    ],
    "flags": {},
    "order": 13,
@@ -605,12 +605,12 @@
    "id": 15,
    "type": "StringCompare",
    "pos": [
-    1100,
-    840
+    1730,
+    1704
    ],
    "size": [
     315,
-    162
+    234
    ],
    "flags": {},
    "order": 14,
@@ -649,11 +649,11 @@
    "id": 16,
    "type": "ComfySwitchNode",
    "pos": [
-    1440,
-    840
+    2207,
+    1704
    ],
    "size": [
-    315,
+    444,
     140
    ],
    "flags": {},
@@ -701,12 +701,12 @@
    "id": 17,
    "type": "StringTrim",
    "pos": [
-    420,
-    1410
+    1020,
+    2586
    ],
    "size": [
     315,
-    118
+    134
    ],
    "flags": {},
    "order": 16,
@@ -743,12 +743,12 @@
    "id": 18,
    "type": "StringCompare",
    "pos": [
-    760,
-    1410
+    1371,
+    2586
    ],
    "size": [
     315,
-    162
+    234
    ],
    "flags": {},
    "order": 17,
@@ -787,11 +787,11 @@
    "id": 19,
    "type": "ComfySwitchNode",
    "pos": [
-    1100,
-    1410
+    1730,
+    2586
    ],
    "size": [
-    315,
+    452,
     140
    ],
    "flags": {},
@@ -839,11 +839,11 @@
    "id": 20,
    "type": "ComfySwitchNode",
    "pos": [
-    760,
-    460
+    1371,
+    928
    ],
    "size": [
-    315,
+    334,
     118
    ],
    "flags": {},
@@ -884,12 +884,12 @@
    "id": 21,
    "type": "PreviewAny",
    "pos": [
-    1100,
-    460
+    1730,
+    928
    ],
    "size": [
     315,
-    80
+    250
    ],
    "flags": {},
    "order": 20,
@@ -918,8 +918,8 @@
    "id": 22,
    "type": "MiniMaxH3ImageConditioning",
    "pos": [
-    1440,
-    460
+    2207,
+    928
    ],
    "size": [
     315,
@@ -979,7 +979,7 @@
    "id": 23,
    "type": "DGXMonarchBasicGuider",
    "pos": [
-    1780,
+    2676,
     80
    ],
    "size": [
@@ -1021,8 +1021,8 @@
    "id": 24,
    "type": "KSamplerSelect",
    "pos": [
-    1780,
-    460
+    2676,
+    928
    ],
    "size": [
     315,
@@ -1053,8 +1053,8 @@
    "id": 25,
    "type": "RandomNoise",
    "pos": [
-    1780,
-    650
+    2676,
+    1228
    ],
    "size": [
     315,
@@ -1086,8 +1086,8 @@
    "id": 26,
    "type": "ManualSigmas",
    "pos": [
-    1780,
-    840
+    2676,
+    1704
    ],
    "size": [
     315,
@@ -1118,8 +1118,8 @@
    "id": 27,
    "type": "DGXMonarchSamplerCustom",
    "pos": [
-    2120,
-    270
+    3016,
+    596
    ],
    "size": [
     315,
@@ -1181,8 +1181,8 @@
    "id": 28,
    "type": "VAEDecode",
    "pos": [
-    2460,
-    270
+    3356,
+    596
    ],
    "size": [
     315,
@@ -1222,12 +1222,12 @@
    "id": 29,
    "type": "SaveImage",
    "pos": [
-    2800,
-    270
+    3696,
+    596
    ],
    "size": [
     315,
-    96
+    282
    ],
    "flags": {},
    "order": 28,

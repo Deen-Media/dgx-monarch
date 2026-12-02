@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import pwd
 import secrets
@@ -16,6 +15,7 @@ from ..runtime_provenance import SOURCE_ONLY_PYCACHE_PREFIX, dgx_source_manifest
 from . import comfy_ports, lifecycle
 from . import setup_services_scripts as scripts
 from .lifecycle_generation import systemd_generation_invalidator
+from .lifecycle_systemd import dropin_removal
 from .setup_services import (
     ActivitySnapshot,
     FleetPhaseResult,
@@ -24,6 +24,7 @@ from .setup_services import (
     ServiceCertainty,
     SetupServiceRequest,
 )
+from .setup_services_evidence import ownership_from_reply, unknown_ownership
 from .setup_services_rsync_lock import locked_exec_source
 from .systemd_unit import quote as systemd_quote
 from .systemd_unit import resolve_python
@@ -60,8 +61,7 @@ def _completed(
     return subprocess.run(list(argv), capture_output=capture_output, text=text, timeout=timeout)
 
 
-def _unknown_ownership(ordinal: int) -> HostOwnership:
-    return HostOwnership(ordinal, None, None, None, None, None, None, None, None)
+_unknown_ownership = unknown_ownership
 
 
 def _word(result: subprocess.CompletedProcess[str] | None, allowed: frozenset[str]) -> str | None:
@@ -158,35 +158,7 @@ class SystemSetupServiceOps:
         result = self._host_result(host, script, 30)
         if result is None or result.returncode != 0 or len(result.stdout) > 16_384:
             return _unknown_ownership(ordinal)
-        lines = [
-            line.removeprefix(scripts.STATE_MARKER)
-            for line in result.stdout.splitlines()
-            if line.startswith(scripts.STATE_MARKER)
-        ]
-        if len(lines) != 1:
-            return _unknown_ownership(ordinal)
-        try:
-            payload = json.loads(lines[0])
-        except (TypeError, ValueError):
-            return _unknown_ownership(ordinal)
-        names = (
-            "unit_absent",
-            "systemd_inactive",
-            "worker_absent",
-            "listener_absent",
-            "actors_absent",
-            "source_absent",
-            "systemd_available",
-            "enablement_absent",
-        )
-        if (
-            not isinstance(payload, dict)
-            or set(payload) != {"ordinal", *names}
-            or payload.get("ordinal") != ordinal
-            or any(value is not None and not isinstance(value, bool) for value in map(payload.get, names))
-        ):
-            return _unknown_ownership(ordinal)
-        return HostOwnership(ordinal, *(payload[name] for name in names))
+        return ownership_from_reply(result.stdout, ordinal, host.name, scripts.STATE_MARKER)
 
     def stage(self) -> FleetPhaseResult:
         rows: list[HostPhaseResult] = []
@@ -305,7 +277,7 @@ class SystemSetupServiceOps:
                 certainty = ServiceCertainty.UNKNOWN
             else:
                 self._activation[ordinal] = ServiceCertainty.UNKNOWN
-                self._host_result(
+                activated = self._host_result(
                     host,
                     scripts.build_activate_script(
                         self.request.config.python_bin,
@@ -320,6 +292,14 @@ class SystemSetupServiceOps:
                     ),
                     90,
                 )
+                found = [line.partition(" ") for line in (activated.stdout if activated else "").splitlines()
+                         if line.startswith(("FOUND ", "FOUND_NOT_OWNED "))][:32]
+                if found:
+                    # A drop-in only the manager saw after the reload stopped the start.
+                    paths = [path for _word, _sep, path in found]
+                    print(f"  {host.name}: the user manager lists drop-ins for dgxm-worker.service, so setup "
+                          f"started nothing: {', '.join(paths)}; "
+                          + dropin_removal(paths, {path for word, _sep, path in found if word == "FOUND_NOT_OWNED"}))
                 state = self._probe_activation(host, ordinal)
                 certainty = (
                     ServiceCertainty.SUCCEEDED

@@ -5,7 +5,7 @@ import os
 import shutil
 import socket
 
-from .. import TORCHMONARCH_PIN, xfuser_build
+from .. import TORCHMONARCH_PIN, fabric_rails, xfuser_build
 from ..config import ClusterConfig, format_tcp_address
 from . import (
     actor_nccl_row,
@@ -33,6 +33,7 @@ from .doctor_nccl import uses_ll as _uses_nccl_ll
 from .doctor_worker_context import env_failure_row, worker_context, worker_source_rows
 from .hwmon import board_hotspot_verdict
 from .lifecycle import _pybin_shell, _tcp_probe, run_on_host
+from .lifecycle_host import local_other_account
 from .probe_certainty import probe_row as _row
 from .worker_health import passive_worker_health, worker_service_row
 
@@ -432,6 +433,9 @@ def _doctor_rows(config: ClusterConfig | None) -> list[dict]:
     sol_install: dict[str, dict[str, str]] = {}
     int8_gemm: dict[str, dict[str, str]] = {}  # empty, so unobserved, until a host's probe answers
     nccl_libs: dict[str, dict[str, str]] = {}
+    other_account = local_other_account(config)  # its Worker rows would read this account's
+    if other_account is not None:
+        rows.append(_row(probe_certainty.FAIL, "Worker host account", other_account, "", False))
     for host in config.hosts:
         health = passive_worker_health(config, host, runner=run_on_host)
         rows.append(_row(*worker_service_row(host.name, host.address, health)))
@@ -441,8 +445,7 @@ def _doctor_rows(config: ClusterConfig | None) -> list[dict]:
         # probe as a new print line: each consumer below selects its own line by prefix.
         comfy_dir = host.comfy_dir or config.comfy_dir or "~/ComfyUI"
         comfy_dir_literal = repr(comfy_dir)
-        wanted_iface_literal = repr(
-            config.resolved_fabric_env().get("NCCL_SOCKET_IFNAME", ""))
+        wanted_iface = config.resolved_fabric_env().get("NCCL_SOCKET_IFNAME", "")  # NCCL's selector
         script = f"""
 {_pybin_shell(config.python_bin)}
 {worker_context(config, host)}
@@ -459,13 +462,7 @@ except Exception:
     tv = "MISSING"
 proto = ",".join(p.strip().upper() for p in os.environ.get("NCCL_PROTO", "").split(",") if p.strip())
 print(f"torchmonarch={{tm}} torch={{tv}} comfy={{os.path.isdir(os.path.expanduser({comfy_dir_literal}))}} nccl_proto={{proto or 'unset'}}")
-want = {wanted_iface_literal}
-try:
-    iface = open(f"/sys/class/net/{{want}}/operstate").read().strip() if want else "unset"
-except FileNotFoundError:
-    iface = "absent"
-except OSError:
-    iface = "unread"
+{fabric_rails.probe_source(wanted_iface)}
 active = 0
 for state_path in glob.glob("/sys/class/infiniband/*/ports/*/state"):
     try:

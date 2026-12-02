@@ -36,6 +36,8 @@ _GENERIC_OPTIONS = (
 # slab saves nothing, and the slab probe does not price that copy. The stock
 # rungs name it as a blocker; explicit slab refuses with the sentence below,
 # which the fleet card prints whole (under capacity_agreement's 320 characters).
+DISCRETE_WHY = ("slab residency needs unified memory, and this GPU is discrete, so its weights "
+                "load on the GPU's own memory whatever slab_weights says")
 _CAST_WHY = ("a slab load under a cast keeps the cast copy beside the file, so slab "
              "residency would not save memory")
 _CAST_OPTIONS = ("set the loader's weight_dtype to default where the cast makes the copy "
@@ -96,6 +98,7 @@ def rescue_blocker(
     explicit_stock: bool,
     blocked_reason: str,
     slab_fit: SlabFit | None = None,
+    discrete: bool = False,
 ) -> tuple[str, str] | None:
     """Return the slab blocker and a fitting alternative, or ``None``.
 
@@ -106,6 +109,9 @@ def rescue_blocker(
     and not for a price nobody would have paid.
     """
     cast = slab_fit is not None and slab_fit.skipped_reason == capacity_fit.SKIP_SLAB_DTYPE_CAST
+    if explicit_stock and discrete:
+        # No setting turns slab residency on here (slab_posture.without_slab), so none is named.
+        return (DISCRETE_WHY, "use a pruned or quantized artifact, or a GPU with more memory")
     if explicit_stock:
         why = (blocked_reason or
                "slab residency is off for this render: the Init node's slab_weights=off "

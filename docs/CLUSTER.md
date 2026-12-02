@@ -103,7 +103,7 @@ a new file without these tables.
 | `rdma_latent_return` | `false` | leader latents return via one-sided RDMA read, size-gated by `rdma_min_bytes`. Keep it off by default; selected-rail qualification is limited to the [recorded scope](VALIDATION.md#native-rdma), with native cancellation and fabric-failure recovery untested; [DESIGN.md](DESIGN.md) §5.6 and [TROUBLESHOOTING #75](TROUBLESHOOTING.md#75-native-rdma-fails-at-qp-rtr-because-the-two-ends-selected-different-rails) are canonical. |
 | `rdma_min_bytes` | `8388608` (8 MiB) | RDMA size gate: latents smaller than this return via messaging, not RDMA. |
 | `ssh_key` | agent default | key for `dgxm` lifecycle commands |
-| `auto_heal` | `true` | Before each attach, restart every Worker service when a probe sees one down; a host the probe cannot reach stops the attach instead. After the last attach attempt fails, restart them so the next ComfyUI session starts clean. The one in-process attach retry does not depend on this key ([TROUBLESHOOTING #1](TROUBLESHOOTING.md#1-attach-fails-with-mesh_attach_config_timeout), [#2](TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)). Set `false` to leave every restart to you. The driver still reaches every host over ssh before each attach, to read the id that host's Worker serves. |
+| `auto_heal` | `true` | Before each attach, restart every Worker service when a probe sees one down; a host the probe cannot reach stops the attach instead. After the last attach attempt fails, restart them so the next ComfyUI session starts clean; a restart that cannot reach every host stops nothing, and one whose stop does not finish everywhere starts again every Worker it stopped. The one in-process attach retry does not depend on this key ([TROUBLESHOOTING #1](TROUBLESHOOTING.md#1-attach-fails-with-mesh_attach_config_timeout), [#2](TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)). Set `false` to leave every restart to you. The driver still reaches every host over ssh before each attach, to read the id that host's Worker serves. |
 
 ## `[monarch]` (optional)
 
@@ -675,10 +675,12 @@ routable.
 A `[fabric.<name>]` table extends the shipped profile of that name, overriding
 any value it sets, or defines a new profile. It accepts only bounded scalar
 `NCCL_*`, `GLOO_*`, and `UCX_*` tuning values. TOML booleans become the
-conventional environment values `1` and `0`. Variables whose
-underscore-delimited names contain `FILE`, `PLUGIN`, or `MODULE_DIR` tokens can
-load code or name arbitrary paths and are rejected on the driver, then
-revalidated inside each actor before they reach `os.environ`.
+conventional environment values `1` and `0`, and a `nan` or `inf` value is
+refused. Variables whose underscore-delimited names contain `FILE`, `DEST`,
+`PLUGIN`, `COMMAND`, or `MODULE_DIR` tokens can load code, run a program or
+write arbitrary paths (`UCX_STATS_DEST = "file:..."`, `UCX_GDB_COMMAND`) and
+are rejected on the driver, then revalidated inside each actor before they
+reach `os.environ`.
 
 Shipped profiles:
 
@@ -694,10 +696,13 @@ Shipped profiles:
 * **`generic-ib`:** InfiniBand autodetect; it sets only `NCCL_DEBUG=WARN`.
 * **`single-node`:** empty.
 
-When a host's configured `NCCL_SOCKET_IFNAME` is absent or down, its worker
-rewrites the profile's socket, UCX and HCA variables from the RDMA rails it
-finds up and logs a warning; `dgxm doctor` warns when the host it runs on has
-that interface is also unavailable locally.
+When no interface that a host's configured `NCCL_SOCKET_IFNAME` selects is
+up, its worker rewrites the profile's socket, UCX and HCA variables from the
+RDMA rails it finds up and logs a warning; `dgxm doctor` warns when the same
+holds on the host it runs on. The value is read as NCCL reads it: a
+comma-separated list of name prefixes, `=` before the list for exact names,
+`^` before it to exclude what it names. A selector that selects an interface
+that is up, such as `=eth7`, `eth` or `^docker,lo`, is left as written.
 
 `NCCL_PROTO` is not an operator fabric-profile knob; every configured value
 is rejected. Leave it unset. `LL` breaks

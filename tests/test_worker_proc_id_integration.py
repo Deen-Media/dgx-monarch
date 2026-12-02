@@ -51,7 +51,11 @@ pytest.importorskip("monarch.actor")
 from dgx_monarch import worker_proc_id
 from dgx_monarch.cli import actor_ledger
 
-HELPER = Path(__file__).with_name("procid_integration_helper.py")
+# The listener probe asks the user manager about the Worker unit; these tests
+# get the answer of a machine with none, never this machine's own.
+pytestmark = pytest.mark.usefixtures("no_user_manager")
+
+HELPER =Path(__file__).with_name("procid_integration_helper.py")
 SRC = Path(__file__).resolve().parents[1] / "src"
 SUFFIX = f"_dgxm_procid_test_{os.getpid()}"
 

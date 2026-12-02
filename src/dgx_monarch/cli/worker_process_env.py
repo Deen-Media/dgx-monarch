@@ -180,9 +180,35 @@ def filter_worker_environment(environ: MutableMapping[str, str]) -> int:
     return len(rejected)
 
 
+def _make_parents(path: Path) -> None:
+    """Create the missing folders above ``path`` one at a time, never through a link.
+
+    A folder that already exists is used as it stands. Each one made here is
+    opened without following a link and must be a folder of this account, so
+    a link put in its place between the two steps is refused.
+    """
+    missing: list[Path] = []
+    current = path.parent
+    while not os.path.lexists(current) and current != current.parent:
+        missing.append(current)
+        current = current.parent
+    for directory in reversed(missing):
+        try:
+            os.mkdir(directory, 0o700)
+        except FileExistsError:
+            pass
+        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            owner = os.fstat(descriptor).st_uid
+        finally:
+            os.close(descriptor)
+        if owner != os.geteuid():
+            raise RuntimeError(f"worker runtime parent is not an owned directory: {directory}")
+
+
 def _private_directory(path: Path, *, create_parents: bool) -> Path:
     if create_parents:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _make_parents(path)
     try:
         path.mkdir(mode=0o700)
     except FileExistsError:

@@ -13,6 +13,7 @@ from pathlib import Path
 from ..config import ClusterConfig, HostConfig
 from ..config_schema import validate_ssh_host, validate_ssh_user
 from .lifecycle_generation import validate_generation
+from .loop_lookup import loop_lookup_shell
 from .worker_health import _proc_listener_target
 
 LifecycleResult = bool | None
@@ -107,7 +108,38 @@ def start_preflight(config: ClusterConfig, generation: str | None = None) -> boo
     if not transport_acknowledged(config, "start the worker service"):
         return False
     validate_start_arguments(config.hosts, generation)
-    return True
+    return not refuse_local_other_account(config)
+
+
+def refuse_local_other_account(config: ClusterConfig) -> bool:
+    """Print a refusal and return True when a local host entry names another account.
+
+    A host that is this machine runs its Worker commands as the calling
+    account, whatever SSH user its entry names, so with another user every
+    stop, start and status would act on or report the wrong account's
+    Worker. dgx-monarch supports one account per Worker host, so the commands
+    refuse that layout instead of reporting wrongly. Only hosts that name a
+    user are looked up.
+    """
+    refusal = local_other_account(config)
+    if refusal is not None:
+        print(f"refused: {refusal}")
+    return refusal is not None
+
+
+def local_other_account(config: ClusterConfig) -> str | None:
+    """The sentence ``refuse_local_other_account`` prints, or None for a supported layout."""
+    current = pwd.getpwuid(os.geteuid()).pw_name
+    for host in config.hosts:
+        _name, user = validated_ssh_identity(host)
+        if user and user != current and is_local(host) is True:
+            return (
+                f"{host.name} is this machine, but its host entry names SSH user {user}. "
+                f"dgxm runs a local host's Worker commands as the calling account ({current}), and "
+                "dgx-monarch supports one account per Worker host, so nothing was changed or read. "
+                f"Remove ssh_user from that entry, or run dgxm as {user}."
+            )
+    return None
 
 
 def remote_colocation_error(
@@ -202,47 +234,59 @@ def _ip_is_local(ip: str) -> bool | None:
 def owned_listener_probe_shell(
     host: HostConfig, pattern: str, *, proc_root: str = "/proc"
 ) -> str:
-    """Prove an exact loop PID owns the configured LISTEN socket inode."""
+    """Prove an exact loop PID of this account owns the configured LISTEN socket inode.
+
+    ``dgxm_owned_listener_ready`` returns 0 when one does, 1 when none does
+    (no listener, no loop, or a listener no loop owns) and 2 when that is
+    unknown: the process lookup or the LISTEN table read failed, or a loop's
+    descriptors could not be listed. A descriptor closed during the read is
+    skipped, as a closed file says nothing about the listener.
+    """
     proc_path, endpoint = _proc_listener_target(host.address)
     proc_path = f"{proc_root.rstrip('/')}{proc_path.removeprefix('/proc')}"
-    return f"""
+    return loop_lookup_shell() + f"""
 DGXM_PROC_ROOT={shlex.quote(proc_root)}
 dgxm_owned_listener_ready() {{
   DGXM_OWNED_LISTENER_PID=
   DGXM_OWNED_LISTENER_START=
-  [ -r {shlex.quote(proc_path)} ] || return 1
+  [ -r {shlex.quote(proc_path)} ] || return 2
   DGXM_LISTENER_INODES=$(awk -v endpoint={shlex.quote(endpoint)} \
     '$2 == endpoint && $4 == "0A" {{ print $10 }}' \
-    {shlex.quote(proc_path)})
+    {shlex.quote(proc_path)}) || return 2
   [ -n "$DGXM_LISTENER_INODES" ] || return 1
-  for DGXM_LOOP_PID in $(pgrep -f -- {shlex.quote(pattern)}); do
-    [ -d "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/fd" ] || continue
+  DGXM_READY_STATUS=0
+  DGXM_READY_PIDS=$(dgxm_loop_pids {shlex.quote(pattern)}) || DGXM_READY_STATUS=$?
+  [ "$DGXM_READY_STATUS" -eq 0 ] || return "$DGXM_READY_STATUS"
+  DGXM_READY_UNKNOWN=
+  for DGXM_LOOP_PID in $DGXM_READY_PIDS; do
+    [ -d "$DGXM_PROC_ROOT/$DGXM_LOOP_PID" ] || continue
+    if [ ! -d "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/fd" ] || [ ! -r "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/fd" ]; then
+      [ -d "$DGXM_PROC_ROOT/$DGXM_LOOP_PID" ] && DGXM_READY_UNKNOWN=1
+      continue
+    fi
     DGXM_LOOP_STAT=$(cat "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/stat" 2>/dev/null || true)
     DGXM_LOOP_TAIL=${{DGXM_LOOP_STAT##*) }}
     set -- $DGXM_LOOP_TAIL
     [ "$#" -ge 20 ] || continue
     DGXM_LOOP_START=${{20}}
-    for DGXM_LOOP_FD in "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/fd/"*; do
-      DGXM_SOCKET=$(readlink "$DGXM_LOOP_FD" 2>/dev/null || true)
-      case "$DGXM_SOCKET" in
-        socket:\\[*\\])
-          DGXM_SOCKET_INODE=${{DGXM_SOCKET#socket:\\[}}
-          DGXM_SOCKET_INODE=${{DGXM_SOCKET_INODE%\\]}}
-          for DGXM_LISTENER_INODE in $DGXM_LISTENER_INODES; do
-            if [ "$DGXM_SOCKET_INODE" = "$DGXM_LISTENER_INODE" ]; then
-              DGXM_LOOP_STAT=$(cat "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/stat" 2>/dev/null || true)
-              DGXM_LOOP_TAIL=${{DGXM_LOOP_STAT##*) }}
-              set -- $DGXM_LOOP_TAIL
-              [ "$#" -ge 20 ] && [ "${{20}}" = "$DGXM_LOOP_START" ] || continue
-              DGXM_OWNED_LISTENER_PID=$DGXM_LOOP_PID
-              DGXM_OWNED_LISTENER_START=$DGXM_LOOP_START
-              return 0
-            fi
-          done
+    # One readlink for every descriptor of the loop, not one per descriptor: a
+    # loop holds many, and this runs inside the short budget before an attach.
+    DGXM_SOCKETS=$(readlink -- "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/fd/"* 2>/dev/null || true)
+    for DGXM_LISTENER_INODE in $DGXM_LISTENER_INODES; do
+      case "$DGXM_SOCKETS" in
+        *"socket:[$DGXM_LISTENER_INODE]"*)
+          DGXM_LOOP_STAT=$(cat "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/stat" 2>/dev/null || true)
+          DGXM_LOOP_TAIL=${{DGXM_LOOP_STAT##*) }}
+          set -- $DGXM_LOOP_TAIL
+          [ "$#" -ge 20 ] && [ "${{20}}" = "$DGXM_LOOP_START" ] || continue
+          DGXM_OWNED_LISTENER_PID=$DGXM_LOOP_PID
+          DGXM_OWNED_LISTENER_START=$DGXM_LOOP_START
+          return 0
           ;;
       esac
     done
   done
+  [ -z "$DGXM_READY_UNKNOWN" ] || return 2
   return 1
 }}
 """

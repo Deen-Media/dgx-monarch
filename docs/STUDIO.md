@@ -244,7 +244,7 @@ driver_command = "bash /home/user/start-comfyui.sh"
 |---|---|---|
 | `driver` | none | The ComfyUI driver origin on this computer. An `http` or `https` origin with a host and nothing else: no user, password, path (not even `/`), query, fragment or `%`. The host is a `127.0.0.0/8` address, `[::1]` or `localhost`; a listen address such as `0.0.0.0` is refused. It must already be in canonical form (lowercase host, no default port), and a refusal names the canonical spelling. |
 | `port` | `8220` | Studio's own loopback port, 1024 to 65535. The SSH tunnel forwards this port. |
-| `driver_service` | none | A ComfyUI systemd user unit that the Studio unit starts first ([Start Studio with the driver](#start-studio-with-the-driver)). It must name a `.service` unit, not a Worker unit and not `dgxm-studio.service`. |
+| `driver_service` | none | A ComfyUI systemd user unit that the Studio unit starts first ([Start Studio with the driver](#start-studio-with-the-driver)). It must name a `.service` unit, not the Worker unit `dgxm-worker.service` and not `dgxm-studio.service`; "worker" elsewhere in a name you chose is fine. |
 | `driver_command` | none | Text the Driver not running panel shows as the command that starts your driver ([When the driver is not running](#when-the-driver-is-not-running)). 1 to 512 printable ASCII characters. Studio never runs it, and every token holder can read it, so it must hold no secret. |
 
 Prefer `127.0.0.1` to `localhost`; they are different origins to Studio. A
@@ -739,7 +739,7 @@ these animations and the activity logo.
 The output viewer follows one job: the latest one this tab submitted, or the
 newest active job when this tab has submitted none. A status line under the
 viewer title names its state: Submitting, Queued, Running, Cancel requested,
-Finished, Failed, Cancelled or Outcome unknown. A running job shows the step
+Finished, Failed, Cancelled, Lost or Outcome unknown. A running job shows the step
 count and node from the driver's latest progress report, with a bar that fills
 to that count. When ComfyUI starts the next node, the companion clears that
 count, so neither the status line nor the Queue row shows one node's steps while
@@ -1202,7 +1202,7 @@ expanding its prompt. Later library edits do not change that submission or its
 retry. Fixed seed mode preserves draft seeds; incrementing mode requires an
 explicit seed binding and base value. Invalid cells remain visible and block
 dispatch until corrected or explicitly excluded. Each accepted cell has its
-own immutable submission and outcome, with selective failed/cancelled retries
+own immutable submission and outcome, with selective failed, cancelled or lost retries
 through the existing ComfyUI queue.
 Changing a grid definition invalidates its reviewed preview and confirmation;
 validate the edited cells again before submission. Grids keeps an identity of
@@ -1218,7 +1218,9 @@ The Workflow list is the bundled set, read from one file: the workflow catalog
 in the installed dgx-monarch package. `tools/gen_studio_inventory.py` builds it
 from the checkout's `example_workflows` folder, which ComfyUI lists under
 Browse Templates. Studio scans no folder at run time, neither that one nor
-ComfyUI's saved workflows.
+ComfyUI's saved workflows. Studio reads the catalog once when it starts and
+serves that copy, so an update under a running Studio shows its templates
+after the restart the update makes, with the page built for them.
 
 Any other workflow comes in through Import JSON on Create: a UI workflow that
 ComfyUI saves or exports, or an API prompt from its Export (API). The driver's
@@ -1382,6 +1384,9 @@ metadata. These are payload
 bounds, not measurements of Python process memory. Producer restarts, expired
 leases, eviction and omitted events create explicit coverage gaps. Capture is
 not retroactive, and reconnecting cannot reconstruct a missing native ACK.
+The companion checks each page whole before it stores any of it, then stores
+its events, any gap and the new cursor together, so a page it refuses leaves
+nothing behind and a corrected replay of the same sequence numbers is accepted.
 
 The owner-private companion database retains received events and complete
 per-render records. Deduplication and producer watermarks survive replay-window
@@ -1455,15 +1460,18 @@ A request has a caller idempotency key and a server-issued identity. Repeat
 requests must have identical bodies. After a lost response, reconcile by the
 key; never invent a new key and resubmit an uncertain job. The companion
 reconciles its submissions and other interfaces' jobs from driver queue and
-history snapshots. External jobs contain only provenance the driver supplied.
+history snapshots. External jobs contain only provenance the driver supplied,
+so the companion refuses to retry one and the Queue offers no Retry for it:
+reuse and review its workflow to run it again.
 The companion issues each prompt identity (a UUID) before it submits, so a lost
 or malformed acknowledgement reconciles through that prompt's exact history.
 
 A job the driver no longer holds is settled once, from exact evidence: it is
 missing from a successful queue snapshot and its own history lookup answers with
 no entry. A queued job whose cancellation the driver acknowledged then becomes
-cancelled; any other such job becomes unknown with the reason
-`absent_from_driver` and is no longer looked up. The recent-history window is
+cancelled. A job whose cancel was a queue deletion becomes lost, since that
+deletion never said whether it removed anything. Any other such job becomes
+unknown with the reason `absent_from_driver`. None of them is looked up again. The recent-history window is
 never used as proof. The adapter halves that window when a response exceeds the
 4 MiB budget and doubles it again after three pages in a row under half that
 budget; a doubled window that overflows waits twice as long before the next try.
@@ -1488,17 +1496,32 @@ snapshot. The snapshot is authoritative. The event feed is a notification log:
 it names created jobs, operations and artifacts and the fields an update
 changed. A field too large for an event is listed under `omitted_fields`; read
 it from the snapshot or the record. Terminal job state never regresses; a late
-submission response cannot replace a running state with queued. A job reads
+submission response cannot replace a running state with queued. When the
+driver's history or a cancel's outcome disagrees with a job that already
+ended, the job keeps its state and records the driver's status and the cancel's
+outcome beside it, once. A queue reply without both of its lists counts as no
+snapshot, so nothing reads absent that cycle. A job reads
 succeeded only once the companion has stored the outputs that the driver's
 history lists for it, so a snapshot never shows a succeeded job without them.
 Restarted in-flight operations become unknown and are never automatically re-executed.
-Queue deletion records a cancellation request. It settles as cancelled only when
-the driver acknowledged it while the job was queued and the prompt has left both
-the queue and its history. Running-job cancellation uses the driver's atomic
+A cancel settles as cancelled only when the driver's prompt-specific route
+acknowledged it while the job was queued and the prompt has left both the queue
+and its history. Queue deletion, the fallback on a driver without that route,
+never says whether it removed anything: the prompt may have started, or a
+restart may have dropped it. Its job reads unknown, with a note saying so, until
+the driver shows the prompt gone from both its queue and its history, and then
+reads lost, never cancelled. Studio cannot tell whether a lost prompt ran
+first, since the driver's history is bounded and can drop a finished prompt
+before Studio looks; a lost job can be retried as a new job. A job with no queue
+deletion behind it that the driver shows gone stays unknown, for the same
+reason. A job an earlier release settled as cancelled this way keeps that
+state. Running-job cancellation uses the driver's atomic
 prompt-specific cancellation route when available. On a driver without that
 route, a queued job falls back to queue deletion under the same cancellation
 intent; a running job is refused, and its intent and every key that joined it
-stay unspent. The
+stay unspent. Studio skips the missing route for a minute after the driver
+answers 404 for it, then asks again, so a ComfyUI updated under a running
+Studio gains running-job cancellation without a Studio restart. The
 adapter never falls back to a global interrupt. Each job retains one durable
 cancellation intent, including after a lost acknowledgement or companion
 restart. Repeating that intent cannot dispatch it again. A reviewed management
@@ -1514,7 +1537,14 @@ companion's browser event feed replays at most 4,096 events and 8 MiB of event
 payload (`event_count` and `event_bytes`), and each event is limited to 64 KiB
 (`event_max_bytes`). Other limits are 400 browser
 console lines/128 KiB, 240 chart samples and one hour, a 32 MiB thumbnail cache
-budget, a 64 MiB media display limit, and 1,024 grid combinations. Every
+budget, a 64 MiB media display limit, and 1,024 grid combinations. A media
+file streams at the browser's pace with no total time limit; it ends only when
+the driver sends nothing for 20 seconds. With the driver down, the file and
+thumbnail routes answer `driver_not_running` or `driver_unknown` (503). Media
+reads from the driver (a file, a thumbnail source, a Send to edit copy) run on a
+connection pool of their own, apart from the one Studio reads the queue on, and
+at most 8 at once, so a browser that stops reading can never block Studio's own
+reads; a ninth answers `media_busy` (503) at once rather than waiting. Every
 companion error, including the 4 MiB request limit and an unexpected failure,
 returns JSON `{"error": {"code", "message"}}`. Workflow and draft import read
 files up to twice `request_bytes` and refuse an encoded request above

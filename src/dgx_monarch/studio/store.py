@@ -291,7 +291,13 @@ class Store:
                 raise StudioError("idempotency_conflict", "This key belongs to a different request.", 409)
             return self.get(kind, old["entity_id"])
 
-    def update(self, kind: str, object_id: str, updates: dict[str, Any]) -> dict[str, Any]:
+    def update(self, kind: str, object_id: str, updates: dict[str, Any], *,
+               keep_terminal: bool = False) -> dict[str, Any]:
+        """Apply updates; one that would change a terminal state is dropped whole.
+
+        With ``keep_terminal`` only the state change is dropped: a settlement
+        or a cancellation outcome is then recorded beside the state it found.
+        """
         with self.lock, self.transaction():
             old = self.get(kind, object_id)
             if "submission" in updates and updates["submission"] != old.get("submission"):
@@ -299,7 +305,9 @@ class Store:
             if kind == "jobs" and old.get("prompt_id") and updates.get("prompt_id", old["prompt_id"]) != old["prompt_id"]:
                 raise StudioError("prompt_identity", "An accepted job cannot be rebound to a different driver prompt.", 409)
             if old.get("state") in TERMINAL_STATES and updates.get("state", old["state"]) != old["state"]:
-                return old
+                if not keep_terminal:
+                    return old
+                updates = {key: value for key, value in updates.items() if key != "state"}
             if ((old.get("state") in {"running", "cancel_requested"} and updates.get("state") == "queued")
                     or (old.get("state") == "cancel_requested" and updates.get("state") == "running"
                         and old.get("cancellation_scope") == "atomic_prompt")):
@@ -393,10 +401,15 @@ class Store:
         """A new process cannot infer whether an earlier dispatch completed."""
         for kind in ("jobs", "operations"):
             # ComfyUI keeps its queue in memory, so a queued job may be gone too.
-            states = {"submitting", "running", "applying", *(("queued",) if kind == "jobs" else ())}
-            for value in self.all(kind):
-                if value.get("state") in states:
-                    self.update(kind, value["id"], {"state": "unknown", "recovery": "Reconcile before any retry."})
+            states = ("submitting", "running", "applying", *(("queued",) if kind == "jobs" else ()))
+            # Select by state in SQL: a long history is never loaded and decoded to find the few in flight.
+            marks = ",".join("?" for _ in states)
+            with self.lock:
+                ids = [row[0] for row in self.db.execute(
+                    f"SELECT id FROM objects WHERE kind=? AND json_extract(document,'$.state') IN ({marks})",  # noqa: S608
+                    (kind, *states))]
+            for object_id in ids:
+                self.update(kind, object_id, {"state": "unknown", "recovery": "Reconcile before any retry."})
         self.sweep_previews()
 
     def transaction(self) -> Any:

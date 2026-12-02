@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,19 @@ from dgx_monarch.cli.doctor_repair import (
     run_config_permission_repair,
 )
 from dgx_monarch.cli.setup_config_lock import SetupConfigLock
+
+
+@pytest.fixture
+def tmp_path():
+    """A private folder whose every parent is safe, whatever pytest's temp root inherits.
+
+    The config lock refuses a folder any parent of which another account could
+    write, and a host's temp root can sit under a group-writable folder.
+    /var/tmp is root's and sticky on every Linux host, so the test builds its
+    own 0700 folder there and removes it afterwards.
+    """
+    with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="dgxm-test-") as path:
+        yield Path(path)
 
 
 def _config(tmp_path: Path, mode: int = 0o644) -> Path:

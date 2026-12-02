@@ -136,6 +136,9 @@ NOT_REFUSAL_CLASSES = frozenset({
     # doctrine's rank-symmetry rule; actor/failure.py states it for the latch).
     "SampleStallError",
     "CudaContextPoisonedError",
+    # A Worker's I/O thread held by a stuck read (actor/worker_io.py): a host-local
+    # storage fault whose answer is unknown, never a verdict about the request.
+    "IoThreadStalled",
     # fault_cleanup.py records the supervision event that started a lost fleet's
     # cleanup as the error that cleanup keeps; it is never raised to a caller.
     "FleetLostError",
@@ -178,6 +181,9 @@ NOT_REFUSAL_CLASSES = frozenset({
     # An unlisted proc root (cli/proc_identity.py): an IO fault that makes a
     # liveness or sweep answer unknown, never a model or capacity refusal.
     "ProcListingError",
+    # An actor's parent that exists but will not read (cli/actor_parent.py):
+    # the same kind of IO fault, which makes a sweep signal nothing.
+    "ParentUnreadable",
     "ReleaseLayoutError",
     "RepairError",
     "SetupCliInputError",

@@ -749,12 +749,14 @@ def test_a_typed_refusal_never_keeps_the_previous_kernel():
 
 
 def test_configure_never_swallows_a_typed_sol_refusal(monkeypatch):
-    """The swallow path keeps the previous kernel; a typed refusal must not.
+    """A typed refusal from a kernel's build reaches the caller unchanged.
 
-    A same-generation kernel that fails to build may keep what is running. A
-    refusal is an answer about this render, and the driver has already stamped
-    its capability context with the kernel it asked for, so keeping flash under
-    a sol name would render one kernel's math under another kernel's vouch.
+    No build failure keeps the previous kernel under the new name: an untyped
+    one refuses class P (attention_dispatch), and a typed refusal passes as it
+    is. A refusal is an answer about this render, and the driver has already
+    stamped its capability context with the kernel it asked for, so keeping
+    flash under a sol name would render one kernel's math under another
+    kernel's vouch. The dispatch in place stays as it was, never relabelled.
     """
     from dgx_monarch.actor import attention_dispatch as dispatch_mod
 

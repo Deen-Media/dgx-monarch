@@ -12,7 +12,7 @@ from typing import Any
 from ..config import ClusterConfig, HostConfig
 from . import lifecycle, update_installation_remote, update_installation_start, update_retire_remote
 from .lifecycle_generation import (
-    _GENERATION_LIBRARY,
+    _OPERATIONS_LIBRARY,
     SYSTEM_PYTHON,
     systemd_generation_invalidator,
     validate_generation,
@@ -177,7 +177,7 @@ def start_prior_installation(config: ClusterConfig, host: HostConfig, token: str
     request = {"token": token, "prior": snapshot, "python_bin": config.python_bin, "address": host.address, "generation": generation, "pattern": lifecycle._loop_regex(host), "proc_table": proc_table, "endpoint": endpoint, "attempted": attempted}
     source = Path(update_installation_remote.__file__).read_text(encoding="utf-8")
     starter = Path(update_installation_start.__file__).read_text(encoding="utf-8")
-    generation_source = _GENERATION_LIBRARY
+    generation_source = _OPERATIONS_LIBRARY
     payload = base64.b64encode(json.dumps(request).encode()).decode()
     script = source + "\ninstallation_api = dict(globals())\ngeneration_api = {}\nexec(" + repr(generation_source) + ", generation_api)\nexec(" + repr(starter) + ", globals())\nstart_restored(json.loads(base64.b64decode(" + repr(payload) + ")), installation_api, generation_api)\n"
     shell = preflight_script + "\n# DGXM_INSTALLATION_OPERATION=start_prior\n" + SYSTEM_PYTHON + " -I -S -B - <<'DGXM_PRIOR_START'\n" + script + "DGXM_PRIOR_START\n"
