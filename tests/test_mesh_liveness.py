@@ -267,6 +267,17 @@ def test_the_probe_line_carries_every_count_for_the_operator(caplog):
             "unreadable=0 ledger_alive=3 loop_alive=false") in caplog.text
 
 
+def test_the_probe_line_names_another_programs_processes_the_host_left_out(caplog):
+    """The host answers gone for this fleet and lists a test run's Monarch processes as
+    foreign; the driver keeps the verdict and names their pids for the operator."""
+    config = _config(ADDRESS_A)
+    runner = Runner(default=(_line(foreign=[{"pid": 5001, "ppid": 5000, "argv_tail": "x"},
+                                            {"pid": 5002, "ppid": 5000, "argv_tail": "x"}]), "", 0))
+    with caplog.at_level("WARNING"):
+        assert mesh_liveness.probe_host(config, config.hosts[0], runner) == mesh_liveness.GONE
+    assert "foreign=2 (another program's Monarch processes, left out: pids 5001,5002)" in caplog.text
+
+
 def test_the_host_script_reads_the_checkout_on_the_box_running_the_driver(
         monkeypatch):
     # A package sync never writes the managed tree on a colocated host, so the

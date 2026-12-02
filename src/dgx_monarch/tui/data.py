@@ -35,12 +35,13 @@ MIN_POLL_INTERVAL_S = 0.1
 MAX_POLL_INTERVAL_S = 3600.0
 
 
-def _private_record_stream(path: str, *, append: bool) -> TextIO:
+def _private_record_stream(path: str, *, append: bool, exclusive: bool = False) -> TextIO:
     """Open one owner-held 0600 recording without following a final symlink.
 
     An existing file is checked before truncation or append, and the opened
     descriptor's device and inode must match that check, so a file swapped in
-    between them cannot receive the recording.
+    between them cannot receive the recording. ``exclusive`` creates a new
+    file or raises FileExistsError, never opening one that is there.
     """
     write_flags = os.O_WRONLY | getattr(os, "O_CLOEXEC", 0) | getattr(
         os, "O_NOFOLLOW", 0
@@ -55,6 +56,8 @@ def _private_record_stream(path: str, *, append: bool) -> TextIO:
             )
             os.fchmod(descriptor, 0o600)
         except FileExistsError:
+            if exclusive:
+                raise
             before = os.lstat(path)
             _require_private_record(before)
             descriptor = os.open(path, write_flags)
@@ -173,13 +176,13 @@ class RingStore:
         return self.ticks[index]
 
     def save(self, path: str) -> int:
-        with _private_record_stream(path, append=False) as f:
-            for tick in self.ticks:
-                f.write(json.dumps(tick, default=str) + "\n")
-        return len(self.ticks)
+        return save_ticks(path, list(self.ticks))
 
     @classmethod
     def load(cls, path: str) -> RingStore:
+        """Every row is an object whose ``t`` is a finite number: the header's clock
+        and the run summary's stamps read it. Other fields of another shape are
+        left to each panel, which draws its own error line."""
         ring = cls()
         with open(path) as f:
             for line_no, line in enumerate(f, 1):
@@ -188,10 +191,43 @@ class RingStore:
                         tick = json.loads(line)
                     except json.JSONDecodeError as exc:
                         raise ValueError(f"{path}:{line_no}: invalid recording JSON: {exc}") from exc
-                    if not isinstance(tick, dict) or "t" not in tick:
-                        raise ValueError(f"{path}:{line_no}: recording row must be an object with `t`")
+                    stamp = tick.get("t") if isinstance(tick, dict) else None
+                    if (isinstance(stamp, bool) or not isinstance(stamp, (int, float))
+                            or not math.isfinite(stamp)):
+                        raise ValueError(
+                            f"{path}:{line_no}: recording row must be an object with a numeric `t`")
                     ring.push(tick)
         return ring
+
+
+def save_ticks(path: str, ticks: list) -> int:
+    """Write ``ticks`` (a copy, never the live ring) as one owner-only recording."""
+    with _private_record_stream(path, append=False) as f:
+        for tick in ticks:
+            f.write(json.dumps(tick, default=str) + "\n")
+    return len(ticks)
+
+
+_NEW_NAME_TRIES = 1000
+
+
+def save_new_recording(stem: str, ticks: list) -> tuple[str, int]:
+    """Write ``ticks`` to a file this call creates: ``stem.jsonl``, else ``stem-2.jsonl`` and on.
+
+    A name that exists is never opened, so two saves (two presses, or two
+    dashboards in one folder) never write one file. Returns the name and count.
+    """
+    for number in range(1, _NEW_NAME_TRIES + 1):
+        path = f"{stem}.jsonl" if number == 1 else f"{stem}-{number}.jsonl"
+        try:
+            stream = _private_record_stream(path, append=False, exclusive=True)
+        except FileExistsError:
+            continue
+        with stream as f:
+            for tick in ticks:
+                f.write(json.dumps(tick, default=str) + "\n")
+        return path, len(ticks)
+    raise FileExistsError(f"no free recording name after {_NEW_NAME_TRIES} tries ({stem}.jsonl)")
 
 
 def _configured_loops(config_path: str | None = None) -> tuple[str, ...]:

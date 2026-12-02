@@ -1235,3 +1235,63 @@ def test_the_batch_answer_lands_above_the_footprint_card(loader_rig, monkeypatch
             _mesh(loader_rig.handle, preset="dp2"), "flux2.safetensors",
             unique_id=_DP2_LOADER, prompt=_dp2_graph(1))
     assert loader_rig.events == []
+
+
+def _reply_rows(*slots: str) -> list[dict]:
+    return [RankPrice(verdict="fits", rung="stock_fits", reason="fits", slot=slot).to_row()
+            for slot in slots]
+
+
+@pytest.mark.parametrize(("reply", "silent"), [
+    ({"world": 7, "quotes": _reply_rows("cond")}, "answered for a fleet of 7 ranks"),
+    ({"world": 2, "quotes": _reply_rows("cond", "cond")}, "returned a quote row twice for one slot"),
+    ({"world": 2, "quotes": _reply_rows("uncond")},
+     "returned a quote row for a slot this request did not ask for"),
+])
+def test_a_reply_that_cannot_be_this_ranks_inventory_reads_as_silent(reply, silent):
+    """A doubled slot, a slot nobody asked for or another world was accepted as a
+    full answer; a Worker on this build never sends one, so it is a fault, not a price."""
+    answer = capacity_agreement._answer_from(0, {"host": "box0", "rank": 0, **reply}, 0.1,
+                                             slots=frozenset({"cond"}), world=2)
+    assert answer.silent == silent and answer.quotes == ()
+
+
+def test_after_a_fleet_setup_a_reply_is_checked_against_the_world_its_worker_was_set_up_with():
+    """A Fleet setup gives each Worker a world of 1 while the handle keeps the fleet's
+    size; checked against the handle, rank 0's honest reply read "answered for a fleet
+    of 1 ranks" and the loader's old-model clear offer was lost."""
+    from types import SimpleNamespace
+
+    from dgx_monarch import capacity_reply
+
+    fleet_set_up = SimpleNamespace(world=2, worker_capabilities=[{"world": 1}, {"world": 1}])
+    assert capacity_reply.world_set_up(fleet_set_up) == 1
+    answer = capacity_agreement._answer_from(
+        0, {"host": "box0", "rank": 0, "world": 1, "quotes": _reply_rows("cond")}, 0.1,
+        slots=frozenset({"cond"}), world=capacity_reply.world_set_up(fleet_set_up))
+    assert answer.silent == ""
+    assert capacity_reply.world_set_up(SimpleNamespace(worker_capabilities=None)) is None
+    assert capacity_reply.world_set_up(SimpleNamespace(worker_capabilities=[{"world": 1}, {"world": 2}])) is None
+
+
+def test_a_request_slot_a_worker_reads_as_cond_is_asked_as_cond():
+    """A Worker prices a spec whose slot is missing, None or unknown as "cond"; read
+    otherwise, its honest "cond" row would be a slot the request did not ask for."""
+    from dgx_monarch import capacity_reply
+    from dgx_monarch.actor import capacity_quote
+
+    assert capacity_reply.WORKER_SLOTS == capacity_quote.SLOTS
+    request = {"specs": [{"unet_name": "a"}, {"slot": None}, {"slot": "base"}, {"slot": "uncond"}]}
+    assert capacity_reply.requested_slots(request) == {"cond": 3, "uncond": 1}
+    answer = capacity_agreement._answer_from(
+        0, {"host": "box0", "rank": 0, "world": 2, "quotes": _reply_rows("cond")}, 0.1,
+        slots=capacity_reply.requested_slots({"specs": [{"slot": None}]}), world=2)
+    assert answer.silent == ""
+
+
+@pytest.mark.parametrize("slots", [("cond",), ("uncond",), ("cond", "uncond")])
+def test_a_dm_cfg2_rank_that_prices_only_its_own_slot_still_answers(slots):
+    answer = capacity_agreement._answer_from(
+        1, {"host": "box1", "rank": 1, "world": 2, "setup": True, "quotes": _reply_rows(*slots)},
+        0.1, slots=frozenset({"cond", "uncond"}), world=2)
+    assert answer.silent == "" and [quote.slot for quote in answer.quotes] == list(slots)

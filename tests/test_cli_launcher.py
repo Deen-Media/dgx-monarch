@@ -216,6 +216,47 @@ def test_missing_config_and_conflicting_modes_fail_without_install(paths):
     assert error.value.code == 2
 
 
+def _open_fds() -> set[str]:
+    return set(os.listdir("/proc/self/fd"))
+
+
+def test_a_temporary_that_cannot_be_created_reports_its_own_error_and_closes_every_fd(
+        paths, monkeypatch):
+    # No temporary exists to remove, so the cleanup must not raise
+    # FileNotFoundError over the real error and skip the closes.
+    import errno
+
+    real_open = os.open
+
+    def full_disk(path, flags, *args, **kwargs):
+        if str(path).startswith(".dgxm-launcher-"):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(launcher.os, "open", full_disk)
+    before = _open_fds()
+    with pytest.raises(OSError) as error:
+        apply(paths)
+    assert error.value.errno == errno.ENOSPC
+    assert _open_fds() == before
+    assert not paths[2].exists()
+
+
+def test_a_failed_cleanup_never_hides_the_first_error(paths, monkeypatch):
+    def unwritable(*_args, **_kwargs):
+        raise OSError("payload write failed")
+
+    def refused(*_args, **_kwargs):
+        raise PermissionError("unlink refused")
+
+    monkeypatch.setattr(launcher.os, "fchmod", unwritable)
+    monkeypatch.setattr(launcher.os, "unlink", refused)
+    before = _open_fds()
+    with pytest.raises(OSError, match="payload write failed"):
+        apply(paths)
+    assert _open_fds() == before
+
+
 def test_cooperating_installers_refuse_busy_lock(paths):
     import fcntl
 

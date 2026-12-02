@@ -63,10 +63,17 @@ def _driver_exiting() -> bool:
     return bool(module is not None and module.exiting())
 
 
+def _from_quiet_thread(record: logging.LogRecord) -> bool:
+    """Whether ``driver_exit`` marks the record's thread quiet at exit (its ``quiet_thread``)."""
+    check = getattr(sys.modules.get("dgx_monarch.driver_exit"), "quiet_thread", None)
+    return bool(check is not None and check(record))
+
+
 def _reports_no_silent(record: logging.LogRecord) -> bool:
-    """The logger filter: keep every record, but one that reports a ``SilentInLogs``
-    once the driver is exiting. Before the exit, nothing is dropped."""
-    return not (_driver_exiting() and _reports_silent(record))
+    """The logger filter: keep every record, but, once the driver is exiting, one that
+    reports a ``SilentInLogs`` or comes from a thread the exit made quiet (the reconcile's,
+    or one inside ``driver_exit.quiet_at_exit``). Before the exit, nothing is dropped."""
+    return not (_driver_exiting() and (_from_quiet_thread(record) or _reports_silent(record)))
 
 
 class _HostTag(logging.Filter):

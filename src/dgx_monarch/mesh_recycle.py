@@ -7,6 +7,7 @@ from enum import StrEnum
 from typing import Any, cast
 
 from . import (
+    cancel_landing,
     driver_exit,
     mesh_factory,
     mesh_helpers,
@@ -109,6 +110,7 @@ def recycle_detailed_impl(
     # release the already-reset branch below answers RECYCLED and retires the
     # handle, so a reset gets the same repair a render gets.
     mesh_liveness.try_release(handle)
+    cancel_landing.wait_for_landing(handle)  # an interrupt on its way: wait for it, holding no lock
 
     stopped, stop_attempted = False, False  # stopped is set only after .get()
     stop_outcome: RecycleOutcome | None = None
@@ -223,6 +225,7 @@ def recycle_detailed_impl(
         log.error("recycle refused: %s", exc)
         return RecycleOutcome(
             RecycleStatus.ACTIVE_WORK,
+            cancel_landing.still_landing_text(handle) or
             "recycle is blocked by active sample/result ownership; wait for "
             "the render or result read to settle, or cancel cleanly, then retry",
             retryable=True,

@@ -56,7 +56,7 @@ class ProcInfo:
 
     @property
     def argv_tail(self) -> str:
-        return " ".join(self.argv[-3:])
+        return " ".join("<program>" if "\n" in part else part for part in self.argv[-3:])
 
 
 def _read_text(path: str) -> str | None:
