@@ -606,6 +606,71 @@ def _the_battery_never_shells_out_to_ssh(monkeypatch):
     )
 
 
+# --- session folders -------------------------------------------------------
+#
+# A session's own temporary folders (the service guard's stand-ins, the
+# private HOME) go with its atexit handler; a session killed before that
+# leaves them behind. Each holds a lock file its session keeps locked
+# (flock, exclusive) for its whole life. A later session removes a folder of
+# this account, by its name, only when it can take that lock without waiting;
+# a folder whose lock is held stays, and so does one with no lock file. The
+# lock, not a pid, decides: a pid lookup misreads a session in another pid
+# namespace that shares /tmp, and needs /proc.
+
+_SESSION_LOCK = ".dgxm-session.lock"
+# The open lock descriptors, held for the session's whole life; the process's
+# exit releases them. Not inherited by child processes (os.open's default).
+_SESSION_LOCKS: list[int] = []
+
+
+def hold_session_lock(folder: str) -> None:
+    """Create ``folder``'s lock file and keep it locked until this process ends."""
+    import fcntl
+
+    fd = os.open(os.path.join(folder, _SESSION_LOCK),
+                 os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    _SESSION_LOCKS.append(fd)
+
+
+def remove_abandoned_session_folders(root: str, name: re.Pattern[str]) -> list[str]:
+    """Remove this account's folders under ``root`` named by ``name`` whose session lock is free.
+
+    rmtree removes links, never what they name.
+    """
+    import fcntl
+    import shutil
+
+    removed: list[str] = []
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return removed
+    for entry in names:
+        path = os.path.join(root, entry)
+        try:
+            info = os.lstat(path)
+        except OSError:
+            continue
+        if name.fullmatch(entry) is None or not stat_module.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            continue
+        try:
+            fd = os.open(os.path.join(path, _SESSION_LOCK), os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+        except OSError:
+            continue  # no lock file: not a folder this rule may judge
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            continue  # its session runs
+        try:
+            shutil.rmtree(path, ignore_errors=True)
+            removed.append(path)
+        finally:
+            os.close(fd)
+    return removed
+
+
 # --- service manager guard -------------------------------------------------
 #
 # Lifecycle, setup and update scripts call systemctl, systemd-run, loginctl and
@@ -623,11 +688,17 @@ _SERVICE_MANAGER_TOOLS = ("systemctl", "systemd-run", "loginctl", "journalctl")
 _SERVICE_MANAGER_EXIT = 97
 
 
+_SERVICE_GUARD_NAME = re.compile(r"dgxm-service-guard-[A-Za-z0-9_]{8}")
+
+
 def _install_service_manager_guard() -> Path:
     import shutil
     import tempfile
 
+    # A killed session's guard folders, whose lock no session holds, go first (session folders above).
+    remove_abandoned_session_folders(tempfile.gettempdir(), _SERVICE_GUARD_NAME)
     guard = Path(tempfile.mkdtemp(prefix="dgxm-service-guard-"))
+    hold_session_lock(str(guard))
     log = guard / "calls.log"
     log.touch()
     for name in _SERVICE_MANAGER_TOOLS:
@@ -738,8 +809,8 @@ def service_manager_guard_calls(request):
 # home, so code that reads the account's home from it (Studio's %h, the
 # verified update's "home") still sees the operator's. The folder is
 # /tmp/dgxm-h<pid>-<random>; a session killed before its atexit handler
-# leaves it behind, and the next session removes this account's folders
-# whose pid no longer runs.
+# leaves it behind, and a later session removes it once no session holds its
+# lock (session folders, above).
 #
 # Then a guard on the operator's own four folders, for the paths that do not
 # go through HOME (one built from the password database, a test that sets HOME
@@ -770,38 +841,7 @@ _REAL_HOME = _OPERATOR_HOME
 _HOME_CHECKOUTS = ("ComfyUI", "monarch-env")
 
 
-_STAND_IN_NAME = re.compile(r"dgxm-h(\d+)-[A-Za-z0-9_]{8}")
-
-
-def remove_stale_stand_in_homes(root: str) -> list[str]:
-    """Remove this account's stand-in homes under ``root`` whose session process is gone.
-
-    A session killed before its atexit handler runs leaves its folder behind.
-    The folder name carries the session's pid; a folder of this account whose
-    pid no longer runs is a dead session's and goes, links only (rmtree never
-    follows a link). A folder whose pid runs, another session's or a reused
-    pid, stays.
-    """
-    import shutil
-
-    removed = []
-    try:
-        names = os.listdir(root)
-    except OSError:
-        return removed
-    for name in names:
-        match = _STAND_IN_NAME.fullmatch(name)
-        path = os.path.join(root, name)
-        try:
-            info = os.lstat(path)
-        except OSError:
-            continue
-        if (match is None or not stat_module.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
-                or os.path.exists(f"/proc/{match.group(1)}")):
-            continue
-        shutil.rmtree(path, ignore_errors=True)
-        removed.append(path)
-    return removed
+_STAND_IN_NAME = re.compile(r"dgxm-h\d+-[A-Za-z0-9_]{8}")
 
 
 def _install_stand_in_home() -> str:
@@ -810,15 +850,17 @@ def _install_stand_in_home() -> str:
     A short folder under /tmp, ``dgxm-h<pid>-<random>``: socket paths built
     under the home must stay within the 108-byte limit of a Unix socket
     address. The session's atexit handler removes it; a session killed before
-    that leaves it behind, and the next session removes it.
+    that leaves it behind, and a later session removes it once its session
+    lock is free (session folders above). The pid in the name is for people.
     """
     import shutil
     import tempfile
 
     # The same short root as the Worker's own runtime fallback (worker_process_env).
     root = "/tmp" if os.path.isdir("/tmp") else tempfile.gettempdir()  # noqa: S108
-    remove_stale_stand_in_homes(root)
+    remove_abandoned_session_folders(root, _STAND_IN_NAME)
     home = tempfile.mkdtemp(prefix=f"dgxm-h{os.getpid()}-", dir=root)
+    hold_session_lock(home)
     for name in _HOME_CHECKOUTS:
         if os.path.isdir(os.path.join(_REAL_HOME, name)):
             os.symlink(os.path.join(_REAL_HOME, name), os.path.join(home, name))

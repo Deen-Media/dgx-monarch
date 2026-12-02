@@ -234,22 +234,73 @@ def test_the_guard_reads_past_a_test_that_patched_open_os_and_path(tmp_path, mon
     assert live_state_marks([str(tmp_path / "state")])[str(tmp_path / "state")] is not None
 
 
-def test_a_killed_session_s_stand_in_is_removed_by_the_next_and_a_live_one_stays(tmp_path):
-    from conftest import remove_stale_stand_in_homes
+def _holder(lock: Path) -> subprocess.Popen:
+    """Another process that holds ``lock`` until killed, as a live session holds its folder's."""
+    holder = subprocess.Popen(
+        [sys.executable, "-c", "import fcntl, os, sys, time; fd = os.open(sys.argv[1], os.O_RDWR); "
+         "fcntl.flock(fd, fcntl.LOCK_EX); print('held', flush=True); time.sleep(60)", str(lock)],
+        stdout=subprocess.PIPE, text=True)
+    assert holder.stdout.readline() == "held\n"
+    return holder
+
+
+def test_a_killed_session_s_folder_goes_by_its_free_lock_and_a_held_one_stays(tmp_path):
+    """The lock decides, never the pid in the name: it reads across pid namespaces and needs no /proc."""
+    from conftest import _SESSION_LOCK, _STAND_IN_NAME, remove_abandoned_session_folders
 
     gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"],
-                          capture_output=True, text=True, check=True)
-    dead = tmp_path / f"dgxm-h{gone.stdout.strip()}-abcdefgh"
-    live = tmp_path / f"dgxm-h{os.getpid()}-abcdefgh"
+                          capture_output=True, text=True, check=True).stdout.strip()
+    free_with_a_live_pid = tmp_path / f"dgxm-h{os.getpid()}-aaaaaaaa"   # a killed session's, its pid reused
+    held_with_a_dead_pid = tmp_path / f"dgxm-h{gone}-bbbbbbbb"          # a live session in another pid namespace
+    without_a_lock = tmp_path / f"dgxm-h{gone}-cccccccc"               # an older session's, or not ours to judge
     target = tmp_path / "checkout"
-    for folder in (dead, live, target):
+    for folder in (free_with_a_live_pid, held_with_a_dead_pid, without_a_lock, target):
         folder.mkdir()
-    (dead / "ComfyUI").symlink_to(target)  # a link goes; what it names stays
+    for folder in (free_with_a_live_pid, held_with_a_dead_pid):
+        (folder / _SESSION_LOCK).write_text("")
+    (free_with_a_live_pid / "ComfyUI").symlink_to(target)  # a link goes; what it names stays
     (tmp_path / "dgxm-h-unrelated").mkdir()
-    assert remove_stale_stand_in_homes(str(tmp_path)) == [str(dead)]
-    assert not dead.exists() and live.exists() and target.exists()
+    holder = _holder(held_with_a_dead_pid / _SESSION_LOCK)
+    try:
+        assert remove_abandoned_session_folders(str(tmp_path), _STAND_IN_NAME) == [str(free_with_a_live_pid)]
+    finally:
+        holder.kill()
+        holder.wait()
+    assert held_with_a_dead_pid.exists() and without_a_lock.exists() and target.exists()
     assert (tmp_path / "dgxm-h-unrelated").exists()
-    assert os.path.basename(STAND_IN_HOME).startswith(f"dgxm-h{os.getpid()}-")
+    # Its session gone, the held folder's lock is free now, and the next session removes it.
+    assert remove_abandoned_session_folders(str(tmp_path), _STAND_IN_NAME) == [str(held_with_a_dead_pid)]
+
+
+def test_this_session_holds_the_lock_of_its_own_folders():
+    """The private HOME and the service guard's folder are this session's while it runs."""
+    import fcntl
+
+    from conftest import _SERVICE_GUARD_NAME, _SESSION_LOCK, _STAND_IN_NAME, SERVICE_MANAGER_GUARD_LOG
+
+    guard = SERVICE_MANAGER_GUARD_LOG.parent
+    assert _STAND_IN_NAME.fullmatch(os.path.basename(STAND_IN_HOME))
+    assert _SERVICE_GUARD_NAME.fullmatch(guard.name)
+    for folder in (Path(STAND_IN_HOME), guard):
+        fd = os.open(folder / _SESSION_LOCK, os.O_RDWR)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+
+
+def test_a_killed_session_s_service_guard_folder_goes_too(tmp_path):
+    from conftest import _SERVICE_GUARD_NAME, _SESSION_LOCK, remove_abandoned_session_folders
+
+    left = tmp_path / "dgxm-service-guard-abcdefgh"
+    left.mkdir()
+    (left / _SESSION_LOCK).write_text("")
+    (left / "systemctl").write_text("#!/bin/sh\nexit 97\n")
+    unlocked = tmp_path / "dgxm-service-guard-ijklmnop"
+    unlocked.mkdir()
+    assert remove_abandoned_session_folders(str(tmp_path), _SERVICE_GUARD_NAME) == [str(left)]
+    assert unlocked.exists()
 
 
 def test_the_notice_names_each_change_how_often_and_between_which_tests():

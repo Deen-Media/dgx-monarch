@@ -123,8 +123,9 @@ runs with a private `HOME` of its own, holding links to `~/ComfyUI` and
 `~/monarch-env` so the tests that find those checkouts still run; `git`
 config, `~/.cache` and user site-packages are not there. It is
 `/tmp/dgxm-h<pid>-<random>`: a session killed before it exits cleanly leaves
-it behind, and the next session removes the folders of sessions that no
-longer run. Nothing may write
+it behind, as it leaves the service guard's `dgxm-service-guard-*` folder; a
+later session removes either once no session holds the lock file inside
+it. Nothing may write
 under the operator's own `~/.local/state/dgx-monarch`, `~/.config/systemd/user`,
 `~/.config/dgx-monarch` or `~/.local/share/dgx-monarch`: a write from the test
 process is refused and fails the test by name, and so does a real actor ledger
