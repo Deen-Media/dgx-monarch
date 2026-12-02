@@ -47,8 +47,8 @@ def test_every_flux_layout_names_each_block_linear(name):
         kwargs.update(FLAG_SETS[name])
         try:
             model = flux_model.Flux(**kwargs)
-        except TypeError as exc:  # a ComfyUI that predates the flag builds no such layout
-            pytest.skip(f"this ComfyUI's Flux takes no {name} flag: {exc}")
+        except TypeError as exc:  # detection sets the flag and the class parted with it
+            pytest.fail(f"this ComfyUI's Flux no longer takes the {name} flag: {exc}")
         assert_every_block_linear_named(model, FLUX_SCALE_ROLES)
         if name in ("yak_mlp", "ovis", "every flag"):  # the gated MLP is what it builds
             paths = {path for path, _module in model.named_modules()}
