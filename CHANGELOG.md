@@ -2193,7 +2193,11 @@ sections after them list every change.
   to, the render refuses class P and names what works), saying so and naming
   the Identity Gate node. A check decides on everything already in hand when
   the fault comes: every proof render and swap cycle counts from the moment it
-  returns, so a stock reference that already differs keeps the denial
+  returns, so a stock reference that already differs keeps the denial. A
+  fleet the driver has already marked lost is read as lost too: its dispatch,
+  policy apply and setup reads refuse with a typed error the check knows,
+  where a plain error had cost the levers or, in the cross-residency leg,
+  written INCONCLUSIVE over a PASS
   ([TROUBLESHOOTING #2](docs/TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)).
 - After an identity gate PASS that proved slab residency, the session uses
   slab residency. The check's last proof render loads the model on stock

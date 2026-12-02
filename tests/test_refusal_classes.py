@@ -139,6 +139,10 @@ NOT_REFUSAL_CLASSES = frozenset({
     # fault_cleanup.py records the supervision event that started a lost fleet's
     # cleanup as the error that cleanup keeps; it is never raised to a caller.
     "FleetLostError",
+    # mesh_setup_state.py: a call on a fleet already marked lost, retired or
+    # replaced. A lifecycle fault the identity gate reads as the fleet's, like
+    # MeshAttachError, never a model or capacity refusal.
+    "DefunctFleetError",
     # cli/comfy_ports.py stands this in for a psutil error class a stub psutil
     # lacks (2026-10-27). Nothing raises it.
     "_NeverRaised",

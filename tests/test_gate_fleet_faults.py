@@ -289,6 +289,117 @@ def test_an_inconclusive_swap_cycle_in_hand_counts_before_a_later_fault(monkeypa
     assert model.mesh.worker_args == {"lora_low_rss": False, "slab_weights": False}
 
 
+@pytest.mark.parametrize("recorded", [True, False], ids=["loss recorded", "nothing recorded"])
+@pytest.mark.parametrize("where", ["after B", "at the cross leg's apply"])
+def test_a_fleet_the_fault_hook_marked_defunct_withdraws_through_the_real_guards(
+        monkeypatch, tmp_path, where, recorded):
+    """The fault hook marks a lost fleet defunct at once, so the ceremony's next
+    call meets the driver's own guard, not the fault: dispatch refuses in
+    mesh_setup.require_endpoint, a policy apply in mesh_setup_transition's
+    _refuse_defunct. Both refuse typed, from the loss the handle recorded, so the
+    retest is withdrawn, no lever moves and no verdict row is written."""
+    from dgx_monarch import mesh_setup, mesh_setup_transition
+    from dgx_monarch.fault_cleanup import FleetLostError
+    from dgx_monarch.mesh_setup_state import DefunctFleetError
+
+    renders = [torch.zeros(1), torch.zeros(1), torch.zeros(1)]
+    asked = dict(LAZY if where == "after B" else SLAB_ON)
+    handle, ledger, model = _cross_mode_rig(monkeypatch, tmp_path, renders, dict(asked))
+    original = handle.call_all
+
+    def lose_a_rank():
+        handle.defunct = True
+        if recorded:  # the hook records the loss; a retire by a stop records none
+            handle._supervision_death_report = "{'MeshFailure'} rank 1 on the sibling exited"
+
+    def call_all(method, *args, **kwargs):
+        if where == "after B" and method == "gate_swap_cycle":
+            lose_a_rank()
+            mesh_setup.require_endpoint(handle, method)
+        if where != "after B" and method == "gate_swap_cycle":
+            handle.calls.append((method, args))
+            return [{"rank": 0, "world": 1, "setup_generation": 4, "conclusive": True,
+                     "transitions": ["lazy"], "family": "krea2", "slab_active": True}]
+        if where != "after B" and method == "apply_worker_args":
+            lose_a_rank()
+            mesh_setup_transition._refuse_defunct(handle, "apply worker arguments")
+        return original(method, *args, **kwargs)
+
+    handle.call_all = call_all
+    with pytest.raises(DefunctFleetError) as raised:
+        _run(model)
+
+    assert isinstance(raised.value.__cause__, FleetLostError) is recorded
+    assert gate_retest.recorded_nothing(raised.value)
+    (retest,) = ledger.retests
+    assert [withdrawal[4] for withdrawal in ledger.withdrawals] == [retest[4]["retest_id"]]
+    assert ledger.records == []  # no verdict row of any kind
+    assert model.mesh.worker_args == asked
+
+
+# Every driver guard on a call the ceremony makes (dispatch, policy apply, unload,
+# status, provenance, the render's collection), by module and function name.
+_CEREMONY_CALL_GUARDS = {
+    "mesh_setup.py": ("require_endpoint", "require_not_dirty", "dispatch_endpoint",
+                      "_require_setup_token", "current_setup_token", "lifecycle_lock"),
+    "mesh_setup_state.py": ("refuse_defunct",),
+    "mesh_setup_transition.py": ("apply_worker_args", "_refuse_defunct",
+                                 "temporary_worker_args", "ensure_setup"),
+    "mesh_rpc.py": ("call_all", "call_all_bound", "read_values"),
+    "mesh_session.py": ("bind", "require_mutation_authority", "activate", "track"),
+    "mesh.py": ("ensure_live", "_await_or_evict", "call_all"),
+    "mesh_lease.py": ("collect_with_liveness",),
+    "restart_reattach.py": ("refuse_if_restarted", "refuse_undelivered", "_refuse"),
+    "restart_pinned.py": ("refuse_pinned",),
+}
+_BUILTIN_RAISES = {"RuntimeError", "ValueError", "TimeoutError", "OSError", "Exception"}
+_LOSS_WORDS = ("defunct", "retired", "replaced", "torn down", "lost")
+
+
+def test_every_type_the_ceremonys_call_guards_raise_is_classified():
+    """A driver change that raises a new type from a guard on a call the ceremony
+    makes, or a plain error that names a lost fleet, must not reach the ceremony
+    unread: each raised type is either a fault of the fleet (the closed list) or
+    in NOT_FLEET_FAULTS with its reason, and no plain error names a loss."""
+    import ast
+    from pathlib import Path
+
+    source_root = Path(gate_retest.__file__).resolve().parents[1]
+    fleet = {kind.__name__ for kind in gate_retest._fleet_types()}
+    unread, worded, missing = [], [], []
+    for module, functions in _CEREMONY_CALL_GUARDS.items():
+        text = (source_root / module).read_text()
+        found = {node.name: node for node in ast.walk(ast.parse(text))
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        for function in functions:
+            if function not in found:
+                missing.append(f"{module}:{function}")
+                continue
+            built = {}  # a variable the function binds to a new error: refused = SomeError(...)
+            for node in ast.walk(found[function]):
+                if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+                        and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)):
+                    made = node.value.func
+                    built[node.targets[0].id] = getattr(made, "attr", None) or getattr(made, "id", None)
+            for node in ast.walk(found[function]):
+                if not isinstance(node, ast.Raise) or node.exc is None:
+                    continue
+                target = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+                name = getattr(target, "attr", None) or getattr(target, "id", None)
+                name = built.get(name, name) if isinstance(target, ast.Name) else name
+                if name is None or name[:1].islower():
+                    continue  # a re-raise of a caught or chosen error keeps its own type
+                if name not in fleet and name not in gate_retest.NOT_FLEET_FAULTS:
+                    unread.append(f"{module}:{function} raises {name}")
+                words = " ".join(str(part.value).lower() for part in ast.walk(node)
+                                 if isinstance(part, ast.Constant) and isinstance(part.value, str))
+                if name in _BUILTIN_RAISES and any(word in words for word in _LOSS_WORDS):
+                    worded.append(f"{module}:{function} raises a plain {name} naming a loss")
+    assert not missing, f"a guard moved or was renamed; follow it here: {missing}"
+    assert not unread, f"classify each in gate_retest (closed list or NOT_FLEET_FAULTS): {unread}"
+    assert not worded, f"a loss needs a typed refusal the classifier reads: {worded}"
+
+
 def test_a_real_ledger_reads_every_context_as_before_the_ceremony(monkeypatch, tmp_path):
     """As measured on the pair: a PASS another preset's ceremony earned on the
     shared Fleet context survives a ceremony a killed actor cut short."""

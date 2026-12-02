@@ -56,8 +56,13 @@ _LOCK = threading.Lock()
 
 
 def _fleet_types() -> tuple[type, ...]:
-    """The closed list of faults of the fleet, never of the model."""
-    from .. import mesh_safety, mesh_session, mesh_setup_state, worker_loss
+    """The closed list of faults of the fleet, never of the model.
+
+    Every other type the driver's guards on the ceremony's calls raise is in
+    ``NOT_FLEET_FAULTS`` with its reason; tests/test_gate_fleet_faults.py fails on
+    a raised type in neither, so a driver change cannot reopen this unseen.
+    """
+    from .. import fault_cleanup, mesh_safety, mesh_session, mesh_setup_state, worker_loss
     from ..delivery_faults import WorkerDeliveryError
     from ..mesh import MeshAttachError
 
@@ -65,12 +70,30 @@ def _fleet_types() -> tuple[type, ...]:
         WorkerDeliveryError, worker_loss.WorkerLostError, MeshAttachError,
         mesh_setup_state.TopologyTransitionError, mesh_setup_state.LifecycleBusyError,
         mesh_setup_state.StaleSetupGenerationError, mesh_session.RetiredRenderHandleError,
-        mesh_safety.PriorTeardownUnknownError]
+        mesh_safety.PriorTeardownUnknownError, mesh_setup_state.DefunctFleetError,
+        fault_cleanup.FleetLostError]
     try:
         from monarch._rust_bindings.monarch_hyperactor.supervision import SupervisionError
     except ImportError:
         return tuple(types)
     return (*types, SupervisionError)
+
+
+# Read-only after import: the types the driver's guards on the ceremony's calls
+# (dispatch, policy apply, unload, status, provenance, the render's collection)
+# raise that are deliberately NOT faults of the fleet: they keep today's rule.
+NOT_FLEET_FAULTS = {
+    "RuntimeError": "misuse of a lifecycle-internal endpoint, a setup token or a lease, a "
+                    "setup that never completed, or a reply the driver could not read; "
+                    "none is a lost fleet, and none names one (the scan checks the words)",
+    "ValueError": "a setup token passed to an endpoint that takes none: a caller's mistake",
+    "SetupVerdictError": "the setup or worker policy never completed on a live handle "
+                         "(a defunct one is refused first, typed)",
+    "ConcurrentRenderSessionError": "another render session owns the handle: contention, "
+                                    "not a lost fleet",
+    "SampleStallError": "the fleet said nothing for the stall budget, a verdict the driver "
+                        "reached itself; the fast path may hang, so the denial stands",
+}
 
 
 def fleet_fault(exc: BaseException | None) -> bool:

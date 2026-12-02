@@ -2151,6 +2151,14 @@ optimizations before dispatching the requested render.
   check again next render). A render that waited for such a ceremony follows
   the ledger the same way. `dgxm gate --repair` and the consent quarantine read
   the withdrawn pair as absent, through the same `entries_with_integrity`.
+  The driver's fault hook marks a lost fleet defunct at once, so the
+  ceremony's next call usually meets the driver's own guard, not the fault:
+  dispatch, a policy apply and a setup-token read on a defunct handle refuse
+  typed (`mesh_setup_state.DefunctFleetError`, raised from the loss the handle
+  recorded, `fault_cleanup.FleetLostError`), and both types are on the closed
+  list. Every other type the guards on the ceremony's calls raise is named in
+  `gate_retest.NOT_FLEET_FAULTS` with its reason, and a test scans those guards
+  so a new type, or a plain error that names a lost fleet, fails it.
 - A ceremony on a topology that shards the weights (FSDP), LoRA or not, revokes
   and writes only its own context. A PASS vouches for exactly the storage path
   its check exercised, and the shards are neither Fleet's world-1 path (whole
