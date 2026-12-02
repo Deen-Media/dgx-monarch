@@ -136,6 +136,9 @@ NOT_REFUSAL_CLASSES = frozenset({
     # doctrine's rank-symmetry rule; actor/failure.py states it for the latch).
     "SampleStallError",
     "CudaContextPoisonedError",
+    # fault_cleanup.py records the supervision event that started a lost fleet's
+    # cleanup as the error that cleanup keeps; it is never raised to a caller.
+    "FleetLostError",
     # cli/comfy_ports.py stands this in for a psutil error class a stub psutil
     # lacks (2026-10-27). Nothing raises it.
     "_NeverRaised",
@@ -171,6 +174,9 @@ NOT_REFUSAL_CLASSES = frozenset({
     # An unlisted proc root (cli/proc_identity.py): an IO fault that makes a
     # liveness or sweep answer unknown, never a model or capacity refusal.
     "ProcListingError",
+    # An actor's parent that exists but will not read (cli/actor_parent.py):
+    # the same kind of IO fault, which makes a sweep signal nothing.
+    "ParentUnreadable",
     "ReleaseLayoutError",
     "RepairError",
     "SetupCliInputError",

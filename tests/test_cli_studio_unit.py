@@ -1030,6 +1030,34 @@ def exec_start(executable: str, *argv: str) -> str:
             "pid=0 ; code=(null) ; status=0/0 }")
 
 
+@pytest.mark.parametrize("argv", [
+    ["/home/worker/venv/bin/python", "/home/worker/ComfyUI/main.py"],
+    ["/srv/Worker-node/venv/bin/python3", "-u", "/srv/Worker-node/ComfyUI/main.py", "--port", "8191"],
+    ["/home/user/venv/bin/python", "/home/user/ComfyUI/main.py", "--output-directory", "/data/worker_outputs"],
+])
+def test_worker_in_a_path_or_an_argument_still_names_a_driver(argv):
+    # Only the Worker service's own command is a Worker; the word in an account, a folder or
+    # an output directory is not.
+    assert driver_service._direct_command(exec_start(*argv))[2] == argv
+    run = lambda command, **kwargs: completed(  # noqa: E731
+        "LoadState=loaded\nActiveState=inactive\n" if "--property=LoadState,ActiveState" in command
+        else f"ExecStart={exec_start(*argv)}\n")
+    port = argv[argv.index("--port") + 1] if "--port" in argv else "8188"
+    assert unit_state.driver_unit_check("comfyui-driver.service", f"http://127.0.0.1:{port}", run=run) == (
+        "ok", "", "inactive")
+
+
+@pytest.mark.parametrize("argv", [
+    ["/home/user/venv/bin/python", "-m", "dgx_monarch.cli.worker_loop", "--address", "192.0.2.10"],
+    ["/home/user/venv/bin/python3", "-S", "-P", "-s", "-B", "-m", "dgx_monarch.cli.worker_loop",
+     "--address", "192.0.2.10"],
+    ["/home/user/venv/bin/python", "/home/user/ComfyUI/main.py", "-m", "dgx_monarch.cli.worker_loop"],
+])
+def test_the_worker_service_command_is_refused_as_a_worker(argv):
+    with pytest.raises(driver_service.StudioError, match="A Worker command cannot be selected"):
+        driver_service._direct_command(exec_start(*argv))
+
+
 def test_driver_unit_check_outcomes():
     calls = []
     python = "/home/user/venv/bin/python"
@@ -1080,10 +1108,17 @@ def test_driver_unit_check_outcomes():
         "no_answer", unit.NO_ANSWER, None)
 
 
-def test_driver_inspect_ignores_the_wanted_by_and_before_the_studio_unit_gives_it(tmp_path, monkeypatch):
-    """A driver unit the Studio unit wants gains WantedBy= and Before=; the adapter never reads those two."""
+@pytest.mark.parametrize("folder", ["", "worker", "Spark-Worker-2"])
+def test_driver_inspect_ignores_the_wanted_by_and_before_the_studio_unit_gives_it(tmp_path, monkeypatch, folder):
+    """A driver unit the Studio unit wants gains WantedBy= and Before=; the adapter never reads those two.
+
+    The tree also sits under a folder whose name holds "worker", as an account or a checkout's
+    folder may: a word in a path makes no Worker.
+    """
     from dgx_monarch.studio.driver_service import _MARKERS, _PROPERTIES, DriverService
 
+    tmp_path = tmp_path / folder if folder else tmp_path
+    tmp_path.mkdir(exist_ok=True)
     unit_root = tmp_path / "units"
     unit_root.mkdir()
     driver_unit = unit_root / "comfyui-driver.service"

@@ -94,14 +94,27 @@ def probe_lifecycle_config_defaults(
     Direct spawn carries a stop reason only through ActorMesh.stop, fails
     ``initialized`` on a constructor failure and finds a lost host in about
     11 s. mesh_stop bounds the proc stop by the two idle limits, read back as
-    strings; a form its reader cannot parse refuses at driver admission.
+    strings; a form its reader cannot parse refuses at driver admission. The
+    driver sets get_proc_state_max_idle in the Runtime layer and its admission
+    reads it back (monarch_policy._DRIVER_STATE), so the probe reads back that
+    value too, under ``configured``, which restores the layer after.
     """
+    from .monarch_policy import _DRIVER_STATE
+
     module: Any = import_module("monarch.config")
     config = module.__dict__["get_global_config"]()
     if not isinstance(config, dict):
         return {"outcome": "unexpected_config_type", "config_type": type_name(config)}
     keys = ("use_direct_spawn", "get_proc_state_max_idle", "proc_stop_max_idle")
-    return {"outcome": "observed", **{key: config.get(key, "key_absent") for key in keys}}
+    observed = {"outcome": "observed", **{key: config.get(key, "key_absent") for key in keys}}
+    configured = module.__dict__.get("configured")
+    try:
+        with configured(**_DRIVER_STATE):
+            observed["driver_state_readback"] = module.__dict__["get_global_config"]().get(
+                "get_proc_state_max_idle", "key_absent")
+    except Exception as exc:
+        observed["driver_state_readback"] = f"unreadable: {type_name(exc)}"
+    return observed
 
 
 __all__ = [

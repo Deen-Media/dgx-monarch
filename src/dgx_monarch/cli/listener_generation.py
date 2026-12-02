@@ -22,7 +22,7 @@ from typing import Any
 
 from .. import worker_proc_id
 from ..config import ClusterConfig, HostConfig
-from .actor_ledger import LEDGER_REL, LEDGER_VERSION
+from .actor_ledger import HEARTBEAT_S, LEDGER_REL, LEDGER_VERSION, TRACKER_TICK_S
 from .lifecycle_generation import GENERATION_FORMAT, GENERATION_MARKER_REL
 from .probe_certainty import FAIL, OK, UNOBSERVED, WARN
 from .worker_health import _UNIT_NAME, _proc_listener_target
@@ -31,6 +31,10 @@ GEN_FIELD = "listener_gen"
 LINE_PREFIX = GEN_FIELD + "="
 ENTRY = "docs/TROUBLESHOOTING.md #101"
 NAME_SUFFIX = "listener generation"
+# A loop's tracker writes its record within a tick of any change and at least once
+# a heartbeat (actor_ledger), so a loop younger than both may not be named in it
+# yet: doctor read one unpublished 25 s after `dgxm restart`, and published 21 s later.
+FRESH_LOOP_S = HEARTBEAT_S + TRACKER_TICK_S
 
 _BODY = '''
 import hashlib as _gh, json as _gj, os as _go, pathlib as _gp, re as _gr, subprocess as _gs
@@ -271,9 +275,25 @@ def doctor_row(host_name: str,
         if worker_proc_id.version_definite(monarch):
             return FAIL, name, detail, "", False
         return WARN, name, detail, UNOBSERVED, False
+    age = _age_s(fields)
+    if proc_id == worker_proc_id.UNPUBLISHED and age is not None and age < FRESH_LOOP_S:
+        return WARN, name, (
+            f"{detail}; this loop started {age:.0f} s ago and its record does not name it "
+            f"yet, which it does within about {FRESH_LOOP_S:.0f} s of its start; a render "
+            f"before then is refused and reads the id again. Re-run doctor in a minute "
+            f"({worker_proc_id.ENTRY})"), "", False
     reason, remedy = worker_proc_id.problem(fields)
     detail = (f"{detail}; {reason}, so the driver refuses to attach: {remedy} "
               f"({worker_proc_id.ENTRY})")
     if proc_id in worker_proc_id.DEFINITE:
         return FAIL, name, detail, "", False
     return WARN, name, detail, UNOBSERVED, False
+
+
+def _age_s(fields: Mapping[str, str]) -> float | None:
+    """The listening loop's age in seconds, or None when the probe did not read one."""
+    try:
+        age = float(str(fields.get("age_s", "")))
+    except ValueError:
+        return None
+    return age if age >= 0 else None

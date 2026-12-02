@@ -542,6 +542,33 @@ def _dual(monkeypatch, shape, uncond_row, *, graph=_GRAPH):
     return relief, asked
 
 
+def test_two_models_for_the_other_slot_are_asked_apart_and_the_larger_growth_set_aside(monkeypatch):
+    """The other slot holds one model at a time: two live loaders of different models
+    each load in turn, the slot keeping the last to run. Each is asked on its own, the
+    slot once per question, and the larger growth is set aside, never the sum."""
+    smaller = "smaller_uncond.safetensors"
+    rows = {UNCOND: _other(30.0, held_gib=22.0), smaller: _other(25.0, held_gib=22.0)}
+    asked: list = []
+
+    def collect(handle, request, world, *, deadline_s):
+        asked.append(request)
+        others = [rows[spec["unet_name"]] for spec in request["specs"] if spec["slot"] == "uncond"]
+        return [_answer(0, _held(FLUX1, 22.17), *others, box="this box")]
+
+    monkeypatch.setattr(capacity_agreement, "collect", collect)
+    graph = {"7": {"class_type": "DGXMonarchUncondUNETLoader", "inputs": {"unet_name": UNCOND}},
+             "8": {"class_type": "DGXMonarchUncondUNETLoader", "inputs": {"unet_name": smaller}},
+             "9": {"class_type": "DGXMonarchUncondUNETLoader", "inputs": {"unet_name": UNCOND}}}
+    shape = _shape("ltx", avail=67.51, file=21.86, stack=29.94, load_stack=29.94)
+    mesh = types.SimpleNamespace(handle=_LiveHandle(), topology_preset="auto", worker_args={})
+    relief = loader_relief.relieve(shape, _stock_windows, mesh=mesh, unet_name=LTX23,
+                                   options={}, slot="cond", prompt=graph)
+    beside = [[spec["unet_name"] for spec in request["specs"] if spec["slot"] == "uncond"]
+              for request in asked]
+    assert [names for names in beside if names] == [[UNCOND], [smaller]]
+    assert relief.fits and relief.credit.set_aside == 8 * _GIB  # 30 over 22, not 8 plus 3
+
+
 def test_a_dual_swap_is_credited_less_what_the_other_slot_grows_by(monkeypatch):
     """Row 5's figures with a second DiT in the graph: 8.84 GiB to spare on the drop alone."""
     shape = _shape("ltx", avail=67.51, file=21.86, stack=29.94, load_stack=29.94)

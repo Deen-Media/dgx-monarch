@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from . import cancel_landing
 from .log import get_logger
 from .transfer_utils import prefer_error, raise_with_distinct_cause, reconcile_error
 from .transfer_utils import safe_note as _safe_note
@@ -136,6 +137,8 @@ def apply_retirement_plan_locked(self) -> None:
         # handle double while this holds the lock.
         if getattr(self.handle, "_deferred_eviction_deliberate", False):
             self.handle._deferred_eviction_deliberate = False
+    if plan.lease_target is not None:
+        cancel_landing.lease_retired(self.handle, self.generation)
     self._registered = False
     self._retirement_plan = None
 

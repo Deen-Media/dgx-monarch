@@ -29,7 +29,6 @@ OWNER_ENV_MARKER = "DGXM_PYTHONPATH="
 # state, so a process cannot observe its later ``os.environ`` updates there.
 DRIVER_ENV_MARKER = "DGXM_DRIVER="
 
-_ESTABLISHED = "01"
 # telemetry.py pool_gib rule: a mapping counts only from 4 GiB up.
 FAT_ANON_KB = 4 * 1024 * 1024
 _CLK_TCK = float(os.sysconf("SC_CLK_TCK") or 100)
@@ -56,7 +55,7 @@ class ProcInfo:
 
     @property
     def argv_tail(self) -> str:
-        return " ".join(self.argv[-3:])
+        return " ".join("<program>" if "\n" in part else part for part in self.argv[-3:])
 
 
 def _read_text(path: str) -> str | None:
@@ -137,8 +136,25 @@ def read_session(pid: int, proc_root: str = PROC_ROOT) -> int | None:
         return None
 
 
+def _identity_bytes(pid: int, name: str, proc_root: str) -> bytes | None:
+    """``cmdline`` or ``environ``, read through a live thread when the leader is a zombie.
+
+    A leader that exited while its other threads run reads both as empty, yet
+    the process holds every page and still runs; a live thread's own task
+    entry still answers for it.
+    """
+    raw = _read_bytes(f"{proc_root}/{pid}/{name}")
+    if (raw and raw.strip(b"\0")) or zombie_group(pid, proc_root) != "threads":
+        return raw
+    try:
+        tids = sorted(int(t) for t in os.listdir(f"{proc_root}/{pid}/task") if t.isdigit() and t != str(pid))
+    except OSError:
+        return raw
+    return next((value for tid in tids if (value := _read_bytes(f"{proc_root}/{pid}/task/{tid}/{name}"))), raw)
+
+
 def read_argv(pid: int, proc_root: str = PROC_ROOT) -> tuple[str, ...]:
-    raw = _read_bytes(f"{proc_root}/{pid}/cmdline")
+    raw = _identity_bytes(pid, "cmdline", proc_root)
     if not raw:
         return ()
     return tuple(part.decode("utf-8", "replace") for part in raw.split(b"\0") if part)
@@ -164,7 +180,7 @@ def read_env_markers(
     pid: int, proc_root: str = PROC_ROOT
 ) -> tuple[bool, bool, tuple[int, int] | None]:
     """``(bootstrap_env, dgxm_owned, owner)`` from ``/proc/<pid>/environ``."""
-    raw = _read_bytes(f"{proc_root}/{pid}/environ")
+    raw = _identity_bytes(pid, "environ", proc_root)
     if not raw:
         return False, False, None
     entries = [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
@@ -293,7 +309,7 @@ def reads_empty(pid: int, proc_root: str = PROC_ROOT) -> bool:
     succeed, so a candidate drops out of a scan only when neither answers; an
     OR rule would count every own-uid process with an unreadable environ.
     """
-    raw = _read_bytes(f"{proc_root}/{pid}/environ")
+    raw = _identity_bytes(pid, "environ", proc_root)
     entries = [part for part in (raw or b"").split(b"\0") if part]
     return not read_argv(pid, proc_root) and not entries
 
@@ -455,46 +471,8 @@ def pool_gib(pid: int, proc_root: str = PROC_ROOT) -> float:
     return round(total_kb / 2**20, 2)
 
 
-def _socket_inodes(pid: int, proc_root: str) -> set[str]:
-    directory = f"{proc_root}/{pid}/fd"
-    try:
-        names = os.listdir(directory)
-    except OSError:
-        return set()
-    inodes: set[str] = set()
-    for name in names:
-        try:
-            target = os.readlink(f"{directory}/{name}")
-        except OSError:
-            continue
-        if target.startswith("socket:[") and target.endswith("]"):
-            inodes.add(target[len("socket:["):-1])
-    return inodes
-
-
-def _established_inodes(proc_root: str) -> set[str]:
-    """Inodes of every ESTABLISHED TCP socket in the host's proc tables.
-
-    Passive, like the LISTEN check in worker_health: connecting to a monarch
-    port is not a harmless probe. Column 4 is the state and column 10 the
-    inode.
-    """
-    inodes: set[str] = set()
-    for table in ("net/tcp", "net/tcp6"):
-        text = _read_text(f"{proc_root}/{table}")
-        if not text:
-            continue
-        for line in text.splitlines()[1:]:
-            fields = line.split()
-            if len(fields) >= 10 and fields[3] == _ESTABLISHED:
-                inodes.add(fields[9])
-    return inodes
-
-
 def established_counts(pids: list[int], proc_root: str = PROC_ROOT) -> dict[int, int]:
-    """ESTABLISHED socket count per pid, from one pass over the proc tables."""
-    established = _established_inodes(proc_root)
-    return {
-        pid: len(_socket_inodes(pid, proc_root) & established)
-        for pid in pids
-    }
+    """ESTABLISHED socket count per pid, from one pass over the proc tables (``proc_sockets``)."""
+    from .proc_sockets import established_counts as count
+
+    return count(pids, proc_root)

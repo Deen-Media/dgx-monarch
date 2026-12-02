@@ -152,9 +152,11 @@ def try_release_all(runtime: Runtime) -> None:
 
     Each returns at once unless its fleet is latched after a Worker's death, so
     admission, for this key and every other, sees a fleet proven gone as stopped.
+    A cleanup still stopping one of them is waited for first (cleanup_wait).
     """
-    from . import mesh_liveness
+    from . import cleanup_wait, mesh_liveness
 
+    cleanup_wait.join_all(runtime)
     for registry in ("_MESHES", "_MESH_PENDING"):
         for handle in list(runtime[registry].values()):
             mesh_liveness.try_release(handle)

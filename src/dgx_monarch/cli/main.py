@@ -156,11 +156,12 @@ def cmd_reap(args) -> int:
 
 
 def cmd_status(args) -> int:
-    rows, mesh_block = mesh_health_row.status_report(
-        _require_config(args), as_json=args.json
-    )
-    bad = [r for r in rows if r["loop"] == "stopped" or r["port"] == "closed"]
-    if bad or mesh_health_row.doctor_verdict(mesh_block)[0] == "fail":
+    config = _require_config(args)
+    rows, mesh_block = mesh_health_row.status_report(config, as_json=args.json)
+    # A port another process holds is a Worker that cannot serve, and no row
+    # at all for a configured host is a refused status (another account's entry).
+    bad = [r for r in rows if r["loop"] == "stopped" or r["port"] in ("closed", "foreign")]
+    if bad or (config.hosts and not rows) or mesh_health_row.doctor_verdict(mesh_block)[0] == "fail":
         return 1
     # Exit 0 requires an observed, healthy mesh. Missing ComfyUI or unreadable
     # loop/port state gets a separate unknown code, not a stopped or failed verdict.

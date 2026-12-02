@@ -126,6 +126,68 @@ def test_a_blocked_replacement_is_dirty_and_asks_for_a_restart():
     assert "restart ComfyUI" in health.remedy
 
 
+@pytest.mark.parametrize("abandoned", [{}, {3: 1}], ids=["no_lease", "abandoned_lease"])
+def test_a_stop_that_timed_out_after_a_death_says_the_next_render_replaces_it(abandoned):
+    """After a mid-render loss doctor printed FAIL "Every attach fails until this
+    clears" and status exited 1, while the next render released the latch on the
+    liveness proof and attached at once (on the pair, 5 of 5). The rows say
+    what the driver does next, doctor warns and status exits 0 for it."""
+    from dgx_monarch import mesh_teardown
+
+    handle = _handle(replacement_blocked="proc stop timed out", abandoned_sample_leases=abandoned)
+    handle._block_cause = mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
+    block = mesh_health.health_of([handle]).as_dict()
+    assert block["state"] == "dirty" and block["heals_on_next_render"] is True
+    assert block["remedy"].startswith("nothing to do. ") and "Reset" not in block["remedy"]
+    assert mesh_teardown.sentence_for_cause(mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH) in block["remedy"]
+    kind, detail = mesh_health_row.doctor_verdict(block)
+    assert kind == "warn" and "Every attach fails" not in detail
+    assert "nothing to do. The driver checks the worker processes on the next attach" in \
+        mesh_health_row.status_line(block)
+
+
+@pytest.mark.parametrize("answer", ["alive", "unknown"])
+def test_after_a_check_that_found_a_host_holding_them_the_state_blocks_and_every_door_names_it(answer):
+    """Once the render's own check answered alive or unknown and it refused, the row may
+    not say "nothing to do": doctor fails, status exits 1, and the row and both doors'
+    refusals name each host and its answer."""
+    from dgx_monarch import mesh_liveness, mesh_teardown
+
+    address_a, address_b = "tcp://10.0.0.1:26600", "tcp://10.0.0.2:26600"
+    handle = _handle(replacement_blocked="proc stop timed out")
+    handle._block_cause = mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
+    handle.config = SimpleNamespace(hosts=(SimpleNamespace(name="a", address=address_a),
+                                           SimpleNamespace(name="b", address=address_b)))
+    handle._liveness_evidence = mesh_liveness.LivenessEvidence(
+        answer, ((address_a, answer), (address_b, "gone")), 0.0)
+    block = mesh_health.health_of([handle]).as_dict()
+    assert block["heals_on_next_render"] is False
+    assert mesh_health_row.doctor_verdict(block)[0] == "fail"
+    assert f"answered {answer}" in block["reason"] and ": gone" in block["reason"]
+    assert not block["remedy"].startswith("nothing to do")
+    line = mesh_health_row.status_line(block)
+    assert f"; the last check of its processes answered {answer} (" in line, line
+    assert ".." not in line and "; The" not in line
+    for door in (mesh_teardown.GET_MESH_DOOR, mesh_teardown.ENSURE_LIVE_DOOR):
+        text = mesh_teardown.blocked_refusal(handle, door)
+        assert f"The last check of its processes answered {answer} (" in text, text
+        assert f": {answer}, " in text and text.rstrip(".").endswith(": gone)")
+    handle._liveness_evidence = mesh_liveness.LivenessEvidence(
+        "gone", ((address_a, "gone"), (address_b, "gone")), 0.0)
+    assert mesh_health.health_of([handle]).as_dict()["heals_on_next_render"] is True
+    assert "last check" not in mesh_teardown.blocked_refusal(handle, mesh_teardown.GET_MESH_DOOR)
+
+
+@pytest.mark.parametrize("cause", ["stop_timeout_deliberate", "stop_reported_failure", None])
+def test_every_other_blocked_stop_still_fails_doctor(cause):
+    handle = _handle(replacement_blocked="proc stop failed")
+    if cause is not None:
+        handle._block_cause = cause
+    block = mesh_health.health_of([handle]).as_dict()
+    assert block["heals_on_next_render"] is False
+    assert mesh_health_row.doctor_verdict(block)[0] == "fail"
+
+
 def test_a_lost_teardown_outcome_is_dirty():
     for handle in (_handle(setup_cleanup_state=_lost()), _handle(defunct=True)):
         health = mesh_health.health_of([handle])
@@ -982,6 +1044,20 @@ def test_status_exits_zero_only_when_the_mesh_was_observed_and_clean(monkeypatch
     for block in (_block(), {"state": "idle", "verdict": "none"},
                   {"state": "busy", "verdict": "unresolved", "busy_phase": "a load"}):
         assert _status_exit(monkeypatch, block) == 0, block
+    capsys.readouterr()
+
+
+def test_status_fails_on_a_port_another_process_holds_and_on_a_refused_layout(monkeypatch, capsys):
+    """A foreign listener means the Worker cannot serve; no host row at all means status refused."""
+    from dgx_monarch.cli import main as cli
+    from dgx_monarch.config import HostConfig
+
+    assert _status_exit(monkeypatch, _block(), hosts=({**_GREEN_HOST, "port": "foreign"},)) == 1
+    monkeypatch.setattr(cli, "_require_config", lambda _args: ClusterConfig(
+        hosts=(HostConfig("localhost", "tcp://127.0.0.1:26600", ssh_user="someone-else"),)))
+    monkeypatch.setattr(mesh_health_row.lifecycle, "status", lambda _config: [])
+    monkeypatch.setattr(mesh_health_row, "fetch_mesh_block", _block)
+    assert cli.cmd_status(SimpleNamespace(json=False, config=None)) == 1
     capsys.readouterr()
 
 

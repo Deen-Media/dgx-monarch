@@ -31,15 +31,25 @@ class FleetHealth(NamedTuple):
     unobserved: tuple[str, ...]
 
 
-def _health_verdict(running: bool | None, listening: bool | None) -> bool | None:
-    """Combine tri-state process and LISTEN observations.
+FOREIGN_LOOP_MODE = "another account runs a loop on this address, which is not supported"
+FOREIGN_LISTENER_MODE = "the port is held by a process that is not this Worker loop"
 
-    Both must be True for health; either False establishes failure. Otherwise
-    return None, which cannot authorize a restart.
+
+def _health_verdict(
+    running: bool | None, listening: bool | None, owner: bool | None,
+) -> bool | None:
+    """Combine tri-state process, LISTEN and ownership observations.
+
+    Health needs a loop that owns the listener. A loop or listener seen down
+    is a failure, and so is a listener no loop of this account owns while one
+    runs: that loop cannot serve. Otherwise return None, which cannot
+    authorize a restart.
     """
-    if running is True and listening is True:
+    if running is True and listening is True and owner is True:
         return True
     if running is False or listening is False:
+        return False
+    if running is True and listening is True and owner is False:
         return False
     return None
 
@@ -83,35 +93,43 @@ def passive_worker_health(
 ) -> dict[str, Any]:
     """Inspect one loop without opening its protocol socket.
 
-    ``running``, ``listening`` and ``healthy`` are all tri-state: ``None``
-    means the host command or proc table could not provide an answer.  Only an
-    exact process plus exact LISTEN endpoint is healthy, and only a host that
-    reported one of them down is definitely not. ``pgrep`` exits 1 for "no
-    match" and 2 or 3 for a fault, so only the 1 is read as a stopped loop: a
-    broken or missing ``pgrep`` says nothing about the process. The listener
-    verdict is the word awk prints from ``END`` after reading the whole table,
-    taken only when awk exits 0: a missing, failing or killed awk read
-    nothing, so the listener is unknown, not closed.
+    ``running``, ``listening``, ``owner`` and ``healthy`` are all tri-state:
+    ``None`` means the host command or proc table could not provide an
+    answer. Only a loop of this account that owns the exact LISTEN socket is
+    healthy (``owner`` True); a host that reported the loop or the listener
+    down, or a listener that no loop of this account owns, is definitely
+    not. ``pgrep`` exits 1 for "no match" and 2 or 3 for a fault, so only the
+    1 is read as a stopped loop: a broken or missing ``pgrep`` says nothing
+    about the process. The listener verdict is the word awk prints from
+    ``END`` after reading the whole table, taken only when awk exits 0: a
+    missing, failing or killed awk read nothing, so the listener is unknown,
+    not closed. Ownership is unknown unless every loop's descriptors were
+    listed.
     """
+    from .lifecycle_host import owned_listener_probe_shell
+
     proc_path, endpoint = _proc_listener_target(host.address)
     pattern = shlex.quote(loop_regex(host))
-    script = f"""
+    script = owned_listener_probe_shell(host, loop_regex(host)) + f"""
 UNIT="$HOME/.config/systemd/user/{_UNIT_NAME}"
 if [ -f "$UNIT" ]; then
   echo MODE=systemd
   if ! systemctl --user is-active --quiet {_UNIT_NAME} && \
-      pgrep -f -- {pattern} >/dev/null; then
+      dgxm_loop_pids {pattern} >/dev/null; then
     echo STRAY_NOHUP=1
   fi
 else
   echo MODE=nohup
 fi
-if pgrep -f -- {pattern} >/dev/null; then
+if dgxm_loop_pids {pattern} >/dev/null; then
   echo PROCESS=running
 elif [ $? -eq 1 ]; then
   echo PROCESS=stopped
 else
   echo PROCESS=unknown
+fi
+if dgxm_foreign_loop {pattern} >/dev/null; then
+  echo FOREIGN_LOOP=1
 fi
 LISTEN_STATE=unknown
 if [ -r {shlex.quote(proc_path)} ]; then
@@ -123,6 +141,13 @@ if [ -r {shlex.quote(proc_path)} ]; then
   fi
 fi
 echo "LISTENER=$LISTEN_STATE"
+if dgxm_owned_listener_ready; then
+  echo OWNER=loop
+elif [ $? -eq 1 ]; then
+  echo OWNER=other
+else
+  echo OWNER=unknown
+fi
 """
     try:
         result = runner(config, host, script, timeout=timeout)
@@ -130,6 +155,7 @@ echo "LISTENER=$LISTEN_STATE"
         return {
             "running": None,
             "listening": None,
+            "owner": None,
             "healthy": None,
             "mode": "unknown",
             "error": type(exc).__name__,
@@ -138,6 +164,7 @@ echo "LISTENER=$LISTEN_STATE"
         return {
             "running": None,
             "listening": None,
+            "owner": None,
             "healthy": None,
             "mode": "unknown",
             "error": f"host command exited {result.returncode}",
@@ -154,13 +181,19 @@ echo "LISTENER=$LISTEN_STATE"
         "not_listening": False,
         "unknown": None,
     }.get(fields.get("LISTENER", ""))
+    owner = {"loop": True, "other": False}.get(fields.get("OWNER", ""))
     mode = fields.get("MODE", "unknown")
     if fields.get("STRAY_NOHUP") == "1":
         mode = "systemd, STRAY nohup loop; run dgxm down then up"
+    if fields.get("FOREIGN_LOOP") == "1":
+        mode += f"; {FOREIGN_LOOP_MODE}"
+    elif running is True and listening is True and owner is False:
+        mode += f"; {FOREIGN_LISTENER_MODE}"
     return {
         "running": running,
         "listening": listening,
-        "healthy": _health_verdict(running, listening),
+        "owner": owner,
+        "healthy": _health_verdict(running, listening, owner),
         "mode": mode,
         "error": None,
     }
@@ -179,6 +212,8 @@ def worker_service_row(
     process = {True: "running", False: "stopped"}.get(health["running"], "unknown")
     listener = {True: "listening", False: "not listening"}.get(
         health["listening"], "unknown")
+    if health["listening"] is True and health.get("owner") is False:
+        listener = "held by a process that is not this Worker loop"
     healthy = health["healthy"]
     status, reason = (
         (probe_certainty.OK, "") if healthy is True

@@ -203,8 +203,10 @@ def _loaded_identity() -> tuple[str | None, bool, BaseException | None, bool]:
     except Exception as exc:
         reading = (version, False, exc, False)
     # A reading taken before the import describes no loaded code, so only a
-    # reading taken after it is kept, refusing or not.
-    if "monarch" in sys.modules:
+    # reading taken after it is kept, refusing or not: after the binding's too,
+    # since a reading taken while another thread is inside that import reads
+    # the binding as not owned and must not stay.
+    if all(name in sys.modules for name in ("monarch", "monarch._rust_bindings")):
         _LOADED = reading
     return reading
 
@@ -255,8 +257,10 @@ def _binding_replaced(module: Any) -> bool | None:
                 live.append((os.makedev(major, minor), int(fields[4])))
             except ValueError:
                 return None
-    if live:
-        return any(device == status.st_dev and inode != status.st_ino for device, inode in live)
+    if live and all(device == status.st_dev for device, _inode in live):
+        return any(inode != status.st_ino for _device, inode in live)
+    # A live mapping on another device than the file's (an overlay root lists the
+    # layer's inode under the overlay's path) cannot be compared: like no mapping.
     return True if removed else None
 
 

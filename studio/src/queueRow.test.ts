@@ -98,6 +98,52 @@ test('without management the row offers Review consent and says why', async () =
   assert.doesNotMatch(details, /Grant and retry/);
 });
 
+// The retry button's tag, without Svelte's hydration comments.
+const retryButton = (body: string) =>
+  body.replace(/<!--[\s\S]*?-->/g, '').match(/<button[^>]*>Retry as new job<\/button>/)?.[0] ?? '';
+
+test('a job another ComfyUI client queued offers no Retry and says how to run it again', async () => {
+  // The companion refuses a retry of an imported job; the row must not offer one.
+  for (const state of ['failed', 'cancelled']) {
+    const imported = await row({ job: job(state, { external: true }), open: true });
+    assert.match(retryButton(imported), /disabled/, state);
+    assert.match(
+      visibleText(imported),
+      /Another ComfyUI client queued this job, so Studio cannot retry it\. Reuse and review its workflow to run it again\./,
+    );
+    const own = await row({ job: job(state), open: true });
+    assert.doesNotMatch(retryButton(own), /disabled/, state);
+    assert.doesNotMatch(visibleText(own), /Another ComfyUI client queued this job/);
+  }
+});
+
+test('a queue deletion reads unknown until the driver shows the prompt gone, then lost', async () => {
+  // The owner's decision: a driver without the prompt cancel route never says whether its queue
+  // deletion removed anything, so the row never claims a cancel.
+  const deletion = { receipt: { deletion_requested: true } };
+  const waiting = await row({ job: job('unknown', { cancellation: deletion }), open: true });
+  assert.match(
+    visibleText(waiting),
+    /Studio asked this ComfyUI to delete the queued prompt\. It has no route that confirms a cancel, so the job reads unknown until the driver shows the prompt gone, and then lost\./,
+  );
+  assert.match(retryButton(waiting), /disabled/);
+  const lost = await row({ job: job('lost', { cancellation: deletion }), open: true });
+  assert.match(visibleText(lost), /lost/);
+  assert.match(
+    visibleText(lost),
+    /The driver holds this prompt in neither its queue nor its history, so Studio cannot tell whether it ran before it went\. Retry runs it again as a new job\./,
+  );
+  assert.doesNotMatch(retryButton(lost), /disabled/);
+  // A prompt that ran to its end can leave a bounded history before Studio looks, so the row
+  // never says the lost job made nothing.
+  assert.doesNotMatch(visibleText(lost), /no output/);
+  const imported = await row({ job: job('lost', { external: true }), open: true });
+  assert.match(retryButton(imported), /disabled/);
+  assert.doesNotMatch(visibleText(imported), /Retry runs it again/);
+  const plain = await row({ job: job('unknown'), open: true });
+  assert.doesNotMatch(visibleText(plain), /delete the queued prompt/);
+});
+
 test('only failed or unresolved rows explain their outcome', async () => {
   const unknown = job('unknown', {
     error: {

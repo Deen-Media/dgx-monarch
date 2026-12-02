@@ -243,6 +243,8 @@ def test_every_budget_that_holds_the_stop_still_fits(monkeypatch):
     ({"get_proc_state_max_idle": "20s", "proc_stop_max_idle": "10s"}, 25.0),
     ({"get_proc_state_max_idle": "1m 20s", "proc_stop_max_idle": "10s"}, 85.0),
     ({"get_proc_state_max_idle": "soon", "proc_stop_max_idle": "30s"}, 65.0),  # unreadable: the default
+    # The driver's own limit: a stop sent within 8 s of a loss reports when its own 30 s ends.
+    ({"get_proc_state_max_idle": "15s", "proc_stop_max_idle": "30s"}, 35.0),
 ])
 def test_the_cleanup_wait_follows_the_state_limit_and_never_exceeds_the_bound(monkeypatch, values, wait):
     """A stop sent to a lone lost host confirms when Monarch's state query of it ends."""
@@ -250,6 +252,26 @@ def test_the_cleanup_wait_follows_the_state_limit_and_never_exceeds_the_bound(mo
     assert mesh_stop.cleanup_stop_s() == wait <= mesh_stop.proc_stop_bound_s()
     _config(monkeypatch, {"get_proc_state_max_idle": "5m", "proc_stop_max_idle": "30s"})
     assert mesh_stop.cleanup_stop_s() == mesh_stop.proc_stop_bound_s() == mesh_stop.PROC_STOP_DEFAULT_S
+
+
+@pytest.mark.parametrize("state,proc,cleanup,lost,refusal_limit,join", [
+    ("15s", 55.0, 35.0, 60.0, 90.0, 125.0),  # the driver's own limit (monarch_policy._DRIVER_STATE)
+    ("1m", 100.0, 65.0, 105.0, 135.0, 170.0),  # an operator who raised it back to Monarch's default
+])
+def test_every_figure_that_reads_the_state_limit_follows_it(monkeypatch, state, proc, cleanup, lost,
+                                                             refusal_limit, join):
+    """The driver sets the state limit to 15 s and an operator may raise it to 1 min:
+    the bounds, the sums the refusals and the WARNING print, and the admission all follow."""
+    from dgx_monarch import monarch_policy, reconcile_running
+
+    assert monarch_policy._DRIVER_STATE == {"get_proc_state_max_idle": "15s"}
+    _config(monkeypatch, {"get_proc_state_max_idle": state, "proc_stop_max_idle": "30s"})
+    assert mesh_stop.proc_stop_bound_s() == proc and mesh_stop.cleanup_stop_s() == cleanup
+    assert reconcile_running.lost_fleet_stop_s() == lost
+    assert reconcile_running.reconcile_stop_limit_s() == refusal_limit
+    assert f"ends within about {refusal_limit:.0f} s" in reconcile_running.cleanup_running_sentence()
+    assert mesh_stop.reconcile_join_s() == join
+    assert mesh_stop.stop_limits_refusal() is None
 
 
 def test_the_reconcile_join_holds_the_reconciles_whole_shutdown(monkeypatch):
@@ -370,6 +392,53 @@ def test_the_liveness_proof_never_lengthens_a_stop():
     asked: list = []
     assert mesh_stop._wait_or_prove(Ended(), heal_wait, lambda: asked.append(1) or True) is False
     assert asked == []
+
+
+def _asks_over(wait_s: float, monkeypatch) -> list[tuple[float, float]]:
+    """(slot, budget) of every probe _wait_or_prove asks over a whole wait, on a fake clock."""
+    clock = [0.0]
+    asked: list[tuple[float, float]] = []
+
+    class Ended:
+        def wait(self, timeout):
+            clock[0] += max(0.0, timeout)
+            return False
+
+        def is_set(self):
+            return False
+
+    def ask(_proof, budget_s):
+        asked.append((round(clock[0], 3), round(budget_s, 3)))
+        answer = mesh_stop._Answer()
+        answer.done.set()
+        return answer
+
+    monkeypatch.setattr(mesh_stop.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(mesh_stop, "_ask_beside", ask)
+    assert mesh_stop._wait_or_prove(Ended(), wait_s, lambda budget_s: False) is False
+    assert clock[0] == pytest.approx(wait_s)  # the proof never lengthened the wait
+    return asked
+
+
+@pytest.mark.parametrize(("state_s", "until_s"), [(60.0, 95.0), (15.0, 50.0)], ids=["default_1m", "lowered_15s"])
+def test_the_liveness_proof_asks_every_5_s_to_near_the_bound_and_each_probe_ends_by_it(
+        monkeypatch, state_s, until_s):
+    """The live host's actors leave when Monarch's controller gives up its state query of
+    the lost host: 60 to 70 s into the stop at its 1 min default, 20 to 25 s at 15 s on the
+    pair. A slot needed a whole 20 s probe budget before the bound, so at 15 s no probe
+    looked after 20 s. Now a slot is asked while more than PROOF_MIN_S is left, every
+    5 s after the first three, and each probe's budget is cut to the time left."""
+    wait = state_s + 30.0 + mesh_stop.PROC_STOP_MARGIN_S + mesh_stop.ACTOR_STOP_S
+    asked = _asks_over(wait, monkeypatch)
+    slots = [slot for slot, _budget in asked]
+    assert slots == [2.0, 5.0, *[10.0 + 5.0 * k for k in range(int((until_s - 10.0) / 5.0) + 1)]]
+    assert all(slot + budget <= wait for slot, budget in asked)  # no probe outlives the bound
+    assert all(budget == min(mesh_stop.PROOF_BUDGET_S, wait - slot) for slot, budget in asked)
+
+
+def test_a_stop_shorter_than_one_probe_budget_asks_nothing(monkeypatch):
+    heal_wait = 2.0 + mesh_stop.ACTOR_STOP_S
+    assert _asks_over(heal_wait, monkeypatch) == []
 
 
 def test_a_cancellation_in_the_actor_stop_still_propagates():

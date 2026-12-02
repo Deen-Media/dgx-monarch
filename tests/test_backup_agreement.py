@@ -350,6 +350,21 @@ def test_a_worker_from_before_the_check_is_refused_beside_one_that_reports():
     mesh_builds.refuse_two_builds(SimpleNamespace(worker_capabilities=[{"world": 2}, {"world": 2}]))
 
 
+def test_an_older_worker_beside_one_that_could_not_read_its_digest_is_refused():
+    """The field's presence alone proves the newer build, so an empty digest beside a
+    Worker with no field at all is the mixed deploy the check exists for."""
+    fleet = SimpleNamespace(worker_capabilities=[{"world": 2, "rank": 0},
+                                                 {"world": 2, "rank": 1, "source": None}])
+    with pytest.raises(mesh_builds.FleetTwoBuildsError) as raised:
+        mesh_builds.refuse_two_builds(fleet)
+    message = str(raised.value)
+    assert "Worker(s) 0 run a build from before this check" in message
+    assert "Worker(s) 1 run a build with this check that could not read its own digest" in message
+    # Beside a digest, an empty field still makes no claim.
+    mesh_builds.refuse_two_builds(SimpleNamespace(worker_capabilities=[
+        {"world": 2, "source": "aaaa"}, {"world": 2, "source": ""}]))
+
+
 def test_a_warm_workers_next_render_is_weighed_with_the_pool_it_already_holds(rig):
     """After a render the Worker keeps its sampler's device pool reserved, and MemAvailable does not show it.
 

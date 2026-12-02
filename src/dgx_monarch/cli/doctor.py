@@ -20,6 +20,7 @@ from . import (
     mesh_health_row,
     probe_certainty,
     sol_attn_row,
+    stray_actors,
     transport_security_row,
     vae_decode_row,
     xfuser_row,
@@ -32,6 +33,7 @@ from .doctor_nccl import uses_ll as _uses_nccl_ll
 from .doctor_worker_context import env_failure_row, worker_context, worker_source_rows
 from .hwmon import board_hotspot_verdict
 from .lifecycle import _pybin_shell, _tcp_probe, run_on_host
+from .lifecycle_host import local_other_account
 from .probe_certainty import probe_row as _row
 from .worker_health import passive_worker_health, worker_service_row
 
@@ -431,6 +433,9 @@ def _doctor_rows(config: ClusterConfig | None) -> list[dict]:
     sol_install: dict[str, dict[str, str]] = {}
     int8_gemm: dict[str, dict[str, str]] = {}  # empty, so unobserved, until a host's probe answers
     nccl_libs: dict[str, dict[str, str]] = {}
+    other_account = local_other_account(config)  # its Worker rows would read this account's
+    if other_account is not None:
+        rows.append(_row(probe_certainty.FAIL, "Worker host account", other_account, "", False))
     for host in config.hosts:
         health = passive_worker_health(config, host, runner=run_on_host)
         rows.append(_row(*worker_service_row(host.name, host.address, health)))
@@ -479,6 +484,7 @@ print(f"fabric_iface={{iface}} rdma_active={{active}}")
 {xfuser_row.PROBE_SOURCE}
 {doctor_probes.SWAP_PROBE_SOURCE}
 {listener_generation.probe_source(host.address)}
+{stray_actors.PROBE_SOURCE}
 EOF
 """
         sol_install[host.name] = {}  # Unknown until this host's probe answers.
@@ -543,6 +549,7 @@ EOF
             rows.extend(_row(*row) for row in worker_source_rows(host.name, lines))
             rows.append(_row(*listener_generation.doctor_row(
                 host.name, listener_generation.select(lines))))
+            rows.extend(_row(*row) for row in stray_actors.host_rows(host.name, lines))
             remote_proto = env_fields.get("nccl_proto", "")
             if _uses_nccl_ll(remote_proto):
                 rows.append(_row(_FAIL, f"{host.name} NCCL_PROTO",
@@ -744,5 +751,9 @@ def _spark_health_rows(config: ClusterConfig | None) -> list[dict]:
         rows.append(_row(_WARN, "orphaned actor procs",
                          "unobserved: the orphan scan did not complete, so any pool held by an "
                          "actor with no live owner is unknown. Run `dgxm reap` to sweep any that exist"))
+    try:  # a failed bring-up's late spawn under a live loop, which no sweep classes as an orphan
+        rows.extend(_row(*row) for row in stray_actors.local_rows())
+    except Exception:
+        pass  # the orphan row above already says when the scan cannot run
 
     return rows

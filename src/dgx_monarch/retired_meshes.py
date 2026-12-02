@@ -98,6 +98,14 @@ def quiet(text: object) -> bool:
     return notice(text) is not None
 
 
+def live_name(workers: Any) -> str | None:
+    """The recorded, unretired name of this Worker mesh, or None."""
+    if workers is None:
+        return None
+    with _LOCK:
+        return _LIVE.get(id(workers))
+
+
 def held_names(registries: Any, lock: Any) -> frozenset[str]:
     """Recorded, unretired names of the Worker meshes behind these handle registries."""
     with lock:

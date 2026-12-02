@@ -6,6 +6,7 @@ import sys
 from dataclasses import replace
 from typing import Any
 
+from .actor_lifetime import start_args
 from .cli.worker_process_env import (
     HOST_ALLOCATOR_PURGE_DEFAULT,
     HOST_ALLOCATOR_PURGE_ENV,
@@ -48,6 +49,12 @@ def actor_environment(config: Any, host: str) -> dict[str, str | None]:
     environment.update(dict.fromkeys(SIGNAL_OTLP_ENV))
     environment[NATIVE_ENV] = "1" if config.rdma_latent_return else "0"
     environment["DGXM_DRIVER"] = os.environ.get("DGXM_DRIVER")
+    environment["DGXM_DRIVER_BOOT"] = os.environ.get("DGXM_DRIVER_BOOT")
+    from .actor_lifetime import FIRST_LEASE_ENV
+    from .client_lease import first_lease_s
+
+    # A process whose client never speaks to it (a failed bring-up's late spawn) exits itself.
+    environment[FIRST_LEASE_ENV] = f"{first_lease_s(config.monarch.startup_timeout_s):g}"
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
     environment["PYTHONPYCACHEPREFIX"] = SOURCE_ONLY_PYCACHE_PREFIX
     # torch 2.15 maps "nccl" to its nccl2 backend, whose allocator hook takes a
@@ -70,8 +77,7 @@ def actor_bootstrap_command(config: Any, use_cluster: bool):
             # Worker startup already filters its environment. Inherit its managed
             # source and private runtime directories, never the controller's.
             return BootstrapCommand("/bin/sh", None, ["-c", _REMOTE_EXEC,
-                "dgxm-bootstrap", config.python_bin, "-P", "-s", "-B", "-m",
-                "monarch._src.actor.bootstrap_main"], environment, inherit_env=True)
+                "dgxm-bootstrap", config.python_bin, *start_args()], environment, inherit_env=True)
         from .mesh_runtime import src_pythonpath
 
         local: dict[str, str | None] = {name: os.environ[name] for name in os.environ
@@ -87,9 +93,9 @@ def actor_bootstrap_command(config: Any, use_cluster: bool):
         runtime_site = str(distribution("torchmonarch").locate_file(""))
         local["PYTHONPATH"] = os.pathsep.join(dict.fromkeys((src_pythonpath(), runtime_site)))
         local["DGXM_PYTHONPATH"] = src_pythonpath()
-        return BootstrapCommand(sys.executable, None,
-            ["-P", "-s", "-B", "-m", "monarch._src.actor.bootstrap_main"], local,
-            inherit_env=False)
+        # The start arguments arm the first-lease deadline before Monarch's own
+        # bootstrap (actor_lifetime.EARLY_ENTRY) and keep "-m" and its module adjacent.
+        return BootstrapCommand(sys.executable, None, start_args(), local, inherit_env=False)
     return command
 
 
@@ -175,7 +181,14 @@ def prepare_driver(config: Any) -> Admission | None:
     from .mesh import install_fault_hook
     from .monarch_capabilities import assert_supported_runtime, note_loaded_version
     from .monarch_diagnostics import configure_policy, requested_refusal, start_refusal
-    from .monarch_policy import activate_native_policy, admit_native_targets, admitted, apply_policy
+    from .monarch_policy import (
+        activate_native_policy,
+        admit_native_targets,
+        admitted,
+        apply_policy,
+        environment_before,
+        forget_first_policy,
+    )
     from .monarch_policy_io import driver_host
 
     host, native = driver_host(config), config.rdma_latent_return
@@ -190,6 +203,7 @@ def prepare_driver(config: Any) -> Admission | None:
         note_loaded_version()
         raise
     previous = admitted()
+    before = environment_before(config.monarch, host) if previous is None else {}
     try:
         apply_policy(config.monarch, host, role="driver", native_enabled=native)
         _refuse_export(requested_refusal(configure_policy(diagnostics), diagnostics))
@@ -204,6 +218,8 @@ def prepare_driver(config: Any) -> Admission | None:
         # follow before the admission reads the version: keep what was loaded.
         note_loaded_version()
         restore_driver(previous)
+        if previous is None:  # a first admission Monarch's native runtime never read is undone
+            forget_first_policy(before)
         raise
     return previous
 

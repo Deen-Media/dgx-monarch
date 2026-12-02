@@ -462,6 +462,7 @@ def _lost_beside_live(handle, mesh_helpers, mesh_stop) -> None:
 
     def stop_procs(procs, reason, timeout_s, *args, **kwargs):
         timed["bound_s"], started = timeout_s, time.monotonic()
+        timed["started_at"] = started  # CLOCK_MONOTONIC: the test compares it with its kill
         try:
             return real(procs, reason, timeout_s, *args, **kwargs)
         except BaseException as exc:

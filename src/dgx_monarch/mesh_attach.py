@@ -431,7 +431,8 @@ def restart_after_failed_attach(config: ClusterConfig, exc: BaseException, logge
 
     Returns the lifecycle's own answer (True done, False failed, None unknown),
     or False when it raised, so a message never claims a restart that did not
-    happen."""
+    happen. It asks no proof that a loop is dead: TROUBLESHOOTING entry 2's
+    loops look alive while every attach times out, and only this restart ends that."""
     logger.warning(
         "attach failed (%s); restarting the Worker service so "
         "the next ComfyUI session starts clean", failure_summary(exc))

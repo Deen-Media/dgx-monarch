@@ -143,6 +143,27 @@ def test_secure_runtime_rejects_public_xdg_and_falls_back_under_home(short_tmp_p
     assert environment["TMPDIR"] == str(runtime)
 
 
+def test_a_link_put_in_place_of_a_parent_it_made_is_refused(monkeypatch, short_tmp_path: Path):
+    """Each missing parent is made, then opened without following a link: a swap is caught."""
+    home = short_tmp_path / "home"
+    home.mkdir()
+    outside = short_tmp_path / "outside"
+    outside.mkdir()
+    real_mkdir = os.mkdir
+
+    def swapped(path, *args, **kwargs):
+        real_mkdir(path, *args, **kwargs)
+        if Path(path).name == "state":
+            os.rmdir(path)
+            os.symlink(outside, path)
+
+    monkeypatch.setattr(worker_process_env.os, "mkdir", swapped)
+    with pytest.raises(OSError):
+        worker_process_env._private_directory(
+            home / ".local" / "state" / "dgx-monarch" / "runtime", create_parents=True)
+    assert not any(outside.iterdir())
+
+
 def test_secure_runtime_refuses_symlink_at_final_path(short_tmp_path: Path):
     tmp_path = short_tmp_path
     tmp_path.chmod(0o700)
