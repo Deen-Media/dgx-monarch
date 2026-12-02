@@ -240,21 +240,22 @@ def resolve_topology(model: ModelSpec, latent_samples, cfg_value: float | None,
     # ratio comfy's latent format declares for this checkpoint (the legacy 8x/RGB
     # guess when comfy names none); latent_scale's one definition, as the sweep's.
     shape = latent_scale.rendered_latent_shape(path, latent_samples, *size_tags)
-    scale = scale_override
-    if scale is None:
-        scale = latent_scale.spatial_downscale_for(path, latent_samples)
+    scale = scale_override if scale_override is not None else latent_scale.spatial_downscale_for(
+        path, latent_samples)
     megapixels = latent_scale.latent_megapixels(shape, scale)
 
-    # fits_resident stays at its True default: auto never selects FSDP. The
-    # driver prices its own host through the loader preflight, and nothing on
-    # it prices a remote worker's pool; capacity runs use the *+fsdp presets.
-    # The tags and the variant ride only when set, so an untagged call keeps its shape.
+    # fits_resident stays True: auto never selects FSDP (capacity runs use the *+fsdp presets).
+    # The tags and the variant ride only when set, so an untagged call keeps its shape;
     # cfg_refused: a cfg row cannot pad this pair here, so the Worker would refuse it there.
     tags: dict[str, Any] = {name: True for name, on in (
         ("keeps_uncond", keeps_uncond), ("pair_differs", pair_differs), ("views", views),
         ("sequence_refused", sequence_refused), ("cfg_refused", pair_differs and (
             pixel_space_pad_refused(cfg_cond_padding_for(family), shape)))) if on}
-    tags.update(file_tags(path, family, quant, pair_differs))  # the variant and pair kind
+    found = file_tags(path, family, quant, pair_differs)
+    if variant := found.get("variant"):
+        tags["variant"] = variant
+    if kind := found.get("pair_kind"):
+        tags["pair_kind"] = kind
     decision = choose_auto_topology(
         family, quant, megapixels, world, cfg_value=cfg_value, batch_size=shape[0], **tags)
     # Observed by telemetry only.
