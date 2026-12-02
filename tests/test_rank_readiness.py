@@ -471,6 +471,50 @@ def test_a_warm_worker_switching_to_sage_auto_refuses_or_substitutes_by_the_resi
     assert loads == ["load", "reuse"]
 
 
+class _ConfigureOnly:
+    """A stand-in dispatch whose configure records nothing anywhere, as the Wan ring ordering test's does."""
+
+    def __init__(self, effective=None):
+        if effective is not None:
+            self.effective_kernel = effective
+
+    def configure(self, *_a, **_k):
+        pass
+
+    def prepare_native_attention(self):  # the ring path's own preparation, nothing to prepare here
+        pass
+
+
+def test_a_sage_refusal_an_earlier_configure_made_never_refuses_a_later_render(monkeypatch):
+    """The CI failure's shape, past the load: no check reads what an earlier configure recorded.
+
+    With the package absent, a real dispatch configured SAGE_FP8 first; on 8a75d85 that left a
+    process-wide entry. Then two stand-in renders run through the sample path past the load:
+    one whose effective kernel is TORCH_FLASH (a substitution) while the package is still absent,
+    and one asking for SAGE_FP8 with the package present. Both must render. The second is the one
+    the stale entry refused.
+    """
+    from dgx_monarch.actor import attention_dispatch
+    from dgx_monarch.adapters import attention_capability
+
+    protocol = _run_env(monkeypatch)
+    monkeypatch.setattr(protocol.store_fsdp, "ensure", _ensure_ok)
+    monkeypatch.setattr(partial_load_guard, "all_ranks_true", lambda flag: flag)
+    monkeypatch.setattr(attention_capability, "_sage_importable", lambda: False)
+    monkeypatch.setattr("dgx_monarch.adapters.make_usp_attention", lambda kernel, _sync: ("built", kernel))
+    attention_dispatch._AttentionDispatch().configure(
+        "SAGE_FP8", True, topology={"ulysses": 1, "ring": 2, "cfg": 1, "dp": 1}, world=2, setup_generation=1)
+
+    substituted = _worker(ring=2)
+    substituted._setup_generation, substituted._attn = 3, _ConfigureOnly(effective="TORCH_FLASH")
+    _run(protocol, substituted, dict(_request(), sage_kernel="SAGE_FP8"))
+
+    monkeypatch.setattr(attention_capability, "_sage_importable", lambda: True)  # this Python has the package
+    plain = _worker(ring=2)
+    plain._setup_generation, plain._attn = 3, _ConfigureOnly()
+    _run(protocol, plain, dict(_request(), sage_kernel="SAGE_FP8"))
+
+
 def test_a_warm_worker_without_sage_switching_to_a_family_sage_cannot_carry_renders(monkeypatch):
     """The binding a refused head-128 family left behind never refuses the next family's load:
     the check reads the head dimension of the model this render loaded."""
