@@ -15,7 +15,11 @@ does, with ``enable_gqa`` and the K/V heads stock passes, so whether a GQA
 flash kernel equals an expanded one is a hardware question this file does not
 answer. It does show that every attention call receives stock's q, k and v, in
 stock's order, with no pad row, and the output equals stock's with a largest
-absolute difference of 0.0. Boogu takes no guidance input, and
+absolute difference of 0.0. That bit equality holds only where this CPU's GEMM
+gives a row the same bits at a shard's row count as at stock's; a precondition
+checks it per case, and where it fails (an x86 BLAS, or oneDNN off) the case
+still holds the structure and every value within float rounding. Boogu takes
+no guidance input, and
 ComfyUI publishes no text mask when every token is real; a partial mask fails
 the ``num_tokens`` guard before any shard, so neither is a case here.
 
@@ -34,7 +38,12 @@ import torch
 
 import test_flux_pad_exclusion as flux_harness
 from dgx_monarch.adapters import boogu_ulysses, chroma_text
-from dgx_monarch.adapters.base import InjectionContext, UnsupportedModelError, make_usp_attention
+from dgx_monarch.adapters.base import (
+    USP_ATTENTION_OVERRIDE_ATTR,
+    InjectionContext,
+    UnsupportedModelError,
+    make_usp_attention,
+)
 from dgx_monarch.adapters.boogu import BooguAdapter
 from pad_rows_comfy_helpers import assert_ring_pad_refusal, grant_ring_pad_waiver
 from test_boogu_ulysses_order import SHAPES
@@ -157,6 +166,8 @@ def _recorder(sdpa, calls):
         calls[_rank()].append(("comfy", q, k, v))
         return sdpa(q, k, v, heads, mask, skip_reshape=kwargs.get("skip_reshape", False),
                     enable_gqa=kwargs.get("enable_gqa", False))
+    # The rank calls ride the pack's own hook, so the sharded forward keeps it.
+    setattr(override, USP_ATTENTION_OVERRIDE_ATTR, True)
     return override
 
 
@@ -220,6 +231,41 @@ def _run(monkeypatch, comfy, text_rows, grid, refs, batch, *, pure_ulysses=True,
     return expected, outputs, stock_calls[0], calls, stock
 
 
+def _gemm_bits_follow_row_count(model, batch, lengths) -> bool:
+    """Whether this CPU's GEMM gives a row other bits at a shard's row count.
+
+    Checks every token-row Linear of the sharded stages at each stream length of
+    the case, on the padded two-rank split the forward makes; the adaLN
+    modulation Linears (``norm*.linear``) read the time embedding, never a
+    shard, so they are left out. Where it does (an x86 BLAS, or oneDNN off), the
+    blocks' Linears depart from stock by float rounding whatever the pack does,
+    so only the structure and the values within that rounding hold, and bit
+    equality is asked only where the split keeps bits.
+    """
+    generator = torch.Generator().manual_seed(sum(lengths))
+    with torch.no_grad():
+        for stage in (model.noise_refiner, model.ref_image_refiner,
+                      model.double_stream_layers, model.single_stream_layers):
+            for name, module in stage.named_modules():
+                if not isinstance(module, torch.nn.Linear) or "norm" in name:
+                    continue
+                for rows in lengths:
+                    local = -(-rows // WORLD)
+                    padded = torch.randn(batch, local * WORLD, module.in_features,
+                                         generator=generator)
+                    full = module(padded[:, :rows].contiguous())
+                    parts = torch.cat([module(part.contiguous())
+                                       for part in padded.chunk(WORLD, dim=1)], dim=1)[:, :rows]
+                    if not torch.equal(full, parts):
+                        return True
+    return False
+
+
+def _same(value, reference, exact: bool) -> bool:
+    return torch.equal(value, reference) if exact else torch.allclose(
+        value, reference, rtol=1e-4, atol=1e-5)
+
+
 @pytest.mark.usefixtures("one_thread")
 @pytest.mark.parametrize("batch", [1, 2])
 @pytest.mark.parametrize("text_rows,grid,refs", SHAPES)
@@ -228,6 +274,9 @@ def test_two_rank_pure_ulysses_is_stock_bit_for_bit(
 ):
     expected, outputs, stock_calls, calls, stock = _run(
         monkeypatch, comfy, text_rows, grid, refs, batch)
+    image, ref = grid[0] * grid[1], sum(refs)
+    exact = not _gemm_bits_follow_row_count(
+        stock, batch, sorted({text_rows, image, ref or 1, ref + image, text_rows + ref + image}))
     # One caption-refiner call per layer stays on comfy's own path; every
     # sharded stage reaches the full-axis kernel or xfuser's own call.
     refiner = len(stock.context_refiner)
@@ -241,10 +290,11 @@ def test_two_rank_pure_ulysses_is_stock_bit_for_bit(
                 zip(calls[rank], stock_calls, strict=True)):
             for name, value, reference in zip("qkv", got, want, strict=True):
                 assert value.shape == reference.shape, (rank, index, name)
-                assert torch.equal(value, reference), (rank, index, name)
+                assert _same(value, reference, exact), (rank, index, name)
         assert outputs[rank].shape == expected.shape
-        assert (outputs[rank] - expected).abs().max().item() == 0.0, rank
-        assert torch.equal(outputs[rank], expected), rank
+        assert _same(outputs[rank], expected, exact), rank
+        if exact:
+            assert (outputs[rank] - expected).abs().max().item() == 0.0, rank
 
 
 def _spy_instruct_linears(model, sink):

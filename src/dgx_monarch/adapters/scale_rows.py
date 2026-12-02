@@ -42,6 +42,9 @@ from ..refusal import RefusalClass, refusal
 from . import base
 from .base import UnsupportedModelError
 
+# What a role function answers for a path no row of its table names; never a stream name.
+UNLISTED = "\0unlisted"
+
 
 @dataclass(frozen=True)
 class Stream:
@@ -195,6 +198,9 @@ def spans(path: str, value: torch.Tensor) -> Sequence[torch.Tensor]:
     name = scope.role(path)
     if name is None:
         return (value,)
+    if name == UNLISTED:
+        _refuse(path, "this family's role table does not know that path, so whether it "
+                      "reads a sharded stream is unknown")
     found = scope.streams.get(name)
     if found is None:
         _refuse(path, f"no stream named {name!r} in this block loop")
@@ -218,8 +224,11 @@ def by_pattern(rules: Sequence[tuple[str, str | None]]) -> Callable[[str], str |
     """A role function from ``(regular expression, stream)`` rules over module
     paths, the first full match winning.
 
-    A rule's stream None leaves those Linears unscoped (a replicated input or a
-    per-batch vector); a path no rule matches is unscoped too.
+    A rule's stream None leaves those Linears unscoped, by name: each reads a
+    replicated input or a per-batch vector. A path no rule matches answers
+    ``UNLISTED``, which ``spans`` refuses for a wrapped Linear in an active
+    scope: a table names every Linear its block loop runs, so a module ComfyUI
+    renames or adds cannot take its pad rows into the scale unseen.
     """
     compiled = [(re.compile(pattern), name) for pattern, name in rules]
 
@@ -227,6 +236,6 @@ def by_pattern(rules: Sequence[tuple[str, str | None]]) -> Callable[[str], str |
         for pattern, name in compiled:
             if pattern.fullmatch(path):
                 return name
-        return None
+        return UNLISTED
 
     return role

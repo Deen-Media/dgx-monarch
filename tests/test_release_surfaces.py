@@ -585,8 +585,10 @@ def test_torchmonarch_canary_gate_reports_all_failed_or_missing_stages():
 
 def test_header_accepts_alignment_padded_layouts(tmp_path):
     """Producers may pad between and after tensors; overlap stays a hard error.
-    Strict contiguity would refuse legal files outright, because a structural
-    header error never falls back to the stock loader."""
+    The reference safetensors reader refuses such a gap and trailing bytes, but
+    ComfyUI's own loader (the one a DynamicVRAM process takes) accepts both, so
+    strict contiguity would refuse files stock ComfyUI loads, because a
+    structural header error never falls back to the stock loader."""
     import json
     import struct
 

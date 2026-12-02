@@ -28,7 +28,7 @@
     "adapters/ernie.py": 3,
     "adapters/flux_family.py": 3,
     "adapters/fsdp.py": 1,
-    "adapters/fsdp_quant.py": 2,
+    "adapters/fsdp_quant.py": 4,
     "adapters/hunyuan.py": 4,
     "adapters/kandinsky5.py": 2,
     "adapters/krea2.py": 2,
@@ -714,6 +714,12 @@
     },
     {
       "site": "adapters/fsdp_quant.py::wrap_quantized_parameters::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/fsdp_shard_build.py::refuse_tied_parameters::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false

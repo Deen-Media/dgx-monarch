@@ -314,6 +314,36 @@ def test_the_outer_surface_refuses_what_the_kernel_cannot_express(kwargs, fragme
     assert fragment in str(excinfo.value)
 
 
+def _effective_or_not(mask):
+    """The shared kernel with sol-attn's own surface check in front of a stand-in kernel."""
+    from dgx_monarch.adapters.base import _make_usp_attention_callable
+
+    ran = []
+
+    def kernel(_group, q, k, v):
+        ran.append(q.shape)
+        return torch.zeros_like(q)
+
+    dispatch = _make_usp_attention_callable(kernel, surface_validator=guards.CallPreflight(2).surface)
+    q = torch.randn(1, 4, 8)
+    dispatch(q, q, q, 2, mask=mask)
+    return ran
+
+
+@pytest.mark.parametrize("mask", [torch.ones(1, 1, 4, 4, dtype=torch.bool), torch.zeros(1, 1, 4, 4)],
+                         ids=["all-true", "all-zero"])
+def test_a_mask_that_hides_nothing_is_dropped_before_the_surface_check(mask):
+    """A mask that changes no logit is dropped exactly, as for every other kernel, so the
+    surface check never calls it effective; an effective one still refuses there."""
+    assert _effective_or_not(mask)
+    hiding = torch.ones(1, 1, 4, 4, dtype=torch.bool)
+    hiding[..., -1] = False
+    with pytest.raises(UnsupportedModelError, match="carries an effective one"):
+        _effective_or_not(hiding)
+    with pytest.raises(UnsupportedModelError, match="carries an effective one"):
+        _effective_or_not(torch.full((1, 1, 4, 4), -1.0))
+
+
 @pytest.mark.parametrize("tensors,fragment", [
     ((torch.zeros(4), torch.zeros(4), torch.zeros(4)), "4D"),
     ((_bthd(), _bthd(rows=9), _bthd()), "self-attention only"),

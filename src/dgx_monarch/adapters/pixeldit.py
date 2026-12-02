@@ -41,6 +41,7 @@ log = get_logger(__name__)
 # modulation reads the per-batch time conditioning.
 _SCALE_ROLES = scale_rows.by_pattern([
     (r"layers\.\d+\.(attention|feed_forward)\.\w+", "packed"),
+    (r"layers\.\d+\.adaln_modulation", None),
 ])
 
 

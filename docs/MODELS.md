@@ -65,7 +65,11 @@ to 2.36 MP and Qwen-Image one from 1.2 to 1.77 MP. Boogu has a cfg2 row below
 1.2 MP. Chroma's and Boogu's cfg2 rows take only a prompt and a negative that
 encode to different text rows; an equal pair takes Ulysses, except on Chroma
 FP8 from 1.2 to 1.64 MP and on an MXFP8, NVFP4 or cast file, which keep every
-pair on cfg2. Anima's cfg2 row
+pair on cfg2. Radiance skips them for a pair of different text rows that
+dgx-monarch can read, which cfg2 cannot pad on its pixel-space latent; a pair
+it cannot read (two entries, a ControlNet, a timestep range or an area) keeps
+cfg2 where the rows above keep an equal pair, and the Worker refuses it if its
+rows differ. Anima's cfg2 row
 was withdrawn on 2026-11-10, so `auto` keeps Ulysses for Anima at every size.
 Each family's Ulysses rows cover the rest. Auto takes a
 cfg2 row at any CFG other than 1, and at CFG 1 under a CFG++ sampler chosen
@@ -96,7 +100,7 @@ that match the tested configurations in its model details. See
 | Krea2 (RAW+Turbo) | ✓ | ★ | ★ | 🔒 | ✓ | **HW** | Auto cfg2 covers FP8 and BF16 from 1.2 to 2.36 MP; padded ring needs a waiver; reference-image graphs use single. [Details](#model-krea2-raw-turbo) · [Workflow](../example_workflows/dgx-monarch-krea2-t2i.json) |
 | Kroma | ✓ | 🔒 | ★ | 🔒 | ✓ | **HW** | BF16 and local INT8, pure Ulysses; BF16 2x refinement. Manual `uly2+fsdp`, batch 1; `dp2+fsdp` batch 2 **CHECK**. LoRA untested. cfg2 is measured, not the same math: on the shipped zeroed negative it read one-step NRMS 0.009 to 0.011 against one GPU at 1152 and 1536 and full renders diverged (2026-10-16), so `auto` keeps Ulysses. Padded ring needs a waiver. [Details](#model-kroma) · [Workflow](../example_workflows/dgx-monarch-kroma-t2i.json) |
 | Chroma | ✓ | ★ | ★ | ✓ | ✓ | **HW** | NVFP4 is waiver-only; Ulysses rejects effective masks. Auto cfg2 covers a prompt and a negative of different text rows, as on the shipped graph; an equal pair is measured, not the same math (BF16 NRMS 0.034 on cfg2), so `auto` keeps Ulysses for it, except on FP8 from 1.2 to 1.64 MP, where Ulysses runs SAGE, further from the one-GPU reference, and on an MXFP8, NVFP4 or cast file, where the pair stays on cfg2. [Details](#model-chroma) · [Workflow](../example_workflows/dgx-monarch-chroma-t2i.json) |
-| Radiance | ✓ | ★ | ★ | ✓ | ✓ | **HW** | cfg2 requires equal-length prompts, while `auto` takes Chroma's cfg2 rows only for a pair of different text rows, so the shipped zeroed negative takes Ulysses and a pair of different rows under `auto` refuses on cfg2; pick uly2 for it. [Details](#model-radiance) · [Workflow](../example_workflows/dgx-monarch-radiance-t2i.json) |
+| Radiance | ✓ | ★ | ★ | ✓ | ✓ | **HW** | cfg2 requires equal-length prompts, so `auto` skips Chroma's cfg2 rows for a Radiance pair of different text rows it can read: such a pair takes Ulysses, as the shipped zeroed negative does. A pair it cannot read (a ControlNet, a timestep range, an area) keeps cfg2 on a file cast to FP8 at load, or an MXFP8 or NVFP4 one, below 1.64 MP, and on any FP8-kind file from 1.2 to 1.64 MP, and refuses there if its rows differ; pick uly2. [Details](#model-radiance) · [Workflow](../example_workflows/dgx-monarch-radiance-t2i.json) |
 | Ideogram4 | ✓ | ✓ | ★ | 🔒 | ✓ | **HW** | Explicit cfg2 splits the two checkpoints; sharded attention uses Torch Flash. The fp8_scaled pair is measured, not the same math as the BF16 pair: one-step NRMS 0.161 against it on one GPU, past the 0.10 floor, from the file's quantization, not the parallel method. [Details](#model-ideogram4) · [Workflow](../example_workflows/dgx-monarch-ideogram4-t2i.json) |
 | Flux 1 Dev | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | Padded ring is guarded; distilled checkpoints use CFG 1. Use converted LoRAs. [Details](#model-flux-1-dev) · [Workflow](../example_workflows/dgx-monarch-flux1-t2i.json) |
 | Flux 1 Schnell | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | CFG 1; Schnell-specific padded inputs remain unmeasured. [Details](#model-flux-1-schnell) · [Workflow](../example_workflows/dgx-monarch-flux1-t2i.json) |
@@ -362,7 +366,7 @@ Detail status (`Radiance`): **HW**.
 
 **Tested configurations.** FP32 at 1024x1024 on Ulysses, ring2 and cfg2, including a 30-step render; Ulysses with odd-length text; FSDP against ordinary residency with the BF16 core and two replicated FP32 parameters.
 
-**Known limitations.** Unequal cfg2 prompts refuse before dispatch, because the pad mask has no latent grid in pixel space. Chroma's fixes and controls cover Radiance only on the paths tested on Radiance. Radiance shares Chroma's rows, so auto picks cfg2 for it below 1.64 MP only for a prompt and a negative of different text rows, which cfg2 refuses here; the shipped zeroed negative takes Ulysses. Radiance cfg2 was compared at 1024 only.
+**Known limitations.** An explicit cfg2 preset refuses prompts of unequal lengths on the Worker, before its first model call, because the pad mask has no latent grid in pixel space. Chroma's fixes and controls cover Radiance only on the paths tested on Radiance. Radiance shares Chroma's rows, but `auto` reads the pixel-space latent and skips the cfg2 rows for a prompt and a negative of different text rows, so such a pair takes Ulysses (uly2 on two GPUs), as the shipped zeroed negative does. That holds for a pair dgx-monarch can read: a pair it cannot read (two entries, a ControlNet, a timestep range or an area) keeps cfg2 on a Radiance file cast to FP8 at load, or an MXFP8 or NVFP4 one, below 1.64 MP (the shipped 1024 graph included), and on any FP8-kind file from 1.2 to 1.64 MP, and the Worker refuses it there if its rows differ; pick uly2 for such a graph. Radiance cfg2 was compared at 1024 only.
 
 **Test results.** [Comparisons and limits](VALIDATION.md#evidence-radiance).
 
@@ -2861,7 +2865,11 @@ ComfyUI makes, and it does not lift a family's accuracy refusal
 the driver sends, an absent key reading on, because it decides whether a rank
 issues a collective, and since 1.5.0
 only the real rows of a sharded stream enter the scale, never the rows padded
-on to divide it; `log_act_scale` only logs. What is proven, and where: on CPU,
+on to divide it. Each family names every Linear its sharded block loop runs,
+either with the stream it reads or as one that reads a replicated or per-batch
+input, under every layout ComfyUI's detection can build for the family (Flux's
+gated Ovis MLP included), so a Linear the name list does not know refuses,
+class P, naming its path, instead of taking its padded input into the scale; `log_act_scale` only logs. What is proven, and where: on CPU,
 with ComfyUI's own model classes, each family's test shows every rank's scale
 equals the amax a one-GPU forward takes for the same layer; on the pair, the
 logs show only that the ranks agree, which the reduction guarantees. The render

@@ -71,7 +71,9 @@ def grid_missing(metadata: Mapping[str, Any] | None) -> bool:
     non-empty list of numbers, or a config the parser cannot read (not JSON, or
     nested past its recursion limit), counts as missing.
     The length against ``pdd_steps`` is not checked here; the family's adapter
-    checks it when it retires the family refusal.
+    checks it when it retires the family refusal. Nor are the values: stock
+    builds the model from any list of numbers, an infinite one included, so
+    the gate is no stricter than stock.
     """
     raw = (metadata or {}).get("config")
     if not isinstance(raw, str):

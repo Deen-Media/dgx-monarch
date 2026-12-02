@@ -139,6 +139,29 @@ def test_a_bound_single_block_launches_at_the_joint_rows_and_passes_through_with
     assert LAUNCHES == [4]
 
 
+def test_options_passed_by_position_route_as_options_passed_by_name():
+    """The bound forward takes the call as the class forward does: options in their
+    positional slot reach the route, and nothing arrives twice."""
+    img, txt, vec = torch.randn(1, 3, 4), torch.randn(1, 2, 4), torch.randn(1, 1, 4)
+    block = _Double()
+    parity.bind_flux_norm_parity(block)
+    by_name = block(img.clone(), txt.clone(), vec, None,
+                    transformer_options=parity.with_norm_rows({}, img=6, txt=5))
+    named = list(LAUNCHES)
+    LAUNCHES.clear()
+    by_position = block(img.clone(), txt.clone(), vec, None, None,
+                        parity.with_norm_rows({}, img=6, txt=5))
+    assert LAUNCHES == named == [6, 5, 6, 5]
+    assert all(torch.equal(a, b) for a, b in zip(by_name, by_position, strict=True))
+    LAUNCHES.clear()
+    single = _Single()
+    parity.bind_flux_norm_parity(single)
+    x = torch.randn(2, 4, 3)
+    single(x, torch.randn(2, 1, 3), None, None, parity.with_norm_rows({}, joint=9))
+    single(x, torch.randn(2, 1, 3), None, None, {})
+    assert LAUNCHES == [9, 4]
+
+
 def test_a_call_the_plan_does_not_name_fails_loudly():
     block = _Double()
     parity.bind_flux_norm_parity(block)

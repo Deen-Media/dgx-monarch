@@ -527,7 +527,11 @@ than stacks on a repeat call.
      modules. Each render reads the cached walk and adds the pins a LoRA
      stages: ComfyUI's patcher stages a LoRA's `.config` key as an object
      patch at `diffusion_model.<module>.comfy_attention`, and `patch_model`
-     puts it in place before the render. A model with no pin costs that one
+     puts it in place before the render. At each pinned path the render reads
+     the module the forward will run: the staged patch, else the backup
+     ComfyUI restores before the forward, else the live module, so a LoRA's
+     module left live is recorded, and asked about, under its own kernel. A
+     path that no longer resolves keeps the cached pin. A model with no pin costs that one
      walk per load and a read of the patcher's few object patches per
      render; nothing runs per step.
    * **Record.** The render finish record carries `attention_pins` (pinned

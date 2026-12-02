@@ -18,6 +18,7 @@ conditionings concatenate. See DESIGN.md §5.4.
 from __future__ import annotations
 
 import inspect
+from typing import Any
 
 import torch
 
@@ -192,12 +193,36 @@ def assert_cfg_parallel_supported(
     ))
 
 
+def pixel_space_pad_refused(cfg_cond_padding: str, shape: Any) -> bool:
+    """Whether cfg-parallel refuses to pad an unequal prompt pair on this latent grid.
+
+    A family that pads with a joint attention mask ("pad+mask") maps the mask
+    onto the latent grid, and a pixel-space grid (three channels: Chroma
+    Radiance's) has none. ``shape`` is the grid after stock's empty-latent fix
+    on the model's latent format, the one the sampler reads: the Worker passes
+    ``latent_outputs.fixed_latent_grid``'s shape before it pads
+    (actor/sampling.equalize_cond_lengths), and auto
+    ``latent_scale.rendered_latent_shape`` before it picks a cfg row
+    (nodes/common.resolve_topology), the same arithmetic on the format comfy's
+    detection names for the header. Where the driver cannot name a format it
+    falls back to the latent as built, and the two can then differ; the
+    Worker's refusal still stands there.
+    """
+    return (cfg_cond_padding == "pad+mask" and shape is not None and len(shape) > 1
+            and int(shape[1]) == 3)
+
+
 def refuse_pixel_space_pad_mask(family: str) -> None:
     """Pixel-space Chroma cannot map the joint pad mask onto a latent grid.
 
     Stock mask upscaling factorizes the joint [text, image] bias onto a latent
     grid; a pixel-space token layout has none, so the forward dies inside
-    einops instead of rendering. Refuse before dispatch with the remedy.
+    einops instead of rendering. Refuse on the Worker, before its first model
+    call, with the remedy. ``auto`` sends no pair it can read as unequal to a
+    cfg row; a pair it cannot read (more than one entry, a ControlNet, a
+    timestep range or an area) keeps cfg2 on a Radiance file cast to FP8 at
+    load, or an MXFP8 or NVFP4 one, below 1.64 MP, and on any FP8-kind file
+    from 1.2 to 1.64 MP, and meets this refusal where its rows differ.
     """
     raise UnsupportedModelError(refusal(
         RefusalClass.PHYSICS,
@@ -334,7 +359,11 @@ def make_cfg_parallel_wrapper(adapter: Adapter):
         # executor.original is the bound comfy forward; binding the call to
         # its signature lets the slice rule see every argument by name no
         # matter how comfy passed it.
-        bound = inspect.signature(executor.original).bind_partial(*args, **kwargs)
+        signature = inspect.signature(executor.original)
+        bound = signature.bind_partial(*args, **kwargs)
+        # The variadic keyword parameter by its kind, whatever the forward calls it.
+        variadic = next((p.name for p in signature.parameters.values()
+                         if p.kind is inspect.Parameter.VAR_KEYWORD), None)
 
         batch = _leading_batch(bound.arguments.get("x"))
         if batch is None or batch < world or batch % world != 0:
@@ -369,14 +398,14 @@ def make_cfg_parallel_wrapper(adapter: Adapter):
             ))
 
         transformer_options = bound.arguments.get("transformer_options")
-        variadic_kwargs = bound.arguments.get("kwargs")
+        variadic_kwargs = bound.arguments.get(variadic) if variadic else None
         if transformer_options is None and isinstance(variadic_kwargs, dict):
             transformer_options = variadic_kwargs.get("transformer_options")
         if isinstance(transformer_options, dict):
             assert_cfg_attention_output_patches_safe(transformer_options, family)
 
         for name, value in list(bound.arguments.items()):
-            if name == "kwargs" and isinstance(value, dict):
+            if name == variadic and isinstance(value, dict):
                 bound.arguments[name] = {
                     key: _slice_forward_argument(key, item, batch, world, rank)
                     for key, item in value.items()

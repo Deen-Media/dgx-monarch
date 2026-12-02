@@ -20,6 +20,7 @@ import torch
 from .. import accuracy_waiver
 from ..log import get_logger
 from . import base, scale_rows
+from .attention_patches import assert_usp_scope
 from .base import (
     RING_PAD_GUARD,
     Adapter,
@@ -147,6 +148,7 @@ def video_frames(cell: list, frames: int):
 # and WanDancer's audio injector reads the replicated audio embedding.
 WAN_SCALE_ROLES = scale_rows.by_pattern([
     (r"blocks\.\d+\.(self_attn\.(q|k|v|o)|cross_attn\.(q|o)|ffn\.\d+)", "x"),
+    (r"blocks\.\d+\.cross_attn\.(k|v|k_img|v_img)|music_injector\.injector\.\d+\.\w+", None),
 ])
 
 
@@ -192,6 +194,7 @@ class WanAdapter(Adapter):
         frames: list[int | None] = [None]
         # A model whose class has no _forward of its own names no frame count.
         stock_forward: Any = getattr(type(diffusion_model), "_forward", None)  # class fn
+        family = self.family
 
         def frames_forward(self, x, *args, **kwargs):
             with video_frames(frames, x.shape[2]):
@@ -220,6 +223,9 @@ class WanAdapter(Adapter):
             # freqs, and per-token e0 shard; the head requires a gathered stream.
             # The blocks keep stock cross-attention, which must not run a
             # block's pinned kernel (adapters/stock_attention.py).
+            # Stock's block runs attn1_patch and attn2_patch on the rows a rank holds
+            # (attention_patches.py); stock MultiTalk installs the second.
+            assert_usp_scope(transformer_options, family, ("attn1_patch", "attn2_patch"))
             from comfy.ldm.wan.model import sinusoidal_embedding_1d
 
             transformer_options = stock_attention_options(transformer_options)

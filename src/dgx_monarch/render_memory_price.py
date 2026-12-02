@@ -59,7 +59,9 @@ def _meta_state_dict(path: str) -> dict[str, Any]:
     """Build a shapes-only meta state dict from the safetensors header."""
     import torch
 
-    with open(path, "rb") as f:
+    from .safetensors_header import open_regular_file
+
+    with os.fdopen(open_regular_file(path), "rb") as f:  # a FIFO raises, never blocks
         header_len = struct.unpack("<Q", f.read(8))[0]
         header = json.loads(f.read(header_len))
     out: dict[str, Any] = {}

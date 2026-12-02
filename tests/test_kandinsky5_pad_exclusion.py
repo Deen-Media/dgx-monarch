@@ -24,6 +24,7 @@ from dgx_monarch.adapters.kandinsky5 import Kandinsky5Adapter
 from pad_rows_comfy_helpers import (
     WORLD,
     ScaleRecorder,
+    assert_every_block_linear_named,
     assert_ring_pad_refusal,
     assert_scales_match,
     fabric_max,
@@ -34,6 +35,7 @@ from pad_rows_comfy_helpers import (
     plain,
     real_comfy,
     replicas,
+    role_table_of,
     run_ranks,
     same,
 )
@@ -109,6 +111,46 @@ def _sharded(monkeypatch, model, inputs, kernel, *, pure_ulysses=True, ring_worl
     return outputs, harness
 
 
+@pytest.mark.parametrize("nest", [True, False])
+def test_a_forward_reentered_from_a_block_keeps_the_outer_pads(monkeypatch, comfy_kandinsky5,
+                                                                nest):
+    """A visual block that runs the model once more, as a patch or wrapper might,
+    re-enters the forward, which names its own pad rows; on return the outer forward
+    finds its own rows again, so no pad (NaN here) reaches its output and the result
+    is stock's."""
+    model = _toy(comfy_kandinsky5)
+    latent = (1, 6, 6)  # 9 visual tokens: one pad row on two ranks
+    inputs = _inputs(latent, 1)
+    expected, _calls, kernel = _stock(monkeypatch, comfy_kandinsky5, model, inputs,
+                                      _tokens(latent))
+    nan_pads(monkeypatch)
+    harness = install(monkeypatch, kernel)
+    models = replicas(model)
+    dispatch = base.make_usp_attention("TORCH_FLASH")
+    for rank_model in models:
+        Kandinsky5Adapter().inject_usp(rank_model, InjectionContext(
+            topology_sp=WORLD, usp_attention=dispatch, pure_ulysses=True))
+
+    def call(rank_model):
+        entered: list[bool] = []
+
+        def reenter(_module, _args, _kwargs):
+            if nest and not entered:
+                entered.append(True)
+                rank_model._forward(*inputs, transformer_options={})
+
+        block = rank_model.visual_transformer_blocks[0]
+        handle = block.register_forward_pre_hook(reenter, with_kwargs=True)
+        try:
+            return rank_model._forward(*inputs, transformer_options={})
+        finally:
+            handle.remove()
+
+    outputs = run_ranks(harness, models, call)
+    assert not torch.isnan(outputs[0]).any()
+    assert same(outputs[0], expected)
+
+
 @pytest.mark.parametrize("batch", [1, 2])
 @pytest.mark.parametrize("latent", LATENTS)
 def test_pure_ulysses_attends_stock_keys_and_returns_stock_output(
@@ -141,6 +183,7 @@ def test_the_shared_nvfp4_scale_counts_only_real_rows(monkeypatch, comfy_kandins
     scale that cut the replicated cross-attention keys and values as if they
     were the visual stream would lose it."""
     model = _toy(comfy_kandinsky5)
+    assert_every_block_linear_named(model, role_table_of(Kandinsky5Adapter))
     inputs = _inputs(latent, 1)
     inputs[2][:, -1] *= 100.0
     recorder = ScaleRecorder(monkeypatch)

@@ -174,7 +174,7 @@ def refuse_moss_image_attention_bias(worker, request: dict, family: str | None) 
     from ..adapters.base import UnsupportedModelError
     from ..adapters.moss_image_seams import CONTEXT_ATTENTION_BIAS_REFUSAL, carries_context_attention_bias
 
-    if carries_context_attention_bias(request):
+    if carries_context_attention_bias(request, cfg_split=int(topo.get("cfg", 1)) > 1):
         raise UnsupportedModelError(CONTEXT_ATTENTION_BIAS_REFUSAL)
 
 

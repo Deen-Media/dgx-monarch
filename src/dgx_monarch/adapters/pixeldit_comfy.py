@@ -26,7 +26,9 @@ import torch
 
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
+from .attention_patches import assert_usp_scope
 from .base import (
+    USP_ATTENTION_OVERRIDE_ATTR,
     Adapter,
     InjectionContext,
     UnsupportedModelError,
@@ -188,6 +190,7 @@ def _stock_gather_options(
             stock_attention, *args, segments=segments, **kwargs
         )
 
+    setattr(override, USP_ATTENTION_OVERRIDE_ATTR, True)  # the pack's own, as usp_options marks
     options["optimized_attention_override"] = override
     return options
 
@@ -275,6 +278,7 @@ class PixelDiTAdapter(Adapter):
         """Bind the world-2 hardware-validated exact-gather SP forward."""
         def usp_forward(self, x, timesteps, context=None, attention_mask=None,
                         transformer_options={}, lq_latent=None, degrade_sigma=None, **kwargs):
+            assert_usp_scope(transformer_options, "pixeldit_comfy")
             # Check PiD's required source latent before importing runtime modules.
             is_pid = hasattr(self, "lq_proj")
             if is_pid and lq_latent is None:

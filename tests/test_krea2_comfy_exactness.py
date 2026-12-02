@@ -180,6 +180,8 @@ def _run(monkeypatch, comfy_krea2, model, args, kwargs, *, pure_ulysses):
     harness = _KernelHarness(WORLD, ops)
     _install_stubs(monkeypatch, harness)
     rank_attention = _Recorder(ops, per_rank=True)
+    # The rank calls ride the pack's own hook, so the sharded forward keeps it.
+    setattr(rank_attention, base.USP_ATTENTION_OVERRIDE_ATTR, True)
     kernel = base.make_usp_attention("TORCH_FLASH")
     rank_linears: list[list] = [[] for _ in range(WORLD)]
     rank_last: list[list] = [[] for _ in range(WORLD)]

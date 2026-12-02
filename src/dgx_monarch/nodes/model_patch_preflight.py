@@ -221,7 +221,7 @@ def preflight_moss_image_reference_images(model: Any, ref_summary: Any, topo: An
     raise UnsupportedModelError(REFERENCE_IMAGES_REFUSAL)
 
 
-def carries_context_attention_bias(request: Mapping[str, Any]) -> bool:
+def carries_context_attention_bias(request: Mapping[str, Any], *, cfg_split: bool = False) -> bool:
     """Whether a prompt of the render carries an effective MOSS-Image text attention bias.
 
     The one scan of both prompts lives beside the predicate in
@@ -229,7 +229,7 @@ def carries_context_attention_bias(request: Mapping[str, Any]) -> bool:
     """
     from ..adapters.moss_image_seams import carries_context_attention_bias as scan
 
-    return scan(request)
+    return scan(request, cfg_split=cfg_split)
 
 
 def preflight_moss_image_attention_bias(model: Any, request: Mapping[str, Any], topo: Any) -> None:
@@ -241,11 +241,13 @@ def preflight_moss_image_attention_bias(model: Any, request: Mapping[str, Any], 
     render here, where the forward would refuse in one cfg group while the
     other waits at the cfg gather. The header is read only for a render that
     carries an effective bias under sequence parallelism, and an unreadable
-    one passes: every Worker rank then reads both prompts the same way before
-    sampling and refuses alike (actor/sample_protocol.py).
+    one passes except under a cfg split, as on every Worker rank, which reads
+    both prompts the same way before sampling and refuses alike
+    (actor/sample_protocol.py).
     """
     sp = int(getattr(topo, "ulysses", 1)) * int(getattr(topo, "ring", 1))
-    if sp <= 1 or not isinstance(request, Mapping) or not carries_context_attention_bias(request):
+    if sp <= 1 or not isinstance(request, Mapping) or not carries_context_attention_bias(
+            request, cfg_split=int(getattr(topo, "cfg", 1)) > 1):
         return
     if _sniffed_family(model) != "moss_image":
         return

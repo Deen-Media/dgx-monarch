@@ -229,13 +229,15 @@ def _gemm_bits_follow_row_count(model, batch, rows) -> bool:
     """Whether this CPU's GEMM gives a row other bits at the shard's row count.
 
     Checks every Linear the blocks run on a shard, on the same padded split the
-    forward makes, so a skip names the untreated departure and nothing else.
+    forward makes, so a skip names the untreated departure and nothing else. The
+    adaLN modulation reads the per-batch time conditioning, never a shard, so it
+    is left out: its bits at another row count say nothing about this forward.
     """
     local = -(-rows // WORLD)
     generator = torch.Generator().manual_seed(rows)
     with torch.no_grad():
-        for module in model.layers.modules():
-            if not isinstance(module, torch.nn.Linear):
+        for name, module in model.layers.named_modules():
+            if not isinstance(module, torch.nn.Linear) or "adaln_modulation" in name:
                 continue
             padded = torch.randn(batch, local * WORLD, module.in_features, generator=generator)
             full = module(padded[:, :rows].contiguous())
