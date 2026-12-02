@@ -142,6 +142,7 @@ on:
       - "benchmark/sweep/compare.py"
       - "benchmark/sweep/convert.py"
       - "benchmark/sweep/run.py"
+      - "benchmark/sweep/records.py"
       # The media-load seam prunes inputs using this matrix's media map, and
       # the waiver history seam reads the driver's waiver run ids.
       - "benchmark/sweep/driver.py"

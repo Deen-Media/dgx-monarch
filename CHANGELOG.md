@@ -3412,6 +3412,95 @@ sections after them list every change.
 - Fix: the sweep's audio note says when the samples differ, and the
   bit-identical bar says it holds the frames only
   ([SWEEP](docs/SWEEP.md#5-reading-results)).
+- Fix: `benchmark/run_matrix.py` loads a case's `loras` through the LoRA
+  loader in order and lists them under `loras_applied`, where before it
+  rendered the base model and recorded the stack, and it passes every
+  DGXMonarchInit widget a case sets, such as `attention` or `compile_dit`,
+  checked against the widget. Before the first case renders it checks every
+  case: a key it does not know, a case name that is not one file name (the
+  latent sidecar used it as a path), or a bad value for the sampling route,
+  an Init widget, the LoRA stack, the SD3 shift or the Skip Layer Guidance
+  widgets stops the matrix. `vae` is kept for the reader and changes nothing
+  measured. A key the case's route does not read (cfg, scheduler and the
+  negative on the flux2 route, guidance on the ksampler route) stays in the
+  row and is named under `settings_not_applied`, since one `[defaults]`
+  block can serve both routes.
+- Fix: the sweep's matrix step raises the node pack's loggers to WARNING
+  only while it runs and then puts each level back, where it left them
+  raised for the rest of any process that called it, a test session
+  included. The test suite now fails, by name, any test that leaves the root
+  logger, a `dgx_monarch` logger or `logging.disable` changed, and restores
+  them ([CONTRIBUTING](CONTRIBUTING.md#test-and-citation-maintenance)).
+- Fix: the sweep touches only its own work on a shared driver. A drain after
+  a timeout deletes and interrupts the sweep's prompt by its id instead of
+  wiping the whole queue, and names other work still queued at its bound,
+  which ends the session with no restart asked for; the cache reset before a
+  leg and the transport probe at session open name such work the same way.
+  Such a session skips the close recycle, which would take the fleet from
+  that work, and writes `other_work` in its
+  summary, not `wedged`, and exits 3, not 1, even after a template was
+  rejected earlier in the session. The consent grant and dismissal read only
+  cards for a checkpoint the cell loads, by its whole name below the model
+  folder: the same file name in another folder does not match, and a card
+  naming only the file name of a checkpoint in a folder is not taken
+  ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
+- Fix: a sweep cell is scored only against the reference files its
+  reference's record names. Each rendered leg records the name, size and
+  SHA-256 of every file it saved; files another wave or a later run replaced
+  in ComfyUI's shared output folder, a reference leg that did not render, or
+  a record from before the digests read CHECK and name the reference to
+  re-render. A reference of the same session whose record cannot vouch for
+  its files is rendered again before the selected cell that reads it, so
+  that cell scores in the same session. A selected reference runs before the
+  selected cell that reads it ([SWEEP](docs/SWEEP.md#5-reading-results)).
+- Fix: an FSDP sweep cell keeps its verdict past its resident twin only when
+  the twin met a capacity wall. A twin that refuses class K again after the
+  cell's waiver reads CHECK, since nothing was compared; any other answer of
+  the twin is a finding. A
+  twin, warm, probe or waived leg that crashed, timed out or lost its poll
+  leaves the record unsettled, so a resume runs it again once; at the second
+  such attempt in a row, whichever leg failed, the record settles as a
+  finding naming the legs and the count, where a warm, probe or waived leg
+  used to settle at the first and a twin could re-run on every resume. A
+  record a wedged driver wrote still always re-runs, and so does the cell's
+  own timeout or crash. `--skip-crashed-references` lets a twin's
+  deterministic crash stand when the twin is the only unanswered leg
+  ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
+- Fix: sweep records reach the disk whole, through a hidden sibling and one
+  rename. A record that does not read no longer stops the resume or the
+  report: the resume keeps it as `<id>.json.unreadable<N>` and runs the cell
+  again, and the report lists it. The sweep's waits run on the monotonic
+  clock, and a memory sampler that will not stop is reported without an
+  error that ended the session.
+- Fix: both sweep report files and `cells_counts.md` redact this box's host
+  name, the driver's and the sibling's hosts in any case, the driver each
+  record names and any private IPv4 or IPv6 address (IPv6 in either case),
+  and neither report file is written if a private value survives in either.
+  The JSON summary carried the driver address unchecked
+  ([SWEEP](docs/SWEEP.md#5-reading-results)).
+- Fix: the sweep converter reads an edge through a Reroute or a bypassed
+  node from the node behind it, as Studio does, folds a PrimitiveNode's value
+  into the widget it feeds, and names a muted source, an ambiguous bypass or
+  a PrimitiveNode it cannot fold. A template that fails to convert or left its folder
+  leaves no graph behind, `matrix --convert` derives no cells after a
+  failure, and a run whose cells name a graph that is gone stops before it
+  touches the fleet. Media annotated `[output]` or `[temp]` is looked up in that
+  folder, palette frames and 16-bit gray frames are scored by what they
+  show, a 16-bit colour PNG, which Pillow reads at 8 bits, is not scored and
+  reads CHECK instead of matching a frame that differs from it, and the
+  media generator renames each file only once it is whole
+  ([SWEEP](docs/SWEEP.md#3-adding-a-template)).
+- Fix: the native-return timing summary refuses a report short of its own
+  plan, and the Chroma numerics probe copies only the layers `--layers`
+  keeps.
+- The three campaign pages count records whose resident comparison was
+  skipped in a column of their own, which no count showed before, with a
+  dated correction on each (3, 5 and 3 primary records); no record or
+  verdict changed. `tools/campaign_stats.py` reads cell records through the
+  sweep's own reader, so a record cut short is named and left out of an
+  export instead of stopping it. The Chroma pad matrix gains a divisible control under its
+  own settings, not yet measured, in place of a pointer to a control that
+  differed in cfg, sampler, scheduler and seed.
 - Fix: the protected-test digest now covers module-level xunit hooks,
   `__test__`, `pytest_generate_tests`, a skip or importorskip that runs at
   import under any name, through a helper of the module, in a class body or

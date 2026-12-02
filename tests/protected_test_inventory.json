@@ -303,12 +303,15 @@
       "test_the_committed_message_columns_read_as_text": "fc90fa03e92471a8"
     },
     "tests/test_campaign_stats.py": {
+      "test_a_record_cut_short_is_named_and_left_out_of_the_export": "0f6cd4db543a6c4d",
       "test_a_rerun_on_the_same_records_is_byte_identical": "99142167ed501d38",
+      "test_a_skipped_resident_comparison_has_a_count_of_its_own": "c4506e9a8d33027a",
       "test_check_passes_on_fresh_output_and_fails_on_drift": "59ac8cc1054c2d54",
-      "test_family_overview_keeps_failed_and_unscored_records": "14bc8f82a50ff500",
+      "test_family_overview_keeps_failed_and_unscored_records": "371b577846f88e91",
       "test_one_row_per_record_and_one_sorted_column_per_field": "4e264914666e4309",
       "test_private_names_are_replaced_everywhere_and_public_ones_kept": "edfd4c2e05ceb793",
       "test_the_committed_report_matches_the_committed_exports": "0a45b9a173552405",
+      "test_the_corrected_pages_say_when_and_what_moved": "2e0911058f5fc776",
       "test_the_nccl_stamp_note_shows_only_for_build_value_records_before_the_change": "c97cc8fbf5785325",
       "test_the_report_pairs_a_cell_with_its_one_gpu_reference": "416ee26785aa8eed"
     },
@@ -3194,6 +3197,16 @@
       "test_the_browser_names_the_classes_as_the_refusal_module_does": "fe11a810bb3c1733",
       "test_unwaivable_and_plain_failures_read_without_invented_structure": "ca827b81b7ebdcd7"
     },
+    "tests/test_sweep_leg_attempts.py": {
+      "test_a_cache_reset_behind_other_work_ends_the_session_as_other_work": "cc69d5f41cf0c520",
+      "test_a_leg_with_no_answer_reruns_once_then_settles_as_a_finding": "7ead41ea69b63671",
+      "test_a_probe_leg_that_crashes_counts_the_same_way": "3d7b4306ca7aa89a",
+      "test_a_waived_leg_with_no_answer_reruns_once_then_settles": "7b49242dc3511c89",
+      "test_an_attempt_on_another_build_starts_the_count_again": "d02edecdb2e94ade",
+      "test_skip_crashed_references_lets_a_twins_crash_stand": "9236f12bcde2a2b8",
+      "test_skip_crashed_references_retries_a_twin_crash_a_fresh_fleet_answers": "f5873796a83d9826",
+      "test_the_count_is_the_records_whichever_leg_fails": "25560b60d3554dff"
+    },
     "tests/test_sweep_matrix.py": {
       "test_a_box_that_gives_no_reading_is_recorded_not_waited_on": "7480ed4464841a53",
       "test_a_capacity_class_checkpoint_is_flagged_whatever_the_preset": "c9a0ce7c66cff411",
@@ -3320,11 +3333,17 @@
       "test_the_upstream_refusal_is_the_configured_comfy_checkouts": "dc5860908ec4b159",
       "test_wan_scail_refuses_cfg_parallel_and_ring_past_world_two": "10b8411a347fac46"
     },
+    "tests/test_sweep_resident_reference.py": {
+      "test_a_twin_that_crashed_or_timed_out_is_a_finding_that_runs_again": "ddda9252a5cf9199",
+      "test_a_twin_that_hits_a_capacity_wall_keeps_the_verdict": "7aca5590c2fc60f6",
+      "test_a_twin_that_refuses_another_class_is_a_finding_that_stays": "81a922b9eda261aa",
+      "test_a_twin_that_refuses_k_after_the_cells_waiver_reads_check": "782da6e0a269536e"
+    },
     "tests/test_sweep_run.py": {
       "test_a_box_that_answers_nothing_is_recorded_and_the_other_box_still_lands": "74f7e305c99c1fef",
       "test_a_cache_reset_that_leaves_the_queue_busy_ends_the_session": "12d80477950b42f4",
       "test_a_capacity_risk_keeps_non_capacity_outcomes_as_findings": "e80f39d17142733e",
-      "test_a_card_no_cell_grants_is_dismissed_so_the_next_grant_finds_one": "8157febfe21c125e",
+      "test_a_card_no_cell_grants_is_dismissed_so_the_next_grant_finds_one": "c3f91ebb0fcb80e7",
       "test_a_cell_scored_against_a_pinned_reference_names_the_reference": "1502aa1be4e8c95d",
       "test_a_cfg_cell_that_did_not_split_reads_check": "b3c5b2353a835e39",
       "test_a_cold_leg_that_passed_never_survives_a_waived_leg_that_crashed": "45fc5959057df03e",
@@ -3360,7 +3379,7 @@
       "test_a_waiver_use_row_must_name_the_rendered_leg": "5ee07a0a9ef4cdab",
       "test_a_waiver_use_without_a_valid_render_identity_keeps_the_bar": "be726a5fff8088f6",
       "test_a_wall_just_inside_the_band_still_reads_as_no_split": "8ba66acc819f1f7d",
-      "test_a_wedged_session_writes_its_reason_and_exits_non_zero": "e8455b2a208e75f5",
+      "test_a_wedged_session_writes_its_reason_and_exits_non_zero": "f7e079b9cac0ce38",
       "test_an_audio_compare_the_probe_could_not_make_is_reported": "7625f620689cdc25",
       "test_an_unreadable_session_open_recycle_is_written_and_the_session_goes_on": "2fdee559e8e2ba13",
       "test_an_unusable_submit_response_ends_the_session_before_polling": "19f5968ad0dfd92e",

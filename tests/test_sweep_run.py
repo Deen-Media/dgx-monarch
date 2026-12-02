@@ -498,6 +498,8 @@ def test_a_wedged_session_writes_its_reason_and_exits_non_zero(monkeypatch, tmp_
     # The outer shell restarts the driver and the worker loops on this.
     out = tmp_path / "out"
     (out / "graphs").mkdir(parents=True)
+    # The cell's converted graph, as every derived cell has one.
+    (out / "graphs" / "t.json").write_text(json.dumps({}))
     cell = {"id": "abc123", "template": "t", "session": "cluster", "sampled_out": False,
             "label": "render", "klass": "image", "levers": {}, "preset": "auto",
             "mode": "cluster", "attention": "TORCH_FLASH", "waiver": False,
@@ -1940,10 +1942,12 @@ def test_a_card_no_cell_grants_is_dismissed_so_the_next_grant_finds_one(monkeypa
 
     out = tmp_path / "out"
     (out / "graphs").mkdir(parents=True)
-    (out / "graphs" / "t.json").write_text(json.dumps({}))
+    (out / "graphs" / "t.json").write_text(json.dumps(
+        {"4": {"class_type": "UNETLoader", "inputs": {"unet_name": "pinned.safetensors"}}}))
     base = {"template": "t", "session": "cluster", "mode": "cluster",
             "attention": "TORCH_FLASH", "label": "refuse:K", "levers": {}, "loras": [],
-            "unets": {}, "auto_gate": "first_use", "gpus_per_host": 0, "batch": 1,
+            "unets": {"4": "pinned.safetensors"}, "auto_gate": "first_use",
+            "gpus_per_host": 0, "batch": 1,
             "batch_toggled": False, "batch_node": "", "capacity_risk": False,
             "probe": False, "audio": False, "timeout_s": 10,
             "reference": {"kind": "none", "bar": "reference"}}
@@ -1951,12 +1955,15 @@ def test_a_card_no_cell_grants_is_dismissed_so_the_next_grant_finds_one(monkeypa
     waived = {**base, "id": "waive2", "preset": "dp2", "waiver": True,
               "waiver_guards": ["sol_attn:checkpoint_pin"]}
     kind = GUARDS["sol_attn:checkpoint_pin"].consent_kind
-    pending: list[dict] = [{"kind": "capacity", "class": "C", "key": "c0", "id": "pc"}]
+    pending: list[dict] = [{"kind": "capacity", "class": "C", "key": "c0", "id": "pc",
+                            "artifact": "pinned.safetensors"}]
     posted: list[dict] = []
 
     def refused(card: str):
-        # Each cold leg raises its own card, under a memo key of its own.
-        pending.append({"kind": kind, "class": "K", "key": card, "id": f"p-{card}"})
+        # Each cold leg raises its own card, under a memo key of its own, for
+        # the checkpoint the cell loads.
+        pending.append({"kind": kind, "class": "K", "key": card, "id": f"p-{card}",
+                        "artifact": "pinned.safetensors"})
         return 2.0, {"status": {"status_str": "error", "messages": [
             ["execution_error", {"exception_message": "[dgxm:K] pinned kernel"}]]}}, "", "p"
 

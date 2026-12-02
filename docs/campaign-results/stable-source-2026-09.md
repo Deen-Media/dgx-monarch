@@ -30,32 +30,34 @@ Before 2026-10-06 the sweep runner stamped the NCCL version torch was built agai
 
 ## Families
 
-Every primary record is counted below, including refusals and failures. Crashes are also FINDINGs. Scored records have a numeric comparison; that count includes failed comparisons. Missing scores count named comparisons without a number. Different recipes and comparison methods are not pooled into a speed or accuracy average.
+Every primary record is counted below, including refusals and failures. Crashes are also FINDINGs. Scored records have a numeric comparison; that count includes failed comparisons. Missing scores count named comparisons without a number. Skipped comparisons count records whose comparison could not run because its reference did not render, such as an FSDP cell whose resident twin refused for capacity; each keeps the reason and has no score. Different recipes and comparison methods are not pooled into a speed or accuracy average.
 
-| family | primary | PASS | PASS-capacity | CHECK | FINDING | crashed | scored | missing score |
-|---|--:|--:|--:|--:|--:|--:|--:|--:|
-| <a id="anima-stable-source-campaign"></a>anima | 57 | 50 | 0 | 7 | 0 | 0 | 51 | 0 |
-| <a id="boogu-stable-source-campaign"></a>boogu | 57 | 56 | 0 | 1 | 0 | 0 | 51 | 0 |
-| <a id="chroma-stable-source-campaign"></a>chroma | 840 | 745 | 0 | 56 | 39 | 9 | 705 | 1 |
-| <a id="cogvideo-stable-source-campaign"></a>cogvideo | 4 | 4 | 0 | 0 | 0 | 0 | 2 | 0 |
-| <a id="ernie-stable-source-campaign"></a>ernie | 57 | 57 | 0 | 0 | 0 | 0 | 51 | 0 |
-| <a id="flux-stable-source-campaign"></a>flux | 51 | 49 | 0 | 2 | 0 | 0 | 45 | 0 |
-| <a id="flux2-stable-source-campaign"></a>flux2 | 157 | 16 | 85 | 9 | 47 | 35 | 7 | 9 |
-| <a id="hunyuan-stable-source-campaign"></a>hunyuan | 167 | 136 | 0 | 5 | 26 | 0 | 126 | 16 |
-| <a id="ideogram4-stable-source-campaign"></a>ideogram4 | 127 | 113 | 0 | 9 | 5 | 0 | 94 | 0 |
-| <a id="kandinsky5-stable-source-campaign"></a>kandinsky5 | 112 | 108 | 0 | 3 | 1 | 0 | 97 | 1 |
-| <a id="krea2-stable-source-campaign"></a>krea2 | 480 | 400 | 0 | 32 | 48 | 12 | 372 | 0 |
-| <a id="lens-stable-source-campaign"></a>lens | 79 | 75 | 0 | 4 | 0 | 0 | 69 | 0 |
-| <a id="longcat-stable-source-campaign"></a>longcat | 57 | 56 | 0 | 1 | 0 | 0 | 51 | 0 |
-| <a id="ltx-stable-source-campaign"></a>ltx | 18 | 10 | 0 | 8 | 0 | 0 | 9 | 0 |
-| <a id="minimax_h3-stable-source-campaign"></a>minimax_h3 | 6 | 3 | 0 | 3 | 0 | 0 | 3 | 0 |
-| <a id="omnigen2-stable-source-campaign"></a>omnigen2 | 42 | 38 | 0 | 2 | 2 | 0 | 34 | 0 |
-| <a id="pixeldit_comfy-stable-source-campaign"></a>pixeldit_comfy | 102 | 102 | 0 | 0 | 0 | 0 | 90 | 0 |
-| <a id="qwen_image-stable-source-campaign"></a>qwen_image | 70 | 59 | 0 | 8 | 3 | 0 | 59 | 3 |
-| <a id="wan-stable-source-campaign"></a>wan | 12 | 12 | 0 | 0 | 0 | 0 | 6 | 0 |
-| <a id="wan_dancer-stable-source-campaign"></a>wan_dancer | 2 | 1 | 0 | 0 | 1 | 0 | 0 | 1 |
-| <a id="wan_scail-stable-source-campaign"></a>wan_scail | 4 | 2 | 1 | 1 | 0 | 0 | 1 | 1 |
-| <a id="zimage-stable-source-campaign"></a>zimage | 96 | 94 | 0 | 2 | 0 | 0 | 84 | 0 |
+**Correction (2026-12-01).** Until this date the table below left the 3 primary records whose comparison was skipped, because the FSDP cell's resident twin refused for capacity, out of both the scored and the missing-score counts. They now have a column of their own; no record, verdict or number changed.
+
+| family | primary | PASS | PASS-capacity | CHECK | FINDING | crashed | scored | missing score | skipped compare |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| <a id="anima-stable-source-campaign"></a>anima | 57 | 50 | 0 | 7 | 0 | 0 | 51 | 0 | 0 |
+| <a id="boogu-stable-source-campaign"></a>boogu | 57 | 56 | 0 | 1 | 0 | 0 | 51 | 0 | 0 |
+| <a id="chroma-stable-source-campaign"></a>chroma | 840 | 745 | 0 | 56 | 39 | 9 | 705 | 1 | 0 |
+| <a id="cogvideo-stable-source-campaign"></a>cogvideo | 4 | 4 | 0 | 0 | 0 | 0 | 2 | 0 | 0 |
+| <a id="ernie-stable-source-campaign"></a>ernie | 57 | 57 | 0 | 0 | 0 | 0 | 51 | 0 | 0 |
+| <a id="flux-stable-source-campaign"></a>flux | 51 | 49 | 0 | 2 | 0 | 0 | 45 | 0 | 0 |
+| <a id="flux2-stable-source-campaign"></a>flux2 | 157 | 16 | 85 | 9 | 47 | 35 | 7 | 9 | 3 |
+| <a id="hunyuan-stable-source-campaign"></a>hunyuan | 167 | 136 | 0 | 5 | 26 | 0 | 126 | 16 | 0 |
+| <a id="ideogram4-stable-source-campaign"></a>ideogram4 | 127 | 113 | 0 | 9 | 5 | 0 | 94 | 0 | 0 |
+| <a id="kandinsky5-stable-source-campaign"></a>kandinsky5 | 112 | 108 | 0 | 3 | 1 | 0 | 97 | 1 | 0 |
+| <a id="krea2-stable-source-campaign"></a>krea2 | 480 | 400 | 0 | 32 | 48 | 12 | 372 | 0 | 0 |
+| <a id="lens-stable-source-campaign"></a>lens | 79 | 75 | 0 | 4 | 0 | 0 | 69 | 0 | 0 |
+| <a id="longcat-stable-source-campaign"></a>longcat | 57 | 56 | 0 | 1 | 0 | 0 | 51 | 0 | 0 |
+| <a id="ltx-stable-source-campaign"></a>ltx | 18 | 10 | 0 | 8 | 0 | 0 | 9 | 0 | 0 |
+| <a id="minimax_h3-stable-source-campaign"></a>minimax_h3 | 6 | 3 | 0 | 3 | 0 | 0 | 3 | 0 | 0 |
+| <a id="omnigen2-stable-source-campaign"></a>omnigen2 | 42 | 38 | 0 | 2 | 2 | 0 | 34 | 0 | 0 |
+| <a id="pixeldit_comfy-stable-source-campaign"></a>pixeldit_comfy | 102 | 102 | 0 | 0 | 0 | 0 | 90 | 0 | 0 |
+| <a id="qwen_image-stable-source-campaign"></a>qwen_image | 70 | 59 | 0 | 8 | 3 | 0 | 59 | 3 | 0 |
+| <a id="wan-stable-source-campaign"></a>wan | 12 | 12 | 0 | 0 | 0 | 0 | 6 | 0 | 0 |
+| <a id="wan_dancer-stable-source-campaign"></a>wan_dancer | 2 | 1 | 0 | 0 | 1 | 0 | 0 | 1 | 0 |
+| <a id="wan_scail-stable-source-campaign"></a>wan_scail | 4 | 2 | 1 | 1 | 0 | 0 | 1 | 1 | 0 |
+| <a id="zimage-stable-source-campaign"></a>zimage | 96 | 94 | 0 | 2 | 0 | 0 | 84 | 0 | 0 |
 
 ## Data
 
