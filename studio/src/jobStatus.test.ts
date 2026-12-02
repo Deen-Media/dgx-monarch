@@ -53,6 +53,14 @@ test('each job state has its own status line wording', () => {
   assert.equal(lines.unknown.announcement, 'Outcome unknown. Reconcile in Queue');
 });
 
+test('a prompt the driver lost reads Lost, points to Queue and takes the failure color', () => {
+  const line = jobLine(job('lost'), 100);
+  assert.equal(line.headline, 'Lost');
+  assert.equal(line.link, 'Open Queue');
+  assert.equal(line.announcement, 'Lost');
+  assert.equal(jobColor(contract, 'lost'), '#f87171');
+});
+
 test('a running job counts on the companion clock from when the companion saw it run', () => {
   // The driver runs on another host whose clock is far behind; its start time never enters.
   const running = job('running', {

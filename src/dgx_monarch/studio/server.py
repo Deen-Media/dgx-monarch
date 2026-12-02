@@ -53,6 +53,11 @@ def error_response(code: str, message: str, status: int) -> web.Response:
     return json_response({"error": {"code": code, "message": message}}, status=status)
 
 
+async def get_only(request: web.Request) -> web.Response:
+    """Refuse HEAD on a route that streams its body: the body must never follow a HEAD's headers."""
+    raise web.HTTPMethodNotAllowed(request.method, ["GET"])
+
+
 def http_error(exc: web.HTTPException) -> web.Response:
     """Give aiohttp's own refusals, such as the request size limit, the JSON error envelope."""
     if exc.status == 413:
@@ -129,6 +134,8 @@ def create_app(store: Store, client: ComfyClient, token: str, *, allowed_hosts: 
                 elif entry.is_file() and not name.endswith(".map"):
                     assets[name] = entry.read_bytes()
         collect(static)
+    # The page these assets build reads this catalog; an update that replaces it waits for a restart.
+    workflow_catalog = resources.joinpath("data/workflows.json").read_bytes()
 
     @web.middleware
     async def boundary(request: web.Request, handler: Any) -> web.StreamResponse:
@@ -208,7 +215,7 @@ def create_app(store: Store, client: ComfyClient, token: str, *, allowed_hosts: 
         return json_response(await jobs.catalog())
 
     async def workflows(request: web.Request) -> web.Response:
-        return web.Response(body=resources.joinpath("data/workflows.json").read_bytes(), content_type="application/json")
+        return web.Response(body=workflow_catalog, content_type="application/json")
 
     async def inspect(request: web.Request) -> web.Response:
         body = await payload(request)
@@ -354,7 +361,7 @@ def create_app(store: Store, client: ComfyClient, token: str, *, allowed_hosts: 
             from .live_preview import preview_frame
             data, content_type = preview_frame(store, artifact["id"])
             return web.Response(body=data, content_type=content_type)
-        upstream = await client.media(artifact)
+        upstream = await client.media(artifact, to_browser=True)
         limit = MEDIA_LIMIT
         if upstream.content_length and upstream.content_length > limit:
             upstream.release()
@@ -428,7 +435,9 @@ def create_app(store: Store, client: ComfyClient, token: str, *, allowed_hosts: 
     app.router.add_post("/api/v1/assets", upload_asset)
     app.router.add_get("/api/v1/artifacts", history)
     app.router.add_get("/api/v1/artifacts/{id}/thumbnail", thumbnail)
-    app.router.add_get("/api/v1/artifacts/{id}/file", media)
+    # GET only: the relay streams the body after its headers, which a HEAD must never receive.
+    app.router.add_get("/api/v1/artifacts/{id}/file", media, allow_head=False)
+    app.router.add_route("HEAD", "/api/v1/artifacts/{id}/file", get_only)
     app.router.add_put("/api/v1/artifacts/{id}/projects", membership)
     app.router.add_get("/{path:.*}", static_file)
 

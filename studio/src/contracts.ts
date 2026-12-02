@@ -67,6 +67,16 @@ export interface Job {
   created_at: number;
   updated_at?: number;
   idempotency_key?: string;
+  /** True for a job another ComfyUI client queued, which Studio imported and cannot retry. */
+  external?: boolean;
+  /**
+   * The job's one cancellation. A receipt with `deletion_requested` is a queue deletion on a
+   * driver without the prompt cancel route: it never says whether it removed anything.
+   */
+  cancellation?: {
+    receipt?: { cancelled?: boolean; deletion_requested?: boolean; [key: string]: unknown };
+    [key: string]: unknown;
+  } | null;
   submission: {
     requested?: Partial<Draft>;
     /**

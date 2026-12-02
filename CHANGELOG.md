@@ -3070,6 +3070,58 @@ sections after them list every change.
   at most 86400 seconds. A management number too large for a float (a 310-digit integer, say) is a
   field refusal (HTTP 400) in place of an HTTP 500. Studio's status report
   now keeps the `fp8_matrix_mult` setting and its source.
+- Fix: a Studio job that already ended keeps its state when the driver's
+  history or a cancel's outcome says otherwise, and now records the driver's
+  status and the cancel's outcome beside it once, where it dropped both and
+  scanned the job's outputs again every cycle. A queue reply without both of
+  its lists counts as no snapshot, so it can no longer settle a job that
+  then completes as cancelled for good, and a queue row with an empty prompt
+  id no longer makes a new job every cycle ([Studio](docs/STUDIO.md)).
+- Fix: one 404 from ComfyUI's prompt cancel route no longer refuses
+  cancelling running jobs until Studio restarts: Studio asks again after a
+  minute. Studio's start no longer loads every stored job and operation to
+  find the few that were in flight, and the observer's retry pause can no
+  longer fail in its own calculation after a long run of faults.
+- Change: on a ComfyUI without the prompt cancel route, a cancel falls back to
+  queue deletion, which never says whether it removed anything. Studio now
+  shows that job as unknown until the driver holds the prompt in neither its
+  queue nor its history, and then as lost, a new settled state that can be
+  retried. It used to settle such a job as cancelled, though a driver restart
+  could have dropped the prompt with nothing cancelled. Jobs already settled
+  cancelled keep that state.
+- Fix: Studio's file route refuses HEAD (405). It sent the file's body after a
+  HEAD's headers, which a client then read as its next response.
+- Fix: Studio reads media from the driver on a connection pool of its own, at
+  most 8 at once, and answers `media_busy` (503) past that. A browser that
+  stopped reading a video held a connection from the pool Studio reads the
+  queue on, and enough of them made those reads fail.
+- Fix: `studio.driver_service` and Studio's driver service control refuse
+  only the Worker unit the product installs, `dgxm-worker.service`; a unit
+  name of your own with "worker" in it is accepted.
+- Fix: Studio takes a ComfyUI driver whose paths or arguments hold the word
+  "worker", such as a home folder or an output directory of that name; it
+  refused it as a Worker. Only the Worker service's own command
+  (`-m dgx_monarch.cli.worker_loop`) is refused now, in every form.
+- Fix: Studio's diagnostics capture follows the command line's rule for its
+  last seconds: a fetch the time left cannot hold is not started, so a healthy
+  capture no longer reads partial and its operation unknown. The capture file
+  is written off the event loop, so Studio keeps answering while it is.
+- Fix: `dgxm studio tunnel` reads a sign-in page that names port 0 as no live
+  Studio, as it does a page of any other shape, since no companion binds 0.
+- Fix: Studio reads its workflow catalog once at start, as it does its page,
+  so a Studio left open across an update no longer hands the new release's
+  templates to the old page.
+- Fix: Studio checks a runtime event page whole before it stores any of it,
+  and stores its events, gap and cursor together; a page refused part way
+  stored its first events, and a corrected replay of them was then refused
+  as a conflict.
+- Fix: Studio streams a large output to a browser on a slow link to its end;
+  a 20 second limit on the whole transfer cut it, and now only a driver that
+  stops sending for 20 seconds ends it. With ComfyUI down, the file and
+  thumbnail routes answer 503 with the driver's state in place of HTTP 500.
+- Fix: Studio's Queue no longer offers Retry on a failed or cancelled job
+  that another ComfyUI client queued, which the companion always refused; the
+  row says to reuse and review its workflow instead.
 
 ### Development
 
