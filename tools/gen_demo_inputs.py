@@ -35,6 +35,12 @@ CREAM = (238, 228, 204)
 COBALT = (32, 64, 150)
 GOLD = (212, 168, 60)
 FIGURE = (36, 40, 52)
+# The SCAIL-2 template runs Replacement Mode. Stock Create SCAIL-2 Colored Mask
+# paints that mode's driving mask on white and its reference mask on black, with
+# the first identity in blue in both, and WanSCAILToVideo reads each channel on
+# above 225 of 255, so white is an identity of its own
+# (comfy_extras/nodes_scail.py). The two stand-in masks are drawn the same way.
+SCAIL_IDENTITY = (0, 0, 255)
 
 
 def _backdrop(size: tuple[int, int], top=STUDIO, bottom=FLOOR, horizon: float = 0.72) -> Image.Image:
@@ -248,12 +254,12 @@ FILES: dict[str, Callable[[Path], None]] = {
     **{f"qwen21_reference_{i:02d}_rgba.png": _png(lambda i=i: _tile(i)) for i in range(2, 10)},
     "reference.png": _png(_vase_scene),
     "reference_character.png": _png(lambda: _figure(SCAIL, 0.0)),
-    "reference_character_mask.png": _png(lambda: _figure(SCAIL, 0.0, ground=(0, 0, 0), ink=(255, 255, 255))),
+    "reference_character_mask.png": _png(lambda: _figure(SCAIL, 0.0, ground=(0, 0, 0), ink=SCAIL_IDENTITY)),
     "wan_animate2_reference.png": _png(lambda: _figure(PORTRAIT, 0.0)),
     "blue_dancer.png": _png(lambda: _figure(PORTRAIT, 0.0, ink=COBALT)),
     "driving_video.mp4": lambda path: _write_video(path, _frames(SCAIL, 81, 16), 16),
     "driving_video_mask.mp4": lambda path: _write_video(
-        path, _frames(SCAIL, 81, 16, ground=(0, 0, 0), ink=(255, 255, 255)), 16),
+        path, _frames(SCAIL, 81, 16, ground=(255, 255, 255), ink=SCAIL_IDENTITY), 16),
     "wan_animate2_driving.mp4": lambda path: _write_video(path, _frames(PORTRAIT, 81, 16), 16),
     "source_video.mp4": lambda path: _write_video(path, _sliding_box(LANDSCAPE, 33), 16),
     "wan_dancer_reference_audio.mp3": lambda path: _write_mp3(path, _music()),

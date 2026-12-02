@@ -224,6 +224,14 @@ sections after them list every change.
   under Utilities, and the tester's fourth round renamed Operation to Job
   category and changed Send to edit, the viewer and the telemetry panel. The
   `studio` extra does not change ([Studio](docs/STUDIO.md)).
+- The Wan FlowRVS template now runs its checkpoint in bf16, where ComfyUI's
+  default picked fp16, so it computes another result than before; a workflow
+  saved from the older template keeps the default until you set the loader's
+  `weight_dtype` ([MODELS](docs/MODELS.md#model-wan-flowrvs)).
+- The WanDancer template's global prompt now ends with the frame-rate phrase
+  WanDancer Encode Audio writes, as ComfyUI's own graph does, so its global
+  stage encodes another text than before; a workflow saved from the older
+  template keeps its typed prompt ([MODELS](docs/MODELS.md#model-wandancer)).
 
 **New, and what ships off.**
 
@@ -820,8 +828,10 @@ sections after them list every change.
   labels the family's cfg2 and dp2 cells from the driver's own preflight.
   [MODELS](docs/MODELS.md#model-minimax-h3-image) lists the eight published
   files with their sizes and names the licence MiniMax publishes them under.
-  The two templates as shipped, under `auto`, have no hardware render yet;
-  the family's identity record is in the bullet above
+  Release test v5 rendered both templates on the pair at one step on
+  2026-11-14, and a proof run that day rendered the edit under `auto`;
+  neither has a full 6-step render under `auto` on record, and the family's
+  identity record is in the bullet above
   ([VALIDATION](docs/VALIDATION.md#minimax-h3-image)).
 - A graph whose prompt expander is on with an empty task prompt, or with one
   that lacks the marker Replace Text fills, refuses class P at the UNET
@@ -863,7 +873,11 @@ sections after them list every change.
   folder already there, so a template such as the Qwen Image 2.1 masked edit
   no longer opens on a fresh install with a missing `qwen21_source.png`. They
   are drawn shapes, a stick figure and a synthetic music loop that show the
-  graph runs; load your own for real work. A demo file you delete comes back
+  graph runs; load your own for real work. The Wan SCAIL-2 template's two
+  masks are drawn as its Replacement Mode reads them: the figure in blue, the
+  first color Create SCAIL-2 Colored Mask gives a character, on white in the
+  driving mask and on black in the reference mask, and the template's note
+  names those colors. A demo file you delete comes back
   at the next start unless `DGXM_DEMO_INPUTS=off` is set, which skips the
   copy ([INSTALL.md](docs/INSTALL.md#install-from-source)), and
   `tools/gen_demo_inputs.py` draws the files again. At a first start on
@@ -871,6 +885,33 @@ sections after them list every change.
   placed the 10 files the input folder lacked, removed none, and left the 12
   files already there under demo names as they were
   ([VALIDATION](docs/VALIDATION.md#demo-inputs-first-start)).
+- Every shipped template now opens with no node drawn over another. The
+  generator put its rows a fixed 190 pixels apart, so the note that explains
+  each graph sat on the Init node, and the frontend, which grows a node to
+  fit its widgets and its title when a graph loads, drew more nodes over
+  their neighbours. Each node is now saved at no less than the size the
+  frontend draws it, with room for the picture or clip a loader shows on
+  opening and a save node shows after a render (a video node, the room a
+  portrait clip takes at the node's width), and each row and column of the graph
+  starts past the largest node before it. The note now stands at the left of
+  the graph, sized to show its whole text at the frontend's default text size
+  with no scroll bar.
+- The Wan FlowRVS template now runs its checkpoint in bf16, the precision
+  every tensor in the file holds, where ComfyUI's default picked fp16; its
+  note had asked you to set the loader by hand. Its default prompt now names
+  the red box its stand-in clip draws, in place of a person the clip does
+  not hold. The bf16 graph has no hardware run yet
+  ([MODELS](docs/MODELS.md#model-wan-flowrvs)).
+- The WanDancer template's global prompt now carries the frame-rate phrase
+  WanDancer Encode Audio writes from the track, joined after a space with
+  Concatenate Text, as ComfyUI's own WanDancer graph does; it was missing,
+  so the global stage encoded another text than the vendor's recipe. Type
+  the global prompt in Concatenate Text's first box. This graph has no
+  hardware run yet ([MODELS](docs/MODELS.md#model-wandancer)).
+- The notes of the Krea 2, Qwen Image 2.1 and LTX 2.3 and 2.5 templates whose
+  ComfyUI counterparts can rewrite the request with a prompt enhancer now say
+  that this graph leaves the enhancer out, so the prompt is written in full,
+  as the Ernie, FLUX.3 Klein and MOSS-Image notes already said.
 - Studio is a supported interface from this release, beside the CLI, the TUI
   and the ComfyUI panel. Its docs and the capability contract in Settings no
   longer call it a draft. The

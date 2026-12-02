@@ -21,6 +21,7 @@ import types
 from fnmatch import fnmatch
 from pathlib import Path
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -209,6 +210,106 @@ def test_each_demo_clip_decodes_at_its_graphs_size_with_the_frames_its_template_
         assert (stream.width, stream.height) == _graph_sizes()[name]
         frames = sum(1 for _ in container.decode(video=0))
     assert frames >= MIN_FRAMES[name]
+
+
+# Stock WanSCAILToVideo reads a SCAIL-2 mask by channel, each on above 225 of
+# 255 (comfy_extras/nodes_scail.py, _extract_mask_to_28ch): white is one
+# identity channel, and the first identity Create SCAIL-2 Colored Mask paints is
+# blue. That node paints Replacement Mode's driving mask on white and its
+# reference mask on black, and Animation Mode's the other way round, with each
+# identity in the same colour in both; the reference composite keeps the pixels
+# whose brightest channel is over a tenth. Each mask's ground follows the mode
+# the graph that loads it runs.
+SCAIL_ON = 225
+SCHEMA = json.loads((ROOT / "tests" / "fixtures" / "studio" / "object_info_bundled.json")
+                    .read_text(encoding="utf-8"))
+WIDGET_KINDS = {"INT", "FLOAT", "BOOLEAN", "STRING"}
+
+
+def _widget_order(kind: str) -> list[str]:
+    """A stock node's widgets in saved order: required, then optional (the V3 conversion)."""
+    declared, order = SCHEMA[kind]["input"], SCHEMA[kind]["input_order"]
+    return [name for section in ("required", "optional") for name in order.get(section, [])
+            if isinstance(declared[section][name][0], list) or declared[section][name][0] in WIDGET_KINDS]
+
+
+def _source(graph: tuple[dict, dict], node: dict, name: str | None = None) -> dict | None:
+    """The node that feeds ``name`` (or the first wired input) of ``node``, if any."""
+    nodes, links = graph
+    socket = next((item for item in node["inputs"]
+                   if item.get("link") is not None and (name is None or item["name"] == name)), None)
+    return None if socket is None else nodes[links[socket["link"]][1]]
+
+
+def _scail_mask_grounds() -> dict[str, set[str]]:
+    """Each mask file a shipped SCAIL-2 graph loads, with the ground its mode wants."""
+    grounds: dict[str, set[str]] = {}
+    for path in TEMPLATES:
+        document = json.loads(path.read_text(encoding="utf-8"))
+        graph = ({node["id"]: node for node in _nodes(document)},
+                 {link[0]: link for link in document.get("links", [])})
+        for node in graph[0].values():
+            if node["type"] != "WanSCAILToVideo":
+                continue
+            replacement = node["widgets_values"][_widget_order("WanSCAILToVideo").index("replacement_mode")]
+            assert isinstance(replacement, bool), (path.name, replacement)
+            for socket, in_replacement in (("pose_video_mask", "white"), ("reference_image_mask", "black")):
+                loader = _source(graph, node, socket)
+                if loader is None:  # SCAIL Preview takes no masks
+                    continue
+                while loader["type"] not in ("LoadVideo", "LoadImage"):
+                    loader = _source(graph, loader)
+                ground = in_replacement if replacement else {"white": "black", "black": "white"}[in_replacement]
+                grounds.setdefault(loader["widgets_values"][0], set()).add(ground)
+    return grounds
+
+
+SCAIL_MASKS = _scail_mask_grounds()
+
+
+def test_the_shipped_scail2_graph_loads_two_masks_each_on_one_ground():
+    assert set(SCAIL_MASKS) == {"driving_video_mask.mp4", "reference_character_mask.png"}
+    assert all(len(grounds) == 1 for grounds in SCAIL_MASKS.values()), SCAIL_MASKS
+
+
+def _gen_demo_inputs():
+    sys.path.insert(0, str(ROOT / "tools"))
+    try:
+        import gen_demo_inputs
+    finally:
+        sys.path.remove(str(ROOT / "tools"))
+    return gen_demo_inputs
+
+
+def _mask_frames(name: str) -> list[tuple[float, np.ndarray]]:
+    """(time in seconds, RGB frame) for three frames of a mask, as decoded."""
+    if name.endswith(".png"):
+        with Image.open(SHIPPED / name) as image:
+            return [(0.0, np.asarray(image.convert("RGB")))]
+    av = pytest.importorskip("av", reason="PyAV, ComfyUI's video and audio reader, is absent here")
+    with av.open(str(SHIPPED / name)) as container:
+        stream = container.streams.video[0]
+        fps = float(stream.average_rate)
+        frames = [frame.to_ndarray(format="rgb24") for frame in container.decode(video=0)]
+    return [(index / fps, frames[index]) for index in (0, len(frames) // 2, len(frames) - 1)]
+
+
+@pytest.mark.parametrize("name", sorted(SCAIL_MASKS))
+def test_the_scail2_masks_hold_their_graphs_mode_grounds_and_one_identity(name):
+    pose = _gen_demo_inputs()._pose
+    (ground,) = SCAIL_MASKS[name]
+    for seconds, frame in _mask_frames(name):
+        height, width = frame.shape[:2]
+        on = frame.astype(int) > SCAIL_ON
+        corner = on[4, 4]
+        if ground == "white":
+            assert corner.all(), f"{name} at {seconds:.2f} s: the ground reads {frame[4, 4]}, not white"
+        else:
+            assert not corner.any() and frame[4, 4].max() <= 25, (
+                f"{name} at {seconds:.2f} s: the ground reads {frame[4, 4]}, not black")
+        x, y = (round(value) for value in pose(seconds, width, height)["head"])
+        assert on[y, x].tolist() == [False, False, True], (
+            f"{name} at {seconds:.2f} s: the figure reads {frame[y, x]}, not the first identity's blue")
 
 
 def test_the_demo_track_runs_about_as_long_as_the_wandancer_note_asks():

@@ -181,6 +181,57 @@ def test_every_shipped_graph_the_driver_reads_as_nothing_to_compare_says_so():
     assert stale == []
 
 
+def test_the_krea2_note_ties_only_the_latent_check_to_no_vae():
+    # Two identical latents decode alike through any one VAE, so a cross-rank
+    # latent check holds whatever VAE is loaded; the published NRMS figures
+    # compare decoded pixels (benchmark/sweep/compare.py), so they hold for the
+    # VAE they decoded with.
+    note = " ".join(_note(_doc(ROOT / "example_workflows" / "dgx-monarch-krea2-t2i.json")).split())
+    assert "no cross-rank or NRMS result depends on which VAE" not in note
+    assert "the cross-rank latent check does not depend on which VAE is used" in note
+    assert "NRMS figures compare decoded pixels" in note
+
+
+# Templates whose vendor graph can rewrite the request with a prompt enhancer
+# this graph leaves out, with the node that does it there. Ernie's note says so
+# in its own words; the others take gen_templates.ENHANCER_LEFT_OUT.
+ENHANCER_LEFT_OUT = {
+    "dgx-monarch-krea2-t2i": "Generate Text",
+    "dgx-monarch-qwen-image21-t2i": "Generate Text",
+    "dgx-monarch-qwen-image21-edit-rgba": "Generate Text",
+    "dgx-monarch-qwen-image21-edit-mask-rgba": "Generate Text",
+    "dgx-monarch-ltx-t2v": "Generate LTX2 Prompt",
+    "dgx-monarch-ltx-i2v-av": "Generate LTX2 Prompt",
+    "dgx-monarch-ltx25-i2v": "Generate LTX2 Prompt",
+    "dgx-monarch-ltx25-flf2v": "Generate LTX2 Prompt",
+    "dgx-monarch-ltx25-i2v-guide": "Generate LTX2 Prompt",
+}
+
+
+@pytest.mark.parametrize("name", sorted(ENHANCER_LEFT_OUT))
+def test_a_note_says_the_vendors_prompt_enhancer_is_left_out(name):
+    doc = _doc(ROOT / "example_workflows" / f"{name}.json")
+    note = " ".join(_note(doc).split())
+    assert ENHANCER_LEFT_OUT[name] in note and "is not part of this graph" in note
+    # Left out, not wired: no node of the graph rewrites the prompt.
+    assert not {node["type"] for node in doc["nodes"]} & {
+        "TextGenerate", "TextGenerateV2", "TextGenerateLTX2Prompt"}
+
+
+def test_every_testing_only_spec_carries_its_flag_and_no_shipped_spec_does():
+    """build() keeps the demo-input sentence out of a graph the browser hides by this flag.
+
+    A testing spec without it would gain that sentence the day it loads a
+    shipped demo file, so the flag holds for every testing spec, however it is
+    built.
+    """
+    unflagged = sorted(name for name, spec in gen_templates.TESTING_TEMPLATES.items()
+                       if spec.get("testing") is not True)
+    assert unflagged == []
+    flagged = sorted(name for name, spec in gen_templates.TEMPLATES.items() if "testing" in spec)
+    assert flagged == []
+
+
 @pytest.mark.parametrize("path", SHIPPED, ids=lambda path: path.stem)
 def test_a_nothing_to_compare_note_stands_on_a_graph_the_driver_skips(path):
     doc = _doc(path)

@@ -3,6 +3,7 @@ asserts the fixture's shape (valid JSON, valid API-format envelope, only known
 stock/monarch node classes, a topology H3 can run, one packed AV latent decoded
 through two VAEs); it never POSTs the graph or touches hardware.
 """
+import json
 import os
 
 from workflow_pin_helpers import assert_uses_only_known_node_classes, load_workflow_prompt
@@ -47,6 +48,21 @@ def _nodes_of(prompt: dict, class_type: str) -> list:
 
 def test_minimax_h3_workflow_is_valid_json_with_meta_envelope():
     _load_prompt()
+
+
+def test_the_usage_note_says_the_negative_is_encoded_but_never_reaches_the_model():
+    # ComfyUI executes every node an output reaches, the negative's encode
+    # among them; at cfg 1.0 the sampler skips only the model's unconditional
+    # call.
+    with open(WORKFLOW, encoding="utf-8") as fh:
+        usage = json.load(fh)["_meta"]["usage"]
+    prompt = _load_prompt()
+    (sampler,) = _nodes_of(prompt, "DGXMonarchKSampler")
+    negative = prompt[sampler]["inputs"]["negative"][0]
+    assert prompt[negative]["class_type"] == "CLIPTextEncode"
+    assert "never runs" not in usage
+    assert f"node '{negative}' (the empty negative) is encoded" in usage
+    assert "never reaches the model" in usage
 
 
 def test_minimax_h3_workflow_uses_only_known_node_classes():
