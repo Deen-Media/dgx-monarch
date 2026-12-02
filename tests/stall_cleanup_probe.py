@@ -5,8 +5,9 @@ GPUWorker with one step added that holds its GPU lock on the GPU thread, as a
 render's sample stalled in a collective does, so the reconcile's group teardown
 (the Worker's real ``teardown_group``) waits on that lock. The render's own
 collect (``mesh_lease.collect_sample``) awaits the step under the stall guard;
-the stall eviction (``mark_defunct_deliberate``) starts the reconcile, and the
-probe reads ``mesh.ensure_live``'s refusal while it runs. With no other
+the stall eviction (``mark_defunct_deliberate``) starts the reconcile, and a
+render the probe queues while it runs calls ``mesh.ensure_live``, which waits
+for that cleanup and then attaches a fresh fleet (cleanup_wait). With no other
 render's lease held, the collect itself waits for that cleanup before it
 raises, as the render that retires the last lease does.
 
@@ -58,7 +59,7 @@ class _Lines(logging.Handler):
 
 def main() -> None:
     import dgx_monarch.actor as actor_package
-    from dgx_monarch import mesh, mesh_lease, reconcile_running, worker_box, worker_loss
+    from dgx_monarch import mesh, mesh_lease, mesh_stop, reconcile_running, worker_box, worker_loss
     from dgx_monarch.log import get_logger
 
     actor_package.GPUWorker = _StallWorker  # seam: spawn_worker_fleet spawns the fleet's class from here
@@ -71,25 +72,25 @@ def main() -> None:
     handle = mesh.get_mesh(mode="local", gpus_per_host=1, comfy_dir=os.environ["PROBE_COMFY_DIR"])
     handle.workers.status.call().get(timeout=60)
     handle.setup_key = ("stall-probe",)  # seam: what a render's setup leaves; the group teardown runs
-    record: dict = {"refusals": []}
+    record: dict = {"queued": []}
     done = threading.Event()
 
-    def queued_renders() -> None:  # a render queued while the cleanup runs, every 2 s
+    def queued_render() -> None:  # one render queued while the cleanup runs: it waits, then attaches
         while not done.is_set():
             thread = getattr(handle, "_supervision_reconcile_thread", None)
             if thread is not None and thread.is_alive():
+                asked = time.monotonic()
                 try:
-                    mesh.ensure_live(handle)
-                    words = "live"
+                    words = "fresh" if mesh.ensure_live(handle) is not handle else "same"
                 except BaseException as exc:
                     words = str(exc)
-                if thread.is_alive():  # given while the cleanup still ran
-                    record["refusals"].append(words)
-                done.wait(2.0)
-            else:
-                done.wait(0.1)
+                record["queued"].append({"words": words, "during_cleanup": thread.is_alive(),
+                                         "waited_s": round(time.monotonic() - asked, 1)})
+                return
+            done.wait(0.1)
 
-    threading.Thread(target=queued_renders, name="queued", daemon=True).start()
+    queued = threading.Thread(target=queued_render, name="queued", daemon=True)
+    queued.start()
     started = time.monotonic()
     future = handle.workers.stall.call(HOLD_S)
     try:  # with no other lease held, the collect waits for the cleanup before it raises
@@ -105,6 +106,7 @@ def main() -> None:
     if thread is not None:
         thread.join(timeout=200.0)
     ended = time.monotonic()
+    queued.join(timeout=120.0)  # its attach of a fresh fleet follows the cleanup
     done.set()
     stamp = getattr(handle, reconcile_running.RECONCILE_STARTED, None)
     group = [at for at, _level, line in lines.lines if "NCCL teardown on detach" in line]
@@ -123,6 +125,7 @@ def main() -> None:
         replacement_blocked=getattr(handle, "replacement_blocked", None),
         warned=bool(getattr(handle, worker_box.LOSS_WARNED, False)),
         figure_s=reconcile_running.reconcile_stop_limit_s(),
+        proc_stop_bound_s=mesh_stop.proc_stop_bound_s(),  # the driver's effective state limit in it
         warnings=[line for _at, level, line in lines.lines if level >= logging.WARNING])
     print(json.dumps(record), flush=True)
 

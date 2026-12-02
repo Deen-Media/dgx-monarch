@@ -16533,7 +16533,7 @@
           "status": "available"
         },
         "studio": {
-          "equivalence": "The retry action resubmits a Studio job that settled failed or cancelled; the panel queues the graph open in its own tab.",
+          "equivalence": "The retry action resubmits a Studio job that settled failed, cancelled or lost; the panel queues the graph open in its own tab.",
           "method": "POST",
           "path": "/api/v1/jobs/{id}/{action}",
           "status": "route"

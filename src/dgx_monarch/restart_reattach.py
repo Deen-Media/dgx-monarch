@@ -58,7 +58,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, NoReturn
 
-from . import attach_trace, box_names, delivery_faults, driver_exit, worker_proc_id
+from . import attach_trace, box_names, delivery_faults, driver_exit, residency_doors, worker_proc_id
 from .delivery_faults import WorkerDeliveryError
 from .log import get_logger
 from .refusal import RefusalClass, refusal
@@ -346,16 +346,27 @@ def _refuse_retire(handle: Any, moves: Moves, cause: BaseException | None) -> No
 
 
 def _retire(handle: Any, moves: Moves, refused: BaseException) -> str:
-    """Retire the stale fleet through the deliberate teardown; return how it ended."""
-    from . import mesh_helpers, mesh_liveness
+    """Retire the stale fleet through the deliberate teardown; return how it ended.
+
+    A cleanup the driver is already running on this fleet (the fault hook's, a
+    status poll's) is waited for first, within its bound, and then read as
+    any ended stop is: confirmed, or timed out after a death and released
+    only on the liveness proof below.
+    """
+    from . import cleanup_wait, mesh_helpers, mesh_liveness, mesh_teardown
     from .mesh_safety import PriorTeardownUnknownError
 
+    cleanup_wait.join_running(handle)
+    _stand_down_at_exit(refused)
+    was_defunct = bool(getattr(handle, "defunct", False))
     report = (f"worker restart: the Worker loops on {_labels(handle, moves.moved)} serve "
               "new proc ids, and messages to this fleet's actors were undeliverable")
     # The publication a supervision failure makes: defunct, the death report a
     # liveness release requires, and the token that authorizes the stop below.
     token, deliberate, completed, deferred = (
         mesh_helpers.publish_supervision_failure_state(handle, refused, report))
+    if not was_defunct:  # its replacement holds no model; the next prompt's checks run first
+        residency_doors.announce(residency_doors.UNLOADED)
     if not completed:
         if deliberate or deferred:
             _refuse_retire(handle, moves, refused)
@@ -364,7 +375,10 @@ def _retire(handle: Any, moves: Moves, refused: BaseException) -> str:
             handle.shutdown(timeout_s=STOP_BOUND_S, _reconcile_token=token, _refuse_at_exit=True)
         except PriorTeardownUnknownError as exc:
             _stand_down_at_exit(refused)
-            _refuse_retire(handle, moves, exc)
+            # A stop that ended timed out after a death (the cleanup's own) is the
+            # case the liveness release below exists for; any other is refused.
+            if mesh_teardown.block_cause(handle) != mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH:
+                _refuse_retire(handle, moves, exc)
         except Exception as exc:
             _stand_down_at_exit(refused)
             # Expected: nothing at the old ids acknowledges the stop. The latch

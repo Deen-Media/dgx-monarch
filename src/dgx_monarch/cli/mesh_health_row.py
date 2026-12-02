@@ -109,10 +109,11 @@ def _reason(block: Mapping) -> str:
 
 
 def _remedy(block: Mapping) -> str:
+    # Every caller ends it with ". See": a remedy's own closing period would double it.
     return str(
         block.get("remedy")
         or "reset the attached mesh; restart the worker service only if teardown is unconfirmed"
-    )
+    ).rstrip(".")
 
 
 def _busy(block: Mapping) -> str:
@@ -185,6 +186,9 @@ def doctor_verdict(block: Mapping | None) -> tuple[str, str]:
                         "rows above")
     # Checked before the state names: a block can be dirty by fields `state`
     # does not carry, and mesh_evidence decides which.
+    if mesh_block_dirty(block) and block.get("heals_on_next_render") is True:
+        # The next render releases it on the liveness proof and attaches: no failure to fix.
+        return "warn", f"{_reason(block)}; {_remedy(block)}. See {_ENTRY}"
     if mesh_block_dirty(block):
         return "fail", (f"{_reason(block)}. Every attach fails until this "
                         f"clears, whatever the Worker service rows say. "

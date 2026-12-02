@@ -395,6 +395,16 @@ def test_no_link_without_a_live_companion_on_a_terminal(rig, case):
     assert out == block(port, source, sign_in.forward_line(SESSION_HOST, port), [SIGN_IN_BY_OPEN])
 
 
+def test_a_page_naming_port_0_is_no_live_studio(rig):
+    # The link pattern lets one to five digits through and a URL parser reads 0 as a port, but no
+    # companion binds port 0, so such a page names no Studio to forward to.
+    rig.companion(port=0)
+    code, out, err = rig.call(environ=SESSION)
+    assert (code, err) == (0, [])
+    assert FAKE_TOKEN not in "\n".join(out)
+    assert out == block(8220, FROM_DEFAULT, sign_in.forward_line(SESSION_HOST, 8220), [SIGN_IN_BY_OPEN])
+
+
 def test_an_unsafe_state_directory_reads_as_no_live_studio(rig):
     rig.companion(port=8232)
     rig.state.chmod(0o755)

@@ -221,6 +221,8 @@ def lead_with_refusal(method: _Method) -> _Method:
             _clear()
             return method(*args, **kwargs)
         except Exception as exc:
+            if not depth:  # a node cut by an exit the user asked for: the notice says it all
+                driver_exit.hold_after_failure(exc)
             refusal = surfaced(exc, forced_stock_state())
             if refusal is None:
                 refusal = _lost_worker(exc)

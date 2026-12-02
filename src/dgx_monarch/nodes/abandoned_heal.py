@@ -61,8 +61,8 @@ def heal_abandoned_wedge_once(
     if not abandoned or active or pending_reads:
         return HealOutcome.SKIPPED
     log.info(
-        "healing the abandoned-lease wedge: a crashed render left %d abandoned "
-        "sample lease(s), so %s; recycling the attached mesh once, then %s "
+        "healing the abandoned-lease wedge: an earlier render that was interrupted or "
+        "failed left %d abandoned sample lease(s), so %s; recycling the attached mesh once, then %s "
         "(docs/TROUBLESHOOTING.md #87)", abandoned, blocker, then)
     outcome = handle.recycle_detailed()
     if not outcome.ok:

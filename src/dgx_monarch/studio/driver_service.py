@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from ..config_schema import DRIVER_UNIT_PATTERN
+from ..cli.proc_identity import LOOP_MODULE
+from ..config_schema import DRIVER_UNIT_PATTERN, WORKER_UNITS
 from .contracts import StudioError, digest
 
 # Couplings that would carry a stop, restart or start of the driver to another service, or undo a stop:
@@ -55,7 +56,7 @@ def _refuse(message: str) -> StudioError:
 def validate_unit_name(unit: str) -> None:
     if not DRIVER_UNIT_PATTERN.fullmatch(unit):
         raise _refuse("Select an existing systemd user service by exact unit name.")
-    if "worker" in unit.lower():
+    if unit in WORKER_UNITS:
         raise _refuse("Persistent Monarch Worker services cannot be selected as the ComfyUI driver.")
 
 
@@ -122,6 +123,10 @@ def _direct_command(serialized: str) -> tuple[Path, Path, list[str]]:
         raise _refuse("Driver command serialization is ambiguous.") from exc
     if not argv or argv[0] != str(executable) or not executable.is_absolute():
         raise _refuse("Driver command must use an absolute Python executable.")
+    if any(argv[index:index + 2] == ["-m", LOOP_MODULE] for index in range(len(argv) - 1)):
+        # The Worker service's own form, as setup and the sweep match it. The word "worker"
+        # in an account, a folder or an argument (an output directory) makes no Worker.
+        raise _refuse("A Worker command cannot be selected as the ComfyUI driver.")
     if not re.fullmatch(r"python(?:3(?:\.\d+)?)?", executable.name):
         raise _refuse("Driver wrappers and arbitrary service commands are unsupported.")
     arguments = argv[1:]
@@ -132,8 +137,6 @@ def _direct_command(serialized: str) -> tuple[Path, Path, list[str]]:
     main = Path(arguments[0])
     if not main.is_absolute() or main.name != "main.py":
         raise _refuse("Driver command must invoke an absolute verified ComfyUI main.py.")
-    if any("worker" in argument.lower() for argument in argv):
-        raise _refuse("A Worker command cannot be selected as the ComfyUI driver.")
     return executable, main, argv
 
 

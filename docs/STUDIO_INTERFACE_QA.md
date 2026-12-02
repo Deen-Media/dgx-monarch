@@ -2,6 +2,11 @@
 
 Date: 2026-10-20; browser rows repeated on 2026-10-21, twice on 2026-10-22, on 2026-10-28 and on 2026-11-03, with two rows added on 2026-10-22, fourteen on 2026-10-28 and tester round 4 rows from 2026-10-30, checked again on 2026-11-03, and on 2026-11-15 five apex review rows and the 26 browser rows again. Status: **scoped local validation; the 26 browser rows and the five apex review rows ran headless on the bundle of 2026-11-15, `index-BFnkXPeL.js`, and passed; the bundle with the review fixes of 2026-11-16, `index-Ct66OJHZ.js`, has no browser run; the eleven tester round 4 rows last ran on the 1.5.0 bundle of 2026-11-03 and passed; the three faults that the 2026-10-28 round found are fixed; Studio's acceptance remains incomplete, as [Remaining acceptance](#remaining-acceptance) lists**.
 
+Added 2026-12-01: the bundle of that day, `index-CtkGiVr7.js`, has no browser
+run. In it a Queue row offers no Retry for a job another ComfyUI client queued,
+and a job whose cancel was a queue deletion reads unknown, with a note, and then
+lost, with Retry offered.
+
 This pass inventoried every authored interactive control in `studio/src` and
 traced its handler, conditional visibility, disabled state and recovery path.
 The browser checks below used a disposable synthetic CPU fixture. Source

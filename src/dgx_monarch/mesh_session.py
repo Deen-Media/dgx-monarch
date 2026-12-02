@@ -6,7 +6,6 @@ session, but independent sessions must not share those authorities.
 """
 from __future__ import annotations
 
-import os
 import threading
 import time
 from collections.abc import Iterator
@@ -14,14 +13,15 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
+from . import env_seconds
 from .error_utils import (
     prefer_error,
     raise_with_distinct_cause,
     reconcile_error,
 )
 
-_DEFAULT_CLAIM_TIMEOUT_S = max(
-    0.0, float(os.environ.get("DGXM_RENDER_SESSION_TIMEOUT", "10")))
+CLAIM_TIMEOUT_ENV = "DGXM_RENDER_SESSION_TIMEOUT"
+_DEFAULT_CLAIM_TIMEOUT_S = 10.0  # read at use (env_seconds), so a bad value never stops node loading
 _HANDLE_STATE_ATTRIBUTE = "_dgxm_render_session_state"  # handle lifetime: owner state rides the MeshHandle
 _HANDLE_STATE_INIT = threading.Lock()
 
@@ -110,8 +110,8 @@ class RenderSession:
 
     def __init__(self, timeout_s: float | None = None):
         self._timeout_s = (
-            _DEFAULT_CLAIM_TIMEOUT_S if timeout_s is None
-            else max(0.0, float(timeout_s))
+            env_seconds.seconds(CLAIM_TIMEOUT_ENV, _DEFAULT_CLAIM_TIMEOUT_S) if timeout_s is None
+            else min(max(0.0, float(timeout_s)), threading.TIMEOUT_MAX)
         )
         self._owner = object()
         self._state_lock = threading.Lock()

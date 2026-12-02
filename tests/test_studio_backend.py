@@ -182,7 +182,7 @@ def test_running_cancellation_never_sends_global_interrupt(store):
 
 def test_unknown_job_cannot_retry(store):
     store.create("jobs", {**job_document(), "state": "unknown"})
-    with pytest.raises(StudioError, match="failed or cancelled"):
+    with pytest.raises(StudioError, match="failed, cancelled or lost"):
         Jobs(store, FakeDriver()).retry("job-one", {"confirmed": True, "idempotency_key": "retry"})
 
 
@@ -339,7 +339,8 @@ def test_cancel_race_is_reconciled_as_running_without_global_interrupt(store):
         driver.queue["queue_pending"] = [[1, "race", {}, {}]]
         jobs = Jobs(store, driver)
         result = await jobs.cancel("job-one", {"confirmed": True})
-        assert result["state"] == "cancel_requested"
+        # A queue deletion never says whether it removed anything: unknown until the driver shows.
+        assert result["state"] == "unknown"
         await jobs.reconcile()
         assert store.get("jobs", "job-one")["state"] == "running"
         assert [(path, data) for method, path, data in driver.calls if method == "POST"] == [

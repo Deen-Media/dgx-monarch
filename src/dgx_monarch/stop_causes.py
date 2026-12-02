@@ -78,6 +78,30 @@ def block_cause(handle: Any) -> str | None:
     return tag if tag in _BLOCK_CAUSE_SENTENCES and tag is not None else None
 
 
+def last_check_answer(handle: Any) -> str:
+    """The last liveness check's fleet answer on this handle ("alive", "unknown"), or "" for none or gone."""
+    answer = getattr(getattr(handle, "_liveness_evidence", None), "answer", "")
+    return answer if answer in ("alive", "unknown") else ""
+
+
+def last_check_text(handle: Any) -> str:
+    """What the last liveness check of this fleet answered, host by host, when it did not read gone.
+
+    Both doors' refusals carry it, as the restart detour's does, so a render
+    refused after a check names each host and its answer.
+    """
+    from . import box_names
+
+    answered = last_check_answer(handle)
+    if not answered:
+        return ""
+    evidence = getattr(handle, "_liveness_evidence", None)
+    words = box_names.address_words(getattr(handle, "config", None))
+    hosts = ", ".join(f"{words.get(str(address), box_names.UNLISTED)}: {answer}"
+                      for address, answer in getattr(evidence, "per_host", ()) or ())
+    return f" The last check of its processes answered {answered} ({hosts})."
+
+
 def latch_no_stop_locked(handle: Any, detail: str) -> bool:
     """Record that no ProcMesh stop was issued, so the still-owned fleet may be stopped.
 

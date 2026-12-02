@@ -47,6 +47,179 @@ def raw_json(body: bytes, status: int = 200):
     return handler
 
 
+OUTPUT = {"filename": "out.mp4", "subfolder": "", "type": "output"}
+
+
+@pytest.mark.parametrize("to_browser", [True, False])
+def test_a_media_stream_longer_than_one_request_bound_reaches_its_end(monkeypatch, to_browser):
+    # A large video relayed to a browser at a slow but steady pace is not cut at the request bound;
+    # only a stalled read is. A body Studio reads for itself (a thumbnail, a copy) keeps that bound.
+    from dgx_monarch.studio import comfy as comfy_module
+
+    monkeypatch.setattr(comfy_module, "REQUEST_TIMEOUT_S", 0.6)
+
+    async def view(request):
+        response = web.StreamResponse()
+        await response.prepare(request)
+        for _ in range(6):
+            await response.write(b"x" * 1024)
+            await asyncio.sleep(0.25)
+        await response.write_eof()
+        return response
+
+    async def scenario():
+        async with driver(("GET", "/view", view)) as client:
+            upstream = await client.media(OUTPUT, to_browser=to_browser)
+            received = 0
+            try:
+                async for chunk in upstream.content.iter_chunked(65536):
+                    received += len(chunk)
+            finally:
+                upstream.release()
+            return received
+    if to_browser:
+        assert asyncio.run(scenario()) == 6144
+    else:
+        with pytest.raises(TimeoutError):
+            asyncio.run(scenario())
+
+
+def test_a_stalled_media_stream_still_ends(monkeypatch):
+    from dgx_monarch.studio import comfy as comfy_module
+
+    monkeypatch.setattr(comfy_module, "REQUEST_TIMEOUT_S", 0.3)
+    stalled = asyncio.Event()
+
+    async def view(request):
+        response = web.StreamResponse()
+        await response.prepare(request)
+        await response.write(b"x" * 1024)
+        await stalled.wait()  # the driver sends nothing more
+        return response
+
+    async def scenario():
+        async with driver(("GET", "/view", view)) as client:
+            upstream = await client.media(OUTPUT, to_browser=True)
+            try:
+                with pytest.raises((TimeoutError, OSError)):
+                    async for _chunk in upstream.content.iter_chunked(65536):
+                        pass
+            finally:
+                upstream.release()
+                stalled.set()
+    asyncio.run(scenario())
+
+
+def test_held_media_streams_never_take_the_connections_studio_reads_the_queue_on(monkeypatch):
+    # A browser that stops reading holds its stream open. Media runs on a pool of its own with a
+    # cap: a stream past the cap answers busy at once, and the queue read still answers.
+    import aiohttp
+
+    from dgx_monarch.studio import comfy as comfy_module
+
+    monkeypatch.setattr(comfy_module, "MEDIA_STREAMS", 2, raising=False)
+    held = asyncio.Event()
+
+    async def view(request):
+        response = web.StreamResponse()
+        await response.prepare(request)
+        await response.write(b"x" * 1024)
+        await held.wait()  # the browser this relays to has stopped reading
+        return response
+
+    async def queue(_request):
+        return web.json_response({"queue_running": [], "queue_pending": []})
+
+    async def scenario():
+        async with driver(("GET", "/view", view), ("GET", "/queue", queue)) as client:
+            # The control session gets a single connection, so one stream on it would block the read.
+            await client.session.close()
+            client.session = aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=1),
+                                                   timeout=aiohttp.ClientTimeout(total=5))
+            streams = [await client.media(OUTPUT, to_browser=True) for _ in range(2)]
+            try:
+                with pytest.raises(StudioError) as caught:
+                    await asyncio.wait_for(client.media(OUTPUT, to_browser=True), 2)
+                assert (caught.value.code, caught.value.status) == ("media_busy", 503)
+                assert await asyncio.wait_for(client.request("GET", "/queue"), 2) == {
+                    "queue_running": [], "queue_pending": []}
+                streams.pop().release()
+                streams.append(await asyncio.wait_for(client.media(OUTPUT, to_browser=True), 2))
+            finally:
+                held.set()
+                for stream in streams:
+                    stream.release()
+            assert client.media_open == 0
+    asyncio.run(scenario())
+
+
+def test_a_failed_media_read_gives_its_slot_back():
+    # More failed reads than there are slots (thumbnails asked while ComfyUI is down, or files the
+    # driver no longer has) must never leave media busy for good; the next good read is served.
+    import socket
+
+    from dgx_monarch.studio import comfy as comfy_module
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    async def view(request):
+        if request.query["filename"] == "gone.mp4":
+            raise web.HTTPNotFound()
+        return web.Response(body=b"x" * 1024, content_type="video/mp4")
+
+    async def scenario():
+        client = ComfyClient(f"http://127.0.0.1:{port}")
+        await client.start()
+        try:
+            for _ in range(comfy_module.MEDIA_STREAMS + 2):
+                with pytest.raises(StudioError) as caught:
+                    await client.media(OUTPUT)
+                assert (caught.value.code, client.media_open) == ("driver_not_running", 0)
+            served = web.Application()
+            served.router.add_get("/view", view)
+            runner = web.AppRunner(served)
+            await runner.setup()
+            await web.TCPSite(runner, "127.0.0.1", port).start()
+            try:
+                for _ in range(comfy_module.MEDIA_STREAMS + 2):
+                    with pytest.raises(StudioError) as caught:
+                        await client.media({**OUTPUT, "filename": "gone.mp4"})
+                    assert (caught.value.code, client.media_open) == ("artifact_unavailable", 0)
+                stream = await client.media(OUTPUT, to_browser=True)
+                try:
+                    assert await stream.content.read() == b"x" * 1024
+                finally:
+                    stream.release()
+                assert client.media_open == 0
+            finally:
+                await runner.cleanup()
+        finally:
+            await client.close()
+    asyncio.run(scenario())
+
+
+def test_a_media_request_that_reaches_no_driver_is_a_studio_error():
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    async def scenario():
+        client = ComfyClient(f"http://127.0.0.1:{port}")
+        await client.start()
+        try:
+            with pytest.raises(StudioError) as caught:
+                await client.media(OUTPUT)
+            return caught.value
+        finally:
+            await client.close()
+    error = asyncio.run(scenario())
+    assert (error.code, error.status) == ("driver_not_running", 503)
+
+
 def test_atomic_cancel_endpoint_has_no_global_fallback_and_binds_safe_path():
     async def scenario():
         seen = []

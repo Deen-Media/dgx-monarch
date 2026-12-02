@@ -31,7 +31,8 @@ def lost_fleet_stop_s() -> float:
     call fails at once on the dead actor (on loopback in the same second the
     render's call failed), so its phase is not counted: the figure is the actor
     stop's cap plus the proc stop's own limit, both read from the stop code,
-    about 105 s at Monarch's defaults. A stalled Worker can still be alive,
+    about 60 s at the driver's 15 s state limit (105 s at Monarch's 1 min).
+    A stalled Worker can still be alive,
     and its group teardown can then wait its whole phase: the refusals' shared
     figure (reconcile_stop_limit_s) counts it.
     """
@@ -44,7 +45,8 @@ def reconcile_stop_limit_s() -> float:
     The phases the reconcile gives MeshHandle.shutdown (mesh_teardown.reconcile_stop
     passes RECONCILE_GROUP_S and the proc stop's bound): the group teardown's
     wait, the actor stop's cap and the proc stop's bound, read from
-    mesh_stop.shutdown_phases, about 135 s at Monarch's defaults. The group
+    mesh_stop.shutdown_phases, about 90 s at the driver's 15 s state limit
+    (135 s at Monarch's 1 min). The group
     phase counts here, since a stall eviction's Worker can still be alive and
     hold its GPU lock, which its group teardown waits for (on one machine a
     stalled Worker's cleanup took 40 s, 30 of them in that wait). Before the

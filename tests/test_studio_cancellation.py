@@ -196,6 +196,45 @@ def test_crash_after_reservation_never_grants_redispatch(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("outcome", ["negative", "transport"])
+def test_a_job_that_finished_during_its_cancel_keeps_its_state_and_records_the_outcome(tmp_path, outcome):
+    # The job and its intent tell one story: the cancel's outcome is written beside the finished state.
+    async def scenario():
+        store = Store(tmp_path / "state")
+        job(store, state="running")
+
+        async def scoped(prompt):
+            store.update("jobs", "job", {"state": "succeeded"})  # a reconcile cycle settled it meanwhile
+            if outcome == "negative":
+                return {"cancelled": False}
+            raise StudioError("driver_unknown", "The driver did not return a complete response.", 503)
+
+        with pytest.raises(StudioError) if outcome == "transport" else _nothing():
+            await cancel_job(owner(store, SimpleNamespace(cancel_prompt=scoped)), "job",
+                             {"confirmed": True, "idempotency_key": "k"})
+        value = store.get("jobs", "job")
+        intent = store.get("job_cancellations", value["cancellation_intent_id"])
+        store.close()
+        return value, intent
+
+    value, intent = asyncio.run(scenario())
+    assert value["state"] == "succeeded"
+    if outcome == "negative":
+        assert value["cancellation"]["completion"] == intent["completion"] == "not_dispatched"
+        assert value["cancellation"]["receipt"] == intent["receipt"] == {"cancelled": False}
+    else:
+        assert value["cancellation"]["completion"] == "unknown" and value["cancellation"]["code"] == "driver_unknown"
+        assert intent["state"] == "unknown" and intent["error"] == "driver_unknown"
+
+
+class _nothing:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
 def route_missing():
     exc = StudioError("driver_rejected", "Driver returned HTTP 404; inspect its local diagnostics.", 502)
     exc.upstream_status = 404  # Contract C1: the transport carries the upstream status.
@@ -218,11 +257,49 @@ def test_missing_scoped_route_falls_back_to_queue_delete_for_a_queued_job(tmp_pa
         selected = owner(store, SimpleNamespace(cancel_prompt=scoped, request=request))
         result = await cancel_job(selected, "job", {"confirmed": True, "idempotency_key": "first"})
         assert calls == [("CANCEL", "prompt-job"), ("POST", "/queue", {"delete": ["prompt-job"]})]
-        assert result["state"] == "cancel_requested" and result["cancellation_scope"] == "queued_only"
+        # A queue deletion proves nothing was removed, so the job reads unknown until the driver shows it gone.
+        assert result["state"] == "unknown" and result["cancellation_scope"] == "queued_only"
         assert result["cancellation"]["receipt"] == {"deletion_requested": True, "scoped_route": "unavailable"}
         intent = store.get("job_cancellations", result["cancellation_intent_id"])
         assert intent["state"] == "acknowledged" and intent["scope"] == "queued_only"
-        assert selected.scoped_cancel_unavailable is True
+        assert selected.scoped_cancel_missing_since is not None
+        store.close()
+
+    asyncio.run(scenario())
+
+
+def test_a_missing_scoped_route_is_asked_again_after_a_pause(tmp_path, monkeypatch):
+    # ComfyUI updated under a running Studio gains the route; one 404 must not refuse running cancels for good.
+    from dgx_monarch.studio import cancellation
+
+    now = [1000.0]
+    monkeypatch.setattr(cancellation, "_clock", lambda: now[0])
+
+    async def scenario():
+        store = Store(tmp_path / "state")
+        job(store, "queued-job")
+        job(store, "running-job", state="running")
+        calls, route = [], {"present": False}
+
+        async def scoped(prompt):
+            calls.append(("CANCEL", prompt))
+            if not route["present"]:
+                raise route_missing()
+            return {"cancelled": True}
+
+        async def request(method, path, data=None):
+            calls.append((method, path, data))
+            return {}
+        selected = owner(store, SimpleNamespace(cancel_prompt=scoped, request=request))
+        await cancel_job(selected, "queued-job", {"confirmed": True, "idempotency_key": "first"})
+        route["present"] = True  # the driver was updated
+        now[0] += cancellation.SCOPED_ROUTE_RECHECK_S - 1
+        with pytest.raises(StudioError, match="atomic prompt cancellation is unavailable"):
+            await cancel_job(selected, "running-job", {"confirmed": True, "idempotency_key": "second"})
+        now[0] += 2
+        result = await cancel_job(selected, "running-job", {"confirmed": True, "idempotency_key": "third"})
+        assert result["cancellation_scope"] == "atomic_prompt" and result["cancellation"]["receipt"] == {"cancelled": True}
+        assert calls[-1] == ("CANCEL", "prompt-running-job")
         store.close()
 
     asyncio.run(scenario())

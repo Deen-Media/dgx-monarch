@@ -2775,6 +2775,84 @@ sections after them list every change.
   driver as unreadable, and a poll that arrives while a refresh runs reads
   the mesh row as it is now, where it read the last refresh's row or none
   ([TROUBLESHOOTING #4](docs/TROUBLESHOOTING.md#4-supervisionerror--process-exited-with-non-zero-code)).
+- Fix: that liveness check now keeps asking every 5 s until 5 s before the
+  stop's own bound, each check cut to the time left, where it stopped asking
+  once a whole 20 s check no longer fit (40 s into a 105 s stop). On the pair
+  the live box's actors leave 60 to 70 s into it, so a render that lost a
+  Worker mid-render got its error at the stop's timeout, about 105 s after
+  the loss.
+- Change: the driver sets Monarch's proc-state query limit to 15 s, where
+  Monarch's default is a minute, and reads it back at every mesh build. A
+  stop after a lost Worker waits behind that query, so the live box's
+  actors now leave under half a minute into it where they took over a
+  minute, the render that met the loss gets its error that much sooner, and
+  every stop figure the driver prints shortens with it. Only the driver sets
+  and reads the limit, so a Worker on any package is unaffected. `HYPERACTOR_MESH_GET_PROC_STATE_MAX_IDLE` where ComfyUI starts
+  still raises it, up to a minute
+  ([TROUBLESHOOTING #4](docs/TROUBLESHOOTING.md#4-supervisionerror--process-exited-with-non-zero-code)).
+- Fix: a Worker lost while nothing runs is stopped as soon as Monarch reports
+  its fleet lost, about 30 s after the loss, where nothing happened until a
+  status call or the next render asked. A render queued while the driver
+  still stops a lost fleet now waits for that stop and then attaches a fresh
+  fleet, where it was refused "the driver is still stopping the previous
+  Worker fleet ... try again when it ends"; a status poll still answers at
+  once.
+- Fix: a capacity quote against a frozen Worker refuses within its deadline,
+  where its refusal said "(deadline 30 s)" after 94 s on the pair: the quote
+  no longer waits for the stop of the fleet it found broken, and a slow poll
+  step counts the time it took. Ctrl+C during a quote ends it instead of
+  reading as a rank that did not answer.
+- Fix: stopping ComfyUI with Ctrl+C during a render prints the exit notice
+  and nothing after it, where the render's raw "Endpoint call ... failed"
+  error and a traceback followed, and, after a Worker restart, a "proc stop
+  on detach failed" ERROR line.
+- Fix: after a Worker was lost mid-render, `dgxm doctor` printed FAIL "Every
+  attach fails until this clears" and `dgxm status` exited 1, while the next
+  render replaced the fleet by itself. Both now say that the next render
+  checks every host and replaces it, doctor warns and status exits 0. Doctor
+  no longer fails a Worker loop that restarted less than a minute ago and has
+  not yet published its id; it warns and says to run it again.
+- Fix: a Reset sent while a render's interrupt is still landing waits for it,
+  up to 15 s, where it was refused at once with words that did not mention
+  the interrupt; a refusal after an interrupt names it. The log line of the
+  next render's recycle no longer calls an interrupted render a crashed one.
+- Fix: a malformed `DGXM_RENDER_SESSION_TIMEOUT` or
+  `DGXM_PIPELINE_ABORT_TIMEOUT` no longer stops ComfyUI loading the pack's
+  nodes: it reads as the default with one warning, and `inf` waits as long
+  as the platform allows. `DGXM_SAMPLE_STALL_TIMEOUT_S=nan` reads as the
+  default instead of calling every render stalled at once. An attach budget
+  written as `2m30s` is read as Monarch reads it.
+- Fix: a lease-expired actor exits even when nobody drains its log stream,
+  so it frees its memory on time.
+- Fix: the liveness check on a cluster host no longer counts another Monarch
+  program's actor processes of the same user, such as a test run's: they kept
+  the host "alive", so every stop ran to its bound and a failed bring-up's
+  poison never lifted. A process held by a live program that is no Worker
+  loop, in that program's session and with no row in the host's ledger, is
+  left out and named in the probe's log line; anything the check cannot place
+  still counts, and nothing is signalled.
+- Fix: a bring-up that failed while a Worker loop was frozen left the
+  process its queued spawn started when the loop resumed running for good,
+  and the session refused every render until ComfyUI restarted, which did
+  not end that process either. An actor that no client ever leases now exits
+  by itself at its first-lease deadline (360 s at the defaults), so the next
+  render lifts the poison (an actor whose Worker runs an older package keeps
+  that package's own lease, so a driver updated first loses no fleet); the refusal, the Reset answer, `dgxm status` and
+  `dgxm doctor` name the hosts that still hold it and `dgxm restart`, which
+  ends it at once, where they said to restart ComfyUI; and `dgxm doctor`,
+  run on the driver's box, lists such a process on every host once its
+  driver is gone. Each actor now carries the boot id of its driver's box
+  (`DGXM_DRIVER_BOOT`), so a doctor on another box says nothing of it.
+- Fix: an older Worker beside one that could not read its own source digest
+  is refused as two builds; a capacity reply that answers a slot more often
+  than the request asked it, a slot the request did not ask for, or another
+  fleet size reads as a rank that did not answer. A graph with two live
+  loaders of one slot asks that slot once per model: the slot holds one model
+  at a time, so the loader's credit sets aside the larger of their loads.
+- Fix: a stale fleet that a restart detour retires is recorded as holding no
+  model, so the next prompt's memory check does not credit it; a first
+  attach refused before Monarch loaded leaves no transport policy behind, so
+  a corrected `[monarch.rdma]` block is admitted without a restart.
 - Fix: `dgxm update --verify` now switches the Worker hosts one at a time and
   sends no host its activation before the host ahead of it reads back as
   switched. A switch whose reply is lost, or that never ran, is read back
@@ -3033,6 +3111,58 @@ sections after them list every change.
   at most 86400 seconds. A management number too large for a float (a 310-digit integer, say) is a
   field refusal (HTTP 400) in place of an HTTP 500. Studio's status report
   now keeps the `fp8_matrix_mult` setting and its source.
+- Fix: a Studio job that already ended keeps its state when the driver's
+  history or a cancel's outcome says otherwise, and now records the driver's
+  status and the cancel's outcome beside it once, where it dropped both and
+  scanned the job's outputs again every cycle. A queue reply without both of
+  its lists counts as no snapshot, so it can no longer settle a job that
+  then completes as cancelled for good, and a queue row with an empty prompt
+  id no longer makes a new job every cycle ([Studio](docs/STUDIO.md)).
+- Fix: one 404 from ComfyUI's prompt cancel route no longer refuses
+  cancelling running jobs until Studio restarts: Studio asks again after a
+  minute. Studio's start no longer loads every stored job and operation to
+  find the few that were in flight, and the observer's retry pause can no
+  longer fail in its own calculation after a long run of faults.
+- Change: on a ComfyUI without the prompt cancel route, a cancel falls back to
+  queue deletion, which never says whether it removed anything. Studio now
+  shows that job as unknown until the driver holds the prompt in neither its
+  queue nor its history, and then as lost, a new settled state that can be
+  retried. It used to settle such a job as cancelled, though a driver restart
+  could have dropped the prompt with nothing cancelled. Jobs already settled
+  cancelled keep that state.
+- Fix: Studio's file route refuses HEAD (405). It sent the file's body after a
+  HEAD's headers, which a client then read as its next response.
+- Fix: Studio reads media from the driver on a connection pool of its own, at
+  most 8 at once, and answers `media_busy` (503) past that. A browser that
+  stopped reading a video held a connection from the pool Studio reads the
+  queue on, and enough of them made those reads fail.
+- Fix: `studio.driver_service` and Studio's driver service control refuse
+  only the Worker unit the product installs, `dgxm-worker.service`; a unit
+  name of your own with "worker" in it is accepted.
+- Fix: Studio takes a ComfyUI driver whose paths or arguments hold the word
+  "worker", such as a home folder or an output directory of that name; it
+  refused it as a Worker. Only the Worker service's own command
+  (`-m dgx_monarch.cli.worker_loop`) is refused now, in every form.
+- Fix: Studio's diagnostics capture follows the command line's rule for its
+  last seconds: a fetch the time left cannot hold is not started, so a healthy
+  capture no longer reads partial and its operation unknown. The capture file
+  is written off the event loop, so Studio keeps answering while it is.
+- Fix: `dgxm studio tunnel` reads a sign-in page that names port 0 as no live
+  Studio, as it does a page of any other shape, since no companion binds 0.
+- Fix: Studio reads its workflow catalog once at start, as it does its page,
+  so a Studio left open across an update no longer hands the new release's
+  templates to the old page.
+- Fix: Studio checks a runtime event page whole before it stores any of it,
+  and stores its events, gap and cursor together; a page refused part way
+  stored its first events, and a corrected replay of them was then refused
+  as a conflict.
+- Fix: Studio streams a large output to a browser on a slow link to its end;
+  a 20 second limit on the whole transfer cut it, and now only a driver that
+  stops sending for 20 seconds ends it. With ComfyUI down, the file and
+  thumbnail routes answer 503 with the driver's state in place of HTTP 500.
+- Fix: Studio's Queue no longer offers Retry on a failed or cancelled job
+  that another ComfyUI client queued, which the companion always refused; the
+  row says to reuse and review its workflow instead.
 
 ### Development
 
