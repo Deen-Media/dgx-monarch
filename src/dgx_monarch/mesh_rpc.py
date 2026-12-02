@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import driver_exit, mesh_safety, mesh_setup
+from . import cancel_landing, driver_exit, mesh_safety, mesh_setup
 from .log import get_logger
 from .transfer_utils import (
     raise_with_distinct_cause,
@@ -30,8 +30,11 @@ def cancel_sample(handle: Any, render_id: str, timeout_s: float, wait: bool, log
         with phase("cancel"):
             if not wait:
                 handle.workers.cancel_sample.broadcast(str(render_id))
+                cancel_landing.note_sent(handle)
                 return []
-            return handle.call_all("cancel_sample", str(render_id), timeout_s=timeout_s)
+            replies = handle.call_all("cancel_sample", str(render_id), timeout_s=timeout_s)
+            cancel_landing.note_sent(handle)
+            return replies
     except Exception as exc:
         logger.warning("distributed cancellation request failed for %s: %r", render_id, exc)
         return []

@@ -3,7 +3,18 @@
 A daemon thread ends the process on an expired client lease or sustained
 parent loss. Lease expiry is armed only by a positive client renewal. Parent
 loss is armed when the watcher binds, including before the first lease, but a
-held lease outranks it. A non-positive renewal disables both triggers.
+held lease outranks it. A non-positive renewal disables every trigger.
+
+A third trigger covers a process no client ever spoke to: a bring-up that
+failed while its spawn was still queued in a frozen Worker loop, whose spawn
+then landed when the loop resumed (measured on the pair). Nothing holds such a
+process, its parent loop lives on, and it never gets a lease, so neither
+trigger above fires. The driver passes ``FIRST_LEASE_ENV`` in each actor's
+start environment: the longest a healthy bring-up can take from the process's
+start to its first renewal (client_lease.first_lease_s). A process that has
+heard nothing from its client by then, not even a renewal that disables
+reaping, exits itself. Without the variable (a driver that predates it) there
+is no such deadline.
 
 The tick that returns a verdict is the terminal point. A renewal or a cancel
 that arrives after it, before the exit, changes nothing: by then the client
@@ -41,8 +52,71 @@ MIN_LEASE_S = REAP_GRACE_S
 MAX_LEASE_S = 3600.0
 REAP_EXIT_CODE = 66
 REAP_MARKER = "dgxm-reap:"
+# How long the exit waits for its marker line to be written before it leaves anyway.
+MARKER_WAIT_S = 1.0
 LEASE_EXPIRY = "lease-expiry"
 PARENT_LOSS = "parent-loss"
+NO_FIRST_LEASE = "no-first-lease"
+FIRST_LEASE_ENV = "DGXM_FIRST_LEASE_S"
+# Where the early watcher (EARLY_ENTRY) publishes its state, for install() to adopt.
+EARLY_MODULE = "dgxm_first_lease"
+ACTOR_MODULE = "monarch._src.actor.bootstrap_main"
+
+# The program every actor's start command runs before Monarch's bootstrap_main,
+# as ``python -P -s -B -c EARLY_ENTRY -m monarch._src.actor.bootstrap_main``, so
+# the process's command line still names that module (the scans match "-m" and
+# the module as two adjacent tokens). Monarch runs our bootstrap callable only
+# through its SetupActor, once the whole proc mesh resolves, so a process whose
+# mesh never resolved (a failed bring-up's spawn that a frozen loop ran on
+# resuming) never reaches install(). This program arms the first-lease deadline
+# at the process's start, from FIRST_LEASE_ENV in the start environment the
+# driver gave the spawn (a spawn that lands late carries it too), imports
+# nothing of the pack, and then runs the module named after "-m" as ``python
+# -m`` would. install() adopts it: the deadline still counts from the
+# process's start. The start command comes from the driver but install() from
+# the host's package, and a Worker on an older package never adopts; so at its
+# deadline the watcher stands down in any process that imported the pack: its
+# bootstrap ran, in whatever version, and that version's own lease governs it.
+# Only a process the pack never reached exits. Standard library only.
+EARLY_ENTRY = f'''
+import os, runpy, sys, threading, time, types
+def _dgxm_arm():
+    try:
+        within = float(os.environ.get("{FIRST_LEASE_ENV}", ""))
+    except ValueError:
+        return
+    if not 0.0 < within < float("inf"):
+        return
+    state = types.ModuleType("{EARLY_MODULE}")
+    state.started, state.within, state.adopted = time.monotonic(), within, threading.Event()
+    sys.modules["{EARLY_MODULE}"] = state
+    def watch():
+        if state.adopted.wait(within) or "dgx_monarch" in sys.modules:
+            return
+        line = ("{REAP_MARKER} actor pid=%d exiting, {NO_FIRST_LEASE}, no client spoke to "
+                "this process within %.0fs of its start\\n" % (os.getpid(), within))
+        writer = threading.Thread(target=lambda: (sys.stderr.write(line), sys.stderr.flush()), daemon=True)
+        try:
+            writer.start()
+            writer.join({MARKER_WAIT_S})
+        finally:
+            os._exit({REAP_EXIT_CODE})
+    threading.Thread(target=watch, name="dgxm-first-lease", daemon=True).start()
+_dgxm_arm()
+del _dgxm_arm
+_dgxm_module = sys.argv[sys.argv.index("-m") + 1]
+sys.argv = [sys.argv[0]]
+runpy.run_module(_dgxm_module, run_name="__main__", alter_sys=True)
+'''
+
+
+def start_args() -> list[str]:
+    """The interpreter arguments of every actor's start command (monarch_launch).
+
+    The program after "-c" spans lines, so a report line shows it as
+    ``<program>`` (proc_identity.ProcInfo.argv_tail).
+    """
+    return ["-P", "-s", "-B", "-c", EARLY_ENTRY, "-m", ACTOR_MODULE]
 
 
 @dataclass(frozen=True)
@@ -74,6 +148,9 @@ class ActorLifetime:
         self._armed = False
         self._disabled = False
         self._fired = False
+        # When a process no client has spoken to exits itself (FIRST_LEASE_ENV), or None.
+        self._first_lease_by: float | None = None
+        self._first_lease_s = 0.0
         # The verdict a tick returned; set once, under the lock, never cleared.
         self._claimed: Verdict | None = None
 
@@ -118,6 +195,7 @@ class ActorLifetime:
         with self._lock:
             if self._fired or self._claimed is not None:
                 return
+            self._first_lease_by = None  # the client has spoken, whatever it said
             if not math.isfinite(lease) or lease <= 0.0:
                 self._disabled = True
                 self._armed = False
@@ -128,6 +206,24 @@ class ActorLifetime:
             self._armed = True
             self._last_renew = moment
             self._deadline = moment + lease
+
+    def expect_first_lease(self, within_s: Any, *, now: float | None = None) -> None:
+        """Exit unless a first renewal arrives within ``within_s`` seconds (module docstring).
+
+        Anything but a finite positive number sets no deadline. Ignored once a
+        renewal has arrived or a verdict was claimed.
+        """
+        moment = self._clock() if now is None else float(now)
+        try:
+            within = float(within_s)
+        except (TypeError, ValueError):
+            return
+        with self._lock:
+            if (self._fired or self._claimed is not None or self._last_renew is not None
+                    or self._disabled or not math.isfinite(within) or within <= 0.0):
+                return
+            self._first_lease_s = within
+            self._first_lease_by = moment + within
 
     def observe(
         self, *, now: float | None = None, ppid: int | None = None
@@ -172,6 +268,9 @@ class ActorLifetime:
         if self._armed and self._deadline is not None and moment >= self._deadline:
             silence = moment - (self._last_renew if self._last_renew is not None else moment)
             return Verdict(LEASE_EXPIRY, f"no client lease for {silence:.0f}s")
+        if self._first_lease_by is not None and moment >= self._first_lease_by:
+            return Verdict(NO_FIRST_LEASE,
+                           f"no client spoke to this process within {self._first_lease_s:.0f}s of its start")
         return None
 
     def fire(
@@ -181,20 +280,35 @@ class ActorLifetime:
         sink: Any | None = None,
         exit_hook: Callable[[int], None] | None = None,
     ) -> bool:
-        """Announce and exit once without raising."""
+        """Announce and exit once without raising.
+
+        The marker is written from a throwaway thread that the exit waits for at
+        most ``MARKER_WAIT_S``: a stream nobody drains (a full pipe or a socket
+        whose reader stopped) blocks the write, and the exit must still come,
+        since it is what frees the process's GPU memory.
+        """
         with self._lock:
             if self._fired:
                 return False
             self._fired = True
         stream = sys.stderr if sink is None else sink
         leave = os._exit if exit_hook is None else exit_hook
-        try:
-            stream.write(
-                f"{REAP_MARKER} actor pid={self._getpid()} exiting, "
+        line = (f"{REAP_MARKER} actor pid={self._getpid()} exiting, "
                 f"{verdict.trigger}, {verdict.detail}\n")
-            stream.flush()
+
+        def write() -> None:
+            try:
+                stream.write(line)
+                stream.flush()
+            except BaseException:
+                # The inherited stream may belong to the dead parent.
+                pass
+
+        try:
+            writer = threading.Thread(target=write, name="dgxm-reap-marker", daemon=True)
+            writer.start()
+            writer.join(MARKER_WAIT_S)
         except BaseException:
-            # The inherited stream may belong to the dead parent.
             pass
         finally:
             # Bypass a possibly wedged runtime and CUDA/atexit teardown.
@@ -232,6 +346,19 @@ def _watch(
             return
 
 
+def adopt_first_lease(state: ActorLifetime, early: Any) -> None:
+    """Take over the deadline the start command armed (EARLY_ENTRY), counted from the process's start.
+
+    A deadline that passed while the bootstrap was held up (a starved box, a
+    stopped process) fires at the next tick by the first-lease rule, in its
+    words: dropping it would leave a process no client leases with no exit at
+    all once the early watcher stands down. One with time left keeps that time.
+    """
+    within, started = float(getattr(early, "within", 0.0)), getattr(early, "started", None)
+    state.expect_first_lease(within, now=started if isinstance(started, float) else None)
+    early.adopted.set()
+
+
 def install(
     *,
     tick_s: float = TICK_S,
@@ -263,6 +390,12 @@ def install(
             if alive:
                 return False
         watched.bind()
+        early = sys.modules.get(EARLY_MODULE)
+        adopted = getattr(early, "adopted", None)
+        if adopted is not None and state is None:
+            adopt_first_lease(watched, early)
+        else:
+            watched.expect_first_lease(os.environ.get(FIRST_LEASE_ENV))  # absent: no deadline
         thread = thread_factory(
             target=_watch,
             args=(watched, tick_s, sleeper),

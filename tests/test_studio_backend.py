@@ -182,7 +182,7 @@ def test_running_cancellation_never_sends_global_interrupt(store):
 
 def test_unknown_job_cannot_retry(store):
     store.create("jobs", {**job_document(), "state": "unknown"})
-    with pytest.raises(StudioError, match="failed or cancelled"):
+    with pytest.raises(StudioError, match="failed, cancelled or lost"):
         Jobs(store, FakeDriver()).retry("job-one", {"confirmed": True, "idempotency_key": "retry"})
 
 
@@ -200,6 +200,9 @@ def test_invalid_artifact_store_cannot_break_reconciliation(store, kind):
 
 
 @pytest.mark.parametrize("changed", ["permission", "service"])
+# Revalidation reads the driver service's unit with systemctl; it gets the
+# answer of a machine with no user manager, never this machine's own.
+@pytest.mark.usefixtures("no_user_manager")
 def test_persisted_management_review_revalidates_current_authority(store, changed):
     old = Operations(store, FakeDriver(), allow_management=True, driver_service="comfy-first.service")
     plan = old.preview({"action": "driver.stop"})
@@ -339,7 +342,8 @@ def test_cancel_race_is_reconciled_as_running_without_global_interrupt(store):
         driver.queue["queue_pending"] = [[1, "race", {}, {}]]
         jobs = Jobs(store, driver)
         result = await jobs.cancel("job-one", {"confirmed": True})
-        assert result["state"] == "cancel_requested"
+        # A queue deletion never says whether it removed anything: unknown until the driver shows.
+        assert result["state"] == "unknown"
         await jobs.reconcile()
         assert store.get("jobs", "job-one")["state"] == "running"
         assert [(path, data) for method, path, data in driver.calls if method == "POST"] == [

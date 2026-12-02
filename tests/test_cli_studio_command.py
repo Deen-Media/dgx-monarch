@@ -737,6 +737,9 @@ def test_rotate_times_out_as_unknown(rig: Rig):
 
 @pytest.mark.parametrize("argv", [[], ["--no-open"], ["open"], ["token"], ["token", "--rotate"], ["up"],
                                   ["tunnel"], ["down"]])
+# The tunnel reads the Studio unit's state with systemctl itself, past the rig's
+# runner; it gets the answer of a machine with no user manager, as on CI.
+@pytest.mark.usefixtures("no_user_manager")
 def test_no_studio_command_output_holds_the_token_without_a_terminal(rig: Rig, argv: list[str]):
     config = rig.config()
     rig.install(rig.settings(config))

@@ -139,8 +139,15 @@ def test_at_exit_a_stopped_call_is_no_lost_worker(warnings_seen, monkeypatch, ex
     lost = [r for r in warnings_seen if r.levelno == logging.WARNING and "lost contact" in r.getMessage()]
     if exiting:
         assert lost == [] and not getattr(handle, LOSS_WARNED, False)
-        assert type(caught.value).__name__ == "SupervisionError", type(caught.value)  # as Monarch wrote it
-        assert getattr(caught.value, LOST_WORKER, None) is None
+        # Reversed on purpose in 1.5.0: the node holds as one that starts at exit does,
+        # so ComfyUI prints nothing after the notice; only at the hold's bound does it
+        # raise the exit's words, chained from Monarch's own error, which carries no
+        # lost-Worker mark.
+        assert isinstance(caught.value, driver_exit.DriverExitingError), type(caught.value)
+        assert str(caught.value).startswith(driver_exit.STOPPED_HERE)
+        cause = caught.value.__cause__
+        assert type(cause).__name__ == "SupervisionError", type(cause)  # as Monarch wrote it
+        assert getattr(cause, LOST_WORKER, None) is None
     else:
         assert len(lost) == 1 and getattr(handle, LOSS_WARNED, False) is True
         assert isinstance(caught.value, worker_loss.WorkerLostError)

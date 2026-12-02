@@ -299,6 +299,43 @@ def test_every_role_fixes_the_channel_reconnect_bound_at_one_day(isolated_policy
         policy.verify_native_policy()
 
 
+def test_the_driver_sets_monarchs_state_query_limit_and_an_operator_may_raise_it(isolated_policy, monkeypatch):
+    """After a lost Worker the live box's actors left 60 to 70 s into the stop, behind
+    Monarch's 1 min state query of the lost box. The driver sets 15 s in the Runtime
+    layer and reads it back; the variable outranks it, and the readback then accepts
+    the operator's value. No start environment carries it: only the driver reads it."""
+    values = {}
+    monkeypatch.delenv("HYPERACTOR_MESH_GET_PROC_STATE_MAX_IDLE", raising=False)
+    monkeypatch.setitem(sys.modules, "monarch.config", SimpleNamespace(
+        configure=lambda **kwargs: values.update(kwargs), get_global_config=lambda: values))
+    monkeypatch.setitem(sys.modules, "monarch._src.rdma.rdma", SimpleNamespace(_rdma_manager_init_cache={}))
+    assert "HYPERACTOR_MESH_GET_PROC_STATE_MAX_IDLE" not in policy.policy_environment(policy.MonarchPolicy(), "w")
+    policy.apply_policy(policy.MonarchPolicy())
+    policy.activate_native_policy()
+    assert values["get_proc_state_max_idle"] == "15s"
+    values["get_proc_state_max_idle"] = "1m"  # what Monarch reads back with the variable set
+    with pytest.raises(RuntimeError, match="get_proc_state_max_idle differs"):
+        policy.verify_native_policy()
+    monkeypatch.setenv("HYPERACTOR_MESH_GET_PROC_STATE_MAX_IDLE", "1m")
+    assert policy.verify_native_policy()["native_readback"] == "verified"
+    values["channel_reconnect_timeout"] = "1m"  # the variable excuses no other key
+    with pytest.raises(RuntimeError, match="channel_reconnect_timeout differs"):
+        policy.verify_native_policy()
+
+
+def test_an_actor_neither_sets_nor_checks_the_state_query_limit(isolated_policy, monkeypatch):
+    """An actor's environment need not hold the operator's variable, and an attach can
+    give it another value: only the driver role sets and reads back the limit."""
+    values = {"get_proc_state_max_idle": "1m"}
+    monkeypatch.delenv("HYPERACTOR_MESH_GET_PROC_STATE_MAX_IDLE", raising=False)
+    monkeypatch.setitem(sys.modules, "monarch.config", SimpleNamespace(
+        configure=lambda **kwargs: values.update(kwargs), get_global_config=lambda: values))
+    monkeypatch.setitem(sys.modules, "monarch._src.rdma.rdma", SimpleNamespace(_rdma_manager_init_cache={}))
+    policy.apply_policy(policy.MonarchPolicy(), role="actor")
+    assert policy.activate_native_policy()["native_readback"] == "verified"
+    assert values["get_proc_state_max_idle"] == "1m"
+
+
 def test_the_pinned_runtime_reads_the_reconnect_bound_back(tmp_path):
     """The real wheel, in a fresh interpreter: the driver's admission leaves a
     one-day bound in Monarch's effective configuration, where the default is
@@ -315,6 +352,7 @@ def test_the_pinned_runtime_reads_the_reconnect_bound_back(tmp_path):
         "import monarch.actor\n"
         "policy.activate_native_policy()\n"
         "from monarch.config import get_global_config\n"
+        "print(get_global_config()['get_proc_state_max_idle'])\n"
         "print(get_global_config()['channel_reconnect_timeout'])\n")
     from pathlib import Path
 
@@ -336,7 +374,7 @@ def test_the_pinned_runtime_reads_the_reconnect_bound_back(tmp_path):
                 f"monarch_log_*{environment['MONARCH_LOG_SUFFIX']}*.log"):
             path.unlink(missing_ok=True)
     assert result.returncode == 0, result.stderr[-2000:]
-    assert result.stdout.strip().splitlines()[-1] == "1day"
+    assert result.stdout.strip().splitlines()[-2:] == ["15s", "1day"]
 
 
 def test_prior_rdma_manager_refuses_late_admission(isolated_policy, monkeypatch):

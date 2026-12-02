@@ -215,7 +215,8 @@ def _page(state: Path) -> _Studio | None:
         port = parts.port  # the link pattern allows five digits, so 99999 raises here
     except ValueError:
         return None
-    if parts.hostname is None or port is None:
+    # The companion that writes the page binds only ports 1 to 65535; a page naming 0 is none of its.
+    if parts.hostname is None or port is None or not 1 <= port <= 65535:
         return None
     target = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
     return _Studio(port, target, page[0])

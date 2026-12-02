@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import Any, NoReturn
 
-from . import box_names, old_model
+from . import box_names, capacity_reply, old_model
 from .actor import store_slab_admit
 from .actor.capacity_quote import (
     RUNG_COMFY_MANAGED,
@@ -29,7 +29,7 @@ from .actor.capacity_quote import (
 )
 from .capacity_classic_bake import IN_PLACE_BAKE_PROVEN
 from .capacity_fit import PROBE_PREFLIGHT_WALL, SlabFit, gib, stock_second_term
-from .consent_descriptor import ConsentDescriptor, SlabResidencyRescueOffer
+from .consent_descriptor import SlabResidencyRescueOffer
 from .delivery_faults import WorkerDeliveryError
 from .gate_audit_evidence import measured_tag
 from .log import get_logger
@@ -372,20 +372,11 @@ def _offer_rescue(answer: RankAnswer, quote: RankPrice,
     ) + (("\n" + "\n".join(tail)) if tail else ""))
 
 
-def _descriptor(quote: RankPrice) -> ConsentDescriptor | None:
-    """Rebuild the worker's descriptor from the row that carried it."""
-    public = quote.descriptor
-    if isinstance(public, ConsentDescriptor):
-        return public
-    if not isinstance(public, dict):
-        return None
-    try:
-        return ConsentDescriptor(**public)
-    except (TypeError, ValueError):
-        return None
+_descriptor = capacity_reply.descriptor
 
 
-def _answer_from(rank: int, reply: Any, elapsed: float) -> RankAnswer:
+def _answer_from(rank: int, reply: Any, elapsed: float, *,
+                 slots: Any = None, world: int | None = None) -> RankAnswer:
     if not isinstance(reply, dict):
         return RankAnswer(rank, silent="returned a reply this driver cannot read",
                           elapsed_s=elapsed)
@@ -413,6 +404,10 @@ def _answer_from(rank: int, reply: Any, elapsed: float) -> RankAnswer:
     except (ValueError, TypeError):
         return RankAnswer(rank, host, elapsed_s=elapsed,
                           silent="returned a quote row this driver cannot read")
+    problem = capacity_reply.inventory_problem(
+        reply, [quote.slot for quote in quotes], slots=slots, world=world)
+    if problem:
+        return RankAnswer(rank, host, elapsed_s=elapsed, silent=problem)
     return RankAnswer(rank, host, quotes, elapsed_s=elapsed)
 
 
@@ -428,7 +423,7 @@ def collect(handle: Any, request: dict, world: int, *,
     any eviction, so a SupervisionError while every loop serves a new id ends
     it with the same error (``restart_reattach.PriceWait``).
     """
-    from . import delivery_faults, driver_exit, mesh_setup, restart_reattach
+    from . import delivery_faults, driver_exit, mesh_setup, reconcile_running, restart_reattach
 
     driver_exit.refuse_new_call()  # no quote is sent once the driver is exiting
     mesh_setup.require_endpoint(handle, "capacity_quote")
@@ -456,24 +451,31 @@ def collect(handle: Any, request: dict, world: int, *,
             answers.append(RankAnswer(index, silent="did not answer in time"))
             continue
         try:
-            reply = delivery_faults.await_rank(
-                await_step, future, left, watched=watched, mesh=mesh,
-                since=started,
-                on_failure=lambda failed: restart_reattach.refuse_undelivered(
-                    handle, failed, time.monotonic() - started, deadline_s))
+            # The deadline is the wait: a supervision failure evicts the fleet
+            # and starts its cleanup, and the next render waits for that stop
+            # at its entry (cleanup_wait), not this price (93.8 s on the pair).
+            with reconcile_running.caller_does_not_wait():
+                reply = delivery_faults.await_rank(
+                    await_step, future, left, watched=watched, mesh=mesh,
+                    since=started,
+                    on_failure=lambda failed: restart_reattach.refuse_undelivered(
+                        handle, failed, time.monotonic() - started, deadline_s))
         except WorkerDeliveryError:
             raise
         except TimeoutError:
             answers.append(RankAnswer(index, silent="did not answer in time"))
-        except BaseException as exc:
+        except Exception as exc:
             # The remote text is not repeated: an actor error stringifies the
             # whole remote traceback, and no card names another rank's internals.
+            # An interrupt (Ctrl+C, a cancelled task) is no rank's answer: it ends the quote.
             answers.append(RankAnswer(
                 index, silent=f"failed to answer ({type(exc).__name__})"))
         else:
             # Measure this rank's wait, not cumulative collection time: all futures
             # start together but are read in order.
-            answers.append(_answer_from(index, reply, time.monotonic() - asked))
+            answers.append(_answer_from(index, reply, time.monotonic() - asked,
+                                        world=capacity_reply.world_set_up(handle),
+                                        slots=capacity_reply.requested_slots(request)))
     # The driver names every box (box_names.py), on every row here rather
     # than at four raise sites, so a silent rank is named too.
     named = box_names.fleet_boxes(handle, world)

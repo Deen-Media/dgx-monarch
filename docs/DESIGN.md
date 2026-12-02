@@ -256,8 +256,16 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   has an unconfirmed stop: every fleet of one session counts as sharing
   machines, since a machine's addresses cannot be told apart. A stop
   after a reported Worker death ends as soon as every host shows the fleet's
-  processes gone (`mesh_stop.stop_procs`), and a status poll that meets a dead
-  fleet starts its cleanup without waiting for it. A cluster bring-up that
+  processes gone (`mesh_stop.stop_procs`, which asks at 2, 5 and 10 s and then
+  every 5 s while more than 5 s of its bound is left, each probe cut to the
+  time left, one at a time), and a status poll that meets a dead
+  fleet starts its cleanup without waiting for it. The fault hook starts the
+  same cleanup when Monarch reports a held fleet's Worker mesh with crashed
+  ranks (`fault_cleanup`), so an idle loss needs no one to ask. A render that
+  meets a running cleanup waits for it, within that cleanup's own limit and
+  holding no lock, and then decides as after any ended stop
+  (`cleanup_wait`); a capacity quote never waits for it, so its deadline is
+  the wait it states. A cluster bring-up that
   failed with a Worker's loss poisons the session only until every host shows
   the processes it spawned gone (`failed_bring_up`): the next render and the
   Reset ask. One that failed before every rank's process started may still
@@ -268,19 +276,46 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   or is interrupted after its send latches the mesh DIRTY until a recycle
   (`mesh_rpc.call_all_bound`). `dgxm up` restarts wedged Worker services
   idempotently, and the driver restarts dead services before attaching
-  (`auto_heal`).
+  (`auto_heal`). After the last attach attempt fails, the driver restarts
+  every Worker service without asking for proof that a loop is dead, on
+  purpose: loops that look alive while every attach times out (TROUBLESHOOTING
+  entry 2) end only through that restart. Like every restart, it refuses a
+  host it cannot reach, and anything its start would refuse, before stopping
+  any Worker, and it starts again every Worker whose stop began.
 - torchmonarch's in-process reaping (keepalive orphan timeout, parent death
   signal) stays the fast path. Under it, the driver renews a client lease
   against every live fleet, so an actor whose client is gone exits itself
-  after a bounded grace (300 s by default), and an out-of-process record of
+  after a bounded grace (300 s by default), an actor no client ever spoke to
+  (a failed bring-up's spawn that a frozen loop ran on resuming) exits itself
+  at a first-lease deadline the driver sets in its start environment (the
+  readiness budget, two renewal passes and two minutes), armed by the start
+  command itself before Monarch's own bootstrap (`actor_lifetime.EARLY_ENTRY`),
+  since Monarch runs the pack's setup only once a whole proc mesh resolves
+  (the command comes from the driver and the setup from the host's package,
+  so it stands down in any process that imported the pack, and an older
+  package's own lease governs that process), and an out-of-process record of
   loop-spawned actor processes lets `dgxm up`, `down` and `restart` sweep
   survivors by exact identity while `dgxm doctor` names any that remain. The
   grace sits above the 240 s teardown token authority, so an in-flight
   deliberate teardown always resolves first and no absorption or idempotency
   rule changes. After a proc stop times out, the driver uses the same record to check
   liveness. Only confirmation from every configured host that its processes
-  are gone releases the replacement latch. Supervision text, an unanswered
+  are gone releases the replacement latch. A cluster host leaves out only a
+  process it can place as another program's (a live non-loop parent with no
+  Worker loop above it, the same session, no ledger row:
+  `cli/fleet_placement`); whatever it cannot place still counts. Supervision text, an unanswered
   probe, and every other result leave the latch set. See [TROUBLESHOOTING.md #51](TROUBLESHOOTING.md#51-a-worker-actor-outlives-its-client-and-holds-tens-of-gib) and [#87](TROUBLESHOOTING.md#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn).
+- The driver sets Monarch's proc-state query limit (`get_proc_state_max_idle`)
+  to 15 s in its Runtime layer and reads it back at admission
+  (`monarch_policy._DRIVER_STATE`). Its mesh controllers handle one message at
+  a time, and a stop queues behind their poll of a lost host, which waited
+  Monarch's 1 minute default, so the live box's actors outlived a lost Worker
+  by a minute. 15 s sits above Monarch's own 10 s status-request timeout, which
+  already reads a frozen actor as lost, and far above a healthy agent's reply.
+  Only the driver reads it, so only the driver role sets it, no start
+  environment carries it and a Worker on any package is unaffected. Its variable outranks the Runtime layer, so an
+  operator raises it there, up to the 1 minute the stop budgets hold
+  (`mesh_stop.STOP_IDLE_MAX_S`); every stop bound reads the effective value.
 - `unhandled_fault_hook` is installed when the driver first loads Monarch,
   after policy admission and before any transport call: faults surface as
   ComfyUI toasts and log lines with the actor/host named, never as silent hangs.
@@ -1836,8 +1871,9 @@ hidden `UNIQUE_ID`; no node reads its value, but it is part of that contract.
   off, and nothing calls `ProcMesh.logging_option` to forward them.
 - `DGXMonarchStatus` reads actor `status()` payloads; `dgxm top` and the browser
   sidebar show the live telemetry view. `dgxm status` is the cheaper lifecycle
-  check: the host runner verifies the exact Worker service process
-  and its exact passive `/proc/net/tcp{,6}` LISTEN entry. It never connects to
+  check: the host runner verifies that the exact Worker service process of
+  this account owns its exact passive `/proc/net/tcp{,6}` LISTEN entry, read
+  through the loop's own socket descriptors. It never connects to
   the Monarch protocol socket as a readiness probe. Its one driver-side row is
   mesh health, read over the telemetry route: lease and teardown state decides
   whether a render can attach and no host probe can see it, but the CLI must
@@ -4684,6 +4720,8 @@ dgx-monarch/
 │       ├── lifecycle_lock.py   # shared per-user service-mutation serialization
 │       ├── lifecycle_scripts.py # lock-held Worker start/stop payload builders
 │       ├── lifecycle_systemd.py # canonical legacy unit + ownership proof
+│       ├── lifecycle_units.py  # install-service and uninstall unit commands
+│       ├── loop_lookup.py      # this account's Worker loop processes, one shell reading
 │       ├── listener_generation.py # which process holds a loop's LISTEN socket,
 │       │                       #   how long it has held it, the id it serves,
 │       │                       #   and the doctor row
@@ -4724,6 +4762,8 @@ dgx-monarch/
 │       ├── setup_services_compensation_script.py # intent-latched owned cleanup
 │       ├── setup_services_generation.py # embedded generation marker/fence helpers
 │       ├── setup_services_platform.py # concrete SSH/systemd transaction adapter
+│       ├── setup_services_evidence.py # what setup must see on a host before any change
+│       ├── private_group.py    # one rule for folders only this account can write
 │       ├── setup_services_activation_scripts.py # exact systemd effect scripts
 │       ├── setup_services_manifest_script.py # trusted remote manifest/JSON reader
 │       ├── setup_services_scripts.py # bounded remote ownership/effect scripts
@@ -4842,7 +4882,7 @@ an enforced requirement. The current exceptions are:
 |---|---:|---|
 | `mesh.py` | 690 | driver mesh lifecycle, actor dispatch, teardown, and recovery orchestration; deliberate-recycle outcomes live in `mesh_recycle.py`, creation publication in `mesh_creation.py`, worker-policy broadcast and process-group setup in `mesh_setup_transition.py`, behavior probes in `monarch_semantics.py`, and diagnostic composition in `error_utils.py` |
 | `cli/doctor.py` | 765 | user-facing preflight plus the hardware failure catalogue |
-| `cli/actor_reaper.py` | 603 | procfs actor identity, orphan provenance, the termination sequence, the doctor report, and the read-only liveness answer the driver asks after a stop times out |
+| `cli/actor_reaper.py` | 603 | procfs actor identity, orphan provenance, the termination sequence and the doctor report; the read-only liveness answer the driver asks after a stop times out lives in `actor_liveness.py`, and a candidate's parent is settled in `actor_parent.py` |
 | `adoption_evidence.py` | 732 | opt-in, request-bound resident-adoption authority, full-file identity/cache, and strict worker/result validation; the render path retains only narrow integration hooks |
 | `actor/unbake.py` | 692 | byte-verified checkpoint capture/restore engine |
 | `config.py` | 638 | typed cluster schema, fabric profiles, validation, and TOML rendering; strict table-key vocabulary lives in `config_schema.py` |

@@ -552,6 +552,29 @@ def test_orphan_report_flags_the_fat_clientless_actor_only(tmp_path):
     assert report.orphans[0].gib == 49.1
 
 
+def test_a_loop_child_whose_driver_is_gone_is_reported_as_a_stray(tmp_path):
+    """A failed bring-up's spawn that landed after its loop resumed ran on under the
+    live loop after ComfyUI exited, and no row saw it (on the pair). Its driver marker
+    names a process that is gone on this box; a live driver's child is not reported.
+    A marker planted on another box or boot, or one with no boot, names nothing here."""
+    from dgx_monarch.cli import stray_actors
+
+    root = make_proc_root(tmp_path)  # boot "boot-abc"
+    here = (*OWNED_ENV, "DGXM_DRIVER_BOOT=boot-abc")
+    make_proc(root, 300, argv=LOOP_ARGV, env=SPAWNER_ENV, starttime=100)
+    make_proc(root, 400, argv=("/venv/bin/python", "main.py"), env=SPAWNER_ENV, starttime=200)
+    make_proc(root, 100, ppid=300, starttime=900, env=here, driver="777:150")  # its driver is gone
+    make_proc(root, 101, ppid=300, starttime=901, env=here, driver="400:200")  # its driver lives
+    make_proc(root, 102, ppid=300, starttime=902)  # no marker: nothing to say
+    make_proc(root, 103, ppid=300, starttime=903, driver="777:150",
+              env=(*OWNED_ENV, "DGXM_DRIVER_BOOT=boot-other"))  # another box's driver
+    make_proc(root, 104, ppid=300, starttime=904, driver="777:150")  # no boot: unknown
+    found = stray_actors.strays(proc_root=str(root), uid=UID, self_pid=SELF_PID)
+    assert [proc.pid for proc in found] == [100]
+    # The sweep's own classes do not change: nothing here is selected for a signal.
+    assert actor_reaper.orphan_report(proc_root=str(root), uid=UID, self_pid=SELF_PID).orphans == ()
+
+
 def test_attached_actor_under_a_live_loop_is_not_reported(tmp_path):
     root = make_proc_root(tmp_path, established=(7001,))
     make_proc(root, 300, argv=LOOP_ARGV, env=SPAWNER_ENV, starttime=100)
@@ -797,14 +820,83 @@ def test_the_liveness_line_carries_schema_one_and_every_named_field(tmp_path):
     assert set(answer) == {
         "schema", "actors", "actors_marked", "zombies", "unreadable",
         "ledger_rows_alive", "ledger_boot_ok", "ledger_age_s", "loop_alive",
-        "loop_gens", "pids"}
-    assert answer["schema"] == 1
+        "loop_gens", "pids", "foreign"}  # foreign: another program's processes, left out
+    assert answer["schema"] == 1 and answer["foreign"] == []
     assert answer["loop_gens"] == [worker_proc_id.derive("boot-abc", 4100, 900)[:12]]
     assert (answer["actors"], answer["actors_marked"]) == (1, 1)
     assert (answer["ledger_rows_alive"], answer["loop_alive"]) == (1, True)
     assert answer["ledger_boot_ok"] is True
     assert answer["pids"][0]["pid"] == 4101
     assert "bootstrap_main" in answer["pids"][0]["argv_tail"]
+
+
+PYTEST_ARGV = ("/venv/bin/python", "-m", "pytest", "tests")
+USER_MANAGER_ARGV = ("/usr/lib/systemd/systemd", "--user")
+
+
+def test_a_foreign_programs_actor_beside_a_gone_fleet_does_not_keep_the_host_alive(tmp_path):
+    """On the pair a CPU test run's two Monarch actors kept the head "alive" after the
+    fleet's own actors were gone (ledger_alive=0), and the stop ran to its bound
+    (measured on the pair). A process held by a live program that is no Worker loop,
+    in that program's own session, with no row in this host's ledger, is not this
+    fleet's: it is reported as foreign and does not count."""
+    root = make_proc_root(tmp_path)
+    make_proc(root, 4000, ppid=1, starttime=10, argv=USER_MANAGER_ARGV, env=SPAWNER_ENV, session=4000)
+    make_proc(root, 4100, ppid=4000, starttime=900, argv=LOOP_ARGV, env=SPAWNER_ENV, session=4100)
+    make_proc(root, 5000, ppid=4000, starttime=950, argv=PYTEST_ARGV, env=SPAWNER_ENV, session=5000)
+    make_proc(root, 5001, ppid=5000, starttime=960, session=5000, driver="5000:950")
+    make_proc(root, 5002, ppid=5000, starttime=961, session=5000)
+    ledger = write_ledger(tmp_path, [], loop={"pid": 4100, "starttime": 900, "address": LOOP_ADDRESS})
+    answer = liveness(root, ledger_file=ledger)
+    assert answer["actors"] == 0 and answer["ledger_rows_alive"] == 0
+    assert sorted(entry["pid"] for entry in answer["foreign"]) == [5001, 5002]
+
+
+@pytest.mark.parametrize("case", ["loop_child", "loop_grandchild", "orphan", "adopted", "ledger_row",
+                                  "unreadable_parent_stat", "unreadable_parent"])
+def test_every_process_that_can_be_this_fleets_still_counts(tmp_path, case):
+    """An unknown is never read as gone: a child or descendant of any Worker loop, an
+    orphan, one adopted by the user manager (its session is not its parent's), one in
+    this host's ledger, and one whose session or parent cannot be read all count."""
+    root = make_proc_root(tmp_path)
+    make_proc(root, 4000, ppid=1, starttime=10, argv=USER_MANAGER_ARGV, env=SPAWNER_ENV, session=4000)
+    make_proc(root, 4100, ppid=4000, starttime=900, argv=LOOP_ARGV, env=SPAWNER_ENV, session=4100)
+    make_proc(root, 5000, ppid=4000, starttime=950, argv=PYTEST_ARGV, env=SPAWNER_ENV, session=5000)
+    rows: list[dict] = []
+    if case == "loop_child":
+        make_proc(root, 6001, ppid=4100, starttime=990, session=4100)
+    elif case == "loop_grandchild":
+        make_proc(root, 6000, ppid=4100, starttime=980, argv=("/bin/sh", "-c", "x"), env=SPAWNER_ENV,
+                  session=4100)
+        make_proc(root, 6001, ppid=6000, starttime=990, session=4100)
+    elif case == "orphan":
+        make_proc(root, 6001, ppid=1, starttime=990, session=4100)
+    elif case == "adopted":  # reparented to the user manager, which runs in a session of its own
+        make_proc(root, 6001, ppid=5000, starttime=990, session=4100)
+    elif case == "ledger_row":
+        make_proc(root, 6001, ppid=5000, starttime=990, session=5000)
+        rows = [{"pid": 6001, "starttime": 990, "loop_pid": 4100, "loop_starttime": 900}]
+    elif case == "unreadable_parent_stat":  # no session, no ppid chain to read
+        make_proc(root, 6001, ppid=5000, starttime=990, session=5000)
+        (root / "5000" / "stat").unlink()
+    else:
+        make_proc(root, 6001, ppid=5000, starttime=990, session=5000)
+        (root / "5000" / "cmdline").write_bytes(b"")
+        (root / "5000" / "environ").write_bytes(b"")
+    ledger = write_ledger(tmp_path, rows, loop={"pid": 4100, "starttime": 900, "address": LOOP_ADDRESS})
+    answer = liveness(root, ledger_file=ledger)
+    assert answer["actors"] + answer["unreadable"] >= 1 and answer["foreign"] == []
+
+
+def test_a_local_scan_names_no_loop_and_counts_every_actor_as_before(tmp_path):
+    """A local fleet's actors are the driver's own children: no parent rule can tell
+    them from another program's, so a scan with no loop address counts all of them."""
+    root = make_proc_root(tmp_path)
+    make_proc(root, 5000, ppid=4000, starttime=950, argv=PYTEST_ARGV, env=SPAWNER_ENV, session=5000)
+    make_proc(root, 5001, ppid=5000, starttime=960, session=5000)
+    answer = actor_reaper.liveness(proc_root=str(root), uid=UID, self_pid=SELF_PID,
+                                   ledger_file=write_ledger(tmp_path, []))
+    assert answer["actors"] == 1 and answer["foreign"] == []
 
 
 def test_a_process_whose_two_reads_are_both_empty_counts_as_unreadable(tmp_path):
@@ -865,6 +957,39 @@ def test_a_zombie_leader_whose_threads_still_run_is_never_read_as_gone(tmp_path)
     assert answer["unreadable"] == 1 and answer["ledger_rows_alive"] == 1
     assert pi.zombie_group(5100, str(root)) == "threads"
     assert pi.alive_and_not_zombie(5100, 1000, str(root)) is True
+
+
+def _thread_reads(root: Path, pid: int, tid: int, *, argv=ACTOR_ARGV, env=OWNED_ENV) -> None:
+    """What a live thread's own task entry answers once its leader has exited."""
+    task = root / str(pid) / "task" / str(tid)
+    task.mkdir(parents=True, exist_ok=True)
+    (task / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+    (task / "environ").write_bytes(b"\0".join(e.encode() for e in env) + b"\0")
+
+
+def test_the_sweep_and_its_reports_see_a_zombie_leader_through_a_live_thread(tmp_path, capsys):
+    """An orphaned actor whose leader exited while a thread runs is still found, reported and reaped."""
+    root = make_proc_root(tmp_path)
+    _zombie_leader(root, 5400, argv=(), env=(), tasks=(5400,), anon_gib=8.0)
+    _thread_reads(root, 5400, 5409)
+
+    found = {proc.pid: proc for proc in scan(root)}
+    assert found[5400].provenance == actor_reaper.ORPHAN
+    report = actor_reaper.orphan_report(proc_root=str(root), uid=UID, self_pid=SELF_PID)
+    assert [proc.pid for proc in report.orphans] == [5400]
+    killer = Killer(root)
+    summary = sweep(root, killer=killer)
+    assert (5400, signal.SIGTERM) in killer.calls and summary["left"] == 0
+    answer = liveness(root)
+    assert (answer["actors"], answer["unreadable"]) == (0, 0)
+
+
+def test_a_zombie_leader_that_no_thread_identifies_stays_unreadable(tmp_path):
+    """Thread entries that will not read leave the leader unidentified: unknown, never gone."""
+    root = make_proc_root(tmp_path)
+    _zombie_leader(root, 5500, argv=(), env=(), tasks=(5500, 5501))
+    assert scan(root) == []
+    assert liveness(root)["unreadable"] == 1
 
 
 def test_a_marked_zombie_leader_with_live_threads_still_counts_as_an_actor(tmp_path):
@@ -1218,6 +1343,84 @@ def test_infinite_or_fractional_ledger_numbers_drop_the_row_and_never_overflow(t
     assert answer["ledger_rows_alive"] == 1
     assert answer["loop_alive"] is None
     assert answer["ledger_age_s"] == -1.0
+
+
+def _stat_reads(monkeypatch, answers: dict[int, list]) -> None:
+    """Answer each listed pid's stat reads in turn, the last answer repeating."""
+    real = pi.read_stat
+
+    def read_stat(pid, proc_root=pi.PROC_ROOT):
+        queue = answers.get(pid)
+        if queue is None:
+            return real(pid, proc_root)
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    monkeypatch.setattr(pi, "read_stat", read_stat)
+
+
+def test_an_actor_whose_live_parent_cannot_be_read_is_never_signalled(tmp_path, monkeypatch):
+    """A live driver owns the actor through a parent whose stat will not read: hold, refuse, signal nothing."""
+    root = make_proc_root(tmp_path)
+    make_proc(root, 200, argv=("python", "main.py"), env=SPAWNER_ENV, starttime=100)
+    make_proc(root, 300, ppid=200, argv=("python", "launcher.py"), env=SPAWNER_ENV, starttime=150)
+    make_proc(root, 100, ppid=300, starttime=900, driver="200:100")
+    _stat_reads(monkeypatch, {300: [None]})
+
+    found = {proc.pid: proc for proc in scan(root)}
+    assert found[100].provenance == actor_reaper.HELD and found[100].parent_unread
+    killer = Killer(root)
+    with pytest.raises(actor_reaper.ParentUnreadable, match="the parent 300 of actor 100"):
+        sweep(root, killer=killer)
+    assert killer.calls == []
+
+
+def test_a_parent_that_exited_during_the_scan_is_not_an_unread_parent(tmp_path, monkeypatch):
+    """The kernel reparents an exited parent's children: the actor's own stat names its new parent."""
+    root = make_proc_root(tmp_path)
+    make_proc(root, 100, ppid=300, starttime=900)
+    _stat_reads(monkeypatch, {100: [(300, 900), (1, 900)]})
+
+    found = {proc.pid: proc for proc in scan(root)}
+    assert found[100].provenance == actor_reaper.ORPHAN and not found[100].parent_unread
+    assert found[100].ppid == 1
+
+
+def test_the_reaper_command_names_an_unread_parent_and_signals_nothing(monkeypatch, capsys):
+    def unread(**_kwargs):
+        raise actor_reaper.ParentUnreadable(100, 300)
+
+    monkeypatch.setattr(actor_reaper, "run_sweep", unread)
+    assert actor_reaper.main(["--sweep"]) == 1
+    err = capsys.readouterr().err
+    assert "the parent 300 of actor 100 could not be read" in err and "nothing was signalled" in err
+
+
+def test_a_real_signal_goes_through_a_pidfd_to_the_process_that_was_checked(monkeypatch):
+    """On the real process table the signal reaches the checked process, and nothing when the check fails."""
+    import subprocess
+    import sys
+
+    if not hasattr(os, "pidfd_open"):
+        pytest.skip("no pidfd on this platform")
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        starttime = pi.read_stat(child.pid)[1]
+        target = actor_reaper.ActorProc(
+            pid=child.pid, starttime=starttime, ppid=os.getpid(), gib=0.0, rss_gib=0.0,
+            established=0, provenance=actor_reaper.ORPHAN, age_s=0.0, orphan_s=None, argv_tail="")
+        opened: list[int] = []
+        real_open = os.pidfd_open
+        monkeypatch.setattr(os, "pidfd_open", lambda pid, *a: opened.append(pid) or real_open(pid, *a))
+        monkeypatch.setattr(pi, "confirmed", lambda *_a: False)
+        actor_reaper._signal(target, signal.SIGTERM, os.kill, proc_root=pi.PROC_ROOT, uid=os.getuid())
+        assert opened == [child.pid] and child.poll() is None
+        monkeypatch.setattr(pi, "confirmed", lambda *_a: True)
+        actor_reaper._signal(target, signal.SIGTERM, os.kill, proc_root=pi.PROC_ROOT, uid=os.getuid())
+        assert child.wait(timeout=10) == -signal.SIGTERM
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)
 
 
 def test_reap_reports_a_local_box_whose_process_table_cannot_be_listed(monkeypatch, capsys):

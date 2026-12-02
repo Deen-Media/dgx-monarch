@@ -206,6 +206,17 @@ def test_observer_backs_off_after_an_unexpected_fault_and_recovers(tmp_path, mon
         store.close()
 
 
+def test_the_back_off_stays_at_its_cap_after_any_number_of_failures(tmp_path):
+    # 2 ** 1025 no longer fits a float; the delay must stay at its cap, never raise in its own calculation.
+    store = Store(tmp_path / "state")
+    try:
+        jobs = Jobs(store, object())
+        assert [jobs._backoff(count) for count in (0, 1, 2, 5)] == [2.0, 2.0, 4.0, 30.0]
+        assert jobs._backoff(1026) == jobs._backoff(10 ** 6) == jobs.backoff_limit
+    finally:
+        store.close()
+
+
 @pytest.mark.parametrize("fault", [RecursionError, OverflowError, sqlite3.OperationalError, KeyError])
 def test_watcher_survives_any_non_cancellation_fault(tmp_path, monkeypatch, fault):
     store = Store(tmp_path / "state")

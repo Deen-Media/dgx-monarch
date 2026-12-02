@@ -14,6 +14,24 @@ import subprocess
 from pathlib import Path
 
 
+# A copy of private_group.has_access_list (a test holds the two texts equal):
+# this module travels to the host as its own text and imports nothing of the package.
+def has_access_list(where):
+    """True when ``where`` (a path, not followed, or a descriptor) carries a POSIX access list, or that cannot be read."""
+    import errno
+    import os
+    try:
+        if isinstance(where, int):
+            os.getxattr(where, 'system.posix_acl_access')
+        else:
+            os.getxattr(where, 'system.posix_acl_access', follow_symlinks=False)
+    except AttributeError:
+        return True
+    except OSError as exc:
+        return exc.errno not in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP)
+    return True
+
+
 def checked(path: Path, *, directory: bool = False) -> os.stat_result:
     info = path.lstat()
     kind = stat.S_ISDIR if directory else stat.S_ISREG
@@ -21,7 +39,10 @@ def checked(path: Path, *, directory: bool = False) -> os.stat_result:
     if directory and info.st_gid == os.getegid():
         group = grp.getgrgid(info.st_gid)
         user = pwd.getpwuid(os.geteuid()).pw_name
-        if group.gr_name == user and set(group.gr_mem) <= {user} and all(entry.pw_uid == os.geteuid() for entry in pwd.getpwall() if entry.pw_gid == info.st_gid):
+        # An access list's mask shows as the group bits, and a named entry may give
+        # another account write: the private group passes only with no list.
+        if (group.gr_name == user and set(group.gr_mem) <= {user} and not has_access_list(str(path))
+                and all(entry.pw_uid == os.geteuid() for entry in pwd.getpwall() if entry.pw_gid == info.st_gid)):
             forbidden = 0o002
     if not kind(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & forbidden:
         raise ValueError("installation ownership changed")
@@ -80,6 +101,12 @@ def mkdir(path: Path) -> None:
     checked(path, directory=True)
 
 
+# A drop-in the distribution ships for every user service is no leftover of an
+# install and this account cannot remove it: the update accepts it, as dgxm up,
+# install-service and guided setup do (they share this tuple). Any other refuses.
+VENDOR_DROPIN_DIRS = ("/usr/lib/systemd/user/", "/usr/local/lib/systemd/user/")
+
+
 def unit_state(unit: Path, *, allow_stale: bool = False) -> dict[str, str]:
     properties = ("FragmentPath", "DropInPaths", "MainPID", "ActiveState", "SubState", "Job", "NeedDaemonReload", "ControlGroup")
     command = ["systemctl", "--user", "show", unit.name, "--no-pager"]
@@ -87,7 +114,8 @@ def unit_state(unit: Path, *, allow_stale: bool = False) -> dict[str, str]:
     if result.returncode:
         raise ValueError("unit state unavailable")
     fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
-    if fields.get("FragmentPath") != str(unit) or fields.get("DropInPaths") != "" or fields.get("NeedDaemonReload") not in (("no", "yes") if allow_stale else ("no",)):
+    listed = fields.get("DropInPaths")
+    if fields.get("FragmentPath") != str(unit) or listed is None or any(not path.startswith(VENDOR_DROPIN_DIRS) for path in listed.split()) or fields.get("NeedDaemonReload") not in (("no", "yes") if allow_stale else ("no",)):
         raise ValueError("unit overrides or stale manager state")
     paths = (unit.parent, Path.home() / ".local/share/systemd/user", Path(os.environ.get("XDG_RUNTIME_DIR", "/nonexistent")) / "systemd/user")
     for directory in paths:
@@ -196,6 +224,12 @@ def snapshot(unit: Path, live: Path, python_bin: str, address: str) -> dict[str,
 
 def stopped(unit: Path, *, allow_stale: bool = False) -> None:
     fields = unit_state(unit, allow_stale=True) if allow_stale else unit_state(unit)
+    if fields.get("ActiveState") == "failed" and fields.get("MainPID") == "0" and fields.get("Job") in ("", "0"):
+        # A stop that ran past its timeout leaves the unit failed with nothing
+        # running. Clear that state and read the unit again.
+        if subprocess.run(["systemctl", "--user", "reset-failed", unit.name], capture_output=True, timeout=10).returncode:
+            raise ValueError("Worker unit stays failed")
+        fields = unit_state(unit, allow_stale=True) if allow_stale else unit_state(unit)
     if fields.get("MainPID") != "0" or fields.get("ActiveState") != "inactive" or fields.get("SubState") != "dead" or fields.get("Job") not in ("", "0"):
         raise ValueError("Worker stop was not confirmed")
 

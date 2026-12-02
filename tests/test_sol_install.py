@@ -89,6 +89,67 @@ def test_staged_wheel_rejects_escape_and_data_destinations(tmp_path):
             payload.wheel_identity(_wheel(tmp_path, [member]), set())
 
 
+@pytest.mark.parametrize("shape", ["symlink", "encrypted", "repeated", "oversized"])
+def test_staged_wheel_refuses_members_the_driver_pin_also_refuses(tmp_path, monkeypatch, shape):
+    """The same member bounds the driver pin applies: no link, special, encrypted or repeated member, no bomb."""
+    import stat
+    import warnings
+
+    monkeypatch.setattr(payload.sysconfig, "get_path", lambda key: "/site")
+    path = _wheel(tmp_path)
+    with zipfile.ZipFile(path, "a") as archive, warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # zipfile warns on a repeated name, which is the point
+        member = zipfile.ZipInfo("protobuf/thing.py")
+        if shape == "symlink":
+            member.external_attr = (stat.S_IFLNK | 0o777) << 16
+        archive.writestr(member, "content")
+        if shape == "repeated":
+            archive.writestr("protobuf/thing.py", "again")
+    if shape in ("encrypted", "oversized"):
+        real = zipfile.ZipFile.infolist
+
+        def claimed(self):
+            # What the archive's directory claims; the bounds read it before any member.
+            items = real(self)
+            for item in items:
+                if shape == "oversized":
+                    item.file_size = 9 * 1024**3
+                elif item.filename == "protobuf/thing.py":
+                    item.flag_bits |= 1
+            return items
+
+        monkeypatch.setattr(zipfile.ZipFile, "infolist", claimed)
+    with pytest.raises(RuntimeError, match=r"wheel (exceeds|holds)"):
+        payload.wheel_identity(path, set())
+
+
+def test_a_private_group_venv_passes_and_a_shared_group_one_does_not(tmp_path, monkeypatch):
+    """A venv made under a 0002 umask is 0775 by the account's own group; only another member makes it unsafe."""
+    import grp
+    import pwd
+    from types import SimpleNamespace as Row
+
+    from dgx_monarch.cli import private_group
+
+    user = pwd.getpwuid(os.geteuid()).pw_name
+    info = os.stat_result((0o040775, 0, 0, 0, os.geteuid(), 4242, 0, 0, 0, 0))
+    where = str(tmp_path)  # a folder with no access list
+    monkeypatch.setattr(private_group, "has_access_list", lambda _where: False)
+    monkeypatch.setattr(pwd, "getpwall", lambda: [Row(pw_name=user, pw_gid=4242)])
+    monkeypatch.setattr(grp, "getgrgid", lambda _gid: Row(gr_mem=[]))
+    assert private_group.others_can_write(info, where) is False
+    monkeypatch.setattr(grp, "getgrgid", lambda _gid: Row(gr_mem=["someone-else"]))
+    assert private_group.others_can_write(info, where) is True
+    assert private_group.others_can_write(os.stat_result((0o040757, 0, 0, 0, 0, 0, 0, 0, 0, 0)), where) is True
+    assert private_group.others_can_write(os.stat_result((0o040755, 0, 0, 0, 0, 0, 0, 0, 0, 0)), where) is False
+
+
+def test_the_remote_sol_source_carries_the_private_group_rule():
+    source = command.host_script(config(), "plan", "a" * 32, ())
+    assert "def others_can_write(" in source and "from .private_group" not in source
+    compile(source.split("<<'DGXM_SOL_PAYLOAD'\n", 1)[1].rsplit("DGXM_SOL_PAYLOAD", 1)[0], "sol", "exec")
+
+
 def test_apply_requires_explicit_review_and_maintenance(monkeypatch):
     monkeypatch.setattr(command, "_host", lambda *args: pytest.fail("remote work before authority"))
     assert command.run(config(), apply=True) == 1

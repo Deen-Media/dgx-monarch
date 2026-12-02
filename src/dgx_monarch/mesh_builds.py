@@ -17,8 +17,11 @@ two or more), ``refuse_two_builds`` reads them and refuses, class P, where:
   from before this check sends no such field, and that is the one mixed state
   a first deploy of this release can produce.
 
-A report whose field is there and empty could not work its digest out: it
-makes no claim and refuses nothing. A Fleet's actors each run a world of one
+A report whose field is there and empty could not work its digest out: beside
+a digest it makes no claim and refuses nothing. Beside a report with no field
+at all it still proves one thing, that its Worker runs this check, so it counts
+as a build of its own (``UNREADABLE_BUILD``) and the pair is refused as the
+mixed deploy it is. A Fleet's actors each run a world of one
 and share no collective, so they are not compared. A report is named by its
 position in the replies, as ``worker_runtime.cohort_runtime`` names them: a
 Fleet gives every actor rank 0.
@@ -31,6 +34,7 @@ from .refusal import RefusalClass, refusal
 
 SOURCE_FIELD = "source"
 OLDER_BUILD = "a build from before this check"
+UNREADABLE_BUILD = "a build with this check that could not read its own digest"
 _DIGEST_CHARS = 16
 
 
@@ -52,10 +56,12 @@ def builds(reports: Any) -> dict[str, list[int]]:
     """The reports that state each build, by position, among those whose ranks share a collective.
 
     A report with no source field at all is an older build (``OLDER_BUILD``);
-    one whose field is empty makes no claim and is left out; one whose world is
-    1 shares no collective and is left out.
+    one whose field is empty is left out, unless an older build is there too
+    (``UNREADABLE_BUILD``, the module docstring); one whose world is 1 shares
+    no collective and is left out.
     """
     seen: dict[str, list[int]] = {}
+    unreadable: list[int] = []
     for position, report in enumerate(reports if isinstance(reports, (list, tuple)) else ()):
         if not isinstance(report, dict):
             continue
@@ -70,6 +76,10 @@ def builds(reports: Any) -> dict[str, list[int]]:
         digest = report[SOURCE_FIELD]
         if isinstance(digest, str) and digest:
             seen.setdefault(digest, []).append(position)
+        else:
+            unreadable.append(position)
+    if unreadable and OLDER_BUILD in seen:
+        seen[UNREADABLE_BUILD] = unreadable
     return seen
 
 
@@ -90,4 +100,4 @@ def refuse_two_builds(handle: Any) -> None:
         waivable=False))
 
 
-__all__ = ["OLDER_BUILD", "SOURCE_FIELD", "FleetTwoBuildsError", "builds", "refuse_two_builds", "source_digest"]
+__all__ = ["OLDER_BUILD", "SOURCE_FIELD", "UNREADABLE_BUILD", "FleetTwoBuildsError", "builds", "refuse_two_builds", "source_digest"]

@@ -35,27 +35,35 @@ def test_proc_listener_target_encodes_ipv6_kernel_format():
 
 
 @pytest.mark.parametrize(
-    ("process", "listener", "expected"),
+    ("process", "listener", "owner", "expected"),
     [
-        ("running", "listening", True),
-        ("running", "not_listening", False),
-        ("stopped", "listening", False),
-        ("stopped", "not_listening", False),
+        ("running", "listening", "loop", True),
+        ("running", "not_listening", "other", False),
+        ("stopped", "listening", "other", False),
+        ("stopped", "not_listening", "other", False),
         # A proc table this host could not read is not a definite answer: one
         # observed half up and the other unknown leaves the pair unknown.
-        ("running", "unknown", None),
+        ("running", "unknown", "unknown", None),
+        # A loop runs and the port listens, but the listener is another
+        # process's: the loop cannot serve, which is a definite failure.
+        ("running", "listening", "other", False),
+        # Whose listener it is could not be read: no verdict either way.
+        ("running", "listening", "unknown", None),
+        ("running", "listening", None, None),
     ],
 )
 def test_passive_health_requires_process_listener_agreement(
     process: str,
     listener: str,
+    owner: str | None,
     expected: bool | None,
 ):
     config, host = _config()
+    owner_line = "" if owner is None else f"OWNER={owner}\n"
 
     def runner(*_args, **_kwargs):
         return subprocess.CompletedProcess(
-            [], 0, f"MODE=nohup\nPROCESS={process}\nLISTENER={listener}\n", ""
+            [], 0, f"MODE=nohup\nPROCESS={process}\nLISTENER={listener}\n{owner_line}", ""
         )
 
     health = passive_worker_health(config, host, runner=runner)
@@ -76,16 +84,18 @@ def test_passive_health_never_opens_the_monarch_socket(monkeypatch):
     def runner(_config, _host, script, timeout=30):
         scripts.append((script, timeout))
         return subprocess.CompletedProcess(
-            [], 0, "MODE=systemd\nPROCESS=running\nLISTENER=listening\n", ""
+            [], 0, "MODE=systemd\nPROCESS=running\nLISTENER=listening\nOWNER=loop\n", ""
         )
 
     assert passive_worker_health(config, host, runner=runner)["healthy"]
     assert "/proc/net/tcp6" in scripts[0][0]
-    assert "pgrep -f --" in scripts[0][0]
+    assert 'pgrep -u "$DGXM_ACCOUNT_UID" -f --' in scripts[0][0]
     assert scripts[0][0].count("echo PROCESS=running") == 1
     assert "elif [ $? -eq 1 ]; then" in scripts[0][0]
     assert "echo PROCESS=unknown" in scripts[0][0]
-    assert "socket" not in scripts[0][0]
+    # The ownership proof only reads descriptor links; nothing connects.
+    for connector in ("/dev/tcp", "/dev/udp", "nc ", "ncat", "socat", "curl", "python"):
+        assert connector not in scripts[0][0]
 
 
 def test_passive_health_reports_failed_host_execution_as_unknown():
@@ -97,6 +107,7 @@ def test_passive_health_reports_failed_host_execution_as_unknown():
     assert passive_worker_health(config, host, runner=runner) == {
         "running": None,
         "listening": None,
+        "owner": None,
         "healthy": None,
         "mode": "unknown",
         "error": "host command exited 255",
@@ -150,7 +161,7 @@ def test_an_observed_stopped_loop_is_the_only_thing_that_lands_in_dead():
     config, hosts = _fleet()
     answers = {
         hosts[0].address: "MODE=nohup\nPROCESS=stopped\nLISTENER=not_listening\n",
-        hosts[1].address: "MODE=systemd\nPROCESS=running\nLISTENER=listening\n",
+        hosts[1].address: "MODE=systemd\nPROCESS=running\nLISTENER=listening\nOWNER=loop\n",
     }
 
     def runner(_config, host, _script, timeout=30):
@@ -240,7 +251,7 @@ def test_an_observed_stopped_loop_is_still_a_definite_failure():
 
     def healthy(*_args, **_kwargs):
         return subprocess.CompletedProcess(
-            [], 0, "MODE=systemd\nPROCESS=running\nLISTENER=listening\n", "")
+            [], 0, "MODE=systemd\nPROCESS=running\nLISTENER=listening\nOWNER=loop\n", "")
 
     assert worker_service_row("w1", host.address, passive_worker_health(
         config, host, runner=healthy))[::3] == ("ok", "")

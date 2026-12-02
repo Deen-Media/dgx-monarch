@@ -8,6 +8,13 @@ def build_compensation_script(pybin: str, header: str) -> str:
     return f"""{pybin}
 "$PYBIN" -I -S -B - <<'PY'
 {header}
+def clear_failed(fields):
+ # A stop that ran past its timeout leaves the unit failed with nothing
+ # running; clear that state so the unit reads as stopped, as it is.
+ if (fields is not None and fields.get('ActiveState')=='failed' and fields.get('MainPID')=='0'
+     and fields.get('Job') in ('','0')):
+  run(['systemctl','--user','reset-failed','dgxm-worker.service']); return manager()
+ return fields
 u=unit_state(); live=live_state(); e=enable_state(); fields=manager(); load=loaded(fields); on=enabled()
 state=fields.get('ActiveState') if fields is not None else None
 if (any(v in ('foreign','unknown') for v in (u,live,e)) or load not in ('owned','absent')
@@ -63,14 +70,14 @@ if prior_intent is None:
  run(['systemctl','--user','stop','dgxm-worker.service'],30); deadline=time.monotonic()+25; fields=manager()
  while fields is not None and fields.get('ActiveState') in ('active','activating','deactivating') and time.monotonic()<deadline:
   time.sleep(.25); fields=manager()
- if not inactive_settled(fields): print('UNKNOWN'); raise SystemExit(0)
+ if not inactive_settled(clear_failed(fields)): print('UNKNOWN'); raise SystemExit(0)
 worker,actors,any_worker,pid=processes(fields)
 deadline=time.monotonic()+10
 while any_worker is True or actors is True or listener() is True:
  if time.monotonic()>=deadline: print('UNKNOWN'); raise SystemExit(0)
  time.sleep(.25); fields=manager(); worker,actors,any_worker,pid=processes(fields)
 if any_worker is not False or actors is not False or listener() is not False: print('UNKNOWN'); raise SystemExit(0)
-settled=manager(); settled_again=manager()
+settled=clear_failed(manager()); settled_again=manager()
 if not inactive_settled(settled) or settled_again!=settled: print('UNKNOWN'); raise SystemExit(0)
 def remove(path,name,kind):
  if shared(path,name,kind)!='owned': print('UNKNOWN'); raise SystemExit(0)

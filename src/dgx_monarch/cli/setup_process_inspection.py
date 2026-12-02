@@ -76,8 +76,9 @@ def _request_process_report(source_sha):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(10)
         connection.connect(str(path))
-        credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
-        if struct.unpack("3i", credentials)[1] != 0:
+        # struct ucred is a signed pid and unsigned uid and gid.
+        credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("i2I"))
+        if struct.unpack("i2I", credentials)[1] != 0:
             raise ValueError("inspection peer is not root")
         connection.sendall(b"dgxm-process-inspection-v1\n")
         connection.shutdown(socket.SHUT_WR)

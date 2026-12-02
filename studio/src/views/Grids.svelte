@@ -451,7 +451,7 @@
         <h3>Cell {cell.index + 1} · {cell.excluded ? 'Excluded' : (cell.state ?? 'Preview')}</h3>
         <pre>{JSON.stringify(cell.coordinates, null, 2)}</pre>
         {#if cell.errors?.length}<p class="error">{cell.errors.join('; ')}</p>{/if}
-        {#if grid && ['failed', 'cancelled'].includes(cell.state ?? '')}<label
+        {#if grid && ['failed', 'cancelled', 'lost'].includes(cell.state ?? '')}<label
             ><input
               type="checkbox"
               disabled={retryPending}

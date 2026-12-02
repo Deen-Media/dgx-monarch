@@ -22,7 +22,11 @@ from dgx_monarch import worker_proc_id
 from dgx_monarch.cli import actor_ledger, listener_generation, proc_identity
 from dgx_monarch.cli.probe_certainty import FAIL, OK, UNOBSERVED, WARN
 
-ADDRESS_A = "tcp://10.0.0.1:26600"
+# The listener probe asks the user manager about the Worker unit; these tests
+# get the answer of a machine with none, never this machine's own.
+pytestmark = pytest.mark.usefixtures("no_user_manager")
+
+ADDRESS_A ="tcp://10.0.0.1:26600"
 ADDRESS_B = "tcp://10.0.0.2:26600"
 BOOT = "6f1c2d3e-0000-4000-8000-000000000001"
 # The torchmonarch a driver imported, for the gate tests that build readings by hand.
@@ -517,6 +521,23 @@ def test_a_listening_loop_that_publishes_no_id_fails_and_names_the_entry(value):
     assert (status, reason) == (FAIL, "")
     assert "the driver refuses to attach" in detail
     assert worker_proc_id.ENTRY in detail
+
+
+@pytest.mark.parametrize("age", ["25", "64"])
+def test_a_fresh_loop_whose_record_does_not_name_it_yet_is_a_warning_not_a_failure(age):
+    """Doctor read FAIL for a loop that restarted 25 s ago and had not published yet,
+    and 0 failures 21 s later with nothing in between, on the pair."""
+    status, _name, detail, reason, critical = _row(proc_id="unpublished", age_s=age)
+    assert (status, reason, critical) == (WARN, "", False)
+    assert f"started {age} s ago" in detail and "Re-run doctor in a minute" in detail
+    assert listener_generation.FRESH_LOOP_S == 65.0
+
+
+@pytest.mark.parametrize(("value", "age"), [("unpublished", "65"), ("unpublished", "unknown"),
+                                            ("bare", "5"), ("malformed", "5")])
+def test_an_old_loop_or_a_record_that_names_it_wrongly_still_fails(value, age):
+    status, _name, _detail, _reason, _critical = _row(proc_id=value, age_s=age)
+    assert status == FAIL
 
 
 @pytest.mark.parametrize("fields", [{"proc_id": "unreadable"}, {"proc_id": "unknown"}, {}])

@@ -369,17 +369,21 @@ class SampleStallError(RuntimeError):
 
 
 def stall_budget_s() -> float:
-    """The configured stall budget; 0 or negative disables the guard."""
+    """The configured stall budget; 0 or negative disables the guard, inf never stalls."""
+    import math
     import os
 
     raw = os.environ.get(SAMPLE_STALL_ENV)
     if raw is None:
         return SAMPLE_STALL_DEFAULT_S
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
+        value = math.nan
+    if math.isnan(value):  # nan compares false both ways: it would stall on the first slice
         log.warning("ignoring non-numeric %s=%r; using the default stall budget", SAMPLE_STALL_ENV, raw)
         return SAMPLE_STALL_DEFAULT_S
+    return value
 
 
 def collect_with_liveness(handle: Any, future: Any, timeout_s: float,

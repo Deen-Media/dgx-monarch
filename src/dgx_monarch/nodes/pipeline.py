@@ -1,11 +1,11 @@
 """Bounded cross-render pipeline with terminal result ownership."""
 from __future__ import annotations
 
-import os
 import time
 from collections import deque
 from typing import Any
 
+from .. import env_seconds
 from ..log import get_logger
 from ..retry_policy import retry_twice
 from ..transfer_utils import (
@@ -19,7 +19,8 @@ from .render_session import RenderSession
 
 log = get_logger(__name__)
 
-_PIPELINE_ABORT_TIMEOUT_S = float(os.environ.get("DGXM_PIPELINE_ABORT_TIMEOUT", "30"))
+PIPELINE_ABORT_ENV = "DGXM_PIPELINE_ABORT_TIMEOUT"
+_PIPELINE_ABORT_TIMEOUT_S = 30.0  # read at use (env_seconds), so a bad value never stops node loading
 
 
 def _retry_cleanup_preserving_primary(
@@ -66,7 +67,7 @@ def _cancel_and_drain_inflight(inflight: deque) -> None:
             if not isinstance(exc, Exception):
                 cancellation = prefer_error(
                     cancellation, exc, "additional pipeline cancellation failed")
-    deadline = time.monotonic() + _PIPELINE_ABORT_TIMEOUT_S
+    deadline = time.monotonic() + env_seconds.seconds(PIPELINE_ABORT_ENV, _PIPELINE_ABORT_TIMEOUT_S)
     index = 0
     while index < len(inflight):
         pending = inflight[index]

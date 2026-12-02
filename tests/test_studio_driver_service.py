@@ -104,10 +104,17 @@ def test_a_driver_unit_another_unit_can_start_again_is_refused(driver, name, uni
         service.inspect()
 
 
-@pytest.mark.parametrize("name", ["monarch-worker.service", "dgxm-workers.service", "--bad.service", "comfy.service;reboot", "../comfy.service"])
+@pytest.mark.parametrize("name", ["dgxm-worker.service", "--bad.service", "comfy.service;reboot", "../comfy.service"])
 def test_worker_and_invalid_unit_names_refused(name):
     with pytest.raises(StudioError):
         DriverService(name)
+
+
+@pytest.mark.parametrize("name", ["monarch-worker.service", "dgxm-workers.service"])
+def test_a_unit_name_of_the_users_own_with_worker_in_it_is_accepted(name):
+    # Only the Worker unit the product installs is refused; the command check still refuses the
+    # Worker service's own command behind any unit name.
+    assert DriverService(name).unit == name
 
 
 @pytest.mark.parametrize("field,value", [

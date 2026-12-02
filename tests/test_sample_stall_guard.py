@@ -30,6 +30,32 @@ def test_stall_budget_defaults_and_overrides(monkeypatch):
     assert mesh_lease.stall_budget_s() == mesh_lease.SAMPLE_STALL_DEFAULT_S
 
 
+@pytest.mark.parametrize("raw", ["nan", "NaN", "-nan"])
+def test_a_nan_stall_budget_reads_as_the_default_and_never_stalls_fresh_progress(monkeypatch, raw):
+    """nan passes float() but compares false both ways, so the guard stayed on and
+    called a render with fresh progress stalled at its first slice."""
+    monkeypatch.setenv(mesh_lease.SAMPLE_STALL_ENV, raw)
+    assert mesh_lease.stall_budget_s() == mesh_lease.SAMPLE_STALL_DEFAULT_S
+    monkeypatch.setattr(mesh_lease, "_STALL_SLICE_S", 0.01)
+    slices = []
+
+    def get_off_loop(future, timeout_s, name=""):
+        slices.append(timeout_s)
+        if len(slices) < 3:
+            raise TimeoutError
+        return "done"
+
+    monkeypatch.setattr(mesh_runtime, "get_off_loop", get_off_loop)
+    assert mesh_lease.collect_with_liveness(
+        None, _FakeFuture(), 5.0, activity_fn=time.monotonic) == "done"
+    assert len(slices) == 3
+
+
+def test_an_infinite_stall_budget_never_stalls(monkeypatch):
+    monkeypatch.setenv(mesh_lease.SAMPLE_STALL_ENV, "inf")
+    assert mesh_lease.stall_budget_s() == float("inf")
+
+
 def test_no_activity_fn_is_a_plain_off_loop_get(monkeypatch):
     calls = []
 
