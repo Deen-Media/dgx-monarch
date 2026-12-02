@@ -624,12 +624,19 @@ _SESSION_LOCKS: list[int] = []
 
 
 def hold_session_lock(folder: str) -> None:
-    """Create ``folder``'s lock file and keep it locked until this process ends."""
+    """Create ``folder``'s lock file and keep it locked until this process ends.
+
+    The file is locked under a temporary name and only then renamed to the
+    name a cleanup looks for: a cleanup that runs in between finds no lock
+    file and leaves the folder, never a free lock it may take.
+    """
     import fcntl
 
-    fd = os.open(os.path.join(folder, _SESSION_LOCK),
-                 os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    final = os.path.join(folder, _SESSION_LOCK)
+    temporary = f"{final}.{os.getpid()}.tmp"
+    fd = os.open(temporary, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX)
+    os.rename(temporary, final)
     _SESSION_LOCKS.append(fd)
 
 

@@ -303,6 +303,58 @@ def test_a_killed_session_s_service_guard_folder_goes_too(tmp_path):
     assert unlocked.exists()
 
 
+def test_a_free_lock_file_in_a_folder_of_another_name_is_never_taken(tmp_path):
+    """The name decides which folders are a session's; a lock file alone proves nothing."""
+    from conftest import _SERVICE_GUARD_NAME, _SESSION_LOCK, _STAND_IN_NAME, remove_abandoned_session_folders
+
+    names = ("someone-elses", "dgxm-h-notapid-abcdefgh", "dgxm-service-guard-short",
+             "dgxm-h1-abcdefgh-kept", "dgxm-service-guard-abcdefgh-kept")  # the last two: the whole name
+    for name in names:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / _SESSION_LOCK).write_text("")
+    for pattern in (_STAND_IN_NAME, _SERVICE_GUARD_NAME):
+        assert remove_abandoned_session_folders(str(tmp_path), pattern) == []
+    assert all((tmp_path / name).exists() for name in names)
+
+
+def test_a_cleanup_while_a_session_takes_its_lock_never_removes_its_folder(tmp_path, monkeypatch):
+    """A cleanup runs in each gap of the take: before the lock, and before the lock file shows its name."""
+    import fcntl
+
+    from conftest import (
+        _SESSION_LOCK,
+        _SESSION_LOCKS,
+        _STAND_IN_NAME,
+        hold_session_lock,
+        remove_abandoned_session_folders,
+    )
+
+    folder = tmp_path / "dgxm-h1-abcdefgh"
+    folder.mkdir()
+    removed: list[str] = []
+    real_flock, real_rename = fcntl.flock, os.rename
+
+    def flock(fd, operation):
+        if not operation & fcntl.LOCK_NB:  # the session's own take; the cleanup's is non-blocking
+            removed.extend(remove_abandoned_session_folders(str(tmp_path), _STAND_IN_NAME))
+        return real_flock(fd, operation)
+
+    def rename(source, target, *args, **kwargs):
+        removed.extend(remove_abandoned_session_folders(str(tmp_path), _STAND_IN_NAME))
+        return real_rename(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+    monkeypatch.setattr(os, "rename", rename)
+    hold_session_lock(str(folder))
+    monkeypatch.undo()
+    try:
+        assert removed == [] and (folder / _SESSION_LOCK).exists()
+        assert remove_abandoned_session_folders(str(tmp_path), _STAND_IN_NAME) == []  # held now
+    finally:
+        os.close(_SESSION_LOCKS.pop())  # this test's lock only; the session's own stay held
+    assert remove_abandoned_session_folders(str(tmp_path), _STAND_IN_NAME) == [str(folder)]
+
+
 def test_the_notice_names_each_change_how_often_and_between_which_tests():
     seen = [("t1", "changed /s/config-locks"), ("t2", "added /s/x"), ("t5", "changed /s/config-locks")]
     lines = live_state_notice(seen)
