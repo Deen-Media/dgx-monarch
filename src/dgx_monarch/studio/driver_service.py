@@ -20,17 +20,29 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from ..config_schema import DRIVER_UNIT_PATTERN
+from ..cli.proc_identity import LOOP_MODULE
+from ..config_schema import DRIVER_UNIT_PATTERN, WORKER_UNITS
 from .contracts import StudioError, digest
 
+# Couplings that would carry a stop, restart or start of the driver to another service, or undo a stop:
+# the driver's own forward ones, and the reverse ones systemd records on the driver for another service's
+# PartOf=, BindsTo=, Requires=, Requisite=, Upholds= and Conflicts=. A Wants= on the driver (WantedBy=),
+# such as the Studio unit's own, carries none of these.
+_COUPLINGS = ("Conflicts", "PartOf", "BindsTo", "PropagatesStopTo", "Requires", "Wants", "Requisite", "OnFailure",
+              "OnSuccess", "ConsistsOf", "BoundBy", "RequiredBy", "RequisiteOf", "UpheldBy", "ConflictedBy")
+# Units of any type that would start the driver again after a stop: a socket, timer or path unit that
+# triggers it, and a unit whose OnFailure= or OnSuccess= names it.
+_STARTERS = ("TriggeredBy", "OnFailureOf", "OnSuccessOf")
 _PROPERTIES = (
     "Id", "LoadState", "ActiveState", "SubState", "FragmentPath", "DropInPaths", "NeedDaemonReload",
     "ExecStart", "ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost", "ExecReload", "ExecCondition",
-    "MainPID", "ControlGroup", "User", "Transient", "InvocationID", "UnitFileState",
-    "Conflicts", "PartOf", "BindsTo", "PropagatesStopTo", "Restart",
-    "Requires", "Wants", "Requisite", "OnFailure", "OnSuccess",
-    "EnvironmentFiles", "KillMode",
+    "MainPID", "ControlGroup", "User", "Transient", "InvocationID", "UnitFileState", "Restart",
+    *_COUPLINGS, *_STARTERS, "EnvironmentFiles", "KillMode",
 )
+# Drop-ins under these directories come with the distribution, such as the
+# service.d/10-timeout-abort.conf some ship for every user service.
+VENDOR_DIRECTORIES = (Path("/usr/lib/systemd/user"), Path("/usr/local/lib/systemd/user"))
+_IDENTITY_LIMIT = 4 * 1024 * 1024
 _MARKERS = {"main.py": ("import comfy.options", "import folder_paths"),
             "server.py": ("class PromptServer",), "execution.py": ("class PromptExecutor",),
             "nodes.py": ("NODE_CLASS_MAPPINGS",), "folder_paths.py": ("folder_names_and_paths",)}
@@ -44,7 +56,7 @@ def _refuse(message: str) -> StudioError:
 def validate_unit_name(unit: str) -> None:
     if not DRIVER_UNIT_PATTERN.fullmatch(unit):
         raise _refuse("Select an existing systemd user service by exact unit name.")
-    if "worker" in unit.lower():
+    if unit in WORKER_UNITS:
         raise _refuse("Persistent Monarch Worker services cannot be selected as the ComfyUI driver.")
 
 
@@ -68,20 +80,34 @@ def _others_can_write(info: os.stat_result) -> bool:
     return bool(members - {owner})
 
 
-def _record(path: Path, uid: int, *, limit: int = 4 * 1024 * 1024) -> dict[str, Any]:
+def _record(path: Path, owners: frozenset[int], *, limit: int = _IDENTITY_LIMIT) -> tuple[dict[str, Any], bytes]:
+    """The identity record and the bytes of one file, read once through a descriptor that follows no link."""
     try:
         metadata = path.lstat()
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != uid or _others_can_write(metadata):
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid not in owners or _others_can_write(metadata):
             raise _refuse("Driver unit and source files must be regular, owner-controlled files no other user can write.")
         if metadata.st_size > limit:
             raise _refuse("Driver identity file exceeds the supported size limit.")
-        content = path.read_bytes()
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            opened = os.fstat(descriptor)
+            chunks: list[bytes] = []
+            size = 0
+            while chunk := os.read(descriptor, limit + 1 - size):
+                chunks.append(chunk)
+                size += len(chunk)
+                if size > limit:
+                    raise _refuse("Driver identity file exceeds the supported size limit.")
+        finally:
+            os.close(descriptor)
+        content = b"".join(chunks)
         after = path.lstat()
-        before_identity = (metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns)
-        if before_identity != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+        identity = (metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns)
+        if (identity != (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns)
+                or identity != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) or size != metadata.st_size):
             raise _refuse("Driver identity changed while it was being inspected.")
         return {"path": str(path), "device": metadata.st_dev, "inode": metadata.st_ino,
-                "mode": metadata.st_mode, "uid": metadata.st_uid, "digest": digest(content.hex())}
+                "mode": metadata.st_mode, "uid": metadata.st_uid, "digest": digest(content.hex())}, content
     except OSError as exc:
         raise _refuse("Driver identity file is unavailable.") from exc
 
@@ -97,6 +123,10 @@ def _direct_command(serialized: str) -> tuple[Path, Path, list[str]]:
         raise _refuse("Driver command serialization is ambiguous.") from exc
     if not argv or argv[0] != str(executable) or not executable.is_absolute():
         raise _refuse("Driver command must use an absolute Python executable.")
+    if any(argv[index:index + 2] == ["-m", LOOP_MODULE] for index in range(len(argv) - 1)):
+        # The Worker service's own form, as setup and the sweep match it. The word "worker"
+        # in an account, a folder or an argument (an output directory) makes no Worker.
+        raise _refuse("A Worker command cannot be selected as the ComfyUI driver.")
     if not re.fullmatch(r"python(?:3(?:\.\d+)?)?", executable.name):
         raise _refuse("Driver wrappers and arbitrary service commands are unsupported.")
     arguments = argv[1:]
@@ -107,8 +137,6 @@ def _direct_command(serialized: str) -> tuple[Path, Path, list[str]]:
     main = Path(arguments[0])
     if not main.is_absolute() or main.name != "main.py":
         raise _refuse("Driver command must invoke an absolute verified ComfyUI main.py.")
-    if any("worker" in argument.lower() for argument in argv):
-        raise _refuse("A Worker command cannot be selected as the ComfyUI driver.")
     return executable, main, argv
 
 
@@ -198,7 +226,12 @@ class DriverService:
         # The --driver origin this unit must serve; jobs and reviews track that origin.
         self.origin = origin
         self.uid = os.getuid()
-        self.owner_root = Path(pwd.getpwuid(self.uid).pw_dir) / ".config/systemd/user"
+        # The owner's user unit directories, as unit.unit_path finds Studio's own: an absolute
+        # $XDG_CONFIG_HOME of this process first, then ~/.config.
+        config = os.environ.get("XDG_CONFIG_HOME", "")
+        home = Path(pwd.getpwuid(self.uid).pw_dir) / ".config"
+        self.owner_roots = tuple(dict.fromkeys(
+            [*([Path(config) / "systemd/user"] if os.path.isabs(config) else []), home / "systemd/user"]))
 
     def _show(self) -> dict[str, str]:
         try:
@@ -213,6 +246,7 @@ class DriverService:
             raise _refuse("The selected driver service cannot be inspected.")
         try:
             lines = result.stdout.decode("utf-8").splitlines()
+            # systemd prints the properties in its own order, so they are read by name only.
             fields = dict(line.split("=", 1) for line in lines)
         except (UnicodeError, ValueError) as exc:
             raise _refuse("The user service manager returned an unsupported identity record.") from exc
@@ -220,13 +254,16 @@ class DriverService:
             raise _refuse("The user service manager omitted required identity properties.")
         return fields
 
-    def _unit_file(self, value: str) -> dict[str, Any]:
+    def _unit_file(self, value: str, *, dropin: bool = False) -> dict[str, Any]:
+        """The record of the unit file or one drop-in; a vendor drop-in may belong to root."""
         path = Path(value)
-        if not path.is_absolute() or not path.is_relative_to(self.owner_root):
+        vendor = dropin and any(path.is_relative_to(root) for root in VENDOR_DIRECTORIES)
+        if (not path.is_absolute() or ".." in path.parts
+                or not (vendor or any(path.is_relative_to(root) for root in self.owner_roots))):
             raise _refuse("Only units installed in the current owner's user-service directory are supported.")
         if any(part.is_symlink() for part in [path, *path.parents]):
             raise _refuse("Symlinked service units and drop-ins are unsupported.")
-        return _record(path, self.uid)
+        return _record(path, frozenset({0, self.uid} if vendor else {self.uid}))[0]
 
     def _process(self, pid: int, argv: list[str], cgroup: str) -> dict[str, Any]:
         root = Path("/proc") / str(pid)
@@ -256,15 +293,19 @@ class DriverService:
             raise _refuse("Driver unit specifies another process owner.")
         if any(fields[name] for name in ("ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost", "ExecReload", "ExecCondition")):
             raise _refuse("Driver lifecycle helper commands require a separately reviewed adapter.")
-        for name in ("Conflicts", "PartOf", "BindsTo", "PropagatesStopTo", "Requires", "Wants", "Requisite", "OnFailure", "OnSuccess"):
+        for name in _COUPLINGS:
             if any(item.endswith(".service") for item in fields[name].split()):
                 raise _refuse("Driver lifecycle is coupled to another service; this adapter cannot control it safely.")
+        if any(fields[name].split() for name in _STARTERS):
+            raise _refuse("Another unit would start the driver again after a stop: a socket, timer or path unit "
+                          "that triggers it, or a unit whose OnFailure= or OnSuccess= names it; this adapter "
+                          "cannot control it safely.")
         unit_files = [self._unit_file(fields["FragmentPath"])]
         try:
             drop_ins = shlex.split(fields["DropInPaths"])
         except ValueError as exc:
             raise _refuse("Driver drop-in paths cannot be inspected.") from exc
-        unit_files.extend(self._unit_file(path) for path in drop_ins)
+        unit_files.extend(self._unit_file(path, dropin=True) for path in drop_ins)
         executable, main, argv = _direct_command(fields["ExecStart"])
         endpoint = listen_endpoint(argv)
         mismatch = origin_mismatch(endpoint, self.origin) if self.origin is not None else None
@@ -279,9 +320,8 @@ class DriverService:
             raise _refuse("Driver Python interpreter is unavailable.") from exc
         source = []
         for filename, markers in _MARKERS.items():
-            path = main.parent / filename
-            record = _record(path, self.uid)
-            text = path.read_text(errors="replace")
+            record, content = _record(main.parent / filename, frozenset({self.uid}))
+            text = content.decode(errors="replace")
             if any(marker not in text for marker in markers):
                 raise _refuse("Driver entrypoint lacks the required ComfyUI source identity markers.")
             source.append(record)

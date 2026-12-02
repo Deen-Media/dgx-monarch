@@ -369,17 +369,21 @@ class SampleStallError(RuntimeError):
 
 
 def stall_budget_s() -> float:
-    """The configured stall budget; 0 or negative disables the guard."""
+    """The configured stall budget; 0 or negative disables the guard, inf never stalls."""
+    import math
     import os
 
     raw = os.environ.get(SAMPLE_STALL_ENV)
     if raw is None:
         return SAMPLE_STALL_DEFAULT_S
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
+        value = math.nan
+    if math.isnan(value):  # nan compares false both ways: it would stall on the first slice
         log.warning("ignoring non-numeric %s=%r; using the default stall budget", SAMPLE_STALL_ENV, raw)
         return SAMPLE_STALL_DEFAULT_S
+    return value
 
 
 def collect_with_liveness(handle: Any, future: Any, timeout_s: float,
@@ -445,7 +449,19 @@ def collect_sample(handle: Any, future: Any, timeout_s: float,
             log.warning("stall eviction publication failed: %r", publication_exc)
         raise
     except Exception as exc:
+        from . import worker_box
+
+        worker_box.name(exc, handle)
+        worker_box.warn_lost_once(exc, handle)  # the render's own error waits for the fleet's stop
         mesh_helpers.mark_defunct_preserving_primary(
             handle, exc, holding_lock=False)
         raise
-    return [value for _point, value in value_mesh.items()]
+    from .mesh_rpc import read_values
+
+    try:  # a reply is decoded only as it is read (mesh_rpc.read_values); the fleet is not evicted for it
+        return read_values(value_mesh, "sample")
+    except Exception as exc:
+        from . import worker_box
+
+        worker_box.name(exc, handle)  # the rank mark puts the box ahead, as for a call's error
+        raise

@@ -35,10 +35,10 @@ QUOTED = {
     DRIVER_NOT_RUNNING: {"comfy.py": ("DRIVER_NOT_RUNNING",)},
     ALWAYS_ON: {
         "unit.py": ("RUN_AS_ROOT", "NO_USER_MANAGER", "FOREIGN_UNIT", "UNIT_SYMLINK", "FOREIGN_DROPIN",
-                    "SHADOWED", "DRIVER_UNIT_UNKNOWN", "DRIVER_UNIT_ORIGIN", "DRIVER_UNIT_NOTE", "LOCK_HELD",
+                    "SHADOWED", "LOADED_ELSEWHERE", "DRIVER_UNIT_UNKNOWN", "DRIVER_UNIT_ORIGIN", "DRIVER_UNIT_NOTE", "LOCK_HELD",
                     "START_FAILED", "NOT_READY", "STILL_PRESENT", "NOT_STOPPED", "NO_ROTATE", "MANAGEMENT_REMOVED",
                     "LINGER_NOTE", "DRIFT_NOTE", "STALE_CODE", "UNINSTALL_STUDIO_FIRST"),
-        "unit_state.py": ("UNIT_BUSY", "BUSY", "BUSY_UNKNOWN"),
+        "unit_state.py": ("UNIT_BUSY", "BUSY", "BUSY_UNKNOWN", "UNIT_LOCK_UNSAFE"),
         "unit_paths.py": ("PYTHONPATH_SET", "UNIT_PATH_OWNER", "UNIT_DIR_UNSAFE", "UNIT_PATH_CHARS"),
         "launch.py": ("UNIT_RUNS", "NO_DRIVER_ORIGIN", "CONFIG_NOT_PRIVATE", "NO_HOSTS_NOTE", "WORKDIR_CONFIG"),
     },
@@ -242,5 +242,7 @@ def test_links_to_the_cluster_studio_section_name_its_heading():
 
 def test_install_update_commands_state_the_deploy_order_for_the_studio_table():
     section = INSTALL.read_text().split("\n### Update commands\n", 1)[1].split("\n### ", 1)[0]
-    assert ("Add the `[studio]` table to cluster.toml only after the driver has restarted on this release, "
-            "and when no render runs.") in _flat(section)
+    flat = _flat(section)
+    assert "Releases before 1.3.0 refuse a cluster.toml that holds the optional `[studio]` table" in flat
+    assert ("Add the `[studio]` table to cluster.toml only after the driver has restarted on 1.3.0 or newer, "
+            "and when no render runs.") in flat

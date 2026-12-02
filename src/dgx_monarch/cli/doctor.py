@@ -1,30 +1,39 @@
 """dgxm doctor: preflight checks of the driver, this box and every configured host, one row per check."""
 from __future__ import annotations
 
-import ipaddress
 import os
 import shutil
 import socket
 
-from .. import TORCHMONARCH_PIN
-from ..config import ClusterConfig, format_tcp_address, tcp_endpoint
+from .. import TORCHMONARCH_PIN, fabric_rails, xfuser_build
+from ..config import ClusterConfig, format_tcp_address
 from . import (
+    actor_nccl_row,
     doctor_nccl,
     doctor_permissions,
     doctor_probes,
+    driver_memory_row,
+    fp8_matmul_row,
+    int8_gemm_row,
     json_report,
     listener_generation,
     mesh_health_row,
     probe_certainty,
     sol_attn_row,
+    stray_actors,
+    transport_security_row,
+    vae_decode_row,
+    xfuser_row,
 )
 from .advertised_address import hostname_row, unresolved_row
+from .comfy_ports import comfy_tree as _comfy_tree
 from .comfy_ports import find_comfy_ports as _find_comfy_ports
 from .doctor_nccl import normalize_proto as _normalize_nccl_proto
 from .doctor_nccl import uses_ll as _uses_nccl_ll
 from .doctor_worker_context import env_failure_row, worker_context, worker_source_rows
 from .hwmon import board_hotspot_verdict
 from .lifecycle import _pybin_shell, _tcp_probe, run_on_host
+from .lifecycle_host import local_other_account
 from .probe_certainty import probe_row as _row
 from .worker_health import passive_worker_health, worker_service_row
 
@@ -40,40 +49,7 @@ def _env_tokens(line: str) -> dict[str, str]:
     }
 
 
-def _transport_security_row(config: ClusterConfig | None) -> dict:
-    if config is None or not config.hosts:
-        return _row(_OK, "worker transport security", "local mode; no Worker service listener")
-    if config.transport_security != "trusted_fabric":
-        return _row(
-            _FAIL,
-            "worker transport security",
-            "torchmonarch worker transports have no peer authentication at the "
-            "API dgx-monarch calls. Source-restrict all traffic on the whole "
-            "dedicated fabric interface to the driver and cluster peers; a rule "
-            "covering port 26600 alone isolates nothing, because spawned actors "
-            "allocate secondary dynamic ports. Then set "
-            '`cluster.transport_security = "trusted_fabric"` (SECURITY.md).',
-        )
-    public = []
-    for host in config.hosts:
-        address, _ = tcp_endpoint(host.address)
-        if ipaddress.ip_address(address).is_global:
-            public.append(address)
-    if public:
-        return _row(
-            _WARN,
-            "worker transport security",
-            f"trusted_fabric acknowledged, but globally routable worker IPs are configured: "
-            f"{', '.join(public)}. Verify the whole fabric interface is source-restricted to "
-            "the driver and cluster peers, not one listener port (SECURITY.md).",
-        )
-    return _row(
-        _OK,
-        "worker transport security",
-        "trusted_fabric acknowledged; the whole dedicated fabric interface must stay "
-        "source-restricted to the driver and cluster peers, since spawned actors allocate "
-        "secondary dynamic ports (SECURITY.md)",
-    )
+_transport_security_row = transport_security_row.doctor_row
 
 
 def _parse_version(v: str):
@@ -89,6 +65,15 @@ def _parse_version(v: str):
         return tuple(int(x) for x in str(v).split(".") if x.isdigit())
 
 
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _argv(system: dict) -> list[str]:
+    argv = system.get("argv")
+    return [str(a) for a in argv] if isinstance(argv, list) else []
+
+
 def classify_frontend_skew(system: dict, resolve_latest=None) -> tuple[str, str]:
     """Frontend and backend compatibility verdict from a /system_stats payload.
 
@@ -99,9 +84,10 @@ def classify_frontend_skew(system: dict, resolve_latest=None) -> tuple[str, str]
     spec resolves through `resolve_latest(owner_repo)` to the newest downloaded
     copy under `web_custom_versions`. Without the flag, it comes from the
     installed `comfyui-frontend-package`. Returns (status, detail); a non-OK
-    detail says what to do."""
-    required = (system or {}).get("required_frontend_version")
-    argv = [str(a) for a in (system or {}).get("argv") or []]
+    detail says what to do. A field of another type reads as absent."""
+    system = system if isinstance(system, dict) else {}
+    required = _text(system.get("required_frontend_version"))
+    argv = _argv(system)
     served = None
     source = "comfyui-frontend-package"
     moving_target = False
@@ -118,9 +104,10 @@ def classify_frontend_skew(system: dict, resolve_latest=None) -> tuple[str, str]
         elif tag:
             served = tag
     else:
-        for pkg in (system or {}).get("comfy_package_versions") or []:
-            if pkg.get("name") == "comfyui-frontend-package":
-                served = pkg.get("installed")
+        packages = system.get("comfy_package_versions")
+        for pkg in packages if isinstance(packages, list) else []:
+            if isinstance(pkg, dict) and pkg.get("name") == "comfyui-frontend-package":
+                served = _text(pkg.get("installed"))
                 break
     if not required or not served:
         return (_WARN,
@@ -193,12 +180,28 @@ def _frontend_skew_row() -> dict:
         try:
             with urllib.request.urlopen(
                     f"http://{candidate}/system_stats", timeout=2) as r:
-                system = (json.load(r) or {}).get("system") or {}
-        except Exception:
-            continue
+                payload = json.load(r)
+        except Exception as exc:
+            payload, error = None, type(exc).__name__
+        else:
+            error = "no system field"
+        system = payload.get("system") if isinstance(payload, dict) else None
         if not system:
+            # The folder rule decides only how a candidate with no reading reads: a
+            # found process that runs from a ComfyUI checkout is unknown, never "none
+            # found"; another `main.py --port` program, or a fixed port with no
+            # process, stays out. A reply with a `system` field is read whatever it says.
+            if pid is not None and _comfy_tree(pid):
+                verdicts.append((_WARN, candidate, f"unobserved: ComfyUI (pid {pid}) on port {port} gave "
+                                 f"no readable /system_stats reply within 2 s ({error}), so its served "
+                                 "frontend is unknown; re-run doctor once it answers (docs/TROUBLESHOOTING.md #19)"))
             continue
-        argv = [str(a) for a in system.get("argv") or []]
+        if not isinstance(system, dict):
+            verdicts.append((_WARN, candidate, "unobserved: /system_stats answered with a `system` "
+                             "field doctor cannot read, so the served frontend is unknown; if the "
+                             "canvas is blank, suspect frontend/backend skew (docs/TROUBLESHOOTING.md #19)"))
+            continue
+        argv = _argv(system)
         comfy_dir = ""
         if argv:
             argv0 = argv[0]
@@ -231,10 +234,7 @@ def _frontend_skew_row() -> dict:
 
 
 def _mesh_health_row() -> dict:
-    """The driver's own mesh state, read from the driver over HTTP.
-
-    No host probe can see it; `cli/mesh_health_row.py` says why.
-    """
+    """The driver's own mesh state over HTTP; no host probe can see it (`cli/mesh_health_row.py`)."""
     kind, detail = mesh_health_row.doctor_verdict(mesh_health_row.fetch_mesh_block())
     return _row({"fail": _FAIL, "warn": _WARN}.get(kind, _OK), "mesh health", detail)
 
@@ -295,6 +295,7 @@ def _doctor_rows(config: ClusterConfig | None) -> list[dict]:
                             "checkout's pin. Change the pin only with a CHANGELOG entry and a test battery run")))
     except Exception as exc:
         rows.append(_row(_FAIL, "torchmonarch", f"not importable: {exc!r}"))
+    rows.append(_row(*xfuser_row.driver_row()))
 
     # A `pip install` in a venv other than ComfyUI's pulls PyPI's CPU-only torch
     # (aarch64 has no CUDA wheels there), and the first render fails far from
@@ -310,6 +311,7 @@ def _doctor_rows(config: ClusterConfig | None) -> list[dict]:
                              "the venv that runs ComfyUI, run the install with ComfyUI's Python (docs/INSTALL.md)"))
     except Exception as exc:
         rows.append(_row(_FAIL, "torch CUDA", f"torch not importable: {exc!r}"))
+    rows.append(_row(*actor_nccl_row.doctor_row(config)))
 
     # These rows check NCCL_PROTO in the driver env (inherited by local-mode procs) and the
     # fabric profile (applied inside cluster actor procs); the per-host loop below checks the
@@ -347,12 +349,15 @@ def _doctor_rows(config: ClusterConfig | None) -> list[dict]:
         if avail_gib < total_gib * 0.35 and cached_gib > total_gib * 0.3:
             rows.append(_row(_WARN, "memory headroom",
                              f"{avail_gib:.0f}/{total_gib:.0f} GiB available; page cache holds {cached_gib:.0f} GiB. "
-                             "On unified memory ComfyUI plans loads against free memory, so drop the "
+                             "On unified memory the page cache competes with GPU allocations, so drop the "
                              "page cache before a large load: `sync && echo 3 | sudo tee /proc/sys/vm/drop_caches`"))
         else:
             rows.append(_row(_OK, "memory headroom", f"{avail_gib:.0f}/{total_gib:.0f} GiB available"))
     except Exception as exc:
         rows.append(_row(_WARN, "memory headroom", repr(exc)))
+    # Which free-memory reading the ComfyUI running on this box has. A driver exists in local
+    # mode too, so this stays above the early return below.
+    rows.append(_row(*driver_memory_row.doctor_row()))
 
     ib_dir = "/sys/class/infiniband"
     if os.path.isdir(ib_dir):
@@ -413,7 +418,7 @@ def _doctor_rows(config: ClusterConfig | None) -> list[dict]:
 
     # Driver-side failure state can block the next render even when all
     # Worker service checks pass.
-    rows.append(_mesh_health_row())
+    rows.extend((_mesh_health_row(), _row(*vae_decode_row.doctor_row(config))))
 
     driver_torch = ""
     try:
@@ -424,8 +429,13 @@ def _doctor_rows(config: ClusterConfig | None) -> list[dict]:
         pass
 
     remote_torch: dict[str, str] = {}
+    remote_xfuser: dict[str, str] = {}
     sol_install: dict[str, dict[str, str]] = {}
+    int8_gemm: dict[str, dict[str, str]] = {}  # empty, so unobserved, until a host's probe answers
     nccl_libs: dict[str, dict[str, str]] = {}
+    other_account = local_other_account(config)  # its Worker rows would read this account's
+    if other_account is not None:
+        rows.append(_row(probe_certainty.FAIL, "Worker host account", other_account, "", False))
     for host in config.hosts:
         health = passive_worker_health(config, host, runner=run_on_host)
         rows.append(_row(*worker_service_row(host.name, host.address, health)))
@@ -435,8 +445,7 @@ def _doctor_rows(config: ClusterConfig | None) -> list[dict]:
         # probe as a new print line: each consumer below selects its own line by prefix.
         comfy_dir = host.comfy_dir or config.comfy_dir or "~/ComfyUI"
         comfy_dir_literal = repr(comfy_dir)
-        wanted_iface_literal = repr(
-            config.resolved_fabric_env().get("NCCL_SOCKET_IFNAME", ""))
+        wanted_iface = config.resolved_fabric_env().get("NCCL_SOCKET_IFNAME", "")  # NCCL's selector
         script = f"""
 {_pybin_shell(config.python_bin)}
 {worker_context(config, host)}
@@ -453,22 +462,22 @@ except Exception:
     tv = "MISSING"
 proto = ",".join(p.strip().upper() for p in os.environ.get("NCCL_PROTO", "").split(",") if p.strip())
 print(f"torchmonarch={{tm}} torch={{tv}} comfy={{os.path.isdir(os.path.expanduser({comfy_dir_literal}))}} nccl_proto={{proto or 'unset'}}")
-want = {wanted_iface_literal}
-try:
-    iface = open(f"/sys/class/net/{{want}}/operstate").read().strip() if want else "unset"
-except OSError:
-    iface = "absent"
+{fabric_rails.probe_source(wanted_iface)}
 active = 0
 for state_path in glob.glob("/sys/class/infiniband/*/ports/*/state"):
     try:
         active += int("ACTIVE" in open(state_path).read())
     except OSError:
-        pass
+        active = "unread"
+        break
 print(f"fabric_iface={{iface}} rdma_active={{active}}")
 {sol_attn_row.PROBE_SOURCE}
+{int8_gemm_row.PROBE_SOURCE}
 {doctor_nccl.PROBE_SOURCE}
+{xfuser_row.PROBE_SOURCE}
 {doctor_probes.SWAP_PROBE_SOURCE}
 {listener_generation.probe_source(host.address)}
+{stray_actors.PROBE_SOURCE}
 EOF
 """
         sol_install[host.name] = {}  # Unknown until this host's probe answers.
@@ -502,7 +511,11 @@ EOF
             except ValueError:
                 active_rails = 0
             rdma_expected = config.fabric_profile != "single-node"
-            if iface_state in ("absent", "down", "unknown"):
+            if "unread" in (iface_state, fields.get("rdma_active")):
+                rows.append(_row(_WARN, f"{host.name} fabric",
+                                 "unobserved: that host could not read its interface or RDMA port "
+                                 "state in sysfs, so its fabric state is unknown"))
+            elif iface_state in ("absent", "down", "unknown"):
                 fabric_status = _WARN if active_rails else (_FAIL if rdma_expected else _WARN)
                 fabric_detail = (
                     f"configured socket interface is {iface_state}; {active_rails} ACTIVE RDMA rail(s) "
@@ -517,14 +530,19 @@ EOF
                                  f"interface {iface_state}; {active_rails} ACTIVE RDMA rail(s)"))
             if env_fields.get("torch") not in (None, "MISSING"):
                 remote_torch[host.name] = env_fields["torch"]
+            remote_xfuser[host.name] = xfuser_row.select(lines)
+            rows.append(_row(*xfuser_row.host_row(host.name, remote_xfuser[host.name],
+                                                   config.python_bin)))
             sol_line = next((ln for ln in lines if ln.startswith(sol_attn_row.LINE_PREFIX)), "")
             sol_install[host.name] = _env_tokens(sol_line) if sol_line else {}
+            int8_gemm[host.name] = int8_gemm_row.select(lines)
             nccl_libs[host.name] = doctor_nccl.fields(lines)
             swap_line = next((ln for ln in lines if ln.startswith(doctor_probes.SWAP_LINE_PREFIX)), "")
             rows.append(_row(*doctor_probes.remote_swap_row(host.name, swap_line)))
             rows.extend(_row(*row) for row in worker_source_rows(host.name, lines))
             rows.append(_row(*listener_generation.doctor_row(
                 host.name, listener_generation.select(lines))))
+            rows.extend(_row(*row) for row in stray_actors.host_rows(host.name, lines))
             remote_proto = env_fields.get("nccl_proto", "")
             if _uses_nccl_ll(remote_proto):
                 rows.append(_row(_FAIL, f"{host.name} NCCL_PROTO",
@@ -549,12 +567,20 @@ EOF
         rows.append(_row(_FAIL, "torch version match", f"skew across hosts: {detail}"))
     elif remote_torch:
         rows.append(_row(_OK, "torch version match", next(iter(versions), "unknown")))
+    xfuser_match = xfuser_row.match_row(xfuser_build.installed_version(), remote_xfuser)
+    if xfuser_match is not None:
+        rows.append(_row(*xfuser_match))
 
     rows.append(_row(*doctor_nccl.doctor_row(nccl_libs, [host.name for host in config.hosts])))
 
     # Sol-attn requires sequence parallelism. The early return above excludes
     # configless, single-rank runs from this mesh-wide installation check.
     rows.append(_row(*sol_attn_row.doctor_row(sol_install)))
+    # The sol probe's `cap=` field is each host's GPU compute capability.
+    rows.append(_row(*fp8_matmul_row.doctor_row(
+        config, {host: fields.get("cap", "unknown") for host, fields in sol_install.items()})))
+    # One INT8 GEMM row per host: what that Worker venv's actors can run. Never FAIL.
+    rows.extend(_row(*row) for row in int8_gemm_row.host_rows(config, int8_gemm))
 
     print(f"doctor: {len(rows)} checks, {len(_failures(rows))} failures")
     return rows
@@ -564,38 +590,14 @@ def _spark_health_rows(config: ClusterConfig | None) -> list[dict]:
     """Rows this box can check on itself. docs/TROUBLESHOOTING.md, "The Spark failure catalog",
     describes the GB10 failure modes among them."""
     import glob
-    import subprocess
     import sys
 
     rows: list[dict] = []
     multi_host = bool(config and len(config.hosts) > 1)
     rdma_expected = bool(multi_host and config and config.fabric_profile != "single-node")
 
-    # Unexpected shutdowns. The Spark power-delivery fault hard-resets the box
-    # and logs nothing; what it leaves is a reboot record with no shutdown
-    # record before it.
-    try:
-        out = subprocess.run(["last", "-Fxn30", "shutdown", "reboot"],
-                             capture_output=True, text=True, timeout=10).stdout
-        events = [line.split()[0] for line in out.splitlines() if line.strip()
-                  and line.split()[0] in ("reboot", "shutdown")]
-        # walk newest-first: every reboot should be preceded (below it) by a shutdown
-        crashes = 0
-        for i, ev in enumerate(events):
-            if ev == "reboot" and (i + 1 >= len(events) or events[i + 1] != "shutdown"):
-                crashes += 1
-        if crashes > 1:  # the oldest reboot in the window often lacks its pair
-            rows.append(_row(_WARN, "unexpected shutdowns",
-                             f"{crashes - 1} reboot(s) without a clean shutdown in the last 30 boot records. "
-                             "On a Spark this matches the power-delivery fault, a hard power-off that logs nothing. "
-                             "Doctor runs no load test, so it cannot tell if the GPU stayed stuck at a low clock; "
-                             "a stuck GPU needs a cold power cycle, not a reboot (TROUBLESHOOTING, PD-stuck state)"))
-        else:
-            rows.append(_row(_OK, "unexpected shutdowns", "none in recent boot records"))
-    except Exception:
-        rows.append(_row(_WARN, "unexpected shutdowns",
-                         "unobserved: the `last` boot-record probe did not complete, so the "
-                         "crash history is unknown. Read it by hand: `last -Fx shutdown reboot`"))
+    # Unexpected shutdowns: reboot records with no clean shutdown before them.
+    rows.append(_row(*doctor_probes.boot_record_row()))
 
     # Check safe_open's backend parameter: 0.8.0rc0 passes a simple version
     # check but lacks it, causing TypeError on model load.
@@ -697,21 +699,11 @@ def _spark_health_rows(config: ClusterConfig | None) -> list[dict]:
                          "unobserved: the torch CUDA probe did not complete, so this row "
                          "cannot say whether the box has a usable CUDA device"))
 
-    # Missing python3.x-dev headers make Sage/Triton JIT compilation fail;
-    # ComfyUI can then fall back to slower torch attention without stopping.
-    try:
-        import sysconfig
-
-        header = os.path.join(sysconfig.get_paths()["include"], "Python.h")
-        if os.path.exists(header):
-            rows.append(_row(_OK, "python dev headers", "Python.h present (triton JIT can compile)"))
-        else:
-            rows.append(_row(_FAIL, "python dev headers",
-                             "Python.h missing; triton and sage kernels fail to build on every call, "
-                             "and ComfyUI logs an error and runs torch attention instead (up to ~20x "
-                             "slower). Install the python3.x-dev package for this interpreter's version"))
-    except Exception as exc:
-        rows.append(_row(_WARN, "python dev headers", f"probe unavailable ({exc!r})"))
+    # Without python3.x-dev headers Sage/Triton JIT builds fail and the INT8 GEMM kernel runs CUTLASS.
+    rows.append(_row(*doctor_probes.python_headers_row()))
+    rows.append(_row(*int8_gemm_row.local_row_for(config)))
+    if config is None or not config.hosts:  # with hosts, it reads their GPUs after the host loop
+        rows.append(_row(*fp8_matmul_row.doctor_row(config)))
 
     # The Spark fan curve tracks CPU load, so the community-identified 'temp6'
     # board sensor can sit at 90 C+ without a ramp. `hwmon.py` reads the
@@ -722,22 +714,8 @@ def _spark_health_rows(config: ClusterConfig | None) -> list[dict]:
     except Exception as exc:
         rows.append(_row(_WARN, "board hotspots", f"probe unavailable ({exc!r})"))
 
-    # On unified memory every other GPU process shares the render pool. The
-    # row only lists them.
-    try:
-        out = subprocess.run(
-            ["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory",
-             "--format=csv,noheader"], capture_output=True, text=True, timeout=5).stdout
-        procs = [line.strip() for line in out.splitlines() if line.strip()]
-        if procs:
-            rows.append(_row(_OK, "co-resident GPU procs",
-                             f"{len(procs)}: " + "; ".join(p[:60] for p in procs[:4])))
-        else:
-            rows.append(_row(_OK, "co-resident GPU procs", "none"))
-    except Exception:
-        rows.append(_row(_WARN, "co-resident GPU procs",
-                         "unobserved: the `nvidia-smi` compute-app query did not complete, so "
-                         "who else shares the render pool is unknown"))
+    # On unified memory every other GPU process shares the render pool.
+    rows.append(_row(*doctor_probes.coresident_gpu_row()))
 
     # A worker actor that outlived its client holds its retained pool until it
     # exits: render pool nobody can reclaim on unified memory
@@ -766,5 +744,9 @@ def _spark_health_rows(config: ClusterConfig | None) -> list[dict]:
         rows.append(_row(_WARN, "orphaned actor procs",
                          "unobserved: the orphan scan did not complete, so any pool held by an "
                          "actor with no live owner is unknown. Run `dgxm reap` to sweep any that exist"))
+    try:  # a failed bring-up's late spawn under a live loop, which no sweep classes as an orphan
+        rows.extend(_row(*row) for row in stray_actors.local_rows())
+    except Exception:
+        pass  # the orphan row above already says when the scan cannot run
 
     return rows

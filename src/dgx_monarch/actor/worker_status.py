@@ -1,9 +1,12 @@
 """GPUWorker status, memory introspection, and latent signatures."""
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
 import socket
+import time
+from collections.abc import Callable
 from typing import Any
 
 from .. import residency_mode
@@ -103,25 +106,126 @@ def _latent_signature(t) -> dict:
     }
 
 
-def status_impl(worker) -> dict:
+_CHANGING = "_setup_changing"  # on the worker: a setup or teardown is in hand on the GPU thread
+
+
+def setup_change(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Mark ``fn(worker, ...)``, a setup or a teardown, as in hand while it runs.
+
+    Each arms the dirty-setup latch on entry and settles it as it leaves
+    (worker_env), so that a failure part-way stays dirty. Status runs beside
+    it, and while one is in hand it reports ``setup_in_progress`` and not the
+    armed latch as a failed cleanup; once it leaves, the latch is the verdict.
+    """
+    @functools.wraps(fn)
+    def wrapper(worker: Any, *args: Any, **kwargs: Any) -> Any:
+        prior = getattr(worker, _CHANGING, False)
+        setattr(worker, _CHANGING, True)
+        try:
+            return fn(worker, *args, **kwargs)
+        finally:
+            setattr(worker, _CHANGING, prior)
+
+    return wrapper
+
+
+_NO_DEVICE_FIGURES_YET = (
+    "the GPU thread is busy and no device figures were read before its job began; "
+    "the first status after the job carries them")
+
+
+def _read_device_figures() -> dict[str, float]:
+    """CUDA's free and total, and torch's allocated and reserved, in GiB."""
+    import torch
+
+    free, total = torch.cuda.mem_get_info()
+    return {
+        "free_gib": round(free / 2**30, 1),
+        "total_gib": round(total / 2**30, 1),
+        "allocated_gib": round(torch.cuda.memory_allocated() / 2**30, 1),
+        "reserved_gib": round(torch.cuda.memory_reserved() / 2**30, 1),
+    }
+
+
+def device_figures(
+    worker,
+    read: Callable[[], dict[str, float]] | None = None,
+    now: Callable[[], float] = time.monotonic,
+) -> dict[str, Any] | None:
+    """The status reply's device block, never waiting on the GPU thread.
+
+    Torch reads its allocated and reserved figures under its allocator lock,
+    and the reading thread keeps the interpreter lock while it waits. The GPU
+    thread holds that allocator lock at every device allocation, and under
+    comfy-managed residency the loader's hooks can call Python from inside it.
+    Each then waits on the other and the Worker stops for good
+    (docs/TROUBLESHOOTING.md #62). So the figures are read only while the GPU
+    lock is free. Status reads them on the actor's event loop, the one thread
+    that hands work to the GPU thread, before its first await
+    (``loop_figures``), so a lock found free stays free for the whole read.
+    While the lock is held the reply carries the last
+    figures read, marked ``stale`` with their age in seconds; before any were
+    read it carries none. A fresh reply has the four figures and no mark.
+    """
+    lock = getattr(worker, "_gpu_lock", None)
+    if lock is None or not lock.locked():
+        figures = dict((read or _read_device_figures)())
+        worker._device_figures = (figures, now())
+        return dict(figures)
+    last = getattr(worker, "_device_figures", None)
+    if last is None:
+        return None
+    figures, read_at = last
+    return {**figures, "stale": True, "age_s": round(max(0.0, now() - read_at), 1)}
+
+
+def loop_figures(worker) -> dict[str, Any]:
+    """The status reply's device fields, read where ``device_figures`` must run.
+
+    The ``status`` endpoint calls this on the actor's loop before its first
+    await and hands the result to ``status_impl`` on the I/O thread. Before
+    setup it reads nothing (status_impl says why).
+    """
+    if worker._setup_key is None:
+        return {}
+    try:
+        vram = device_figures(worker)
+    except Exception as exc:
+        return {"vram_error": failure_summary(exc)}
+    return {"vram": vram} if vram is not None else {"vram": None, "note": _NO_DEVICE_FIGURES_YET}
+
+
+def status_impl(worker, figures: dict[str, Any] | None = None) -> dict:
+    """The status reply. ``figures`` are the device fields ``loop_figures`` read; None reads them here."""
     # Read the event sequence and tail atomically so they describe one snapshot.
     from .. import monarch_policy, return_diagnostics, runtime_diagnostics
     from ..monarch_capabilities import diagnostic_identity
     from ..telemetry import event_snapshot
+    from . import context_room, vae_decode
 
     event_seq, events = event_snapshot(32)
+    changing = bool(getattr(worker, _CHANGING, False))
     info: dict[str, Any] = {
         "host": socket.gethostname(),
         "rank": worker.rank,
         "world": worker.world,
         "topology": dict(worker.topology),
         "models": worker.store.snapshot(),
+        # The decode VAE this actor holds beside the DiT, priced and reported
+        # like any resident (actor/vae_decode.py).
+        "vae_decode": vae_decode.status_block(worker),
+        # What the Worker did to have free memory for its CUDA context (actor/context_room.py).
+        "context_room": context_room.status_block(),
         "nccl": False,
+        # Every diagnostic switch set in this actor, from its worker.env or its environment
+        # (actor/worker_switches.py): a forgotten off switch turns a safety rule off.
+        "worker_switches": list(getattr(worker, "_switches", ())),
         # A failed setup/teardown rollback is a persistent dirty-state latch.
         # Publish only its boolean verdict: the exception detail stays in the
         # worker log, while telemetry can still refuse to call the fleet ready.
-        "setup_cleanup_failed": bool(
-            getattr(worker, "_setup_cleanup_failed", False)),
+        # While a setup or teardown is in hand the latch is armed, not a verdict.
+        "setup_in_progress": changing,
+        "setup_cleanup_failed": not changing and bool(getattr(worker, "_setup_cleanup_failed", False)),
         "event_seq": event_seq,
         "events": events,
         "diagnostics": runtime_diagnostics.snapshot(),
@@ -144,26 +248,21 @@ def status_impl(worker) -> dict:
         info["note"] = "not set up yet (VRAM stats available after the Init node runs)"
         return info
     try:
-        import torch
         import torch.distributed as dist
 
         info["nccl"] = bool(dist.is_initialized())
-        free, total = torch.cuda.mem_get_info()
-        info["vram"] = {
-            "free_gib": round(free / 2**30, 1),
-            "total_gib": round(total / 2**30, 1),
-            "allocated_gib": round(torch.cuda.memory_allocated() / 2**30, 1),
-            "reserved_gib": round(torch.cuda.memory_reserved() / 2**30, 1),
-        }
+        # Never the allocator while the GPU thread works: see device_figures.
+        info.update(loop_figures(worker) if figures is None else figures)
         # Report live ComfyUI memory posture so status can detect drift from the
-        # validated unified-memory baseline.
-        import comfy.model_management as _mm
-        _pin = getattr(_mm, "MAX_PINNED_MEMORY", None)
-        info["mem_config"] = {
-            "num_streams": int(getattr(_mm, "NUM_STREAMS", -1)),
-            "pinned_disabled": _pin is not None and _pin < 0,
-            "reserve_vram_gib": round(int(getattr(_mm, "EXTRA_RESERVED_VRAM", 0)) / 2**30, 1),
-        }
+        # validated unified-memory baseline; skipped, as before, when the device read failed.
+        if "vram_error" not in info:
+            import comfy.model_management as _mm
+            _pin = getattr(_mm, "MAX_PINNED_MEMORY", None)
+            info["mem_config"] = {
+                "num_streams": int(getattr(_mm, "NUM_STREAMS", -1)),
+                "pinned_disabled": _pin is not None and _pin < 0,
+                "reserve_vram_gib": round(int(getattr(_mm, "EXTRA_RESERVED_VRAM", 0)) / 2**30, 1),
+            }
     except Exception as exc:
         info["vram_error"] = failure_summary(exc)
     try:
@@ -207,6 +306,7 @@ def provenance_baseline_impl(
             or not 0 <= rank < world):
         raise RuntimeError("provenance baseline requires published rank/world metadata")
 
+    from .. import gate_runtime
     from ..telemetry import event_sequence
 
     if artifact_manifest is None:
@@ -216,6 +316,8 @@ def provenance_baseline_impl(
             "topology": dict(worker.topology),
             "setup_generation": actual_generation,
             "source_manifest_sha256": source_manifest_sha256(),
+            # The Gate ceremony holds every rank to the driver's build (worker_runtime.py).
+            "runtime": gate_runtime.runtime_build_identity(),
             "event_seq": event_sequence(),
         }
 
@@ -243,6 +345,7 @@ def provenance_baseline_impl(
         "topology": dict(worker.topology),
         "setup_generation": actual_generation,
         "source_manifest_sha256": dgx_provenance["source_manifest_sha256"],
+        "runtime": gate_runtime.runtime_build_identity(),
         "setup_provenance": stored[1],
         "post_provenance": runtime_provenance,
         # Capture last so earlier GPU-queue work precedes this watermark.
@@ -280,8 +383,10 @@ def memory_detail(worker) -> dict:
         pass
     stored = worker.store.current
     if stored is not None:
+        # Read once: status is lock-free, and a drop on the GPU thread clears the
+        # patcher before the slot (a failed drop puts the record back without it).
         patcher = stored.active_patcher
-        d["patcher_class"] = type(patcher).__name__
+        d["patcher_class"] = None if patcher is None else type(patcher).__name__
         d["model"] = stored.base_key[0] if stored.base_key else None
         d["quant"] = stored.quant_kind
         d["lora_count"] = len(stored.lora_sig)  # count only, never names
@@ -299,13 +404,8 @@ def memory_detail(worker) -> dict:
             else "slab" if stored.slab is not None else "cudaMalloc")
         if stored.slab is not None:
             d.update(stored.slab.telemetry())
-        vals = list(getattr(patcher, "backup", {}).values())  # snapshot: status is lock-free
-        backup_bytes = sum(
-            w.numel() * w.element_size()
-            for bk in vals if (w := getattr(bk, "weight", None)) is not None and hasattr(w, "numel")
-        )
-        d["lora_backup_keys"] = len(vals)
-        d["lora_backup_gib"] = round(backup_bytes / 2**30, 2)
+        if patcher is not None:
+            d.update(_patcher_figures(patcher))
         rec = getattr(stored, "unbake", None)
         if rec is not None:
             # Separate file-backed restore data from resident fallback snapshots.
@@ -316,10 +416,25 @@ def memory_detail(worker) -> dict:
         d["swap_verify_keys"] = worker.store.swap_verify
         d["swap_verify_failures"] = worker.store.verify_failures
         d["uma_reserve_gb"] = float(getattr(worker, "uma_reserve_gb", 0.0) or 0.0)
-        mlw = getattr(patcher.model, "model_loaded_weight_memory", None)
-        d["model_loaded_weight_gib"] = round(mlw / 2**30, 2) if mlw else None
-        d["full_load"] = not bool(getattr(patcher.model, "model_lowvram", False))
     return d
+
+
+def _patcher_figures(patcher) -> dict[str, Any]:
+    """What the active patcher holds: ComfyUI's weight backup and its load figures.
+
+    A backup weight counts at its stored bytes (``nbytes``), as ComfyUI's own
+    ``module_size`` counts: a quantized wrapper's storage, not its dequantized size.
+    """
+    vals = list(getattr(patcher, "backup", {}).values())  # snapshot: status is lock-free
+    backup_bytes = sum(
+        int(w.nbytes) for bk in vals if (w := getattr(bk, "weight", None)) is not None and hasattr(w, "nbytes"))
+    mlw = getattr(patcher.model, "model_loaded_weight_memory", None)
+    return {
+        "lora_backup_keys": len(vals),
+        "lora_backup_gib": round(backup_bytes / 2**30, 2),
+        "model_loaded_weight_gib": round(mlw / 2**30, 2) if mlw else None,
+        "full_load": not bool(getattr(patcher.model, "model_lowvram", False)),
+    }
 
 
 def check_uma_reserve(worker) -> None:

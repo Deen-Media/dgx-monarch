@@ -8,12 +8,12 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    80
    ],
    "size": [
-    315,
-    80
+    560,
+    407
    ],
    "flags": {},
    "order": 1,
@@ -93,7 +93,7 @@
     "Node name for S&R": "Note"
    },
    "widgets_values": [
-    "Mage-Flow image editing quality: 30 Euler/simple steps at CFG 5. Mage's native model configuration supplies shift 6.0 with multiplier 1; keep it unchanged. The native conditioning node supplies both branches and the 128-channel latent. Load a reference image and describe the edit you want. Width and height 0 keep the reference size, floored to a multiple of 16; set both for a different canvas. Add supporting images to the next reference sockets. The node resizes VAE references to the output canvas and keeps the same references in the negative branch. Expects mage_flow_edit_bf16.safetensors, mage_qwen3vl_4b_bf16.safetensors (CLIP type mage), and mage_flow_vae_bf16.safetensors from Comfy-Org/Mage-Flow. When you change quantization, pick the matching quality, edit or Turbo file. See docs/MODELS.md for the named one-reference Edit controls. The only FSDP first-use proof is Base T2I BF16, one step, with no LoRA; other flavors and quantized FSDP remain unmeasured. Other precision, multi-reference, LoRA-backed slab, and topology cases remain limited to their own records. The first render of a new model runs the identity gate, comparing the mesh with a stock single-GPU load before producing pixels. Allow a few minutes for proof renders. Later renders of the same combination skip the gate. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
+    "Mage-Flow image editing quality: 30 Euler/simple steps at CFG 5. Mage's native model configuration supplies shift 6.0 with multiplier 1; keep it unchanged. The native conditioning node supplies both branches and the 128-channel latent. Load a reference image and describe the edit you want. Width and height 0 keep the reference size, floored to a multiple of 16; set both for a different canvas. Add supporting images to the next reference sockets. The node resizes VAE references to the output canvas and keeps the same references in the negative branch. Expects mage_flow_edit_bf16.safetensors, mage_qwen3vl_4b_bf16.safetensors (CLIP type mage), and mage_flow_vae_bf16.safetensors from Comfy-Org/Mage-Flow. When you change quantization, pick the matching quality, edit or Turbo file. See docs/MODELS.md for the named one-reference Edit controls. The only FSDP first-use proof is Base T2I BF16, one step, with no LoRA; other flavors and quantized FSDP remain unmeasured. Other precision, multi-reference, LoRA-backed slab, and topology cases remain limited to their own records. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it. The pack places a demo file drawn from code under each name this graph loads that ComfyUI's input folder lacks; one you delete comes back at the next start unless DGXM_DEMO_INPUTS=off is set. Load your own for real work."
    ],
    "title": "DGX Monarch | Mage-Flow image editing quality"
   },
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    1020,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -144,8 +144,8 @@
    "id": 4,
    "type": "CLIPLoader",
    "pos": [
-    80,
-    650
+    680,
+    1348
    ],
    "size": [
     315,
@@ -178,8 +178,8 @@
    "id": 5,
    "type": "VAELoader",
    "pos": [
-    80,
-    840
+    680,
+    1538
    ],
    "size": [
     315,
@@ -211,12 +211,12 @@
    "id": 6,
    "type": "LoadImage",
    "pos": [
-    420,
-    840
+    1020,
+    1538
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 5,
@@ -250,12 +250,12 @@
    "id": 7,
    "type": "TextEncodeMageFlowEdit",
    "pos": [
-    760,
-    460
+    1371,
+    940
    ],
    "size": [
     315,
-    338
+    358
    ],
    "flags": {},
    "order": 6,
@@ -333,8 +333,8 @@
    "id": 8,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1100,
-    270
+    1711,
+    596
    ],
    "size": [
     315,
@@ -401,8 +401,8 @@
    "id": 9,
    "type": "VAEDecode",
    "pos": [
-    1440,
-    270
+    2051,
+    596
    ],
    "size": [
     315,
@@ -442,12 +442,12 @@
    "id": 10,
    "type": "SaveImage",
    "pos": [
-    1780,
-    270
+    2391,
+    596
    ],
    "size": [
     315,
-    96
+    282
    ],
    "flags": {},
    "order": 9,

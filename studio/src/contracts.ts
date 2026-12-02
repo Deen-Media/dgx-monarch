@@ -67,6 +67,16 @@ export interface Job {
   created_at: number;
   updated_at?: number;
   idempotency_key?: string;
+  /** True for a job another ComfyUI client queued, which Studio imported and cannot retry. */
+  external?: boolean;
+  /**
+   * The job's one cancellation. A receipt with `deletion_requested` is a queue deletion on a
+   * driver without the prompt cancel route: it never says whether it removed anything.
+   */
+  cancellation?: {
+    receipt?: { cancelled?: boolean; deletion_requested?: boolean; [key: string]: unknown };
+    [key: string]: unknown;
+  } | null;
   submission: {
     requested?: Partial<Draft>;
     /**
@@ -254,13 +264,16 @@ export interface Catalog {
   loras?: CatalogLora[];
   object_info?: Record<string, { input?: { required?: Record<string, [unknown, NumberSchema?]> } }>;
 }
+/** Inspect a workflow into the draft; resolves with the notice a newly loaded one set, if any. */
 export type InspectWorkflow = (
   workflow: Workflow,
   name: string,
   preserveValues?: boolean,
   /** The bundled workflow id the select shows once this inspection applies. */
   templateId?: string,
-) => Promise<void>;
+  /** The operation a newly loaded workflow takes when it supports it, in place of the draft's. */
+  operation?: string,
+) => Promise<string | void>;
 export type ChangeDraft = (changes: Partial<Draft>) => void;
 export type ReuseArtifact = (artifact: Artifact, operation?: string) => Promise<void>;
 export type SaveRecord = (

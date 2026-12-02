@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from .. import finite_json
+from ..constants import RECYCLE_HTTP_DEADLINE_S
 from .contracts import MAX_BODY_BYTES, MAX_EVENT_BYTES, OBJECT_INFO_BYTES, StudioError, bounded_key
 
 GET_PATHS = frozenset({"/object_info", "/queue", "/history", "/system_stats", "/dgxm/telemetry", "/dgxm/consents"})
@@ -29,6 +30,35 @@ HISTORY_REGROW_PAGES = 3
 HISTORY_HOLD_LIMIT = 64
 # Only a refused connect is an observed "nothing listens"; every other failure stays unknown.
 DRIVER_NOT_RUNNING = "No driver accepted a connection at the driver origin; start the driver."
+# A driver answers reads and ordinary posts at once; this bounds a hung one.
+REQUEST_TIMEOUT_S = 20.0
+# These two routes may run an attached-mesh reset, which the driver bounds at
+# RECYCLE_HTTP_DEADLINE_S. Studio waits this margin past it, so a timeout means
+# the answer was lost, which stays unknown, never that a slow reset succeeded.
+MAINTENANCE_PATHS = frozenset({"/dgxm/recycle", "/dgxm/consent"})
+MAINTENANCE_MARGIN_S = 20.0
+# Media reads (a file relayed to a browser, a thumbnail source, a Send to edit copy) run on a
+# connection pool of their own, at most this many at once. A browser that stops reading holds
+# its stream open, so media must never take the connections Studio reads the queue on, and a
+# read past the cap answers busy at once rather than waiting for a stream to end.
+MEDIA_STREAMS = 8
+MEDIA_BUSY = ("Studio is already reading {limit} media files from the driver. Close a playing video or wait "
+              "for one to finish, then try again.")
+
+
+def transport_failure(exc: BaseException) -> StudioError:
+    """The refusal for a driver exchange that failed in transport: not running, or unknown."""
+    if isinstance(exc, aiohttp.ClientConnectorError) and getattr(exc.os_error, "errno", None) == errno.ECONNREFUSED:
+        # Nothing accepted the connection, so the request never reached a driver.
+        return StudioError("driver_not_running", DRIVER_NOT_RUNNING, 503)
+    return StudioError("driver_unknown", "The driver did not return a complete response; reconcile before retrying.", 503)
+
+
+def request_timeout(method: str, path: str) -> float:
+    """Seconds Studio waits for one driver answer on this route."""
+    if method == "POST" and path in MAINTENANCE_PATHS:
+        return RECYCLE_HTTP_DEADLINE_S + MAINTENANCE_MARGIN_S
+    return REQUEST_TIMEOUT_S
 
 
 def safe_descriptor(value: dict[str, Any]) -> dict[str, str]:
@@ -124,6 +154,22 @@ def rejection(path: str, status: int, raw: bytes) -> StudioError:
     return error
 
 
+class MediaStream:
+    """The driver's /view answer for one output; it holds one media slot until released."""
+
+    def __init__(self, response: aiohttp.ClientResponse, owner: ComfyClient) -> None:
+        self.response = response
+        self._owner: ComfyClient | None = owner
+        self.status, self.headers = response.status, response.headers
+        self.content, self.content_length = response.content, response.content_length
+
+    def release(self) -> None:
+        if self._owner is not None:
+            self._owner.media_open -= 1
+            self._owner = None
+        self.response.release()
+
+
 class ComfyClient:
     def __init__(self, url: str):
         parts = urlsplit(url)
@@ -133,6 +179,8 @@ class ComfyClient:
             raise StudioError("driver_url", "Driver URL must be an origin without a path, query or fragment.")
         self.origin = url.rstrip("/")
         self.session: aiohttp.ClientSession | None = None
+        self.media_session: aiohttp.ClientSession | None = None
+        self.media_open = 0  # media reads in flight or not yet released
         # The driver state reads history_limit to show a shrunk window.
         self.history_limit = HISTORY_WINDOW
         self._history_quiet = 0
@@ -144,11 +192,16 @@ class ComfyClient:
         async def no_redirect(session: Any, context: Any, params: Any) -> None:
             raise StudioError("driver_redirect", "Driver redirects are not permitted.", 502)
         trace.on_request_redirect.append(no_redirect)
-        self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20), trace_configs=[trace])
+        self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_S),
+                                             trace_configs=[trace])
+        self.media_session = aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(limit=MEDIA_STREAMS),
+            timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_S), trace_configs=[trace])
 
     async def close(self) -> None:
-        if self.session:
-            await self.session.close()
+        for session in (self.session, self.media_session):
+            if session:
+                await session.close()
 
     async def request(self, method: str, path: str, data: Any = None) -> Any:
         allowed = GET_PATHS if method == "GET" else POST_PATHS if method == "POST" else frozenset()
@@ -247,8 +300,10 @@ class ComfyClient:
         try:
             action = {"/dgxm/recycle": "recycle", "/dgxm/consent": "consent"}.get(path)
             headers = {"Origin": self.origin, "X-DGXM-Action": action} if action else None
+            timeout = aiohttp.ClientTimeout(total=request_timeout(method, path))
             async with self.session.request(method, self.origin + path, json=data if method == "POST" else None,
-                                            params=params, headers=headers, allow_redirects=False) as response:
+                                            params=params, headers=headers, allow_redirects=False,
+                                            timeout=timeout) as response:
                 refused = response.status >= 300
                 raw = bytearray()
                 async for chunk in response.content.iter_chunked(65536):
@@ -265,20 +320,39 @@ class ComfyClient:
         except StudioError:
             raise
         except (aiohttp.ClientError, TimeoutError, ValueError, RecursionError, OverflowError) as exc:
-            if (isinstance(exc, aiohttp.ClientConnectorError)
-                    and getattr(exc.os_error, "errno", None) == errno.ECONNREFUSED):
-                # Nothing accepted the connection, so the request never reached a driver.
-                raise StudioError("driver_not_running", DRIVER_NOT_RUNNING, 503) from exc
             # ValueError covers malformed JSON, bad UTF-8 and integers past the
             # digit limit; RecursionError covers JSON nested too deeply.
-            raise StudioError("driver_unknown", "The driver did not return a complete response; "
-                              "reconcile before retrying.", 503) from exc
+            raise transport_failure(exc) from exc
 
-    async def media(self, descriptor: dict[str, Any]) -> aiohttp.ClientResponse:
-        if self.session is None:
+    async def media(self, descriptor: dict[str, Any], *, to_browser: bool = False) -> MediaStream:
+        """The driver's /view answer for one output, headers read and body still to stream.
+
+        It runs on the media pool and holds one of its ``MEDIA_STREAMS`` slots until
+        the caller releases it; past the cap it answers busy at once. A body Studio
+        reads for itself keeps the total bound. One relayed ``to_browser`` moves at
+        the browser's pace, and a large video on a slow link can outlast that bound,
+        so it has none: only connecting and each read are bounded, and a driver that
+        stops sending ends it. Callers read the body and map its errors.
+        """
+        session = self.media_session
+        if session is None:
             raise StudioError("driver_offline", "Driver is unavailable.", 503)
-        response = await self.session.get(self.origin + "/view", params=safe_descriptor(descriptor), allow_redirects=False)
+        safe = safe_descriptor(descriptor)
+        if self.media_open >= MEDIA_STREAMS:
+            raise StudioError("media_busy", MEDIA_BUSY.format(limit=MEDIA_STREAMS), 503)
+        timeout = aiohttp.ClientTimeout(total=None, connect=REQUEST_TIMEOUT_S,
+                                        sock_read=REQUEST_TIMEOUT_S) if to_browser else session.timeout
+        self.media_open += 1  # counted before the await, so reads in flight hold their slots
+        try:
+            response = await session.request("GET", self.origin + "/view", params=safe,
+                                             allow_redirects=False, timeout=timeout)
+        except BaseException as exc:
+            self.media_open -= 1
+            if isinstance(exc, (aiohttp.ClientError, TimeoutError)):
+                raise transport_failure(exc) from exc
+            raise
+        stream = MediaStream(response, self)
         if response.status != 200:
-            response.release()
+            stream.release()
             raise StudioError("artifact_unavailable", "Driver cannot serve this artifact.", 404)
-        return response
+        return stream

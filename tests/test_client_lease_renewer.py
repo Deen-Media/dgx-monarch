@@ -333,8 +333,45 @@ def test_the_driver_marker_is_not_planted_when_it_cannot_be_proved(monkeypatch):
     assert client_lease.plant_driver_marker(environ) == ""
     assert client_lease.DRIVER_ENV not in environ
     monkeypatch.setattr(proc_identity, "driver_identity", lambda: "4242:99")
+    monkeypatch.setattr(proc_identity, "boot_id", lambda: "boot-here")
     assert client_lease.plant_driver_marker(environ) == "4242:99"
     assert environ[client_lease.DRIVER_ENV] == "4242:99"
+    # The boot the pair belongs to rides beside it, so only this box judges it.
+    assert environ[client_lease.DRIVER_BOOT_ENV] == "boot-here"
+    monkeypatch.setattr(proc_identity, "boot_id", lambda: "")
+    client_lease.plant_driver_marker(environ)
+    assert client_lease.DRIVER_BOOT_ENV not in environ
+
+
+def test_a_driver_that_cannot_prove_itself_drops_an_inherited_marker(monkeypatch):
+    """A marker this process inherited names another driver, which may be dead:
+    passed on to this driver's actors, it would let the sweep read a live
+    render's processes as orphans. With no reading of its own, none is passed on."""
+    monkeypatch.setattr(proc_identity, "driver_identity", lambda: "")
+    environ = {client_lease.DRIVER_ENV: "4242:99", client_lease.DRIVER_BOOT_ENV: "boot-there"}
+    assert client_lease.plant_driver_marker(environ) == ""
+    assert client_lease.DRIVER_ENV not in environ
+    assert client_lease.DRIVER_BOOT_ENV not in environ
+
+
+def test_a_lease_map_that_changes_during_the_count_does_not_end_the_pass():
+    """The renewer counts a blocked fleet's leases without the handle lock a render
+    thread takes to register one. A registration between two steps of the count
+    must not raise out of the pass and skip the fleets after it."""
+    class _Registering:
+        def __init__(self, leases: dict) -> None:
+            self.leases = leases
+
+        def __int__(self) -> int:
+            self.leases[99] = 1  # a render thread registers a lease mid-count
+            return 1
+
+    leases: dict = {}
+    leases[1] = _Registering(leases)
+    blocked = _handle(replacement_blocked="proc stop failed", sample_leases=leases)
+    live = _handle()
+    assert client_lease.renew_pass([blocked, live], 300.0, failures={}) == 2
+    assert live.workers.casts == [300.0]
 
 
 def test_the_renewer_is_one_daemon_thread_started_once():

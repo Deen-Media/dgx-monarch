@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,19 @@ from dgx_monarch.cli.doctor_repair import (
     run_config_permission_repair,
 )
 from dgx_monarch.cli.setup_config_lock import SetupConfigLock
+
+
+@pytest.fixture
+def tmp_path():
+    """A private folder whose every parent is safe, whatever pytest's temp root inherits.
+
+    The config lock refuses a folder any parent of which another account could
+    write, and a host's temp root can sit under a group-writable folder.
+    /var/tmp is root's and sticky on every Linux host, so the test builds its
+    own 0700 folder there and removes it afterwards.
+    """
+    with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="dgxm-test-") as path:
+        yield Path(path)
 
 
 def _config(tmp_path: Path, mode: int = 0o644) -> Path:
@@ -34,6 +48,33 @@ def test_inspection_is_path_free_and_marks_public_bits(tmp_path: Path) -> None:
     assert plan.desired_mode == 0o600
     assert len(plan.config_sha256) == 64
     assert str(tmp_path) not in repr(plan.wire())
+
+
+def test_a_named_pipe_at_the_config_path_is_refused_without_blocking(tmp_path: Path) -> None:
+    # A pipe with no writer blocks a plain read-only open until a writer comes,
+    # so the type check after the open would never run.
+    import threading
+
+    fifo = tmp_path / "cluster.toml"
+    os.mkfifo(fifo)
+    outcome: list[BaseException] = []
+
+    def inspect() -> None:
+        try:
+            inspect_config_permissions(fifo)
+        except BaseException as exc:
+            outcome.append(exc)
+
+    worker = threading.Thread(target=inspect, daemon=True)
+    worker.start()
+    worker.join(10)
+    blocked = worker.is_alive()
+    if blocked:  # a writer releases the blocked open, so the test never hangs
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(10)
+    assert not blocked, "inspection was still blocked opening a named pipe after 10 s"
+    assert len(outcome) == 1 and isinstance(outcome[0], RepairError)
+    assert str(outcome[0]) == "config_permissions_not_regular"
 
 
 def test_private_config_is_a_noop_without_confirmation(tmp_path: Path) -> None:
@@ -222,3 +263,109 @@ def test_cli_repair_refuses_while_a_config_writer_holds_the_lock(
     assert payload["status"] == "failed"
     assert "config_repair_lock_unavailable" in receipt.read_text()
     assert "config_repair_lock_unavailable" in output.getvalue()
+
+
+@pytest.mark.parametrize("failure", ["fsync", "fstat"])
+def test_a_failure_after_the_mode_change_is_recorded_as_applied_but_unconfirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """fchmod already changed the file, so the receipt must not say nothing changed.
+
+    The step reads unknown with changed=1, the run stays unsuccessful, and the
+    operator is told to inspect again rather than that the repair was not applied.
+    """
+    path = _config(tmp_path)
+    receipt = tmp_path / "unconfirmed.json"
+    real_fchmod, real_fsync, real_fstat = os.fchmod, os.fsync, os.fstat
+    # Only the config inode fails, after its mode changed: the receipt writer
+    # shares the os module and can reuse the closed descriptor's number.
+    config_inode = path.stat().st_ino
+    mutated: list[bool] = []
+
+    def config_after_mutation(fd: int) -> bool:
+        return bool(mutated) and real_fstat(fd).st_ino == config_inode
+
+    def recording_fchmod(fd: int, mode: int) -> None:
+        real_fchmod(fd, mode)
+        mutated.append(True)
+
+    def broken(fd: int) -> None:
+        if config_after_mutation(fd):
+            raise OSError(5, "Input/output error")
+        real_fsync(fd)
+
+    def fstat_after_mutation(fd: int) -> os.stat_result:
+        if config_after_mutation(fd):
+            raise OSError(5, "Input/output error")
+        return real_fstat(fd)
+
+    monkeypatch.setattr("dgx_monarch.cli.doctor_repair.os.fchmod", recording_fchmod)
+    if failure == "fsync":
+        monkeypatch.setattr("dgx_monarch.cli.doctor_repair.os.fsync", broken)
+    else:
+        monkeypatch.setattr("dgx_monarch.cli.doctor_repair.os.fstat", fstat_after_mutation)
+    output = io.StringIO()
+    ok, written = run_config_permission_repair(
+        path, assume_yes=True, receipt_path=receipt, output=output
+    )
+
+    assert ok is False
+    assert written == receipt
+    assert path.stat().st_mode & 0o777 == 0o600
+    payload = json.loads(receipt.read_text())
+    step = next(item for item in payload["steps"] if item["name"] == "tighten_config_permissions")
+    assert step["status"] == "unknown"
+    assert step["counts"] == {"changed": 1}
+    assert payload["status"] == "partial"
+    assert "not applied" not in receipt.read_text()
+    assert "config_permissions_unconfirmed" in output.getvalue()
+
+
+def test_apply_reports_the_mutation_on_its_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _config(tmp_path)
+    plan = inspect_config_permissions(path)
+
+    def broken(_fd: int) -> None:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr("dgx_monarch.cli.doctor_repair.os.fsync", broken)
+    with pytest.raises(RepairError, match="config_permissions_unconfirmed") as raised:
+        apply_config_permission_repair(path, plan, confirm=lambda _plan: True)
+    assert raised.value.applied is True
+    with pytest.raises(RepairError) as before:
+        apply_config_permission_repair(path, plan, confirm=lambda _plan: False)
+    assert before.value.applied is False
+
+
+@pytest.mark.parametrize(("lands", "code", "applied"), [
+    (0o644, "config_permissions_not_applied", False),    # the filesystem ignored chmod
+    (0o640, "config_permissions_unconfirmed", True),     # some other mode answered
+])
+def test_a_readback_that_answers_is_judged_by_the_mode_it_shows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lands: int, code: str, applied: bool
+) -> None:
+    """A readback of the prior mode saw the change not stick, so nothing changed;
+    any other mode leaves the change applied but unconfirmed."""
+    path = _config(tmp_path)
+    plan = inspect_config_permissions(path)
+    (tmp_path / "second").mkdir()
+    second = _config(tmp_path / "second")  # a fresh 0644 file for the receipt run
+    real_fchmod = os.fchmod
+    configs = {path.stat().st_ino, second.stat().st_ino}
+
+    def lands_as(fd: int, mode: int) -> None:
+        # Only the configs: the receipt writer shares the os module.
+        real_fchmod(fd, lands if os.fstat(fd).st_ino in configs else mode)
+
+    monkeypatch.setattr("dgx_monarch.cli.doctor_repair.os.fchmod", lands_as)
+    with pytest.raises(RepairError, match=code) as raised:
+        apply_config_permission_repair(path, plan, confirm=lambda _plan: True)
+    assert raised.value.applied is applied
+    receipt = tmp_path / "receipt.json"
+    ok, _written = run_config_permission_repair(
+        second, assume_yes=True, receipt_path=receipt, output=io.StringIO())
+    assert ok is False
+    step = next(item for item in json.loads(receipt.read_text())["steps"]
+                if item["name"] == "tighten_config_permissions")
+    assert (step["status"], step["counts"]) == (
+        ("unknown", {"changed": 1}) if applied else ("failed", {"changed": 0}))

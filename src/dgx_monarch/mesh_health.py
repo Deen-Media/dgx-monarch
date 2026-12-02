@@ -13,13 +13,19 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
-from . import client_lease, mesh_safety, mesh_teardown
+from . import client_lease, failed_bring_up, mesh_safety, mesh_teardown
 from .log import get_logger
 
 log = get_logger(__name__)
 
 # These verdicts are unusable after `_busy_phase` excludes active work.
 _UNUSABLE_VERDICTS = ("blocked", "unresolved")
+
+# The busy phase while the supervision cleanup still stops a fleet it lost (a
+# lost Worker, a stall eviction). That stop settles the render's abandoned
+# samples as well, and the driver refuses a Reset as busy until it ends, so no
+# row sends the operator to one meanwhile (mesh_evidence reads the same).
+CLEANUP_STOP_PHASE = "the stop of the previous Worker fleet"
 
 
 def _busy_phase(handle: Any) -> str:
@@ -31,8 +37,9 @@ def _busy_phase(handle: Any) -> str:
     check keeps a decided stop from reading as busy while the token remains.
     """
     if getattr(handle, "defunct", False):
-        # Supervision already failed this fleet.
-        return ""
+        # Supervision already failed this fleet: its cleanup's stop is the only
+        # work left on it, and only while that cleanup runs.
+        return CLEANUP_STOP_PHASE if mesh_teardown.cleanup_running(handle) else ""
     if client_lease.dispatch_in_flight(handle):
         state = getattr(handle, "setup_cleanup_state", None)
         return str(getattr(state, "phase", "") or "a worker RPC")
@@ -61,6 +68,11 @@ def _plural(count: int, noun: str) -> str:
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
+def _lower_first(text: str) -> str:
+    """A sentence read as a clause after a semicolon."""
+    return text[:1].lower() + text[1:]
+
+
 @dataclass(frozen=True)
 class MeshHealth:
     """The driver's own view of its cached fleet, as facts plus one verdict."""
@@ -79,16 +91,30 @@ class MeshHealth:
     # process state, not handle state: while it is set every get_mesh raises,
     # whatever the registries hold, so an empty registry must not read idle.
     poison: str = ""
+    # What the last liveness check of a blocked fleet answered when not gone
+    # (stop_causes.last_check_text): a host still held its processes, or could not be read.
+    last_check: str = ""
 
     @property
     def poisoned(self) -> bool:
         return bool(self.poison)
 
     @property
+    def heals_on_next_render(self) -> bool:
+        """Whether the next render clears this by itself: a stop that timed out after a
+        Worker's death, which that render's door releases on the liveness proof
+        (mesh_liveness.try_release) and replaces; an abandoned sample does not hold it."""
+        return (not self.poison and not self.pending and self.verdict == "blocked"
+                and self.block_cause == mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
+                and not self.last_check)  # a check that read alive or unknown blocks, as the render was told
+
+    @property
     def dirty(self) -> bool:
         if self.poison:
             return True
         if self.verdict in ("completed", "unknown", "none"):
+            return False
+        if self.busy_phase == CLEANUP_STOP_PHASE:
             return False
         if self.pending and not self.busy_phase:
             return True
@@ -121,7 +147,16 @@ class MeshHealth:
         if not self.dirty:
             return ""
         parts = []
-        if self.poison:
+        holds = failed_bring_up.hold_parts() if self.poison and failed_bring_up.liftable(self.poison) else []
+        if holds:
+            parts.append(
+                "a failed bring-up may still have a spawn queued in a Worker loop ("
+                + "; ".join(what for what, _remedy in holds) + f") ({self.poison})")
+        elif self.poison and failed_bring_up.liftable(self.poison):
+            parts.append(
+                "a failed bring-up left processes the driver cannot yet prove gone "
+                f"({self.poison})")
+        elif self.poison:
             parts.append(
                 "the driver's Monarch transport cannot be reused "
                 f"({self.poison})")
@@ -139,11 +174,16 @@ class MeshHealth:
             parts.append(
                 "a worker fleet was created but was never published to the attached-mesh cache"
             )
+        elif self.verdict == "blocked" and self.block_cause == mesh_teardown.TAG_NO_STOP_ISSUED:
+            parts.append(
+                "the driver's cleanup of a failed fleet could not send its stop, so "
+                "replacement is blocked until one is sent (no stop was issued)")
         elif self.verdict == "blocked":
             label = mesh_teardown.label_for_cause(self.block_cause or None)
             parts.append(
                 "an earlier attached-mesh process stop failed, so replacement "
                 "is blocked" + (f" ({label})" if label else "")
+                + (f"; {_lower_first(self.last_check.strip().rstrip('.'))}" if self.last_check else "")
             )
         elif self.verdict == "unresolved" and not self.busy_phase:
             parts.append("the previous teardown outcome is unresolved")
@@ -154,6 +194,19 @@ class MeshHealth:
         """Return the recovery action for a dirty fleet, or empty."""
         if not self.dirty:
             return ""
+        holds = failed_bring_up.hold_parts() if self.poison and failed_bring_up.liftable(self.poison) else []
+        if holds:
+            return "; ".join(remedy for _what, remedy in holds) + (
+                "; then start the next render or press Reset attached mesh")
+        if self.poison and failed_bring_up.liftable(self.poison) and self.cached and self.verdict == "live":
+            # A live attached fleet's own processes keep every host busy for the proof.
+            return ("press Reset attached mesh: it resets the attached fleet first, whose processes "
+                    "keep every host busy, then lifts the poison once every host shows the failed "
+                    f"bring-up's processes gone; {failed_bring_up.keeps_them_remedy()}")
+        if self.poison and failed_bring_up.liftable(self.poison):
+            return ("start the next render or press Reset attached mesh: once every host shows "
+                    "the failed bring-up's processes gone, a fresh fleet attaches; "
+                    f"{failed_bring_up.keeps_them_remedy()}")
         if self.poison:
             # The poison lives in the driver process, so only a new one attaches.
             return "restart ComfyUI; no attached-mesh reset clears a poisoned transport"
@@ -162,12 +215,17 @@ class MeshHealth:
             # "no attached mesh to reset" for a handle that never reached it.
             # The next render settles this row instead: through
             # mesh_creation.admission_occupant it creates over an interrupted
-            # fleet that is gone, and refuses with a typed error naming the
-            # restart while that fleet is still live.
+            # fleet whose stop is confirmed or proven gone, and refuses with a
+            # typed error naming the restart while that fleet is live or its
+            # stop is unconfirmed.
             return ("start the next render: if the interrupted fleet is gone, it drops "
-                    "this creation and attaches a fresh fleet; if that fleet is still live or its state "
-                    "cannot be read, it refuses with a typed error that says to restart ComfyUI. "
+                    "this creation and attaches a fresh fleet; if that fleet is still live, its stop "
+                    "is unconfirmed or its state cannot be read, it refuses with a typed error that "
+                    "says to restart ComfyUI. "
                     "The sidebar Reset attached mesh cannot reach a fleet the cache never held")
+        if self.heals_on_next_render:
+            return (f"nothing to do. {mesh_teardown.sentence_for_cause(self.block_cause)} If a "
+                    "host still holds them, that attach names it")
         if self.verdict in _UNUSABLE_VERDICTS and not self.busy_phase:
             base = ("reset the attached mesh; restart ComfyUI if that stop cannot "
                     "be confirmed")
@@ -194,6 +252,8 @@ class MeshHealth:
             "poisoned": self.poisoned,
             "reason": self.reason,
             "remedy": self.remedy,
+            # dgxm status and doctor read this: the next render clears the state itself.
+            "heals_on_next_render": self.dirty and self.heals_on_next_render,
         }
 
 
@@ -216,6 +276,7 @@ def _handle_health(handle: Any) -> MeshHealth:
         # Only `unresolved` can still represent active work.
         busy_phase=_busy_phase(handle) if verdict == "unresolved" else "",
         block_cause=str(mesh_teardown.block_cause(handle) or ""),
+        last_check=mesh_teardown.last_check_text(handle) if verdict == "blocked" else "",
     )
 
 

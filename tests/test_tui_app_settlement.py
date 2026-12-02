@@ -6,10 +6,19 @@ import importlib
 import sys
 import types
 
+import pytest
+
+# Every test here imports the TUI under stand-in rich and textual modules (conftest says why it forgets them).
+pytestmark = pytest.mark.usefixtures("forget_modules_imported_here")
+
 
 def _app_module(monkeypatch):
     rich = types.ModuleType("rich")
     rich_text = types.ModuleType("rich.text")
+    # brand.py takes Console from rich.console; without it the file passed only where another collected test
+    # file had loaded brand with the real rich first.
+    rich_console = types.ModuleType("rich.console")
+    rich_console.Console = type("Console", (), {})
     textual = types.ModuleType("textual")
     textual_app = types.ModuleType("textual.app")
     textual_binding = types.ModuleType("textual.binding")
@@ -42,6 +51,7 @@ def _app_module(monkeypatch):
     textual_widgets.Static = Static
     monkeypatch.setitem(sys.modules, "rich", rich)
     monkeypatch.setitem(sys.modules, "rich.text", rich_text)
+    monkeypatch.setitem(sys.modules, "rich.console", rich_console)
     monkeypatch.setitem(sys.modules, "textual", textual)
     monkeypatch.setitem(sys.modules, "textual.app", textual_app)
     monkeypatch.setitem(sys.modules, "textual.binding", textual_binding)
@@ -95,6 +105,54 @@ def test_post_poll_failure_publishes_and_records_unknown_cycle(monkeypatch):
     assert len(application.ring.ticks) == 1
     assert application.ring.ticks[0]["telemetry_error"] == "ValueError"
     assert recorded == [("recording.jsonl", application.ring.ticks[0])]
+
+
+def _palette_app(monkeypatch, tui_app, **kwargs):
+    application = tui_app.DgxmTopApp(**kwargs)
+    monkeypatch.setattr(type(application), "pal", property(lambda _self: {
+        key: key for key in ("good", "warn", "bad", "accent")}), raising=False)
+    monkeypatch.setattr(type(application), "size", types.SimpleNamespace(width=120), raising=False)
+    return application
+
+
+def test_the_render_box_never_reads_idle_from_a_poll_that_missed_the_driver(monkeypatch):
+    tui_app = _app_module(monkeypatch)
+    application = _palette_app(monkeypatch, tui_app)
+    missed = application.draw_render({**_tick(), "render": {"active": False}, "telemetry_error": "URLError"})
+    assert "idle" not in missed.text
+    assert "driver unobserved" in missed.text
+    seen = application.draw_render({**_tick(), "driver_up": True, "render": {"active": False}})
+    assert "idle" in seen.text
+
+
+def test_a_paused_story_shows_its_own_view_not_the_live_error(monkeypatch):
+    tui_app = _app_module(monkeypatch)
+    application = _palette_app(monkeypatch, tui_app)
+    application.ring.push({**_tick(), "driver_up": True,
+                           "render": {"active": True, "started": 1.0}})
+    application.story.last_error = "RuntimeError"  # the live fold failed
+    assert "run story unavailable (RuntimeError)" in application.draw_story(None).text
+    application.paused, application.cursor = True, -1
+    paused = application.draw_story(None).text
+    assert "unavailable" not in paused and "render" in paused
+
+
+def test_the_live_story_never_copies_the_ring(monkeypatch):
+    # The story redraws four times a second; only a paused view folds ticks.
+    tui_app = _app_module(monkeypatch)
+    application = _palette_app(monkeypatch, tui_app)
+
+    class Unreadable:
+        maxlen = 3600
+
+        def __iter__(self):
+            raise AssertionError("the live view copied the ring")
+
+        def __len__(self):
+            return 3600
+
+    application.ring.ticks = Unreadable()
+    assert application.view() is application.story.live
 
 
 def test_redraw_continues_after_a_missing_or_broken_panel(monkeypatch):

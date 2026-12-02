@@ -7,13 +7,14 @@ for expressions the AST walk cannot resolve.
 from __future__ import annotations
 
 import ast
+import http.client
 import json
 import re
 import time
 import urllib.error
 import urllib.request
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .matrix import INIT_CLASS, REPO, refusal_label
 
@@ -48,18 +49,40 @@ class SessionWedged(RuntimeError):
     """A timed-out prompt would not clear, so nothing after it is measurable."""
 
 
+class OtherClientWork(SessionWedged):
+    """The queue holds work the sweep did not queue, so the next leg would wait behind it.
+
+    It ends the session as a wedge does, but the rig is sound: the remedy is
+    to let that work finish and resume, never the driver restart a wedge asks
+    for, which would kill the very work the drain spared.
+    """
+
+
+OTHER_WORK = "another client's work is still queued"
+
+
+def _answer(request: urllib.request.Request | str, timeout: float) -> dict:
+    """The driver's JSON answer. An answer urllib cannot read, such as a body cut short or a
+    malformed status line, raises ConnectionError like any other transport fault: urllib
+    raises http.client's IncompleteRead and BadStatusLine as they are, and neither is an
+    OSError, which is what every caller here catches."""
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as resp:
+            return json.loads(resp.read().decode() or "{}")
+    except http.client.HTTPException as exc:
+        raise ConnectionError(f"{type(exc).__name__}: {exc}") from exc
+
+
 def post(url: str, body: dict, headers: dict | None = None, timeout: float = 120.0) -> dict:
     request = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST")
     request.add_header("Content-Type", "application/json")
     for key, value in (headers or {}).items():
         request.add_header(key, value)
-    with urllib.request.urlopen(request, timeout=timeout) as resp:
-        return json.loads(resp.read().decode() or "{}")
+    return _answer(request, timeout)
 
 
 def get(url: str, timeout: float = 60.0) -> dict:
-    with urllib.request.urlopen(url, timeout=timeout) as resp:
-        return json.loads(resp.read().decode() or "{}")
+    return _answer(url, timeout)
 
 
 def action_headers(driver: str, action: str) -> dict:
@@ -198,7 +221,12 @@ def recycle(driver: str, attempts: int = 3) -> str:
     """Replace the worker fleet. The 429 is retried: a recycle that never runs
     leaves the old process and its latched bootstrap, so a rate limit that
     outlasts every retry ends the session instead of letting the next cell run
-    on the old fleet."""
+    on the old fleet.
+
+    Every other failure is the answer, as a string, so each caller (the session
+    open and close and every reset) records it: an HTTP status, a transport
+    error, or a response it cannot read (a body that is not JSON, or one cut
+    short), which is not "ok" either."""
     for attempt in range(attempts):
         try:
             post(f"{driver}/dgxm/recycle", {}, action_headers(driver, "recycle"), timeout=300)
@@ -208,7 +236,7 @@ def recycle(driver: str, attempts: int = 3) -> str:
                 return f"http {exc.code}"
             if attempt + 1 < attempts:
                 time.sleep(float(exc.headers.get("Retry-After") or 2))
-        except OSError as exc:
+        except (OSError, ValueError, http.client.HTTPException) as exc:
             return f"{type(exc).__name__}: {exc}"
     raise SessionWedged(f"the recycle stayed rate limited over {attempts} attempts, so the "
                         "next cell would run on the old fleet and its latched bootstrap")
@@ -230,13 +258,45 @@ def _consent_action(driver: str, body: dict) -> dict:
     return {"ok": False, "detail": "the consent POST was still rate limited after one retry"}
 
 
+def _relative_name(name: object) -> str:
+    """A checkpoint's name relative to its model folder, in forward slashes."""
+    return str(PurePosixPath(str(name or "").replace("\\", "/").lstrip("/")))
+
+
+def _cell_checkpoints(cell: dict) -> set[str]:
+    return {_relative_name(name) for name in (cell.get("unets") or {}).values()} - {"", "."}
+
+
+def card_names_cell(row: dict, cell: dict) -> bool:
+    """Whether a pending card names a checkpoint this cell loads.
+
+    A card carries no prompt id, only the ``artifact`` its refusal names: the
+    checkpoint as the graph named it, folder included, or its file name alone
+    when the refusal named none. Another tab, Studio or a script on the same
+    driver raises cards for its own checkpoints, and accepting one writes a
+    waiver nobody chose. So the whole relative name must match: the same file
+    name in another folder is another checkpoint, and a card naming only the
+    file name of a checkpoint this cell loads from a folder could have come
+    from any folder's copy, so it is not taken (``file_name_only``).
+    """
+    return _relative_name(row.get("artifact")) in _cell_checkpoints(cell)
+
+
+def file_name_only(row: dict, cell: dict) -> bool:
+    """A card that names only the file name of a checkpoint this cell loads from a folder."""
+    artifact = _relative_name(row.get("artifact"))
+    return "/" not in artifact and any(
+        "/" in name and PurePosixPath(name).name == artifact for name in _cell_checkpoints(cell))
+
+
 def grant_pending_consent(driver: str, cell: dict) -> dict:
     """Accept the card this cell's guard raised, by its key and its pending id.
 
     A row names its guard in ``kind``; ``key`` is an opaque memo hash that
-    matches nothing. A stale card from an earlier waiver must not be granted in
-    its place, so an unmatched or ambiguous list is a finding rather than a
-    guess, and a rate-limited POST is retried once after Retry-After.
+    matches nothing. A stale card from an earlier waiver, or a card for
+    another client's checkpoint (``card_names_cell``), must not be granted in its
+    place, so an unmatched or ambiguous list is a finding rather than a guess,
+    and a rate-limited POST is retried once after Retry-After.
     """
     from dgx_monarch.refusal import GUARDS
 
@@ -245,11 +305,18 @@ def grant_pending_consent(driver: str, cell: dict) -> dict:
     except (OSError, ValueError) as exc:
         return {"granted": False, "detail": f"{type(exc).__name__}: {exc}"}
     kinds = {GUARDS[guard].consent_kind for guard in cell["waiver_guards"] if guard in GUARDS}
-    cards = [row for row in pending if str(row.get("kind", "")) in kinds]
+    cards = [row for row in pending
+             if str(row.get("kind", "")) in kinds and card_names_cell(row, cell)]
     if len(cards) != 1:
+        guessed = sum(1 for row in pending
+                      if str(row.get("kind", "")) in kinds and file_name_only(row, cell))
         return {"granted": False, "pending": len(pending),
                 "detail": f"{len(cards)} of {len(pending)} pending cards carry "
-                          f"{sorted(kinds)}; the grant needs exactly one"}
+                          f"{sorted(kinds)} for this cell's checkpoint; the grant "
+                          "needs exactly one"
+                          + (f" ({guessed} card(s) name only the file name of a checkpoint "
+                             "this cell loads from a folder, which any folder's copy "
+                             "could have raised, so none was taken)" if guessed else "")}
     body = {"action": "accept", "key": cards[0].get("key"), "id": cards[0].get("id")}
     sent = _consent_action(driver, body)
     if not sent["ok"]:
@@ -257,18 +324,20 @@ def grant_pending_consent(driver: str, cell: dict) -> dict:
     return {"granted": True, "key": body["key"], "response": sent["response"]}
 
 
-def dismiss_pending_consent(driver: str, refusal_class: str = "K") -> dict:
-    """Dismiss every pending card of this refusal class; a dismissal writes no consent.
+def dismiss_pending_consent(driver: str, cell: dict, refusal_class: str = "K") -> dict:
+    """Dismiss this cell's pending cards of this refusal class; a dismissal writes no consent.
 
     The runner calls this after a leg refuses class K and the cell grants
     nothing more: a cold leg on a cell whose label carries no waiver, or a
     waived leg that still refuses. The card that refusal raised stays
     pending for half an hour (consent_pending.PENDING_TTL_S), and
-    grant_pending_consent needs exactly one card of a kind, so a later cell
-    raising its own card of that kind inside the window would find two and file
-    a finding. The sweep runs one cell at a time, so every card of the class
-    pending here is one no cell will grant: this leg's, or one an earlier cell
-    left. A grant already live is not a card, and stays.
+    grant_pending_consent needs exactly one card of a kind for a checkpoint,
+    so a later cell raising its own card of that kind inside the window would
+    find two and file a finding. The sweep runs one cell at a time, so every
+    card of the class pending here for this cell's checkpoint is one no cell
+    will grant: this leg's, or one an earlier cell left. A card for another
+    checkpoint belongs to another client of the driver (``card_names_cell``), and
+    a grant already live is not a card: both stay.
     """
     try:
         pending = get(f"{driver}/dgxm/consents").get("pending") or []
@@ -276,7 +345,7 @@ def dismiss_pending_consent(driver: str, refusal_class: str = "K") -> dict:
         return {"dismissed": [], "detail": f"{type(exc).__name__}: {exc}"}
     dismissed, failed = [], []
     for row in pending:
-        if str(row.get("class", "")) != refusal_class:
+        if str(row.get("class", "")) != refusal_class or not card_names_cell(row, cell):
             continue
         sent = _consent_action(driver, {"action": "dismiss", "key": row.get("key"),
                                         "id": row.get("id")})
@@ -343,26 +412,58 @@ def queue_and_wait(driver: str, graph: dict, client_id: str,
         time.sleep(max(0.0, min(2.0, remaining())))
 
 
-def idle(driver: str, bounded_s: float) -> bool:
-    deadline = time.time() + bounded_s
-    while time.time() < deadline:
-        queue = get(f"{driver}/queue")
-        if not (queue.get("queue_running") or queue.get("queue_pending")):
-            return True
+def _still_queued(driver: str, bounded_s: float) -> list[str]:
+    """Poll the queue until it is empty or the bound passes; what it still holds.
+
+    The deadline is on the monotonic clock: a wall clock stepped by NTP
+    mid-wait would end it early or stretch it.
+    """
+    deadline = time.monotonic() + bounded_s
+    while True:
+        queued = _queued_ids(get(f"{driver}/queue"))
+        if not queued or time.monotonic() >= deadline:
+            return queued
         time.sleep(5)
-    return False
+
+
+def idle(driver: str, bounded_s: float) -> bool:
+    return not _still_queued(driver, bounded_s)
+
+
+def _queued_ids(queue: dict) -> list[str]:
+    """Every prompt id the queue holds, running first. A row is (number, prompt_id, ...).
+
+    A row without an id still counts, as work the queue holds."""
+    return [str(row[1]) if isinstance(row, list | tuple) and len(row) > 1 else "?"
+            for key in ("queue_running", "queue_pending") for row in queue.get(key) or []]
+
+
+def other_work(count: int) -> str:
+    """drain's answer when work the sweep did not queue is still on the driver."""
+    return (f"{OTHER_WORK} ({count} prompt(s)); the sweep needs "
+            "the driver to itself, so let that work finish, then resume")
 
 
 def drain(driver: str, prompt_id: str, bounded_s: float = 600.0) -> str:
-    """Stop a timed-out prompt and empty the queue behind it.
+    """Stop this sweep's timed-out prompt and wait for the queue to settle.
 
     Without this the prompt keeps running, every later cell queues behind it,
-    and one timeout records thousands of phantom ones.
+    and one timeout records thousands of phantom ones. Only the sweep's own
+    prompt is touched: it leaves the pending queue by its id, then is
+    interrupted by its id if it runs (ComfyUI interrupts a named prompt only
+    while it runs), so work another tab, Studio or a script queued stays. The
+    answer is "drained" once the queue is empty, "still busy" while the
+    sweep's prompt has not left it at the bound, and ``other_work`` when only
+    work the sweep did not queue is left: the next leg would wait behind it,
+    so the session ends on that answer too (run.queue_wedge) and the record
+    re-runs on resume.
     """
     try:
+        post(f"{driver}/queue", {"delete": [prompt_id]}, timeout=60)
         post(f"{driver}/interrupt", {"prompt_id": prompt_id}, timeout=60)
-        post(f"{driver}/queue", {"clear": True}, timeout=60)
-        return "drained" if idle(driver, bounded_s) else "still busy"
+        if not (queued := _still_queued(driver, bounded_s)):
+            return "drained"
+        return "still busy" if prompt_id in queued else other_work(len(queued))
     except (OSError, ValueError) as exc:
         return f"{type(exc).__name__}: {exc}"
 
@@ -375,12 +476,17 @@ def free_cache(driver: str, bounded_s: float = 120.0) -> str:
     unload_models cannot turn that off because server.py sets that flag only
     when it is true. The next leg therefore loads cold, so the runner never
     calls this before the warm leg, whose moved seed misses the cache instead.
-    The flag is read at the end of a loop turn, hence the wait.
+    The flag is read at the end of a loop turn, hence the wait. The sweep has
+    nothing queued while it resets, so what the queue still holds at the bound
+    is another client's work, named as the drain names it (``other_work``),
+    never as a fault of the rig. The answer is "idle", that line or the
+    transport error; run_cell ends the session on anything but "idle"
+    (run.cache_wedge).
     """
     try:
         post(f"{driver}/free", {"free_memory": True}, timeout=60)
-        if not idle(driver, bounded_s):
-            return "still busy"
+        if queued := _still_queued(driver, bounded_s):
+            return other_work(len(queued))
         time.sleep(2)  # one worker turn past idle
         return "idle"
     except (OSError, ValueError) as exc:

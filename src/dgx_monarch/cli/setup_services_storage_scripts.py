@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import shlex
 
+from . import private_group
 from .lifecycle_lock import lifecycle_lock_source
 from .setup_services_generation import generation_reader_source
 from .setup_services_manifest_script import trusted_json_source, trusted_manifest_source
@@ -43,10 +44,13 @@ def build_reserve_script(python_bin: str, token: str, ordinal: int, digest: str)
 {_pybin(python_bin)}
 "$PYBIN" -I -S -B - {leaf!r} {token!r} {ordinal} {digest!r} <<'PY'
 import atexit,fcntl,json,os,pathlib,stat,sys
+{private_group.SOURCE}
 leaf,token,ordinal,digest=sys.argv[1],sys.argv[2],int(sys.argv[3]),sys.argv[4]
 home=pathlib.Path.home(); created=[]; owned=[]; committed=False
 hi=home.stat()
-if home.is_symlink() or not home.is_dir() or hi.st_uid!=os.geteuid() or hi.st_mode&0o022: raise SystemExit(20)
+if home.is_symlink() or not home.is_dir() or hi.st_uid!=os.geteuid() or others_can_write(hi,str(home)): raise SystemExit(20)
+# The Worker's lock folders stay strictly private: the unit's own helper checks them so.
+strict={{home/'.local',home/'.local/state',home/'.local/state/dgx-monarch'}}
 def rollback():
  if committed: return
  for path,dev,ino,kind in reversed(owned):
@@ -62,7 +66,7 @@ def ensure(parent,name):
  except FileExistsError: pass
  info=path.lstat()
  if (stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.geteuid()
-     or info.st_mode&0o022): raise SystemExit(21)
+     or (info.st_mode&0o022 if path in strict else others_can_write(info,str(path)))): raise SystemExit(21)
  if fresh:
   created.append({{'path':str(path.relative_to(home)),'dev':info.st_dev,'ino':info.st_ino}})
   owned.append((path,info.st_dev,info.st_ino,'dir'))
@@ -185,6 +189,60 @@ def service(prop):
  if row.returncode!=0: return None
  values=dict(line.partition('=')[::2] for line in row.stdout.splitlines() if '=' in line)
  return values.get(prop)
+allowed_names={{'reservation.json','slot.json','mutation.lock','closed.json','verified.json','transaction.json',
+               'stop-intent.json','unit.tmp','live.tmp','enable.tmp','removed-unit_tmp','removed-live_tmp','removed-enable_tmp',
+               'objects.json'}}
+# A cleanup renames the checked transaction here before it removes anything, so
+# one cut off part way is found and finished by the next, with no step by hand.
+tomb=home/f'.local/state/dgx-monarch/.setup-cleanup-{{sys.argv[2]}}-{{sys.argv[3]}}'
+def remove_created(created):
+ for row in reversed(created):
+  try:
+   if row.get('path') not in allowed: return 'UNKNOWN'
+   if row.get('path') in {{'.local','.local/state','.local/state/dgx-monarch'}}:
+    shared=home/'.local/state/dgx-monarch/lifecycle.lock'
+    if os.path.lexists(shared):
+     lock_info=shared.lstat()
+     if (not stat.S_ISREG(lock_info.st_mode) or stat.S_ISLNK(lock_info.st_mode)
+         or lock_info.st_uid!=os.geteuid() or lock_info.st_mode&0o077): return 'UNKNOWN'
+     continue
+   path=home/row['path']; info=path.lstat()
+   if info.st_dev!=row['dev'] or info.st_ino!=row['ino']: return 'UNKNOWN'
+   path.rmdir()
+  except FileNotFoundError: continue
+  except (KeyError,TypeError): return 'UNKNOWN'
+  except OSError: return 'RETAINED'
+ return 'CLEANED'
+def finish(created):
+ # Every record but the reservation goes first, then the folders this setup
+ # made; the reservation, which names them, goes last of all.
+ for name in sorted(allowed_names-{{'reservation.json'}}):
+  try: (tomb/name).unlink()
+  except FileNotFoundError: pass
+ state=remove_created(created)
+ if state!='CLEANED': return state
+ try: (tomb/'reservation.json').unlink()
+ except FileNotFoundError: pass
+ try: tomb.rmdir()
+ except OSError: return 'RETAINED'
+ return 'CLEANED'
+if not os.path.lexists(txn) and os.path.lexists(tomb):
+ try:
+  info=tomb.lstat(); names={{p.name for p in tomb.iterdir()}}
+  if (not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or info.st_uid!=os.geteuid()
+      or not names<=allowed_names or os.path.lexists(slot)
+      or os.path.lexists(releases/f'.cleanup-{{sys.argv[2]}}-{{sys.argv[3]}}')): raise RuntimeError('foreign cleanup')
+  globalfd=acquire_lifecycle_lock(home,True)
+  if 'reservation.json' in names:
+   reservation,_=trusted_json(tomb/'reservation.json'); created=reservation.get('created')
+   if (reservation.get('schema')!=1 or reservation.get('token')!=sys.argv[2]
+       or reservation.get('ordinal')!=int(sys.argv[3]) or reservation.get('source_manifest')!=sys.argv[4]
+       or reservation.get('txn_dev')!=info.st_dev or reservation.get('txn_ino')!=info.st_ino
+       or not isinstance(created,list)): raise RuntimeError('foreign cleanup')
+  elif names: raise RuntimeError('foreign cleanup')
+  else: created=[]
+ except (BlockingIOError,OSError,RuntimeError,ValueError): print('UNKNOWN'); raise SystemExit(0)
+ print(finish(created)); raise SystemExit(0)
 try:
  reservation,ri=trusted_json(txn/'reservation.json'); slot_record,_=trusted_json(txn/'slot.json'); ti=txn.lstat()
  reserved=(stat.S_ISDIR(ti.st_mode) and not stat.S_ISLNK(ti.st_mode) and ti.st_uid==os.geteuid()
@@ -294,9 +352,12 @@ if present:
  if not exact or not getattr(shutil.rmtree,'avoids_symlink_attacks',False):
   print('UNKNOWN'); raise SystemExit(0)
  # A failed rsync may leave a partial Python tree. Refuse links, foreign owners,
- # and non-source payloads, then quarantine the exact recorded slot inode.
+ # and non-source payloads, then quarantine the exact recorded slot inode. The
+ # site holds only the package rsync writes, so anything beside it is foreign.
  try:
   suffixes=('.py',*importlib.machinery.EXTENSION_SUFFIXES); package=site/'dgx_monarch'; resource_files=[]
+  if os.path.lexists(site) and not {{entry.name for entry in site.iterdir()}}<={{'dgx_monarch'}}:
+   raise RuntimeError('foreign site entry')
   if os.path.lexists(site) and os.path.lexists(package):
    for root,dirs,files in os.walk(package,followlinks=False):
     current=pathlib.Path(root); ci=current.lstat()
@@ -310,7 +371,6 @@ if present:
     resource_hashes=validate_studio_resources(str(package),False)
     if any(path.relative_to(package).as_posix() not in resource_hashes for path in resource_files):
      raise RuntimeError('foreign source entry')
-  elif os.path.lexists(site) and any(site.iterdir()): raise RuntimeError('foreign site entry')
   quarantine=local_quarantine if candidate in (archive,local_quarantine) else release_quarantine
   if candidate!=quarantine:
    if os.path.lexists(quarantine): raise RuntimeError('cleanup collision')
@@ -322,9 +382,6 @@ if present:
   shutil.rmtree(quarantine); parent=os.open(quarantine.parent,os.O_RDONLY|getattr(os,'O_DIRECTORY',0)|getattr(os,'O_NOFOLLOW',0)); os.fsync(parent); os.close(parent)
  except (OSError,RuntimeError): print('UNKNOWN'); raise SystemExit(0)
 # Validate activation-private artifacts before removing the exact transaction.
-allowed_names={{'reservation.json','slot.json','mutation.lock','closed.json','verified.json','transaction.json',
-               'stop-intent.json','unit.tmp','live.tmp','enable.tmp','removed-unit_tmp','removed-live_tmp','removed-enable_tmp',
-               'objects.json'}}
 try:
  names={{p.name for p in txn.iterdir()}}
  if not names<=allowed_names: raise RuntimeError('foreign transaction entry')
@@ -360,30 +417,13 @@ try:
    one=path.lstat(); two=(txn/original).lstat()
    if (one.st_dev,one.st_ino)!=(two.st_dev,two.st_ino): raise RuntimeError('foreign removed object')
 except (OSError,RuntimeError,ValueError): print('UNKNOWN'); raise SystemExit(0)
-for name in ('objects.json','removed-enable_tmp','removed-live_tmp','removed-unit_tmp','enable.tmp','live.tmp','unit.tmp',
-             'stop-intent.json',
-             'transaction.json','verified.json','closed.json','slot.json','reservation.json','mutation.lock'):
- try: (txn/name).unlink()
- except FileNotFoundError: pass
-try: txn.rmdir()
-except OSError: print('RETAINED'); raise SystemExit(0)
-state='CLEANED'
-for row in reversed(created):
- try:
-  if row.get('path') not in allowed: state='UNKNOWN'; break
-  if row.get('path') in {{'.local','.local/state','.local/state/dgx-monarch'}}:
-   shared=home/'.local/state/dgx-monarch/lifecycle.lock'
-   if os.path.lexists(shared):
-    lock_info=shared.lstat()
-    if (not stat.S_ISREG(lock_info.st_mode) or stat.S_ISLNK(lock_info.st_mode)
-        or lock_info.st_uid!=os.geteuid() or lock_info.st_mode&0o077): state='UNKNOWN'; break
-    continue
-  path=home/row['path']; info=path.lstat()
-  if info.st_dev!=row['dev'] or info.st_ino!=row['ino']: state='UNKNOWN'; break
-  path.rmdir()
- except FileNotFoundError: continue
- except (KeyError,TypeError): state='UNKNOWN'; break
- except OSError: state='RETAINED'; break
-print(state)
+try:
+ if os.path.lexists(tomb): raise RuntimeError('cleanup collision')
+ os.rename(txn,tomb); moved=tomb.lstat()
+ if (moved.st_dev,moved.st_ino)!=(ti.st_dev,ti.st_ino): raise RuntimeError('transaction changed')
+ for parent_path in (txn.parent,tomb.parent):
+  parent=os.open(parent_path,os.O_RDONLY|getattr(os,'O_DIRECTORY',0)|getattr(os,'O_NOFOLLOW',0)); os.fsync(parent); os.close(parent)
+except (OSError,RuntimeError): print('UNKNOWN'); raise SystemExit(0)
+print(finish(created))
 PY
 """

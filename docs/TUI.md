@@ -84,7 +84,9 @@ Illustrative dashboard using sample data, not a benchmark result.
   the last render's model, duration and steps, then the gate ledger's count of
   each verdict. A step count the driver does not send reads `unknown`, with no
   progress bar or estimate. The label names the active stage, such as
-  `gate proof 2 of 2-4`, `cross-residency check`, or `render`.
+  `gate proof 2 of 2-4`, `cross-residency check`, or `render`. A poll that did
+  not reach the driver, or could not read its telemetry, reads
+  `driver unobserved`, never `idle`.
 * **Driver phases:** under the render line, in `dgxm top` and in the sidebar,
   `Recent driver phases:` names the driver's last four completed phases, such
   as `attach`, `readiness`, `collect` or `recycle`, each with its seconds, and
@@ -97,7 +99,13 @@ Illustrative dashboard using sample data, not a benchmark result.
 * **Run summary:** a first-use request runs NCCL setup, loads the model, and
   performs the gate's reference and residency checks before rendering. The
   summary lists each stage, its duration, and the total until the
-  next request.
+  next request. A poll that misses the driver neither ends nor starts a stage:
+  the open stage stays open, the summary reads `driver unobserved` in place of
+  `running`, and the next good poll carries on with every stage kept. When a
+  stage's time is then measured from the polls rather than by the driver, as
+  after a driver that died mid-render came back, the stage and the total say
+  how many of their seconds no poll observed, such as `render 60.0s (58s
+  unobserved)`.
 * **Health, activity, and maintenance:** healthy rendering shows `Health READY`
   and `Activity RENDERING`, with a message to wait before maintenance. Other
   active mesh work shows `BUSY`; activity does not hide unknown health or a
@@ -137,11 +145,11 @@ trained at boot, because sysfs reads it the same as an uncabled port;
 `dgxm doctor` reports that rail. When the panel is idle, the last render's
 line also names the topology it ran, its auto table row, its last seconds per
 step, and any attention kernel the model pinned per attention module, with
-whether it ran
+whether it was kept
 ([TROUBLESHOOTING #117](TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
 When both models of a dual-model cfg2 render pin, that part gives one clause
 per model, such as
-`pinned: cond model: ..., ran; uncond model: ..., dropped (...)`.
+`pinned: cond model: ..., kept; uncond model: ..., dropped (...)`.
 Each render times a step against its own previous step, so the
 second leader of a dp>1 render, or another render in the same Fleet wave,
 cannot shrink that number to the gap between two messages. `dgxm top` draws
@@ -157,7 +165,10 @@ neither holds load or gate time. The auto facts are `auto_row`, `family`,
 `quant`, `megapixels`, `cfg`, `keeps_uncond` (whether the sampler keeps the
 negative pass at CFG 1, as the cfg++ samplers do), `evidence_row` (the record
 that admitted cfg2), `skipped_cfg_row` (a cfg row auto passed over for want of
-evidence) and `batch`. A preset leaves them null, and a one-GPU render has no
+evidence, or that would keep an equal pair where it leaves data-parallel ranks
+the batch cannot split), `batch` and `pair_differs` (whether the prompt and the negative
+encode to different text rows, which the Boogu and Chroma cfg2 rows
+need). A preset leaves them null, and a one-GPU render has no
 `auto_row`. When the render re-attached after a Worker restart, `reattach`
 reads `restart_reattach` and `reattach_s` gives the re-attach seconds; both
 are null otherwise. The pin fields `attention_pins`, `attention_pins_ran` and
@@ -189,7 +200,8 @@ attach it unreviewed to a public bug report. Redact it to the narrow evidence
 needed, or use the private security-reporting path when disclosure is
 sensitive. Recording writes require one owner-held, non-symlink regular file
 with mode `0600`; an existing target that does not meet these requirements is
-refused. The run block and render label follow the selected tick. The
+refused. The run block and render label follow the selected tick, also once
+the one-hour history is full and new ticks push old ones out. The
 dashboard retains the latest 4,096 events and refreshes existing entries when
 the route resends them, without marking unchanged events as new.
 
@@ -198,7 +210,15 @@ back on `LIVE` when it returns; only a later live poll publishes. A malformed
 response or a normalization failure records a fresh `UNKNOWN` tick instead of
 leaving an older healthy tick on screen. If only the run story fails, its block
 shows `run story unavailable (<exception type>)` and the other panels keep
-redrawing.
+redrawing; a paused or replayed view reads its own fold, so a live failure does
+not blank it. `s` writes its copy of the history on a worker thread, and a
+save that fails, such as in a folder the account cannot write, reads
+`recording not saved: <reason>` in a notice. One save runs at a time: a press
+while one runs says it saved nothing. Each save creates its own file,
+`dgxm-top-<date>-<time>.jsonl`, with `-2`, `-3` and on added when that name is
+taken, and never writes into a file that is already there; `l` reads a ledger field that is
+missing or null as `?`. Neither ends the dashboard. A replay refuses a row
+whose `t` is not a number, naming its line.
 
 ## Keys
 
@@ -230,7 +250,11 @@ event tails have a fixed schema and hold at most 256 entries; text and list
 fields are bounded too, and non-finite JSON numbers become `null`. Worker
 telemetry reports setup cleanup only as the boolean `setup_cleanup_failed`:
 `true` blocks readiness, malformed evidence is `unknown`, and private setup
-detail is excluded from telemetry.
+detail is excluded from telemetry. While a setup or teardown is in hand the
+reply says `setup_in_progress: true` and `setup_cleanup_failed: false`, so a
+poll that lands inside a healthy setup no longer reads as a failed cleanup.
+Readiness reads that Worker as `unknown`, neither ready nor blocked, until the
+setup ends; a setup that fails reads `true` once it has left.
 
 A worker answers its 10 s status call on the same actor that runs the render,
 so a refresh against saturated workers can time out. The route then serves its

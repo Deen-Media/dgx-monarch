@@ -76,8 +76,10 @@ const LABELS: Record<string, string> = {
   succeeded: 'Finished',
   failed: 'Failed',
   cancelled: 'Cancelled',
+  lost: 'Lost',
   unknown: 'Outcome unknown',
 };
+const ENDED = ['succeeded', 'failed', 'cancelled', 'lost'];
 
 /** The step count of one node's latest progress report; reports are never merged across nodes. */
 function steps(job: Job): { value: number; max: number; text: string } | null {
@@ -120,7 +122,7 @@ export function jobLine(job: Job, now: number | null): JobLine {
           ? duration(job.started_at, end)
           : duration(job.running_observed_at, now);
     if (elapsed !== null) headline = `${label} ${formatDurationClock(elapsed)}`;
-  } else if (state === 'succeeded' || state === 'failed' || state === 'cancelled') {
+  } else if (ENDED.includes(state)) {
     const total = duration(job.started_at, end);
     if (total !== null)
       headline = `${label} ${state === 'succeeded' ? 'in' : 'after'} ${formatDurationClock(total)}`;
@@ -130,6 +132,7 @@ export function jobLine(job: Job, now: number | null): JobLine {
     detail = failure?.summary ?? '';
     link = 'Open Queue';
   }
+  if (state === 'lost') link = 'Open Queue';
   if (state === 'unknown') link = 'Reconcile in Queue';
   const announcement = [label, state === 'failed' ? detail : '', state === 'unknown' ? link : '']
     .filter(Boolean)

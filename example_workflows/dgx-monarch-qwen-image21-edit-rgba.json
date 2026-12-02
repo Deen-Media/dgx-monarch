@@ -8,12 +8,12 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    80
    ],
    "size": [
-    315,
-    80
+    560,
+    422
    ],
    "flags": {},
    "order": 1,
@@ -93,7 +93,7 @@
     "Node name for S&R": "Note"
    },
    "widgets_values": [
-    "Qwen Image 2.1 native edit with ten ordered references. Load Image returns RGB plus its inverse-alpha MASK, so every reference first passes through Join Image With Alpha. Text Encode Qwen Image 2.1 then composites that alpha over white for the vision tower while passing all four RGBA channels to the VAE reference latent. image_1 is the canvas and sets the output size; image_2 through image_10 are ordered references, with image_10 named as an optional RGBA mask/reference. Keep this order: the model records each insertion index. The sampler is the native 25-step Euler/simple cfg 1.0 recipe and Save Image writes PNG. It uses the same bf16 DiT, Qwen3-VL-8B encoder and Qwen Image 2.1 VAE as the text graph: qwen_image_2.1_bf16.safetensors in models/diffusion_models, qwen3vl_8b_bf16.safetensors in models/text_encoders, and qwen_image_2.1_vae_bf16.safetensors in models/vae. This graph leaves prefix caching off; do not add stock Qwen Image 2.1 Cache to a DGX graph. The optional DGX cache node has lossless default storage, and its int8/int4 K/V compression modes are approximate. docs/MODELS.md records its limited native mode-equivalence scope, the exact 25-step T2I, masked-edit and ten-reference controls, and the classic three-step default/int8/int4 cache equivalence. These results do not extend past their named inputs, resolution, topology or FSDP scope. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
+    "Qwen Image 2.1 native edit with ten ordered references. Load Image returns RGB plus its inverse-alpha MASK, so every reference first passes through Join Image With Alpha. Text Encode Qwen Image 2.1 then composites that alpha over white for the vision tower while passing all four RGBA channels to the VAE reference latent. image_1 is the canvas and sets the output size; image_2 through image_10 are ordered references, with image_10 named as an optional RGBA mask/reference. Keep this order: the model records each insertion index. The sampler is the native 25-step Euler/simple cfg 1.0 recipe and Save Image writes PNG. It uses the same bf16 DiT, Qwen3-VL-8B encoder and Qwen Image 2.1 VAE as the text graph: qwen_image_2.1_bf16.safetensors in models/diffusion_models, qwen3vl_8b_bf16.safetensors in models/text_encoders, and qwen_image_2.1_vae_bf16.safetensors in models/vae. This graph leaves prefix caching off; do not add stock Qwen Image 2.1 Cache to a DGX graph. The optional DGX cache node has lossless default storage, and its int8/int4 K/V compression modes are approximate. docs/MODELS.md records its limited native mode-equivalence scope, the exact 25-step T2I, masked-edit and ten-reference controls, and the classic three-step default/int8/int4 cache equivalence. These results do not extend past their named inputs, resolution, topology or FSDP scope. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it. ComfyUI's own Qwen Image 2.1 graphs can have Generate Text rewrite the request before it is encoded; that prompt enhancer is not part of this graph, so write the full prompt yourself. The pack places a demo file drawn from code under each name this graph loads that ComfyUI's input folder lacks; one you delete comes back at the next start unless DGXM_DEMO_INPUTS=off is set. Load your own for real work."
    ],
    "title": "DGX Monarch | Qwen Image 2.1 ten-reference RGBA edit"
   },
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    1020,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -144,8 +144,8 @@
    "id": 4,
    "type": "CLIPLoader",
    "pos": [
-    80,
-    460
+    680,
+    786
    ],
    "size": [
     315,
@@ -178,8 +178,8 @@
    "id": 5,
    "type": "VAELoader",
    "pos": [
-    80,
-    650
+    680,
+    1394
    ],
    "size": [
     315,
@@ -211,12 +211,12 @@
    "id": 6,
    "type": "LoadImage",
    "pos": [
-    420,
-    840
+    1020,
+    1584
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 5,
@@ -252,12 +252,12 @@
    "id": 7,
    "type": "LoadImage",
    "pos": [
-    760,
-    840
+    1371,
+    1584
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 6,
@@ -293,12 +293,12 @@
    "id": 8,
    "type": "LoadImage",
    "pos": [
-    1100,
-    840
+    1711,
+    1584
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 7,
@@ -334,12 +334,12 @@
    "id": 9,
    "type": "LoadImage",
    "pos": [
-    1440,
-    840
+    2051,
+    1584
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 8,
@@ -375,12 +375,12 @@
    "id": 10,
    "type": "LoadImage",
    "pos": [
-    1780,
-    840
+    2391,
+    1584
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 9,
@@ -416,12 +416,12 @@
    "id": 11,
    "type": "LoadImage",
    "pos": [
-    420,
-    1030
+    1020,
+    1960
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 10,
@@ -457,12 +457,12 @@
    "id": 12,
    "type": "LoadImage",
    "pos": [
-    760,
-    1030
+    1371,
+    1960
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 11,
@@ -498,12 +498,12 @@
    "id": 13,
    "type": "LoadImage",
    "pos": [
-    1100,
-    1030
+    1711,
+    1960
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 12,
@@ -539,12 +539,12 @@
    "id": 14,
    "type": "LoadImage",
    "pos": [
-    1440,
-    1030
+    2051,
+    1960
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 13,
@@ -580,12 +580,12 @@
    "id": 15,
    "type": "LoadImage",
    "pos": [
-    1780,
-    1030
+    2391,
+    1960
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 14,
@@ -621,8 +621,8 @@
    "id": 16,
    "type": "JoinImageWithAlpha",
    "pos": [
-    420,
-    1220
+    1020,
+    2336
    ],
    "size": [
     315,
@@ -662,8 +662,8 @@
    "id": 17,
    "type": "JoinImageWithAlpha",
    "pos": [
-    760,
-    1220
+    1371,
+    2336
    ],
    "size": [
     315,
@@ -703,8 +703,8 @@
    "id": 18,
    "type": "JoinImageWithAlpha",
    "pos": [
-    1100,
-    1220
+    1711,
+    2336
    ],
    "size": [
     315,
@@ -744,8 +744,8 @@
    "id": 19,
    "type": "JoinImageWithAlpha",
    "pos": [
-    1440,
-    1220
+    2051,
+    2336
    ],
    "size": [
     315,
@@ -785,8 +785,8 @@
    "id": 20,
    "type": "JoinImageWithAlpha",
    "pos": [
-    1780,
-    1220
+    2391,
+    2336
    ],
    "size": [
     315,
@@ -826,8 +826,8 @@
    "id": 21,
    "type": "JoinImageWithAlpha",
    "pos": [
-    420,
-    1410
+    1020,
+    2526
    ],
    "size": [
     315,
@@ -867,8 +867,8 @@
    "id": 22,
    "type": "JoinImageWithAlpha",
    "pos": [
-    760,
-    1410
+    1371,
+    2526
    ],
    "size": [
     315,
@@ -908,8 +908,8 @@
    "id": 23,
    "type": "JoinImageWithAlpha",
    "pos": [
-    1100,
-    1410
+    1711,
+    2526
    ],
    "size": [
     315,
@@ -949,8 +949,8 @@
    "id": 24,
    "type": "JoinImageWithAlpha",
    "pos": [
-    1440,
-    1410
+    2051,
+    2526
    ],
    "size": [
     315,
@@ -990,8 +990,8 @@
    "id": 25,
    "type": "JoinImageWithAlpha",
    "pos": [
-    1780,
-    1410
+    2391,
+    2526
    ],
    "size": [
     315,
@@ -1031,8 +1031,8 @@
    "id": 26,
    "type": "TextEncodeQwenImage21",
    "pos": [
-    760,
-    460
+    1371,
+    786
    ],
    "size": [
     315,
@@ -1172,8 +1172,8 @@
    "id": 27,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1440,
-    460
+    2051,
+    786
    ],
    "size": [
     315,
@@ -1240,8 +1240,8 @@
    "id": 28,
    "type": "VAEDecode",
    "pos": [
-    1780,
-    460
+    2391,
+    786
    ],
    "size": [
     315,
@@ -1281,12 +1281,12 @@
    "id": 29,
    "type": "SaveImage",
    "pos": [
-    2120,
-    460
+    2731,
+    786
    ],
    "size": [
     315,
-    96
+    282
    ],
    "flags": {},
    "order": 28,

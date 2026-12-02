@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Any
 
 from .contracts import TERMINAL_STATES, StudioError, bounded_key, digest, identifier, timestamp
@@ -11,6 +12,10 @@ if TYPE_CHECKING:
     from .jobs import Jobs
 
 _RESERVED_FIELDS = ("cancellation_intent_id", "cancellation_scope", "cancellation")
+# After a 404 from the prompt cancel route, cancels skip it for this long, then ask again:
+# a ComfyUI updated under a running Studio gains the route.
+SCOPED_ROUTE_RECHECK_S = 60.0
+_clock = time.monotonic
 
 
 def reserve(store: Store, job_id: str, key: str, request: dict[str, Any], *, scoped: bool) -> tuple[dict[str, Any], bool]:
@@ -49,11 +54,12 @@ def reserve(store: Store, job_id: str, key: str, request: dict[str, Any], *, sco
     return intent, dispatch
 
 
-def release(store: Store, job_id: str, key: str, intent: dict[str, Any]) -> None:
-    """Undo a reservation the driver never received, so the key and the job's one intent stay unspent."""
+def release(store: Store, job_id: str, intent: dict[str, Any]) -> None:
+    """Undo a reservation the driver never received, so every key that joined it and the job's one intent stay unspent."""
     with store.lock, store.transaction():
         job = store.get("jobs", job_id)
-        store.db.execute("DELETE FROM requests WHERE key=? AND kind='job_cancellations' AND entity_id=?", (key, intent["id"]))
+        # A key that joined while the dispatch was in flight names the same intent; none may outlive it.
+        store.db.execute("DELETE FROM requests WHERE kind='job_cancellations' AND entity_id=?", (intent["id"],))
         store.db.execute("DELETE FROM objects WHERE kind='job_cancellations' AND id=?", (intent["id"],))
         if job.get("cancellation_intent_id") == intent["id"]:
             value = {name: item for name, item in job.items() if name not in _RESERVED_FIELDS}
@@ -63,7 +69,7 @@ def release(store: Store, job_id: str, key: str, intent: dict[str, Any]) -> None
             store._event("jobs.updated", job_id, {"state": value["state"]})
 
 
-async def _scoped_or_queue_delete(owner: Jobs, scoped_cancel: Any, job_id: str, key: str,
+async def _scoped_or_queue_delete(owner: Jobs, scoped_cancel: Any, job_id: str,
                                   intent: dict[str, Any]) -> dict[str, Any]:
     try:
         receipt: dict[str, Any] = await scoped_cancel(intent["prompt_id"])
@@ -72,10 +78,10 @@ async def _scoped_or_queue_delete(owner: Jobs, scoped_cancel: Any, job_id: str, 
         if getattr(exc, "upstream_status", None) != 404:
             raise
     # An older driver has no prompt-specific route. Queue deletion is safe only
-    # for a queued prompt; a running one keeps its unspent intent and key.
-    owner.scoped_cancel_unavailable = True
+    # for a queued prompt; a running one keeps its intent and every key unspent.
+    owner.scoped_cancel_missing_since = _clock()
     if intent.get("reserved_state") != "queued":
-        release(owner.store, job_id, key, intent)
+        release(owner.store, job_id, intent)
         raise StudioError("cancellation_scope", "This driver has no prompt-specific cancellation route; "
                           "only queued graph tasks can be cancelled.", 409)
     await owner.client.request("POST", "/queue", {"delete": [intent["prompt_id"]]})
@@ -96,7 +102,8 @@ async def cancel_job(owner: Jobs, job_id: str, request: dict[str, Any]) -> dict[
         return owner.store.get("jobs", job_id)
     await owner.reconcile()
     scoped_cancel = getattr(owner.client, "cancel_prompt", None)
-    if getattr(owner, "scoped_cancel_unavailable", False):
+    missing = getattr(owner, "scoped_cancel_missing_since", None)
+    if missing is not None and _clock() - missing < SCOPED_ROUTE_RECHECK_S:
         scoped_cancel = None
     intent, dispatch = reserve(owner.store, job_id, key, binding, scoped=callable(scoped_cancel))
     if not dispatch:
@@ -108,7 +115,7 @@ async def cancel_job(owner: Jobs, job_id: str, request: dict[str, Any]) -> dict[
         flights.add(job_id)
     try:
         if callable(scoped_cancel):
-            receipt = await _scoped_or_queue_delete(owner, scoped_cancel, job_id, key, intent)
+            receipt = await _scoped_or_queue_delete(owner, scoped_cancel, job_id, intent)
         else:
             await owner.client.request("POST", "/queue", {"delete": [intent["prompt_id"]]})
             receipt = {"deletion_requested": True}
@@ -120,9 +127,12 @@ async def cancel_job(owner: Jobs, job_id: str, request: dict[str, Any]) -> dict[
         updates: dict[str, Any] = {"cancellation": {"intent_id": intent["id"], "prompt_id": intent["prompt_id"],
                                                     "receipt": receipt, "observed_at": timestamp(), "completion": completion,
                                                     "reserved_state": intent.get("reserved_state")}}
-        if receipt.get("cancelled") is False:
+        # A refusal, or a queue deletion, which never says whether it removed anything: the job
+        # reads unknown until the driver's own queue and history say what happened.
+        if receipt.get("cancelled") is False or receipt.get("deletion_requested") is True:
             updates["state"] = "unknown"
-        owner.store.update("jobs", job_id, updates)
+        # A job that finished meanwhile keeps its state; the outcome is still written, as the intent holds it.
+        owner.store.update("jobs", job_id, updates, keep_terminal=True)
     except BaseException as exc:
         if isinstance(exc, StudioError) and exc.code == "cancellation_scope" and owner.store.request(
                 "job_cancellations", key, binding) is None:
@@ -133,7 +143,7 @@ async def cancel_job(owner: Jobs, job_id: str, request: dict[str, Any]) -> dict[
         owner.store.update("job_cancellations", intent["id"], {"state": "unknown", "error": code})
         owner.store.update("jobs", job_id, {"state": "unknown", "cancellation": {
             "intent_id": intent["id"], "prompt_id": intent["prompt_id"], "code": code, "completion": "unknown",
-            "reserved_state": intent.get("reserved_state")}})
+            "reserved_state": intent.get("reserved_state")}}, keep_terminal=True)
         raise
     finally:
         if isinstance(flights, set):

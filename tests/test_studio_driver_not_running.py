@@ -147,6 +147,171 @@ def test_capabilities_carry_driver_start(tmp_path, start):
     assert set(body["driver_start"]) == {"command", "source", "config"}
 
 
+@pytest.mark.parametrize("route", ["file", "thumbnail"])
+def test_the_file_and_thumbnail_routes_answer_driver_not_running(tmp_path, route):
+    # A gallery viewed while ComfyUI is down reads "start the driver" (503), not an internal error (500).
+    async def scenario():
+        store = Store(tmp_path / "state")
+        store.create("artifacts", {"id": "clip", "job_id": "j", "filename": "out.png", "subfolder": "", "type": "output"})
+        client = ComfyClient(f"http://127.0.0.1:{closed_port()}")
+        hosts: set[str] = set()
+        app = create_app(store, client, TOKEN, allowed_hosts=hosts, poll=False)
+        try:
+            async with TestClient(TestServer(app)) as browser:
+                hosts.add(str(browser.make_url("/")).split("://", 1)[1].rstrip("/"))
+                response = await browser.get(f"/api/v1/artifacts/clip/{route}", headers=HEADERS)
+                return response.status, await response.json()
+        finally:
+            store.close()
+    status, body = asyncio.run(scenario())
+    assert (status, body["error"]["code"], body["error"]["message"]) == (503, "driver_not_running", DRIVER_NOT_RUNNING)
+
+
+@pytest.mark.parametrize("size,pause_s", [
+    pytest.param(32 * 1024 * 1024, 0.0, id="steady-slow-link"),
+    pytest.param(32 * 1024 * 1024, 2.5, id="pause-with-most-still-to-send"),
+    pytest.param(256 * 1024, 2.5, id="pause-with-the-rest-buffered"),
+])
+def test_a_browser_on_a_slow_link_receives_the_whole_file(tmp_path, monkeypatch, size, pause_s):
+    # The browser's pace reaches the driver-side read; a stream longer than one request bound
+    # still ends whole, and so does one whose browser stops reading for longer than that bound.
+    from dgx_monarch.studio import comfy as comfy_module
+
+    monkeypatch.setattr(comfy_module, "REQUEST_TIMEOUT_S", 1.0)
+    # 32 MiB is larger than the socket buffers between the two hops, so the driver-side read
+    # waits on the browser; 256 KiB lets the driver finish sending while the browser pauses.
+    body = b"x" * size
+
+    async def view(_request):
+        return web.Response(body=body, content_type="video/mp4")
+
+    async def scenario():
+        driver = web.Application()
+        driver.router.add_get("/view", view)
+        async with TestServer(driver) as upstream:
+            store = Store(tmp_path / "state")
+            store.create("artifacts", {"id": "clip", "job_id": "j", "filename": "clip.mp4", "subfolder": "",
+                                       "type": "output"})
+            hosts: set[str] = set()
+            client = ComfyClient(str(upstream.make_url("/")).rstrip("/"))
+            app = create_app(store, client, TOKEN, allowed_hosts=hosts, poll=False)
+            try:
+                async with TestClient(TestServer(app)) as browser:
+                    hosts.add(str(browser.make_url("/")).split("://", 1)[1].rstrip("/"))
+                    response = await browser.get("/api/v1/artifacts/clip/file", headers=HEADERS)
+                    assert response.status == 200
+                    received, pause = 0, pause_s
+                    try:
+                        while chunk := await response.content.read(512 * 1024 if size > 1024 * 1024 else 64 * 1024):
+                            received += len(chunk)
+                            if pause:
+                                await asyncio.sleep(pause)  # the browser stops reading past the bound, once
+                                pause = 0.0
+                            await asyncio.sleep(0.05)  # about 10 MiB/s, so 32 MiB takes over 3 s
+                    except aiohttp.ClientPayloadError:
+                        pass  # the stream was cut; the count below says how much arrived
+                    return received
+            finally:
+                store.close()
+    assert asyncio.run(scenario()) == size
+
+
+async def _companion_for(tmp_path, view, body):
+    """Run ``body(browser, client)`` against a companion whose driver serves ``view`` at /view."""
+    driver = web.Application()
+    driver.router.add_get("/view", view)
+    async with TestServer(driver) as upstream:
+        store = Store(tmp_path / "state")
+        store.create("artifacts", {"id": "clip", "job_id": "j", "filename": "clip.mp4", "subfolder": "",
+                                   "type": "output"})
+        hosts: set[str] = set()
+        client = ComfyClient(str(upstream.make_url("/")).rstrip("/"))
+        app = create_app(store, client, TOKEN, allowed_hosts=hosts, poll=False)
+        try:
+            async with TestClient(TestServer(app)) as browser:
+                hosts.add(str(browser.make_url("/")).split("://", 1)[1].rstrip("/"))
+                return await body(browser, client)
+        finally:
+            store.close()
+
+
+def test_a_browser_that_closes_a_file_part_way_gives_its_slot_back(tmp_path):
+    async def view(request):
+        response = web.StreamResponse()
+        await response.prepare(request)
+        for _ in range(4000):
+            await response.write(b"x" * 65536)
+        await response.write_eof()
+        return response
+
+    async def body(browser, client):
+        response = await browser.get("/api/v1/artifacts/clip/file", headers=HEADERS)
+        assert response.status == 200 and await response.content.read(65536)
+        assert client.media_open == 1
+        response.close()  # the tab closed
+        for _ in range(100):
+            if client.media_open == 0:
+                break
+            await asyncio.sleep(0.05)
+        return client.media_open
+    assert asyncio.run(_companion_for(tmp_path, view, body)) == 0
+
+
+def test_a_head_of_a_file_sends_no_body(tmp_path):
+    # A HEAD answered with the body after its headers would be read as the next response on
+    # the same connection. The route answers GET only.
+    async def view(_request):
+        return web.Response(body=b"x" * 300_000, content_type="video/mp4")
+
+    async def body(browser, client):
+        head = await browser.head("/api/v1/artifacts/clip/file", headers=HEADERS)
+        status = head.status
+        head.release()
+        following = await browser.get("/api/v1/artifacts/clip/file", headers=HEADERS)
+        return status, following.status, len(await following.read()), client.media_open
+    status, following, size, held = asyncio.run(_companion_for(tmp_path, view, body))
+    assert status == 405 and (following, size, held) == (200, 300_000, 0)
+
+
+def test_a_file_past_the_media_cap_answers_busy_at_once(tmp_path, monkeypatch):
+    from dgx_monarch.studio import comfy as comfy_module
+
+    monkeypatch.setattr(comfy_module, "MEDIA_STREAMS", 1, raising=False)
+    held = asyncio.Event()
+
+    async def view(request):
+        response = web.StreamResponse()
+        await response.prepare(request)
+        await response.write(b"x" * 1024)
+        await held.wait()
+        return response
+
+    async def scenario():
+        driver = web.Application()
+        driver.router.add_get("/view", view)
+        async with TestServer(driver) as upstream:
+            store = Store(tmp_path / "state")
+            for name in ("one", "two"):
+                store.create("artifacts", {"id": name, "job_id": "j", "filename": f"{name}.mp4", "subfolder": "",
+                                           "type": "output"})
+            hosts: set[str] = set()
+            client = ComfyClient(str(upstream.make_url("/")).rstrip("/"))
+            app = create_app(store, client, TOKEN, allowed_hosts=hosts, poll=False)
+            try:
+                async with TestClient(TestServer(app)) as browser:
+                    hosts.add(str(browser.make_url("/")).split("://", 1)[1].rstrip("/"))
+                    first = await browser.get("/api/v1/artifacts/one/file", headers=HEADERS)
+                    assert first.status == 200 and await first.content.read(1024)  # then stops reading
+                    second = await asyncio.wait_for(browser.get("/api/v1/artifacts/two/file", headers=HEADERS), 2)
+                    body = await second.json()
+                    held.set()
+                    first.close()
+                    return second.status, body["error"]["code"]
+            finally:
+                store.close()
+    assert asyncio.run(scenario()) == (503, "media_busy")
+
+
 def fixture_driver() -> web.Application:
     """The routes the observer reads, answering as an idle driver."""
     def fixed(value):

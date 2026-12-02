@@ -2,7 +2,8 @@
 
 Autouse fixtures isolate placeholder DNS, source-only imports, gate state,
 and family memo files, and reject unexpected SSH calls. Plugins detect and
-restore leaked ComfyUI modules, sys.path entries, and environment variables.
+restore leaked ComfyUI modules, sys.path entries, environment variables, and
+process-wide logging (the root and dgx_monarch loggers, logging.disable).
 The sp and isolated_environ fixtures are opt-in. Collection excludes canary
 scripts and the modules whose optional test dependencies are missing, and
 freezes imported objects; settings also configure Hypothesis and filter SWIG
@@ -11,9 +12,11 @@ warnings.
 
 from __future__ import annotations
 
+import atexit
 import fnmatch
 import gc
 import importlib.util
+import logging
 import os
 import socket
 import subprocess
@@ -176,6 +179,43 @@ def _placeholder_hosts_get_the_hosted_runner_answer(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _the_decode_reliefs_note_of_a_fleet_ends_with_the_test():
+    """``vae_decode_relief`` keeps a weak note of the fleet a render was last submitted to: process state.
+
+    A fake fleet a render-submit test left in it would reach the relief's own tests in another order.
+    """
+    yield
+    relief = sys.modules.get("dgx_monarch.vae_decode_relief")
+    if relief is not None:
+        relief.note_serving(None)
+
+
+@pytest.fixture(autouse=True)
+def _a_stamped_cfg_pair_ends_with_the_test():
+    """``cfg_pad_rows`` notes the render whose pair the cfg pad stamped: process state.
+
+    A Worker clears it at every render (``actor/sample_protocol.run_sample``);
+    a test that pads a pair leaves it set, and a later test's unstamped call
+    with text would then meet the lost-stamp refusal.
+    """
+    yield
+    pad_rows = sys.modules.get("dgx_monarch.adapters.cfg_pad_rows")
+    if pad_rows is not None:
+        pad_rows.record_render(None)
+
+
+@pytest.fixture(autouse=True)
+def _no_test_takes_the_switches_left_on_this_box(monkeypatch):
+    """A Worker reads ``~/.config/dgx-monarch/worker.env`` as it starts (``actor/worker_switches.py``).
+
+    A test that builds a Worker must not take the diagnostic switches a person left on this box.
+    """
+    from dgx_monarch.actor import worker_switches
+
+    monkeypatch.setattr(worker_switches, "FILE", Path("/nonexistent-dgxm-test") / "worker.env")
+
+
+@pytest.fixture(autouse=True)
 def _source_only_imports_end_with_the_test():
     """Restore import flags and environment after source-only worker tests.
 
@@ -195,12 +235,57 @@ def _source_only_imports_end_with_the_test():
             os.environ[name] = value
 
 
+# pytest's package setup imports the repository-root __init__.py, the pack
+# entrypoint, before any fixture runs, so the switch is set when conftest loads.
+os.environ["DGXM_DEMO_INPUTS"] = "off"
+
+
+@pytest.fixture(autouse=True)
+def _the_battery_places_no_demo_inputs(monkeypatch):
+    """No test, and no process a test starts, copies demo inputs into ComfyUI.
+
+    The pack entrypoint copies the templates' demo inputs into ComfyUI's input
+    folder at import (``demo_inputs.py``), and a shell may export any value of
+    its switch. The assignment above covers pytest's own import of the
+    entrypoint. This second guard covers a test that changed the switch and a
+    later test that runs the entrypoint in this process or in a child.
+    ``tests/test_demo_inputs.py`` clears it to point the copy at scratch
+    folders.
+    """
+    monkeypatch.setenv("DGXM_DEMO_INPUTS", "off")
+
+
+@pytest.fixture(autouse=True)
+def _doctor_reads_no_live_drivers_memory(monkeypatch):
+    """No test asks a ComfyUI running on this box how it reads memory.
+
+    Doctor's ``driver memory reading`` row finds every local ComfyUI and reads
+    its ``/system_stats``, and a dozen harnesses run every doctor row. Left
+    alone, the row would send a GET to a live driver and its status would
+    follow this box's memory. A test that names its candidates still probes.
+    """
+    from dgx_monarch.cli import driver_memory_row
+
+    fetch = driver_memory_row.fetch
+    monkeypatch.setattr(driver_memory_row, "fetch",
+                        lambda candidates=None: [] if candidates is None else fetch(candidates))
+
+
 @pytest.fixture(autouse=True)
 def _monarch_policy_starts_unadmitted(monkeypatch):
     """Process policy persists in production, but separate tests own separate runtimes."""
     from dgx_monarch import monarch_policy
 
     monkeypatch.setattr(monarch_policy, "_ACTIVE", None)
+
+
+@pytest.fixture(autouse=True)
+def _loaded_monarch_identity_starts_unread(monkeypatch):
+    """The torchmonarch a process loaded is read once and kept for its life
+    (``monarch_capabilities.loaded_version``); each test starts unread, as a fresh process."""
+    from dgx_monarch import monarch_capabilities
+
+    monkeypatch.setattr(monarch_capabilities, "_LOADED", None)
 
 
 @pytest.fixture(autouse=True)
@@ -213,6 +298,31 @@ def _attach_dial_history_starts_empty(monkeypatch):
     from dgx_monarch import mesh_attach
 
     monkeypatch.setattr(mesh_attach, "_LAST_DIALED", {})
+
+
+@pytest.fixture(autouse=True)
+def _a_stops_liveness_proof_reaches_no_host(monkeypatch):
+    """A stop after a reported Worker death asks every host whether its processes are gone.
+
+    mesh_stop.stop_procs asks mesh_liveness.fleet_gone once such a stop outlasts
+    its first slice. No test may reach a real host scan through it: this box may
+    run actors and CI runs none, so one test could end two ways. A test of that
+    proof puts the real function back itself.
+    """
+    from dgx_monarch import mesh_liveness
+
+    monkeypatch.setattr(mesh_liveness, "fleet_gone", lambda *_args, **_kwargs: False)
+
+
+@pytest.fixture(autouse=True)
+def _liveness_release_note_starts_disarmed(monkeypatch):
+    """A liveness release's note lives as long as a driver process; each test
+    starts with none. A test that arms it and never attaches would otherwise
+    leave the next test's attach to the same hosts without its retry."""
+    from dgx_monarch import mesh_teardown
+
+    monkeypatch.setattr(mesh_teardown, "_RELEASED_PREDECESSOR", None)
+    monkeypatch.setattr(mesh_teardown, "_RELEASED_ADDRESSES", None)
 
 
 @pytest.fixture(autouse=True)
@@ -231,6 +341,17 @@ def _native_return_latch_starts_clear(monkeypatch):
     from dgx_monarch import native_return_latch
 
     monkeypatch.setattr(native_return_latch, "_STATE", native_return_latch.clear_state())
+
+
+@pytest.fixture(autouse=True)
+def _pending_load_marks_start_clear():
+    """The loader's deferrals and a ceremony's unload mark live as long as a driver
+    process (``nodes/pending_load_relief.py``); each test starts as a fresh one."""
+    from dgx_monarch.nodes import pending_load_relief
+
+    pending_load_relief.reset()
+    yield
+    pending_load_relief.reset()
 
 
 @pytest.fixture(autouse=True)
@@ -296,6 +417,59 @@ def _the_battery_cannot_write_the_operator_memo():
     )
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _no_driver_exit_hook_at_pytest_exit():
+    """Unregister the exit hook a test's mesh build registered (driver_exit.install).
+
+    At pytest's own exit it would log its notice to a stream pytest has closed,
+    a "Logging error" traceback after the summary. Probe subprocesses keep theirs.
+    A session that never imported driver_exit registered nothing and imports nothing here.
+    """
+    yield
+    module = sys.modules.get("dgx_monarch.driver_exit")
+    if module is not None:
+        atexit.unregister(module._begin)  # nothing to do when no test registered it
+
+
+@pytest.fixture(autouse=True)
+def _driver_exit_flag_never_leaks():
+    """Every test starts and ends with the driver's exit flag clear.
+
+    Once it is set, every new call to the Workers refuses (driver_exit), so one
+    test that left it set would fail every later test that dispatches, far from
+    its cause. A test that sets the flag through ``driver_exit._begin`` must
+    clear it; one that swaps in its own ``_EXITING`` through monkeypatch leaves
+    the process's flag alone, which is the one checked here (monkeypatch may put
+    the swap back after this runs). A leak is cleared and fails the test that left it.
+    The entry's hold at exit (``hold_at_entry``) is bounded at 0.5 s here, and an
+    entry after the one refusal at 2 s, so a test that reaches the entry with the
+    flag set fails in moments, not 30 s or never; the one-refusal mark starts
+    clear and is cleared after each test.
+    """
+    module = sys.modules.get("dgx_monarch.driver_exit")
+    flag = getattr(module, "_EXITING", None)
+    if flag is not None:
+        assert not flag.is_set(), "an earlier test left the driver's exit flag set"
+    bounds = {name: getattr(module, name) for name in ("HOLD_AT_EXIT_S", "HOLD_AFTER_REFUSAL_S")
+              if module is not None and hasattr(module, name)}
+    if bounds:
+        module.HOLD_AT_EXIT_S, module.HOLD_AFTER_REFUSAL_S = 0.5, 2.0
+    try:
+        yield
+    finally:
+        for name, value in bounds.items():
+            setattr(module, name, value)
+        refused = getattr(module, "_REFUSED_AT_BOUND", None)
+        if refused is not None:
+            refused.clear()
+    if flag is None:
+        module = sys.modules.get("dgx_monarch.driver_exit")
+        flag = getattr(module, "_EXITING", None)
+    if flag is not None and flag.is_set():
+        flag.clear()
+        pytest.fail("this test left the driver's exit flag set (driver_exit.reset clears it)")
+
+
 @pytest.fixture
 def sp(monkeypatch):
     """Patch the xfuser rank accessors read by ``base.shard_seq``.
@@ -314,6 +488,26 @@ def sp(monkeypatch):
     return set_rank
 
 
+@pytest.fixture
+def forget_modules_imported_here():
+    """Drop every ``dgx_monarch`` module first imported during the test, after it.
+
+    A test that imports the TUI under stand-in ``rich`` and ``textual`` modules
+    binds every TUI module it loads for the first time to the stand-ins. Its
+    monkeypatch restores ``rich`` and ``textual`` but not those modules, so a
+    later test that reloads only ``dgx_monarch.tui.app`` would draw with the
+    stand-ins, and whether it does depends on which test files the run
+    collected. Modules loaded before the test, with the real libraries, stay.
+    """
+    before = set(sys.modules)
+    yield
+    for name in [name for name in sys.modules if name not in before and name.split(".")[0] == "dgx_monarch"]:
+        module = sys.modules.pop(name, None)
+        parent, _, child = name.rpartition(".")
+        if parent in sys.modules and getattr(sys.modules[parent], child, None) is module:
+            delattr(sys.modules[parent], child)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_service_telemetry(monkeypatch):
     """Consumer tests must not probe the developer's configured Workers.
@@ -326,36 +520,192 @@ def _isolate_service_telemetry(monkeypatch):
     monkeypatch.setattr(services, "snapshot", lambda: {"state": "unavailable"})
 
 
+def _refused_ssh(args, kwargs):
+    """What ssh returns when it cannot connect, exit 255 with no output, sent nowhere.
+
+    Output streams follow the call's own capture and text options, and
+    ``check=True`` raises ``CalledProcessError`` as the real call would.
+    """
+    text = any(kwargs.get(key) for key in ("text", "universal_newlines", "encoding", "errors"))
+    empty = "" if text else b""
+    captured = bool(kwargs.get("capture_output"))
+    stdout = empty if captured or kwargs.get("stdout") is subprocess.PIPE else None
+    stderr = empty if captured or kwargs.get("stderr") is subprocess.PIPE else None
+    if kwargs.get("check"):
+        raise subprocess.CalledProcessError(255, args, stdout, stderr)
+    return subprocess.CompletedProcess(args, 255, stdout, stderr)
+
+
+# The unguarded call, for a test that puts its own fake ssh first on PATH and
+# runs the real rsync against it, so nothing leaves the box.
+REAL_SUBPROCESS_RUN = subprocess.run
+
+
+def _remote_shell(args) -> bool:
+    """An ``ssh`` argv, or an ``rsync`` argv that names a remote shell, which
+    rsync would start as ssh to reach the other end."""
+    if not isinstance(args, (list, tuple)) or not args or not isinstance(args[0], str):
+        return False
+    program = os.path.basename(args[0])
+    if program == "ssh":
+        return True
+    return program == "rsync" and any(
+        isinstance(arg, str) and (arg in ("-e", "--rsh") or arg.startswith("--rsh=")
+                                  or (arg.startswith("-e") and not arg.startswith("--")))
+        for arg in args[1:])
+
+
+def _ssh_refusing_run(real, spawned: list[str]):
+    """``subprocess.run`` that records a remote-shell call and refuses it before dispatch."""
+    def record(args, *rest, **kwargs):
+        if _remote_shell(args):
+            spawned.append(" ".join(map(str, args)))
+            return _refused_ssh(args, kwargs)
+        return real(args, *rest, **kwargs)
+
+    return record
+
+
 @pytest.fixture(autouse=True)
 def _the_battery_never_shells_out_to_ssh(monkeypatch):
     """Fail a test that spawned ssh instead of standing in for the runner.
 
-    Every fleet path in this repository reaches a worker through
-    ``lifecycle.run_on_host``, which runs ``ssh`` for a host that is not this
-    box. A test that leaves that seam unpatched sends real traffic at the
-    placeholder addresses the battery configures. It usually passes anyway,
-    because ssh exits 255 at once and the callers read a failed probe as
-    unobserved, so nothing in the run says what happened.
+    The guard covers every ``ssh`` the battery spawns through
+    ``subprocess.run``, which is how ``lifecycle.run_on_host`` reaches a host
+    that is not this box, and every ``rsync`` there whose argv names a remote
+    shell (``-e`` or ``--rsh``), as the package sync, setup's copy and the
+    release copy do. A test that leaves such a seam unpatched would send real
+    traffic at the placeholder addresses the battery configures. The guard
+    refuses the call before dispatch: nothing is sent, and the caller sees exit
+    255, which ssh itself returns when it cannot connect, so no tested path
+    changes. The callers read that as an unobserved probe or a failed copy, so
+    the test fails at teardown. A remote shell started another way, such as
+    through ``Popen``, is outside it. A test whose own fake ssh stands first on
+    PATH calls ``REAL_SUBPROCESS_RUN`` instead.
 
     It records instead of raising: the attach reads its listener generations
     inside a ``try`` that swallows every exception, so a guard that raised
     would be absorbed by the code it is guarding and the test would still pass.
     """
     spawned: list[str] = []
-    real = subprocess.run
-
-    def record(args, *rest, **kwargs):
-        first = args[0] if isinstance(args, (list, tuple)) and args else args
-        if isinstance(first, str) and os.path.basename(first) == "ssh":
-            spawned.append(" ".join(map(str, args)))
-        return real(args, *rest, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", record)
+    monkeypatch.setattr(subprocess, "run", _ssh_refusing_run(subprocess.run, spawned))
     yield
     assert not spawned, (
         "this test spawned ssh; patch the host runner seam it reaches "
         f"({len(spawned)} call(s), first: {spawned[0][:120] if spawned else ''})"
     )
+
+
+# --- service manager guard -------------------------------------------------
+#
+# Lifecycle, setup and update scripts call systemctl, systemd-run, loginctl and
+# journalctl. A test that runs one with the session's environment would reach
+# the real user manager of the machine running the battery (one did, and
+# reloaded it), and a hosted runner has none to answer. So, from the moment
+# this conftest loads, before collection: a stand-in for each tool sits first
+# on PATH, records the call with the test that made it and exits 97 with a
+# message, and the two variables that locate the user bus are removed, so even
+# a real systemctl found through an explicit PATH cannot connect ("No medium
+# found"). A test that needs a service manager installs its own fake ahead of
+# the guard, explicitly; any call that reaches the guard fails its test.
+
+_SERVICE_MANAGER_TOOLS = ("systemctl", "systemd-run", "loginctl", "journalctl")
+_SERVICE_MANAGER_EXIT = 97
+
+
+def _install_service_manager_guard() -> Path:
+    import shutil
+    import tempfile
+
+    guard = Path(tempfile.mkdtemp(prefix="dgxm-service-guard-"))
+    log = guard / "calls.log"
+    log.touch()
+    for name in _SERVICE_MANAGER_TOOLS:
+        tool = guard / name
+        tool.write_text(
+            "#!/bin/sh\n"
+            f'printf "%s\\t%s %s\\n" "${{PYTEST_CURRENT_TEST:-no test}}" {name} "$*" >> "{log}"\n'
+            f'echo "test guard: {name} is not available to tests (${{PYTEST_CURRENT_TEST:-no test}}); '
+            f'install an explicit fake ahead of the guard" >&2\n'
+            f"exit {_SERVICE_MANAGER_EXIT}\n",
+            encoding="utf-8",
+        )
+        tool.chmod(0o755)
+    os.environ["PATH"] = f"{guard}{os.pathsep}{os.environ.get('PATH', '')}"
+    for name in ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"):
+        os.environ.pop(name, None)
+    atexit.register(shutil.rmtree, guard, True)
+    return log
+
+
+SERVICE_MANAGER_GUARD_LOG = _install_service_manager_guard()
+
+
+@pytest.fixture(autouse=True)
+def _no_test_reaches_a_service_manager(request):
+    """Fail a test whose subprocess reached the guard's stand-in for a service manager tool.
+
+    A test that checks the guard itself reads its calls through
+    ``service_manager_guard_calls`` and clears them there.
+    """
+    request.node.service_manager_guard_start = _service_manager_guard_size()
+    yield
+    verdict = _service_manager_guard_verdict(request.node)
+    assert verdict is None, verdict
+
+
+def _service_manager_guard_verdict(node) -> str | None:
+    """The failure for the guard calls logged since ``node``'s mark, or None when there were none."""
+    calls = _service_manager_guard_calls_since(node)
+    if not calls:
+        return None
+    return (f"this test ran a service manager tool through the test guard ({len(calls)} call(s), first: "
+            f"{calls[0][:200]}); install an explicit fake ahead of the guard")
+
+
+# The guard reads its log with the open and stat this conftest found when it
+# loaded, never names a test can replace: tests monkeypatch Path's reads (one
+# fails any Path.read_bytes), builtins.open (one fails any open, another hands
+# back text for "rb") and os functions, and an autouse fixture that requests
+# monkeypatch keeps such a patch in place until after this guard's teardown.
+_GUARD_OPEN = open
+_GUARD_STAT = os.stat
+
+
+def _service_manager_guard_size() -> int:
+    return _GUARD_STAT(SERVICE_MANAGER_GUARD_LOG).st_size
+
+
+def _service_manager_guard_calls_since(node) -> list[str]:
+    """The guard calls logged since ``node``'s mark, which then moves to the end of the log."""
+    with _GUARD_OPEN(SERVICE_MANAGER_GUARD_LOG, "rb") as handle:
+        data = handle.read()
+    start, node.service_manager_guard_start = node.service_manager_guard_start, len(data)
+    return [line for line in data[start:].decode("utf-8", "replace").splitlines() if line]
+
+
+@pytest.fixture
+def no_user_manager(tmp_path_factory, monkeypatch):
+    """An explicit fake for a test whose code asks a user manager that is not there.
+
+    Each guarded tool answers as on a machine with no user manager, such as a
+    hosted CI runner: a message on stderr and exit 1. Production reads take
+    that as "absent" or "unavailable". The guard stays behind it on PATH.
+    """
+    folder = tmp_path_factory.mktemp("no-user-manager")
+    for name in _SERVICE_MANAGER_TOOLS:
+        tool = folder / name
+        tool.write_text('#!/bin/sh\necho "Failed to connect to bus: No medium found" >&2\nexit 1\n',
+                        encoding="utf-8")
+        tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    return folder
+
+
+@pytest.fixture
+def service_manager_guard_calls(request):
+    """Return a reader of the guard calls this test made; it also clears them, for the guard's own test."""
+    return lambda: _service_manager_guard_calls_since(request.node)
 
 
 # --- comfy module guard ----------------------------------------------------
@@ -943,3 +1293,227 @@ def pytest_environ_guard_configure(config):
     """Register the guard as a plugin of its own, which no node's hook proxy can drop."""
     if not config.pluginmanager.has_plugin(ENVIRON_GUARD_PLUGIN):
         config.pluginmanager.register(_EnvironGuard(), name=ENVIRON_GUARD_PLUGIN)
+
+
+# --- logging guard -----------------------------------------------------------
+#
+# Logging is process state. A test that leaves the root logger or a node-pack
+# logger changed (a level, logging.disable, disabled, propagate, a handler)
+# changes what every later test's caplog sees, far from the cause. Each test
+# must hand back the root logger, the dgx_monarch loggers and logging.disable
+# as it found them; the guard puts back what one left changed, so the leak
+# stops there, and fails that test by name.
+#
+# pytest's own capture handlers come and go with each phase and are left out.
+# A node-pack logger that get_logger configures for the first time (its one
+# handler, INFO, no propagation) is the package's own setup, not a leak. A
+# module-, class-, package- or session-scoped fixture owns what its setup
+# changed until it finishes, then must have put it back. The session also
+# ends as its first test found it. Registered as a plugin of its own for the
+# hook-proxy reason the guards above give.
+
+LOGGING_GUARD_PLUGIN = "dgx_monarch_logging_guard"
+_LOGGING_DISABLE = "logging.disable"
+_LOGGING_ROOT = "root logger"
+_LOGGER_UNTOUCHED = (logging.NOTSET, False, True, (), False)
+
+
+def _logger_kept(logger: logging.Logger) -> tuple:
+    """What a later test meets on one logger: level, disabled, propagate, the
+    handlers code attached (not pytest's), and whether get_logger configured it."""
+    handlers = tuple(handler for handler in logger.handlers
+                     if not type(handler).__module__.startswith("_pytest."))
+    return (logger.level, logger.disabled, logger.propagate, handlers,
+            bool(getattr(logger, "_dgxm_configured", False)))
+
+
+def _logging_now() -> dict[str, tuple]:
+    """logging.disable, the root logger and every dgx_monarch logger, as one value."""
+    state = {_LOGGING_DISABLE: (logging.root.manager.disable,),
+             _LOGGING_ROOT: _logger_kept(logging.root)}
+    for name, logger in list(logging.root.manager.loggerDict.items()):
+        if (name == "dgx_monarch" or name.startswith("dgx_monarch.")) and isinstance(logger, logging.Logger):
+            state[name] = _logger_kept(logger)
+    return state
+
+
+def _first_configuration(was: tuple, now: tuple) -> bool:
+    """A node-pack logger meeting get_logger for the first time (log.get_logger).
+
+    get_logger sets INFO. The level may also read as the test found it: a
+    caplog level set on the logger before its module was first imported in
+    the same test hands back that level (NOTSET) after the import set INFO.
+    """
+    if len(now) != len(_LOGGER_UNTOUCHED):
+        return False  # logging.disable
+    level, disabled, propagate, handlers, configured = now
+    return (was == _LOGGER_UNTOUCHED and configured and level in (logging.INFO, was[0])
+            and not disabled and propagate is False and len(handlers) == 1)
+
+
+def _logging_changes(before: dict[str, tuple], after: dict[str, tuple]) -> dict[str, tuple]:
+    """Each entry that differs, as (was, now); a logger first named counts as untouched."""
+    changes = {}
+    for name in before.keys() | after.keys():
+        was = before.get(name, _LOGGER_UNTOUCHED)
+        now = after.get(name, _LOGGER_UNTOUCHED)
+        if was != now and not _first_configuration(was, now):
+            changes[name] = (was, now)
+    return changes
+
+
+def _logging_put(name: str, state: tuple) -> None:
+    if name == _LOGGING_DISABLE:
+        logging.disable(state[0])
+        return
+    logger = logging.root if name == _LOGGING_ROOT else logging.getLogger(name)
+    level, disabled, propagate, handlers, configured = state
+    logger.setLevel(level)
+    logger.disabled, logger.propagate = disabled, propagate
+    pytests_own = [handler for handler in logger.handlers
+                   if type(handler).__module__.startswith("_pytest.")]
+    logger.handlers[:] = [*handlers, *pytests_own]
+    if configured:
+        logger._dgxm_configured = True  # type: ignore[attr-defined]
+    else:
+        logger.__dict__.pop("_dgxm_configured", None)
+
+
+def _logging_describe(state: tuple) -> str:
+    if len(state) == 1:
+        return logging.getLevelName(state[0]) if state[0] else "off"
+    level, disabled, propagate, handlers, _configured = state
+    named = ", ".join(type(handler).__name__ for handler in handlers) or "none"
+    return (f"level {logging.getLevelName(level)}, disabled {disabled}, "
+            f"propagate {propagate}, handlers [{named}]")
+
+
+class LoggingLeak(pytest.fail.Exception):
+    """The guard's verdict, kept a failure for a test marked xfail as well."""
+
+
+class _LoggingGuard:
+    """The guard's hooks and the state they share, registered as one plugin.
+
+    ``expected`` is what the running test must hand back: the state its setup
+    began with, plus what a wider fixture's setup changed, which that fixture
+    holds (``claims``: each entry with the value due back when it finishes).
+    ``first`` is the state the session's first test found.
+    """
+
+    def __init__(self) -> None:
+        self.expected: dict[str, tuple] | None = None
+        self.claims: dict[object, dict[str, tuple]] = {}
+        self.notes: dict[str, str] = {}
+        self.first: dict[str, tuple] | None = None
+
+    @pytest.hookimpl(specname="pytest_runtest_setup", wrapper=True)
+    def pytest_logging_guard_setup(self):
+        """Record the logging this test must hand back, before any fixture runs."""
+        self.notes.clear()
+        self.expected = _logging_now()
+        if self.first is None:
+            self.first = dict(self.expected)
+        return (yield)
+
+    @pytest.hookimpl(specname="pytest_fixture_setup", wrapper=True)
+    def pytest_logging_guard_fixture_setup(self, fixturedef):
+        """Book what a wider fixture's setup changed: it holds that until it finishes."""
+        if fixturedef.scope == "function":
+            return (yield)
+        before = _logging_now()
+        try:
+            return (yield)
+        finally:
+            changes = _logging_changes(before, _logging_now())
+            if changes and self.expected is not None:
+                claim = self.claims.setdefault(fixturedef, {})
+                for name, (was, now) in changes.items():
+                    claim.setdefault(name, was)
+                    self.expected[name] = now
+
+    @pytest.hookimpl(specname="pytest_fixture_post_finalizer")
+    def pytest_logging_guard_fixture_finished(self, fixturedef):
+        """A finished fixture's claim ends: what it changed is due back as it found it."""
+        claim = self.claims.pop(fixturedef, None)
+        if not claim or self.expected is None:
+            return
+        for name, owed in claim.items():
+            self.expected[name] = owed
+            self.notes[name] = (f"the {fixturedef.scope}-scoped fixture {fixturedef.argname!r} "
+                                "finished here without putting it back")
+
+    def _verdict(self, nodeid: str) -> str | None:
+        """Put back whatever the finished test left changed, and say what it was."""
+        expected, self.expected = self.expected, None
+        if expected is None:
+            return None
+        changes = _logging_changes(expected, _logging_now())
+        for name, (was, _now) in changes.items():
+            _logging_put(name, was)
+        if not changes:
+            return None
+        lines = [f"{nodeid} left process-wide logging changed (before -> after); "
+                 "the guard has put it back:"]
+        for name in sorted(changes):
+            was, now = changes[name]
+            note = self.notes.get(name)
+            lines.append(f"  {name}: {_logging_describe(was)} -> {_logging_describe(now)}"
+                         + (f" ({note})" if note else ""))
+        lines.append("Code that runs in this process hands back what it changes: a "
+                     "level raised for one call is lowered again when the call ends, "
+                     "and a test that must change logging restores what it found. "
+                     "If a library adds a handler to the root logger when it is first "
+                     "imported, the test named is the one that imported it first.")
+        return "\n".join(lines)
+
+    @pytest.hookimpl(specname="pytest_runtest_teardown", wrapper=True)
+    def pytest_logging_guard_teardown(self, item):
+        """Compare after every fixture of the test is torn down; restore, then fail it."""
+        try:
+            result = yield
+        except BaseException as error:
+            verdict = self._verdict(item.nodeid)
+            if verdict:
+                error.add_note(verdict)
+            raise
+        verdict = self._verdict(item.nodeid)
+        if verdict:
+            raise LoggingLeak(verdict, pytrace=False)
+        return result
+
+    @pytest.hookimpl(specname="pytest_runtest_makereport", wrapper=True, tryfirst=True)
+    def pytest_logging_guard_makereport(self, call):
+        """Keep the verdict a failure for a test marked xfail (see the environment guard)."""
+        report = yield
+        if (call.when == "teardown" and call.excinfo is not None
+                and isinstance(call.excinfo.value, LoggingLeak)):
+            report.outcome = "failed"
+            if hasattr(report, "wasxfail"):
+                del report.wasxfail
+        return report
+
+    @pytest.hookimpl(specname="pytest_sessionfinish")
+    def pytest_logging_guard_sessionfinish(self, session):
+        """The session ends with logging as its first test found it, or it fails."""
+        if self.first is None:
+            return
+        changes = _logging_changes(self.first, _logging_now())
+        if not changes:
+            return
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is not None:
+            reporter.write_line("logging guard: the session ends with process-wide logging "
+                                "changed outside every test (before -> after):")
+            for name in sorted(changes):
+                was, now = changes[name]
+                reporter.write_line(f"  {name}: {_logging_describe(was)} -> {_logging_describe(now)}")
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+@pytest.hookimpl(specname="pytest_configure")
+def pytest_logging_guard_configure(config):
+    """Register the guard as a plugin of its own, which no node's hook proxy can drop."""
+    if not config.pluginmanager.has_plugin(LOGGING_GUARD_PLUGIN):
+        config.pluginmanager.register(_LoggingGuard(), name=LOGGING_GUARD_PLUGIN)
+# --- end logging guard -------------------------------------------------------

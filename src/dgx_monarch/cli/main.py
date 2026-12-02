@@ -5,6 +5,7 @@ stage: install, then setup, then doctor.
 """
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 
@@ -34,6 +35,12 @@ from .config_removal import remove_exact_config
 from .setup_config_io import read_snapshot
 from .setup_config_lock import SetupConfigLock, SetupConfigLockUnavailable
 from .update_types import DEFAULT_TARGET
+
+# A day: many times the longest gated render on record, and far past any grace
+# a sweep needs. A larger value would only hold the gate's wait, or make a reap
+# spare everything. Studio bounds the same two fields at the same day.
+GATE_TIMEOUT_MAX_S = 86400
+REAP_GRACE_MAX_S = 86400
 
 
 def _load_config(args) -> ClusterConfig | None:
@@ -70,6 +77,9 @@ def cmd_version(_args) -> int:
 def cmd_diagnostics(args) -> int:
     from .diagnostics_command import run
 
+    # The same HOST:PORT rule as gate, top and update, port included.
+    if getattr(args, "host", None) is not None and not _host_ok(args.host):
+        return 2
     return run(args, resolve_host=_resolve_driver_host)
 
 
@@ -136,17 +146,22 @@ def cmd_reap(args) -> int:
     ComfyUI process itself, so it has no hosts for `down` or `up` to iterate
     and this is its only sweep.
     """
+    if not (math.isfinite(args.grace) and 0 <= args.grace <= REAP_GRACE_MAX_S):
+        print(f"error: --grace must be between 0 and {REAP_GRACE_MAX_S} seconds (a day)",
+              file=sys.stderr)
+        return 2
     ok = actor_sweep.reap_command(
         _load_config(args), dry_run=args.dry_run, grace_s=args.grace)
     return 0 if ok else 1
 
 
 def cmd_status(args) -> int:
-    rows, mesh_block = mesh_health_row.status_report(
-        _require_config(args), as_json=args.json
-    )
-    bad = [r for r in rows if r["loop"] == "stopped" or r["port"] == "closed"]
-    if bad or mesh_health_row.doctor_verdict(mesh_block)[0] == "fail":
+    config = _require_config(args)
+    rows, mesh_block = mesh_health_row.status_report(config, as_json=args.json)
+    # A port another process holds is a Worker that cannot serve, and no row
+    # at all for a configured host is a refused status (another account's entry).
+    bad = [r for r in rows if r["loop"] == "stopped" or r["port"] in ("closed", "foreign")]
+    if bad or (config.hosts and not rows) or mesh_health_row.doctor_verdict(mesh_block)[0] == "fail":
         return 1
     # Exit 0 requires an observed, healthy mesh. Missing ComfyUI or unreadable
     # loop/port state gets a separate unknown code, not a stopped or failed verdict.
@@ -192,10 +207,14 @@ def _cmd_gate_impl(args) -> int:
         return gate_repair.repair(
             args.report_dir, apply=getattr(args, "apply", False))
 
+    def fetch(target, timeout: float):
+        # Close each response here: the wait below polls up to once every 3 s.
+        with urllib.request.urlopen(target, timeout=timeout) as response:
+            return json.load(response)
+
     args.host = _resolve_driver_host(args.host)
     base = f"http://{args.host}"
-    newest = gate_last.latest_entry(
-        json.load(urllib.request.urlopen(f"{base}/history?max_items=1", timeout=15)))
+    newest = gate_last.latest_entry(fetch(f"{base}/history?max_items=1", 15))
     if newest is None:
         print("nothing in ComfyUI history; render your workflow once, then re-run")
         return 2
@@ -207,11 +226,12 @@ def _cmd_gate_impl(args) -> int:
     _, prompt = built
     req = urllib.request.Request(f"{base}/prompt", data=json.dumps({"prompt": prompt}).encode(),
                                  headers={"Content-Type": "application/json"})
-    pid = json.load(urllib.request.urlopen(req, timeout=60))["prompt_id"]
+    pid = fetch(req, 60)["prompt_id"]
     print(f"gating the last prompt (id {pid}) ...")
-    deadline = time.time() + args.timeout
-    while time.time() < deadline:
-        h = json.load(urllib.request.urlopen(f"{base}/history/{pid}", timeout=15))
+    # The monotonic clock: a wall clock stepped by NTP neither ends nor stretches the wait.
+    deadline = time.monotonic() + args.timeout
+    while time.monotonic() < deadline:
+        h = fetch(f"{base}/history/{pid}", 15)
         if h:
             ok = h[pid].get("status", {}).get("status_str") == "success"
             break
@@ -235,8 +255,11 @@ def cmd_gate(args) -> int:
     import json
     import urllib.error
 
-    if args.timeout <= 0:
-        print("error: --timeout must be greater than zero", file=sys.stderr)
+    if not 1 <= args.timeout <= GATE_TIMEOUT_MAX_S:
+        print(f"error: --timeout must be between 1 and {GATE_TIMEOUT_MAX_S} seconds (a day)",
+              file=sys.stderr)
+        return 2
+    if args.host is not None and not _host_ok(args.host):
         return 2
     try:
         return _cmd_gate_impl(args)
@@ -249,6 +272,16 @@ def cmd_gate(args) -> int:
 # The entry choice and graph rewrite live in gate_last, which Studio shares.
 _find_gate_report = gate_last.find_gate_report
 _prompt_input = gate_last.prompt_input
+
+
+def _host_ok(host: str) -> bool:
+    """Print the refusal and return False for an explicit --host that is not HOST:PORT."""
+    try:
+        comfy_ports.checked_host(host)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return False
+    return True
 
 
 def _resolve_driver_host(host: str | None) -> str:
@@ -275,6 +308,8 @@ def cmd_top(args) -> int:
     if not poll_interval_is_valid(args.interval):
         print("error: --interval must be between 0.1 and 3600 seconds", file=sys.stderr)
         return 2
+    if args.host is not None and not _host_ok(args.host):
+        return 2
     try:
         from ..tui.app import run
 
@@ -300,6 +335,9 @@ def cmd_install_service(args) -> int:
 
 
 def cmd_update(args) -> int:
+    # The same HOST:PORT as gate and top; checked before any config or host is touched.
+    if getattr(args, "host", None) is not None and not _host_ok(args.host):
+        return 2
     if getattr(args, "verify", False):
         from .update_command import run_verified_update
 

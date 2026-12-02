@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .contracts import StudioError
-from .driver_service import _direct_command, listen_endpoint, origin_mismatch
+from .driver_service import _direct_command, _others_can_write, listen_endpoint, origin_mismatch
 from .unit import (
     DRIVER_UNIT_NOTE,
     DRIVER_UNIT_ORIGIN,
@@ -41,9 +41,9 @@ UNIT_BUSY = "Another dgxm studio up, down or token --rotate is running; wait for
 BUSY = "Studio is running a management operation; wait for it to finish, or stop the service yourself with systemctl --user stop dgxm-studio.service."
 BUSY_UNKNOWN = "Cannot tell whether Studio is running a management operation; wait, or stop the service yourself with systemctl --user stop dgxm-studio.service."
 # Filled at print time by the service command check and the unit lock's own checks.
+UNIT_LOCK_UNSAFE = "The Studio unit lock must be a regular file you own, in a folder you own that no other account can write, and flock must work there:"
 CHECK_FAILED = "The service command cannot start the companion:"
 CHECK_TIMEOUT = "The service command did not finish its check in 60 seconds; nothing was installed."
-UNIT_LOCK_UNSAFE = "The Studio unit lock must be a regular file you own, in a directory you own that no other account can write:"
 # The store's own refusals (studio/store.py private_directory), for the read-only walk.
 STATE_SYMLINK = "State directories cannot be symlinks."
 STATE_PRIVATE = "State directory must belong to this user with mode 0700."
@@ -203,15 +203,18 @@ def _state_directory(state: Path) -> Path | None:
     return path
 
 
-def lock_probe(state: Path) -> Literal["absent", "held", "free"]:
-    """Whether a companion holds the state lock, without creating the lock or following a link."""
+@contextlib.contextmanager
+def _state_lock(state: Path) -> Iterator[Literal["absent", "held", "free"]]:
+    """The state lock's answer; on "free" this process holds the lock until the block ends."""
     directory = _state_directory(state)
     if directory is None:
-        return "absent"
+        yield "absent"
+        return
     try:
         descriptor = os.open(directory / LOCK_FILE, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
-        return "absent"
+        yield "absent"
+        return
     except OSError as exc:
         raise SystemExit(f"Cannot use the state directory {state}: {exc.strerror or exc}.") from exc
     try:
@@ -220,48 +223,62 @@ def lock_probe(state: Path) -> Literal["absent", "held", "free"]:
             raise SystemExit(STATE_PRIVATE)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            answer: Literal["held", "free"] = "free"
         except BlockingIOError:
-            return "held"
+            answer = "held"
         except OSError as exc:
             raise SystemExit(f"Cannot use the state directory {state}: {exc.strerror or exc}.") from exc
-        fcntl.flock(descriptor, fcntl.LOCK_UN)
-        return "free"
+        yield answer
     finally:
-        os.close(descriptor)
+        os.close(descriptor)  # closing the descriptor releases the lock
+
+
+def lock_probe(state: Path) -> Literal["absent", "held", "free"]:
+    """Whether a companion holds the state lock, without creating the lock or following a link."""
+    with _state_lock(state) as answer:
+        return answer
 
 
 @contextlib.contextmanager
 def unit_lock() -> Iterator[None]:
-    """Serialize ``up``, ``down`` and ``token --rotate`` for this user; held refuses with ``UNIT_BUSY``."""
-    from .launch import default_state_dir
+    """Serialize ``up``, ``down`` and ``token --rotate``; held refuses with ``UNIT_BUSY``.
 
-    directory = default_state_dir().parent
+    The lock is ``studio-unit.lock`` in the dgx-monarch folder of the config
+    home the unit file lives under, so every shell that names the same unit
+    meets the same lock, whatever its state home. It is a regular file opened
+    read-write, which flock needs on an NFS home; the folder is made 0700 when
+    missing. Any other failure is UNIT_LOCK_UNSAFE with its path and cause.
+    """
+    from .unit import unit_path
+
+    directory = unit_path().parents[2] / "dgx-monarch"
+    path = directory / UNIT_LOCK_FILE
     try:
         make_private_directories(directory)
         parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError as exc:
-        raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory}") from exc
+        raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory} ({exc.strerror or exc})") from exc
     descriptor = -1
     try:
-        info = os.fstat(parent)
-        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        folder = os.fstat(parent)
+        if folder.st_uid != os.geteuid() or _others_can_write(folder):
             raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory}")
-        try:
-            descriptor = os.open(UNIT_LOCK_FILE, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
-                                 dir_fd=parent)
-            lock = os.fstat(descriptor)
-            if not stat.S_ISREG(lock.st_mode) or lock.st_uid != os.geteuid():
-                raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory / UNIT_LOCK_FILE}")
-            os.fchmod(descriptor, 0o600)
-        except OSError as exc:
-            raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory / UNIT_LOCK_FILE}") from exc
+        descriptor = os.open(UNIT_LOCK_FILE, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or _others_can_write(info):
+            raise SystemExit(f"{UNIT_LOCK_UNSAFE} {path}")
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit(UNIT_BUSY) from None
+        # The name must still be the file locked, or two commands could hold two files.
         final = os.stat(UNIT_LOCK_FILE, dir_fd=parent, follow_symlinks=False)
-        if (final.st_dev, final.st_ino) != (lock.st_dev, lock.st_ino):
-            raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory / UNIT_LOCK_FILE}")
+        if (final.st_dev, final.st_ino) != (info.st_dev, info.st_ino):
+            raise SystemExit(f"{UNIT_LOCK_UNSAFE} {path}")
+    except OSError as exc:
+        if descriptor >= 0:
+            os.close(descriptor)
+        raise SystemExit(f"{UNIT_LOCK_UNSAFE} {path} ({exc.strerror or exc})") from exc
     except BaseException:
         if descriptor >= 0:
             os.close(descriptor)
@@ -443,16 +460,17 @@ def driver_unit_check(unit: str, origin: str, *, run: Run | None = None) -> tupl
 
 
 def remove_leftovers(state: Path) -> list[Path]:
-    """After ``down``: remove a dead token file and sign-in page, only while no companion holds the lock."""
-    from .sign_in import EARLIER_TOKEN, OWNER_FILE, SIGN_IN_FILE, SIGN_IN_PAGE, remove_matching
+    """After ``down``: remove a dead token file and sign-in page, holding the lock so no companion starts meanwhile."""
+    from . import sign_in
 
-    if lock_probe(state) != "free":
-        return []
     removed: list[Path] = []
-    for name, pattern in ((OWNER_FILE, EARLIER_TOKEN), (SIGN_IN_FILE, SIGN_IN_PAGE)):
-        path = state / name
-        if remove_matching(path, pattern):
-            removed.append(path)
+    with _state_lock(state) as answer:
+        if answer != "free":
+            return []
+        for name, pattern in ((sign_in.OWNER_FILE, sign_in.EARLIER_TOKEN), (sign_in.SIGN_IN_FILE, sign_in.SIGN_IN_PAGE)):
+            path = state / name
+            if sign_in.remove_matching(path, pattern):
+                removed.append(path)
     return removed
 
 

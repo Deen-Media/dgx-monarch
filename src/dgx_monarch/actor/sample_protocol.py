@@ -12,7 +12,18 @@ from types import ModuleType
 from typing import Any
 
 from ..model_sampling import normalize_model_sampling
-from . import dm_cfg2_residency, guidance_render, latent_outputs, rank_readiness, store_fsdp, worker_env
+from . import (
+    cancel_agreement,
+    context_windows_render,
+    dm_cfg2_residency,
+    guidance_render,
+    latent_outputs,
+    model_sampling_render,
+    rank_readiness,
+    store_fsdp,
+    worker_compile,
+    worker_env,
+)
 from .cancellation import raise_if_sample_cancelled
 
 
@@ -182,9 +193,10 @@ def run_sample(
     run_custom,
     latent_signature,
 ) -> dict:
-    if worker._setup_key is None:
-        raise RuntimeError("sample before setup(): the Init node must run first")
-    raise_if_sample_cancelled(cancel_event)
+    # A rank that sees the cancel stops where its peers stop too: inside the load
+    # guard below, by crossing it, and on a fleet at the first step boundary after
+    # the readiness exchange (actor/cancel_agreement.py).
+    alone = int(getattr(worker, "world", 0) or 0) < 2
 
     model_spec = request["model"]
     model_sampling = normalize_model_sampling(model_spec.get("model_sampling"))
@@ -192,24 +204,6 @@ def run_sample(
     if request.get("uncond_model"):
         uncond_sampling = normalize_model_sampling(
             request["uncond_model"].get("model_sampling"))
-    expected_artifacts = worker_env.verify_sample_artifact_authorization(
-        worker, request, request_artifact_identity)
-    worker_env.activate_accuracy_waivers(request)  # before any load or injection
-    if request.get("sage_kernel"):
-        # Resolve the per-render kernel (sage or sol; the request field is
-        # named sage_kernel for wire compatibility) before a fresh model
-        # injects its family attention. A Sage render must not construct the
-        # Wan TORCH_FLASH treatment because setup's default was flash;
-        # same-generation Sage unavailability still keeps the current
-        # kernel through _AttentionDispatch.configure's fallback.
-        worker._attn.configure(
-            request["sage_kernel"],
-            bool(request.get("sync_ulysses", True)),
-            topology=worker.topology,
-            world=worker.world,
-            setup_generation=worker._setup_generation,
-        )
-    raise_if_sample_cancelled(cancel_event)
     from .sampling import RenderCancelledError
 
     # dm-cfg2 residency: cfg rank 0 keeps only the conditional checkpoint and cfg
@@ -224,23 +218,46 @@ def run_sample(
     # The slot decision and the per-rank load therefore run inside a guard: where
     # _post_load_readiness names an exchange (never under FSDP), a failure on
     # this rank still joins it, so a healthy peer refuses instead of waiting at
-    # the first collective until the group timeout. Cancellation propagates
-    # untouched: the driver cancels every rank and recycles, so a wait on a
-    # one-sided cancel ends at the recycle, and routing a routine cancel through
-    # the ready flag would make the peer refuse.
+    # the first collective until the group timeout; under FSDP it votes in the
+    # guard's exchange. A cancel never crosses the not-ready flag (the peer would
+    # refuse): it crosses its own CANCELLED, which the peer reads as its cancel.
     readiness = _post_load_readiness(worker)
     primary_sampling = model_sampling
     from .. import accuracy_waiver, attention_pins
     from ..adapters import quant_activation_scale
     pins = None
     try:
+        # Inside the guard: a rank refusing alone here (no setup, a file replaced
+        # on this box after the parity preflight) still crosses the exchange its
+        # peers reach, so they refuse at once instead of waiting out the stall budget.
+        if worker._setup_key is None:
+            raise RuntimeError("sample before setup(): the Init node must run first")
+        expected_artifacts = worker_env.verify_sample_artifact_authorization(
+            worker, request, request_artifact_identity)
+        worker_env.activate_accuracy_waivers(request)  # before any load or injection
+        raise_if_sample_cancelled(cancel_event)
+        if request.get("sage_kernel"):
+            # Resolve the per-render kernel (sage or sol; the request field is
+            # named sage_kernel for wire compatibility) before a fresh model
+            # injects its family attention. A Sage render must not construct the
+            # Wan TORCH_FLASH treatment because setup's default was flash. Inside
+            # the guard: a kernel this rank cannot build refuses on every rank
+            # before any collective (a missing Sage package is checked after the load).
+            worker._attn.configure(
+                request["sage_kernel"],
+                bool(request.get("sync_ulysses", True)),
+                topology=worker.topology,
+                world=worker.world,
+                setup_generation=worker._setup_generation,
+            )
+            raise_if_sample_cancelled(cancel_event)
         dm2_slot = dual_model_cfg2_slot(worker, request)
         if dm2_slot == "uncond":
             uspec = request["uncond_model"]
             patcher, transition = store_fsdp.ensure(
                 worker, uspec["unet_name"], uspec.get("options"),
                 uspec.get("loras"), slot="uncond", on_base_loaded=worker._inject_for_topology,
-                rescue_consent=worker_env.sample_rescue_consent(request))
+                rescue_consent=worker_env.sample_rescue_consent(request), sample_request=request)
             worker_env.assert_resident_artifact_identity(
                 worker, "uncond", expected_artifacts[1])
             # The driver keys every grant of a dual-model render on the
@@ -257,7 +274,7 @@ def run_sample(
             patcher, transition = store_fsdp.ensure(
                 worker, model_spec["unet_name"], model_spec.get("options"),
                 model_spec.get("loras"), slot="cond", on_base_loaded=worker._inject_for_topology,
-                rescue_consent=worker_env.sample_rescue_consent(request))
+                rescue_consent=worker_env.sample_rescue_consent(request), sample_request=request)
             worker_env.assert_resident_artifact_identity(
                 worker, "cond", expected_artifacts[0])
             raise_if_sample_cancelled(cancel_event)
@@ -272,9 +289,19 @@ def run_sample(
                 uspec = request["uncond_model"]
                 uncond_patcher, _uncond_transition = store_fsdp.ensure(
                     worker, uspec["unet_name"], uspec.get("options"),
-                    uspec.get("loras"), slot="uncond", on_base_loaded=worker._inject_for_topology)
+                    uspec.get("loras"), slot="uncond", on_base_loaded=worker._inject_for_topology,
+                    sample_request=request)
                 worker_env.assert_resident_artifact_identity(
                     worker, "uncond", expected_artifacts[1])
+        if request.get("sage_kernel") and int(worker.topology.get("ulysses", 1)) * int(
+                worker.topology.get("ring", 1)) > 1:
+            # After the load, still inside the guard: only the loaded family's head dimension
+            # says which kernel runs (SAGE_AUTO is TORCH_FLASH at 256). A fresh load's
+            # injection checked it already; a reuse is checked here, where a Sage kernel
+            # whose package this rank lacks refuses on every rank before any collective.
+            from ..adapters.attention_capability import raise_if_unbuilt
+
+            raise_if_unbuilt(getattr(worker._attn, "effective_kernel", None) or request["sage_kernel"], None)
         # Class K, and the driver retires the sample lease consumed: the bar
         # refuses a sharded nvfp4 render of a family measured past the fidelity
         # floor, the install's record is rank identical, and grants are live.
@@ -296,27 +323,42 @@ def run_sample(
             pins, worker.topology, family=getattr(resident, "family", None),
             alone=int(getattr(worker, "world", 0) or 0) < 2,
             pinned_by=request["uncond_model"]["unet_name"] if dm2_slot == "uncond" else None)
+        # Class P, inside the guard: whether this ComfyUI has the stock node is a host fact.
+        context_windows_render.assert_supported(request, getattr(resident, "family", None))
+        model_sampling_render.assert_supported(request, getattr(resident, "family", None))
         if worker.topology.get("ring", 1) > 1:
             # cuDNN Ring prepares here, inside the load guard, before the exchange.
             worker._attn.prepare_native_attention()
     except RenderCancelledError:
-        raise
+        if readiness is not None:  # crossed in the readiness slot, which the peers read as their cancel
+            cancel_agreement.cross_cancel(worker)
+        raise  # FSDP: sample_fleet.run_sample_in_fleet votes for it
     except Exception as exc:
         if readiness is None:
-            raise
+            raise  # FSDP or one rank: sample_fleet.run_sample_in_fleet votes where a fleet needs it
         # NoReturn: exchange this rank's not-ready flag, then re-raise the cause.
         readiness.not_ready(exc)
     if readiness is not None:
         # This rank loaded and matched; release the fleet or refuse if a peer did
-        # not. Outside the try so its own refusal is never re-caught above.
+        # not. Outside the try so its own refusal is never re-caught above. The
+        # same exchange crosses each rank's count of shared-scale Linears.
+        rank_readiness.note_shared_scale(
+            quant_activation_scale.wrapped_linears(patcher, uncond_patcher))
         readiness.ready_or_raise()
-    raise_if_sample_cancelled(cancel_event)
+    # Every rank that loaded reaches this point, FSDP included, so with
+    # compile_dit on the ranks agree here to run one path (worker_compile).
+    worker_compile.agree_on_compile(patcher, uncond_patcher, getattr(worker, "world", None))
+    if alone:  # on a fleet the next step boundary stops every rank together
+        raise_if_sample_cancelled(cancel_event)
     # Class P on the resident the load guard read (#135). Every rank holds the
     # same request, topology and family and issues no collective here, so a
     # sharded MOSS-Image bias refuses every rank together before the sampler's
     # first collective; a readiness exchange, where one runs, every rank has
     # already crossed alike.
     refuse_moss_image_attention_bias(worker, request, getattr(resident, "family", None))
+    # The same rule for UltraTex views on the Flux family (#148), on this rank's topology.
+    from ..adapters.flux_views import refuse_unproven_views
+    refuse_unproven_views(getattr(resident, "family", None), getattr(worker, "topology", {}) or {}, request)
 
     # Opt-in proof only: full-content file identities are stable-read after
     # ModelStore has adopted and checked every requested resident, but before
@@ -346,14 +388,16 @@ def run_sample(
     # under comfy's own repeat rule where it allows; otherwise they take the
     # per-cond dispatch (adapters/cfg_dispatch.py), and they reach the cfg
     # wrapper's typed error only where that dispatch also declines.
-    from ..adapters import adapter_for, cfg_dispatch
+    from ..adapters import adapter_for, cfg_dispatch, cfg_pad_rows
     from ..adapters.cfg_parallel import cfg_dispatches_per_cond
     from ..family_select import override_for_worker
 
-    # Fold is this render's default. Where equalize_cond_lengths runs, it records
-    # the real lengths in its place only for a family whose cfg pad restores the
-    # stock call (cfg_pad_restores_stock_call).
+    # Fold, and no stamp, are this render's defaults. Where equalize_cond_lengths
+    # runs, it records the real lengths in its place only for a family whose cfg
+    # pad restores the stock call (cfg_pad_restores_stock_call), and notes a pair
+    # it stamped.
     cfg_dispatch.record_cfg_pair_lengths([])
+    cfg_pad_rows.record_render(None)
     family_override = override_for_worker(worker)
     sp_degree = int(worker.topology.get("ulysses", 1)) * int(worker.topology.get("ring", 1))
     adapter = (adapter_for(patcher.model, family_override)
@@ -383,6 +427,7 @@ def run_sample(
 
     render_patcher = model_sampling_render_clone(patcher, primary_sampling)
     render_patcher = guidance_render.apply_skip_layer_guidance(render_patcher, request, worker)
+    render_patcher = context_windows_render.apply(render_patcher, request)
     render_uncond_patcher = (
         model_sampling_render_clone(uncond_patcher, uncond_sampling)
         if uncond_patcher is not None else None
@@ -399,7 +444,9 @@ def run_sample(
         dp_cond_exempt_keys = adapter_for(
             patcher.model, family_override).dp_cond_exempt_keys
 
-    raise_if_sample_cancelled(cancel_event)
+    if alone:
+        raise_if_sample_cancelled(cancel_event)
+    cancel_agreement.bind(cancel_event, worker)  # a step-locked fleet crosses the flag at every step
     if request["kind"] in ("ksampler", "ksampler_advanced"):
         samples, out = run_ksampler(
             render_patcher, request, progress_port, cancel_event=cancel_event,

@@ -32,6 +32,7 @@ COMMITTED_BENCHMARK_FILES = {
     "benchmark/sweep/media.py",
     "benchmark/sweep/memhog.py",
     "benchmark/sweep/memsample.py",
+    "benchmark/sweep/records.py",
     "benchmark/sweep/report.py",
     "benchmark/sweep/run.py",
     "benchmark/sweep/sweep.example.toml",
@@ -148,6 +149,16 @@ GATES_OUTSIDE_THE_DEV_EXTRA = {
         "the quantized-shard suite behind this gate runs on a rig venv, and "
         "the wrapper's structural ops are exercised there against the real "
         "QuantizedTensor rather than a stand-in"),
+    "comfy_kitchen.int8_decode": (
+        "comfy-kitchen ships with ComfyUI, which the host application owns; the "
+        "test behind this gate reads the real extension's INT8 decode functions "
+        "through the INT8 GEMM proxy on a rig venv, and the stub-backed proxy "
+        "test beside it runs everywhere"),
+    "comfy_aimdo.host_buffer": (
+        "comfy-aimdo ships with ComfyUI's dynamic VRAM, which the host "
+        "application owns; the test behind this gate runs stock ComfyUI's "
+        "dynamic load on the CPU where ComfyUI resolves, and the pair's "
+        "two-process test covers the same rule with a stand-in patcher"),
     "comfy.model_base": (
         "ComfyUI itself, which the host application owns; the render-memory "
         "canary behind this gate pins the mirrored formula against comfy's "
@@ -204,6 +215,7 @@ def test_sdist_manifest_carries_every_repository_surface():
         "recursive-include .github *.md *.yml",
         "recursive-include docs *",
         "recursive-include example_workflows *.jpg *.json",
+        "recursive-include example_workflows/input *.png *.mp4 *.mp3",
         "include tests/fixtures/workflows/README.md",
         "recursive-include scripts *.md *.sh",
         "recursive-include tests *.json *.py",
@@ -423,6 +435,27 @@ def test_comfy_canary_runs_the_seam_behavioral_contracts():
     ).read_text(), "the seam suite must ship in the reviewable source distribution"
 
 
+def test_comfy_canary_runs_every_check_after_an_earlier_failure():
+    """One red check must hide none after it. When ComfyUI 0.47.0 turned the
+    release entry red at its seam step, about fifty later checks never ran,
+    and a red comfy-kitchen step on master hid the three checks after it.
+    Every step after Install runs once Install has passed, unless the run was
+    cancelled, and no step turns a failure green, so the job still ends red
+    when any step failed."""
+    workflow = yaml.safe_load((REPO / ".github" / "workflows" / "comfy-canary.yml").read_text())
+    job = workflow["jobs"]["import-against-comfy"]
+    steps = job["steps"]
+    install = [step.get("name") for step in steps].index("Install")
+    assert steps[install].get("id") == "install"
+    checks = steps[install + 1:]
+    assert len(checks) >= 50
+    unguarded = [step["name"] for step in checks
+                 if step.get("if") != "${{ !cancelled() && steps.install.outcome == 'success' }}"]
+    assert not unguarded, f"these checks would not run after an earlier failure: {unguarded}"
+    assert "continue-on-error" not in job
+    assert not [step.get("name") for step in steps if "continue-on-error" in step]
+
+
 def test_public_source_has_no_hardware_route():
     workflows = REPO / ".github" / "workflows"
     assert not (workflows / "hardware-smoke.yml").exists()
@@ -460,7 +493,7 @@ def test_torchmonarch_canary_is_read_only_artifacted_and_never_auto_bumps():
     assert 'pip install --upgrade torchmonarch' in workflow
     assert "--pre" not in workflow
     assert workflow.count("dgxm-torchmonarch-canary") >= 2
-    assert "tests/fixtures/torchmonarch_pin_0_7_0.json" in workflow
+    assert "tests/fixtures/torchmonarch_pin_0_8_0.json" in workflow
     assert "snapshot --output \"$ARTIFACTS/pin.json\"" in workflow
     assert "snapshot --output \"$ARTIFACTS/latest.json\"" in workflow
     assert "latest-vs-pin-report.md" in workflow
@@ -477,7 +510,6 @@ def test_torchmonarch_canary_is_read_only_artifacted_and_never_auto_bumps():
     assert (REPO / "src" / "dgx_monarch" / "monarch_surface.py").is_file()
     assert (REPO / "src" / "dgx_monarch" / "monarch_surface_report.py").is_file()
     assert (REPO / "tests" / "canary" / "monarch_surface_canary.py").is_file()
-    assert (REPO / "tests" / "fixtures" / "torchmonarch_pin_0_7_0.json").is_file()
 
 
 def test_torchmonarch_probe_surfaces_are_carried_by_sdist_patterns():

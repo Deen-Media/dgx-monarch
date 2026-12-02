@@ -5,7 +5,14 @@ this discovery path so each row probes the same candidates.
 """
 from __future__ import annotations
 
+import os
+import re
 from collections.abc import Iterable
+
+HOST_SHAPE = ("--host must be HOST:PORT with the port, such as 127.0.0.1:8188, or an IPv6 "
+              "address in brackets such as [::1]:8188, with no user, path or query")
+# A name or IPv4 address, or a bracketed IPv6 address, then the port.
+_HOST = re.compile(r"(?:\[([^\]]+)\]|[A-Za-z0-9][A-Za-z0-9._-]*):([0-9]{1,5})")
 
 _INIT_NODE = "DGXMonarchInit"
 _INIT_CATEGORY = "DGX Monarch"
@@ -48,6 +55,30 @@ def looks_like_comfy(cmdline: list) -> bool:
         any("comfy" in arg.lower() for arg in args)
         or ("main.py" in main_args and _has_valid_port_flag(args))
     )
+
+
+def _holds_comfy_checkout(folder: str) -> bool:
+    return os.path.isdir(os.path.join(folder, "comfy")) and os.path.isfile(os.path.join(folder, "nodes.py"))
+
+
+def comfy_tree(pid: int) -> bool | None:
+    """Whether process ``pid`` runs ComfyUI from a ComfyUI checkout, or None when unreadable.
+
+    The script's folder, or the working folder a bare ``main.py`` runs from,
+    must hold ``comfy/`` and ``nodes.py`` beside it. ``looks_like_comfy`` admits
+    any ``python main.py --port N``, so this tells ComfyUI from another program.
+    """
+    try:
+        import psutil
+
+        process = psutil.Process(pid)
+        args = [str(arg) for arg in process.cmdline()]
+        cwd = str(process.cwd())
+    except Exception:
+        return None
+    scripts = [arg for arg in args if os.path.basename(arg) == "main.py"]
+    folders = {os.path.dirname(os.path.join(cwd, script)) for script in scripts} | {cwd}
+    return any(_holds_comfy_checkout(folder) for folder in folders)
 
 
 class _NeverRaised(Exception):
@@ -134,24 +165,34 @@ def _init_schema(payload: object) -> bool:
     )
 
 
+_ABSENT_ROUTE = frozenset({404, 410})
+
+
 def _confirmed_driver(candidate: str) -> bool | None:
     """Confirm the pack's Init-node schema through Comfy's object-info endpoint.
 
-    Return ``None`` on a timeout or transport error: neither proves absence.
-    Connection refusal, HTTP errors, and schema mismatches return ``False``.
-    Callers publishing activity or lease state must preserve this distinction.
+    Return ``None`` when the answer proves nothing about the pack: a timeout or
+    transport error, an HTTP error other than a missing route (a 401 or 403
+    from a login layer, a 429, a 5xx from a busy server), or an answer from
+    another address after a redirect, an error page included. Connection
+    refusal, a missing route (404, 410) answered by the probed address itself,
+    and a schema mismatch return ``False``. Callers publishing activity or
+    lease state must preserve this distinction.
     """
     import json
     import urllib.error
     import urllib.request
 
+    url = f"http://{candidate}/object_info/{_INIT_NODE}"
     try:
-        with urllib.request.urlopen(
-                f"http://{candidate}/object_info/{_INIT_NODE}",
-                timeout=_CONFIRM_TIMEOUT_S) as response:
+        with urllib.request.urlopen(url, timeout=_CONFIRM_TIMEOUT_S) as response:
+            if getattr(response, "geturl", lambda: url)() != url:
+                return None
             payload = json.load(response)
-    except urllib.error.HTTPError:
-        return False
+    except urllib.error.HTTPError as exc:
+        # urllib follows redirects and raises the last page's error with that
+        # page's address; a login layer's missing page proves nothing here.
+        return False if exc.code in _ABSENT_ROUTE and exc.geturl() == url else None
     except urllib.error.URLError as exc:
         return False if isinstance(exc.reason, ConnectionRefusedError) else None
     except (TimeoutError, OSError):
@@ -189,6 +230,28 @@ def probe_driver(candidate: str) -> int | None:
     if not _confirmed_driver(candidate):
         return None
     return _live_worker_count(candidate)
+
+
+def checked_host(host: str) -> str:
+    """An operator's ``--host`` as given, or ValueError(HOST_SHAPE).
+
+    The value goes into ``http://{host}/...`` URLs, so anything beyond a host
+    and a port (a user, a path, a query, white space) is refused rather than
+    letting it change the request. The port is required, so no caller has to
+    pick a default for a bare host, and only an IPv6 address goes in brackets,
+    as the URL parser accepts nothing else there.
+    """
+    import ipaddress
+
+    match = _HOST.fullmatch(host) if isinstance(host, str) else None
+    if match is None or not 1 <= int(match.group(2)) <= 65535:
+        raise ValueError(HOST_SHAPE)
+    if match.group(1) is not None:
+        try:
+            ipaddress.IPv6Address(match.group(1))
+        except ValueError:
+            raise ValueError(HOST_SHAPE) from None
+    return host
 
 
 def resolve_driver_host(host: str | None, ports: Iterable[int]) -> str:

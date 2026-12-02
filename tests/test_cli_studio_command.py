@@ -79,6 +79,7 @@ class Rig:
         self.unit_path = self.home / ".config" / "systemd" / "user" / unit.UNIT_NAME
         self.load, self.active, self.pid, self.start_us = "not-found", "inactive", 0, 0
         self.answers = True        # False: systemctl show times out
+        self.loaded: dict[str, str] = {}  # what the user manager reports beyond the unit file dgxm wrote
         self.start = "ok"          # what a restart does: ok, fail or hang
         self.stops = True          # False: disable --now exits 0 but the unit stays active
         self.driver: dict[str, str] | None = None
@@ -228,7 +229,8 @@ class Rig:
                 "MainPID": str(self.pid if running else 0),
                 "ControlGroup": "/user.slice/app.slice/dgxm-studio.service",
                 "FragmentPath": str(self.unit_path) if self.load == "loaded" else "",
-                "ExecMainStartTimestampMonotonic": str(self.start_us), "DropInPaths": "", "NeedDaemonReload": "no"}
+                "ExecMainStartTimestampMonotonic": str(self.start_us), "DropInPaths": "", "NeedDaemonReload": "no",
+                **self.loaded}
 
     def _restart(self) -> None:
         if self.start == "fail":
@@ -735,6 +737,9 @@ def test_rotate_times_out_as_unknown(rig: Rig):
 
 @pytest.mark.parametrize("argv", [[], ["--no-open"], ["open"], ["token"], ["token", "--rotate"], ["up"],
                                   ["tunnel"], ["down"]])
+# The tunnel reads the Studio unit's state with systemctl itself, past the rig's
+# runner; it gets the answer of a machine with no user manager, as on CI.
+@pytest.mark.usefixtures("no_user_manager")
 def test_no_studio_command_output_holds_the_token_without_a_terminal(rig: Rig, argv: list[str]):
     config = rig.config()
     rig.install(rig.settings(config))

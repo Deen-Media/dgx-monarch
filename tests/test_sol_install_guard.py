@@ -67,6 +67,23 @@ def test_dead_process_needs_no_argv_or_environment(tmp_path, monkeypatch):
     require_idle(str(tmp_path))
 
 
+def test_a_comfy_whose_leader_exited_while_a_thread_runs_still_refuses(tmp_path, monkeypatch):
+    """The leader reads Z with empty reads, but its live thread still answers for the process."""
+    _proc(tmp_path, b"")
+    entry = tmp_path / "42424242"
+    (entry / "stat").write_text("42424242 (python) Z 1 2 3")
+    thread = entry / "task" / "42424250"
+    thread.mkdir(parents=True)
+    (entry / "task" / "42424242").mkdir()
+    (thread / "comm").write_text("python\n")
+    (thread / "exe").symlink_to("/usr/bin/python3")
+    (thread / "cmdline").write_bytes(b"python\0/ComfyUI/main.py\0")
+    (thread / "environ").write_bytes(b"")
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("client already active"))
+    with pytest.raises(RuntimeError, match="active_comfy_or_actor"):
+        require_idle(str(tmp_path))
+
+
 def test_noncandidate_process_needs_no_argv_or_environment(tmp_path, monkeypatch):
     _proc(tmp_path, b"sleep\0")
     entry = tmp_path / "42424242"

@@ -1,11 +1,11 @@
 """Bounded cross-render pipeline with terminal result ownership."""
 from __future__ import annotations
 
-import os
 import time
 from collections import deque
 from typing import Any
 
+from .. import env_seconds
 from ..log import get_logger
 from ..retry_policy import retry_twice
 from ..transfer_utils import (
@@ -19,7 +19,8 @@ from .render_session import RenderSession
 
 log = get_logger(__name__)
 
-_PIPELINE_ABORT_TIMEOUT_S = float(os.environ.get("DGXM_PIPELINE_ABORT_TIMEOUT", "30"))
+PIPELINE_ABORT_ENV = "DGXM_PIPELINE_ABORT_TIMEOUT"
+_PIPELINE_ABORT_TIMEOUT_S = 30.0  # read at use (env_seconds), so a bad value never stops node loading
 
 
 def _retry_cleanup_preserving_primary(
@@ -66,7 +67,7 @@ def _cancel_and_drain_inflight(inflight: deque) -> None:
             if not isinstance(exc, Exception):
                 cancellation = prefer_error(
                     cancellation, exc, "additional pipeline cancellation failed")
-    deadline = time.monotonic() + _PIPELINE_ABORT_TIMEOUT_S
+    deadline = time.monotonic() + env_seconds.seconds(PIPELINE_ABORT_ENV, _PIPELINE_ABORT_TIMEOUT_S)
     index = 0
     while index < len(inflight):
         pending = inflight[index]
@@ -285,9 +286,11 @@ class RenderPipeline:
         # without a module-import cycle.
         from .. import adoption_evidence
         from . import (
+            adaptive_steps,
             common,
             consent_waiver,
             gate_inconclusive,
+            h3_ring_pad,
             render_preflight,
             render_submit,
         )
@@ -303,12 +306,18 @@ class RenderPipeline:
 
         model, _bound_handle = common._bind_packed_render_model(
             model, latent, cfg_value)
+        # A padded H3 ring, or a SCAIL ring above two, refuses before the gate and setup; the sequential
+        # path runs the same check at the gate's entry (auto_gate.maybe_auto_gate),
+        # which a pipelined render reaches only when it needs a ceremony.
+        h3_ring_pad.preflight_for_render(model, request, latent, cfg_value)
+        adaptive_steps.preflight_for_render(model, request, latent, cfg_value)
         # Before the risk read, not after it: a quarantine another
         # combination's abort wrote reads as no risk here, so a combination
         # the ceremony never saw would lose its ceremony too.
-        common._restore_requested_levers(model)
+        common._restore_requested_levers(model, request.get("uncond_model"))
         if model is not None and common.auto_gate_required(
-                model, request.get("kind", ""), latent, cfg_value):
+                model, request.get("kind", ""), latent, cfg_value,
+                *(() if request.get("uncond_model") is None else (request["uncond_model"],))):
             while self._inflight:
                 self._collect_oldest()
             # The identity ceremony runs its own direct render. Yield this
@@ -318,7 +327,7 @@ class RenderPipeline:
             gate_result = common._maybe_auto_gate(
                 model, request, latent, cfg_value, steps_hint)
             if gate_result not in gate_inconclusive.NO_QUARANTINE_VERDICTS:
-                common._quarantine_unproven_paths(model)
+                common._quarantine_unproven_paths(model, uncond=request.get("uncond_model"))
         while len(self._inflight) >= self.depth:
             self._collect_oldest()
         seq = self._seq

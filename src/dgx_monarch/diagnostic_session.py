@@ -22,7 +22,7 @@ _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _NONCE = re.compile(r"[0-9a-f]{32}\Z")
 _VERSION = re.compile(r"[A-Za-z0-9.+_-]{1,64}\Z")
 MAX_WORKERS = 256
-_ADMIN_REASON = "torchmonarch_0_7_admin_handle_has_no_stop_or_partial_start_recovery_api"
+_ADMIN_REASON = "torchmonarch_0_8_admin_handle_has_no_stop_or_partial_start_recovery_api"
 _FETCH_WINDOW_S, _POLL_INTERVAL_S = 2.0, 0.5
 # Fixed refusal sentences carry no caller data, so the CLI may print them verbatim.
 _DURATION = "capture duration must be between 0.1 and 300 seconds"
@@ -35,12 +35,12 @@ REFUSALS = frozenset({_DURATION, _EVENTS, _BYTES, _DESTINATION, _METADATA})
 
 def capabilities() -> dict[str, Any]:
     """Exact-version support boundary; this function starts nothing."""
-    return {"schema": 1, "torchmonarch": "0.7.0",
+    return {"schema": 1, "torchmonarch": "0.8.0",
             "phase_capture": {"available": True, "scope": "existing_telemetry"},
             "topology_summary": {"available": True, "scope": "reported_worker_ranks"},
             **{name: {"available": False, "reason": _ADMIN_REASON}
                for name in ("attached_admin", "distributed_sql", "owned_process_stacks")},
-            "source": "https://github.com/meta-pytorch/monarch/blob/v0.7.0/python/monarch/_rust_bindings/monarch_hyperactor/host_mesh.pyi#L179"}
+            "source": "https://github.com/meta-pytorch/monarch/blob/v0.8.0/python/monarch/_rust_bindings/monarch_hyperactor/host_mesh.pyi#L229"}
 
 
 def _number(value: object) -> float | None:
@@ -203,7 +203,7 @@ class Capture:
                 value = worker.get(key)
                 if type(value) is int and 0 <= value <= 4096:
                     row[key] = value
-            for key in ("nccl", "setup_cleanup_failed"):
+            for key in ("nccl", "setup_cleanup_failed", "setup_in_progress"):
                 if type(worker.get(key)) is bool:
                     row[key] = worker[key]
             topology.append(row)
@@ -289,6 +289,17 @@ def validate_destination(destination: str | Path) -> Path:
     return output
 
 
+def fetch_window(remaining_s: float, slowest_s: float) -> float | None:
+    """The deadline for the next fetch, or ``None`` to sleep out the time left.
+
+    A last window shorter than the slowest fetch so far is slept, not polled: a
+    fetch that slow would lose its race with the deadline and read as a gap.
+    The command line's collect and Studio's diagnostics share this rule.
+    """
+    window = min(_FETCH_WINDOW_S, remaining_s)
+    return None if window < min(slowest_s, _FETCH_WINDOW_S) else window
+
+
 def collect(fetch: Callable[[float], object], *, duration_s: float = 30,
             max_events: int = 4096, max_bytes: int = 1_048_576) -> Capture:
     """Poll an existing endpoint; ``fetch`` must honor its supplied deadline.
@@ -307,9 +318,9 @@ def collect(fetch: Callable[[float], object], *, duration_s: float = 30,
     slowest = 0.0
     try:
         while not capture.done:
-            window = min(_FETCH_WINDOW_S, capture.remaining_s)
-            if window < min(slowest, _FETCH_WINDOW_S):
-                time.sleep(window)
+            window = fetch_window(capture.remaining_s, slowest)
+            if window is None:
+                time.sleep(capture.remaining_s)
                 continue
             started = time.monotonic()
             try:

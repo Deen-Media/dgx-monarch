@@ -29,7 +29,6 @@ OWNER_ENV_MARKER = "DGXM_PYTHONPATH="
 # state, so a process cannot observe its later ``os.environ`` updates there.
 DRIVER_ENV_MARKER = "DGXM_DRIVER="
 
-_ESTABLISHED = "01"
 # telemetry.py pool_gib rule: a mapping counts only from 4 GiB up.
 FAT_ANON_KB = 4 * 1024 * 1024
 _CLK_TCK = float(os.sysconf("SC_CLK_TCK") or 100)
@@ -56,7 +55,7 @@ class ProcInfo:
 
     @property
     def argv_tail(self) -> str:
-        return " ".join(self.argv[-3:])
+        return " ".join("<program>" if "\n" in part else part for part in self.argv[-3:])
 
 
 def _read_text(path: str) -> str | None:
@@ -75,12 +74,23 @@ def _read_bytes(path: str) -> bytes | None:
         return None
 
 
+class ProcListingError(OSError):
+    """The proc root could not be listed, so no process was counted.
+
+    An empty list would read as a host with no processes, and a liveness
+    answer built on it would say gone.
+    """
+
+
 def iter_pids(proc_root: str = PROC_ROOT) -> list[int]:
-    """Every numeric entry under the proc root, ascending."""
+    """Every numeric entry under the proc root, ascending.
+
+    Raises ``ProcListingError`` when the root cannot be listed.
+    """
     try:
         names = os.listdir(proc_root)
-    except OSError:
-        return []
+    except OSError as exc:
+        raise ProcListingError(exc.errno, exc.strerror, proc_root) from exc
     return sorted(int(name) for name in names if name.isdigit())
 
 
@@ -126,8 +136,25 @@ def read_session(pid: int, proc_root: str = PROC_ROOT) -> int | None:
         return None
 
 
+def _identity_bytes(pid: int, name: str, proc_root: str) -> bytes | None:
+    """``cmdline`` or ``environ``, read through a live thread when the leader is a zombie.
+
+    A leader that exited while its other threads run reads both as empty, yet
+    the process holds every page and still runs; a live thread's own task
+    entry still answers for it.
+    """
+    raw = _read_bytes(f"{proc_root}/{pid}/{name}")
+    if (raw and raw.strip(b"\0")) or zombie_group(pid, proc_root) != "threads":
+        return raw
+    try:
+        tids = sorted(int(t) for t in os.listdir(f"{proc_root}/{pid}/task") if t.isdigit() and t != str(pid))
+    except OSError:
+        return raw
+    return next((value for tid in tids if (value := _read_bytes(f"{proc_root}/{pid}/task/{tid}/{name}"))), raw)
+
+
 def read_argv(pid: int, proc_root: str = PROC_ROOT) -> tuple[str, ...]:
-    raw = _read_bytes(f"{proc_root}/{pid}/cmdline")
+    raw = _identity_bytes(pid, "cmdline", proc_root)
     if not raw:
         return ()
     return tuple(part.decode("utf-8", "replace") for part in raw.split(b"\0") if part)
@@ -153,7 +180,7 @@ def read_env_markers(
     pid: int, proc_root: str = PROC_ROOT
 ) -> tuple[bool, bool, tuple[int, int] | None]:
     """``(bootstrap_env, dgxm_owned, owner)`` from ``/proc/<pid>/environ``."""
-    raw = _read_bytes(f"{proc_root}/{pid}/environ")
+    raw = _identity_bytes(pid, "environ", proc_root)
     if not raw:
         return False, False, None
     entries = [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
@@ -242,13 +269,8 @@ def alive(pid: int, starttime: int, proc_root: str = PROC_ROOT) -> bool:
 
 
 def read_state(pid: int, proc_root: str = PROC_ROOT) -> str | None:
-    """The state letter from ``/proc/<pid>/stat``, or None when it will not read.
-
-    Index 0 of the same tail ``read_stat`` already parses. ``Z`` is a process
-    that exited and waits for its parent to reap it: it holds no memory and
-    answers nothing. ``T`` is a stopped process that still holds every page it
-    had, so it is alive for every question this module answers.
-    """
+    """The state letter from ``/proc/<pid>/stat``, or None. ``Z``: the leader exited and awaits its
+    reap (``zombie_group`` says whether its threads hold memory); ``T``: stopped, holding every page."""
     text = _read_text(f"{proc_root}/{pid}/stat")
     if not text:
         return None
@@ -257,14 +279,27 @@ def read_state(pid: int, proc_root: str = PROC_ROOT) -> str | None:
     return fields[0] if fields else None
 
 
-def alive_and_not_zombie(pid: int, starttime: int, proc_root: str = PROC_ROOT) -> bool:
-    """Identity-checked liveness that a zombie fails.
+def zombie_group(pid: int, proc_root: str = PROC_ROOT) -> str | None:
+    """None, or ``gone`` (lone leader), ``threads`` (others run, pages held) or ``unknown``."""
+    if read_state(pid, proc_root) != "Z":
+        return None
+    counts = [line.split()[1:2] for line in (_read_text(f"{proc_root}/{pid}/status") or "").splitlines()
+              if line.startswith("Threads:")]
+    if counts and counts[0] and counts[0][0].isdigit():
+        return "gone" if int(counts[0][0]) <= 1 else "threads"
+    try:
+        tasks = os.listdir(f"{proc_root}/{pid}/task")
+    except OSError:
+        return "unknown"
+    return "threads" if any(t != str(pid) for t in tasks) else ("gone" if tasks else "unknown")
 
-    ``alive`` keeps its own answer: the kill ladder still has a pid to confirm
-    and a signal to send. A liveness question about a worker actor is a
-    question about held memory, and a zombie holds none.
+
+def alive_and_not_zombie(pid: int, starttime: int, proc_root: str = PROC_ROOT) -> bool:
+    """Identity-checked liveness about held memory, so a zombie with an empty thread group fails it.
+
+    ``alive`` keeps its own answer: the kill ladder still has a pid to confirm and a signal to send.
     """
-    return alive(pid, starttime, proc_root) and read_state(pid, proc_root) != "Z"
+    return alive(pid, starttime, proc_root) and zombie_group(pid, proc_root) != "gone"
 
 
 def reads_empty(pid: int, proc_root: str = PROC_ROOT) -> bool:
@@ -274,7 +309,7 @@ def reads_empty(pid: int, proc_root: str = PROC_ROOT) -> bool:
     succeed, so a candidate drops out of a scan only when neither answers; an
     OR rule would count every own-uid process with an unreadable environ.
     """
-    raw = _read_bytes(f"{proc_root}/{pid}/environ")
+    raw = _identity_bytes(pid, "environ", proc_root)
     entries = [part for part in (raw or b"").split(b"\0") if part]
     return not read_argv(pid, proc_root) and not entries
 
@@ -436,46 +471,8 @@ def pool_gib(pid: int, proc_root: str = PROC_ROOT) -> float:
     return round(total_kb / 2**20, 2)
 
 
-def _socket_inodes(pid: int, proc_root: str) -> set[str]:
-    directory = f"{proc_root}/{pid}/fd"
-    try:
-        names = os.listdir(directory)
-    except OSError:
-        return set()
-    inodes: set[str] = set()
-    for name in names:
-        try:
-            target = os.readlink(f"{directory}/{name}")
-        except OSError:
-            continue
-        if target.startswith("socket:[") and target.endswith("]"):
-            inodes.add(target[len("socket:["):-1])
-    return inodes
-
-
-def _established_inodes(proc_root: str) -> set[str]:
-    """Inodes of every ESTABLISHED TCP socket in the host's proc tables.
-
-    Passive, like the LISTEN check in worker_health: connecting to a monarch
-    port is not a harmless probe. Column 4 is the state and column 10 the
-    inode.
-    """
-    inodes: set[str] = set()
-    for table in ("net/tcp", "net/tcp6"):
-        text = _read_text(f"{proc_root}/{table}")
-        if not text:
-            continue
-        for line in text.splitlines()[1:]:
-            fields = line.split()
-            if len(fields) >= 10 and fields[3] == _ESTABLISHED:
-                inodes.add(fields[9])
-    return inodes
-
-
 def established_counts(pids: list[int], proc_root: str = PROC_ROOT) -> dict[int, int]:
-    """ESTABLISHED socket count per pid, from one pass over the proc tables."""
-    established = _established_inodes(proc_root)
-    return {
-        pid: len(_socket_inodes(pid, proc_root) & established)
-        for pid in pids
-    }
+    """ESTABLISHED socket count per pid, from one pass over the proc tables (``proc_sockets``)."""
+    from .proc_sockets import established_counts as count
+
+    return count(pids, proc_root)

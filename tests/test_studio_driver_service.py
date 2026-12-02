@@ -37,7 +37,7 @@ def driver(tmp_path, monkeypatch):
     executable.write_bytes(b"fake executable never invoked")
     executable.chmod(0o755)
     service = DriverService(unit.name)
-    service.owner_root = unit_root
+    service.owner_roots = (unit_root,)
     argv = [str(executable), str(source_root / "main.py"), "--listen", "127.0.0.1"]
     fields = dict.fromkeys(_PROPERTIES, "")
     fields.update(Id=unit.name, LoadState="loaded", Transient="no", NeedDaemonReload="no", FragmentPath=str(unit),
@@ -75,10 +75,46 @@ def test_service_manager_read_uses_fixed_property_allowlist(driver, monkeypatch)
         DriverService._show(service)
 
 
-@pytest.mark.parametrize("name", ["monarch-worker.service", "dgxm-workers.service", "--bad.service", "comfy.service;reboot", "../comfy.service"])
+def test_the_service_manager_answer_is_read_by_name_never_by_position(driver, monkeypatch):
+    # systemd 255 prints the properties in its own order, not the order asked for.
+    service, fields, _, _ = driver
+    fields.update(RequiredBy="", RequisiteOf="", TriggeredBy="", KillMode="control-group")
+    answer = list(reversed(fields.items()))
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: SimpleNamespace(
+        returncode=0, stdout="\n".join(f"{key}={value}" for key, value in answer).encode()))
+    assert DriverService._show(service) == fields
+    for missing in ("TriggeredBy", "OnFailureOf", "OnSuccessOf", "ConflictedBy", "UpheldBy"):
+        answer = [(key, value) for key, value in reversed(fields.items()) if key != missing]
+        with pytest.raises(StudioError, match="omitted required"):
+            DriverService._show(service)
+    answer = [*reversed(fields.items()), ("Unasked", "x")]
+    with pytest.raises(StudioError, match="omitted required"):
+        DriverService._show(service)
+
+
+@pytest.mark.parametrize(("name", "unit"), [
+    ("TriggeredBy", "comfyui.socket"), ("TriggeredBy", "comfyui-nightly.timer"), ("TriggeredBy", "comfyui.path"),
+    ("OnFailureOf", "watchdog.service"), ("OnSuccessOf", "nightly-render.service"), ("OnFailureOf", "alert.target"),
+])
+def test_a_driver_unit_another_unit_can_start_again_is_refused(driver, name, unit):
+    # A trigger, or another unit's OnFailure= or OnSuccess=, would start the driver again after Studio stops it.
+    service, fields, _, _ = driver
+    fields[name] = unit
+    with pytest.raises(StudioError, match="start the driver again"):
+        service.inspect()
+
+
+@pytest.mark.parametrize("name", ["dgxm-worker.service", "--bad.service", "comfy.service;reboot", "../comfy.service"])
 def test_worker_and_invalid_unit_names_refused(name):
     with pytest.raises(StudioError):
         DriverService(name)
+
+
+@pytest.mark.parametrize("name", ["monarch-worker.service", "dgxm-workers.service"])
+def test_a_unit_name_of_the_users_own_with_worker_in_it_is_accepted(name):
+    # Only the Worker unit the product installs is refused; the command check still refuses the
+    # Worker service's own command behind any unit name.
+    assert DriverService(name).unit == name
 
 
 @pytest.mark.parametrize("field,value", [
@@ -87,6 +123,9 @@ def test_worker_and_invalid_unit_names_refused(name):
     ("ExecStop", "{ path=/bin/sh ; }"), ("ExecCondition", "{ path=/bin/sh ; }"),
     ("Wants", "monarch-worker.service"), ("PartOf", "other.service"), ("Id", "other.service"),
     ("EnvironmentFiles", "/owner/unbound.env"), ("KillMode", "process"),
+    # Another service's PartOf=, BindsTo=, Requires=, Requisite=, Upholds= or Conflicts= naming the driver.
+    ("ConsistsOf", "other.service"), ("BoundBy", "other.service"), ("RequiredBy", "other.service"),
+    ("RequisiteOf", "other.service"), ("UpheldBy", "other.service"), ("ConflictedBy", "other.service"),
 ])
 def test_foreign_coupled_or_unknown_service_refused(driver, field, value):
     service, fields, _, _ = driver
@@ -111,6 +150,72 @@ def test_unit_outside_owner_directory_and_writable_unit_refused(driver):
     unit.chmod(0o666)
     with pytest.raises(StudioError, match="owner-controlled"):
         service.inspect()
+
+
+def test_a_reverse_coupling_to_a_target_is_not_a_service_to_protect(driver):
+    # An [Install] RequiredBy=default.target names a target, which the adapter leaves alone as before.
+    service, fields, _, _ = driver
+    fields["RequiredBy"] = "default.target"
+    assert service.inspect()["state"] == "inactive"
+
+
+def test_vendor_dropins_are_recorded_and_other_system_dropins_refused(driver, monkeypatch, tmp_path):
+    from dgx_monarch.studio import driver_service
+
+    service, fields, unit, _ = driver
+    vendor = tmp_path / "usr-lib-systemd-user" / "service.d"
+    vendor.mkdir(parents=True)
+    dropin = vendor / "10-timeout-abort.conf"
+    dropin.write_text("[Service]\nTimeoutStopFailureMode=abort\n")
+    dropin.chmod(0o644)
+    monkeypatch.setattr(driver_service, "VENDOR_DIRECTORIES", (tmp_path / "usr-lib-systemd-user",))
+    fields["DropInPaths"] = str(dropin)
+    identity = service.inspect()
+    assert [record["path"] for record in identity["config"]["unit_files"]] == [str(unit), str(dropin)]
+    # A changed vendor drop-in invalidates the review like any other unit file.
+    dropin.write_text("[Service]\nTimeoutStopFailureMode=kill\n")
+    assert service.inspect() != identity
+    for elsewhere in ("/etc/systemd/user/service.d/override.conf", "/run/systemd/user/service.d/override.conf"):
+        fields["DropInPaths"] = elsewhere
+        with pytest.raises(StudioError, match="current owner"):
+            service.inspect()
+    # Only a drop-in may sit there: the driver's own unit file under a vendor directory is not the owner's.
+    vendor_unit = tmp_path / "usr-lib-systemd-user" / unit.name
+    vendor_unit.write_text(unit.read_text())
+    vendor_unit.chmod(0o644)
+    fields.update(DropInPaths="", FragmentPath=str(vendor_unit))
+    with pytest.raises(StudioError, match="current owner"):
+        service.inspect()
+
+
+def test_a_unit_under_xdg_config_home_is_the_owner_s_own(tmp_path, monkeypatch):
+    from dgx_monarch.studio import driver_service
+
+    config = tmp_path / "config"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    roots = DriverService("comfyui.service").owner_roots
+    assert roots[0] == config / "systemd" / "user" and roots[-1].parts[-3:] == (".config", "systemd", "user")
+    monkeypatch.setenv("XDG_CONFIG_HOME", "relative/config")
+    assert DriverService("comfyui.service").owner_roots == roots[-1:]
+    assert driver_service.VENDOR_DIRECTORIES[0].as_posix() == "/usr/lib/systemd/user"
+
+
+def test_a_unit_path_with_parent_parts_is_refused(driver):
+    service, fields, unit, _ = driver
+    fields["FragmentPath"] = str(unit.parent / "sub" / ".." / unit.name)
+    (unit.parent / "sub").mkdir()
+    with pytest.raises(StudioError, match="current owner"):
+        service.inspect()
+
+
+def test_each_identity_file_is_read_once_through_its_descriptor(driver, monkeypatch):
+    # The markers are checked in the very bytes the review digests; nothing reads the files a second time.
+    from pathlib import Path
+
+    service, _, _, _ = driver
+    monkeypatch.setattr(Path, "read_text", lambda *args, **kwargs: pytest.fail("a second read by name"))
+    monkeypatch.setattr(Path, "read_bytes", lambda *args, **kwargs: pytest.fail("a read that follows links"))
+    assert len(service.inspect()["config"]["source_files"]) == len(_MARKERS)
 
 
 def test_unit_symlink_refused(driver, tmp_path):

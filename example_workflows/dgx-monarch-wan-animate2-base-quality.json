@@ -8,12 +8,12 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    80
    ],
    "size": [
-    315,
-    80
+    560,
+    482
    ],
    "flags": {},
    "order": 1,
@@ -93,7 +93,7 @@
     "Node name for S&R": "Note"
    },
    "widgets_values": [
-    "Wan-Animate 2 Base quality motion transfer: one 81-frame chunk, with a portrait 480x832 ImageScale (Upscale Image) by default. The 832x480 landscape canvas of the current upstream blueprint stays available: set the visible scale to 832x480 and use landscape source media. This is the unaccelerated upstream Base configuration, not the separate six-step Comfy LightX2V workflow: no LoRA, Euler/simple, 20 steps, CFG 1.0, and the serialized DGX SD3 shift 5.0. Upstream's sample_guide_scale 0 disables CFG and keeps the conditional prediction, while Comfy CFG 0 selects the unconditional one, so CFG 1 is the matching conditional-only value. The raw driving video and reference image reach native Animate2 conditioning with both CLIP Vision encodes and separate appearance and pose prompts. The node resizes driving frames spatially, and the export uses the loaded driving video's FPS, so playback speed matches. To continue, duplicate this tail, wire the decoded frames to continue_motion and the prior video_frame_offset output to the next conditioner, then remove the next chunk's trim_image overlap before joining the chunks. Native MODEL cache and patch nodes cannot take DGXM_MODEL, so cache stays off. See docs/MODELS.md for the measured Base and Distilled BF16 recipes and the accelerated INT8+LightX2V six-step recipe. Unlisted settings, broader continuation, cache, first-use LoRA, slab/low-RSS, FSDP, ring, and background replacement have no passing reference comparison. This template ships slab and low-RSS off. With slab, low-RSS and FSDP disabled, there is nothing for the first-use gate to prove, so the first render skips it. Expects wan_animate_2_bf16.safetensors in models/diffusion_models, umt5_xxl_fp8_e4m3fn_scaled.safetensors in models/text_encoders, clip_vision_h.safetensors in models/clip_vision, and Wan2_1_VAE_bf16.safetensors in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
+    "Wan-Animate 2 Base quality motion transfer: one 81-frame chunk, with a portrait 480x832 ImageScale (Upscale Image) by default. The 832x480 landscape canvas of the current upstream blueprint stays available: set the visible scale to 832x480 and use landscape source media. This is the unaccelerated upstream Base configuration, not the separate six-step Comfy LightX2V workflow: no LoRA, Euler/simple, 20 steps, CFG 1.0, and the serialized DGX SD3 shift 5.0. Upstream's sample_guide_scale 0 disables CFG and keeps the conditional prediction, while Comfy CFG 0 selects the unconditional one, so CFG 1 is the matching conditional-only value. The raw driving video and reference image reach native Animate2 conditioning with both CLIP Vision encodes and separate appearance and pose prompts. The node resizes driving frames spatially, and the export uses the loaded driving video's FPS, so playback speed matches. To continue, duplicate this tail, wire the decoded frames to continue_motion and the prior video_frame_offset output to the next conditioner, then remove the next chunk's trim_image overlap before joining the chunks. Native MODEL cache and patch nodes cannot take DGXM_MODEL, so cache stays off. See docs/MODELS.md for the measured Base and Distilled BF16 recipes and the accelerated INT8+LightX2V six-step recipe. Unlisted settings, broader continuation, cache, first-use LoRA, slab/low-RSS, FSDP, ring, and background replacement have no passing reference comparison. This template ships slab and low-RSS off. With slab, low-RSS and FSDP disabled, there is nothing for the first-use gate to prove, so the first render skips it. Expects wan_animate_2_bf16.safetensors in models/diffusion_models, umt5_xxl_fp8_e4m3fn_scaled.safetensors in models/text_encoders, clip_vision_h.safetensors in models/clip_vision, and Wan2_1_VAE_bf16.safetensors in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it. The pack places a demo file drawn from code under each name this graph loads that ComfyUI's input folder lacks; one you delete comes back at the next start unless DGXM_DEMO_INPUTS=off is set. Load your own for real work."
    ],
    "title": "DGX Monarch | Wan-Animate 2 Base quality motion transfer"
   },
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    1020,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -144,7 +144,7 @@
    "id": 4,
    "type": "DGXMonarchModelSamplingSD3",
    "pos": [
-    1100,
+    1711,
     80
    ],
    "size": [
@@ -185,8 +185,8 @@
    "id": 5,
    "type": "CLIPLoader",
    "pos": [
-    80,
-    460
+    680,
+    786
    ],
    "size": [
     315,
@@ -221,12 +221,12 @@
    "id": 6,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    460
+    1020,
+    786
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 5,
@@ -259,12 +259,12 @@
    "id": 7,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    650
+    1020,
+    1506
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 6,
@@ -297,12 +297,12 @@
    "id": 8,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    840
+    1020,
+    2180
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 7,
@@ -335,8 +335,8 @@
    "id": 9,
    "type": "VAELoader",
    "pos": [
-    80,
-    1030
+    680,
+    2370
    ],
    "size": [
     315,
@@ -368,8 +368,8 @@
    "id": 10,
    "type": "CLIPVisionLoader",
    "pos": [
-    80,
-    1220
+    680,
+    2560
    ],
    "size": [
     315,
@@ -401,12 +401,12 @@
    "id": 11,
    "type": "LoadImage",
    "pos": [
-    80,
-    1410
+    680,
+    2750
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 10,
@@ -441,12 +441,12 @@
    "id": 12,
    "type": "LoadVideo",
    "pos": [
-    80,
-    1600
+    680,
+    3126
    ],
    "size": [
     315,
-    96
+    646
    ],
    "flags": {},
    "order": 11,
@@ -474,8 +474,8 @@
    "id": 13,
    "type": "GetVideoComponents",
    "pos": [
-    420,
-    1600
+    1020,
+    3126
    ],
    "size": [
     315,
@@ -538,8 +538,8 @@
    "id": 14,
    "type": "ImageScale",
    "pos": [
-    420,
-    1790
+    1020,
+    3822
    ],
    "size": [
     315,
@@ -581,8 +581,8 @@
    "id": 15,
    "type": "GetImageSize",
    "pos": [
-    760,
-    1790
+    1371,
+    3822
    ],
    "size": [
     315,
@@ -631,8 +631,8 @@
    "id": 16,
    "type": "CLIPVisionEncode",
    "pos": [
-    420,
-    1220
+    1020,
+    2560
    ],
    "size": [
     315,
@@ -674,8 +674,8 @@
    "id": 17,
    "type": "ImageFromBatch",
    "pos": [
-    760,
-    1600
+    1371,
+    3126
    ],
    "size": [
     315,
@@ -713,8 +713,8 @@
    "id": 18,
    "type": "CLIPVisionEncode",
    "pos": [
-    760,
-    1220
+    1371,
+    2560
    ],
    "size": [
     315,
@@ -756,11 +756,11 @@
    "id": 19,
    "type": "WanAnimate2ToVideo",
    "pos": [
-    1100,
-    650
+    1711,
+    1506
    ],
    "size": [
-    315,
+    341,
     624
    ],
    "flags": {},
@@ -893,8 +893,8 @@
    "id": 20,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1440,
-    460
+    2077,
+    786
    ],
    "size": [
     315,
@@ -961,8 +961,8 @@
    "id": 21,
    "type": "TrimVideoLatent",
    "pos": [
-    1780,
-    460
+    2417,
+    786
    ],
    "size": [
     315,
@@ -1004,8 +1004,8 @@
    "id": 22,
    "type": "VAEDecode",
    "pos": [
-    2120,
-    460
+    2757,
+    786
    ],
    "size": [
     315,
@@ -1045,12 +1045,12 @@
    "id": 23,
    "type": "CreateVideo",
    "pos": [
-    2460,
-    460
+    3097,
+    786
    ],
    "size": [
     315,
-    206
+    228
    ],
    "flags": {},
    "order": 22,
@@ -1089,19 +1089,27 @@
     "",
     8,
     "sRGB",
+    "auto",
     "none"
-   ]
+   ],
+   "dgxm_widgets": {
+    "fps": "",
+    "bit_depth": 8,
+    "color_space": "sRGB",
+    "chroma_subsampling": "auto",
+    "codec": "none"
+   }
   },
   {
    "id": 24,
    "type": "SaveVideo",
    "pos": [
-    2800,
-    460
+    3437,
+    786
    ],
    "size": [
     315,
-    140
+    670
    ],
    "flags": {},
    "order": 23,

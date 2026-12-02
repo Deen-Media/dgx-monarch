@@ -14,6 +14,7 @@ import dis
 import inspect
 import io
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -148,6 +149,55 @@ def test_parent_loss_defers_to_a_client_that_is_still_renewing():
     assert verdict.trigger == actor_lifetime.PARENT_LOSS
 
 
+def _expired_lease() -> tuple[actor_lifetime.ActorLifetime, actor_lifetime.Verdict]:
+    state = _lifetime()
+    state.observe(now=0.0, ppid=100)
+    state.renew(actor_lifetime.REAP_GRACE_S, now=0.0)
+    verdict = state.observe(now=actor_lifetime.REAP_GRACE_S, ppid=100)
+    assert verdict is not None and verdict.trigger == actor_lifetime.LEASE_EXPIRY
+    return state, verdict
+
+
+@pytest.mark.parametrize("late_lease", [actor_lifetime.REAP_GRACE_S, 0.0, "junk"])
+def test_expiry_is_terminal_at_the_tick_that_observes_it(late_lease):
+    """The tick that returns a verdict is the terminal point. A renewal, or a
+    cancel, that lands between that tick and the exit changes nothing: the
+    process exits, and the reap state does not pretend the late call took."""
+    state, verdict = _expired_lease()
+    deadline = state.deadline
+    state.renew(late_lease, now=actor_lifetime.REAP_GRACE_S + 1.0)
+    assert state.deadline == deadline
+    assert state.armed and not state.disabled
+    # A repeated tick reports the same claimed verdict until the exit runs.
+    assert state.observe(now=actor_lifetime.REAP_GRACE_S + 2.0, ppid=100) == verdict
+    exits: list[int] = []
+    assert state.fire(verdict, sink=io.StringIO(), exit_hook=exits.append) is True
+    assert exits == [actor_lifetime.REAP_EXIT_CODE]
+
+
+def test_parent_loss_is_terminal_at_the_tick_that_observes_it():
+    state = _lifetime()
+    state.observe(now=0.0, ppid=100)
+    state.observe(now=1.0, ppid=1)
+    verdict = state.observe(now=1.0 + actor_lifetime.PARENT_LOSS_GRACE_S, ppid=1)
+    assert verdict is not None and verdict.trigger == actor_lifetime.PARENT_LOSS
+    state.renew(actor_lifetime.REAP_GRACE_S, now=2.0 + actor_lifetime.PARENT_LOSS_GRACE_S)
+    assert not state.armed and state.deadline is None
+    exits: list[int] = []
+    assert state.fire(verdict, sink=io.StringIO(), exit_hook=exits.append) is True
+    assert exits == [actor_lifetime.REAP_EXIT_CODE]
+
+
+def test_a_renewal_before_the_deadline_tick_still_holds_the_reaper_off():
+    """Only a tick that returns a verdict is terminal: a renewal that lands
+    before it moves the deadline as it always did."""
+    state = _lifetime()
+    state.observe(now=0.0, ppid=100)
+    state.renew(actor_lifetime.REAP_GRACE_S, now=0.0)
+    state.renew(actor_lifetime.REAP_GRACE_S, now=actor_lifetime.REAP_GRACE_S - 1.0)
+    assert state.observe(now=actor_lifetime.REAP_GRACE_S, ppid=100) is None
+
+
 def test_fire_writes_exactly_one_marker_line_naming_pid_and_trigger():
     state = _lifetime()
     sink = io.StringIO()
@@ -174,6 +224,213 @@ def test_a_broken_log_pipe_still_reaches_the_exit():
         exit_hook=exits.append,
     )
     assert exits == [actor_lifetime.REAP_EXIT_CODE]
+
+
+def test_a_process_no_client_ever_spoke_to_exits_at_its_first_lease_deadline():
+    """A failed bring-up's spawn that landed after its loop resumed (measured on the
+    pair) ran for the rest of the session and beyond: no client ever leased it and
+    its parent loop lived on. Given the driver's first-lease bound, it exits itself."""
+    state = _lifetime()
+    state.expect_first_lease(360.0, now=0.0)
+    assert state.observe(now=359.0, ppid=100) is None
+    verdict = state.observe(now=360.0, ppid=100)
+    assert verdict is not None and verdict.trigger == actor_lifetime.NO_FIRST_LEASE
+    assert "within 360s of its start" in verdict.detail
+
+
+@pytest.mark.parametrize("first", [actor_lifetime.MAX_LEASE_S, 0.0], ids=["positive", "disabling"])
+def test_any_word_from_the_client_ends_the_first_lease_deadline(first):
+    """A renewal, even one that disables reaping, is the client speaking: from then on
+    only the lease and parent rules apply, as before."""
+    state = _lifetime()
+    state.expect_first_lease(360.0, now=0.0)
+    state.renew(first, now=10.0)
+    assert state.observe(now=361.0, ppid=100) is None
+    state.expect_first_lease(360.0, now=400.0)  # too late: a client already spoke
+    assert state.observe(now=800.0, ppid=100) is None
+
+
+@pytest.mark.parametrize("value", [None, "", "0", "-5", "nan", "inf", "soon"])
+def test_no_usable_first_lease_bound_sets_no_deadline(value):
+    state = _lifetime()
+    state.expect_first_lease(value, now=0.0)
+    assert state.observe(now=86_400.0, ppid=100) is None
+
+
+def _start(tmp_path, body: str, lease_s: str | None, package: str | None = None):
+    """Run the actors' start arguments with a stand-in for Monarch's module; no Monarch starts.
+
+    ``package`` is the source root whose dgx_monarch the stand-in imports (the host's
+    package); this checkout's by default.
+    """
+    import os
+    import subprocess
+    from pathlib import Path
+
+    (tmp_path / "stand_in_bootstrap.py").write_text(body)
+    args = actor_lifetime.start_args()
+    args[args.index(actor_lifetime.ACTOR_MODULE)] = "stand_in_bootstrap"
+    env = {key: value for key, value in os.environ.items() if key != actor_lifetime.FIRST_LEASE_ENV}
+    env["PYTHONPATH"] = os.pathsep.join(
+        (str(tmp_path), package or str(Path(actor_lifetime.__file__).parents[1])))
+    if lease_s is not None:
+        env[actor_lifetime.FIRST_LEASE_ENV] = lease_s
+    return subprocess.run([sys.executable, *args], env=env, capture_output=True, text=True, timeout=60)
+
+
+def test_the_start_command_arms_the_deadline_before_any_setup_and_keeps_the_module_on_its_command_line():
+    """Monarch runs the pack's bootstrap only through its SetupActor, once the whole proc
+    mesh resolves, so a failed bring-up's late spawn never reached install(). The start
+    command itself arms the deadline; its command line still reads -m and the module."""
+    from dgx_monarch.cli import proc_identity
+
+    args = actor_lifetime.start_args()
+    assert proc_identity.has_module_argv(("python", *args), proc_identity.ACTOR_MODULE)
+    assert args[:3] == ["-P", "-s", "-B"] and "import dgx_monarch" not in actor_lifetime.EARLY_ENTRY
+
+
+def test_a_process_started_by_that_command_with_no_setup_exits_at_a_scaled_deadline(tmp_path):
+    import time
+
+    started = time.monotonic()
+    result = _start(tmp_path, "import time\ntime.sleep(30)\n", "0.5")
+    assert result.returncode == actor_lifetime.REAP_EXIT_CODE, result.stderr[-2000:]
+    assert time.monotonic() - started < 15.0
+    assert f"{actor_lifetime.REAP_MARKER} actor pid=" in result.stderr
+    assert actor_lifetime.NO_FIRST_LEASE in result.stderr
+
+
+def test_the_module_runs_as_python_m_would_and_no_deadline_without_the_variable(tmp_path):
+    body = ("import sys\nassert __name__ == '__main__' and __spec__.name == 'stand_in_bootstrap'\n"
+            "assert sys.argv[0].endswith('stand_in_bootstrap.py') and len(sys.argv) == 1\n"
+            "import time\ntime.sleep(1.0)\n")
+    for lease_s in (None, "0", "nan", "inf"):
+        result = _start(tmp_path, body, lease_s)
+        assert result.returncode == 0, (lease_s, result.stderr[-2000:])
+
+
+def test_install_adopts_the_start_commands_deadline_and_a_lease_then_holds_it(tmp_path):
+    """The SetupActor's install() takes the deadline over, counted from the start; a
+    renewal then holds the process past it, as before."""
+    body = ("import sys, time\nfrom dgx_monarch import actor_lifetime\n"
+            "assert actor_lifetime.install() is True\n"
+            "assert sys.modules[actor_lifetime.EARLY_MODULE].adopted.is_set()\n"
+            "actor_lifetime.renew(600.0)\ntime.sleep(1.5)\n")
+    result = _start(tmp_path, body, "0.8")
+    assert result.returncode == 0, result.stderr[-2000:]
+
+
+def test_a_worker_on_an_older_package_keeps_its_healthy_actor_past_the_deadline(tmp_path):
+    """The start command comes from the driver, install() from the host's package. A
+    Worker on an older package installs its own watcher and takes renewals but never
+    adopts the deadline: its healthy actors exited at 360 s, every fleet. The watcher
+    stands down in any process that imported the pack; the older lease then governs."""
+    older = tmp_path / "older"
+    (older / "dgx_monarch").mkdir(parents=True)
+    (older / "dgx_monarch" / "__init__.py").write_text("")
+    (older / "dgx_monarch" / "actor_lifetime.py").write_text(
+        "def install():\n    return True\n\n\ndef renew(lease_s):\n    return None\n")
+    body = ("import time\nfrom dgx_monarch import actor_lifetime\n"
+            "assert actor_lifetime.install() is True and not hasattr(actor_lifetime, 'EARLY_MODULE')\n"
+            "actor_lifetime.renew(600.0)\ntime.sleep(1.5)\nprint('survived', flush=True)\n")
+    result = _start(tmp_path, body, "0.5", package=str(older))
+    assert result.returncode == 0 and "survived" in result.stdout, result.stderr[-2000:]
+    assert actor_lifetime.NO_FIRST_LEASE not in result.stderr
+    # A process the pack never reached still exits, whatever package its host has.
+    result = _start(tmp_path, "import time\ntime.sleep(30)\n", "0.5", package=str(older))
+    assert result.returncode == actor_lifetime.REAP_EXIT_CODE, result.stderr[-2000:]
+
+
+@pytest.mark.parametrize(("now", "fires"), [
+    (115.0, True),    # held up past the deadline before the pack's setup ran
+    (110.0, True),    # exactly at it: nothing left
+    (104.0, False),   # time left: kept, to the second
+])
+def test_an_adopted_deadline_counts_from_the_start_and_one_already_passed_fires(now, fires):
+    """The adoption took the deadline less the time since the start, and a remainder of
+    zero or less set no deadline at all: the early watcher stood down, and a process
+    held up past its deadline before its bootstrap ran had no exit left."""
+    import threading
+    from types import SimpleNamespace
+
+    state = _lifetime()
+    early = SimpleNamespace(within=10.0, started=100.0, adopted=threading.Event())
+    actor_lifetime.adopt_first_lease(state, early)
+    assert early.adopted.is_set()
+    verdict = state.observe(now=now, ppid=100)
+    if fires:
+        assert verdict is not None and verdict.trigger == actor_lifetime.NO_FIRST_LEASE
+        assert verdict.detail == "no client spoke to this process within 10s of its start"
+    else:
+        assert verdict is None
+        assert state.observe(now=109.9, ppid=100) is None
+        assert state.observe(now=110.0, ppid=100).trigger == actor_lifetime.NO_FIRST_LEASE
+
+
+def test_a_process_whose_setup_ran_after_its_deadline_still_exits(tmp_path):
+    """The start command's deadline passed while the process was held up; the pack's
+    install() then adopted it and the early watcher stood down. It exits at the next tick."""
+    body = ("import sys, time\nsys.modules['dgxm_first_lease'].started -= 10.0\n"
+            "from dgx_monarch import actor_lifetime\n"
+            "assert actor_lifetime.install(tick_s=0.2) is True\ntime.sleep(5.0)\n")
+    result = _start(tmp_path, body, "3.0")
+    assert result.returncode == actor_lifetime.REAP_EXIT_CODE, result.stderr[-2000:]
+    assert "no client spoke to this process within 3s of its start" in result.stderr
+
+
+def test_the_driver_gives_every_actor_a_first_lease_bound_above_a_healthy_bring_up(monkeypatch):
+    from dgx_monarch import monarch_launch
+    from dgx_monarch.monarch_policy import MonarchPolicy
+
+    monkeypatch.delenv(client_lease.DISABLE_ENV, raising=False)
+    monkeypatch.delenv(client_lease.GRACE_ENV, raising=False)
+    bound = client_lease.first_lease_s(180.0)
+    assert bound == 180.0 + 2 * client_lease.RENEW_INTERVAL_S + client_lease.FIRST_LEASE_MARGIN_S
+    assert bound >= client_lease.DEFAULT_LEASE_S
+    config = SimpleNamespace(monarch=MonarchPolicy(), rdma_latent_return=False)
+    env = monarch_launch.actor_environment(config, "")
+    assert float(env[actor_lifetime.FIRST_LEASE_ENV]) == client_lease.first_lease_s(
+        MonarchPolicy().startup_timeout_s)
+    monkeypatch.setenv(client_lease.DISABLE_ENV, "1")  # reaping off: no deadline either
+    assert monarch_launch.actor_environment(config, "")[actor_lifetime.FIRST_LEASE_ENV] == "0"
+
+
+def test_a_log_stream_nobody_drains_still_reaches_the_exit():
+    """The marker was written before the exit, so a full pipe or a socket whose
+    reader stopped blocked the write and the actor kept its GPU memory past its
+    lease. The exit now waits for the write at most MARKER_WAIT_S."""
+    import fcntl
+    import os
+    import threading
+    import time
+
+    read_end, write_end = os.pipe()
+    flags = fcntl.fcntl(write_end, fcntl.F_GETFL)
+    fcntl.fcntl(write_end, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+    try:
+        while True:
+            os.write(write_end, b"x" * 4096)
+    except BlockingIOError:
+        pass
+    fcntl.fcntl(write_end, fcntl.F_SETFL, flags)  # blocking again, as an inherited stderr is
+    sink = os.fdopen(write_end, "w", buffering=1)
+    exits: list[int] = []
+    verdict = actor_lifetime.Verdict(actor_lifetime.LEASE_EXPIRY, "no client lease for 300s")
+    firing = threading.Thread(target=_lifetime().fire, args=(verdict,),
+                              kwargs={"sink": sink, "exit_hook": exits.append}, daemon=True)
+    firing.start()
+    firing.join(actor_lifetime.MARKER_WAIT_S + 1.5)
+    reached = list(exits)
+    os.set_blocking(read_end, False)  # drain so every blocked writer finishes and leaves nothing behind
+    deadline = time.monotonic() + 5.0
+    while (firing.is_alive() or any(t.name == "dgxm-reap-marker" and t.is_alive()
+                                    for t in threading.enumerate())) and time.monotonic() < deadline:
+        try:
+            os.read(read_end, 65536)
+        except BlockingIOError:
+            time.sleep(0.01)
+    os.close(read_end)
+    assert reached == [actor_lifetime.REAP_EXIT_CODE], "the exit waited on a stream nobody drains"
 
 
 def test_the_grace_ladder_keeps_the_armor_and_monarch_ahead_of_us():
@@ -414,9 +671,9 @@ def test_renew_client_lease_is_a_plain_lock_free_endpoint(monkeypatch):
     from dgx_monarch.actor.worker import GPUWorker
 
     prop = GPUWorker.renew_client_lease
-    # Plain @endpoint, like status(): @concurrent_endpoint rewrites the method
-    # to an explicit response port and a different property type.
-    assert type(prop) is type(GPUWorker.status)
+    # Plain @endpoint, like cancel_sample(): @concurrent_endpoint rewrites the
+    # method to an explicit response port and a different property type.
+    assert type(prop) is type(GPUWorker.cancel_sample)
     assert getattr(prop, "_explicit_response_port", False) is False
     body = getattr(prop._method, "__wrapped__", prop._method)
     assert inspect.iscoroutinefunction(body)

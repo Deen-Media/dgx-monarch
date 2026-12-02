@@ -71,11 +71,13 @@ def _starttime(stat_text: bytes) -> int:
 def _argv(cmdline: bytes) -> tuple[str, ...]:
     if not cmdline:
         return ()
-    if not cmdline.endswith(b"\0"):
-        raise ValueError("malformed cmdline")
+    # A process that rewrote its title (setproctitle and the like) can end its
+    # command line without the final NUL. That is still its command line, read
+    # as it stands, not a fault that makes the whole scan unknown.
+    body = cmdline[:-1] if cmdline.endswith(b"\0") else cmdline
     # argv is bytes. Decoding with replacement keeps ASCII marker matches exact and
     # does not make a process with a non-UTF-8 argument unknown.
-    return tuple(part.decode("utf-8", "replace") for part in cmdline[:-1].split(b"\0"))
+    return tuple(part.decode("utf-8", "replace") for part in body.split(b"\0"))
 
 
 def _has_module(argv: tuple[str, ...], module: str) -> bool:
@@ -288,8 +290,9 @@ def _cleanup_socket(path: Path, expected: os.stat_result) -> None:
 
 
 def _peer_uid(connection: socket.socket) -> int:
-    credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
-    return struct.unpack("3i", credentials)[1]
+    # struct ucred is a signed pid and unsigned uid and gid.
+    credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("i2I"))
+    return struct.unpack("i2I", credentials)[1]
 
 
 def _read_request(connection: socket.socket, deadline: float, clock=time.monotonic) -> bytes | None:

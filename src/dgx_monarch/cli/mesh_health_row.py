@@ -16,7 +16,7 @@ from collections.abc import Mapping
 
 from ..config import ClusterConfig
 from ..mesh_evidence import mesh_block_dirty, mesh_block_unobserved
-from . import comfy_ports, json_report, lifecycle
+from . import comfy_ports, fp8_matmul_row, json_report, lifecycle
 
 _TIMEOUT_S = 1.5
 _ENTRY = "docs/TROUBLESHOOTING.md #65"
@@ -109,10 +109,11 @@ def _reason(block: Mapping) -> str:
 
 
 def _remedy(block: Mapping) -> str:
+    # Every caller ends it with ". See": a remedy's own closing period would double it.
     return str(
         block.get("remedy")
         or "reset the attached mesh; restart the worker service only if teardown is unconfirmed"
-    )
+    ).rstrip(".")
 
 
 def _busy(block: Mapping) -> str:
@@ -185,6 +186,9 @@ def doctor_verdict(block: Mapping | None) -> tuple[str, str]:
                         "rows above")
     # Checked before the state names: a block can be dirty by fields `state`
     # does not carry, and mesh_evidence decides which.
+    if mesh_block_dirty(block) and block.get("heals_on_next_render") is True:
+        # The next render releases it on the liveness proof and attaches: no failure to fix.
+        return "warn", f"{_reason(block)}; {_remedy(block)}. See {_ENTRY}"
     if mesh_block_dirty(block):
         return "fail", (f"{_reason(block)}. Every attach fails until this "
                         f"clears, whatever the Worker service rows say. "
@@ -225,11 +229,15 @@ def status_report(
         rows = lifecycle.status(config)
         block = fetch_mesh_block()
         print(f"  mesh: {status_line(block)}")
+        fp8_line = fp8_matmul_row.status_line(config)
+        if fp8_line is not None:
+            print(f"  {fp8_line}")
         return rows, block
     rows = json_report.quietly(lambda: lifecycle.status(config))
     block = fetch_mesh_block()
     json_report.emit(json_report.status_payload(
-        rows, state_name(block), status_line(block), mesh_block=block))
+        rows, state_name(block), status_line(block), mesh_block=block,
+        fp8_matrix_mult=fp8_matmul_row.status_fields(config)))
     return rows, block
 
 

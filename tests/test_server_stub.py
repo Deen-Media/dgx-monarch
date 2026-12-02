@@ -120,6 +120,26 @@ def test_preload_failure_hint_reports_standalone_prompt_server_gap():
     assert "_HeadlessPromptServer" in hint
 
 
+@pytest.mark.parametrize(("error", "says", "never"), [
+    (ImportError("cannot import name 'reshape_latent_to' from partially initialized module "
+                 "'comfy_extras.nodes_latent' (most likely due to a circular import)"),
+     ("circular import: comfy_extras.nodes_latent", "does not fix it", "extras failed first"),
+     "python dependency is missing"),
+    (ImportError("cannot import name 'TypedDict' from 'old_helper' (/site/old_helper.py)"),
+     ("the installed old_helper has no TypedDict", "another version", sys.executable),
+     "python dependency is missing"),
+    (ImportError("libcudart.so.12: cannot open shared object file: No such file or directory"),
+     ("compiled extension failed to load", sys.executable), "python dependency is missing"),
+    (ModuleNotFoundError("No module named 'pywt.socket_helpers'"),
+     ("python dependency is missing", sys.executable), "compiled extension"),
+], ids=["circular", "wrong-version", "native-library", "missing-module"])
+def test_preload_failure_hint_says_what_each_import_failure_is(error, says, never):
+    """A circular import, a wrong version and a native library are not a missing dependency."""
+    hint = _preload_failure_hint(error)
+    assert all(part in hint for part in says), hint
+    assert never not in hint
+
+
 def test_preload_failure_hint_falls_back_to_skip_list():
     assert _preload_failure_hint(RuntimeError("pack initialization failed")) == (
         "add it to DGXM_SKIP_NODE_PACKS so the worker skips it"

@@ -1,7 +1,8 @@
 """Summarize a completed sweep session and its findings.
 
 Leave source records in place. Pass report text through the matrix runner's
-redactor and refuse to write if private identifiers remain.
+redactor and this rig's own, and refuse to write either file if a private
+identifier remains in either.
 """
 from __future__ import annotations
 
@@ -9,7 +10,9 @@ import argparse
 import json
 from pathlib import Path
 
-from .matrix import FULL_RENDER_BAR, WAIVED_BAR, load_config, run_matrix_module
+from .compare import audio_line
+from .matrix import FULL_RENDER_BAR, WAIVED_BAR, load_config, shareable
+from .records import read_record
 
 COLUMNS = ("cell", "template", "label", "observed", "legs", "cold", "warm", "nrms",
            "max_abs", "frames", "verdict")
@@ -22,8 +25,8 @@ def _row(record: dict) -> dict:
         "cell": cell["id"], "label": cell["label"], "verdict": record.get("verdict", ""),
         "template": f"{cell['template']} {cell['preset']} {cell['attention']}",
         "observed": record.get("observed", "not-run"),
-        # The verdict scores the cold leg; a warm or probe leg that crashed
-        # would otherwise leave no mark on the table.
+        # The verdict scores the cold leg; a later leg that crashed would
+        # otherwise leave no mark on the table.
         "legs": " ".join(f"{name}={leg.get('outcome', '')}" for name, leg in legs.items()),
         "cold": legs.get("cold", {}).get("wall_s", ""),
         "warm": legs.get("warm", {}).get("wall_s", ""),
@@ -32,24 +35,38 @@ def _row(record: dict) -> dict:
     }
 
 
+def _current_paths(out: Path) -> list[Path]:
+    """Every current cell record's file. A retained attempt is not one."""
+    return [path for path in sorted((out / "cells").glob("*.json"))
+            if ".attempt" not in path.name]
+
+
 def records_for(out: Path, session: str) -> list[dict]:
-    """Every current cell record for one session.
+    """Every current cell record for one session that can be read.
 
     A retained attempt is not a row: the runner keeps it under ``.attempt`` so
     an infra failure stays visible, and counting it would list the cell twice
-    and could publish a dead pin as the session's.
+    and could publish a dead pin as the session's. A record that cannot be
+    read is no row either; ``unreadable_records`` names it.
     """
     records = []
-    for path in sorted((out / "cells").glob("*.json")):
-        if ".attempt" in path.name:
-            continue
-        record = json.loads(path.read_text())
-        if record["cell"]["session"] == session:
+    for path in _current_paths(out):
+        record = read_record(path)
+        if record and (record.get("cell") or {}).get("session") == session:
             records.append(record)
     return records
 
 
-def build(records: list[dict], session: str) -> dict:
+def unreadable_records(out: Path) -> list[str]:
+    """The current record files that cannot be read, which no session can claim.
+
+    A record cut short before writes were whole reads as unsettled: the next
+    resume keeps it aside and runs its cell again.
+    """
+    return [path.name for path in _current_paths(out) if read_record(path) is None]
+
+
+def build(records: list[dict], session: str, unreadable: list[str] | None = None) -> dict:
     """The table, the findings, and the numbers measured against no floor, apart.
 
     A full-render line is a measurement against no floor, unlike a step-nrms
@@ -59,6 +76,11 @@ def build(records: list[dict], session: str) -> dict:
     ``full_render`` rather than a finding's wording: one cell can carry a real
     fault and a full-render number at once, and routing the whole record would
     file the fault here.
+
+    An audio compare is listed apart from the pixel columns: envelope
+    correlation has no calibrated threshold, so it is reported and never
+    scored, and a compare the harness could not make is in the findings list
+    as well, as the CHECK it is.
 
     A waived-render number never reaches the findings list: the class K waiver
     admits that deviation, whether the matrix names the kernel as approximate
@@ -78,8 +100,15 @@ def build(records: list[dict], session: str) -> dict:
     waived = [f"- `{record['cell']['id']}` {row['template']}: {record['waived_render']}"
               for record, row in zip(records, rows, strict=True)
               if record.get("waived_render")]
+    # The nrms and max_abs columns are pixels only. An audio leg's compare is
+    # listed on its own, because no threshold scores it.
+    audio = [f"- `{record['cell']['id']}` {row['template']}: "
+             f"{audio_line((record.get('fidelity') or {})['audio'])}"
+             for record, row in zip(records, rows, strict=True)
+             if isinstance((record.get("fidelity") or {}).get("audio"), dict)]
     return {"session": session, "rows": rows, "findings": findings,
-            "full_render": full_render, "waived": waived,
+            "full_render": full_render, "waived": waived, "audio": audio,
+            "unreadable": list(unreadable or []),
             "pin": records[0].get("pin") if records else {}}
 
 
@@ -105,6 +134,19 @@ def render(payload: dict) -> str:
               "number is the deviation the waiver admits, measured against no floor. None of "
               "them is a check: the render is the PASS and the number is the result.", ""]
     lines += payload.get("waived") or ["- none"]
+    lines += ["", "## audio comparisons", "",
+              "Each audio leg against its reference, apart from the pixel columns above. "
+              "A different file count, sample rate, channel count or length is not "
+              "compared and reads CHECK. Envelope correlation is not a calibrated fidelity "
+              "threshold, so no number here changes a verdict.", ""]
+    lines += payload.get("audio") or ["- none"]
+    if payload.get("unreadable"):
+        lines += ["", "## unreadable records", "",
+                  "These record files could not be read, so no session claims them and the "
+                  "table above leaves their cells out. Each was cut short before record "
+                  "writes were whole, or edited by hand. The next resume keeps each aside and "
+                  "runs its cell again.", ""]
+        lines += [f"- `{name}`" for name in payload["unreadable"]]
     return "\n".join(lines) + "\n"
 
 
@@ -118,16 +160,18 @@ def main(argv: list[str] | None = None) -> int:
     config = load_config(Path(args.config))
     out = config["out_dir"]
     records = records_for(out, args.session)
-    payload = build(records, args.session)
-    run_matrix = run_matrix_module()
-    secrets = list(run_matrix.private_path_secrets(payload))
-    sanitized = run_matrix.sanitize_report(payload)
+    payload = build(records, args.session, unreadable_records(out))
+    # A record carries the driver it ran against, which today's config may not name.
+    drivers = sorted({str((record.get("pin") or {}).get("driver") or "") for record in records})
+    sanitized, survivors = shareable(payload, config, drivers)
     text = render(sanitized)
-    if leaked := run_matrix.leaked_secrets(text, secrets):
-        parser.error(f"{len(leaked)} private value(s) survive in the summary text, so nothing was written")
+    serialized = json.dumps(sanitized, indent=2, default=str)
+    # Both files are shared, so both are checked before either is written.
+    if leaked := survivors(f"{text}\n{serialized}"):
+        parser.error(f"{len(leaked)} private value(s) survive in the summary, so nothing "
+                     "was written")
     (out / f"summary_{args.session}.md").write_text(text)
-    (out / f"summary_{args.session}.json").write_text(
-        json.dumps(sanitized, indent=2, default=str))
+    (out / f"summary_{args.session}.json").write_text(serialized)
     print(text)
     print(f"wrote {out / f'summary_{args.session}.md'}")
     return 0
