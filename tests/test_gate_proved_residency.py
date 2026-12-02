@@ -62,6 +62,25 @@ def test_a_pass_drops_the_stock_copy_its_cross_check_left(monkeypatch, tmp_path,
                for record in caplog.records)
 
 
+def test_the_pass_row_is_written_before_the_stock_copy_is_dropped(monkeypatch, tmp_path):
+    """The verdict is the evidence and the drop is optional: an unload that hangs
+    or is interrupted must not delay or lose the PASS row."""
+    handle, ledger, model = _slab_rig(
+        monkeypatch, tmp_path, [torch.zeros(1), torch.zeros(1), torch.zeros(1)])
+    inner = handle.call_all
+
+    def call_all(method, *args, **kwargs):
+        renders = sum(1 for called, _args in handle.calls if called == "render")
+        if method == "unload" and renders == 3:  # the drop after the PASS
+            raise KeyboardInterrupt
+        return inner(method, *args, **kwargs)
+
+    handle.call_all = call_all
+    with pytest.raises(KeyboardInterrupt):
+        _run(model)
+    assert any(record[3] == "PASS" for record in ledger.records)
+
+
 @pytest.mark.parametrize("held", ["in part", "beside a second model", "unreported"])
 def test_a_pass_keeps_a_copy_whose_drop_would_copy_weights_to_the_host(
         monkeypatch, tmp_path, caplog, held):

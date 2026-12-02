@@ -415,6 +415,49 @@ def test_an_unproven_dual_ceremony_quarantines_the_pair_not_its_conditional_mode
     gate_quarantine_scope.reset_quarantine_scope()
 
 
+@pytest.mark.parametrize("cond", ["fell back", "swapped"])
+def test_the_conditional_cycle_is_classified_before_the_unconditional_call(
+    monkeypatch, tmp_path, cond,
+):
+    """A lost Worker in the unconditional slot's cycle meets the conditional slot's
+    report already in hand: swaps that fell back to reload count against the pair,
+    so the retest stands and the levers go off; swaps that held withdraw it."""
+    import json
+
+    from dgx_monarch import worker_loss
+    from dgx_monarch.nodes import gate_quarantine_scope, gate_retest
+
+    gate_quarantine_scope.reset_quarantine_scope()
+    gate_retest.reset_fleet_aborts()
+    graph = doc(IDEOGRAM)
+    latent = torch.zeros(1, 4, 8, 8)
+    cond_rows = swapped_rows("ideogram4") if cond == "swapped" else cycle_rows(
+        conclusive=False, family="ideogram4", slab_active=False, certificate=None,
+        reason="swaps fell back to reload",
+        transitions={"load": "load", "nudge": "load", "back": "load"})
+    handle, _topology, _dispatched = mesh_rig(
+        monkeypatch, tmp_path, cond_rows, [latent.clone() for _ in range(4)])
+    inner = handle.call_all
+
+    def call_all(method, *args, **kwargs):
+        if method == "gate_swap_cycle" and kwargs.get("slot") == "uncond":
+            raise worker_loss.WorkerLostError("The driver lost contact with the sibling.")
+        return inner(method, *args, **kwargs)
+
+    handle.call_all = call_all
+    model = graph_model(graph, loras=[("style.safetensors", 0.5)])
+    uncond = uncond_model(graph, model)
+    try:
+        queue(graph, model, uncond)
+        with open(ledger_mod.GateLedger(str(tmp_path)).path, encoding="utf-8") as ledger:
+            verdicts = [json.loads(line)["verdict"] for line in ledger]
+        assert verdicts == (["RETESTING"] if cond == "fell back" else ["RETESTING", "WITHDRAWN"])
+        assert (model.mesh.worker_args.get("slab_weights") is False) == (cond == "fell back")
+    finally:
+        gate_quarantine_scope.reset_quarantine_scope()
+        gate_retest.reset_fleet_aborts()
+
+
 class _FoldHandle:
     """A world-2 fleet whose every swap cycle answers ``rows`` and records the call."""
 

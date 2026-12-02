@@ -12,6 +12,7 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+from ..fsdp_proof_scope import topology_resolves_fsdp
 from ..gate_contexts import context_label
 from ..transfer_utils import safe_call
 from . import gate_retest
@@ -159,8 +160,6 @@ def publish_ceremony_verdict(
             runtime["log"].info("identity gate PASS (%s): its proof renders are bit-identical "
                      "(%s, %d loras; %s)", origin, model.unet_name, len(stack),
                      context_label(json.dumps(capability_context, sort_keys=True, default=str)))
-            return_to_proved_residency(handle, slab_proof, cross_mode, model.unet_name,
-                                       runtime["log"])
     elif verdict == "INCONCLUSIVE":
         runtime["_gate_identity"].record_inconclusive(
             result, slab_proof, original_worker_args, fsdp_scope=fsdp_proof_scope)
@@ -228,9 +227,13 @@ def publish_ceremony_verdict(
         emit("quarantine",
              model=model.unet_name,
              lever=runtime["_gate_identity"].revoke_consents_after_gate_fail(model, levers))
+    # A PASS vouches for exactly the storage path its check exercised. Under a
+    # sharded topology that is neither Fleet's world-1 path nor an explicit-on
+    # slab sibling, so only the check's own context gets a row (gate_ceremony).
+    own_only = fsdp_proof_scope or topology_resolves_fsdp(resolved_topology)
     sibling_contexts = (
         []
-        if fsdp_proof_scope
+        if own_only
         else runtime["equivalent_slab_mode_contexts"](
             ceremony_model,
             handle,
@@ -244,7 +247,7 @@ def publish_ceremony_verdict(
     )
     verdict_contexts = (
         [capability_context]
-        if fsdp_proof_scope
+        if own_only
         else [capability_context, fleet_capability_context, *sibling_contexts]
     )
     process_tokens = [
@@ -273,7 +276,7 @@ def publish_ceremony_verdict(
         record_verdict_rows(
             runtime, ledger, key, artifacts, commit, verdict, detail, result,
             capability_context,
-            None if fsdp_proof_scope else fleet_capability_context, sibling_contexts)
+            None if own_only else fleet_capability_context, sibling_contexts)
         runtime["record_ceremony_certificate"](
             ledger, key, artifacts, commit, cross_mode, capability_context, detail)
         if verdict == "INCONCLUSIVE" and not fsdp_proof_scope:
@@ -284,6 +287,11 @@ def publish_ceremony_verdict(
         append_report_row(runtime, result)
     except Exception as exc:
         safe_call(runtime["log"].warning, "could not persist identity-gate verdict: %r", exc)
+    if verdict == "PASS" and not fsdp_reload_proof:
+        # After the rows: the verdict is the evidence, the drop is optional, and a
+        # hung or interrupted unload must not delay or lose the PASS row.
+        return_to_proved_residency(handle, slab_proof, cross_mode, model.unet_name,
+                                   runtime["log"])
     return result
 
 

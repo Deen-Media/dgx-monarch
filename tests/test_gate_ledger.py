@@ -1345,7 +1345,9 @@ def test_a_first_row_whose_directory_will_not_sync_is_not_reported_durable(
         tmp_path, monkeypatch, failure):
     """The row is on disk, but its file's name may not survive a power cut, so the
     write answers False: an audit row then refuses its grant and no consent is saved
-    without its row. A later append to the same file needs no directory sync."""
+    without its row. Reversed on purpose since its first form: the retry against the
+    now-existing file syncs the directory again, so while the sync keeps failing the
+    retry answers False too, where it used to answer True with no sync."""
     gate = GateLedger(str(tmp_path / "fresh"))
     real_open, real_fsync = os.open, os.fsync
 
@@ -1365,7 +1367,50 @@ def test_a_first_row_whose_directory_will_not_sync_is_not_reported_durable(
         monkeypatch.setattr(ledger_mod.os, "fsync", refuse_fsync)
     assert gate.record("combo", "sig", "commit", "PASS") is False
     assert gate.lookup("combo", "sig", "commit") == "pass"
-    assert gate.record("combo", "sig", "commit", "FAIL") is True
+    assert gate.record("combo", "sig", "commit", "FAIL") is False
+
+
+def test_a_retry_after_a_failed_directory_sync_syncs_until_one_succeeds(tmp_path, monkeypatch):
+    """Until a sync of the ledger's name has succeeded, every append syncs it again;
+    once one has, later appends need none."""
+    gate = GateLedger(str(tmp_path / "fresh"))
+    real_fsync, directory_syncs, failing = os.fsync, [], [True]
+
+    def fsync(fd):
+        if os.fstat(fd).st_mode & 0o170000 == 0o040000:
+            directory_syncs.append(failing[0])
+            if failing[0]:
+                raise OSError(5, "directory sync failed")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(ledger_mod.os, "fsync", fsync)
+    assert gate.record("combo", "sig", "commit", "PASS") is False
+    failing[0] = False
+    assert gate.record("combo", "sig", "commit", "FAIL") is True  # the retry synced
+    assert gate.record("combo", "sig", "commit", "PASS") is True
+    assert directory_syncs == [True, False]  # synced once it worked, then no more
+
+
+def test_a_reader_does_not_wait_past_its_bound_for_a_stopped_writer(tmp_path, monkeypatch):
+    """A writer stopped while it holds the lock (Ctrl-Z, a frozen cgroup, a stalled
+    fsync) must not hold the render path: the read waits at most its bound, then
+    reads without the lock."""
+    import fcntl
+    import time as time_mod
+
+    from dgx_monarch import gate_ledger_io
+
+    monkeypatch.setattr(gate_ledger_io, "READ_LOCK_DEADLINE_S", 0.2)
+    gate = GateLedger(str(tmp_path))
+    assert gate.record("combo", "sig", "commit", "PASS")
+    with open(gate.path, "a+b") as stopped:
+        fcntl.flock(stopped.fileno(), fcntl.LOCK_EX)
+        started = time_mod.monotonic()
+        entries, damage = gate.entries_with_integrity()
+        waited = time_mod.monotonic() - started
+        fcntl.flock(stopped.fileno(), fcntl.LOCK_UN)
+    assert 0.15 <= waited < 10
+    assert [entry["verdict"] for _line, entry in entries] == ["PASS"] and damage == 0
 
 
 def test_the_first_writer_syncs_the_new_name_before_it_lets_go_of_the_lock(

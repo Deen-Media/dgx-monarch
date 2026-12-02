@@ -2139,12 +2139,19 @@ sections after them list every change.
   render waits for another render's identity check, and such a value waits
   the default 1800 s with one warning.
 - The resident-adoption evidence refuses a named pipe at a checkpoint path at
-  once; its read used to wait for a writer that never came.
+  once; its read used to wait for a writer that never came. It also binds each
+  file to the one the resident's load opened by its stat key (device, inode,
+  size, mtime, ctime), so a file changed after or during that load, or on
+  storage whose clock runs behind, is refused rather than hashed as the
+  resident's bytes.
 - The gate ledger reads under a shared lock, so a panel poll or a loader check
   that lands while a ceremony appends no longer reads one half-written row as
-  damage. The first row of a new ledger syncs its folder before any other
-  writer can return, and a sync that fails fails that write, so a consent is
-  never saved without its audit row; a non-finite number is written as null.
+  damage; a writer that holds the lock longer than 1.5 s (stopped, frozen or
+  stalled) is not waited for, so it never holds a render. Until a sync of the
+  ledger's folder has succeeded, every write syncs it before any other writer
+  can return, and a sync that fails fails that write, the retry after a failed
+  first sync included, so a consent is never saved without its audit row; a
+  non-finite number is written as null.
 - A LoRA graph on a `+fsdp` preset with the default Init passes its first-use
   identity check once and keeps that PASS. The check expected the slab path,
   which FSDP never takes, so it ended INCONCLUSIVE in every session ("slab
@@ -2152,10 +2159,22 @@ sections after them list every change.
   slab_weights off for the session, and one session refused the render while
   the next let it through
   ([TROUBLESHOOTING #92](docs/TROUBLESHOOTING.md#92-a-render-refuses-with-fsdpgateprooferror-and-the-retry-says-the-same-thing)).
+  A rank that reports slab residency under FSDP, where the Worker turns it
+  off, makes the check INCONCLUSIVE.
+- A check on a topology that shards the weights (FSDP) vouches only for its own
+  context. It wrote its verdict for Fleet's per-rank context too, though Fleet
+  renders the whole model on one rank, with slab residency and lazy swaps the
+  check never ran. This changes released behaviour: a LoRA graph on an
+  unvouched family that passed under FSDP gave Fleet KSampler a PASS, and a
+  Fleet render of it now runs its own check.
 - Every refusal of an FSDP render that no exact identity gate PASS authorizes
   is tagged class P and names the model, the topology preset, the verdict that
   stands, and what to do next: a topology without `+fsdp`, `auto_gate=off`, or
   the Identity Gate node to try the proof again. It was an untagged error.
+  Under FSDP a fault of the Worker fleet that cuts the check short keeps its
+  own type, and its text adds one sentence naming the model and the preset and
+  saying the check recorded no verdict, changed no setting, and runs again on
+  the next render.
 - A fault of the Worker fleet during an identity check costs the model nothing.
   On the pair one killed actor turned a PASS into RETESTING for good and turned
   `lora_low_rss` and `slab_weights` off for the session, after which each LoRA
@@ -2167,8 +2186,11 @@ sections after them list every change.
   node answers "The Worker loops restarted; queue again". After two such
   faults in a row once a check's proof renders began, the automatic check of
   that combination rests for the session and renders it on stock residency
-  (under FSDP, which has no stock, the render refuses class P and names what
-  works), saying so and naming the Identity Gate node
+  (under FSDP or comfy-managed residency, which have no stock to fall back
+  to, the render refuses class P and names what works), saying so and naming
+  the Identity Gate node. A check decides on everything already in hand when
+  the fault comes: every proof render and swap cycle counts from the moment it
+  returns, so a stock reference that already differs keeps the denial
   ([TROUBLESHOOTING #2](docs/TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)).
 - After an identity gate PASS that proved slab residency, the session uses
   slab residency. The check's last proof render loads the model on stock
@@ -2178,7 +2200,9 @@ sections after them list every change.
   unload, which copies nothing on unified memory, and the next render loads
   the proved residency (on Krea2 FP8 about 4 s once). A copy held only in part,
   or beside a second model, stays as before, since its drop would copy weights
-  to the host. After INCONCLUSIVE or FAIL the stock copy stays.
+  to the host. The drop comes after the PASS row is written, so an unload that
+  hangs or is interrupted never delays or loses the verdict. After
+  INCONCLUSIVE or FAIL the stock copy stays.
 - A check under `slab_weights` off or comfy-managed residency no longer
   revokes the `slab_weights` on contexts it never runs, so an earlier PASS
   there stands; under `auto`, a PASS that did not run slab no longer leaves

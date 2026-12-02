@@ -7,7 +7,7 @@ DEFAULT_CAP = 500
 CEILINGS = {
     # Lifecycle and operator coordinators retain their transaction spines here.
     "mesh.py": 690, "cli/doctor.py": 765,
-    "cli/actor_reaper.py": 603, "adoption_evidence.py": 732,
+    "cli/actor_reaper.py": 603, "adoption_evidence.py": 726,
     # Loader, worker, and Comfy integration seams stay with the state they bind.
     "actor/unbake.py": 692, "config.py": 638, "actor/sampling.py": 620,
     "actor/comfy_bridge.py": 531, "actor/worker.py": 509, "comfy_surface.py": 533,

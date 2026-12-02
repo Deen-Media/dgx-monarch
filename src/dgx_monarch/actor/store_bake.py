@@ -350,6 +350,7 @@ def lazy_swap_transition(
 
     stored = store._stored(slot)
     t0 = time.perf_counter()
+    opened_keys = store_identity.swapped_stat_keys(stored, unet_name, lora_stack)  # before the build reads them
     lazy_failed: BaseException | None = None
     # Publish refusal before restore/bake can mutate the resident. Any
     # interruption in recovery then leaves this exact slot blocked.
@@ -401,6 +402,7 @@ def lazy_swap_transition(
         stored.lora_sig = lora_signature(lora_stack)
         stored.request_key = (*base_key, stored.lora_sig, stored.quant_kind)
         stored.artifact_identity = requested_identity
+        stored.artifact_stat_keys = opened_keys
         store._drop_failed.discard(slot)
         _best_effort(
             logger.info, "model store [%s]: %s (lazy un-bake) -- %s loras=%s "

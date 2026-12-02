@@ -79,6 +79,8 @@ def fresh_load(
         "diffusion_models",
         unet_name,
     )
+    # Before anything reads them: the evidence binds the resident to these files.
+    opened_keys = store_identity.opened_stat_keys(unet_name, lora_stack, resolve_model_path)
     # [worker_args] fp8_matrix_mult decides whether this build passes comfy's
     # fp8_optimizations, the actors' form of --fast fp8_matrix_mult, and the
     # build logs the operations class comfy picks (fp8_compute.py).
@@ -319,6 +321,7 @@ def fresh_load(
             precision_evidence=precision_evidence,
             family=family,
             artifact_identity=requested_identity,
+            artifact_stat_keys=opened_keys,
             lora_sig=lora_signature(lora_stack),
             unbake=unbake_record,
             slab=slab,

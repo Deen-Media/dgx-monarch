@@ -1730,14 +1730,16 @@ def test_the_no_render_path_and_a_real_pass_clear_as_they_did(checkpoint, _rig):
 
 def test_a_ceremony_opens_its_retest_with_its_own_contexts_first():
     """The reader tells a context a ceremony ran in from a sibling it guards by the order the
-    ceremony gives them (consent_quarantine._copied_here): exercised, Fleet, then siblings."""
+    ceremony gives them (consent_quarantine._copied_here): exercised, Fleet, then siblings.
+    On a topology that shards the weights, LoRA or not, only the exercised one (since 1.5:
+    the shards are neither Fleet's world-1 path nor an explicit-on sibling)."""
     source = (Path(__file__).resolve().parents[1] / "src/dgx_monarch/nodes/gate_ceremony.py").read_text()
     tree = ast.parse(source)
     (assign,) = [node for node in ast.walk(tree) if isinstance(node, ast.Assign)
                  and any(getattr(target, "id", None) == "retest_contexts" for target in node.targets)]
     text = ast.unparse(assign.value)
     assert text.replace(" ", "").replace("\n", "") == (
-        "[capability_context]iffsdp_proof_scopeelse[capability_context,fleet_capability_context,"
+        "[capability_context]ifresolved_fsdpelse[capability_context,fleet_capability_context,"
         "*potential_sibling_contexts]"), text
 
 

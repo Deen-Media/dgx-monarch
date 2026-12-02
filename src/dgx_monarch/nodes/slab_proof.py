@@ -1,6 +1,7 @@
 """Establish whether an identity ceremony exercised slab residency."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from .. import mesh_setup
@@ -95,11 +96,14 @@ def _cycle_state(raw_cycle: list, handle) -> tuple[
 def establish(model, model_request: dict, request: dict, artifact_binding: dict,
               ceremony_identity: dict, latent: dict, cfg_value: float,
               steps_hint: int, handle, worker_args: dict, b: dict,
-              raw_cycle: list, render_fn, *, fsdp: bool = False) -> SlabProof:
+              raw_cycle: list, render_fn, *, fsdp: bool = False,
+              note_cycle: Callable[[list, bool], None] | None = None) -> SlabProof:
     """Retry once on a fresh load if slab was expected but not active on every rank, then require it.
 
     ``fsdp``: the resolved topology shards the weights, and the Worker turns slab
     residency off there (``worker_env.slab_mode_effective``), so no slab is expected.
+    ``note_cycle(rows, swaps)``: the ceremony's retest classifies the retry's
+    swap cycle as it returns, before any later call can fail (nodes/gate_retest.py).
     """
     from ..actor.model_store import SLAB_VOUCHED_FAMILIES
     from .gate_identity import bind_request, copy_transaction
@@ -111,15 +115,19 @@ def establish(model, model_request: dict, request: dict, artifact_binding: dict,
         return _cycle_state(values, handle)
 
     def cycle_again():
-        from .gate_dual import fold_uncond_cycle
+        from .gate_dual import ceremony_stacks, fold_uncond_cycle
 
         token = render_setup_token(model, frozen_latent, cfg_value, handle)
-        return fold_uncond_cycle(handle, handle.call_all(
+        stack, cond_stack = ceremony_stacks(model_request, frozen_request)
+        folded = fold_uncond_cycle(handle, handle.call_all(
             "gate_swap_cycle", model_request["unet_name"],
-            dict(model_request.get("options") or {}),
-            [dict(entry) for entry in model_request.get("loras") or []],
+            dict(model_request.get("options") or {}), cond_stack,
             ceremony_identity, timeout_s=1800,
-            **mesh_setup.token_kwargs(token)), frozen_request, artifact_binding, token)
+            **mesh_setup.token_kwargs(token)), frozen_request, artifact_binding, token,
+            note=None if note_cycle is None else lambda rows: note_cycle(rows, bool(cond_stack)))
+        if note_cycle is not None:
+            note_cycle(folded, bool(stack))
+        return folded
 
     cycle, complete, conclusive, reasons, active, any_active, family = state(raw_cycle)
     mode = worker_args.get("slab_weights")
@@ -137,8 +145,10 @@ def establish(model, model_request: dict, request: dict, artifact_binding: dict,
     auto = mode is not False and mode is not True
 
     def active_policy_mismatch() -> bool:
+        # Under FSDP the Worker turns slab off, so a rank reporting it disagrees
+        # about the topology, and its slab was never compared with stock.
         return any_active and (
-            mode is False or compile_blocks_slab
+            fsdp or mode is False or compile_blocks_slab
             or (auto and family not in SLAB_VOUCHED_FAMILIES))
 
     policy_mismatch = active_policy_mismatch()
@@ -163,7 +173,9 @@ def establish(model, model_request: dict, request: dict, artifact_binding: dict,
     error = None
     if policy_mismatch:
         error = (
-            "slab residency was active although compile_dit requires stock residency"
+            "slab residency was active under FSDP, where the Worker turns it off"
+            if fsdp
+            else "slab residency was active although compile_dit requires stock residency"
             if compile_blocks_slab
             else "slab residency was active outside the configured family policy"
         )

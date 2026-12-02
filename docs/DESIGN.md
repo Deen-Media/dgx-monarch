@@ -2104,16 +2104,33 @@ optimizations before dispatching the requested render.
   the error, after `dgxm restart` with "The Worker loops restarted; queue
   again". This holds only while no comparison has counted against the model
   (inconclusive swap evidence, proof renders that differ, a failed
-  cross-residency leg); after one, the abort is an ordinary one. Because a
+  cross-residency leg); after one, the abort is an ordinary one. Every proof
+  render and swap cycle counts from the moment it returns, so a fault in a
+  later call (the stock reference's worker-policy restore, a slab retry's
+  cycle, the second slot's cycle) is decided on all of them. Because a
   fault inside a proof leg can come from the fast path itself, the automatic
   path stops checking a combination for the session after two such faults in a
   row once its proof renders began, and renders it on stock residency by
-  authorization alone (under FSDP, which has no stock, the class P refusal),
-  with one line that names the Identity Gate node; a completed ceremony clears
-  the count, and a fault before any proof render (a render refused at attach)
-  counts for nothing. A render that waited for such a ceremony follows the
-  ledger the same way. `dgxm gate --repair` and the consent quarantine read the
-  withdrawn pair as absent, through the same `entries_with_integrity`.
+  authorization alone (under FSDP or comfy-managed residency, which have no
+  stock, the driver's own class P refusal, naming the Identity Gate node and,
+  for comfy-managed, the widget), with one line that says what the render gets;
+  a completed ceremony clears the count, and a fault before any proof render (a
+  render refused at attach) counts for nothing. Under FSDP the render after one
+  such fault gets the fault in its own type, its text carrying one Gate
+  sentence (the model, the preset, no verdict recorded, no setting changed, a
+  check again next render). A render that waited for such a ceremony follows
+  the ledger the same way. `dgxm gate --repair` and the consent quarantine read
+  the withdrawn pair as absent, through the same `entries_with_integrity`.
+- A ceremony on a topology that shards the weights (FSDP), LoRA or not, revokes
+  and writes only its own context. A PASS vouches for exactly the storage path
+  its check exercised, and the shards are neither Fleet's world-1 path (whole
+  model, slab residency, lazy swaps) nor an explicit-on slab sibling. A rank
+  that reports slab residency under FSDP is a policy mismatch.
+- The gate ledger's readers take its shared lock for at most 1.5 s
+  (`gate_ledger_io.READ_LOCK_DEADLINE_S`), then read without it, so a stopped
+  or stalled writer never holds a render; a torn row then reads as damage once.
+  Until a sync of the ledger's directory has succeeded in a process, every
+  append syncs it inside the lock and fails when the sync fails.
 - An ordinary abort on an undeliverable Worker actor (`WorkerDeliveryError`,
   issue #47) sends no worker-policy update: the actors that would take it are
   gone, and the stale mesh refuses every price until it is replaced.
@@ -3945,8 +3962,8 @@ slot, refused its stage 2 at 58.7 GiB available against 60.9 GiB, where the
 hardware had rendered it with 39.9 GiB left at its lowest. Credited, stage 2
 needs 34.3 GiB. The Worker's own ladder prices after its drop, so it never
 needs the credit. The identity gate's stock reference leg can leave such a
-resident. Since 1.5 a slab PASS drops the stock copy that leg loaded with the
-Workers' own unload when every rank's status reports that one model held
+resident. Since 1.5 a slab PASS, once its rows are written, drops the stock
+copy that leg loaded with the Workers' own unload when every rank's status reports that one model held
 whole (`nodes/gate_cross_mode.return_to_proved_residency`), so the user's
 render loads the slab residency the gate proved. A copy a rank holds only in
 part, or beside a second model, stays, because the store-wide unload would
@@ -4852,7 +4869,7 @@ an enforced requirement. The current exceptions are:
 | `mesh.py` | 690 | driver mesh lifecycle, actor dispatch, teardown, and recovery orchestration; deliberate-recycle outcomes live in `mesh_recycle.py`, creation publication in `mesh_creation.py`, worker-policy broadcast and process-group setup in `mesh_setup_transition.py`, behavior probes in `monarch_semantics.py`, and diagnostic composition in `error_utils.py` |
 | `cli/doctor.py` | 765 | user-facing preflight plus the hardware failure catalogue |
 | `cli/actor_reaper.py` | 603 | procfs actor identity, orphan provenance, the termination sequence, the doctor report, and the read-only liveness answer the driver asks after a stop times out |
-| `adoption_evidence.py` | 732 | opt-in, request-bound resident-adoption authority, full-file identity/cache, and strict worker/result validation; the render path retains only narrow integration hooks |
+| `adoption_evidence.py` | 726 | opt-in, request-bound resident-adoption authority, full-file identity/cache, and strict worker/result validation; the render path retains only narrow integration hooks; the stat record and the load's stat keys live in `gate_artifacts.py` |
 | `actor/unbake.py` | 692 | byte-verified checkpoint capture/restore engine |
 | `config.py` | 638 | typed cluster schema, fabric profiles, validation, and TOML rendering; strict table-key vocabulary lives in `config_schema.py` |
 | `actor/sampling.py` | 620 | worker sampler protocol and distributed execution paths; per-adapter data-parallel exemptions keep raw token/weight sequences intact across ranks |

@@ -2207,10 +2207,12 @@ Ordinary renders that do not opt into this private proof scope are unaffected.
 **Cause:** the proof contract authorizes exactly one render submission and
 requires every rank to report the same request-bound resident model and
 full-content artifact identities. A full hash is of the file as it is now, so
-it binds the resident only while the file is unchanged since the resident
-loaded it: a file whose change time is not older than that load ("changed
-after the resident loaded it") is refused, even where the change missed the
-bounded identity's sample windows. A reused or malformed context, missing rank,
+it binds the resident only while the file is the one the resident's load
+opened: the load keeps each file's stat key (device, inode, size, mtime and
+ctime, read as it opened the file), and a file whose key differs in any field
+("changed after the resident loaded it") is refused, even where the change
+missed the bounded identity's sample windows, came during the load, or carries
+a time from a clock that runs behind the Worker's. A reused or malformed context, missing rank,
 changed artifact, stale setup generation, request drift, or disagreeing worker
 evidence is damaged proof rather than permission to continue. Multi-render
 pipeline surfaces cannot preserve this one-shot authority.

@@ -118,10 +118,13 @@ def gather_ceremony_evidence(
 
         def transaction_render(render_model, render_request, render_latent, **render_kwargs):
             runtime["require_transaction_unchanged"](transaction_versions)
-            rendered = runtime["run_render"](
-                render_model, render_request, render_latent, **render_kwargs)
+            rendered = retest.note_render(runtime["run_render"](  # kept before any later fault
+                render_model, render_request, render_latent, **render_kwargs))
             runtime["require_transaction_unchanged"](transaction_versions)
             return rendered
+
+        def note_cycle(rows: Any, swaps: bool) -> None:
+            retest.note_cycle(rows, swaps, handle)  # classified before any later fault
         original_worker_args = runtime["_effective_worker_args"](model, handle)
         # Every ceremony leg uses this pinned handle and immutable worker-policy
         # snapshot. The mutable Comfy graph object may be quarantined by another
@@ -191,9 +194,12 @@ def gather_ceremony_evidence(
             resolved_topology,
             resolved_attention,
         )
+        # Under a sharded topology the check runs neither Fleet's world-1 path
+        # nor an explicit-on slab sibling, so it revokes, and vouches for, only
+        # its own context: a PASS covers exactly the path its check exercised.
         retest_contexts = (
             [capability_context]
-            if fsdp_proof_scope
+            if resolved_fsdp
             else [
                 capability_context,
                 fleet_capability_context,
@@ -312,12 +318,15 @@ def gather_ceremony_evidence(
                 "gate_swap_cycle", model_request["unet_name"],
                 dict(model_request.get("options") or {}), cond_stack, ceremony_identity,
                 timeout_s=1800, **runtime["mesh_setup"].token_kwargs(cycle_token)),
-                frozen_request, artifact_binding, cycle_token)
+                frozen_request, artifact_binding, cycle_token,
+                note=lambda rows: note_cycle(rows, bool(cond_stack)))
+            note_cycle(raw_cycle, bool(stack))
             slab_proof = establish(
                 ceremony_model, model_request, frozen_request,
                 artifact_binding, ceremony_identity, frozen_latent,
                 cfg_value, steps_hint, handle, original_worker_args, b, raw_cycle,
-                transaction_render, fsdp=resolved_fsdp)  # FSDP runs no slab path
+                transaction_render, fsdp=resolved_fsdp,  # FSDP runs no slab path
+                note_cycle=note_cycle)
             b, cycle = slab_proof.b, slab_proof.cycle
             conclusive, reasons = slab_proof.conclusive, slab_proof.reasons
         # A no-LoRA, non-slab ceremony has no ordinary risky lineage to prove
@@ -330,13 +339,12 @@ def gather_ceremony_evidence(
             conclusive, reasons = residency_mode.leverless_ceremony_verdict(
                 original_worker_args, reasons)
         # Swap or slab evidence that leaves the proof unproven counts against the model.
-        retest.against = not conclusive and bool(stack or slab_proof.expected)
+        retest.against = (not conclusive and bool(stack or slab_proof.expected)) or bool(slab_proof.error)
         a = transaction_render(
             ceremony_model,
             bind_request(runtime["copy_transaction"](frozen_request), artifact_binding),
             runtime["copy_transaction"](frozen_latent),
                        cfg_value=cfg_value, steps_hint=steps_hint)
-        retest.latents = (b, a)  # two proof renders that differ count against it too
         # The worker-reported residency decides whether a stock cudaMalloc
         # reference is required; the helper keeps this ceremony's immutable
         # transaction and pinned handle.

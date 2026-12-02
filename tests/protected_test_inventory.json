@@ -215,6 +215,7 @@
       "test_with_the_waiver_granted_the_pin_runs_stamped_and_reported_ran": "e05ef3efc1ef4420"
     },
     "tests/test_auto_gate_fsdp_refusal.py": {
+      "test_a_pass_vouches_for_exactly_the_storage_path_its_check_exercised": "a54a89f002f7eda5",
       "test_a_priced_capacity_stop_publishes_no_process_verdict": "c58ad4604abc47e8",
       "test_a_reprice_stop_leaves_no_process_denial": "4f60c6cbf558c179",
       "test_a_settled_class_p_refusal_answers_both_attempts": "2097c463e1027e56",
@@ -236,7 +237,8 @@
       "test_resident_lora_without_pass_still_falls_back_to_stock": "67c2a062a067a760",
       "test_the_next_queue_prices_again_instead_of_replaying_a_denial": "b591894dc64032b2",
       "test_the_terminal_row_does_not_itself_deny_the_next_attempt": "9d012fe5ab5e85d4",
-      "test_under_fsdp_a_lora_proof_asks_for_no_slab_path_the_worker_never_takes": "e5db7e93d2f19aa3"
+      "test_under_fsdp_a_lora_proof_asks_for_no_slab_path_the_worker_never_takes": "e5db7e93d2f19aa3",
+      "test_under_fsdp_a_rank_that_reports_slab_is_a_policy_mismatch": "f394ed63af04f23d"
     },
     "tests/test_backup_agreement.py": {
       "test_a_fleet_on_two_builds_is_refused_before_dispatch": "0157f82f379a7a9e",
@@ -1558,19 +1560,25 @@
       "test_a_fault_of_the_fleet_is_read_by_its_type": "312ccb82dec72778",
       "test_a_fleet_fault_in_any_leg_withdraws_the_retest_and_takes_no_lever": "d38b4d1fd22e26e9",
       "test_a_real_ledger_reads_every_context_as_before_the_ceremony": "e81b9e8e8af831d2",
-      "test_a_render_refused_at_attach_costs_the_graph_nothing": "a9aba6a8029a028f",
-      "test_a_render_that_waited_for_a_withdrawn_check_follows_the_ledger": "c1b00dc58473a01c",
+      "test_a_render_refused_at_attach_costs_the_graph_nothing": "5f5d675094889a16",
+      "test_a_render_that_waited_for_a_withdrawn_check_follows_the_ledger": "002b153d6b88912b",
+      "test_a_slab_retry_render_in_hand_is_compared_before_its_cycle_fault": "48cbdb092c9eb775",
+      "test_a_stock_reference_in_hand_is_compared_before_a_restore_fault": "9654430a15fef1c4",
       "test_a_withdrawal_the_ledger_did_not_take_says_the_denial_stands": "50af65326f5ffb0a",
+      "test_an_inconclusive_swap_cycle_in_hand_counts_before_a_later_fault": "0020948c518f6841",
       "test_anything_the_list_cannot_place_keeps_todays_rule": "efe6ecc214d34916",
+      "test_every_fsdp_denial_names_the_model_and_the_preset": "ff6429db7416c096",
       "test_proof_renders_that_already_differ_keep_todays_rule": "26818671ddfe265b",
       "test_swap_evidence_against_the_model_keeps_todays_rule": "8aba538a424921d3",
-      "test_the_automatic_path_renders_on_the_ledger_and_takes_no_lever": "ab6c2587a75cc59c",
+      "test_the_automatic_path_renders_on_the_ledger_and_takes_no_lever": "4c9958aebb6071e3",
       "test_the_count_lands_on_the_token_the_automatic_path_reads_and_a_pass_clears_it": "033e6742df488cf1",
       "test_the_count_lives_in_the_auto_gate_module_it_names": "32dc088aff8b5b74",
       "test_the_gates_first_call_after_a_restart_answers_with_the_restart_refusal": "9c0359b6038cc410",
       "test_the_notice_says_nothing_was_recorded": "f5bcdbf7e2ddea8b",
-      "test_two_fleet_faults_in_a_row_stop_the_automatic_check_for_the_session": "b0b9383e0d45fbb2",
-      "test_under_fsdp_each_fault_answers_itself_and_the_cap_refuses_class_p": "770c69989842feb8"
+      "test_two_fleet_faults_in_a_row_stop_the_automatic_check_for_the_session": "afe07ccf7a9a66b1",
+      "test_under_comfy_managed_the_cap_refuses_class_p_and_names_the_ways_out": "3d0ca9a4e75baa77",
+      "test_under_fsdp_a_fault_keeps_its_type_and_tells_the_user_what_the_check_did": "f544aead290f1b5f",
+      "test_under_fsdp_each_fault_answers_itself_and_the_cap_refuses_class_p": "f14c75a33b75f3ae"
     },
     "tests/test_gate_fsdp_proof.py": {
       "test_a_class_k_refusal_that_no_waiver_clears_passes_through": "91afae59a06deb46",
@@ -1621,11 +1629,13 @@
       "test_the_restated_boundary_names_its_own_operator_entry": "7785219e03c11de4"
     },
     "tests/test_gate_ledger.py": {
-      "test_a_first_row_whose_directory_will_not_sync_is_not_reported_durable": "b8ad7269ff343e0e",
+      "test_a_first_row_whose_directory_will_not_sync_is_not_reported_durable": "b36cb8830018ecdf",
       "test_a_non_finite_detail_is_written_as_null_in_strict_json": "926fa3df450f3024",
+      "test_a_reader_does_not_wait_past_its_bound_for_a_stopped_writer": "bc4d7d06cce677da",
       "test_a_reader_that_does_not_know_a_withdrawal_still_reads_the_denial": "a11e7078941a02b0",
       "test_a_reader_waits_for_a_live_writer_and_never_reads_its_half_row": "ead583b44db16044",
       "test_a_repaired_row_keeps_its_own_time_beside_the_row_it_closed": "183b9b0ce91ca28e",
+      "test_a_retry_after_a_failed_directory_sync_syncs_until_one_succeeds": "0d91ffadb088b18b",
       "test_a_terminal_inconclusive_supersedes_one_blocked_context_only": "4929ac4fb0ed9ef4",
       "test_a_withdrawal_that_cannot_be_written_leaves_the_denial": "9875245149698f30",
       "test_a_withdrawal_that_does_not_match_its_retest_exactly_withdraws_nothing": "3e3eb43cfa9d7ba1",

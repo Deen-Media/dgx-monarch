@@ -204,6 +204,91 @@ def test_swap_evidence_against_the_model_keeps_todays_rule(monkeypatch, tmp_path
     assert model.mesh.worker_args == {"lora_low_rss": False, "slab_weights": False}
 
 
+def _slab_rig(monkeypatch, tmp_path, renders, *, cycles=None, fault_on=None):
+    """Slab on, krea2 vouched; ``cycles`` answers each swap cycle in turn, and
+    ``fault_on`` names the call (method, its n-th time) a lost Worker stops."""
+    handle, ledger, model = _cross_mode_rig(monkeypatch, tmp_path, renders, dict(SLAB_ON))
+    original, seen = handle.call_all, {}
+    slab_rows = [{"rank": 0, "world": 1, "setup_generation": 4, "conclusive": True,
+                  "transitions": ["lazy"], "family": "krea2", "slab_active": True}]
+    answers = iter(cycles or [])
+
+    def call_all(method, *args, **kwargs):
+        seen[method] = seen.get(method, 0) + 1
+        if (method, seen[method]) == fault_on:
+            raise _lost()
+        if method == "gate_swap_cycle":
+            handle.calls.append((method, args))
+            return next(answers, slab_rows)
+        return original(method, *args, **kwargs)
+
+    handle.call_all = call_all
+    return handle, ledger, model
+
+
+@pytest.mark.parametrize("reference", ["differs", "equal"])
+def test_a_stock_reference_in_hand_is_compared_before_a_restore_fault(
+        monkeypatch, tmp_path, reference):
+    """The stock reference render returns inside the temporary stock policy; the
+    policy's restore then meets a lost Worker. A reference that already differs
+    from the slab render counts against the model: no withdrawal, levers off."""
+    third = torch.ones(1) if reference == "differs" else torch.zeros(1)
+    handle, ledger, model = _slab_rig(
+        monkeypatch, tmp_path, [torch.zeros(1), torch.zeros(1), third],
+        fault_on=("apply_worker_args", 2))
+
+    with pytest.raises(worker_loss.WorkerLostError) as raised:
+        _run(model)
+
+    assert len([call for call in handle.calls if call[0] == "render"]) == 3  # it rendered
+    if reference == "differs":
+        assert ledger.withdrawals == [] and len(ledger.retests) == 1  # the denial stands
+        assert not gate_retest.recorded_nothing(raised.value)
+        assert model.mesh.worker_args == {"lora_low_rss": False, "slab_weights": False}
+    else:
+        assert len(ledger.withdrawals) == 1
+        assert gate_retest.recorded_nothing(raised.value)
+        assert model.mesh.worker_args == SLAB_ON
+
+
+@pytest.mark.parametrize("retry", ["differs", "equal"])
+def test_a_slab_retry_render_in_hand_is_compared_before_its_cycle_fault(
+        monkeypatch, tmp_path, retry):
+    """The first cycle shows slab not exercised, so the proof loads fresh and
+    renders B again; the retry's swap cycle then meets a lost Worker. A retry
+    render that differs from the first B counts against the model."""
+    second = torch.ones(1) if retry == "differs" else torch.zeros(1)
+    inactive = [{"rank": 0, "world": 1, "setup_generation": 4, "conclusive": True,
+                 "transitions": ["lazy"], "family": "krea2", "slab_active": False}]
+    handle, ledger, model = _slab_rig(
+        monkeypatch, tmp_path, [torch.zeros(1), second, torch.zeros(1)],
+        cycles=[inactive], fault_on=("gate_swap_cycle", 2))
+
+    with pytest.raises(worker_loss.WorkerLostError):
+        _run(model)
+
+    assert len([call for call in handle.calls if call[0] == "render"]) == 2
+    assert len(ledger.withdrawals) == (0 if retry == "differs" else 1)
+    assert model.mesh.worker_args == (
+        {"lora_low_rss": False, "slab_weights": False} if retry == "differs" else SLAB_ON)
+
+
+def test_an_inconclusive_swap_cycle_in_hand_counts_before_a_later_fault(monkeypatch, tmp_path):
+    """Swaps that fell back to reload are evidence, whichever call fails after them."""
+    fell_back = [{"rank": 0, "world": 1, "setup_generation": 4, "conclusive": False,
+                  "transitions": ["reload"], "family": "krea2", "slab_active": False,
+                  "reason": "swaps fell back to reload"}]
+    _handle, ledger, model = _slab_rig(
+        monkeypatch, tmp_path, [torch.zeros(1), torch.zeros(1), torch.zeros(1)],
+        cycles=[fell_back], fault_on=("unload", 2))  # the slab retry's fresh load
+
+    with pytest.raises(worker_loss.WorkerLostError):
+        _run(model)
+
+    assert ledger.withdrawals == []
+    assert model.mesh.worker_args == {"lora_low_rss": False, "slab_weights": False}
+
+
 def test_a_real_ledger_reads_every_context_as_before_the_ceremony(monkeypatch, tmp_path):
     """As measured on the pair: a PASS another preset's ceremony earned on the
     shared Fleet context survives a ceremony a killed actor cut short."""
@@ -231,8 +316,7 @@ def test_a_real_ledger_reads_every_context_as_before_the_ceremony(monkeypatch, t
 
 # 3. The automatic path.
 
-def _auto(monkeypatch, *, raises=None, context_raises=None):
-    token = ("auto-token",)
+def _auto(monkeypatch, *, raises=None, context_raises=None, token=("auto-token",)):
     calls = []
     monkeypatch.setattr(gate_process_state, "_AUTO_GATE_ACTIVE", SimpleNamespace(on=False))
     monkeypatch.setattr(gate_process_state, "_AUTO_GATE_RUNNING", set())
@@ -306,6 +390,7 @@ def test_under_fsdp_each_fault_answers_itself_and_the_cap_refuses_class_p(monkey
     from dgx_monarch.nodes.gate_fsdp import FsdpGateProofError
 
     model, request, calls, _token = _auto(monkeypatch, raises=_lost)
+    model.mesh.topology_preset = "uly2+fsdp"
     monkeypatch.setattr(auto_gate, "token_resolves_fsdp", lambda _token: True)
     for _ in range(gate_retest.FLEET_ABORT_LIMIT):
         with pytest.raises(worker_loss.WorkerLostError):
@@ -314,9 +399,97 @@ def test_under_fsdp_each_fault_answers_itself_and_the_cap_refuses_class_p(monkey
         common._maybe_auto_gate(model, request, {"samples": torch.zeros(1)}, 1.0, 4)
     assert calls == [1, 1]  # no third ceremony
     text = str(raised.value)
-    assert text.startswith("[dgxm:P") and "twice in a row" in text
+    assert text.startswith("[dgxm:P") and "2 times in a row" in text
+    assert "m.safetensors on topology uly2+fsdp" in text
     assert FSDP_UNPROVEN_ALTERNATIVES in text
     assert model.mesh.worker_args == SLAB_ON
+
+
+def _supervision_error():
+    # torchmonarch is a runtime dependency (test_absorb_fire.py imports this too).
+    from monarch._rust_bindings.monarch_hyperactor.supervision import SupervisionError
+
+    return SupervisionError("Actor dgxm_worker-a1b2 failed: the process exited.")
+
+
+@pytest.mark.parametrize("fault", [
+    _lost,
+    _supervision_error,
+    lambda: TopologyTransitionError(SetupCleanupState(
+        4, SetupCleanupOutcome.IN_PROGRESS, "shutdown group teardown", 30.0)),
+], ids=["WorkerLostError", "SupervisionError", "TopologyTransitionError"])
+def test_under_fsdp_a_fault_keeps_its_type_and_tells_the_user_what_the_check_did(
+        monkeypatch, fault):
+    """A fleet fault is a fault, not a refusal: its type stays (the lost-Worker
+    cleanup keys on it), and the text the user reads carries, beside the fault's
+    own sentence, one Gate sentence naming the model and the preset."""
+    original = fault()
+    own_words = str(original)
+    model, request, _calls, _token = _auto(monkeypatch, raises=lambda: original)
+    model.mesh.topology_preset = "uly2+fsdp"
+    monkeypatch.setattr(auto_gate, "token_resolves_fsdp", lambda _token: True)
+
+    with pytest.raises(type(original)) as raised:
+        common._maybe_auto_gate(model, request, {"samples": torch.zeros(1)}, 1.0, 4)
+
+    assert type(raised.value) is type(original)
+    text = str(raised.value)
+    assert own_words in text
+    assert ("The identity check of m.safetensors on topology uly2+fsdp was cut short by "
+            "this fault of the Worker fleet: it recorded no verdict and changed no setting, "
+            "and it runs again on the next render.") in text
+
+
+def test_under_comfy_managed_the_cap_refuses_class_p_and_names_the_ways_out(
+        monkeypatch, caplog):
+    """Comfy-managed residency has no stock to fall back to either: after the cap
+    the driver refuses class P itself, naming the context, the Identity Gate node
+    and the comfy_managed widget, where the Worker's refusal would send the user
+    back to an automatic check that no longer runs."""
+    import json
+
+    from dgx_monarch.residency_mode import ComfyManagedResidencyError
+
+    token = ("k", "a", "c", json.dumps({"topology_preset": "uly2",
+                                         "worker_args": {"comfy_managed": True}}))
+    model, request, calls, _token = _auto(monkeypatch, raises=_lost, token=token)
+    model.mesh.topology_preset = "uly2"
+    for _ in range(gate_retest.FLEET_ABORT_LIMIT):
+        common._maybe_auto_gate(model, request, {"samples": torch.zeros(1)}, 1.0, 4)
+    with caplog.at_level(logging.WARNING), pytest.raises(ComfyManagedResidencyError) as raised:
+        common._maybe_auto_gate(model, request, {"samples": torch.zeros(1)}, 1.0, 4)
+
+    assert calls == [1, 1]
+    text = str(raised.value)
+    assert text.startswith("[dgxm:P") and "m.safetensors on topology uly2" in text
+    assert "Identity Gate node" in text and "comfy_managed widget" in text
+    assert "first_use" not in text  # no way back to the automatic check
+    assert any("refuses its renders, since comfy-managed residency" in record.getMessage()
+               for record in caplog.records)
+
+
+def test_every_fsdp_denial_names_the_model_and_the_preset():
+    """The refusal says what was denied, where, and what to do next."""
+    from dgx_monarch.nodes.gate_abort import FSDP_UNPROVEN_ALTERNATIVES
+    from dgx_monarch.nodes.gate_fsdp import FsdpGateProofError
+
+    model = SimpleNamespace(unet_name="m.safetensors",
+                            mesh=SimpleNamespace(topology_preset="uly2+fsdp"))
+    texts = []
+    for source in auto_gate._FSDP_DENIAL_REASONS:
+        with pytest.raises(FsdpGateProofError) as raised:
+            auto_gate._deny_automatic_fsdp(source, "INCONCLUSIVE", model)
+        texts.append(str(raised.value))
+    token = ("waited-token",)
+    retest = gate_retest.Retest({})
+    retest.tokens = [token]
+    retest.withdraw(_lost(), origin="auto_first_use", run_id="", model="m")
+    with pytest.raises(FsdpGateProofError) as waited:
+        gate_retest.waited_on_withdrawal(token, fsdp=True, model=model)
+    texts.append(str(waited.value))
+    for text in texts:
+        assert "m.safetensors on topology uly2+fsdp" in text, text
+        assert FSDP_UNPROVEN_ALTERNATIVES in text and text.startswith("[dgxm:P")
 
 
 @pytest.mark.parametrize(("withdrew", "fsdp"), [(True, False), (False, False), (True, True)])

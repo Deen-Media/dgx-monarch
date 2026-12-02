@@ -26,6 +26,7 @@ whole dual render.
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
 from typing import Any
 
 from .. import mesh_setup, residency_mode
@@ -98,7 +99,7 @@ def ceremony_stacks(model_request: dict, request: dict) -> tuple[list[dict], lis
 
 
 def fold_uncond_cycle(handle: Any, cond_rows: list, request: dict, binding: dict,
-                      setup_token: Any) -> list:
+                      setup_token: Any, note: Callable[[list], Any] | None = None) -> list:
     """Add the unconditional slot's report to each rank's report.
 
     Every rank reports that slot's family and residency, with an empty stack
@@ -106,7 +107,13 @@ def fold_uncond_cycle(handle: Any, cond_rows: list, request: dict, binding: dict
     swaps neither prove nor spoil the fold; a slot with a stack must hot-swap
     both ways on every rank. A report that does not cover the fleet exactly
     (every rank once, this world, this setup generation) proves nothing.
+
+    ``note`` (the ceremony's retest) classifies the conditional slot's report
+    before the unconditional call, so a fault of the fleet in that call is
+    decided on swap evidence already in hand (nodes/gate_retest.py).
     """
+    if note is not None:
+        note(cond_rows)
     uncond = request.get("uncond_model")
     if uncond is None:
         return cond_rows

@@ -40,24 +40,23 @@ from .render_validation import PACKED_TOPOLOGY_REFUSALS
 
 # read-only after import: one reason per automatic-FSDP denial source
 _FSDP_DENIAL_REASONS = {
-    "process-local": "automatic FSDP execution denied by the process-local clean-reload Gate verdict {verdict}",
-    "durable": "automatic FSDP execution denied by the durable clean-reload Gate FAIL",
-    "completed": "automatic FSDP execution denied by the completed clean-reload Gate verdict {verdict}",
-    "cached": "automatic FSDP execution denied by the cached clean-reload Gate verdict {verdict}",
-    "claim": "automatic FSDP clean-reload Gate claim timed out",
-    "fleet": "automatic FSDP execution denied: faults of the Worker fleet cut its Gate check short twice in a row this session, and no Gate PASS stands",
+    "process-local": "automatic FSDP execution denied by the process-local clean-reload Gate verdict {verdict} for {subject}",
+    "durable": "automatic FSDP execution denied by the durable clean-reload Gate FAIL for {subject}",
+    "completed": "automatic FSDP execution denied by the completed clean-reload Gate verdict {verdict} for {subject}",
+    "cached": "automatic FSDP execution denied by the cached clean-reload Gate verdict {verdict} for {subject}",
+    "claim": "automatic FSDP clean-reload Gate claim timed out for {subject}",
 }
 
 
-def _deny_automatic_fsdp(source: str, verdict: str | None = None) -> NoReturn:
-    """Raise the typed FSDP denial for one ``_FSDP_DENIAL_REASONS`` source."""
+def _deny_automatic_fsdp(source: str, verdict: str | None = None, model: Any = None) -> NoReturn:
+    """Raise the typed FSDP denial for one ``_FSDP_DENIAL_REASONS`` source, naming the model and preset."""
     template = _FSDP_DENIAL_REASONS.get(source)
     if template is None:
         raise ValueError(
             f"unknown automatic-FSDP denial source {source!r}: add its reason to "
             f"_FSDP_DENIAL_REASONS, which carries {sorted(_FSDP_DENIAL_REASONS)}"
         )
-    reason = template.format(verdict=verdict)  # typed: the text names what to do next
+    reason = template.format(verdict=verdict, subject=_gate_retest.subject(model))  # and what to do next
     raise fsdp_pass_refusal(reason, **({} if verdict is None else {"verdict": verdict}))
 
 
@@ -240,12 +239,12 @@ def auto_gate_required(
     process_verdict = _process_gate_verdict(token)
     if process_verdict in ("FAIL", "INCONCLUSIVE", "ERROR"):
         if fsdp_proof_required:
-            _deny_automatic_fsdp("process-local", process_verdict)
+            _deny_automatic_fsdp("process-local", process_verdict, model)
         # A cached FAIL runs no ceremony and its quarantine is applied per
         # dispatch at submit, so the pipeline need not drain for it.
         return process_verdict != "FAIL"
     if state == "fail" and fsdp_proof_required:
-        _deny_automatic_fsdp("durable", "FAIL")
+        _deny_automatic_fsdp("durable", "FAIL", model)
     if state in ("pass", "fail", gate_inconclusive.GRANTED_STATE):
         return False
     with _state._AUTO_GATE_CONDITION:
@@ -256,7 +255,7 @@ def auto_gate_required(
             )
             if not released:
                 if fsdp_proof_required:
-                    _deny_automatic_fsdp("claim")
+                    _deny_automatic_fsdp("claim", None, model)
                 log.error(
                     "auto-gate claim wait timed out; keeping pipeline sequential")
                 return True
@@ -268,7 +267,7 @@ def auto_gate_required(
             fsdp_proof_required
             and cached in ("FAIL", "INCONCLUSIVE", "ERROR")
         ):
-            _deny_automatic_fsdp("completed", cached)
+            _deny_automatic_fsdp("completed", cached, model)
         if cached == "PASS" and state not in ("unknown", "stale"):
             return True
         return cached not in ("PASS", "FAIL")
@@ -312,21 +311,20 @@ def maybe_auto_gate(
         process_verdict = _process_gate_verdict(token)
         if process_verdict in ("FAIL", "INCONCLUSIVE", "ERROR"):
             if fsdp_proof_required:
-                _deny_automatic_fsdp("process-local", process_verdict)
+                _deny_automatic_fsdp("process-local", process_verdict, model)
             return gate_inconclusive.cached_verdict(token, process_verdict)
         if state == "fail" and fsdp_proof_required:
-            _deny_automatic_fsdp("durable", "FAIL")
+            _deny_automatic_fsdp("durable", "FAIL", model)
         if state in ("pass", "fail", gate_inconclusive.GRANTED_STATE):
             return gate_inconclusive.granted_verdict(state)
         if _gate_retest.fleet_aborts(token) >= _gate_retest.FLEET_ABORT_LIMIT:
-            verdict = _gate_retest.cut_twice(model, uncond, fsdp=fsdp_proof_required or fsdp_resolved)
-            return _deny_automatic_fsdp("fleet") if fsdp_proof_required or fsdp_resolved else verdict
+            return _gate_retest.cut_twice(model, uncond, token, fsdp=fsdp_proof_required or fsdp_resolved)
         with _state._AUTO_GATE_CONDITION:
             if token in _state._AUTO_GATE_SESSION:
                 cached = _process_gate_verdict_locked(token)
                 if cached != "PASS" or state in ("unknown", "stale"):
                     if fsdp_proof_required and cached != "PASS":
-                        _deny_automatic_fsdp("cached", str(cached or "ERROR"))
+                        _deny_automatic_fsdp("cached", str(cached or "ERROR"), model)
                     return gate_inconclusive.cached_verdict(token, cached)
             if token in _state._AUTO_GATE_RUNNING:
                 released = _state._AUTO_GATE_CONDITION.wait_for(
@@ -335,19 +333,20 @@ def maybe_auto_gate(
                 )
                 if not released:
                     if fsdp_proof_required:
-                        _deny_automatic_fsdp("claim")
+                        _deny_automatic_fsdp("claim", None, model)
                     log.error(
                         "auto-gate claim wait timed out; forcing stock residency")
                     return "ERROR"
                 completed = _process_gate_verdict_locked(token)
-                if completed is None and _gate_retest.waited_on_withdrawal(token, fsdp=fsdp_proof_required):
+                if completed is None and _gate_retest.waited_on_withdrawal(token, fsdp=fsdp_proof_required, model=model):
                     return gate_inconclusive.FLEET_FAULT_DISPATCH_VERDICT  # it recorded nothing
                 completed = completed or "ERROR"
                 if fsdp_proof_required and completed != "PASS":
-                    _deny_automatic_fsdp("completed", completed)
+                    _deny_automatic_fsdp("completed", completed, model)
                 return gate_inconclusive.cached_verdict(token, completed)
             claimed_token = token
             _state._AUTO_GATE_RUNNING.add(token)
+            _gate_retest.forget_withdrawal(token)  # its waiters read this ceremony
         from ..first_render import gate_finished, gate_started
         from ..gate_runtime import torch_change
         from .gate import _ledger_dir, run_identity_ceremony

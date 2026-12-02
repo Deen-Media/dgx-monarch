@@ -11,21 +11,26 @@ process verdict it published as it found it, and takes no residency lever; the
 render that asked for it follows the gate ledger as it stood. A comparison that
 counted against the model (inconclusive swap evidence, proof renders that
 differ, a failed cross-residency leg) keeps today's rule: the denial stands and
-the levers go off. ``fleet_fault`` reads the fault by type along its cause
+the levers go off. "In hand" means everything that returned before the fault:
+the ceremony keeps each proof render and classifies each swap cycle the moment
+it returns (``Retest.note_render``, ``Retest.note_cycle``), so a fault in a later
+call, a worker-policy restore after the stock reference render included, is
+decided on all of it. ``fleet_fault`` reads the fault by type along its cause
 chain, from a closed list; anything it cannot place keeps today's rule too.
 
 A fault in a proof leg can come from the fast path itself, so the automatic path
 counts, per capability token, the ceremonies a fleet fault cut short after a
 proof leg reached the fleet. At ``FLEET_ABORT_LIMIT`` in a row it runs no more
 ceremonies for that combination this session: each render follows the ledger,
-which holds no PASS for it, so it renders on stock residency (under FSDP, which
-has no stock to fall back to, it refuses class P), with one line saying why and
-that the Identity Gate node tries again. A completed ceremony
+which holds no PASS for it, so it renders on stock residency (under FSDP or
+comfy-managed residency, which have no stock to fall back to, the driver refuses
+class P), with one line saying why and that the Identity Gate node tries again. A completed ceremony
 clears the count; a fault before any leg (a render refused at attach) is no
 evidence and counts for nothing. No ledger row and no graph setting changes.
 """
 from __future__ import annotations
 
+import json
 import threading
 import uuid
 from typing import Any
@@ -39,6 +44,8 @@ log = get_logger(__name__)
 FLEET_ABORT_LIMIT = 2
 # Set on an exception whose ceremony recorded nothing and took no lever.
 MARK = "dgxm_fleet_abort"
+# Set on the cap's own refusal, which the automatic path raises as it is.
+CAP = "dgxm_fleet_cap"
 # Session lifetime, never evicted: one small count per capability token of a
 # combination whose ceremonies a fleet fault cut short after a proof leg.
 _FLEET_ABORTS: dict[tuple[str, ...], int] = {}
@@ -114,19 +121,63 @@ def session_took_nothing(exc: BaseException, state: dict) -> bool:
     return True
 
 
+def subject(model: Any) -> str:
+    """The model and the topology preset a verdict is read for, in a few words."""
+    preset = getattr(getattr(model, "mesh", None), "topology_preset", None) or "unknown"
+    return f"{getattr(model, 'unet_name', None) or 'this model'} on topology {preset}"
+
+
+def told(exc: BaseException, model: Any) -> BaseException:
+    """``exc``, its type unchanged, carrying one Gate sentence in the text the user reads.
+
+    A fault keeps its own type (the lost-Worker cleanup and its remedy words key
+    on it), so the sentence joins its message: in place where the message is the
+    type's arguments, else in a new error of the same type raised from it.
+    """
+    from .gate_abort import settled_refusal_tag
+
+    sentence = (f"The identity check of {subject(model)} was cut short by this fault of the "
+                "Worker fleet: it recorded no verdict and changed no setting, and it runs "
+                "again on the next render.")
+    if sentence in str(exc) or settled_refusal_tag(exc) is not None:
+        return exc  # a typed refusal already says what happened, and ends on its remedy
+    head = str(exc)
+    try:
+        exc.args = (f"{head} {sentence}".strip(),)
+    except Exception:  # an error that takes no new arguments keeps its own words
+        pass
+    if sentence in str(exc):
+        return exc
+    try:
+        fresh = type(exc)(f"{head} {sentence}".strip())
+    except Exception:
+        return exc
+    if sentence not in str(fresh):
+        return exc
+    fresh.__cause__ = exc
+    _mark(fresh)
+    return fresh
+
+
 def fleet_dispatch(model: Any, uncond: dict | None, exc: BaseException, *, fsdp: bool) -> str:
     """The automatic path's answer to a check a fleet fault stopped, recording nothing.
 
     The render follows the gate ledger as it stood: a PASS standing there
     grants its residency, and with none the render runs on stock residency for
     this dispatch only. Under FSDP there is no stock to fall back to, so the
-    fault itself answers the render.
+    fault answers the render, in its own type, with one Gate sentence added
+    (``told``). The cap's own refusal (``cut_twice``) passes through as raised.
     """
     from .gate_inconclusive import FLEET_FAULT_DISPATCH_VERDICT
     from .gate_quarantine_scope import combination_label
 
-    if fsdp:
+    if getattr(exc, CAP, False) is True:
         raise exc
+    if fsdp:
+        fresh = told(exc, model)
+        if fresh is exc:
+            raise exc
+        raise fresh from exc
     safe_call(log.error, "auto-gate: the identity check of %s stopped on a fault of the Worker "
               "fleet (%s), not on the model; it recorded no verdict and took no residency "
               "lever, so this render follows the gate ledger as it stood and the next render "
@@ -135,22 +186,58 @@ def fleet_dispatch(model: Any, uncond: dict | None, exc: BaseException, *, fsdp:
     return FLEET_FAULT_DISPATCH_VERDICT
 
 
-def cut_twice(model: Any, uncond: dict | None, *, fsdp: bool = False) -> str:
+def cut_twice(model: Any, uncond: dict | None, token: tuple[str, ...], *,
+              fsdp: bool = False) -> str:
     """No endless ceremony: say why this combination gets no more automatic checks.
 
-    Its renders follow the ledger, which holds no PASS for it: stock residency,
-    or under FSDP, which has no stock to fall back to, the class P refusal.
+    Its renders follow the ledger, which holds no PASS for it, so they run on
+    stock residency. FSDP and comfy-managed residency have no stock to fall back
+    to: there the driver refuses class P itself, with what works instead, rather
+    than leave the Worker's refusal to send the user back to the automatic check.
     """
+    from .. import residency_mode
+    from ..refusal import RefusalClass, refusal
     from .gate_inconclusive import FLEET_FAULT_DISPATCH_VERDICT
     from .gate_quarantine_scope import combination_label
 
+    managed = not fsdp and residency_mode.requested(_context_worker_args(token))
+    gets = ("refuses its FSDP renders" if fsdp else "refuses its renders, since comfy-managed "
+            "residency has no stock to fall back to" if managed
+            else "renders it on stock residency")
     safe_call(log.warning, "auto-gate: the identity check of %s was cut short by a fault of "
               "the Worker fleet %d times in a row after its proof renders began, and the fast "
               "path itself may be the cause, so this session runs no more automatic checks of "
               "it and %s; run the Identity Gate node on this graph to try the check again",
-              combination_label(model, uncond), FLEET_ABORT_LIMIT,
-              "refuses its FSDP renders" if fsdp else "renders it on stock residency")
-    return FLEET_FAULT_DISPATCH_VERDICT
+              combination_label(model, uncond), FLEET_ABORT_LIMIT, gets)
+    if not (fsdp or managed):
+        return FLEET_FAULT_DISPATCH_VERDICT
+    head = (f"faults of the Worker fleet cut the automatic identity check of {subject(model)} "
+            f"short {FLEET_ABORT_LIMIT} times in a row this session, so it runs no more "
+            "automatic checks of it, and no Gate PASS stands for it")
+    if fsdp:
+        from .gate_abort import fsdp_pass_refusal
+
+        refused: BaseException = fsdp_pass_refusal(head)
+    else:
+        refused = residency_mode.ComfyManagedResidencyError(refusal(
+            RefusalClass.PHYSICS,
+            f"{head}, and comfy-managed residency has no stock residency to fall back to. "
+            "What works instead: run the Identity Gate node on this graph to try the check "
+            "again, or turn the Init node's comfy_managed widget off.",
+            troubleshooting=residency_mode.TROUBLESHOOTING))
+    _mark(refused)
+    setattr(refused, CAP, True)
+    raise refused
+
+
+def _context_worker_args(token: tuple[str, ...]) -> dict:
+    """The worker args a gate token's capability context carries, or none."""
+    try:
+        context = json.loads(token[3])
+        worker_args = context.get("worker_args") if isinstance(context, dict) else None
+    except (IndexError, TypeError, ValueError):
+        return {}
+    return worker_args if isinstance(worker_args, dict) else {}
 
 
 def fleet_aborts(token: tuple[str, ...]) -> int:
@@ -173,7 +260,7 @@ def reset_fleet_aborts() -> None:
         _WITHDRAWN.clear()
 
 
-def waited_on_withdrawal(token: tuple[str, ...], *, fsdp: bool) -> bool:
+def waited_on_withdrawal(token: tuple[str, ...], *, fsdp: bool, model: Any = None) -> bool:
     """Whether the ceremony a render waited for withdrew its retest and recorded nothing.
 
     Then the render follows the ledger as it stood, as the ceremony's own render
@@ -187,10 +274,16 @@ def waited_on_withdrawal(token: tuple[str, ...], *, fsdp: bool) -> bool:
         from .gate_abort import fsdp_pass_refusal
 
         raise fsdp_pass_refusal(
-            "automatic FSDP execution denied: the clean-reload Gate check this render "
-            "waited for stopped on a fault of the Worker fleet and recorded no verdict, "
-            "and no Gate PASS stands")
+            f"automatic FSDP execution of {subject(model)} denied: the clean-reload Gate "
+            "check this render waited for stopped on a fault of the Worker fleet and "
+            "recorded no verdict, and no Gate PASS stands")
     return True
+
+
+def forget_withdrawal(token: tuple[str, ...]) -> None:
+    """A new claim on ``token``: its waiters read this ceremony, not an older one's withdrawal."""
+    with _LOCK:
+        _WITHDRAWN.discard(tuple(token))
 
 
 class Retest:
@@ -207,7 +300,9 @@ class Retest:
         self.opened = False
         self.dispatched = False  # a proof leg reached the fleet
         self.against = False  # a comparison counted against the model
-        self.latents: tuple[dict, dict] | None = None  # (stock lineage, swap lineage)
+        # Every proof render that returned, in order (note_render): all render one
+        # frozen transaction, so a PASS needs them identical byte for byte.
+        self.renders: list[dict] = []
         self.where: tuple[Any, ...] = ()
         self.tokens: list = []
         self.before: dict = {}
@@ -232,15 +327,42 @@ class Retest:
         restore_process_gate_verdicts({token: before for token, before in self.before.items()
                                        if token not in kept})
 
+    def note_render(self, rendered: Any) -> Any:
+        """Keep a proof render the moment it returns, before any later call can fail."""
+        self.renders.append(rendered)
+        return rendered
+
+    def note_cycle(self, rows: Any, swaps: bool, handle: Any) -> None:
+        """Classify a swap cycle the moment it returns, before any later call can fail.
+
+        With a stack to swap, a report that is not conclusive (and is not every
+        rank saying it had nothing to swap) is swap evidence against the model,
+        as the ceremony reads it once the proof is in. A cycle with no stack is
+        classified there, with the slab proof. A first cycle that a slab retry
+        would have replaced counts too: the retry never ran, so it stands.
+        """
+        from .gate_inconclusive import CYCLE_KEY
+        from .slab_proof import _cycle_state
+
+        complete, conclusive = _cycle_state(rows, handle)[1:3]
+        nothing = complete and all(row.get(CYCLE_KEY) is True for row in rows)
+        if swaps and not conclusive and not nothing:
+            self.against = True
+
     def _counted_against(self) -> bool:
+        """Whether any evidence in hand counts against the model.
+
+        Every proof render renders the same frozen transaction, so two that
+        differ in any byte (the stock lineage, a retry's fresh load, the swap
+        lineage, the stock reference) are a comparison against it, whichever
+        call failed after them.
+        """
         if self.against:
             return True
-        if self.latents is None:
-            return False
         from .latent_identity import compare_latents
 
-        stock, swap = self.latents
-        return not compare_latents(swap["samples"], stock["samples"])[0]
+        samples = [rendered["samples"] for rendered in self.renders]
+        return any(not compare_latents(later, samples[0])[0] for later in samples[1:])
 
     def withdrawable(self, exc: BaseException) -> bool:
         try:
