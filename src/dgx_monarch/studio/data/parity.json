@@ -20381,7 +20381,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "d145e878836738d87bef344641bbafde3024447d78924b28aab62e728e08353f",
+      "digest": "7b5b6b803fce213e2610cd925549d8ea6563375e891382150dce41cb93759e0e",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-radiance-t2i",
       "interfaces": {
