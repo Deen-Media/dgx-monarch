@@ -39,6 +39,10 @@ class Leg:
     label: str
     start: float
     seconds: float | None = None
+    # Seconds of this leg's time when no poll reached the driver; 0 when the
+    # driver's own wall time measured the leg (``measured``).
+    unobserved_s: float = 0.0
+    measured: bool = False
 
 
 @dataclass(frozen=True)
@@ -51,6 +55,10 @@ class Story:
     ceremony: bool
     truncated: bool
     gate_note: str | None
+    # The newest tick did not reach the driver, so an open leg's state is unknown.
+    unobserved: bool = False
+    # How much of the total no poll observed (the legs' unobserved seconds).
+    unobserved_s: float = 0.0
 
 
 def _number(value: object) -> float | None:
@@ -68,7 +76,10 @@ def _proof_index(note: str, fallback: int) -> int:
 
 def leg_seconds(leg: Leg) -> str:
     """Format elapsed seconds, or a pending marker for an unfinished phase."""
-    return "…" if leg.seconds is None else f"{leg.seconds:.1f}s"
+    if leg.seconds is None:
+        return "…"
+    gap = f" ({leg.unobserved_s:.0f}s unobserved)" if leg.unobserved_s > 0 else ""
+    return f"{leg.seconds:.1f}s{gap}"
 
 
 def story_spans(story: Story | None) -> tuple[tuple[str, str], ...]:
@@ -85,7 +96,9 @@ def story_spans(story: Story | None) -> tuple[tuple[str, str], ...]:
     if story.truncated:
         spans.append(("  …", "dim"))
     total = story.total_s if story.complete else None
-    spans.append((f"   total {total:.0f}s", "good") if total is not None
+    gap = f", {story.unobserved_s:.0f}s of it unobserved" if story.unobserved_s > 0 else ""
+    spans.append((f"   total {total:.0f}s{gap}", "good") if total is not None
+                 else ("   driver unobserved", "warn") if story.unobserved
                  else ("   running", "warn"))
     if story.gate_note:
         spans.append((f"\n {story.gate_note}", "dim"))
@@ -107,6 +120,8 @@ class RunStory:
         # Tick-stream state, not story state: `_begin` never clears these.
         self._rendering = False
         self._started: float | None = None
+        self._unobserved = False
+        self._gap_from: float | None = None  # stamp of the first tick of a run of missed polls
 
     def story(self) -> Story | None:
         """Return the current or most recent run, or None before any run."""
@@ -116,7 +131,8 @@ class RunStory:
                  else max(0.0, self._last_end - self._legs[0].start))
         return Story(legs=tuple(self._legs), total_s=total, complete=self._complete,
                      ceremony=self._saw_gate, truncated=self._truncated,
-                     gate_note=self._gate_note)
+                     gate_note=self._gate_note, unobserved=self._unobserved,
+                     unobserved_s=sum(leg.unobserved_s for leg in self._legs))
 
     def live_label(self, render: object) -> str:
         """Return the display label for the active render."""
@@ -140,8 +156,35 @@ class RunStory:
         events = tick.get("events")
         for event in events if isinstance(events, list) else ():
             self._notice(event, tick)
+        # A tick whose poll did not reach the driver (or could not read its
+        # telemetry) carries render {"active": False} as a placeholder, not a
+        # reading: it neither ends a render nor starts one.
+        self._unobserved = tick.get("driver_up") is False
+        if self._unobserved:
+            if self._gap_from is None:
+                self._gap_from = self._stamp(None, tick)
+            return
         render = tick.get("render")
         self._render_edge(render if isinstance(render, dict) else {}, tick)
+        if self._gap_from is not None:
+            # Charged only now, after this tick's notices and render edge have set
+            # every stage's span: a notice stamped inside the gap splits it.
+            self._charge_gap(self._gap_from, self._stamp(None, tick))
+            self._gap_from = None
+
+    def _charge_gap(self, start: float, end: float) -> None:
+        """Add to each stage the part of the missed span ``[start, end]`` inside its own span.
+
+        A stage the driver's wall time measured keeps its exact time; an open
+        stage counts up to ``end``. No stage is charged more than it lasted.
+        """
+        for index, leg in enumerate(self._legs):
+            if leg.measured:
+                continue
+            leg_end = end if leg.seconds is None else leg.start + leg.seconds
+            overlap = min(leg_end, end) - max(leg.start, start)
+            if overlap > 0:
+                self._legs[index] = replace(leg, unobserved_s=leg.unobserved_s + overlap)
 
     def _notice(self, event: object, tick: dict) -> None:
         if not isinstance(event, dict) or event.get("kind") != "notice":
@@ -243,7 +286,8 @@ class RunStory:
         if leg is None:
             return
         self._legs[-1] = replace(
-            leg, seconds=max(0.0, at - leg.start) if seconds is None else max(0.0, seconds))
+            leg, seconds=max(0.0, at - leg.start) if seconds is None else max(0.0, seconds),
+            unobserved_s=leg.unobserved_s if seconds is None else 0.0, measured=seconds is not None)
         self._last_end = at
 
     def _begin(self) -> None:
@@ -289,6 +333,8 @@ class StoryTrack:
         self._window: list | None = None
         self._folded = RunStory()
         self.last_error: str | None = None
+        # The paused view's own failure, apart from the live one's.
+        self.view_error: str | None = None
 
     def observe(self, tick: object) -> bool:
         """Fold one live tick; on an exception, set `last_error` and return False."""
@@ -303,16 +349,25 @@ class StoryTrack:
         return True
 
     def view(self, ticks: list, upto: int | None) -> RunStory:
-        """Return run phases through ring index ``upto`` (-1 is newest), or live state for None."""
+        """Return run phases through ring index ``upto`` (-1 is newest), or live state for None.
+
+        A fold that raises gives an empty view and sets ``view_error`` (its
+        exception type), as ``observe`` sets ``last_error``; it never raises.
+        """
         if upto is None or not ticks:
             # Live again: drop the folded ticks, which a full ring may since have evicted.
             self._window = None
+            self.view_error = None
             return self.live
         window = ticks[: len(ticks) + upto + 1]
         cached = self._window
         if cached is None or len(cached) != len(window) or not all(map(operator.is_, window, cached)):
             folded = RunStory()
-            for tick in window:
-                folded.observe(tick)
+            try:
+                for tick in window:
+                    folded.observe(tick)
+                self.view_error = None
+            except Exception as exc:
+                folded, self.view_error = RunStory(), type(exc).__name__
             self._window, self._folded = window, folded
         return self._folded
