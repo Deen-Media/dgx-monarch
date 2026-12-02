@@ -8,12 +8,12 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    80
    ],
    "size": [
-    315,
-    80
+    560,
+    422
    ],
    "flags": {},
    "order": 1,
@@ -93,7 +93,7 @@
     "Node name for S&R": "Note"
    },
    "widgets_values": [
-    "LTX 2.5 image to video with sound at 1280x704, 121 frames (about 5 s at 24 fps). This is the concat route: LTXV Image To Video encodes your first frame, writes it into an otherwise empty video latent and returns a per-frame noise mask that holds those frames still while the rest denoises. It sets no conditioning keys, so the prompt wiring matches text to video. Point Load Image at your own first frame; the shipped filename is a placeholder. strength 1.0 keeps the frame exactly, and lower values let the model redraw it. The geometry gives 14080 video rows and 126 audio rows, both even, so neither stream pads at world 2. The official 2.5 image to video template takes the other route: LTXV Image To Video Inplace writes into an existing latent after the image passes through LTXV Preprocess at img_compression 18, and it runs strength 0.7 in the first of two stages and 1.0 in the second. This template takes the route the row proves, and one stage wants strength 1.0. VAE Decode returns an image batch; Save Image writes numbered frames. For a video file, use the stock Create Video and Save Video nodes. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects the same four files as the text to video template, from the same gated Hugging Face repo. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
+    "LTX 2.5 image to video with sound at 1280x704, 121 frames (about 5 s at 24 fps). This is the concat route: LTXV Image To Video encodes your first frame, writes it into an otherwise empty video latent and returns a per-frame noise mask that holds those frames still while the rest denoises. It sets no conditioning keys, so the prompt wiring matches text to video. Point Load Image at your own first frame; the shipped filename is a placeholder. strength 1.0 keeps the frame exactly, and lower values let the model redraw it. The geometry gives 14080 video rows and 126 audio rows, both even, so neither stream pads at world 2. The official 2.5 image to video template takes the other route: LTXV Image To Video Inplace writes into an existing latent after the image passes through LTXV Preprocess at img_compression 18, and it runs strength 0.7 in the first of two stages and 1.0 in the second. This template takes the route the row proves, and one stage wants strength 1.0. VAE Decode returns an image batch; Save Image writes numbered frames. For a video file, use the stock Create Video and Save Video nodes. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects the same four files as the text to video template, from the same gated Hugging Face repo. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it. ComfyUI's own LTX 2.5 graphs can have Generate LTX2 Prompt rewrite the request before it is encoded; that prompt enhancer is not part of this graph, so write the full prompt yourself."
    ],
    "title": "DGX Monarch | LTX 2.5 image to video with sound"
   },
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    1020,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -144,8 +144,8 @@
    "id": 4,
    "type": "CLIPLoader",
    "pos": [
-    80,
-    460
+    680,
+    928
    ],
    "size": [
     315,
@@ -179,12 +179,12 @@
    "id": 5,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    460
+    1020,
+    928
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 4,
@@ -217,12 +217,12 @@
    "id": 6,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    650
+    1020,
+    1284
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 5,
@@ -255,8 +255,8 @@
    "id": 7,
    "type": "LTXVConditioning",
    "pos": [
-    760,
-    460
+    1371,
+    928
    ],
    "size": [
     315,
@@ -306,8 +306,8 @@
    "id": 8,
    "type": "VAELoader",
    "pos": [
-    80,
-    840
+    680,
+    1660
    ],
    "size": [
     315,
@@ -339,8 +339,8 @@
    "id": 9,
    "type": "VAELoader",
    "pos": [
-    80,
-    1030
+    680,
+    1850
    ],
    "size": [
     315,
@@ -372,12 +372,12 @@
    "id": 10,
    "type": "LoadImage",
    "pos": [
-    80,
-    650
+    680,
+    1284
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 9,
@@ -411,8 +411,8 @@
    "id": 11,
    "type": "LTXVImgToVideo",
    "pos": [
-    760,
-    650
+    1371,
+    1284
    ],
    "size": [
     315,
@@ -484,8 +484,8 @@
    "id": 12,
    "type": "LTXVEmptyLatentAudio",
    "pos": [
-    420,
-    1030
+    1020,
+    1850
    ],
    "size": [
     315,
@@ -524,8 +524,8 @@
    "id": 13,
    "type": "LTXVConcatAVLatent",
    "pos": [
-    760,
-    840
+    1371,
+    1660
    ],
    "size": [
     315,
@@ -565,8 +565,8 @@
    "id": 14,
    "type": "ManualSigmas",
    "pos": [
-    760,
-    1030
+    1371,
+    1850
    ],
    "size": [
     315,
@@ -597,8 +597,8 @@
    "id": 15,
    "type": "KSamplerSelect",
    "pos": [
-    420,
-    1220
+    1020,
+    2040
    ],
    "size": [
     315,
@@ -629,8 +629,8 @@
    "id": 16,
    "type": "RandomNoise",
    "pos": [
-    420,
-    1410
+    1020,
+    2230
    ],
    "size": [
     315,
@@ -662,7 +662,7 @@
    "id": 17,
    "type": "DGXMonarchCFGGuider",
    "pos": [
-    1100,
+    1711,
     80
    ],
    "size": [
@@ -713,8 +713,8 @@
    "id": 18,
    "type": "DGXMonarchSamplerCustom",
    "pos": [
-    1100,
-    270
+    1711,
+    596
    ],
    "size": [
     315,
@@ -777,8 +777,8 @@
    "id": 19,
    "type": "VAEDecodeTiled",
    "pos": [
-    1440,
-    270
+    2051,
+    596
    ],
    "size": [
     315,
@@ -823,8 +823,8 @@
    "id": 20,
    "type": "LTXVAudioVAEDecode",
    "pos": [
-    1440,
-    460
+    2051,
+    928
    ],
    "size": [
     315,
@@ -864,12 +864,12 @@
    "id": 21,
    "type": "SaveImage",
    "pos": [
-    1780,
-    270
+    2391,
+    596
    ],
    "size": [
     315,
-    96
+    282
    ],
    "flags": {},
    "order": 20,
@@ -900,12 +900,12 @@
    "id": 22,
    "type": "SaveAudioAdvanced",
    "pos": [
-    1780,
-    460
+    2391,
+    928
    ],
    "size": [
     315,
-    118
+    306
    ],
    "flags": {},
    "order": 21,

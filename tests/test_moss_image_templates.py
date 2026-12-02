@@ -187,7 +187,13 @@ def test_every_note_names_its_files_its_floors_and_its_limits(name):
             assert required in note, f"{name}: the Note does not name {required!r}"
     else:
         assert lora in note and DMD in note and "use one LoRA at a time" in note
+        # The stock comparison of 2026-10-21 ran the classic bake of earlier
+        # releases; this release bakes the weight stock's cast computes, which
+        # has not run against stock on this family (TROUBLESHOOTING 145).
         assert "0.0489 to 0.0635 one-step NRMS from stock's default render" in note
+        assert "the classic bake of earlier releases" in note
+        assert "not yet measured against stock on this family" in note
+        assert "It also differs from stock ComfyUI's default loader" not in note
         # The graph always carries a LoRA, so neither ring2 nor INT8 applies.
         assert "ring2 is not supported on this graph" in note
         assert "ring2 is measured" not in note

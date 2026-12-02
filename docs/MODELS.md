@@ -550,8 +550,11 @@ renders are bit-identical to one GPU, confirmed on hardware on 2026-10-16 (the
 five edit legs matched stock, and text to image at 512 and 704 square matched
 one GPU). The change gives each rank stock's full normalization
 work, about 2 to 4 percent of a uly2 step by an op-level estimate. The vendor's optional prompt upsampler
-is a separate 9.7 GB model on the driver that no shipped graph loads; its
-memory is outside the driver estimate. In the 2026-10-15 test the driver
+is a separate 9.7 GB model on the driver that no shipped graph loads. A graph
+that runs it has its file in the driver estimate like every text encoder it
+runs, at 1.15 times its size, but not the room it takes while it writes the
+caption; a loader that feeds only the side a switch does not select is not
+priced. In the 2026-10-15 test the driver
 Spark's lowest sampled available memory was 44.6 GiB with it, still
 falling when sampling stopped, and 54.9 GiB without it. The step-distilled
 model reruns the five reference blocks every step on every rank, so
@@ -1820,7 +1823,7 @@ Detail status (`Wan FlowRVS`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-wan-flowrvs.json). Use the template settings and validated artifacts.
 
-**Tested configurations.** BF16 synthetic-clip Ulysses, including the decoded 17-frame one-step local-reference comparison and the earlier source-latent raw proof.
+**Tested configurations.** BF16 synthetic-clip Ulysses, including the decoded 17-frame one-step local-reference comparison and the earlier source-latent raw proof. Until 2026-12-01 the template left the loader's `weight_dtype` at its default, under which ComfyUI runs this family in fp16; it now loads the checkpoint as bf16, which has no hardware run yet.
 
 **Known limitations.** Real-media segmentation quality, other recipes and FSDP have no passing reference comparison. This is referring-video segmentation, not video generation: use CFG 1, source latents and no added noise.
 
@@ -1887,7 +1890,7 @@ Detail status (`WanDancer`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-wandancer.json). Use the template settings and validated artifacts.
 
-**Tested configurations.** The named two-pass FP8 Ulysses graph with image/audio conditioning, decode/keyframe bridge and cross-rank identity.
+**Tested configurations.** The named two-pass FP8 Ulysses graph with image/audio conditioning, decode/keyframe bridge and cross-rank identity. Since 2026-12-01 the template appends the frame-rate phrase WanDancer Encode Audio writes to the global prompt, as ComfyUI's own graph does; that graph has no hardware run yet.
 
 **Known limitations.** No performance result or passing FSDP comparison is available. Other topologies and Wan variants are not covered; reference_latent is unsupported. A separate later sample capacity-refused its warm/probe legs and remains FINDING.
 

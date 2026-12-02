@@ -38,6 +38,9 @@ the two also differ where ComfyUI changed between the releases: Create Video's
 `chroma_subsampling` and `prores` codec, Save Video's `mov` format, the CLIP
 type `fibo2`, a hidden `prompt` input on the DGX Monarch samplers, the new
 templates' model files and the Init node's `minimax_h3_image` family.
+On 2026-12-01 the fixture was rebuilt from the same recording when the
+WanDancer template began to use Concatenate Text (`StringConcatenate`), the
+one class it added.
 `tests/test_studio_bundled_workflows.py`
 inspects and compiles every bundled workflow against it, so it covers the
 frontend's upload helper slots, V3 dynamic combos, union widgets and Autogrow

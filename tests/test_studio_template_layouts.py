@@ -36,6 +36,8 @@ ROLES = ("prompt", "negative", "seed", "size", "steps", "cfg", "sampler", "stren
          "media", "lora", "model")
 # Text inputs whose side, positive or negative, the wires decide.
 TEXT = {"text", "clip_l", "qwen25_7b", "value"}
+# The switches pass their branches on; which side a branch takes is the switch's.
+SWITCHES = {"ComfySwitchNode", "ComfySoftSwitchNode"}
 # Flux Guidance's guidance is the scale a guidance distilled model reads in
 # place of cfg, so it shares the cfg role.
 BY_NAME = {"prompt": "prompt", "prompts": "prompt", "negative_prompt": "negative",
@@ -249,7 +251,11 @@ def role(workflow: dict, node: dict, name: str, inputs: set[str]) -> str | None:
     """
     if node["type"] in LEFT_OUT_NODES:
         return None
-    if name in TEXT:
+    # A text node's content inputs (its TEXT_THROUGH row) whose names say no
+    # role, such as Concatenate Text's two strings, take their side from the
+    # wires as an encoder's text does. The switches' branches stay out.
+    if name in TEXT or (name not in BY_NAME and node["type"] not in SWITCHES
+                        and name in TEXT_THROUGH.get(node["type"], ())):
         return side(workflow, node["id"]) if carries(node, name, multiline(node["type"], name)) else None
     if (node["type"], name) in MEDIA:
         return "media"

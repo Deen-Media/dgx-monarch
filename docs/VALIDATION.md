@@ -2571,6 +2571,13 @@ and matched its local reference on 17 decoded one-step frames. A separate
 CFG-1, no-added-noise source-latent test remains raw-latent evidence only.
 Real-media segmentation quality, FSDP and other recipes have no passing reference comparison.
 
+Correction, 2026-12-01: the shipped template and its testing graph now load
+the checkpoint with `weight_dtype` bf16. Before that they left it at the
+default, under which ComfyUI runs this family in fp16 on a DGX Spark, so the
+runs above, and the FlowRVS rows of
+[BENCHMARKS](BENCHMARKS.md#campaign-render-times-video-2026-09-27-to-2026-09-28-head-capped),
+are of the earlier graph. The graph as it now ships has no hardware run.
+
 <a id="evidence-wan-bernini-r"></a>
 
 ### Wan Bernini-R
@@ -2684,6 +2691,13 @@ INCONCLUSIVE/no-material, so residency remained unchanged. `reference_latent`
 input refuses. FP8 FSDP admission is unmeasured. The separate campaign
 testing-only sample rendered cold but refused warm/probe for capacity,
 retaining FINDING. Neither test establishes other topologies or performance.
+
+Correction, 2026-12-01: the shipped template and its testing graph now
+append the global WanDancer Encode Audio's frame-rate phrase (`fps_string`)
+to the global prompt through Concatenate Text, as ComfyUI's own WanDancer
+graph does, so the global stage encodes another text than these runs did.
+The runs above are of the earlier graph; the graph as it now ships has no
+hardware run.
 
 <a id="evidence-wan-animate-2"></a>
 
