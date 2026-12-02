@@ -151,6 +151,14 @@ def _stalled(limit: Limit, io: _IoThread, waited: float | None) -> IoThreadStall
         "once the read returns.", held_by=what, held_s=ran)
 
 
+def stalled_words(stalled: dict) -> str:
+    """The driver's words for a rank whose quote a stuck read held (``capacity_agreement._answer_from``)."""
+    held_s = stalled.get("held_s")
+    held = f" for {held_s:.0f} s" if isinstance(held_s, (int, float)) and not isinstance(held_s, bool) else ""
+    return (f"could not price the load: {str(stalled.get('held_by') or 'an earlier read')[:80]} has held its "
+            f"I/O thread{held}, as a read stuck on dead storage does")
+
+
 async def off_loop(worker: Any, fn: Any, *args: Any, limit: Limit) -> Any:
     """Run ``fn(*args)`` on the I/O thread, in this actor's context, and await it up to ``limit``.
 
