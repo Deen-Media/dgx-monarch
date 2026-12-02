@@ -438,18 +438,39 @@ def test_a_fresh_worker_without_sage_renders_a_family_sage_cannot_carry_on_torch
     assert loads == ["load", "reuse"] and crossed == [True, True]
 
 
-def test_a_fresh_worker_without_sage_refuses_a_family_that_keeps_sage_on_every_rank(monkeypatch):
-    """Head dimension 128 keeps SAGE_AUTO: the first render refuses at its load, inside the
-    guard, so every rank refuses together; a warm render refuses before it loads anything."""
+@pytest.mark.parametrize("head_dim", [128, None], ids=["head-128", "undeclared"])
+def test_a_fresh_worker_without_sage_refuses_a_family_that_keeps_sage_on_every_rank(monkeypatch, head_dim):
+    """Head dimension 128 (flux3, mage_flow, moss_image), or none declared, keeps SAGE_AUTO: the
+    first render refuses at its load, inside the guard, so every rank refuses together before
+    any collective; a warm render refuses after its reuse, the same way."""
     from dgx_monarch.adapters.base import UnsupportedModelError
 
-    protocol, worker, loads, crossed = _sage_less_fleet(monkeypatch, 128)
+    protocol, worker, loads, crossed = _sage_less_fleet(monkeypatch, head_dim)
     for render in ("first", "warm"):
         with pytest.raises(UnsupportedModelError, match="SAGE_AUTO cannot run the sharded attention") as refused:
             _run(protocol, worker, dict(_request(), sage_kernel="SAGE_AUTO"))
         assert "it needs SageAttention" in str(refused.value), render
     # The first refuses at its load's injection, the warm one after its reuse: both inside the guard.
     assert loads == ["load", "reuse"] and crossed == [False, False]
+
+
+@pytest.mark.parametrize("head_dim,runs", [(128, None), (256, "TORCH_FLASH")], ids=["head-128", "ideogram4"])
+def test_a_warm_worker_switching_to_sage_auto_refuses_or_substitutes_by_the_resident(monkeypatch, head_dim, runs):
+    """A warm Worker renders on TORCH_FLASH, then a render switches to SAGE_AUTO on the same resident:
+    a head-128 family refuses on every rank, Ideogram4 runs on TORCH_FLASH."""
+    from dgx_monarch.adapters.base import UnsupportedModelError
+
+    protocol, worker, loads, crossed = _sage_less_fleet(monkeypatch, head_dim)
+    _run(protocol, worker, dict(_request(), sage_kernel="TORCH_FLASH"))
+    switched = dict(_request(), sage_kernel="SAGE_AUTO")
+    if runs:
+        _run(protocol, worker, switched)
+        assert worker._attn.effective_kernel == runs and crossed == [True, True]
+    else:
+        with pytest.raises(UnsupportedModelError, match="SAGE_AUTO cannot run the sharded attention"):
+            _run(protocol, worker, switched)
+        assert crossed == [True, False]
+    assert loads == ["load", "reuse"]
 
 
 def test_a_warm_worker_without_sage_switching_to_a_family_sage_cannot_carry_renders(monkeypatch):
