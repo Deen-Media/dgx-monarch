@@ -61,6 +61,18 @@ _FIXED_RDMA = {
 # that call.
 _FIXED_CHANNEL = {"channel_reconnect_timeout": "1day"}
 _CHANNEL_ENV = {"channel_reconnect_timeout": "HYPERACTOR_CHANNEL_RECONNECT_TIMEOUT"}
+# How long the driver's mesh controllers wait for a host agent's answer to a
+# proc-state query (ProcMesh::states; Monarch's default is 1 minute). A Stop
+# queues behind that query, so after a lost Worker the live box's own actors
+# left 60 to 70 s into the stop. 15 s sits above Monarch's own 10 s status
+# request timeout, which already loses a frozen actor, and far above an
+# agent's reply on a healthy box (DESIGN 5.1). Only the driver reads it, so only
+# the driver role sets it and no start environment carries it; an actor keeps
+# whatever its own process or an attach gives it. Its variable outranks the Runtime layer: an
+# operator raises it there, and the readback then accepts the variable's value
+# (mesh_stop.stop_limits_refusal still bounds the sum).
+_DRIVER_STATE = {"get_proc_state_max_idle": "15s"}
+_DRIVER_STATE_ENV = {"get_proc_state_max_idle": "HYPERACTOR_MESH_GET_PROC_STATE_MAX_IDLE"}
 
 
 @dataclass(frozen=True)
@@ -353,13 +365,41 @@ def restore_admitted(saved: tuple[dict[str, Any], str | None]) -> None:
             os.environ[POLICY_ENV] = token
 
 
-def _native_settings(policy: MonarchPolicy) -> dict[str, Any]:
+def environment_before(policy: MonarchPolicy, host: str = "") -> dict[str, str | None]:
+    """The current values of every variable ``apply_policy`` and the exporter set would write."""
+    keys = {*policy_environment(replace(policy, rdma=policy.rdma.resolved(host))),
+            POLICY_ENV, "OTEL_EXPORTER_OTLP_ENDPOINT"}
+    return {key: os.environ.get(key) for key in sorted(keys)}
+
+
+def forget_first_policy(saved: dict[str, str | None]) -> bool:
+    """Undo a first ``apply_policy`` whose admission failed before Monarch's native runtime loaded.
+
+    Nothing native read those variables yet, so a corrected cluster.toml is
+    admitted afresh, where the policy left behind refused any transport change
+    until a restart. Once the binding is loaded the variables are in effect and
+    nothing is undone. Returns whether it undid the policy.
+    """
+    global _ACTIVE
+    with _LOCK:
+        if "monarch._rust_bindings" in sys.modules or _ACTIVE is None:
+            return False
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        _ACTIVE = None
+        return True
+
+
+def _native_settings(policy: MonarchPolicy, role: str = "driver") -> dict[str, Any]:
     expected = asdict(policy.rdma)
     expected.pop("host_targets")
     expected.pop("application_chunks")
     expected["ibverbs_target"] = expected.pop("target")
     expected["qp_init_timeout"] = f"{expected.pop('qp_init_timeout_s')}s"
-    return {**_FIXED_RDMA, **_FIXED_CHANNEL,
+    return {**_FIXED_RDMA, **_FIXED_CHANNEL, **(_DRIVER_STATE if role == "driver" else {}),
             **{f"rdma_{key}": value for key, value in expected.items()}}
 
 
@@ -387,7 +427,7 @@ def activate_native_policy() -> dict[str, Any]:
             public_rdma = sys.modules.get("monarch._src.rdma.rdma")
             if getattr(public_rdma, "_rdma_manager_init_cache", None):
                 raise RuntimeError("Monarch RDMA was initialized before policy admission; restart this process")
-        configure(**_native_settings(parse_policy(_ACTIVE["policy"])))
+        configure(**_native_settings(parse_policy(_ACTIVE["policy"]), _ACTIVE["role"]))
         result = verify_native_policy()
         _ACTIVE["native_activated"] = True
         result["native_activated"] = True
@@ -403,8 +443,9 @@ def verify_native_policy() -> dict[str, Any]:
             raise RuntimeError("Monarch process policy has not been installed")
         policy = parse_policy(_ACTIVE["policy"])
         actual = get_global_config()
-        for key, value in _native_settings(policy).items():
-            if actual.get(key) != value:
+        for key, value in _native_settings(policy, _ACTIVE["role"]).items():
+            raised = _DRIVER_STATE_ENV.get(key)  # the operator's variable outranks this one value
+            if actual.get(key) != value and not (raised and raised in os.environ):
                 raise RuntimeError(f"Monarch effective {key} differs from validated policy")
         _ACTIVE["native_readback"] = "verified"
         _ACTIVE["readback_scope"] = "process_configuration"

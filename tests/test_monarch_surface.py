@@ -65,6 +65,7 @@ PIN_SEMANTICS = {
         "use_direct_spawn": True,
         "get_proc_state_max_idle": "1m",
         "proc_stop_max_idle": "30s",
+        "driver_state_readback": "15s",
     },
 }
 
@@ -390,6 +391,37 @@ def test_a_lifecycle_config_probe_that_errored_in_both_reports_is_blocked():
                for blocker in comparison.blockers)
     del baseline["semantics"]["lifecycle_config_defaults"]
     assert "semantic probe lifecycle_config_defaults: absent" in snapshot_blockers(baseline)
+
+
+def test_a_runtime_that_reads_the_drivers_state_limit_back_otherwise_is_blocked():
+    """The driver sets get_proc_state_max_idle to 15 s and its admission reads it back:
+    a candidate that reads it back in another form would refuse every attach."""
+    from types import SimpleNamespace
+
+    from dgx_monarch.monarch_semantics import probe_lifecycle_config_defaults
+
+    snapshot = _snapshot("0.8.1")
+    assert not [item for item in snapshot_blockers(snapshot) if "reads back" in item]
+    snapshot["semantics"]["lifecycle_config_defaults"]["driver_state_readback"] = "15s 0ms"
+    assert any("reads back as '15s 0ms'" in item for item in snapshot_blockers(snapshot))
+    # The probe reads it under `configured`, which restores the Runtime layer after.
+    layer: dict = {}
+
+    class _Configured:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def __enter__(self):
+            layer.update(self.kwargs)
+
+        def __exit__(self, *_exc):
+            layer.clear()
+
+    config = SimpleNamespace(get_global_config=lambda: {"get_proc_state_max_idle": "1m", **layer},
+                             configured=_Configured)
+    observed = probe_lifecycle_config_defaults(lambda _name: config)
+    assert (observed["get_proc_state_max_idle"], observed["driver_state_readback"]) == ("1m", "15s")
+    assert layer == {}
 
 
 def test_a_snapshot_without_the_ownership_probe_is_blocked():

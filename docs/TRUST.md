@@ -574,7 +574,7 @@ copied from historical evidence.
    world, policy, full requests, artifacts, selected-worker parity, and finally
    recomputed from the worker's source identity before load and adoption at
    [`mesh_residency.py:165-245`](../src/dgx_monarch/mesh_residency.py#L165-L245 "anchor:assert_fleet_residency_grant"),
-   [`mesh_rpc.py:273-396`](../src/dgx_monarch/mesh_rpc.py#L273-L396 "anchor:verify_request_artifacts"),
+   [`mesh_rpc.py:276-399`](../src/dgx_monarch/mesh_rpc.py#L276-L399 "anchor:verify_request_artifacts"),
    [`worker_authorization.py:9-65`](../src/dgx_monarch/actor/worker_authorization.py#L9-L65 "anchor:verify_sample_artifact_authorization"), and
    [`worker_authorization.py:145-155`](../src/dgx_monarch/actor/worker_authorization.py#L145-L155 "anchor:assert_resident_artifact_identity"),
    with production call order at
@@ -604,7 +604,7 @@ copied from historical evidence.
    [`auto_gate.py:66-195`](../src/dgx_monarch/nodes/auto_gate.py#L66-L195 "anchor:auto_gate_context"),
    [`gate_proof_request.py:25-50`](../src/dgx_monarch/nodes/gate_proof_request.py#L25-L50 "anchor:proof_request"),
    [`auto_gate.py:276-492`](../src/dgx_monarch/nodes/auto_gate.py#L276-L492 "anchor:maybe_auto_gate"), and
-   [`pipeline.py:282-375`](../src/dgx_monarch/nodes/pipeline.py#L282-L375 "anchor:_push_bound").
+   [`pipeline.py:283-376`](../src/dgx_monarch/nodes/pipeline.py#L283-L376 "anchor:_push_bound").
    LoRA-less slab gating and submit ordering are covered by
    [`test_gate_orchestration.py:1083-1130`](../tests/test_gate_orchestration.py#L1083-L1130 "anchor:test_low_rss_off_does_not_suppress_slab_gate"),
    [`test_first_use_custom_gate.py:54-96`](../tests/test_first_use_custom_gate.py#L54-L96 "anchor:test_each_custom_graph_gates_on_first_use_then_renders_and_skips_after"),
@@ -666,7 +666,7 @@ copied from historical evidence.
     [`render_submit.py:228-473`](../src/dgx_monarch/nodes/render_submit.py#L228-L473 "anchor:_submit_render_guarded"),
     [`mesh_residency.py:96-161`](../src/dgx_monarch/mesh_residency.py#L96-L161 "anchor:assert_normal_render_residency_mode"),
     [`mesh_residency.py:253-397`](../src/dgx_monarch/mesh_residency.py#L253-L397 "anchor:assert_normal_render_residency_grant"),
-    [`mesh_rpc.py:273-396`](../src/dgx_monarch/mesh_rpc.py#L273-L396 "anchor:verify_request_artifacts"), and
+    [`mesh_rpc.py:276-399`](../src/dgx_monarch/mesh_rpc.py#L276-L399 "anchor:verify_request_artifacts"), and
     [`worker_authorization.py:9-65`](../src/dgx_monarch/actor/worker_authorization.py#L9-L65 "anchor:verify_sample_artifact_authorization").
     Exact precedence/topology, ledger-read refusal, field tampering, and mode
     regressions are
@@ -911,7 +911,7 @@ copied from historical evidence.
   [`gate_identity.py:288-301`](../src/dgx_monarch/nodes/gate_identity.py#L288-L301 "anchor:model_for_request"),
   [`gate_identity.py:346-486`](../src/dgx_monarch/nodes/gate_identity.py#L346-L486 "anchor:authorize_normal_render"),
   [`render_submit.py:228-473`](../src/dgx_monarch/nodes/render_submit.py#L228-L473 "anchor:_submit_render_guarded"),
-  [`mesh_rpc.py:273-396`](../src/dgx_monarch/mesh_rpc.py#L273-L396 "anchor:verify_request_artifacts"),
+  [`mesh_rpc.py:276-399`](../src/dgx_monarch/mesh_rpc.py#L276-L399 "anchor:verify_request_artifacts"),
   [`worker_authorization.py:9-65`](../src/dgx_monarch/actor/worker_authorization.py#L9-L65 "anchor:verify_sample_artifact_authorization"), and
   [`worker_authorization.py:145-155`](../src/dgx_monarch/actor/worker_authorization.py#L145-L155 "anchor:assert_resident_artifact_identity"), with source-skew coverage in
   [`test_runtime_remediation.py:1777-1803`](../tests/test_runtime_remediation.py#L1777-L1803 "anchor:test_normal_grant_rejects_driver_worker_source_manifest_mismatch").
@@ -1026,7 +1026,7 @@ copied from historical evidence.
   [`common.py:306-384`](../src/dgx_monarch/nodes/common.py#L306-L384 "anchor:run_render"),
   [`auto_gate.py:205-273`](../src/dgx_monarch/nodes/auto_gate.py#L205-L273 "anchor:auto_gate_required"),
   [`auto_gate.py:276-492`](../src/dgx_monarch/nodes/auto_gate.py#L276-L492 "anchor:maybe_auto_gate"), and
-  [`pipeline.py:282-375`](../src/dgx_monarch/nodes/pipeline.py#L282-L375 "anchor:_push_bound"), with
+  [`pipeline.py:283-376`](../src/dgx_monarch/nodes/pipeline.py#L283-L376 "anchor:_push_bound"), with
   coverage in
   [`test_gate_orchestration.py:754-778`](../tests/test_gate_orchestration.py#L754-L778 "anchor:test_inconclusive_auto_gate_retries_only_after_context_changes"),
   [`test_gate_orchestration.py:956-980`](../tests/test_gate_orchestration.py#L956-L980 "anchor:test_full_render_is_submitted_only_after_unproven_paths_are_quarantined"),

@@ -519,6 +519,23 @@ def test_a_listening_loop_that_publishes_no_id_fails_and_names_the_entry(value):
     assert worker_proc_id.ENTRY in detail
 
 
+@pytest.mark.parametrize("age", ["25", "64"])
+def test_a_fresh_loop_whose_record_does_not_name_it_yet_is_a_warning_not_a_failure(age):
+    """Doctor read FAIL for a loop that restarted 25 s ago and had not published yet,
+    and 0 failures 21 s later with nothing in between, on the pair."""
+    status, _name, detail, reason, critical = _row(proc_id="unpublished", age_s=age)
+    assert (status, reason, critical) == (WARN, "", False)
+    assert f"started {age} s ago" in detail and "Re-run doctor in a minute" in detail
+    assert listener_generation.FRESH_LOOP_S == 65.0
+
+
+@pytest.mark.parametrize(("value", "age"), [("unpublished", "65"), ("unpublished", "unknown"),
+                                            ("bare", "5"), ("malformed", "5")])
+def test_an_old_loop_or_a_record_that_names_it_wrongly_still_fails(value, age):
+    status, _name, _detail, _reason, _critical = _row(proc_id=value, age_s=age)
+    assert status == FAIL
+
+
 @pytest.mark.parametrize("fields", [{"proc_id": "unreadable"}, {"proc_id": "unknown"}, {}])
 def test_an_id_the_probe_could_not_read_stays_an_unobserved_warning(fields):
     status, _name, detail, reason, _critical = _row(**fields)

@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .. import worker_proc_id
-from . import actor_ledger
+from . import actor_ledger, fleet_placement
 from . import proc_identity as pi
 
 FAT_ANON_GIB = 4.0
@@ -189,17 +189,7 @@ def scan(
     ]
 
 
-def _adopted(info: pi.ProcInfo, proc_root: str) -> bool:
-    """True when a subreaper adopted this process, so its spawner is gone.
-
-    If neither process called ``setsid`` after the fork, a parent in another
-    session did not spawn this one (``proc_identity.read_session``). Both
-    readings must succeed: an unreadable session is not evidence of anything,
-    and this decides whether a process may be signalled.
-    """
-    child = pi.read_session(info.pid, proc_root)
-    parent = pi.read_session(info.ppid, proc_root)
-    return child is not None and parent is not None and child != parent
+_adopted = fleet_placement.adopted  # moved there beside the liveness placement it shares rules with
 
 
 def _classify(
@@ -437,6 +427,10 @@ def liveness(
         self_pid=self_pid, loop_addresses=loop_addresses,
         require_marker=False, sizes=False)
         if pi.zombie_group(proc.pid, proc_root) in (None, "threads")]
+    # A cluster probe leaves out what is positively another program's (fleet_placement).
+    keys = list(_ledger_rows(actor_ledger.read_ledger(ledger_file, proc_root=proc_root)))
+    foreign = [proc for proc in actors if loop_addresses and fleet_placement.foreign(proc, keys, proc_root)]
+    actors = [proc for proc in actors if proc not in foreign]
     marked = sum(1 for proc in actors if proc.strictly_marked)
     actor_pids = {proc.pid for proc in actors}
 
@@ -509,6 +503,9 @@ def liveness(
              "argv_tail": proc.argv_tail}
             for proc in actors[:LIVENESS_MAX_PIDS]
         ],
+        # Another Monarch program's processes, which this answer leaves out; never signalled.
+        "foreign": [{"pid": proc.pid, "ppid": proc.ppid, "argv_tail": proc.argv_tail}
+                    for proc in foreign[:LIVENESS_MAX_PIDS]],
     }
 
 

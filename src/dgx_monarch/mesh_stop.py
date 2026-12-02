@@ -11,6 +11,7 @@ import re
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from typing import Any
 
 from . import proc_stops, retired_meshes
@@ -33,7 +34,10 @@ CLEANUP_STATE_MARGIN_S = 5.0
 # A ProcMesh stop after its host died: under direct spawn Monarch's controller
 # first waits out its state query of the dead host agent (get_proc_state_max_idle),
 # then the stop's own idle limit (proc_stop_max_idle). On CPU a lost host's stop
-# took 52 s where a 30 s wait timed out. Each key, its default and its variable:
+# took 52 s where a 30 s wait timed out. Each key, Monarch's default and its
+# variable. The defaults are the ceiling the budgets hold (STOP_IDLE_MAX_S), so an
+# operator may raise the driver's 15 s state limit back to 1 min; the bounds read
+# the effective values, so at 15 s a proc stop waits 55 s and a cleanup 35 s.
 _STOP_IDLE_KEYS = (("get_proc_state_max_idle", 60.0, "HYPERACTOR_MESH_GET_PROC_STATE_MAX_IDLE"),
                    ("proc_stop_max_idle", 30.0, "HYPERACTOR_MESH_PROC_STOP_MAX_IDLE"))
 STOP_IDLE_MAX_S = sum(default for _key, default, _env in _STOP_IDLE_KEYS)
@@ -108,22 +112,26 @@ def proc_stop_bound_s() -> float:
 def cleanup_stop_s() -> float:
     """The wait for the proc stop of a failed mesh creation's cleanup or bring-up's rollback.
 
-    min(proc_stop_bound_s(), get_proc_state_max_idle + CLEANUP_STATE_MARGIN_S),
-    65 s at Monarch's defaults. On a lone lost host a stop sent more than about
-    8 s after the loss confirms when Monarch's state query of the dead host
-    ends, 68.0 s after the loss at the defaults and 38.0 s at a 30 s state
-    limit; one sent sooner gets Monarch's report 30 s in. So the longest wait
-    a confirmation needs is the state limit, and this wait keeps every one.
-    An unconfirmed cleanup poisons the transport until ComfyUI restarts. With
-    the lost host beside a live one the stop never confirms, and the wait
-    ends on Monarch's report or at this cap, the unknown outcome either way.
+    min(proc_stop_bound_s(), max(get_proc_state_max_idle, proc_stop_max_idle)
+    + CLEANUP_STATE_MARGIN_S): 35 s at the driver's 15 s state limit
+    (monarch_policy._DRIVER_STATE) and 65 s at Monarch's defaults. On a lone
+    lost host a stop sent more than about 8 s after the loss confirms when
+    Monarch's state query of the dead host ends, 68.0 s after the loss at the
+    defaults and 38.0 s at a 30 s state limit; one sent sooner gets Monarch's
+    report when the stop's own idle limit ends, 30 s in. So the longest wait a
+    confirmation needs is the longer of the two limits, and this wait keeps
+    every one. An unconfirmed cleanup poisons the transport until ComfyUI
+    restarts. With the lost host beside a live one the stop never confirms,
+    and the wait ends on Monarch's report or at this cap, the unknown outcome
+    either way.
     """
     limits = _stop_idle_limits()
-    state = next((seconds for key, _env, _raw, seconds in limits
-                  if key == "get_proc_state_max_idle"), None) if limits else None
-    if state is None or state < 0:
-        state = _STOP_IDLE_KEYS[0][1]
-    return min(proc_stop_bound_s(), state + CLEANUP_STATE_MARGIN_S)
+    read = {key: seconds for key, _env, _raw, seconds in limits} if limits else {}
+    longest = 0.0
+    for key, default, _env in _STOP_IDLE_KEYS:
+        seconds = read.get(key)
+        longest = max(longest, seconds if seconds is not None and seconds >= 0 else default)
+    return min(proc_stop_bound_s(), longest + CLEANUP_STATE_MARGIN_S)
 
 
 def stop_limits_refusal() -> str | None:
@@ -218,12 +226,21 @@ def stop_with_reason(handle: Any, reason: str, timeout_s: float) -> None:
 
 
 # When a stop after a reported Worker death asks every host whether the fleet's
-# processes are gone, in seconds after the proc stop is sent. A slot is used
-# only when a whole fleet probe (PROOF_BUDGET_S, mesh_liveness's fleet budget)
-# fits in the time the stop's wait has left when the slot comes, so the proof
-# never lengthens a stop (_wait_or_prove): a restart heal's 2 s stop asks nothing.
-PROOF_AT_S = (2.0, 5.0, 10.0, 20.0, 40.0)
+# processes are gone, in seconds after the proc stop is sent: these slots, then
+# one every PROOF_EVERY_S after the last of them, up to the stop's own bound.
+# A stop whose whole wait is shorter than one fleet probe's budget
+# (PROOF_BUDGET_S, mesh_liveness's fleet budget) asks nothing: a restart heal's
+# 2 s stop. Otherwise a slot is asked while more than PROOF_MIN_S of the wait is
+# left (a probe takes 1 to 2 s on the pair), and that probe's own budget is cut
+# to the time left, so no probe outlives the stop's bound (_wait_or_prove). The
+# live host's actors leave when Monarch's controller gives up its state query of
+# the lost host (get_proc_state_max_idle), 60 to 70 s into the stop at Monarch's
+# 1 min default and about 23 s at the driver's 15 s on the pair, so the slots run
+# every 5 s to the end.
+PROOF_AT_S = (2.0, 5.0, 10.0)
+PROOF_EVERY_S = 5.0
 PROOF_BUDGET_S = 20.0
+PROOF_MIN_S = 5.0
 PROOF_POLL_S = 0.05  # how often a wait beside a running probe looks at the stop
 PROVEN_GONE = object()  # what stop_procs returns when the proof ended its wait
 
@@ -244,32 +261,48 @@ def _death_proof(handle: Any) -> Any:
             or getattr(handle, "_deferred_eviction_deliberate", False)
             or getattr(handle, "config", None) is None):
         return None
-    from . import mesh_liveness
+    return _FleetProof(handle)
 
-    return lambda: mesh_liveness.fleet_gone(handle)
+
+class _FleetProof:
+    """``mesh_liveness.fleet_gone`` for one fleet, asked with the time the stop has left."""
+
+    takes_budget = True
+
+    def __init__(self, handle: Any) -> None:
+        self.handle = handle
+
+    def __call__(self, budget_s: float = PROOF_BUDGET_S) -> bool:
+        from . import mesh_liveness
+
+        return mesh_liveness.fleet_gone(self.handle, budget_s=budget_s)
 
 
 def _wait_or_prove(ended: Any, wait_s: float, proof: Any) -> bool:
     """Wait for the stop to end; True when ``proof`` showed the processes gone first.
 
-    The proof never lengthens the stop. A slot is asked only while the time
-    left, measured when the slot comes, still holds a whole probe
-    (PROOF_BUDGET_S), so slow probes cannot run back to back past the wait.
-    Each probe runs on a thread of its own while this one keeps watching the
-    stop, so a stop that ends during a probe is seen within PROOF_POLL_S, and a
-    probe that overruns its budget is left at the stop's own wait; either way
-    the probe finishes on its own, and its answer is not used.
+    The proof never lengthens the stop. A wait shorter than one probe budget
+    (PROOF_BUDGET_S) asks nothing; otherwise a slot is asked while more than
+    PROOF_MIN_S is left, measured when the slot comes, and one that takes a
+    budget gets the time left, so a probe ends by the stop's bound and slow
+    probes cannot run back to back past it. Each probe runs on a thread of its
+    own while this one keeps watching the stop, so a stop that ends during a
+    probe is seen within PROOF_POLL_S, and a probe that overruns its budget is
+    left at the stop's own wait; either way the probe finishes on its own, and
+    its answer is not used. One probe at a time: the next slot waits for it.
     """
-    if proof is None:
+    if proof is None or wait_s <= PROOF_BUDGET_S:
         ended.wait(wait_s)
         return False
     started = time.monotonic()
-    for at in PROOF_AT_S:
+    floor = min(PROOF_MIN_S, PROOF_BUDGET_S)
+    for at in proof_slots():
         if ended.wait(max(0.0, at - (time.monotonic() - started))):
             return False
-        if time.monotonic() - started + PROOF_BUDGET_S > wait_s:
+        left = wait_s - (time.monotonic() - started)
+        if left <= floor:
             break
-        answer = _ask_beside(proof)
+        answer = _ask_beside(proof, min(PROOF_BUDGET_S, left))
         while not answer.done.is_set():
             left = wait_s - (time.monotonic() - started)
             if left <= 0.0 or ended.wait(min(PROOF_POLL_S, left)):
@@ -280,25 +313,37 @@ def _wait_or_prove(ended: Any, wait_s: float, proof: Any) -> bool:
     return False
 
 
+def proof_slots() -> Iterator[float]:
+    """PROOF_AT_S, then one slot every PROOF_EVERY_S without end; _wait_or_prove stops at the bound."""
+    yield from PROOF_AT_S
+    last = PROOF_AT_S[-1] if PROOF_AT_S else 0.0
+    while True:
+        last += PROOF_EVERY_S
+        yield last
+
+
 class _Answer:
     def __init__(self) -> None:
         self.done, self.gone = threading.Event(), False
 
 
-def _ask_beside(proof: Any) -> _Answer:
+def _ask_beside(proof: Any, budget_s: float = PROOF_BUDGET_S) -> _Answer:
     """Run one probe on a daemon thread; during interpreter shutdown, which starts none, run it here."""
     answer = _Answer()
+    takes_budget = bool(getattr(proof, "takes_budget", False))
 
     def ask() -> None:
         try:
-            answer.gone = bool(proof())
+            answer.gone = bool(proof(budget_s) if takes_budget else proof())
         except Exception as exc:  # a probe that cannot run proves nothing
             log.info("liveness proof during the stop did not run: %s", failure_summary(exc))
         finally:
             answer.done.set()
 
+    from .driver_exit import carrying_quiet
+
     try:
-        threading.Thread(target=ask, name="dgxm-stop-proof", daemon=True).start()
+        threading.Thread(target=carrying_quiet(ask), name="dgxm-stop-proof", daemon=True).start()
     except RuntimeError:
         ask()
     return answer
@@ -325,7 +370,7 @@ def stop_procs(procs: Any, reason: str, timeout_s: float,
     ends; during interpreter shutdown, which starts no thread, it runs here.
 
     ``proof`` (stop_with_reason gives one after a reported Worker death) is
-    asked at the PROOF_AT_S slots that fit while the wait runs; when it shows
+    asked at the slots (proof_slots) that fit while the wait runs; when it shows
     the processes gone on every host the wait ends there, as a stop that freed
     what it had to free, and returns PROVEN_GONE. The stop stays registered,
     so Monarch's later report on it is kept quiet. On a pair a lost host's stop
