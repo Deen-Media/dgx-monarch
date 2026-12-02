@@ -231,6 +231,8 @@ def publish_ceremony_verdict(
     # sharded topology that is neither Fleet's world-1 path nor an explicit-on
     # slab sibling, so only the check's own context gets a row (gate_ceremony).
     own_only = fsdp_proof_scope or topology_resolves_fsdp(resolved_topology)
+    # A dual render's key is one Fleet never reads: a dual verdict names no Fleet context.
+    fleet = None if own_only or frozen_request.get("uncond_model") is not None else fleet_capability_context
     sibling_contexts = (
         []
         if own_only
@@ -245,11 +247,10 @@ def publish_ceremony_verdict(
             resolved_attention,
         )
     )
-    verdict_contexts = (
-        [capability_context]
-        if own_only
-        else [capability_context, fleet_capability_context, *sibling_contexts]
-    )
+    from .gate_dual import single_model_contexts
+
+    sibling_contexts = single_model_contexts(sibling_contexts, frozen_request)  # nor Fleet's sibling
+    verdict_contexts = [capability_context, *([] if fleet is None else [fleet]), *sibling_contexts]
     process_tokens = [
         runtime["gate_verdict_token"](key, artifacts.current, commit, process_context)
         for process_context in verdict_contexts
@@ -275,8 +276,7 @@ def publish_ceremony_verdict(
                      if cross_mode and cross_mode["verdict"] == "CAPACITY" else {})}
         record_verdict_rows(
             runtime, ledger, key, artifacts, commit, verdict, detail, result,
-            capability_context,
-            None if own_only else fleet_capability_context, sibling_contexts)
+            capability_context, fleet, sibling_contexts)
         runtime["record_ceremony_certificate"](
             ledger, key, artifacts, commit, cross_mode, capability_context, detail)
         if verdict == "INCONCLUSIVE" and not fsdp_proof_scope:
@@ -300,7 +300,8 @@ def record_verdict_rows(runtime: Mapping[str, Any], ledger: Any, key: str, artif
                         capability_context: Any, fleet_capability_context: Any | None,
                         sibling_contexts: list) -> None:
     """The ledger rows one verdict writes: the context it exercised, the Fleet
-    context (None under an FSDP proof scope, which has none), and every
+    context (None where the check did not exercise Fleet's path: a sharded
+    topology, or a dual render, whose key Fleet never reads), and every
     explicit-on slab sibling. Shared with nodes/gate_nothing_to_gate.py, which
     passes neither, so its no-render verdict writes the exercised row this way
     and revokes nothing it did not exercise."""

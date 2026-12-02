@@ -1391,6 +1391,26 @@ def test_a_retry_after_a_failed_directory_sync_syncs_until_one_succeeds(tmp_path
     assert directory_syncs == [True, False]  # synced once it worked, then no more
 
 
+def test_a_ledger_deleted_and_written_again_syncs_its_new_name(tmp_path, monkeypatch):
+    """A synced path that is empty again (deleted or moved aside, then written by
+    the same process) is a new name, and the append syncs the directory again."""
+    gate = GateLedger(str(tmp_path / "fresh"))
+    real_fsync, directory_syncs = os.fsync, []
+
+    def fsync(fd):
+        if os.fstat(fd).st_mode & 0o170000 == 0o040000:
+            directory_syncs.append(fd)
+        return real_fsync(fd)
+
+    monkeypatch.setattr(ledger_mod.os, "fsync", fsync)
+    assert gate.record("combo", "sig", "commit", "PASS")
+    assert gate.record("combo", "sig", "commit", "PASS")
+    assert len(directory_syncs) == 1
+    os.unlink(gate.path)
+    assert gate.record("combo", "sig", "commit", "FAIL")
+    assert len(directory_syncs) == 2
+
+
 def test_a_reader_does_not_wait_past_its_bound_for_a_stopped_writer(tmp_path, monkeypatch):
     """A writer stopped while it holds the lock (Ctrl-Z, a frozen cgroup, a stalled
     fsync) must not hold the render path: the read waits at most its bound, then

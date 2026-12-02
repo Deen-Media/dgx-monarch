@@ -82,7 +82,7 @@ def gather_ceremony_evidence(
     # first-use ceremony. Preserve an outer auto-gate guard when this helper is
     # called from the automatic path.
     from .common import _AUTO_GATE_ACTIVE, _restore_auto_gate_active
-    from .gate_dual import ceremony_stacks, fold_uncond_cycle
+    from .gate_dual import ceremony_stacks, fold_uncond_cycle, single_model_contexts
     from .gate_identity import bind_request, capture
     from .slab_proof import establish
 
@@ -194,15 +194,18 @@ def gather_ceremony_evidence(
             resolved_topology,
             resolved_attention,
         )
-        # Under a sharded topology the check runs neither Fleet's world-1 path
-        # nor an explicit-on slab sibling, so it revokes, and vouches for, only
-        # its own context: a PASS covers exactly the path its check exercised.
+        # A PASS covers exactly the path its check exercised. Under a sharded
+        # topology that is neither Fleet's world-1 path nor an explicit-on slab
+        # sibling, so the check revokes, and vouches for, only its own context;
+        # a dual render's key is one Fleet never reads, so a dual check names no
+        # Fleet context either, its explicit-on sibling included.
+        potential_sibling_contexts = single_model_contexts(potential_sibling_contexts, frozen_request)
         retest_contexts = (
             [capability_context]
             if resolved_fsdp
             else [
                 capability_context,
-                fleet_capability_context,
+                *([] if frozen_request.get("uncond_model") is not None else [fleet_capability_context]),
                 *potential_sibling_contexts,
             ]
         )
@@ -245,6 +248,8 @@ def gather_ceremony_evidence(
                 "run_id": run_id,
                 "phase": "ceremony-preflight",
                 "retest_id": retest.retest_id,  # a fleet fault's withdrawal names it
+                # Where the explicit-on siblings start (consent_quarantine._copied_here).
+                "siblings_from": max(1, len(retest_contexts) - len(potential_sibling_contexts)),
             },
         )
         retest.open(runtime, ledger, key, artifacts, commit, retest_contexts, [

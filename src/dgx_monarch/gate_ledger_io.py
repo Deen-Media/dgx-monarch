@@ -140,7 +140,9 @@ def append_row(path: str, entry: dict[str, Any], *, strict_lock: bool) -> None:
         try:
             handle.seek(0, os.SEEK_END)
             with _SYNCED_LOCK:
-                synced = path in _SYNCED_DIRECTORY
+                # An empty file is a new name, whatever this process synced before
+                # (a ledger deleted or moved aside and written again).
+                synced = path in _SYNCED_DIRECTORY and handle.tell() != 0
             if handle.tell() != 0:
                 # A process killed mid-record left a torn tail: end that line
                 # first, or this row would be glued to it and both lost.
@@ -151,8 +153,8 @@ def append_row(path: str, entry: dict[str, Any], *, strict_lock: bool) -> None:
             handle.flush()
             os.fsync(handle.fileno())
             if not synced:
-                # The bytes are durable, the file's name maybe not yet: a new file,
-                # or one whose first sync failed. The consent memo syncs its parent
+                # The bytes are durable, the file's name maybe not yet: a new or
+                # recreated file, or one whose first sync failed. The consent memo syncs its parent
                 # and consent_routes writes this audit row first, so the name must
                 # be on disk before anyone returns; until one sync has made it so,
                 # every append syncs again and fails when the sync fails.

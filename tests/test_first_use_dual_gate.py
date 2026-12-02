@@ -107,6 +107,34 @@ def test_the_ideogram_graph_gates_both_slots_on_first_use_then_renders_and_skips
     assert len(proof_renders(handle)) == 2 and len(dispatched) == 3
 
 
+def test_a_dual_pass_writes_no_row_under_the_fleet_context(monkeypatch, tmp_path):
+    """A PASS vouches for exactly the path its check exercised. Fleet renders one
+    model per rank and never reads a dual key, so a dual check neither revokes nor
+    writes the Fleet context; its own context (and any explicit-on sibling) only."""
+    import json
+
+    from dgx_monarch.mesh_residency import FLEET_RESIDENCY_CAPABILITY
+
+    def is_fleet_context(context) -> bool:
+        return json.loads(context).get("capability") == FLEET_RESIDENCY_CAPABILITY
+
+    graph = doc(IDEOGRAM_LORA)
+    (lora_name, strength) = node(graph, "DGXMonarchLoraLoader")["widgets_values"]
+    latent = torch.zeros(1, 4, 8, 8)
+    mesh_rig(monkeypatch, tmp_path, swapped_rows("ideogram4"), [latent.clone(), latent.clone()])
+    model = graph_model(graph, loras=[(lora_name, strength)])
+    uncond = uncond_model(graph, model)
+
+    queue(graph, model, uncond)
+
+    dual_key = dual_combo_key(model.request_dict(), uncond.request_dict())
+    written = [row for row in rows(tmp_path, ledger_mod.LEDGER_NAME) if row["key"] == dual_key]
+    assert [row["verdict"] for row in written if row["verdict"] != "RETESTING"] == ["PASS"]
+    contexts = [context for row in written for context in (
+        row.get("blocked_contexts") or [row.get("capability_context")])]
+    assert contexts and not any(is_fleet_context(context) for context in contexts)
+
+
 def test_a_conditional_lora_earns_a_dual_pass_and_a_grant_the_worker_accepts(
     monkeypatch, tmp_path,
 ):

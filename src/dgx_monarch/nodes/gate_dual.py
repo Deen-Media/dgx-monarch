@@ -26,7 +26,7 @@ whole dual render.
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from .. import mesh_setup, residency_mode
@@ -96,6 +96,18 @@ def ceremony_stacks(model_request: dict, request: dict) -> tuple[list[dict], lis
     cond = [dict(entry) for entry in model_request.get("loras") or []]
     uncond = request.get("uncond_model") or {}
     return [*cond, *(dict(entry) for entry in uncond.get("loras") or [])], cond
+
+
+def single_model_contexts(contexts: list, request: Mapping[str, Any]) -> list:
+    """``contexts`` without Fleet's for a dual render, whose key Fleet never reads.
+
+    A PASS vouches for exactly the path its check exercised, so a dual check
+    neither revokes nor writes a Fleet context, its explicit-on sibling included.
+    """
+    if request.get("uncond_model") is None:
+        return list(contexts)
+    return [context for context in contexts
+            if not (isinstance(context, Mapping) and context.get("capability"))]
 
 
 def fold_uncond_cycle(handle: Any, cond_rows: list, request: dict, binding: dict,

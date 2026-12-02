@@ -2125,7 +2125,16 @@ optimizations before dispatching the requested render.
   and writes only its own context. A PASS vouches for exactly the storage path
   its check exercised, and the shards are neither Fleet's world-1 path (whole
   model, slab residency, lazy swaps) nor an explicit-on slab sibling. A rank
-  that reports slab residency under FSDP is a policy mismatch.
+  that reports slab residency under FSDP is a policy mismatch. A dual-model
+  ceremony writes its dual key only in the contexts a dual render reads: its
+  own normal-render context and its normal explicit-on slab sibling
+  (`gate_dual.authorize_dual` looks the dual key up in the render's own
+  context). Fleet renders one model per rank and never reads a dual key, so a
+  dual ceremony neither revokes nor writes Fleet's context or Fleet's
+  explicit-on sibling. The RETESTING row says in `siblings_from` where its
+  explicit-on siblings start, which the consent reader needs now that the
+  Fleet context is not always second (`consent_quarantine._copied_here`; a row
+  without the field had Fleet second).
 - The gate ledger's readers take its shared lock for at most 1.5 s
   (`gate_ledger_io.READ_LOCK_DEADLINE_S`), then read without it, so a stopped
   or stalled writer never holds a render; a torn row then reads as damage once.

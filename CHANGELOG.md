@@ -2165,8 +2165,11 @@ sections after them list every change.
   context. It wrote its verdict for Fleet's per-rank context too, though Fleet
   renders the whole model on one rank, with slab residency and lazy swaps the
   check never ran. This changes released behaviour: a LoRA graph on an
-  unvouched family that passed under FSDP gave Fleet KSampler a PASS, and a
-  Fleet render of it now runs its own check.
+  unvouched family that passed under FSDP gave Fleet KSampler a PASS. Fleet
+  cannot run the check itself, so a Fleet render of it now runs on stock
+  residency (or refuses under comfy-managed residency) until a normal render
+  on a topology without `+fsdp` earns the Fleet PASS. A dual-model check
+  likewise writes nothing under Fleet's context, which never reads a dual key.
 - Every refusal of an FSDP render that no exact identity gate PASS authorizes
   is tagged class P and names the model, the topology preset, the verdict that
   stands, and what to do next: a topology without `+fsdp`, `auto_gate=off`, or
