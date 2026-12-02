@@ -70,7 +70,11 @@ H3 and LTX. `auto` refused many rows and beat the explicit layouts only on
 Ideogram4, so they advise against it at world 4. Since 1.5.0 `auto` takes uly4
 for MiniMax H3 at world 4, on community reports: their passing one-step
 checks and a later report of a latent identical to a pair's `uly2` (issue
-#188), not on runs of this project's own. Small or fast models gained
+#188), not on runs of this project's own. It also takes uly4 at world 4,
+batch 1, for a render whose split stream would pad, where ring would refuse
+it, on the families whose heads split four ways; that is proved on CPU and
+has not run on four machines
+([MODELS.md](MODELS.md#checking-the-four-spark-uly4-fold)). Small or fast models gained
 nothing. On Wan SCAIL2, every four-Spark layout but uly4 failed the one-step
 quality check, with no warning.
 

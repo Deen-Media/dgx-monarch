@@ -1601,10 +1601,16 @@ negative prompt even at cfg 1.0 (an empty negative is 5 tokens).
 `auto` picks from the rule table, whose rows carry different evidence
 levels; [MODELS.md](MODELS.md) states which are hardware-tested.
 At world 4 with batch 1, `auto` folds a uly2 row's spare ranks into ring
-(uly2+ring2) until uly4 passes a 4-rank acceptance gate; the explicit `uly4`
-preset is available as an operator choice there. MiniMax H3 is the one
-exception: since 1.5.0 its fold at world 4 takes uly4, on community runs this
-project has not reproduced ([#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)).
+(uly2+ring2). Since 1.5.0 it folds them into uly4 instead where it can count
+the streams from the sampler's prompts and one pads, on the families whose
+heads split four ways (proved on CPU, not yet run on four machines;
+[MODELS.md](MODELS.md#checking-the-four-spark-uly4-fold)), so this refusal
+then comes only from a render the driver could not count. MiniMax H3 takes
+uly4 at world 4 whatever its length, on community runs this project has not
+reproduced ([#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)).
+Where the model's heads do not split the ring's world, the refusal says no
+pure-Ulysses route runs there and names the smaller Ulysses degrees they do
+split and one GPU.
 Fixes, any one of: use a `uly*` or `single` topology at this resolution; pick
 a resolution whose token grid divides the SP degree; adjust prompt/negative
 lengths to divisible counts. On MiniMax H3 the `single` preset is not one of

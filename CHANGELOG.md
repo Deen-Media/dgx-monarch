@@ -2515,11 +2515,7 @@ sections after them list every change.
   renders on Ulysses. It reads as Chroma, whose cfg2 rows took such a pair
   below 1.64 MP, and the Worker then refused it, since cfg2 cannot pad the
   pair on a pixel-space latent. Auto now asks the Worker's own rule before it
-  picks a cfg row, and the reason names the row it skipped. A pair it cannot
-  read (two entries, a ControlNet, a timestep range or an area) still keeps
-  cfg2 on a Radiance file cast to FP8 at load, or an MXFP8 or NVFP4 one, below
-  1.64 MP, and on any FP8-kind file from 1.2 to 1.64 MP, and the Worker
-  refuses it if its rows differ.
+  picks a cfg row, and the reason names the row it skipped.
 - The attention pin record and its waiver read the module the forward will
   run at each pinned path, not the pin the load cached. A LoRA's attention
   module left in place over a pin this host could not bind no longer runs
@@ -2562,6 +2558,25 @@ sections after them list every change.
   size below zero and answers one piece of no rows at any other size, as
   torch does; before, it answered at once with no pieces. FSDP itself always
   splits into a positive number of pieces, so no render reached it.
+- On four Sparks, `auto` now renders a batch of one or three on `uly4` where
+  it used to choose `uly2+ring2` and the render then refused because a split
+  stream did not divide four ranks: ring would attend the pad rows, and
+  Ulysses leaves them out exactly. It does so only where every head count in
+  the file splits four ways, for Flux, Flux 2, LongCat, Chroma, Qwen-Image,
+  Lens, Mage Flow, Krea2, Ernie-Image, FLUX.3, MOSS-Image, MiniMax-H3-Image,
+  CogVideoX, Wan text and image to video, Kandinsky 5 and Anima. The sampler
+  nodes now record each prompt's rows on the latent so the driver can count
+  the streams. A render whose streams divide keeps `uly2+ring2`, which runs it
+  today. These rows are proved on CPU against stock at four ranks and have not
+  run on four machines; no speed or memory figure is claimed for them. Where
+  the heads do not split four ways, the ring_pad refusal now says so and names
+  two Sparks, one GPU, or a size and prompt length that divide, beside its
+  waiver.
+- Radiance on `auto` now also skips cfg2 for a pair of different rows the old
+  check could not read (two entries, a ControlNet, a timestep range or an
+  area): the driver reads every entry's rows from the sampler's tag, as the
+  Worker does before it pads, so such a pair takes Ulysses instead of meeting
+  the Worker's refusal.
 
 ### Operations
 

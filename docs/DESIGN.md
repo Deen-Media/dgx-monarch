@@ -766,12 +766,40 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   cannot read, and an entry ComfyUI may skip at some steps or call on part of
   the latent (a step window, a default entry, an area, or a mask set to its
   bounds). The auto decision
-  itself never reads the conditioning, because several sites resolve a
-  render's topology and must agree. The same check refuses at once Wan
+  reads the conditioning only through the tag the sampler nodes write on the
+  latent (next bullet), because several sites resolve a render's topology
+  and must agree. The same check refuses at once Wan
   SCAIL's ring layouts above a sequence-parallel world of two, which its
   adapter refuses whatever the sequence: at four Sparks `auto` folds SCAIL's
   uly2 row into one of them, and SCAIL gets no uly4 grant, because no report
   shows its uly4 latent identical to a validated layout's;
+- at four Sparks a uly2 row whose spare ranks would fold into ring folds into
+  uly4 instead where a stream the family's forward shards would pad, which
+  ring refuses (class K, the ring_pad waiver) and Ulysses leaves out exactly,
+  and where every head count of the model the file's header builds splits
+  four ways (`topology_fold.padded_ulysses_fold`). The sampler nodes tag the
+  latent with each conditioning entry's text rows, extra shapes and whether
+  ComfyUI calls the model on it whole (`nodes/called_rows.py`); the driver
+  counts each family's sharded streams from that tag and the grid the sampler
+  runs (`adapters/stream_rows.py`), and reads the heads from the stock class
+  built on the meta device from the header (`nodes/auto_streams.py`). The keep
+  mask most text encoders ship counts as no row where the family's base never
+  reads it, its forward never does, or it keeps every row. A render the driver
+  cannot count (no tag, an extra it does not model, a family with no reader)
+  keeps the ring fold, and so does every render whose streams divide, which
+  ring runs today; so does a render with UltraTex views or a pair the
+  sequence forward refuses, whatever auto answers for it today. The readers cover Flux, Flux 2, LongCat,
+  Chroma, Qwen-Image, Lens, Mage Flow, Krea2, Ernie-Image, FLUX.3, MOSS-Image,
+  MiniMax-H3-Image, CogVideoX, Wan text and image to video, Kandinsky 5 and
+  Anima; each is held on CPU against the lengths its real forward shards at
+  four ranks, with four-rank Ulysses against stock at every residue
+  (tests/test_stream_rows.py). No render of this fold on four machines is on
+  record. Qwen-Image 2.1 and PixelDiT gather their whole sequence for their
+  own attention, so their ring runs a padded stream and they keep it. Where a
+  stream pads and the heads do not split, no new refusal comes from auto: the
+  ring_pad refusal says no pure-Ulysses route runs at that world and names
+  the smaller Ulysses degrees the heads split, one GPU, and sizes that pad
+  nothing, beside its waiver;
 - ideogram4: auto takes Ulysses2, never cfg2; explicit Ring2 stays for
   diagnosis, and explicit cfg2 runs the dual-model split (MODELS.md);
 - flux3 earns no cfg2 row. Measured by Campaign K's method on 2026-10-15 and
