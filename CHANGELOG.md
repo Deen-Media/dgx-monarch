@@ -2803,9 +2803,11 @@ sections after them list every change.
   driver is gone. Each actor now carries the boot id of its driver's box
   (`DGXM_DRIVER_BOOT`), so a doctor on another box says nothing of it.
 - Fix: an older Worker beside one that could not read its own source digest
-  is refused as two builds; a capacity reply that names a slot twice, a slot
-  the request did not ask for, or another fleet size reads as a rank that did
-  not answer.
+  is refused as two builds; a capacity reply that answers a slot more often
+  than the request asked it, a slot the request did not ask for, or another
+  fleet size reads as a rank that did not answer. A graph with two live
+  loaders of one slot asks that slot once per model: the slot holds one model
+  at a time, so the loader's credit sets aside the larger of their loads.
 - Fix: a stale fleet that a restart detour retires is recorded as holding no
   model, so the next prompt's memory check does not credit it; a first
   attach refused before Monarch loaded leaves no transport policy behind, so

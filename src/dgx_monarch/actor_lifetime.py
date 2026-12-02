@@ -346,6 +346,19 @@ def _watch(
             return
 
 
+def adopt_first_lease(state: ActorLifetime, early: Any) -> None:
+    """Take over the deadline the start command armed (EARLY_ENTRY), counted from the process's start.
+
+    A deadline that passed while the bootstrap was held up (a starved box, a
+    stopped process) fires at the next tick by the first-lease rule, in its
+    words: dropping it would leave a process no client leases with no exit at
+    all once the early watcher stands down. One with time left keeps that time.
+    """
+    within, started = float(getattr(early, "within", 0.0)), getattr(early, "started", None)
+    state.expect_first_lease(within, now=started if isinstance(started, float) else None)
+    early.adopted.set()
+
+
 def install(
     *,
     tick_s: float = TICK_S,
@@ -380,10 +393,7 @@ def install(
         early = sys.modules.get(EARLY_MODULE)
         adopted = getattr(early, "adopted", None)
         if adopted is not None and state is None:
-            # Take over the deadline the start command armed; it still counts from the start.
-            within, started = float(getattr(early, "within", 0.0)), float(getattr(early, "started", 0.0))
-            watched.expect_first_lease(within - (time.monotonic() - started))
-            adopted.set()
+            adopt_first_lease(watched, early)
         else:
             watched.expect_first_lease(os.environ.get(FIRST_LEASE_ENV))  # absent: no deadline
         thread = thread_factory(

@@ -1282,7 +1282,7 @@ def test_a_request_slot_a_worker_reads_as_cond_is_asked_as_cond():
 
     assert capacity_reply.WORKER_SLOTS == capacity_quote.SLOTS
     request = {"specs": [{"unet_name": "a"}, {"slot": None}, {"slot": "base"}, {"slot": "uncond"}]}
-    assert capacity_reply.requested_slots(request) == frozenset({"cond", "uncond"})
+    assert capacity_reply.requested_slots(request) == {"cond": 3, "uncond": 1}
     answer = capacity_agreement._answer_from(
         0, {"host": "box0", "rank": 0, "world": 2, "quotes": _reply_rows("cond")}, 0.1,
         slots=capacity_reply.requested_slots({"specs": [{"slot": None}]}), world=2)

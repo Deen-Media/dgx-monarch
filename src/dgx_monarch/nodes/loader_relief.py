@@ -122,7 +122,10 @@ def other_slot_loads(prompt: Any, slot: str) -> list[dict[str, Any]] | None:
     is not a plain name in the graph (a linked input), so nothing can be asked.
     Only the nodes ComfyUI will run are read, by the walk the graph price uses
     (``graph_live.live_nodes``): a loader behind a lazy switch's unselected
-    branch, or one nothing consumes, never loads and takes no room.
+    branch, or one nothing consumes, never loads and takes no room. A slot
+    holds one model, so two live loaders of one model are one load, asked
+    once; two of different models load in turn, the slot keeping the last to
+    run, and _less_the_other_slot asks each on its own.
     """
     specs: list[dict[str, Any]] = []
     if not isinstance(prompt, Mapping):
@@ -140,7 +143,9 @@ def other_slot_loads(prompt: Any, slot: str) -> list[dict[str, Any]] | None:
             return None
         dtype = inputs.get("weight_dtype")
         options = {"weight_dtype": dtype} if isinstance(dtype, str) and dtype != "default" else {}
-        specs.append({"unet_name": name, "options": options, "loras": [], "slot": other})
+        spec = {"unet_name": name, "options": options, "loras": [], "slot": other}
+        if spec not in specs:
+            specs.append(spec)
     return specs
 
 
@@ -158,15 +163,23 @@ def _less_the_other_slot(credit: swap_credit.SwapCredit, mesh: Any, own: dict[st
     if not credit or others == []:
         return credit
     left = swap_credit.NONE
-    asked = None if others is None else old_model_clear.driver_host_answers(
-        mesh, own["unet_name"], own["options"], own["slot"], loras=own["loras"], beside=others)
+    # One question per model the other slot takes, each asking every slot once:
+    # the slot holds one at a time, so the largest growth is the one set aside.
+    asks = [] if others is None else [old_model_clear.driver_host_answers(
+        mesh, own["unet_name"], own["options"], own["slot"], loras=own["loras"], beside=[other])
+        for other in others]
+    answered = [answer for answer in asks if answer is not None]
+    asked = answered[0] if answered and len(answered) == len(asks) else None
     if asked is not None:
         # Only cfg2 can run one model a rank (dm-cfg2). Under any other explicit
         # preset every rank loads both, whatever topology the fleet last held.
         every = str(getattr(mesh, "topology_preset", "auto") or "auto") not in ("auto", "cfg2")
         left = swap_credit.from_answers(asked.mine, own["slot"], box=credit.box)
         for slot in sorted({spec["slot"] for spec in others or ()}):
-            left = swap_credit.less(left, swap_credit.growth(asked.mine, slot, every_rank=every))
+            grows = [swap_credit.growth(answer.mine, slot, every_rank=every)
+                     for answer, spec in zip(answered, others or (), strict=True) if spec["slot"] == slot]
+            known = [grow for grow in grows if grow is not None]
+            left = swap_credit.less(left, max(known) if len(known) == len(grows) else None)
     if not left:
         log.info("the drop of %s is not counted for %s, because this graph also loads a model "
                  "into the other slot and that load %s", credit.dropped or "the old model",

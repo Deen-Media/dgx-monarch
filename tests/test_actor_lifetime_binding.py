@@ -341,6 +341,43 @@ def test_a_worker_on_an_older_package_keeps_its_healthy_actor_past_the_deadline(
     assert result.returncode == actor_lifetime.REAP_EXIT_CODE, result.stderr[-2000:]
 
 
+@pytest.mark.parametrize(("now", "fires"), [
+    (115.0, True),    # held up past the deadline before the pack's setup ran
+    (110.0, True),    # exactly at it: nothing left
+    (104.0, False),   # time left: kept, to the second
+])
+def test_an_adopted_deadline_counts_from_the_start_and_one_already_passed_fires(now, fires):
+    """The adoption took the deadline less the time since the start, and a remainder of
+    zero or less set no deadline at all: the early watcher stood down, and a process
+    held up past its deadline before its bootstrap ran had no exit left."""
+    import threading
+    from types import SimpleNamespace
+
+    state = _lifetime()
+    early = SimpleNamespace(within=10.0, started=100.0, adopted=threading.Event())
+    actor_lifetime.adopt_first_lease(state, early)
+    assert early.adopted.is_set()
+    verdict = state.observe(now=now, ppid=100)
+    if fires:
+        assert verdict is not None and verdict.trigger == actor_lifetime.NO_FIRST_LEASE
+        assert verdict.detail == "no client spoke to this process within 10s of its start"
+    else:
+        assert verdict is None
+        assert state.observe(now=109.9, ppid=100) is None
+        assert state.observe(now=110.0, ppid=100).trigger == actor_lifetime.NO_FIRST_LEASE
+
+
+def test_a_process_whose_setup_ran_after_its_deadline_still_exits(tmp_path):
+    """The start command's deadline passed while the process was held up; the pack's
+    install() then adopted it and the early watcher stood down. It exits at the next tick."""
+    body = ("import sys, time\nsys.modules['dgxm_first_lease'].started -= 10.0\n"
+            "from dgx_monarch import actor_lifetime\n"
+            "assert actor_lifetime.install(tick_s=0.2) is True\ntime.sleep(5.0)\n")
+    result = _start(tmp_path, body, "3.0")
+    assert result.returncode == actor_lifetime.REAP_EXIT_CODE, result.stderr[-2000:]
+    assert "no client spoke to this process within 3s of its start" in result.stderr
+
+
 def test_the_driver_gives_every_actor_a_first_lease_bound_above_a_healthy_bring_up(monkeypatch):
     from dgx_monarch import monarch_launch
     from dgx_monarch.monarch_policy import MonarchPolicy
