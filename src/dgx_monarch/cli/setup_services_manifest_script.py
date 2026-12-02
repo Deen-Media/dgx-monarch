@@ -7,21 +7,23 @@ from ..studio_resource_validation import studio_resource_validation_source
 
 def trusted_manifest_source() -> str:
     """Return code defining ``trusted_manifest`` without importing candidate code."""
+    # The validator's text defines has_access_list (private_group), which unsafe() calls too.
     return studio_resource_validation_source() + r"""
 def trusted_manifest(root, validate_resources=True):
  import grp,hashlib,importlib.machinery,os,pathlib,pwd,stat
- def unsafe(info):
+ def unsafe(info,where):
+  # where: the path or descriptor info was read from, for its access list (private_group).
   if info.st_uid!=os.geteuid() or info.st_mode&0o002: return True
   if not info.st_mode&0o020: return False
   try:
    current=pwd.getpwuid(os.geteuid()).pw_name; group=grp.getgrgid(info.st_gid)
    users={entry.pw_name for entry in pwd.getpwall() if entry.pw_gid==info.st_gid}|set(group.gr_mem)
   except KeyError: return True
-  return bool(users-{current})
+  return bool(users-{current}) or has_access_list(where)
  raw=pathlib.Path(root); raw_info=raw.lstat()
  if stat.S_ISLNK(raw_info.st_mode): raise RuntimeError('source root is a symlink')
  root=raw.resolve(strict=True)
- if not root.is_dir() or unsafe(raw_info): raise RuntimeError('unsafe source root')
+ if not root.is_dir() or unsafe(raw_info,str(raw)): raise RuntimeError('unsafe source root')
  excluded={'.git','.venv','__pycache__','venv'}
  suffixes=tuple(importlib.machinery.EXTENSION_SUFFIXES); paths=[]
  def inventory():
@@ -30,7 +32,7 @@ def trusted_manifest(root, validate_resources=True):
    base=pathlib.Path(current); relative=base.relative_to(root)
    base_info=base.lstat()
    if (not stat.S_ISDIR(base_info.st_mode) or stat.S_ISLNK(base_info.st_mode)
-       or unsafe(base_info)): raise RuntimeError('unsafe source directory')
+       or unsafe(base_info,str(base))): raise RuntimeError('unsafe source directory')
    retained=[]
    for name in sorted(dirs):
     if name in excluded: continue
@@ -45,7 +47,7 @@ def trusted_manifest(root, validate_resources=True):
     if not (name.endswith('.py') or name.endswith(suffixes)): continue
     candidate=base/name; info=candidate.lstat()
     if (stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode)
-        or unsafe(info)): raise RuntimeError('unsafe source file')
+        or unsafe(info,str(candidate))): raise RuntimeError('unsafe source file')
     found.append(candidate)
   return sorted(found,key=lambda path:path.relative_to(root).as_posix())
  paths=inventory()
@@ -58,7 +60,7 @@ def trusted_manifest(root, validate_resources=True):
   fd=os.open(path,os.O_RDONLY|getattr(os,'O_CLOEXEC',0)|getattr(os,'O_NOFOLLOW',0))
   try:
    before=os.fstat(fd)
-   if not stat.S_ISREG(before.st_mode) or unsafe(before): raise RuntimeError('unsafe source file')
+   if not stat.S_ISREG(before.st_mode) or unsafe(before,fd): raise RuntimeError('unsafe source file')
    digest.update(int(before.st_size).to_bytes(8,'big'))
    while True:
     chunk=os.read(fd,1024*1024)

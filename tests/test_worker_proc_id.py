@@ -22,7 +22,11 @@ from dgx_monarch import worker_proc_id
 from dgx_monarch.cli import actor_ledger, listener_generation, proc_identity
 from dgx_monarch.cli.probe_certainty import FAIL, OK, UNOBSERVED, WARN
 
-ADDRESS_A = "tcp://10.0.0.1:26600"
+# The listener probe asks the user manager about the Worker unit; these tests
+# get the answer of a machine with none, never this machine's own.
+pytestmark = pytest.mark.usefixtures("no_user_manager")
+
+ADDRESS_A ="tcp://10.0.0.1:26600"
 ADDRESS_B = "tcp://10.0.0.2:26600"
 BOOT = "6f1c2d3e-0000-4000-8000-000000000001"
 # The torchmonarch a driver imported, for the gate tests that build readings by hand.

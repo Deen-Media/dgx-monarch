@@ -174,6 +174,9 @@ NOT_REFUSAL_CLASSES = frozenset({
     # An unlisted proc root (cli/proc_identity.py): an IO fault that makes a
     # liveness or sweep answer unknown, never a model or capacity refusal.
     "ProcListingError",
+    # An actor's parent that exists but will not read (cli/actor_parent.py):
+    # the same kind of IO fault, which makes a sweep signal nothing.
+    "ParentUnreadable",
     "ReleaseLayoutError",
     "RepairError",
     "SetupCliInputError",

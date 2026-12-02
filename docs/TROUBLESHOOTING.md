@@ -6076,11 +6076,29 @@ lifecycle's canonical unit. `REFUSED_SETUP_UNIT` reports that guided setup wrote
 the unit and points at `dgxm uninstall`. `REFUSED_FOREIGN_DROPIN` names the
 files it found in a drop-in directory systemd reads for
 `dgxm-worker.service`, each name written from your home directory down, or in
-full for one systemd read from the runtime directory. None
-of the three makes a source, generation, service, or unit change. Uninstall
+full for one systemd read from the runtime directory or one the user manager
+listed. `REFUSED_FOREIGN_FRAGMENT` names the file the user manager runs the
+unit from when that is not `~/.config/systemd/user/dgxm-worker.service`, as
+with a redirected `XDG_CONFIG_HOME` or a copy in another unit folder. None
+of them starts or stops a Worker. Uninstall
 runs that ownership proof, widened to accept the setup token, before it stops
 a worker or clears a generation record, so a refused uninstall leaves the host
 as it found it.
+
+`dgxm down` and `dgxm up` hold a unit to the same proof before they stop or
+start it by name: a marker or a setup or update token from any release, or
+the pre-marker bytes, and the user manager running it from that file. A
+start with a unit also refuses any drop-in and names the file; a Worker run
+without a unit (the nohup form) reads no drop-in, so none refuses its start,
+as after an uninstall that left one behind. A refused `down` leaves that host's Worker
+running and says so; stop the unit with `systemctl --user stop
+dgxm-worker.service` if it is yours, or remove the file and reinstall.
+
+Install checks the user manager again after its reload, before it stops or
+starts any loop, and starts the unit with `restart`, so a unit already running
+under an earlier address is replaced. When that second check refuses, the new
+unit file is in place but not enabled or started: remove what it names, then
+rerun `dgxm install-service`.
 
 **The drop-in refusal.** systemd reads `dgxm-worker.service.d/*.conf` after
 the unit. An override can replace `ExecStart=` while the unit body remains
@@ -6089,14 +6107,24 @@ including editor backups, whether or not the unit exists. Remove the files and
 rerun. Uninstall instead removes the owned unit and reports the overrides as
 `left behind:`; a later install will refuse them.
 
-**Six directories, not one.** The check reads `dgxm-worker.service.d` and
-its dash-truncated equivalent, `dgxm-.service.d`, under each of
-`~/.config/systemd/user`, `~/.local/share/systemd/user`, and
-`$XDG_RUNTIME_DIR/systemd/user` (used by `systemctl --user edit --runtime`).
-It excludes general `service.d` overrides, which affect every service, and
-root-owned `/etc/systemd/user` and `/usr/lib/systemd/user`, which this user
-lifecycle cannot remove. If the effective command differs from the unit body,
-inspect `systemctl --user cat dgxm-worker.service` for all applied overrides.
+**Nine directories, and the manager's own list.** The check reads
+`dgxm-worker.service.d`, its dash-truncated equivalent `dgxm-.service.d`, and
+the shared `service.d`, under each of `~/.config/systemd/user`,
+`~/.local/share/systemd/user`, and `$XDG_RUNTIME_DIR/systemd/user` (used by
+`systemctl --user edit --runtime`). A file in the shared `service.d` applies to
+every user service, the Worker's included, so it is refused too, as the
+verified update refuses it. Drop-ins in other folders reach the check through
+the user manager's `DropInPaths`. One under root-owned `/etc/systemd/user` is
+refused like the others, as the verified update refuses it. One the
+distribution ships under `/usr/lib/systemd/user` or
+`/usr/local/lib/systemd/user` is no leftover of an install: start, install and
+setup note it and go on, as Studio does, and the verified update accepts it
+without a note. Every refusal names the files it
+found and says who can remove each: for a file your account owns, the `rm`
+command; for one it does not own, such as a file under `/etc`, that only the
+machine's administrator can, with its path. Then run `systemctl --user
+daemon-reload` and rerun. If the effective command differs from the unit body, inspect
+`systemctl --user cat dgxm-worker.service` for all applied overrides.
 
 **Cause:** standalone lifecycle commands mutate only an absent unit, a unit
 carrying the current dgx-monarch managed marker, or the pre-marker canonical
@@ -6887,8 +6915,10 @@ carries nothing about the box it came from, so it is safe to paste into an
 issue. `age_s` is how long that process has been up, `restarts` is the user
 unit's `NRestarts`, and `marker` compares the process with the generation
 marker that a start by `dgxm update` or `dgxm setup` writes. `marker=absent` is
-the normal reading after a plain `dgxm up` or a hand `systemctl --user
-restart`: neither writes the marker, and the unit clears it before every start.
+the normal reading after a plain `dgxm up`, a `dgxm restart` (the driver's
+automatic one included) or a hand `systemctl --user restart`: none of them
+writes the marker, and the unit clears it before every start. The next
+verified update writes it again.
 `proc_id` is the id that process serves on this start, which the driver dials;
 it normally starts with the 12 digits of `gen`. The row fails when a listening
 loop definitely publishes no id (`bare`, `unpublished` or `malformed`),
@@ -7397,8 +7427,8 @@ RDMA acceptance.
 guided setup or a verified update wrote, `dgxm restart`, `dgxm up` and
 auto-heal refuse with `POLICY_STALE` and point here. `dgxm doctor` fails the
 host's `worker policy` row with `STALE`. The Worker services keep running:
-restart checks every host before it stops any of them, unless a host's check
-goes unanswered.
+restart checks every host before it stops any of them, and a host whose check
+goes unanswered is a refusal too, so it stops none.
 
 **Cause:** each Worker unit carries the policy resolved from cluster.toml as
 `--runtime-policy` arguments, plus `--native-rdma` when native return is on.

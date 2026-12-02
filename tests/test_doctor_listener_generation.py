@@ -23,6 +23,10 @@ from dgx_monarch import TORCHMONARCH_PIN
 from dgx_monarch.cli import doctor, listener_generation
 from dgx_monarch.cli.probe_certainty import OK, UNOBSERVED, WARN, probe_row
 
+# The listener probe asks the user manager about the Worker unit; these tests
+# get the answer of a machine with none, never this machine's own.
+pytestmark = pytest.mark.usefixtures("no_user_manager")
+
 HOST = "h1"
 ADDRESS = "tcp://10.0.0.1:26600"
 

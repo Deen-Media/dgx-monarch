@@ -2473,6 +2473,60 @@ sections after them list every change.
 
 ### Operations
 
+- Worker commands now find Worker loops of the calling account only, and a
+  process lookup that fails (pgrep or pkill exiting with a fault) reads as
+  UNKNOWN, never as a stopped loop: `dgxm down` no longer reports a host down
+  on a lookup that failed. `dgxm up` refuses a Worker loop of another account
+  on the same address before it stops anything, and says that one account per
+  Worker host is supported.
+- `dgxm status` and Doctor call a Worker healthy only when its own loop owns
+  the listening socket; a port held by another process reads `foreign` and
+  fails the row.
+- A host entry that is this machine but names another SSH user is refused by
+  up, down, restart, status, install-service, uninstall and reap, before any
+  host is touched.
+- `dgxm down` and `dgxm up` act only on a Worker unit some release wrote,
+  run by the user manager from that file; every start, install and guided
+  setup refuses a drop-in in the unit's own, the dash or the shared
+  `service.d` folder, or one the manager lists (TROUBLESHOOTING entry 90).
+  A Worker run without a unit reads no drop-in, so none refuses its start.
+  Each refusal names the files and says who can remove each: the `rm`
+  command for one the account owns, the administrator for one it does not.
+  A drop-in the distribution ships under `/usr/lib/systemd/user` or
+  `/usr/local/lib/systemd/user` is noted, not refused, and the verified
+  update accepts it too. A syncing `dgxm up` runs the start's checks before
+  it copies the package, so a host whose start will refuse gets nothing.
+- `dgxm install-service` checks the user manager again after its reload and
+  restarts the unit, so a unit running under an earlier address is replaced.
+- A Worker unit that a stop left `failed` is cleared and reported, in
+  `dgxm down`, a failed start's settlement, guided setup's compensation and
+  the verified update's stop, instead of being read as still running.
+- `dgxm restart` refuses before any stop when a host's check gets no answer
+  or when its start would refuse (the same checks the start runs, the user
+  manager's view of the unit included), and copies the package before any
+  stop. When a stop does not finish on every host it starts again every
+  Worker whose stop began, after a lost connection or a stop that did not
+  answer in time too; the driver's restart after a failed attach takes the
+  same path. A stop now waits up to 150 s, past the 90 s a unit's stop can
+  take and the actor sweep, and `dgxm down` and `dgxm restart` say before
+  each host's stop how long it can take.
+- The actor sweep holds an actor whose parent cannot be read, signals nothing
+  on that host and says why; it signals through a pidfd, and it skips a host
+  only when its package has no reaper module, not when the reaper cannot load
+  its own parts.
+- The sweep, Doctor's orphan report, the verified update's actor count and
+  the idle check before a Sol-Attn install see a process whose leader exited
+  while its threads run.
+- A guided setup cleanup cut off part way is finished by the next cleanup.
+- Guided setup and the Sol-Attn install accept a 0775 folder writable only by
+  the account's own group; the Worker's lock folders stay strictly private.
+  A folder that carries a POSIX access list is refused there, as in the
+  managed-source check, the setup activation and the verified update, and so
+  is a Studio resource file that carries one in the source check of setup
+  and of the verified update: the group bits show the list's mask, and a
+  named entry may let another account write.
+  Sol-Attn wheels are held to the driver pin's member and size bounds.
+
 - A normal ComfyUI exit (Ctrl+C, or the server closing by itself) now stops
   the Workers' actors through Monarch's own exit step, and the driver logs no
   error, whether or not a call is in flight: it logs one INFO line as the exit

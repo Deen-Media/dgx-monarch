@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import shlex
+from collections.abc import Collection, Sequence
 from pathlib import Path
 
 from ..config import ClusterConfig, HostConfig
@@ -12,6 +14,7 @@ from .lifecycle_hardened import hardened_worker_unit
 from .lifecycle_host import is_local, validated_ssh_identity
 from .systemd_unit import quote as systemd_quote
 from .systemd_unit import resolve_python
+from .update_installation_remote import VENDOR_DROPIN_DIRS
 
 UNIT_NAME = "dgxm-worker.service"
 MANAGED_SRC_REL = ".local/share/dgx-monarch/src"
@@ -53,9 +56,13 @@ def validate_unit_arguments(config: ClusterConfig) -> None:
 def systemd_worker_unit(
     config: ClusterConfig, host: HostConfig, *, marked: bool = True,
     managed_source: bool = False, update_token: str | None = None,
-    site_packages: str | None = None,
+    site_packages: str | None = None, local: bool | None = None,
 ) -> str:
-    """Render the exact unit this lifecycle installs for one host."""
+    """Render the exact unit this lifecycle installs for one host.
+
+    ``local`` renders the colocated or the remote form without a locality
+    lookup; left None, the lookup decides.
+    """
     if update_token is not None:
         if re.fullmatch(r"u-[0-9a-f]{12}-[0-9a-f]{16}", update_token) is None:
             raise ValueError("invalid update token")
@@ -68,7 +75,10 @@ def systemd_worker_unit(
             config, host, source=f"%h/{MANAGED_SRC_REL}", site_packages=site_packages,
             home="%h", user="%u", marked=marked, update_token=update_token,
         )
-    local = False if managed_source else is_local(host)
+    if managed_source:
+        local = False
+    elif local is None:
+        local = is_local(host)
     pythonpath = str(package_src_dir()) if local else f"%h/{MANAGED_SRC_REL}"
     exec_args = unit_exec_args(config, host)
     environment = systemd_quote(
@@ -100,14 +110,94 @@ WantedBy=default.target
 """
 
 
-# Scan both dgxm-worker.service.d and the dash-prefix dgxm-.service.d in
-# user-owned search paths. Include XDG_RUNTIME_DIR: runtime overrides survive
-# canonical unit replacement. Exclude /etc and /usr/lib, which this user-level
-# lifecycle cannot manage, and service.d, which applies beyond this unit.
-# An unset XDG_RUNTIME_DIR falls back to an absent path.
+# Scan dgxm-worker.service.d, the dash-prefix dgxm-.service.d and the shared
+# service.d in user-owned search paths: a drop-in in any of them shapes the
+# command systemd runs for the Worker, as the verified update also holds.
+# Include XDG_RUNTIME_DIR: runtime overrides survive canonical unit
+# replacement. Exclude /etc and /usr/lib, which this user-level lifecycle
+# cannot manage; the manager's own DropInPaths answer covers those
+# (``manager_unit_check_shell``). An unset XDG_RUNTIME_DIR falls back to an
+# absent path.
 _UNIT_SEARCH_DIRS = ("$HOME/.config/systemd/user", "$HOME/.local/share/systemd/user",
                      "${XDG_RUNTIME_DIR:-/nonexistent}/systemd/user")
-_DROPIN_DIRS = (f"{UNIT_NAME}.d", f"{UNIT_NAME.split('-', 1)[0]}-.service.d")
+DROPIN_DIRS = (f"{UNIT_NAME}.d", f"{UNIT_NAME.split('-', 1)[0]}-.service.d", "service.d")
+_DROPIN_DIRS = DROPIN_DIRS
+# The first words of a host script's refusal of the Worker unit or its overrides.
+UNIT_REFUSALS = ("REFUSED_FOREIGN_UNIT", "REFUSED_FOREIGN_FRAGMENT", "REFUSED_FOREIGN_DROPIN")
+
+
+def manager_unit_check_shell(*, refuse_dropins: bool) -> str:
+    """Refuse when the user manager runs the Worker unit from another file, or with drop-ins.
+
+    A redirected config folder can make systemd load a unit other than the
+    one checked by path, and the manager also lists drop-ins in folders this
+    lifecycle does not scan. A drop-in the distribution ships under
+    ``/usr/lib`` or ``/usr/local/lib`` (``VENDOR_DROPIN_DIRS``, which the
+    verified update and guided setup share) is no leftover of an install and
+    cannot be removed by this account: it is noted, never refused. Expects
+    ``UNIT`` set. A manager that does not answer adds nothing: the systemctl
+    call that follows fails on its own.
+    """
+    vendor = "|".join(f"{folder}*" for folder in VENDOR_DROPIN_DIRS)
+    dropins = """
+DGXM_VIEW_FOREIGN=""
+for DGXM_VIEW_PATH in $DGXM_VIEW_DROPINS; do
+  case "$DGXM_VIEW_PATH" in
+    """ + vendor + """) echo "NOTE_VENDOR_DROPIN $DGXM_VIEW_PATH";;
+    *) DGXM_VIEW_FOREIGN="$DGXM_VIEW_FOREIGN $DGXM_VIEW_PATH";;
+  esac
+done
+if [ -n "$DGXM_VIEW_FOREIGN" ]; then
+  echo "REFUSED_FOREIGN_DROPIN$DGXM_VIEW_FOREIGN"
+""" + dropin_owner_lines("DGXM_VIEW_FOREIGN") + """
+  exit 1
+fi""" if refuse_dropins else ""
+    return f"""
+DGXM_VIEW=$(systemctl --user show {UNIT_NAME} --property=LoadState --property=FragmentPath --property=DropInPaths --no-pager 2>/dev/null) || DGXM_VIEW=""
+DGXM_VIEW_LOAD=$(printf '%s\\n' "$DGXM_VIEW" | sed -n 's/^LoadState=//p')
+DGXM_VIEW_FRAGMENT=$(printf '%s\\n' "$DGXM_VIEW" | sed -n 's/^FragmentPath=//p')
+DGXM_VIEW_DROPINS=$(printf '%s\\n' "$DGXM_VIEW" | sed -n 's/^DropInPaths=//p')
+if [ "$DGXM_VIEW_LOAD" = loaded ] && [ "$DGXM_VIEW_FRAGMENT" != "$UNIT" ]; then
+  echo "REFUSED_FOREIGN_FRAGMENT $DGXM_VIEW_FRAGMENT"
+  exit 1
+fi{dropins}
+"""
+
+
+def dropin_owner_lines(variable: str) -> str:
+    """Print ``DROPIN_NOT_OWNED <path>`` for each drop-in in ``$variable`` this account does not own.
+
+    A path is home relative, or absolute outside home. The refusal then says
+    who can remove each file: this account, with the command, or only the
+    machine's administrator.
+    """
+    return f"""for DGXM_OWNER_PATH in ${variable}; do
+  case "$DGXM_OWNER_PATH" in /*) DGXM_OWNER_ABS=$DGXM_OWNER_PATH;; *) DGXM_OWNER_ABS=$HOME/$DGXM_OWNER_PATH;; esac
+  [ -O "$DGXM_OWNER_ABS" ] || echo "DROPIN_NOT_OWNED $DGXM_OWNER_PATH"
+done"""
+
+
+def dropin_removal(paths: Sequence[str], not_owned: Collection[str]) -> str:
+    """Say who can remove each drop-in: this account, with the command, or only the administrator.
+
+    A path is absolute, or home relative with or without a leading ``~/``.
+    """
+    def shown(path: str) -> str:
+        return path if path.startswith("/") else f"~/{path.removeprefix('~/')}"
+
+    def argument(path: str) -> str:
+        return shlex.quote(path) if path.startswith("/") else f"~/{shlex.quote(path.removeprefix('~/'))}"
+
+    yours = [path for path in paths if path not in not_owned]
+    theirs = [path for path in paths if path in not_owned]
+    steps = []
+    if yours:
+        steps.append("remove " + ("it" if len(yours) == 1 else "them") + " with: rm -- "
+                     + " ".join(map(argument, yours)))
+    if theirs:
+        steps.append("only the machine's administrator can remove " + ", ".join(map(shown, theirs))
+                     + ", which this account does not own")
+    return "; ".join(steps) + ". Then run systemctl --user daemon-reload and rerun"
 
 
 def unit_dropin_scan() -> str:
@@ -151,6 +241,7 @@ def unit_ownership_probe(legacy_unit: str, *, allow_setup_token: bool = False) -
     dropin_verdict = "" if allow_setup_token else """
 if [ -n "$DGXM_DROPINS" ]; then
   echo "REFUSED_FOREIGN_DROPIN$DGXM_DROPINS"
+""" + dropin_owner_lines("DGXM_DROPINS") + """
   exit 1
 fi
 """
@@ -191,15 +282,24 @@ fi
 def unit_refusal(stdout: str) -> str:
     """Name the cause the probe printed, so an operator reads more than FAILED."""
     for line in stdout.splitlines():
+        if line.startswith("REFUSED_FOREIGN_FRAGMENT"):
+            return (
+                f"REFUSED_FOREIGN_FRAGMENT (systemd runs {UNIT_NAME} from "
+                f"{line[len('REFUSED_FOREIGN_FRAGMENT'):].strip() or 'no file'}, not from the "
+                "file this lifecycle manages; a redirected config folder or a copy in another "
+                "unit folder does this. Remove or rename that file, run systemctl --user "
+                "daemon-reload, then rerun)"
+            )
         if line.startswith("REFUSED_FOREIGN_DROPIN"):
             names = line[len("REFUSED_FOREIGN_DROPIN"):].split()
+            not_owned = {other[len("DROPIN_NOT_OWNED "):] for other in stdout.splitlines()
+                         if other.startswith("DROPIN_NOT_OWNED ")}
             return (
                 f"REFUSED_FOREIGN_DROPIN (systemd reads these drop-ins for "
                 f"{UNIT_NAME} and this lifecycle wrote none of them: "
-                + ", ".join(names) + ". A drop-in can replace ExecStart, so "
-                "the unit body alone proves nothing about the command systemd "
-                "runs. Remove those files, then rerun. No source, generation, "
-                "service, or unit change)"
+                + ", ".join(name if name.startswith("/") else f"~/{name}" for name in names)
+                + ". A drop-in can replace ExecStart, so the unit body alone proves nothing "
+                "about the command systemd runs. " + dropin_removal(names, not_owned) + ")"
             )
     if "REFUSED_SETUP_UNIT" in stdout:
         return (
@@ -209,8 +309,9 @@ def unit_refusal(stdout: str) -> str:
             "behind, before you rerun either installer)"
         )
     return (
-        "REFUSED_FOREIGN_UNIT (the existing unit is not this lifecycle's "
-        "canonical unit; no source, generation, service, or unit change)"
+        f"REFUSED_FOREIGN_UNIT (the existing unit ~/.config/systemd/user/{UNIT_NAME}, or a link "
+        "at that path, is not this lifecycle's canonical unit; no source, generation, service, or "
+        "unit change)"
     )
 
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +33,19 @@ from update_command_helpers import (  # noqa: F401  # autouse fixture import.
     _run,
     _stage,
 )
+
+
+@pytest.fixture
+def tmp_path():
+    """A private folder whose every parent is safe, whatever pytest's temp root inherits.
+
+    The receipt preflight refuses a folder any parent of which another account
+    could write, and a host's temp root can sit under a group-writable folder.
+    /var/tmp is root's and sticky on every Linux host, so the test builds its
+    own 0700 folder there and removes it afterwards.
+    """
+    with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="dgxm-test-") as path:
+        yield Path(path)
 
 
 def test_checkout_inspection_binds_version_pin_dependencies_and_tracked_source(tmp_path: Path):

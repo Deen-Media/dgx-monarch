@@ -594,6 +594,118 @@ def _the_battery_never_shells_out_to_ssh(monkeypatch):
     )
 
 
+# --- service manager guard -------------------------------------------------
+#
+# Lifecycle, setup and update scripts call systemctl, systemd-run, loginctl and
+# journalctl. A test that runs one with the session's environment would reach
+# the real user manager of the machine running the battery (one did, and
+# reloaded it), and a hosted runner has none to answer. So, from the moment
+# this conftest loads, before collection: a stand-in for each tool sits first
+# on PATH, records the call with the test that made it and exits 97 with a
+# message, and the two variables that locate the user bus are removed, so even
+# a real systemctl found through an explicit PATH cannot connect ("No medium
+# found"). A test that needs a service manager installs its own fake ahead of
+# the guard, explicitly; any call that reaches the guard fails its test.
+
+_SERVICE_MANAGER_TOOLS = ("systemctl", "systemd-run", "loginctl", "journalctl")
+_SERVICE_MANAGER_EXIT = 97
+
+
+def _install_service_manager_guard() -> Path:
+    import shutil
+    import tempfile
+
+    guard = Path(tempfile.mkdtemp(prefix="dgxm-service-guard-"))
+    log = guard / "calls.log"
+    log.touch()
+    for name in _SERVICE_MANAGER_TOOLS:
+        tool = guard / name
+        tool.write_text(
+            "#!/bin/sh\n"
+            f'printf "%s\\t%s %s\\n" "${{PYTEST_CURRENT_TEST:-no test}}" {name} "$*" >> "{log}"\n'
+            f'echo "test guard: {name} is not available to tests (${{PYTEST_CURRENT_TEST:-no test}}); '
+            f'install an explicit fake ahead of the guard" >&2\n'
+            f"exit {_SERVICE_MANAGER_EXIT}\n",
+            encoding="utf-8",
+        )
+        tool.chmod(0o755)
+    os.environ["PATH"] = f"{guard}{os.pathsep}{os.environ.get('PATH', '')}"
+    for name in ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"):
+        os.environ.pop(name, None)
+    atexit.register(shutil.rmtree, guard, True)
+    return log
+
+
+SERVICE_MANAGER_GUARD_LOG = _install_service_manager_guard()
+
+
+@pytest.fixture(autouse=True)
+def _no_test_reaches_a_service_manager(request):
+    """Fail a test whose subprocess reached the guard's stand-in for a service manager tool.
+
+    A test that checks the guard itself reads its calls through
+    ``service_manager_guard_calls`` and clears them there.
+    """
+    request.node.service_manager_guard_start = _service_manager_guard_size()
+    yield
+    verdict = _service_manager_guard_verdict(request.node)
+    assert verdict is None, verdict
+
+
+def _service_manager_guard_verdict(node) -> str | None:
+    """The failure for the guard calls logged since ``node``'s mark, or None when there were none."""
+    calls = _service_manager_guard_calls_since(node)
+    if not calls:
+        return None
+    return (f"this test ran a service manager tool through the test guard ({len(calls)} call(s), first: "
+            f"{calls[0][:200]}); install an explicit fake ahead of the guard")
+
+
+# The guard reads its log with the open and stat this conftest found when it
+# loaded, never names a test can replace: tests monkeypatch Path's reads (one
+# fails any Path.read_bytes), builtins.open (one fails any open, another hands
+# back text for "rb") and os functions, and an autouse fixture that requests
+# monkeypatch keeps such a patch in place until after this guard's teardown.
+_GUARD_OPEN = open
+_GUARD_STAT = os.stat
+
+
+def _service_manager_guard_size() -> int:
+    return _GUARD_STAT(SERVICE_MANAGER_GUARD_LOG).st_size
+
+
+def _service_manager_guard_calls_since(node) -> list[str]:
+    """The guard calls logged since ``node``'s mark, which then moves to the end of the log."""
+    with _GUARD_OPEN(SERVICE_MANAGER_GUARD_LOG, "rb") as handle:
+        data = handle.read()
+    start, node.service_manager_guard_start = node.service_manager_guard_start, len(data)
+    return [line for line in data[start:].decode("utf-8", "replace").splitlines() if line]
+
+
+@pytest.fixture
+def no_user_manager(tmp_path_factory, monkeypatch):
+    """An explicit fake for a test whose code asks a user manager that is not there.
+
+    Each guarded tool answers as on a machine with no user manager, such as a
+    hosted CI runner: a message on stderr and exit 1. Production reads take
+    that as "absent" or "unavailable". The guard stays behind it on PATH.
+    """
+    folder = tmp_path_factory.mktemp("no-user-manager")
+    for name in _SERVICE_MANAGER_TOOLS:
+        tool = folder / name
+        tool.write_text('#!/bin/sh\necho "Failed to connect to bus: No medium found" >&2\nexit 1\n',
+                        encoding="utf-8")
+        tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    return folder
+
+
+@pytest.fixture
+def service_manager_guard_calls(request):
+    """Return a reader of the guard calls this test made; it also clears them, for the guard's own test."""
+    return lambda: _service_manager_guard_calls_since(request.node)
+
+
 # --- comfy module guard ----------------------------------------------------
 #
 # Real-ComfyUI imports and stubs share module names. Leaking either can change

@@ -847,6 +847,13 @@ when inactive, because setup may start only the unit and remote source slot it
 created, or the local source binding it verified, in the same transaction. The
 managed `~/.local/share/dgx-monarch/src` path must be absent too: a `dgxm up`
 deployment already there belongs to an earlier deployment, and setup does not take it over.
+So must every drop-in systemd would read for the unit: a file in
+`dgxm-worker.service.d`, `dgxm-.service.d` or the shared `service.d` under the
+user's unit folders, or one the user manager lists outside the distribution's
+own `/usr/lib` folders, is refused as `service_ownership_conflict` and named,
+because an old override would shape the new Worker's command; remove it and
+rerun. A drop-in only the manager sees after the reload stops the start and is
+named, and compensation removes the unit.
 If setup cannot determine the state, it makes no changes. `--yes` skips only the
 final plan prompt; it bypasses no unreachable-host, trust, artifact, profile,
 ownership or verification check.
@@ -897,7 +904,15 @@ later settlement only reads state back and never issues a second stop; exact
 inactive readback (`inactive`/`dead`, `MainPID=0`, no queued job, and zero
 Worker/actor/listener runtime) may finish removing owned artifacts. Missing or
 replaced generation or intent authority stays `partial` and keeps the
-artifacts for inspection.
+artifacts for inspection. A stop that leaves the unit `failed` holds
+nothing; setup clears that state and reads the unit again. On systemd 255 a
+stop that runs past its timeout ends `failed` with `Result=timeout` until
+`systemctl --user reset-failed`, while a crash on start under the Worker's
+`Restart=on-failure` reads `activating` and then `inactive` after a stop, never
+`failed`. `dgxm down`, a failed start's settlement and the verified update's
+stop clear and report that state the same way. A cleanup renames its checked transaction to
+`~/.local/state/dgx-monarch/.setup-cleanup-<token>-<host>` before it removes
+anything, so a cleanup cut off part way is finished by the next one.
 
 To bring an existing managed source or unit under guided setup, stop and
 inspect that deployment, then use the verified update where it applies, or
@@ -1106,7 +1121,12 @@ marker or whose bytes match the pre-marker canonical unit for this
 configuration. A symlink or any other `dgxm-worker.service` is kept and
 refused before any source sync or lifecycle change. Install also refuses
 while a drop-in for the unit exists in one of the user's own systemd unit
-directories, because a drop-in can replace `ExecStart`. Install rewrites a
+directories, the shared `service.d` included, or in any directory the user
+manager lists other than the distribution's own under `/usr/lib`, because a
+drop-in can replace `ExecStart`, and while the manager runs the unit from
+another file; each refusal names the files it found. `dgxm down` and `dgxm up`
+hold a unit to the same ownership proof before they stop or start it; a Worker
+run without a unit reads no drop-in, so none stops its start. Install rewrites a
 pre-marker unit to the marked form, whose marker allows normal config
 migration, and publishes by replacing the unit path, never by writing through
 a symlink. A hand-edited or older managed unit
@@ -1968,10 +1988,23 @@ retain the normal sync path. A unit whose only difference is a well-formed
 `[monarch]` or `rdma_latent_return` policy other than the current one reads
 `POLICY_STALE`. `dgxm restart` refuses it before stopping any Worker,
 `dgxm up` refuses that host, and `dgxm update --verify --target HEAD` renders
-the current policy. When a host's check goes unanswered, as after an SSH
-transport error, restart keeps the old order, and `dgxm up` refuses the stale
-host after the stop
+the current policy
 ([TROUBLESHOOTING #113](TROUBLESHOOTING.md#113-lifecycle-commands-refuse-with-policy_stale-after-a-policy-edit)).
+When a host's check goes unanswered, as after an SSH transport error, restart
+refuses before it stops any Worker: that host could not be stopped either,
+and the others would be left down. Restart also runs the start's own checks
+before any stop (a failed process lookup, another account's loop on the
+address, and for a unit the user manager running it from another file or
+with a drop-in), and copies the package before any stop, so it never stops a
+Worker its start would then refuse. When a stop still does not finish on
+every host, restart starts again every Worker whose stop began, even when the
+connection then dropped or the stop did not answer in time, so none is left
+down, and reports the others. A stop waits long enough for the longest unit
+stop (systemd's default of 90 s for a unit `dgxm install-service` wrote) and
+the actor sweep after it; the hosts stop one after the other, and each says
+before its stop how long it can take. A syncing `dgxm up` runs the same checks on each
+host before it copies the package there, so a host whose start will refuse
+gets no new package under its running Worker.
 
 A clean successful update removes its temporary controller snapshot. Failed
 or interrupted runs retain it and print its recovery location. Preserve it

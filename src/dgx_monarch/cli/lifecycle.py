@@ -12,29 +12,41 @@ from pathlib import Path
 from ..config import ClusterConfig, HostConfig, tcp_endpoint
 from ..log import get_logger
 from . import actor_sweep
-from .lifecycle_generation import invalidate_generation_command_shell
-from .lifecycle_host import LifecycleResult, owned_listener_probe_shell, start_preflight, sync_outcome, sync_verdict
+from .lifecycle_host import (
+    LifecycleResult,
+    owned_listener_probe_shell,
+    refuse_local_other_account,
+    start_preflight,
+    sync_outcome,
+    sync_verdict,
+)
 from .lifecycle_host import combine_result as _combine_result
 from .lifecycle_host import is_local as _is_local
 from .lifecycle_host import terminal_marker_result as _terminal_marker_result
-from .lifecycle_host import transport_acknowledged as _transport_acknowledged
 from .lifecycle_host import validate_stop_arguments as _validate_stop_arguments
 from .lifecycle_host import validated_ssh_identity as _validated_ssh_identity
 from .lifecycle_lock import locked_rsync_path, locked_script
-from .lifecycle_managed import prepare_source_sync, restart_preflight, start_failure_detail
-from .lifecycle_scripts import build_start_script, build_stop_script
+from .lifecycle_managed import prepare_source_sync, restart_preflight, start_check_refusal, start_failure_detail
+from .lifecycle_scripts import STOP_BEGAN, STOP_RUN_TIMEOUT_S, build_start_script, build_stop_script
 from .lifecycle_scripts import worker_loop_args as _loop_args
 from .lifecycle_systemd import MANAGED_SRC_REL as _MANAGED_SRC_REL
 from .lifecycle_systemd import UNIT_NAME as _UNIT_NAME
-from .lifecycle_systemd import UNIT_OWNERSHIP_MARKER
+from .lifecycle_systemd import UNIT_OWNERSHIP_MARKER, UNIT_REFUSALS
 from .lifecycle_systemd import package_src_dir as _pkg_src_dir
-from .lifecycle_systemd import systemd_worker_unit as _systemd_worker_unit
-from .lifecycle_systemd import unit_ownership_probe as _unit_ownership_probe
-from .lifecycle_systemd import unit_publish_script as _unit_publish_script
+from .lifecycle_systemd import systemd_worker_unit as _systemd_worker_unit  # noqa: F401 (kept name)
+from .lifecycle_systemd import unit_ownership_probe as _unit_ownership_probe  # noqa: F401 (kept name)
+from .lifecycle_systemd import unit_publish_script as _unit_publish_script  # noqa: F401 (kept name)
 from .lifecycle_systemd import unit_refusal as _unit_refusal
-from .lifecycle_systemd import unit_removal_leftovers as _unit_removal_leftovers
-from .lifecycle_systemd import unit_remove_script as _unit_remove_script
-from .lifecycle_systemd import validate_unit_arguments as _validate_unit_arguments
+from .lifecycle_units import install_systemd as install_systemd
+from .lifecycle_units import uninstall_systemd as uninstall_systemd
+from .lifecycle_units import units_are_removable as units_are_removable
+from .loop_lookup import (
+    CLEARED_FAILED_DETAIL,
+    CLEARED_FAILED_UNIT,
+    FOREIGN_ACCOUNT_LOOP,
+    LOOKUP_UNKNOWN,
+    LOOKUP_UNKNOWN_DETAIL,
+)
 from .worker_health import loop_regex as _loop_regex
 from .worker_health import passive_worker_health
 
@@ -145,16 +157,29 @@ def sync_package(config: ClusterConfig, host: HostConfig) -> LifecycleResult:
 
 
 def up(
-    config: ClusterConfig, sync: bool = True, *, generation: str | None = None
+    config: ClusterConfig, sync: bool = True, *, generation: str | None = None,
+    only: frozenset[str] | None = None,
 ) -> LifecycleResult:
     """Start or restart every worker loop, including loops already running.
 
     A loop can still have a live process after a failed attach makes it unusable.
+    ``only`` names the addresses to start, for a restart whose stop finished on
+    some hosts alone; the others keep the config's own policy untouched.
     """
     if not start_preflight(config, generation):
         return False
     ok: LifecycleResult = True
     for host in config.hosts:
+        if only is not None and host.address not in only:
+            continue
+        # The start's own checks run before the copy, so a host whose start
+        # will refuse never gets the new package under its running Worker.
+        refused = start_check_refusal(config, host, run_on_host, stopping=False) if sync else None
+        if refused is not None:
+            ok = _combine_result(ok, refused[0])
+            print(f"  {refused[1]}")
+            print(f"    {host.name}: nothing was copied, stopped or started there")
+            continue
         synced = sync_package(config, host) if sync else True
         if synced is not True:
             ok = _combine_result(ok, synced)
@@ -183,11 +208,20 @@ def up(
             ok = _combine_result(ok, None)
             print(f"  {host.name}: UNKNOWN (lifecycle transport exited 255)")
             continue
+        if LOOKUP_UNKNOWN in result.stdout.splitlines():
+            ok = _combine_result(ok, None)
+            print(f"  {host.name}: UNKNOWN ({LOOKUP_UNKNOWN_DETAIL})")
+            continue
+        if _unit_refused(result.stdout):
+            ok = _combine_result(ok, False)
+            # The start's checks run before it changes anything, so this is what it did.
+            print(f"  {host.name}: FAILED {_unit_refusal(result.stdout)}; this start stopped and started nothing there")
+            continue
         terminal = _terminal_marker_result(
             result.stdout,
             ("STARTED_SYSTEMD", "STARTED_NOHUP"),
             (
-                "FAILED_SOURCE_LAYOUT", "POLICY_STALE",
+                FOREIGN_ACCOUNT_LOOP, "FAILED_SOURCE_LAYOUT", "POLICY_STALE",
                 "FAILED_SYSTEMD",
                 "FAILED_NOHUP",
                 "FAILED_GENERATION_INVALIDATION",
@@ -210,11 +244,18 @@ def up(
         print(f"  {host.name}: {verdict} ({host.address}, {mode})")
         if not started:
             print(start_failure_detail(host.name, result))
+        if CLEARED_FAILED_UNIT in result.stdout.splitlines():
+            print(f"    {host.name}: {CLEARED_FAILED_DETAIL}")
     return ok
 
 
-def down(config: ClusterConfig) -> LifecycleResult:
-    return _down(config, required_generation=None)
+def _unit_refused(stdout: str) -> bool:
+    """A host script refused a Worker unit it could not show dgx-monarch wrote, or its overrides."""
+    return any(line.startswith(UNIT_REFUSALS) for line in stdout.splitlines())
+
+
+def down(config: ClusterConfig, *, stopped: list[HostConfig] | None = None) -> LifecycleResult:
+    return _down(config, required_generation=None, stopped=stopped)
 
 
 def down_if_generation(config: ClusterConfig, generation: str) -> LifecycleResult:
@@ -223,73 +264,110 @@ def down_if_generation(config: ClusterConfig, generation: str) -> LifecycleResul
 
 
 def _down(
-    config: ClusterConfig, *, required_generation: str | None
+    config: ClusterConfig, *, required_generation: str | None,
+    stopped: list[HostConfig] | None = None,
 ) -> LifecycleResult:
+    """Stop every host's Worker; ``stopped`` collects the hosts whose stop began changing them."""
     _validate_stop_arguments(config.hosts, required_generation)
+    if refuse_local_other_account(config):
+        return False
     ok: LifecycleResult = True
     for host in config.hosts:
-        pattern = _loop_regex(host)
-        try:
-            script = build_stop_script(
-                config,
-                host,
-                pattern=pattern,
-                required_generation=required_generation,
-                unit_name=_UNIT_NAME,
-            )
-            result = run_on_host(
-                config,
-                host,
-                locked_script(config.python_bin, script, generation_fence=True),
-                timeout=75,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            ok = _combine_result(ok, None)
-            print(f"  {host.name}: UNKNOWN (lifecycle transport unavailable)")
-            continue
-        if result.returncode == 255:
-            ok = _combine_result(ok, None)
-            print(f"  {host.name}: UNKNOWN (lifecycle transport exited 255)")
-            continue
-        if "UNKNOWN_GENERATION_FENCE" in result.stdout.splitlines():
-            ok = _combine_result(ok, None)
-            print(f"  {host.name}: UNKNOWN (worker generation fence unavailable)")
-            continue
-        if "REFUSED_GENERATION" in result.stdout.splitlines():
-            ok = _combine_result(ok, None)
-            print(f"  {host.name}: UNKNOWN (worker generation changed)")
-            continue
-        done = _terminal_marker_result(
-            result.stdout,
-            ("DONE_SYSTEMD", "DONE_NOHUP"),
-            (
-                "FAILED_SYSTEMD_STOP",
-                "FAILED_SYSTEMD_ACTIVE",
-                "FAILED_STRAY_ACTIVE",
-                "FAILED_NOHUP_ACTIVE",
-                "FAILED_GENERATION_INVALIDATION",
-            )
-        )
-        if done is None:
-            ok = _combine_result(ok, None)
-            print(f"  {host.name}: UNKNOWN (no terminal lifecycle marker)")
-            continue
-        sweep_ok = actor_sweep.report_result(host, result) if done else False
-        host_ok = done and sweep_ok
-        ok = _combine_result(ok, host_ok)
-        verdict = "down" if host_ok else (
-            "FAILED (actor sweep unsettled)" if done else "FAILED (host reported a stop failure)"
-        )
-        print(f"  {host.name}: {verdict}")
+        ok = _combine_result(ok, _stop_host(config, host, required_generation, stopped))
     return ok
 
 
+def _stop_host(
+    config: ClusterConfig, host: HostConfig, required_generation: str | None,
+    stopped: list[HostConfig] | None,
+) -> LifecycleResult:
+    """Stop one host's Worker and print its line; True only when its stop and sweep finished."""
+    # A hung Worker holds this host for the whole bound, and the hosts stop
+    # one after the other: say so before the wait, not after it.
+    print(f"  {host.name}: stopping the Worker (can take up to {STOP_RUN_TIMEOUT_S} s)", flush=True)
+    try:
+        script = build_stop_script(
+            config,
+            host,
+            pattern=_loop_regex(host),
+            required_generation=required_generation,
+            unit_name=_UNIT_NAME,
+        )
+        result = run_on_host(
+            config,
+            host,
+            locked_script(config.python_bin, script, generation_fence=True),
+            timeout=STOP_RUN_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired as exc:
+        # The run outlasted every unit's stop timeout and the sweep. What it
+        # printed before then says whether the stop began; with nothing read,
+        # it may have, and a restart starts the host again.
+        partial = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else exc.stdout
+        began = partial is None or STOP_BEGAN in partial.splitlines()
+        if stopped is not None and began:
+            stopped.append(host)
+        print(f"  {host.name}: UNKNOWN (the stop did not answer within {STOP_RUN_TIMEOUT_S} s"
+              + ("; it may have stopped the Worker)" if began else "; it had changed nothing)"))
+        return None
+    except OSError:
+        print(f"  {host.name}: UNKNOWN (lifecycle transport unavailable)")
+        return None
+    lines = result.stdout.splitlines()
+    if stopped is not None and STOP_BEGAN in lines:
+        # The stop changed this host, whatever its end, a lost transport
+        # (exit 255) included: a restart starts it again.
+        stopped.append(host)
+    unknown = (
+        "lifecycle transport exited 255" if result.returncode == 255
+        else "worker generation fence unavailable" if "UNKNOWN_GENERATION_FENCE" in lines
+        else "worker generation changed" if "REFUSED_GENERATION" in lines
+        else LOOKUP_UNKNOWN_DETAIL if LOOKUP_UNKNOWN in lines
+        else None
+    )
+    if unknown is not None:
+        print(f"  {host.name}: UNKNOWN ({unknown})")
+        return None
+    if _unit_refused(result.stdout):
+        print(f"  {host.name}: FAILED {_unit_refusal(result.stdout)}")
+        print(f"    {host.name}: its Worker was left as it was; if that unit is yours, stop it with "
+              f"systemctl --user stop {_UNIT_NAME}, or remove the file and reinstall")
+        return False
+    done = _terminal_marker_result(
+        result.stdout,
+        ("DONE_SYSTEMD", "DONE_NOHUP"),
+        (
+            "FAILED_SYSTEMD_STOP",
+            "FAILED_SYSTEMD_ACTIVE",
+            "FAILED_STRAY_ACTIVE",
+            "FAILED_NOHUP_ACTIVE",
+            "FAILED_GENERATION_INVALIDATION",
+        )
+    )
+    if done is None:
+        print(f"  {host.name}: UNKNOWN (no terminal lifecycle marker)")
+        return None
+    sweep_ok = actor_sweep.report_result(host, result) if done else False
+    host_ok = done and sweep_ok
+    verdict = "down" if host_ok else (
+        "FAILED (actor sweep unsettled)" if done else "FAILED (host reported a stop failure)"
+    )
+    print(f"  {host.name}: {verdict}")
+    if CLEARED_FAILED_UNIT in lines:
+        print(f"    {host.name}: {CLEARED_FAILED_DETAIL}")
+    return host_ok
+
+
 def status(config: ClusterConfig) -> list[dict[str, str]]:
-    rows = []
+    rows: list[dict[str, str]] = []
+    if refuse_local_other_account(config):
+        return rows
     for host in config.hosts:
         health = passive_worker_health(config, host, runner=run_on_host)
         loop = {True: "running", False: "stopped"}.get(health["running"], "unknown")
         port = {True: "open", False: "closed"}.get(health["listening"], "unknown")
+        if port == "open" and health.get("owner") is False:
+            port = "foreign"
         rows.append({"host": host.name, "loop": loop, "port": port, "address": host.address, "mode": health["mode"]})
         print(
             f"  {host.name}: worker_service={loop if loop == 'running' else loop.upper()} "
@@ -304,11 +382,33 @@ def restart(config: ClusterConfig, sync: bool = True) -> LifecycleResult:
     # come before the stop, so a refused restart leaves the workers running.
     if not start_preflight(config) or not restart_preflight(config, run_on_host):
         return False
-    stopped = down(config)
-    if stopped is not True:
-        return stopped
+    if sync:
+        # The package goes out before any stop, so a copy that fails stops nothing.
+        for host in config.hosts:
+            synced = sync_package(config, host)
+            if synced is not True:
+                print(f"  {host.name}: {sync_verdict(synced, 'no Worker was stopped')}")
+                print("restart refused before stopping any Worker service")
+                return synced
+    stopped: list[HostConfig] = []
+    result = down(config, stopped=stopped)
+    if result is not True:
+        # Never leave a Worker this restart stopped down: start those again,
+        # and report the stop's own result for the rest.
+        if stopped:
+            names = ", ".join(host.name for host in stopped)
+            print(f"restart: the stop did not finish on every host; starting again the Worker services "
+                  f"it stopped or began to stop ({names}), so none is left down")
+            time.sleep(1)
+            up(config, sync=False, only=frozenset(host.address for host in stopped))
+        return result
     time.sleep(1)
-    return up(config, sync=sync)
+    started = up(config, sync=False)
+    if started is not True:
+        # Say what this restart did, from what it recorded: every stop finished.
+        print("restart: every Worker service above was stopped, and the start did not finish on "
+              "every host (see its lines); dgxm up starts them once the cause is fixed")
+    return started
 
 
 def ensure_torchmonarch_pin(config: ClusterConfig, pin: str) -> bool:
@@ -360,135 +460,3 @@ def _tcp_probe(address: str, timeout: float = 3.0) -> bool | None:
         return False
 
 
-def install_systemd(config: ClusterConfig) -> bool:
-    """Install + enable a user systemd unit for the worker loop on each host."""
-    if not _transport_acknowledged(config, "install/start worker services"):
-        return False
-    _validate_unit_arguments(config)
-    ok = True
-    for host in config.hosts:
-        unit = _systemd_worker_unit(config, host)
-        legacy_unit = _systemd_worker_unit(config, host, marked=False)
-        # A worker process/listener is not evidence that this unit is ours.
-        # Refuse a foreign unit before synchronizing any adjacent source.
-        try:
-            probe = run_on_host(
-                config,
-                host,
-                locked_script(
-                    config.python_bin, "set -eu\n" + _unit_ownership_probe(legacy_unit),
-                ),
-                timeout=30,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            ok = False
-            print(f"  {host.name}: FAILED (unit ownership probe: {exc})")
-            continue
-        if probe.returncode != 0 or probe.stdout.strip() not in {"UNIT_ABSENT", "UNIT_OWNED"}:
-            ok = False
-            print(f"  {host.name}: {_unit_refusal(probe.stdout)}")
-            continue
-        # A unit install is a mutation: fail-closed on an unobserved sync.
-        synced = sync_package(config, host)
-        if synced is not True:
-            ok = False
-            print(f"  {host.name}: {sync_verdict(synced, 'unit not installed')}")
-            continue
-        pattern = _loop_regex(host)
-        script = f"""
-set -eu
-{_unit_ownership_probe(legacy_unit)}
-{invalidate_generation_command_shell()} || exit $?
-{_unit_publish_script(unit)}
-# A nohup loop from `dgxm up` would hold the bind address and crash-loop the
-# Clear the unit first to avoid EADDRINUSE (idempotent install).
-pkill -f -- {shlex.quote(pattern)} 2>/dev/null || true
-sleep 0.5
-systemctl --user daemon-reload
-systemctl --user enable --now {_UNIT_NAME}
-sleep 1
-echo "STATE=$(systemctl --user is-active {_UNIT_NAME})"
-echo "LINGER=$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null || echo unknown)"
-"""
-        try:
-            result = run_on_host(config, host, locked_script(config.python_bin, script), timeout=60)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            ok = False
-            print(f"  {host.name}: FAILED (lifecycle command: {exc})")
-            continue
-        state = linger = ""
-        for line in result.stdout.splitlines():
-            if line.startswith("STATE="):
-                state = line.removeprefix("STATE=").strip()
-            if line.startswith("LINGER="):
-                linger = line.removeprefix("LINGER=").strip()
-        active = result.returncode == 0 and state == "active"
-        if active and linger != "yes":
-            ok = False
-            print(
-                f"  {host.name}: unit started, but lingering is not confirmed; without it the unit stops when your "
-                "last session on that host ends. Enable it there, then retry: sudo loginctl enable-linger $USER"
-            )
-            continue
-        ok &= active
-        print(f"  {host.name}: systemd unit {'active' if active else 'FAILED'}")
-        if not active:
-            print(f"    {result.stdout.strip()} {result.stderr.strip()}")
-            print("    (a user unit also needs lingering to survive logout: sudo loginctl enable-linger $USER)")
-    return ok
-
-
-def units_are_removable(config: ClusterConfig) -> bool:
-    """Check every host's unit ownership before stopping or removing anything.
-
-    Run this before ``down`` so a foreign-unit refusal leaves Workers and their
-    generation records intact. ``uninstall_systemd`` checks ownership again before
-    removal.
-    """
-    _validate_unit_arguments(config)
-    ok = True
-    for host in config.hosts:
-        legacy_unit = _systemd_worker_unit(config, host, marked=False)
-        probe_script = "set -eu\n" + _unit_ownership_probe(legacy_unit, allow_setup_token=True)
-        try:
-            probe = run_on_host(
-                config, host, locked_script(config.python_bin, probe_script), timeout=30)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            ok = False
-            print(f"  {host.name}: FAILED (unit ownership probe: {exc})")
-            continue
-        if probe.returncode != 0 or probe.stdout.strip() not in {"UNIT_ABSENT", "UNIT_OWNED"}:
-            ok = False
-            print(f"  {host.name}: {_unit_refusal(probe.stdout)}")
-    return ok
-
-
-def uninstall_systemd(config: ClusterConfig) -> bool:
-    _validate_unit_arguments(config)
-    ok = True
-    for host in config.hosts:
-        legacy_unit = _systemd_worker_unit(config, host, marked=False)
-        try:
-            result = run_on_host(
-                config,
-                host,
-                locked_script(
-                    config.python_bin, _unit_remove_script(legacy_unit), generation_fence=True),
-                timeout=30,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            ok = False
-            print(f"  {host.name}: FAILED removing unit ({exc})")
-            continue
-        removed = result.returncode == 0 and "DONE" in result.stdout
-        ok &= removed
-        if removed:
-            print(f"  {host.name}: unit removed")
-            leftovers = _unit_removal_leftovers(result.stdout)
-            if leftovers:
-                print(f"    left behind: {leftovers}")
-        elif "REFUSED" in result.stdout:
-            print(f"  {host.name}: {_unit_refusal(result.stdout)}")
-        else:
-            print(f"  {host.name}: FAILED removing unit")
-    return ok

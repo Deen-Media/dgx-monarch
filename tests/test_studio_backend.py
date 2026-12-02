@@ -200,6 +200,9 @@ def test_invalid_artifact_store_cannot_break_reconciliation(store, kind):
 
 
 @pytest.mark.parametrize("changed", ["permission", "service"])
+# Revalidation reads the driver service's unit with systemctl; it gets the
+# answer of a machine with no user manager, never this machine's own.
+@pytest.mark.usefixtures("no_user_manager")
 def test_persisted_management_review_revalidates_current_authority(store, changed):
     old = Operations(store, FakeDriver(), allow_management=True, driver_service="comfy-first.service")
     plan = old.preview({"action": "driver.stop"})

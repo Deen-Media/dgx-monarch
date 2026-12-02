@@ -1047,6 +1047,20 @@ def test_status_exits_zero_only_when_the_mesh_was_observed_and_clean(monkeypatch
     capsys.readouterr()
 
 
+def test_status_fails_on_a_port_another_process_holds_and_on_a_refused_layout(monkeypatch, capsys):
+    """A foreign listener means the Worker cannot serve; no host row at all means status refused."""
+    from dgx_monarch.cli import main as cli
+    from dgx_monarch.config import HostConfig
+
+    assert _status_exit(monkeypatch, _block(), hosts=({**_GREEN_HOST, "port": "foreign"},)) == 1
+    monkeypatch.setattr(cli, "_require_config", lambda _args: ClusterConfig(
+        hosts=(HostConfig("localhost", "tcp://127.0.0.1:26600", ssh_user="someone-else"),)))
+    monkeypatch.setattr(mesh_health_row.lifecycle, "status", lambda _config: [])
+    monkeypatch.setattr(mesh_health_row, "fetch_mesh_block", _block)
+    assert cli.cmd_status(SimpleNamespace(json=False, config=None)) == 1
+    capsys.readouterr()
+
+
 def test_status_fails_on_every_field_that_makes_a_mesh_unusable(monkeypatch, capsys):
     """Status and readiness both read `mesh_evidence.mesh_block_dirty`, so
     status exits 1 on every field readiness refuses on, not on `state` alone."""
