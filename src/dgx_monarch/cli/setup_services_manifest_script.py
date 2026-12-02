@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from ..studio_resource_validation import studio_resource_validation_source
-from . import private_group
 
 
 def trusted_manifest_source() -> str:
     """Return code defining ``trusted_manifest`` without importing candidate code."""
-    return studio_resource_validation_source() + private_group.ACCESS_LIST_SOURCE + r"""
+    # The validator's text defines has_access_list (private_group), which unsafe() calls too.
+    return studio_resource_validation_source() + r"""
 def trusted_manifest(root, validate_resources=True):
  import grp,hashlib,importlib.machinery,os,pathlib,pwd,stat
  def unsafe(info,where):

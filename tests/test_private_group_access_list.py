@@ -190,6 +190,53 @@ def test_activation_refuses_a_folder_another_account_can_write(tmp_path):
     assert namespace["unsafe"](plain.stat(), str(plain)) is False
 
 
+def test_the_managed_source_check_refuses_an_external_checkout_another_account_can_write(tmp_path, monkeypatch):
+    """Guided setup's external checkout: its package folder with such a list is a shared checkout."""
+    from dgx_monarch.cli.lifecycle_managed import managed_source_probe
+    from test_lifecycle_managed import external_setup_layout, run
+
+    config, host, package, _unit, _txn = external_setup_layout(tmp_path, monkeypatch)
+    assert run(managed_source_probe(config, host)).stdout.strip() == "MANAGED"
+    _grant_another_account_write(package)
+    result = run(managed_source_probe(config, host))
+    assert result.stdout.strip().splitlines()[-1] != "MANAGED", result.stdout + result.stderr
+
+
+def test_activation_refuses_its_units_folder_when_another_account_can_write_it(tmp_path):
+    """The folder the activation checks carries the list, not the home: the check must read the folder."""
+    from test_setup_services_scripts import _activate, _prepare
+
+    prepared = _prepare(tmp_path, local=False)
+    units = Path(prepared[0]["HOME"]) / ".config/systemd/user"
+    _grant_another_account_write(units)
+    published = _activate(prepared, start=False, local=False)
+    assert published.returncode == 30, published.stdout + published.stderr
+    assert not (units / "dgxm-worker.service").exists()
+
+
+def test_setup_s_manifest_refuses_a_studio_resource_another_account_can_write(tmp_path):
+    """A served file under studio/static with such a list passes the hash, then can be changed: refused."""
+    import shutil
+
+    from dgx_monarch.cli.setup_services_manifest_script import trusted_manifest_source
+    from dgx_monarch.studio_resource_validation import validate_studio_resources
+
+    source = Path(__file__).resolve().parents[1] / "src/dgx_monarch"
+    package = tmp_path / "site/dgx_monarch"
+    shutil.copytree(source, package, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
+    for path in (package, *package.rglob("*")):
+        path.chmod(0o700 if path.is_dir() else 0o600)
+    namespace: dict = {}
+    exec(compile(trusted_manifest_source(), "<manifest>", "exec"), namespace)  # noqa: S102 - our generated helper
+    namespace["trusted_manifest"](package)
+    resource = package / "studio/static/index.html"
+    _grant_another_account_write(resource)
+    with pytest.raises(RuntimeError, match="writable by another owner"):
+        namespace["trusted_manifest"](package)
+    with pytest.raises(RuntimeError, match="writable by another owner"):
+        validate_studio_resources(str(package))
+
+
 def test_a_fake_where_is_never_read_as_a_list(monkeypatch):
     """The rule asks the list only when the mode admits group write by a private group."""
     calls: list[object] = []
