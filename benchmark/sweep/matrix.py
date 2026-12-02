@@ -30,7 +30,8 @@ import sys
 import tomllib
 import urllib.parse
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -1880,7 +1881,33 @@ def counts_table(cells: list[dict]) -> str:
     return "\n".join(lines)
 
 
+@contextmanager
+def quiet_pack_logs() -> Iterator[None]:
+    """Raise the node pack's loggers to WARNING for one call, then put each level back.
+
+    Auto resolution logs a row per call, thousands of times over a matrix. main
+    also runs inside other interpreters (a test session, a caller's script), so
+    it hands back the levels it found rather than leave them raised for the
+    rest of that process, on a refusal as on a return.
+    """
+    raised = {}
+    for name, logger in list(logging.root.manager.loggerDict.items()):
+        if name.startswith("dgx_monarch") and isinstance(logger, logging.Logger):
+            raised[logger] = logger.level
+            logger.setLevel(logging.WARNING)
+    try:
+        yield
+    finally:
+        for logger, level in raised.items():
+            logger.setLevel(level)
+
+
 def main(argv: list[str] | None = None) -> int:
+    with quiet_pack_logs():
+        return _main(argv)
+
+
+def _main(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m benchmark.sweep.matrix",
         description="Derive and label the sweep cells. Writes cells.jsonl and a counts table.")
@@ -1888,10 +1915,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="derive from the graphs on disk and print the counts only")
     parser.add_argument("--convert", action="store_true", help="convert the templates first (driver if up, repo widget map if not)")
     args = parser.parse_args(argv)
-    # Auto resolution logs a row per call, thousands of times over a matrix.
-    for name, logger in logging.root.manager.loggerDict.items():
-        if name.startswith("dgx_monarch") and isinstance(logger, logging.Logger):
-            logger.setLevel(logging.WARNING)
     config = load_config(Path(args.config))
     if args.convert:
         from .convert import convert_dir, widget_source

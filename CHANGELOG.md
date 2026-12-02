@@ -2990,6 +2990,12 @@ sections after them list every change.
   negative on the flux2 route, guidance on the ksampler route) stays in the
   row and is named under `settings_not_applied`, since one `[defaults]`
   block can serve both routes.
+- Fix: the sweep's matrix step raises the node pack's loggers to WARNING
+  only while it runs and then puts each level back, where it left them
+  raised for the rest of any process that called it, a test session
+  included. The test suite now fails, by name, any test that leaves the root
+  logger, a `dgx_monarch` logger or `logging.disable` changed, and restores
+  them ([CONTRIBUTING](CONTRIBUTING.md#test-and-citation-maintenance)).
 - Fix: the sweep touches only its own work on a shared driver. A drain after
   a timeout deletes and interrupts the sweep's prompt by its id instead of
   wiping the whole queue, and names other work still queued at its bound,

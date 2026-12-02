@@ -9,6 +9,7 @@ and every address is built at run time, so this file itself holds none.
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from pathlib import Path
 
@@ -205,3 +206,33 @@ def test_the_counts_table_carries_no_rig_name(tmp_path, monkeypatch):
     assert matrix.main(["--config", str(config)]) == 0
     table = (out / "cells_counts.md").read_text()
     assert SIBLING not in table and ADDRESS not in table and "[host redacted]" in table
+
+
+@pytest.mark.parametrize("ends", ["returns", "refuses"])
+def test_the_matrix_quiets_the_packs_loggers_only_while_it_runs(tmp_path, monkeypatch, ends):
+    # main runs inside other interpreters too (this test session among them),
+    # so it hands back each level it raised, on a refusal as on a return.
+    logger = logging.getLogger("dgx_monarch.sweep_matrix_probe")
+    logger.setLevel(logging.INFO)
+    config = tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{tmp_path / "out"}"\ncomfy_dir = "{tmp_path}"\n'
+                      'attach_pace_s = 1.0\n')
+    seen = []
+
+    def build_cells(config):
+        seen.append(logger.level)
+        if ends == "refuses":
+            raise matrix.ConfigError("a bad artifact group")
+        return [], [], []
+
+    monkeypatch.setattr(matrix, "build_cells", build_cells)
+    try:
+        if ends == "refuses":
+            with pytest.raises(SystemExit):
+                matrix.main(["--config", str(config), "--dry-run"])
+        else:
+            assert matrix.main(["--config", str(config), "--dry-run"]) == 0
+        assert seen == [logging.WARNING]
+        assert logger.level == logging.INFO
+    finally:
+        logger.setLevel(logging.NOTSET)

@@ -1,0 +1,174 @@
+"""Exercise conftest's logging guard through a child pytest run.
+
+The child project's conftest is the guard block, cut out between its marker
+comments, after the imports it needs. Each leaking test must be failed by name
+with what it changed, the guard must put the state back before the next test,
+and a test or fixture that restores what it changed, or a node-pack logger
+configured for the first time, must pass.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+CONFTEST = Path(__file__).resolve().with_name("conftest.py")
+START = "# --- logging guard"
+END = "# --- end logging guard"
+
+PRELUDE = "import logging\n\nimport pytest\n"
+
+TESTS = {
+    "test_a_leaks.py": '''
+        import logging
+
+
+        def test_raises_a_pack_level():
+            logging.getLogger("dgx_monarch.probe").setLevel(logging.WARNING)
+
+
+        def test_the_level_is_back():
+            assert logging.getLogger("dgx_monarch.probe").level == logging.NOTSET
+    ''',
+    "test_b_disable.py": '''
+        import logging
+
+
+        def test_disables_logging():
+            logging.disable(logging.CRITICAL)
+
+
+        def test_logging_is_on_again():
+            assert logging.root.manager.disable == 0
+    ''',
+    "test_c_root_handler.py": '''
+        import logging
+
+
+        def test_leaves_a_root_handler():
+            logging.root.addHandler(logging.NullHandler())
+
+
+        def test_the_handler_is_gone():
+            # pytest's own live-log handler subclasses NullHandler, so the type is exact.
+            assert not [h for h in logging.root.handlers if type(h) is logging.NullHandler]
+    ''',
+    "test_d_clean.py": '''
+        import logging
+
+        import pytest
+
+
+        @pytest.fixture(scope="module")
+        def held_level():
+            logger = logging.getLogger("dgx_monarch.held")
+            logger.setLevel(logging.ERROR)
+            yield logger
+            logger.setLevel(logging.NOTSET)
+
+
+        def test_restores_what_it_changed():
+            logger = logging.getLogger("dgx_monarch.restored")
+            logger.setLevel(logging.DEBUG)
+            try:
+                pass
+            finally:
+                logger.setLevel(logging.NOTSET)
+
+
+        def test_caplog_changes_are_its_own(caplog):
+            caplog.set_level(logging.DEBUG)
+            caplog.set_level(logging.DEBUG, logger="dgx_monarch.caplogged")
+            logging.getLogger("dgx_monarch.caplogged").debug("seen")
+            assert "seen" in caplog.text
+
+
+        def test_a_first_configuration_is_the_packs_own():
+            logger = logging.getLogger("dgx_monarch.configured_here")
+            logger.addHandler(logging.StreamHandler())
+            logger.setLevel(logging.INFO)
+            logger.propagate = False
+            logger._dgxm_configured = True
+
+
+        def test_a_wider_fixture_holds_its_level(held_level):
+            assert held_level.level == logging.ERROR
+
+
+        def test_it_still_holds_it(held_level):
+            assert held_level.level == logging.ERROR
+    ''',
+    "test_e_fixture_leak.py": '''
+        import logging
+
+        import pytest
+
+
+        @pytest.fixture(scope="module")
+        def never_restored():
+            logging.getLogger("dgx_monarch.kept").propagate = False
+            yield
+
+
+        def test_uses_a_fixture_that_never_restores(never_restored):
+            pass
+
+
+        def test_the_fixture_ends_here(never_restored):
+            assert logging.getLogger("dgx_monarch.kept").propagate is False
+    ''',
+    "test_f_after_the_fixture.py": '''
+        import logging
+
+
+        def test_the_fixtures_change_is_back():
+            assert logging.getLogger("dgx_monarch.kept").propagate is True
+    ''',
+}
+
+
+def _guard_block() -> str:
+    source = CONFTEST.read_text(encoding="utf-8")
+    start, end = source.index(START), source.index(END)
+    assert start < end
+    return source[start:end]
+
+
+def _run(root: Path) -> str:
+    suite = root / "tests"
+    suite.mkdir(parents=True)
+    (root / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+                                         encoding="utf-8")
+    (suite / "conftest.py").write_text(PRELUDE + "\n" + _guard_block(), encoding="utf-8")
+    for name, body in TESTS.items():
+        (suite / name).write_text(textwrap.dedent(body), encoding="utf-8")
+    env = {name: value for name, value in os.environ.items()
+           if name not in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH")}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    completed = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly"],
+        cwd=root, env=env, text=True, capture_output=True, timeout=120, check=False,
+    )
+    return completed.stdout + completed.stderr
+
+
+def test_each_leak_is_named_and_put_back_and_clean_tests_pass(tmp_path):
+    out = _run(tmp_path / "project")
+    assert "ERROR tests/test_a_leaks.py::test_raises_a_pack_level" in out
+    assert ("dgx_monarch.probe: level NOTSET, disabled False, propagate True, handlers [none] "
+            "-> level WARNING") in out
+    assert "ERROR tests/test_b_disable.py::test_disables_logging" in out
+    assert "logging.disable: off -> CRITICAL" in out
+    assert "ERROR tests/test_c_root_handler.py::test_leaves_a_root_handler" in out
+    assert "handlers [NullHandler]" in out
+    # The module fixture that never restores is named at its module's last test.
+    assert "ERROR tests/test_e_fixture_leak.py::test_the_fixture_ends_here" in out
+    assert ("the module-scoped fixture 'never_restored' finished here without putting it back"
+            in out)
+    # Every test that reads the state after a leak passes: the guard put it back.
+    assert "FAILED" not in out
+    assert "4 errors" in out and "14 passed" in out
+    assert "test_d_clean.py" not in out.split("short test summary info")[-1]
+    assert "logging guard: the session ends" not in out
