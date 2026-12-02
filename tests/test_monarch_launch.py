@@ -43,21 +43,27 @@ def test_local_launch_has_empty_base_and_no_secret_or_injected_paths(commands, m
     monkeypatch.setenv("LD_PRELOAD", "must-not-load")
     monkeypatch.setenv("PYTHONPATH", "/foreign/controller/path")
     monkeypatch.setenv("DGXM_DRIVER", "123:456")
+    monkeypatch.setenv("DGXM_DRIVER_BOOT", "boot-here")
     cmd = launch.actor_bootstrap_command(config(), False)({"gpus": 0})
     assert cmd.executable == sys.executable and cmd.inherit_env is False
     assert not {"AWS_SECRET_ACCESS_KEY", "LD_PRELOAD"} & cmd.env.keys()
     assert cmd.env["PYTHONPATH"] != "/foreign/controller/path"
     assert cmd.env["PYTHONPATH"].split(os.pathsep)[0] == cmd.env["DGXM_PYTHONPATH"]
     assert cmd.env["DGXM_DRIVER"] == "123:456"
+    assert cmd.env["DGXM_DRIVER_BOOT"] == "boot-here"
     assert cmd.env["PYTHONDONTWRITEBYTECODE"] == "1"
     assert "-B" in cmd.args and "-s" in cmd.args
 
 
-def test_remote_command_resolves_per_point_policy_and_keeps_host_environment(commands):
+def test_remote_command_resolves_per_point_policy_and_keeps_host_environment(commands, monkeypatch):
+    monkeypatch.setenv("DGXM_DRIVER", "123:456")
+    monkeypatch.setenv("DGXM_DRIVER_BOOT", "boot-here")
     command = launch.actor_bootstrap_command(config(), True)
     for index, expected in enumerate(("nic:mlx5_0", "nic:mlx5_1")):
         cmd = command({"hosts": index, "gpus": 0})
         assert cmd.inherit_env is True and cmd.executable == "/bin/sh"
+        # The driver's marker and its boot ride to the other host's actors as well.
+        assert (cmd.env["DGXM_DRIVER"], cmd.env["DGXM_DRIVER_BOOT"]) == ("123:456", "boot-here")
         assert config().python_bin in cmd.args
         assert not {"PYTHONPATH", "DGXM_PYTHONPATH", "HOME"} & cmd.env.keys()
         assert policy_from_token(cmd.env["DGXM_MONARCH_POLICY"]).rdma.target == expected
@@ -387,3 +393,38 @@ def test_a_driver_refused_before_its_admission_still_keeps_the_torchmonarch_it_l
     installed(TORCHMONARCH_PIN)
     with pytest.raises(RuntimeError, match=r"this process loaded torchmonarch 0\.0\.1"):
         monarch_capabilities.assert_supported_runtime()
+
+
+@pytest.mark.parametrize("loaded", [False, True], ids=["native_not_loaded", "native_loaded"])
+def test_a_first_admission_refused_before_monarch_loads_leaves_no_policy_behind(
+        isolated_environ, monkeypatch, loaded):
+    """A first attach refused after the policy was applied left it and its variables
+    set, so an RDMA edit to cluster.toml was refused "restart this process" though
+    no native code had read them. Undone while Monarch's binding is not loaded;
+    once it is, the variables are in effect and stay."""
+    from dgx_monarch import monarch_capabilities, monarch_diagnostics, monarch_policy
+    from dgx_monarch.config import ClusterConfigError
+
+    monkeypatch.setattr(monarch_policy, "_ACTIVE", None)
+    monkeypatch.setattr(monarch_capabilities, "note_loaded_version", lambda: None)
+    if not loaded:
+        monkeypatch.delitem(sys.modules, "monarch._rust_bindings", raising=False)
+    else:
+        monkeypatch.setitem(sys.modules, "monarch._rust_bindings", SimpleNamespace())
+    before = dict(os.environ)
+
+    def refuse(*_a):
+        raise ClusterConfigError("refused before the native import")
+
+    monkeypatch.setattr(monarch_diagnostics, "configure_policy", refuse)
+    with pytest.raises(ClusterConfigError):
+        launch.prepare_driver(config())
+    if loaded:
+        assert monarch_policy._ACTIVE is not None
+        assert os.environ.get(monarch_policy.POLICY_ENV) is not None
+    else:
+        assert monarch_policy._ACTIVE is None and dict(os.environ) == before
+        edited = replace(config(), monarch=MonarchPolicy(rdma=RdmaPolicy(
+            host_targets=(("a", "nic:mlx5_2"), ("b", "nic:mlx5_3")))))
+        with pytest.raises(ClusterConfigError, match="refused before"):  # not "restart this process"
+            launch.prepare_driver(edited)

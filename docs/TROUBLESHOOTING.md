@@ -573,18 +573,28 @@ torchmonarch 0.8.0):
   itself the driver logs one WARNING, once per fleet, with the cause in plain
   words ("... The driver stops that fleet once no render holds it; a render
   still waiting on it gets its error when that stop ends, within about
-  105 s."). That figure is the actor stop's cap plus the proc stop's own
-  limit at Monarch's defaults: the group teardown fails at once on a lost
-  Worker. A render queued, or a Reset pressed, while that stop runs is refused
-  with "the driver is still stopping the previous Worker fleet; that stop ends
-  within about 135 s; try again when it ends": a Reset or a ComfyUI restart
-  cannot help before then. This figure adds the group teardown's 30 s, since
+  60 s."). That figure is the actor stop's cap plus the proc stop's own
+  limit at the driver's state-query limit (below): the group teardown fails
+  at once on a lost Worker. It was 105 s before 1.5.0. Since 1.5.0 a render queued while that stop runs waits for it, the
+  log saying "this render waits for the driver's stop of the previous Worker
+  fleet", and then attaches a fresh fleet; a capacity quote that meets the
+  loss refuses within its own deadline and leaves that wait to the next
+  render. A Reset pressed, or a `dgxm status` call made, while that stop
+  runs is refused or answered at once with "the driver is still stopping the
+  previous Worker fleet; that stop ends within about 90 s; try again when it
+  ends" (135 s before 1.5.0): a Reset or a ComfyUI restart cannot help before then. This figure adds the group teardown's 30 s, since
   the same stop follows a stall
   ([#86](#86-a-render-error-says-the-fleet-stalled-or-a-worker-refuses-with-a-poisoned-cuda-context)),
   whose Worker can still be alive and hold its GPU lock, which the group
   teardown waits for.
+- Since 1.5.0 a Worker lost while nothing runs is stopped as soon as Monarch
+  reports its fleet lost (the "cluster fault: The driver lost contact ..."
+  line, about 30 s after the loss), not when a status call or the next render
+  first asks.
 - Since 1.5.0 that stop does not wait out Monarch's report once the processes
-  are gone: 2, 5, 10, 20 and 40 s after it is sent, the driver asks every host
+  are gone: 2, 5 and 10 s after it is sent, and then every 5 s while more than
+  5 s of the stop's own bound is left (each check cut to the time left, so none
+  outlives the bound; a stop whose whole bound is under 20 s asks nothing), the driver asks every host
   the question the liveness release asks ([#87](#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn)),
   and when every host shows no actor process left the stop ends there and the
   log says `proc stop (...) ends on the liveness proof`. A lost box whose Worker
@@ -592,8 +602,23 @@ torchmonarch 0.8.0):
   within seconds, so the render's error and the next render's attach no longer
   wait for the stop to time out; that attach follows the rules for a fleet the
   liveness release replaced ([#2](#2-every-attach-times-out-after-one-failed-attach)),
-  since Monarch never confirmed the stop. The figures above were taken before
-  this change; the pair has not measured the new ones yet. A host that stays
+  since Monarch never confirmed the stop. The live box's actors leave when
+  Monarch's controller gives up its state query of the lost box
+  (`get_proc_state_max_idle`): 60 to 70 s into the stop at Monarch's 1 minute
+  default, about 23 s at the 15 s the driver sets since 1.5.0, so a stop after
+  a mid-render loss ends at the first check after that, and the render's
+  error no longer waits out a minute-long query. The figures above were
+  taken before these changes.
+- The driver sets that limit in its own Monarch configuration and reads it
+  back at every admission; only the driver reads it and only the driver sets
+  it, so a Worker on any package is unaffected. 15 s sits above Monarch's own 10 s status-request
+  timeout, which already reads a Worker frozen that long as lost, and far
+  above a healthy host agent's reply. To raise it, for a box so loaded that
+  its Worker loop answers late, set
+  `HYPERACTOR_MESH_GET_PROC_STATE_MAX_IDLE` (for example `30s`, at most
+  `1m`) where ComfyUI starts and restart ComfyUI: the variable outranks the
+  driver's value, the admission accepts it, and every stop bound and figure
+  above follows it. A host that stays
   alive or cannot be read keeps the full stop, as before, and a stop too short
   for a whole check (a restart heal's 2 s stop) asks nothing. A `dgxm status`
   or panel poll that meets the dead fleet starts the same stop and answers at
@@ -1976,7 +2001,9 @@ be a `TopologyTransitionError` reporting a DIRTY `... RPC completion` phase.
 sample owns setup-generation, descriptor-read, and ACK authority. Independent
 logical sessions cannot safely change topology or worker policy, or unload
 backing while another result/RDMA transaction or Identity Gate check is still
-live. `DGXM_RENDER_SESSION_TIMEOUT` bounds both handle-lock acquisition and
+live. `DGXM_RENDER_SESSION_TIMEOUT` (seconds, 10 by default; a value that is
+not a number reads as 10 with one warning, and `inf` waits as long as the
+platform allows) bounds both handle-lock acquisition and
 owner draining; increasing it only changes how long a contender waits. A
 timed-out or return-lost mutating RPC has unknown remote completion, so the
 handle latches DIRTY rather than let a new session overlap it.
@@ -4322,7 +4349,12 @@ and print what it says:
 
 `doctor` prints the same verdict in its `mesh health` row, and a DIRTY mesh is
 a failure there, not a warning: the driver has already decided that the next
-attach raises. Active leases are not a fault; they are renders in flight.
+attach raises. One DIRTY state is the exception since 1.5.0: a stop that
+timed out after a Worker's death, with or without the render's abandoned
+sample. The next render checks every host and, once the old processes are
+gone, replaces the fleet by itself, so the row says so ("nothing to do. The
+driver checks the worker processes on the next attach ..."), `doctor` warns and `dgxm status` exits
+0. Active leases are not a fault; they are renders in flight.
 
 **`busy` is not a fault either.** A cold first load runs for minutes and a
 gate cycle longer, and the driver holds the same lifecycle latch throughout.
@@ -4333,7 +4365,7 @@ still there long past its budget, treat it as the dirty case below.
 **After a lost Worker.** While the driver's cleanup stops the fleet it lost,
 the row reads `busy (the stop of the previous Worker fleet in flight)`, the
 render's abandoned sample included: that stop settles it, and the driver
-refuses a Reset until the stop ends (about 135 s at most, and seconds once
+refuses a Reset until the stop ends (about 90 s at most, and seconds once
 every host shows the processes gone, [#4](#4-supervisionerror--process-exited-with-non-zero-code)).
 Once the stop is confirmed the row reads `idle` until the next render replaces
 the stopped fleet; `doctor` passes and `dgxm status` exits 0. Since 1.5.0;
@@ -4746,7 +4778,18 @@ shows until it resumes. Every host must then also show that the loop the
 bring-up attached to no longer runs. Where it still runs, the refusal and the
 mesh row name the host: restart the Worker service there (`dgxm restart`),
 which ends the queued spawn with its loop, and the next render or **Reset
-attached mesh** builds a fresh fleet. A host that cannot list its loops is
+attached mesh** builds a fresh fleet. A loop that resumes runs the spawn it
+held: on the pair a loop frozen right after the attach and resumed 13 s
+later started the failed bring-up's process 1 s after it resumed, and that
+process ran on under its live loop, after ComfyUI exited too. Since 1.5.0
+such a process, which no client ever leases, exits by itself at its
+first-lease deadline (the readiness budget, two renewal passes and two
+minutes: 360 s at the defaults), and the next check then lifts the poison;
+`dgxm restart` ends it at once with its loop (9.6 s on the pair), where a
+ComfyUI restart does not. The refusal, the Reset answer and the mesh row name
+the hosts the last check read alive, and `dgxm doctor`, run on the driver's
+box, lists such a process on any host as a stray actor once its driver is
+gone (a `<host> stray actor procs` row for each other host). A host that cannot list its loops is
 named too: run `dgxm up`, which syncs the current package (one too old to
 list loops is the usual cause) and restarts the Worker service on every host;
 a Worker restart on that host alone (`dgxm restart`) clears only a live loop
@@ -5895,6 +5938,15 @@ as gone only when its thread group is empty (`Threads: 1`); a zombie leader
 whose other threads still run holds every page and counts as alive or
 unknown, as does a zombie whose thread group cannot be read (since 1.5.0;
 before, every zombie counted as gone). Stopped processes remain alive.
+Since 1.5.0 a cluster host leaves out another Monarch program's actor
+processes of the same user (a test run, a second tool), which kept a host
+alive and every stop at its bound: a process whose parent is a live program
+that is not a Worker loop, with no Worker loop above it, in that program's
+own session (not adopted by the user manager), and with no row in the
+host's ledger. The probe line names them (`foreign=N ... pids ...`), and
+nothing signals them. Any process the check cannot place that way still
+counts. A local fleet's check, whose actors are the driver's own children,
+still counts every actor process.
 
 All hosts must report gone before the fleet is considered gone. Any live
 process keeps it alive; incomplete evidence stays unknown. Either blocks
@@ -6841,7 +6893,10 @@ restart`: neither writes the marker, and the unit clears it before every start.
 it normally starts with the 12 digits of `gen`. The row fails when a listening
 loop definitely publishes no id (`bare`, `unpublished` or `malformed`),
 because the driver refuses to attach to it, and names the remedy from
-[#2](#2-every-attach-times-out-after-one-failed-attach). An id the probe could
+[#2](#2-every-attach-times-out-after-one-failed-attach). A loop up for less
+than 65 s whose record does not name it yet (`unpublished`) warns instead:
+its record names it within about a minute of its start (doctor once read it
+25 s after `dgxm restart`), so run doctor again then. An id the probe could
 not read (`unreadable`, `unknown`) warns as unobserved. `running torchmonarch`
 is the version that process imported, which the env row cannot show because
 it reads the disk; the row fails when it is not this checkout's pin, or when a
@@ -7991,7 +8046,9 @@ environment that starts ComfyUI.
   where ComfyUI starts, or lower them so the two add up to 90 s or less, then
   restart ComfyUI. The stop after a lost Worker host waits for these two
   limits plus 10 s, and the teardown budgets around it hold at most 90 s of
-  limits; Monarch's defaults, 1 minute and 30 s, fit. A lower setting is
+  limits; Monarch's defaults, 1 minute and 30 s, fit. Since 1.5.0 the driver
+  sets the first to 15 s itself ([#4](#4-supervisionerror--process-exited-with-non-zero-code)),
+  and the variable raises it up to that 1 minute. A lower setting is
   accepted and shortens that wait. When the message says neither variable is
   set, no setting can fix it: reinstall the pinned torchmonarch.
 - A `MONARCH_RDMA_*` name the policy does not set: unset it. `[monarch.rdma]`

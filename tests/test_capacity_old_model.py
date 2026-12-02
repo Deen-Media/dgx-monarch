@@ -352,6 +352,60 @@ def test_the_worker_reports_each_residents_name_size_and_the_arena(monkeypatch):
     assert row["arena_bytes"] == 3 * _GIB
 
 
+def _quoting_worker(monkeypatch):
+    """The real Worker quote over a stand-in store: one stock row per spec it prices."""
+    store = types.SimpleNamespace(
+        slab_weights="auto", lora_low_rss=True, slab_blocked_reason="", family_override=None,
+        current=_Stored(OLD), uncond=None,
+        snapshot=lambda: {"cond": {"residency": "stock", "request_key": "('x',)"},
+                          "uncond": None, "cleanup_failed_slots": []})
+    monkeypatch.setattr(capacity_quote, "price", lambda **kw: _stock(
+        "fits", size_gib=1.0, avail_gib=200.0, slot=kw["slot"]))
+    monkeypatch.setattr(worker_capacity, "_pinned_staging", lambda: True)
+    monkeypatch.setattr(worker_capacity, "_spec_bytes", lambda spec: 7 * _GIB)
+    monkeypatch.setattr(actor_footprint, "arena_bytes", lambda: 0)
+    from dgx_monarch.actor import model_store
+
+    monkeypatch.setattr(model_store, "resolve_model_path", lambda _kind, name: f"/m/{name}")
+    monkeypatch.setattr(model_store, "_slab_capable_path", lambda _path: True)
+    monkeypatch.setattr(model_store, "_to_comfy_model_options", lambda o: dict(o or {}))
+    return types.SimpleNamespace(rank=0, world=2, topology={}, _setup_key=("ready",), store=store)
+
+
+def test_two_live_loaders_of_one_slot_are_one_question_and_the_honest_reply_stands(monkeypatch):
+    """A graph with two live uncond loaders asked the uncond slot twice. The Worker prices
+    one row per spec, so its honest reply read as "a quote row twice for one slot", the
+    rank as silent, and the old model's credit was lost. A slot holds one model: one
+    model asked once, and a reply is refused only for a slot answered more often than
+    asked or one the request never asked."""
+    from dgx_monarch import capacity_agreement, capacity_reply
+    from dgx_monarch.nodes import loader_relief
+
+    worker = _quoting_worker(monkeypatch)
+    uncond = {"unet_name": "uncond.safetensors", "options": {}, "loras": [], "slot": "uncond"}
+    own = {"unet_name": NEW, "options": {}, "loras": [], "slot": "cond"}
+    # What the real Worker answers for two specs of one slot: a row each.
+    twice = worker_capacity.quote(worker, {"specs": [own, uncond, uncond]})
+    assert [row["slot"] for row in twice["quotes"]] == ["cond", "uncond", "uncond"]
+    graph = {"3": {"class_type": "DGXMonarchUNETLoader", "inputs": {"unet_name": NEW}},
+             "7": {"class_type": "DGXMonarchUncondUNETLoader", "inputs": {"unet_name": uncond["unet_name"]}},
+             "8": {"class_type": "DGXMonarchUncondUNETLoader", "inputs": {"unet_name": uncond["unet_name"]}}}
+    request = capacity_agreement.quote_request([own, *loader_relief.other_slot_loads(graph, "cond")])
+    assert [spec["slot"] for spec in request["specs"]] == ["cond", "uncond"]
+    reply = worker_capacity.quote(worker, request)
+    answer = capacity_agreement._answer_from(
+        0, reply, 0.1, slots=capacity_reply.requested_slots(request), world=2)
+    assert answer.silent == "" and [quote.slot for quote in answer.quotes] == ["cond", "uncond"]
+    assert answer.quotes[0].resident_names == {"cond": OLD, "uncond": None}  # the credit's facts stand
+    # A slot asked twice may be answered twice, never more; an unasked slot is still refused.
+    asked_twice = capacity_reply.requested_slots({"specs": [own, uncond, uncond]})
+    assert capacity_agreement._answer_from(0, twice, 0.1, slots=asked_twice, world=2).silent == ""
+    assert capacity_agreement._answer_from(0, twice, 0.1, slots=capacity_reply.requested_slots(
+        request), world=2).silent == "returned a quote row twice for one slot"
+    assert capacity_agreement._answer_from(0, reply, 0.1, slots={"cond": 1}, world=2).silent == (
+        "returned a quote row for a slot this request did not ask for")
+
+
 def test_the_arena_is_measured_from_the_first_load_and_never_moves(tmp_path):
     status = tmp_path / "status"
     status.write_text("Name:\tpython\nRssAnon:\t 4194304 kB\n")

@@ -2734,6 +2734,84 @@ sections after them list every change.
   driver as unreadable, and a poll that arrives while a refresh runs reads
   the mesh row as it is now, where it read the last refresh's row or none
   ([TROUBLESHOOTING #4](docs/TROUBLESHOOTING.md#4-supervisionerror--process-exited-with-non-zero-code)).
+- Fix: that liveness check now keeps asking every 5 s until 5 s before the
+  stop's own bound, each check cut to the time left, where it stopped asking
+  once a whole 20 s check no longer fit (40 s into a 105 s stop). On the pair
+  the live box's actors leave 60 to 70 s into it, so a render that lost a
+  Worker mid-render got its error at the stop's timeout, about 105 s after
+  the loss.
+- Change: the driver sets Monarch's proc-state query limit to 15 s, where
+  Monarch's default is a minute, and reads it back at every mesh build. A
+  stop after a lost Worker waits behind that query, so the live box's
+  actors now leave under half a minute into it where they took over a
+  minute, the render that met the loss gets its error that much sooner, and
+  every stop figure the driver prints shortens with it. Only the driver sets
+  and reads the limit, so a Worker on any package is unaffected. `HYPERACTOR_MESH_GET_PROC_STATE_MAX_IDLE` where ComfyUI starts
+  still raises it, up to a minute
+  ([TROUBLESHOOTING #4](docs/TROUBLESHOOTING.md#4-supervisionerror--process-exited-with-non-zero-code)).
+- Fix: a Worker lost while nothing runs is stopped as soon as Monarch reports
+  its fleet lost, about 30 s after the loss, where nothing happened until a
+  status call or the next render asked. A render queued while the driver
+  still stops a lost fleet now waits for that stop and then attaches a fresh
+  fleet, where it was refused "the driver is still stopping the previous
+  Worker fleet ... try again when it ends"; a status poll still answers at
+  once.
+- Fix: a capacity quote against a frozen Worker refuses within its deadline,
+  where its refusal said "(deadline 30 s)" after 94 s on the pair: the quote
+  no longer waits for the stop of the fleet it found broken, and a slow poll
+  step counts the time it took. Ctrl+C during a quote ends it instead of
+  reading as a rank that did not answer.
+- Fix: stopping ComfyUI with Ctrl+C during a render prints the exit notice
+  and nothing after it, where the render's raw "Endpoint call ... failed"
+  error and a traceback followed, and, after a Worker restart, a "proc stop
+  on detach failed" ERROR line.
+- Fix: after a Worker was lost mid-render, `dgxm doctor` printed FAIL "Every
+  attach fails until this clears" and `dgxm status` exited 1, while the next
+  render replaced the fleet by itself. Both now say that the next render
+  checks every host and replaces it, doctor warns and status exits 0. Doctor
+  no longer fails a Worker loop that restarted less than a minute ago and has
+  not yet published its id; it warns and says to run it again.
+- Fix: a Reset sent while a render's interrupt is still landing waits for it,
+  up to 15 s, where it was refused at once with words that did not mention
+  the interrupt; a refusal after an interrupt names it. The log line of the
+  next render's recycle no longer calls an interrupted render a crashed one.
+- Fix: a malformed `DGXM_RENDER_SESSION_TIMEOUT` or
+  `DGXM_PIPELINE_ABORT_TIMEOUT` no longer stops ComfyUI loading the pack's
+  nodes: it reads as the default with one warning, and `inf` waits as long
+  as the platform allows. `DGXM_SAMPLE_STALL_TIMEOUT_S=nan` reads as the
+  default instead of calling every render stalled at once. An attach budget
+  written as `2m30s` is read as Monarch reads it.
+- Fix: a lease-expired actor exits even when nobody drains its log stream,
+  so it frees its memory on time.
+- Fix: the liveness check on a cluster host no longer counts another Monarch
+  program's actor processes of the same user, such as a test run's: they kept
+  the host "alive", so every stop ran to its bound and a failed bring-up's
+  poison never lifted. A process held by a live program that is no Worker
+  loop, in that program's session and with no row in the host's ledger, is
+  left out and named in the probe's log line; anything the check cannot place
+  still counts, and nothing is signalled.
+- Fix: a bring-up that failed while a Worker loop was frozen left the
+  process its queued spawn started when the loop resumed running for good,
+  and the session refused every render until ComfyUI restarted, which did
+  not end that process either. An actor that no client ever leases now exits
+  by itself at its first-lease deadline (360 s at the defaults), so the next
+  render lifts the poison (an actor whose Worker runs an older package keeps
+  that package's own lease, so a driver updated first loses no fleet); the refusal, the Reset answer, `dgxm status` and
+  `dgxm doctor` name the hosts that still hold it and `dgxm restart`, which
+  ends it at once, where they said to restart ComfyUI; and `dgxm doctor`,
+  run on the driver's box, lists such a process on every host once its
+  driver is gone. Each actor now carries the boot id of its driver's box
+  (`DGXM_DRIVER_BOOT`), so a doctor on another box says nothing of it.
+- Fix: an older Worker beside one that could not read its own source digest
+  is refused as two builds; a capacity reply that answers a slot more often
+  than the request asked it, a slot the request did not ask for, or another
+  fleet size reads as a rank that did not answer. A graph with two live
+  loaders of one slot asks that slot once per model: the slot holds one model
+  at a time, so the loader's credit sets aside the larger of their loads.
+- Fix: a stale fleet that a restart detour retires is recorded as holding no
+  model, so the next prompt's memory check does not credit it; a first
+  attach refused before Monarch loaded leaves no transport policy behind, so
+  a corrected `[monarch.rdma]` block is admitted without a restart.
 - Fix: `dgxm update --verify` now switches the Worker hosts one at a time and
   sends no host its activation before the host ahead of it reads back as
   switched. A switch whose reply is lost, or that never ran, is read back

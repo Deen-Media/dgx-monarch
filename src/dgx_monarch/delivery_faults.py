@@ -133,20 +133,21 @@ def await_rank(await_step: Callable[[Any, float], Any], future: Any, left: float
     could not be read), this is the one wait it always was. Otherwise the wait
     runs in ``POLL_S`` steps; after a step that times out, a failure recorded
     since ``since`` that names ``mesh`` and a watched address goes to
-    ``on_failure``, which raises. Raises ``TimeoutError`` when ``left`` is spent.
+    ``on_failure``, which raises. Raises ``TimeoutError`` when ``left`` is spent,
+    counted on the clock: a step whose get overran its own timeout (a frozen
+    Worker, on ComfyUI's event loop) is charged what it took, not what it asked.
     """
     watched = [address for address in watched if address]
     if not watched or not mesh:
         return await_step(future, left)
-    waited = 0.0
+    deadline = time.monotonic() + left
     while True:
-        step = min(POLL_S, left - waited)
+        step = max(0.0, min(POLL_S, deadline - time.monotonic()))
         try:
             return await_step(future, step)
         except TimeoutError:
-            waited += step
             failed = failed_since(since, watched, mesh)
             if failed:
                 on_failure(failed)
-            if waited >= left:
+            if time.monotonic() >= deadline:
                 raise

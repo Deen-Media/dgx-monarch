@@ -98,6 +98,14 @@ def snapshot_blockers(snapshot: Mapping[str, Any]) -> list[str]:
         hook = semantics.get("unhandled_fault_hook_assignment")
         if isinstance(hook, Mapping) and hook.get("outcome") != "writable":
             blockers.append("monarch.actor.unhandled_fault_hook is not writable")
+        limits = semantics.get("lifecycle_config_defaults")
+        expected = _driver_state_limit()
+        if (isinstance(limits, Mapping) and limits.get("outcome") == "observed"
+                and limits.get("driver_state_readback") != expected):
+            blockers.append(
+                f"get_proc_state_max_idle set to {expected} reads back as "
+                f"{limits.get('driver_state_readback', 'nothing')!r}: the driver's admission "
+                "readback would refuse every attach")
         ownership = semantics.get(OWNERSHIP_PROBE)
         if isinstance(ownership, Mapping) and ownership.get("outcome") != "probe_error":
             unproven = [field for field in OWNERSHIP_FIELDS if ownership.get(field) is not True]
@@ -107,6 +115,12 @@ def snapshot_blockers(snapshot: Mapping[str, Any]) -> list[str]:
                     f"{ownership.get('outcome')!r}, not observed true: "
                     f"{', '.join(unproven) or 'none'}")
     return blockers
+
+
+def _driver_state_limit() -> str:
+    from .monarch_policy import _DRIVER_STATE
+
+    return _DRIVER_STATE["get_proc_state_max_idle"]
 
 
 def _version(snapshot: Mapping[str, Any]) -> str:

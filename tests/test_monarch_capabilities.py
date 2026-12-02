@@ -258,6 +258,39 @@ def test_a_mapped_binding_is_checked_against_the_file_on_disk(native_modules, tm
     assert capabilities._binding_replaced(binding) is None
 
 
+def test_a_mapping_on_another_device_than_the_file_says_nothing(native_modules, tmp_path, monkeypatch):
+    """On an overlay root the mapping lists the layer's device and inode under the
+    overlay's path. It read as "not replaced" whatever the inodes; it cannot be
+    compared, so it says nothing, and a removed copy of the binding still counts."""
+    binding = native_modules["monarch._rust_bindings"]
+    located = Path(binding.__file__).resolve()
+    located.write_bytes(b"binding")
+    stat = located.stat()
+    layer = SimpleNamespace(st_dev=os.makedev(os.major(stat.st_dev) + 1, os.minor(stat.st_dev)),
+                            st_ino=stat.st_ino + 7)
+    _maps(tmp_path, monkeypatch, _mapping(located, layer))
+    assert capabilities._binding_replaced(binding) is None
+    _maps(tmp_path, monkeypatch, _mapping(located, layer),
+          _mapping(f"{tmp_path}/~stash/{located.name}", stat, removed=True))
+    assert capabilities._binding_replaced(binding) is True
+
+
+def test_a_reading_taken_before_the_binding_is_imported_is_not_kept(native_modules, monkeypatch):
+    """Another thread inside `import monarch` has the package and not yet its binding:
+    that reading calls the binding not owned, and it was kept for the life of the process."""
+    import sys
+
+    from dgx_monarch import TORCHMONARCH_PIN
+
+    _installed(monkeypatch, native_modules, TORCHMONARCH_PIN)
+    monkeypatch.setitem(sys.modules, "monarch", native_modules["monarch"])
+    monkeypatch.delitem(sys.modules, "monarch._rust_bindings", raising=False)
+    monkeypatch.setattr(capabilities, "_LOADED", None)
+    with pytest.raises(RuntimeError, match="not owned"):
+        capabilities.loaded_version()
+    assert capabilities._LOADED is None
+
+
 def test_without_proc_the_first_reading_keeps_the_installed_version(native_modules, tmp_path, monkeypatch):
     """Where /proc cannot be read the reading is the installed version, as before the check."""
     import sys

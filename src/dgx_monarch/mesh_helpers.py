@@ -152,7 +152,7 @@ def install_unhandled_fault_hook(correlation_state, held_meshes=None) -> bool:
 
     if "monarch.actor" not in sys.modules:
         return False
-    from . import fault_repeats, mesh_safety, worker_loss
+    from . import fault_cleanup, fault_repeats, mesh_safety, worker_loss
     from .log import get_logger
 
     hook_log = get_logger("dgx_monarch.mesh")
@@ -198,6 +198,7 @@ def install_unhandled_fault_hook(correlation_state, held_meshes=None) -> bool:
                     "dgx-monarch.fault", {"message": f"{cause}\n{text}" if cause else text})
             except Exception:
                 pass  # headless / non-comfy driver
+            fault_cleanup.on_fault(failure, text)  # a held fleet reported lost is stopped now
 
         monarch_actor.unhandled_fault_hook = driver_exit.skipped_at_exit(hook)
         return True

@@ -636,7 +636,7 @@ def ensure_live(
     node outputs, so a MeshSpec built before a worker death keeps referencing the
     evicted handle, and routing through here heals a re-queue without a restart."""
     driver_exit.hold_at_entry(handle)  # at exit: before the liveness probe and any lock
-    mesh_liveness.try_release(handle)
+    mesh_liveness.release_after_cleanup(handle)  # a running cleanup of it ends first
     verdict = _coherent_lifecycle_verdict(handle)
     if verdict in ("blocked", "unresolved"):
         raise MeshAttachError(mesh_teardown.blocked_refusal(handle, "ensure_live"))
