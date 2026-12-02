@@ -4,9 +4,9 @@ Under sequence parallelism the pack owns ComfyUI's ``optimized_attention_overrid
 key, so an override the pack did not install would be dropped unread: by
 ``usp_options``, which replaces it, or by a forward that calls its kernel
 directly. And where a family's stock forward runs an attention hook on the
-token rows a rank holds (Wan and its variants ``attn1_patch``, Qwen-Image
-``attn1_patch``, Anima ``attn1_patch`` and ``attn2_patch`` through Cosmos's
-attention), a hook not marked ``sequence_shard_local`` would read local rows as
+token rows a rank holds (Wan and its variants ``attn1_patch`` and ``attn2_patch``,
+Qwen-Image ``attn1_patch``, Anima ``attn1_patch`` and ``attn2_patch`` through
+Cosmos's attention), a hook not marked ``sequence_shard_local`` would read local rows as
 the whole sequence. Each forward refuses both, class P, as its first act, on
 every rank alike since every rank holds the same options.
 """
@@ -71,14 +71,19 @@ def test_pixeldits_own_gather_override_carries_the_mark():
 # block list), how the forward is called with given options, and the hooks its stock
 # forward runs on local rows.
 FORWARDS = {
+    # Stock's Wan block runs attn1_patch after self-attention and attn2_patch after
+    # cross-attention (stock MultiTalk installs one), both on a rank's own rows.
     "wan": (WanAdapter, "forward_orig", {"blocks": 0},
-            lambda f, o: f(None, None, None, transformer_options=o), ("attn1_patch",)),
+            lambda f, o: f(None, None, None, transformer_options=o),
+            ("attn1_patch", "attn2_patch")),
     "wan_scail": (SCAILAdapter, "forward_orig", {"blocks": 0},
-                  lambda f, o: f(None, None, None, transformer_options=o), ("attn1_patch",)),
+                  lambda f, o: f(None, None, None, transformer_options=o),
+                  ("attn1_patch", "attn2_patch")),
     "wan_dancer": (WanDancerAdapter, "forward_orig",
                    {"blocks": 0, "music_encoder": 0,
                     "music_injector": types.SimpleNamespace(injector=[])},
-                   lambda f, o: f(None, None, None, transformer_options=o), ("attn1_patch",)),
+                   lambda f, o: f(None, None, None, transformer_options=o),
+                   ("attn1_patch", "attn2_patch")),
     "qwen_image": (QwenImageAdapter, "_forward", {"transformer_blocks": 0},
                    lambda f, o: f(None, None, None, transformer_options=o), ("attn1_patch",)),
     "anima": (AnimaAdapter, "_forward", {"blocks": 0},

@@ -980,7 +980,7 @@ copied from historical evidence.
   same transaction get no skip
   ([`gate_inconclusive.py:286-286`](../src/dgx_monarch/nodes/gate_inconclusive.py#L286-L286 "anchor:remember_kind")).
   This is enforced at
-  [`common.py:307-385`](../src/dgx_monarch/nodes/common.py#L307-L385 "anchor:run_render"),
+  [`common.py:290-368`](../src/dgx_monarch/nodes/common.py#L290-L368 "anchor:run_render"),
   [`auto_gate.py:210-278`](../src/dgx_monarch/nodes/auto_gate.py#L210-L278 "anchor:auto_gate_required"),
   [`auto_gate.py:281-491`](../src/dgx_monarch/nodes/auto_gate.py#L281-L491 "anchor:maybe_auto_gate"), and
   [`pipeline.py:282-375`](../src/dgx_monarch/nodes/pipeline.py#L282-L375 "anchor:_push_bound"), with

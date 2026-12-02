@@ -1,4 +1,9 @@
-"""Radiance on ``auto``: a pair of different text rows never lands on a cfg row it refuses.
+"""Radiance on ``auto``: a pair of different text rows the driver reads skips the cfg rows.
+
+A pair the driver cannot read (more than one entry, a ControlNet, a timestep
+range or an area) still keeps cfg2 on a Radiance file cast to FP8 at load, or
+an MXFP8 or NVFP4 one, below 1.64 MP, and on any FP8-kind file from 1.2 to
+1.64 MP, and the Worker refuses it there where its rows differ.
 
 Radiance reads as Chroma, and Chroma's cfg2 rows take only a prompt and a
 negative of different text rows. cfg2 makes them one batch by padding the

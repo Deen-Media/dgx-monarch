@@ -223,8 +223,9 @@ class WanAdapter(Adapter):
             # freqs, and per-token e0 shard; the head requires a gathered stream.
             # The blocks keep stock cross-attention, which must not run a
             # block's pinned kernel (adapters/stock_attention.py).
-            # Stock runs attn1_patch on the rows a rank holds (attention_patches.py).
-            assert_usp_scope(transformer_options, family, ("attn1_patch",))
+            # Stock's block runs attn1_patch and attn2_patch on the rows a rank holds
+            # (attention_patches.py); stock MultiTalk installs the second.
+            assert_usp_scope(transformer_options, family, ("attn1_patch", "attn2_patch"))
             from comfy.ldm.wan.model import sinusoidal_embedding_1d
 
             transformer_options = stock_attention_options(transformer_options)

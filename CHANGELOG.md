@@ -2474,7 +2474,11 @@ sections after them list every change.
   renders on Ulysses. It reads as Chroma, whose cfg2 rows took such a pair
   below 1.64 MP, and the Worker then refused it, since cfg2 cannot pad the
   pair on a pixel-space latent. Auto now asks the Worker's own rule before it
-  picks a cfg row, and the reason names the row it skipped.
+  picks a cfg row, and the reason names the row it skipped. A pair it cannot
+  read (two entries, a ControlNet, a timestep range or an area) still keeps
+  cfg2 on a Radiance file cast to FP8 at load, or an MXFP8 or NVFP4 one, below
+  1.64 MP, and on any FP8-kind file from 1.2 to 1.64 MP, and the Worker
+  refuses it if its rows differ.
 - The attention pin record and its waiver read the module the forward will
   run at each pinned path, not the pin the load cached. A LoRA's attention
   module left in place over a pin this host could not bind no longer runs
@@ -2502,10 +2506,11 @@ sections after them list every change.
   most forwards dropped such an override unread and ran such a hook on local
   rows. No shipped graph can carry either to a Worker today.
 - Under the shared NVFP4 activation scale, a sharded Linear that its family's
-  list of Linears does not name refuses, class P. Before, a module a newer
-  ComfyUI renamed could take its pad rows into the scale while other layers of
-  the same stream still matched. Every Linear of today's models is named, so
-  nothing that renders today changes.
+  list of Linears does not name refuses, class P, and names its path. Before,
+  such a Linear took its whole input, pad rows and all, into the scale while
+  other layers of the same stream left them out. Every Linear of the layouts
+  ComfyUI builds today is named, Flux's gated Ovis MLP included, so nothing
+  that renders today changes.
 
 ### Operations
 

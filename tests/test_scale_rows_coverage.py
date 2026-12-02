@@ -83,8 +83,8 @@ def test_every_sharding_adapter_scopes_the_scale_or_says_why_not():
 
 def test_a_wrapped_linear_no_row_names_refuses_in_a_scope_and_passes_outside_one():
     """Every Linear a block loop runs is a row of its family's table, as a stream or as
-    a deliberate None. One no row names (a module ComfyUI renamed or added) refuses
-    under the shared scale instead of taking its whole input, pads and all."""
+    a deliberate None. One no row names refuses under the shared scale, naming its
+    path, instead of taking its whole input, pads and all."""
     import pytest
     import torch
 
@@ -99,7 +99,8 @@ def test_a_wrapped_linear_no_row_names_refuses_in_a_scope_and_passes_outside_one
     with scale_rows.real_rows(role, {"x": scale_rows.stream((3, 4), rank=0, world=1)}):
         assert scale_rows.spans("blocks.1.mod", value) == (value,)
         assert [span.shape[1] for span in scale_rows.spans("blocks.0.q", value)] == [3]
-        with pytest.raises(UnsupportedModelError, match="no row of this family's role table"):
+        with pytest.raises(UnsupportedModelError,
+                           match=r"blocks\.0\.renamed .*role table does not know that path"):
             scale_rows.spans("blocks.0.renamed", value)
 
 

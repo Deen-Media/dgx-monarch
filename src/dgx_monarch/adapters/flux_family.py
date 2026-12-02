@@ -50,10 +50,14 @@ log = get_logger(__name__)
 
 # Which flux-layout block Linears read which sharded stream (Chroma, Flux,
 # Flux2, LongCat, and Hunyuan's identically named blocks). The img_mod,
-# txt_mod and single-block modulation Linears read the per-batch vector.
+# txt_mod and single-block modulation Linears read the per-batch vector. A
+# header with a gated MLP (Ovis) builds the MLP as gate_proj, up_proj and
+# down_proj in place of its numbered layers (comfy's ``yak_mlp``).
 FLUX_SCALE_ROLES = scale_rows.by_pattern([
-    (r"double_blocks\.\d+\.(img_attn\.(qkv|proj)|img_mlp\.\d+)", "image"),
-    (r"double_blocks\.\d+\.(txt_attn\.(qkv|proj)|txt_mlp\.\d+)", "text"),
+    (r"double_blocks\.\d+\.(img_attn\.(qkv|proj)|img_mlp\.(\d+|gate_proj|up_proj|down_proj))",
+     "image"),
+    (r"double_blocks\.\d+\.(txt_attn\.(qkv|proj)|txt_mlp\.(\d+|gate_proj|up_proj|down_proj))",
+     "text"),
     (r"single_blocks\.\d+\.(linear1|linear2)", "joint"),
     # The modulation reads the per-batch vector, never a shard (scale_rows.by_pattern).
     (r"double_blocks\.\d+\.(img_mod|txt_mod)\.lin|single_blocks\.\d+\.modulation\.lin", None),

@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from .. import family_select, latent_scale
 from ..adapters import cfg_cond_padding_for
 from ..adapters.cfg_parallel import pixel_space_pad_refused
-from ..adapters.detect import CheckpointSniffError, sniff_checkpoint_for_topology, sniff_nearest_signatures
+from ..adapters.detect import sniff_checkpoint_for_topology
 from ..adoption_evidence import (
     claim_active_context as _claim_adoption_context,
 )
@@ -52,6 +52,7 @@ from .gate_identity import quarantine_unproven_paths as _quarantine_unproven_pat
 from .gate_quarantine_scope import (
     restore_requested_levers as _restore_requested_levers,
 )
+from .nearest_signature import warn_nearest_signature
 from .pending import PendingRenderHandoff
 from .render_quarantine import (
     _apply_persisted_quarantine as _apply_persisted_quarantine,
@@ -154,27 +155,6 @@ def _first_impl_warn(family: str) -> bool:
         return True
 
 
-def _warn_nearest_signature(path: str) -> None:
-    """Name the row an unmatched header came closest to.
-
-    It runs only when no row matched, so it never misnames a supported
-    checkpoint, and it tells the operator which family_adapter value to try. A
-    near miss identifies nothing, so the text suggests rather than asserts.
-    """
-    try:
-        nearest = sniff_nearest_signatures(path)
-    except (CheckpointSniffError, OSError):
-        return
-    if not nearest:
-        return
-    best = nearest[0]
-    log.warning(
-        "no signature matched this checkpoint header; the closest is %s (%d of %d "
-        "key paths present, missing %s). If that is the architecture, name it in "
-        "the Init node's family_adapter widget; auto has no table row or preflight "
-        "for it.", best.family, best.present, best.total, ", ".join(best.missing))
-
-
 def resolve_topology(model: ModelSpec, latent_samples, cfg_value: float | None,
                      world: int | None = None, *, latent_downscale: int | None = None,
                      size_tags: tuple = (None, None), keeps_uncond: bool = False,
@@ -233,19 +213,22 @@ def resolve_topology(model: ModelSpec, latent_samples, cfg_value: float | None,
     # unmatched header, not hardware evidence, so single-GPU auto renders get
     # it too. Keyed by path, so each unmatched file gets its own hint.
     if not forced and family == "unknown" and _first_impl_warn(f"unknown-family:{path}"):
-        _warn_nearest_signature(path)
+        warn_nearest_signature(path)
     quant = loaded_quant_kind(quant, model.options.get("weight_dtype", "default"))
 
     # Per-frame spatial megapixels of the grid the workers will sample, at the
     # ratio comfy's latent format declares for this checkpoint (the legacy 8x/RGB
     # guess when comfy names none); latent_scale's one definition, as the sweep's.
     shape = latent_scale.rendered_latent_shape(path, latent_samples, *size_tags)
-    scale = scale_override if scale_override is not None else latent_scale.spatial_downscale_for(
-        path, latent_samples)
+    scale = scale_override
+    if scale is None:
+        scale = latent_scale.spatial_downscale_for(path, latent_samples)
     megapixels = latent_scale.latent_megapixels(shape, scale)
 
-    # fits_resident stays True: auto never selects FSDP (capacity runs use the *+fsdp presets).
-    # The tags and the variant ride only when set, so an untagged call keeps its shape;
+    # fits_resident stays at its True default: auto never selects FSDP. The
+    # driver prices its own host through the loader preflight, and nothing on
+    # it prices a remote worker's pool; capacity runs use the *+fsdp presets.
+    # The tags and the variant ride only when set, so an untagged call keeps its shape.
     # cfg_refused: a cfg row cannot pad this pair here, so the Worker would refuse it there.
     tags: dict[str, Any] = {name: True for name, on in (
         ("keeps_uncond", keeps_uncond), ("pair_differs", pair_differs), ("views", views),

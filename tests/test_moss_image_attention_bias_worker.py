@@ -298,6 +298,8 @@ def test_a_bias_the_predicate_cannot_read_passes_the_scan_as_on_the_driver(harne
     request = _ksampler(positive=[[torch.zeros(1, 3, 8), {"context_attention_bias": unreadable}]])
     harness.run(_worker("uly2"), request)
     _assert_sampled_untouched(harness, request)
+    with pytest.raises(RuntimeError, match="cannot be read"):
+        moss_image_seams.refuse_context_attention_bias(unreadable)
 
 
 @pytest.mark.parametrize("side", ["positive", "negative"])
@@ -312,8 +314,6 @@ def test_a_bias_the_predicate_cannot_read_refuses_every_rank_where_cfg_splits_th
         harness.run(_worker("uly2+cfg2"), request)
     _assert_refusal(caught)
     assert harness.clones == [] and harness.sampled == []
-    with pytest.raises(RuntimeError, match="cannot be read"):
-        moss_image_seams.refuse_context_attention_bias(unreadable)
 
 
 # --- Where the scan runs ---------------------------------------------------------------

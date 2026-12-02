@@ -218,7 +218,11 @@ def refuse_pixel_space_pad_mask(family: str) -> None:
     Stock mask upscaling factorizes the joint [text, image] bias onto a latent
     grid; a pixel-space token layout has none, so the forward dies inside
     einops instead of rendering. Refuse on the Worker, before its first model
-    call, with the remedy; ``auto`` never sends such a pair to a cfg row.
+    call, with the remedy. ``auto`` sends no pair it can read as unequal to a
+    cfg row; a pair it cannot read (more than one entry, a ControlNet, a
+    timestep range or an area) keeps cfg2 on a Radiance file cast to FP8 at
+    load, or an MXFP8 or NVFP4 one, below 1.64 MP, and on any FP8-kind file
+    from 1.2 to 1.64 MP, and meets this refusal where its rows differ.
     """
     raise UnsupportedModelError(refusal(
         RefusalClass.PHYSICS,

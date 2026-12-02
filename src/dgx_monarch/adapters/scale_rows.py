@@ -199,9 +199,8 @@ def spans(path: str, value: torch.Tensor) -> Sequence[torch.Tensor]:
     if name is None:
         return (value,)
     if name == UNLISTED:
-        _refuse(path, "its path is in no row of this family's role table, so whether it "
-                      "reads a sharded stream is unknown; a ComfyUI that renamed or added a "
-                      "module is the likeliest cause")
+        _refuse(path, "this family's role table does not know that path, so whether it "
+                      "reads a sharded stream is unknown")
     found = scope.streams.get(name)
     if found is None:
         _refuse(path, f"no stream named {name!r} in this block loop")

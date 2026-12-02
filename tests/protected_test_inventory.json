@@ -2388,8 +2388,8 @@
       "test_the_driver_and_the_worker_decide_on_one_predicate": "f182fd54f2e8a755"
     },
     "tests/test_moss_image_attention_bias_worker.py": {
-      "test_a_bias_the_predicate_cannot_read_passes_the_scan_as_on_the_driver": "232509543e3f4894",
-      "test_a_bias_the_predicate_cannot_read_refuses_every_rank_where_cfg_splits_the_prompts": "8f5c340ad3532dde",
+      "test_a_bias_the_predicate_cannot_read_passes_the_scan_as_on_the_driver": "9686a6e4ca653f4a",
+      "test_a_bias_the_predicate_cannot_read_refuses_every_rank_where_cfg_splits_the_prompts": "44ff710d7944a316",
       "test_a_sequence_parallel_worker_refuses_a_bias_in_any_prompt_before_sampling": "5ad082d16807c55a",
       "test_a_stock_forward_worker_samples_with_the_bias": "3f005d3ffdcf4915",
       "test_an_all_zero_bias_passes_on_a_sequence_parallel_worker": "5c70d03524a91fed",
@@ -3417,9 +3417,9 @@
       "test_the_worker_sentence_is_byte_for_byte_the_driver_sentence": "11489e0e6dea084b"
     },
     "tests/test_usp_attention_scope.py": {
-      "test_a_foreign_override_refuses_before_the_forward_reads_anything": "255ad7c25b005e10",
-      "test_a_hook_stock_never_runs_is_not_refused": "ff713b76873b3428",
-      "test_an_unmarked_hook_stock_runs_on_local_rows_refuses_first": "4e18507a789eb053",
+      "test_a_foreign_override_refuses_before_the_forward_reads_anything": "2534224c191e649e",
+      "test_a_hook_stock_never_runs_is_not_refused": "12037b06af044c59",
+      "test_an_unmarked_hook_stock_runs_on_local_rows_refuses_first": "f75ee3246f47bb75",
       "test_pixeldits_own_gather_override_carries_the_mark": "5f11d38ee1b2c1ee",
       "test_usp_options_refuses_an_override_it_would_replace_unread": "448805f685383323"
     },
