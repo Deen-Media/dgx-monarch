@@ -16,8 +16,6 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from .. import family_select, latent_scale
-from ..adapters import cfg_cond_padding_for
-from ..adapters.cfg_parallel import pixel_space_pad_refused
 from ..adapters.detect import sniff_checkpoint_for_topology
 from ..adoption_evidence import (
     claim_active_context as _claim_adoption_context,
@@ -46,7 +44,8 @@ from ..transfer_utils import (
     safe_note,
 )
 from . import auto_gate as _auto_gate_impl
-from . import consent_waiver, gate_inconclusive, gate_process_state, render_preflight
+from . import auto_streams, consent_waiver, gate_inconclusive, gate_process_state, render_preflight
+from .called_rows import CALLED_ROWS_METADATA_KEY
 from .gate_identity import model_for_request
 from .gate_identity import quarantine_unproven_paths as _quarantine_unproven_paths
 from .gate_quarantine_scope import (
@@ -159,7 +158,7 @@ def resolve_topology(model: ModelSpec, latent_samples, cfg_value: float | None,
                      world: int | None = None, *, latent_downscale: int | None = None,
                      size_tags: tuple = (None, None), keeps_uncond: bool = False,
                      pair_differs: bool = False, views: bool = False,
-                     sequence_refused: bool = False) -> tuple[Topology, bool, str]:
+                     sequence_refused: bool = False, called: Any = None) -> tuple[Topology, bool, str]:
     """Resolve the mesh's topology preset for this render.
 
     Returns (topology, sage, reason). Explicit presets pass through; "auto"
@@ -170,7 +169,8 @@ def resolve_topology(model: ModelSpec, latent_samples, cfg_value: float | None,
     ``keeps_uncond`` says the sampler keeps the uncond pass at CFG 1.0, so a
     cfg row stays eligible there (topology.sampler_keeps_uncond_at_cfg1),
     ``pair_differs`` that the prompt pair's text rows differ (cfg_pair), and
-    ``views`` that the pair carries UltraTex view inputs (adapters/flux_views).
+    ``views`` that the pair carries UltraTex view inputs (adapters/flux_views),
+    and ``called`` the calls' rows the sampler tagged (nodes/called_rows.py).
     """
     scale_override = (
         None if latent_downscale is None
@@ -229,11 +229,13 @@ def resolve_topology(model: ModelSpec, latent_samples, cfg_value: float | None,
     # driver prices its own host through the loader preflight, and nothing on
     # it prices a remote worker's pool; capacity runs use the *+fsdp presets.
     # The tags and the variant ride only when set, so an untagged call keeps its shape.
-    # cfg_refused: a cfg row cannot pad this pair here, so the Worker would refuse it there.
-    tags: dict[str, Any] = {name: True for name, on in (
+    # cfg_refused, and the rows and heads the four-Spark fold reads, come from auto_streams.
+    streams = auto_streams.call_tags(path, family, shape, world, pair_differs, called)
+    tags: dict[str, Any] = {name: value for name, value in (
         ("keeps_uncond", keeps_uncond), ("pair_differs", pair_differs), ("views", views),
-        ("sequence_refused", sequence_refused), ("cfg_refused", pair_differs and (
-            pixel_space_pad_refused(cfg_cond_padding_for(family), shape)))) if on}
+        ("sequence_refused", sequence_refused), ("cfg_refused", streams.get("cfg_refused")),
+        ("stream_rows", streams.get("stream_rows")),
+        ("header_heads", streams.get("header_heads"))) if value}
     found = file_tags(path, family, quant, pair_differs)
     if variant := found.get("variant"):
         tags["variant"] = variant
@@ -262,7 +264,8 @@ def _resolve_topology_for_latent(
     if latent_size_tags(latent) != (None, None):
         extra["size_tags"] = latent_size_tags(latent)
     extra.update({name: True for key, name in render_preflight.TOPOLOGY_TAGS
-                  if latent.get(key)})  # set by the sampler nodes
+                  if latent.get(key)})  # set by the sampler nodes, with the calls' rows
+    extra.update({"called": latent[CALLED_ROWS_METADATA_KEY]} if CALLED_ROWS_METADATA_KEY in latent else {})
     return resolve_topology(model, latent["samples"], cfg_value, world, **extra)
 
 

@@ -3197,6 +3197,24 @@
       "test_the_second_wall_catches_a_memory_drop_after_the_price": "f811aa2d09d48da1",
       "test_unsupported_slab_dtype_logs_and_falls_back_to_stock": "820791a73fe15c07"
     },
+    "tests/test_stream_rows.py": {
+      "test_anima": "cdc96162c5882f6d",
+      "test_chroma": "cb60b2ed3f6bea56",
+      "test_cogvideo": "c60450c9d4a4c3f4",
+      "test_ernie": "beae95c1d062220f",
+      "test_flux3": "48859392dbdab9d7",
+      "test_kandinsky5": "40b43a246cdaefc5",
+      "test_krea2": "f5b00994e217fd12",
+      "test_lens": "7780f9356c19b716",
+      "test_mage_flow": "01621484f9bf6720",
+      "test_minimax_h3_image": "1fd6ad9b1c36b8b4",
+      "test_moss_image": "af0a02a035481239",
+      "test_qwen_image": "fb5a81d3f6f554f4",
+      "test_qwen_image21_keeps_its_ring_fold": "cdd6bae602aef61d",
+      "test_the_flux_family": "0cce777446b187fb",
+      "test_wan": "11d8696233dab514",
+      "test_wan_image_to_video": "74556c87fda87200"
+    },
     "tests/test_studio_execution_refusal_cap.py": {
       "test_a_class_tag_across_the_head_boundary_stays_whole": "d47d680c9977fec4",
       "test_a_class_tag_past_the_head_is_kept_with_the_text_after_it": "41bc553b39d5ce0a",

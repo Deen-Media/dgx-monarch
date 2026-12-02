@@ -50,6 +50,47 @@ def assert_ulysses_only_padding(ring_world: int, n_pad_rows: int,
         ) + accuracy_waiver.card_tail(RING_PAD_GUARD))
 
 
+def heads_remedy(heads: int, kv_heads: int, degree: int) -> str:
+    """The way out of a padded ring call, by whether the heads split ``degree`` ways.
+
+    Where the query and key-value heads both do, pure Ulysses at the same
+    world leaves the pad rows out exactly (auto at four Sparks takes it where
+    it can count the streams, topology_fold.padded_ulysses_fold). Where they
+    do not, no pure-Ulysses route runs at this world, so the words name the
+    smaller Ulysses degrees both split, one GPU, and the sizes that pad
+    nothing; the class K waiver card follows either way.
+    """
+    import math
+
+    shared = math.gcd(heads, kv_heads)
+    if shared > 0 and degree > 1 and shared % degree == 0:
+        return (f"Use uly{degree}, which leaves the pad rows out exactly at this world, or "
+                "a single topology, or a resolution and prompt lengths whose token counts "
+                f"divide {degree}")
+    count = f"{heads}" if heads == kv_heads else f"{heads} query and {kv_heads} key-value"
+    fewer = [d for d in (2, 4, 8) if d < degree and shared > 0 and shared % d == 0]
+    machines = "".join(f"render on {d} machines with uly{d}, or " for d in fewer)
+    return (f"This model's {count} attention heads do not split {degree} ways, so no "
+            f"pure-Ulysses route runs at this world: {machines}render on one GPU "
+            "(topology 'single'), or pick a resolution and prompt lengths whose token "
+            f"counts divide {degree}")
+
+
+def heads_remedy_here(heads: int, kv_heads: int) -> str | None:
+    """``heads_remedy`` at this process's sequence-parallel world, or None where unread.
+
+    None keeps the refusal's generic remedy: a fabric that answers no
+    sequence-parallel world (a stand-in in a test) still gets the typed refusal.
+    """
+    try:
+        from .base import sp_world
+
+        degree = int(sp_world())
+    except Exception:
+        return None
+    return heads_remedy(heads, kv_heads, degree) if degree > 1 else None
+
+
 @torch.compiler.disable
 def assert_ulysses_only_query_bias(ring_world: int) -> None:
     """Refuse a query-group bias that ring or hybrid attention cannot apply.

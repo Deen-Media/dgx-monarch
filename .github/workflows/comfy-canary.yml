@@ -116,6 +116,8 @@ on:
       - "tests/test_scale_rows_nested_families.py"
       - "tests/test_shard_local_hook_forwards.py"
       - "tests/test_custom_node_comfy_order.py"
+      - "tests/test_stream_rows.py"
+      - "tests/test_uly4_padded_fold.py"
       # No step runs these files, but the files the steps run import them. The
       # pad-exclusion file holds the Ernie, FLUX.3, Hunyuan, Ideogram4, Lens and
       # MOSS-Image two-rank harness. tests/test_canary_path_filter.py checks
@@ -134,6 +136,7 @@ on:
       - "tests/test_detect.py"
       - "tests/test_qwen_image_order.py"
       - "tests/test_sweep_matrix.py"
+      - "tests/test_mage_flow_stock_exact.py"
       # The entrypoint canary checks the web/js assets. The template and video
       # export canaries read the committed workflows, and the template canary
       # imports tools/gen_templates.py.
@@ -776,3 +779,5 @@ jobs:
           tests/test_scale_rows_nested_families.py
           tests/test_shard_local_hook_forwards.py
           tests/test_custom_node_comfy_order.py
+          tests/test_stream_rows.py
+          tests/test_uly4_padded_fold.py

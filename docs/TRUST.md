@@ -848,7 +848,7 @@ copied from historical evidence.
    the automatic path is
    [`auto_gate.py:145-150`](../src/dgx_monarch/nodes/auto_gate.py#L145-L150 "anchor:auto_gate_context"),
    and the node's NOT RUN branch is
-   [`gate_node.py:114-134`](../src/dgx_monarch/nodes/gate_node.py#L114-L134 "anchor:gate"),
+   [`gate_node.py:114-136`](../src/dgx_monarch/nodes/gate_node.py#L114-L136 "anchor:gate"),
    covered by `tests/test_accuracy_waivers.py` and `tests/test_sol_attention.py`.
 
 ## Grant paths
@@ -980,7 +980,7 @@ copied from historical evidence.
   same transaction get no skip
   ([`gate_inconclusive.py:286-286`](../src/dgx_monarch/nodes/gate_inconclusive.py#L286-L286 "anchor:remember_kind")).
   This is enforced at
-  [`common.py:290-368`](../src/dgx_monarch/nodes/common.py#L290-L368 "anchor:run_render"),
+  [`common.py:293-371`](../src/dgx_monarch/nodes/common.py#L293-L371 "anchor:run_render"),
   [`auto_gate.py:210-278`](../src/dgx_monarch/nodes/auto_gate.py#L210-L278 "anchor:auto_gate_required"),
   [`auto_gate.py:281-491`](../src/dgx_monarch/nodes/auto_gate.py#L281-L491 "anchor:maybe_auto_gate"), and
   [`pipeline.py:283-376`](../src/dgx_monarch/nodes/pipeline.py#L283-L376 "anchor:_push_bound"), with

@@ -15,9 +15,12 @@ same waiver for H3, class P for MiniMax-H3-Image. It runs at the first-use
 gate's entry (``auto_gate.maybe_auto_gate``), which every sequential render
 enters, and at a pipelined render's submit (``pipeline.RenderPipeline``).
 
-It only refuses. The auto decision never reads the conditioning, because
+It only refuses. The auto decision reads the conditioning only through the
+tag the sampler nodes write on the latent (nodes/called_rows.py), because
 several sites resolve a render's topology and must agree (nodes/common.py
-``resolve_topology``). Whatever it cannot read goes on to the Worker's guard:
+``resolve_topology``); at four Sparks that tag sends a padded
+MiniMax-H3-Image render to uly4 (topology_fold.padded_ulysses_fold), and this
+check then meets no ring. Whatever it cannot read goes on to the Worker's guard:
 MiniMax H3 Context Windows, whose windows each pack their own length with the
 guides stock crops to them; an unreadable conditioning entry; an entry ComfyUI
 may skip at some steps or call on part of the latent (a step window, a default
@@ -110,7 +113,7 @@ def _uncond_runs(source: Mapping[str, Any], cfg_value: Any, latent: Mapping[str,
         return True
     try:
         return cfg_value is not None and not math.isclose(float(cfg_value), 1.0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
 
 
@@ -147,7 +150,7 @@ def _called_whole(entry: Any) -> bool:
     try:
         starts = [float(extra[key]) for key in _WINDOW_STARTS if key in extra]
         ends = [float(extra[key]) for key in _WINDOW_ENDS if key in extra]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # an int too large for a float too
         return False
     return all(value <= 0.0 for value in starts) and all(value >= 1.0 for value in ends)
 

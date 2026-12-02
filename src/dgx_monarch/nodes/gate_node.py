@@ -136,7 +136,9 @@ class DGXMonarchIdentityGate:
         # later render of the same sampler resolves.
         tagged = sampler_latent(latent_image, sampler_name, text_rows_differ(positive, negative),
                                 conditioning_carries_views(positive, negative),
-                                sequence_split_refused(model, positive, negative))
+                                sequence_split_refused(model, positive, negative),
+                                calls={"positive": positive, "negative": negative},
+                                cfg_value=float(cfg))
         # As before a sampler's gate: a padded MiniMax H3 ring, or a Wan SCAIL
         # ring above two, refuses here on the driver, before any proof render.
         h3_ring_pad.preflight_for_render(model, request, tagged, float(cfg))
