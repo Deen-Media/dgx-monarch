@@ -54,7 +54,7 @@ def test_the_gate_list_command_prints_one_line_per_combination_and_context(tmp_p
     ledger = GateLedger(str(tmp_path))
     ledger.record("k", "a", "c", "PASS", {"model": "m.safetensors"}, json.loads(AUTO))
     ledger.record("k", "a", "c", "INCONCLUSIVE", {"model": "m.safetensors"}, json.loads(ULY2))
-    args = SimpleNamespace(gate_action="list", report_dir=str(tmp_path), timeout=60)
+    args = SimpleNamespace(gate_action="list", report_dir=str(tmp_path), timeout=60, host=None)
     assert cli_main.cmd_gate(args) == 0
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 2
