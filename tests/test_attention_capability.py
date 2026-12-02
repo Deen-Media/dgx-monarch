@@ -271,6 +271,73 @@ def test_ideogram4_declares_the_head_dimension_the_model_file_fixes() -> None:
     assert adapter.attention_head_dim == IDEOGRAM4_HEAD_DIM
 
 
+def _switching_dispatch(monkeypatch, builds):
+    """A real dispatcher whose kernel builds answer from ``builds`` (a name maps to an object or an error)."""
+    from dgx_monarch.actor import attention_dispatch
+
+    def build(kernel, _sync):
+        value = builds[kernel]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    monkeypatch.setattr("dgx_monarch.adapters.make_usp_attention", build)
+    return attention_dispatch._AttentionDispatch()
+
+
+def test_a_warm_switch_that_cannot_build_refuses_and_never_runs_the_old_kernel_under_its_name(monkeypatch):
+    """The render's record names the kernel it asked for: keeping another would mix kernels across ranks."""
+    flash = object()
+    dispatch = _switching_dispatch(
+        monkeypatch, {"TORCH_FLASH": flash, "SAGE_AUTO": RuntimeError("SageAttention build broke")})
+    monkeypatch.setattr(capability, "_sage_importable", lambda: True)
+    topology = {"ulysses": 2, "ring": 1, "cfg": 1, "dp": 1}
+    dispatch.configure("TORCH_FLASH", True, topology=topology, world=2, setup_generation=1)
+    with pytest.raises(UnsupportedModelError) as refused:
+        dispatch.configure("SAGE_AUTO", True, topology=topology, world=2, setup_generation=1)
+    text = str(refused.value)
+    assert parse_refusal_tag(text).refusal_class.value == "P"
+    assert "SAGE_AUTO could not be built on this Worker" in text and "SageAttention build broke" in text
+    assert dispatch._impl is flash and dispatch._kernel == "TORCH_FLASH"
+
+
+@pytest.mark.parametrize("importable", [True, False])
+def test_a_sage_kernel_without_its_package_is_held_until_a_render_would_run_it(monkeypatch, importable):
+    """xFuser builds Sage without its package; yunchang fails at the first call, after the load."""
+    monkeypatch.setattr(capability, "_sage_importable", lambda: importable)
+    built = object()
+    dispatch = _switching_dispatch(monkeypatch, {"SAGE_AUTO": built})
+    dispatch.configure("SAGE_AUTO", True, topology={"ulysses": 2, "ring": 1, "cfg": 1, "dp": 1},
+                       world=2, setup_generation=1)
+    assert dispatch._impl is built  # a cfg or single render never runs it, so setup goes on
+    if importable:
+        capability.raise_if_unbuilt("SAGE_AUTO", None)
+        return
+    with pytest.raises(UnsupportedModelError) as refused:
+        capability.raise_if_unbuilt("SAGE_AUTO", 128)
+    text = str(refused.value)
+    assert parse_refusal_tag(text).refusal_class.value == "P"
+    assert "SAGE_AUTO cannot run the sharded attention on this Worker: it needs SageAttention" in text
+    assert "docs/TROUBLESHOOTING.md #89" in text
+    assert capability.missing_package("TORCH_FLASH") is None  # a kernel with no package to miss
+
+
+def test_the_missing_package_answer_is_this_pythons_not_an_earlier_configures(monkeypatch):
+    """No configure leaves a Sage refusal behind for a later check: the answer is read at the check.
+
+    On a CI runner without the package a test that configured a real Sage kernel left the
+    refusal standing for every later test's stand-in dispatch in the same process.
+    """
+    monkeypatch.setattr(capability, "_sage_importable", lambda: False)
+    dispatch = _switching_dispatch(monkeypatch, {"SAGE_FP8": object()})
+    dispatch.configure("SAGE_FP8", True, topology={"ulysses": 2, "ring": 1, "cfg": 1, "dp": 1},
+                       world=2, setup_generation=1)
+    with pytest.raises(UnsupportedModelError, match="SAGE_FP8 cannot run the sharded attention"):
+        capability.raise_if_unbuilt("SAGE_FP8", None)
+    monkeypatch.setattr(capability, "_sage_importable", lambda: True)  # the package present
+    capability.raise_if_unbuilt("SAGE_FP8", None)
+
+
 def test_the_worker_binds_the_family_then_checks_then_injects() -> None:
     """Order matters: a bound forward is a render that has already started."""
     tree = ast.parse(WORKER.read_text())

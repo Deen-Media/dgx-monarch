@@ -25,7 +25,7 @@ from ..capacity_fit import (
     preflight_wall_measured,
 )
 from ..log import get_logger
-from . import actor_footprint, store_family
+from . import actor_footprint, slab_posture, store_family
 from .rescue_offer import CAST_SLAB_REFUSAL, COLD_MEMO_CLAUSE, build_descriptor, rescue_blocker
 
 log = get_logger(__name__)
@@ -265,7 +265,7 @@ def _holds_this_checkpoint(entry: Any, request_key: str) -> bool:
     return bool(request_key) and isinstance(key, str) and key == request_key and not entry.get("files_moved")
 
 
-def _slot_context(snapshot: dict, slot: str, request_key: str) -> dict[str, Any]:
+def _slot_context(snapshot: dict, slot: str, request_key: str, reload: bool = False) -> dict[str, Any]:
     """The half of a row that describes the box rather than the price."""
     holds = {name: _resident_word(snapshot.get(name)) for name in SLOTS}
     entry = snapshot.get(slot)
@@ -278,7 +278,7 @@ def _slot_context(snapshot: dict, slot: str, request_key: str) -> dict[str, Any]
     elif entry is None:
         would = WOULD_LOAD_FRESH
     elif _holds_this_checkpoint(entry, request_key):
-        would = WOULD_LOAD_REUSE
+        would = WOULD_LOAD_SWAP if reload else WOULD_LOAD_REUSE  # a reload drops this copy first
     else:
         would = WOULD_LOAD_SWAP
     meminfo = capacity_memory.read_meminfo()
@@ -424,10 +424,10 @@ def price(
     snapshot = store_snapshot if isinstance(store_snapshot, dict) else {}
     charged = max(int(budget_bytes_already_charged or 0), 0)
     size = os.path.getsize(path) if os.path.exists(path) else 0
-    context = _slot_context(snapshot, slot, request_key)
-    if context["would_load"] == WOULD_LOAD_REUSE and not authoritative_slab_retry:
+    context = _slot_context(snapshot, slot, request_key, reload=authoritative_slab_retry)
+    if context["would_load"] == WOULD_LOAD_REUSE:
         # ``ensure`` reuses this exact key above the ladder, so no load runs.
-        # A pending slab retry instead reloads the file and is not a reuse.
+        # A pending slab retry instead reloads the file and reads as a swap.
         held = snapshot[slot]           # a reuse verdict proves it is a mapping
         rung = held.get("residency_rung")
         slab = held.get("residency") == residency_mode.MODE_SLAB
@@ -507,7 +507,7 @@ def price(
         fsdp_launch=fsdp_launch, compile_dit=compile_blocks_slab,
         explicit_stock=explicit_stock,
         blocked_reason=blocked_reason or (compile_block_reason if compile_blocks_slab else ""),
-        slab_fit=slab_fit,
+        slab_fit=slab_fit, discrete=slab_posture.gpu_is_discrete(),
     )
     both = {"measured": fit.measured(), "checkpoint_bytes": size, "priced": True,
             "slab_measured": slab_fit.measured() if slab_fit.applies else None}

@@ -11,6 +11,7 @@ from __future__ import annotations
 import functools
 import gc
 
+from ..error_utils import is_device_memory_shortage
 from ..log import get_logger
 from ..refusal import mark_rank as _marked
 from ..refusal import read_rank
@@ -46,7 +47,10 @@ def _cuda_context_dead() -> bool:
     """Probe whether this process's CUDA context still accepts work.
 
     Sticky faults poison the context permanently; benign failures (typed
-    refusals, OOM) leave it serviceable, so the probe stays False for them.
+    refusals, OOM) leave it serviceable, so the probe stays False for them. The
+    probe allocates right after a failure, when the box may still be short of
+    memory, so a shortage met by the probe itself, whether the allocator or CUDA
+    reports it, is not a sticky fault either.
     """
     try:
         import torch
@@ -56,8 +60,8 @@ def _cuda_context_dead() -> bool:
         torch.empty(1, device="cuda")
         torch.cuda.synchronize()
         return False
-    except Exception:
-        return True
+    except Exception as exc:
+        return not is_device_memory_shortage(exc)
 
 
 def _note_poison_if_context_dead(worker) -> None:
@@ -119,6 +123,11 @@ def cleanup_on_failure(func):
         try:
             return func(self, *args, **kwargs)
         except BaseException as primary:
+            if getattr(self, "_setup_key", ()) is None:
+                # Not set up: nothing is loaded to clean up, and any CUDA touch here
+                # would bind the default device before setup applies CUDA_VISIBLE_DEVICES.
+                mark_rank(self, primary)
+                raise
             failure: BaseException = primary
             failure_cause: BaseException | None = None
             try:

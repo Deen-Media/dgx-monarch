@@ -18,12 +18,13 @@ moves still map. A name is never trusted on its own: the caller still checks
 the file tensor's dtype, shape and bytes against the live parameter
 (``actor/fsdp_lora.capture_record``).
 
-Standard library only, and no ComfyUI import: the function arrives on the
-loaded model's own config.
+Standard library only at import: the rename function arrives on the loaded
+model's own config, and the namespace ComfyUI's load reads comes from its own
+prefix detection, imported where the lookup runs (``detected_namespace``).
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 # The namespaces a diffusion model's tensors sit under in a checkpoint file,
@@ -86,7 +87,34 @@ def _own_copy(config: Any) -> Any:
         return config
 
 
-def load_time_renames(model: Any, header: Iterable[str]) -> dict[str, str]:
+def detected_namespace(names: list[str], detect: Callable[[dict], str] | None = None) -> str | None:
+    """The one namespace ComfyUI's diffusion model load reads from these names, or None.
+
+    ``comfy.sd.load_diffusion_model`` strips the prefix
+    ``comfy.model_detection.unet_prefix_from_state_dict`` picks and keeps only
+    the names under it; where no name carries it, it loads every name as it
+    is. ``detect`` is that function (ComfyUI's own unless given), run on the
+    names alone. None where it cannot be asked: then every namespace is read,
+    as before, and the caller's byte check is the only binding.
+    """
+    ask = detect
+    if ask is None:
+        try:
+            from comfy.model_detection import unet_prefix_from_state_dict
+        except Exception:
+            return None
+        ask = unet_prefix_from_state_dict
+    try:
+        prefix = ask(dict.fromkeys(names))
+    except Exception:
+        return None
+    if not isinstance(prefix, str):
+        return None
+    return prefix if prefix and any(name.startswith(prefix) for name in names) else ""
+
+
+def load_time_renames(model: Any, header: Iterable[str],
+                      detect: Callable[[dict], str] | None = None) -> dict[str, str]:
     """Model key to file key, for each tensor ComfyUI renames as it loads this file.
 
     Keys are the model's names without the patcher's ``diffusion_model.``
@@ -94,7 +122,9 @@ def load_time_renames(model: Any, header: Iterable[str]) -> dict[str, str]:
     moves whole under another name appear: a weight it builds from part of a
     tensor has no file key. A model with no config, a config with no such
     function, or one whose function fails on the stand-ins, yields ``{}``: the
-    caller then finds no tensor and refuses.
+    caller then finds no tensor and refuses. Only the namespace ComfyUI's load
+    reads is searched (``detected_namespace``): a file that holds a tensor under
+    two prefixes binds the one the model was loaded from.
     """
     process = getattr(_own_copy(getattr(model, "model_config", None)), "process_unet_state_dict", None)
     if not callable(process):
@@ -104,7 +134,8 @@ def load_time_renames(model: Any, header: Iterable[str]) -> dict[str, str]:
     ordered = [name for name in header if isinstance(name, str)]
     present = set(ordered)
     renames: dict[str, str] = {}
-    for namespace in FILE_NAMESPACES:
+    read_namespace = detected_namespace(ordered, detect)
+    for namespace in (FILE_NAMESPACES if read_namespace is None else (read_namespace,)):
         names = {name[len(namespace):]: _Named(name, entries.get(name))
                  for name in ordered if name.startswith(namespace)}
         if not names:

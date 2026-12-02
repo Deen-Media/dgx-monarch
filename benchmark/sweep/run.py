@@ -13,20 +13,30 @@ import ctypes
 import hashlib
 import http.client
 import json
+import os
 import shlex
 import subprocess
 import threading
 import time
 import urllib.error
 import uuid
+from collections.abc import Mapping
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import NamedTuple
 
-from .compare import audio_compare_available, audio_line, compare_outputs, frames_for
+from .compare import (
+    audio_compare_available,
+    audio_for,
+    audio_line,
+    compare_outputs,
+    frames_for,
+)
 from .convert import set_probe_steps
 from .driver import (
+    OTHER_WORK,
     GraphRejected,
+    OtherClientWork,
     SessionWedged,
     cached_nodes,
     classify_history,
@@ -50,6 +60,7 @@ from .matrix import (
     known_wrong_kernel,
     load_config,
 )
+from .records import read_record, write_json
 
 SEED_KEYS, SAVE_CLASSES = ("seed", "noise_seed"), ("SaveImage", "SaveAudioAdvanced")
 # mesh_safety.py raises the activation wall (docs/TROUBLESHOOTING.md #47)
@@ -242,14 +253,20 @@ class Sampler(threading.Thread):
             self.error = f"{type(exc).__name__}: {exc}"
 
     def close(self) -> None:
-        """Stop and join past the sibling ssh bound, and say so if it hangs."""
+        """Stop and join past the sibling ssh bound, and say so if it hangs.
+
+        A thread that outlived the join may still file a read error, so its
+        errors are read only once it has stopped; while it runs, the summary
+        is the hang itself.
+        """
         self.stop.set()
         self.join(timeout=20)
-        for name, failure in self.read_errors.items():
-            self.summary.setdefault(name, {})["read_error"] = failure
         if self.is_alive():
             self.summary = {"memory_error": "the sampler thread did not stop"}
-        elif self.error:
+            return
+        for name, failure in self.read_errors.items():
+            self.summary.setdefault(name, {})["read_error"] = failure
+        if self.error:
             self.summary = {"memory_error": self.error}
 
 
@@ -292,8 +309,9 @@ def wait_for_memory(hosts: list[str], floor_gib: float, bounded_s: float) -> dic
     recorded and the wait returns at once: read as zero, it would hold every
     cell to the deadline and report the floor unmet. A floor that has not moved
     for FLOOR_STALL_POLLS polls returns early, marked stalled, so the caller
-    can replace the fleet rather than wait out the window."""
-    deadline = time.time() + bounded_s
+    can replace the fleet rather than wait out the window. The window runs on
+    the monotonic clock, which a wall clock stepped mid-wait does not move."""
+    deadline = time.monotonic() + bounded_s
     lows: list[float] = []
     while True:
         readings, errors = {}, {}
@@ -304,7 +322,7 @@ def wait_for_memory(hosts: list[str], floor_gib: float, bounded_s: float) -> dic
             else:
                 readings[host or "head"] = values.get("MemAvailable", 0.0)
         low = min(readings.values(), default=0.0)
-        if errors or low >= floor_gib or time.time() > deadline:
+        if errors or low >= floor_gib or time.monotonic() > deadline:
             return {"readings": readings, "errors": errors, "floor_gib": floor_gib,
                     "cleared": bool(readings) and not errors and low >= floor_gib}
         lows.append(round(low, 1))
@@ -313,7 +331,7 @@ def wait_for_memory(hosts: list[str], floor_gib: float, bounded_s: float) -> dic
                     "cleared": False, "stalled": len(lows)}
         print(f"memory floor: {low:.1f} GiB available < {floor_gib:.0f} floor "
               f"({', '.join(f'{k} {v:.1f}' for k, v in readings.items())}); "
-              f"{int(deadline - time.time())} s left", flush=True)
+              f"{int(deadline - time.monotonic())} s left", flush=True)
         time.sleep(15)
 
 
@@ -405,12 +423,16 @@ def leg_plan(cell: dict) -> list[tuple[str, str, str, int, int | None]]:
     return plan
 
 
+def capacity_answer(observed: str, message: str = "") -> bool:
+    """Whether a leg's answer is a capacity wall: class C, or a wall's own text."""
+    return observed == "refuse:C" or any(wall in message for wall in CAPACITY_WALLS)
+
+
 def verdict_for(cell: dict, observed: str, message: str = "") -> tuple[str, str]:
     if cell["label"] == observed:
         return "PASS", ""
     detail = f"expected {cell['label']}, got {observed}"
-    if cell.get("capacity_risk") and (observed == "refuse:C"
-                                      or any(wall in message for wall in CAPACITY_WALLS)):
+    if cell.get("capacity_risk") and capacity_answer(observed, message):
         # Every wall prices bytes against free memory, which the matrix cannot
         # know: activations for a ref-pose family, the driver host's own stack
         # beside the weights, the whole checkpoint for a 60 GiB-class file.
@@ -433,6 +455,30 @@ def seeded_nodes(graph: dict) -> list[str]:
     """The nodes whose seed the warm leg shifts: the ones the cache must not serve."""
     return sorted(node_id for node_id, node in graph.items()
                   if any(isinstance((node.get("inputs") or {}).get(key), int) for key in SEED_KEYS))
+
+
+def frame_digests(output_dir: Path, prefix: str) -> list[dict]:
+    """Name, size and SHA-256 of every file a compare reads under ``prefix``.
+
+    ComfyUI's output folder is shared by every wave, and a cell id is the same
+    in every out directory, so the record keeps what its leg saved: a later
+    compare against this leg then reads only these files.
+    """
+    found: list[dict] = []
+    for path in [*frames_for(output_dir, prefix), *audio_for(output_dir, prefix)]:
+        digest = hashlib.sha256()
+        try:
+            with open(path, "rb") as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+                size = os.fstat(handle.fileno()).st_size
+        except OSError as exc:
+            # A file that left between the listing and the read vouches for
+            # nothing: no later read of that name can match this entry.
+            found.append({"file": path.name, "error": type(exc).__name__})
+            continue
+        found.append({"file": path.name, "bytes": size, "sha256": digest.hexdigest()})
+    return found
 
 
 def run_leg(cell: dict, config: dict, client_id: str, leg: str, patched: dict,
@@ -468,6 +514,9 @@ def run_leg(cell: dict, config: dict, client_id: str, leg: str, patched: dict,
     record.update({"wall_s": round(wall, 1), "outcome": outcome,
                    "message": message[-MESSAGE_KEEP:],
                    "memory": sampler.summary, "frames": len(frames_for(output_dir, prefix))})
+    if outcome == "render":
+        # What a later compare against this leg may read (reference_files_moved).
+        record["frame_digests"] = frame_digests(output_dir, prefix)
     print(f"[{cell['id']}] {leg}: {outcome} in {wall:.1f} s", flush=True)
     return record
 
@@ -483,6 +532,16 @@ def queue_wedge(cell: dict, leg: str, leg_record: dict) -> str:
     if drained == "drained":
         return ""
     return f"{cell['id']} {leg}: the queue would not clear ({drained})"
+
+
+def session_end(reason: str) -> SessionWedged:
+    """The error a queue that would not settle ends the session with.
+
+    Work the sweep did not queue is OtherClientWork, which main keeps apart
+    from a wedge (its own summary key and exit code), since the remedy is to
+    let that work finish, not to restart the driver.
+    """
+    return OtherClientWork(reason) if OTHER_WORK in reason else SessionWedged(reason)
 
 
 def cache_wedge(cell: dict, leg: str, busted: str) -> str:
@@ -576,7 +635,10 @@ def stale_reference(record: dict, reference: dict, out: Path | None) -> str:
     if not path.is_file():
         return (f"reference cell {reference['cell']} has no record in this session or "
                 "the other; run it in its own session before this cell")
-    done = json.loads(path.read_text())
+    done = read_record(path)
+    if done is None:
+        return (f"reference cell {reference['cell']}'s record cannot be read; name it to "
+                "re-render before this cell")
     old = done.get("pin") or {}
     mine = record.get("pin") or {}
     moved = [key for key in RESUME_KEYS if old.get(key) != mine.get(key)]
@@ -592,6 +654,72 @@ def stale_reference(record: dict, reference: dict, out: Path | None) -> str:
             "name it to re-render before this cell")
 
 
+def reference_files_moved(reference: dict, leg: str, output_dir: Path, out: Path | None) -> str:
+    """Why the reference leg's files on disk are not the ones its record names, or "".
+
+    ComfyUI's output folder is shared by every wave and a cell id is the same
+    in every out directory, so another wave, or a later run of the reference
+    cell, replaces the files this wave's reference record describes; the pin
+    and graph checks in stale_reference cannot see that. A record whose leg
+    did not render, or that predates the digests, vouches for no file, so it
+    is not read as verified either.
+    """
+    if reference.get("kind") == "resident-leg" or out is None:
+        return ""  # this cell's own leg, saved in this run
+    name = reference["cell"]
+    done = read_record(out / "cells" / f"{name}.json") or {}
+    leg_record = (done.get("legs") or {}).get(leg) or {}
+    if leg_record.get("outcome") != "render":
+        return (f"reference cell {name}'s {leg} leg did not render in its record "
+                f"({leg_record.get('outcome') or 'not run'}); name it to re-render before "
+                "this cell")
+    return _files_unvouched(name, leg, leg_record, output_dir)
+
+
+def _files_unvouched(name: str, leg: str, leg_record: dict, output_dir: Path) -> str:
+    """Why a rendered leg's record does not vouch for the files on disk, or ""."""
+    recorded = leg_record.get("frame_digests")
+    if not isinstance(recorded, list):
+        return (f"reference cell {name}'s record names no files for its {leg} leg (it was "
+                "written before records kept them); name it to re-render before this cell")
+    if frame_digests(output_dir, f"sweep_{name}_{leg}") != recorded:
+        return (f"the files of reference cell {name}'s {leg} leg on disk are not the ones its "
+                "record names: another wave or a later run replaced them; name it to "
+                "re-render before this cell")
+    return ""
+
+
+def references_to_rerender(runnable: list[dict], cells: list[dict], out: Path,
+                           output_dir: Path) -> dict[str, str]:
+    """Reference cells a selected dependent reads whose records cannot vouch for their files.
+
+    A reference that rendered, but whose record predates the digests or whose
+    files on disk another wave or a later run replaced, would leave each
+    dependent at CHECK and a resume would never fix it, since the reference's
+    own record still settles. The runner renders such a reference again,
+    ahead of its dependents (``with_stale_references``), so they score in the
+    same session. A reference in the other session cannot run here; the
+    dependent's CHECK line names it.
+    """
+    by_id = {cell["id"]: cell for cell in cells}
+    needed: dict[str, str] = {}
+    for cell in runnable:
+        reference = cell.get("reference") or {}
+        if reference.get("kind") != "cell" or not compares_against_reference(cell):
+            continue
+        target = by_id.get(reference.get("cell", ""))
+        if (target is None or target["session"] != cell["session"]
+                or target["sampled_out"] or target["label"].startswith("skip:")):
+            continue
+        leg = "probe" if reference.get("probe_steps") and cell.get("probe") else "warm"
+        done = read_record(out / "cells" / f"{target['id']}.json") or {}
+        leg_record = (done.get("legs") or {}).get(leg) or {}
+        if leg_record.get("outcome") == "render" and (
+                why := _files_unvouched(target["id"], leg, leg_record, output_dir)):
+            needed.setdefault(target["id"], why)
+    return needed
+
+
 def _fidelity(record: dict, cell: dict, output_dir: Path, floor: float,
               out: Path | None = None) -> None:
     reference = cell["reference"]
@@ -601,7 +729,8 @@ def _fidelity(record: dict, cell: dict, output_dir: Path, floor: float,
     else:
         leg = "probe" if reference.get("probe_steps") and cell["probe"] else "warm"
         against = f"sweep_{reference['cell']}_{leg}"
-    if stale := stale_reference(record, reference, out):
+    if stale := (stale_reference(record, reference, out)
+                 or reference_files_moved(reference, leg, output_dir, out)):
         fidelity: dict = {"error": stale}
     else:
         fidelity = compare_outputs(output_dir, f"sweep_{cell['id']}_{leg}", against, cell["audio"])
@@ -724,9 +853,9 @@ def cfg_split_note(record: dict, cell: dict, out: Path) -> str:
         return ""
     path = out / "cells" / f"{cell['reference']['cell']}.json"
     if not path.is_file() or stale_reference(record, cell["reference"], out):
-        return ""  # a wall from another build prices nothing here
-    against = json.loads(path.read_text())
-    if int(against["cell"].get("resolved_cfg") or 1) != 1:
+        return ""  # a wall from another build, or no readable record, prices nothing here
+    against = read_record(path) or {}
+    if int((against.get("cell") or {}).get("resolved_cfg") or 1) != 1:
         return ""  # a lever cell scores against the auto row, which may be cfg too
     single = ((against.get("legs") or {}).get("warm") or {})
     if single.get("outcome") != "render" or not single.get("wall_s"):
@@ -903,12 +1032,13 @@ class SessionWatch:
     def __init__(self, driver: str, pace_s: float) -> None:
         self.driver, self.pace_s = driver, float(pace_s)
         self.refused_recycles = 0
-        self.replaced_at = 0.0
+        # When the last replacement was, on the monotonic clock; None owes no pace.
+        self.replaced_at: float | None = None
         self.dirty_block: dict = {}
 
     def recycled(self, answer: str) -> None:
         """Record one recycle answer and start the pace the next attach owes."""
-        self.replaced_at = time.time()
+        self.replaced_at = time.monotonic()
         self.refused_recycles = self.refused_recycles + 1 if answer == RECYCLE_BUSY else 0
         if self.refused_recycles >= WEDGE_RECYCLE_RUN:
             raise self._wedged(
@@ -944,10 +1074,10 @@ class SessionWatch:
         attach raise a WEDGE_TEXTS message. The wedge is the text match and the
         503 run; a dirty read rides in their reason.
         """
-        if not self.replaced_at:
+        if self.replaced_at is None:
             return
-        left = self.pace_s - (time.time() - self.replaced_at)
-        self.replaced_at = 0.0
+        left = self.pace_s - (time.monotonic() - self.replaced_at)
+        self.replaced_at = None
         if left > 0:
             print(f"attach pace: waiting {left:.0f} s after the fleet replacement", flush=True)
             time.sleep(left)
@@ -1002,7 +1132,7 @@ def reset_fleet(config: dict, client_id: str, managed: str, mode: str,
     if state:
         reset["drain"] = drain(driver, prompt_id)
         if reset["drain"] != "drained":
-            raise SessionWedged(f"the clear graph did not leave the queue ({reset['drain']})")
+            raise session_end(f"the clear graph did not leave the queue ({reset['drain']})")
     reset["recycle"] = recycle(driver)
     if watch is not None:
         watch.recycled(reset["recycle"])
@@ -1030,7 +1160,11 @@ def probe_transport(config: dict, session: str, client_id: str,
                             f"{type(exc).__name__}: {exc}") from exc
     outcome, message = classify_history(entry, state == "timeout")
     if state:
-        drain(driver, prompt_id)
+        drained = drain(driver, prompt_id)
+        if OTHER_WORK in drained:
+            # The probe waited behind work the sweep did not queue: the rig may
+            # be sound, and a restart would kill that work.
+            raise OtherClientWork(f"the transport probe did not leave the queue ({drained})")
         outcome = state if state != "timeout" else outcome
     if watch is not None:
         watch.message(message)
@@ -1056,7 +1190,7 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
     stale = [path for path in output_dir.glob(f"sweep_{cell['id']}_*") if path.is_file()]
     for path in stale:
         path.unlink()
-    began, bound = time.time(), 600.0
+    began, bound = time.monotonic(), 600.0
     floor = wait_for_memory(hosts, config["mem_floor_gib"], bound)
     floor_reset: dict = {}
     if floor.get("stalled"):
@@ -1069,7 +1203,7 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
         floor_reset["reason"] = f"the floor stopped moving within {floor['stalled']} polls"
         print(f"[{cell['id']}] floor reset: recycle {floor_reset['recycle']}", flush=True)
         floor = wait_for_memory(hosts, config["mem_floor_gib"],
-                                max(60.0, bound - (time.time() - began)))
+                                max(60.0, bound - (time.monotonic() - began)))
     record: dict = {"cell": cell, "pin": pin, "started": started, "legs": {},
                     "graph_digest": graph_digest(out, cell["template"]),
                     "reset": reset or {}, "floor_reset": floor_reset,
@@ -1113,7 +1247,7 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
                     # A class K refusal raises a card this cell will not grant.
                     # Left pending, it makes the next grant of its kind
                     # ambiguous (dismiss_pending_consent says why).
-                    record["consent_dismissed"] = dismiss_pending_consent(driver)
+                    record["consent_dismissed"] = dismiss_pending_consent(driver, cell)
                 break
             record["consent"] = grant_pending_consent(driver, cell)
             record.setdefault("cache_bust", {})["waived"] = busted = free_cache(driver)
@@ -1129,7 +1263,7 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
             rendered = waived["outcome"] == "render"
             if not rendered:
                 if waived["outcome"] == "refuse:K":
-                    record["consent_dismissed"] = dismiss_pending_consent(driver)
+                    record["consent_dismissed"] = dismiss_pending_consent(driver, cell)
                 granted = record["consent"].get("granted")
                 record["findings"].append(
                     f"waiver {'granted' if granted else 'not granted'}, "
@@ -1171,9 +1305,19 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
         if name == "resident" and leg_record["outcome"] != "render":
             # The resident leg is this cell's reference, not a leg under test,
             # and the capacity wall it hits is the reason the FSDP row exists.
+            # Any other answer of the twin, a crash or a timeout among them,
+            # is a finding below, never a note on a PASS.
             reference_refused = leg_record["outcome"]
-            record["notes"].append(f"resident reference {reference_refused}")
-            continue
+            if capacity_answer(reference_refused, leg_record.get("message", "")):
+                record["notes"].append(f"resident reference {reference_refused}")
+                continue
+            if reference_refused == "refuse:K" and (record.get("consent") or {}).get("granted"):
+                # The cell's grant does not carry to the twin's preset, so its
+                # bar compared nothing: an unproven measurement, not a fault.
+                record["findings"].append(
+                    "reference compare: the resident twin refused class K again after the "
+                    "cell's waiver, so nothing was compared")
+                continue
         if leg_record["outcome"] == "refuse:K" and (record.get("consent") or {}).get("granted"):
             # Whether one grant carries to a later leg is the driver's
             # question, not the matrix's, so it rides as a note.
@@ -1192,6 +1336,7 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
     elif rendered and cell["reference"]["kind"] != "none":
         _fidelity(record, cell, output_dir,
                   float(config["reference"].get("nrms_floor", NRMS_FLOOR)), out)
+    note_unanswered(record, cell, latest_attempt(out, cell["id"]))
     settle_verdict(record)
     write_record(out, cell["id"], record)
     if watch is not None:
@@ -1201,7 +1346,7 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
             watch.message(f"{leg_record.get('message', '')}\n"
                           f"{leg_record.get('exception_type', '')}")
     if wedged:
-        raise SessionWedged(wedged)
+        raise session_end(wedged)
     return record
 
 
@@ -1275,9 +1420,26 @@ def settle_verdict(record: dict) -> str:
     return record["verdict"]
 
 
+def current_record(out: Path, cell_id: str) -> dict:
+    """This cell's record, or {} when there is none to resume past.
+
+    An unreadable one is kept as evidence under ``<id>.json.unreadable<N>``, a
+    name neither the record glob nor the attempt glob reads, so the cell runs
+    again and the report stops listing it.
+    """
+    path = out / "cells" / f"{cell_id}.json"
+    done = read_record(path)
+    if done is None:
+        count = len(list(path.parent.glob(f"{path.name}.unreadable*")))
+        kept = path.with_name(f"{path.name}.unreadable{count + 1}")
+        path.rename(kept)
+        print(f"[{cell_id}] its record could not be read; kept as {kept.name}", flush=True)
+        return {}
+    return done
+
+
 def write_record(out: Path, cell_id: str, record: dict) -> None:
-    (out / "cells").mkdir(parents=True, exist_ok=True)
-    (out / "cells" / f"{cell_id}.json").write_text(json.dumps(record, indent=2, default=str))
+    write_json(out / "cells" / f"{cell_id}.json", record)
 
 
 def write_summary(out: Path, session: str, summary: dict) -> Path:
@@ -1287,7 +1449,7 @@ def write_summary(out: Path, session: str, summary: dict) -> Path:
     reason names what a driver and worker-loop restart has to clear.
     """
     path = out / f"run_summary_{session}.json"
-    path.write_text(json.dumps(summary, indent=2, default=str))
+    write_json(path, summary)
     return path
 
 
@@ -1332,6 +1494,11 @@ def recoverable_crash(record: dict) -> bool:
 
 REJECT_WINDOW_S = 60.0
 REJECT_RUN = 3
+# The runner's exit code when the session ended on another client's work and
+# on nothing a restart has to clear: 1 asks for a driver restart, this does not.
+OTHER_WORK_EXIT = 3
+# The summary's close_recycle when that session left the fleet to the other work.
+CLOSE_LEFT_TO_OTHER_WORK = "skipped: another client's work holds the driver"
 
 
 def rejection_scope(message: str) -> str:
@@ -1413,12 +1580,15 @@ def compares_against_reference(cell: dict) -> bool:
 
 def with_stale_references(runnable: list[dict], cells: list[dict], out: Path,
                           pin: dict, *, skip_crashed: bool = False,
+                          rerender: Mapping[str, str] | None = None,
                           ) -> tuple[list[dict], list[str], dict[str, str]]:
     """Order stale references before dependents and report blocked cells.
 
     Pull each non-resumable reference once, before its first dependent. A selected
-    runnable reference is treated as fresh unless its own chain is blocked. Walk
-    chains to their roots so shared references have one consistent outcome.
+    runnable reference is treated as fresh unless its own chain is blocked, and
+    runs before its first dependent too, wherever the selection lists it: a
+    dependent that ran first would read the reference's old record and files.
+    Walk chains to their roots so shared references have one consistent outcome.
 
     With ``skip_crashed``, retain deterministic crashes for the same pin instead of
     rerunning them in each dependent's session. Block only dependents that can
@@ -1430,7 +1600,7 @@ def with_stale_references(runnable: list[dict], cells: list[dict], out: Path,
     """
     by_id = {cell["id"]: cell for cell in cells}
     runnable_ids = {cell["id"] for cell in runnable}
-    queued: set[str] = set()
+    placed: set[str] = set()
     ordered: list[dict] = []
     pulled: list[str] = []
     blocked: dict[str, str] = {}
@@ -1454,10 +1624,13 @@ def with_stale_references(runnable: list[dict], cells: list[dict], out: Path,
             return None
         if target["id"] not in runnable_ids:
             digest = graph_digest(out, target["template"])
-            path = out / "cells" / f"{target['id']}.json"
-            done = json.loads(path.read_text()) if path.is_file() else {}
+            # An unreadable record answers nothing, so the reference is pulled in.
+            done = read_record(out / "cells" / f"{target['id']}.json") or {}
+            # A settled reference resumes, unless its record cannot vouch for
+            # the files its dependent would read (references_to_rerender).
             if resumable(done, pin, digest, target["label"], target["reference"],
-                         target.get("capacity_risk_basis")):
+                         target.get("capacity_risk_basis"), skip_crashed=skip_crashed) \
+                    and target["id"] not in (rerender or {}):
                 return None
             if skip_crashed and crashed_on_pin(done, pin, digest, target["label"],
                                                target["reference"],
@@ -1473,14 +1646,16 @@ def with_stale_references(runnable: list[dict], cells: list[dict], out: Path,
             blocked[cell_id] = blocker
             memo[cell_id] = blocker
             return blocker
-        if target["id"] not in runnable_ids and target["id"] not in queued:
-            queued.add(target["id"])
+        if target["id"] not in placed:
+            placed.add(target["id"])
             ordered.append(target)
-            pulled.append(target["id"])
+            if target["id"] not in runnable_ids:
+                pulled.append(target["id"])
         return None
 
     for cell in runnable:
-        if blocker_for(cell) is None:
+        if cell["id"] not in placed and blocker_for(cell) is None:
+            placed.add(cell["id"])
             ordered.append(cell)
     return ordered, pulled, blocked
 
@@ -1512,13 +1687,92 @@ def wedged_answer(done: dict) -> str:
     return ""
 
 
-def settled(done: dict) -> bool:
+def answered(outcome: str) -> bool:
+    """A render or a refusal: an answer, where anything else says the rig was unavailable."""
+    return outcome == "render" or outcome.startswith("refuse:")
+
+
+# The legs after the cold one whose missing answer leaves a record unsettled:
+# the resident twin the bar reads, the warm render, the one-step probe and the
+# retry under a granted waiver.
+COUNTED_LEGS = ("resident", "warm", "probe", "waived")
+# How many attempts in a row may end with a counted leg unanswered before the
+# record settles as a finding rather than run again on every resume.
+ATTEMPTS_TO_SETTLE = 2
+
+
+def unanswered_legs(record: dict) -> dict[str, str]:
+    """Each counted leg that crashed, timed out or lost its poll, with its outcome."""
+    legs = record.get("legs") or {}
+    return {name: str(legs[name].get("outcome", "")) for name in COUNTED_LEGS
+            if isinstance(legs.get(name), dict)
+            and not answered(str(legs[name].get("outcome", "")))}
+
+
+def latest_attempt(out: Path, cell_id: str) -> dict:
+    """The newest attempt the runner kept for this cell, or {}."""
+    kept = []
+    for path in (out / "cells").glob(f"{cell_id}.attempt*.json"):
+        number = path.name[len(f"{cell_id}.attempt"):-len(".json")]
+        if number.isdigit():
+            kept.append((int(number), path))
+    return (read_record(max(kept)[1]) or {}) if kept else {}
+
+
+def note_unanswered(record: dict, cell: dict, previous: dict) -> None:
+    """Count the attempts in a row on which some counted leg gave no answer.
+
+    A crash, a timeout or a lost poll of the twin, the warm, probe or waived
+    leg says the rig did not answer, so the record stays unsettled and a
+    resume runs the cell again. ``previous`` is the attempt kept before this
+    one: when it asked the same question (``record_current_for``) and a
+    counted leg failed there too, whichever leg it was, the count goes on. At
+    ATTEMPTS_TO_SETTLE the record settles as a finding that names this
+    attempt's legs and the count, so a cell whose legs take turns failing is
+    not run for ever either.
+    """
+    legs = unanswered_legs(record)
+    if not legs:
+        return
+    same = bool(previous) and bool(unanswered_legs(previous)) and record_current_for(
+        previous, record.get("pin") or {}, str(record.get("graph_digest", "")),
+        cell["label"], cell["reference"], cell.get("capacity_risk_basis"))
+    # A kept attempt from before the count was written counts as the first.
+    attempts = (int((previous.get("unanswered") or {}).get("attempts") or 1) + 1) if same else 1
+    record["unanswered"] = {"legs": legs, "attempts": attempts}
+    if attempts >= ATTEMPTS_TO_SETTLE:
+        named = ", ".join(f"{name} leg {outcome}" for name, outcome in legs.items())
+        record["findings"].append(
+            f"{named}: a leg gave no answer on {attempts} attempts in a row; settled as a "
+            "finding, so a resume does not run it again")
+
+
+def twin_crashed(done: dict) -> bool:
+    """A resident twin that crashed in a way a fresh fleet has not answered before."""
+    twin = (done.get("legs") or {}).get("resident") or {}
+    if twin.get("outcome") != "crash":
+        return False
+    return not any(line.strip().endswith(RECOVERABLE_CRASHES)
+                   for line in str(twin.get("exception_type", "")).splitlines())
+
+
+def settled(done: dict, skip_crashed: bool = False) -> bool:
     """A record worth resuming past: a render or a refusal no wedged driver
     wrote. A timeout or a transport error says the rig was unavailable, not
-    that the cell answered, and a crash is not settled either."""
-    observed = str(done.get("observed", ""))
-    if not (observed == "render" or observed.startswith("refuse:")):
+    that the cell answered, and a crash is not settled either. A counted leg
+    (the resident twin the bar reads, the warm, probe or waived leg) that
+    ended any of those ways leaves the record unsettled too, until the record
+    has ended so on ATTEMPTS_TO_SETTLE attempts in a row (``note_unanswered``).
+    With ``skip_crashed`` a twin's deterministic crash stands, as a
+    reference's does (``--skip-crashed-references``), when it is the only
+    unanswered leg. A record a wedged driver wrote is never settled."""
+    if not answered(str(done.get("observed", ""))):
         return False
+    if legs := unanswered_legs(done):
+        repeated = int((done.get("unanswered") or {}).get("attempts") or 0) >= ATTEMPTS_TO_SETTLE
+        standing = skip_crashed and set(legs) == {"resident"} and twin_crashed(done)
+        if not (repeated or standing):
+            return False
     return not wedged_answer(done)
 
 
@@ -1560,11 +1814,11 @@ def record_current_for(done: dict, pin: dict, digest: str, label: str, reference
 
 
 def resumable(done: dict, pin: dict, digest: str, label: str, reference: dict,
-              capacity_risk_basis: str | None = None) -> bool:
+              capacity_risk_basis: str | None = None, skip_crashed: bool = False) -> bool:
     """Whether a written record still answers for this session: it describes
     this exact question (``record_current_for``) and it settled."""
     return record_current_for(done, pin, digest, label, reference,
-                              capacity_risk_basis) and settled(done)
+                              capacity_risk_basis) and settled(done, skip_crashed)
 
 
 def crashed_on_pin(done: dict, pin: dict, digest: str, label: str, reference: dict,
@@ -1612,10 +1866,11 @@ def block_crashed_dependents(out: Path, cells: list[dict], pin: dict,
     for cell_id, crashed_id in blocked.items():
         cell = by_id[cell_id]
         digest = graph_digest(out, cell["template"])
-        path = out / "cells" / f"{cell_id}.json"
-        done = json.loads(path.read_text()) if path.is_file() else {}
+        done = current_record(out, cell_id)
+        # Only --skip-crashed-references blocks a dependent, so its own twin's
+        # deterministic crash stands here as well.
         if resumable(done, pin, digest, cell["label"], cell["reference"],
-                     cell.get("capacity_risk_basis")):
+                     cell.get("capacity_risk_basis"), skip_crashed=True):
             print(f"[{cell_id}] resume: already {done['verdict']}", flush=True)
             continue
         if done:
@@ -1673,16 +1928,17 @@ def main(argv: list[str] | None = None) -> int:
     cells = [json.loads(line) for line in (out / "cells.jsonl").read_text().splitlines() if line]
     runnable, pruned = select(cells, args)
     pin, client_id = session_pin(config), str(uuid.uuid4())
+    rerender = references_to_rerender(runnable, cells, out, config["comfy_dir"] / "output")
     runnable, pruned["references_pulled"], blocked = with_stale_references(
-        runnable, cells, out, pin, skip_crashed=args.skip_crashed_references)
+        runnable, cells, out, pin, skip_crashed=args.skip_crashed_references, rerender=rerender)
     if blocked:
         pruned["blocked_on_crashed_reference"] = block_crashed_dependents(out, cells, pin, blocked)
-    (out / f"run_pruned_{args.session}.json").write_text(json.dumps(pruned, indent=2))
+    write_json(out / f"run_pruned_{args.session}.json", pruned)
     cooldown = config["cooldown_s"] if args.cooldown_s is None else args.cooldown_s
     watch = SessionWatch(config["driver"], config["attach_pace_s"])
     summary: dict = {"session": args.session, "pin": pin, "runnable": len(runnable),
                      "ran": 0, "wedged": "", "rejected_templates": [],
-                     "open_recycle": "", "close_recycle": "",
+                     "open_recycle": "", "close_recycle": "", "other_work": "",
                      "blocked": len(pruned.get("blocked_on_crashed_reference") or [])}
     print(f"{len(runnable)} runnable cells in the {args.session} session; pin {pin}")
     if any(cell.get("audio") for cell in runnable) and not audio_compare_available():
@@ -1690,6 +1946,18 @@ def main(argv: list[str] | None = None) -> int:
               "that reaches a reference compare scores CHECK at best; install the dev extra first", flush=True)
     print("pruned: " + ", ".join(f"{len(ids)} {reason}" for reason, ids in pruned.items())
           + f"; names in {out / f'run_pruned_{args.session}.json'}")
+    # A conversion removes the graph of a template that failed or left its
+    # folder, while cells.jsonl still names its cells until the matrix is
+    # derived again. Stop before the fleet is touched, rather than meet the
+    # missing file mid-session.
+    if missing := sorted({cell["template"] for cell in runnable
+                          if not (out / "graphs" / f"{cell['template']}.json").is_file()}):
+        summary["missing_graphs"] = missing
+        print(f"no converted graph for {', '.join(missing)}; convert the templates and "
+              "derive the matrix again (python -m benchmark.sweep.matrix --config <cfg> "
+              f"--convert) before running; summary in {write_summary(out, args.session, summary)}",
+              flush=True)
+        return 1
     # An earlier session may have left the fleet latched on a comfy_managed
     # value, and that latch outlives every graph.
     if runnable:
@@ -1702,6 +1970,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"session open recycle: {answer}", flush=True)
             print("transport probe: "
                   f"{probe_transport(config, args.session, client_id, watch)}", flush=True)
+        except OtherClientWork as exc:
+            print(f"OtherClientWork: {exc}", flush=True)
+            summary["other_work"] = str(exc)
+            print(f"another client's work; summary in "
+                  f"{write_summary(out, args.session, summary)}")
+            return OTHER_WORK_EXIT
         except SessionWedged as exc:
             print(f"SessionWedged: {exc}", flush=True)
             summary["wedged"] = str(exc)
@@ -1716,13 +1990,23 @@ def main(argv: list[str] | None = None) -> int:
             rejected[cell["template"]].append(cell["id"])
             print(f"[{cell['id']}] skipped: {cell['template']} was rejected", flush=True)
             continue
-        existing = out / "cells" / f"{cell['id']}.json"
-        done = json.loads(existing.read_text()) if existing.exists() else {}
+        done = current_record(out, cell["id"])
         digest = graph_digest(out, cell["template"])
+        reads = (cell["reference"] or {}).get("cell") \
+            if (cell["reference"] or {}).get("kind") == "cell" else None
         if resumable(done, pin, digest, cell["label"], cell["reference"],
-                     cell.get("capacity_risk_basis")):
-            print(f"[{cell['id']}] resume: already {done['verdict']}", flush=True)
-            continue
+                     cell.get("capacity_risk_basis"),
+                     skip_crashed=args.skip_crashed_references):
+            if cell["id"] in rerender:
+                print(f"[{cell['id']}] rendering again for its dependents: "
+                      f"{rerender[cell['id']]}", flush=True)
+            elif reads in rerender:
+                # Its reference renders again this session, so its compare does too.
+                print(f"[{cell['id']}] running again: its reference {reads} renders again",
+                      flush=True)
+            else:
+                print(f"[{cell['id']}] resume: already {done['verdict']}", flush=True)
+                continue
         if done:
             # Keep the unsettled attempt: an infra failure is evidence too.
             if why := wedged_answer(done):
@@ -1770,6 +2054,11 @@ def main(argv: list[str] | None = None) -> int:
                           f"{kept.name}", flush=True)
                     record = run_cell(cell, config, pin, client_id, args, retry, watch)
                     print(f"[{cell['id']}] retry -> {record['verdict']}", flush=True)
+        except OtherClientWork as exc:
+            # Not a wedge: the rig is sound and a restart would kill that work.
+            print(f"[{cell['id']}] {type(exc).__name__}: {exc}", flush=True)
+            summary["other_work"] = f"[{cell['id']}] {exc}"
+            break
         except SessionWedged as exc:
             print(f"[{cell['id']}] {type(exc).__name__}: {exc}", flush=True)
             summary["wedged"] = f"[{cell['id']}] {exc}"
@@ -1779,7 +2068,7 @@ def main(argv: list[str] | None = None) -> int:
         if record["observed"] == "graph-rejected":
             rejected.setdefault(cell["template"], [])
             scope = rejection_scope(record.get("rejection", ""))
-            now = time.time()
+            now = time.monotonic()
             unscoped = [seen for seen in unscoped if now - seen <= REJECT_WINDOW_S]
             if scope != "template":
                 unscoped.append(now)
@@ -1796,19 +2085,33 @@ def main(argv: list[str] | None = None) -> int:
         time.sleep(cooldown)
     # Release the mesh before the operator stops the driver: a driver killed
     # with a live mesh strands its actors and the next session's first render
-    # spins in a collective until the stall guard evicts it.
-    if runnable:
+    # spins in a collective until the stall guard evicts it. Not under another
+    # client's work: its running render holds the lease (the driver refuses
+    # with a 409), its queued work would lose the fleet, and the driver is not
+    # to be stopped until that work ends.
+    if runnable and summary["other_work"]:
+        summary["close_recycle"] = CLOSE_LEFT_TO_OTHER_WORK
+        print(f"session close recycle: {CLOSE_LEFT_TO_OTHER_WORK}", flush=True)
+    elif runnable:
         summary["close_recycle"] = close_recycle(config["driver"])
         print(f"session close recycle: {summary['close_recycle']}", flush=True)
     if rejected:
         path = out / f"run_rejected_{args.session}.json"
-        path.write_text(json.dumps(rejected, indent=2))
+        write_json(path, rejected)
         print(f"{len(rejected)} template(s) rejected, "
               f"{sum(len(ids) for ids in rejected.values())} cells skipped; names in {path}")
     summary["rejected_templates"] = sorted(rejected)
     print(f"session summary in {write_summary(out, args.session, summary)}")
+    # Another client's work outranks every other ending: exit 1 asks the shell
+    # to restart the driver, which would kill the work the session spared. The
+    # rejected templates stay in the summary either way. A session ends on
+    # other work or on a wedge, never both.
+    if summary["other_work"]:
+        return OTHER_WORK_EXIT
     closed = summary["close_recycle"] in ("", "ok")
-    return 1 if (summary["wedged"] or rejected or not closed) else 0
+    if summary["wedged"] or rejected or not closed:
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

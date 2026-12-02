@@ -16,6 +16,7 @@ The guard refuses rather than silently changing the requested residency.
 from __future__ import annotations
 
 import json
+import threading
 from itertools import accumulate
 from typing import Any
 
@@ -87,13 +88,45 @@ def _distributed_world() -> int:
         return 1
 
 
-def _all_ranks_full(local_full: bool) -> bool:
-    """MIN-reduce one flag over the default group; True only if every rank is full.
+# Whether this rank has made any exchange in the render in hand: render lifetime, per thread
+# (``begin_render`` resets it; ``sample_fleet.run_sample_in_fleet`` reads it before an FSDP vote).
+_EXCHANGED = threading.local()
 
-    One element, on the group's own device, over the group every rank already
-    belongs to. Never a sub-group (sp, cfg, dp): a dp rank that computes a
-    divergent slice still corrupts the concatenated batch, so the agreement has
-    to span the whole world.
+
+def begin_render() -> None:
+    """Forget the exchanges of the last render on this thread."""
+    _EXCHANGED.done = False
+
+
+def exchanged() -> bool:
+    """Whether this rank has entered an exchange of the render in hand."""
+    return bool(getattr(_EXCHANGED, "done", False))
+
+
+# A rank whose ComfyUI sampling preparation raised votes this, under "partial" (0) and "whole" (1),
+# so the MIN carries it to every rank and each healthy one refuses instead of waiting (``vote_prepare_failed``).
+PREPARE_FAILED = -1
+# A rank cancelled before sampling votes this, under every other value, so a cancel wins the MIN and
+# every peer stops with ``RenderCancelledError``, never a refusal (``cancel_agreement.cross_cancel``).
+CANCELLED = -2
+
+
+def raise_cancelled() -> None:
+    """Stop this rank as its peer did: the cancel the driver sent every rank."""
+    from .sampling import RenderCancelledError
+
+    raise RenderCancelledError("distributed render cancelled by the ComfyUI driver (a peer rank saw it first)")
+
+
+def _all_ranks_full(local_full: bool) -> int:
+    """MIN-reduce one flag over the default group; every rank gets the fleet's verdict.
+
+    1 where every rank is full, 0 where one is partial, ``PREPARE_FAILED``
+    where one failed its preparation (``vote_prepare_failed``). One element, on
+    the group's own device, over the group every rank already belongs to.
+    Never a sub-group (sp, cfg, dp): a dp rank that computes a divergent slice
+    still corrupts the concatenated batch, so the agreement has to span the
+    whole world.
     """
     import torch
     import torch.distributed as dist
@@ -105,8 +138,9 @@ def _all_ranks_full(local_full: bool) -> bool:
     except Exception:
         device = "cpu"
     flag = torch.tensor([1 if local_full else 0], dtype=torch.int32, device=device)
+    _EXCHANGED.done = True
     dist.all_reduce(flag, op=dist.ReduceOp.MIN)
-    return bool(int(flag.item()))
+    return int(flag.item())
 
 
 def _all_ranks_min(values: list[int]) -> list[int]:
@@ -127,6 +161,7 @@ def _all_ranks_min(values: list[int]) -> list[int]:
     except Exception:
         device = "cpu"
     sent = torch.tensor([int(value) for value in values], dtype=torch.int32, device=device)
+    _EXCHANGED.done = True
     dist.all_reduce(sent, op=dist.ReduceOp.MIN)
     return [int(value) for value in sent.tolist()]
 
@@ -177,6 +212,7 @@ def _all_ranks_texts(text: str) -> list[str]:
     if data:
         sent[:len(data)] = torch.tensor(data, dtype=torch.uint8, device=device)
     got = [torch.zeros_like(sent) for _ in range(int(dist.get_world_size()))]
+    _EXCHANGED.done = True
     dist.all_gather(got, sent)
     return [bytes(item.tolist()).rstrip(b"\0").decode("utf-8", "ignore") for item in got]
 
@@ -191,7 +227,10 @@ def all_ranks_true(local_flag: bool) -> bool:
     """
     if _distributed_world() <= 1:
         return local_flag
-    return _all_ranks_full(local_flag)
+    verdict = _all_ranks_full(local_flag)
+    if verdict == CANCELLED:
+        raise_cancelled()
+    return verdict == 1
 
 
 def all_ranks_min(values: list[int]) -> list[int]:
@@ -241,31 +280,101 @@ def check(model: Any, additional: tuple = (), agree: tuple[tuple, tuple[Any, Any
     # this line tells a render that passed from a guard that never ran.
     log.info("partial-load guard: local full_load=%s world=%d", local_full, world)
     if agree is None:
-        if _all_ranks_full(local_full):
+        verdict = _all_ranks_full(local_full)
+        if verdict == 1:
             return
     else:
         from . import backup_agreement
 
         mine = backup_agreement.vote(agree[0], agree[1], _rank())
         answer = _all_ranks_min([1 if local_full else 0, *mine.elements])
-        if answer[0] == 1:
+        verdict = answer[0]
+        if verdict == 1:
             backup_agreement.settle(mine, answer[1:], _all_ranks_min, _all_ranks_texts)
             return
+    if verdict == PREPARE_FAILED:
+        raise_peer_failed()
+    if verdict == CANCELLED:
+        raise_cancelled()
     raise PartialLoadDivergenceError(refusal(
         RefusalClass.CAPACITY, REFUSAL_TEXT, guard=GUARD, waivable=False,
         troubleshooting=TROUBLESHOOTING,
     ))
 
 
+# What a healthy rank says when a peer's preparation failed: its own load and the fleet's agreement
+# were good, and the failing box's journal names the cause (``vote_prepare_failed``).
+PEER_PREPARE_TEXT = (
+    "a peer rank failed before sampling, while it loaded the model or while ComfyUI prepared it, "
+    "so nothing was sampled and no rank went on. That box's worker journal names the cause and its "
+    "own error. Fix the cause on that box and queue again, or run the same graph on a single box "
+    "instead."
+)
+
+
+def raise_peer_failed() -> None:
+    """Refuse on a healthy rank whose exchange carried a peer's ``PREPARE_FAILED`` vote."""
+    from .rank_readiness import PeerLoadFailureError
+
+    raise PeerLoadFailureError(refusal(RefusalClass.PHYSICS, PEER_PREPARE_TEXT))
+
+
+def all_ranks_verdict(local_flag: bool) -> int:
+    """``all_ranks_true``'s exchange, with the fleet's raw verdict: 1, 0 or ``PREPARE_FAILED``.
+
+    For an agreement a failed rank's vote can meet before the guard's own (the
+    compile agreement under FSDP): it reads the vote as the peer's failure.
+    """
+    if _distributed_world() <= 1:
+        return 1 if local_flag else 0
+    return _all_ranks_full(local_flag)
+
+
+def vote_prepare_failed(agreeing: bool) -> None:
+    """Cross this rank's failed preparation, in the count its peers send; never raises.
+
+    A rank whose ``prepare_sampling`` raised never reaches ``check``, and a
+    healthy peer would wait in the exchange until supervision or the stall
+    budget ended the render. This rank votes ``PREPARE_FAILED`` in the shape
+    the peers send, fixed by the call's arguments alone (``agreeing``: the
+    backup agreement rides the exchange), so each peer refuses at once. The
+    caller re-raises its own error, which names the cause in this box's journal.
+    """
+    if _distributed_world() <= 1:
+        return
+    log.warning("partial-load guard: ComfyUI's sampling preparation failed on this rank; crossing "
+                "a failed vote so every peer refuses rather than waits")
+    try:
+        if agreeing:
+            from . import backup_agreement
+
+            _all_ranks_min([PREPARE_FAILED, *backup_agreement.Vote(rank=_rank()).elements])
+        else:
+            _all_ranks_min([PREPARE_FAILED])
+    except Exception as exc:
+        log.warning("partial-load guard: the failed vote was not crossed (%r); a peer may wait on "
+                    "the group timeout", exc)
+
+
 def make_prepare_sampling_guard(whole_model: bool = False):
     """Build the ``PREPARE_SAMPLING`` wrapper that runs the check after the load.
 
     ``whole_model`` (every rank holds the whole checkpoint: not FSDP) adds the
-    pair's backup agreement to the same exchange.
+    pair's backup agreement to the same exchange. Whether it rides is read
+    from the call's arguments before the preparation runs, so a rank whose
+    preparation raises still votes in the shape its peers send.
     """
 
     def wrapper(executor, *args, **kwargs):
-        result = executor(*args, **kwargs)
+        agreeing = whole_model and all(value is not None for value in (
+            args[0] if args else kwargs.get("model"),
+            args[1] if len(args) > 1 else kwargs.get("noise_shape"),
+            args[2] if len(args) > 2 else kwargs.get("conds")))
+        try:
+            result = executor(*args, **kwargs)
+        except Exception:
+            vote_prepare_failed(agreeing)
+            raise
         model = result[0] if isinstance(result, tuple) and result else None
         if model is None and args:
             model = getattr(args[0], "model", None)

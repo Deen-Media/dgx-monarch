@@ -212,7 +212,13 @@ def test_run_case_records_a_waiver_stamped_render_and_its_latent(monkeypatch, sa
     assert torch.equal(row["latent"], _RENDERED)
     assert row["latent_sha256"] == run_matrix._latent_sha256(_RENDERED)
     assert row["waiver_runs"] == ["run-a", "run-b"]
-    assert set(row) == _ROW_FIELDS | {"waiver_runs"}
+    assert set(row) == _ROW_FIELDS | {"waiver_runs"} | _route_fields(sampling_path)
+
+
+def _route_fields(sampling_path: str) -> set[str]:
+    # The case sets cfg, scheduler and negative, which the flux2 route does not
+    # read; the row names them beside its settings.
+    return {"settings_not_applied"} if sampling_path == "flux2" else set()
 
 
 @pytest.mark.parametrize("sampling_path", ("ksampler", "flux2"))
@@ -221,4 +227,4 @@ def test_run_case_keeps_the_plain_tuple_row_unchanged(monkeypatch, sampling_path
     assert row["status"] == "ok"
     assert torch.equal(row["latent"], _RENDERED)
     assert row["latent_sha256"] == run_matrix._latent_sha256(_RENDERED)
-    assert set(row) == _ROW_FIELDS
+    assert set(row) == _ROW_FIELDS | _route_fields(sampling_path)

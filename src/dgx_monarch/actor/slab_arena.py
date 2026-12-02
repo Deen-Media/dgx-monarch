@@ -203,7 +203,8 @@ class _Arena:
             # memfd_create returns but before STORE_ATTR, retain this prepublished
             # intent and poison the process; the kernel owns the unknown FD until
             # recycle, and cleanup must never guess or retry its number.
-            self.fd = os.memfd_create(name, 0)
+            # Close-on-exec: a child this process starts (nvidia-smi, a compile) never inherits the arena.
+            self.fd = os.memfd_create(name, os.MFD_CLOEXEC)
             os.ftruncate(self.fd, capacity)
             self.mm = mmap.mmap(self.fd, capacity, mmap.MAP_SHARED)
             if self.mm is None:  # defensive for alternate mmap implementations

@@ -238,6 +238,48 @@ def test_the_dry_leg_writes_both_tables_and_says_they_are_synthetic(tmp_path):
     assert '"amplification"' in rows.read_text(encoding="utf-8")
 
 
+class _Tapped(torch.nn.Linear):
+    """A Linear that reads as a shard-dependent layout and counts its host copies."""
+
+    copies = 0
+
+    def __init__(self, layout: str) -> None:
+        super().__init__(4, 4)
+        self.layout_type = layout
+
+
+class _CountedInput(torch.Tensor):
+    """An input whose move to the host is counted, the copy the limit must save."""
+
+    @classmethod
+    def __torch_function__(cls, func, types, args=(), kwargs=None):
+        if func is torch.Tensor.to:
+            _Tapped.copies += 1
+        return super().__torch_function__(func, types, args, kwargs or {})
+
+
+def _tapped_model() -> torch.nn.Module:
+    return torch.nn.Sequential(_Tapped("Shard"), _Tapped("Other"), _Tapped("Shard"),
+                               _Tapped("Shard"))
+
+
+@pytest.mark.parametrize("limit, kept", [(1, ["0"]), (2, ["0", "2"]), (0, ["0", "2", "3"])])
+def test_the_tap_copies_only_the_layers_the_limit_keeps(limit, kept):
+    model = _tapped_model()
+    _Tapped.copies = 0
+    taps, handles = probe.tap_layer_inputs(model, frozenset({"Shard"}), limit)
+    try:
+        model(torch.zeros(2, 4).as_subclass(_CountedInput))
+        model(torch.zeros(2, 4).as_subclass(_CountedInput))  # a second step adds nothing
+    finally:
+        for handle in handles:
+            handle.remove()
+    assert list(taps) == kept
+    assert _Tapped.copies == len(kept)
+    assert all(tensor.dtype == torch.float32 and tensor.device.type == "cpu"
+               for tensor in taps.values())
+
+
 def test_the_probe_refuses_both_modes_and_neither(capsys):
     assert probe.main([]) == 2
     assert probe.main(["--dry-run", "--unet", "x.safetensors"]) == 2

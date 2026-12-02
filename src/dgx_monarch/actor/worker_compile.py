@@ -76,7 +76,9 @@ def maybe_compile_dit(diffusion_model) -> None:
 
     # This guard covers wrapping only. block.compile() is lazy: dynamo traces
     # each block on its first forward, inside the render, where a trace failure
-    # raises instead of falling back to eager.
+    # raises instead of falling back to eager. A wrap that fails part-way undoes
+    # every wrap this call made, so the model runs wholly eager, never mixed.
+    done: list = getattr(diffusion_model, _DONE_ATTR, None) or []
     try:
         compiled = 0
         for block in blocks:
@@ -84,19 +86,86 @@ def maybe_compile_dit(diffusion_model) -> None:
             if mlp is not None and all(
                 hasattr(mlp, attribute) for attribute in ("gate", "up", "down")
             ):
+                done.append((mlp, "forward", vars(mlp).get("forward", _ABSENT)))
                 mlp.forward = types.MethodType(_swiglu_out_of_place, mlp)
             if getattr(block, "_compiled_call_impl", None) is not None:
                 continue
+            done.append((block, "_compiled_call_impl", None))
             block.compile(mode="max-autotune-no-cudagraphs", dynamic=False)
             compiled += 1
+        _remember(diffusion_model, _DONE_ATTR, done)
         if compiled:
             log.info(
                 "DiT: %d blocks compiled (max-autotune-no-cudagraphs)",
                 compiled,
             )
     except Exception as exc:
+        _undo(done)
+        _remember(diffusion_model, _DONE_ATTR, [])
+        _remember(diffusion_model, _FAILED_ATTR, True)
         safe_call(
             log.warning,
-            "DiT block compile skipped (%s); running eager",
+            "DiT block compile failed (%s); every block of this model runs eager on this rank",
             failure_summary(exc),
         )
+
+
+_DONE_ATTR = "_dgxm_compile_done"      # what this compiler changed on the model, to undo it
+_FAILED_ATTR = "_dgxm_compile_failed"  # a wrap failed on this rank: the model runs eager
+_ABSENT = object()
+
+
+def _remember(diffusion_model, attr: str, value) -> None:
+    try:
+        setattr(diffusion_model, attr, value)
+    except Exception:
+        pass
+
+
+def _undo(done: list) -> None:
+    """Put back every attribute ``maybe_compile_dit`` set, newest first."""
+    for owner, attr, prior in reversed(done):
+        try:
+            if prior is _ABSENT:
+                vars(owner).pop(attr, None)
+            else:
+                setattr(owner, attr, prior)
+        except Exception:
+            pass
+    done.clear()
+
+
+def compile_failed(diffusion_model) -> bool:
+    """Whether a block wrap failed on this rank, leaving this model eager."""
+    return bool(getattr(diffusion_model, _FAILED_ATTR, False))
+
+
+def agree_on_compile(patcher, uncond_patcher, world: int | None) -> None:
+    """Make every rank run the models eager when any rank could not compile them.
+
+    A wrap can fail on one rank alone, and two ranks that run one model
+    compiled and eager compute the same render on two different paths. With
+    ``compile_dit`` on (the driver sends every rank the same setting) and more
+    than one rank, each rank crosses whether its compile held, after its load
+    and before the sampler's first collective; where one did not, every rank
+    unwraps its models and says why. Off the lever or on one rank it crosses nothing.
+    """
+    if os.environ.get("DGXM_COMPILE_DIT") != "1" or not world or int(world) < 2:
+        return
+    from . import partial_load_guard
+
+    models = [getattr(getattr(p, "model", None), "diffusion_model", None) for p in (patcher, uncond_patcher)]
+    models = [model for model in models if model is not None]
+    held = not any(compile_failed(model) for model in models)
+    verdict = partial_load_guard.all_ranks_verdict(held)
+    if verdict == partial_load_guard.PREPARE_FAILED:
+        partial_load_guard.raise_peer_failed()  # under FSDP a peer that failed its load votes here first
+    if verdict == partial_load_guard.CANCELLED:
+        partial_load_guard.raise_cancelled()  # and one cancelled before sampling
+    if verdict == 1 or not held:
+        return
+    for model in models:
+        _undo(getattr(model, _DONE_ATTR, None) or [])
+        _remember(model, _FAILED_ATTR, True)
+    safe_call(log.warning, "DiT compile: a peer rank could not compile its DiT blocks, so this rank "
+              "runs every block eager too; the ranks must run one path (that rank's journal names the cause)")

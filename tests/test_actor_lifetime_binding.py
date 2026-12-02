@@ -671,9 +671,9 @@ def test_renew_client_lease_is_a_plain_lock_free_endpoint(monkeypatch):
     from dgx_monarch.actor.worker import GPUWorker
 
     prop = GPUWorker.renew_client_lease
-    # Plain @endpoint, like status(): @concurrent_endpoint rewrites the method
-    # to an explicit response port and a different property type.
-    assert type(prop) is type(GPUWorker.status)
+    # Plain @endpoint, like cancel_sample(): @concurrent_endpoint rewrites the
+    # method to an explicit response port and a different property type.
+    assert type(prop) is type(GPUWorker.cancel_sample)
     assert getattr(prop, "_explicit_response_port", False) is False
     body = getattr(prop._method, "__wrapped__", prop._method)
     assert inspect.iscoroutinefunction(body)

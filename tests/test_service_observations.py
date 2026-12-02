@@ -162,6 +162,15 @@ def test_actor_errors_and_malformed_cleanup_remain_unknown():
     assert verdict(good, [{"rank": 0, "world": 1, "setup_cleanup_failed": False}]) == "ready"
 
 
+def test_a_worker_mid_setup_reads_unknown_never_ready():
+    """Status now answers during a setup; the Worker in hand is neither ready nor blocked."""
+    good = fresh([{"ordinal": 0, "healthy": True}])
+    mid = {"rank": 0, "world": 1, "setup_cleanup_failed": False, "setup_in_progress": True}
+    assert verdict(good, [mid]) == "unknown"
+    assert verdict(good, [{**mid, "setup_in_progress": False}]) == "ready"
+    assert verdict(good, [{**mid, "setup_cleanup_failed": True, "setup_in_progress": False}]) == "blocked"
+
+
 def test_stuck_probe_becomes_unavailable_without_spawning_replacement(monkeypatch):
     monkeypatch.setattr(module, "current_config", lambda: (config(), (1,)))
     started, release = threading.Event(), threading.Event()

@@ -44,6 +44,37 @@ def test_a_renamed_tensor_maps_back_to_its_file_key(namespace):
     assert renamed_file_key(renames, "diffusion_model.double_blocks.0.img_attn.qkv.weight") is None
 
 
+def _comfy_like_prefix(state_dict):
+    """comfy.model_detection.unet_prefix_from_state_dict's rule for these names."""
+    counts = {c: sum(k.startswith(c) for k in state_dict) for c in ("model.diffusion_model.", "model.model.", "net.")}
+    top = max(counts, key=counts.get)
+    return top if counts[top] > 5 else "model."
+
+
+def test_a_tensor_held_under_two_prefixes_binds_the_one_comfys_load_read():
+    """ComfyUI loads one namespace; a decoy under another must never be the bound file tensor."""
+    bare = {f"blocks.{i}.weight": object() for i in range(6)}
+    decoy = {"diffusion_model.blocks.0.q_norm.scale": object()}
+    header = {**decoy, "blocks.0.q_norm.scale": object(), **bare}
+    renames = load_time_renames(_model(), header, detect=_comfy_like_prefix)
+    # No name starts with "model.", so ComfyUI loads every name as it is: the bare scale is the tensor.
+    assert renamed_file_key(renames, "diffusion_model.blocks.0.q_norm.weight") == "blocks.0.q_norm.scale"
+    prefixed = {f"model.diffusion_model.{k}": v for k, v in header.items()}
+    renames = load_time_renames(_model(), {**prefixed, "blocks.0.q_norm.scale": object()}, detect=_comfy_like_prefix)
+    assert renamed_file_key(renames, "diffusion_model.blocks.0.q_norm.weight") == (
+        "model.diffusion_model.blocks.0.q_norm.scale")
+
+
+def test_a_detection_that_cannot_answer_reads_every_namespace_as_before():
+    header = {"diffusion_model.a_norm.scale": object()}
+
+    def broken(_names):
+        raise KeyError("no")
+
+    renames = load_time_renames(_model(), header, detect=broken)
+    assert renamed_file_key(renames, "diffusion_model.a_norm.weight") == "diffusion_model.a_norm.scale"
+
+
 def test_no_config_no_function_or_a_function_that_reads_tensors_yields_nothing():
     header = {"a_norm.scale": object()}
     assert load_time_renames(SimpleNamespace(), header) == {}
@@ -150,6 +181,20 @@ def test_comfyuis_flux_configs_map_a_norm_weight_to_its_scale(supported_models):
         assert renamed_file_key(
             renames, "diffusion_model.single_blocks.8.norm.key_norm.weight") == "single_blocks.8.norm.key_norm.scale"
         assert renamed_file_key(renames, "diffusion_model.double_blocks.0.img_attn.qkv.weight") is None
+
+
+def test_comfyuis_own_prefix_detection_picks_the_tensor_its_load_reads(supported_models):
+    """Through ComfyUI's unet_prefix_from_state_dict: a decoy under another prefix is never bound."""
+    from comfy.model_detection import unet_prefix_from_state_dict
+
+    model = SimpleNamespace(model_config=_config(supported_models.Flux))
+    plain = {f"double_blocks.{i}.img_attn.qkv.weight": object() for i in range(6)}
+    header = {"diffusion_model.double_blocks.0.img_attn.norm.query_norm.scale": object(),
+              "double_blocks.0.img_attn.norm.query_norm.scale": object(), **plain}
+    assert unet_prefix_from_state_dict(dict.fromkeys(header)) == "model."  # and no name has it
+    renames = load_time_renames(model, header)
+    assert renamed_file_key(renames, "diffusion_model.double_blocks.0.img_attn.norm.query_norm.weight") == (
+        "double_blocks.0.img_attn.norm.query_norm.scale")
 
 
 def test_comfyuis_pixeldit_config_maps_moved_keys_and_leaves_split_ones_out(supported_models):

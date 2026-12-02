@@ -207,6 +207,18 @@ def test_explicit_stock_never_offers_even_with_a_consent_present():
     assert consent_descriptor.parse(message) is None
 
 
+def test_explicit_stock_on_a_discrete_gpu_names_no_setting_that_would_turn_slab_on(monkeypatch):
+    """The unified-memory posture keeps slab off on a discrete GPU whatever slab_weights says."""
+    from dgx_monarch.actor import rescue_offer, slab_posture
+
+    monkeypatch.setattr(slab_posture, "gpu_is_discrete", lambda: True)
+    with pytest.raises(mesh_safety.StockLoadCapacityError) as raised:
+        _resolve(slab_weights=False, fit_probe=lambda _path, _options: DOES_NOT_FIT)
+    message = str(raised.value)
+    assert rescue_offer.DISCRETE_WHY in message
+    assert "slab_weights=on" not in message and "clear the quarantine" not in message
+
+
 def test_explicit_stock_names_the_reason_an_upstream_gate_carried_forward():
     with pytest.raises(mesh_safety.StockLoadCapacityError,
                        match="the identity ceremony quarantined slab_weights"):
@@ -438,6 +450,15 @@ def rig(monkeypatch, tmp_path):
     store.lora_low_rss = True
     store.slab_weights = "auto"
     return store, calls
+
+
+def test_a_fresh_load_records_what_its_copy_holds_for_the_swap_credit(rig):
+    """The capacity quote credits a drop with the figure its load recorded, never the file now at its name."""
+    import os
+
+    store, calls = rig
+    store.ensure("m.safetensors", None, STACK, rescue_consent={"id": "abc", "source": "panel"})
+    assert store.current.resident_bytes == os.path.getsize(calls.path) > 0
 
 
 def test_consent_bypasses_the_first_load_stock_consequence(rig):

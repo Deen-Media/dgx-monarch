@@ -77,6 +77,7 @@ from typing import Any
 from .. import mesh_safety, residency_mode
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
+from .cgroup_room import cgroup_headroom as cgroup_headroom  # room_reading caps the host's by it
 
 log = get_logger(__name__)
 
@@ -194,6 +195,15 @@ def meminfo(path: str = "/proc/meminfo") -> Reading | None:
     if len(found) != 2:
         return None
     return found["MemFree"], found["MemAvailable"]
+
+
+def room_reading() -> Reading | None:
+    """MemFree, and what this Worker may still take: MemAvailable, less where a cgroup limit is tighter."""
+    reading = meminfo()
+    if reading is None:
+        return None
+    headroom = cgroup_headroom()
+    return reading if headroom is None else (reading[0], min(reading[1], headroom))
 
 
 def device_shares_host_memory() -> bool | None:
@@ -314,19 +324,21 @@ def _decide(read: Callable[[], Reading | None], shares: Callable[[], bool | None
     return outcome
 
 
-def make_room(*, read: Callable[[], Reading | None] = meminfo,
+def make_room(*, read: Callable[[], Reading | None] | None = None,
               shares: Callable[[], bool | None] = device_shares_host_memory,
               take: Callable[[int], Any] = _take,
               clock: Callable[[], float] = time.monotonic,
               preload: Callable[[], None] = _preload) -> Outcome:
     """Make room for the CUDA context where free memory is short; never raises.
 
-    Any fault leaves the start as it was: one WARNING, and the bootstrap goes
-    on to make its context as before.
+    The reading is ``room_reading`` unless one is given: before each step the
+    Worker asks what it may still take, the host's and any cgroup limit's. Any
+    fault leaves the start as it was: one WARNING, and the bootstrap goes on to
+    make its context as before.
     """
     global _LAST
     try:
-        _LAST = _decide(read, shares, take, clock, preload)
+        _LAST = _decide(read or room_reading, shares, take, clock, preload)
     except Exception as exc:
         log.warning("the Worker could not make room for its GPU context (%r); it goes on "
                     "to make the context as before", exc)

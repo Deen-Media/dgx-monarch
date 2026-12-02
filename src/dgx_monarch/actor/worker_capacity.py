@@ -18,7 +18,7 @@ from typing import Any
 from .. import capacity_classic_bake, capacity_fit
 from ..log import get_logger
 from ..transfer_utils import failure_summary
-from . import actor_footprint, capacity_quote, in_place_fallback, resident_ledger, store_fsdp
+from . import actor_footprint, capacity_quote, dm_cfg2_residency, in_place_fallback, resident_ledger, store_fsdp
 from .capacity_quote import RankPrice
 
 log = get_logger(__name__)
@@ -101,13 +101,21 @@ def _cast_bytes(spec: Any) -> int:
         return 0
 
 
+def loaded_copy_bytes(name: str, options: dict | None) -> int:
+    """What a copy of ``name`` loaded with ``options`` holds: its cast (``_cast_bytes``) or about its file."""
+    opts = dict(options or {})
+    spec = {"unet_name": name, "options": opts}
+    return _cast_bytes(spec) if opts.get("weight_dtype") else _spec_bytes(spec)
+
+
 def _resident_bytes(worker: Any, stored: Any, name: str) -> int:
     """What a clear returns for this resident's GPU copy.
 
     An FSDP shard holds one rank's share, so it is credited nothing and the
-    card counts the arena alone, which only ever withholds a card. A load cast
-    to another weight dtype holds the copy its cast built (``_cast_bytes``);
-    any other stock resident holds about its file.
+    card counts the arena alone, which only ever withholds a card. Any other
+    resident holds the figure its load recorded (``StoredModel.resident_bytes``,
+    ``loaded_copy_bytes`` at the load): the file now at its name may since have
+    been replaced by another size, and the drop returns what was loaded.
     """
     if getattr(stored, "fsdp_checkpoint_pin", None) is not None:
         return 0
@@ -118,8 +126,8 @@ def _resident_bytes(worker: Any, stored: Any, name: str) -> int:
         options = dict(base_key[1]) if len(base_key) > 1 else {}
     except Exception:
         return 0
-    spec = {"unet_name": name, "options": options}
-    return _cast_bytes(spec) if options.get("weight_dtype") else _spec_bytes(spec)
+    recorded = getattr(stored, "resident_bytes", None)  # None: no load recorded one, so read the file
+    return recorded if isinstance(recorded, int) else loaded_copy_bytes(name, options)
 
 
 def _backup_bytes(worker: Any, store: Any, stored: Any, slot: str) -> int:
@@ -268,30 +276,6 @@ def _reserve_bytes(worker: Any) -> int:
     except (TypeError, ValueError):
         return 0
     return max(int(reserve * (1 << 30)), 0)
-
-
-def _my_slots(worker: Any, specs: list[dict]) -> list[dict]:
-    """Under dm-cfg2 a rank holds one checkpoint, so it prices one.
-
-    Charging both slots on both ranks would spend a budget no rank spends and
-    refuse a shape that runs today. Outside that topology every rank holds
-    every slot and the list is unchanged.
-    """
-    from .sample_protocol import _dual_model_cfg2_topology
-
-    if len(specs) < 2 or not _dual_model_cfg2_topology(worker):
-        return specs
-    rank: Any
-    try:
-        from ..adapters.base import cfg_rank
-
-        rank = cfg_rank()
-    except Exception:
-        rank = getattr(worker, "rank", None)
-    if not isinstance(rank, int):
-        return specs
-    mine = capacity_quote.SLOT_COND if rank == 0 else capacity_quote.SLOT_UNCOND
-    return [spec for spec in specs if _slot_of(spec) == mine] or specs
 
 
 def _held_base(stored: Any, spec: dict, unet_name: str, path: str) -> tuple[bool, bool]:
@@ -488,7 +472,7 @@ def quote(worker: Any, request: Any) -> dict:
     pinned = _pinned_staging()
     charged = 0
     earlier: set[str] = set()  # the slots this request loads before the one being priced
-    for spec in _my_slots(worker, specs):
+    for spec in dm_cfg2_residency.priced_specs(worker, specs, _slot_of):
         try:
             row = _price(worker, store, spec, snapshot=snapshot,
                          pinned_staging=pinned,
@@ -516,3 +500,17 @@ def quote(worker: Any, request: Any) -> dict:
             **facts,
         ).to_row())
     return envelope
+
+
+async def quote_off_loop(worker: Any, request: Any) -> dict:
+    """``quote`` on the I/O thread; a stalled thread answers no rows and what held it, which the driver
+    refuses class C as a rank that could not answer (a no-claim row would admit the load beside a stuck box)."""
+    from . import worker_io
+
+    try:
+        return await worker_io.off_loop(worker, quote, worker, request, limit=worker_io.QUOTE)
+    except worker_io.IoThreadStalled as exc:
+        log.warning("capacity quote could not answer: %s", exc)
+        return {"host": _host(), "rank": getattr(worker, "rank", None), "world": getattr(worker, "world", None),
+                "setup": getattr(worker, "_setup_key", None) is not None, "quotes": [],
+                "stalled": {"held_by": exc.held_by, "held_s": round(float(exc.held_s), 1)}}

@@ -2,7 +2,8 @@
 
 Autouse fixtures isolate placeholder DNS, source-only imports, gate state,
 and family memo files, and reject unexpected SSH calls. Plugins detect and
-restore leaked ComfyUI modules, sys.path entries, and environment variables.
+restore leaked ComfyUI modules, sys.path entries, environment variables, and
+process-wide logging (the root and dgx_monarch loggers, logging.disable).
 The sp and isolated_environ fixtures are opt-in. Collection excludes canary
 scripts and the modules whose optional test dependencies are missing, and
 freezes imported objects; settings also configure Hypothesis and filter SWIG
@@ -15,6 +16,7 @@ import atexit
 import fnmatch
 import gc
 import importlib.util
+import logging
 import os
 import socket
 import subprocess
@@ -1291,3 +1293,227 @@ def pytest_environ_guard_configure(config):
     """Register the guard as a plugin of its own, which no node's hook proxy can drop."""
     if not config.pluginmanager.has_plugin(ENVIRON_GUARD_PLUGIN):
         config.pluginmanager.register(_EnvironGuard(), name=ENVIRON_GUARD_PLUGIN)
+
+
+# --- logging guard -----------------------------------------------------------
+#
+# Logging is process state. A test that leaves the root logger or a node-pack
+# logger changed (a level, logging.disable, disabled, propagate, a handler)
+# changes what every later test's caplog sees, far from the cause. Each test
+# must hand back the root logger, the dgx_monarch loggers and logging.disable
+# as it found them; the guard puts back what one left changed, so the leak
+# stops there, and fails that test by name.
+#
+# pytest's own capture handlers come and go with each phase and are left out.
+# A node-pack logger that get_logger configures for the first time (its one
+# handler, INFO, no propagation) is the package's own setup, not a leak. A
+# module-, class-, package- or session-scoped fixture owns what its setup
+# changed until it finishes, then must have put it back. The session also
+# ends as its first test found it. Registered as a plugin of its own for the
+# hook-proxy reason the guards above give.
+
+LOGGING_GUARD_PLUGIN = "dgx_monarch_logging_guard"
+_LOGGING_DISABLE = "logging.disable"
+_LOGGING_ROOT = "root logger"
+_LOGGER_UNTOUCHED = (logging.NOTSET, False, True, (), False)
+
+
+def _logger_kept(logger: logging.Logger) -> tuple:
+    """What a later test meets on one logger: level, disabled, propagate, the
+    handlers code attached (not pytest's), and whether get_logger configured it."""
+    handlers = tuple(handler for handler in logger.handlers
+                     if not type(handler).__module__.startswith("_pytest."))
+    return (logger.level, logger.disabled, logger.propagate, handlers,
+            bool(getattr(logger, "_dgxm_configured", False)))
+
+
+def _logging_now() -> dict[str, tuple]:
+    """logging.disable, the root logger and every dgx_monarch logger, as one value."""
+    state = {_LOGGING_DISABLE: (logging.root.manager.disable,),
+             _LOGGING_ROOT: _logger_kept(logging.root)}
+    for name, logger in list(logging.root.manager.loggerDict.items()):
+        if (name == "dgx_monarch" or name.startswith("dgx_monarch.")) and isinstance(logger, logging.Logger):
+            state[name] = _logger_kept(logger)
+    return state
+
+
+def _first_configuration(was: tuple, now: tuple) -> bool:
+    """A node-pack logger meeting get_logger for the first time (log.get_logger).
+
+    get_logger sets INFO. The level may also read as the test found it: a
+    caplog level set on the logger before its module was first imported in
+    the same test hands back that level (NOTSET) after the import set INFO.
+    """
+    if len(now) != len(_LOGGER_UNTOUCHED):
+        return False  # logging.disable
+    level, disabled, propagate, handlers, configured = now
+    return (was == _LOGGER_UNTOUCHED and configured and level in (logging.INFO, was[0])
+            and not disabled and propagate is False and len(handlers) == 1)
+
+
+def _logging_changes(before: dict[str, tuple], after: dict[str, tuple]) -> dict[str, tuple]:
+    """Each entry that differs, as (was, now); a logger first named counts as untouched."""
+    changes = {}
+    for name in before.keys() | after.keys():
+        was = before.get(name, _LOGGER_UNTOUCHED)
+        now = after.get(name, _LOGGER_UNTOUCHED)
+        if was != now and not _first_configuration(was, now):
+            changes[name] = (was, now)
+    return changes
+
+
+def _logging_put(name: str, state: tuple) -> None:
+    if name == _LOGGING_DISABLE:
+        logging.disable(state[0])
+        return
+    logger = logging.root if name == _LOGGING_ROOT else logging.getLogger(name)
+    level, disabled, propagate, handlers, configured = state
+    logger.setLevel(level)
+    logger.disabled, logger.propagate = disabled, propagate
+    pytests_own = [handler for handler in logger.handlers
+                   if type(handler).__module__.startswith("_pytest.")]
+    logger.handlers[:] = [*handlers, *pytests_own]
+    if configured:
+        logger._dgxm_configured = True  # type: ignore[attr-defined]
+    else:
+        logger.__dict__.pop("_dgxm_configured", None)
+
+
+def _logging_describe(state: tuple) -> str:
+    if len(state) == 1:
+        return logging.getLevelName(state[0]) if state[0] else "off"
+    level, disabled, propagate, handlers, _configured = state
+    named = ", ".join(type(handler).__name__ for handler in handlers) or "none"
+    return (f"level {logging.getLevelName(level)}, disabled {disabled}, "
+            f"propagate {propagate}, handlers [{named}]")
+
+
+class LoggingLeak(pytest.fail.Exception):
+    """The guard's verdict, kept a failure for a test marked xfail as well."""
+
+
+class _LoggingGuard:
+    """The guard's hooks and the state they share, registered as one plugin.
+
+    ``expected`` is what the running test must hand back: the state its setup
+    began with, plus what a wider fixture's setup changed, which that fixture
+    holds (``claims``: each entry with the value due back when it finishes).
+    ``first`` is the state the session's first test found.
+    """
+
+    def __init__(self) -> None:
+        self.expected: dict[str, tuple] | None = None
+        self.claims: dict[object, dict[str, tuple]] = {}
+        self.notes: dict[str, str] = {}
+        self.first: dict[str, tuple] | None = None
+
+    @pytest.hookimpl(specname="pytest_runtest_setup", wrapper=True)
+    def pytest_logging_guard_setup(self):
+        """Record the logging this test must hand back, before any fixture runs."""
+        self.notes.clear()
+        self.expected = _logging_now()
+        if self.first is None:
+            self.first = dict(self.expected)
+        return (yield)
+
+    @pytest.hookimpl(specname="pytest_fixture_setup", wrapper=True)
+    def pytest_logging_guard_fixture_setup(self, fixturedef):
+        """Book what a wider fixture's setup changed: it holds that until it finishes."""
+        if fixturedef.scope == "function":
+            return (yield)
+        before = _logging_now()
+        try:
+            return (yield)
+        finally:
+            changes = _logging_changes(before, _logging_now())
+            if changes and self.expected is not None:
+                claim = self.claims.setdefault(fixturedef, {})
+                for name, (was, now) in changes.items():
+                    claim.setdefault(name, was)
+                    self.expected[name] = now
+
+    @pytest.hookimpl(specname="pytest_fixture_post_finalizer")
+    def pytest_logging_guard_fixture_finished(self, fixturedef):
+        """A finished fixture's claim ends: what it changed is due back as it found it."""
+        claim = self.claims.pop(fixturedef, None)
+        if not claim or self.expected is None:
+            return
+        for name, owed in claim.items():
+            self.expected[name] = owed
+            self.notes[name] = (f"the {fixturedef.scope}-scoped fixture {fixturedef.argname!r} "
+                                "finished here without putting it back")
+
+    def _verdict(self, nodeid: str) -> str | None:
+        """Put back whatever the finished test left changed, and say what it was."""
+        expected, self.expected = self.expected, None
+        if expected is None:
+            return None
+        changes = _logging_changes(expected, _logging_now())
+        for name, (was, _now) in changes.items():
+            _logging_put(name, was)
+        if not changes:
+            return None
+        lines = [f"{nodeid} left process-wide logging changed (before -> after); "
+                 "the guard has put it back:"]
+        for name in sorted(changes):
+            was, now = changes[name]
+            note = self.notes.get(name)
+            lines.append(f"  {name}: {_logging_describe(was)} -> {_logging_describe(now)}"
+                         + (f" ({note})" if note else ""))
+        lines.append("Code that runs in this process hands back what it changes: a "
+                     "level raised for one call is lowered again when the call ends, "
+                     "and a test that must change logging restores what it found. "
+                     "If a library adds a handler to the root logger when it is first "
+                     "imported, the test named is the one that imported it first.")
+        return "\n".join(lines)
+
+    @pytest.hookimpl(specname="pytest_runtest_teardown", wrapper=True)
+    def pytest_logging_guard_teardown(self, item):
+        """Compare after every fixture of the test is torn down; restore, then fail it."""
+        try:
+            result = yield
+        except BaseException as error:
+            verdict = self._verdict(item.nodeid)
+            if verdict:
+                error.add_note(verdict)
+            raise
+        verdict = self._verdict(item.nodeid)
+        if verdict:
+            raise LoggingLeak(verdict, pytrace=False)
+        return result
+
+    @pytest.hookimpl(specname="pytest_runtest_makereport", wrapper=True, tryfirst=True)
+    def pytest_logging_guard_makereport(self, call):
+        """Keep the verdict a failure for a test marked xfail (see the environment guard)."""
+        report = yield
+        if (call.when == "teardown" and call.excinfo is not None
+                and isinstance(call.excinfo.value, LoggingLeak)):
+            report.outcome = "failed"
+            if hasattr(report, "wasxfail"):
+                del report.wasxfail
+        return report
+
+    @pytest.hookimpl(specname="pytest_sessionfinish")
+    def pytest_logging_guard_sessionfinish(self, session):
+        """The session ends with logging as its first test found it, or it fails."""
+        if self.first is None:
+            return
+        changes = _logging_changes(self.first, _logging_now())
+        if not changes:
+            return
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is not None:
+            reporter.write_line("logging guard: the session ends with process-wide logging "
+                                "changed outside every test (before -> after):")
+            for name in sorted(changes):
+                was, now = changes[name]
+                reporter.write_line(f"  {name}: {_logging_describe(was)} -> {_logging_describe(now)}")
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+@pytest.hookimpl(specname="pytest_configure")
+def pytest_logging_guard_configure(config):
+    """Register the guard as a plugin of its own, which no node's hook proxy can drop."""
+    if not config.pluginmanager.has_plugin(LOGGING_GUARD_PLUGIN):
+        config.pluginmanager.register(_LoggingGuard(), name=LOGGING_GUARD_PLUGIN)
+# --- end logging guard -------------------------------------------------------

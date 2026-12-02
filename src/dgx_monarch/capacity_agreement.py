@@ -389,6 +389,9 @@ def _answer_from(rank: int, reply: Any, elapsed: float, *,
         safe_call(log.warning, "cross-rank capacity: rank %d answered as rank %d", rank, reported)
         return RankAnswer(rank, host, elapsed_s=elapsed,
                           silent="answered as another rank")
+    if isinstance(reply.get("stalled"), dict):  # a stuck read holds the Worker's I/O thread: it could not price
+        from .actor.worker_io import stalled_words
+        return RankAnswer(rank, host, elapsed_s=elapsed, silent=stalled_words(reply["stalled"]))
     rows = reply.get("quotes")
     if not isinstance(rows, list) or not rows:
         # ``decide`` counts answers, not rows: an empty inventory priced nothing.

@@ -1776,3 +1776,19 @@ def test_the_bake_backstop_makes_no_claim_on_a_stub_active(monkeypatch):
 
     monkeypatch.setattr(_ms, "mem_available_bytes", lambda: 1)  # would refuse if it priced
     store_slab_admit.admit_bake(types.SimpleNamespace(model="STUB"), "m.safetensors")
+
+
+def test_the_arena_descriptor_closes_on_exec():
+    """A child the Worker starts (nvidia-smi, a compile) never inherits the arena's memfd."""
+    import fcntl
+    import subprocess
+
+    arena = slab_module._Arena("dgxm-test-cloexec", 4096)
+    arena.confirm_handoff()
+    try:
+        assert fcntl.fcntl(arena.fd, fcntl.F_GETFD) & fcntl.FD_CLOEXEC
+        child = subprocess.run([sys.executable, "-c", f"import os; os.fstat({arena.fd})"],
+                               close_fds=False, capture_output=True, text=True, timeout=60)
+        assert child.returncode != 0 and "Bad file descriptor" in child.stderr
+    finally:
+        arena.close()

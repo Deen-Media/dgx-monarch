@@ -110,6 +110,7 @@ on:
       - "tests/test_radiance_auto.py"
       - "tests/test_scale_rows_flags.py"
       - "tests/test_scale_rows_every_family.py"
+      - "tests/test_custom_node_comfy_order.py"
       # No step runs these files, but the files the steps run import them. The
       # pad-exclusion file holds the Ernie, FLUX.3, Hunyuan, Ideogram4, Lens and
       # MOSS-Image two-rank harness. tests/test_canary_path_filter.py checks
@@ -145,6 +146,7 @@ on:
       - "benchmark/sweep/compare.py"
       - "benchmark/sweep/convert.py"
       - "benchmark/sweep/run.py"
+      - "benchmark/sweep/records.py"
       # The media-load seam prunes inputs using this matrix's media map, and
       # the waiver history seam reads the driver's waiver run ids.
       - "benchmark/sweep/driver.py"
@@ -652,6 +654,16 @@ jobs:
       # After green per-file and ci.yml runs, failures here can reflect cross-file
       # leaks, CPU-wheel or ComfyUI dependency differences, or the current-ComfyUI
       # case in test_int8_linear_layout.py, which runs only in this step.
+      # The Worker loads ComfyUI's built-in extra nodes with ComfyUI's own loader
+      # before its custom packs, as ComfyUI does: a pack that imports
+      # comfy_extras.nodes_latent first would otherwise meet the circular import
+      # between ComfyUI's own nodes_latent and nodes_post_processing. Each case
+      # runs the real loader in a child process. The regular CI job skips them.
+      - name: Custom node packs load after ComfyUI's extras vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          COMFYUI_DIR: ../ComfyUI
+        run: pytest -q tests/test_custom_node_comfy_order.py
       - name: Real-comfy test files in one process (cross-file leaks, CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
@@ -730,3 +742,4 @@ jobs:
           tests/test_radiance_auto.py
           tests/test_scale_rows_flags.py
           tests/test_scale_rows_every_family.py
+          tests/test_custom_node_comfy_order.py

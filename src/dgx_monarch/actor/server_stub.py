@@ -6,14 +6,17 @@ Failed preload prevents sampler registration and by-reference deserialization
 of SAMPLER/GUIDER objects. Stock ComfyUI may then silently substitute Euler for
 an unknown sampler name; see docs/TROUBLESHOOTING.md #11 for the res_2s failure.
 
-The stub supports the import-time surface used by packs: routes, app,
-send/send_sync/send_progress_text, client_id, and supports. Registered routes
-remain inert because workers serve no requests.
+The stub supports the import-time surface used by packs and by ComfyUI's own
+extra nodes: routes, app, send/send_sync/send_progress_text, client_id,
+supports and node_replace_manager.register. Registered routes and node
+replacements remain inert because workers serve no requests.
 
 Keep server and aiohttp imports local: ``ensure_comfy`` must first add the
 ComfyUI checkout to sys.path and guard argv.
 """
 from __future__ import annotations
+
+from types import SimpleNamespace
 
 from ..log import get_logger
 from ..transfer_utils import failure_summary, safe_call
@@ -69,6 +72,9 @@ def ensure_prompt_server_stub() -> bool:
                 self.on_prompt_handlers: list = []
                 self.loop = None
                 self.prompt_queue = None
+                # ComfyUI's own extras register node replacements at load (comfy_api's
+                # node_replacement); a worker serves no prompt, so they are kept nowhere.
+                self.node_replace_manager = SimpleNamespace(register=lambda *args, **kwargs: None)
 
             def send_sync(self, *args, **kwargs) -> None:
                 pass

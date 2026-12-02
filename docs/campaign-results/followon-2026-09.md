@@ -30,13 +30,15 @@ Before 2026-10-06 the sweep runner stamped the NCCL version torch was built agai
 
 ## Families
 
-Every primary record is counted below, including refusals and failures. Crashes are also FINDINGs. Scored records have a numeric comparison; that count includes failed comparisons. Missing scores count named comparisons without a number. Different recipes and comparison methods are not pooled into a speed or accuracy average.
+Every primary record is counted below, including refusals and failures. Crashes are also FINDINGs. Scored records have a numeric comparison; that count includes failed comparisons. Missing scores count named comparisons without a number. Skipped comparisons count records whose comparison could not run because its reference did not render, such as an FSDP cell whose resident twin refused for capacity; each keeps the reason and has no score. Different recipes and comparison methods are not pooled into a speed or accuracy average.
 
-| family | primary | PASS | PASS-capacity | CHECK | FINDING | crashed | scored | missing score |
-|---|--:|--:|--:|--:|--:|--:|--:|--:|
-| <a id="chroma-98-record-follow-on"></a>chroma | 9 | 9 | 0 | 0 | 0 | 0 | 0 | 0 |
-| <a id="flux2-98-record-follow-on"></a>flux2 | 77 | 9 | 59 | 3 | 6 | 0 | 0 | 3 |
-| <a id="krea2-98-record-follow-on"></a>krea2 | 12 | 9 | 0 | 0 | 3 | 0 | 0 | 0 |
+**Correction (2026-12-01).** Until this date the table below left the 3 primary records whose comparison was skipped, because the FSDP cell's resident twin refused for capacity, out of both the scored and the missing-score counts. They now have a column of their own; no record, verdict or number changed.
+
+| family | primary | PASS | PASS-capacity | CHECK | FINDING | crashed | scored | missing score | skipped compare |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| <a id="chroma-98-record-follow-on"></a>chroma | 9 | 9 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| <a id="flux2-98-record-follow-on"></a>flux2 | 77 | 9 | 59 | 3 | 6 | 0 | 0 | 3 | 3 |
+| <a id="krea2-98-record-follow-on"></a>krea2 | 12 | 9 | 0 | 0 | 3 | 0 | 0 | 0 | 0 |
 
 ## Data
 

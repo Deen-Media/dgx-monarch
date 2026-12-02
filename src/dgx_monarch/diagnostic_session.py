@@ -203,7 +203,7 @@ class Capture:
                 value = worker.get(key)
                 if type(value) is int and 0 <= value <= 4096:
                     row[key] = value
-            for key in ("nccl", "setup_cleanup_failed"):
+            for key in ("nccl", "setup_cleanup_failed", "setup_in_progress"):
                 if type(worker.get(key)) is bool:
                     row[key] = worker[key]
             topology.append(row)
