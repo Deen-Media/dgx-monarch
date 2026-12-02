@@ -171,7 +171,7 @@ class _AttentionDispatch:
             # callable which can fall back to retired process groups.
             self.invalidate()
         from ..adapters import make_usp_attention
-        from ..adapters.attention_capability import effective_kernel, hold_missing_package, substitution_note
+        from ..adapters.attention_capability import effective_kernel, substitution_note, warn_missing_package
         from ..adapters.base import UnsupportedModelError
         from ..adapters.sol_attention import is_sol_kernel, make_sol_usp_attention
 
@@ -180,8 +180,8 @@ class _AttentionDispatch:
         # configure entry answers alike: setup's and the per-render one.
         effective = effective_kernel(kernel, self._family, self._head_dim)
         # A Sage kernel builds without its package and fails at its first call:
-        # held here, refused where a render would run it (raise_if_unbuilt).
-        hold_missing_package(effective)
+        # said here, refused where a render would run it (raise_if_unbuilt).
+        warn_missing_package(effective)
         try:
             if is_sol_kernel(kernel):
                 topo = cast(dict, topology_copy)

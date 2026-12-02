@@ -375,8 +375,7 @@ def test_a_kernel_this_rank_cannot_run_refuses_on_every_rank_inside_the_load_gua
         worker._attn = _Dispatch(fail=UnsupportedModelError("[dgxm:P] the attention kernel SAGE_AUTO could "
                                                              "not be built on this Worker"))
     else:
-        monkeypatch.setitem(attention_capability._MISSING_PACKAGE, "SAGE_AUTO",
-                            "the sageattention package does not import in this Worker's Python")
+        monkeypatch.setattr(attention_capability, "_sage_importable", lambda: False)
         worker._attn = _Dispatch()
     request = dict(_request(), sage_kernel="SAGE_AUTO")
     with pytest.raises(UnsupportedModelError, match="SAGE_AUTO"):
@@ -399,7 +398,6 @@ def _sage_less_fleet(monkeypatch, head_dim):
     from dgx_monarch.adapters import attention_capability
 
     protocol = _run_env(monkeypatch)
-    monkeypatch.setattr(attention_capability, "_MISSING_PACKAGE", {})
     monkeypatch.setattr(attention_capability, "_sage_importable", lambda: False)
     monkeypatch.setattr("dgx_monarch.adapters.make_usp_attention", lambda kernel, _sync: ("built", kernel))
     worker = _worker(ulysses=2)

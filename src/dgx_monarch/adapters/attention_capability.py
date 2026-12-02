@@ -166,11 +166,12 @@ def hold_unbuilt(kernel: str, exc: ImportError):
     return unbuilt
 
 
-# Sage kernels whose package this Python lacks. xFuser builds them without importing it and
-# yunchang checks for it only at the first attention call (yunchang/kernels select_flash_attn_impl),
-# after the model loaded, where one rank raises while its peer waits in the next all-to-all. Each
-# configure re-reads it; the value is the refusal's reason.
-_MISSING_PACKAGE: dict[str, str] = {}
+# A Sage kernel whose package this Python lacks: xFuser builds it without importing the package,
+# and yunchang checks for it only at the first attention call (yunchang/kernels
+# select_flash_attn_impl), after the model loaded, where one rank raises while its peer waits in
+# the next all-to-all. Read at each check from this process's own import, never from what an
+# earlier configure recorded: the answer is a fact of this Python, the same for every dispatch.
+_NO_SAGE_PACKAGE = "the sageattention package does not import in this Worker's Python"
 
 
 def _sage_importable() -> bool:
@@ -185,27 +186,31 @@ def _sage_importable() -> bool:
         return importlib.util.find_spec("sageattention") is not None
 
 
-def hold_missing_package(kernel: str) -> None:
-    """Hold a Sage kernel this Python cannot run until a render would run it (``raise_if_unbuilt``).
+def missing_package(kernel: str) -> str | None:
+    """Why this Python cannot run ``kernel`` (a Sage kernel without its package), or None."""
+    if kernel.startswith("SAGE") and not _sage_importable():
+        return _NO_SAGE_PACKAGE
+    return None
+
+
+def warn_missing_package(kernel: str) -> None:
+    """Say at configure that a Sage kernel cannot run here; ``raise_if_unbuilt`` refuses where a render would run it.
 
     A cfg, data-parallel or single render never runs the sharded attention,
     so it sets up and renders as before; a render that would run it refuses
     class P before any collective, on every rank (the sample path's
     readiness exchange, or the guard's vote under FSDP).
     """
-    if not kernel.startswith("SAGE") or _sage_importable():
-        _MISSING_PACKAGE.pop(kernel, None)
-        return
-    _MISSING_PACKAGE[kernel] = "the sageattention package does not import in this Worker's Python"
-    log.warning("attention: %s needs SageAttention, and %s; a render that runs it refuses",
-                kernel, _MISSING_PACKAGE[kernel])
+    reason = missing_package(kernel)
+    if reason is not None:
+        log.warning("attention: %s needs SageAttention, and %s; a render that runs it refuses", kernel, reason)
 
 
 def raise_if_unbuilt(kernel: str, head_dim: int | None) -> None:
     """Refuse, class P, a kernel xFuser would not build, or a Sage kernel with no package, here."""
     carry = (_kernels_that_carry(head_dim) if head_dim is not None
              else "TORCH_FLASH needs only torch. Pick it with the Init node's attention input.")
-    missing = _MISSING_PACKAGE.get(kernel)
+    missing = missing_package(kernel)
     if missing is not None:
         import sys
 

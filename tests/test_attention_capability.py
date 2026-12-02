@@ -304,7 +304,6 @@ def test_a_warm_switch_that_cannot_build_refuses_and_never_runs_the_old_kernel_u
 @pytest.mark.parametrize("importable", [True, False])
 def test_a_sage_kernel_without_its_package_is_held_until_a_render_would_run_it(monkeypatch, importable):
     """xFuser builds Sage without its package; yunchang fails at the first call, after the load."""
-    monkeypatch.setattr(capability, "_MISSING_PACKAGE", {})
     monkeypatch.setattr(capability, "_sage_importable", lambda: importable)
     built = object()
     dispatch = _switching_dispatch(monkeypatch, {"SAGE_AUTO": built})
@@ -320,8 +319,23 @@ def test_a_sage_kernel_without_its_package_is_held_until_a_render_would_run_it(m
     assert parse_refusal_tag(text).refusal_class.value == "P"
     assert "SAGE_AUTO cannot run the sharded attention on this Worker: it needs SageAttention" in text
     assert "docs/TROUBLESHOOTING.md #89" in text
-    capability.hold_missing_package("TORCH_FLASH")  # a kernel with no package to miss holds nothing
-    assert set(capability._MISSING_PACKAGE) == {"SAGE_AUTO"}
+    assert capability.missing_package("TORCH_FLASH") is None  # a kernel with no package to miss
+
+
+def test_the_missing_package_answer_is_this_pythons_not_an_earlier_configures(monkeypatch):
+    """No configure leaves a Sage refusal behind for a later check: the answer is read at the check.
+
+    On a CI runner without the package a test that configured a real Sage kernel left the
+    refusal standing for every later test's stand-in dispatch in the same process.
+    """
+    monkeypatch.setattr(capability, "_sage_importable", lambda: False)
+    dispatch = _switching_dispatch(monkeypatch, {"SAGE_FP8": object()})
+    dispatch.configure("SAGE_FP8", True, topology={"ulysses": 2, "ring": 1, "cfg": 1, "dp": 1},
+                       world=2, setup_generation=1)
+    with pytest.raises(UnsupportedModelError, match="SAGE_FP8 cannot run the sharded attention"):
+        capability.raise_if_unbuilt("SAGE_FP8", None)
+    monkeypatch.setattr(capability, "_sage_importable", lambda: True)  # the package present
+    capability.raise_if_unbuilt("SAGE_FP8", None)
 
 
 def test_the_worker_binds_the_family_then_checks_then_injects() -> None:
