@@ -50,6 +50,33 @@ def test_inspection_is_path_free_and_marks_public_bits(tmp_path: Path) -> None:
     assert str(tmp_path) not in repr(plan.wire())
 
 
+def test_a_named_pipe_at_the_config_path_is_refused_without_blocking(tmp_path: Path) -> None:
+    # A pipe with no writer blocks a plain read-only open until a writer comes,
+    # so the type check after the open would never run.
+    import threading
+
+    fifo = tmp_path / "cluster.toml"
+    os.mkfifo(fifo)
+    outcome: list[BaseException] = []
+
+    def inspect() -> None:
+        try:
+            inspect_config_permissions(fifo)
+        except BaseException as exc:
+            outcome.append(exc)
+
+    worker = threading.Thread(target=inspect, daemon=True)
+    worker.start()
+    worker.join(10)
+    blocked = worker.is_alive()
+    if blocked:  # a writer releases the blocked open, so the test never hangs
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(10)
+    assert not blocked, "inspection was still blocked opening a named pipe after 10 s"
+    assert len(outcome) == 1 and isinstance(outcome[0], RepairError)
+    assert str(outcome[0]) == "config_permissions_not_regular"
+
+
 def test_private_config_is_a_noop_without_confirmation(tmp_path: Path) -> None:
     path = _config(tmp_path, 0o600)
     plan = inspect_config_permissions(path)

@@ -32,6 +32,8 @@ MAX_LEASE_S = actor_lifetime.MAX_LEASE_S
 GRACE_ENV = "DGXM_REAP_GRACE_S"
 DISABLE_ENV = "DGXM_DISABLE_ACTOR_REAPER"
 DRIVER_ENV = "DGXM_DRIVER"
+# The boot the marker's pid and start time belong to (cli/stray_actors.py).
+DRIVER_BOOT_ENV = "DGXM_DRIVER_BOOT"
 MAX_CONSECUTIVE_FAILURES = 3
 # A raised cast never arrived, so retry inside the grace while bounding faults
 # from a fleet that remains unreachable.
@@ -72,6 +74,29 @@ def lease_seconds(environ: Mapping[str, str] | None = None) -> float:
     return value
 
 
+# Above the slowest healthy bring-up's wait from a process's start to its first
+# renewal: the readiness budget, two renewal passes (a new handle is renewed at
+# the next pass) and this margin for the spawn and publication around them.
+FIRST_LEASE_MARGIN_S = 120.0
+
+
+def first_lease_s(startup_timeout_s: float, environ: Mapping[str, str] | None = None) -> float:
+    """What an actor's start environment says about its first renewal (actor_lifetime.FIRST_LEASE_ENV).
+
+    0.0 when reaping is disabled, so no deadline is set; otherwise never less
+    than the lease grace itself.
+    """
+    if lease_seconds(environ) <= 0.0:
+        return 0.0
+    try:
+        startup = max(0.0, float(startup_timeout_s))
+    except (TypeError, ValueError):
+        startup = 0.0
+    if not math.isfinite(startup):
+        return 0.0
+    return max(DEFAULT_LEASE_S, startup + 2 * RENEW_INTERVAL_S + FIRST_LEASE_MARGIN_S)
+
+
 def plant_driver_marker(environ: MutableMapping[str, str] | None = None) -> str:
     """Publish driver identity for inheritance by spawned worker processes.
 
@@ -85,6 +110,16 @@ def plant_driver_marker(environ: MutableMapping[str, str] | None = None) -> str:
     marker = proc_identity.driver_identity()
     if marker:
         target[DRIVER_ENV] = marker
+    else:
+        # A marker inherited from another driver names a process that may be
+        # dead, which would let the sweep read this live driver's actors as
+        # orphans. No marker reads as `held`.
+        target.pop(DRIVER_ENV, None)
+    boot = proc_identity.boot_id() if marker else ""
+    if boot:
+        target[DRIVER_BOOT_ENV] = boot
+    else:
+        target.pop(DRIVER_BOOT_ENV, None)
     # Empty is fail-closed as `held`; an unusable pair could falsely identify
     # this live driver's fleet as abandoned.
     return marker
@@ -98,12 +133,14 @@ def outstanding_leases(handle: Any, *, abandoned: bool = True) -> int:
     total = 0
     names = ("sample_leases", "abandoned_sample_leases") if abandoned else ("sample_leases",)
     for name in names:
-        leases = getattr(handle, name, None)
-        values = getattr(leases, "values", None)
-        if values is None:
+        leases: Any = getattr(handle, name, None)
+        if leases is None or getattr(leases, "values", None) is None:
             continue
         try:
-            total += sum(int(count) for count in values())
+            # A private copy first: a render thread registers and retires leases
+            # under the handle lock, which this renewer does not take.
+            counts = list((dict(leases) if isinstance(leases, dict) else leases).values())
+            total += sum(int(count) for count in counts)
         except (TypeError, ValueError):
             continue
     return total

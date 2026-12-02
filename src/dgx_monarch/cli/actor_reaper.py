@@ -28,7 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from . import actor_ledger
+from . import actor_ledger, fleet_placement
 from . import proc_identity as pi
 from .actor_liveness import LIVENESS_MAX_PIDS as LIVENESS_MAX_PIDS
 from .actor_liveness import LIVENESS_SCHEMA as LIVENESS_SCHEMA
@@ -194,17 +194,7 @@ def scan(
     ]
 
 
-def _adopted(info: pi.ProcInfo, proc_root: str) -> bool:
-    """True when a subreaper adopted this process, so its spawner is gone.
-
-    If neither process called ``setsid`` after the fork, a parent in another
-    session did not spawn this one (``proc_identity.read_session``). Both
-    readings must succeed: an unreadable session is not evidence of anything,
-    and this decides whether a process may be signalled.
-    """
-    child = pi.read_session(info.pid, proc_root)
-    parent = pi.read_session(info.ppid, proc_root)
-    return child is not None and parent is not None and child != parent
+_adopted = fleet_placement.adopted  # moved there beside the liveness placement it shares rules with
 
 
 def _classify(

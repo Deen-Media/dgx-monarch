@@ -42,6 +42,7 @@
       "outcome": "key_absent"
     },
     "lifecycle_config_defaults": {
+      "driver_state_readback": "15s",
       "get_proc_state_max_idle": "1m",
       "outcome": "observed",
       "proc_stop_max_idle": "30s",

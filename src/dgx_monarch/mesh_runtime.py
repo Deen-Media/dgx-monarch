@@ -25,27 +25,23 @@ _MAX_MESH_CREATION_TIMEOUT_S = 3600.0
 ATTACH_CONFIG_TIMEOUT_ENV = "HYPERACTOR_MESH_ATTACH_CONFIG_TIMEOUT"
 _ATTACH_INIT_FLOOR_S = 70
 _ATTACH_INIT_MARGIN_S = 10
-# monarch parses this budget with humantime, which spells minutes `3m` and
-# milliseconds `500ms`. A reader of bare seconds would drop a real three minute
-# budget to the floor and put the wait back inside monarch's own window in
-# silence. This reader takes one number and one unit; a compound value such as
-# `2m30s` keeps the floor.
-_DURATION = re.compile(r"^([0-9]*\.?[0-9]+)\s*([a-z]*)$")
-_DURATION_UNITS = {
-    "": 1.0, "s": 1.0, "sec": 1.0, "secs": 1.0, "second": 1.0, "seconds": 1.0,
-    "ms": 0.001, "msec": 0.001, "msecs": 0.001, "millis": 0.001,
-    "millisecond": 0.001, "milliseconds": 0.001,
-    "m": 60.0, "min": 60.0, "mins": 60.0, "minute": 60.0, "minutes": 60.0,
-    "h": 3600.0, "hr": 3600.0, "hrs": 3600.0, "hour": 3600.0, "hours": 3600.0,
-}
+# monarch parses this budget with humantime, which spells minutes `3m`,
+# milliseconds `500ms` and a compound budget `2m30s`. A reader of bare seconds
+# would drop a real three minute budget to the floor and put the wait back
+# inside monarch's own window in silence, so this reads every humantime form
+# (mesh_stop.duration_seconds), and a bare number as seconds.
+_BARE_SECONDS = re.compile(r"[0-9]*\.?[0-9]+")
 
 
 def _budget_seconds(named: str) -> float | None:
-    """One humantime duration as seconds, or None when this reader cannot read it."""
-    match = _DURATION.match(named.strip().lower())
-    if match is None or match.group(2) not in _DURATION_UNITS:
-        return None
-    return float(match.group(1)) * _DURATION_UNITS[match.group(2)]
+    """A humantime duration, or a bare number of seconds, as seconds; None when unreadable."""
+    from .mesh_stop import duration_seconds
+
+    text = named.strip()
+    seconds = duration_seconds(text)
+    if seconds is None and _BARE_SECONDS.fullmatch(text):
+        seconds = float(text)
+    return seconds
 
 
 def _attach_init_wait() -> int:
@@ -266,11 +262,14 @@ def run_blocking_off_loop(fn, timeout_s: float, thread_name: str):
         asyncio.get_running_loop()
     except RuntimeError:
         return fn()
+    from .driver_exit import carrying_quiet
+
     holder: list = []
+    call = carrying_quiet(fn)  # a quiet caller's stop stays quiet on the scratch thread too
 
     def _capture():
         try:
-            holder.append((fn(), None))
+            holder.append((call(), None))
         except BaseException as exc:  # re-raised on the calling thread
             holder.append((None, exc))
 

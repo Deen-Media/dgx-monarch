@@ -404,10 +404,16 @@ def test_a_lost_host_beside_a_live_one_ends_the_stop_on_monarchs_report(tmp_path
     completes: the reconcile's wait ran its whole 100 s bound. The report names
     the controller proc_mesh_controller_<the name the pack spawned the mesh
     under>-<uid>, which ties it to this stop, and the wait now ends on it with
-    the unknown outcome a timed-out stop gives. A stop sent within about a
-    minute of the loss queues first behind the controller's state query of
-    the dead host (get_proc_state_max_idle, 1 m), so its report can come up to
-    90 s in, still inside the bound. About 110 s of wall time."""
+    the unknown outcome a timed-out stop gives. Since 1.5.0 the fault hook
+    starts that stop when Monarch's crashed-rank report reaches it, about
+    30 s after the kill and inside the 50 s before the call
+    (fault_cleanup): the call meets a fleet already defunct, its eviction
+    joins the running stop, and that one stop is the one timed. Beside a live
+    host the stop ends on Monarch's report about 93 s after the loss whenever
+    it began (get_proc_state_max_idle is 1 m here, since this helper skips
+    the driver admission that sets 15 s): begun at the call it read 40 to
+    45 s, begun on the hook it reads about 63 s. So the end is measured from
+    the kill. About 110 s of wall time."""
     loop_a = _Loop(tmp_path / "a")
     cleanup.append(loop_a)
     loop_b = _Loop(tmp_path / "b")
@@ -421,13 +427,20 @@ def test_a_lost_host_beside_a_live_one_ends_the_stop_on_monarchs_report(tmp_path
     assert built["ok"], built
     time.sleep(2.0)
     _kill_group(loop_a)
+    killed = time.monotonic()
     time.sleep(50.0)
     driver.stdin.write("go\n")
     driver.stdin.flush()
     lost = _line(driver, 2 * built["bound_s"] + 120)
     assert lost["ok"], lost
     assert lost["bound_s"] == built["bound_s"] == 100.0, lost
-    assert 25.0 < lost["stop_s"] < 50.0, lost  # well before the bound
+    started_after_kill = lost["started_at"] - killed
+    # It began on the fault hook, before the call at 50 s, and the call met a defunct fleet.
+    assert 0.0 < started_after_kill < 50.0 and lost["detected_s"] < 5.0, lost
+    # It ended on Monarch's report, well inside its own 100 s bound, and as late after
+    # the kill as the stop begun at the call did (50 s, then 25 to 50 s): 75 to 100 s.
+    assert lost["stop_s"] < lost["bound_s"] - 10.0, lost
+    assert 75.0 < started_after_kill + lost["stop_s"] < 100.0, lost
     assert "without confirming every proc, so its outcome is unknown" in lost["error"], lost
     assert lost["label"] in lost["error"], lost  # the report named this mesh's controller
     assert lost["teardown_complete"] is False and lost["replacement_blocked"], lost

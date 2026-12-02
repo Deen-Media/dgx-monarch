@@ -79,12 +79,25 @@ def butterfly_header(*, width: int, frame: int, animate: bool, paused: bool,
     return out
 
 
+_MEASURE: list[tuple[type, Console]] = []
+
+
+def _measuring_console() -> Console:
+    """One console wraps every header frame; the header redraws four times a second.
+
+    Kept with the class that built it, so a substituted ``Console`` builds its own.
+    """
+    if not _MEASURE or _MEASURE[0][0] is not Console:
+        _MEASURE[:] = [(Console, Console())]
+    return _MEASURE[0][1]
+
+
 def header_layout(status: Text, *, width: int, **art_options) -> Text:
     """Place the butterfly beside status lines without changing their styles."""
     if width < 100:
         return status
     artwork = butterfly_header(width=width, **art_options).split("\n")
-    lines = status.wrap(Console(), max(1, width - 4 - 18), overflow="fold")
+    lines = status.wrap(_measuring_console(), max(1, width - 4 - 18), overflow="fold")
     out = Text()
     for index in range(max(len(artwork), len(lines))):
         if index:

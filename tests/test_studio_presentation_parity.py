@@ -15,7 +15,8 @@ from dgx_monarch.studio.presentation import (
     format_metric,
     presentation_contract,
 )
-from dgx_monarch.tui.app import DgxmTopApp, gpu_summary, last_render_facts, terminal_palette
+from dgx_monarch.tui.app import DgxmTopApp, last_render_facts, terminal_palette
+from dgx_monarch.tui.presentation import gpu_summary
 
 ROOT = Path(__file__).resolve().parents[1]
 # Values JSON carries to both runtimes; "nan" and "inf" stand for the non-finite numbers.

@@ -29,6 +29,7 @@ from .stop_causes import TAG_STOP_TIMEOUT_AFTER_DEATH as TAG_STOP_TIMEOUT_AFTER_
 from .stop_causes import TAG_STOP_TIMEOUT_DELIBERATE as TAG_STOP_TIMEOUT_DELIBERATE
 from .stop_causes import block_cause as block_cause
 from .stop_causes import label_for_cause as label_for_cause
+from .stop_causes import last_check_text as last_check_text
 from .stop_causes import latch_no_stop_locked
 from .stop_causes import sentence_for_cause as sentence_for_cause
 
@@ -74,7 +75,7 @@ def blocked_refusal(handle: Any, door: str) -> str:
     """Format a lifecycle refusal with the recovery action for its cause."""
     if cleanup_running(handle):
         return f"the cached mesh cannot be used yet: {cleanup_running_sentence()}"
-    sentence = block_cause_sentence(handle)
+    sentence = block_cause_sentence(handle) + last_check_text(handle)
     if door == GET_MESH_DOOR:
         blocked = getattr(handle, "replacement_blocked", None)
         head = ("has not been stopped yet" if block_cause(handle) == TAG_NO_STOP_ISSUED

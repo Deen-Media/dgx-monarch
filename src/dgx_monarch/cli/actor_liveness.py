@@ -11,7 +11,7 @@ import time
 from typing import Any
 
 from .. import worker_proc_id
-from . import actor_ledger
+from . import actor_ledger, fleet_placement
 from . import proc_identity as pi
 
 LIVENESS_SCHEMA = 1
@@ -52,6 +52,10 @@ def liveness(
         self_pid=self_pid, loop_addresses=loop_addresses,
         require_marker=False, sizes=False)
         if pi.zombie_group(proc.pid, proc_root) in (None, "threads")]
+    # A cluster probe leaves out what is positively another program's (fleet_placement).
+    keys = list(actor_reaper._ledger_rows(actor_ledger.read_ledger(ledger_file, proc_root=proc_root)))
+    foreign = [proc for proc in actors if loop_addresses and fleet_placement.foreign(proc, keys, proc_root)]
+    actors = [proc for proc in actors if proc not in foreign]
     marked = sum(1 for proc in actors if proc.strictly_marked)
     actor_pids = {proc.pid for proc in actors}
 
@@ -124,4 +128,7 @@ def liveness(
              "argv_tail": proc.argv_tail}
             for proc in actors[:LIVENESS_MAX_PIDS]
         ],
+        # Another Monarch program's processes, which this answer leaves out; never signalled.
+        "foreign": [{"pid": proc.pid, "ppid": proc.ppid, "argv_tail": proc.argv_tail}
+                    for proc in foreign[:LIVENESS_MAX_PIDS]],
     }

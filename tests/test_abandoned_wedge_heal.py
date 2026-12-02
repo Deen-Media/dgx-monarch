@@ -283,8 +283,8 @@ def _wire_session(monkeypatch, events, init, spares):
 def _heal_line(count):
     return (
         "info",
-        f"healing the abandoned-lease wedge: a crashed render left {count} "
-        "abandoned sample lease(s), so dispatch raises LifecycleBusyError; "
+        "healing the abandoned-lease wedge: an earlier render that was interrupted or "
+        f"failed left {count} abandoned sample lease(s), so dispatch raises LifecycleBusyError; "
         "recycling the attached mesh once, then retrying this submit on the new "
         "fleet (docs/TROUBLESHOOTING.md #87)",
     )
@@ -367,8 +367,8 @@ def test_a_retired_init_handle_s_stale_count_never_triggers_a_recycle(monkeypatc
 def _eager_line(count, site):
     return (
         "info",
-        f"healing the abandoned-lease wedge: a crashed render left {count} "
-        f"abandoned sample lease(s), so {site} would refuse its setup change; "
+        "healing the abandoned-lease wedge: an earlier render that was interrupted or "
+        f"failed left {count} abandoned sample lease(s), so {site} would refuse its setup change; "
         f"recycling the attached mesh once, then setting up {site} on the new "
         "fleet (docs/TROUBLESHOOTING.md #87)",
     )

@@ -130,6 +130,7 @@ def install(executable: str, config: str, destination: str, *, apply: bool = Fal
         return "would create"
     lock = -1
     temporary = None
+    primary: BaseException | None = None
     try:
         if apply:
             lock = os.open(".dgxm-launcher.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=parent)
@@ -144,8 +145,9 @@ def install(executable: str, config: str, destination: str, *, apply: bool = Fal
             return "unchanged"
         if not apply:
             return "would replace managed launcher" if before else "would create"
-        temporary = ".dgxm-launcher-" + secrets.token_hex(12)
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o700, dir_fd=parent)
+        name = ".dgxm-launcher-" + secrets.token_hex(12)
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o700, dir_fd=parent)
+        temporary = name  # only a file this call created is ever removed
         try:
             with os.fdopen(fd, "wb", closefd=False) as stream:
                 stream.write(payload)
@@ -172,12 +174,21 @@ def install(executable: str, config: str, destination: str, *, apply: bool = Fal
         if after is None or after[0] != payload:
             raise ValueError("launcher publication could not be verified")
         return "installed"
+    except BaseException as exc:
+        primary = exc
+        raise
     finally:
-        if temporary is not None:
-            os.unlink(temporary, dir_fd=parent)
-        if lock >= 0:
-            os.close(lock)
-        os.close(parent)
+        try:
+            if temporary is not None:
+                try:
+                    os.unlink(temporary, dir_fd=parent)
+                except OSError:
+                    if primary is None:
+                        raise  # the cleanup's own failure, after a publication that succeeded
+        finally:  # the lock and the folder close on every path
+            if lock >= 0:
+                os.close(lock)
+            os.close(parent)
 
 
 def run(args) -> int:

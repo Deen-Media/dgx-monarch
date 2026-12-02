@@ -319,10 +319,13 @@ def sage_kernel_row(python_bin: str) -> tuple[str, str, str]:
 
     try:
         import sageattention  # noqa: F401
-    except ImportError:
-        return (OK, SAGE_NAME, "not installed (ComfyUI's default attention does not need it; "
-                               "--use-sage-attention and the SAGE_* kernels do)")
     except Exception as exc:
+        # Only the package itself missing reads as absent, as ComfyUI reads it at
+        # launch. A build that fails to load (an undefined symbol after a torch
+        # bump) or lacks one of its own parts is installed and broken.
+        if isinstance(exc, ModuleNotFoundError) and exc.name == SAGE_NAME:
+            return (OK, SAGE_NAME, "not installed (ComfyUI's default attention does not need it; "
+                                   "--use-sage-attention and the SAGE_* kernels do)")
         return (FAIL, SAGE_NAME, f"installed but broken on this torch ({exc!r}); {_REBUILD_HINT}")
 
     busy = gpu_busy()
@@ -353,13 +356,13 @@ def sage_fallback_row(log_path: str = DEFAULT_FALLBACK_LOG) -> tuple[str, str, s
     it resets when the log rotates."""
     expanded = os.path.expanduser(log_path)
     try:
+        # One line at a time: the log can grow for months between rotations.
         with open(expanded, errors="replace") as f:
-            lines = f.readlines()
+            real = sum(1 for line in f
+                       if _FALLBACK_ERROR_LINE in line and _FALLBACK_BENIGN not in line)
     except OSError:
         return (OK, FALLBACK_NAME,
                 f"skipped: {log_path} is missing or unreadable, so this row cannot count fallbacks")
-    real = sum(1 for line in lines
-               if _FALLBACK_ERROR_LINE in line and _FALLBACK_BENIGN not in line)
     if real:
         return (WARN, FALLBACK_NAME,
                 f"{real} real fallback(s) in {log_path} (sampling ran on torch "
@@ -371,12 +374,16 @@ def python_headers_row() -> tuple[str, str, str]:
     """Python.h for this interpreter, which Sage and Triton compile against.
 
     Missing python3.x-dev headers make Sage and Triton JIT compilation fail;
-    ComfyUI then runs slower torch attention without stopping.
+    ComfyUI then runs slower torch attention without stopping. The folder is
+    the one Triton compiles against: posix_prefix in place of Debian's
+    posix_local, as ``int8_gemm_row`` and ``kernels/int8_gemm.py`` read it.
     """
     try:
         import sysconfig
 
-        header = os.path.join(sysconfig.get_paths()["include"], "Python.h")
+        scheme = sysconfig.get_default_scheme()
+        scheme = "posix_prefix" if scheme == "posix_local" else scheme
+        header = os.path.join(sysconfig.get_paths(scheme=scheme)["include"], "Python.h")
         if os.path.exists(header):
             return (OK, "python dev headers", "Python.h present (triton JIT can compile)")
         return (FAIL, "python dev headers",

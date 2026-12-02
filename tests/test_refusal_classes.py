@@ -136,6 +136,9 @@ NOT_REFUSAL_CLASSES = frozenset({
     # doctrine's rank-symmetry rule; actor/failure.py states it for the latch).
     "SampleStallError",
     "CudaContextPoisonedError",
+    # fault_cleanup.py records the supervision event that started a lost fleet's
+    # cleanup as the error that cleanup keeps; it is never raised to a caller.
+    "FleetLostError",
     # cli/comfy_ports.py stands this in for a psutil error class a stub psutil
     # lacks (2026-10-27). Nothing raises it.
     "_NeverRaised",

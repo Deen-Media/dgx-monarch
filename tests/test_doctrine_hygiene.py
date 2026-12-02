@@ -554,7 +554,9 @@ def test_active_rdma_docs_pin_the_token_ack_and_manual_recycle_contract():
      # monarch reads this budget with humantime, so a real budget can arrive
      # spelled in minutes or hours. Reading bare seconds alone would drop `3m`
      # to the floor and put the 70 s wait back inside monarch's window.
-     ("3m", 190), ("3 min", 190), ("1h", 3610), ("500ms", 70), ("2m30s", 70)],
+     ("3m", 190), ("3 min", 190), ("1h", 3610), ("500ms", 70),
+     # A compound budget is a real one too: 150 s, so the wait is 160 s.
+     ("2m30s", 160), ("1m 30s", 100)],
 )
 def test_the_attach_wait_outlives_the_budget_in_force_not_the_shipped_one(
     monkeypatch, budget, wait,

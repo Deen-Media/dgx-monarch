@@ -202,13 +202,16 @@ class _Fleet:
             call_one=lambda _request: self.sent.append(rank) or _Future(self, rank)))
 
     def _await_or_evict(self, future, timeout_s):
+        from dgx_monarch import reconcile_running
+
         self.evicting.append((future.rank, timeout_s))
         try:
             return future.get(timeout_s)
         except TimeoutError:
             raise
         except Exception:
-            time.sleep(self.join_s)  # the post-death stop the real eviction joins
+            if reconcile_running.caller_waits():
+                time.sleep(self.join_s)  # the post-death stop the real eviction joins
             raise
 
 
@@ -404,6 +407,52 @@ def test_a_supervision_error_without_a_full_restart_evicts_and_refuses_as_before
     with pytest.raises(FleetQuoteUnavailableError) as raised:
         decide(answers, 2)
     assert not isinstance(raised.value, WorkerDeliveryError)
+
+
+def test_a_frozen_ranks_supervision_failure_refuses_within_the_deadline(monkeypatch):
+    """A frozen sibling's quote failed with a SupervisionError 12 s in, and the
+    price's eviction then joined the fleet's post-death stop: the refusal that
+    says "(deadline 30 s)" came at 93.8 s on the pair. The eviction still runs and
+    starts the cleanup; the price does not wait for that stop."""
+    reads = _reads(monkeypatch, restart_reattach.Moves(kept=(A, B)))
+    fleet = _Fleet({0: True, 1: (0.2, _supervision_error())})
+    fleet.join_s = 5.0
+    started = time.monotonic()
+    answers = capacity_agreement.collect(fleet, {}, 2, deadline_s=1.0)
+    assert time.monotonic() - started < 1.5
+    assert [answer.silent for answer in answers] == ["", "failed to answer (SupervisionError)"]
+    assert len(reads) == 1 and fleet.evicting == [(1, 0.0)]  # evicted, so its cleanup starts
+    with pytest.raises(FleetQuoteUnavailableError, match=r"\(deadline 1 s\)"):
+        decide(answers, 2, deadline_s=1.0)
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit])
+def test_an_interrupt_during_a_quote_ends_it(interrupt):
+    """Ctrl+C during a quote was caught as one more silent rank, and the quote
+    went on to the next rank and refused up to its whole deadline later."""
+    fleet = _Fleet({0: interrupt(), 1: True}, addresses=())
+    with pytest.raises(interrupt):
+        capacity_agreement.collect(fleet, {}, 2, deadline_s=2.0)
+
+
+def test_a_step_that_overruns_its_get_is_charged_what_it_took(monkeypatch):
+    """On ComfyUI's event loop a step's get runs on a scratch thread whose join
+    outlasts the get's own timeout; a step was charged the slice it asked for,
+    so a 0.5 s budget of steps that each took 0.35 s ran ten of them."""
+    monkeypatch.setattr(delivery_faults, "POLL_S", 0.05)
+    steps: list[float] = []
+
+    def overrunning_step(_future, step):
+        steps.append(step)
+        time.sleep(step + 0.3)
+        raise TimeoutError("no answer")
+
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        delivery_faults.await_rank(overrunning_step, object(), 0.5, watched=[A], mesh=LIVE,
+                                   since=started, on_failure=lambda failed: None)
+    assert time.monotonic() - started < 1.2
+    assert len(steps) <= 2
 
 
 def test_other_failures_and_timeouts_read_no_ids_and_evict_as_before(monkeypatch):
@@ -1285,20 +1334,56 @@ def test_a_real_handle_whose_reconcile_is_running_heals_after_that_stop_ends(dri
     assert len(handle.procs.stops) == 1 and len(driver.dials) == 2
 
 
-def test_a_real_handle_whose_running_reconcile_fails_refuses_and_attaches_nothing(
-        driver, monkeypatch):
-    """The same, when the other thread's stop runs out its bound: the latch
-    stays blocked, and the heal refuses without a second stop or an attach."""
+@pytest.mark.parametrize("liveness", [mesh_liveness.GONE, mesh_liveness.ALIVE, mesh_liveness.UNKNOWN])
+def test_a_real_handle_whose_running_reconcile_times_out_heals_only_on_the_proof(
+        driver, monkeypatch, liveness):
+    """The same, when the other thread's stop runs out its bound after the death:
+    the latch is the after-death one, which the liveness release exists for. With
+    every host shown gone the heal releases it and attaches, as the next render's
+    own door would (it refused here before 1.5.0, a fault hook's stop then made
+    every restart heal refuse); with a host alive or unread it refuses, with no
+    second stop and no attach."""
     monkeypatch.setattr(mesh_teardown, "proc_stop_bound_s", lambda: 0.5)
+    driver.liveness = liveness
     release = threading.Event()
     handle = _reconcile_running(driver, release)
     try:
-        with pytest.raises(WorkerDeliveryError, match="could not retire the stale mesh"):
-            restart_reattach.heal(handle, _restarted(driver))
+        if liveness == mesh_liveness.GONE:
+            outcome = restart_reattach.heal(handle, _restarted(driver))
+            assert outcome.teardown == "liveness_release" and outcome.handle is not handle
+        else:
+            with pytest.raises(WorkerDeliveryError, match="could not retire the stale mesh"):
+                restart_reattach.heal(handle, _restarted(driver))
     finally:
         release.set()
-    assert len(handle.procs.stops) == 1 and len(driver.dials) == 1
-    assert handle.replacement_blocked
+    assert len(handle.procs.stops) == 1
+    assert len(driver.dials) == (2 if liveness == mesh_liveness.GONE else 1)
+    assert bool(handle.replacement_blocked) is (liveness != mesh_liveness.GONE)
+
+
+@pytest.mark.parametrize("path", ["pinned", "heal_attach_fails"])
+def test_retiring_a_stale_fleet_records_that_its_models_are_gone(driver, monkeypatch, path):
+    """A pinned retire, or a heal whose attach then fails, left the next prompt's
+    driver-side memory check crediting the dead Workers' models: the supervision
+    eviction announces UNLOADED, and this retire did not."""
+    from dgx_monarch import residency_doors
+
+    announced: list[str] = []
+    monkeypatch.setitem(residency_doors._HANDLERS, residency_doors.UNLOADED,
+                        lambda: announced.append("unloaded"))
+    handle = mesh_mod.get_mesh(mode="cluster", config_path=SOURCE)
+    announced.clear()
+    refused = _restarted(driver)
+    if path == "pinned":
+        with pytest.raises(WorkerDeliveryError, match="retired the stale mesh"):
+            restart_reattach.refuse_pinned(handle, refused)
+    else:
+        def failing_attach(_handle):
+            raise mesh_mod.MeshAttachError("attach failed")
+
+        with pytest.raises(mesh_mod.MeshAttachError):
+            restart_reattach.heal(handle, refused, respawn=failing_attach)
+    assert handle.defunct and announced == ["unloaded"]
 
 
 def test_one_loop_moved_refuses_fast_and_leaves_the_mesh_alone(driver, monkeypatch):
