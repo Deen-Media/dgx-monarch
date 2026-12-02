@@ -2102,10 +2102,16 @@ def main(argv: list[str] | None = None) -> int:
               f"{sum(len(ids) for ids in rejected.values())} cells skipped; names in {path}")
     summary["rejected_templates"] = sorted(rejected)
     print(f"session summary in {write_summary(out, args.session, summary)}")
-    closed = summary["close_recycle"] in ("", "ok", CLOSE_LEFT_TO_OTHER_WORK)
+    # Another client's work outranks every other ending: exit 1 asks the shell
+    # to restart the driver, which would kill the work the session spared. The
+    # rejected templates stay in the summary either way. A session ends on
+    # other work or on a wedge, never both.
+    if summary["other_work"]:
+        return OTHER_WORK_EXIT
+    closed = summary["close_recycle"] in ("", "ok")
     if summary["wedged"] or rejected or not closed:
         return 1
-    return OTHER_WORK_EXIT if summary["other_work"] else 0
+    return 0
 
 
 if __name__ == "__main__":

@@ -3168,8 +3168,11 @@ sections after them list every change.
   leg and the transport probe at session open name such work the same way.
   Such a session skips the close recycle, which would take the fleet from
   that work, and writes `other_work` in its
-  summary, not `wedged`, and exits 3, not 1. The consent grant and
-  dismissal read only cards for a checkpoint the cell loads
+  summary, not `wedged`, and exits 3, not 1, even after a template was
+  rejected earlier in the session. The consent grant and dismissal read only
+  cards for a checkpoint the cell loads, by its whole name below the model
+  folder: the same file name in another folder does not match, and a card
+  naming only the file name of a checkpoint in a folder is not taken
   ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
 - Fix: a sweep cell is scored only against the reference files its
   reference's record names. Each rendered leg records the name, size and

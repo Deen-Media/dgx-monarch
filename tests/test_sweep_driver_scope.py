@@ -121,28 +121,41 @@ def test_a_cache_reset_waits_out_other_work_that_finishes(comfy_factory):
 
 
 def _session_meeting_other_work(monkeypatch, tmp_path, raised: Exception,
-                                at_open: bool = False) -> tuple[int, dict]:
+                                at_open: bool = False,
+                                rejected_first: bool = False) -> tuple[int, dict]:
     from benchmark.sweep import run
 
-    def meet(*_args, **_kwargs):
+    def meet(cell, *_args, **_kwargs):
+        if cell["template"] == "r":
+            # The validator names a node of this template's own: only it is skipped.
+            return {"observed": "graph-rejected", "verdict": "FINDING", "legs": {},
+                    "findings": [], "rejection": json.dumps(
+                        {"node_errors": {"7": {"class_type": "KSampler"}}})}
+        raise raised
+
+    def meet_at_open(*_args, **_kwargs):
         raise raised
 
     out = tmp_path / "out"
     (out / "graphs").mkdir(parents=True)
-    (out / "graphs" / "t.json").write_text("{}")
-    cell = {"id": "abc123", "template": "t", "session": "cluster", "sampled_out": False,
-            "label": "render", "klass": "image", "levers": {}, "preset": "auto",
-            "mode": "cluster", "attention": "TORCH_FLASH", "waiver": False,
-            "waiver_guards": [], "reference": {"kind": "none", "bar": "reference"}}
-    (out / "cells.jsonl").write_text(json.dumps(cell) + "\n")
+    cells = []
+    for template, cell_id in ((("r", "rej123"),) if rejected_first else ()) + (("t", "abc123"),):
+        (out / "graphs" / f"{template}.json").write_text("{}")
+        cells.append({"id": cell_id, "template": template, "session": "cluster",
+                      "sampled_out": False, "label": "render", "klass": "image", "levers": {},
+                      "preset": "auto", "mode": "cluster", "attention": "TORCH_FLASH",
+                      "waiver": False, "waiver_guards": [],
+                      "reference": {"kind": "none", "bar": "reference"}})
+    (out / "cells.jsonl").write_text("".join(json.dumps(cell) + "\n" for cell in cells))
     config = tmp_path / "sweep.toml"
     config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path}"\n')
     monkeypatch.setattr(run, "session_pin", lambda config: {})
     monkeypatch.setattr(run, "recycle", lambda driver: "ok")
     monkeypatch.setattr(run.SessionWatch, "mesh_block", lambda self: {})
     monkeypatch.setattr(run, "probe_transport",
-                        meet if at_open else lambda *args, **kwargs: "cluster")
+                        meet_at_open if at_open else lambda *args, **kwargs: "cluster")
     monkeypatch.setattr(run, "run_cell", meet)
+    monkeypatch.setattr(run, "reset_fleet", lambda *args, **kwargs: {"recycle": "ok"})
     monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
     code = run.main(["--config", str(config), "--session", "cluster"])
     return code, json.loads((out / "run_summary_cluster.json").read_text())
@@ -159,6 +172,21 @@ def test_a_session_that_meets_other_work_says_so_apart_from_a_wedge(monkeypatch,
                                                 driver.OtherClientWork(reason))
     assert code == run.OTHER_WORK_EXIT and code not in (0, 1)
     assert summary["wedged"] == "" and "another client's work" in summary["other_work"]
+
+
+def test_other_work_keeps_its_exit_after_an_earlier_template_was_rejected(monkeypatch, tmp_path):
+    # A rejected template alone exits 1, but the session also ended on another
+    # client's work, and a shell that restarts on 1 would kill that work.
+    from benchmark.sweep import run
+
+    monkeypatch.setattr(run, "close_recycle", lambda driver_url: "ok")
+    reason = f"abc123 warm: the queue would not clear ({driver.other_work(1)})"
+    code, summary = _session_meeting_other_work(monkeypatch, tmp_path,
+                                                driver.OtherClientWork(reason),
+                                                rejected_first=True)
+    assert summary["rejected_templates"] == ["r"]
+    assert summary["other_work"] and summary["wedged"] == ""
+    assert code == run.OTHER_WORK_EXIT
 
 
 def test_a_session_ending_on_other_work_leaves_the_fleet_to_that_work(monkeypatch, tmp_path):
@@ -249,11 +277,43 @@ def test_a_grant_refuses_a_card_for_another_checkpoint(comfy_factory):
 
 
 def test_a_grant_takes_this_cells_card_beside_another_checkpoints(comfy_factory):
+    cell = dict(CELL, unets={"4": "sub/mine.safetensors"})
     comfy = comfy_factory(cards=[_card("k-1", KIND, "someone_elses.safetensors"),
                                  _card("k-2", KIND, "sub/mine.safetensors")])
-    answer = driver.grant_pending_consent("http://fake", CELL)
+    answer = driver.grant_pending_consent("http://fake", cell)
     assert answer["granted"] is True and answer["key"] == "k-2"
     assert comfy.posts == [("consent", {"action": "accept", "key": "k-2", "id": "p-k-2"})]
+
+
+# A card names the checkpoint as the graph did, folder included (a refusal's
+# unet_name), or by its file name alone when the refusal named none.
+FOLDERED = dict(CELL, unets={"4": "mine/model.safetensors"})
+
+
+def test_the_same_file_name_in_another_folder_is_another_checkpoint(comfy_factory):
+    comfy = comfy_factory(cards=[_card("k-1", KIND, "other/model.safetensors")])
+    answer = driver.grant_pending_consent("http://fake", FOLDERED)
+    assert answer["granted"] is False and comfy.posts == []
+    assert driver.dismiss_pending_consent("http://fake", FOLDERED)["dismissed"] == []
+    assert [card["key"] for card in comfy.cards] == ["k-1"]
+
+
+def test_a_card_naming_only_the_file_name_is_not_taken_for_a_checkpoint_in_a_folder(
+        comfy_factory):
+    # Any folder's model.safetensors could have raised it, so the match would be a guess.
+    comfy = comfy_factory(cards=[_card("k-1", KIND, "model.safetensors")])
+    answer = driver.grant_pending_consent("http://fake", FOLDERED)
+    assert answer["granted"] is False and comfy.posts == []
+    assert "1 card(s) name only the file name" in answer["detail"]
+    assert driver.dismiss_pending_consent("http://fake", FOLDERED)["dismissed"] == []
+    assert [card["key"] for card in comfy.cards] == ["k-1"]
+
+
+def test_a_card_with_the_same_relative_name_in_either_slash_is_this_cells(comfy_factory):
+    comfy = comfy_factory(cards=[_card("k-1", KIND, "mine\\model.safetensors")])
+    answer = driver.grant_pending_consent("http://fake", FOLDERED)
+    assert answer["granted"] is True and answer["key"] == "k-1"
+    assert comfy.posts == [("consent", {"action": "accept", "key": "k-1", "id": "p-k-1"})]
 
 
 def test_a_dismissal_spares_a_card_for_another_checkpoint(comfy_factory):

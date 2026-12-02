@@ -127,7 +127,10 @@ runtime's own pin guard (`attention_pins.py`), so these labels read basis
   later cell's grant still finds exactly one card of its kind. Both the grant
   and the dismissal read only cards that name a checkpoint the cell loads, so
   a card another tab, Studio or a script raised on the same driver is never
-  granted or dismissed by the sweep.
+  granted or dismissed by the sweep. The whole name below the model folder
+  must match: the same file name in another folder is another checkpoint,
+  and a card that names only the file name of a checkpoint the cell loads
+  from a folder is not taken, since any folder's copy could have raised it.
 - **A pinned bf16 or fp16 file under FSDP asks nothing at the pin guard.** The
   FSDP launch check does not count its uint8 config tensors, so it proves the
   file's precision, and the shard build clears the pins; the record says
@@ -666,8 +669,10 @@ The session ends on it too, but under its own key: the summary names it under
 a shell that restarts on exit 1 leaves that work alone. Such a session skips
 the close recycle too, since a render of that work holds the fleet's lease
 and its queued work would lose the fleet, and the summary's `close_recycle`
-says so. The remedy is to let that work finish and resume, not to restart
-anything. A
+says so. Exit 3 outranks every other ending of the session: a template
+rejected earlier in it is still listed under `rejected_templates`, but the
+runner exits 3, not 1. The remedy is to let that work finish and resume, not
+to restart anything. A
 session-close recycle that does not answer `ok` also exits non-zero, with its
 answer in the summary's `close_recycle` beside the cell counts; no cell record
 changes.

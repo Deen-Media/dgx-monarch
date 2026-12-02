@@ -258,21 +258,35 @@ def _consent_action(driver: str, body: dict) -> dict:
     return {"ok": False, "detail": "the consent POST was still rate limited after one retry"}
 
 
-def _file_name(name: object) -> str:
-    """A checkpoint's file name without the folder a graph or a card may give it."""
-    return PurePosixPath(str(name or "").replace("\\", "/")).name
+def _relative_name(name: object) -> str:
+    """A checkpoint's name relative to its model folder, in forward slashes."""
+    return str(PurePosixPath(str(name or "").replace("\\", "/").lstrip("/")))
+
+
+def _cell_checkpoints(cell: dict) -> set[str]:
+    return {_relative_name(name) for name in (cell.get("unets") or {}).values()} - {"", "."}
 
 
 def card_names_cell(row: dict, cell: dict) -> bool:
     """Whether a pending card names a checkpoint this cell loads.
 
     A card carries no prompt id, only the ``artifact`` its refusal names: the
-    diffusion model's file, with a subfolder when the graph named one. Another
-    tab, Studio or a script on the same driver raises cards for its own
-    checkpoints, and accepting one writes a waiver nobody chose.
+    checkpoint as the graph named it, folder included, or its file name alone
+    when the refusal named none. Another tab, Studio or a script on the same
+    driver raises cards for its own checkpoints, and accepting one writes a
+    waiver nobody chose. So the whole relative name must match: the same file
+    name in another folder is another checkpoint, and a card naming only the
+    file name of a checkpoint this cell loads from a folder could have come
+    from any folder's copy, so it is not taken (``file_name_only``).
     """
-    mine = {_file_name(name) for name in (cell.get("unets") or {}).values()}
-    return _file_name(row.get("artifact")) in mine - {""}
+    return _relative_name(row.get("artifact")) in _cell_checkpoints(cell)
+
+
+def file_name_only(row: dict, cell: dict) -> bool:
+    """A card that names only the file name of a checkpoint this cell loads from a folder."""
+    artifact = _relative_name(row.get("artifact"))
+    return "/" not in artifact and any(
+        "/" in name and PurePosixPath(name).name == artifact for name in _cell_checkpoints(cell))
 
 
 def grant_pending_consent(driver: str, cell: dict) -> dict:
@@ -294,10 +308,15 @@ def grant_pending_consent(driver: str, cell: dict) -> dict:
     cards = [row for row in pending
              if str(row.get("kind", "")) in kinds and card_names_cell(row, cell)]
     if len(cards) != 1:
+        guessed = sum(1 for row in pending
+                      if str(row.get("kind", "")) in kinds and file_name_only(row, cell))
         return {"granted": False, "pending": len(pending),
                 "detail": f"{len(cards)} of {len(pending)} pending cards carry "
                           f"{sorted(kinds)} for this cell's checkpoint; the grant "
-                          "needs exactly one"}
+                          "needs exactly one"
+                          + (f" ({guessed} card(s) name only the file name of a checkpoint "
+                             "this cell loads from a folder, which any folder's copy "
+                             "could have raised, so none was taken)" if guessed else "")}
     body = {"action": "accept", "key": cards[0].get("key"), "id": cards[0].get("id")}
     sent = _consent_action(driver, body)
     if not sent["ok"]:
