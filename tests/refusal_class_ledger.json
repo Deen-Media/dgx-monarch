@@ -59,6 +59,12 @@
       "waivable": false
     },
     {
+      "site": "actor/attention_dispatch.py::_AttentionDispatch.configure::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "actor/backup_agreement.py::_refuse_room::PairBackupRoomError#0",
       "class": "C",
       "guard": "pair_backup_room",
@@ -212,6 +218,12 @@
       "site": "actor/partial_load_guard.py::check::PartialLoadDivergenceError#0",
       "class": "C",
       "guard": "partial_load_divergence",
+      "waivable": false
+    },
+    {
+      "site": "actor/partial_load_guard.py::raise_peer_failed::PeerLoadFailureError#0",
+      "class": "P",
+      "guard": null,
       "waivable": false
     },
     {
@@ -390,6 +402,12 @@
     },
     {
       "site": "adapters/attention_capability.py::raise_if_unbuilt::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/attention_capability.py::raise_if_unbuilt::UnsupportedModelError#1",
       "class": "P",
       "guard": null,
       "waivable": false

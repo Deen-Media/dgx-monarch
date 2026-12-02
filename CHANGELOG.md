@@ -3165,6 +3165,129 @@ sections after them list every change.
   at most 86400 seconds. A management number too large for a float (a 310-digit integer, say) is a
   field refusal (HTTP 400) in place of an HTTP 500. Studio's status report
   now keeps the `fp8_matrix_mult` setting and its source.
+- Fix: a memory shortage met by a Worker's check of its own CUDA context after
+  a failure no longer marks that Worker poisoned until a Recycle, whether the
+  allocator or CUDA reports the shortage; a sticky device fault still does. A
+  Worker that fails before setup no longer touches a GPU, and a Worker-assisted
+  VAE decode unit declines on a poisoned Worker and checks the context when it
+  fails
+  ([TROUBLESHOOTING #86](docs/TROUBLESHOOTING.md#86-a-render-error-says-the-fleet-stalled-or-a-worker-refuses-with-a-poisoned-cuda-context)).
+- Fix: in a two-model capacity quote, a first model due its one-time reload
+  onto slab residency is now charged that reload, so the second model is priced
+  against the memory left after it; it was charged nothing and the second model
+  was priced against all of memory.
+- Fix: with `load_profile` on, a report write that fails, as on a full disk,
+  removes the file it created, so failed writes no longer pile short reports
+  past the cap of 20.
+- Fix: with `compile_dit` on, a DiT block that cannot be wrapped no longer
+  leaves the blocks before it compiled under a log that said the model ran
+  eager: the Worker unwraps them, and on a fleet every rank runs eager when
+  one rank's compile failed, so the boxes never run one model on two paths
+  ([TROUBLESHOOTING #14](docs/TROUBLESHOOTING.md#14-first-render-pauses-9-s-with-compile_dit-on)).
+- Fix: a Worker's status, file identity and capacity answers now do their
+  slow reads (checkpoint headers, the family memo, `nvidia-smi`) on a thread
+  of their own, so a cancel, the lease heartbeat and the latent handoff
+  acknowledgement no longer wait behind them, as they could for seconds on
+  slow storage or a slow `nvidia-smi`. A read stuck on dead storage holds only
+  that thread: the first answer behind it comes back unknown after a stated
+  limit and every later one at once until the read returns, a capacity quote
+  that cannot answer refuses the render class C as a rank that does not answer
+  in time does, and the Worker's exit never waits on the stuck read
+  ([TROUBLESHOOTING #58](docs/TROUBLESHOOTING.md#58-worker-status-poll-timed-out-while-a-render-is-in-flight)).
+  A custom node pack that fails to import gets a hint that names its cause: a
+  circular import, a module of another version or a native library that
+  failed to load, where it read as a missing dependency every time.
+- Fix: a status reply taken while a Worker drops a model, or after a drop that
+  failed part-way, keeps its memory block; it carried a memory error in its
+  place. The status figure `lora_backup_gib` now counts a quantized weight's
+  backup at its stored size, as ComfyUI counts it; it read the dequantized
+  size, twice the bytes for an FP8 model.
+- Fix: the `int8_gemm=triton` option now attaches to a comfy-kitchen
+  installed in editable mode, found the way Python's own import finds it; it
+  looked only on the import path, so such an install kept ComfyUI's kernel, and
+  a second copy on the path was hooked in its place.
+- Fix: a Worker's fabric repair reads `NCCL_SOCKET_IFNAME` as NCCL does, as a
+  list of name prefixes with `=` for exact names and `^` to exclude, and
+  leaves a selector that selects an interface that is up as written; it read
+  the whole value as one device name and rewrote valid selectors such as
+  `=eth7` or `eth` to the first RDMA rail
+  ([CLUSTER](docs/CLUSTER.md#fabric-profiles)). `dgxm doctor` reads the
+  selector by the same rules on each Worker host, where it read a valid
+  selector as an absent interface.
+- Fix: a status poll that lands inside a Worker's healthy setup or teardown
+  now reads `setup_in_progress: true`, not a failed setup cleanup, so the
+  panel and `dgxm status` read the Worker as unknown, not blocked, for the
+  seconds a setup takes ([TUI](docs/TUI.md)).
+- Fix: a second Worker setup in one actor process now puts back the fabric
+  variables the first one wrote before it writes its own, so a variable only
+  the earlier profile named no longer lives on.
+- Fix: cluster config checks. `dgxm setup` refuses an IPv4-mapped client or
+  worker address, as the loader already did, so it never writes a
+  `cluster.toml` its own loader refuses. Two `[[hosts]]` entries with one
+  fabric IP or one ssh name are refused with both names. A `[fabric.*]`
+  override that writes a file or runs a program (`UCX_STATS_DEST`,
+  `UCX_MEMTRACK_DEST`, any `*_COMMAND`) is refused like the `*_FILE` keys, and
+  so is a `nan` or `inf` value. A `[studio] driver` on port 0 is refused.
+- Fix: in local mode, a selected `cluster.toml` that exists but cannot be read
+  is now an error that names the file, as in cluster mode; it was read as
+  default settings.
+- Fix: a checkpoint replaced while a Worker loads it, or in the moment after,
+  no longer inherits the old file's model family in the family memo, which
+  chooses the residency of its next load; the memo files a family only under
+  the file identity the load read.
+- Fix: a custom node pack that imports one of ComfyUI's own extra nodes at
+  import time, as rgthree-comfy does, now loads in the Workers as it does in
+  ComfyUI; it failed there with a circular import inside ComfyUI's
+  `comfy_extras`. Workers load ComfyUI's extras with ComfyUI's own loader before
+  their packs, as ComfyUI does, about 1.7 s once per Worker process on a Spark
+  when a pack is there to load
+  ([TROUBLESHOOTING #11](docs/TROUBLESHOOTING.md#11-custom-sampler-renders-as-euler--sampler--is-not-registered-on-this-worker)).
+- Fix: a Worker whose ComfyUI start-up stopped part-way, as when a custom node
+  pack exits the interpreter at import, now refuses its next setup and names
+  the stage, where it reported success without its later custom node packs.
+- Fix: on a fleet larger than the pair, the backup agreement's room refusal
+  now names the six tightest other ranks by figure and counts the rest, where
+  a fleet of 32 or more ranks got a formatting error in place of the refusal,
+  and every rank the config allows keeps its own number in the agreement,
+  where rank 64 read as rank 0.
+- Fix: the capacity quote credits dropping a resident model with what its load
+  held, read at that load; a larger file put under the same name afterwards
+  inflated the credit and could admit a load the memory would not hold.
+- Fix: a Worker that makes room for its GPU context now also weighs a cgroup
+  memory limit on its unit or above it, so it never writes past a
+  `MemoryMax=` or `MemoryHigh=` an operator added; it read only the host's
+  available memory.
+- Fix: a Worker that fails inside ComfyUI's sampling preparation now still
+  crosses the exchange its peers wait in, so the healthy Worker refuses at once
+  naming a peer's failure, where it waited for supervision or the 600 s stall
+  limit
+  ([TROUBLESHOOTING #86](docs/TROUBLESHOOTING.md#86-a-render-error-says-the-fleet-stalled-or-a-worker-refuses-with-a-poisoned-cuda-context)).
+  Under FSDP, which takes no readiness exchange, a Worker that fails or refuses
+  before its first exchange of the render votes the same way in the first
+  exchange its peer reaches, so two Workers that both fail early each answer.
+- Fix: a sharded render on a Worker whose Python lacks `sageattention` now
+  refuses on every rank before any exchange, once the loaded model says the
+  Sage kernel runs, where that Worker failed at its first attention call and
+  the other waited up to the stall limit; a model whose head dimension Sage
+  cannot carry (Ideogram4) still runs on TORCH_FLASH; and an attention
+  kernel that fails to build for one render refuses, where the Worker kept its
+  previous kernel and could render under another kernel's record
+  ([TROUBLESHOOTING #89](docs/TROUBLESHOOTING.md#89-doctors-sageattention-row-fails-its-kernel-probe-or-counts-fallbacks)).
+- Fix: a LoRA bake on FSDP shards finds a key ComfyUI renames at load only
+  under the prefix ComfyUI's own load reads, so a checkpoint that holds a
+  tensor under two prefixes can no longer bind the one the model was not
+  loaded from.
+- Fix: an interrupt stops every Worker of a render at the same step. The
+  Workers see the cancel at different moments, and one could stop a step
+  before its peer, which then waited inside its next exchange until the fleet
+  was recycled. On a fleet locked step for step (FSDP, sequence or cfg
+  parallelism) the Workers now cross the cancel at each step boundary, beside
+  data parallelism within each data-parallel group, and a Worker cancelled
+  before sampling passes the cancel to its peers in the first exchange they
+  reach. The driver still recycles after an interrupt for now.
+- Fix: a slab arena's memory descriptor closes on exec, so a process a Worker
+  starts never inherits it, and a stock-load refusal on a discrete GPU no
+  longer suggests slab_weights=on, which cannot turn slab residency on there.
 - Fix: a Studio job that already ended keeps its state when the driver's
   history or a cancel's outcome says otherwise, and now records the driver's
   status and the cancel's outcome beside it once, where it dropped both and

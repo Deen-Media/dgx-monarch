@@ -12,6 +12,16 @@ from ..transfer_utils import safe_call
 log = get_logger(__name__)
 
 
+def gpu_is_discrete() -> bool:
+    """True only when CUDA device 0 answers and is not integrated; a probe that cannot tell is not discrete."""
+    try:
+        import torch
+
+        return not bool(getattr(torch.cuda.get_device_properties(0), "is_integrated", False))
+    except Exception:
+        return False
+
+
 def without_slab(worker_args: dict, why: str) -> dict:
     """Keep slab residency off where the GPU's memory is not the host's.
 

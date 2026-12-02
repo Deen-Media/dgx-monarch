@@ -4,9 +4,12 @@ CUDA context died on a sticky fault refuses its GPU endpoints until a recycle.
 """
 from __future__ import annotations
 
+import sys
 import time
+import types
 
 import pytest
+import torch
 
 from dgx_monarch import mesh_lease, mesh_runtime, progress
 from dgx_monarch.actor import failure
@@ -229,6 +232,52 @@ def test_benign_failure_leaves_the_context_trusted(monkeypatch):
     worker = _Worker()
     with pytest.raises(ValueError):
         endpoint(worker)
+    assert getattr(worker, "_cuda_context_poisoned", False) is False
+
+
+@pytest.mark.parametrize("raised,dead", [
+    # The allocator's own error, at the probe's one-element allocation.
+    (lambda: torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB"), False),
+    # The allocator's class decides, whatever its text says.
+    (lambda: torch.OutOfMemoryError("allocation failed"), False),
+    # A shortage CUDA reports as an error, from the synchronize after it.
+    (lambda: torch.AcceleratorError("CUDA error: out of memory"), False),
+    (lambda: RuntimeError("NV_ERR_NO_MEMORY: the driver could not map the pages"), False),
+    # A sticky device fault still latches.
+    (lambda: torch.AcceleratorError("CUDA error: an illegal memory access was encountered"), True),
+    (lambda: RuntimeError("CUDA error: misaligned address"), True),
+], ids=["allocator-oom", "allocator-oom-other-text", "cuda-error-oom", "driver-no-memory", "illegal-address",
+        "misaligned"])
+def test_a_memory_shortage_in_the_probe_is_never_a_sticky_fault(monkeypatch, raised, dead):
+    """A passing shortage leaves the context serviceable; only a sticky fault poisons it."""
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+
+    def probe(*_args, **_kwargs):
+        raise raised()
+
+    monkeypatch.setattr(torch, "empty", probe)
+    assert failure._cuda_context_dead() is dead
+    monkeypatch.setattr(torch, "empty", lambda *_a, **_k: None)
+    monkeypatch.setattr(torch.cuda, "synchronize", probe)
+    assert failure._cuda_context_dead() is dead
+
+
+def test_a_failure_before_setup_touches_neither_comfy_nor_cuda(monkeypatch):
+    """Before setup sets CUDA_VISIBLE_DEVICES, any CUDA touch binds the default device."""
+    touched = []
+    monkeypatch.setattr(failure, "_cuda_context_dead", lambda: touched.append("probe") or False)
+    monkeypatch.setitem(sys.modules, "comfy.model_management", None)  # an import would raise
+
+    @failure.cleanup_on_failure
+    def endpoint(self):
+        raise RuntimeError("load_model before setup(): the Init node must run first")
+
+    worker = _Worker()
+    worker._setup_key = None
+    worker.store = types.SimpleNamespace(cleanup_active=lambda: touched.append("store"))
+    with pytest.raises(RuntimeError, match="before setup"):
+        endpoint(worker)
+    assert touched == []
     assert getattr(worker, "_cuda_context_poisoned", False) is False
 
 

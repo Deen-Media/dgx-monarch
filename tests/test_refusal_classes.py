@@ -136,6 +136,9 @@ NOT_REFUSAL_CLASSES = frozenset({
     # doctrine's rank-symmetry rule; actor/failure.py states it for the latch).
     "SampleStallError",
     "CudaContextPoisonedError",
+    # A Worker's I/O thread held by a stuck read (actor/worker_io.py): a host-local
+    # storage fault whose answer is unknown, never a verdict about the request.
+    "IoThreadStalled",
     # fault_cleanup.py records the supervision event that started a lost fleet's
     # cleanup as the error that cleanup keeps; it is never raised to a caller.
     "FleetLostError",

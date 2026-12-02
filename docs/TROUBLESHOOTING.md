@@ -916,11 +916,17 @@ where "here" is that box.
 **Cause:** the pack providing the sampler did not import inside the worker
 procs, so its names never reached the worker's `KSampler.SAMPLERS`, and
 stock comfy substitutes euler for unknown names (dgx-monarch raises
-instead). The two known import blockers, both fixed or diagnosable here:
+instead). The known import blockers, fixed or diagnosable here:
 packs that register server routes at import time hit a missing
-`PromptServer.instance` in headless actors (workers install an inert stub),
-and packs whose python requirements are absent from the worker env
-(RES4LYF: `pywavelets`, `opencv-python-headless`, `matplotlib`).
+`PromptServer.instance` in headless actors (workers install an inert stub);
+packs whose python requirements are absent from the worker env
+(RES4LYF: `pywavelets`, `opencv-python-headless`, `matplotlib`); and, before
+1.5.0, packs that import one of ComfyUI's own extra nodes at import time.
+ComfyUI loads its `comfy_extras` before any custom pack; a Worker that loaded
+its packs without them met a circular import inside ComfyUI's own extras (rgthree-comfy:
+`cannot import name 'reshape_latent_to' from partially initialized module
+'comfy_extras.nodes_latent'`). Workers now load the extras with ComfyUI's own
+loader before their packs, once, when a pack is there to load.
 
 **Fix:** check the Worker service log for `custom node pack … failed to import`.
 The message names the missing dependency. Install the pack's requirements
@@ -1076,7 +1082,10 @@ nothing held left 26 to 28 GiB free. So before its first CUDA
 call a Worker now reads the box's memory, and if less than 16 GiB is free
 while 21 GiB or more is available it writes to up to 16 GiB of memory and
 releases it at once, which makes the system give that much page cache back,
-and then makes its context straight away. What you may see:
+and then makes its context straight away. Where a memory limit sits on the
+Worker's unit or above it (a `MemoryMax=` or `MemoryHigh=` an operator added,
+or a container), "available" is the least room under that limit, so the step
+never writes past it; the product sets no such limit. What you may see:
 
 - **In the Worker's journal, `free memory was N GiB with M GiB available, so
   the Worker made room for its GPU context: X GiB touched and released in S
@@ -1301,9 +1310,14 @@ hang.
 
 **Fix:** let it finish once; the compiled blocks persist for the actor's life
 (later renders and LoRA hot-swaps reuse them). It is opt-in and per-model. A
-successful pass logs `DiT: N blocks compiled`, and a block that cannot be
-wrapped stays eager (log `DiT block compile skipped (...); running eager`).
-Wrapping is all that log covers: dynamo traces each block on its first
+successful pass logs `DiT: N blocks compiled`. When a block cannot be wrapped,
+the Worker unwraps the blocks it had wrapped, so the whole model runs eager on
+that rank (log `DiT block compile failed (...); every block of this model runs
+eager on this rank`). On a fleet the ranks then agree before sampling: where
+one rank's compile failed, every rank runs eager and says so (log `DiT compile:
+a peer rank could not compile its DiT blocks, so this rank runs every block
+eager too`), so no render runs one model compiled on one box and eager on the
+other. Wrapping is all these logs cover: dynamo traces each block on its first
 forward, inside the render, and a failure there fails that render instead of
 falling back to eager. Community GB10 tuning notes report one such failure
 for MiniMax H3 INT8, whose MLP takes ComfyUI's `linear_input_act` path into
@@ -3719,6 +3733,20 @@ progress tracker, which opens at dispatch, so a ping lost while the workers
 still read a checkpoint from disk logs the WARNING for the same reason a busy
 render logs the note. Let the load finish before you investigate.
 
+**`this Worker's I/O thread did not answer status ...`.** A Worker does its slow
+reads (checkpoint headers, the family memo, `nvidia-smi`) on one thread of its
+own, and each answer waits a stated limit there: 8 s for status, 25 s for the
+capacity quote, 110 s for a file identity, each below the driver's own wait. A
+read stuck on slow or dead storage holds that thread, so the read behind it
+answers this error after its limit, and every read after that answers at once
+until the stuck read returns: the answer is unknown, never a guessed figure.
+A capacity quote that cannot answer reads as a rank that could not answer, and
+the render refuses class C ("could not price the load: ... has held its I/O
+thread"), as it refuses a rank that does not answer in time. The message names
+the read that holds the thread. Check the storage that Worker reads models
+from; it answers again once the read returns, and stopping the Worker never
+waits on that read.
+
 ## 59. `board hotspots` says the box has no temperature sensors, or names a hot one
 
 **Symptom A.** `dgxm doctor` prints
@@ -5871,13 +5899,28 @@ doing when the stream stopped.
 **The poisoned-context refusal.** A sticky fault outlives its exception: every
 later kernel in that worker process fails or corrupts. After any endpoint
 failure the worker probes its own context once, and a dead context latches a
-refusal on every later GPU endpoint in that process. The refusal is untagged
+refusal on every later GPU endpoint in that process; a Worker-assisted VAE
+decode unit declines on such a worker, and its own failure runs the same probe.
+The probe allocates right after the failure, when the box may still be short of
+memory, so a shortage the probe meets, whether the allocator or CUDA reports it,
+latches nothing. A worker that has not run setup yet skips the probe and the
+cleanup, so it never touches a GPU before setup picks its device. The refusal is untagged
 because the decision is host-local and a mixed fleet can leave the healthy rank
 mid-collective, so clearing it costs one Recycle (sidebar button, or
 `POST /dgxm/recycle`), which respawns clean workers.
 
 **What to look at next.** The first failure in the poisoned worker's journal is
 the real defect; the stall and refusal report its consequences.
+
+**A rank that fails while ComfyUI prepares its model for sampling** (after every
+rank loaded) no longer leaves its peer to the stall budget: it still crosses
+the exchange every rank makes there, with a failed vote, and re-raises its own
+error, and the peer refuses at once with "a peer rank failed before sampling,
+while it loaded the model or while ComfyUI prepared it". Under FSDP, which
+takes no readiness exchange, a rank that fails or refuses before its first
+exchange of the render votes the same way in the first exchange its peer
+reaches, so two ranks that both fail early each answer at once. That box's
+journal names the cause.
 
 **A stall where no rank died.** If both journals show their rank alive and
 waiting, and one rank's collective carries twice the other's elements, the two
@@ -6067,6 +6110,20 @@ Missing Python headers surface as a build failure and have their own row
 found a live process on the GPU and left it alone; run it again on an idle
 box. A WARN with a fallback count names the log it read, and the count resets
 when that log rotates.
+
+**A sharded render refuses with `SAGE_AUTO cannot run the sharded attention on
+this Worker: it needs SageAttention`.** The Worker's Python on that box cannot
+import `sageattention`. xFuser builds a Sage kernel without the package and the
+kernel would fail at its first attention call, while the other box waited in
+its next exchange; the Worker now refuses once the loaded model says the Sage
+kernel really runs, before any exchange, and every rank refuses with it. A
+model whose head dimension Sage cannot carry (Ideogram4, 256) runs on
+TORCH_FLASH instead and needs no SageAttention. Install `sageattention` into the Worker
+Python on every host (as above), or pick TORCH_FLASH with the Init node's
+attention input. A kernel that fails to build on one Worker refuses the same
+way (`the attention kernel ... could not be built on this Worker`): the Worker
+never renders one kernel under another kernel's name, so two boxes never run a
+render on two kernels.
 
 ## 90. `install-service` or `uninstall` refuses an existing Worker unit
 

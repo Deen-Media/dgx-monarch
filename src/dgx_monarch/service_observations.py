@@ -156,6 +156,10 @@ def actor_problems(actors: object) -> list[dict]:
         cleanup = actor.get("setup_cleanup_failed", False)
         if cleanup is True or not isinstance(cleanup, bool):
             problems.append({"setup_cleanup_failed": cleanup})
+        if actor.get("setup_in_progress", False) is not False:
+            # A setup or teardown in hand (or a malformed field) is no fault and no ready
+            # Worker: a row that observes nothing, so readiness reads it unknown.
+            problems.append({"setup_in_progress": True})
         if any(value is not None and value is not False and
                (not isinstance(value, str) or bool(value.strip()))
                for value in (actor.get(key) for key in ("status_error", "health_error", "error"))):

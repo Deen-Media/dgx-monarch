@@ -98,6 +98,26 @@ def test_a_decoded_unit_comes_back_on_the_wire_as_the_stock_function_returns_it(
     assert torch.equal(chunk["output"], latent.repeat_interleave(4, dim=2))
 
 
+def test_a_poisoned_context_declines_and_a_failed_decode_is_probed(monkeypatch, comfy_stub):
+    """A unit never runs on a dead CUDA context, and a sticky fault met here is noted at once."""
+    from dgx_monarch.actor import failure
+
+    held = _held()
+    monkeypatch.setattr(vae_decode, "_resident", lambda worker, spec: (held, False))
+    reply = vae_decode.run(_worker(_cuda_context_poisoned=True), _request())
+    assert reply["ok"] is False and "CUDA context is poisoned" in reply["reason"]
+
+    def sticky(_latent):
+        raise RuntimeError("CUDA error: an illegal memory access was encountered")
+
+    held.vae.first_stage_model.decode = sticky
+    monkeypatch.setattr(failure, "_cuda_context_dead", lambda: True)
+    worker = _worker()
+    reply = vae_decode.run(worker, _request())
+    assert reply["ok"] is False and "the decode failed" in reply["reason"]
+    assert worker._cuda_context_poisoned is True
+
+
 def test_a_different_decode_environment_is_declined(monkeypatch, comfy_stub):
     held = _held(env={"vae_class": "Fake", "torch": "2.12.0+cu132", "comfy": "426f5eea5abc"})
     monkeypatch.setattr(vae_decode, "_resident", lambda worker, spec: (held, False))

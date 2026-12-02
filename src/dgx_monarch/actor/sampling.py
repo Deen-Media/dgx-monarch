@@ -15,7 +15,7 @@ import torch.nn.functional as F
 from ..log import get_logger
 from ..sampling_contract import custom_schedule_steps
 from ..transfer_utils import failure_summary, safe_call
-from . import latent_outputs
+from . import cancel_agreement, latent_outputs
 from .model_sampling_render import (  # the per-render clone, beside the patch it carries
     model_sampling_render_clone as model_sampling_render_clone,
 )
@@ -420,7 +420,8 @@ def make_progress_callback(progress_port, total_steps: int, cancel_event=None):
         return None, lambda: None
 
     def callback(step, x0, x, total):
-        if cancel_event is not None and cancel_event.is_set():
+        # On a step-locked fleet every rank crosses its flag here, so all stop at this step or none does.
+        if cancel_event is not None and cancel_agreement.at_step(cancel_event):
             raise RenderCancelledError("distributed render cancelled by the ComfyUI driver")
         if progress_port is not None:
             try:

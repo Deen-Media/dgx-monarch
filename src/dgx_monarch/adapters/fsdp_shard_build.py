@@ -22,6 +22,7 @@ from typing import Any
 
 import torch
 
+from ..error_utils import is_device_memory_shortage
 from ..log import get_logger
 
 log = get_logger(__name__)
@@ -223,10 +224,8 @@ def build_shards(diffusion_model: torch.nn.Module, wrap: Callable[[], None],
             device = torch.device("cuda", torch.cuda.current_device())
         try:
             local = copier.copy(full[start:stop], device)
-        except torch.cuda.OutOfMemoryError as exc:
-            raise _shard_capacity_refusal(name, exc) from exc
         except RuntimeError as exc:
-            if "NV_ERR_NO_MEMORY" not in str(exc) and "out of memory" not in str(exc).lower():
+            if not is_device_memory_shortage(exc):
                 raise
             raise _shard_capacity_refusal(name, exc) from exc
         dtensor = DTensor.from_local(
