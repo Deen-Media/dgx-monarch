@@ -13,7 +13,13 @@ from ..config import ClusterConfig
 from .lifecycle_generation import invalidate_generation_command_shell
 from .lifecycle_host import refuse_local_other_account, sync_verdict, transport_acknowledged
 from .lifecycle_scripts import start_checks_shell
-from .lifecycle_systemd import UNIT_NAME, UNIT_REFUSALS, manager_unit_check_shell
+from .lifecycle_systemd import (
+    MANAGER_VIEW_UNKNOWN,
+    MANAGER_VIEW_UNKNOWN_DETAIL,
+    UNIT_NAME,
+    UNIT_REFUSALS,
+    manager_unit_check_shell,
+)
 from .lifecycle_systemd import systemd_worker_unit as _systemd_worker_unit
 from .lifecycle_systemd import unit_ownership_probe as _unit_ownership_probe
 from .lifecycle_systemd import unit_publish_script as _unit_publish_script
@@ -38,15 +44,18 @@ def install_systemd(config: ClusterConfig) -> bool:
     for host in config.hosts:
         unit = _systemd_worker_unit(config, host)
         legacy_unit = _systemd_worker_unit(config, host, marked=False)
+        pattern = loop_regex(host)
         # A worker process/listener is not evidence that this unit is ours.
-        # Refuse a foreign unit before synchronizing any adjacent source.
+        # Refuse a foreign unit, another account's loop, or an unreadable lookup
+        # before synchronizing any adjacent source.
         try:
             probe = lc.run_on_host(
                 config,
                 host,
                 lc.locked_script(
                     config.python_bin, "set -eu\n" + _unit_ownership_probe(legacy_unit)
-                    + manager_unit_check_shell(refuse_dropins=True),
+                    + manager_unit_check_shell(refuse_dropins=True)
+                    + start_checks_shell(pattern, UNIT_NAME),
                 ),
                 timeout=30,
             )
@@ -54,14 +63,24 @@ def install_systemd(config: ClusterConfig) -> bool:
             ok = False
             print(f"  {host.name}: FAILED (unit ownership probe: {exc})")
             continue
+        probe_lines = probe.stdout.splitlines()
+        if FOREIGN_ACCOUNT_LOOP in probe_lines or LOOKUP_UNKNOWN in probe_lines or MANAGER_VIEW_UNKNOWN in probe_lines:
+            ok = False
+            cause = (
+                FOREIGN_ACCOUNT_DETAIL if FOREIGN_ACCOUNT_LOOP in probe_lines
+                else LOOKUP_UNKNOWN_DETAIL if LOOKUP_UNKNOWN in probe_lines
+                else MANAGER_VIEW_UNKNOWN_DETAIL
+            )
+            print(f"  {host.name}: FAILED ({cause}); nothing was changed there")
+            continue
         # A vendor drop-in the manager lists is a note line beside the verdict, not a refusal.
-        notes = [line for line in probe.stdout.splitlines() if line.startswith("NOTE_VENDOR_DROPIN ")]
-        verdict = "\n".join(line for line in probe.stdout.splitlines() if line not in notes).strip()
+        notes = [line for line in probe_lines if line.startswith("NOTE_VENDOR_DROPIN ")]
+        verdict = "\n".join(line for line in probe_lines if line not in notes).strip()
         if probe.returncode != 0 or verdict not in {"UNIT_ABSENT", "UNIT_OWNED"}:
             ok = False
             print(f"  {host.name}: {_unit_refusal(probe.stdout)}")
             continue
-        for note in notes:
+        for note in dict.fromkeys(notes):
             print(f"  {host.name}: note: the distribution's drop-in {note.split(' ', 1)[1]} also shapes the unit")
         # A unit install is a mutation: fail-closed on an unobserved sync.
         synced = lc.sync_package(config, host)
@@ -69,7 +88,6 @@ def install_systemd(config: ClusterConfig) -> bool:
             ok = False
             print(f"  {host.name}: {sync_verdict(synced, 'unit not installed')}")
             continue
-        pattern = loop_regex(host)
         # The checks run again under the lock, and once more after the reload,
         # when the manager reads the new file: it must be the file systemd runs,
         # with no drop-in, before any loop is stopped or started. `restart`, not
@@ -117,10 +135,19 @@ echo "LINGER=$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null 
             )
             continue
         lines = result.stdout.splitlines()
-        if FOREIGN_ACCOUNT_LOOP in lines or LOOKUP_UNKNOWN in lines:
+        if FOREIGN_ACCOUNT_LOOP in lines or LOOKUP_UNKNOWN in lines or MANAGER_VIEW_UNKNOWN in lines:
             ok = False
-            cause = FOREIGN_ACCOUNT_DETAIL if FOREIGN_ACCOUNT_LOOP in lines else LOOKUP_UNKNOWN_DETAIL
-            print(f"  {host.name}: FAILED ({cause}); nothing was changed there")
+            cause = (
+                FOREIGN_ACCOUNT_DETAIL if FOREIGN_ACCOUNT_LOOP in lines
+                else LOOKUP_UNKNOWN_DETAIL if LOOKUP_UNKNOWN in lines
+                else MANAGER_VIEW_UNKNOWN_DETAIL
+            )
+            if "UNIT_PUBLISHED" in lines:
+                print(f"  {host.name}: FAILED ({cause})")
+                print("    The new unit file is in place and daemon-reload ran, but the unit was not "
+                      "enabled or started; fix the host fault, then rerun dgxm install-service.")
+            else:
+                print(f"  {host.name}: FAILED ({cause}); nothing was changed there")
             continue
         if any(line.startswith(UNIT_REFUSALS) for line in lines):
             ok = False

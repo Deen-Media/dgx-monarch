@@ -179,8 +179,15 @@ class Store:
                 preview_storage.sweep(self.db, now)
         if kind in preview_storage.PACKED_PATHS:
             value = preview_storage.pack(self.db, kind, value)
+        updated = timestamp()
+        if kind == "artifacts":
+            existing = self.db.execute(
+                "SELECT updated FROM objects WHERE kind='artifacts' AND id=?", (value["id"],)
+            ).fetchone()
+            if existing is not None:
+                updated = existing[0]
         self.db.execute("INSERT OR REPLACE INTO objects VALUES (?,?,?,?,?)",
-                        (kind, value["id"], revision, canonical(value), timestamp()))
+                        (kind, value["id"], revision, canonical(value), updated))
 
     def all(self, kind: str) -> builtins.list[dict[str, Any]]:
         """Internal reconciliation cannot truncate identities at the UI page limit."""
@@ -292,11 +299,14 @@ class Store:
             return self.get(kind, old["entity_id"])
 
     def update(self, kind: str, object_id: str, updates: dict[str, Any], *,
-               keep_terminal: bool = False) -> dict[str, Any]:
+               keep_terminal: bool = False, supersede_lost: bool = False) -> dict[str, Any]:
         """Apply updates; one that would change a terminal state is dropped whole.
 
         With ``keep_terminal`` only the state change is dropped: a settlement
         or a cancellation outcome is then recorded beside the state it found.
+        With ``supersede_lost`` an authoritative driver observation may move an
+        inferred ``lost`` job into its observed live or completed state while
+        preserving any earlier settlement audit fields.
         """
         with self.lock, self.transaction():
             old = self.get(kind, object_id)
@@ -304,7 +314,12 @@ class Store:
                 raise StudioError("immutable_submission", "Accepted submission settings are immutable.", 409)
             if kind == "jobs" and old.get("prompt_id") and updates.get("prompt_id", old["prompt_id"]) != old["prompt_id"]:
                 raise StudioError("prompt_identity", "An accepted job cannot be rebound to a different driver prompt.", 409)
-            if old.get("state") in TERMINAL_STATES and updates.get("state", old["state"]) != old["state"]:
+            may_supersede_lost = (
+                supersede_lost
+                and old.get("state") == "lost"
+                and updates.get("state") in {"queued", "running", "succeeded", "failed", "cancelled"}
+            )
+            if old.get("state") in TERMINAL_STATES and updates.get("state", old["state"]) != old["state"] and not may_supersede_lost:
                 if not keep_terminal:
                     return old
                 updates = {key: value for key, value in updates.items() if key != "state"}

@@ -80,9 +80,15 @@ def comfy_checkout_version(root: str | os.PathLike[str]) -> str | None:
         return None
     value: str | None = None
     for node in tree.body:
-        if (isinstance(node, ast.Assign) and len(node.targets) == 1
-                and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "__version__"):
-            constant = node.value
+        assigned = False
+        constant: ast.expr | None = None
+        if isinstance(node, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == "__version__" for t in node.targets):
+                assigned, constant = True, node.value
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Name) and node.target.id == "__version__" and node.value is not None:
+                assigned, constant = True, node.value
+        if assigned:
             value = (constant.value if isinstance(constant, ast.Constant)
                      and isinstance(constant.value, str) else None)
     return value

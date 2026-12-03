@@ -67,7 +67,7 @@ def test_a_hand_chosen_cfg2_on_an_equal_pair_tells_the_user(recorded):
     assert phase == "cfg2-equal-pair" and kwargs["severity"] == "warn"
     assert "equal stock ComfyUI's own separate calls" in message
     assert "0.0104 to 0.040" in message
-    assert "uly2 on the Torch Flash kernel renders this file bytes equal" in message
+    assert "uly2 on the Torch Flash kernel rendered the tested krea2 fp8 checkpoint bytes equal" in message
 
 
 def test_a_cfg2_auto_kept_logs_at_info_only(recorded, caplog):

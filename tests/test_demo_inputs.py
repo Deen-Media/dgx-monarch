@@ -257,8 +257,13 @@ def _scail_mask_grounds() -> dict[str, set[str]]:
                 loader = _source(graph, node, socket)
                 if loader is None:  # SCAIL Preview takes no masks
                     continue
+                seen_nodes: set[int] = set()
                 while loader["type"] not in ("LoadVideo", "LoadImage"):
+                    node_id = loader["id"]
+                    assert node_id not in seen_nodes, (path.name, socket, node_id)
+                    seen_nodes.add(node_id)
                     loader = _source(graph, loader)
+                    assert loader is not None, (path.name, socket, node_id)
                 ground = in_replacement if replacement else {"white": "black", "black": "white"}[in_replacement]
                 grounds.setdefault(loader["widgets_values"][0], set()).add(ground)
     return grounds

@@ -578,7 +578,8 @@ absolute Python and an absolute ComfyUI `main.py` directly, with no
 `Upholds=` or `Conflicts=` naming the driver refuses too; the Studio unit's
 own `Wants=` does not), no socket, timer or path unit that triggers it and no
 unit whose `OnFailure=` or `OnSuccess=` names it (either would start the
-driver again after a stop), and a name without `worker`. Its file and its
+driver again after a stop), and a name other than `dgxm-worker.service` or
+`dgxm-studio.service`. Its file and its
 drop-ins must sit in `~/.config/systemd/user` (or under an absolute
 `XDG_CONFIG_HOME` that the Studio process itself sees), except a drop-in the
 distribution ships under `/usr/lib/systemd/user` or

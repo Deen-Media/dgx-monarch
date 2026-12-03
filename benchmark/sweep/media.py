@@ -131,7 +131,7 @@ JOBS = (
 )
 
 
-def partial_path(path: str) -> str:
+def partial_path(path: str, token: str = "") -> str:
     """The hidden sibling a writer fills before it takes the real name.
 
     The real extension stays last, because PIL and ffmpeg pick the format from
@@ -139,17 +139,22 @@ def partial_path(path: str) -> str:
     """
     directory, name = os.path.split(path)
     stem, extension = os.path.splitext(name)
-    return os.path.join(directory, f".{stem}.partial{extension}")
+    tag = f".{token}" if token else ""
+    return os.path.join(directory, f".{stem}{tag}.partial{extension}")
 
 
 def write_whole(path: str, write) -> None:
-    """Run ``write`` into the partial sibling and give it the real name only once whole.
+    """Run ``write`` into a unique O_EXCL partial sibling and rename it only once whole.
 
     A plain run keeps any file already under its name, so a writer that dies
     part way (ffmpeg failing on an MP4, an interrupt during a save) must leave
     nothing there: the partial goes, and a file the run was replacing stays.
     """
-    partial = partial_path(path)
+    import secrets
+
+    partial = partial_path(path, f"{os.getpid()}-{secrets.token_hex(8)}")
+    fd = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    os.close(fd)
     try:
         write(partial)
         with open(partial, "rb") as written:

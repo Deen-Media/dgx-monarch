@@ -428,6 +428,12 @@ def _matrix_problems(cases: list, defaults: dict) -> list[str]:
         if not isinstance(case, dict):
             problems.append(f"case {index + 1} is not a table")
             continue
+        cli_only = sorted(key for key in ("mode", "config") if key in case)
+        if cli_only:
+            problems.append(
+                f"case {case.get('name')!r} sets {', '.join(cli_only)}, which come from "
+                "CLI --mode / --config, not [[case]]"
+            )
         name = case.get("name")
         if problem := _case_name_problem(name):
             problems.append(problem)
@@ -966,7 +972,9 @@ def run_case(
     model = _apply_skip_layer_guidance(model, merged)
 
     positive, negative = encode_prompts(
-        merged["te"], merged["prompt"], merged["negative"],
+        merged["te"],
+        merged["prompt"],
+        merged["negative"] if sampling_path == "ksampler" else "",
         encode_negative=sampling_path == "ksampler",
     )
     batch = int(merged.get("batch", 1))  # dp reference cells need batch == dp degree
@@ -1106,6 +1114,8 @@ def _save_latent_npy(results: dict[str, dict], keep_dir: str) -> None:
     """
     if not keep_dir:
         return
+    import secrets
+
     import numpy as np
 
     out_dir = Path(keep_dir)
@@ -1120,7 +1130,21 @@ def _save_latent_npy(results: dict[str, dict], keep_dir: str) -> None:
         if samples is None:
             continue
         array = samples.detach().to(device="cpu").contiguous().float().numpy()
-        np.save(out_dir / f"{row['name']}_latent.npy", array)
+        target = out_dir / f"{row['name']}_latent.npy"
+        tmp = out_dir / f".{target.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                np.save(handle, array)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, target)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+            raise
 
 
 def _recycle_mesh_handles(handles: list) -> list[dict[str, object]]:
@@ -1174,7 +1198,17 @@ def main() -> int:
     with open(args.matrix, "rb") as f:
         matrix = tomllib.load(f)
 
-    defaults = {**matrix.get("defaults", {}), "config": args.config, "mode": args.mode}
+    raw_defaults = matrix.get("defaults", {})
+    if isinstance(raw_defaults, dict):
+        cli_in_defaults = sorted(key for key in ("mode", "config") if key in raw_defaults)
+        if cli_in_defaults:
+            print(
+                f"[defaults] sets {', '.join(cli_in_defaults)}, which come from "
+                "CLI --mode / --config, not the matrix file",
+                file=sys.stderr,
+            )
+            return 2
+    defaults = {**raw_defaults, "config": args.config, "mode": args.mode}
     results: dict[str, dict] = {}
     mesh_handles: list = []
     cases = matrix.get("case", [])

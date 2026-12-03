@@ -179,6 +179,7 @@ def _confirmed_driver(candidate: str) -> bool | None:
     and a schema mismatch return ``False``. Callers publishing activity or
     lease state must preserve this distinction.
     """
+    import http.client
     import json
     import urllib.error
     import urllib.request
@@ -195,7 +196,7 @@ def _confirmed_driver(candidate: str) -> bool | None:
         return False if exc.code in _ABSENT_ROUTE and exc.geturl() == url else None
     except urllib.error.URLError as exc:
         return False if isinstance(exc.reason, ConnectionRefusedError) else None
-    except (TimeoutError, OSError):
+    except (TimeoutError, OSError, http.client.HTTPException):
         return None
     except Exception:
         return False  # an answer this pack cannot read is not this pack

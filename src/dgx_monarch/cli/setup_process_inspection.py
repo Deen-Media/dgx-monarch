@@ -118,6 +118,35 @@ def _privileged_process_facts(source_sha, address="", pid=0):
             True if workers else None if unknown else False)
 
 
+def _proc_identity_bytes(entry, name):
+    raw = (entry / name).read_bytes()
+    if raw and raw.strip(b"\0"):
+        return raw
+    try:
+        tail = (entry / "stat").read_text(errors="replace").rsplit(")", 1)[1].split()
+    except (IndexError, OSError):
+        return raw
+    if not tail or tail[0] != "Z":
+        return raw
+    tasks = [task for task in sorted((entry / "task").iterdir(), key=lambda p: p.name)
+             if task.name.isdigit() and task.name != entry.name]
+    for task in tasks:
+        try:
+            value = (task / name).read_bytes()
+        except FileNotFoundError:
+            continue
+        if value and value.strip(b"\0"):
+            return value
+    if tasks:
+        raise OSError("unreadable zombie thread group")
+    return raw
+
+
+def proc_identity_reader_source() -> str:
+    """Return standalone procfs reader source that falls back to sibling threads on zombie leaders."""
+    return inspect.getsource(_proc_identity_bytes)
+
+
 def privileged_process_source(enabled: bool) -> str:
     """Return the client source and helper digest, or an empty string when off; never start or elevate the helper."""
     if type(enabled) is not bool:

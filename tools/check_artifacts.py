@@ -428,6 +428,17 @@ def main(argv: list[str] | None = None) -> int:
         args.manifest.write_text(render(rows, wanted), encoding="utf-8")
         print(f"wrote {args.manifest} ({len(rows)} artifacts, "
               f"{len(wanted)} templates)")
+        if not (args.pending or args.strict):
+            return 0
+        pending = report_pending(rows)
+        if pending:
+            print(f"pending: {len(pending)} rows still need a url, a size or a "
+                  "sha256" + ("" if args.pending else " (--pending names them)"))
+            if args.pending:
+                print("  " + "\n  ".join(pending))
+            if args.strict:
+                print("--strict: a pending row is a failure", file=sys.stderr)
+                return 1
         return 0
 
     problems.extend(validate_manifest(rows, templates, wanted))

@@ -158,13 +158,14 @@ def test_a_cast_qwen_image_equal_pair_keeps_cfg2(monkeypatch, tmp_path):
 
 
 def test_the_notice_claims_a_bytes_equal_layout_only_for_fp8_storage():
-    claim = "uly2 on the Torch Flash kernel renders this file bytes equal to one GPU"
-    assert claim in cfg_pair_notice.text("qwen_image", "fp8")
-    assert claim in cfg_pair_notice.text("krea2", "fp8")
+    assert ("uly2 on the Torch Flash kernel rendered the tested qwen_image fp8 checkpoint "
+            "bytes equal to one GPU") in cfg_pair_notice.text("qwen_image", "fp8")
+    assert ("uly2 on the Torch Flash kernel rendered the tested krea2 fp8 checkpoint "
+            "bytes equal to one GPU") in cfg_pair_notice.text("krea2", "fp8")
     for family in ("qwen_image", "krea2", "boogu"):
         for kind in (BLOCK_SCALED_FP8, CAST_FP8):
             message = cfg_pair_notice.text(family, kind)
-            assert claim not in message and "No layout is recorded bytes equal" in message
+            assert "bytes equal to one GPU (read" not in message and "No layout is recorded bytes equal" in message
 
 
 @pytest.mark.parametrize(("layout", "weight_dtype", "kind"), [

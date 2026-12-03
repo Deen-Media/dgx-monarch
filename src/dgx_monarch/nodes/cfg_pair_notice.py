@@ -86,8 +86,8 @@ def text(family: str, quant: str) -> str:
     differs = (f"differ from its batched call ({reading})" if reading is not None
                else "may differ from its batched call (not measured for this family)")
     dated = _BYTES_EQUAL_ULYSSES.get((family, quant))
-    layout = (f"uly2 on the Torch Flash kernel renders this file bytes equal to one GPU "
-              f"(read {dated[0]} against {dated[1]})." if dated is not None
+    layout = (f"uly2 on the Torch Flash kernel rendered the tested {family} {quant} checkpoint bytes equal "
+              f"to one GPU (read {dated[0]} against {dated[1]})." if dated is not None
               else "No layout is recorded bytes equal to one GPU's batched call for this file.")
     return (f"cfg2 is running a prompt and a negative of equal text rows. One GPU folds "
             f"such a pair into one call of two entries; cfg2 makes two calls of one, which "

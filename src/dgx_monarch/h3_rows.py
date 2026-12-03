@@ -197,51 +197,52 @@ def positive_entries(request: Any) -> tuple[Any, ...]:
     return tuple(positive)
 
 
+def _executable_entries(request: Any, latent: Mapping[str, Any]) -> tuple[Any, ...]:
+    if not isinstance(request, Mapping):
+        return ()
+    guider = request.get("guider")
+    source = guider if isinstance(guider, Mapping) else request
+    pos = source.get("positive")
+    entries: list[Any] = list(pos) if isinstance(pos, (list, tuple)) else []
+    if source.get("kind") != "basic":
+        cfg_val = source.get("cfg")
+        try:
+            skip = (not latent.get("_dgxm_cfg_keeps_uncond")
+                    and cfg_val is not None and abs(float(cfg_val) - 1.0) <= 1e-9)
+        except (TypeError, ValueError):
+            skip = False
+        if not skip and isinstance(source.get("negative"), (list, tuple)):
+            entries.extend(source["negative"])
+    return tuple(entries)
+
+
 def rows_from_request(request: Any, latent: Any, *,
                       video_shape: Any = None, image: bool = False) -> H3Rows:
-    """Return the dispatch's packed total from duck-typed runtime inputs.
-
-    ``video_shape``, when given, is the grid the workers will sample (size
-    tags applied) and stands in for the latent's own shape. ``image`` counts
-    MiniMax-H3-Image's stream: one plain latent frame and no audio rows.
-    """
+    """Return the peak single-call packed row total from duck-typed runtime inputs."""
     if not isinstance(latent, Mapping):
         return H3Rows()
     samples = latent.get("samples")
-    dims = _dims(video_shape if video_shape is not None
-                 else getattr(samples, "shape", None))
+    dims = _dims(video_shape if video_shape is not None else getattr(samples, "shape", None))
     if dims is None or len(dims) < 5:
         return H3Rows()
     latent_t, lat_h, lat_w = dims[2], dims[3], dims[4]
-    rows_per_frame = frame_rows(lat_h, lat_w)
+    rpf = frame_rows(lat_h, lat_w)
     audio_t = 0 if image else _audio_t_from_samples(samples, latent_t)
-    text = cond = ref = 0
-    # Extras are copied to every positive entry, not appended. Each entry is a
-    # separate model call, as are cond and mirrored uncond, so peak memory is
-    # the largest entry. Summing would multiply references and falsely refuse.
-    for entry in positive_entries(request):
+    best = (0, 0, 0)
+    for entry in _executable_entries(request, latent):
         if not isinstance(entry, (list, tuple)) or not entry:
             continue
         shape = _dims(getattr(entry[0], "shape", None))
-        if shape is not None and len(shape) >= 2:
-            text = max(text, shape[1])
-        extra = entry[1] if len(entry) > 1 else None
-        if not isinstance(extra, Mapping):
-            continue
-        keyframes = extra.get(KEYFRAMES_KEY)
-        if isinstance(keyframes, (list, tuple)):
-            # Keyframe latents are already encoded on the target canvas.
-            cond = max(cond, sum(_keyframe_block_rows(block, rows_per_frame)
-                                 for block in keyframes
-                                 if isinstance(block, Mapping)))
-        refs = extra.get(REFS_KEY)
-        if isinstance(refs, (list, tuple)):
-            ref = max(ref, sum(_ref_block_rows(block) for block in refs
-                               if isinstance(block, Mapping)))
-    return H3Rows(
-        video=latent_t * rows_per_frame, audio=2 * audio_t, text=text,
-        cond=cond, ref=ref, frame_rows=rows_per_frame, latent_t=latent_t,
-        resolved=True)
+        e_text = shape[1] if shape is not None and len(shape) >= 2 else 0
+        extra = entry[1] if len(entry) > 1 and isinstance(entry[1], Mapping) else None
+        kf = extra.get(KEYFRAMES_KEY) if extra else None
+        rf = extra.get(REFS_KEY) if extra else None
+        e_cond = sum(_keyframe_block_rows(b, rpf) for b in kf if isinstance(b, Mapping)) if isinstance(kf, (list, tuple)) else 0
+        e_ref = sum(_ref_block_rows(b) for b in rf if isinstance(b, Mapping)) if isinstance(rf, (list, tuple)) else 0
+        if e_text + e_cond + e_ref > sum(best):
+            best = (e_text, e_cond, e_ref)
+    return H3Rows(video=latent_t * rpf, audio=2 * audio_t, text=best[0], cond=best[1],
+                  ref=best[2], frame_rows=rpf, latent_t=latent_t, resolved=True)
 
 
 # The exact count below is for divisibility, not capacity. The capacity count

@@ -18,6 +18,7 @@ output dtype for a tile, the VAE dtype for an H3 chunk canvas.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 from collections.abc import Callable
 from typing import Any
@@ -35,6 +36,37 @@ UNIT_TIMEOUT_S = 300.0
 # chunk canvases at 1344x768 in fp16 or bf16, against the ten a 362-frame
 # clip leaves on a remote rank when both ranks decode at the same pace.
 REPLY_BUDGET_BYTES = 2 << 30
+
+
+def weight_fingerprint(vae: Any) -> str:
+    """Deterministic digest of a live VAE's loaded parameter tensors, or '' when unavailable."""
+    fsm = getattr(vae, "first_stage_model", None)
+    state_fn = getattr(fsm, "state_dict", None)
+    if not callable(state_fn):
+        return ""
+    try:
+        state = state_fn()
+    except Exception:
+        return ""
+    if not isinstance(state, dict) or not state:
+        return ""
+    import torch
+
+    digest = hashlib.sha256()
+    seen = 0
+    for key in sorted(state):
+        tensor = state[key]
+        if not isinstance(tensor, torch.Tensor):
+            continue
+        seen += 1
+        flat = tensor.detach().reshape(-1)
+        n = int(flat.numel())
+        digest.update(f"{key}:{tuple(tensor.shape)}:{tensor.dtype}:{n}\0".encode())
+        chunk_elems = 1 << 20
+        for start in range(0, n, chunk_elems):
+            chunk = flat[start:start + chunk_elems].to(device="cpu").contiguous().view(torch.uint8)
+            digest.update(chunk.numpy().tobytes())
+    return digest.hexdigest()[:32] if seen else ""
 
 
 def vae_source(vae: Any) -> dict[str, Any] | str:
@@ -77,9 +109,13 @@ def vae_source(vae: Any) -> dict[str, Any] | str:
                 signature = artifact_signature(opened)
                 if signature in ("unreadable", "unstable"):
                     return f"the VAE file's identity is {signature} on this host"
-                return {"folder": folder, "name": relative.replace(os.sep, "/"),
-                        "signature": signature, "metadata": metadata,
-                        "dtype": str(getattr(vae, "vae_dtype", ""))}
+                source = {"folder": folder, "name": relative.replace(os.sep, "/"),
+                          "signature": signature, "metadata": metadata,
+                          "dtype": str(getattr(vae, "vae_dtype", ""))}
+                wfp = weight_fingerprint(vae)
+                if wfp:
+                    source["weight_fingerprint"] = wfp
+                return source
     return "the VAE file is outside ComfyUI's vae folders, so the Workers cannot name it"
 
 

@@ -69,14 +69,19 @@ dgxm_foreign_loop() {
   DGXM_LOOKUP_STATUS=0
   DGXM_ALL_PIDS=$(pgrep -f -- "$1") || DGXM_LOOKUP_STATUS=$?
   case "$DGXM_LOOKUP_STATUS" in 0) ;; 1) return 1;; *) return 2;; esac
+  DGXM_OTHER_UNKNOWN=
   for DGXM_OTHER_PID in $DGXM_ALL_PIDS; do
-    DGXM_OTHER_UID=$(awk '$1 == "Uid:" { print $3 }' "/proc/$DGXM_OTHER_PID/status" 2>/dev/null) || continue
-    [ -n "$DGXM_OTHER_UID" ] || continue
+    DGXM_OTHER_UID=$(awk '$1 == "Uid:" { print $3 }' "/proc/$DGXM_OTHER_PID/status" 2>/dev/null) || DGXM_OTHER_UID=""
+    if [ -z "$DGXM_OTHER_UID" ]; then
+      [ -d "/proc/$DGXM_OTHER_PID" ] && DGXM_OTHER_UNKNOWN=1
+      continue
+    fi
     if [ "$DGXM_OTHER_UID" != "$DGXM_ACCOUNT_UID" ]; then
       DGXM_FOREIGN_PID="$DGXM_OTHER_PID uid $DGXM_OTHER_UID"
       return 0
     fi
   done
+  [ -z "$DGXM_OTHER_UNKNOWN" ] || return 2
   return 1
 }
 '''

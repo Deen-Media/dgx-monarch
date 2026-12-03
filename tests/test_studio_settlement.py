@@ -185,8 +185,8 @@ def test_a_queue_row_read_before_the_delete_still_ends_lost(store, row, seen):
 
 
 def test_a_lost_job_stays_lost_when_its_prompt_shows_again(store):
-    # Lost is settled: a queue row or a history entry that later names the prompt is recorded
-    # beside the job at most, and the job is not rebound, resettled or looked up again.
+    # Authoritative running or completed driver observations supersede an inferred
+    # "lost" state while preserving the earlier settlement record and disabling retry.
     saved(store, "job", "queued", "prompt")
 
     async def scenario():
@@ -198,17 +198,20 @@ def test_a_lost_job_stays_lost_when_its_prompt_shows_again(store):
         _lost(store.get("jobs", "job"))
         driver.queue["queue_running"] = [[1, "prompt", {}, {}]]
         await jobs.reconcile()
-        assert store.get("jobs", "job")["state"] == "lost"
+        assert store.get("jobs", "job")["state"] == "running"
         driver.queue["queue_running"] = []
         driver.history = {"prompt": completed("prompt")}
         await jobs.reconcile()
         held = store.get("jobs", "job")
-        assert held["state"] == "lost" and held["settlement"]["basis"] == (
+        assert held["state"] == "succeeded" and held["settlement"]["basis"] == (
             "queue_deletion_requested_and_absent_from_driver")
+        with pytest.raises(StudioError) as refused:
+            jobs.retry("job", {"confirmed": True, "idempotency_key": "retry-after-succeeded"})
+        assert refused.value.code == "retry_scope"
         driver.history = {}
         driver.lookups.clear()
         await jobs.reconcile()
-        assert driver.lookups == [] and store.get("jobs", "job")["state"] == "lost"
+        assert driver.lookups == [] and store.get("jobs", "job")["state"] == "succeeded"
     asyncio.run(scenario())
 
 

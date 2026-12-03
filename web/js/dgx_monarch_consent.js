@@ -154,9 +154,15 @@ function cardNode(row) {
     if (card.runs && card.always) {
         always = document.createElement("input");
         always.type = "checkbox";
-        always.checked = Boolean(alwaysChecked[card.key]);
+        always.checked = Boolean(
+            alwaysChecked[card.key]
+            && alwaysChecked[card.key].id === card.id
+            && alwaysChecked[card.key].checked
+        );
         always.disabled = row.busy;
-        always.onchange = () => { alwaysChecked[card.key] = always.checked; };
+        always.onchange = () => {
+            alwaysChecked[card.key] = { id: card.id, checked: always.checked };
+        };
     }
     const primary = button(row.label || card.primary.label, accent);
     primary.disabled = row.busy;
@@ -186,7 +192,9 @@ function cardNode(row) {
         dismiss.disabled = row.busy;
         dismiss.title = "Hide this card. Dismissing is not consent: nothing is saved and the "
             + "card returns the next time the render fails.";
-        dismiss.onclick = () => answer(card.key, { action: "dismiss", key: card.key, id: card.id });
+        dismiss.onclick = () => answer(card.key, { action: "dismiss", key: card.key, id: card.id }, () => {
+            delete alwaysChecked[card.key];
+        });
         controls.appendChild(dismiss);
     }
     if (card.occurrences > 1) {
@@ -396,6 +404,9 @@ function forgetStaleLabels(payload) {
             state.error = null;
             state.labelId = null;
         }
+    }
+    for (const [key, entry] of Object.entries(alwaysChecked)) {
+        if (!entry || served[key] !== entry.id) delete alwaysChecked[key];
     }
 }
 

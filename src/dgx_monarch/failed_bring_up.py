@@ -285,8 +285,9 @@ def keeps_them_remedy() -> str:
     where = f" ({', '.join(alive)})" if alive else ""
     policy = getattr(claims[0][1].config, "monarch", None) if claims else None
     bound = client_lease.first_lease_s(getattr(policy, "startup_timeout_s", MonarchPolicy().startup_timeout_s))
-    tail = (f"; they also exit by themselves within about {bound:.0f} s of their start, since no "
-            "client ever leased them, and the next check then lifts this") if bound else ""
+    tail = (f"; already-started unleased actors also exit by themselves within about {bound:.0f} s "
+            "of their start, though an unsettled spawn still needs dgxm restart to replace its Worker "
+            "loop before the next check can lift this") if bound else ""
     return (f"if a host keeps them{where}, run dgxm restart, which ends them with that host's "
             "Worker service; a ComfyUI restart does not, since they are children of the Worker "
             f"loop{tail}")

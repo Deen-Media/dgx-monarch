@@ -663,7 +663,7 @@ def require_plan_complete(report):
     sizes = timing.get("sizes_mib")
     repeats = timing.get("warm_repeats")
     strata = report.get("timing_summary")
-    require(isinstance(sizes, list) and sizes and isinstance(repeats, int) and repeats >= 1
+    require(isinstance(sizes, list) and sizes and type(repeats) is int and repeats >= 1
             and isinstance(strata, list) and all(isinstance(s, dict) for s in strata),
             "timing report does not state a plan and a summary of strata")
     planned = {str(size) for size in sizes}
@@ -676,12 +676,16 @@ def require_plan_complete(report):
         warm = stratum.get("warm")
         require(isinstance(warm, dict) and set(warm) == planned,
                 "timing report does not hold every planned warm size and no other")
-        require(all(isinstance(row, dict) and row.get("n") == repeats for row in warm.values()),
+        require(all(isinstance(row, dict) and type(row.get("n")) is int and row.get("n") == repeats
+                    for row in warm.values()),
                 "timing report holds a warm size with other than the plan's repeats")
         require(_positive_seconds(stratum.get("first_use_total_s"))
                 and all(_positive_seconds(row.get(key)) for row in warm.values()
                         for key in ("median_total_s", "min_total_s", "max_total_s")),
                 "timing report holds a timing that is not a finite positive number")
+        require(all(row["min_total_s"] <= row["median_total_s"] <= row["max_total_s"]
+                    for row in warm.values()),
+                "timing report holds an inconsistent min/median/max ordering")
 
 
 def load_timing_reports(paths, sha, manifest):

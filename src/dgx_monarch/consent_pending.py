@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -121,6 +122,7 @@ class PendingConsent:
     # What an action kind's card acts on (nodes/old_model_clear.py). It lives on
     # the entry, so dismissal, expiry and the card limit drop it with the card.
     binding: Any = None
+    prompt_id: str | None = None
 
 
 _PENDING: OrderedDict[str, PendingConsent] = OrderedDict()
@@ -270,12 +272,19 @@ def _optional_str(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _current_prompt_id() -> str | None:
+    server = sys.modules.get("server")
+    pid = getattr(getattr(getattr(server, "PromptServer", None), "instance", None), "last_prompt_id", None)
+    return pid if isinstance(pid, str) and pid else None
+
+
 def _card(entry: PendingConsent) -> dict[str, Any]:
     spec = KIND_SPECS[entry.descriptor.kind]
     return {
         "id": entry.id,
         "key": entry.key,
         "consent_id": entry.consent_id,
+        **({"prompt_id": entry.prompt_id} if entry.prompt_id else {}),
         "kind": spec.kind,
         "class": spec.refusal_class,
         "style": spec.style,
@@ -311,6 +320,7 @@ def register_pending(descriptor: object) -> dict[str, object] | None:
             return None
         key = consent_store.memo_key(desc.kind, desc.path, desc.memo_context)
         now = time.time()
+        prompt_id = _current_prompt_id()
         with _PENDING_LOCK:
             _expire(now)
             existing = _PENDING.get(key)
@@ -320,8 +330,12 @@ def register_pending(descriptor: object) -> dict[str, object] | None:
                 existing.occurrences += 1
                 existing.seen_at = now
                 existing.descriptor = desc
+                if prompt_id:
+                    existing.prompt_id = prompt_id
                 return _card(existing)
-            entry = PendingConsent(id="p-" + secrets.token_hex(6), key=key, descriptor=desc)
+            entry = PendingConsent(
+                id="p-" + secrets.token_hex(6), key=key, descriptor=desc, prompt_id=prompt_id,
+            )
             if _usable_consent_id(desc.consent_id):
                 # Preserve the refusal's valid identifier across all records.
                 # Invalid identifiers are replaced before click-time validation.

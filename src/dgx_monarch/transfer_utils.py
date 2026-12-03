@@ -173,6 +173,56 @@ def byte_split(nbytes: int, count: int) -> list[tuple[int, int]]:
     return ranges
 
 
+def validate_rdma_descriptor(desc: Any, parts: Any) -> tuple[torch.dtype, tuple[int, ...], int]:
+    """Validate RDMA descriptor dtype, shape, and exact partition coverage."""
+    if not isinstance(desc, dict):
+        raise ValueError("RDMA descriptor must be a mapping")
+    dtype_name = desc.get("dtype")
+    if not isinstance(dtype_name, str):
+        raise ValueError(f"RDMA descriptor names invalid dtype {dtype_name!r}")
+    dtype = getattr(torch, dtype_name)
+    if not isinstance(dtype, torch.dtype):
+        raise ValueError(f"RDMA descriptor names invalid dtype {dtype_name!r}")
+    raw_shape = desc.get("shape")
+    if not isinstance(raw_shape, (list, tuple)) or not raw_shape:
+        raise ValueError(f"RDMA descriptor has invalid shape {raw_shape!r}")
+    shape: list[int] = []
+    numel = 1
+    for dim in raw_shape:
+        if type(dim) is not int or dim < 0:
+            raise ValueError(f"RDMA descriptor has invalid dimension {dim!r}")
+        shape.append(dim)
+        numel *= dim
+    total_bytes = numel * dtype.itemsize
+    if not isinstance(parts, list) or not parts:
+        raise ValueError("RDMA descriptor has no parts")
+    cursor = 0
+    for idx in range(len(parts)):
+        part = parts[idx]
+        if not isinstance(part, dict) or part.get("buffer") is None:
+            raise ValueError(f"RDMA part {idx} is malformed")
+        offset = part.get("offset")
+        nbytes = part.get("nbytes")
+        if len(parts) == 1 and nbytes is None:
+            length = part.get("length")
+            if offset is not None and (type(offset) is not int or offset != 0):
+                raise ValueError(f"RDMA part {idx} offset/nbytes must be ints")
+            if length is not None and (type(length) is not int or length != total_bytes):
+                raise ValueError(f"RDMA part {idx} length {length!r} does not match {total_bytes}")
+            cursor = total_bytes
+            continue
+        if type(offset) is not int or type(nbytes) is not int:
+            raise ValueError(f"RDMA part {idx} offset/nbytes must be ints")
+        if offset < 0 or nbytes <= 0 or offset + nbytes > total_bytes:
+            raise ValueError(f"RDMA part {idx} range [{offset}, {offset + nbytes}) out of bounds for {total_bytes}")
+        if offset != cursor:
+            raise ValueError(f"RDMA part {idx} starts at {offset}, expected contiguous offset {cursor}")
+        cursor += nbytes
+    if cursor != total_bytes:
+        raise ValueError(f"RDMA parts cover {cursor} bytes, expected {total_bytes}")
+    return dtype, tuple(shape), total_bytes
+
+
 def read_parts_concurrent(
     parts: list[dict], out_bytes: torch.Tensor, timeout: float, margin: float
 ) -> None:

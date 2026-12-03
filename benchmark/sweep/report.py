@@ -32,6 +32,7 @@ def _row(record: dict) -> dict:
         "warm": legs.get("warm", {}).get("wall_s", ""),
         "nrms": fidelity.get("nrms", ""), "max_abs": fidelity.get("max_abs", ""),
         "frames": legs.get("warm", {}).get("frames", legs.get("cold", {}).get("frames", "")),
+        "pin": record.get("pin") or {},
     }
 
 
@@ -52,7 +53,8 @@ def records_for(out: Path, session: str) -> list[dict]:
     records = []
     for path in _current_paths(out):
         record = read_record(path)
-        if record and (record.get("cell") or {}).get("session") == session:
+        cell = record.get("cell") if isinstance(record, dict) else None
+        if record and isinstance(cell, dict) and cell.get("session") == session:
             records.append(record)
     return records
 
@@ -106,10 +108,23 @@ def build(records: list[dict], session: str, unreadable: list[str] | None = None
              f"{audio_line((record.get('fidelity') or {})['audio'])}"
              for record, row in zip(records, rows, strict=True)
              if isinstance((record.get("fidelity") or {}).get("audio"), dict)]
+    unique_pins: list[dict] = []
+    seen_pins: set[str] = set()
+    for record in records:
+        pin = record.get("pin") or {}
+        key = json.dumps(pin, sort_keys=True, default=str)
+        if key not in seen_pins:
+            seen_pins.add(key)
+            unique_pins.append(pin)
+    summary_pin: dict = (
+        {} if not unique_pins
+        else unique_pins[0] if len(unique_pins) == 1
+        else {"mixed": True, "count": len(unique_pins), "pins": unique_pins}
+    )
     return {"session": session, "rows": rows, "findings": findings,
             "full_render": full_render, "waived": waived, "audio": audio,
             "unreadable": list(unreadable or []),
-            "pin": records[0].get("pin") if records else {}}
+            "pin": summary_pin}
 
 
 def render(payload: dict) -> str:
@@ -147,6 +162,10 @@ def render(payload: dict) -> str:
                   "writes were whole, or edited by hand. The next resume keeps each aside and "
                   "runs its cell again.", ""]
         lines += [f"- `{name}`" for name in payload["unreadable"]]
+    if payload.get("pin", {}).get("mixed"):
+        lines += ["", "## mixed build pins", "",
+                  f"Records in this summary come from {payload['pin'].get('count')} distinct "
+                  "build pins (see per-row pins in the JSON summary).", ""]
     return "\n".join(lines) + "\n"
 
 

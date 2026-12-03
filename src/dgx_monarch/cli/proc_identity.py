@@ -114,6 +114,26 @@ def read_stat(pid: int, proc_root: str = PROC_ROOT) -> tuple[int, int] | None:
         return None
 
 
+def stat_unreadable_for_uid(
+    pid: int, uid: int, proc_uid: int | None, proc_root: str = PROC_ROOT,
+) -> bool:
+    """True when a PID's stat/status exists (or fails non-ENOENT) for ``uid``."""
+    try:
+        info = os.stat(f"{proc_root}/{pid}")
+    except OSError as exc:
+        return not isinstance(exc, FileNotFoundError)
+    if proc_uid != uid and (proc_uid is not None or (proc_root == PROC_ROOT and info.st_uid != uid)):
+        return False
+    for name in ("stat", "status"):
+        try:
+            os.lstat(f"{proc_root}/{pid}/{name}")
+            return True
+        except OSError as exc:
+            if not isinstance(exc, FileNotFoundError):
+                return True
+    return False
+
+
 def read_session(pid: int, proc_root: str = PROC_ROOT) -> int | None:
     """Session id from ``/proc/<pid>/stat`` field 6, or None.
 

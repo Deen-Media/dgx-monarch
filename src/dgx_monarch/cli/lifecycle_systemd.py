@@ -124,6 +124,11 @@ DROPIN_DIRS = (f"{UNIT_NAME}.d", f"{UNIT_NAME.split('-', 1)[0]}-.service.d", "se
 _DROPIN_DIRS = DROPIN_DIRS
 # The first words of a host script's refusal of the Worker unit or its overrides.
 UNIT_REFUSALS = ("REFUSED_FOREIGN_UNIT", "REFUSED_FOREIGN_FRAGMENT", "REFUSED_FOREIGN_DROPIN")
+MANAGER_VIEW_UNKNOWN = "UNKNOWN_MANAGER_VIEW"
+MANAGER_VIEW_UNKNOWN_DETAIL = (
+    "the systemd user manager did not answer (daemon-reload or show failed), so nothing "
+    "is reported stopped or started; check the user manager on that host, then rerun"
+)
 
 
 def manager_unit_check_shell(*, refuse_dropins: bool) -> str:
@@ -135,8 +140,7 @@ def manager_unit_check_shell(*, refuse_dropins: bool) -> str:
     ``/usr/lib`` or ``/usr/local/lib`` (``VENDOR_DROPIN_DIRS``, which the
     verified update and guided setup share) is no leftover of an install and
     cannot be removed by this account: it is noted, never refused. Expects
-    ``UNIT`` set. A manager that does not answer adds nothing: the systemctl
-    call that follows fails on its own.
+    ``UNIT`` set. A manager that does not answer fails closed as unknown.
     """
     vendor = "|".join(f"{folder}*" for folder in VENDOR_DROPIN_DIRS)
     dropins = """
@@ -153,7 +157,10 @@ if [ -n "$DGXM_VIEW_FOREIGN" ]; then
   exit 1
 fi""" if refuse_dropins else ""
     return f"""
-DGXM_VIEW=$(systemctl --user show {UNIT_NAME} --property=LoadState --property=FragmentPath --property=DropInPaths --no-pager 2>/dev/null) || DGXM_VIEW=""
+if ! DGXM_VIEW=$(systemctl --user show {UNIT_NAME} --property=LoadState --property=FragmentPath --property=DropInPaths --no-pager 2>/dev/null); then
+  echo {MANAGER_VIEW_UNKNOWN}
+  exit 75
+fi
 DGXM_VIEW_LOAD=$(printf '%s\\n' "$DGXM_VIEW" | sed -n 's/^LoadState=//p')
 DGXM_VIEW_FRAGMENT=$(printf '%s\\n' "$DGXM_VIEW" | sed -n 's/^FragmentPath=//p')
 DGXM_VIEW_DROPINS=$(printf '%s\\n' "$DGXM_VIEW" | sed -n 's/^DropInPaths=//p')

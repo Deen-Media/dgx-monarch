@@ -277,6 +277,8 @@ def test_child_keeps_the_settlement_before_it_publishes_the_receipt(tmp_path, mo
     record = controller.receipt_publication({"path": str(root)}, str(destination))
     if published == "written":
         assert record == {"state": "published", "path": str(destination)}
+    elif published == "KeyboardInterrupt":
+        assert record == {"state": "unknown", "path": str(destination), "reason": published}
     else:
         assert record == {"state": "failed", "path": str(destination), "reason": published}
 
