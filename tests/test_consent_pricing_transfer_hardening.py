@@ -22,7 +22,7 @@ from dgx_monarch import (
     vae_decode_remote,
 )
 from dgx_monarch.actor import vae_decode
-from dgx_monarch.nodes import loader_graph
+from dgx_monarch.nodes import loader_graph, render_preflight
 from dgx_monarch.safetensors_header import TensorDescriptor
 
 
@@ -149,6 +149,12 @@ def test_h3_rows_includes_larger_negative_and_avoids_disjoint_positive_maxima():
     cfg_one = h3_rows.rows_from_request({"positive": [long_pos], "negative": [big_neg], "cfg": 1.0}, latent)
     assert cfg_one.text == 200 and cfg_one.ref == 0
 
+    kept_uncond = h3_rows.rows_from_request(
+        {"positive": [long_pos], "negative": [big_neg], "cfg": 1.0},
+        {**latent, render_preflight.CFG_KEEPS_UNCOND_METADATA_KEY: True},
+    )
+    assert kept_uncond.text == 500 and kept_uncond.ref > 0
+
 
 def test_mixed_lora_and_unknown_lokr_falls_back_to_whole_checkpoint(tmp_path):
     ckpt = tmp_path / "base.safetensors"
@@ -228,6 +234,20 @@ def test_split_vae_detects_driver_cache_mismatch_and_worker_swap(tmp_path, monke
     comfy_utils.load_torch_file = swap_during_load
     with pytest.raises(vae_decode.Decline, match="changed between signature check and load"):
         vae_decode._load(worker, spec)
+
+
+def test_vae_weight_fingerprint_hashes_all_interior_bytes():
+    class WideNet(torch.nn.Module):
+        def __init__(self, tweaked: bool):
+            super().__init__()
+            data = torch.zeros(4096, dtype=torch.float32)
+            if tweaked:
+                data[257] = 1.0
+            self.w = torch.nn.Parameter(data)
+
+    fp_a = vae_decode_remote.weight_fingerprint(SimpleNamespace(first_stage_model=WideNet(False)))
+    fp_b = vae_decode_remote.weight_fingerprint(SimpleNamespace(first_stage_model=WideNet(True)))
+    assert fp_a and fp_b and fp_a != fp_b
 
 
 @pytest.mark.parametrize("bad_parts", [

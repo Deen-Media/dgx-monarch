@@ -64,9 +64,14 @@ def comfy():
             try:
                 # Gated on comfy.* above: tests/test_release_surfaces.py
                 # admits only comfy.* import gates outside the dev extra.
-                from comfy_extras import nodes_context_windows, nodes_minimax_h3
+                import comfy_extras.nodes_context_windows as nodes_context_windows
+                import comfy_extras.nodes_minimax_h3 as nodes_minimax_h3
             except ModuleNotFoundError as exc:
-                if exc.name in {"comfy_extras.nodes_context_windows", "comfy_extras.nodes_minimax_h3"}:
+                if exc.name in {
+                    "comfy_extras",
+                    "comfy_extras.nodes_context_windows",
+                    "comfy_extras.nodes_minimax_h3",
+                }:
                     pytest.skip("this ComfyUI has no MiniMax H3 context windows (ComfyUI 0.44.0 added them)")
                 raise
             if not hasattr(nodes_context_windows, "MiniMaxH3ContextWindowsNode") or not hasattr(

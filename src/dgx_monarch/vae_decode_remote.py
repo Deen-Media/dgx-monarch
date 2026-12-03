@@ -62,15 +62,10 @@ def weight_fingerprint(vae: Any) -> str:
         flat = tensor.detach().reshape(-1)
         n = int(flat.numel())
         digest.update(f"{key}:{tuple(tensor.shape)}:{tensor.dtype}:{n}\0".encode())
-        if n == 0:
-            continue
-        indices = sorted({0, min(63, n - 1), n // 2, max(0, n - 64), n - 1})
-        spans = []
-        for idx in indices:
-            end = min(n, idx + 16)
-            spans.append(flat[idx:end].to(device="cpu").contiguous().view(torch.uint8).numpy().tobytes())
-        for chunk in spans:
-            digest.update(chunk)
+        chunk_elems = 1 << 20
+        for start in range(0, n, chunk_elems):
+            chunk = flat[start:start + chunk_elems].to(device="cpu").contiguous().view(torch.uint8)
+            digest.update(chunk.numpy().tobytes())
     return digest.hexdigest()[:32] if seen else ""
 
 

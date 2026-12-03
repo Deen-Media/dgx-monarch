@@ -256,15 +256,23 @@ def check_target(path: Path, state: Path, *, page: bool = False) -> None:
 
 def _write_excl(path: Path, data: bytes) -> os.stat_result:
     descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    ok = False
     try:
         os.fchmod(descriptor, 0o600)
         view = memoryview(data)
         while view:
             view = view[os.write(descriptor, view):]
         os.fsync(descriptor)
-        return os.fstat(descriptor)
+        stat_result = os.fstat(descriptor)
+        ok = True
+        return stat_result
     finally:
-        os.close(descriptor)
+        try:
+            os.close(descriptor)
+        finally:
+            if not ok:
+                with suppress(OSError):
+                    os.unlink(path)
 
 
 def create_private(path: Path, data: bytes) -> tuple[int, int]:

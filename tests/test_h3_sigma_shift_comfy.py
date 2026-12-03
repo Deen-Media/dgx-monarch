@@ -54,9 +54,9 @@ def comfy():
             try:
                 # Gated on comfy.* above: tests/test_release_surfaces.py
                 # admits only comfy.* import gates outside the dev extra.
-                from comfy_extras import nodes_minimax_h3
+                import comfy_extras.nodes_minimax_h3 as nodes_minimax_h3
             except ModuleNotFoundError as exc:
-                if exc.name == "comfy_extras.nodes_minimax_h3":
+                if exc.name in {"comfy_extras", "comfy_extras.nodes_minimax_h3"}:
                     pytest.skip("this ComfyUI has no MiniMax H3 nodes")
                 raise
             if not hasattr(nodes_minimax_h3, "PH3ImageConditioning"):

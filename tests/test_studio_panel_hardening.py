@@ -103,6 +103,24 @@ def test_write_private_file_uses_exclusive_create_for_fresh_target(tmp_path, mon
     assert target.read_text() == "concurrent-secret\n"
 
 
+def test_private_write_cleans_up_temp_file_on_write_failure(tmp_path, monkeypatch):
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir(mode=0o700)
+    target = secrets_dir / "tok"
+
+    def fail_write(_fd, _view):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(sign_in.os, "write", fail_write)
+    with pytest.raises(OSError):
+        sign_in.create_private(target, b"secret\n")
+    assert list(secrets_dir.iterdir()) == []
+
+    with pytest.raises(OSError):
+        sign_in.replace_private(target, b"secret\n")
+    assert list(secrets_dir.iterdir()) == []
+
+
 def test_token_record_preserves_prior_path_when_switching_to_failing_new_target(tmp_path):
     state = tmp_path / "state"
     state.mkdir(mode=0o700)
@@ -110,21 +128,26 @@ def test_token_record_preserves_prior_path_when_switching_to_failing_new_target(
     dir_a.mkdir(mode=0o700)
     dir_b = tmp_path / "b"
     dir_b.mkdir(mode=0o700)
+    dir_c = tmp_path / "c"
+    dir_c.mkdir(mode=0o700)
     path_a = dir_a / "tok-a"
     path_b = dir_b / "tok-b"
+    path_c = dir_c / "tok-c"
     token_a = "A" * 43 + "\n"
     token_b = "B" * 43 + "\n"
+    token_c = "C" * 43 + "\n"
 
     token_record.claim(state, path_a, token_a)
     path_a.write_text(token_a)
     path_a.chmod(0o600)
 
-    # Switch to B, then simulate B write failing before B exists.
+    # Switch to B and simulate a crash before B is written or forgotten, then switch to C.
     token_record.claim(state, path_b, token_b)
-    token_record.forget(state, path_b)
+    token_record.claim(state, path_c, token_c)
+    token_record.forget(state, path_c)
 
     # Prior target A must remain recorded and replaceable.
-    pat = token_record.claim(state, path_a, "C" * 43 + "\n")
+    pat = token_record.claim(state, path_a, "D" * 43 + "\n")
     assert pat.fullmatch(token_a) is not None
 
 

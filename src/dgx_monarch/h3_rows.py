@@ -207,7 +207,7 @@ def _executable_entries(request: Any, latent: Mapping[str, Any]) -> tuple[Any, .
     if source.get("kind") != "basic":
         cfg_val = source.get("cfg")
         try:
-            skip = (not latent.get("dgx_monarch_cfg_keeps_uncond")
+            skip = (not latent.get("_dgxm_cfg_keeps_uncond")
                     and cfg_val is not None and abs(float(cfg_val) - 1.0) <= 1e-9)
         except (TypeError, ValueError):
             skip = False

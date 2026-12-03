@@ -24,11 +24,18 @@ _V1_UNLIMITED = 1 << 60
 
 
 def _v1_headroom(lines: list[str], root: str) -> int | None:
-    entry = next((line for line in lines if ":memory:" in line), None)
+    entry = None
+    for line in lines:
+        parts = line.split(":", 2)
+        if len(parts) == 3 and "memory" in parts[1].split(","):
+            entry = parts
+            break
     if entry is None:
         return None
-    rel = entry.split(":", 2)[2].strip().lstrip("/")
-    mem_root = os.path.join(root, "memory")
+    controllers, rel = entry[1], entry[2].strip().lstrip("/")
+    mem_root = os.path.join(root, controllers)
+    if not os.path.isdir(mem_root):
+        mem_root = os.path.join(root, "memory")
     path, least = os.path.join(mem_root, rel), None
     while True:
         current = _cgroup_number(os.path.join(path, "memory.usage_in_bytes"))
@@ -41,16 +48,10 @@ def _v1_headroom(lines: list[str], root: str) -> int | None:
         path = os.path.dirname(path)
 
 
-def cgroup_headroom(proc_cgroup: str = "/proc/self/cgroup", root: str = "/sys/fs/cgroup") -> int | None:
-    """The least room under any cgroup v2 or v1 memory limit on this process, in bytes."""
-    try:
-        with open(proc_cgroup) as f:
-            lines = f.read().splitlines()
-    except OSError:
-        return None
+def _v2_headroom(lines: list[str], root: str) -> int | None:
     entry = next((line for line in lines if line.startswith("0::")), None)
     if entry is None:
-        return _v1_headroom(lines, root)
+        return None
     path, least = os.path.join(root, entry[3:].strip().lstrip("/")), None
     while True:
         current = _cgroup_number(os.path.join(path, "memory.current"))
@@ -61,3 +62,14 @@ def cgroup_headroom(proc_cgroup: str = "/proc/self/cgroup", root: str = "/sys/fs
         if os.path.normpath(path) == os.path.normpath(root) or path in ("", os.sep):
             return least
         path = os.path.dirname(path)
+
+
+def cgroup_headroom(proc_cgroup: str = "/proc/self/cgroup", root: str = "/sys/fs/cgroup") -> int | None:
+    """The least room under any cgroup v2 or v1 memory limit on this process, in bytes."""
+    try:
+        with open(proc_cgroup) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    rooms = [room for room in (_v2_headroom(lines, root), _v1_headroom(lines, root)) if room is not None]
+    return min(rooms) if rooms else None

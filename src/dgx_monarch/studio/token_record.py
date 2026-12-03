@@ -69,6 +69,18 @@ def _has_recorded_file(path: Path, digests: list[str]) -> bool:
         return False
 
 
+def _retained_entry(entry: object, exclude: Path) -> dict[str, object] | None:
+    if not isinstance(entry, dict):
+        return None
+    entry_path = entry.get("path")
+    if not isinstance(entry_path, str) or entry_path == str(exclude):
+        return None
+    digests = _entry_digests(entry, Path(entry_path))
+    if _has_recorded_file(Path(entry_path), digests):
+        return {"path": entry_path, "sha256": digests}
+    return None
+
+
 def claim(state: Path, path: Path, text: str) -> re.Pattern[str]:
     """Record that text goes to path, before it is written; the pattern of the file it may replace.
 
@@ -94,13 +106,11 @@ def claim(state: Path, path: Path, text: str) -> re.Pattern[str]:
         earlier, keep = re.compile(re.escape(old)), [_digest(old)]
     record: dict[str, object] = {"path": str(path), "sha256": [*keep, _digest(text)]}
     if existing is not None:
-        prev_path = existing.get("path")
-        prev_digests = _entry_digests(existing, Path(prev_path)) if isinstance(prev_path, str) else []
-        if isinstance(prev_path, str) and prev_path != str(path) and prev_digests:
-            record["previous"] = {"path": prev_path, "sha256": prev_digests}
-        elif isinstance(prev := existing.get("previous"), dict):
-            if prev.get("path") != str(path):
-                record["previous"] = prev
+        for candidate in (existing, existing.get("previous")):
+            retained = _retained_entry(candidate, path)
+            if retained is not None:
+                record["previous"] = retained
+                break
     sign_in.replace_private(state / RECORD_FILE, json.dumps(record).encode("ascii"))
     return earlier
 

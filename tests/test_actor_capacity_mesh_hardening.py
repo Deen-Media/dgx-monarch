@@ -104,3 +104,20 @@ def test_cgroup_headroom_supports_legacy_v1_memory_hierarchy(tmp_path):
     (cdir / "memory.limit_in_bytes").write_text(str(10 << 30))
     (cdir / "memory.usage_in_bytes").write_text(str(6 << 30))
     assert cgroup_room.cgroup_headroom(str(proc), str(tmp_path / "sys")) == 4 << 30
+
+
+def test_cgroup_headroom_enforces_v1_limit_on_hybrid_host(tmp_path):
+    root = tmp_path / "sys"
+    proc = tmp_path / "cgroup"
+    proc.write_text("0::/user.slice\n4:cpuacct,memory:/worker.slice\n", encoding="utf-8")
+    v1_dir = root / "cpuacct,memory" / "worker.slice"
+    v1_dir.mkdir(parents=True)
+    (v1_dir / "memory.limit_in_bytes").write_text(str(10 << 30))
+    (v1_dir / "memory.usage_in_bytes").write_text(str(7 << 30))
+    assert cgroup_room.cgroup_headroom(str(proc), str(root)) == 3 << 30
+
+    v2_dir = root / "user.slice"
+    v2_dir.mkdir(parents=True)
+    (v2_dir / "memory.max").write_text(str(12 << 30))
+    (v2_dir / "memory.current").write_text(str(4 << 30))
+    assert cgroup_room.cgroup_headroom(str(proc), str(root)) == 3 << 30
