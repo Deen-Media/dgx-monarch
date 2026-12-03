@@ -321,8 +321,18 @@ def receipt_destination(path: str | os.PathLike[str]) -> Path:
     return destination
 
 
-class ReceiptPublicationUncertainError(OSError):
-    """Raised when publication reached disk or close failed, so presence is uncertain."""
+_UNCERTAIN_ATTR = "_dgxm_receipt_publication_uncertain"
+
+
+def _uncertain_publication_error(message: str) -> OSError:
+    err = OSError(message)
+    setattr(err, _UNCERTAIN_ATTR, True)
+    return err
+
+
+def publication_uncertain(exc: BaseException) -> bool:
+    """Return True when write_receipt failed after publication reached disk or close failed."""
+    return bool(getattr(exc, _UNCERTAIN_ATTR, False))
 
 
 def write_receipt(receipt: Mapping[str, object], path: str | os.PathLike[str] | None = None,
@@ -431,7 +441,7 @@ def write_receipt(receipt: Mapping[str, object], path: str | os.PathLike[str] | 
                 except BaseException:
                     pass
         if still_present:
-            raise ReceiptPublicationUncertainError(
+            raise _uncertain_publication_error(
                 "operator receipt publication outcome is uncertain after link attempt"
             ) from primary_exc
         raise
@@ -440,7 +450,7 @@ def write_receipt(receipt: Mapping[str, object], path: str | os.PathLike[str] | 
     try:
         os.close(directory_fd)
     except OSError as exc:
-        raise ReceiptPublicationUncertainError(
+        raise _uncertain_publication_error(
             f"operator receipt published, but directory close failed: {exc}"
         ) from exc
     return destination

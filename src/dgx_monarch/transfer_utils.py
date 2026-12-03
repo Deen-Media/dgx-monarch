@@ -193,16 +193,22 @@ def validate_rdma_descriptor(desc: Any, parts: Any) -> tuple[torch.dtype, tuple[
             raise ValueError(f"RDMA descriptor has invalid dimension {dim!r}")
         shape.append(dim)
         numel *= dim
-    total_bytes = numel * torch.empty((), dtype=dtype).element_size()
+    total_bytes = numel * dtype.itemsize
     if not isinstance(parts, list) or not parts:
         raise ValueError("RDMA descriptor has no parts")
     cursor = 0
-    for idx, part in enumerate(parts):
+    for idx in range(len(parts)):
+        part = parts[idx]
         if not isinstance(part, dict) or part.get("buffer") is None:
             raise ValueError(f"RDMA part {idx} is malformed")
         offset = part.get("offset")
         nbytes = part.get("nbytes")
-        if len(parts) == 1 and offset is None and nbytes is None:
+        if len(parts) == 1 and nbytes is None:
+            length = part.get("length")
+            if offset is not None and (type(offset) is not int or offset != 0):
+                raise ValueError(f"RDMA part {idx} offset/nbytes must be ints")
+            if length is not None and (type(length) is not int or length != total_bytes):
+                raise ValueError(f"RDMA part {idx} length {length!r} does not match {total_bytes}")
             cursor = total_bytes
             continue
         if type(offset) is not int or type(nbytes) is not int:

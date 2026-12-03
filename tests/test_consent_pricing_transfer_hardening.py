@@ -269,6 +269,7 @@ def test_rdma_receiver_rejects_malformed_multipart_descriptors_before_reading(ba
 
         def drop(self):
             called["dropped"] += 1
+            return SimpleNamespace(get=lambda timeout=None: None)
 
     parts = [{**p, "buffer": FakeBuf()} for p in bad_parts]
     desc = {"kind": "rdma", "dtype": "uint8", "shape": [8], "parts": parts}
@@ -276,3 +277,4 @@ def test_rdma_receiver_rejects_malformed_multipart_descriptors_before_reading(ba
         transfer.read_latent_result(desc)
     assert called["read"] is False
     assert called["dropped"] == len(parts)
+    assert not transfer._rdma_poisoned()

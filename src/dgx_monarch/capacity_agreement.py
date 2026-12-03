@@ -241,12 +241,15 @@ def decide(answers: list[RankAnswer], world: int, *,
             if quote.checkpoint_bytes > 0:
                 sizes.setdefault(quote.slot, set()).add(int(quote.checkpoint_bytes))
     disagree = {slot: sorted(seen) for slot, seen in sizes.items() if len(seen) > 1}
-    slot_gap = None if (silent or len(answers) != world) else capacity_reply.fleet_slot_problem(answers, requested)
-    if silent or len(answers) != world or len(set(ranks)) != len(ranks) or disagree or slot_gap:
+    if silent or len(answers) != world or len(set(ranks)) != len(ranks) or disagree:
         _log_fleet(answers, "unavailable")
-        _refuse_unavailable(slot_gap if slot_gap else _unavailable_text(answers, silent, world, disagree, deadline_s))
+        _refuse_unavailable(_unavailable_text(answers, silent, world, disagree, deadline_s))
     refusing = _pairs(answers, VERDICT_REFUSE)
     rescuing = _pairs(answers, VERDICT_RESCUE)
+    slot_gap = capacity_reply.fleet_slot_problem(answers, requested)
+    if slot_gap and not refusing:
+        _log_fleet(answers, "unavailable")
+        _refuse_unavailable(slot_gap)
     # Priced with what a load does not replace still held: a clear may make room.
     short = refusing + rescuing
     # ``keep``: the models this request and graph load are never in the way.

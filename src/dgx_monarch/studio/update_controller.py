@@ -310,16 +310,16 @@ def child(root: Path, manifest: dict[str, Any]) -> int:
 
 def _publish(root: Path, result: UpdateResult, path: str) -> None:
     """Publish the receipt and record how that went; the outcome never changes the exit code."""
-    from ..cli.operator_receipt import ReceiptPublicationUncertainError, write_receipt
+    from ..cli.operator_receipt import publication_uncertain, write_receipt
 
     try:
         record = {"state": "published", "path": str(write_receipt(result.receipt, path))}
-    except (ReceiptPublicationUncertainError, KeyboardInterrupt) as exc:
-        # Interruption or a post-fsync close fault leaves publication uncertain, never "not written".
+    except KeyboardInterrupt as exc:
         record = {"state": "unknown", "path": path, "reason": type(exc).__name__}
     except Exception as exc:
-        # The settlement is already kept, so any pre-publication failure is recorded, never raised.
-        record = {"state": "failed", "path": path, "reason": type(exc).__name__}
+        # A post-link or post-fsync close fault leaves publication uncertain, never "not written".
+        state = "unknown" if publication_uncertain(exc) else "failed"
+        record = {"state": state, "path": path, "reason": type(exc).__name__}
     with suppress(OSError):
         _write_private(root / PUBLICATION_NAME, json.dumps(record).encode())
 

@@ -127,8 +127,9 @@ def test_operator_receipt_directory_close_error_marks_publication_unknown(tmp_pa
         real_close(fd)
 
     monkeypatch.setattr(operator_receipt.os, "close", flaky_close)
-    with pytest.raises(operator_receipt.ReceiptPublicationUncertainError):
+    with pytest.raises(OSError) as exc_info:
         operator_receipt.write_receipt(receipt, target)
+    assert operator_receipt.publication_uncertain(exc_info.value) is True
     assert target.is_file()
 
     root = tmp_path / "ctrl"
@@ -136,7 +137,7 @@ def test_operator_receipt_directory_close_error_marks_publication_unknown(tmp_pa
     monkeypatch.setattr(
         operator_receipt,
         "write_receipt",
-        lambda *_a, **_kw: (_ for _ in ()).throw(operator_receipt.ReceiptPublicationUncertainError("close failed")),
+        lambda *_a, **_kw: (_ for _ in ()).throw(operator_receipt._uncertain_publication_error("close failed")),
     )
     update_controller._publish(root, UpdateResult(0, "ok", "ok", receipt), str(target))
     pub = update_controller.receipt_publication({"path": str(root)}, str(target))

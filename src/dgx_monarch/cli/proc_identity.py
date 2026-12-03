@@ -117,16 +117,21 @@ def read_stat(pid: int, proc_root: str = PROC_ROOT) -> tuple[int, int] | None:
 def stat_unreadable_for_uid(
     pid: int, uid: int, proc_uid: int | None, proc_root: str = PROC_ROOT,
 ) -> bool:
-    """True when a PID still exists (or cannot be proven gone) for ``uid`` despite unreadable stat/status."""
+    """True when a PID's stat/status exists (or fails non-ENOENT) for ``uid``."""
     try:
         info = os.stat(f"{proc_root}/{pid}")
-    except FileNotFoundError:
+    except OSError as exc:
+        return not isinstance(exc, FileNotFoundError)
+    if proc_uid != uid and (proc_uid is not None or (proc_root == PROC_ROOT and info.st_uid != uid)):
         return False
-    except OSError:
-        return True
-    if proc_uid == uid:
-        return True
-    return info.st_uid == uid or proc_root != PROC_ROOT
+    for name in ("stat", "status"):
+        try:
+            os.lstat(f"{proc_root}/{pid}/{name}")
+            return True
+        except OSError as exc:
+            if not isinstance(exc, FileNotFoundError):
+                return True
+    return False
 
 
 def read_session(pid: int, proc_root: str = PROC_ROOT) -> int | None:
