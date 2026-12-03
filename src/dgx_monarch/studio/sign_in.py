@@ -231,6 +231,11 @@ def write_private_file(path: Path, text: str, state: Path, *, earlier: re.Patter
     old = _private_text(path, _TOKEN_LIMIT, taken)
     if old is not None and earlier.fullmatch(old[0]) is None:
         raise StudioError("token_file", taken)
+    if old is None:
+        try:
+            return create_private(path, data)
+        except FileExistsError as exc:
+            raise StudioError("token_file", taken) from exc
     return replace_private(path, data)
 
 
@@ -249,20 +254,41 @@ def check_target(path: Path, state: Path, *, page: bool = False) -> None:
         raise StudioError("token_file", "The owner token file cannot replace a companion state file.")
 
 
-def replace_private(path: Path, data: bytes) -> tuple[int, int]:
-    """Write data to an O_EXCL mode 0600 temporary file beside path, fsync it, rename it over path."""
-    directory = path.parent
-    temporary = directory / f".{path.name}.{secrets.token_hex(8)}.tmp"
-    descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+def _write_excl(path: Path, data: bytes) -> os.stat_result:
+    descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        os.fchmod(descriptor, 0o600)
+        view = memoryview(data)
+        while view:
+            view = view[os.write(descriptor, view):]
+        os.fsync(descriptor)
+        return os.fstat(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def create_private(path: Path, data: bytes) -> tuple[int, int]:
+    """Create a new mode 0600 file at path without overwriting an existing entry; return (st_dev, st_ino)."""
+    temporary = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+    written = _write_excl(temporary, data)
     try:
         try:
-            os.fchmod(descriptor, 0o600)
-            view = memoryview(data)
-            while view:
-                view = view[os.write(descriptor, view):]
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+            os.link(temporary, path)
+        except OSError as exc:
+            if exc.errno not in {errno.EPERM, errno.EOPNOTSUPP, errno.EXDEV, errno.EMLINK}:
+                raise
+            written = _write_excl(path, data)
+    finally:
+        with suppress(FileNotFoundError):
+            os.unlink(temporary)
+    return written.st_dev, written.st_ino
+
+
+def replace_private(path: Path, data: bytes) -> tuple[int, int]:
+    """Write data to an O_EXCL mode 0600 temporary file beside path, fsync it, rename it over path."""
+    temporary = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+    _write_excl(temporary, data)
+    try:
         os.replace(temporary, path)
     except BaseException:
         with suppress(FileNotFoundError):

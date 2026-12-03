@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..cli.private_group import has_access_list
 from ..cli.receipt_preflight import check_receipt_destination
 from ..cli.receipt_sanitize import sanitize_note
 from ..cli.update_command import SystemUpdateOps
@@ -60,24 +61,26 @@ RESTART_POLICY = ("Restore the stopped driver only after the update succeeds or 
                   "anything, and only while the stopped driver identity still matches.")
 
 
-def writers_trusted(info: os.stat_result) -> bool:
-    """The checkout trust rule: no world write, and group write only through a group that holds no other account."""
+def writers_trusted(info: os.stat_result, where: Path | int | None = None) -> bool:
+    """The checkout trust rule: no world write, and group write only via a single-owner group without an ACL."""
     if info.st_mode & 0o002:
         return False
     if not info.st_mode & 0o020:
         return True
     try:
-        owner = pwd.getpwuid(os.getuid()).pw_name
+        owner = pwd.getpwuid(info.st_uid).pw_name
         group = grp.getgrgid(info.st_gid)
         members = {entry.pw_name for entry in pwd.getpwall() if entry.pw_gid == info.st_gid} | set(group.gr_mem)
     except KeyError:
         return False
-    return not members - {owner}
+    if members - {owner}:
+        return False
+    return where is None or not has_access_list(where)
 
 
 def checkout_identity(repo: Path) -> dict[str, Any]:
     info = repo.stat()
-    if not repo.is_dir() or info.st_uid != os.getuid() or not writers_trusted(info):
+    if not repo.is_dir() or info.st_uid != os.getuid() or not writers_trusted(info, repo):
         raise StudioError("update_repository", "Select an owner-controlled source checkout that other users cannot write.", 409)
     with (repo / "pyproject.toml").open("rb") as stream:
         project = tomllib.load(stream)

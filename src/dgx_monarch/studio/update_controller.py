@@ -56,7 +56,7 @@ def binding(driver: dict[str, Any] | None) -> dict[str, Any]:
     executable = Path(driver["config"]["executable"] if driver else sys.executable)
     info = executable.stat()
     if (not executable.is_absolute() or not stat.S_ISREG(info.st_mode) or info.st_uid not in {0, os.getuid()}
-            or not writers_trusted(info)):
+            or not writers_trusted(info, executable)):
         raise StudioError("update_interpreter", "Update controller requires the reviewed owner-controlled Python interpreter.", 409)
     environment = []
     for path in (executable.parent / "pyvenv.cfg", executable.parent.parent / "pyvenv.cfg"):
@@ -66,7 +66,7 @@ def binding(driver: dict[str, Any] | None) -> dict[str, Any]:
             # The same rule as the selected checkout: a default-umask venv
             # (0664 under a group that holds only its owner) stays trusted.
             if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid not in {0, os.getuid()}
-                    or not writers_trusted(metadata) or metadata.st_size > 65536):
+                    or not writers_trusted(metadata, path) or metadata.st_size > 65536):
                 raise StudioError("update_interpreter", "The Python environment configuration is not owner-controlled.", 409)
             entry["sha256"] = config_digest(path)
         environment.append(entry)
@@ -310,12 +310,15 @@ def child(root: Path, manifest: dict[str, Any]) -> int:
 
 def _publish(root: Path, result: UpdateResult, path: str) -> None:
     """Publish the receipt and record how that went; the outcome never changes the exit code."""
-    from ..cli.operator_receipt import write_receipt
+    from ..cli.operator_receipt import ReceiptPublicationUncertainError, write_receipt
 
     try:
         record = {"state": "published", "path": str(write_receipt(result.receipt, path))}
-    except (Exception, KeyboardInterrupt) as exc:
-        # The settlement is already kept, so any failure here is recorded, never raised.
+    except (ReceiptPublicationUncertainError, KeyboardInterrupt) as exc:
+        # Interruption or a post-fsync close fault leaves publication uncertain, never "not written".
+        record = {"state": "unknown", "path": path, "reason": type(exc).__name__}
+    except Exception as exc:
+        # The settlement is already kept, so any pre-publication failure is recorded, never raised.
         record = {"state": "failed", "path": path, "reason": type(exc).__name__}
     with suppress(OSError):
         _write_private(root / PUBLICATION_NAME, json.dumps(record).encode())
@@ -335,7 +338,7 @@ def receipt_publication(prepared: dict[str, Any], path: str | None) -> dict[str,
         record = json.loads(_regular_bytes(Path(prepared["path"]) / PUBLICATION_NAME))
     except (OSError, ValueError):
         return {"state": "unknown", "path": path}
-    if (not isinstance(record, dict) or record.get("state") not in {"published", "failed"}
+    if (not isinstance(record, dict) or record.get("state") not in {"published", "failed", "unknown"}
             or not all(isinstance(value, str) for value in record.values())):
         return {"state": "unknown", "path": path}
     return {"state": record["state"], "path": path, **({"reason": record["reason"]} if "reason" in record else {})}

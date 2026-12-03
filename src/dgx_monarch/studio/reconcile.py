@@ -107,7 +107,7 @@ def _bind(store: Store, job: dict[str, Any], prompt_id: str, state: str) -> None
         updates["absence"] = None
     if job.get("prompt_id") is None and not job.get("external") and not job.get("accepted_at"):
         updates["accepted_at"] = timestamp()
-    store.update("jobs", job["id"], updates)
+    store.update("jobs", job["id"], updates, supersede_lost=True)
 
 
 async def reconcile_cycle(owner: Jobs) -> None:
@@ -265,9 +265,10 @@ def _settle_entry(owner: Jobs, prompt_id: str, value: Any, known: dict[str, Any]
                                "reconciliation": {"source": "driver_history", "digest": settled}}
     if job.get("absent") or job.get("absence"):
         updates["absence"] = None
-    # A job that already ended another way keeps that state; the driver's own status is recorded
-    # beside it once, so the entry is not settled and imported again every cycle.
-    store.update("jobs", job["id"], updates, keep_terminal=True)
+    # A job that already ended authoritatively keeps that state; an inferred
+    # "lost" state is superseded by authoritative driver completion history.
+    store.update("jobs", job["id"], updates, keep_terminal=True,
+                 supersede_lost=state in {"succeeded", "failed", "cancelled"})
     known[prompt_id] = {**job, "prompt_id": prompt_id, "settled_digest": settled, "reconciled": True, "absent": False}
 
 
