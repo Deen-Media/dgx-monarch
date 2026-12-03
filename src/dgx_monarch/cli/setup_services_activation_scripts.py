@@ -7,7 +7,7 @@ import re
 import shlex
 
 from .lifecycle_lock import lifecycle_lock_source
-from .setup_process_inspection import privileged_process_source
+from .setup_process_inspection import privileged_process_source, proc_identity_reader_source
 from .setup_services_compensation_script import build_compensation_script
 from .setup_services_generation import generation_reader_source, generation_recorder_source
 from .setup_services_manifest_script import trusted_json_source, trusted_manifest_source
@@ -69,6 +69,7 @@ import base64,fcntl,grp,hashlib,ipaddress,json,os,pathlib,pwd,stat,subprocess,ti
 home=pathlib.Path.home(); token=os.environ['DGXM_TOKEN']; ordinal=int(os.environ['DGXM_ORDINAL'])
 {generation}
 {privileged_process_source(privileged_process_inspection)}
+{proc_identity_reader_source()}
 digest=os.environ['DGXM_DIGEST']; start=os.environ['DGXM_START']=='1'; address=os.environ['DGXM_ADDRESS']
 managed=os.environ['DGXM_MANAGED']=='1'
 def unsafe(info,where):
@@ -169,8 +170,8 @@ def runtime_clear():
   if not entry.name.isdigit(): continue
   try:
    if entry.stat().st_uid!=os.geteuid(): continue
-   argv=[v.decode('utf-8','replace') for v in (entry/'cmdline').read_bytes().split(b'\\0') if v]
-   env=(entry/'environ').read_bytes().split(b'\\0')
+   argv=[v.decode('utf-8','replace') for v in _proc_identity_bytes(entry,'cmdline').split(b'\\0') if v]
+   env=_proc_identity_bytes(entry,'environ').split(b'\\0')
   except FileNotFoundError: continue
   except OSError: unknown=True; continue
   worker=any(argv[n:n+2]==['-m','dgx_monarch.cli.worker_loop'] for n in range(len(argv)-1))
@@ -222,7 +223,7 @@ row=run(['systemctl','--user','daemon-reload'])
 if row is None or row.returncode: raise SystemExit(35)
 # The manager now reads the new unit: one drop-in it lists, even in a folder
 # the ownership check could not scan, and nothing starts (compensation removes the unit).
-row=run(['systemctl','--user','show','dgxm-worker.service','--property=DropInPaths','--no-pager'])
+row=run(['systemctl','--user','show','dgxm-worker.service','--property=LoadState','--property=FragmentPath','--property=DropInPaths','--no-pager'])
 shown=dict(line.partition('=')[::2] for line in row.stdout.splitlines() if '=' in line) if row is not None else {{}}
 listed=[path for path in (shown.get('DropInPaths') or '').split()
         if not path.startswith({VENDOR_DROPIN_DIRS!r})]
@@ -232,6 +233,8 @@ if row is None or row.returncode or shown.get('DropInPaths') is None or listed:
   except OSError: mine=False
   print(('FOUND ' if mine else 'FOUND_NOT_OWNED ')+path)
  raise SystemExit(42)
+if shown.get('LoadState')!='loaded' or pathlib.Path(shown.get('FragmentPath') or '')!=unit:
+ raise SystemExit(35)
 if start:
  release_generation_fence(generationfd); generationfd=None
  row=run(['systemctl','--user','start','dgxm-worker.service'],30)
@@ -304,6 +307,7 @@ if generationfd is None: print('UNKNOWN'); raise SystemExit(0)
 {verifier}
 {lifecycle_lock}
 {privileged_process_source(privileged_process_inspection)}
+{proc_identity_reader_source()}
 def unsafe(info,where):
  if info.st_uid!=os.geteuid() or info.st_mode&0o002: return True
  if not info.st_mode&0o020: return False
@@ -390,8 +394,8 @@ def processes(fields):
   if not entry.name.isdigit(): continue
   try:
    if entry.stat().st_uid!=os.geteuid(): continue
-   argv=[v.decode('utf-8','replace') for v in (entry/'cmdline').read_bytes().split(b'\\0') if v]
-   env=(entry/'environ').read_bytes().split(b'\\0')
+   argv=[v.decode('utf-8','replace') for v in _proc_identity_bytes(entry,'cmdline').split(b'\\0') if v]
+   env=_proc_identity_bytes(entry,'environ').split(b'\\0')
   except FileNotFoundError: continue
   except OSError: uncertain=True; continue
   module=any(argv[n:n+2]==['-m','dgx_monarch.cli.worker_loop'] for n in range(len(argv)-1)); any_worker|=module

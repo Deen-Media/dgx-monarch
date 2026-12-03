@@ -68,8 +68,13 @@ def liveness(
     for pid in pi.iter_pids(proc_root):
         if pid in excluded:
             continue
+        proc_uid = pi.read_uid(pid, proc_root)
+        if proc_uid is not None and proc_uid != uid:
+            continue
         stat = pi.read_stat(pid, proc_root)
-        if stat is None or pi.read_uid(pid, proc_root) != uid:
+        if stat is None or proc_uid is None:
+            if pi.stat_unreadable_for_uid(pid, uid, proc_uid, proc_root):
+                unreadable += 1
             continue
         empty = pi.reads_empty(pid, proc_root)
         group = pi.zombie_group(pid, proc_root)

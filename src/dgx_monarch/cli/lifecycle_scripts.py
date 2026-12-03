@@ -15,7 +15,12 @@ from .lifecycle_generation import (
 )
 from .lifecycle_host import owned_listener_probe_shell
 from .lifecycle_managed import managed_start_guard
-from .lifecycle_systemd import manager_unit_check_shell, systemd_worker_unit, unit_ownership_probe
+from .lifecycle_systemd import (
+    MANAGER_VIEW_UNKNOWN,
+    manager_unit_check_shell,
+    systemd_worker_unit,
+    unit_ownership_probe,
+)
 from .loop_lookup import CLEARED_FAILED_UNIT, FOREIGN_ACCOUNT_LOOP, LOOKUP_UNKNOWN, loop_lookup_shell
 
 # Printed by a stop script just before its first change.
@@ -59,7 +64,10 @@ fi
 dgxm_loop_pids {quoted} >/dev/null || [ $? -eq 1 ] || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
 UNIT="$HOME/.config/systemd/user/{unit_name}"
 if [ -f "$UNIT" ] || [ -L "$UNIT" ]; then
-  systemctl --user daemon-reload >/dev/null 2>&1 || true
+  if ! systemctl --user daemon-reload >/dev/null 2>&1; then
+    echo {MANAGER_VIEW_UNKNOWN}
+    exit 75
+  fi
 {manager_unit_check_shell(refuse_dropins=True)}
 fi
 """

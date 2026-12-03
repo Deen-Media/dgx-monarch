@@ -321,6 +321,10 @@ def receipt_destination(path: str | os.PathLike[str]) -> Path:
     return destination
 
 
+class ReceiptPublicationUncertainError(OSError):
+    """Raised when publication reached disk or close failed, so presence is uncertain."""
+
+
 def write_receipt(receipt: Mapping[str, object], path: str | os.PathLike[str] | None = None,
                   *, state_home: str | os.PathLike[str] | None = None) -> Path:
     """Publish an immutable 0600 receipt without overwriting; fsync its file and directories."""
@@ -382,7 +386,7 @@ def write_receipt(receipt: Mapping[str, object], path: str | os.PathLike[str] | 
             raise OSError("operator receipt temporary identity changed")
         temporary_name = None
         os.fsync(directory_fd)
-    except BaseException:
+    except BaseException as primary_exc:
         cleanup_fd = directory_fd
         recovered_fd = -1
         try:
@@ -408,14 +412,35 @@ def write_receipt(receipt: Mapping[str, object], path: str | os.PathLike[str] | 
                     os.fsync(cleanup_fd)
                 except BaseException:
                     pass
+        still_present = False
+        if link_attempted and cleanup_fd >= 0 and file_identity is not None:
+            for identity in (file_identity, *published):
+                try:
+                    if _entry_matches(cleanup_fd, destination.name, identity):
+                        still_present = True
+                        break
+                except BaseException:
+                    still_present = True
+                    break
+        elif link_attempted:
+            still_present = True
         for descriptor in (recovered_fd, directory_fd):
             if descriptor >= 0:
                 try:
                     os.close(descriptor)
                 except BaseException:
                     pass
+        if still_present:
+            raise ReceiptPublicationUncertainError(
+                "operator receipt publication outcome is uncertain after link attempt"
+            ) from primary_exc
         raise
     # The receipt is published and durable: closing its folder can no longer
-    # undo it, so a failed close does not reach the handler above.
-    os.close(directory_fd)
+    # undo it, so a failed close reports uncertainty rather than absence.
+    try:
+        os.close(directory_fd)
+    except OSError as exc:
+        raise ReceiptPublicationUncertainError(
+            f"operator receipt published, but directory close failed: {exc}"
+        ) from exc
     return destination

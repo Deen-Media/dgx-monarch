@@ -63,7 +63,10 @@ def report_activation(hosts: Sequence[HostConfig], slot: Any, certainty: Certain
     if certainty != Certainty.UNKNOWN:
         return
     if switched:
-        _say(f"the hosts run different releases, every Worker stopped: {_FORWARD}")
+        if untouched:
+            _say(f"the hosts run different releases, every Worker stopped: {_FORWARD}")
+        else:
+            _say(f"the hosts may run different releases, every Worker stopped: {_FORWARD}")
     else:
         _say(f"every Worker is stopped: on {host.name}, if {check}, `dgxm up` starts every Worker on "
              f"the old release; otherwise {_FORWARD}")
@@ -81,7 +84,11 @@ def report_compensation(results: Sequence[tuple[HostConfig, Certainty]], prior_m
 
 
 def report_prior_start(results: Sequence[tuple[HostConfig, Certainty]]) -> None:
-    """Name the hosts whose old-release Worker did not start; the rest run it."""
-    missing = [host for host, certainty in results if certainty != Certainty.SUCCEEDED]
-    if missing:
-        _say(f"the old release's Worker did not start on: {_names(missing)}; `dgxm up` starts it")
+    """Name the hosts whose old-release Worker did not start or could not be confirmed."""
+    failed = [host for host, certainty in results if certainty == Certainty.FAILED]
+    unknown = [host for host, certainty in results if certainty == Certainty.UNKNOWN]
+    if failed:
+        _say(f"the old release's Worker did not start on: {_names(failed)}; `dgxm up` starts it")
+    if unknown:
+        _say(f"the old release's Worker could not be confirmed running on: {_names(unknown)}; "
+             "check status, then run `dgxm up` if stopped")

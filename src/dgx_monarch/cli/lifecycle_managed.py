@@ -14,7 +14,15 @@ from ..log import get_logger
 from . import private_group
 from .lifecycle_host import LifecycleResult
 from .lifecycle_lock import locked_script
-from .lifecycle_systemd import MANAGED_SRC_REL, UNIT_NAME, UNIT_REFUSALS, systemd_worker_unit, unit_refusal
+from .lifecycle_systemd import (
+    MANAGED_SRC_REL,
+    MANAGER_VIEW_UNKNOWN,
+    MANAGER_VIEW_UNKNOWN_DETAIL,
+    UNIT_NAME,
+    UNIT_REFUSALS,
+    systemd_worker_unit,
+    unit_refusal,
+)
 from .loop_lookup import FOREIGN_ACCOUNT_DETAIL, FOREIGN_ACCOUNT_LOOP, LOOKUP_UNKNOWN, LOOKUP_UNKNOWN_DETAIL
 
 log = get_logger(__name__)
@@ -421,6 +429,8 @@ def start_check_refusal(
         return False, start_failure_detail(host.name, result).strip()
     if LOOKUP_UNKNOWN in lines:
         return None, f"{host.name}: UNKNOWN ({LOOKUP_UNKNOWN_DETAIL})"
+    if MANAGER_VIEW_UNKNOWN in lines:
+        return None, f"{host.name}: UNKNOWN ({MANAGER_VIEW_UNKNOWN_DETAIL})"
     kind = probe_kind(result)
     if kind is None:
         return None, f"{probe_refusal(host.name, None)}{unanswered}; fix the host or SSH fault, then rerun"
