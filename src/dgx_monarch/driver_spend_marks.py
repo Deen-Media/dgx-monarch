@@ -64,11 +64,41 @@ def running_item(prompt_id: str | None) -> Any:
         return None
 
 
-def queue_key(prompt_id: str) -> str:
-    """This queue of this prompt: its id and the running item's number (empty where none runs).
+def _running_task_id(queue: Any, prompt_id: str) -> str | None:
+    """ComfyUI's server-assigned task counter key for this running prompt, or None."""
+    currently_running = getattr(queue, "currently_running", None)
+    if not isinstance(currently_running, Mapping):
+        return None
+    mutex = getattr(queue, "mutex", None)
+    if mutex is not None and hasattr(mutex, "__enter__"):
+        with mutex:
+            entries = list(currently_running.items())
+    else:
+        entries = list(currently_running.items())
+    for task_id, item in entries:
+        if isinstance(item, (list, tuple)) and len(item) > 2 and item[1] == prompt_id:
+            return f"task:{task_id}"
+    return None
 
-    Every per-queue memo keys by it (``graph_load_price`` records each graph price under it too).
+
+def queue_key(prompt_id: str) -> str:
+    """This execution of this prompt: its id and ComfyUI's unique running task handle.
+
+    Prefers ``PromptQueue.currently_running``'s monotonic task counter so two
+    submissions reusing both a client prompt id and priority number never collide.
+    Falls back to the queue item's number when only ``get_current_queue_volatile``
+    is available.
     """
+    if prompt_id:
+        try:
+            server = sys.modules.get("server")
+            queue = getattr(getattr(getattr(server, "PromptServer", None), "instance", None), "prompt_queue", None)
+            if queue is not None:
+                task_key = _running_task_id(queue, prompt_id)
+                if task_key is not None:
+                    return f"{prompt_id}\x00{task_key}"
+        except Exception:
+            pass
     item = running_item(prompt_id)
     return f"{prompt_id}\x00{'' if item is None else item[0]}"
 

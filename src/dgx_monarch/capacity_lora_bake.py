@@ -57,6 +57,18 @@ _LORA_SUFFIXES: tuple[tuple[str, str], ...] = (
 # A per-block attention pin a LoRA can carry; it patches no weight.
 _ATTENTION_CONFIG_SUFFIX = ".comfy_attention.config"
 
+# Non-weight companion tensors carried beside standard LoRA weights.
+_COMPANION_SUFFIXES: tuple[str, ...] = (
+    ".alpha",
+    ".dora_scale",
+    ".scale",
+    ".weight_scale",
+    ".input_scale",
+    ".comfy_scale",
+    ".reshape_weight",
+    _ATTENTION_CONFIG_SUFFIX,
+)
+
 _TEXT_ENCODER_MARKERS = (   # never reaches the diffusion checkpoint priced here
     "lora_te", "text_encoder", "text_encoders", "clip_l", "clip_g",
     "t5xxl", "t5_xxl", "conditioner",
@@ -117,12 +129,19 @@ def _lora_targets(lora_keys: Mapping[str, object]) -> set[tuple[str, str]] | Non
     if lora_keys and all(key.endswith(_ATTENTION_CONFIG_SUFFIX) for key in lora_keys):
         return targets
     for key in lora_keys:
+        matched = False
         for suffix, base_suffix in _LORA_SUFFIXES:
             if key.endswith(suffix):
                 saw_recognized_suffix = True
+                matched = True
                 if not _is_text_encoder_key(key):
                     targets.add((key[: -len(suffix)], base_suffix))
                 break
+        if matched or _is_text_encoder_key(key) or key.endswith(_COMPANION_SUFFIXES):
+            continue
+        # An unknown non-companion key (for example LoKr, LoHa or OFT weights)
+        # can patch blocks outside the recognized LoRA entries: fall back whole.
+        return None
     if not targets and not saw_recognized_suffix:
         return None
     return targets

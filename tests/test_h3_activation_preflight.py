@@ -2248,6 +2248,7 @@ def test_loader_site_activation_term_survives_the_stack_credits(monkeypatch, art
     credits that zero the text encoder and the VAEs must leave this term alone,
     as they leave the guide and reference encodes."""
     monkeypatch.setattr(loader_graph, "_comfy_has_loaded_models", lambda: True)
+    monkeypatch.setattr(loader_graph, "_comfy_held_bytes", lambda: (64 * _GIB, 0))
     terms = loader_graph.credited_terms(_terms(_h3_graph(CONFIG_B)))
     if not terms.credited:
         pytest.fail("this fixture must exercise the credit path")
@@ -2345,6 +2346,7 @@ def test_the_budget_clause_names_activations_only_when_it_charged_them(
     # spent and stay charged.
     loader_preflight.reset_memos()
     monkeypatch.setattr(loader_graph, "_comfy_has_loaded_models", lambda: True)
+    monkeypatch.setattr(loader_graph, "_comfy_held_bytes", lambda: (64 * _GIB, 0))
     monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: int(50 * _GIB))
     credited = _refuse_loader(_Mesh({"slab_weights": True}), UNET_NAME, _h3_graph(CONFIG_B))
     reason = loader_graph.credited_terms(_terms(_h3_graph(CONFIG_B))).credit_reason

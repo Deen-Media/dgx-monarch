@@ -240,12 +240,12 @@ def _decode(raw: object) -> dict[str, Any]:
 
 
 def _read_unlocked() -> dict[str, Any]:
+    """Read the memo for lookup, degrading to empty on I/O or decode failure."""
     try:
         with open(MEMO_PATH) as handle:
-            raw = json.load(handle)
+            return _decode(json.load(handle))
     except (OSError, ValueError):
         return _empty()
-    return _decode(raw)
 
 
 def read() -> dict[str, Any]:
@@ -312,13 +312,7 @@ def _fsync_parent_directory() -> None:
 
 
 def _mutate(apply: Callable[[dict[str, Any]], bool]) -> None:
-    """Read, modify and durably replace the memo, or raise ConsentStoreError.
-
-    ``apply`` returns False when the mutation is a no-op, which skips the
-    write. The advisory lock on the sidecar serializes writers across
-    ComfyUI processes sharing a cache directory; ``os.replace`` is what makes a
-    reader see either the old file or the new one, never a torn one.
-    """
+    """Read, modify and durably replace the memo, or raise ConsentStoreError."""
     try:
         os.makedirs(os.path.dirname(MEMO_PATH), mode=0o700, exist_ok=True)
         with _LOCK:
@@ -326,12 +320,20 @@ def _mutate(apply: Callable[[dict[str, Any]], bool]) -> None:
             try:
                 try:
                     import fcntl
-
+                except ImportError:
+                    fcntl = None  # type: ignore[assignment]
+                if fcntl is not None:
                     lock_fd = os.open(f"{MEMO_PATH}.lock", os.O_CREAT | os.O_RDWR, 0o600)
                     fcntl.flock(lock_fd, fcntl.LOCK_EX)
-                except (ImportError, OSError):
-                    pass  # cross-process serialization is best effort; the replace is not
-                memo = _read_unlocked()
+                try:
+                    with open(MEMO_PATH) as handle:
+                        raw = json.load(handle)
+                except FileNotFoundError:
+                    memo = _empty()
+                else:
+                    if not isinstance(raw, dict) or (raw.get("schema") == SCHEMA and "consents" in raw and not isinstance(raw.get("consents"), dict)):
+                        raise ValueError("consent memo is malformed")
+                    memo = _decode(raw)
                 if not apply(memo):
                     return
                 _prune(memo)
@@ -355,9 +357,7 @@ def lookup(kind: str, path: str, context: dict[str, Any]) -> ConsentRecord | Non
     except (OSError, TypeError, ValueError):
         return None
     record = ConsentRecord.from_json(read()["consents"].get(key))
-    if record is None:
-        return None
-    if record.kind != kind:
+    if record is None or record.kind != kind:
         return None
     return record
 

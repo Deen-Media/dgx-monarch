@@ -54,6 +54,7 @@ class ResidentVae:
     dtype: str
     env: dict
     load_s: float
+    weight_fingerprint: str = ""
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,7 @@ class UnitRequest:
     dtype: Any
     output_dtype: Any
     env: dict
+    weight_fingerprint: str = ""
 
 
 class VaeDecodeMixin:
@@ -117,7 +119,7 @@ def _validated(request: object) -> UnitRequest:
         kind=str(kind), unit=int(request.get("unit", -1)), input=tensor, folder=str(folder), name=name,
         signature=str(vae.get("signature", "")), metadata=metadata if isinstance(metadata, dict) else None,
         dtype=_dtype(vae.get("dtype")), output_dtype=None if output_dtype is None else _dtype(output_dtype),
-        env=env)
+        env=env, weight_fingerprint=str(vae.get("weight_fingerprint", "") or ""))
 
 
 def _available_bytes() -> int:
@@ -154,27 +156,42 @@ def _load(worker: Any, spec: UnitRequest) -> ResidentVae:
     """Build this host's copy of the driver's VAE and place it on the GPU."""
     from ..capacity_fit import STOCK_LOAD_TRANSIENT_FACTOR
     from ..gate_artifacts import artifact_signature
+    from ..vae_decode_remote import weight_fingerprint
     from .comfy_bridge import resolve_model_path
 
     try:
         path = resolve_model_path(spec.folder, spec.name)
     except FileNotFoundError as exc:
         raise Decline(str(exc)) from exc
+    try:
+        before = os.stat(path)
+    except OSError as exc:
+        raise Decline(f"this host could not stat {spec.folder}/{spec.name}: {exc}") from exc
     if artifact_signature(path) != spec.signature:
         raise Decline(f"this host's {spec.folder}/{spec.name} is not the driver's file (artifact signature differs)")
     # A stock load holds the file and its host copy together before placement.
-    _require_room(worker, int(os.path.getsize(path) * STOCK_LOAD_TRANSIENT_FACTOR), "load the VAE")
+    _require_room(worker, int(before.st_size * STOCK_LOAD_TRANSIENT_FACTOR), "load the VAE")
     started = time.perf_counter()
     import comfy.sd
     import comfy.utils
 
     state = comfy.utils.load_torch_file(path)
+    try:
+        after = os.stat(path)
+    except OSError as exc:
+        raise Decline(f"this host's {spec.folder}/{spec.name} changed during load: {exc}") from exc
+    if ((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+            != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+        raise Decline(f"this host's {spec.folder}/{spec.name} changed between signature check and load")
     vae = comfy.sd.VAE(sd=state, metadata=spec.metadata, dtype=spec.dtype)
     del state
     vae.throw_exception_if_invalid()
     built = qualified(type(vae.first_stage_model))
     if built != spec.env.get("vae_class"):
         raise Decline(f"this host built {built} where the driver has {spec.env.get('vae_class')}")
+    loaded_fp = weight_fingerprint(vae)
+    if spec.weight_fingerprint and loaded_fp != spec.weight_fingerprint:
+        raise Decline(f"this host's {spec.folder}/{spec.name} loaded weights that differ from the driver's VAE")
     size = int(vae.model_size())
     _require_room(worker, size, "place the VAE")
     # Placed directly rather than through load_models_gpu: ComfyUI's manager
@@ -183,13 +200,14 @@ def _load(worker: Any, spec: UnitRequest) -> ResidentVae:
     return ResidentVae(
         key=(spec.folder, spec.name, spec.signature, str(spec.dtype), _metadata_digest(spec.metadata)),
         vae=vae, label=f"{spec.folder}/{spec.name}", bytes=size, dtype=str(spec.dtype),
-        env=describe(vae), load_s=time.perf_counter() - started)
+        env=describe(vae), load_s=time.perf_counter() - started, weight_fingerprint=loaded_fp)
 
 
 def _resident(worker: Any, spec: UnitRequest) -> tuple[ResidentVae, bool]:
     key = (spec.folder, spec.name, spec.signature, str(spec.dtype), _metadata_digest(spec.metadata))
     held: ResidentVae | None = getattr(worker, "_vae_resident", None)
-    if held is not None and held.key == key:
+    if (held is not None and held.key == key
+            and (not spec.weight_fingerprint or held.weight_fingerprint == spec.weight_fingerprint)):
         return held, False
     drop_resident(worker)
     worker._vae_resident = _load(worker, spec)
