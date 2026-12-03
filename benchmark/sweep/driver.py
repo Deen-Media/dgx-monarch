@@ -289,14 +289,24 @@ def file_name_only(row: dict, cell: dict) -> bool:
         "/" in name and PurePosixPath(name).name == artifact for name in _cell_checkpoints(cell))
 
 
-def grant_pending_consent(driver: str, cell: dict) -> dict:
+def _card_matches_prompt(row: dict, prompt_id: str) -> bool:
+    """When a card carries a prompt_id and we know our prompt_id, require them to match."""
+    if not prompt_id:
+        return True
+    card_prompt = row.get("prompt_id")
+    if isinstance(card_prompt, str) and card_prompt:
+        return card_prompt == prompt_id
+    return True
+
+
+def grant_pending_consent(driver: str, cell: dict, *, prompt_id: str = "") -> dict:
     """Accept the card this cell's guard raised, by its key and its pending id.
 
     A row names its guard in ``kind``; ``key`` is an opaque memo hash that
     matches nothing. A stale card from an earlier waiver, or a card for
-    another client's checkpoint (``card_names_cell``), must not be granted in its
-    place, so an unmatched or ambiguous list is a finding rather than a guess,
-    and a rate-limited POST is retried once after Retry-After.
+    another client's checkpoint or prompt (``card_names_cell``), must not be
+    granted in its place, so an unmatched or ambiguous list is a finding rather
+    than a guess, and a rate-limited POST is retried once after Retry-After.
     """
     from dgx_monarch.refusal import GUARDS
 
@@ -306,7 +316,9 @@ def grant_pending_consent(driver: str, cell: dict) -> dict:
         return {"granted": False, "detail": f"{type(exc).__name__}: {exc}"}
     kinds = {GUARDS[guard].consent_kind for guard in cell["waiver_guards"] if guard in GUARDS}
     cards = [row for row in pending
-             if str(row.get("kind", "")) in kinds and card_names_cell(row, cell)]
+             if str(row.get("kind", "")) in kinds
+             and card_names_cell(row, cell)
+             and _card_matches_prompt(row, prompt_id)]
     if len(cards) != 1:
         guessed = sum(1 for row in pending
                       if str(row.get("kind", "")) in kinds and file_name_only(row, cell))
@@ -324,7 +336,8 @@ def grant_pending_consent(driver: str, cell: dict) -> dict:
     return {"granted": True, "key": body["key"], "response": sent["response"]}
 
 
-def dismiss_pending_consent(driver: str, cell: dict, refusal_class: str = "K") -> dict:
+def dismiss_pending_consent(driver: str, cell: dict, refusal_class: str = "K", *,
+                            prompt_id: str = "") -> dict:
     """Dismiss this cell's pending cards of this refusal class; a dismissal writes no consent.
 
     The runner calls this after a leg refuses class K and the cell grants
@@ -334,10 +347,10 @@ def dismiss_pending_consent(driver: str, cell: dict, refusal_class: str = "K") -
     grant_pending_consent needs exactly one card of a kind for a checkpoint,
     so a later cell raising its own card of that kind inside the window would
     find two and file a finding. The sweep runs one cell at a time, so every
-    card of the class pending here for this cell's checkpoint is one no cell
-    will grant: this leg's, or one an earlier cell left. A card for another
-    checkpoint belongs to another client of the driver (``card_names_cell``), and
-    a grant already live is not a card: both stay.
+    card of the class pending here for this cell's checkpoint and prompt is
+    one no cell will grant: this leg's, or one an earlier cell left. A card
+    for another checkpoint or prompt belongs to another client of the driver,
+    and a grant already live is not a card: both stay.
     """
     try:
         pending = get(f"{driver}/dgxm/consents").get("pending") or []
@@ -345,7 +358,9 @@ def dismiss_pending_consent(driver: str, cell: dict, refusal_class: str = "K") -
         return {"dismissed": [], "detail": f"{type(exc).__name__}: {exc}"}
     dismissed, failed = [], []
     for row in pending:
-        if str(row.get("class", "")) != refusal_class or not card_names_cell(row, cell):
+        if (str(row.get("class", "")) != refusal_class
+                or not card_names_cell(row, cell)
+                or not _card_matches_prompt(row, prompt_id)):
             continue
         sent = _consent_action(driver, {"action": "dismiss", "key": row.get("key"),
                                         "id": row.get("id")})
@@ -416,14 +431,20 @@ def _still_queued(driver: str, bounded_s: float) -> list[str]:
     """Poll the queue until it is empty or the bound passes; what it still holds.
 
     The deadline is on the monotonic clock: a wall clock stepped by NTP
-    mid-wait would end it early or stretch it.
+    mid-wait would end it early or stretch it. Both the HTTP request timeout
+    and the retry pause clamp to the remaining budget.
     """
     deadline = time.monotonic() + bounded_s
     while True:
-        queued = _queued_ids(get(f"{driver}/queue"))
-        if not queued or time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        timeout = max(0.1, min(60.0, remaining)) if bounded_s > 0 else 60.0
+        queued = _queued_ids(get(f"{driver}/queue", timeout=timeout))
+        if not queued:
             return queued
-        time.sleep(5)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return queued
+        time.sleep(min(5.0, left))
 
 
 def idle(driver: str, bounded_s: float) -> bool:

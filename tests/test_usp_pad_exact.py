@@ -265,7 +265,7 @@ def test_dropping_the_tail_pads_reproduces_the_unpadded_self_attention():
     excluded = attend_without_pads(*padded, drop_rows=drop, kv_drop_rows=drop,
                                    groups=None, attend=_attend)
 
-    assert torch.allclose(excluded[:, :real], _attend(q, k, v), atol=1e-12)
+    assert torch.allclose(excluded[:, :real], _attend(q, k, v), rtol=1e-12, atol=1e-12)
     assert torch.equal(excluded[:, real:], torch.zeros_like(excluded[:, real:]))
     attended = _attend(*padded)
     assert (attended[:, :real] - _attend(q, k, v)).abs().max() > 1e-3
@@ -288,7 +288,7 @@ def test_a_cross_attention_drops_its_own_rows_on_each_side():
                               kv_drop_rows=[audio, audio + 1, audio + 2],
                               groups=None, attend=_attend)
 
-    assert torch.allclose(out[:, :video], _attend(q, k, v), atol=1e-12)
+    assert torch.allclose(out[:, :video], _attend(q, k, v), rtol=1e-12, atol=1e-12)
     assert torch.equal(out[:, video:], torch.zeros_like(out[:, video:]))
     one_set = attend_without_pads(*padded, drop_rows=[video],
                                   kv_drop_rows=[video], groups=None,
@@ -314,7 +314,7 @@ def test_a_segment_attends_only_itself_in_a_call_of_its_own():
     blocked = (ids.view(-1, 1) != ids.view(1, -1)).to(torch.float64) * -1e300
     scores = torch.einsum("blhd,bmhd->bhlm", q, k) / q.shape[-1] ** 0.5 + blocked
     stock = torch.einsum("bhlm,bmhd->blhd", torch.softmax(scores, dim=-1), v)
-    assert torch.allclose(out[:, :real], stock, atol=1e-12)
+    assert torch.allclose(out[:, :real], stock, rtol=1e-12, atol=1e-12)
     assert torch.equal(out[:, real:], torch.zeros_like(out[:, real:]))
     without = attend_without_pads(*padded, drop_rows=drop, kv_drop_rows=drop,
                                   groups=None, attend=_attend)
@@ -345,7 +345,7 @@ def test_the_query_side_and_the_key_side_are_read_separately():
                               groups=None, attend=_attend)
 
     assert out.shape[1] == video
-    assert torch.allclose(out, _attend(q, k, v), atol=1e-12)
+    assert torch.allclose(out, _attend(q, k, v), rtol=1e-12, atol=1e-12)
 
 
 def test_a_bias_over_pads_away_from_the_tail_refuses_rather_than_sliding():
@@ -524,7 +524,7 @@ def test_the_merged_path_with_only_drop_rows_matches_the_unpadded_reference():
 
     keep = [row for row in range(rows) if row not in drop]
     reference = _attend(q[:, keep], k[:, keep], v[:, keep])
-    assert torch.allclose(out[:, keep], reference, atol=1e-12)
+    assert torch.allclose(out[:, keep], reference, rtol=1e-12, atol=1e-12)
     assert torch.equal(out[:, drop], torch.zeros_like(out[:, drop]))
 
 
@@ -559,5 +559,5 @@ def test_a_padded_query_stream_against_an_unpadded_key_stream():
     out = attend_without_pads(_zero_pad(q, 1), k, v, drop_rows=[video],
                               kv_drop_rows=[], groups=None, attend=_attend)
 
-    assert torch.allclose(out[:, :video], _attend(q, k, v), atol=1e-12)
+    assert torch.allclose(out[:, :video], _attend(q, k, v), rtol=1e-12, atol=1e-12)
     assert torch.equal(out[:, video:], torch.zeros_like(out[:, video:]))

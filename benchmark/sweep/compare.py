@@ -9,6 +9,8 @@ is an error, not a correlation over what the two legs share.
 """
 from __future__ import annotations
 
+import hashlib
+import io
 from pathlib import Path
 
 ENVELOPE_WINDOW = 512  # samples per envelope point
@@ -34,16 +36,20 @@ WIDE_MODES = frozenset({"I", "I;16", "I;16L", "I;16B", "I;16N"})
 NARROWED_PNG = {2: "RGB", 4: "gray and alpha", 6: "RGBA"}
 
 
-def _png_depth(path: Path) -> tuple[int, int] | None:
-    """A PNG's bit depth and colour type from its IHDR, or None for another file."""
-    with open(path, "rb") as stream:
-        head = stream.read(26)
+def _png_depth_bytes(head: bytes) -> tuple[int, int] | None:
     if len(head) < 26 or head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
         return None
     return head[24], head[25]
 
 
-def _pixels(path: Path):
+def _png_depth(path: Path) -> tuple[int, int] | None:
+    """A PNG's bit depth and colour type from its IHDR, or None for another file."""
+    with open(path, "rb") as stream:
+        head = stream.read(26)
+    return _png_depth_bytes(head)
+
+
+def _pixels(path: Path, *, raw: bytes | None = None):
     """One frame's samples as int64, and its bit depth ("8-bit" or "wide").
 
     Every shipped template saves 8-bit RGB. A save node of an operator's own
@@ -56,16 +62,22 @@ def _pixels(path: Path):
     import numpy as np
     from PIL import Image
 
-    if (header := _png_depth(path)) and header[0] == 16 and header[1] in NARROWED_PNG:
+    header = _png_depth_bytes(raw[:26]) if raw is not None else _png_depth(path)
+    if header and header[0] == 16 and header[1] in NARROWED_PNG:
         raise ValueError(f"{path.name} is a 16-bit {NARROWED_PNG[header[1]]} PNG, which "
                          "Pillow reads at 8 bits, so the frame compare does not score it")
-    with Image.open(path) as image:
+    source = io.BytesIO(raw) if raw is not None else path
+    with Image.open(source) as image:
         mode = image.mode
         if mode in ("P", "PA"):
             keeps_alpha = mode == "PA" or "transparency" in image.info
             image = image.convert("RGBA" if keeps_alpha else "RGB")
         elif mode == "1":
             image = image.convert("L")
+        elif mode == "L" and "transparency" in image.info:
+            image = image.convert("LA")
+        elif mode == "RGB" and "transparency" in image.info:
+            image = image.convert("RGBA")
         if image.mode in EIGHT_BIT_MODES:
             depth = "8-bit"
         elif image.mode in WIDE_MODES:
@@ -76,12 +88,15 @@ def _pixels(path: Path):
         return np.asarray(image, dtype=np.int64), depth
 
 
-def compare_frames(candidate: list[Path], reference: list[Path]) -> dict:
+def compare_frames(candidate: list[Path], reference: list[Path], *,
+                   expected_reference_digests: list[dict] | None = None) -> dict:
     """Frame-set difference as NRMS and max_abs over the frames' own pixel values.
 
     A frame the compare cannot read, a mode it does not score, or a pair of
     frames of different bit depth is an error (an unproven compare), never a
-    number.
+    number. When ``expected_reference_digests`` is given, each reference file is
+    read once into memory, verified against its recorded size and SHA-256, and
+    decoded from that exact byte buffer.
     """
     import numpy as np
 
@@ -90,12 +105,25 @@ def compare_frames(candidate: list[Path], reference: list[Path]) -> dict:
     if len(candidate) != len(reference):
         return {"error": f"frame count {len(candidate)} != reference {len(reference)}",
                 "frames": len(candidate), "reference_frames": len(reference)}
+    if expected_reference_digests is not None and len(expected_reference_digests) != len(reference):
+        return {"error": "reference frame count changed since the reference record was written"}
     total = reference_energy = 0.0
     samples = max_abs = 0
-    for left, right in zip(candidate, reference, strict=True):
+    for index, (left, right) in enumerate(zip(candidate, reference, strict=True)):
         try:
+            ref_raw: bytes | None = None
+            if expected_reference_digests is not None:
+                expected = expected_reference_digests[index]
+                ref_raw = right.read_bytes()
+                actual = {
+                    "file": right.name,
+                    "bytes": len(ref_raw),
+                    "sha256": hashlib.sha256(ref_raw).hexdigest(),
+                }
+                if actual != expected:
+                    return {"error": f"reference file {right.name} changed between check and decode"}
             first, first_depth = _pixels(left)
-            second, second_depth = _pixels(right)
+            second, second_depth = _pixels(right, raw=ref_raw)
         except (OSError, ValueError) as exc:
             return {"error": f"frame not scored: {type(exc).__name__}: {exc}"}
         if first_depth != second_depth:
@@ -226,8 +254,13 @@ def audio_line(audio: dict) -> str:
 
 
 def compare_outputs(output_dir: Path, candidate: str, reference: str,
-                    audio: bool = False) -> dict:
-    result = compare_frames(frames_for(output_dir, candidate), frames_for(output_dir, reference))
+                    audio: bool = False, *,
+                    expected_reference_digests: list[dict] | None = None) -> dict:
+    result = compare_frames(
+        frames_for(output_dir, candidate),
+        frames_for(output_dir, reference),
+        expected_reference_digests=expected_reference_digests,
+    )
     if audio:
         result["audio"] = compare_audio(audio_for(output_dir, candidate),
                                         audio_for(output_dir, reference))

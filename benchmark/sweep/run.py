@@ -481,6 +481,51 @@ def frame_digests(output_dir: Path, prefix: str) -> list[dict]:
     return found
 
 
+def _prompt_output_frames(entry: dict | None, output_dir: Path, prefix: str) -> list[Path] | None:
+    """When ComfyUI history reports outputs, return only the PNGs this prompt saved under prefix."""
+    outputs = entry.get("outputs") if isinstance(entry, dict) else None
+    if not isinstance(outputs, dict) or not outputs:
+        return None
+    paths: list[Path] = []
+    for node_out in outputs.values():
+        if not isinstance(node_out, dict):
+            continue
+        for key in ("images", "gifs", "videos"):
+            items = node_out.get(key)
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("type", "output") != "output":
+                    continue
+                filename = item.get("filename")
+                subfolder = item.get("subfolder") or ""
+                if (not isinstance(filename, str) or not filename.startswith(f"{prefix}_")
+                        or not filename.endswith(".png")):
+                    continue
+                candidate = (output_dir / subfolder / filename) if subfolder else (output_dir / filename)
+                if candidate.is_file():
+                    paths.append(candidate)
+    return sorted(dict.fromkeys(paths))
+
+
+def _frame_digests_for_paths(paths: list[Path]) -> list[dict]:
+    found = []
+    for path in paths:
+        digest = hashlib.sha256()
+        try:
+            with open(path, "rb") as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+                size = os.fstat(handle.fileno()).st_size
+        except OSError as exc:
+            found.append({"file": path.name, "error": type(exc).__name__})
+            continue
+        found.append({"file": path.name, "bytes": size, "sha256": digest.hexdigest()})
+    return found
+
+
 def run_leg(cell: dict, config: dict, client_id: str, leg: str, patched: dict,
             prefix: str, timeout: float, sampled: list[str], out: Path) -> dict:
     """Queue one graph, sample memory around it, and describe what happened."""
@@ -488,8 +533,12 @@ def run_leg(cell: dict, config: dict, client_id: str, leg: str, patched: dict,
     sampler = Sampler(sampled, out / "mem" / f"{cell['id']}_{leg}.jsonl", label=leg)
     sampler.start()
     record = {"prefix": prefix}
+    entry: dict | None = None
+    prompt_id = ""
     try:
         wall, entry, state, prompt_id = queue_and_wait(driver, patched, client_id, timeout)
+        if prompt_id:
+            record["prompt_id"] = prompt_id
         outcome, message = classify_history(entry, state == "timeout")
         # What the history says the cache served, kept per leg so the warm leg
         # can be read for a served seed rather than guessed from its wall.
@@ -511,12 +560,14 @@ def run_leg(cell: dict, config: dict, client_id: str, leg: str, patched: dict,
         wall, outcome, message = 0.0, "cell-error", f"{type(exc).__name__}: {exc}"
     finally:
         sampler.close()
+    reported_frames = _prompt_output_frames(entry, output_dir, prefix)
+    saved_frames = reported_frames if reported_frames is not None else frames_for(output_dir, prefix)
     record.update({"wall_s": round(wall, 1), "outcome": outcome,
                    "message": message[-MESSAGE_KEEP:],
-                   "memory": sampler.summary, "frames": len(frames_for(output_dir, prefix))})
+                   "memory": sampler.summary, "frames": len(saved_frames)})
     if outcome == "render":
         # What a later compare against this leg may read (reference_files_moved).
-        record["frame_digests"] = frame_digests(output_dir, prefix)
+        record["frame_digests"] = _frame_digests_for_paths(saved_frames)
     print(f"[{cell['id']}] {leg}: {outcome} in {wall:.1f} s", flush=True)
     return record
 
@@ -733,7 +784,16 @@ def _fidelity(record: dict, cell: dict, output_dir: Path, floor: float,
                  or reference_files_moved(reference, leg, output_dir, out)):
         fidelity: dict = {"error": stale}
     else:
-        fidelity = compare_outputs(output_dir, f"sweep_{cell['id']}_{leg}", against, cell["audio"])
+        expected_digests: list[dict] | None = None
+        if reference.get("kind") != "resident-leg" and out is not None:
+            ref_done = read_record(out / "cells" / f"{reference['cell']}.json") or {}
+            ref_leg = (ref_done.get("legs") or {}).get(leg) or {}
+            if isinstance(ref_leg.get("frame_digests"), list):
+                expected_digests = ref_leg["frame_digests"]
+        fidelity = compare_outputs(
+            output_dir, f"sweep_{cell['id']}_{leg}", against, cell["audio"],
+            expected_reference_digests=expected_digests,
+        )
     bar = WAIVED_BAR if waived_leg_bar(record, cell, reference["bar"]) else reference["bar"]
     fidelity["bar"] = bar
     record["fidelity"] = fidelity
@@ -1242,14 +1302,22 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
         if not rendered:
             # A waivable guard refused and offered a consent card: grant it,
             # free the execution cache, and queue the same graph.
+            cold_prompt_id = str(leg_record.get("prompt_id") or "")
+            def _with_prompt_id(fn, pid: str):
+                import inspect
+
+                if pid and "prompt_id" in inspect.signature(fn).parameters:
+                    return fn(driver, cell, prompt_id=pid)
+                return fn(driver, cell)
+
             if not waivable(cell, observed):
                 if observed == "refuse:K":
                     # A class K refusal raises a card this cell will not grant.
                     # Left pending, it makes the next grant of its kind
                     # ambiguous (dismiss_pending_consent says why).
-                    record["consent_dismissed"] = dismiss_pending_consent(driver, cell)
+                    record["consent_dismissed"] = _with_prompt_id(dismiss_pending_consent, cold_prompt_id)
                 break
-            record["consent"] = grant_pending_consent(driver, cell)
+            record["consent"] = _with_prompt_id(grant_pending_consent, cold_prompt_id)
             record.setdefault("cache_bust", {})["waived"] = busted = free_cache(driver)
             if wedged := cache_wedge(cell, "waived", busted):
                 record["findings"].append(
@@ -1263,7 +1331,8 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
             rendered = waived["outcome"] == "render"
             if not rendered:
                 if waived["outcome"] == "refuse:K":
-                    record["consent_dismissed"] = dismiss_pending_consent(driver, cell)
+                    record["consent_dismissed"] = _with_prompt_id(
+                        dismiss_pending_consent, str(waived.get("prompt_id") or ""))
                 granted = record["consent"].get("granted")
                 record["findings"].append(
                     f"waiver {'granted' if granted else 'not granted'}, "
@@ -1420,6 +1489,24 @@ def settle_verdict(record: dict) -> str:
     return record["verdict"]
 
 
+def _next_archive_path(directory: Path, prefix: str, suffix: str = "") -> Path:
+    """Return the next unused numbered archive path, never overwriting gaps."""
+    highest = 0
+    for existing in directory.glob(f"{prefix}*{suffix}"):
+        name = existing.name
+        if not name.startswith(prefix) or (suffix and not name.endswith(suffix)):
+            continue
+        middle = name[len(prefix): len(name) - len(suffix) if suffix else len(name)]
+        if middle.isdigit():
+            highest = max(highest, int(middle))
+    number = highest + 1
+    while True:
+        candidate = directory / f"{prefix}{number}{suffix}"
+        if not candidate.exists():
+            return candidate
+        number += 1
+
+
 def current_record(out: Path, cell_id: str) -> dict:
     """This cell's record, or {} when there is none to resume past.
 
@@ -1430,8 +1517,7 @@ def current_record(out: Path, cell_id: str) -> dict:
     path = out / "cells" / f"{cell_id}.json"
     done = read_record(path)
     if done is None:
-        count = len(list(path.parent.glob(f"{path.name}.unreadable*")))
-        kept = path.with_name(f"{path.name}.unreadable{count + 1}")
+        kept = _next_archive_path(path.parent, f"{path.name}.unreadable")
         path.rename(kept)
         print(f"[{cell_id}] its record could not be read; kept as {kept.name}", flush=True)
         return {}
@@ -1459,8 +1545,7 @@ def keep_attempt(out: Path, cell_id: str) -> Path:
     An unsettled attempt is evidence: the crash that a fresh fleet answers is
     how the fleet is known to have been dirty.
     """
-    attempts = len(list((out / "cells").glob(f"{cell_id}.attempt*.json")))
-    kept = out / "cells" / f"{cell_id}.attempt{attempts + 1}.json"
+    kept = _next_archive_path(out / "cells", f"{cell_id}.attempt", ".json")
     (out / "cells" / f"{cell_id}.json").rename(kept)
     return kept
 

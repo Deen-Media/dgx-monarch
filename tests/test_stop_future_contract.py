@@ -63,7 +63,7 @@ def _kill_left_ranks(ranks_file: Path, session: int, born: int) -> list[int]:
     everyone |= _session_members(session, born)
 
     def running(pid: int, start: int) -> bool:
-        return pi.alive(pid, start) and pi.read_state(pid) != "Z"
+        return pi.alive_and_not_zombie(pid, start)
 
     deadline = time.monotonic() + GRACE_S
     while any(running(*entry) for entry in everyone) and time.monotonic() < deadline:

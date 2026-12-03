@@ -151,7 +151,8 @@ on the driver share the head with the DiT its Worker holds. Under `auto` the DiT
 the first render, after the driver has loaded them, so the UNET loader prices
 the DiT's load beside every model the graph loads, and a model behind a
 switch's unused branch is not counted. Models ComfyUI already holds are
-credited up to their size, no more. When the sum does not fit, the loader
+credited up to their measured size, no more, and if those sizes cannot be read,
+no credit is taken. When the sum does not fit, the loader
 refuses before anything loads and names the smaller files on disk that would
 and that this graph would run, and a pair with the Init node's topology set to
 `uly2+fsdp`, where half the DiT would. On the pair, Ulysses and ring hold the

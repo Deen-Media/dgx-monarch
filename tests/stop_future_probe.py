@@ -42,11 +42,15 @@ def _state(pid: int, starttime: int) -> str:
     """The rank's procfs state, or "gone" when its pid no longer names it."""
     if not pi.alive(pid, starttime):
         return "gone"
-    return pi.read_state(pid) or "gone"
+    state = pi.read_state(pid) or "gone"
+    if state == "Z":
+        group = pi.zombie_group(pid)
+        return "Z" if group == "gone" else f"Z:{group or 'unknown'}"
+    return state
 
 
 def _running(state: str) -> bool:
-    """A rank that still runs, as against one gone or exiting (state Z)."""
+    """A rank that still runs, as against one gone or a lone zombie (state Z)."""
     return state not in ("gone", "Z")
 
 

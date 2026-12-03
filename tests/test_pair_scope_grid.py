@@ -113,7 +113,7 @@ def test_no_cell_of_the_world_2_3_and_4_grids_turns_a_route_into_a_refusal(monke
         if plain not in memo:
             memo[plain] = _outcome(key[1], key[2], key[4], key[0], **tags)
         was, is_now = memo[plain], now[key]
-        if was.split()[0] != is_now.split()[0]:
+        if was.split()[0] != is_now.split()[0] or (was.startswith("raise") and was != is_now):
             assert key[0] == 4 and key[6] % 2 and not key[8], (key, was, is_now)
             (refused if is_now.startswith("raise") else routed).add((*key[:4], key[9]))
     assert refused == _NOW_REFUSED_AT_ONCE

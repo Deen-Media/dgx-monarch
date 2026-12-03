@@ -112,8 +112,10 @@ def test_a_leg_records_the_files_it_saved(tmp_path, monkeypatch):
     output = tmp_path / "output"
     output.mkdir()
     _png(output / "sweep_abc_cold_00001_.png", 7)
-    rendered = {"status": {"status_str": "success", "completed": True, "messages": []},
-                "outputs": {}}
+    rendered = {
+        "status": {"status_str": "success", "completed": True, "messages": []},
+        "outputs": {"9": {"images": [{"filename": "sweep_abc_cold_00001_.png", "subfolder": "", "type": "output"}]}},
+    }
     monkeypatch.setattr(run, "Sampler", Sampler)
     monkeypatch.setattr(run, "queue_and_wait", lambda *args, **kwargs: (1.0, rendered, "", "p"))
     leg = run.run_leg({"id": "abc"}, {"driver": "http://fake", "comfy_dir": tmp_path}, "client",
