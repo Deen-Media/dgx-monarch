@@ -162,10 +162,15 @@ def agree_on_compile(patcher, uncond_patcher, world: int | None) -> None:
         partial_load_guard.raise_peer_failed()  # under FSDP a peer that failed its load votes here first
     if verdict == partial_load_guard.CANCELLED:
         partial_load_guard.raise_cancelled()  # and one cancelled before sampling
-    if verdict == 1 or not held:
+    if verdict == 1:
         return
+    unwrapped = False
     for model in models:
-        _undo(getattr(model, _DONE_ATTR, None) or [])
+        done = getattr(model, _DONE_ATTR, None) or []
+        if done:
+            _undo(done)
+            unwrapped = True
         _remember(model, _FAILED_ATTR, True)
-    safe_call(log.warning, "DiT compile: a peer rank could not compile its DiT blocks, so this rank "
-              "runs every block eager too; the ranks must run one path (that rank's journal names the cause)")
+    if held or unwrapped:
+        safe_call(log.warning, "DiT compile: a peer rank could not compile its DiT blocks, so this rank "
+                  "runs every block eager too; the ranks must run one path (that rank's journal names the cause)")

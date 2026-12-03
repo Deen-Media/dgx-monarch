@@ -73,6 +73,29 @@ def requested_slots(request: Any) -> Counter[str] | None:
                    for spec in specs if isinstance(spec, dict))
 
 
+def fleet_slot_problem(
+    answers: Iterable[Any],
+    slots: Iterable[str] | Mapping[str, int] | None,
+) -> str | None:
+    """Why the combined fleet replies fail to cover every requested slot, or None."""
+    if slots is None:
+        return None
+    asked = Counter(slots)
+    if not asked:
+        return None
+    seen: Counter[str] = Counter()
+    for answer in answers:
+        if getattr(answer, "silent", None):
+            continue
+        for quote in getattr(answer, "quotes", ()):
+            seen[quote.slot] += 1
+    missing = [slot for slot, need in asked.items() if seen[slot] < need]
+    if missing:
+        joined = ", ".join(sorted(missing))
+        return f"no rank priced the requested {joined} slot"
+    return None
+
+
 def descriptor(quote: Any) -> ConsentDescriptor | None:
     """Rebuild the worker's descriptor from the row that carried it."""
     public = quote.descriptor

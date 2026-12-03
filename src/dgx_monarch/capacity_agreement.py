@@ -15,6 +15,7 @@ Agreement does not validate price accuracy or replace post-load checks.
 from __future__ import annotations
 
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any, NoReturn
 
@@ -223,14 +224,9 @@ def _refuse_unavailable(text: str) -> NoReturn:
 def decide(answers: list[RankAnswer], world: int, *,
            unet_name: str = "this checkpoint",
            deadline_s: float = CAPACITY_QUOTE_DEADLINE_S,
-           keep: frozenset[str] = frozenset()) -> None:
-    """Evaluate fleet replies and raise on a definite refusal or invalid evidence.
-
-    Check missing replies, incomplete or duplicated rank inventories, and
-    inconsistent checkpoint sizes before capacity verdicts. ``unpriced`` and
-    ``no_claim`` are logged but do not refuse: missing pricing support does not
-    establish that a load cannot fit.
-    """
+           keep: frozenset[str] = frozenset(),
+           requested: Mapping[str, int] | None = None) -> None:
+    """Evaluate fleet replies and raise on a definite refusal or invalid evidence."""
     if world < 2:
         return
     silent = [answer for answer in answers if answer.silent]
@@ -245,9 +241,10 @@ def decide(answers: list[RankAnswer], world: int, *,
             if quote.checkpoint_bytes > 0:
                 sizes.setdefault(quote.slot, set()).add(int(quote.checkpoint_bytes))
     disagree = {slot: sorted(seen) for slot, seen in sizes.items() if len(seen) > 1}
-    if silent or len(answers) != world or len(set(ranks)) != len(ranks) or disagree:
+    slot_gap = None if (silent or len(answers) != world) else capacity_reply.fleet_slot_problem(answers, requested)
+    if silent or len(answers) != world or len(set(ranks)) != len(ranks) or disagree or slot_gap:
         _log_fleet(answers, "unavailable")
-        _refuse_unavailable(_unavailable_text(answers, silent, world, disagree, deadline_s))
+        _refuse_unavailable(slot_gap if slot_gap else _unavailable_text(answers, silent, world, disagree, deadline_s))
     refusing = _pairs(answers, VERDICT_REFUSE)
     rescuing = _pairs(answers, VERDICT_RESCUE)
     # Priced with what a load does not replace still held: a clear may make room.
@@ -551,7 +548,8 @@ def agree_or_refuse(handle: Any, request: dict, *,
     answers = collect(handle, request, world, deadline_s=deadline_s)
     try:
         decide(answers, world, unet_name=unet_name, deadline_s=deadline_s,
-               keep=keep | old_model.named_in(request.get("specs")) | old_model.graph_names())
+               keep=keep | old_model.named_in(request.get("specs")) | old_model.graph_names(),
+               requested=capacity_reply.requested_slots(request))
     except BaseException as exc:
         if isinstance(exc, old_model.OldModelRefusal):
             exc.fleet = handle  # its card may reset this fleet and no later one

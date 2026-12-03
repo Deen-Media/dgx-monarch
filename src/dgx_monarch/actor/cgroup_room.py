@@ -20,20 +20,37 @@ def _cgroup_number(path: str) -> int | None:
     return int(text) if text.isdigit() else None
 
 
-def cgroup_headroom(proc_cgroup: str = "/proc/self/cgroup", root: str = "/sys/fs/cgroup") -> int | None:
-    """The least room under any memory limit on this process's cgroup or above it, in bytes.
+_V1_UNLIMITED = 1 << 60
 
-    Each level's ``memory.max`` and ``memory.high`` less its
-    ``memory.current``. None where no level sets a limit or the files cannot
-    be read.
-    """
-    try:
-        with open(proc_cgroup) as f:
-            entry = next((line for line in f if line.startswith("0::")), None)
-    except OSError:
-        return None
+
+def _v1_headroom(lines: list[str], root: str) -> int | None:
+    entry = next((line for line in lines if ":memory:" in line), None)
     if entry is None:
         return None
+    rel = entry.split(":", 2)[2].strip().lstrip("/")
+    mem_root = os.path.join(root, "memory")
+    path, least = os.path.join(mem_root, rel), None
+    while True:
+        current = _cgroup_number(os.path.join(path, "memory.usage_in_bytes"))
+        limit = _cgroup_number(os.path.join(path, "memory.limit_in_bytes"))
+        if limit is not None and current is not None and limit < _V1_UNLIMITED:
+            room = max(0, limit - current)
+            least = room if least is None else min(least, room)
+        if os.path.normpath(path) == os.path.normpath(mem_root) or path in ("", os.sep):
+            return least
+        path = os.path.dirname(path)
+
+
+def cgroup_headroom(proc_cgroup: str = "/proc/self/cgroup", root: str = "/sys/fs/cgroup") -> int | None:
+    """The least room under any cgroup v2 or v1 memory limit on this process, in bytes."""
+    try:
+        with open(proc_cgroup) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    entry = next((line for line in lines if line.startswith("0::")), None)
+    if entry is None:
+        return _v1_headroom(lines, root)
     path, least = os.path.join(root, entry[3:].strip().lstrip("/")), None
     while True:
         current = _cgroup_number(os.path.join(path, "memory.current"))

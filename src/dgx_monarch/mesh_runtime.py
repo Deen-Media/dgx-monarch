@@ -303,12 +303,17 @@ def get_off_loop(future, timeout_s: float, thread_name: str = "dgxm-await"):
 def pinned_cluster_config(path, load, fingerprint, error_type: type[Exception]):
     """cluster.toml's settings from ``load`` and the digest of the very bytes they came from.
 
-    The file is hashed before and after it is parsed, and parsed again until the
-    two agree, so a save that lands during the read cannot stamp a fleet built
-    from the old settings with the new file's digest, which every later attach
-    would then reuse as matching the file. ``load`` and ``fingerprint`` are the
-    caller's, so its seams stay where they were.
+    When using the standard loader and fingerprint, reads the file bytes once
+    and hashes and parses that exact byte sequence so an A-B-A edit cannot
+    miskey the cached fleet. Custom test seams retain the before/after loop.
     """
+    from pathlib import Path
+
+    from . import config as config_mod
+
+    if load is config_mod.load_cluster_config and fingerprint is config_fingerprint:
+        raw = Path(path).expanduser().read_bytes()
+        return load(path, data=raw), hashlib.sha256(raw).hexdigest()
     digest = fingerprint(path)
     for _attempt in range(4):
         config = load(path)
