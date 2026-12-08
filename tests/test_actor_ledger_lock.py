@@ -231,6 +231,34 @@ def test_a_killed_holders_lock_does_not_block_the_next_writer(monkeypatch, tmp_p
     assert actor_ledger.publish_loop(ADDRESS_A, proc_id=worker_proc_id.current(), home=str(tmp_path)) is True
 
 
+def test_a_process_forked_while_the_lock_is_held_does_not_keep_it(monkeypatch, tmp_path):
+    """A fork shares the open lock file; the writer unlocks it, so the child's copy holds nothing."""
+    import signal
+    import time
+    import warnings
+
+    monkeypatch.setattr(actor_ledger_lock, "LOCK_WAIT_S", 0.0)
+    target = str(_ledger(tmp_path))
+    child = 0
+    try:
+        with actor_ledger_lock.writer_lock(target) as held:
+            assert held
+            with warnings.catch_warnings():  # Python warns of a fork with threads; the copy only sleeps
+                warnings.simplefilter("ignore", DeprecationWarning)
+                child = os.fork()
+            if child == 0:  # the copy: it keeps every descriptor open and does nothing else
+                try:
+                    time.sleep(600)
+                finally:
+                    os._exit(0)
+        with actor_ledger_lock.writer_lock(target) as again:
+            assert again
+    finally:
+        if child:
+            os.kill(child, signal.SIGKILL)
+            os.waitpid(child, 0)
+
+
 def test_the_lock_file_is_private_stays_and_is_no_leftover(tmp_path):
     """Beside the ledger, mode 0600, never removed, and not a temporary file the write sweep judges."""
     value = worker_proc_id.current()

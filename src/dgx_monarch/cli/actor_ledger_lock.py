@@ -9,8 +9,9 @@ before its read until after its replace.
 
 The lock file is ``<ledger>.lock``, mode 0600. It holds nothing and is never
 removed: removing it would let one writer lock the old file while the next
-locks a new one. The kernel drops the lock when its holder closes the file
-or dies, so a killed writer cannot block the next. The wait is bounded, and
+locks a new one. A writer unlocks the file when it is done, and the kernel
+drops the lock of a writer that dies, so a killed writer cannot block the
+next. The wait is bounded, and
 a writer that cannot take the lock in time changes nothing. Readers take no
 lock: the ledger is replaced whole, so a reader sees one write or the next.
 """
@@ -72,8 +73,8 @@ def writer_lock(
 
     False means the lock file could not be opened or another writer kept the
     lock for the whole wait (``LOCK_WAIT_S`` by default): the caller then
-    writes nothing. Leaving the block closes the file, which releases the lock.
-    Never raises on its own account.
+    writes nothing. Leaving the block unlocks the file and closes it. Never
+    raises on its own account.
     """
     fd = _open(target)
     try:
@@ -88,4 +89,9 @@ def writer_lock(
         yield held
     finally:
         if fd is not None:
+            # Unlock before the close: a process forked while the lock was held
+            # shares this open file, and a close alone would leave the lock
+            # with that child for as long as it lives.
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
