@@ -15,12 +15,21 @@ which lets the sample deadline count the rows every window samples
 (nodes/render_rows.py). Standard library only, like skip_layer_guidance.py;
 tests/test_h3_context_windows_comfy.py pins the schedule, the frame
 arithmetic and the widgets to ComfyUI's own code.
+
+ComfyUI master from 2026-12-06 adds two optional inputs, ``sequential_steps``
+and ``carry_frames``: the first steps sample window by window, each window
+holding the end of the previous one with a latent noise mask, then every
+window finishes jointly. At 0 steps the node does what 0.47 does and never
+reads the carry, so the wire carries the two values only above 0 steps and a
+graph at the default keeps its request byte for byte. The sharded H3 forward
+cannot honour that mask, so a sharded render with sequential steps refuses
+before it loads, as does a host whose stock node lacks the input.
 """
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final, TypedDict
+from typing import Final, NotRequired, TypedDict
 
 from .h3_rows import latent_t_for_frames
 
@@ -39,6 +48,12 @@ FUSE_METHODS: Final = ("pyramid", "relative", "flat", "overlap-linear")
 FUSE_DEFAULT: Final = "pyramid"
 FREENOISE_DEFAULT: Final = True
 SPLIT_CONDS_DEFAULT: Final = False
+# The two optional inputs ComfyUI master added on 2026-12-06 (4fecde51,
+# 8624999e): steps sampled window by window before the joint finish, and the
+# frames, 17n + 5, each window holds from the previous one during those steps.
+SEQUENTIAL_STEPS: Final = {"default": 0, "min": 0, "max": 10000}
+CARRY_FRAMES: Final = {"default": 5, "min": 5, "max": MAX_RESOLUTION, "step": 17}
+SEQUENTIAL_KEYS: Final = ("sequential_steps", "carry_frames")
 
 # Pixel frames per video latent within one 17-frame chunk of five latents
 # (comfy.ldm.minimax.model.FRAME_PER_TOKEN), and the chunk the stock node caps
@@ -48,6 +63,7 @@ CHUNK_LATENTS: Final = 5
 
 _KEYS = frozenset({"context_length", "context_overlap", "fuse_method", "freenoise",
                    "split_conds_to_windows"})
+_SEQUENTIAL_KEYS = _KEYS | frozenset(SEQUENTIAL_KEYS)
 
 
 class ContextWindowsWire(TypedDict):
@@ -56,6 +72,9 @@ class ContextWindowsWire(TypedDict):
     fuse_method: str
     freenoise: bool
     split_conds_to_windows: bool
+    # Both present, and only, when sequential_steps is above 0.
+    sequential_steps: NotRequired[int]
+    carry_frames: NotRequired[int]
 
 
 @dataclass(frozen=True)
@@ -67,15 +86,21 @@ class ContextWindowsSpec:
     fuse_method: str
     freenoise: bool
     split_conds_to_windows: bool
+    sequential_steps: int = SEQUENTIAL_STEPS["default"]
+    carry_frames: int = CARRY_FRAMES["default"]
 
     def to_wire(self) -> ContextWindowsWire:
-        return {
+        wire: ContextWindowsWire = {
             "context_length": self.context_length,
             "context_overlap": self.context_overlap,
             "fuse_method": self.fuse_method,
             "freenoise": self.freenoise,
             "split_conds_to_windows": self.split_conds_to_windows,
         }
+        if self.sequential_steps != 0:
+            wire["sequential_steps"] = self.sequential_steps
+            wire["carry_frames"] = self.carry_frames
+        return wire
 
 
 def _frames(value: object, name: str, bounds: Mapping[str, int]) -> int:
@@ -107,18 +132,43 @@ def normalize_context_windows(value: object | None) -> ContextWindowsWire | None
         value = value.to_wire()
     if not isinstance(value, Mapping):
         raise ValueError(f"{FIELD} must be a mapping or null")
-    if set(value) != _KEYS:
-        raise ValueError(f"{FIELD} must contain exactly {', '.join(sorted(_KEYS))}")
+    if set(value) not in (_KEYS, _SEQUENTIAL_KEYS):
+        raise ValueError(f"{FIELD} must contain exactly {', '.join(sorted(_KEYS))}, or those "
+                         f"and {' and '.join(SEQUENTIAL_KEYS)}")
     fuse = value["fuse_method"]
     if fuse not in FUSE_METHODS:
         raise ValueError(f"{FIELD} fuse_method must be one of {', '.join(FUSE_METHODS)}")
-    return {
+    wire: ContextWindowsWire = {
         "context_length": _frames(value["context_length"], "context_length", CONTEXT_LENGTH),
         "context_overlap": _frames(value["context_overlap"], "context_overlap", CONTEXT_OVERLAP),
         "fuse_method": str(fuse),
         "freenoise": _flag(value["freenoise"], "freenoise"),
         "split_conds_to_windows": _flag(value["split_conds_to_windows"], "split_conds_to_windows"),
     }
+    if set(value) == _SEQUENTIAL_KEYS:
+        # One spelling per request: at 0 steps stock never reads the carry
+        # (comfy.context_windows reads it only in the sequential pass), so
+        # the two keys travel only above 0 and a default graph keeps its bytes.
+        steps = _frames(value["sequential_steps"], "sequential_steps", SEQUENTIAL_STEPS)
+        if steps == 0:
+            raise ValueError(f"{FIELD} carries {' and '.join(SEQUENTIAL_KEYS)} only when "
+                             "sequential_steps is above 0")
+        wire["sequential_steps"] = steps
+        wire["carry_frames"] = _frames(value["carry_frames"], "carry_frames", CARRY_FRAMES)
+    return wire
+
+
+def is_sequential(wire: ContextWindowsWire | None) -> bool:
+    """Whether the windows sample their first steps window by window."""
+    return wire is not None and "sequential_steps" in wire
+
+
+def graph_windows(**widgets: object) -> dict[str, object]:
+    """The wire candidate for the node's seven widgets: the two sequential ones only above 0 steps."""
+    candidate = {name: widgets[name] for name in sorted(_KEYS)}
+    if widgets.get("sequential_steps", SEQUENTIAL_STEPS["default"]) != 0:
+        candidate |= {name: widgets.get(name, CARRY_FRAMES["default"]) for name in SEQUENTIAL_KEYS}
+    return candidate
 
 
 def freeze_context_windows(value: object | None) -> ContextWindowsSpec | None:
@@ -210,6 +260,38 @@ DUAL_MODEL_REASON: Final = (
     f"{NODE_NAME} feeds a two-checkpoint guider's negative model here, and the Workers carry "
     "context windows on the primary model only. Wire the node on the model the sampler or "
     "the guider's positive input takes to keep the windows.")
+
+SINGLE_GPU: Final = "take a true single-GPU render (mode=local, gpus_per_host=1)"
+
+
+def sequential_refusal_reason(wire: ContextWindowsWire | None, *, sp: int,
+                              stock_takes_input: bool | None) -> str | None:
+    """Why this render cannot sample its windows sequentially as stock does, or None.
+
+    ``sp`` is the sequence-parallel degree, the condition that puts the sharded
+    forward on (actor/worker.py). ``stock_takes_input`` is whether this host's
+    stock node takes the input; the driver passes None, since only a Worker
+    knows its own ComfyUI. Each refusal site appends the other way out, setting
+    the steps to 0, as a literal the refusal ledger reads.
+    """
+    if wire is None or not is_sequential(wire):
+        return None
+    steps = wire["sequential_steps"]
+    if sp > 1:
+        return (f"{NODE_NAME} asks for {steps} sequential steps, and this render splits each "
+                f"model call {sp} ways. From the second window on, ComfyUI's sequential steps "
+                "hold the frames carried from the previous window with a latent noise mask, and "
+                "the MiniMax H3 forward that splits a call cannot run masked rows at their own "
+                "timestep, so the render would stop at the second window after sampling the "
+                f"first. To keep the sequential steps, {SINGLE_GPU}, where the Worker runs "
+                "ComfyUI's own forward.")
+    if stock_takes_input is False:
+        return (f"{NODE_NAME} asks for {steps} sequential steps, and this Worker's ComfyUI "
+                f"{STOCK_NODE} node has no sequential_steps input (ComfyUI master added it on "
+                "2026-12-06, after 0.47), so it would sample every step jointly. To keep the "
+                "sequential steps, update ComfyUI on every host.")
+    return None
+
 
 STOCK_NODE_MISSING: Final = (
     f"{NODE_NAME} needs ComfyUI's {STOCK_NODE} node, in ComfyUI 0.44.0 or newer, and this "

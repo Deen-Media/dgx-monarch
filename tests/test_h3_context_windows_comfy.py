@@ -118,10 +118,27 @@ def _stock_handler(comfy, wire):
                               wire["fuse_method"], wire["freenoise"])[0].model_options["context_handler"]
 
 
+def _takes_sequential(comfy) -> bool:
+    """Whether this ComfyUI's node takes the sequential inputs (master from 2026-12-06)."""
+    return context_windows_render.stock_takes_sequential(comfy.node)
+
+
 def test_the_carrier_node_copies_the_stock_widgets(comfy):
     stock = {item.id: item for item in comfy.node.define_schema().inputs}
-    ours = DGXMonarchMiniMaxH3ContextWindows.INPUT_TYPES()["required"]
-    assert list(ours) == list(stock)
+    inputs = DGXMonarchMiniMaxH3ContextWindows.INPUT_TYPES()
+    ours, optional = inputs["required"], inputs["optional"]
+    # Up to 0.47 stock has the five widgets; master adds the two sequential
+    # ones as optional inputs. The carrier offers all seven on both.
+    joint = ["model", "context_length", "context_overlap", "fuse_method", "freenoise",
+             "split_conds_to_windows"]
+    assert list(stock) in (joint, [*joint, *optional]), list(stock)
+    assert list(ours) == joint and list(optional) == list(windows.SEQUENTIAL_KEYS)
+    assert _takes_sequential(comfy) is (len(stock) > len(joint))
+    for name in optional if _takes_sequential(comfy) else ():
+        item, (kind, spec) = stock[name], optional[name]
+        assert kind == "INT" and item.optional is True
+        assert (spec["default"], spec["min"], spec.get("max"), spec.get("step")) == (
+            item.default, item.min, item.max, item.step), name
     for name in ("context_length", "context_overlap"):
         item, (kind, spec) = stock[name], ours[name]
         assert kind == "INT"
@@ -193,6 +210,36 @@ def test_the_worker_applies_the_stock_node_on_the_render_clone(comfy, monkeypatc
     assert context_windows_render.apply(render, {"model": {"unet_name": "h3.safetensors"}}) is render
 
 
+SEQUENTIAL = {"sequential_steps": 2, "carry_frames": 22}
+
+
+def test_a_sequential_render_gets_stocks_own_handler_or_refuses(comfy):
+    """The carrier's sequential values reach stock's node whole, or the render refuses."""
+    request = _request(**SEQUENTIAL)
+    if not _takes_sequential(comfy):
+        with pytest.raises(Exception, match="sequential_steps to 0") as caught:
+            context_windows_render.assert_sequential_supported(request, {"ulysses": 1, "ring": 1})
+        assert str(caught.value).startswith("[dgxm:P] ")
+        return
+    context_windows_render.assert_sequential_supported(request, {"ulysses": 1, "ring": 1})
+    with pytest.raises(Exception, match="sequential_steps to 0"):
+        context_windows_render.assert_sequential_supported(request, {"ulysses": 2, "ring": 1})
+    ours = context_windows_render.apply(_patcher(comfy), request)
+    stock = comfy.node.execute(_patcher(comfy), 124, 39, "pyramid", True, split_conds_to_windows=False,
+                               **SEQUENTIAL)[0]
+    mine, theirs = ours.model_options["context_handler"], stock.model_options["context_handler"]
+    fields = ("context_length", "context_overlap", "dim", "freenoise", "sequential_steps",
+              "sequential_carry", "split_conds_to_windows", "causal_window_fix")
+    assert [getattr(mine, name) for name in fields] == [getattr(theirs, name) for name in fields]
+    assert (mine.sequential_steps, mine.sequential_carry) == (2, comfy.video_latent_t(22))
+    keys = comfy.patcher_extension.WrappersMP
+    for kind in (keys.PREPARE_SAMPLING, keys.SAMPLER_SAMPLE):
+        assert set(ours.wrappers.get(kind, {})) == set(stock.wrappers.get(kind, {}))
+    # Without FreeNoise the sequential steps alone still put stock's sampler wrapper on.
+    plain = context_windows_render.apply(_patcher(comfy), _request(freenoise=False, **SEQUENTIAL))
+    assert "ContextWindows_sampler_sample" in plain.wrappers[keys.SAMPLER_SAMPLE]
+
+
 def _h3_model(comfy):
     model = comfy.model_base.MiniMaxH3.__new__(comfy.model_base.MiniMaxH3)
     torch.nn.Module.__init__(model)
@@ -258,3 +305,52 @@ def test_the_deadline_counts_the_rows_every_window_samples(comfy):
     per_call = sum(fixed + video.shape[2] * frame_rows + 2 * audio.shape[-1] for (video, audio), _p, _w in calls)
     assert windows.windowed_rows(latent_t=latent_t, frame_rows=frame_rows, audio_t=audio_t,
                                  fixed_rows=fixed, wire=wire) == per_call
+
+
+def test_stocks_sequential_steps_hold_the_carry_with_a_mask_and_keep_the_call_count(comfy):
+    """What stock's sequential sampling does with the windows (master from 2026-12-06).
+
+    Each window samples the first steps alone, as its own sampler run without
+    the context handler; from the second window on, a denoise mask holds the
+    carried rows and reaches the model conds as ``denoise_mask``, which the
+    sharded H3 forward refuses, hence the up-front refusal. Then one joint run
+    finishes with the handler. The window calls add up to the joint count, so
+    the deadline's per-step rows hold.
+    """
+    if not _takes_sequential(comfy):
+        # Up to 0.47 there is no sequential pass at all; the carrier refuses the input instead.
+        assert not hasattr(comfy.cw.IndexListContextHandler, "sample_sequential")
+        return
+    wire, latent_t, steps, total = _wire(**SEQUENTIAL), 107, 2, 4
+    audio_t = h3_rows.audio_t_for_frames(h3_rows.frames_for_latent_t(latent_t))
+    noise, shapes = comfy.utils.pack_latents(
+        [torch.randn(1, 48, latent_t, 4, 6), torch.randn(1, 64, 2, audio_t)])
+    layout = comfy.h3.PackedLayout(9, latent_t, 4, 6, audio_t)
+    cond = [{"model_conds": {"latent_shapes": comfy.conds.CONDConstant(shapes),
+                             "minimax_payload": comfy.conds.CONDConstant(
+                                 {"layout": layout, "keyframes": [], "audio_scale": 1.0, "seed": 0})}}]
+    model = _h3_model(comfy)
+    model.diffusion_model = SimpleNamespace(patch_size=(1, 2, 2))
+    model.model_sampling = SimpleNamespace(
+        noise_scaling=lambda sigma, noise, latent: sigma * noise + (1.0 - sigma) * latent,
+        inverse_noise_scaling=lambda sigma, latent: latent)
+    model.latent_shapes = shapes
+    windowed = context_windows_render.apply(_patcher(comfy), _request(**SEQUENTIAL))
+    handler = windowed.model_options["context_handler"]
+    guider = SimpleNamespace(inner_model=model, conds={"positive": cond})
+    runs = []
+
+    def executor(guider, sigmas, extra_args, callback, noise, latent_image, denoise_mask, disable_pbar):
+        model_conds = guider.conds["positive"][0]["model_conds"]
+        runs.append((len(sigmas) - 1, "context_handler" in extra_args["model_options"],
+                     denoise_mask is not None, "denoise_mask" in model_conds))
+        return latent_image.clone()
+
+    sigmas = torch.linspace(1.0, 0.0, total + 1)
+    handler.sample_sequential(executor, guider, sigmas, {"model_options": windowed.model_options, "seed": 0},
+                              None, noise, torch.zeros_like(noise), None, True)
+    count = len(windows.latent_windows(latent_t, wire))
+    assert count > 1
+    assert runs[:count] == [(steps, False, index > 0, index > 0) for index in range(count)]
+    assert runs[count:] == [(total - steps, True, False, False)]
+    assert sum(run[0] for run in runs[:count]) + runs[count][0] * count == count * total

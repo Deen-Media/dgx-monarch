@@ -9565,6 +9565,8 @@ after the load:
 [dgxm:P] MiniMax H3 Context Windows (DGX Monarch) needs ComfyUI's MiniMaxH3ContextWindows node, in ComfyUI 0.44.0 or newer, ...
 [dgxm:P] MiniMax H3 Context Windows (DGX Monarch) runs ComfyUI's MiniMax H3 context windows, ... this checkpoint reads as wan. ...
 [dgxm:P] MiniMax H3 Context Windows (DGX Monarch) feeds a two-checkpoint guider's negative model here, ...
+[dgxm:P] MiniMax H3 Context Windows (DGX Monarch) asks for 8 sequential steps, and this render splits each model call 2 ways. ...
+[dgxm:P] MiniMax H3 Context Windows (DGX Monarch) asks for 8 sequential steps, and this Worker's ComfyUI MiniMaxH3ContextWindows node has no sequential_steps input ...
 ```
 
 **Cause:** the node carries ComfyUI's MiniMax H3 Context Windows (#17425) to
@@ -9581,6 +9583,16 @@ parallelism splits as it splits a whole clip. Three things stop it:
   forward here is shown to rebuild its packed sequence for each window.
 - The node feeds the negative model of a two-checkpoint guider. The Workers
   carry windows on the primary model only.
+- `sequential_steps` is above 0 on a sharded render. ComfyUI master added the
+  input on 2026-12-06: the first steps sample window by window, and from the
+  second window on, each holds the frames carried from the previous one with
+  a latent noise mask. The MiniMax H3 forward that splits a model call cannot
+  run masked rows at their own timestep, so the render would stop at the
+  second window. The driver refuses before any Worker call, and each Worker
+  before it loads.
+- `sequential_steps` is above 0 and a Worker's ComfyUI node has no such
+  input, as on 0.47. Rendering on would sample every step jointly. The Worker
+  refuses before it loads.
 
 **Fix:**
 
@@ -9589,6 +9601,10 @@ parallelism splits as it splits a whole clip. Three things stop it:
 - Use the node with a MiniMax H3 checkpoint only; for another family, remove
   it.
 - Wire the node on the model the sampler or the guider's positive input takes.
+- For sequential steps, take a true single-GPU render (`mode=local`,
+  `gpus_per_host=1`), where the Worker runs ComfyUI's own forward, on a
+  ComfyUI whose node takes the input on every host. Or set `sequential_steps`
+  to 0, and every step samples the windows jointly.
 - A padded window on ring refuses class K, as a padded whole clip does
   ([#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)); run Ulysses.
 - The activation preflight still prices the whole clip, so a clip the

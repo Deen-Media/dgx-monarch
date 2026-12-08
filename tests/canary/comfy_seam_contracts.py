@@ -6817,6 +6817,89 @@ def _minimax_h3_window_calls(handler, wire, *, guides: bool):
     return calls, (text_len, latent_t, lat_h, lat_w, audio_t)
 
 
+def _assert_minimax_h3_sequential_windows(node, inputs, parameters) -> None:
+    """Master's sequential window sampling (4fecde51, 8624999e; 2026-12-06), as the carrier relies on it.
+
+    The carrier offers ``sequential_steps`` and ``carry_frames`` with stock's
+    defaults and ranges, puts them on the wire only above 0 steps, and refuses
+    them up front on a sharded render (h3_context_windows.py), so pinned here:
+    the two inputs and execute's defaults; at 0 steps the node installs what
+    the release does; stock reads the carry only on the sequential path, which
+    is what lets a 0-step graph drop it; above 0 the sampler wrapper hands the
+    whole run to ``sample_sequential``; and that path holds the carried rows
+    with a denoise mask through ``denoise_mask_conds``, the mask the sharded
+    H3 forward refuses.
+    """
+    import ast
+
+    import comfy.context_windows
+    import comfy.model_patcher
+    import comfy.patcher_extension
+    import torch
+
+    from dgx_monarch import h3_context_windows as windows
+    from dgx_monarch import h3_rows
+
+    for name, bounds in (("sequential_steps", windows.SEQUENTIAL_STEPS),
+                         ("carry_frames", windows.CARRY_FRAMES)):
+        item = inputs[name]
+        assert item.optional is True and (item.default, item.min, item.max, item.step) == (
+            bounds["default"], bounds["min"], bounds.get("max"), bounds.get("step")), (
+            f"minimax h3 context windows seam: {name} is now {item.default} in "
+            f"[{item.min}, {item.max}] by {item.step}, optional {item.optional}")
+        assert parameters[name].default == bounds["default"], (
+            f"minimax h3 context windows seam: execute's {name} defaults to {parameters[name].default}")
+
+    cpu = torch.device("cpu")
+    keys = comfy.patcher_extension.WrappersMP
+
+    def patched(*args, **kwargs):
+        patcher = comfy.model_patcher.ModelPatcher(torch.nn.Module(), load_device=cpu, offload_device=cpu)
+        return node.execute(patcher, 124, 39, "pyramid", *args, **kwargs)[0]
+
+    for freenoise in (True, False):
+        joint = patched(freenoise)
+        assert joint.model_options["context_handler"].sequential_steps == 0 and (
+            "ContextWindows_sampler_sample" in joint.wrappers.get(keys.SAMPLER_SAMPLE, {})) is freenoise, (
+            "minimax h3 context windows seam: at 0 sequential steps the node no longer installs "
+            "what ComfyUI 0.47 does")
+
+    tree = ast.parse(inspect.getsource(comfy.context_windows))
+    readers = set()
+    for klass in (n for n in tree.body if isinstance(n, ast.ClassDef)):
+        for function in (n for n in klass.body if isinstance(n, ast.FunctionDef)):
+            if any(isinstance(n, ast.Attribute) and n.attr == "sequential_carry" for n in ast.walk(function)):
+                readers.add(f"{klass.name}.{function.name}")
+    assert readers == {"IndexListContextHandler.__init__", "IndexListContextHandler._sample_windows"}, (
+        f"minimax h3 context windows seam: the carry is read in {sorted(readers)}, not only on "
+        "the sequential path, so a graph at 0 steps may no longer drop it")
+    assert "model.denoise_mask_conds(sub_mask, sub_shapes)" in inspect.getsource(
+        comfy.context_windows.IndexListContextHandler._sample_windows), (
+        "minimax h3 context windows seam: the sequential windows no longer hold the carry through "
+        "denoise_mask_conds; read whether the sharded refusal still has its reason")
+
+    sequential = patched(False, sequential_steps=3, carry_frames=22)
+    handler = sequential.model_options["context_handler"]
+    assert (handler.sequential_steps, handler.sequential_carry) == (
+        3, h3_rows.latent_t_for_frames(22)), (
+        f"minimax h3 context windows seam: 3 steps and 22 carry frames reached the handler as "
+        f"{handler.sequential_steps} and {handler.sequential_carry}")
+    assert "ContextWindows_sampler_sample" in sequential.wrappers.get(keys.SAMPLER_SAMPLE, {}), (
+        "minimax h3 context windows seam: sequential steps no longer put the sampler wrapper on")
+    seen = []
+    handler.sample_sequential = lambda *args, **kwargs: seen.append("sequential") or "windows"
+
+    def executor(*_args, **_kwargs):
+        seen.append("joint")
+        return "joint"
+
+    out = comfy.context_windows._sampler_sample_wrapper(
+        executor, object(), torch.ones(4), {"model_options": sequential.model_options, "seed": 0}, None,
+        torch.zeros(1))
+    assert (out, seen) == ("windows", ["sequential"]), (
+        f"minimax h3 context windows seam: the sampler wrapper ran {seen} for a sequential handler")
+
+
 def _assert_minimax_h3_context_windows_seam() -> None:
     """ComfyUI's MiniMax H3 Context Windows node, which the DGX Monarch carrier applies as is.
 
@@ -6840,10 +6923,21 @@ def _assert_minimax_h3_context_windows_seam() -> None:
     import torch
 
     from dgx_monarch import h3_context_windows as windows
+    from dgx_monarch.actor import context_windows_render
 
     inputs = {item.id: item for item in MiniMaxH3ContextWindowsNode.define_schema().inputs}
-    assert list(inputs) == ["model", "context_length", "context_overlap", "fuse_method", "freenoise",
-                            "split_conds_to_windows"], f"minimax h3 context windows seam: inputs are {list(inputs)}"
+    joint = ["model", "context_length", "context_overlap", "fuse_method", "freenoise",
+             "split_conds_to_windows"]
+    assert list(inputs) in (joint, [*joint, *windows.SEQUENTIAL_KEYS]), (
+        f"minimax h3 context windows seam: inputs are {list(inputs)}")
+    sequential = len(inputs) > len(joint)
+    parameters = inspect.signature(MiniMaxH3ContextWindowsNode.execute).parameters
+    assert all((name in parameters) is sequential for name in windows.SEQUENTIAL_KEYS), (
+        "minimax h3 context windows seam: the node's schema and execute disagree on the "
+        f"sequential inputs ({list(parameters)})")
+    assert context_windows_render.stock_takes_sequential(MiniMaxH3ContextWindowsNode) is sequential
+    if sequential:
+        _assert_minimax_h3_sequential_windows(MiniMaxH3ContextWindowsNode, inputs, parameters)
     for name, bounds in (("context_length", windows.CONTEXT_LENGTH), ("context_overlap", windows.CONTEXT_OVERLAP)):
         item = inputs[name]
         assert (item.default, item.min, item.max, item.step) == (

@@ -2139,6 +2139,14 @@ refuses on padded ring, as a whole clip does. The node needs ComfyUI 0.44.0
 or newer on every host, and it refuses on any other family and on a
 two-checkpoint guider's negative model
 ([TROUBLESHOOTING #142](TROUBLESHOOTING.md#142-a-render-with-minimax-h3-context-windows-dgx-monarch-refuses)).
+It also takes the two optional inputs ComfyUI master added on 2026-12-06,
+`sequential_steps` and `carry_frames`, with stock's defaults. At 0 steps the
+request is the same as without them. Above 0, stock samples the first steps
+window by window and holds each window's carried frames with a latent noise
+mask, which the sharded H3 forward cannot run, so only a single-GPU render
+(`mode=local`, `gpus_per_host=1`) takes them; a sharded render, or a Worker
+whose ComfyUI node lacks the input, refuses class P before it loads. No
+sequential render has run on hardware.
 The sample deadline counts every window's rows. The activation preflight
 still prices the whole clip, which charges a windowed render more than it
 uses, so windows do not yet let through a clip that the preflight refuses

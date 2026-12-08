@@ -1434,6 +1434,15 @@ sections after them list every change.
   that release, and until then the canary's comfy-kitchen check is red
   against the release as well as master (2026-12-01,
   [Models](docs/MODELS.md#int8-gemm-kernel)).
+- The comfy canary passes again on ComfyUI master of 2026-12-08 for the cond
+  dispatch, MiniMax H3 image layout and inference mode seams. Master now gives
+  a cond with no output its zeros at the end of `_calc_cond_batch` rather than
+  up front, renames H3's mask cond builder to `denoise_mask_conds`, and enters
+  inference mode around the whole prompt loop in `main.prompt_worker` rather
+  than in `PromptExecutor.execute_async`, so that several workflows can share
+  one loop. The pack's behaviour holds on both: a masked cond still comes back
+  as exact zeros, and every node still runs in inference mode. Each seam now
+  accepts the release's form or master's, and no third.
 - A Worker now reads the right kind off a loaded file of four formats it took
   for another. A file of ComfyUI's 3, 5 or 6 bit grouped formats
   (`w3a8_int8`, `w5a8_int8`, `w6a8_int8`) reads `w4a8` once loaded, as its
@@ -2325,6 +2334,17 @@ sections after them list every change.
   ([MODELS](docs/MODELS.md#model-minimax-h3-t2va-fl2va-ref2va-av),
   [VALIDATION](docs/VALIDATION.md#minimax-h3-context-windows),
   [TROUBLESHOOTING #142](docs/TROUBLESHOOTING.md#142-a-render-with-minimax-h3-context-windows-dgx-monarch-refuses)).
+- MiniMax H3 Context Windows (DGX Monarch) takes the two inputs ComfyUI master
+  added on 2026-12-06, `sequential_steps` and `carry_frames`, with stock's
+  defaults, so a master graph that sets them is carried, not silently
+  rendered without them. At 0 steps, the default, the request stays byte for
+  byte what it was. Above 0 a single-GPU render runs stock's sequential
+  steps. A sharded render refuses class P before any load, at the driver and
+  on every Worker: from the second window on, stock holds the carried frames
+  with a latent mask, which the sharded H3 forward cannot run. A Worker whose
+  ComfyUI node lacks the input, such as 0.47, refuses as well. No sequential
+  render has run on hardware
+  ([TROUBLESHOOTING #142](docs/TROUBLESHOOTING.md#142-a-render-with-minimax-h3-context-windows-dgx-monarch-refuses)).
 - A capacity-rescue consent now keeps slab residency when stock residency
   cannot load the checkpoint. The identity gate records INCONCLUSIVE with
   `cross_mode=CAPACITY`, takes no lever, and the render proceeds under slab.

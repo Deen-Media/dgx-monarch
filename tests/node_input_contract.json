@@ -53,7 +53,8 @@
       ["model", "DGXM_MODEL", null], ["context_length", "INT", 124], ["context_overlap", "INT", 39],
       ["fuse_method", "COMBO", "pyramid"], ["freenoise", "BOOLEAN", true],
       ["split_conds_to_windows", "BOOLEAN", false]
-    ]
+    ],
+    "optional": [["sequential_steps", "INT", 0], ["carry_frames", "INT", 5]]
   },
   "DGXMonarchKSampler": {
     "required": [

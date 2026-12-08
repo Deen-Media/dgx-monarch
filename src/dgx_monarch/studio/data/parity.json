@@ -8,7 +8,7 @@
     "cli_option": 102,
     "configuration": 54,
     "node": 21,
-    "node_input": 143,
+    "node_input": 145,
     "panel_action": 8,
     "telemetry": 17,
     "tui_action": 9,
@@ -14786,6 +14786,55 @@
       "validation": {}
     },
     {
+      "applicability": "optional input of DGXMonarchMiniMaxH3ContextWindows; backend model/topology validation applies.",
+      "apply": "Unavailable until an explicit typed adapter advertises this capability.",
+      "choice_source": null,
+      "choices": null,
+      "datatype": "INT",
+      "default": 5,
+      "default_rule": "declared",
+      "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
+      "id": "node.input.DGXMonarchMiniMaxH3ContextWindows.carry_frames",
+      "interfaces": {
+        "cli": {
+          "reason": "No direct representation discovered.",
+          "status": "unavailable"
+        },
+        "nodes": {
+          "class_type": "DGXMonarchMiniMaxH3ContextWindows",
+          "input": "carry_frames",
+          "status": "available"
+        },
+        "panel": {
+          "reason": "No direct representation discovered.",
+          "status": "unavailable"
+        },
+        "studio": {
+          "reason": "Studio reads node inputs from the connected driver's object_info at run time; no closed registry checks this row.",
+          "status": "source_only"
+        },
+        "tui": {
+          "reason": "No direct representation discovered.",
+          "status": "unavailable"
+        }
+      },
+      "kind": "node_input",
+      "name": "carry_frames",
+      "node": "DGXMonarchMiniMaxH3ContextWindows",
+      "order": 1,
+      "preview": "No generic preview is implied; consult the operation's backend contract.",
+      "recovery": "Reconcile authoritative state before retry; an unknown outcome is not a failure.",
+      "schema_source": "source AST + tests/node_input_contract.json",
+      "section": "optional",
+      "source": "src/dgx_monarch/nodes/h3_context_windows.py:DGXMonarchMiniMaxH3ContextWindows.INPUT_TYPES",
+      "units": null,
+      "validation": {
+        "max": 16384,
+        "min": 5,
+        "step": 17
+      }
+    },
+    {
       "applicability": "required input of DGXMonarchMiniMaxH3ContextWindows; backend model/topology validation applies.",
       "apply": "Unavailable until an explicit typed adapter advertises this capability.",
       "choice_source": null,
@@ -15023,6 +15072,54 @@
       "source": "src/dgx_monarch/nodes/h3_context_windows.py:DGXMonarchMiniMaxH3ContextWindows.INPUT_TYPES",
       "units": null,
       "validation": {}
+    },
+    {
+      "applicability": "optional input of DGXMonarchMiniMaxH3ContextWindows; backend model/topology validation applies.",
+      "apply": "Unavailable until an explicit typed adapter advertises this capability.",
+      "choice_source": null,
+      "choices": null,
+      "datatype": "INT",
+      "default": 0,
+      "default_rule": "declared",
+      "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
+      "id": "node.input.DGXMonarchMiniMaxH3ContextWindows.sequential_steps",
+      "interfaces": {
+        "cli": {
+          "reason": "No direct representation discovered.",
+          "status": "unavailable"
+        },
+        "nodes": {
+          "class_type": "DGXMonarchMiniMaxH3ContextWindows",
+          "input": "sequential_steps",
+          "status": "available"
+        },
+        "panel": {
+          "reason": "No direct representation discovered.",
+          "status": "unavailable"
+        },
+        "studio": {
+          "reason": "Studio reads node inputs from the connected driver's object_info at run time; no closed registry checks this row.",
+          "status": "source_only"
+        },
+        "tui": {
+          "reason": "No direct representation discovered.",
+          "status": "unavailable"
+        }
+      },
+      "kind": "node_input",
+      "name": "sequential_steps",
+      "node": "DGXMonarchMiniMaxH3ContextWindows",
+      "order": 0,
+      "preview": "No generic preview is implied; consult the operation's backend contract.",
+      "recovery": "Reconcile authoritative state before retry; an unknown outcome is not a failure.",
+      "schema_source": "source AST + tests/node_input_contract.json",
+      "section": "optional",
+      "source": "src/dgx_monarch/nodes/h3_context_windows.py:DGXMonarchMiniMaxH3ContextWindows.INPUT_TYPES",
+      "units": null,
+      "validation": {
+        "max": 10000,
+        "min": 0
+      }
     },
     {
       "applicability": "required input of DGXMonarchMiniMaxH3ContextWindows; backend model/topology validation applies.",

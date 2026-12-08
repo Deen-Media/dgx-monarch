@@ -1770,6 +1770,17 @@ Category **"DGX Monarch"**. The node surface is small by design:
   a ComfyUI without the stock node. The sample deadline counts every window's
   rows; the activation preflight still prices the whole clip
   ([TROUBLESHOOTING #142](TROUBLESHOOTING.md#142-a-render-with-minimax-h3-context-windows-dgx-monarch-refuses)).
+  It also takes, as optional inputs, the two that ComfyUI master added on
+  2026-12-06, `sequential_steps` and `carry_frames`. The request carries them
+  only above 0 steps, since at 0 stock never reads the carry, so one spelling
+  per request and a default graph's bytes stay as they were. Above 0, stock
+  holds each later window's carried frames with a latent noise mask, which
+  the sharded H3 forward refuses, so the driver refuses a sharded render
+  (`ulysses * ring` above 1, the condition that installs that forward) class P
+  before dispatch, and each Worker repeats that check, and checks that its
+  stock node's `execute` takes the input, inside its load guard before any
+  load. Teaching the sharded forward masked rows would lift both this and the
+  latent-mask refusal; it is not built.
 - `DGXMonarchQwenImage21Cache`: sets Qwen Image 2.1's replicated prefix KV
   cache on every worker, off by default. `default` storage is lossless; `int8`
   and `int4` use ComfyUI's compressed K/V cache and are approximate. The policy

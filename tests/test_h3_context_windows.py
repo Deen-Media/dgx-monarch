@@ -298,3 +298,163 @@ def test_the_windows_go_on_after_the_skip_and_before_the_sampler():
     sampler = source.index("samples, out = run_ksampler(")
     assert skip < apply < sampler
     assert len(_calls(_run_sample_body(), "apply")) == 1
+
+
+# 6. Sequential window sampling (ComfyUI after 0.47)
+
+SEQUENTIAL = {**STOCK, "sequential_steps": 8, "carry_frames": 22}
+
+
+def test_the_optional_inputs_are_stocks_sequential_widgets():
+    optional = DGXMonarchMiniMaxH3ContextWindows.INPUT_TYPES()["optional"]
+    assert list(optional) == list(windows.SEQUENTIAL_KEYS) == ["sequential_steps", "carry_frames"]
+    assert optional["sequential_steps"] == ("INT", windows.SEQUENTIAL_STEPS)
+    assert optional["carry_frames"] == ("INT", windows.CARRY_FRAMES)
+    assert (windows.SEQUENTIAL_STEPS["default"], windows.CARRY_FRAMES["default"]) == (0, 5)
+
+
+@pytest.mark.parametrize("carry", [5, 22])
+def test_a_graph_at_zero_sequential_steps_keeps_its_five_key_request(carry):
+    model = _model(**STOCK, sequential_steps=0, carry_frames=carry)
+    assert model.request_dict()[windows.FIELD] == STOCK
+    assert model.context_windows == _model(**STOCK).context_windows
+
+
+def test_sequential_steps_above_zero_carry_both_values_on_the_wire():
+    request = _model(**SEQUENTIAL).request_dict()
+    assert request[windows.FIELD] == SEQUENTIAL
+    assert windows.normalize_context_windows(request[windows.FIELD]) == SEQUENTIAL
+    assert windows.freeze_context_windows(SEQUENTIAL).to_wire() == SEQUENTIAL
+    assert windows.is_sequential(SEQUENTIAL) and not windows.is_sequential(STOCK)
+
+
+@pytest.mark.parametrize("value, message", [
+    ({**STOCK, "sequential_steps": 0, "carry_frames": 5}, "only when sequential_steps is above 0"),
+    ({**STOCK, "sequential_steps": 8}, "must contain exactly"),
+    ({**STOCK, "carry_frames": 22}, "must contain exactly"),
+    ({**SEQUENTIAL, "sequential_steps": 10001}, "sequential_steps must be 0 to 10000"),
+    ({**SEQUENTIAL, "sequential_steps": -1}, "sequential_steps must be 0 to 10000"),
+    ({**SEQUENTIAL, "sequential_steps": True}, "sequential_steps must be an integer"),
+    ({**SEQUENTIAL, "carry_frames": 4}, "carry_frames must be 5 to 16384"),
+    ({**SEQUENTIAL, "carry_frames": 22.0}, "carry_frames must be an integer"),
+])
+def test_the_sequential_wire_has_one_spelling(value, message):
+    with pytest.raises(ValueError, match=message):
+        windows.normalize_context_windows(value)
+
+
+def test_the_sequential_settings_leave_the_schedule_and_the_row_count_alone():
+    # Stock samples each window alone for the sequential steps, then all of
+    # them jointly for the rest: the same window calls in all, per render.
+    latent_t = h3_rows.latent_t_for_frames(362)
+    assert windows.latent_windows(latent_t, SEQUENTIAL) == windows.latent_windows(latent_t, STOCK)
+    assert windows.windowed_rows(latent_t=latent_t, frame_rows=1008, audio_t=603, fixed_rows=404,
+                                 wire=SEQUENTIAL) == windows.windowed_rows(
+        latent_t=latent_t, frame_rows=1008, audio_t=603, fixed_rows=404, wire=STOCK)
+
+
+@pytest.mark.parametrize("topo", [SimpleNamespace(ulysses=2, ring=1), SimpleNamespace(ulysses=1, ring=2),
+                                  SimpleNamespace(ulysses=4)])
+def test_the_driver_refuses_sequential_steps_on_a_sharded_render(topo):
+    with pytest.raises(UnsupportedModelError) as caught:
+        preflight.preflight_sequential_windows(_model(**SEQUENTIAL), topo)
+    text = str(caught.value)
+    assert text.startswith("[dgxm:P] ") and "#142" in text
+    assert "sequential_steps to 0" in text and "mode=local, gpus_per_host=1" in text
+
+
+@pytest.mark.parametrize("windows_value, topo", [
+    (SEQUENTIAL, SimpleNamespace(ulysses=1, ring=1)),
+    (SEQUENTIAL, SimpleNamespace()),
+    (STOCK, SimpleNamespace(ulysses=2, ring=1)),
+    ({}, SimpleNamespace(ulysses=2, ring=1)),
+])
+def test_the_driver_passes_one_gpu_joint_windows_and_no_windows(windows_value, topo):
+    preflight.preflight_sequential_windows(_model(**windows_value), topo)
+
+
+def test_the_model_patch_preflight_runs_the_sequential_check(monkeypatch):
+    seen = []
+    monkeypatch.setattr(preflight, "preflight_sequential_windows",
+                        lambda model, topo: seen.append((model, topo)))
+    monkeypatch.setattr(preflight, "preflight_skip_layer_guidance", lambda *args: None)
+    monkeypatch.setattr(preflight, "preflight_shift_node", lambda *args: None)
+    monkeypatch.setattr(preflight, "preflight_lora_quant", lambda *args: None)
+    model, topo = _model(**SEQUENTIAL), SimpleNamespace()
+    preflight.preflight_model_patches(model, topo, {})
+    assert seen == [(model, topo)]
+
+
+class _JointStock:
+    """ComfyUI 0.44 to 0.47's node: no sequential inputs."""
+
+    @classmethod
+    def execute(cls, model, context_length, context_overlap, fuse_method, freenoise,
+                split_conds_to_windows=False):
+        raise AssertionError("a sequential render reached a node that would drop it")
+
+
+class _SequentialStock:
+    """ComfyUI master's node from 2026-12-06 on."""
+
+    calls: list = []
+
+    @classmethod
+    def execute(cls, model, context_length, context_overlap, fuse_method, freenoise,
+                split_conds_to_windows=False, sequential_steps=0, carry_frames=5):
+        cls.calls.append(((model, context_length, context_overlap, fuse_method, freenoise),
+                          {"split_conds_to_windows": split_conds_to_windows,
+                           "sequential_steps": sequential_steps, "carry_frames": carry_frames}))
+        return ("windowed",)
+
+
+@pytest.mark.parametrize("sharded", [False, True])
+@pytest.mark.parametrize("stock", [_SequentialStock, _JointStock, None])
+def test_a_graph_with_sequential_steps_renders_as_stock_or_refuses(monkeypatch, sharded, stock):
+    """No cell renders something other than stock's sequential sampling without a refusal."""
+    monkeypatch.setattr(context_windows_render, "stock_node", lambda: stock)
+    monkeypatch.setattr(_SequentialStock, "calls", [])
+    topology = {"ulysses": 2 if sharded else 1, "ring": 1}
+    request, render = _request(**SEQUENTIAL), object()
+    if sharded or stock is not _SequentialStock:
+        with pytest.raises(UnsupportedModelError) as caught:
+            context_windows_render.assert_sequential_supported(request, topology)
+        text = str(caught.value)
+        assert text.startswith("[dgxm:P] ") and "#142" in text and "sequential_steps to 0" in text
+        if stock is not _SequentialStock:
+            # The belt refused; apply refuses too rather than drop the steps.
+            with pytest.raises(UnsupportedModelError):
+                context_windows_render.apply(render, request)
+        return
+    context_windows_render.assert_sequential_supported(request, topology)
+    assert context_windows_render.apply(render, request) == "windowed"
+    assert _SequentialStock.calls == [((render, 124, 39, "pyramid", True), {
+        "split_conds_to_windows": False, "sequential_steps": 8, "carry_frames": 22})]
+
+
+@pytest.mark.parametrize("stock", [_SequentialStock, _JointStock, None])
+def test_the_sequential_belt_passes_joint_windows_and_no_windows_anywhere(monkeypatch, stock):
+    monkeypatch.setattr(context_windows_render, "stock_node", lambda: stock)
+    for request in (_request(**STOCK), _request()):
+        context_windows_render.assert_sequential_supported(request, {"ulysses": 2, "ring": 1})
+
+
+def test_a_joint_render_hands_the_newer_stock_node_only_the_five_widgets(monkeypatch):
+    monkeypatch.setattr(context_windows_render, "stock_node", lambda: _SequentialStock)
+    monkeypatch.setattr(_SequentialStock, "calls", [])
+    render = object()
+    context_windows_render.apply(render, _request(**STOCK))
+    assert _SequentialStock.calls == [((render, 124, 39, "pyramid", True), {
+        "split_conds_to_windows": False, "sequential_steps": 0, "carry_frames": 5})]
+
+
+def test_the_sequential_belt_runs_in_the_load_guard_before_any_load():
+    body = _run_sample_body()
+    guard = next(node for node in ast.walk(body) if isinstance(node, ast.Try)
+                 and any(isinstance(h.type, ast.Name) and h.type.id == "RenderCancelledError"
+                         for h in node.handlers))
+    assert len(_calls(guard, "assert_sequential_supported")) == 1
+    assert len(_calls(body, "assert_sequential_supported")) == 1
+    source = (SRC / "actor" / "sample_protocol.py").read_text()
+    assert source.index("context_windows_render.assert_sequential_supported(request, ") < source.index(
+        "store_fsdp.ensure(")

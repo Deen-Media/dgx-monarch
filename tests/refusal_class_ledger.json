@@ -137,6 +137,18 @@
       "waivable": false
     },
     {
+      "site": "actor/context_windows_render.py::apply::UnsupportedModelError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/context_windows_render.py::assert_sequential_supported::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "actor/context_windows_render.py::assert_supported::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -1482,6 +1494,12 @@
     },
     {
       "site": "nodes/model_patch_preflight.py::preflight_moss_image_reference_images::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/model_patch_preflight.py::preflight_sequential_windows::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false

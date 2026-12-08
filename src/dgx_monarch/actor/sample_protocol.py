@@ -235,6 +235,9 @@ def run_sample(
         expected_artifacts = worker_env.verify_sample_artifact_authorization(
             worker, request, request_artifact_identity)
         worker_env.activate_accuracy_waivers(request)  # before any load or injection
+        # Class P before any load: sequential window steps need ComfyUI's newer
+        # node on this host and a forward that honours latent masks (world 1).
+        context_windows_render.assert_sequential_supported(request, getattr(worker, "topology", {}) or {})
         raise_if_sample_cancelled(cancel_event)
         if request.get("sage_kernel"):
             # Resolve the per-render kernel (sage or sol; the request field is
