@@ -268,7 +268,7 @@ def prune_dead_rows(path: str | None = None, *, proc_root: str = proc_identity.P
     cannot take the lock removes nothing; the tracker removes dead rows on
     each tick too. Readers never see a partial write.
     """
-    with writer_lock(ledger_path() if path is None else path) as held:
+    with writer_lock(ledger_path() if path is None else path, only_existing=True) as held:
         ledger = read_ledger(path, proc_root=proc_root)
         rows = [row for row in ledger["actors"]
                 if proc_identity.alive(row["pid"], row["starttime"], proc_root)]

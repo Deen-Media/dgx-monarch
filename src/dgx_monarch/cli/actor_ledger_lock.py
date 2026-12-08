@@ -66,16 +66,23 @@ def _take(fd: int, wait_s: float, sleeper: Callable[[float], None], clock: Calla
 
 @contextlib.contextmanager
 def writer_lock(
-    target: str, *, wait_s: float | None = None,
+    target: str, *, wait_s: float | None = None, only_existing: bool = False,
     sleeper: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
 ) -> Iterator[bool]:
     """Hold the ledger's writer lock for the block. Yields whether it is held.
+
+    ``only_existing`` is for a writer that only edits a ledger, as a prune
+    does: with no ledger at ``target`` it yields False at once, creates no
+    folder and no lock file, and says nothing.
 
     False means the lock file could not be opened or another writer kept the
     lock for the whole wait (``LOCK_WAIT_S`` by default): the caller then
     writes nothing. Leaving the block unlocks the file and closes it. Never
     raises on its own account.
     """
+    if only_existing and not os.path.lexists(target):
+        yield False
+        return
     fd = _open(target)
     try:
         held = fd is not None and _take(fd, LOCK_WAIT_S if wait_s is None else wait_s, sleeper, clock)

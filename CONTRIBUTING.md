@@ -144,7 +144,7 @@ in place two levels down or deeper, anything in the Worker's own `runtime`
 and `hardware-evidence` folders, the ledger's lock file, and a rewrite of the
 ledger that keeps the same loop, as the Worker's own heartbeat does. A write
 that a child process makes through a path that does not go through `HOME` is
-not refused, only listed. Stand in for anything that
+not refused; it is listed only where the rules above list it. Stand in for anything that
 starts the actor ledger tracker, a daemon thread that outlives its test. Ranks that bind a port picked earlier
 take theirs through `tests/rank_port_helpers.py`, which starts them again on a
 new port when another process took it first.

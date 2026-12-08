@@ -196,6 +196,14 @@ def test_a_prune_that_cannot_take_the_lock_removes_no_row(monkeypatch, tmp_path)
     assert actor_ledger.read_ledger(path)["actors"] == []
 
 
+def test_a_prune_with_no_ledger_creates_nothing_and_says_nothing(tmp_path, warned):
+    """A sweep on a host that never ran a loop leaves its home as it found it."""
+    home = tmp_path / "home"
+    home.mkdir()
+    actor_ledger.prune_dead_rows(str(_ledger(home)))
+    assert list(home.iterdir()) == [] and warned == []
+
+
 def test_a_lock_file_that_does_not_open_stops_the_write(monkeypatch, tmp_path, warned):
     assert actor_ledger.publish_loop(ADDRESS_A, proc_id=worker_proc_id.current(), home=str(tmp_path))
     lock = Path(actor_ledger_lock.lock_path(str(_ledger(tmp_path))))
