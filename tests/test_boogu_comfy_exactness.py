@@ -231,34 +231,83 @@ def _run(monkeypatch, comfy, text_rows, grid, refs, batch, *, pure_ulysses=True,
     return expected, outputs, stock_calls[0], calls, stock
 
 
-def _gemm_bits_follow_row_count(model, batch, lengths) -> bool:
-    """Whether this CPU's GEMM gives a row other bits at a shard's row count.
+def _gemm_bits_follow_row_count(stage, batch, lengths) -> bool:
+    """Whether this CPU's GEMM gives a row of ``stage`` other bits at a shard's row count.
 
-    Checks every token-row Linear of the sharded stages at each stream length of
-    the case, on the padded two-rank split the forward makes; the adaLN
-    modulation Linears (``norm*.linear``) read the time embedding, never a
-    shard, so they are left out. Where it does (an x86 BLAS, or oneDNN off), the
-    blocks' Linears depart from stock by float rounding whatever the pack does,
-    so only the structure and the values within that rounding hold, and bit
-    equality is asked only where the split keeps bits.
+    Checks every token-row Linear of the stage at each stream length of the
+    case, on the padded two-rank split the forward makes; the adaLN modulation
+    Linears (``norm*.linear``) read the time embedding, never a shard, so they
+    are left out. Where it does (an x86 BLAS, or oneDNN off), the stage's
+    Linears depart from stock by float rounding whatever the pack does.
     """
     generator = torch.Generator().manual_seed(sum(lengths))
     with torch.no_grad():
-        for stage in (model.noise_refiner, model.ref_image_refiner,
-                      model.double_stream_layers, model.single_stream_layers):
-            for name, module in stage.named_modules():
-                if not isinstance(module, torch.nn.Linear) or "norm" in name:
-                    continue
-                for rows in lengths:
-                    local = -(-rows // WORLD)
-                    padded = torch.randn(batch, local * WORLD, module.in_features,
-                                         generator=generator)
-                    full = module(padded[:, :rows].contiguous())
-                    parts = torch.cat([module(part.contiguous())
-                                       for part in padded.chunk(WORLD, dim=1)], dim=1)[:, :rows]
-                    if not torch.equal(full, parts):
-                        return True
+        for name, module in stage.named_modules():
+            if not isinstance(module, torch.nn.Linear) or "norm" in name:
+                continue
+            for rows in lengths:
+                local = -(-rows // WORLD)
+                padded = torch.randn(batch, local * WORLD, module.in_features,
+                                     generator=generator)
+                full = module(padded[:, :rows].contiguous())
+                parts = torch.cat([module(part.contiguous())
+                                   for part in padded.chunk(WORLD, dim=1)], dim=1)[:, :rows]
+                if not torch.equal(full, parts):
+                    return True
     return False
+
+
+# What each kind of attention call has behind it, in the order stock makes the
+# calls: the model parts whose Linears ran on a rank's rows before the call's
+# operands were built. The caption refiner runs whole on every rank, on text
+# no rank has split, so nothing a split can round stands behind it.
+_BEHIND = {
+    "caption": (),
+    "noise": ("x_embedder", "noise_refiner"),
+    "reference": ("ref_image_patch_embedder", "ref_image_refiner"),
+    "double": ("x_embedder", "noise_refiner", "ref_image_patch_embedder", "ref_image_refiner",
+               "double_stream_layers"),
+    "single": ("x_embedder", "noise_refiner", "ref_image_patch_embedder", "ref_image_refiner",
+               "double_stream_layers", "single_stream_layers"),
+    "output": ("x_embedder", "noise_refiner", "ref_image_patch_embedder", "ref_image_refiner",
+               "double_stream_layers", "single_stream_layers", "norm_out"),
+}
+_REFERENCE_PARTS = ("ref_image_patch_embedder", "ref_image_refiner")
+
+
+def _call_kinds(model, refs) -> list[str]:
+    """The kind of each attention call, in stock's order."""
+    return (["caption"] * len(model.context_refiner) + ["noise"] * len(model.noise_refiner)
+            + (["reference"] * len(model.ref_image_refiner) if refs else [])
+            + ["double"] * (2 * len(model.double_stream_layers))
+            + ["single"] * len(model.single_stream_layers))
+
+
+def _part_lengths(text_rows, image, refs) -> dict[str, list[int]]:
+    """The stream lengths each part's Linears run at in one case."""
+    ref = sum(refs)
+    noise, reference, joint = [image], sorted({*refs, ref}), [text_rows + ref + image]
+    double = sorted({text_rows, ref + image, *joint})
+    return {"x_embedder": noise, "noise_refiner": noise,
+            "ref_image_patch_embedder": reference, "ref_image_refiner": reference,
+            "double_stream_layers": double, "single_stream_layers": joint, "norm_out": joint}
+
+
+def _bit_exact(model, batch, text_rows, image, refs,
+               probe=_gemm_bits_follow_row_count) -> dict[str, bool]:
+    """For each kind of call and for the output: whether stock's bits must hold.
+
+    Bit equality is dropped for a comparison only when a part behind it rounds
+    with the row count on this CPU, at a length that part runs at; then the
+    values hold within that rounding and no more. A part that rounds leaves
+    every comparison ahead of it exact, and the caption refiner's calls are
+    exact on any CPU.
+    """
+    lengths = _part_lengths(text_rows, image, refs)
+    rounds = {part: probe(getattr(model, part), batch, lengths[part])
+              for part in _BEHIND["output"] if refs or part not in _REFERENCE_PARTS}
+    return {kind: not any(rounds.get(part, False) for part in parts)
+            for kind, parts in _BEHIND.items()}
 
 
 def _same(value, reference, exact: bool) -> bool:
@@ -266,23 +315,29 @@ def _same(value, reference, exact: bool) -> bool:
         value, reference, rtol=1e-4, atol=1e-5)
 
 
+# Streams of two rows, which leave each rank one row: a row count at which an
+# arm64 GEMM too rounds otherwise than at stock's, so these shapes run the
+# loosened comparisons beside the exact ones on either kind of CPU.
+ONE_ROW_SHAPES = [(2, (1, 2), ()), (3, (1, 2), (1,)), (2, (2, 2), (2,)), (5, (1, 1), (2,))]
+
+
 @pytest.mark.usefixtures("one_thread")
 @pytest.mark.parametrize("batch", [1, 2])
-@pytest.mark.parametrize("text_rows,grid,refs", SHAPES)
+@pytest.mark.parametrize("text_rows,grid,refs", SHAPES + ONE_ROW_SHAPES)
 def test_two_rank_pure_ulysses_is_stock_bit_for_bit(
     monkeypatch, comfy, text_rows, grid, refs, batch
 ):
     expected, outputs, stock_calls, calls, stock = _run(
         monkeypatch, comfy, text_rows, grid, refs, batch)
     image, ref = grid[0] * grid[1], sum(refs)
-    exact = not _gemm_bits_follow_row_count(
-        stock, batch, sorted({text_rows, image, ref or 1, ref + image, text_rows + ref + image}))
+    assert ref == sum(refs)
+    exact = _bit_exact(stock, batch, text_rows, image, refs)
     # One caption-refiner call per layer stays on comfy's own path; every
     # sharded stage reaches the full-axis kernel or xfuser's own call.
     refiner = len(stock.context_refiner)
-    per_stage = len(stock.noise_refiner) + (len(stock.ref_image_refiner) if refs else 0)
-    assert len(stock_calls) == refiner + per_stage + 2 * len(stock.double_stream_layers) + len(
-        stock.single_stream_layers)
+    kinds = _call_kinds(stock, refs)
+    assert len(stock_calls) == len(kinds)
+    assert exact["caption"]
     for rank in range(WORLD):
         assert len(calls[rank]) == len(stock_calls), rank
         assert [entry for entry, *_ in calls[rank][:refiner]] == ["comfy"] * refiner
@@ -290,11 +345,38 @@ def test_two_rank_pure_ulysses_is_stock_bit_for_bit(
                 zip(calls[rank], stock_calls, strict=True)):
             for name, value, reference in zip("qkv", got, want, strict=True):
                 assert value.shape == reference.shape, (rank, index, name)
-                assert _same(value, reference, exact), (rank, index, name)
+                assert _same(value, reference, exact[kinds[index]]), (rank, index, name)
         assert outputs[rank].shape == expected.shape
-        assert _same(outputs[rank], expected, exact), rank
-        if exact:
+        assert _same(outputs[rank], expected, exact["output"]), rank
+        if exact["output"]:
             assert (outputs[rank] - expected).abs().max().item() == 0.0, rank
+
+
+@pytest.mark.parametrize("rounding,refs,loose", [
+    (None, (3,), []),
+    ("single_stream_layers", (3,), ["single", "output"]),
+    ("double_stream_layers", (), ["double", "single", "output"]),
+    ("noise_refiner", (3,), ["noise", "double", "single", "output"]),
+    ("ref_image_refiner", (3,), ["reference", "double", "single", "output"]),
+    ("ref_image_refiner", (), []),      # no reference image, so that part never runs
+    ("x_embedder", (), ["noise", "double", "single", "output"]),
+    ("norm_out", (3,), ["output"]),
+])
+def test_a_part_that_rounds_with_the_row_count_loosens_only_what_follows_it(
+    comfy, rounding, refs, loose
+):
+    """One part whose GEMM rounds with the row count costs the comparisons behind
+    it their bit equality and no other: the caption refiner's calls, and every
+    call ahead of that part, still have to carry stock's bits."""
+    model = _model(comfy)
+    exact = _bit_exact(model, 1, 4, 9, refs,
+                       probe=lambda stage, _batch, _lengths: stage is getattr(
+                           model, rounding or "", None))
+    assert sorted(kind for kind, holds in exact.items() if not holds) == sorted(loose)
+    kinds = _call_kinds(model, refs)
+    assert kinds[:len(model.context_refiner)] == ["caption"] * len(model.context_refiner)
+    assert ("reference" in kinds) is bool(refs)
+    assert set(kinds) | {"output"} | ({"reference"} - set(kinds)) == set(_BEHIND)
 
 
 def _spy_instruct_linears(model, sink):

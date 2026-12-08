@@ -111,6 +111,7 @@ on:
       - "tests/test_scale_rows_flags.py"
       - "tests/test_scale_rows_every_family.py"
       - "tests/test_scale_rows_nested_families.py"
+      - "tests/test_shard_local_hook_forwards.py"
       - "tests/test_custom_node_comfy_order.py"
       # No step runs these files, but the files the steps run import them. The
       # pad-exclusion file holds the Ernie, FLUX.3, Hunyuan, Ideogram4, Lens and
@@ -305,7 +306,9 @@ jobs:
       # Real comfy CogVideoX, Wan, Anima and Kandinsky5 against their own
       # unsplit forwards at odd lengths, and every sharded family's Linears
       # under the shared nvfp4 scale with NaN pad rows, once more with the
-      # forward entered again inside a block. They skip in the regular CI job.
+      # forward entered again inside a block, and the families whose stock
+      # forward runs an attention hook on a rank's rows with such a hook
+      # marked shard-local. They skip in the regular CI job.
       - name: Pad rows and the shared nvfp4 scale vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
@@ -314,6 +317,7 @@ jobs:
           pytest -q tests/test_cogvideo_pad_exclusion.py tests/test_wan_pad_exclusion.py
           tests/test_anima_pad_exclusion.py tests/test_kandinsky5_pad_exclusion.py
           tests/test_scale_rows_families.py tests/test_scale_rows_nested_families.py
+          tests/test_shard_local_hook_forwards.py
       # Verify the spatial latent ratio from ComfyUI's checkpoint detection.
       # The real-ComfyUI cases skip in ordinary CI, which has no ComfyUI checkout.
       - name: Auto-topology latent ratio vs comfy master (CPU)
@@ -745,4 +749,5 @@ jobs:
           tests/test_scale_rows_flags.py
           tests/test_scale_rows_every_family.py
           tests/test_scale_rows_nested_families.py
+          tests/test_shard_local_hook_forwards.py
           tests/test_custom_node_comfy_order.py

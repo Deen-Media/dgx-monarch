@@ -3518,8 +3518,8 @@
     },
     "tests/test_usp_attention_scope.py": {
       "test_a_foreign_override_refuses_before_the_forward_reads_anything": "2534224c191e649e",
-      "test_a_hook_stock_never_runs_is_not_refused": "12037b06af044c59",
-      "test_an_unmarked_hook_stock_runs_on_local_rows_refuses_first": "f75ee3246f47bb75",
+      "test_a_hook_stock_never_runs_is_not_refused": "613fe46ecc160b20",
+      "test_an_unmarked_hook_stock_runs_on_local_rows_refuses_first": "97f9bc596f369da8",
       "test_pixeldits_own_gather_override_carries_the_mark": "5f11d38ee1b2c1ee",
       "test_usp_options_refuses_an_override_it_would_replace_unread": "448805f685383323"
     },

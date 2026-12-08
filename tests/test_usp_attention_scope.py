@@ -98,6 +98,17 @@ FORWARDS = {
 }
 
 
+def _past_the_checks(run, options) -> None:
+    """The forward passes its checks and goes on into the stand-in, which holds no
+    model to run. What stops it there depends on the stand-in and on whether a
+    ComfyUI is importable (a missing field, a None input, a failed import), so
+    the claim is what it is not: a refusal of any kind. The real forwards run a
+    marked hook to stock's output in tests/test_shard_local_hook_forwards.py."""
+    with pytest.raises(Exception) as caught:
+        run(options)
+    assert not isinstance(caught.value, UnsupportedModelError), caught.value
+
+
 def _bound(name):
     adapter, method, lists, call, hooks = FORWARDS[name]
     dm = types.SimpleNamespace(**{key: [] if isinstance(value, int) else value
@@ -124,11 +135,9 @@ def test_an_unmarked_hook_stock_runs_on_local_rows_refuses_first(name):
     for hook in hooks:
         with pytest.raises(UnsupportedModelError, match="sequence_shard_local"):
             run({"patches": {hook: [_marked()]}})
-        # A hook marked shard-local passes the check and the forward goes on.
-        with pytest.raises(Exception) as caught:
-            run({"patches": {hook: [_marked(attention_patches.SEQUENCE_SHARD_LOCAL_CAPABILITY)]}})
-        assert "sequence_shard_local" not in str(caught.value)
-        assert "optimized_attention_override" not in str(caught.value)
+        # A hook marked shard-local is not refused.
+        _past_the_checks(run, {"patches": {hook: [
+            _marked(attention_patches.SEQUENCE_SHARD_LOCAL_CAPABILITY)]}})
 
 
 @pytest.mark.parametrize("name", sorted(name for name, spec in FORWARDS.items() if not spec[4]))
@@ -136,7 +145,4 @@ def test_a_hook_stock_never_runs_is_not_refused(name):
     """Kandinsky5's, Ernie's and PixelDiT's stock forwards run no attention hook, so one
     left in the options changes nothing and is not refused."""
     run, _hooks = _bound(name)
-    with pytest.raises(Exception) as caught:
-        run({"patches": {"attn1_patch": [_marked()]}})
-    assert not isinstance(caught.value, UnsupportedModelError) or (
-        "sequence_shard_local" not in str(caught.value))
+    _past_the_checks(run, {"patches": {"attn1_patch": [_marked()]}})

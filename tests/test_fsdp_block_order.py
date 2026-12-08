@@ -12,9 +12,6 @@ runs them against comfy master and the newest release).
 """
 from __future__ import annotations
 
-import inspect
-import re
-
 import pytest
 import torch
 
@@ -172,10 +169,16 @@ def test_flux3_runs_its_image_blocks_then_its_single_blocks(comfy):
 
 
 def test_pixeldit_runs_its_patch_stage_then_its_pixel_stage(comfy):
-    """PixelDiT's forward runs both stages in one function: its patch loop comes first."""
-    source = inspect.getsource(comfy["pixeldit"].PixDiT_T2I._forward)
-    loops = [match.group(1) for match in
-             re.finditer(r"for \w+(?:, \w+)? in (?:enumerate\()?self\.(\w+)", source)]
-    held = [name for name in loops if name in BLOCK_LIST_ATTRS]
-    assert held == ["patch_blocks", "pixel_blocks"]
-    assert BLOCK_LIST_ATTRS.index("patch_blocks") < BLOCK_LIST_ATTRS.index("pixel_blocks")
+    """PixelDiT's forward runs both stages in one function: its patch blocks come first."""
+    model = _fill(comfy["pixeldit"].PixDiT_T2I(
+        in_channels=3, num_groups=2, hidden_size=32, pixel_hidden_size=8,
+        pixel_attn_hidden_size=32, pixel_num_groups=2, patch_depth=2, pixel_depth=2,
+        patch_size=4, txt_embed_dim=12, txt_max_length=8, dtype=torch.float32, device="cpu",
+        operations=comfy["ops"]))
+    generator = torch.Generator().manual_seed(7)
+    x = torch.randn(1, 3, 8, 8, generator=generator)
+    context = torch.randn(1, 5, 12, generator=generator)
+    ran = _ran(model, lambda: type(model)._forward(model, x, torch.tensor([500.0]), context,
+                                                   transformer_options={}))
+    assert ran == ["patch_blocks", "pixel_blocks"]
+    _assert_wrap_order(model, ran)
