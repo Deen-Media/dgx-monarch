@@ -19,14 +19,16 @@ real-ComfyUI case reads ComfyUI's own formats.
 """
 from __future__ import annotations
 
+import json
 import sys
 import types
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import torch
 
-from dgx_monarch import family_select
+from dgx_monarch import family_select, topology_cfg_evidence
 from dgx_monarch.actor.sampling import equalize_cond_lengths
 from dgx_monarch.adapters import cfg_parallel
 from dgx_monarch.adapters.base import UnsupportedModelError
@@ -92,7 +94,7 @@ CHROMA_FORMAT = SimpleNamespace(latent_channels=16, spacial_downscale_ratio=8,
 
 
 def _resolve(monkeypatch, tmp_path, latent, pair_differs, *, latent_format, family="chroma",
-             spatial_tag=None):
+             spatial_tag=None, weight_dtype="default", cfg=4.0):
     """resolve_topology on a header comfy's detection names with ``latent_format``."""
     from dgx_monarch import render_memory_price
 
@@ -102,15 +104,20 @@ def _resolve(monkeypatch, tmp_path, latent, pair_differs, *, latent_format, fami
     folder_paths.get_full_path = lambda _kind, _name: str(path)
     monkeypatch.setitem(sys.modules, "folder_paths", folder_paths)
     monkeypatch.setattr(common, "sniff_checkpoint_for_topology", lambda _path: (family, "bf16"))
-    monkeypatch.setattr(common, "file_tags", lambda *_args: {})
+    if weight_dtype == "default":
+        monkeypatch.setattr(common, "file_tags", lambda *_args: {})
+    else:   # the file's own tags decide a cast file's route: one BF16 tensor, read for real
+        header = json.dumps({"w": {"dtype": "BF16", "shape": [1], "data_offsets": [0, 2]}})
+        path.write_bytes(len(header).to_bytes(8, "little") + header.encode() + b"\0\0")
+        monkeypatch.setattr(common, "file_tags", topology_cfg_evidence.file_tags)
     monkeypatch.setattr(render_memory_price, "detect_comfy_model_config",
                         lambda _path: SimpleNamespace(latent_format=latent_format))
     model = ModelSpec(
         mesh=MeshSpec(handle=SimpleNamespace(world=2), topology_preset="auto",
                       attention="TORCH_FLASH", sync_ulysses=True,
                       worker_args={family_select.WORKER_ARG_KEY: family}),
-        unet_name="model.safetensors", options={})
-    return common.resolve_topology(model, latent, 4.0, pair_differs=pair_differs,
+        unet_name="model.safetensors", options={"weight_dtype": weight_dtype})
+    return common.resolve_topology(model, latent, cfg, pair_differs=pair_differs,
                                    size_tags=(spatial_tag, None))
 
 
@@ -135,6 +142,55 @@ def test_the_driver_reads_the_fixed_grid_and_sends_a_radiance_pair_to_ulysses(
     # An equal pair takes Ulysses as before.
     assert _resolve(monkeypatch, tmp_path, latent, False, latent_format=RADIANCE_FORMAT,
                     spatial_tag=tag)[0].describe() == "uly2"
+
+
+ROUTE_WORDS = {"uly2": "Ulysses", "cfg2": "cfg-parallel"}
+
+
+def test_the_shipped_graphs_note_names_the_route_auto_takes(monkeypatch, tmp_path):
+    """The template's note tells the user which route ``auto`` takes. The graph as
+    committed is read for what decides that (the loader's cast, a negative zeroed
+    from the prompt and so an equal pair, the canvas, the cfg), the route is
+    resolved, and the note is held to it; then the same for the one change the
+    note names, a cast to FP8 at load, on both sides of the size it gives."""
+    graph = json.loads((Path(__file__).resolve().parents[1] / "example_workflows"
+                        / "dgx-monarch-radiance-t2i.json").read_text(encoding="utf-8"))
+    nodes = {node["type"]: node for node in graph["nodes"]}
+    links = {link[0]: link for link in graph["links"]}
+
+    def source(node_type, input_name):
+        (slot,) = [i for i in nodes[node_type]["inputs"] if i["name"] == input_name]
+        (origin,) = [n for n in graph["nodes"] if n["id"] == links[slot["link"]][1]]
+        return origin
+
+    assert nodes["DGXMonarchInit"]["widgets_values"][0] == "auto"
+    assert nodes["DGXMonarchUNETLoader"]["widgets_values"][1] == "default"
+    zeroed = source("DGXMonarchKSampler", "negative")
+    assert zeroed["type"] == "ConditioningZeroOut"
+    assert source("ConditioningZeroOut", "conditioning") is source("DGXMonarchKSampler",
+                                                                  "positive")
+    width, height, batch = nodes["EmptyChromaRadianceLatentImage"]["widgets_values"]
+    cfg = nodes["DGXMonarchKSampler"]["widgets_values"][3]
+    assert (width, height, batch, cfg) == (1024, 1024, 1, 3.5)
+
+    def route(side, weight_dtype="default"):
+        return _resolve(monkeypatch, tmp_path, torch.zeros(batch, 3, side, side), False,
+                        latent_format=RADIANCE_FORMAT, weight_dtype=weight_dtype,
+                        cfg=cfg)[0].describe()
+
+    note = " ".join(nodes["Note"]["widgets_values"][0].split())
+    shipped = route(height)
+    assert f"this graph as shipped (a BF16 file and the zeroed negative, so an equal pair) " \
+           f"takes {ROUTE_WORDS[shipped]} on topology=auto" in note
+    other = ROUTE_WORDS[{"uly2": "cfg2", "cfg2": "uly2"}[shipped]]
+    assert f"picks {other}" not in note and f"takes {other} on topology=auto" not in note
+    # The one exception the note names, and the size it gives for it (1.64 MP).
+    assert "auto takes cfg-parallel only when the file is cast to FP8 at load, up to 1.64 MP, " \
+           "and asks for Ulysses above it" in note
+    assert route(height, "fp8_e4m3fn") == "cfg2"
+    assert 1280 * 1280 < 1.64e6 < 1288 * 1288
+    assert route(1280, "fp8_e4m3fn") == "cfg2" and route(1288, "fp8_e4m3fn") == "uly2"
+    assert route(1280) == route(1288) == shipped
 
 
 @pytest.mark.parametrize("family", ["chroma", "longcat"])

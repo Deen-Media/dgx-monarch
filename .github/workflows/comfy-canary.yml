@@ -110,6 +110,7 @@ on:
       - "tests/test_radiance_auto.py"
       - "tests/test_scale_rows_flags.py"
       - "tests/test_scale_rows_every_family.py"
+      - "tests/test_scale_rows_flag_layouts.py"
       - "tests/test_scale_rows_nested_families.py"
       - "tests/test_shard_local_hook_forwards.py"
       - "tests/test_custom_node_comfy_order.py"
@@ -748,6 +749,7 @@ jobs:
           tests/test_radiance_auto.py
           tests/test_scale_rows_flags.py
           tests/test_scale_rows_every_family.py
+          tests/test_scale_rows_flag_layouts.py
           tests/test_scale_rows_nested_families.py
           tests/test_shard_local_hook_forwards.py
           tests/test_custom_node_comfy_order.py

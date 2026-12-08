@@ -12,12 +12,18 @@ Chroma Radiance on the Chroma adapter), built on the meta device:
   ``comfy.model_detection`` at test time, so a flag new on master is flipped
   here with no change) that the class takes, and each boolean keyword the
   class takes, which a file's own metadata can set where detection merges it
-  into the constructor (LTX, MiniMax H3, Wan), flipped alone and all together;
+  into the constructor (LTX, MiniMax H3, Wan), in every combination: each
+  alone, every pair and so on up to all together;
 - under each non-boolean detection outcome the family's adapter accepts
   (``OUTCOMES``: a Wan ``model_type``, a Hunyuan variant, a CogVideoX version,
   Radiance's NeRF head);
 
-and fails naming the family, the class, the flags and every unnamed path. Every
+and fails naming the family, the class, the flags and every unnamed path. A
+name is no proof of a role, so a flag that builds a block Linear the default
+layout lacks must also have a test that runs it under the shared scale and
+counts its rows against one GPU (``NUMERIC``;
+tests/test_scale_rows_flag_layouts.py), and a set of flags may build no block
+Linear that its flags do not build one at a time. Every
 adapter module that opens a scope (``real_rows`` or ``named_pads``) must be among
 the walked families, so a family lost to discovery fails rather than shrinks. A
 flag today's class takes and later stops taking fails too (``EXPECTED``):
@@ -31,6 +37,7 @@ import ast
 import dataclasses
 import importlib
 import inspect
+import itertools
 import re
 import sys
 
@@ -66,6 +73,16 @@ BASE = {
                        "nerf_final_head_type": "linear", "nerf_embedder_dtype": torch.float32,
                        "use_x0": False, "use_sequential_txt_ids": False},
     "MiniMaxH3ImageModel": {"pdd_sigmas": [1.0, 0.75, 0.5, 0.25, 0.0]},
+    # LTX builds at its defaults, but at toy width: its classes take the most
+    # flags, and every combination of them is built.
+    "LTXVModel": {"in_channels": 8, "cross_attention_dim": 32, "attention_head_dim": 8,
+                  "num_attention_heads": 4, "caption_channels": 16, "num_layers": 2},
+    "LTXAVModel": {"in_channels": 8, "audio_in_channels": 8, "cross_attention_dim": 32,
+                   "audio_cross_attention_dim": 16, "attention_head_dim": 8,
+                   "audio_attention_head_dim": 8, "num_attention_heads": 4,
+                   "audio_num_attention_heads": 2, "caption_channels": 16, "num_layers": 2,
+                   "connector_attention_head_dim": 8, "connector_num_attention_heads": 1,
+                   "connector_num_layers": 1},
     "Anima": {"max_img_h": 240, "max_img_w": 240, "max_frames": 128, "in_channels": 16,
               "out_channels": 16, "patch_spatial": 2, "patch_temporal": 1,
               "concat_padding_mask": True, "model_channels": 256, "num_blocks": 2,
@@ -112,6 +129,24 @@ EXPECTED = {
     "WanModel": {"cross_attn_norm", "qk_norm"},
     "CogVideoXTransformer3DModel": {"use_learned_positional_embeddings",
                                     "use_rotary_positional_embeddings"},
+}
+
+
+# A flag that builds a block Linear the default layout lacks needs more than a
+# name in the role table: the test that runs it under the shared scale with NaN
+# pad rows and counts its rows against one GPU. A flag that adds one and is not
+# named here fails the walk.
+_FLAG_LAYOUTS = "tests/test_scale_rows_flag_layouts.py::" \
+                "test_a_flag_built_block_linear_counts_what_one_gpu_counts"
+NUMERIC = {
+    ("Flux", "yak_mlp"): f"{_FLAG_LAYOUTS}[flux-gated-mlp]",
+    ("Flux3", "fused_qkv"): f"{_FLAG_LAYOUTS}[flux3-fused-qkv]",
+    ("MiniMaxH3Model", "gate_compress"): f"{_FLAG_LAYOUTS}[minimax-h3-compress-gate]",
+    ("MiniMaxH3ImageModel", "gate_compress"):
+        f"{_FLAG_LAYOUTS}[minimax-h3-image-compress-gate]",
+    ("QwenImage21Transformer2DModel", "fused_mlp"): f"{_FLAG_LAYOUTS}[qwen-image21-split-mlp]",
+    # The LTX test's own toy builds the gated attention.
+    ("LTXAVModel", "apply_gated_attention"): "tests/test_scale_rows_families.py::test_ltx",
 }
 
 
@@ -222,15 +257,21 @@ def _accepted_bases(model_base):
     return rows
 
 
-def _unlisted(model, role) -> list[str]:
-    from dgx_monarch.adapters import scale_rows
+def _block_linears(model) -> dict[str, str]:
+    """Each block Linear's path, by the path with its block index written N."""
     from dgx_monarch.adapters.fsdp_blocks import BLOCK_LIST_ATTRS
 
-    return sorted({re.sub(r"\.\d+\.", ".N.", name, count=1)
-                   for name, module in model.named_modules()
-                   if isinstance(module, torch.nn.Linear)
-                   and any(name.startswith(f"{attr}.") for attr in BLOCK_LIST_ATTRS)
-                   and role(name) == scale_rows.UNLISTED})
+    return {re.sub(r"\.\d+\.", ".N.", name, count=1): name
+            for name, module in model.named_modules()
+            if isinstance(module, torch.nn.Linear)
+            and any(name.startswith(f"{attr}.") for attr in BLOCK_LIST_ATTRS)}
+
+
+def _unlisted(model, role) -> list[str]:
+    from dgx_monarch.adapters import scale_rows
+
+    return sorted(shown for shown, name in _block_linears(model).items()
+                  if role(name) == scale_rows.UNLISTED)
 
 
 def test_every_scoped_family_names_every_block_linear_under_every_detected_layout():
@@ -242,6 +283,41 @@ def test_every_scoped_family_names_every_block_linear_under_every_detected_layou
         # A subclass bound by isinstance, and the keywords a file's own metadata sets.
         for prefix in REQUIRED_WALKS:
             assert any(entry.startswith(prefix) for entry in walked), prefix
+        # Flux takes seven detection flags and more: every combination was built.
+        flux = [entry for entry in walked if entry.startswith("Flux as built ")]
+        assert len(flux) >= 2 ** len(EXPECTED["Flux"]), len(flux)
+        assert "Flux as built txt_norm=True yak_mlp=True" in walked
+
+
+def test_the_layouts_are_every_combination_of_the_flags():
+    """With three flags: the defaults, each alone, each pair and all three, once each."""
+    class Toy:
+        def __init__(self, first=False, second=True, third=False, width=4):
+            pass
+
+    layouts = list(_layouts(Toy, _accepted(Toy), set()))
+    built = [(config.get("first", False), config.get("second", True), config.get("third", False))
+             for _outcome, _label, config in layouts]
+    assert sorted(built) == sorted(itertools.product([False, True], repeat=3))
+    assert len({label for _outcome, label, _config in layouts}) == 8
+    assert all("width" not in config for _outcome, _label, config in layouts)
+
+
+def test_a_flag_that_builds_a_block_linear_no_test_counts_fails(monkeypatch):
+    """A name in the role table is not enough for a Linear only a flag builds: with the
+    gated MLP's numeric case taken away, the walk names the flag and what it builds."""
+    import test_scale_rows_every_family as this
+
+    monkeypatch.setattr(this, "NUMERIC", {key: value for key, value in NUMERIC.items()
+                                          if key != ("Flux", "yak_mlp")})
+    with real_comfy("scale-rows-uncounted-flag", "comfy.model_detection",
+                    "comfy.model_base") as (ops, model_detection, model_base):
+        problems, _walked = _walk_every_family(ops, model_detection, model_base)
+    # Every layout with the gated MLP in it, on every model base that builds Flux's class.
+    assert problems and all(" Flux as built " in line and "img_mlp.gate_proj" in line
+                            for line in problems), problems[:3]
+    assert any("Flux as built yak_mlp=True: builds double_blocks.N.img_mlp.down_proj, "
+               "double_blocks.N.img_mlp.gate_proj" in line for line in problems), problems[:3]
 
 
 def test_a_scoped_family_lost_to_discovery_fails(monkeypatch):
@@ -278,6 +354,8 @@ def _walk_every_family(ops, model_detection, model_base):
         for flag in sorted(EXPECTED.get(klass.__name__, set()) - set(accepted)):
             problems.append(f"{family} {klass.__name__}: detection sets {flag!r}, which "
                             "the class no longer takes")
+        default_paths: dict[str, set[str]] = {}
+        counted: dict[str, set[str]] = {}
         for outcome, label, kwargs in _layouts(klass, accepted, flags):
             where = f"{family} {name} {klass.__name__} {outcome} {label}"
             try:
@@ -290,6 +368,21 @@ def _walk_every_family(ops, model_detection, model_base):
             walked.add(f"{klass.__name__} {outcome} {label}")
             problems += [f"{where}: the role table does not name {path}"
                          for path in _unlisted(model, role)]
+            # A layout that builds a block Linear the defaults lack: a name is no
+            # proof of its role, so a test must count its rows (NUMERIC).
+            paths = set(_block_linears(model))
+            if label == "defaults":
+                default_paths[outcome] = counted[outcome] = paths
+                continue
+            added = sorted(paths - counted.get(outcome, paths))
+            flag = label.partition("=")[0]
+            if added and " " not in label and (klass.__name__, flag) in NUMERIC:
+                counted[outcome] = counted[outcome] | paths
+            elif added:
+                problems.append(
+                    f"{where}: builds {', '.join(added)}, which the default layout lacks, and "
+                    "no test counts those rows under the shared scale; add a case to "
+                    "tests/test_scale_rows_flag_layouts.py and name it in NUMERIC")
     missing = sorted(_scope_modules() - walked_modules)
     problems += [f"adapter module {module}.py opens a scale scope, but no model base the "
                  "registry accepts reaches it with a role table" for module in missing]
@@ -306,10 +399,11 @@ REQUIRED_WALKS = ("ChromaRadiance conv NeRF head", "LTXVModel as built cross_att
 def _layouts(klass, accepted, flags):
     """(outcome, label, kwargs) for each layout of ``klass`` the test builds.
 
-    Per outcome: the defaults, each flag flipped alone and all flipped together.
-    The flags are detection's booleans the class takes and every boolean
-    keyword it takes, which a file's own metadata can set where detection
-    merges the file's config into the constructor.
+    Per outcome: the defaults, each flag flipped alone, and every set of two
+    or more flags flipped together, up to all of them: with n flags, 2**n
+    layouts. The flags are detection's booleans the class takes and every
+    boolean keyword it takes, which a file's own metadata can set where
+    detection merges the file's config into the constructor.
     """
     keywords = {key for key, default in accepted.items() if isinstance(default, bool)}
     class_flags = sorted((flags & set(accepted)) | keywords)
@@ -324,5 +418,8 @@ def _layouts(klass, accepted, flags):
             value = not bool(start) if start is not inspect.Parameter.empty else True
             flipped[flag] = value
             yield outcome, f"{flag}={value}", {**config, flag: value}
-        if len(flipped) > 1:
-            yield outcome, "every flag flipped", {**config, **flipped}
+        for count in range(2, len(flipped) + 1):
+            for chosen in itertools.combinations(sorted(flipped), count):
+                label = ("every flag flipped" if count == len(flipped)
+                         else " ".join(f"{flag}={flipped[flag]}" for flag in chosen))
+                yield outcome, label, {**config, **{flag: flipped[flag] for flag in chosen}}
