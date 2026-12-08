@@ -4491,6 +4491,8 @@ dgx-monarch/
 │   │   ├── rank_readiness.py  # the post-load readiness flag every whole-model
 │   │   │                      #   topology crosses before the first collective
 │   │   ├── sample_protocol.py # the GPUWorker sample body `_sample_impl` runs
+│   │   ├── comfy_ephemeral.py # releases the model states ComfyUI loads for
+│   │   │                      #   one sampling run, after each sample
 │   │   ├── slab_wrap.py       # minimal DLPack view of slab-owned byte ranges
 │   │   ├── resident_ledger.py # tells comfy what a slab or a shard already
 │   │   │                      #   holds, so its sample-time load stops asking;

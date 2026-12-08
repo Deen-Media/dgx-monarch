@@ -7952,7 +7952,7 @@ def _assert_ephemeral_model_release_seam() -> None:
     state (Qwen Image 2.1's prefix K/V cache) into a fresh, ownerless
     ``ModelState`` and ``register_ephemeral_model`` it, and its executor calls
     ``cleanup_ephemeral_models`` in the ``finally`` around each node. A Worker
-    samples outside that executor, so ``comfy_bridge.release_ephemeral_models``
+    samples outside that executor, so ``comfy_ephemeral.release_ephemeral_models``
     calls the same clean-up after each sample (``run_sample``). That is safe for
     the models a residency setting keeps loaded only while the clean-up pops
     the registered states and calls ``release`` on each, and ``release`` loads,
@@ -7966,7 +7966,7 @@ def _assert_ephemeral_model_release_seam() -> None:
     import comfy.model_management as mm
     import comfy.samplers
 
-    from dgx_monarch.actor import comfy_bridge
+    from dgx_monarch.actor import comfy_ephemeral
 
     names = ("register_ephemeral_model", "cleanup_ephemeral_models", "EPHEMERAL_MODELS")
     present = {name for name in names if hasattr(mm, name)}
@@ -7979,7 +7979,7 @@ def _assert_ephemeral_model_release_seam() -> None:
         assert "cleanup_ephemeral_models" not in executor, (
             "ephemeral model release seam: execution.py calls cleanup_ephemeral_models, "
             "which this ComfyUI lacks")
-        comfy_bridge.release_ephemeral_models()
+        comfy_ephemeral.release_ephemeral_models()
         return
     assert present == set(names), (
         f"ephemeral model release seam: a third shape: comfy.model_management has "
@@ -8070,7 +8070,7 @@ def _assert_ephemeral_model_release_seam() -> None:
     try:
         mm.EPHEMERAL_MODELS[:] = []
         mm.register_ephemeral_model(state)
-        comfy_bridge.release_ephemeral_models()
+        comfy_ephemeral.release_ephemeral_models()
         assert mm.EPHEMERAL_MODELS == [] and state.released == 1, (
             "ephemeral model release seam: the Worker's release left the state registered "
             "or released it more than once")

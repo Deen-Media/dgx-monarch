@@ -212,8 +212,7 @@ OPTIONAL_TOUCHPOINTS: tuple[str, ...] = (
     "comfy.model_management.current_loaded_models", "comfy.model_management.LoadedModel.model",
     "comfy.memory_management.aimdo_enabled", "comfy.utils.DISABLE_MMAP",
     "comfy.model_patcher.ModelPatcher.model.model_loaded_weight_memory",
-    "comfy.model_patcher.ModelPatcher.model.model_lowvram",
-    "comfy.model_patcher.ModelPatcher.load_device",
+    "comfy.model_patcher.ModelPatcher.model.model_lowvram", "comfy.model_patcher.ModelPatcher.load_device",
     # The per-module activation scale comfy's quantized Linear reads with a
     # default of None. No shipped nvfp4 artifact carries one; the shared-scale
     # hook writes it for one forward at a time (adapters/quant_activation_scale.py),
@@ -221,9 +220,7 @@ OPTIONAL_TOUCHPOINTS: tuple[str, ...] = (
     "comfy.ops.mixed_precision_ops.Linear.input_scale",
     # ModelSamplingMiniMaxH3 (DGX Monarch): absent, an H3 shift render refuses class P.
     "comfy_extras.nodes_minimax_h3.MiniMaxH3SigmaShift.execute",
-    # The Worker's release after each sample (actor/comfy_bridge.py): absent, as on
-    # 0.47 and earlier, the sampler registers nothing, so there is nothing to release.
-    "comfy.model_management.cleanup_ephemeral_models",
+    "comfy.model_management.cleanup_ephemeral_models",  # absent (0.47), a sample registers nothing to release
 )
 
 

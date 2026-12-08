@@ -6,7 +6,7 @@ VRAM with cache device ``auto``), registers it with
 ``register_ephemeral_model``, and its executor calls
 ``cleanup_ephemeral_models`` in the ``finally`` around each node. A Worker
 samples outside that executor, so ``run_sample`` wraps its sampler call in
-``comfy_bridge.ephemeral_models_released``. The real-ComfyUI cases run in the
+``comfy_ephemeral.ephemeral_models_released``. The real-ComfyUI cases run in the
 comfy-canary job against master and the newest release (``COMFYUI_DIR``);
 elsewhere they skip.
 """
@@ -21,7 +21,7 @@ import types
 import pytest
 import torch
 
-from dgx_monarch.actor import comfy_bridge, sample_protocol
+from dgx_monarch.actor import comfy_ephemeral, sample_protocol
 from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag, refusal
 from real_comfy_helpers import real_comfy
 
@@ -40,12 +40,12 @@ def _stock(monkeypatch, cleanup=None):
 
 def test_without_stocks_clean_up_the_release_does_nothing(monkeypatch):
     monkeypatch.delitem(sys.modules, "comfy.model_management", raising=False)
-    comfy_bridge.release_ephemeral_models()  # nothing loaded, nothing registered, nothing imported
+    comfy_ephemeral.release_ephemeral_models()  # nothing loaded, nothing registered, nothing imported
     assert "comfy.model_management" not in sys.modules
     _stock(monkeypatch)
     seen = []
-    comfy_bridge.release_ephemeral_models()
-    with comfy_bridge.ephemeral_models_released():
+    comfy_ephemeral.release_ephemeral_models()
+    with comfy_ephemeral.ephemeral_models_released():
         seen.append("sample")
     assert seen == ["sample"]
 
@@ -53,13 +53,13 @@ def test_without_stocks_clean_up_the_release_does_nothing(monkeypatch):
 def test_the_release_runs_after_the_sample_and_after_a_refusal(monkeypatch):
     seen: list[str] = []
     _stock(monkeypatch, cleanup=lambda: seen.append("release"))
-    with comfy_bridge.ephemeral_models_released():
+    with comfy_ephemeral.ephemeral_models_released():
         seen.append("sample")
     assert seen == ["sample", "release"]
 
     seen.clear()
     refused = RuntimeError(refusal(RefusalClass.PHYSICS, "this render refuses. Use one GPU instead."))
-    with pytest.raises(RuntimeError) as caught, comfy_bridge.ephemeral_models_released():
+    with pytest.raises(RuntimeError) as caught, comfy_ephemeral.ephemeral_models_released():
         seen.append("sample")
         raise refused
     assert caught.value is refused
@@ -76,14 +76,14 @@ def test_a_failed_release_keeps_the_samples_own_error(monkeypatch):
 
     _stock(monkeypatch, cleanup=failing)
     refused = RuntimeError(refusal(RefusalClass.PHYSICS, "this render refuses. Use one GPU instead."))
-    with pytest.raises(RuntimeError) as caught, comfy_bridge.ephemeral_models_released():
+    with pytest.raises(RuntimeError) as caught, comfy_ephemeral.ephemeral_models_released():
         raise refused
     assert caught.value is refused
     tag = parse_leading_refusal_tag(str(caught.value))
     assert tag is not None and tag.refusal_class is RefusalClass.PHYSICS
 
     cancel = _Cancel("cancelled")
-    with pytest.raises(_Cancel) as cancelled, comfy_bridge.ephemeral_models_released():
+    with pytest.raises(_Cancel) as cancelled, comfy_ephemeral.ephemeral_models_released():
         raise cancel
     assert cancelled.value is cancel
 
@@ -95,7 +95,7 @@ def test_a_failed_release_after_a_good_sample_raises(monkeypatch):
         raise failed
 
     _stock(monkeypatch, cleanup=failing)
-    with pytest.raises(RuntimeError) as caught, comfy_bridge.ephemeral_models_released():
+    with pytest.raises(RuntimeError) as caught, comfy_ephemeral.ephemeral_models_released():
         pass
     assert caught.value is failed
 
@@ -153,7 +153,7 @@ def test_the_worker_releases_stocks_ephemeral_state_and_leaves_a_held_model_in_p
             # 0.47.0 and earlier: the sampler registers nothing, so the release has nothing to do.
             assert not hasattr(management, "register_ephemeral_model")
             before = _held(management, held)
-            with comfy_bridge.ephemeral_models_released():
+            with comfy_ephemeral.ephemeral_models_released():
                 pass
             assert _held(management, held) == before
             return
@@ -161,7 +161,7 @@ def test_the_worker_releases_stocks_ephemeral_state_and_leaves_a_held_model_in_p
         import comfy.model_state
 
         assert management.EPHEMERAL_MODELS == []
-        with comfy_bridge.ephemeral_models_released():
+        with comfy_ephemeral.ephemeral_models_released():
             # What CFGGuider.inner_sample does with a writable model before it samples.
             state = comfy.model_state.ModelState()
             state.load(_tiny(), torch.device("cpu"))
@@ -186,7 +186,7 @@ def test_the_held_model_check_sees_a_clean_up_that_unloads(monkeypatch):
         before = _held(management, held)
         monkeypatch.setattr(management, "cleanup_ephemeral_models", management.unload_all_models,
                             raising=False)
-        with comfy_bridge.ephemeral_models_released():
+        with comfy_ephemeral.ephemeral_models_released():
             pass
         with pytest.raises(AssertionError, match="not loaded once"):
             _held(management, held)
