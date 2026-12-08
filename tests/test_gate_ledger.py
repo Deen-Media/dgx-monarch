@@ -1411,6 +1411,146 @@ def test_a_ledger_deleted_and_written_again_syncs_its_new_name(tmp_path, monkeyp
     assert len(directory_syncs) == 2
 
 
+def _directory_syncs(monkeypatch, failing):
+    """Count directory syncs, and fail each one while ``failing[0]`` is true."""
+    real_fsync, seen = os.fsync, []
+
+    def fsync(fd):
+        if os.fstat(fd).st_mode & 0o170000 == 0o040000:
+            seen.append("failed" if failing[0] else "synced")
+            if failing[0]:
+                raise OSError(5, "directory sync failed")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(ledger_mod.os, "fsync", fsync)
+    return seen
+
+
+@pytest.mark.parametrize("identity", ["the file's own", "one that reads the same"])
+def test_a_recreated_ledger_whose_directory_will_not_sync_is_not_durable_on_the_retry(
+        tmp_path, monkeypatch, identity):
+    """A ledger this process synced, then deleted and written again, is a new name.
+    While the directory sync of that new name fails, every append answers False,
+    the retry against the now non-empty file included: what this process knew
+    about the old file says nothing about the new one. The second case is a
+    filesystem that gives the new file the old one's identity."""
+    from dgx_monarch import gate_ledger_io
+
+    if identity != "the file's own":
+        monkeypatch.setattr(gate_ledger_io, "_same_file", lambda held, handle: True,
+                            raising=False)
+    gate = GateLedger(str(tmp_path / "fresh"))
+    failing = [False]
+    syncs = _directory_syncs(monkeypatch, failing)
+    assert gate.record("combo", "sig", "commit", "PASS") is True
+    os.unlink(gate.path)
+    failing[0] = True
+    assert gate.record("combo", "sig", "commit", "FAIL") is False
+    assert gate.record("combo", "sig", "commit", "FAIL") is False  # the retry syncs again
+    failing[0] = False
+    assert gate.record("combo", "sig", "commit", "FAIL") is True
+    assert gate.record("combo", "sig", "commit", "PASS") is True
+    assert syncs == ["synced", "failed", "failed", "synced"]
+
+
+def test_a_ledger_moved_aside_and_made_again_by_another_writer_syncs_its_new_name(
+        tmp_path, monkeypatch):
+    """The path holds another file than the one this process synced, and it is not
+    empty: a writer whose own directory sync never ran made it. Its name is not
+    known durable here, so the append syncs the directory, and fails while that
+    sync fails."""
+    gate = GateLedger(str(tmp_path / "fresh"))
+    failing = [False]
+    syncs = _directory_syncs(monkeypatch, failing)
+    assert gate.record("combo", "sig", "commit", "PASS") is True
+    os.rename(gate.path, gate.path + ".aside")
+    with open(gate.path, "wb") as other:
+        other.write((json.dumps({"key": "combo", "artifacts": "sig", "comfy": "commit",
+                                 "verdict": "FAIL"}) + "\n").encode())
+    failing[0] = True
+    assert gate.record("combo", "sig", "commit", "PASS") is False
+    assert gate.record("combo", "sig", "commit", "PASS") is False
+    failing[0] = False
+    assert gate.record("combo", "sig", "commit", "PASS") is True
+    assert gate.record("combo", "sig", "commit", "PASS") is True
+    assert syncs == ["synced", "failed", "failed", "synced"]
+
+
+@pytest.mark.parametrize("swapped_in", ["another file", "a named pipe"])
+def test_a_path_swapped_right_after_its_sync_is_not_remembered_and_never_waited_on(
+        tmp_path, monkeypatch, swapped_in):
+    """The sync made the written file's name durable; if the path names something
+    else a moment later, the process remembers nothing for it (the next append
+    syncs again) and does not wait on a pipe that has no writer."""
+    import threading
+
+    from dgx_monarch import gate_ledger_io
+
+    gate = GateLedger(str(tmp_path / "fresh"))
+    real_sync, syncs = gate_ledger_io.fsync_directory, []
+
+    def sync_then_swap(directory):
+        real_sync(directory)
+        syncs.append(directory)
+        if len(syncs) == 1:
+            os.rename(gate.path, gate.path + ".aside")
+            if swapped_in == "a named pipe":
+                os.mkfifo(gate.path)
+            else:
+                with open(gate.path, "wb") as other:
+                    other.write(b'{"key":"other","verdict":"FAIL"}\n')
+
+    monkeypatch.setattr(gate_ledger_io, "fsync_directory", sync_then_swap)
+    answers: list = []
+    writer = threading.Thread(
+        target=lambda: answers.append(gate.record("combo", "sig", "commit", "PASS")), daemon=True)
+    writer.start()
+    writer.join(10)
+    try:
+        assert not writer.is_alive(), "the append waited on the swapped path"
+        assert answers == [True]  # its row and that file's name are durable
+        with gate_ledger_io._SYNCED_LOCK:
+            assert gate.path not in gate_ledger_io._SYNCED_FILE
+    finally:
+        if swapped_in == "a named pipe":
+            os.unlink(gate.path)
+            os.rename(gate.path + ".aside", gate.path)
+    assert gate.record("combo", "sig", "commit", "FAIL") is True
+    assert len(syncs) == 2
+
+
+def test_the_memory_of_synced_ledgers_is_bounded_and_forgetting_one_only_syncs_again(
+        tmp_path, monkeypatch):
+    """The process remembers a bounded number of ledgers; past the bound the oldest
+    is forgotten, its descriptor closed, and its next append syncs once more."""
+    from dgx_monarch import gate_ledger_io
+
+    real_close, closed = os.close, []
+
+    def close(fd):
+        closed.append(fd)
+        return real_close(fd)
+
+    monkeypatch.setattr(ledger_mod.os, "close", close)
+    syncs = _directory_syncs(monkeypatch, [False])
+    gates = [GateLedger(str(tmp_path / f"out-{index}"))
+             for index in range(gate_ledger_io._SYNCED_MAX + 1)]
+    assert gates[0].record("combo", "sig", "commit", "PASS") is True
+    with gate_ledger_io._SYNCED_LOCK:
+        first = gate_ledger_io._SYNCED_FILE[gates[0].path]
+    closed.clear()
+    for gate in gates[1:]:
+        assert gate.record("combo", "sig", "commit", "PASS") is True
+    with gate_ledger_io._SYNCED_LOCK:
+        held = dict(gate_ledger_io._SYNCED_FILE)
+    assert len(held) == gate_ledger_io._SYNCED_MAX and gates[0].path not in held
+    assert first in closed  # the forgotten ledger's descriptor is closed, not leaked
+    assert len(syncs) == len(gates)
+    assert gates[0].record("combo", "sig", "commit", "FAIL") is True
+    assert gates[-1].record("combo", "sig", "commit", "FAIL") is True
+    assert len(syncs) == len(gates) + 1
+
+
 def test_a_reader_does_not_wait_past_its_bound_for_a_stopped_writer(tmp_path, monkeypatch):
     """A writer stopped while it holds the lock (Ctrl-Z, a frozen cgroup, a stalled
     fsync) must not hold the render path: the read waits at most its bound, then
@@ -1562,6 +1702,42 @@ def test_comfy_commit_reads_a_linked_worktree_and_a_submodule(tmp_path, monkeypa
     (submodule / ".git").write_text("gitdir: ../.git/modules/ComfyUI\n")
     _folder_paths_stub(monkeypatch, base_path=submodule, module_file=submodule / "folder_paths.py")
     assert ledger_mod.comfy_commit() == "e" * 12
+
+
+@pytest.mark.parametrize("packed", [False, True], ids=["loose refs", "packed refs"])
+def test_comfy_commit_reads_linked_worktrees_that_git_itself_made(tmp_path, monkeypatch, packed):
+    """Worktrees made by ``git worktree add``, one on a branch of its own and one
+    detached, read the commit ``git rev-parse HEAD`` names there, with the
+    branch loose and after ``git pack-refs``. Each reads "unknown" where the
+    ledger opened ``.git/HEAD`` as a path under the checkout, and a PASS stamped
+    "unknown" never matches again."""
+    import subprocess
+
+    def git(where, *args):
+        return subprocess.check_output(
+            ["git", "-C", str(where), "-c", "user.name=Test", "-c", "user.email=test@example.test",
+             "-c", "commit.gpgsign=false", *args], text=True).strip()
+
+    main = tmp_path / "main"
+    main.mkdir()
+    # Loose and packed ref files are what the ledger reads; a git that would
+    # default to another ref store is told to use them (an older one ignores it).
+    git(main, "-c", "init.defaultRefFormat=files", "init", "-q", "-b", "trunk")
+    git(main, "commit", "-q", "--allow-empty", "-m", "first")
+    first = git(main, "rev-parse", "HEAD")
+    on_branch, detached = tmp_path / "on-branch" / "ComfyUI", tmp_path / "detached" / "ComfyUI"
+    git(main, "worktree", "add", "-q", "-b", "feature/heads/trunk", str(on_branch), "HEAD")
+    git(on_branch, "commit", "-q", "--allow-empty", "-m", "second")
+    git(main, "worktree", "add", "-q", "--detach", str(detached), first)
+    if packed:
+        git(main, "pack-refs", "--all")
+    assert (on_branch / ".git").is_file() and (detached / ".git").is_file()
+    second = git(on_branch, "rev-parse", "HEAD")
+    assert second != first
+    for checkout, commit in ((on_branch, second), (detached, first), (main, first)):
+        _folder_paths_stub(monkeypatch, base_path=checkout,
+                           module_file=checkout / "folder_paths.py")
+        assert ledger_mod.comfy_commit() == commit[:12], checkout
 
 
 def test_comfy_commit_matches_a_packed_ref_by_its_whole_name(tmp_path, monkeypatch):

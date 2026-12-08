@@ -2147,7 +2147,8 @@ optimizations before dispatching the requested render.
 - A fault of the Worker fleet is no verdict about the model (since 1.5, a
   reversal on purpose: on the pair one killed actor cost a model its PASS and
   the session its levers). A lost or restarted Worker, a call the actors never
-  received, or a mesh torn down or replaced under the ceremony, read by type
+  received, a mesh torn down or replaced under the ceremony, or a Worker whose
+  I/O thread is stalled on a stuck read, read by type
   from a closed list in `nodes/gate_retest.py`, ends the ceremony with one
   appended row that withdraws its `RETESTING` row, every process verdict back
   as it was, and no lever taken: the render follows the gate ledger as it
@@ -2177,7 +2178,22 @@ optimizations before dispatching the requested render.
   dispatch, a policy apply and a setup-token read on a defunct handle refuse
   typed (`mesh_setup_state.DefunctFleetError`, raised from the loss the handle
   recorded, `fault_cleanup.FleetLostError`), and both types are on the closed
-  list. Every other type the guards on the ceremony's calls raise is named in
+  list. The whole list: `WorkerDeliveryError`, `WorkerLostError`,
+  `MeshAttachError`, `TopologyTransitionError`, `LifecycleBusyError`,
+  `StaleSetupGenerationError`, `RetiredRenderHandleError`,
+  `PriorTeardownUnknownError`, `DefunctFleetError`, `FleetLostError`,
+  Monarch's `SupervisionError`, and the Worker's own
+  `actor.worker_io.IoThreadStalled`. That last one is a Worker's answer, so it
+  reaches the driver inside Monarch's endpoint error (`ActorError`), most often
+  from the file identity every proof render checks on each rank, and it is the
+  only type the ceremony reads through that wrapper: the thread it names reads
+  file headers, capacity and status, never the weights or the path under test,
+  so a read stuck on slow or dead storage is a fault of that host. Every other
+  endpoint error is the Worker's answer about the call and stays an ordinary
+  abort. The withdrawal row and the log name `IoThreadStalled`, not the
+  wrapper. A stalled rank in a load's price is not this case: it stays the
+  class C refusal and the Gate's capacity stop.
+  Every other type the guards on the ceremony's calls raise is named in
   `gate_retest.NOT_FLEET_FAULTS` with its reason, and a test scans those guards
   so a new type, or a plain error that names a lost fleet, fails it.
 - A ceremony on a topology that shards the weights (FSDP), LoRA or not, revokes
@@ -2198,7 +2214,12 @@ optimizations before dispatching the requested render.
   (`gate_ledger_io.READ_LOCK_DEADLINE_S`), then read without it, so a stopped
   or stalled writer never holds a render; a torn row then reads as damage once.
   Until a sync of the ledger's directory has succeeded in a process, every
-  append syncs it inside the lock and fails when the sync fails.
+  append syncs it inside the lock and fails when the sync fails. That memory
+  is of the file, not of the path: the process holds the synced ledger open
+  read-only (at most 8 ledgers, `gate_ledger_io._SYNCED_MAX`) and compares it
+  with the file each append opens, so a ledger deleted or moved aside and made
+  again, by this process or another, is a new name that syncs again, and a
+  failed sync of it leaves nothing for the retry to trust.
 - An ordinary abort on an undeliverable Worker actor (`WorkerDeliveryError`,
   issue #47) sends no worker-policy update: the actors that would take it are
   gone, and the stale mesh refuses every price until it is replaced.

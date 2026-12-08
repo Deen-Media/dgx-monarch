@@ -83,18 +83,18 @@ def test_anything_the_list_cannot_place_keeps_todays_rule(fault):
 
 # 2. The explicit ceremony, at each place a fleet fault can land.
 
-def _fault_at(monkeypatch, tmp_path, where):
+def _fault_at(monkeypatch, tmp_path, where, fault=_lost):
     renders = [torch.zeros(1), torch.zeros(1), torch.zeros(1)]
     worker_args = dict(SLAB_ON if where == "cross" else LAZY)
     cycle = None
     if where == "stock":
-        renders[0] = _lost()
+        renders[0] = fault()
     elif where == "swap":
-        cycle = _lost()
+        cycle = fault()
     elif where == "lineage":
-        renders[1] = _lost()
+        renders[1] = fault()
     elif where == "cross":
-        renders[2] = _lost()
+        renders[2] = fault()
     handle, ledger, model = _cross_mode_rig(
         monkeypatch, tmp_path, renders, worker_args, cycle_error=cycle)
     if where == "cross":
@@ -698,3 +698,215 @@ def test_the_notice_says_nothing_was_recorded(monkeypatch):
 
 def test_the_count_lives_in_the_auto_gate_module_it_names():
     assert auto_gate._gate_retest is gate_retest
+
+
+# 5. A Worker whose I/O thread is stalled: a fault of that host, not of the model.
+
+def _stalled_endpoint_error():
+    """A stalled I/O thread as the driver receives it: the Worker's own typed
+    answer, made by a real read stuck past its limit, pickled as it is between
+    the processes, inside Monarch's real ``ActorError``. The file identity a
+    proof render checks on every rank (``mesh_rpc.verify_request_artifacts``)
+    is the call that brings it to a ceremony."""
+    import asyncio
+    import pickle
+    import threading
+
+    from monarch.actor import ActorError
+
+    from dgx_monarch.actor import worker_io
+
+    release = threading.Event()
+
+    async def ask():
+        try:
+            await worker_io.off_loop(SimpleNamespace(), lambda: release.wait(timeout=20),
+                                     limit=worker_io.Limit("the artifact identity", 0.05))
+        except worker_io.IoThreadStalled as inner:
+            return pickle.loads(pickle.dumps(  # noqa: S301 - trusted round-trip
+                ActorError(inner, "Actor call dgxm_worker.artifact_identity failed.")))
+        finally:
+            release.set()
+        raise AssertionError("the stuck read answered")
+
+    return asyncio.run(ask())
+
+
+def _endpoint_error(inner):
+    from monarch.actor import ActorError
+
+    try:
+        raise inner
+    except Exception as raised:
+        return ActorError(raised)
+
+
+def test_a_stalled_io_thread_is_a_fleet_fault_read_through_the_endpoint_error():
+    from dgx_monarch.actor.worker_io import IoThreadStalled
+
+    stalled = _stalled_endpoint_error()
+    assert type(stalled).__name__ == "ActorError"
+    assert isinstance(stalled.exception, IoThreadStalled)
+    assert stalled.__cause__ is None and stalled.__context__ is None
+    assert gate_retest.fleet_fault(stalled)
+    wrapped = RuntimeError("the proof render failed")
+    wrapped.__cause__ = stalled
+    assert gate_retest.fleet_fault(wrapped)
+    assert gate_retest.fault_name(stalled) == "IoThreadStalled"
+    assert gate_retest.fault_name(_lost()) == "WorkerLostError"
+
+
+def test_the_drivers_own_call_path_hands_the_stall_to_the_check_unchanged(monkeypatch):
+    """The route on the pair: a proof render's dispatch asks every rank for its
+    file identity, one rank's read is stuck, and Monarch raises the endpoint
+    error from the await. The driver's real call path (the parity step, the
+    collective call, its error handler, the box naming, the eviction
+    classifier) must hand that error on as it is: still the stall by type, and
+    the fleet not marked lost, since the actor answered."""
+    import threading
+
+    from monarch.actor import ActorError
+
+    from dgx_monarch import mesh_safety, mesh_setup
+    from dgx_monarch.actor import model_store
+    from dgx_monarch.actor.worker_io import IoThreadStalled
+    from dgx_monarch.mesh import MeshHandle
+
+    stalled = _stalled_endpoint_error()
+
+    class Future:
+        @staticmethod
+        def get(timeout=None):
+            raise stalled
+
+    handle = MeshHandle.__new__(MeshHandle)
+    handle.lock = threading.RLock()
+    handle.owns_hosts, handle.defunct, handle.teardown_complete = False, False, False
+    handle.replacement_blocked, handle.config = None, None
+    handle.world, handle.gpus_per_host, handle.setup_generation = 2, 1, 3
+    handle.setup_key, handle.worker_args_key, handle.active_worker_args = ("setup",), (), {}
+    asked = []
+    handle.workers = SimpleNamespace(artifact_identity=SimpleNamespace(
+        call=lambda *args, **_kwargs: asked.append(args) or Future()))
+    monkeypatch.setattr(mesh_setup, "dispatch_endpoint",
+                        lambda _handle, _name, send, setup_token=None: send())
+    monkeypatch.setattr(model_store, "request_artifact_identity", lambda *_a: {})
+    monkeypatch.setattr(mesh_safety, "assert_request_artifact_binding", lambda *_a: None)
+    monkeypatch.setattr(mesh_safety, "assert_normal_render_residency_mode", lambda *_a: None)
+
+    with pytest.raises(ActorError) as raised:
+        handle._verify_request_artifacts({"model": {"unet_name": "m.safetensors"}})
+
+    assert len(asked) == 1  # the collective identity call went out once
+    assert raised.value is stalled and isinstance(raised.value.exception, IoThreadStalled)
+    assert handle.defunct is False and handle.teardown_complete is False
+    assert gate_retest.fleet_fault(raised.value)
+    assert gate_retest.fault_name(raised.value) == "IoThreadStalled"
+    assert "I/O thread did not answer the artifact identity" in str(raised.value.exception)
+
+
+def _class_c_price_refusal():
+    from dgx_monarch import capacity_agreement
+    from dgx_monarch.actor.worker_io import stalled_words
+
+    words = stalled_words({"held_by": "the artifact identity", "held_s": 31.0})
+    try:
+        capacity_agreement._refuse_unavailable(f"rank 1 on the sibling {words}")
+    except capacity_agreement.FleetQuoteUnavailableError as refused:
+        return refused
+
+
+def _sample_stall():
+    from dgx_monarch.mesh_lease import SampleStallError
+
+    return SampleStallError("the fleet reported no progress for 600 s")
+
+
+@pytest.mark.parametrize("fault", [
+    lambda: TimeoutError("a wait of the driver's own ran out"),
+    lambda: _endpoint_error(TimeoutError("a read on the Worker timed out by itself")),
+    lambda: _endpoint_error(RuntimeError("the model's own forward failed")),
+    lambda: _endpoint_error(worker_loss.WorkerLostError("words a Worker's error carried")),
+    _sample_stall,
+    _class_c_price_refusal,
+], ids=["TimeoutError", "endpoint TimeoutError", "endpoint RuntimeError",
+        "endpoint error naming a loss", "SampleStallError", "class C price refusal"])
+def test_only_the_stalled_io_thread_is_read_through_an_endpoint_error(fault):
+    """An endpoint error is the Worker's own answer about the call, so it keeps
+    today's rule; only the typed stall of its I/O thread says the host could not
+    answer. A stalled rank in a load's price stays the class C refusal it was."""
+    assert not gate_retest.fleet_fault(fault())
+
+
+@pytest.mark.parametrize("where", ["stock", "lineage", "cross"])
+def test_a_stalled_io_thread_in_a_proof_render_withdraws_and_takes_no_lever(
+        monkeypatch, tmp_path, where, caplog):
+    _handle, ledger, model, worker_args = _fault_at(
+        monkeypatch, tmp_path, where, fault=_stalled_endpoint_error)
+    asked = dict(worker_args)
+    before = _denials()
+
+    from monarch.actor import ActorError
+
+    with caplog.at_level(logging.ERROR), pytest.raises(ActorError) as raised:
+        _run(model)
+
+    assert gate_retest.recorded_nothing(raised.value)
+    (retest,) = ledger.retests
+    (withdrawal,) = ledger.withdrawals
+    assert withdrawal[4] == retest[4]["retest_id"]
+    assert withdrawal[5]["fault"] == "IoThreadStalled"  # the row names the fault, not its wrapper
+    assert ledger.records == []  # no verdict row of any kind
+    assert model.mesh.worker_args == asked  # no lever
+    assert _denials() == before  # every process verdict as it was
+    said = " ".join(record.getMessage() for record in caplog.records)
+    assert "stopped on a fault of the Worker fleet (IoThreadStalled)" in said
+    assert "forcing stock residency" not in said
+    # A proof render had reached the fleet, so the stall counts once toward the
+    # two-in-a-row rest of the automatic check, as every fleet fault there does.
+    assert [count for count in gate_retest._FLEET_ABORTS.values() if count] == [1]
+
+
+def test_a_stalled_io_thread_after_swap_evidence_against_the_model_keeps_todays_rule(
+        monkeypatch, tmp_path):
+    """Evidence in hand against the model stands, as for every other fleet fault."""
+    _handle, ledger, model = _cross_mode_rig(
+        monkeypatch, tmp_path, [torch.zeros(1), _stalled_endpoint_error()], dict(LAZY),
+        [{"conclusive": False, "transitions": ["reload"], "family": "unvouched",
+          "slab_active": False, "reason": "swaps fell back to reload"}])
+
+    from monarch.actor import ActorError
+
+    with pytest.raises(ActorError) as raised:
+        _run(model)
+
+    assert not gate_retest.recorded_nothing(raised.value)
+    assert ledger.withdrawals == []
+    assert model.mesh.worker_args == {"lora_low_rss": False, "slab_weights": False}
+
+
+def test_under_fsdp_a_stalled_io_thread_keeps_its_type_and_says_what_the_check_did(monkeypatch):
+    """Monarch's wrapper takes its text from its own fields, so the Gate sentence
+    joins the first line the user reads; the Worker's words and the inner error
+    stay as they were."""
+    from dgx_monarch.actor.worker_io import IoThreadStalled
+
+    original = _stalled_endpoint_error()
+    own_words = str(original.exception)
+    model, request, _calls, _token = _auto(monkeypatch, raises=lambda: original)
+    model.mesh.topology_preset = "uly2+fsdp"
+    monkeypatch.setattr(auto_gate, "token_resolves_fsdp", lambda _token: True)
+
+    with pytest.raises(type(original)) as raised:
+        common._maybe_auto_gate(model, request, {"samples": torch.zeros(1)}, 1.0, 4)
+
+    assert type(raised.value) is type(original)
+    assert isinstance(raised.value.exception, IoThreadStalled)
+    assert gate_retest.recorded_nothing(raised.value)
+    text = str(raised.value)
+    assert own_words in text
+    sentence = ("The identity check of m.safetensors on topology uly2+fsdp was cut short by "
+                "this fault of the Worker fleet: it recorded no verdict and changed no setting, "
+                "and it runs again on the next render.")
+    assert text.count(sentence) == 1
+    assert text.splitlines()[0] == f"Actor call dgxm_worker.artifact_identity failed. {sentence}"

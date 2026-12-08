@@ -140,15 +140,17 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
    trust-critical `RETESTING` transaction fails closed unless it obtains the
    advisory-lock primitive. A torn prior tail is terminated before the new row,
    then the file is flushed and `fsync`ed. Until a sync of the file's directory
-   has succeeded in this process (its first row, or a retry after a failed
-   sync), every append syncs it before the lock is released, and a failed sync
-   fails the append, so `record()` answers False and an audit row refuses its
+   has succeeded in this process for the very file the path names (its first
+   row, a retry after a failed sync, or a file made again at the path after a
+   delete or a move, which the process tells apart by holding the synced file
+   open and comparing it with the one it writes), every append syncs it before
+   the lock is released, and a failed sync fails the append, so `record()` answers False and an audit row refuses its
    grant; readers take the shared lock when a writer lets go of it within
    1.5 s (`gate_ledger_io.READ_LOCK_DEADLINE_S`), so a live writer's row is never
    read half written, and read without it past that bound, so a stopped writer
    never holds a render. The
    write path is
-   [`gate_ledger_io.py:124-166`](../src/dgx_monarch/gate_ledger_io.py#L124-L166 "anchor:append_row");
+   [`gate_ledger_io.py:190-230`](../src/dgx_monarch/gate_ledger_io.py#L190-L230 "anchor:append_row");
    partial-record recovery, concurrent writers, and strict-lock refusal are
    covered by
    [`test_runtime_remediation.py:27-40`](../tests/test_runtime_remediation.py#L27-L40 "anchor:test_gate_ledger_ignores_only_torn_jsonl_record"),
@@ -206,8 +208,11 @@ process authority.
 
 The one exception is reversed on purpose since 1.5: a fault of the Worker fleet
 (a lost or restarted Worker, an undeliverable call, a mesh torn down or replaced
-under the ceremony, read by type from a closed list) is no verdict about the
-model. A ceremony such a fault cut short, before any comparison counted against
+under the ceremony, a Worker whose I/O thread is stalled on a stuck read, read
+by type from a closed list) is no verdict about the model. The stall is the one
+fault read through a Worker's endpoint error: that thread reads file headers,
+capacity and status only, so its stall says nothing about the weights or the
+path under test, while every other endpoint error keeps the denial. A ceremony such a fault cut short, before any comparison counted against
 the model (inconclusive swap evidence, proof renders that differ, a failed
 cross-residency leg; every proof render and swap cycle counts from the moment
 it returns, the stock reference included, whichever later call failed),
@@ -628,7 +633,7 @@ copied from historical evidence.
     [`gate_ledger.py:150-179`](../src/dgx_monarch/gate_ledger.py#L150-L179 "anchor:_valid_entry_schema"),
     [`gate_ledger.py:181-225`](../src/dgx_monarch/gate_ledger.py#L181-L225 "anchor:entries_with_integrity"),
     [`gate_ledger.py:251-335`](../src/dgx_monarch/gate_ledger.py#L251-L335 "anchor:lookup_with_integrity"), and
-    [`gate_ledger_io.py:124-166`](../src/dgx_monarch/gate_ledger_io.py#L124-L166 "anchor:append_row").
+    [`gate_ledger_io.py:190-230`](../src/dgx_monarch/gate_ledger_io.py#L190-L230 "anchor:append_row").
     Torn-tail, 16-writer, unreadable-ledger, positional-healing, and schema
     regressions are
     [`test_runtime_remediation.py:27-40`](../tests/test_runtime_remediation.py#L27-L40 "anchor:test_gate_ledger_ignores_only_torn_jsonl_record"),

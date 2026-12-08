@@ -138,6 +138,84 @@ def test_worker_evidence_binds_the_file_its_load_opened_by_identity_not_by_clock
         build()
 
 
+def test_worker_evidence_refuses_bytes_replaced_in_place_with_size_and_mtime_kept(tmp_path):
+    """The copy that keeps a file's times (a sync tool, ``cp -p``): the same
+    inode, size and mtime, other bytes outside every sample window. The bounded
+    identity reads it as the same file, and the full hash would be of bytes the
+    resident never loaded; the change time in the stat key refuses it."""
+    checkpoint, loaded, resident, identity, expected, build = _one_checkpoint_rig(tmp_path)
+    before = os.stat(checkpoint)
+    assert build()["models"][0]["artifacts"][0]["sha256"] == hashlib.sha256(loaded).hexdigest()
+    time.sleep(0.05)  # past the kernel's coarse file clock
+    with open(checkpoint, "r+b") as handle:
+        handle.seek(2 << 20)
+        handle.write(b"\x22" * 4096)  # outside every sample window
+    os.utime(checkpoint, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = os.stat(checkpoint)
+    assert (after.st_ino, after.st_size, after.st_mtime_ns) == (
+        before.st_ino, before.st_size, before.st_mtime_ns)
+    assert identity(None, None) == expected  # the bounded identity cannot see it
+    with pytest.raises(adoption_evidence.ResidentAdoptionEvidenceError,
+                       match="changed after the resident loaded it"):
+        build()
+    assert resident.artifact_stat_keys == _opened_before(before, checkpoint)
+
+
+def _opened_before(before, checkpoint) -> tuple:
+    from dgx_monarch.gate_artifacts import _artifact_stat_key
+
+    return (_artifact_stat_key(str(checkpoint), before),)
+
+
+def test_a_load_and_a_swap_read_the_stat_keys_before_they_read_the_files():
+    """The evidence binds a resident to the keys it carries, so they must be read
+    before the load or the swap opens anything, and the resident must keep them.
+    Read after, a file changed during the load would carry its new key."""
+    from pathlib import Path
+
+    actor = Path(worker_mod.__file__).resolve().parent
+    load = (actor / "store_load.py").read_text()
+    keys = load.index("opened_keys = store_identity.opened_stat_keys(")
+    assert load.count("opened_keys = store_identity.opened_stat_keys(") == 1
+    for reader in ("store_family.identity_or_none(path, _file_identity)",
+                   "comfy_bridge.load_diffusion_model_slab(",
+                   "comfy_sd.load_diffusion_model(load_path"):
+        assert keys < load.index(reader), reader
+    assert "artifact_stat_keys=opened_keys" in load[keys:]
+    for name, build in (("store_hot_swap.py", "store._build_active(stored.base_patcher, lora_stack)"),
+                        ("store_bake.py", "store_identity.assert_stable_identity(")):
+        swap = (actor / name).read_text()
+        keys = swap.index("opened_keys = store_identity.swapped_stat_keys(stored, unet_name, lora_stack)")
+        assert keys < swap.index(build, keys), name
+        assert "stored.artifact_stat_keys = opened_keys" in swap[keys:], name
+
+
+def test_a_swap_keeps_the_checkpoints_key_and_reads_the_new_stacks(tmp_path, monkeypatch):
+    """A swap never reopens the checkpoint, so its key stays the one the load
+    read; each LoRA of the new stack gets the key the swap reads; a file that
+    does not resolve gets none, and the evidence then refuses it."""
+    from dgx_monarch.actor import model_store, store_identity
+
+    checkpoint, first, second = (tmp_path / name for name in ("m.sft", "a.sft", "b.sft"))
+    for path in (checkpoint, first, second):
+        path.write_bytes(path.name.encode() * 64)
+    files = {"m.sft": checkpoint, "a.sft": first, "b.sft": second}
+
+    def resolve(_kind, name):
+        return str(files[name])
+
+    monkeypatch.setattr(model_store, "resolve_model_path", resolve)
+    loaded = store_identity.opened_stat_keys("m.sft", [{"name": "a.sft"}], resolve)
+    assert loaded == _opened(checkpoint, first)
+    time.sleep(0.05)
+    checkpoint.write_bytes(b"replaced after the load" * 64)
+    stored = types.SimpleNamespace(artifact_stat_keys=loaded)
+    swapped = store_identity.swapped_stat_keys(stored, "m.sft", [{"name": "b.sft"}, {"name": "gone"}])
+    assert swapped == (loaded[0], *_opened(second), None)
+    assert swapped[0] != _opened(checkpoint)[0]  # the changed checkpoint no longer matches it
+    assert store_identity.swapped_stat_keys(types.SimpleNamespace(), "m.sft", [])[0] is None
+
+
 def test_worker_evidence_refuses_a_file_changed_after_the_resident_loaded_it(tmp_path):
     """The full hash is of the file now; it binds the resident only while the file
     is the one its load opened. An edit outside the bounded identity's sample

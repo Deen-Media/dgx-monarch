@@ -4,7 +4,8 @@ A ceremony opens its retest with one RETESTING row and publishes INCONCLUSIVE fo
 every context that row names before its first proof leg, so a crash leaves a
 denial and never the PASS it was re-examining. A fault of the fleet (a lost or
 restarted Worker, a call the actors never received, a mesh being torn down or
-replaced under the ceremony) is no verdict about the model. So a ceremony such a
+replaced under the ceremony, a Worker whose I/O thread is stalled on a stuck
+read) is no verdict about the model. So a ceremony such a
 fault cut short, before any comparison counted against the model, withdraws its
 retest with one appended row (``gate_ledger_withdrawal``), puts back every
 process verdict it published as it found it, and takes no residency lever; the
@@ -73,10 +74,36 @@ def _fleet_types() -> tuple[type, ...]:
         mesh_safety.PriorTeardownUnknownError, mesh_setup_state.DefunctFleetError,
         fault_cleanup.FleetLostError]
     try:
+        from ..actor.worker_io import IoThreadStalled
+
+        types.append(IoThreadStalled)  # a Worker's own answer: read through its endpoint error
         from monarch._rust_bindings.monarch_hyperactor.supervision import SupervisionError
     except ImportError:
         return tuple(types)
     return (*types, SupervisionError)
+
+
+def _stalled_io(link: BaseException) -> BaseException | None:
+    """The stalled I/O thread a Worker's endpoint error carries, or None.
+
+    Monarch's ``ActorError`` holds the Worker's own exception in ``exception``, off
+    the cause chain: its answer about the call, so every other one keeps today's
+    rule. The typed stall alone says the host could not answer; that thread reads
+    file headers, capacity and status, never the weights or the path under test.
+    """
+    inner = getattr(link, "exception", None)
+    if not isinstance(inner, BaseException):
+        return None
+    try:
+        from ..actor.worker_io import IoThreadStalled
+    except ImportError:  # the actor package needs torchmonarch; without it no Worker answers
+        return None
+    return inner if isinstance(inner, IoThreadStalled) else None
+
+
+def fault_name(exc: BaseException) -> str:
+    """The fault's type in a row or a log line: the Worker's own for a stalled I/O thread."""
+    return type(_stalled_io(exc) or exc).__name__
 
 
 # Read-only after import: the types the driver's guards on the ceremony's calls
@@ -114,7 +141,7 @@ def fleet_fault(exc: BaseException | None) -> bool:
         if settled_refusal_tag(exc) is not None:
             return False
         types = _fleet_types()
-        return any(isinstance(link, types) for link in chain)
+        return any(isinstance(link, types) or _stalled_io(link) is not None for link in chain)
     except Exception:
         return False
 
@@ -164,6 +191,15 @@ def told(exc: BaseException, model: Any) -> BaseException:
                 "again on the next render.")
     if sentence in str(exc) or settled_refusal_tag(exc) is not None:
         return exc  # a typed refusal already says what happened, and ends on its remedy
+    if _stalled_io(exc) is not None:
+        # Monarch's wrapper builds its text from its own fields, never its arguments:
+        # the sentence joins the first line, ahead of the Worker's traceback.
+        wrapper: Any = exc
+        try:
+            wrapper.message = f"{getattr(exc, 'message', '')} {sentence}".strip()
+        except Exception:
+            pass
+        return exc
     head = str(exc)
     try:
         exc.args = (f"{head} {sentence}".strip(),)
@@ -205,7 +241,7 @@ def fleet_dispatch(model: Any, uncond: dict | None, exc: BaseException, *, fsdp:
               "fleet (%s), not on the model; it recorded no verdict and took no residency "
               "lever, so this render follows the gate ledger as it stood and the next render "
               "of this combination checks again", combination_label(model, uncond),
-              type(exc).__name__)
+              fault_name(exc))
     return FLEET_FAULT_DISPATCH_VERDICT
 
 
@@ -405,7 +441,7 @@ class Retest:
             outcome = "its retest withdrawn" if ledger.withdraw_retest(
                 key, artifacts, commit, contexts, self.retest_id, {
                     "model": model, "origin": origin, "run_id": run_id,
-                    "fault": type(exc).__name__, "after_proof_leg": self.dispatched}) is not False \
+                    "fault": fault_name(exc), "after_proof_leg": self.dispatched}) is not False \
                 else "its retest denial stands, because the ledger did not take the withdrawal"
             restore_process_gate_verdicts(self.before)
         if self.tokens:
@@ -418,7 +454,7 @@ class Retest:
         _mark(exc)
         safe_call(log.error, "identity gate for %s stopped on a fault of the Worker fleet "
                   "(%s), not on the model: it recorded no verdict (%s) and changed no "
-                  "residency setting", model, type(exc).__name__, outcome)
+                  "residency setting", model, fault_name(exc), outcome)
 
 
 def settle_residency_abort(runtime: Any, retest: Retest, exc: BaseException, *, model: Any,

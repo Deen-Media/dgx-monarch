@@ -1247,6 +1247,56 @@ def test_a_single_fail_on_the_unconditional_model_quarantines_the_pair(
     assert _enforce(a, handle, topology) is None  # the conditional model alone keeps its levers
 
 
+@pytest.mark.parametrize("held", ["persisted", "session"])
+def test_a_proven_pair_does_not_outlive_a_fail_of_its_unconditional_model_alone(
+        monkeypatch, tmp_path, caplog, held):
+    """The pair holds a PASS. Then the unconditional model fails its own check,
+    written as that check writes it: itself as the model, its own LoRA stack
+    (another than the conditional model's), its own capability context. The
+    dual render reads that key, from the ledger or from this session's verdicts
+    when the row was lost, and runs with the levers off."""
+    from dgx_monarch.nodes.common import ModelSpec
+    from dgx_monarch.topology import Topology
+
+    handle, a, _b, artifacts, pair = _dual_rig(monkeypatch, tmp_path)
+    topology = Topology(world=1)
+    stack = [{"name": "other.safetensors", "strength": 0.5}]
+    uncond = {"unet_name": "u.safetensors", "options": {}, "loras": stack}
+    alone = ModelSpec(mesh=a.mesh, unet_name="u.safetensors", loras=tuple(stack))
+    assert gate_quarantine_scope.combination(alone) != gate_quarantine_scope.combination(a)
+    ledger = gate_ledger.GateLedger(str(tmp_path))
+    ledger.record(gate_quarantine_scope.combination(a, uncond), pair, "commit", "PASS",
+                  None, _dispatch_context(a, handle, topology))
+
+    def enforce():
+        from dgx_monarch.nodes import render_quarantine
+
+        return render_quarantine._enforce_persisted_quarantine(
+            a, handle, resolved_topology=topology, resolved_attention="TORCH_FLASH",
+            uncond=uncond)
+
+    assert enforce() is None  # the PASS alone leaves the pair its levers
+    own_context = _dispatch_context(alone, handle, topology)
+    if held == "persisted":
+        ledger.record(gate_quarantine_scope.combination(alone), artifacts["u.safetensors"],
+                      "commit", "FAIL", {"quarantine_levers": ["slab_weights", "lora_low_rss"]},
+                      own_context)
+    else:
+        common._record_process_gate_verdicts([gate_ledger.gate_verdict_token(
+            gate_quarantine_scope.combination(alone), artifacts["u.safetensors"].current,
+            "commit", own_context)], "FAIL")
+
+    with caplog.at_level(logging.ERROR):
+        quarantined = enforce()
+    assert quarantined is not None and quarantined.mesh.worker_args == _OFF
+    said = next(record.getMessage() for record in caplog.records
+                if "identity gate" in record.getMessage())
+    assert ("previously FAILED" if held == "persisted" else "FAILED earlier this session") in said
+    assert gate_quarantine_scope.combination_label(alone) in said
+    assert a.mesh.worker_args == _ASKED  # the graph's own dict keeps what it asked for
+    assert _enforce(a, handle, topology) is None  # the conditional model alone keeps its levers
+
+
 @pytest.mark.parametrize(("failed", "quarantines"), [("a", True), ("b", False)])
 def test_a_single_fail_quarantines_a_pair_only_when_it_is_the_conditional_model(
         monkeypatch, tmp_path, caplog, failed, quarantines):

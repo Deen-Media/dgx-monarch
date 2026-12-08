@@ -516,6 +516,50 @@ def _fold(uncond_rows, *, cond_rows=None, uncond_loras=(("style.safetensors", 0.
     return folded, handle
 
 
+@pytest.mark.parametrize("field", ["conclusive", "slab_active"])
+@pytest.mark.parametrize("words", ["false", "true", 1], ids=["'false'", "'true'", "1"])
+def test_one_rank_that_reports_in_words_beside_valid_ranks_is_not_evidence(field, words):
+    """A valid proof on every other rank does not carry one malformed row: each
+    rank's field must be a real True, and a truthy stand-in on one rank leaves
+    the proof not conclusive, or the slab path not proven active."""
+    from types import SimpleNamespace
+
+    from dgx_monarch.nodes import slab_proof
+
+    handle = SimpleNamespace(world=2, setup_generation=3)
+    valid = _slot_rows(slab_active=True)
+    state = slab_proof._cycle_state(valid, handle)
+    assert state[1:3] == (True, True) and state[4] is True  # the control: a valid proof
+    malformed = [dict(valid[0]), {**valid[1], field: words}]
+    _cycle, complete, conclusive, _reasons, active, any_active, _family = (
+        slab_proof._cycle_state(malformed, handle))
+    assert complete
+    assert conclusive is (field != "conclusive")
+    assert active is (field != "slab_active")
+    assert any_active is True  # the valid rank still reports slab, so the ranks disagree
+
+
+def test_a_swap_cycle_that_says_false_in_words_earns_no_pass(monkeypatch, tmp_path):
+    """Through the ceremony: the text "false" where the Worker reports a
+    conclusive swap is not a conclusive swap, so no PASS row is written."""
+    from gate_orchestration_helpers import _cross_mode_rig, _run
+
+    rows = [{"conclusive": "false", "transitions": ["lazy"], "family": "unvouched",
+             "slab_active": False}]
+    _handle, ledger, model = _cross_mode_rig(
+        monkeypatch, tmp_path, [torch.zeros(1), torch.zeros(1), torch.zeros(1)],
+        {"lora_low_rss": True, "slab_weights": False}, rows)
+    result = _run(model)
+    assert result["verdict"] != "PASS"
+    assert not [record for record in ledger.records if "PASS" in record]
+
+    control = [{**rows[0], "conclusive": True}]
+    _handle, ledger, model = _cross_mode_rig(
+        monkeypatch, tmp_path, [torch.zeros(1), torch.zeros(1), torch.zeros(1)],
+        {"lora_low_rss": True, "slab_weights": False}, control)
+    assert _run(model)["verdict"] == "PASS"
+
+
 @pytest.mark.parametrize("field", ["conclusive", "slab_active", "no_material"])
 def test_a_worker_report_that_says_true_in_words_is_not_true(field):
     """Only a real True counts as Worker evidence; the text "false" is not one."""

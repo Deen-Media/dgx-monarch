@@ -3761,7 +3761,11 @@ the render refuses class C ("could not price the load: ... has held its I/O
 thread"), as it refuses a rank that does not answer in time. The message names
 the read that holds the thread. Check the storage that Worker reads models
 from; it answers again once the read returns, and stopping the Worker never
-waits on that read.
+waits on that read. An identity check that this error cuts short costs the
+model nothing: it is a fault of that host, so the check records no verdict,
+keeps every residency setting, and runs again on the next render (after two
+in a row once its proof renders began, the automatic check of that combination
+rests for the session; run the Identity Gate node once the storage answers).
 
 ## 59. `board hotspots` says the box has no temperature sensors, or names a hot one
 

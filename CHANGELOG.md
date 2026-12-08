@@ -2192,7 +2192,9 @@ sections after them list every change.
   ledger's folder has succeeded, every write syncs it before any other writer
   can return, and a sync that fails fails that write, the retry after a failed
   first sync included, so a consent is never saved without its audit row; a
-  non-finite number is written as null.
+  ledger deleted or moved aside while ComfyUI runs and then written again
+  counts as a new file, so its folder is synced again and a failed sync fails
+  the write and its retry; a non-finite number is written as null.
 - A LoRA graph on a `+fsdp` preset with the default Init passes its first-use
   identity check once and keeps that PASS. The check expected the slab path,
   which FSDP never takes, so it ended INCONCLUSIVE in every session ("slab
@@ -2227,7 +2229,10 @@ sections after them list every change.
   `dgxm restart` waited 52 s and failed untyped. Now such a check withdraws its
   RETESTING row with one appended row, keeps every verdict and setting as it
   was, and the render follows the gate ledger as it stood; the Identity Gate
-  node answers "The Worker loops restarted; queue again". After two such
+  node answers "The Worker loops restarted; queue again". A Worker whose I/O
+  thread is stalled on a stuck read (`this Worker's I/O thread did not answer
+  ...`) counts as such a fault too, since that thread reads file headers,
+  capacity and status and never the weights. After two such
   faults in a row once a check's proof renders began, the automatic check of
   that combination rests for the session and renders it on stock residency
   (under FSDP or comfy-managed residency, which have no stock to fall back

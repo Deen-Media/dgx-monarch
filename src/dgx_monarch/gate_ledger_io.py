@@ -6,11 +6,12 @@ these and re-exports nothing else from here.
 Every append takes the advisory exclusive lock, and every read the shared one
 for at most ``READ_LOCK_DEADLINE_S``, so a reader never sees a row a live writer
 is still writing and never blocks behind a stopped one; a row a crashed writer
-left torn still reads as damage. Until a directory sync of a ledger path has
-succeeded in this process (its first row, or a retry after a failed sync),
-every append syncs the directory before its writer lets go of the lock, so no
-writer returns before the file's name is on disk, and a sync that fails fails
-the append.
+left torn still reads as damage. Until a directory sync has succeeded in this
+process for the very file a ledger path names (its first row, a retry after a
+failed sync, or a file made again at the path after a delete or a move), every
+append syncs the directory before its writer lets go of the lock, so no writer
+returns before the file's name is on disk, and a sync that fails fails the
+append.
 """
 from __future__ import annotations
 
@@ -25,9 +26,13 @@ from .finite_json import replace_nonfinite
 # A reader waits at most this long for a writer to let go of the ledger.
 READ_LOCK_DEADLINE_S = 1.5
 READ_LOCK_POLL_S = 0.01
-# Process lifetime: the ledger paths whose directory a sync has made durable.
-# Until one has, every append syncs it again and fails when the sync fails.
-_SYNCED_DIRECTORY: set[str] = set()
+# Process lifetime, at most _SYNCED_MAX: a ledger path, and a read-only descriptor
+# of the very file whose name a directory sync made durable. The open descriptor
+# keeps that file's inode allocated, so a file made later at the path can never
+# read as the same one, a reused inode number included. Forgetting an entry at
+# the bound costs its path one more directory sync and nothing else.
+_SYNCED_FILE: dict[str, int] = {}
+_SYNCED_MAX = 8
 _SYNCED_LOCK = threading.Lock()
 
 
@@ -121,6 +126,67 @@ def fsync_directory(directory: str) -> None:
         os.close(directory_fd)
 
 
+def _same_file(held: int, handle: IO[bytes]) -> bool:
+    """Whether the held descriptor and the open ledger are one file."""
+    return os.path.samestat(os.fstat(held), os.fstat(handle.fileno()))
+
+
+def _close_quietly(fd: int) -> None:
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def _name_is_synced(path: str, handle: IO[bytes]) -> bool:
+    """Whether the open ledger is the file whose name this process made durable.
+
+    Any other answer forgets the path: no entry, an empty file (a new name,
+    whatever its identity reads), or another file than the one synced (the
+    ledger deleted or moved aside and made again, by this process or another).
+    """
+    with _SYNCED_LOCK:
+        held = _SYNCED_FILE.get(path)
+        if held is None:
+            return False
+        try:
+            same = os.fstat(handle.fileno()).st_size != 0 and _same_file(held, handle)
+        except OSError:
+            same = False
+        if not same:
+            _close_quietly(_SYNCED_FILE.pop(path))
+        return same
+
+
+def _remember_synced(path: str, handle: IO[bytes]) -> None:
+    """After a directory sync succeeded: hold the file it made durable.
+
+    The descriptor is opened anew (a duplicate of the writer's would share its
+    advisory lock), without blocking should the path now name a pipe, and kept
+    only when it is the writer's own file; a path swapped in between stays
+    unremembered, and its next append syncs again.
+    """
+    try:
+        held = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+                       | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return
+    with _SYNCED_LOCK:
+        try:
+            same = _same_file(held, handle)
+        except OSError:
+            same = False
+        if not same:
+            _close_quietly(held)
+            return
+        stale = _SYNCED_FILE.pop(path, None)
+        if stale is not None:
+            _close_quietly(stale)
+        while len(_SYNCED_FILE) >= _SYNCED_MAX:
+            _close_quietly(_SYNCED_FILE.pop(next(iter(_SYNCED_FILE))))
+        _SYNCED_FILE[path] = held
+
+
 def append_row(path: str, entry: dict[str, Any], *, strict_lock: bool) -> None:
     """Append one JSONL row durably, or raise OSError.
 
@@ -139,10 +205,9 @@ def append_row(path: str, entry: dict[str, Any], *, strict_lock: bool) -> None:
         locked = _lock(handle, True, strict=strict_lock)
         try:
             handle.seek(0, os.SEEK_END)
-            with _SYNCED_LOCK:
-                # An empty file is a new name, whatever this process synced before
-                # (a ledger deleted or moved aside and written again).
-                synced = path in _SYNCED_DIRECTORY and handle.tell() != 0
+            # Decided, and a stale entry forgotten, before anything is written: a
+            # sync that fails below then leaves nothing for the retry to trust.
+            synced = _name_is_synced(path, handle)
             if handle.tell() != 0:
                 # A process killed mid-record left a torn tail: end that line
                 # first, or this row would be glued to it and both lost.
@@ -159,8 +224,7 @@ def append_row(path: str, entry: dict[str, Any], *, strict_lock: bool) -> None:
                 # be on disk before anyone returns; until one sync has made it so,
                 # every append syncs again and fails when the sync fails.
                 fsync_directory(directory)
-                with _SYNCED_LOCK:
-                    _SYNCED_DIRECTORY.add(path)
+                _remember_synced(path, handle)
         finally:
             if locked:
                 _unlock(handle)
