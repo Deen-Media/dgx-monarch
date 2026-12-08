@@ -101,6 +101,10 @@ REFUSAL_CLASSES = frozenset({
     # StockLoadCapacityError family the cross-mode ceremony converts.
     "FleetCapacityError",
     "FleetQuoteUnavailableError",
+    # The same refusal, typed for the identity gate when every rank that gave no
+    # price reported a stalled I/O thread (capacity_quote_errors.py): the user
+    # reads the same class C words.
+    "FleetQuoteStalledError",
     # A delivery failure to a fleet actor ends that agreement's wait early
     # (delivery_faults.py, restart_reattach.py, issue #47). Class C on the same
     # guard and, like a silent rank, a liveness fault, never a capacity verdict.
@@ -200,6 +204,9 @@ NOT_REFUSAL_CLASSES = frozenset({
     "FsdpGateProofError",
     "GateLedgerReadError",
     "GateLedgerWriteError",
+    # gate_ledger_io.py: a ledger row written whose directory sync then failed;
+    # the ledger's own callers catch it and answer for the row.
+    "NameNotDurable",
     "GateProvenanceError",
     "InvalidCleanupResult",
     "LifecycleBusyError",

@@ -1319,8 +1319,9 @@ def test_the_first_append_to_a_fresh_directory_syncs_the_directory(tmp_path, mon
     ``consent_routes`` writes the permanent audit row here before the consent
     memo, and the memo syncs its own parent, so a power cut right after a first
     grant on a fresh output directory could take the whole ledger while the
-    memo survived (CHANGELOG, 2026-09-09). Later appends need no directory
-    sync: the name is already on disk.
+    memo survived (CHANGELOG, 2026-09-09). Reversed on purpose since its first
+    form: a later append syncs the directory too, because nothing the process
+    saw earlier proves the name is still the one it synced.
     """
     directory = tmp_path / "fresh"
     gate = GateLedger(str(directory))
@@ -1337,7 +1338,7 @@ def test_the_first_append_to_a_fresh_directory_syncs_the_directory(tmp_path, mon
 
     synced.clear()
     assert gate.record("combo", "sig", "commit", "FAIL")
-    assert synced == [False]
+    assert synced == [False, True]
 
 
 @pytest.mark.parametrize("failure", ["open", "fsync"])
@@ -1371,8 +1372,8 @@ def test_a_first_row_whose_directory_will_not_sync_is_not_reported_durable(
 
 
 def test_a_retry_after_a_failed_directory_sync_syncs_until_one_succeeds(tmp_path, monkeypatch):
-    """Until a sync of the ledger's name has succeeded, every append syncs it again;
-    once one has, later appends need none."""
+    """Every append syncs the ledger's directory: the retry after a failed sync, and
+    the appends after one that worked (reversed on purpose: those used to skip it)."""
     gate = GateLedger(str(tmp_path / "fresh"))
     real_fsync, directory_syncs, failing = os.fsync, [], [True]
 
@@ -1388,12 +1389,13 @@ def test_a_retry_after_a_failed_directory_sync_syncs_until_one_succeeds(tmp_path
     failing[0] = False
     assert gate.record("combo", "sig", "commit", "FAIL") is True  # the retry synced
     assert gate.record("combo", "sig", "commit", "PASS") is True
-    assert directory_syncs == [True, False]  # synced once it worked, then no more
+    assert directory_syncs == [True, False, False]  # one sync per append
 
 
 def test_a_ledger_deleted_and_written_again_syncs_its_new_name(tmp_path, monkeypatch):
     """A synced path that is empty again (deleted or moved aside, then written by
-    the same process) is a new name, and the append syncs the directory again."""
+    the same process) is a new name, and the append syncs the directory again, as
+    every append does."""
     gate = GateLedger(str(tmp_path / "fresh"))
     real_fsync, directory_syncs = os.fsync, []
 
@@ -1405,10 +1407,10 @@ def test_a_ledger_deleted_and_written_again_syncs_its_new_name(tmp_path, monkeyp
     monkeypatch.setattr(ledger_mod.os, "fsync", fsync)
     assert gate.record("combo", "sig", "commit", "PASS")
     assert gate.record("combo", "sig", "commit", "PASS")
-    assert len(directory_syncs) == 1
+    assert len(directory_syncs) == 2
     os.unlink(gate.path)
     assert gate.record("combo", "sig", "commit", "FAIL")
-    assert len(directory_syncs) == 2
+    assert len(directory_syncs) == 3
 
 
 def _directory_syncs(monkeypatch, failing):
@@ -1426,19 +1428,14 @@ def _directory_syncs(monkeypatch, failing):
     return seen
 
 
-@pytest.mark.parametrize("identity", ["the file's own", "one that reads the same"])
 def test_a_recreated_ledger_whose_directory_will_not_sync_is_not_durable_on_the_retry(
-        tmp_path, monkeypatch, identity):
+        tmp_path, monkeypatch):
     """A ledger this process synced, then deleted and written again, is a new name.
     While the directory sync of that new name fails, every append answers False,
     the retry against the now non-empty file included: what this process knew
-    about the old file says nothing about the new one. The second case is a
-    filesystem that gives the new file the old one's identity."""
-    from dgx_monarch import gate_ledger_io
-
-    if identity != "the file's own":
-        monkeypatch.setattr(gate_ledger_io, "_same_file", lambda held, handle: True,
-                            raising=False)
+    about the old file says nothing about the new one. No identity of the file is
+    read, so a filesystem that gives the new file the old one's inode changes
+    nothing (that was a second case here while the process kept a memory)."""
     gate = GateLedger(str(tmp_path / "fresh"))
     failing = [False]
     syncs = _directory_syncs(monkeypatch, failing)
@@ -1450,7 +1447,7 @@ def test_a_recreated_ledger_whose_directory_will_not_sync_is_not_durable_on_the_
     failing[0] = False
     assert gate.record("combo", "sig", "commit", "FAIL") is True
     assert gate.record("combo", "sig", "commit", "PASS") is True
-    assert syncs == ["synced", "failed", "failed", "synced"]
+    assert syncs == ["synced", "failed", "failed", "synced", "synced"]
 
 
 def test_a_ledger_moved_aside_and_made_again_by_another_writer_syncs_its_new_name(
@@ -1473,82 +1470,190 @@ def test_a_ledger_moved_aside_and_made_again_by_another_writer_syncs_its_new_nam
     failing[0] = False
     assert gate.record("combo", "sig", "commit", "PASS") is True
     assert gate.record("combo", "sig", "commit", "PASS") is True
-    assert syncs == ["synced", "failed", "failed", "synced"]
+    assert syncs == ["synced", "failed", "failed", "synced", "synced"]
 
 
-@pytest.mark.parametrize("swapped_in", ["another file", "a named pipe"])
-def test_a_path_swapped_right_after_its_sync_is_not_remembered_and_never_waited_on(
-        tmp_path, monkeypatch, swapped_in):
-    """The sync made the written file's name durable; if the path names something
-    else a moment later, the process remembers nothing for it (the next append
-    syncs again) and does not wait on a pipe that has no writer."""
-    import threading
+def _away_and_back(path, how):
+    """Give the ledger's own file a new directory entry at the same path."""
+    if how == "moved":
+        os.rename(path, path + ".aside")
+        os.rename(path + ".aside", path)
+    else:
+        os.link(path, path + ".other")
+        os.unlink(path)
+        os.link(path + ".other", path)
+        os.unlink(path + ".other")
 
+
+@pytest.mark.parametrize("how", ["moved", "hard-linked"])
+def test_a_ledger_taken_away_and_put_back_syncs_the_name_it_now_has(
+        tmp_path, monkeypatch, how):
+    """The same file, with its rows, under a directory entry nobody has synced: the
+    entry was made by the move or the link back. The append syncs the directory
+    again, answers False while that sync fails, and its retry syncs once more."""
+    gate = GateLedger(str(tmp_path / "fresh"))
+    failing = [False]
+    syncs = _directory_syncs(monkeypatch, failing)
+    assert gate.record("combo", "sig", "commit", "PASS") is True
+    identity = os.stat(gate.path).st_ino
+    _away_and_back(gate.path, how)
+    assert os.stat(gate.path).st_ino == identity  # the very file, not one made again
+    assert gate.record("combo", "sig", "commit", "PASS") is True
+    assert syncs == ["synced", "synced"]
+    _away_and_back(gate.path, how)
+    failing[0] = True
+    assert gate.record("combo", "sig", "commit", "FAIL") is False
+    assert gate.record("combo", "sig", "commit", "FAIL") is False  # the retry syncs again
+    failing[0] = False
+    assert gate.record("combo", "sig", "commit", "FAIL") is True
+    assert syncs == ["synced", "synced", "failed", "failed", "synced"]
+
+
+def test_no_append_leaves_a_descriptor_or_a_memory_of_the_ledger_behind(tmp_path, monkeypatch):
+    """Between appends the process holds no descriptor of a ledger (a deleted one's
+    blocks are freed at once, and its filesystem can be unmounted) and remembers
+    nothing about one: a failed append and a ledger deleted between two appends
+    included, over more ledgers than any bound would have kept."""
     from dgx_monarch import gate_ledger_io
+
+    def open_descriptors():
+        return sorted(os.listdir("/proc/self/fd"))
+
+    failing = [False]
+    syncs = _directory_syncs(monkeypatch, failing)
+    gates = [GateLedger(str(tmp_path / f"out-{index}")) for index in range(12)]
+    before = open_descriptors()
+    for gate in gates:
+        assert gate.record("combo", "sig", "commit", "PASS") is True
+    os.unlink(gates[0].path)
+    assert gates[0].record("combo", "sig", "commit", "FAIL") is True
+    failing[0] = True
+    assert gates[1].record("combo", "sig", "commit", "FAIL") is False
+    assert open_descriptors() == before
+    assert len(syncs) == len(gates) + 2
+    state = {name: value for name, value in vars(gate_ledger_io).items()
+             if isinstance(value, (dict, list, set)) and not name.startswith("__")}
+    assert state == {}, state  # no table a ledger could be remembered in
+
+
+def _replace_while_the_writer_waits(monkeypatch, gate, replace, times):
+    """Run ``replace`` just before each of the first ``times`` lock attempts: what a
+    writer sees when the ledger changes between its open and its lock."""
+    from dgx_monarch import gate_ledger_io
+
+    real_lock, calls = gate_ledger_io._lock, []
+
+    def lock(handle, exclusive, *, strict):
+        calls.append(handle)
+        if exclusive and len(calls) <= times:
+            replace()
+        return real_lock(handle, exclusive, strict=strict)
+
+    monkeypatch.setattr(gate_ledger_io, "_lock", lock)
+    return calls
+
+
+@pytest.mark.parametrize("replaced_by", ["another writer's file", "nothing"])
+def test_a_ledger_replaced_while_its_writer_waited_for_the_lock_gets_the_row_at_the_path(
+        tmp_path, monkeypatch, replaced_by):
+    """The writer opened one file and the path names another by the time it holds
+    the lock (deleted, or moved aside and made again). A row written to the file
+    it opened would reach no reader of the path and still be answered True, so
+    the writer opens the path again and writes there."""
+    gate = GateLedger(str(tmp_path / "fresh"))
+    assert gate.record("combo", "sig", "commit", "FAIL") is True
+    aside = gate.path + ".aside"
+
+    def replace():
+        os.rename(gate.path, aside)
+        if replaced_by != "nothing":
+            with open(gate.path, "wb") as other:
+                other.write(b'{"key":"other","verdict":"FAIL"}\n')
+
+    calls = _replace_while_the_writer_waits(monkeypatch, gate, replace, 1)
+    assert gate.record("combo", "sig", "commit", "PASS") is True
+    with open(aside, "rb") as moved:
+        assert [json.loads(line)["verdict"] for line in moved] == ["FAIL"]  # no row went there
+    with open(gate.path, "rb") as current:
+        assert json.loads(current.readlines()[-1])["verdict"] == "PASS"
+    assert GateLedger(str(tmp_path / "fresh")).lookup("combo", "sig", "commit") == "pass"
+    assert len(calls) == 2 and all(handle.closed for handle in calls)
+
+
+def test_a_ledger_replaced_at_every_attempt_writes_nothing_and_is_not_reported_durable(
+        tmp_path, monkeypatch):
+    """Fail closed: a path that names another file each time the lock is taken gets
+    no row anywhere, and the write answers False (a retest then refuses to begin)."""
+    from dgx_monarch import gate_ledger_io
+    from dgx_monarch.gate_ledger import GateLedgerWriteError
 
     gate = GateLedger(str(tmp_path / "fresh"))
-    real_sync, syncs = gate_ledger_io.fsync_directory, []
-
-    def sync_then_swap(directory):
-        real_sync(directory)
-        syncs.append(directory)
-        if len(syncs) == 1:
-            os.rename(gate.path, gate.path + ".aside")
-            if swapped_in == "a named pipe":
-                os.mkfifo(gate.path)
-            else:
-                with open(gate.path, "wb") as other:
-                    other.write(b'{"key":"other","verdict":"FAIL"}\n')
-
-    monkeypatch.setattr(gate_ledger_io, "fsync_directory", sync_then_swap)
-    answers: list = []
-    writer = threading.Thread(
-        target=lambda: answers.append(gate.record("combo", "sig", "commit", "PASS")), daemon=True)
-    writer.start()
-    writer.join(10)
-    try:
-        assert not writer.is_alive(), "the append waited on the swapped path"
-        assert answers == [True]  # its row and that file's name are durable
-        with gate_ledger_io._SYNCED_LOCK:
-            assert gate.path not in gate_ledger_io._SYNCED_FILE
-    finally:
-        if swapped_in == "a named pipe":
-            os.unlink(gate.path)
-            os.rename(gate.path + ".aside", gate.path)
     assert gate.record("combo", "sig", "commit", "FAIL") is True
-    assert len(syncs) == 2
+    moved: list[str] = []
+
+    def replace():
+        moved.append(f"{gate.path}.aside-{len(moved)}")
+        os.rename(gate.path, moved[-1])
+
+    calls = _replace_while_the_writer_waits(monkeypatch, gate, replace, 10 ** 6)
+    assert gate.record("combo", "sig", "commit", "PASS") is False
+    assert len(calls) == gate_ledger_io._OPEN_TRIES and all(handle.closed for handle in calls)
+    with pytest.raises(GateLedgerWriteError):
+        gate.begin_retest_required("combo", "sig", "commit", _RETEST_CONTEXTS,
+                                   {"retest_id": "c" * 32})
+    written = b"".join(open(path, "rb").read() for path in moved)
+    assert written.count(b"\n") == 1 and b'"PASS"' not in written and b"RETESTING" not in written
 
 
-def test_the_memory_of_synced_ledgers_is_bounded_and_forgetting_one_only_syncs_again(
-        tmp_path, monkeypatch):
-    """The process remembers a bounded number of ledgers; past the bound the oldest
-    is forgotten, its descriptor closed, and its next append syncs once more."""
-    from dgx_monarch import gate_ledger_io
+def test_a_withdrawal_whose_directory_will_not_sync_says_what_a_reader_reads(
+        tmp_path, monkeypatch, caplog):
+    """The WITHDRAWN row is written and fsynced, then the directory sync fails. The
+    row is in the file and pairs with its retest, so every reader reads the
+    verdicts from before the retest: neither log line may say the denial stands,
+    and the answer is neither "withdrawn and durable" nor "not written"."""
+    import logging
+    import shutil
+    from types import SimpleNamespace
 
-    real_close, closed = os.close, []
+    from dgx_monarch import gate_ledger_withdrawal
+    from dgx_monarch.mesh import MeshAttachError
+    from dgx_monarch.nodes import gate_retest
 
-    def close(fd):
-        closed.append(fd)
-        return real_close(fd)
+    def same_rows_in_a_new_file():
+        # So the case does not lean on what a process may know about the file.
+        shutil.copyfile(led.path, led.path + ".copy")
+        os.replace(led.path + ".copy", led.path)
 
-    monkeypatch.setattr(ledger_mod.os, "close", close)
-    syncs = _directory_syncs(monkeypatch, [False])
-    gates = [GateLedger(str(tmp_path / f"out-{index}"))
-             for index in range(gate_ledger_io._SYNCED_MAX + 1)]
-    assert gates[0].record("combo", "sig", "commit", "PASS") is True
-    with gate_ledger_io._SYNCED_LOCK:
-        first = gate_ledger_io._SYNCED_FILE[gates[0].path]
-    closed.clear()
-    for gate in gates[1:]:
-        assert gate.record("combo", "sig", "commit", "PASS") is True
-    with gate_ledger_io._SYNCED_LOCK:
-        held = dict(gate_ledger_io._SYNCED_FILE)
-    assert len(held) == gate_ledger_io._SYNCED_MAX and gates[0].path not in held
-    assert first in closed  # the forgotten ledger's descriptor is closed, not leaked
-    assert len(syncs) == len(gates)
-    assert gates[0].record("combo", "sig", "commit", "FAIL") is True
-    assert gates[-1].record("combo", "sig", "commit", "FAIL") is True
-    assert len(syncs) == len(gates) + 1
+    led, before = _withdrawable_retest(tmp_path)
+    same_rows_in_a_new_file()
+    failing = [True]
+    _directory_syncs(monkeypatch, failing)
+    with caplog.at_level(logging.WARNING):
+        took = led.withdraw_retest("k", "sig", "commit", _RETEST_CONTEXTS, "a" * 32, {})
+    restarted = GateLedger(str(tmp_path))
+    assert [restarted.lookup_with_integrity("k", "sig", "commit", context)
+            for context in _RETEST_CONTEXTS] == before
+    said = " ".join(record.getMessage() for record in caplog.records)
+    assert "denial stands" not in said and "was not withdrawn" not in said
+    assert "the withdrawal row is in the ledger" in said and "power cut" in said
+    assert took == gate_ledger_withdrawal.NAME_NOT_DURABLE and took is not True and took
+
+    # The ceremony's own line, through the real ledger, for a second retest.
+    failing[0] = False
+    led.begin_retest_required("k", "sig", "commit", _RETEST_CONTEXTS, {"retest_id": "b" * 32})
+    same_rows_in_a_new_file()
+    failing[0] = True
+    retest = gate_retest.Retest({})
+    retest.opened, retest.retest_id = True, "b" * 32
+    retest.where = (led, "k", SimpleNamespace(current="sig"), "commit", _RETEST_CONTEXTS)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        retest.withdraw(MeshAttachError("no mesh"), origin="auto_first_use", run_id="", model="m")
+    said = " ".join(record.getMessage() for record in caplog.records)
+    assert "denial stands" not in said and "did not take the withdrawal" not in said
+    assert "its retest withdrawn in the ledger" in said and "power cut" in said
+    assert [GateLedger(str(tmp_path)).lookup_with_integrity("k", "sig", "commit", context)
+            for context in _RETEST_CONTEXTS] == before
 
 
 def test_a_reader_does_not_wait_past_its_bound_for_a_stopped_writer(tmp_path, monkeypatch):

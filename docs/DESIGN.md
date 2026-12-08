@@ -2182,17 +2182,32 @@ optimizations before dispatching the requested render.
   `MeshAttachError`, `TopologyTransitionError`, `LifecycleBusyError`,
   `StaleSetupGenerationError`, `RetiredRenderHandleError`,
   `PriorTeardownUnknownError`, `DefunctFleetError`, `FleetLostError`,
-  Monarch's `SupervisionError`, and the Worker's own
-  `actor.worker_io.IoThreadStalled`. That last one is a Worker's answer, so it
-  reaches the driver inside Monarch's endpoint error (`ActorError`), most often
-  from the file identity every proof render checks on each rank, and it is the
+  Monarch's `SupervisionError`,
+  `capacity_quote_errors.FleetQuoteStalledError`, and the Worker's own
+  `actor.worker_io.IoThreadStalled`. That last one is a Worker's answer about a
+  read stuck on its I/O thread, and it has two doors to a proof render. Every
+  dispatch on two or more ranks asks the load's price first, and a Worker
+  whose I/O thread is held answers "stalled" there at once, so the usual door
+  is the price: the driver refuses class C with the words it always used, and
+  when every rank answered once, the ranks that priced agree on the bytes, and
+  every rank that gave no price reported the stall itself, the refusal is the
+  typed `FleetQuoteStalledError`, a fault of the fleet. A rank that did not
+  answer in time does not count: a Worker made deaf by the path under test
+  must still be read against that path (the reason a plain `TimeoutError` and
+  `SampleStallError` are not on the list), so a price refused with one stalled
+  rank and one late rank keeps the plain refusal and today's rule. The other
+  door is the file identity every proof render checks on each rank after the
+  price: there the stall reaches the driver inside Monarch's endpoint error
+  (`ActorError`), and it is the
   only type the ceremony reads through that wrapper: the thread it names reads
-  file headers, capacity and status, never the weights or the path under test,
-  so a read stuck on slow or dead storage is a fault of that host. Every other
+  bounded sample windows and headers of the model files, capacity and status,
+  and never loads the weights or runs the path under test, so a read stuck on
+  slow or dead storage is a fault of that host. Every other
   endpoint error is the Worker's answer about the call and stays an ordinary
-  abort. The withdrawal row and the log name `IoThreadStalled`, not the
-  wrapper. A stalled rank in a load's price is not this case: it stays the
-  class C refusal and the Gate's capacity stop.
+  abort. Through either door the withdrawal row and the log name
+  `IoThreadStalled`, not the wrapper or the refusal, and one render counts one
+  stall toward the two-in-a-row rest, whichever door it came through. Outside
+  a ceremony the price's refusal is the class C refusal it always was.
   Every other type the guards on the ceremony's calls raise is named in
   `gate_retest.NOT_FLEET_FAULTS` with its reason, and a test scans those guards
   so a new type, or a plain error that names a lost fleet, fails it.
@@ -2213,13 +2228,27 @@ optimizations before dispatching the requested render.
 - The gate ledger's readers take its shared lock for at most 1.5 s
   (`gate_ledger_io.READ_LOCK_DEADLINE_S`), then read without it, so a stopped
   or stalled writer never holds a render; a torn row then reads as damage once.
-  Until a sync of the ledger's directory has succeeded in a process, every
-  append syncs it inside the lock and fails when the sync fails. That memory
-  is of the file, not of the path: the process holds the synced ledger open
-  read-only (at most 8 ledgers, `gate_ledger_io._SYNCED_MAX`) and compares it
-  with the file each append opens, so a ledger deleted or moved aside and made
-  again, by this process or another, is a new name that syncs again, and a
-  failed sync of it leaves nothing for the retry to trust.
+  Every append syncs the ledger's directory inside the lock, after its row,
+  and fails when the sync fails. The process remembers nothing about a ledger
+  between appends and holds no descriptor of one, so no case needs telling
+  apart: a ledger deleted and made again, or moved or hard-linked away and
+  back, by this process or another, has its name synced like any other, and a
+  failed sync leaves nothing for the retry to trust. The cost is one directory
+  sync a row, measured under 1 ms on the development machine's ext4 and one
+  more journal commit on a slower disk; rows are written per ceremony, per
+  consent and per waived render, never per plain render. A sync that fails
+  after the row is written leaves the row in the file: the append answers
+  False (`gate_ledger_io.NameNotDurable`), yet later readers read the row. A
+  PASS or FAIL so read is a real verdict, a RETESTING row denies, an audit row
+  grants nothing, and a WITHDRAWN row is honoured, so the withdrawal's log
+  lines say the row is in the ledger and may not survive a power cut, never
+  that the denial stands. A writer that holds the lock reads the path again:
+  if it names another file than the one locked (the ledger deleted, moved
+  aside or replaced while the writer waited) the writer opens the path again,
+  and after 3 such tries (`gate_ledger_io._OPEN_TRIES`) fails with no row
+  written. A tool that takes no lock can still replace the ledger between that
+  check and the write; a ledger path that is a symlink, and a parent directory
+  the append itself just made, have their own names left unsynced.
 - An ordinary abort on an undeliverable Worker actor (`WorkerDeliveryError`,
   issue #47) sends no worker-policy update: the actors that would take it are
   gone, and the stale mesh refuses every price until it is replaced.

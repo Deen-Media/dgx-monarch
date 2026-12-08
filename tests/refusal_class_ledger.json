@@ -1325,6 +1325,12 @@
       "waivable": false
     },
     {
+      "site": "capacity_agreement.py::_refuse_unavailable::FleetQuoteStalledError#0",
+      "class": "C",
+      "guard": "cross_rank_capacity",
+      "waivable": false
+    },
+    {
       "site": "capacity_agreement.py::_refuse_unavailable::FleetQuoteUnavailableError#0",
       "class": "C",
       "guard": "cross_rank_capacity",

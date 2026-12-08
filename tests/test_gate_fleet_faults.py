@@ -756,6 +756,58 @@ def test_a_stalled_io_thread_is_a_fleet_fault_read_through_the_endpoint_error():
     assert gate_retest.fault_name(_lost()) == "WorkerLostError"
 
 
+_CLOSED_LIST = {
+    "WorkerDeliveryError", "WorkerLostError", "MeshAttachError", "TopologyTransitionError",
+    "LifecycleBusyError", "StaleSetupGenerationError", "RetiredRenderHandleError",
+    "PriorTeardownUnknownError", "DefunctFleetError", "FleetLostError", "SupervisionError",
+    "FleetQuoteStalledError", "IoThreadStalled",
+}
+
+
+def test_the_closed_list_is_exactly_the_types_design_names():
+    """The list is closed: a type added to it, dropped from it or lost to a failed
+    import changes what costs a model its verdict, so the code, this set and
+    docs/DESIGN.md must say the same thirteen names."""
+    import re
+    from pathlib import Path
+
+    types = gate_retest._fleet_types()
+    assert {kind.__name__ for kind in types} == _CLOSED_LIST and len(types) == len(_CLOSED_LIST)
+    design = (Path(__file__).resolve().parents[1] / "docs" / "DESIGN.md").read_text()
+    listed = design.split("The whole list:", 1)[1].split("That last one", 1)[0]
+    named = {name.rpartition(".")[2] for name in re.findall(r"`([A-Za-z_.]+)`", listed)}
+    assert named == _CLOSED_LIST
+
+
+@pytest.mark.parametrize(("blocked", "lost"), [
+    ("dgx_monarch.actor.worker_io", "IoThreadStalled"),
+    ("monarch._rust_bindings.monarch_hyperactor.supervision", "SupervisionError"),
+])
+def test_one_import_that_fails_never_drops_the_other_type(monkeypatch, blocked, lost):
+    """The two types that need torchmonarch are imported apart: with one of them
+    unimportable the list loses that one alone."""
+    import sys
+
+    monkeypatch.setitem(sys.modules, blocked, None)  # the import now raises ImportError
+    assert {kind.__name__ for kind in gate_retest._fleet_types()} == _CLOSED_LIST - {lost}
+
+
+def test_a_bare_stalled_io_thread_and_one_behind_a_driver_error_are_fleet_faults():
+    """Off the endpoint error too: the stall as the Worker raised it, and as the
+    cause of an error the driver raised from it."""
+    stall = _stalled_endpoint_error().exception
+    assert type(stall).__name__ == "IoThreadStalled"
+    assert gate_retest.fleet_fault(stall) and gate_retest.fault_name(stall) == "IoThreadStalled"
+    try:
+        raise RuntimeError("the driver could not go on") from stall
+    except RuntimeError as behind:
+        assert gate_retest.fleet_fault(behind)
+    try:
+        raise RuntimeError("the driver could not go on") from TimeoutError("a plain timeout")
+    except RuntimeError as plain:
+        assert not gate_retest.fleet_fault(plain)
+
+
 def test_the_drivers_own_call_path_hands_the_stall_to_the_check_unchanged(monkeypatch):
     """The route on the pair: a proof render's dispatch asks every rank for its
     file identity, one rank's read is stuck, and Monarch raises the endpoint
@@ -816,6 +868,180 @@ def _class_c_price_refusal():
         return refused
 
 
+def _quote_refusal(*ranks, unmarked=False):
+    """A load's price refused for a fleet of ``len(ranks)``, as the driver's own
+    ``capacity_agreement.decide`` raises it. Each rank is "priced" (it has room),
+    "stalled" (the Worker's reply says a stuck read holds its I/O thread, read
+    by the driver's own reply reader) or "late" (it did not answer in time).
+    ``unmarked`` gives the same answers without the stall's mark: the refusal as
+    it read before the stall had a type of its own."""
+    from dataclasses import replace
+
+    from dgx_monarch import capacity_agreement
+    from dgx_monarch.actor.capacity_quote import RankPrice
+    from dgx_monarch.capacity_fit import StockFit
+
+    answers = []
+    for rank, kind in enumerate(ranks):
+        if kind == "stalled":
+            answers.append(capacity_agreement._answer_from(rank, {
+                "host": f"host{rank}", "rank": rank,
+                "stalled": {"held_by": "the artifact identity", "held_s": 31.0}}, 0.01))
+        elif kind == "late":
+            answers.append(capacity_agreement.RankAnswer(rank, silent="did not answer in time"))
+        else:
+            row = RankPrice(verdict="fits", rung="stock_fits", priced=True,
+                            measured=dict(StockFit(True, True, 19 << 30, 200 << 30).measured()),
+                            would_load="fresh", checkpoint_bytes=0, slot="cond", reason="fits")
+            answers.append(capacity_agreement.RankAnswer(rank, f"host{rank}", (row,)))
+    if unmarked:
+        answers = [replace(answer, stalled=False) for answer in answers]
+    try:
+        capacity_agreement.decide(answers, len(ranks))
+    except capacity_agreement.FleetQuoteUnavailableError as refused:
+        return refused
+    raise AssertionError("the price was not refused")
+
+
+def _stalled_quote():
+    return _quote_refusal("priced", "stalled")
+
+
+@pytest.mark.parametrize("ranks", [("priced", "stalled"), ("stalled", "stalled")])
+def test_a_price_refused_only_for_stalled_io_threads_is_a_fleet_fault_with_the_same_words(ranks):
+    """Every dispatch of the pair asks the price before the file identity, and a
+    held I/O thread answers "stalled" there at once, so this is the usual door of
+    a stuck read. The refusal is typed for the identity check and is otherwise
+    the class C refusal it was: same family, same tag, same words."""
+    from dgx_monarch import capacity_agreement
+    from dgx_monarch.nodes.gate_abort import settled_refusal_tag
+    from dgx_monarch.refusal import RefusalClass
+
+    refused = _quote_refusal(*ranks)
+    assert gate_retest.fleet_fault(refused) and gate_retest.fault_name(refused) == "IoThreadStalled"
+    from dgx_monarch.capacity_quote_errors import FleetQuoteStalledError
+
+    assert type(refused) is FleetQuoteStalledError
+    assert isinstance(refused, capacity_agreement.FleetQuoteUnavailableError)
+    assert capacity_agreement.FleetQuoteStalledError is FleetQuoteStalledError
+    assert settled_refusal_tag(refused).refusal_class is RefusalClass.CAPACITY
+    text = str(refused)
+    assert text.startswith("[dgxm:C") and "has held its I/O thread for 31 s" in text
+    plain = _quote_refusal(*ranks, unmarked=True)
+    assert type(plain) is capacity_agreement.FleetQuoteUnavailableError
+    assert str(plain) == text  # the words a user reads are the plain refusal's, whole
+    assert gate_retest.told(refused, SimpleNamespace(unet_name="m.safetensors")) is refused
+    assert str(refused) == text  # the Gate adds nothing to a typed refusal
+
+
+@pytest.mark.parametrize("ranks", [
+    ("stalled", "late"), ("late", "late"), ("priced", "late"), ("stalled",), ("priced", "priced", "stalled")],
+    ids=["one stalled, one late", "both late", "one late", "a rank missing", "a rank too many"])
+def test_a_price_refused_for_a_rank_that_did_not_answer_keeps_todays_rule(ranks):
+    """A Worker made deaf by the path under test must still be read against that
+    path, as a plain timeout is: one rank that did not answer in time among the
+    silent ones, or an inventory that is short, is no fault of the fleet."""
+    from dgx_monarch import capacity_agreement
+
+    if len(ranks) == 2:
+        refused = _quote_refusal(*ranks)
+    else:  # the fleet is two ranks and the answers are not one from each
+        answers = [capacity_agreement._answer_from(index, {
+            "host": f"host{index}", "rank": index,
+            "stalled": {"held_by": "the artifact identity", "held_s": 31.0}}, 0.01)
+            for index, kind in enumerate(ranks) if kind == "stalled"]
+        with pytest.raises(capacity_agreement.FleetQuoteUnavailableError) as raised:
+            capacity_agreement.decide(answers, 2 if len(ranks) == 1 else 1 + len(answers) + 1)
+        refused = raised.value
+    assert type(refused) is capacity_agreement.FleetQuoteUnavailableError
+    assert not gate_retest.fleet_fault(refused)
+    assert gate_retest.fault_name(refused) == "FleetQuoteUnavailableError"
+
+
+@pytest.mark.parametrize("where", ["stock", "lineage", "cross"])
+def test_a_stall_that_reaches_a_proof_render_through_its_price_withdraws_and_takes_no_lever(
+        monkeypatch, tmp_path, where, caplog):
+    """The same stuck read through the door a proof render meets first."""
+    from dgx_monarch import capacity_agreement
+
+    _handle, ledger, model, worker_args = _fault_at(
+        monkeypatch, tmp_path, where, fault=_stalled_quote)
+    asked, before = dict(worker_args), _denials()
+    with caplog.at_level(logging.ERROR), pytest.raises(
+            capacity_agreement.FleetQuoteUnavailableError) as raised:
+        _run(model)
+
+    assert gate_retest.recorded_nothing(raised.value)
+    assert type(raised.value).__name__ == "FleetQuoteStalledError"
+    assert str(raised.value).startswith("[dgxm:C")  # the user still reads the class C refusal
+    (retest,) = ledger.retests
+    (withdrawal,) = ledger.withdrawals
+    assert withdrawal[4] == retest[4]["retest_id"]
+    assert withdrawal[5]["fault"] == "IoThreadStalled"
+    assert ledger.records == [] and model.mesh.worker_args == asked and _denials() == before
+    said = " ".join(record.getMessage() for record in caplog.records)
+    assert "stopped on a fault of the Worker fleet (IoThreadStalled)" in said
+    assert "forcing stock residency" not in said
+    # One render, one stall, one count, whichever door it came through.
+    assert [count for count in gate_retest._FLEET_ABORTS.values() if count] == [1]
+
+
+@pytest.mark.parametrize("where", ["stock", "lineage", "cross"])
+def test_a_proof_render_whose_price_a_late_rank_refused_keeps_todays_rule(
+        monkeypatch, tmp_path, where):
+    from dgx_monarch import capacity_agreement
+
+    _handle, ledger, model, worker_args = _fault_at(
+        monkeypatch, tmp_path, where, fault=lambda: _quote_refusal("stalled", "late"))
+    asked = dict(worker_args)
+    try:
+        _run(model)  # a failed cross-residency leg ends in INCONCLUSIVE rows, not a raise
+    except capacity_agreement.FleetQuoteUnavailableError as raised:
+        assert not gate_retest.recorded_nothing(raised)
+    else:
+        assert where == "cross"
+    assert ledger.withdrawals == [] and len(ledger.retests) == 1
+    assert ledger.records or model.mesh.worker_args != asked  # a row, or the levers off
+    assert not any(gate_retest._FLEET_ABORTS.values())
+
+
+def test_a_stall_through_each_door_in_turn_counts_once_a_render_and_rests_at_two(
+        monkeypatch, tmp_path):
+    """Two ceremonies of one combination, the first cut short at its price and
+    the second at its file identity: each counts once, and two rest the
+    automatic check as two of any fleet fault do."""
+    from monarch.actor import ActorError
+
+    from dgx_monarch import capacity_agreement
+
+    for door, raised_type, expected in (
+            (_stalled_quote, capacity_agreement.FleetQuoteUnavailableError, 1),
+            (_stalled_endpoint_error, ActorError, 2)):
+        _handle, _ledger, model, _args = _fault_at(
+            monkeypatch, tmp_path / f"run-{expected}", "stock", fault=door)
+        with pytest.raises(raised_type):
+            _run(model)
+        assert [count for count in gate_retest._FLEET_ABORTS.values() if count] == [expected]
+    assert gate_retest.FLEET_ABORT_LIMIT == 2
+
+
+def test_under_fsdp_a_stall_through_the_price_keeps_its_class_c_words_and_costs_nothing(
+        monkeypatch):
+    from dgx_monarch import capacity_agreement
+
+    original = _stalled_quote()
+    words = str(original)
+    model, request, _calls, _token = _auto(monkeypatch, raises=lambda: original)
+    model.mesh.topology_preset = "uly2+fsdp"
+    monkeypatch.setattr(auto_gate, "token_resolves_fsdp", lambda _token: True)
+    with pytest.raises(capacity_agreement.FleetQuoteUnavailableError) as raised:
+        common._maybe_auto_gate(model, request, {"samples": torch.zeros(1)}, 1.0, 4)
+    assert raised.value is original and str(raised.value) == words
+    assert gate_retest.recorded_nothing(raised.value)
+    assert type(raised.value).__name__ == "FleetQuoteStalledError"
+    assert model.mesh.worker_args == SLAB_ON
+
+
 def _sample_stall():
     from dgx_monarch.mesh_lease import SampleStallError
 
@@ -834,7 +1060,8 @@ def _sample_stall():
 def test_only_the_stalled_io_thread_is_read_through_an_endpoint_error(fault):
     """An endpoint error is the Worker's own answer about the call, so it keeps
     today's rule; only the typed stall of its I/O thread says the host could not
-    answer. A stalled rank in a load's price stays the class C refusal it was."""
+    answer. A load's price the fleet could not give for any other reason than
+    stalled I/O threads stays the plain class C refusal."""
     assert not gate_retest.fleet_fault(fault())
 
 

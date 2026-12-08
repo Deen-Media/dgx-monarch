@@ -27,6 +27,10 @@ WITHDRAWN = "WITHDRAWN"
 KEY_PREFIX = "audit:retest-withdrawn:"
 RETEST_ID = "retest_id"
 WITHDRAWS = "withdraws"
+# ``GateLedger.withdraw_retest``'s third answer, beside True and False: the row is
+# in the ledger and readers pair it, but the directory sync after it failed, so a
+# power cut could lose it (the RETESTING denial would then stand).
+NAME_NOT_DURABLE = "written, name not known durable"
 # The fields a withdrawal must carry exactly as its RETESTING row wrote them.
 _PAIRED = ("artifacts", "comfy", "gate_protocol", "dgx_monarch", "dgx_source", "blocked_contexts")
 _ID = re.compile(r"[0-9a-f]{32}")

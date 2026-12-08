@@ -37,10 +37,14 @@ import uuid
 from typing import Any
 
 from ..error_utils import exception_chain, raise_with_distinct_cause, reconcile_error
+from ..gate_ledger_withdrawal import NAME_NOT_DURABLE
 from ..log import get_logger
 from ..transfer_utils import safe_call
+from .gate_fleet_types import fault_name
+from .gate_fleet_types import fleet_types as _fleet_types
+from .gate_fleet_types import stalled_io as _stalled_io
 
-log = get_logger(__name__)
+log =get_logger(__name__)
 
 FLEET_ABORT_LIMIT = 2
 # Set on an exception whose ceremony recorded nothing and took no lever.
@@ -54,56 +58,6 @@ _FLEET_ABORTS: dict[tuple[str, ...], int] = {}
 # a render that waited for that ceremony; the next ceremony of a token clears it.
 _WITHDRAWN: set[tuple[str, ...]] = set()
 _LOCK = threading.Lock()
-
-
-def _fleet_types() -> tuple[type, ...]:
-    """The closed list of faults of the fleet, never of the model.
-
-    Every other type the driver's guards on the ceremony's calls raise is in
-    ``NOT_FLEET_FAULTS`` with its reason; tests/test_gate_fleet_faults.py fails on
-    a raised type in neither, so a driver change cannot reopen this unseen.
-    """
-    from .. import fault_cleanup, mesh_safety, mesh_session, mesh_setup_state, worker_loss
-    from ..delivery_faults import WorkerDeliveryError
-    from ..mesh import MeshAttachError
-
-    types: list[type] = [
-        WorkerDeliveryError, worker_loss.WorkerLostError, MeshAttachError,
-        mesh_setup_state.TopologyTransitionError, mesh_setup_state.LifecycleBusyError,
-        mesh_setup_state.StaleSetupGenerationError, mesh_session.RetiredRenderHandleError,
-        mesh_safety.PriorTeardownUnknownError, mesh_setup_state.DefunctFleetError,
-        fault_cleanup.FleetLostError]
-    try:
-        from ..actor.worker_io import IoThreadStalled
-
-        types.append(IoThreadStalled)  # a Worker's own answer: read through its endpoint error
-        from monarch._rust_bindings.monarch_hyperactor.supervision import SupervisionError
-    except ImportError:
-        return tuple(types)
-    return (*types, SupervisionError)
-
-
-def _stalled_io(link: BaseException) -> BaseException | None:
-    """The stalled I/O thread a Worker's endpoint error carries, or None.
-
-    Monarch's ``ActorError`` holds the Worker's own exception in ``exception``, off
-    the cause chain: its answer about the call, so every other one keeps today's
-    rule. The typed stall alone says the host could not answer; that thread reads
-    file headers, capacity and status, never the weights or the path under test.
-    """
-    inner = getattr(link, "exception", None)
-    if not isinstance(inner, BaseException):
-        return None
-    try:
-        from ..actor.worker_io import IoThreadStalled
-    except ImportError:  # the actor package needs torchmonarch; without it no Worker answers
-        return None
-    return inner if isinstance(inner, IoThreadStalled) else None
-
-
-def fault_name(exc: BaseException) -> str:
-    """The fault's type in a row or a log line: the Worker's own for a stalled I/O thread."""
-    return type(_stalled_io(exc) or exc).__name__
 
 
 # Read-only after import: the types the driver's guards on the ceremony's calls
@@ -126,17 +80,18 @@ NOT_FLEET_FAULTS = {
 def fleet_fault(exc: BaseException | None) -> bool:
     """Whether a fault of the fleet stopped this, read by type along its cause chain.
 
-    The restart check's refusal is typed and still the fleet's; any other typed
-    refusal answers for itself. An exception nobody can read is not one.
+    The restart check's refusal and a price refused for stalled I/O threads are
+    typed and still the fleet's (``gate_fleet_types.typed_refusals``); any other
+    typed refusal answers for itself. An exception nobody can read is not one.
     """
     if not isinstance(exc, Exception):
         return False
     try:
-        from ..delivery_faults import WorkerDeliveryError
         from .gate_abort import settled_refusal_tag
+        from .gate_fleet_types import typed_refusals
 
         chain = exception_chain(exc)
-        if any(isinstance(link, WorkerDeliveryError) for link in chain):
+        if any(isinstance(link, typed_refusals()) for link in chain):
             return True
         if settled_refusal_tag(exc) is not None:
             return False
@@ -438,11 +393,18 @@ class Retest:
             ledger, key, artifacts, commit, contexts = self.where
             # Without the row the RETESTING denial stands on disk, and the ledger
             # still denies this process too: no process verdict grants over it.
-            outcome = "its retest withdrawn" if ledger.withdraw_retest(
+            # With the row written and only its directory sync failed, a reader
+            # reads the withdrawal, so the words must not say the denial stands.
+            took = ledger.withdraw_retest(
                 key, artifacts, commit, contexts, self.retest_id, {
                     "model": model, "origin": origin, "run_id": run_id,
-                    "fault": fault_name(exc), "after_proof_leg": self.dispatched}) is not False \
-                else "its retest denial stands, because the ledger did not take the withdrawal"
+                    "fault": fault_name(exc), "after_proof_leg": self.dispatched})
+            outcome = (
+                "its retest denial stands, because the ledger did not take the withdrawal"
+                if took is False else
+                "its retest withdrawn in the ledger, though the row may not survive a power "
+                "cut: the ledger's directory did not sync"
+                if took == NAME_NOT_DURABLE else "its retest withdrawn")
             restore_process_gate_verdicts(self.before)
         if self.tokens:
             with _LOCK:

@@ -2188,13 +2188,19 @@ sections after them list every change.
 - The gate ledger reads under a shared lock, so a panel poll or a loader check
   that lands while a ceremony appends no longer reads one half-written row as
   damage; a writer that holds the lock longer than 1.5 s (stopped, frozen or
-  stalled) is not waited for, so it never holds a render. Until a sync of the
-  ledger's folder has succeeded, every write syncs it before any other writer
-  can return, and a sync that fails fails that write, the retry after a failed
-  first sync included, so a consent is never saved without its audit row; a
-  ledger deleted or moved aside while ComfyUI runs and then written again
-  counts as a new file, so its folder is synced again and a failed sync fails
-  the write and its retry; a non-finite number is written as null.
+  stalled) is not waited for, so it never holds a render. Every write syncs
+  the ledger's folder before any other writer can return, and a sync that
+  fails fails that write and its retry, so a consent is never saved without
+  its audit row; ComfyUI remembers nothing about the ledger between writes, so
+  one deleted and written again, or moved or hard-linked away and back while
+  ComfyUI runs, is synced like any other (the cost is one folder sync a row,
+  under 1 ms where it was measured, and rows are written per check, consent
+  and waived render, never per plain render). A writer that finds the ledger
+  replaced while it waited for the lock writes to the file the path now names,
+  not to the one it opened. A withdrawal whose folder sync fails says that its
+  row is in the ledger and may not survive a power cut, where it used to say
+  the denial stands while readers read the withdrawal. A non-finite number is
+  written as null.
 - A LoRA graph on a `+fsdp` preset with the default Init passes its first-use
   identity check once and keeps that PASS. The check expected the slab path,
   which FSDP never takes, so it ended INCONCLUSIVE in every session ("slab
@@ -2231,8 +2237,13 @@ sections after them list every change.
   was, and the render follows the gate ledger as it stood; the Identity Gate
   node answers "The Worker loops restarted; queue again". A Worker whose I/O
   thread is stalled on a stuck read (`this Worker's I/O thread did not answer
-  ...`) counts as such a fault too, since that thread reads file headers,
-  capacity and status and never the weights. After two such
+  ...`) counts as such a fault too, since that thread reads bounded sample
+  windows and headers of the model files, capacity and status, and never loads
+  the weights or runs the path under test. The stall counts through both of
+  its doors to a check: the file identity, and the load's price a render asks
+  first, when every rank that gave no price reported the stall itself (the
+  class C refusal reads as before; a rank that did not answer in time is not
+  this case and keeps the denial). After two such
   faults in a row once a check's proof renders began, the automatic check of
   that combination rests for the session and renders it on stock residency
   (under FSDP or comfy-managed residency, which have no stock to fall back

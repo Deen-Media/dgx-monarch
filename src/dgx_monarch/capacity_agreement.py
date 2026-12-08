@@ -29,6 +29,7 @@ from .actor.capacity_quote import (
 )
 from .capacity_classic_bake import IN_PLACE_BAKE_PROVEN
 from .capacity_fit import PROBE_PREFLIGHT_WALL, SlabFit, gib, stock_second_term
+from .capacity_quote_errors import FleetQuoteStalledError, FleetQuoteUnavailableError, only_stalled
 from .consent_descriptor import SlabResidencyRescueOffer
 from .delivery_faults import WorkerDeliveryError
 from .gate_audit_evidence import measured_tag
@@ -66,14 +67,6 @@ class FleetCapacityError(StockLoadCapacityError):
     """At least one rank priced this load and cannot hold it."""
 
 
-class FleetQuoteUnavailableError(RuntimeError):
-    """The fleet could not be asked, so nothing about the load is known.
-
-    It stays outside the stock-load capacity family: a liveness fault must never
-    be recorded as a capacity verdict.
-    """
-
-
 @dataclass(frozen=True, slots=True)
 class RankAnswer:
     """One rank's reply, or the fact that it did not give one."""
@@ -82,6 +75,7 @@ class RankAnswer:
     host: str = ""
     quotes: tuple[RankPrice, ...] = ()
     silent: str = ""
+    stalled: bool = False  # silent because its I/O thread is stalled, by its own report
     elapsed_s: float = 0.0
     # The rank's box in plain words and, on a box of several ranks, its GPU (box_names.py).
     box: str = ""
@@ -213,8 +207,12 @@ def _log_fleet(answers: list[RankAnswer], outcome: str) -> None:
     safe_call(log.info, "cross-rank capacity %s: %s", outcome, ", ".join(rows))
 
 
-def _refuse_unavailable(text: str) -> NoReturn:
+def _refuse_unavailable(text: str, *, stalled: bool = False) -> NoReturn:
     """The fleet could not be asked, so the load's price is unknown."""
+    if stalled:  # the same refusal, typed for an identity check (capacity_quote_errors)
+        raise FleetQuoteStalledError(refusal(
+            RefusalClass.CAPACITY, text, guard=GUARD, waivable=False,
+            troubleshooting=TROUBLESHOOTING))
     raise FleetQuoteUnavailableError(refusal(
         RefusalClass.CAPACITY, text, guard=GUARD, waivable=False,
         troubleshooting=TROUBLESHOOTING))
@@ -247,7 +245,8 @@ def decide(answers: list[RankAnswer], world: int, *,
     disagree = {slot: sorted(seen) for slot, seen in sizes.items() if len(seen) > 1}
     if silent or len(answers) != world or len(set(ranks)) != len(ranks) or disagree:
         _log_fleet(answers, "unavailable")
-        _refuse_unavailable(_unavailable_text(answers, silent, world, disagree, deadline_s))
+        _refuse_unavailable(_unavailable_text(answers, silent, world, disagree, deadline_s),
+                            stalled=only_stalled(answers, silent, world, disagree))
     refusing = _pairs(answers, VERDICT_REFUSE)
     rescuing = _pairs(answers, VERDICT_RESCUE)
     # Priced with what a load does not replace still held: a clear may make room.
@@ -391,7 +390,8 @@ def _answer_from(rank: int, reply: Any, elapsed: float, *,
                           silent="answered as another rank")
     if isinstance(reply.get("stalled"), dict):  # a stuck read holds the Worker's I/O thread: it could not price
         from .actor.worker_io import stalled_words
-        return RankAnswer(rank, host, elapsed_s=elapsed, silent=stalled_words(reply["stalled"]))
+        return RankAnswer(rank, host, elapsed_s=elapsed, silent=stalled_words(reply["stalled"]),
+                          stalled=True)
     rows = reply.get("quotes")
     if not isinstance(rows, list) or not rows:
         # ``decide`` counts answers, not rows: an empty inventory priced nothing.

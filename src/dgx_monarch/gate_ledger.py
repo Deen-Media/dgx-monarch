@@ -453,12 +453,14 @@ class GateLedger:
             ) from exc
 
     def withdraw_retest(self, key: str, artifacts: str | ArtifactSetSignature, commit: str,
-                        contexts: Iterable[dict | str], retest_id: str, detail: dict) -> bool:
-        """Withdraw one retest a fleet fault cut short; False when the row is not durable.
+                        contexts: Iterable[dict | str], retest_id: str, detail: dict) -> bool | str:
+        """Withdraw one retest a fleet fault cut short; False when no row was written.
 
         The row repeats the retest's identity as ``begin_retest_required`` wrote
         it in this process, so a reader pairs the two (``gate_ledger_withdrawal``);
-        without the row the retest's denial stands.
+        without the row the retest's denial stands. ``NAME_NOT_DURABLE`` (truthy)
+        when the row is written and only the directory sync after it failed:
+        readers read the withdrawal, and a power cut could still lose it.
         """
         try:
             retest = {"key": key, "comfy": commit, gate_ledger_withdrawal.RETEST_ID: retest_id,
@@ -469,6 +471,13 @@ class GateLedger:
                       "dgx_source": runtime_provenance.cached_dgx_source_manifest_sha256()}
             self._append(gate_ledger_withdrawal.withdrawal_row(
                 retest, detail, time.strftime("%Y-%m-%d %H:%M:%S")), strict_lock=True)
+        except gate_ledger_io.NameNotDurable as exc:
+            log.warning(
+                "identity-gate retest withdrawn, but the ledger's directory did not sync (%r): "
+                "the withdrawal row is in the ledger, so a reader reads the verdicts from "
+                "before the retest; a power cut could lose the row, and the retest's denial "
+                "would then be what a reader reads", exc)
+            return gate_ledger_withdrawal.NAME_NOT_DURABLE
         except (OSError, RuntimeError, TypeError, ValueError, RecursionError) as exc:
             log.warning("identity-gate retest was not withdrawn (%r); its denial stands", exc)
             return False

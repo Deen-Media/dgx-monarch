@@ -6,18 +6,19 @@ these and re-exports nothing else from here.
 Every append takes the advisory exclusive lock, and every read the shared one
 for at most ``READ_LOCK_DEADLINE_S``, so a reader never sees a row a live writer
 is still writing and never blocks behind a stopped one; a row a crashed writer
-left torn still reads as damage. Until a directory sync has succeeded in this
-process for the very file a ledger path names (its first row, a retry after a
-failed sync, or a file made again at the path after a delete or a move), every
-append syncs the directory before its writer lets go of the lock, so no writer
-returns before the file's name is on disk, and a sync that fails fails the
-append.
+left torn still reads as damage. Every append syncs the ledger's directory
+after its row, before its writer lets go of the lock, and a sync that fails
+fails the append (``NameNotDurable``: the row is in the file all the same). The
+process remembers nothing about a ledger between appends and holds no
+descriptor of one, so a file deleted, moved or linked away and back is synced
+like any other. A writer that finds, once it holds the lock, that the path names
+another file than the one it locked opens the path again, and gives up rather
+than write a row no reader of the path would see.
 """
 from __future__ import annotations
 
 import json
 import os
-import threading
 import time
 from typing import IO, Any
 
@@ -26,14 +27,17 @@ from .finite_json import replace_nonfinite
 # A reader waits at most this long for a writer to let go of the ledger.
 READ_LOCK_DEADLINE_S = 1.5
 READ_LOCK_POLL_S = 0.01
-# Process lifetime, at most _SYNCED_MAX: a ledger path, and a read-only descriptor
-# of the very file whose name a directory sync made durable. The open descriptor
-# keeps that file's inode allocated, so a file made later at the path can never
-# read as the same one, a reused inode number included. Forgetting an entry at
-# the bound costs its path one more directory sync and nothing else.
-_SYNCED_FILE: dict[str, int] = {}
-_SYNCED_MAX = 8
-_SYNCED_LOCK = threading.Lock()
+# How many times one append opens a path that keeps naming another file than the
+# one it locked, before it fails.
+_OPEN_TRIES = 3
+
+
+class NameNotDurable(OSError):
+    """The row is written and fsynced; the directory sync that follows it failed.
+
+    A reader of the file reads the row. A power cut could still lose the file's
+    name, and the row with it, so the append is not reported durable.
+    """
 
 
 def _git_dirs(checkout: str) -> tuple[str, str] | None:
@@ -126,65 +130,40 @@ def fsync_directory(directory: str) -> None:
         os.close(directory_fd)
 
 
-def _same_file(held: int, handle: IO[bytes]) -> bool:
-    """Whether the held descriptor and the open ledger are one file."""
-    return os.path.samestat(os.fstat(held), os.fstat(handle.fileno()))
-
-
-def _close_quietly(fd: int) -> None:
+def _still_named(path: str, handle: IO[bytes]) -> bool:
+    """Whether ``path`` names the open file; a path that names nothing does not."""
     try:
-        os.close(fd)
-    except OSError:
-        pass
+        return os.path.samestat(os.stat(path), os.fstat(handle.fileno()))
+    except FileNotFoundError:
+        return False
 
 
-def _name_is_synced(path: str, handle: IO[bytes]) -> bool:
-    """Whether the open ledger is the file whose name this process made durable.
+def _open_locked(path: str, *, strict: bool) -> tuple[IO[bytes], bool]:
+    """The ledger at ``path``, opened for append and locked, and whether the lock is held.
 
-    Any other answer forgets the path: no entry, an empty file (a new name,
-    whatever its identity reads), or another file than the one synced (the
-    ledger deleted or moved aside and made again, by this process or another).
+    The lock is taken on the file the open found, and the wait for it can be
+    long. A ledger deleted, moved aside or replaced in that time leaves the
+    writer holding a file the path no longer names: a row written there would
+    reach no reader and still be reported durable. So the path is read again
+    under the lock, and another file there means open again.
     """
-    with _SYNCED_LOCK:
-        held = _SYNCED_FILE.get(path)
-        if held is None:
-            return False
+    for _attempt in range(_OPEN_TRIES):
+        handle = open(path, "a+b")
         try:
-            same = os.fstat(handle.fileno()).st_size != 0 and _same_file(held, handle)
-        except OSError:
-            same = False
-        if not same:
-            _close_quietly(_SYNCED_FILE.pop(path))
-        return same
-
-
-def _remember_synced(path: str, handle: IO[bytes]) -> None:
-    """After a directory sync succeeded: hold the file it made durable.
-
-    The descriptor is opened anew (a duplicate of the writer's would share its
-    advisory lock), without blocking should the path now name a pipe, and kept
-    only when it is the writer's own file; a path swapped in between stays
-    unremembered, and its next append syncs again.
-    """
-    try:
-        held = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
-                       | getattr(os, "O_CLOEXEC", 0))
-    except OSError:
-        return
-    with _SYNCED_LOCK:
-        try:
-            same = _same_file(held, handle)
-        except OSError:
-            same = False
-        if not same:
-            _close_quietly(held)
-            return
-        stale = _SYNCED_FILE.pop(path, None)
-        if stale is not None:
-            _close_quietly(stale)
-        while len(_SYNCED_FILE) >= _SYNCED_MAX:
-            _close_quietly(_SYNCED_FILE.pop(next(iter(_SYNCED_FILE))))
-        _SYNCED_FILE[path] = held
+            # One advisory lock covers the complete JSONL record across ComfyUI
+            # processes sharing an output directory. A trust-critical RETESTING
+            # transaction refuses to proceed without that lock.
+            locked = _lock(handle, True, strict=strict)
+            if _still_named(path, handle):
+                return handle, locked
+            if locked:
+                _unlock(handle)
+        except BaseException:
+            handle.close()
+            raise
+        handle.close()
+    raise OSError(f"the gate ledger at {path!r} was replaced {_OPEN_TRIES} times while its "
+                  "writer took the lock; the row was not written")
 
 
 def append_row(path: str, entry: dict[str, Any], *, strict_lock: bool) -> None:
@@ -192,22 +171,17 @@ def append_row(path: str, entry: dict[str, Any], *, strict_lock: bool) -> None:
 
     A non-finite number is written as null, so every row is strict JSON and
     still writable. The row is serialized before the file is opened, so a row
-    that cannot be serialized writes nothing.
+    that cannot be serialized writes nothing. ``NameNotDurable`` is the one
+    failure that leaves the row in the file.
     """
     payload = (json.dumps(replace_nonfinite(entry), separators=(",", ":"),
                           allow_nan=False) + "\n").encode()
     directory = os.path.dirname(path)
     os.makedirs(directory, exist_ok=True)
-    with open(path, "a+b") as handle:
-        # One advisory lock covers the complete JSONL record across ComfyUI
-        # processes sharing an output directory. A trust-critical RETESTING
-        # transaction refuses to proceed without that lock.
-        locked = _lock(handle, True, strict=strict_lock)
+    handle, locked = _open_locked(path, strict=strict_lock)
+    with handle:
         try:
             handle.seek(0, os.SEEK_END)
-            # Decided, and a stale entry forgotten, before anything is written: a
-            # sync that fails below then leaves nothing for the retry to trust.
-            synced = _name_is_synced(path, handle)
             if handle.tell() != 0:
                 # A process killed mid-record left a torn tail: end that line
                 # first, or this row would be glued to it and both lost.
@@ -217,14 +191,17 @@ def append_row(path: str, entry: dict[str, Any], *, strict_lock: bool) -> None:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-            if not synced:
-                # The bytes are durable, the file's name maybe not yet: a new or
-                # recreated file, or one whose first sync failed. The consent memo syncs its parent
-                # and consent_routes writes this audit row first, so the name must
-                # be on disk before anyone returns; until one sync has made it so,
-                # every append syncs again and fails when the sync fails.
+            # The bytes are durable; the name that reaches them is durable only
+            # once its directory is synced, and nothing this process saw earlier
+            # proves it still is (the file may be new, or deleted, moved or
+            # linked away and back since). So every append syncs, under the
+            # lock: the consent memo syncs its own parent and consent_routes
+            # writes this audit row first, so the name must be on disk before
+            # anyone returns.
+            try:
                 fsync_directory(directory)
-                _remember_synced(path, handle)
+            except OSError as exc:
+                raise NameNotDurable(*exc.args) from exc
         finally:
             if locked:
                 _unlock(handle)

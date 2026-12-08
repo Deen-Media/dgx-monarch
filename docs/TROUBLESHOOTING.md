@@ -3761,11 +3761,20 @@ the render refuses class C ("could not price the load: ... has held its I/O
 thread"), as it refuses a rank that does not answer in time. The message names
 the read that holds the thread. Check the storage that Worker reads models
 from; it answers again once the read returns, and stopping the Worker never
-waits on that read. An identity check that this error cuts short costs the
-model nothing: it is a fault of that host, so the check records no verdict,
-keeps every residency setting, and runs again on the next render (after two
-in a row once its proof renders began, the automatic check of that combination
-rests for the session; run the Identity Gate node once the storage answers).
+waits on that read. An identity check that the stalled thread cuts short costs
+the model nothing: it is a fault of that host, so the check records no verdict,
+keeps every residency setting, and runs again on the next render. The stall
+reaches a check through two doors and both end this way: the class C price
+refusal above, when every rank that gave no price reported the stall itself
+(the usual door, since a render asks the price first), and the stalled
+thread's own error from the file identity (`this Worker's I/O thread did not
+answer ...`). The gate ledger's withdrawal row says `IoThreadStalled` for
+both. A price refused because a rank did not answer in time is not that case:
+the check keeps its denial, as it does for any timeout. After two stalls in a
+row once a check's proof renders began, the automatic check of that
+combination rests for the session and its renders run on stock residency (FSDP
+and comfy-managed residency refuse class P instead); run the Identity Gate
+node once the storage answers.
 
 ## 59. `board hotspots` says the box has no temperature sensors, or names a hot one
 
