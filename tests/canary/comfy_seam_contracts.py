@@ -7289,12 +7289,30 @@ _INFERENCE_MODE_SITES: dict[tuple[str, str, str], str] = {
         "enters inference mode itself",
     ("comfy_extras/nodes_train.py", "TrainLoraNode.execute", "inference_mode"):
         "the training node, which no Worker runs",
-    ("execution.py", "PromptExecutor.execute_async", "inference_mode"):
-        "stock's prompt run, the mode a Worker's thread lacks",
     ("comfy/ldm/minimax/vae.py", "Attention.rms_rope", "is_grad_enabled"):
         "MiniMax H3 VAE: a Worker decodes under inference mode (actor/vae_decode.py)",
     ("comfy/ldm/depth_anything_3/transform.py", "_sqrt_positive_part", "is_grad_enabled"):
         "Depth Anything 3 nodes, which no Worker runs",
+}
+# Where stock enters inference mode around a prompt's nodes: one of two known
+# shapes, and the tree must hold exactly one. Up to ComfyUI 0.47
+# PromptExecutor.execute_async entered it around its node loop. On master from
+# 2026-12-08 (17fc6fe5, "Multiple Concurrent Workflows - Part 1") several
+# prompts may share the prompt worker's event loop, so main.prompt_worker enters
+# it around that whole loop, and PromptExecutor.execute, the synchronous entry
+# for other callers, around its own run; execute_async enters it no more.
+_PROMPT_RUN_SITES: dict[str, dict[tuple[str, str, str], str]] = {
+    "release": {
+        ("execution.py", "PromptExecutor.execute_async", "inference_mode"):
+            "stock's prompt run, the mode a Worker's thread lacks",
+    },
+    "master": {
+        ("main.py", "prompt_worker", "inference_mode"):
+            "the prompt worker's event loop, so every prompt's nodes: the mode a Worker's "
+            "thread lacks",
+        ("execution.py", "PromptExecutor.execute", "inference_mode"):
+            "the synchronous prompt run other callers use",
+    },
 }
 _MODE_NAMES = frozenset({"is_inference_mode_enabled", "inference_mode", "is_grad_enabled",
                          "is_inference"})
@@ -7355,6 +7373,72 @@ def _inference_mode_sites(root: Path) -> dict[tuple[str, str, str], int]:
     return dict(found)
 
 
+def _prompt_run_mode_shape(root: Path, found: dict[tuple[str, str, str], int]) -> str:
+    """Which of ``_PROMPT_RUN_SITES``'s shapes the tree holds, and that it encloses the nodes.
+
+    The scan only sees where the mode is named; this reads what each site's
+    ``with torch.inference_mode():`` encloses. Release: the node loop of
+    ``execute_async`` (``stage_node_execution``) sits inside it. Master: the
+    ``asyncio.run(prompt_worker_loop(...))`` of ``main.prompt_worker`` sits
+    inside it, that loop awaits ``e.execute_async`` for each prompt, and
+    ``PromptExecutor.execute`` runs ``asyncio.run(self.execute_async(...))``
+    inside it. Every node then runs on the thread that entered the mode.
+    """
+    import ast
+
+    shapes = [shape for shape, sites in _PROMPT_RUN_SITES.items()
+              if any(site in found for site in sites)]
+    assert len(shapes) == 1, (
+        "inference mode branches seam: the tree enters inference mode around a prompt in "
+        f"{shapes or 'neither'} of the two known shapes {sorted(_PROMPT_RUN_SITES)}")
+    shape = shapes[0]
+
+    def function(path: str, dotted: str):
+        tree = ast.parse((root / path).read_text(encoding="utf-8-sig"), filename=path)
+        node = tree
+        for part in dotted.split("."):
+            node = next(child for child in ast.iter_child_nodes(node)
+                        if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+                        and child.name == part)
+        return node
+
+    def mode_bodies(node) -> list:
+        return [with_node for with_node in ast.walk(node)
+                if isinstance(with_node, ast.With | ast.AsyncWith)
+                and any(isinstance(item.context_expr, ast.Call)
+                        and isinstance(item.context_expr.func, ast.Attribute)
+                        and item.context_expr.func.attr == "inference_mode"
+                        and not item.context_expr.args for item in with_node.items)]
+
+    def calls(node) -> set[str]:
+        return {ast.unparse(call.func) for call in ast.walk(node) if isinstance(call, ast.Call)}
+
+    def run_of(node) -> set[str]:
+        # The callee handed to asyncio.run, by name.
+        return {ast.unparse(call.args[0].func) for call in ast.walk(node)
+                if isinstance(call, ast.Call) and ast.unparse(call.func) == "asyncio.run"
+                and call.args and isinstance(call.args[0], ast.Call)}
+
+    if shape == "release":
+        bodies = mode_bodies(function("execution.py", "PromptExecutor.execute_async"))
+        assert any("execution_list.stage_node_execution" in calls(body) for body in bodies), (
+            "inference mode branches seam: execute_async's inference mode no longer encloses "
+            "its node loop")
+        return shape
+    bodies = mode_bodies(function("main.py", "prompt_worker"))
+    assert any("prompt_worker_loop" in run_of(body) for body in bodies), (
+        "inference mode branches seam: main.prompt_worker's inference mode no longer encloses "
+        "the event loop that runs the prompts")
+    assert "e.execute_async" in calls(function("main.py", "prompt_worker_loop")), (
+        "inference mode branches seam: prompt_worker_loop no longer runs each prompt through "
+        "e.execute_async on its own loop")
+    bodies = mode_bodies(function("execution.py", "PromptExecutor.execute"))
+    assert any("self.execute_async" in run_of(body) for body in bodies), (
+        "inference mode branches seam: PromptExecutor.execute's inference mode no longer "
+        "encloses its run of execute_async")
+    return shape
+
+
 def _tiny_anima_base():
     """A real model_base.Anima built by ComfyUI's own diffusion-model load: a
     cosmos DiT at 256 channels and one block, beside the fixed 1024-wide,
@@ -7383,8 +7467,9 @@ def _assert_inference_mode_branches_seam() -> None:
     """Every inference-mode, inference-flag and grad-mode site in ComfyUI, and each bind.
 
     ComfyUI runs a prompt inside ``torch.inference_mode()``
-    (``PromptExecutor.execute_async``); a Worker samples on a thread outside
-    it, with grad mode on. A model method that branches on the mode takes the
+    (``PromptExecutor.execute_async`` up to 0.47; ``main.prompt_worker``
+    around the whole prompt loop on master, ``_PROMPT_RUN_SITES``); a Worker
+    samples on a thread outside it, with grad mode on. A model method that branches on the mode takes the
     other branch on a Worker, as ``Anima.extra_conds`` did until 2026-11-10:
     the raw text and the T5 inputs went to the forward, a pair whose rows
     differ ran as two batch-1 calls where stock folds it into one, the
@@ -7414,7 +7499,8 @@ def _assert_inference_mode_branches_seam() -> None:
     # comfy is a namespace package, so the tree's root is read off a module in it.
     root = Path(comfy.model_base.__file__).resolve().parents[1]
     found = _inference_mode_sites(root)
-    pinned = dict.fromkeys(_INFERENCE_MODE_SITES, 1)
+    shape = _prompt_run_mode_shape(root, found)
+    pinned = dict.fromkeys({**_INFERENCE_MODE_SITES, **_PROMPT_RUN_SITES[shape]}, 1)
     assert found == pinned, (
         "inference mode branches seam: ComfyUI's mode sites moved; new or changed "
         f"{sorted(set(found.items()) - set(pinned.items()))}, gone "
