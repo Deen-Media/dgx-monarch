@@ -262,10 +262,10 @@
       "test_the_switch_on_any_rank_turns_the_rule_off_for_the_fleet": "698a8fc945200f86"
     },
     "tests/test_backup_agreement_two_ranks.py": {
-      "test_a_long_cause_crosses_cut_and_stays_whole_on_its_own_rank": "6ef38eddc1389e0d",
-      "test_a_room_refusal_gives_the_short_ranks_figures_on_both_ranks": "4b87a4c1e6391fa6",
-      "test_both_ranks_make_the_same_collectives_and_neither_waits": "2c0cb526f1717515",
-      "test_the_wrong_ranks_own_words_reach_the_error_on_both_ranks": "3cc9f0a23c06d9db"
+      "test_a_long_cause_crosses_cut_and_stays_whole_on_its_own_rank": "16f8dc5d6e784a5a",
+      "test_a_room_refusal_gives_the_short_ranks_figures_on_both_ranks": "ebc14d36cd21335a",
+      "test_both_ranks_make_the_same_collectives_and_neither_waits": "6a65d0d51b8a1f73",
+      "test_the_wrong_ranks_own_words_reach_the_error_on_both_ranks": "43d9fcaa24a77a72"
     },
     "tests/test_boogu_adapter.py": {
       "test_boogu_28_7_gqa_expands_kv_before_uly2": "bea5326e49273477",

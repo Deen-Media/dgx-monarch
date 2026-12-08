@@ -13,22 +13,31 @@ warnings.
 from __future__ import annotations
 
 import atexit
+import errno
 import fnmatch
 import gc
 import importlib.util
+import json
 import logging
 import os
+import re
 import socket
+import stat as stat_module
 import subprocess
 import sys
+import threading
 import time
 import warnings
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 from hypothesis import settings
 
 _TESTS = Path(__file__).resolve().parent
+# The operator's home, read before the live state guard below gives the
+# session a private one; the guard protects its folders.
+_OPERATOR_HOME = os.path.abspath(os.path.expanduser("~"))
 
 
 def _importable(name: str) -> bool:
@@ -89,13 +98,16 @@ def pytest_ignore_collect(collection_path, config):
 
 
 def pytest_terminal_summary(terminalreporter):
-    """Say which modules a missing optional dependency kept out of the run."""
+    """Say which modules a missing optional dependency kept out of the run, and what changed
+    under the operator's live state folders without a test to charge (the live state guard)."""
     for pattern, missing in _LEFT_OUT:
         if _LEFT_OUT_COUNTS[pattern]:
             terminalreporter.write_line(
                 f"Left out {_LEFT_OUT_COUNTS[pattern]} module(s) matching tests/{pattern}: "
                 f"{' and '.join(missing)} not installed; install the dev extra to run them."
             )
+    for line in live_state_notice(LIVE_STATE_SEEN):
+        terminalreporter.write_line(line)
 
 
 def pytest_collection_finish(session):
@@ -391,7 +403,7 @@ def _family_memo_stays_out_of_the_operator_cache(monkeypatch, tmp_path):
 
 def _operator_memo_stamp() -> tuple[str, int | None]:
     """The default family memo's path and its mtime, or None when it is absent."""
-    path = os.path.expanduser("~/.cache/dgx-monarch/family_memo.json")
+    path = os.path.join(_OPERATOR_HOME, ".cache/dgx-monarch/family_memo.json")
     try:
         return path, os.stat(path).st_mtime_ns
     except OSError:
@@ -596,6 +608,78 @@ def _the_battery_never_shells_out_to_ssh(monkeypatch):
     )
 
 
+# --- session folders -------------------------------------------------------
+#
+# A session's own temporary folders (the service guard's stand-ins, the
+# private HOME) go with its atexit handler; a session killed before that
+# leaves them behind. Each holds a lock file its session keeps locked
+# (flock, exclusive) for its whole life. A later session removes a folder of
+# this account, by its name, only when it can take that lock without waiting;
+# a folder whose lock is held stays, and so does one with no lock file. The
+# lock, not a pid, decides: a pid lookup misreads a session in another pid
+# namespace that shares /tmp, and needs /proc.
+
+_SESSION_LOCK = ".dgxm-session.lock"
+# The open lock descriptors, held for the session's whole life; the process's
+# exit releases them. Not inherited by child processes (os.open's default).
+_SESSION_LOCKS: list[int] = []
+
+
+def hold_session_lock(folder: str) -> None:
+    """Create ``folder``'s lock file and keep it locked until this process ends.
+
+    The file is locked under a temporary name and only then renamed to the
+    name a cleanup looks for: a cleanup that runs in between finds no lock
+    file and leaves the folder, never a free lock it may take.
+    """
+    import fcntl
+
+    final = os.path.join(folder, _SESSION_LOCK)
+    temporary = f"{final}.{os.getpid()}.tmp"
+    fd = os.open(temporary, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    os.rename(temporary, final)
+    _SESSION_LOCKS.append(fd)
+
+
+def remove_abandoned_session_folders(root: str, name: re.Pattern[str]) -> list[str]:
+    """Remove this account's folders under ``root`` named by ``name`` whose session lock is free.
+
+    rmtree removes links, never what they name.
+    """
+    import fcntl
+    import shutil
+
+    removed: list[str] = []
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return removed
+    for entry in names:
+        path = os.path.join(root, entry)
+        try:
+            info = os.lstat(path)
+        except OSError:
+            continue
+        if name.fullmatch(entry) is None or not stat_module.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            continue
+        try:
+            fd = os.open(os.path.join(path, _SESSION_LOCK), os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+        except OSError:
+            continue  # no lock file: not a folder this rule may judge
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            continue  # its session runs
+        try:
+            shutil.rmtree(path, ignore_errors=True)
+            removed.append(path)
+        finally:
+            os.close(fd)
+    return removed
+
+
 # --- service manager guard -------------------------------------------------
 #
 # Lifecycle, setup and update scripts call systemctl, systemd-run, loginctl and
@@ -613,11 +697,17 @@ _SERVICE_MANAGER_TOOLS = ("systemctl", "systemd-run", "loginctl", "journalctl")
 _SERVICE_MANAGER_EXIT = 97
 
 
+_SERVICE_GUARD_NAME = re.compile(r"dgxm-service-guard-[A-Za-z0-9_]{8}")
+
+
 def _install_service_manager_guard() -> Path:
     import shutil
     import tempfile
 
+    # A killed session's guard folders, whose lock no session holds, go first (session folders above).
+    remove_abandoned_session_folders(tempfile.gettempdir(), _SERVICE_GUARD_NAME)
     guard = Path(tempfile.mkdtemp(prefix="dgxm-service-guard-"))
+    hold_session_lock(str(guard))
     log = guard / "calls.log"
     log.touch()
     for name in _SERVICE_MANAGER_TOOLS:
@@ -706,6 +796,283 @@ def no_user_manager(tmp_path_factory, monkeypatch):
 def service_manager_guard_calls(request):
     """Return a reader of the guard calls this test made; it also clears them, for the guard's own test."""
     return lambda: _service_manager_guard_calls_since(request.node)
+
+
+# --- live state guard ------------------------------------------------------
+#
+# The operator's own Worker, Studio and installs keep their state in four
+# folders of the home this session starts with. A test that writes there can
+# break the live pair: one left the actor ledger tracker running, which wrote
+# the real ledger with the test process as the loop, and every attach on the
+# pair refused until the run ended.
+#
+# First, the session gets a home of its own: a private folder, set as HOME
+# before any test module loads, so every default under ~ (the state, config
+# and share folders, the ~/.cache memos, the Studio files) lands there, in this
+# process and in every process a test starts. The checkouts tests find through
+# the home, ~/ComfyUI and ~/monarch-env, are links to the operator's, so the
+# real-model tests still run. The XDG folder variables are removed so they
+# follow HOME. What the stand-in changes: git reads no ~/.gitconfig, ~/.cache
+# (Hugging Face, Triton, pip) starts empty, a system Python started by a test
+# sees no user site-packages, and the password database still names the real
+# home, so code that reads the account's home from it (Studio's %h, the
+# verified update's "home") still sees the operator's. The folder is
+# /tmp/dgxm-h<pid>-<random>; a session killed before its atexit handler
+# leaves it behind, and a later session removes it once no session holds its
+# lock (session folders, above).
+#
+# Then a guard on the operator's own four folders, for the paths that do not
+# go through HOME (one built from the password database, a test that sets HOME
+# back, an absolute path). A test fails, by name, only for what is certainly
+# its own:
+# - In this process, an audit hook refuses each write under those folders
+#   (an open for writing, a create, a rename or replace into them, a remove,
+#   mkdir, link, chmod, utime or truncate) from any thread, before it
+#   happens, with PermissionError, and records it. The test fails at
+#   teardown, since code that swallows the error, as the ledger writer does,
+#   would otherwise pass. An os.open relative to a dir_fd carries no folder
+#   in its audit event, so the hook cannot judge it.
+# - The real ledger names its writer: a ledger rewritten during the test
+#   whose loop is this process or a live descendant of it fails the test.
+# Any other change under those folders during a test is not charged to it. A
+# file carries no writer, so the live Worker, another test run on this
+# machine, an operator command and a child of this test all look the same;
+# with the private HOME, a child reaches them only by such a path.
+# Each test ends with a look at the folders (an entry added, removed or
+# changed directly in one of them or in one of its subfolders; a file
+# rewritten in place two levels down is not seen), and what changed goes into
+# one notice at the end of the session. The live Worker's own places are left
+# out: its ledger, its runtime folder and the hardware-evidence folder.
+
+_LIVE_STATE_RELS = (".local/state/dgx-monarch", ".config/systemd/user", ".config/dgx-monarch",
+                    ".local/share/dgx-monarch")
+_REAL_HOME = _OPERATOR_HOME
+_HOME_CHECKOUTS = ("ComfyUI", "monarch-env")
+
+
+_STAND_IN_NAME = re.compile(r"dgxm-h\d+-[A-Za-z0-9_]{8}")
+
+
+def _install_stand_in_home() -> str:
+    """Give this session a private HOME, with links to the checkouts tests find through it.
+
+    A short folder under /tmp, ``dgxm-h<pid>-<random>``: socket paths built
+    under the home must stay within the 108-byte limit of a Unix socket
+    address. The session's atexit handler removes it; a session killed before
+    that leaves it behind, and a later session removes it once its session
+    lock is free (session folders above). The pid in the name is for people.
+    """
+    import shutil
+    import tempfile
+
+    # The same short root as the Worker's own runtime fallback (worker_process_env).
+    root = "/tmp" if os.path.isdir("/tmp") else tempfile.gettempdir()  # noqa: S108
+    remove_abandoned_session_folders(root, _STAND_IN_NAME)
+    home = tempfile.mkdtemp(prefix=f"dgxm-h{os.getpid()}-", dir=root)
+    hold_session_lock(home)
+    for name in _HOME_CHECKOUTS:
+        if os.path.isdir(os.path.join(_REAL_HOME, name)):
+            os.symlink(os.path.join(_REAL_HOME, name), os.path.join(home, name))
+    for name in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+        os.environ.pop(name, None)
+    os.environ["HOME"] = home
+    atexit.register(shutil.rmtree, home, True)  # removes the links, never what they name
+    return home
+
+
+STAND_IN_HOME = _install_stand_in_home()
+REAL_STATE = os.path.join(_REAL_HOME, _LIVE_STATE_RELS[0])
+REAL_LEDGER = os.path.join(REAL_STATE, "actor-procs.json")
+# The folders the hook refuses, as written and as resolved; the guard's own
+# test adds a folder of its own for the length of a check.
+LIVE_STATE_ROOTS: list[str] = sorted({
+    form for rel in _LIVE_STATE_RELS
+    for form in (os.path.join(_REAL_HOME, rel), os.path.realpath(os.path.join(_REAL_HOME, rel)))})
+# The live Worker writes these itself; the ledger is judged by the loop it names.
+_LIVE_WRITERS_OWN = re.compile(r"actor-procs\.json(\.\d+\.(\d+|nostat)\.\d+\.tmp)?|runtime|hardware-evidence")
+LIVE_STATE_WRITES: list[str] = []
+# (test, change) for each change under the folders that no test is charged with.
+LIVE_STATE_SEEN: list[tuple[str, str]] = []
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+# Audit event: the (path index, dir_fd index or None) pairs it writes.
+_WRITE_EVENTS = {
+    "os.mkdir": ((0, 2),), "os.remove": ((0, 1),), "os.rmdir": ((0, 1),),
+    "os.rename": ((0, 2), (1, 3)), "os.symlink": ((1, 2),), "os.link": ((1, 3),),
+    "os.chmod": ((0, 2),), "os.chown": ((0, 3),), "os.utime": ((0, 3),), "os.truncate": ((0, None),),
+    "os.mkfifo": ((0, 2),), "os.mknod": ((0, 3),), "os.setxattr": ((0, None),),
+    "os.removexattr": ((0, None),), "shutil.copyfile": ((1, None),), "shutil.rmtree": ((0, 1),),
+    "shutil.move": ((0, None), (1, None)),
+}
+
+
+def _live_state_path(path: object, dir_fd: object = None) -> str | None:
+    """The absolute path when it lies in a guarded folder, else None."""
+    if isinstance(path, int) or path is None:
+        return None
+    try:
+        text = os.fsdecode(path)
+        if not os.path.isabs(text) and isinstance(dir_fd, int) and dir_fd >= 0:
+            text = os.path.join(os.readlink(f"/proc/self/fd/{dir_fd}"), text)
+    except (OSError, TypeError, ValueError):
+        return None
+    full = os.path.abspath(text)
+    return full if any(full == root or full.startswith(root + os.sep) for root in LIVE_STATE_ROOTS) else None
+
+
+def _live_state_target(event: str, args: tuple) -> str | None:
+    if event == "open":
+        if not (isinstance(args[2], int) and args[2] & _WRITE_FLAGS):
+            return None
+        pairs: tuple = ((0, None),)
+    else:
+        pairs = _WRITE_EVENTS.get(event, ())
+    for index, fd_index in pairs:
+        full = _live_state_path(args[index], args[fd_index] if fd_index is not None else None)
+        if full is not None:
+            return full
+    return None
+
+
+def _refuse_live_state_writes(event: str, args: tuple) -> None:
+    try:
+        full = _live_state_target(event, args)
+    except Exception:  # an event shaped otherwise, or interpreter shutdown: never break the caller
+        return
+    if full is not None:
+        test = os.environ.get("PYTEST_CURRENT_TEST", "collection or session set-up")
+        LIVE_STATE_WRITES.append(f"{test}: {event} {full} (thread {threading.current_thread().name})")
+        raise PermissionError(errno.EACCES, "test guard: this is the operator's live state; "
+                              "write under tmp_path instead", full)
+
+
+sys.addaudithook(_refuse_live_state_writes)
+
+
+# Like the service manager guard, this guard reads with the functions found at
+# load, never names a test can replace until after its teardown.
+_GUARD_LSTAT = os.lstat
+_GUARD_LISTDIR = os.listdir
+
+
+def _entry_mark(path: str) -> tuple | None:
+    try:
+        info = _GUARD_LSTAT(path)
+    except OSError:
+        return None
+    return (info.st_ino, info.st_mtime_ns, info.st_size, stat_module.S_ISDIR(info.st_mode))
+
+
+def live_state_marks(roots: Sequence[str], live_writer: str | None = None) -> dict[str, tuple | None]:
+    """Each folder and each entry directly in it, then in each subfolder of it, with its mark.
+
+    A folder's own mark is the list of its entries, not its mtime: the live
+    Worker's ledger write renames a temporary file into ``live_writer`` (the
+    real state folder by default), which changes that folder's mtime alone,
+    and its own entries are left out. A subfolder's mark changes when an entry
+    in it is added, removed or renamed, so its contents need no listing.
+    """
+    live_writer = REAL_STATE if live_writer is None else live_writer
+    marks: dict[str, tuple | None] = {}
+    for root in roots:
+        info = _entry_mark(root)
+        marks[root] = info
+        if info is None or not info[3]:
+            continue
+        try:
+            names = _GUARD_LISTDIR(root)
+        except OSError:
+            continue
+        kept = sorted(name for name in names if not (root == live_writer and _LIVE_WRITERS_OWN.fullmatch(name)))
+        marks[root] = ("folder", info[0], tuple(kept))
+        for name in kept:
+            marks[os.path.join(root, name)] = _entry_mark(os.path.join(root, name))
+    return marks
+
+
+def live_state_changes(before: dict[str, tuple | None], roots: Sequence[str],
+                       live_writer: str | None = None) -> list[str]:
+    after = live_state_marks(roots, live_writer)
+    return sorted(
+        f"{'added' if before.get(path) is None else 'removed' if after.get(path) is None else 'changed'} {path}"
+        for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+
+
+def ledger_loop(path: str, mark_before: tuple | None) -> int | None:
+    """The loop pid of the ledger at ``path`` when it was rewritten since ``mark_before``, else None."""
+    if _entry_mark(path) == mark_before:
+        return None
+    try:
+        with _GUARD_OPEN(path, encoding="utf-8") as handle:
+            return int(json.load(handle)["loop"]["pid"])
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def ledger_names_a_test_process(pid: int, root: int | None = None) -> str | None:
+    """Why a loop pid is this test process (``root``) or a live descendant of it, or None."""
+    root = os.getpid() if root is None else root
+    if pid == root:
+        return f"the real ledger names this test process ({pid}) as the loop"
+    ancestor = pid
+    for _ in range(64):
+        try:
+            with _GUARD_OPEN(f"/proc/{ancestor}/stat", encoding="utf-8", errors="replace") as handle:
+                ancestor = int(handle.read().rpartition(")")[2].split()[1])
+        except (OSError, ValueError, IndexError):
+            return None  # gone, or unreadable: it cannot be tied to this test
+        if ancestor == root:
+            return f"the real ledger names a process this test started ({pid}) as the loop"
+        if ancestor <= 1:
+            return None
+    return None
+
+
+@pytest.fixture(autouse=True)
+def _no_test_writes_the_live_state(request):
+    """Fail a test for a live state write that is certainly its own; note every other change."""
+    start = len(LIVE_STATE_WRITES)
+    roots = (REAL_STATE, *(os.path.join(_REAL_HOME, rel) for rel in _LIVE_STATE_RELS[1:]))
+    marks, ledger = live_state_marks(roots), _entry_mark(REAL_LEDGER)
+    request.node.live_state_writes_start = start
+    yield
+    LIVE_STATE_SEEN.extend((request.node.nodeid, change) for change in live_state_changes(marks, roots))
+    found = LIVE_STATE_WRITES[request.node.live_state_writes_start:]
+    pid = ledger_loop(REAL_LEDGER, ledger)
+    named = None if pid is None else ledger_names_a_test_process(pid)
+    if named:
+        found = [*found, named]
+    elif pid is not None and not os.path.exists(f"/proc/{pid}"):
+        LIVE_STATE_SEEN.append((request.node.nodeid, f"the real ledger named a loop ({pid}) that has exited"))
+    assert not found, (
+        f"this test wrote, or a process it started wrote, under the operator's live state "
+        f"({len(found)}; the first: {found[0][:300]}). Point HOME or the path at tmp_path")
+
+
+def live_state_notice(seen: Sequence[tuple[str, str]]) -> list[str]:
+    """The end-of-session lines for changes under the live folders that no test was charged with."""
+    if not seen:
+        return []
+    by_path: dict[str, list[str]] = {}
+    for test, change in seen:
+        by_path.setdefault(change, []).append(test)
+    lines = ["Changes under the operator's live state folders during this run, charged to no test:"]
+    for change, tests in sorted(by_path.items()):
+        lines.append(f"  {change}: {len(tests)} time(s), during {tests[0]}"
+                     + (f" .. {tests[-1]}" if len(tests) > 1 else ""))
+    lines.append("If nothing else on this machine was writing there (a live Worker, another test run, "
+                 "an operator command), a child process of those tests did.")
+    return lines
+
+
+@pytest.fixture
+def live_state_guard_writes(request):
+    """Return a reader of the writes the hook refused in this test; it also clears them, for the guard's own test."""
+    def read() -> list[str]:
+        start = request.node.live_state_writes_start
+        request.node.live_state_writes_start = len(LIVE_STATE_WRITES)
+        return LIVE_STATE_WRITES[start:]
+
+    return read
 
 
 # --- comfy module guard ----------------------------------------------------

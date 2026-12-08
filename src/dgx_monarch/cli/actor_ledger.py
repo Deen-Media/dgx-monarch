@@ -403,10 +403,8 @@ def _payload(ledger: dict[str, Any]) -> str:
     another change or at the heartbeat interval.
     """
     stable = {key: value for key, value in ledger.items() if key != "written_at"}
-    stable["actors"] = [
-        {key: value for key, value in row.items() if key != "last_seen"}
-        for row in ledger.get("actors") or []
-    ]
+    stable["actors"] = [{key: value for key, value in row.items() if key != "last_seen"}
+                        for row in ledger.get("actors") or []]
     return json.dumps(stable, sort_keys=True)
 
 
@@ -421,11 +419,15 @@ def tick(
     writer: Callable[..., bool] = write_ledger,
     proc_id: str | None = None, monarch: str | None = None,
 ) -> dict[str, Any]:
-    """One tracker observation: read, adopt, refresh, write when it changed."""
+    """One tracker observation: read, adopt, refresh, write when it changed and no other live loop holds it."""
     moment = time.time() if now is None else float(now)
     boot = proc_identity.boot_id(proc_root)
     current = read_ledger(path, home=home, boot=boot, proc_root=proc_root)
     loop = loop_identity(address, pid=loop_pid, proc_root=proc_root, proc_id=proc_id, monarch=monarch)
+    held = current["loop"] or {}
+    other = ledger_int(held.get("pid")) or 0
+    if other != loop["pid"] and proc_identity.alive(other, ledger_int(held.get("starttime")) or 0, proc_root):
+        return current  # the first live writer keeps the record; this loop's publish reads False
     merged = {
         "version": LEDGER_VERSION,
         "boot_id": boot,
@@ -481,20 +483,17 @@ def _track(address: str, tick_s: float, sleeper: Callable[[float], None],
 
 
 def start_tracker(
-    address: str,
-    *,
-    tick_s: float = TRACKER_TICK_S,
-    sleeper: Callable[[float], None] = time.sleep,
-    thread_factory: Any = threading.Thread,
-    **kwargs: Any,
+    address: str, *, tick_s: float = TRACKER_TICK_S, sleeper: Callable[[float], None] = time.sleep,
+    thread_factory: Any = threading.Thread, **kwargs: Any,
 ) -> Any:
-    """Start the loop-side tracker as a daemon thread. Returns the thread."""
-    thread = thread_factory(
-        target=_track,
-        args=(address, tick_s, sleeper),
-        kwargs=kwargs,
-        name="dgxm-actor-ledger",
-        daemon=True,
-    )
+    """Start the loop-side tracker as a daemon thread. Returns the thread.
+
+    The ledger path is fixed here, from the home the loop starts with. Read on
+    each tick, it followed a later change of HOME: a tracker left running in a
+    test process wrote the real home's ledger, naming that process the loop.
+    """
+    kwargs["path"] = kwargs.get("path") or ledger_path(kwargs.get("home"))
+    thread = thread_factory(target=_track, args=(address, tick_s, sleeper), kwargs=kwargs,
+                            name="dgxm-actor-ledger", daemon=True)
     thread.start()
     return thread

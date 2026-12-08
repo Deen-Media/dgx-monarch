@@ -276,6 +276,7 @@ def test_a_failure_after_the_mode_change_is_recorded_as_applied_but_unconfirmed(
     """
     path = _config(tmp_path)
     receipt = tmp_path / "unconfirmed.json"
+    monkeypatch.setenv("HOME", str(tmp_path))  # the config lock folder, never the operator's
     real_fchmod, real_fsync, real_fstat = os.fchmod, os.fsync, os.fstat
     # Only the config inode fails, after its mode changed: the receipt writer
     # shares the os module and can reuse the closed descriptor's number.
@@ -348,6 +349,7 @@ def test_a_readback_that_answers_is_judged_by_the_mode_it_shows(
     any other mode leaves the change applied but unconfirmed."""
     path = _config(tmp_path)
     plan = inspect_config_permissions(path)
+    monkeypatch.setenv("HOME", str(tmp_path))  # the config lock folder, never the operator's
     (tmp_path / "second").mkdir()
     second = _config(tmp_path / "second")  # a fresh 0644 file for the receipt run
     real_fchmod = os.fchmod

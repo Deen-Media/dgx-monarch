@@ -12,8 +12,6 @@ from __future__ import annotations
 
 import json
 import os
-import socket
-import subprocess
 import sys
 from pathlib import Path
 
@@ -22,6 +20,7 @@ import torch.distributed  # noqa: F401  (must be there: a skip would hide the ex
 
 from dgx_monarch.actor import backup_agreement
 from rank_exit_helpers import ENDING
+from rank_port_helpers import run_ranks
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -142,31 +141,13 @@ SCENARIOS = {
 }
 
 
-def _free_port() -> str:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return str(probe.getsockname()[1])
-
-
 def _run(scenario: dict) -> list[dict]:
     """Both ranks of ``scenario``, each in its own process; what each reported, rank 0 first."""
-    port = _free_port()
     env = {**os.environ, "PYTHONPATH": str(SRC), "OMP_NUM_THREADS": "1"}
     env.pop("DGXM_DISABLE_BACKUP_FREE", None)
-    ranks = [subprocess.Popen([sys.executable, "-c", _RANK, str(rank), port, json.dumps(scenario)],
-                              env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-             for rank in (0, 1)]
-    reports = []
-    try:
-        for process in ranks:
-            out, err = process.communicate(timeout=120)  # a rank left waiting in a collective ends here
-            assert process.returncode == 0, err[-2000:]
-            reports.append(json.loads(out.strip().splitlines()[-1]))
-    finally:
-        for process in ranks:
-            if process.poll() is None:
-                process.kill()
-    return reports
+    outputs = run_ranks(lambda port: [[sys.executable, "-c", _RANK, str(rank), port, json.dumps(scenario)]
+                                      for rank in (0, 1)], env=env, timeout=120)
+    return [json.loads(out.strip().splitlines()[-1]) for out in outputs]
 
 
 @pytest.mark.parametrize("name", sorted(SCENARIOS))

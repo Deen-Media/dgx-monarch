@@ -441,9 +441,40 @@ def _old_slot(base, name, *, journal=None, closed=False, payload=100):
     return site.parent
 
 
+def _exec_finished(pid: int, entry: bytes | None = None, timeout: float = 10.0) -> None:
+    """Wait until a child just started shows its new program's arguments and environment.
+
+    Popen returns when the child's close-on-exec pipe closes, which the kernel
+    does before it sets the new image's argument and environment bounds: for a
+    moment ``/proc/<pid>/environ`` reads empty, and a scan that reads it then
+    sees no PYTHONPATH (an arm64 runner caught one). ``entry`` is a NAME=value
+    the environment must hold.
+    """
+    import time
+
+    own = Path("/proc/self/cmdline").read_bytes()
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            argv = Path(f"/proc/{pid}/cmdline").read_bytes()
+            environ = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+        except OSError:
+            argv, environ = b"", []
+        if argv and argv != own and any(environ) and (entry is None or entry in environ):
+            return
+        if time.monotonic() > deadline:
+            raise AssertionError(f"process {pid} did not show its new program within {timeout} s")
+        time.sleep(0.01)
+
+
 def _seen(*pids: int) -> None:
-    """Let retirement's process scan see these processes, and no other process of this machine."""
+    """Let retirement's process scan see these processes, and no other process of this machine.
+
+    Each child's exec has finished before the scan can read it.
+    """
     for pid in pids:
+        if pid != os.getpid():
+            _exec_finished(pid)
         (retire_remote.RETIRE_PROC / str(pid)).symlink_to(f"/proc/{pid}", target_is_directory=True)
 
 
@@ -623,6 +654,7 @@ def test_retire_holds_back_a_slot_a_process_still_uses(layout, capsys):
         subprocess.Popen(["sleep", "60"], cwd=in_folder / "site"),
         subprocess.Popen(["sleep", "60"], env={**os.environ, "PYTHONPATH": f"/nowhere:{on_path / 'site'}"}),
     ]
+    _exec_finished(sleepers[1].pid, f"PYTHONPATH=/nowhere:{on_path / 'site'}".encode())
     _seen(*(sleeper.pid for sleeper in sleepers))
     try:
         assert _retire(request, capsys) == ["RETIRED 0 0 2"]
@@ -659,6 +691,7 @@ def test_retire_reads_the_running_workers_own_source_path(layout, monkeypatch, c
     _finalized(request, capsys)
     for source, allowed in ((other / "site", False), (base / "src", True)):
         worker = subprocess.Popen(["sleep", "60"], env={"PYTHONPATH": str(source), "PATH": os.defpath})
+        _exec_finished(worker.pid, f"PYTHONPATH={source}".encode())
         _seen(worker.pid)
         monkeypatch.setattr(remote, "unit_state", lambda _unit, pid=worker.pid, **_kwargs: {"MainPID": str(pid)})
         try:

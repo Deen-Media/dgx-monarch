@@ -6,17 +6,10 @@ names restart after a destroy. The driver's master port repeats every 16 setup
 generations, so without a per-generation namespace a new Gloo group could read an
 old group's address, connect to a closed port and be refused. CPU only, world 1.
 """
-import socket
-
 import torch.distributed as dist
 
 from dgx_monarch.actor.rendezvous import generation_store
-
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+from rank_port_helpers import with_free_port
 
 
 def _env(port: int) -> dict:
@@ -29,8 +22,8 @@ def test_shared_server_keeps_keys_for_a_later_store_on_the_same_port():
     that changes this fails here and the prefix can be reconsidered."""
     from datetime import timedelta
 
-    port = _free_port()
-    first = dist.TCPStore("127.0.0.1", port, 1, True, timeout=timedelta(seconds=20), multi_tenant=True)
+    port, first = with_free_port(lambda port: dist.TCPStore(
+        "127.0.0.1", port, 1, True, timeout=timedelta(seconds=20), multi_tenant=True))
     first.set("gloo_address", "old")
     second = dist.TCPStore("127.0.0.1", port, 1, True, timeout=timedelta(seconds=20), multi_tenant=True)
     assert second.get("gloo_address") == b"old"
@@ -38,8 +31,8 @@ def test_shared_server_keeps_keys_for_a_later_store_on_the_same_port():
 
 
 def test_generation_store_hides_an_earlier_generation_on_the_same_port():
-    port = _free_port()
-    dist.init_process_group("gloo", rank=0, world_size=1, store=generation_store(_env(port), 0, 1, 7))
+    port, _ = with_free_port(lambda port: dist.init_process_group(
+        "gloo", rank=0, world_size=1, store=generation_store(_env(port), 0, 1, 7)))
     try:
         dist.distributed_c10d._get_default_store().set("gloo_address", "old")
     finally:
