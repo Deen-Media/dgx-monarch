@@ -1112,9 +1112,72 @@ def _no_test_writes_the_live_state(request):
         found = [*found, named]
     elif pid is not None and not os.path.exists(f"/proc/{pid}"):
         LIVE_STATE_SEEN.append((request.node.nodeid, f"the real ledger named a loop ({pid}) that has exited"))
-    assert not found, (
-        f"this test wrote, or a process it started wrote, under the operator's live state "
-        f"({len(found)}; the first: {found[0][:300]}). Point HOME or the path at tmp_path")
+    if found:
+        # With its traceback: pytest prints the notes the later guards add only for such an error.
+        raise LiveStateWrite(
+            f"this test wrote, or a process it started wrote, under the operator's live state "
+            f"({len(found)}; the first: {found[0][:300]}). Point HOME or the path at tmp_path")
+
+
+# A guard's verdict stays a failure for a test marked xfail. pytest's skipping
+# plugin turns every failed phase of such a test into an expected failure,
+# teardown included, which would report the verdict as XFAIL and never print
+# it. The live state guard raises its own from the fixture's teardown; the
+# environment and logging guards run after that and add theirs to the error
+# already on its way as a note, so one error can hold several verdicts, and so
+# can a group of teardown errors. Those two guards mark an error they add a
+# note to (the attribute below), and this guard's report hook keeps the
+# outcome failed for any teardown error that holds a verdict of any guard.
+
+LIVE_STATE_GUARD_PLUGIN = "dgx_monarch_live_state_guard"
+_HOLDS_VERDICT = "_dgxm_holds_guard_verdict"
+
+
+class LiveStateWrite(pytest.fail.Exception):
+    """The guard's verdict, kept a failure for a test marked xfail as well."""
+
+
+def holds_guard_verdict(error: BaseException | None) -> bool:
+    """Whether a teardown error is a guard's verdict, carries one as a note, or groups one that does."""
+    if error is None:
+        return False
+    if isinstance(error, (LiveStateWrite, EnvironmentLeak, LoggingLeak)) or getattr(error, _HOLDS_VERDICT, False):
+        return True
+    return isinstance(error, BaseExceptionGroup) and any(holds_guard_verdict(each) for each in error.exceptions)
+
+
+def keep_guard_verdict_failed(call, report):
+    """Put a teardown report that holds a guard's verdict back to failed, with every verdict in its text.
+
+    pytest prints a failure raised without a traceback as its message alone,
+    so a verdict that a later guard added to such an error as a note would
+    never be read; the notes are added to the report here.
+    """
+    if call.when == "teardown" and call.excinfo is not None and holds_guard_verdict(call.excinfo.value):
+        report.outcome = "failed"
+        if hasattr(report, "wasxfail"):
+            del report.wasxfail
+        error = call.excinfo.value
+        notes = getattr(error, "__notes__", None)
+        if notes and isinstance(error, pytest.fail.Exception) and not error.pytrace:
+            report.longrepr = "\n".join([str(report.longrepr), *notes])
+    return report
+
+
+class _LiveStateGuard:
+    """The live state guard's report hook, registered as a plugin of its own like the guards below."""
+
+    @pytest.hookimpl(specname="pytest_runtest_makereport", wrapper=True, tryfirst=True)
+    def pytest_live_state_guard_makereport(self, call):
+        """Keep the verdict a failure for a test marked xfail (see the environment guard)."""
+        return keep_guard_verdict_failed(call, (yield))
+
+
+@pytest.hookimpl(specname="pytest_configure")
+def pytest_live_state_guard_configure(config):
+    """Register the report hook as a plugin of its own, which no node's hook proxy can drop."""
+    if not config.pluginmanager.has_plugin(LIVE_STATE_GUARD_PLUGIN):
+        config.pluginmanager.register(_LiveStateGuard(), name=LIVE_STATE_GUARD_PLUGIN)
 
 
 def live_state_notice(seen: Sequence[tuple[str, str]]) -> list[str]:
@@ -1700,6 +1763,7 @@ class _EnvironGuard:
             verdict = self._verdict()
             if verdict:
                 error.add_note(verdict)
+                error._dgxm_holds_guard_verdict = True  # type: ignore[attr-defined]  # kept failed under xfail
             raise
         verdict = self._verdict()
         if verdict:
@@ -1912,6 +1976,7 @@ class _LoggingGuard:
             verdict = self._verdict(item.nodeid)
             if verdict:
                 error.add_note(verdict)
+                error._dgxm_holds_guard_verdict = True  # type: ignore[attr-defined]  # kept failed under xfail
             raise
         verdict = self._verdict(item.nodeid)
         if verdict:

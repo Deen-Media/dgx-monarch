@@ -508,3 +508,115 @@ def test_an_inner_run_fails_only_what_is_certainly_its_own_and_notes_the_rest(tm
     assert "Changes under the operator's live state folders during this run, charged to no test:" in out
     assert f"added {home}/.local/state/dgx-monarch/written-by-another-process: 1 time(s), during " \
            "test_inner_live.py::test_an_unrelated_change_fails_nothing" in out
+
+
+def _inner_run(tmp_path: Path, source: str) -> str:
+    """Run ``source`` as a test file through this conftest, the inner session's home under tmp_path."""
+    home = tmp_path / "home"
+    (home / ".local/state/dgx-monarch").mkdir(parents=True)
+    (tmp_path / "test_inner_live.py").write_text(source, encoding="utf-8")
+    tests = Path(__file__).resolve().parent
+    env = {**os.environ, "HOME": str(home), "INNER_OPERATOR_HOME": str(home),
+           "PYTHONPATH": os.pathsep.join(filter(None, (
+               str(tests), str(tests.parent / "src"), os.environ.get("PYTHONPATH"))))}
+    env.pop("PYTEST_ADDOPTS", None)
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "conftest", "-p", "no:cacheprovider", "-q", "-rA",
+         "--rootdir", str(tmp_path), "--basetemp", str(tmp_path / "inner-tmp"),
+         str(tmp_path / "test_inner_live.py")],
+        cwd=tmp_path, capture_output=True, text=True, env=env, timeout=600)
+    assert result.returncode == 1, result.stdout[-3000:] + result.stderr[-2000:]
+    return result.stdout
+
+
+_INNER_XFAIL = '''\
+import logging, os
+from pathlib import Path
+
+import pytest
+
+STATE = Path(os.environ["INNER_OPERATOR_HOME"]) / ".local/state/dgx-monarch"
+known = pytest.mark.xfail(reason="a test marked as a known failure")
+
+
+def _write():
+    try:
+        (STATE / "in-process").write_text("x")
+    except PermissionError:
+        pass
+
+
+@pytest.fixture
+def broken_teardown():
+    yield
+    raise RuntimeError("another fixture fails in teardown")
+
+
+@known
+def test_known_failure_that_writes():
+    _write()
+    raise AssertionError("the known failure")
+
+
+@known
+def test_known_failure_that_writes_and_leaves_logging_changed():
+    logging.getLogger("dgx_monarch.inner_probe").setLevel(logging.DEBUG)
+    _write()
+    raise AssertionError("the known failure")
+
+
+@known
+def test_known_failure_that_writes_beside_a_broken_fixture(broken_teardown):
+    _write()
+    raise AssertionError("the known failure")
+
+
+@known
+def test_known_failure_that_leaves_logging_changed_beside_a_broken_fixture(broken_teardown):
+    logging.getLogger("dgx_monarch.inner_probe_two").setLevel(logging.DEBUG)
+    raise AssertionError("the known failure")
+
+
+@known
+def test_known_failure_that_trips_no_guard():
+    raise AssertionError("the known failure")
+
+
+@known
+def test_known_failure_with_only_a_broken_fixture(broken_teardown):
+    raise AssertionError("the known failure")
+
+
+def test_that_leaves_logging_and_the_environment_changed():
+    logging.getLogger("dgx_monarch.inner_probe_three").setLevel(logging.DEBUG)
+    os.environ["DGXM_INNER_PROBE"] = "left behind"
+'''
+
+
+def test_a_verdict_is_kept_for_a_test_marked_as_a_known_failure(tmp_path):
+    """xfail covers the body's failure, never a guard's verdict in the teardown.
+
+    The live state verdict alone, with the logging guard's verdict riding on
+    it, inside a group of teardown errors, and a logging verdict that rides
+    on another fixture's teardown error: each is an error that prints every
+    verdict. A known failure that trips no guard stays a known failure, also
+    beside a fixture that fails in teardown. The last inner test is no known
+    failure: it trips the logging and the environment guard, and both
+    verdicts are printed.
+    """
+    out = _inner_run(tmp_path, _INNER_XFAIL)
+    prefix = "test_inner_live.py::test_known_failure_"
+    for name in ("that_writes", "that_writes_and_leaves_logging_changed", "that_writes_beside_a_broken_fixture",
+                 "that_leaves_logging_changed_beside_a_broken_fixture"):
+        assert f"ERROR {prefix}{name}" in out, out[-3000:]
+    for name in ("that_trips_no_guard", "with_only_a_broken_fixture"):
+        assert f"XFAIL {prefix}{name}" in out and f"ERROR {prefix}{name}" not in out, out[-3000:]
+    for name in ("that_writes", "that_writes_and_leaves_logging_changed", "that_writes_beside_a_broken_fixture"):
+        assert f"the first: {prefix}{name} (call): open {tmp_path}" in out, out[-3000:]
+    for name in ("that_writes_and_leaves_logging_changed", "that_leaves_logging_changed_beside_a_broken_fixture"):
+        assert f"{prefix}{name} left process-wide logging changed" in out, out[-3000:]
+    # A verdict raised without a traceback prints the verdict a later guard added to it.
+    both = "test_inner_live.py::test_that_leaves_logging_and_the_environment_changed"
+    assert f"ERROR {both}" in out and f"{both} left process-wide logging changed" in out
+    assert "DGXM_INNER_PROBE" in out
+    assert "5 errors" in out and "1 passed" in out
