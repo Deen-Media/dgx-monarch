@@ -36,6 +36,9 @@ class StoredModel:
     # The pair's backup agreement freed ComfyUI's backup on this slot (actor/backup_agreement.py): a later
     # render on it has no backup to be short of, so the room check asks this flag, not the backup.
     freed_for_sampler: bool = False
+    # What a clear returns for this copy, read at its load (worker_capacity.loaded_copy_bytes), 0 where
+    # the load could not prove the file at the path is the one it read. Every load records it.
+    resident_bytes: int | None = None
 
     def __post_init__(self) -> None:
         # The model points back at its slot, weakly, so the one-GPU partial-load route

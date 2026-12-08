@@ -332,13 +332,28 @@ endpoints:
   `unload()`: §5.5 state machine. A LoRA stack is part of the load request, not
   a separate endpoint.
 - `sample(request, progress_port)`: the denoise loop; streams progress (§5.8);
-  leader returns latents, peers return None.
+  leader returns latents, peers return None. A cancel (`cancel_sample`) stops
+  every rank at the same point: on a fleet locked step for step by its own
+  collectives (FSDP, or sequence or cfg parallelism) every rank crosses its
+  cancel flag in one one-element exchange at each step boundary, over the ranks
+  that share its model calls (beside data parallelism, its own data-parallel
+  group, so a group whose adaptive sampler takes other steps never waits on
+  another), and before the sampler a cancelled rank crosses a cancel vote in the
+  exchange its peers reach first, which they read as their own cancel
+  (`actor/cancel_agreement.py`). No rank is left inside a collective by a
+  cancel; the driver still treats an interrupted render's lease as abandoned.
 - `status()`: VRAM/UMA snapshot, resident model key, topology, NCCL initialized.
-  It runs inline on the actor's event loop and never waits on the GPU thread:
-  it reads torch's device figures only while the GPU lock is free, and while a
-  load or a sample holds the lock it answers with the figures it last read,
-  marked `stale` with their age (`age_s`). A stale mark means a busy Worker,
-  not a dead one.
+  It never waits on the GPU thread: it reads torch's device figures on the
+  actor's event loop, only while the GPU lock is free, and while a load or a
+  sample holds the lock it answers with the figures it last read, marked
+  `stale` with their age (`age_s`). A stale mark means a busy Worker, not a
+  dead one. Its slower reads (host statistics, which run `nvidia-smi`) wait on
+  the Worker's I/O thread, as do `artifact_identity` and `capacity_quote`, so
+  none of them holds the event loop where cancel, the lease heartbeat and the
+  latent handoff acknowledgement run. Each waits a stated limit there, below
+  the driver's own wait for it, and a read stuck past it answers typed and
+  unknown (`actor/worker_io.py`); the thread is a daemon, so the actor's exit
+  never waits on a stuck read.
 - `provenance_baseline(setup_generation, artifact_manifest=None)`: Gate's
   setup-token-bound rank/world/package-source queue barrier for the exact READY
   generation. With a manifest it also returns strict saved pre-READY setup and
@@ -3944,7 +3959,10 @@ admits what a rank's own ladder refuses after its drop: an uncast resident is
 credited its file, a cast one each float tensor at the smaller of its stored
 and its cast size (ComfyUI builds fp32 auxiliaries at the cast's width on a
 copying load, and a widening cast is unmeasured), and a cast one whose header
-cannot be read nothing. The price's own cast figure is an upper bound and is
+cannot be read nothing. Each figure is read when the resident loads, from the
+file that load read (`StoredModel.resident_bytes`), and never again from the
+path: a file replaced under the same name afterwards, of another size, does
+not change what the drop is credited. The price's own cast figure is an upper bound and is
 never a credit, and the sentences say the drop "frees at least" the credit. The
 quote endpoint runs outside the GPU lock, so its figures are bound to the
 request key the snapshot publishes for each slot: a slot whose resident changed

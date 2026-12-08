@@ -12,6 +12,7 @@
 # the T5 tokenizer ComfyUI ships (chroma floor 1):
 #   long positive    101   pads at SP degree 2
 #   short positive    97   pads at SP degree 2
+#   control positive  44   divides (added 2026-12-01, both readers count 44)
 #   negative          28   divides
 #   blank negative     1   the PixArt one-token blank, pads at every degree
 # Corrected 2026-09-06: the second positive was written here as an even 100
@@ -20,6 +21,11 @@
 # name and its record; the divisible pairs sit in
 # benchmark/reports/chroma_cfg_amplification_matrix.toml, whose 44-token
 # prompts both readers count even.
+# Corrected 2026-12-01: those pairs run cfg 3.5, euler, beta and seed 0, and
+# their one-step score carries the negative leg at weight 2.5, so they are no
+# control for these legs at cfg 1.0, euler_cfg_pp, simple and seed 42. Case 7
+# below is the divisible control under this file's own defaults, with the
+# 44-token positive; it has not been measured yet.
 # Read these as the reader's expectation, not as a claim about what the runtime
 # counted: the 2026-08-21 cfg2 run recorded 33 and 106 for a pair this reader
 # counts 28 and 101 (docs/VALIDATION.md, Chroma evidence), so the leg is
@@ -32,9 +38,10 @@
 # order record). Compare each padded case with a divisible control measured
 # the same day against the same reference kind. Require its NRMS to remain
 # within the control's band.
-# Record both numbers in the report. This file has no such companion (see the
-# 2026-09-06 correction above). The 1536x1536 even numbers of 2026-08-21 are
-# not the comparison either: these legs run at 1024x1024.
+# Record both numbers in the report. Case 7 is that companion (see the
+# 2026-12-01 correction above), run in the same invocation as the padded
+# cases. The 1536x1536 even numbers of 2026-08-21 are not the comparison
+# either: these legs run at 1024x1024.
 
 [defaults]
 steps = 1
@@ -141,9 +148,10 @@ prompt = "This is a nature documentary close-up photograph of the right side of 
 
 # Case 4, bf16 and fp8mixed: written as the divisible control and measured on
 # 2026-09-05 as one, but its positive counts 97 and pads like case 1. Read it
-# as a second padded pair on a different odd length, and read the band it was
-# supposed to supply off gate-bf16-cfg35-equal in
-# benchmark/reports/chroma_cfg_amplification_matrix.toml.
+# as a second padded pair on a different odd length. The band it was supposed
+# to supply comes from case 7 (corrected 2026-12-01: this comment pointed at a
+# control in the cfg amplification matrix that differs in cfg, sampler,
+# scheduler and seed).
 [[case]]
 name = "gate-bf16-even"
 unet = "Chroma1-HD.safetensors"
@@ -170,3 +178,23 @@ cfg = 3.5
 sampler = "euler"
 scheduler = "beta"
 prompt = "This is a nature documentary close-up photograph of the right side of the face of a tiger. The photograph is centered on it's highly detailed and speckled eye surrounded by intricately detailed fur. Overlaid at the center of the image is a title text that says \"CHROMA1-HD\" in a large white 3D letters. Amateur photography. Unfiltered. Real life. Natural light. Subtle shadows. "
+
+# Case 7 (added 2026-12-01, not yet measured): the divisible control the
+# header asks for. This file's defaults (one step, cfg 1.0, euler_cfg_pp,
+# simple, seed 42, 1024x1024, the 28-token negative) with the 44-token
+# positive of benchmark/reports/chroma_cfg_amplification_matrix.toml, which
+# both readers count even, so nothing pads in either leg. Read each padded
+# case's NRMS against this one's from the same invocation.
+[[case]]
+name = "ref-bf16-divisible"
+unet = "Chroma1-HD.safetensors"
+topology = "dp2"
+batch = 2
+prompt = "A close-up photograph of a tiger's eye, speckled amber iris ringed by intricately detailed fur, natural light, subtle shadows, unfiltered amateur photography"
+
+[[case]]
+name = "gate-bf16-divisible"
+unet = "Chroma1-HD.safetensors"
+topology = "uly2"
+reference = "ref-bf16-divisible"
+prompt = "A close-up photograph of a tiger's eye, speckled amber iris ringed by intricately detailed fur, natural light, subtle shadows, unfiltered amateur photography"

@@ -224,6 +224,14 @@ sections after them list every change.
   under Utilities, and the tester's fourth round renamed Operation to Job
   category and changed Send to edit, the viewer and the telemetry panel. The
   `studio` extra does not change ([Studio](docs/STUDIO.md)).
+- The Wan FlowRVS template now runs its checkpoint in bf16, where ComfyUI's
+  default picked fp16, so it computes another result than before; a workflow
+  saved from the older template keeps the default until you set the loader's
+  `weight_dtype` ([MODELS](docs/MODELS.md#model-wan-flowrvs)).
+- The WanDancer template's global prompt now ends with the frame-rate phrase
+  WanDancer Encode Audio writes, as ComfyUI's own graph does, so its global
+  stage encodes another text than before; a workflow saved from the older
+  template keeps its typed prompt ([MODELS](docs/MODELS.md#model-wandancer)).
 
 **New, and what ships off.**
 
@@ -820,8 +828,10 @@ sections after them list every change.
   labels the family's cfg2 and dp2 cells from the driver's own preflight.
   [MODELS](docs/MODELS.md#model-minimax-h3-image) lists the eight published
   files with their sizes and names the licence MiniMax publishes them under.
-  The two templates as shipped, under `auto`, have no hardware render yet;
-  the family's identity record is in the bullet above
+  Release test v5 rendered both templates on the pair at one step on
+  2026-11-14, and a proof run that day rendered the edit under `auto`;
+  neither has a full 6-step render under `auto` on record, and the family's
+  identity record is in the bullet above
   ([VALIDATION](docs/VALIDATION.md#minimax-h3-image)).
 - A graph whose prompt expander is on with an empty task prompt, or with one
   that lacks the marker Replace Text fills, refuses class P at the UNET
@@ -863,7 +873,11 @@ sections after them list every change.
   folder already there, so a template such as the Qwen Image 2.1 masked edit
   no longer opens on a fresh install with a missing `qwen21_source.png`. They
   are drawn shapes, a stick figure and a synthetic music loop that show the
-  graph runs; load your own for real work. A demo file you delete comes back
+  graph runs; load your own for real work. The Wan SCAIL-2 template's two
+  masks are drawn as its Replacement Mode reads them: the figure in blue, the
+  first color Create SCAIL-2 Colored Mask gives a character, on white in the
+  driving mask and on black in the reference mask, and the template's note
+  names those colors. A demo file you delete comes back
   at the next start unless `DGXM_DEMO_INPUTS=off` is set, which skips the
   copy ([INSTALL.md](docs/INSTALL.md#install-from-source)), and
   `tools/gen_demo_inputs.py` draws the files again. At a first start on
@@ -871,6 +885,33 @@ sections after them list every change.
   placed the 10 files the input folder lacked, removed none, and left the 12
   files already there under demo names as they were
   ([VALIDATION](docs/VALIDATION.md#demo-inputs-first-start)).
+- Every shipped template now opens with no node drawn over another. The
+  generator put its rows a fixed 190 pixels apart, so the note that explains
+  each graph sat on the Init node, and the frontend, which grows a node to
+  fit its widgets and its title when a graph loads, drew more nodes over
+  their neighbours. Each node is now saved at no less than the size the
+  frontend draws it, with room for the picture or clip a loader shows on
+  opening and a save node shows after a render (a video node, the room a
+  portrait clip takes at the node's width), and each row and column of the graph
+  starts past the largest node before it. The note now stands at the left of
+  the graph, sized to show its whole text at the frontend's default text size
+  with no scroll bar.
+- The Wan FlowRVS template now runs its checkpoint in bf16, the precision
+  every tensor in the file holds, where ComfyUI's default picked fp16; its
+  note had asked you to set the loader by hand. Its default prompt now names
+  the red box its stand-in clip draws, in place of a person the clip does
+  not hold. The bf16 graph has no hardware run yet
+  ([MODELS](docs/MODELS.md#model-wan-flowrvs)).
+- The WanDancer template's global prompt now carries the frame-rate phrase
+  WanDancer Encode Audio writes from the track, joined after a space with
+  Concatenate Text, as ComfyUI's own WanDancer graph does; it was missing,
+  so the global stage encoded another text than the vendor's recipe. Type
+  the global prompt in Concatenate Text's first box. This graph has no
+  hardware run yet ([MODELS](docs/MODELS.md#model-wandancer)).
+- The notes of the Krea 2, Qwen Image 2.1 and LTX 2.3 and 2.5 templates whose
+  ComfyUI counterparts can rewrite the request with a prompt enhancer now say
+  that this graph leaves the enhancer out, so the prompt is written in full,
+  as the Ernie, FLUX.3 Klein and MOSS-Image notes already said.
 - Studio is a supported interface from this release, beside the CLI, the TUI
   and the ComfyUI panel. Its docs and the capability contract in Settings no
   longer call it a draft. The
@@ -3129,6 +3170,129 @@ sections after them list every change.
   at most 86400 seconds. A management number too large for a float (a 310-digit integer, say) is a
   field refusal (HTTP 400) in place of an HTTP 500. Studio's status report
   now keeps the `fp8_matrix_mult` setting and its source.
+- Fix: a memory shortage met by a Worker's check of its own CUDA context after
+  a failure no longer marks that Worker poisoned until a Recycle, whether the
+  allocator or CUDA reports the shortage; a sticky device fault still does. A
+  Worker that fails before setup no longer touches a GPU, and a Worker-assisted
+  VAE decode unit declines on a poisoned Worker and checks the context when it
+  fails
+  ([TROUBLESHOOTING #86](docs/TROUBLESHOOTING.md#86-a-render-error-says-the-fleet-stalled-or-a-worker-refuses-with-a-poisoned-cuda-context)).
+- Fix: in a two-model capacity quote, a first model due its one-time reload
+  onto slab residency is now charged that reload, so the second model is priced
+  against the memory left after it; it was charged nothing and the second model
+  was priced against all of memory.
+- Fix: with `load_profile` on, a report write that fails, as on a full disk,
+  removes the file it created, so failed writes no longer pile short reports
+  past the cap of 20.
+- Fix: with `compile_dit` on, a DiT block that cannot be wrapped no longer
+  leaves the blocks before it compiled under a log that said the model ran
+  eager: the Worker unwraps them, and on a fleet every rank runs eager when
+  one rank's compile failed, so the boxes never run one model on two paths
+  ([TROUBLESHOOTING #14](docs/TROUBLESHOOTING.md#14-first-render-pauses-9-s-with-compile_dit-on)).
+- Fix: a Worker's status, file identity and capacity answers now do their
+  slow reads (checkpoint headers, the family memo, `nvidia-smi`) on a thread
+  of their own, so a cancel, the lease heartbeat and the latent handoff
+  acknowledgement no longer wait behind them, as they could for seconds on
+  slow storage or a slow `nvidia-smi`. A read stuck on dead storage holds only
+  that thread: the first answer behind it comes back unknown after a stated
+  limit and every later one at once until the read returns, a capacity quote
+  that cannot answer refuses the render class C as a rank that does not answer
+  in time does, and the Worker's exit never waits on the stuck read
+  ([TROUBLESHOOTING #58](docs/TROUBLESHOOTING.md#58-worker-status-poll-timed-out-while-a-render-is-in-flight)).
+  A custom node pack that fails to import gets a hint that names its cause: a
+  circular import, a module of another version or a native library that
+  failed to load, where it read as a missing dependency every time.
+- Fix: a status reply taken while a Worker drops a model, or after a drop that
+  failed part-way, keeps its memory block; it carried a memory error in its
+  place. The status figure `lora_backup_gib` now counts a quantized weight's
+  backup at its stored size, as ComfyUI counts it; it read the dequantized
+  size, twice the bytes for an FP8 model.
+- Fix: the `int8_gemm=triton` option now attaches to a comfy-kitchen
+  installed in editable mode, found the way Python's own import finds it; it
+  looked only on the import path, so such an install kept ComfyUI's kernel, and
+  a second copy on the path was hooked in its place.
+- Fix: a Worker's fabric repair reads `NCCL_SOCKET_IFNAME` as NCCL does, as a
+  list of name prefixes with `=` for exact names and `^` to exclude, and
+  leaves a selector that selects an interface that is up as written; it read
+  the whole value as one device name and rewrote valid selectors such as
+  `=eth7` or `eth` to the first RDMA rail
+  ([CLUSTER](docs/CLUSTER.md#fabric-profiles)). `dgxm doctor` reads the
+  selector by the same rules on each Worker host, where it read a valid
+  selector as an absent interface.
+- Fix: a status poll that lands inside a Worker's healthy setup or teardown
+  now reads `setup_in_progress: true`, not a failed setup cleanup, so the
+  panel and `dgxm status` read the Worker as unknown, not blocked, for the
+  seconds a setup takes ([TUI](docs/TUI.md)).
+- Fix: a second Worker setup in one actor process now puts back the fabric
+  variables the first one wrote before it writes its own, so a variable only
+  the earlier profile named no longer lives on.
+- Fix: cluster config checks. `dgxm setup` refuses an IPv4-mapped client or
+  worker address, as the loader already did, so it never writes a
+  `cluster.toml` its own loader refuses. Two `[[hosts]]` entries with one
+  fabric IP or one ssh name are refused with both names. A `[fabric.*]`
+  override that writes a file or runs a program (`UCX_STATS_DEST`,
+  `UCX_MEMTRACK_DEST`, any `*_COMMAND`) is refused like the `*_FILE` keys, and
+  so is a `nan` or `inf` value. A `[studio] driver` on port 0 is refused.
+- Fix: in local mode, a selected `cluster.toml` that exists but cannot be read
+  is now an error that names the file, as in cluster mode; it was read as
+  default settings.
+- Fix: a checkpoint replaced while a Worker loads it, or in the moment after,
+  no longer inherits the old file's model family in the family memo, which
+  chooses the residency of its next load; the memo files a family only under
+  the file identity the load read.
+- Fix: a custom node pack that imports one of ComfyUI's own extra nodes at
+  import time, as rgthree-comfy does, now loads in the Workers as it does in
+  ComfyUI; it failed there with a circular import inside ComfyUI's
+  `comfy_extras`. Workers load ComfyUI's extras with ComfyUI's own loader before
+  their packs, as ComfyUI does, about 1.7 s once per Worker process on a Spark
+  when a pack is there to load
+  ([TROUBLESHOOTING #11](docs/TROUBLESHOOTING.md#11-custom-sampler-renders-as-euler--sampler--is-not-registered-on-this-worker)).
+- Fix: a Worker whose ComfyUI start-up stopped part-way, as when a custom node
+  pack exits the interpreter at import, now refuses its next setup and names
+  the stage, where it reported success without its later custom node packs.
+- Fix: on a fleet larger than the pair, the backup agreement's room refusal
+  now names the six tightest other ranks by figure and counts the rest, where
+  a fleet of 32 or more ranks got a formatting error in place of the refusal,
+  and every rank the config allows keeps its own number in the agreement,
+  where rank 64 read as rank 0.
+- Fix: the capacity quote credits dropping a resident model with what its load
+  held, read at that load; a larger file put under the same name afterwards
+  inflated the credit and could admit a load the memory would not hold.
+- Fix: a Worker that makes room for its GPU context now also weighs a cgroup
+  memory limit on its unit or above it, so it never writes past a
+  `MemoryMax=` or `MemoryHigh=` an operator added; it read only the host's
+  available memory.
+- Fix: a Worker that fails inside ComfyUI's sampling preparation now still
+  crosses the exchange its peers wait in, so the healthy Worker refuses at once
+  naming a peer's failure, where it waited for supervision or the 600 s stall
+  limit
+  ([TROUBLESHOOTING #86](docs/TROUBLESHOOTING.md#86-a-render-error-says-the-fleet-stalled-or-a-worker-refuses-with-a-poisoned-cuda-context)).
+  Under FSDP, which takes no readiness exchange, a Worker that fails or refuses
+  before its first exchange of the render votes the same way in the first
+  exchange its peer reaches, so two Workers that both fail early each answer.
+- Fix: a sharded render on a Worker whose Python lacks `sageattention` now
+  refuses on every rank before any exchange, once the loaded model says the
+  Sage kernel runs, where that Worker failed at its first attention call and
+  the other waited up to the stall limit; a model whose head dimension Sage
+  cannot carry (Ideogram4) still runs on TORCH_FLASH; and an attention
+  kernel that fails to build for one render refuses, where the Worker kept its
+  previous kernel and could render under another kernel's record
+  ([TROUBLESHOOTING #89](docs/TROUBLESHOOTING.md#89-doctors-sageattention-row-fails-its-kernel-probe-or-counts-fallbacks)).
+- Fix: a LoRA bake on FSDP shards finds a key ComfyUI renames at load only
+  under the prefix ComfyUI's own load reads, so a checkpoint that holds a
+  tensor under two prefixes can no longer bind the one the model was not
+  loaded from.
+- Fix: an interrupt stops every Worker of a render at the same step. The
+  Workers see the cancel at different moments, and one could stop a step
+  before its peer, which then waited inside its next exchange until the fleet
+  was recycled. On a fleet locked step for step (FSDP, sequence or cfg
+  parallelism) the Workers now cross the cancel at each step boundary, beside
+  data parallelism within each data-parallel group, and a Worker cancelled
+  before sampling passes the cancel to its peers in the first exchange they
+  reach. The driver still recycles after an interrupt for now.
+- Fix: a slab arena's memory descriptor closes on exec, so a process a Worker
+  starts never inherits it, and a stock-load refusal on a discrete GPU no
+  longer suggests slab_weights=on, which cannot turn slab residency on there.
 - Fix: a Studio job that already ended keeps its state when the driver's
   history or a cancel's outcome says otherwise, and now records the driver's
   status and the cancel's outcome beside it once, where it dropped both and
@@ -3267,6 +3431,95 @@ sections after them list every change.
 - Fix: the sweep's audio note says when the samples differ, and the
   bit-identical bar says it holds the frames only
   ([SWEEP](docs/SWEEP.md#5-reading-results)).
+- Fix: `benchmark/run_matrix.py` loads a case's `loras` through the LoRA
+  loader in order and lists them under `loras_applied`, where before it
+  rendered the base model and recorded the stack, and it passes every
+  DGXMonarchInit widget a case sets, such as `attention` or `compile_dit`,
+  checked against the widget. Before the first case renders it checks every
+  case: a key it does not know, a case name that is not one file name (the
+  latent sidecar used it as a path), or a bad value for the sampling route,
+  an Init widget, the LoRA stack, the SD3 shift or the Skip Layer Guidance
+  widgets stops the matrix. `vae` is kept for the reader and changes nothing
+  measured. A key the case's route does not read (cfg, scheduler and the
+  negative on the flux2 route, guidance on the ksampler route) stays in the
+  row and is named under `settings_not_applied`, since one `[defaults]`
+  block can serve both routes.
+- Fix: the sweep's matrix step raises the node pack's loggers to WARNING
+  only while it runs and then puts each level back, where it left them
+  raised for the rest of any process that called it, a test session
+  included. The test suite now fails, by name, any test that leaves the root
+  logger, a `dgx_monarch` logger or `logging.disable` changed, and restores
+  them ([CONTRIBUTING](CONTRIBUTING.md#test-and-citation-maintenance)).
+- Fix: the sweep touches only its own work on a shared driver. A drain after
+  a timeout deletes and interrupts the sweep's prompt by its id instead of
+  wiping the whole queue, and names other work still queued at its bound,
+  which ends the session with no restart asked for; the cache reset before a
+  leg and the transport probe at session open name such work the same way.
+  Such a session skips the close recycle, which would take the fleet from
+  that work, and writes `other_work` in its
+  summary, not `wedged`, and exits 3, not 1, even after a template was
+  rejected earlier in the session. The consent grant and dismissal read only
+  cards for a checkpoint the cell loads, by its whole name below the model
+  folder: the same file name in another folder does not match, and a card
+  naming only the file name of a checkpoint in a folder is not taken
+  ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
+- Fix: a sweep cell is scored only against the reference files its
+  reference's record names. Each rendered leg records the name, size and
+  SHA-256 of every file it saved; files another wave or a later run replaced
+  in ComfyUI's shared output folder, a reference leg that did not render, or
+  a record from before the digests read CHECK and name the reference to
+  re-render. A reference of the same session whose record cannot vouch for
+  its files is rendered again before the selected cell that reads it, so
+  that cell scores in the same session. A selected reference runs before the
+  selected cell that reads it ([SWEEP](docs/SWEEP.md#5-reading-results)).
+- Fix: an FSDP sweep cell keeps its verdict past its resident twin only when
+  the twin met a capacity wall. A twin that refuses class K again after the
+  cell's waiver reads CHECK, since nothing was compared; any other answer of
+  the twin is a finding. A
+  twin, warm, probe or waived leg that crashed, timed out or lost its poll
+  leaves the record unsettled, so a resume runs it again once; at the second
+  such attempt in a row, whichever leg failed, the record settles as a
+  finding naming the legs and the count, where a warm, probe or waived leg
+  used to settle at the first and a twin could re-run on every resume. A
+  record a wedged driver wrote still always re-runs, and so does the cell's
+  own timeout or crash. `--skip-crashed-references` lets a twin's
+  deterministic crash stand when the twin is the only unanswered leg
+  ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
+- Fix: sweep records reach the disk whole, through a hidden sibling and one
+  rename. A record that does not read no longer stops the resume or the
+  report: the resume keeps it as `<id>.json.unreadable<N>` and runs the cell
+  again, and the report lists it. The sweep's waits run on the monotonic
+  clock, and a memory sampler that will not stop is reported without an
+  error that ended the session.
+- Fix: both sweep report files and `cells_counts.md` redact this box's host
+  name, the driver's and the sibling's hosts in any case, the driver each
+  record names and any private IPv4 or IPv6 address (IPv6 in either case),
+  and neither report file is written if a private value survives in either.
+  The JSON summary carried the driver address unchecked
+  ([SWEEP](docs/SWEEP.md#5-reading-results)).
+- Fix: the sweep converter reads an edge through a Reroute or a bypassed
+  node from the node behind it, as Studio does, folds a PrimitiveNode's value
+  into the widget it feeds, and names a muted source, an ambiguous bypass or
+  a PrimitiveNode it cannot fold. A template that fails to convert or left its folder
+  leaves no graph behind, `matrix --convert` derives no cells after a
+  failure, and a run whose cells name a graph that is gone stops before it
+  touches the fleet. Media annotated `[output]` or `[temp]` is looked up in that
+  folder, palette frames and 16-bit gray frames are scored by what they
+  show, a 16-bit colour PNG, which Pillow reads at 8 bits, is not scored and
+  reads CHECK instead of matching a frame that differs from it, and the
+  media generator renames each file only once it is whole
+  ([SWEEP](docs/SWEEP.md#3-adding-a-template)).
+- Fix: the native-return timing summary refuses a report short of its own
+  plan, and the Chroma numerics probe copies only the layers `--layers`
+  keeps.
+- The three campaign pages count records whose resident comparison was
+  skipped in a column of their own, which no count showed before, with a
+  dated correction on each (3, 5 and 3 primary records); no record or
+  verdict changed. `tools/campaign_stats.py` reads cell records through the
+  sweep's own reader, so a record cut short is named and left out of an
+  export instead of stopping it. The Chroma pad matrix gains a divisible control under its
+  own settings, not yet measured, in place of a pointer to a control that
+  differed in cfg, sampler, scheduler and seed.
 - Fix: the protected-test digest now covers module-level xunit hooks,
   `__test__`, `pytest_generate_tests`, a skip or importorskip that runs at
   import under any name, through a helper of the module, in a class body or

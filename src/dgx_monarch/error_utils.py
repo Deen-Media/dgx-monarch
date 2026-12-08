@@ -21,6 +21,23 @@ def failure_text(exc: BaseException) -> str:
         return f"<{type(exc).__name__}>"
 
 
+def is_device_memory_shortage(exc: BaseException) -> bool:
+    """Whether ``exc`` is a device allocation that found too little memory.
+
+    The allocator's own ``OutOfMemoryError`` (torch's, by class, whatever its
+    text), or a runtime error whose text names CUDA's out-of-memory error or the
+    driver's ``NV_ERR_NO_MEMORY``, as a shortage CUDA reports as an error (an
+    ``AcceleratorError`` on unified memory) does. A shortage leaves the CUDA
+    context serviceable, unlike a sticky device fault.
+    """
+    if not isinstance(exc, RuntimeError):
+        return False
+    if any(cls.__name__ == "OutOfMemoryError" for cls in type(exc).__mro__):
+        return True
+    text = failure_text(exc)
+    return "NV_ERR_NO_MEMORY" in text or "out of memory" in text.lower()
+
+
 def exception_chain(
     exc: BaseException,
     *,

@@ -15,7 +15,7 @@ from ..transfer_utils import (
     reconcile_error,
     safe_note,
 )
-from . import fsdp_checkpoint_pin, load_fault, rendezvous, vae_decode, xfuser_setup
+from . import fabric_env, fsdp_checkpoint_pin, load_fault, rendezvous, vae_decode, xfuser_setup
 from .attention_dispatch import _AttentionDispatch as _AttentionDispatch
 from .context_room import ensure_comfy  # comfy_bridge's, with room for the CUDA context
 from .worker_authorization import (
@@ -34,6 +34,7 @@ from .worker_authorization import (
     verify_sample_artifact_authorization as verify_sample_artifact_authorization,
 )
 from .worker_compile import maybe_compile_dit as _maybe_compile_dit  # noqa: F401
+from .worker_status import setup_change  # status reads the latch armed inside as a change in hand
 
 log = get_logger(__name__)
 ACCURACY_WAIVER_RESULT_KEY = _ACCURACY_WAIVER_RESULT_KEY
@@ -145,6 +146,7 @@ def slab_mode_effective(wa: dict, topology: dict) -> bool | str:
     return "auto" if want == "auto" else True
 
 
+@setup_change
 def teardown_existing_setup(worker, release_models: bool = True) -> bool:
     """Invalidate a published setup before tearing its process groups down.
 
@@ -185,6 +187,7 @@ def _setup_key(env: dict, fabric: dict[str, str]) -> tuple:
     )
 
 
+@setup_change
 def setup_impl(worker, env: dict) -> dict:
     """Bring up NCCL and xFuser parallel state on one GPU.
 
@@ -237,11 +240,7 @@ def setup_impl(worker, env: dict) -> dict:
     had_existing_setup = worker._setup_key is not None
 
     # Validation above changes no state; only a valid replacement tears the old setup down.
-    from ..config import fixup_fabric_ifaces
-
-    fabric, rail_note = fixup_fabric_ifaces(fabric)
-    if rail_note:
-        log.warning("%s", rail_note)
+    fabric = fabric_env.repair(fabric)
 
     # A setup-key change retires the prior generation before any new policy or
     # environment can be applied. A later bootstrap refusal must not leave the
@@ -254,9 +253,10 @@ def setup_impl(worker, env: dict) -> dict:
     load_fault.arm(rank)
 
     # Apply device and fabric environment before CUDA or ComfyUI imports. Each
-    # worker replaces a configured rail only when that interface is absent or down.
+    # worker replaces a configured rail only when that interface is absent or down;
+    # a variable only an earlier setup's profile named does not live on (fabric_env).
     os.environ["CUDA_VISIBLE_DEVICES"] = str(env.get("local_gpu_index", 0))
-    os.environ.update(fabric)
+    fabric_env.apply(worker, fabric)
     ensure_comfy(os.path.expanduser(env["comfy_dir"]), env.get("worker_args"),
                  gpus_per_host=int(env.get("gpus_per_host") or 1), rank=(rank, world))
     # Resolve auto low-RSS policy per host; mode changes rebuild residents.

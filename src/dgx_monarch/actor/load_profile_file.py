@@ -32,23 +32,33 @@ def write_load_profile(profiler: Any, took: float, t0: float) -> str:
     """Write one report, prune the oldest past the cap and return its path.
 
     The file is private and exclusively created, as ``NamedTemporaryFile``
-    makes it. A failed write raises ``OSError``; a failed prune does not,
-    because the report it follows is already on disk.
+    makes it. A failed write removes the file it created and raises
+    ``OSError``, so a full disk leaves no short report past the cap; a failed
+    prune does not raise, because the report it follows is already on disk.
     """
     buf = io.StringIO()
     pstats.Stats(profiler, stream=buf).sort_stats("cumulative").print_stats(30)
     directory = profile_dir()
     os.makedirs(directory, mode=0o700, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        mode="w",
-        dir=directory,
-        prefix=f"{PROFILE_PREFIX}{os.getpid()}.{int(t0)}.",
-        suffix=PROFILE_SUFFIX,
-        delete=False,
-    ) as output_file:
-        output_path = output_file.name
-        output_file.write(f"load_models_gpu took {took:.1f}s\n")
-        output_file.write(buf.getvalue())
+    output_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            dir=directory,
+            prefix=f"{PROFILE_PREFIX}{os.getpid()}.{int(t0)}.",
+            suffix=PROFILE_SUFFIX,
+            delete=False,
+        ) as output_file:
+            output_path = output_file.name
+            output_file.write(f"load_models_gpu took {took:.1f}s\n")
+            output_file.write(buf.getvalue())
+    except BaseException:
+        if output_path:
+            try:
+                os.unlink(output_path)
+            except OSError:
+                pass
+        raise
     prune_load_profiles(directory, keep=PROFILE_KEEP, spare=output_path)
     return output_path
 

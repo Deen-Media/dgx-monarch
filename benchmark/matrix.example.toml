@@ -15,7 +15,9 @@ prompt = "a lighthouse on a rocky coast at golden hour, dramatic clouds, oil pai
 negative = ""
 
 # Sampling defaults to the DGXMonarchKSampler route. A Flux2-dev case needs its
-# official custom-sampler route, guidance, sampler, and latent:
+# official custom-sampler route, guidance, sampler, and latent. That route does
+# not read cfg, scheduler or the negative, and the ksampler route does not read
+# guidance; a row lists such keys it carried under settings_not_applied:
 # sampling_path = "flux2"
 # guidance = 4.0
 # sampler = "euler"
@@ -28,6 +30,19 @@ negative = ""
 # auto_gate = "first_use"
 # lora_low_rss = "auto"
 # slab_weights = "auto"
+# Any other DGXMonarchInit widget a case sets reaches Init under its widget
+# name, checked against the widget's choices or range before the first case
+# renders: attention, compile_dit, comfy_managed, family_adapter,
+# reserve_vram_gb, uma_reserve_gb and the rest. The runner sets topology, mode
+# (--mode) and config_path (--config) itself. A key that is neither a widget
+# nor one this file names stops the matrix before any case runs, so a typo
+# never rides into a row as if it had rendered.
+# attention = "TORCH_FLASH"
+
+# A LoRA stack, applied through DGXMonarchLoraLoader in declaration order
+# after the diffusion model loads. An entry is a file name (strength 1.0) or a
+# table; the row's loras_applied lists each entry whose strength is not 0.
+# loras = ["detail.safetensors", { name = "style.safetensors", strength = 0.7 }]
 
 # Optional render-time SD3 model sampling can live here or on an individual
 # case. This mirrors DGXMonarchModelSamplingSD3 and is bound before topology

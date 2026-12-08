@@ -112,7 +112,10 @@ unexpected diff must be resolved, not committed just to make the check pass.
 
 Tests must restore `os.environ`: use `monkeypatch.setenv` or, when the tested
 code writes it, `isolated_environ`. The test guard reports and restores leaks.
-Placeholder hosts such as `worker` skip DNS; the worker import policy resets
+Tests must also hand back the root logger, the `dgx_monarch` loggers and
+`logging.disable` as they found them, and so must code that runs in the test
+process: a second guard fails the test that leaves any of them changed, by
+name, and restores them. Placeholder hosts such as `worker` skip DNS; the worker import policy resets
 after each test. Synchronize processes through events with timeouts, not fixed
 sleeps, and share expensive deterministic setup across tests.
 

@@ -8,12 +8,12 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    80
    ],
    "size": [
-    315,
-    80
+    560,
+    422
    ],
    "flags": {},
    "order": 1,
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    1020,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -144,7 +144,7 @@
    "id": 4,
    "type": "DGXMonarchModelSamplingSD3",
    "pos": [
-    760,
+    1371,
     80
    ],
    "size": [
@@ -185,8 +185,8 @@
    "id": 5,
    "type": "CLIPLoader",
    "pos": [
-    80,
-    460
+    680,
+    1316
    ],
    "size": [
     315,
@@ -220,12 +220,12 @@
    "id": 6,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    460
+    1020,
+    1316
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 5,
@@ -258,12 +258,12 @@
    "id": 7,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    650
+    1020,
+    1506
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 6,
@@ -296,8 +296,8 @@
    "id": 8,
    "type": "VAELoader",
    "pos": [
-    80,
-    840
+    680,
+    1740
    ],
    "size": [
     315,
@@ -329,8 +329,8 @@
    "id": 9,
    "type": "Wan22ImageToVideoLatent",
    "pos": [
-    760,
-    650
+    1371,
+    1506
    ],
    "size": [
     315,
@@ -375,8 +375,8 @@
    "id": 10,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1100,
-    270
+    1711,
+    596
    ],
    "size": [
     315,
@@ -443,8 +443,8 @@
    "id": 11,
    "type": "VAEDecode",
    "pos": [
-    1440,
-    270
+    2051,
+    596
    ],
    "size": [
     315,
@@ -484,8 +484,8 @@
    "id": 12,
    "type": "CreateVideo",
    "pos": [
-    1780,
-    270
+    2391,
+    596
    ],
    "size": [
     315,
@@ -543,12 +543,12 @@
    "id": 13,
    "type": "SaveVideo",
    "pos": [
-    2120,
-    270
+    2731,
+    596
    ],
    "size": [
     315,
-    140
+    670
    ],
    "flags": {},
    "order": 12,

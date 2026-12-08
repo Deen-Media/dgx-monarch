@@ -1,0 +1,324 @@
+"""The sweep touches only its own prompt and its own cards on a shared driver.
+
+Another ComfyUI tab, Studio or a script can queue work on the driver a sweep
+uses. A drain after a timeout removes and interrupts the sweep's prompt by its
+id and leaves the rest of the queue alone; other work still queued at the
+bound is named, so the session ends without anything being wiped. A consent
+card is granted or dismissed only when it names a checkpoint of this cell.
+Every test fakes ComfyUI's queue and consent routes and makes urlopen raise.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from benchmark.sweep import driver  # noqa: E402
+
+from dgx_monarch.refusal import GUARDS  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("a test reached the network")
+    monkeypatch.setattr(driver.urllib.request, "urlopen", refuse)
+
+
+class FakeComfy:
+    """ComfyUI's /queue, /interrupt and consent routes as server.py implements them."""
+
+    def __init__(self, running=(), pending=(), cards=(), finishes=()):
+        self.running, self.pending = list(running), list(pending)
+        self.cards, self.finishes = list(cards), set(finishes)
+        self.posts: list[tuple[str, dict]] = []
+        self.clock = 0.0
+
+    def post(self, url, body, headers=None, timeout=120.0):
+        route = url.rsplit("/", 1)[-1]
+        self.posts.append((route, body))
+        if route == "queue":
+            if body.get("clear"):
+                self.pending = []  # PromptQueue.wipe_queue
+            self.pending = [p for p in self.pending if p not in body.get("delete", [])]
+        elif route == "interrupt" and body.get("prompt_id") in self.running:
+            self.running.remove(body["prompt_id"])
+        elif route == "consent":
+            self.cards = [card for card in self.cards if card["key"] != body["key"]]
+        return {}
+
+    def get(self, url, timeout=60.0):
+        if url.endswith("/queue"):
+            # Work another client queued finishes while the drain waits.
+            self.running = [p for p in self.running if p not in self.finishes]
+            return {"queue_running": [[0, p, {}, {}, []] for p in self.running],
+                    "queue_pending": [[1, p, {}, {}, []] for p in self.pending]}
+        if url.endswith("/dgxm/consents"):
+            return {"pending": list(self.cards), "active": []}
+        raise AssertionError(url)
+
+    def monotonic(self) -> float:
+        return self.clock
+
+    def sleep(self, seconds: float) -> None:
+        self.clock += seconds
+
+
+@pytest.fixture
+def comfy_factory(monkeypatch):
+    def make(**kwargs) -> FakeComfy:
+        comfy = FakeComfy(**kwargs)
+        monkeypatch.setattr(driver, "post", comfy.post)
+        monkeypatch.setattr(driver, "get", comfy.get)
+        monkeypatch.setattr(driver.time, "monotonic", comfy.monotonic)
+        monkeypatch.setattr(driver.time, "sleep", comfy.sleep)
+        return comfy
+    return make
+
+
+@pytest.mark.parametrize("where", ["running", "pending"])
+def test_a_drain_stops_its_own_prompt_and_spares_another_clients(comfy_factory, where):
+    comfy = comfy_factory(**{where: ["p-sweep"]}, pending=["p-other-tab"]) if where == "running" \
+        else comfy_factory(pending=["p-sweep", "p-other-tab"])
+    answer = driver.drain("http://fake", "p-sweep", bounded_s=30.0)
+    assert comfy.pending == ["p-other-tab"] and "p-sweep" not in comfy.running
+    assert not [body for route, body in comfy.posts if route == "queue" and body.get("clear")]
+    # The other work is still queued at the bound: not drained, and named.
+    assert answer != "drained" and "another client's work" in answer
+
+
+def test_a_drain_waits_out_other_work_that_finishes_inside_the_bound(comfy_factory):
+    comfy = comfy_factory(running=["p-sweep", "p-other-tab"], finishes=["p-other-tab"])
+    assert driver.drain("http://fake", "p-sweep", bounded_s=30.0) == "drained"
+    assert comfy.running == []
+
+
+def test_a_drain_whose_own_prompt_will_not_leave_says_still_busy(comfy_factory, monkeypatch):
+    comfy = comfy_factory(running=["p-sweep"])
+    monkeypatch.setattr(comfy, "post", lambda url, body, headers=None, timeout=120.0: {})
+    monkeypatch.setattr(driver, "post", comfy.post)
+    assert driver.drain("http://fake", "p-sweep", bounded_s=30.0) == "still busy"
+
+
+def test_a_cache_reset_behind_other_work_names_that_work(comfy_factory):
+    # The sweep queues nothing while it resets the cache, so whatever is still
+    # on the queue at the bound is another client's, named as the drain names it.
+    comfy_factory(running=["p-other-tab"])
+    answer = driver.free_cache("http://fake", bounded_s=30.0)
+    assert answer == driver.other_work(1)
+    assert "restart" not in answer
+
+
+def test_a_cache_reset_waits_out_other_work_that_finishes(comfy_factory):
+    comfy_factory(running=["p-other-tab"], finishes=["p-other-tab"])
+    assert driver.free_cache("http://fake", bounded_s=30.0) == "idle"
+
+
+def _session_meeting_other_work(monkeypatch, tmp_path, raised: Exception,
+                                at_open: bool = False,
+                                rejected_first: bool = False) -> tuple[int, dict]:
+    from benchmark.sweep import run
+
+    def meet(cell, *_args, **_kwargs):
+        if cell["template"] == "r":
+            # The validator names a node of this template's own: only it is skipped.
+            return {"observed": "graph-rejected", "verdict": "FINDING", "legs": {},
+                    "findings": [], "rejection": json.dumps(
+                        {"node_errors": {"7": {"class_type": "KSampler"}}})}
+        raise raised
+
+    def meet_at_open(*_args, **_kwargs):
+        raise raised
+
+    out = tmp_path / "out"
+    (out / "graphs").mkdir(parents=True)
+    cells = []
+    for template, cell_id in ((("r", "rej123"),) if rejected_first else ()) + (("t", "abc123"),):
+        (out / "graphs" / f"{template}.json").write_text("{}")
+        cells.append({"id": cell_id, "template": template, "session": "cluster",
+                      "sampled_out": False, "label": "render", "klass": "image", "levers": {},
+                      "preset": "auto", "mode": "cluster", "attention": "TORCH_FLASH",
+                      "waiver": False, "waiver_guards": [],
+                      "reference": {"kind": "none", "bar": "reference"}})
+    (out / "cells.jsonl").write_text("".join(json.dumps(cell) + "\n" for cell in cells))
+    config = tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path}"\n')
+    monkeypatch.setattr(run, "session_pin", lambda config: {})
+    monkeypatch.setattr(run, "recycle", lambda driver: "ok")
+    monkeypatch.setattr(run.SessionWatch, "mesh_block", lambda self: {})
+    monkeypatch.setattr(run, "probe_transport",
+                        meet_at_open if at_open else lambda *args, **kwargs: "cluster")
+    monkeypatch.setattr(run, "run_cell", meet)
+    monkeypatch.setattr(run, "reset_fleet", lambda *args, **kwargs: {"recycle": "ok"})
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    code = run.main(["--config", str(config), "--session", "cluster"])
+    return code, json.loads((out / "run_summary_cluster.json").read_text())
+
+
+def test_a_session_that_meets_other_work_says_so_apart_from_a_wedge(monkeypatch, tmp_path):
+    # The outer shell restarts the driver on a wedge; on other clients' work a
+    # restart would kill the work the drain spared, so the two never share a
+    # key or an exit code.
+    from benchmark.sweep import run
+
+    reason = f"abc123 warm: the queue would not clear ({driver.other_work(1)})"
+    code, summary = _session_meeting_other_work(monkeypatch, tmp_path,
+                                                driver.OtherClientWork(reason))
+    assert code == run.OTHER_WORK_EXIT and code not in (0, 1)
+    assert summary["wedged"] == "" and "another client's work" in summary["other_work"]
+
+
+def test_other_work_keeps_its_exit_after_an_earlier_template_was_rejected(monkeypatch, tmp_path):
+    # A rejected template alone exits 1, but the session also ended on another
+    # client's work, and a shell that restarts on 1 would kill that work.
+    from benchmark.sweep import run
+
+    monkeypatch.setattr(run, "close_recycle", lambda driver_url: "ok")
+    reason = f"abc123 warm: the queue would not clear ({driver.other_work(1)})"
+    code, summary = _session_meeting_other_work(monkeypatch, tmp_path,
+                                                driver.OtherClientWork(reason),
+                                                rejected_first=True)
+    assert summary["rejected_templates"] == ["r"]
+    assert summary["other_work"] and summary["wedged"] == ""
+    assert code == run.OTHER_WORK_EXIT
+
+
+def test_a_session_ending_on_other_work_leaves_the_fleet_to_that_work(monkeypatch, tmp_path):
+    # A render of the other client holds the lease, so the driver would refuse
+    # the close recycle with a 409; recycling the fleet under queued work
+    # would take it from that work. The session skips it and still exits 3.
+    from benchmark.sweep import run
+
+    asked = []
+    monkeypatch.setattr(run, "close_recycle",
+                        lambda driver_url: asked.append(driver_url) or "http 409")
+    reason = f"abc123 probe: the cache reset before this leg did not settle ({driver.other_work(1)})"
+    code, summary = _session_meeting_other_work(monkeypatch, tmp_path,
+                                                driver.OtherClientWork(reason))
+    assert code == run.OTHER_WORK_EXIT
+    assert asked == []
+    assert summary["close_recycle"] == run.CLOSE_LEFT_TO_OTHER_WORK
+    assert summary["wedged"] == "" and summary["other_work"]
+
+
+def test_a_wedged_session_still_recycles_at_close(monkeypatch, tmp_path):
+    from benchmark.sweep import run
+
+    asked = []
+    monkeypatch.setattr(run, "close_recycle",
+                        lambda driver_url: asked.append(driver_url) or "ok")
+    code, summary = _session_meeting_other_work(
+        monkeypatch, tmp_path, driver.SessionWedged("abc123 warm: the queue would not clear"))
+    assert code == 1 and len(asked) == 1 and summary["close_recycle"] == "ok"
+
+
+@pytest.mark.parametrize("raised, code, key", [
+    (driver.OtherClientWork(f"the transport probe did not leave the queue "
+                            f"({driver.other_work(1)})"), 3, "other_work"),
+    (driver.SessionWedged("the driver would not open a cluster mesh (timeout)"), 1, "wedged"),
+])
+def test_the_session_open_probe_keeps_other_work_apart_from_a_wedge(
+        monkeypatch, tmp_path, raised, code, key):
+    got, summary = _session_meeting_other_work(monkeypatch, tmp_path, raised, at_open=True)
+    assert got == code
+    assert summary[key] == str(raised)
+    assert summary["other_work" if key == "wedged" else "wedged"] == ""
+
+
+@pytest.mark.parametrize("answer, other", [
+    (driver.other_work(1), True),
+    ("still busy", False),
+])
+def test_a_transport_probe_behind_other_work_says_so(monkeypatch, answer, other):
+    from benchmark.sweep import run
+
+    monkeypatch.setattr(run, "clear_graph", lambda driver_url, mode: {})
+    monkeypatch.setattr(run, "queue_and_wait",
+                        lambda *args, **kwargs: (300.0, None, "timeout", "p-probe"))
+    drained = []
+    monkeypatch.setattr(run, "drain",
+                        lambda driver_url, prompt_id: drained.append(prompt_id) or answer)
+    with pytest.raises(driver.SessionWedged) as raised:
+        run.probe_transport({"driver": "http://fake"}, "cluster", "client")
+    assert drained == ["p-probe"]
+    assert isinstance(raised.value, driver.OtherClientWork) is other
+    assert ("another client's work" in str(raised.value)) is other
+
+
+def test_run_cell_raises_other_work_for_a_drain_or_cache_answer_naming_it():
+    from benchmark.sweep import run
+
+    for answer in (driver.other_work(2), "still busy"):
+        wedged = run.cache_wedge({"id": "abc123"}, "probe", answer)
+        error = run.session_end(wedged)
+        assert isinstance(error, driver.SessionWedged)
+        assert isinstance(error, driver.OtherClientWork) == (answer != "still busy")
+
+
+def _card(key: str, kind: str, artifact: str) -> dict:
+    return {"id": f"p-{key}", "key": key, "kind": kind, "class": "K", "artifact": artifact}
+
+
+GUARD = "sol_attn:checkpoint_pin"
+KIND = GUARDS[GUARD].consent_kind
+CELL = {"waiver_guards": [GUARD], "unets": {"4": "mine.safetensors"}}
+
+
+def test_a_grant_refuses_a_card_for_another_checkpoint(comfy_factory):
+    comfy = comfy_factory(cards=[_card("k-1", KIND, "someone_elses.safetensors")])
+    answer = driver.grant_pending_consent("http://fake", CELL)
+    assert answer["granted"] is False and comfy.posts == []
+
+
+def test_a_grant_takes_this_cells_card_beside_another_checkpoints(comfy_factory):
+    cell = dict(CELL, unets={"4": "sub/mine.safetensors"})
+    comfy = comfy_factory(cards=[_card("k-1", KIND, "someone_elses.safetensors"),
+                                 _card("k-2", KIND, "sub/mine.safetensors")])
+    answer = driver.grant_pending_consent("http://fake", cell)
+    assert answer["granted"] is True and answer["key"] == "k-2"
+    assert comfy.posts == [("consent", {"action": "accept", "key": "k-2", "id": "p-k-2"})]
+
+
+# A card names the checkpoint as the graph did, folder included (a refusal's
+# unet_name), or by its file name alone when the refusal named none.
+FOLDERED = dict(CELL, unets={"4": "mine/model.safetensors"})
+
+
+def test_the_same_file_name_in_another_folder_is_another_checkpoint(comfy_factory):
+    comfy = comfy_factory(cards=[_card("k-1", KIND, "other/model.safetensors")])
+    answer = driver.grant_pending_consent("http://fake", FOLDERED)
+    assert answer["granted"] is False and comfy.posts == []
+    assert driver.dismiss_pending_consent("http://fake", FOLDERED)["dismissed"] == []
+    assert [card["key"] for card in comfy.cards] == ["k-1"]
+
+
+def test_a_card_naming_only_the_file_name_is_not_taken_for_a_checkpoint_in_a_folder(
+        comfy_factory):
+    # Any folder's model.safetensors could have raised it, so the match would be a guess.
+    comfy = comfy_factory(cards=[_card("k-1", KIND, "model.safetensors")])
+    answer = driver.grant_pending_consent("http://fake", FOLDERED)
+    assert answer["granted"] is False and comfy.posts == []
+    assert "1 card(s) name only the file name" in answer["detail"]
+    assert driver.dismiss_pending_consent("http://fake", FOLDERED)["dismissed"] == []
+    assert [card["key"] for card in comfy.cards] == ["k-1"]
+
+
+def test_a_card_with_the_same_relative_name_in_either_slash_is_this_cells(comfy_factory):
+    comfy = comfy_factory(cards=[_card("k-1", KIND, "mine\\model.safetensors")])
+    answer = driver.grant_pending_consent("http://fake", FOLDERED)
+    assert answer["granted"] is True and answer["key"] == "k-1"
+    assert comfy.posts == [("consent", {"action": "accept", "key": "k-1", "id": "p-k-1"})]
+
+
+def test_a_dismissal_spares_a_card_for_another_checkpoint(comfy_factory):
+    comfy = comfy_factory(cards=[_card("k-1", "waive-known-wrong:ring-pad", "someone_elses.safetensors"),
+                                 _card("k-2", "waive-known-wrong:ring-pad", "mine.safetensors")])
+    answer = driver.dismiss_pending_consent("http://fake", CELL)
+    assert answer["dismissed"] == ["waive-known-wrong:ring-pad"]
+    assert [card["key"] for card in comfy.cards] == ["k-1"]

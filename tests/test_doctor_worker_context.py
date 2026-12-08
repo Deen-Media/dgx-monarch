@@ -78,9 +78,9 @@ def generated_prefix(config, host):
     empty = SimpleNamespace(PROBE_SOURCE='', SWAP_PROBE_SOURCE='', probe_source=lambda _address: '')
     script = eval(compile(ast.Expression(expressions[0]), '<doctor-host-script>', 'eval'), {  # noqa: S307 - trusted checkout expression
         'config': config, 'host': host, '_pybin_shell': _pybin_shell, 'worker_context': worker_context,
-        'comfy_dir_literal': repr('/fixture/comfy'), 'wanted_iface_literal': repr(''),
+        'comfy_dir_literal': repr('/fixture/comfy'), 'wanted_iface': '',
         'sol_attn_row': empty, 'doctor_nccl': empty, 'doctor_probes': empty, 'listener_generation': empty,
-        'int8_gemm_row': empty, 'xfuser_row': empty, 'stray_actors': empty,
+        'int8_gemm_row': empty, 'xfuser_row': empty, 'fabric_rails': empty, 'stray_actors': empty,
     })
     prefix, marker, _body = script.partition("\"$PYBIN\" - <<'EOF'")
     assert marker

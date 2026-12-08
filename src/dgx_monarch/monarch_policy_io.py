@@ -13,7 +13,12 @@ from .monarch_policy import MonarchPolicy, parse_policy
 
 
 def local_settings(path: Path | None) -> tuple[dict[str, object], MonarchPolicy]:
-    """Read local actor knobs once; malformed supplied tables fail visibly."""
+    """Read local actor knobs once; malformed supplied tables fail visibly.
+
+    Only no config at all gives the defaults. A config that was selected but
+    cannot be read is an error, as cluster mode's loader makes it: read as
+    defaults, it would run the operator's render on settings they never chose.
+    """
     if path is None:
         return {}, MonarchPolicy()
     try:
@@ -21,8 +26,10 @@ def local_settings(path: Path | None) -> tuple[dict[str, object], MonarchPolicy]
             raw = tomllib.load(stream)
     except tomllib.TOMLDecodeError as exc:
         raise ClusterConfigError(f"{path}: invalid TOML: {exc}") from exc
-    except OSError:
-        return {}, MonarchPolicy()
+    except OSError as exc:
+        raise ClusterConfigError(
+            f"{path}: cannot be read ({exc.strerror or type(exc).__name__}); fix its permissions "
+            "so the ComfyUI account can read it, or name another config") from exc
     args = validate_worker_args(raw.get("worker_args", {}), context=f"{path}: worker_args")
     return dict(args), parse_policy(raw.get("monarch", {}))
 

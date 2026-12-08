@@ -95,9 +95,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .. import mesh_safety
+from ..config_schema import MAX_WORLD_SIZE
 from ..log import get_logger
 from ..refusal import RefusalClass, mark_rank, refusal
 from . import load_fault, lora_partial_load, partial_load_guard
+from .backup_room_words import NAMED_PEERS as NAMED_PEERS  # the refusal's words live there
+from .backup_room_words import figures as _figures
+from .backup_room_words import named_peers as _named_peers
+from .backup_room_words import need_words as _need_words
 
 log = get_logger(__name__)
 
@@ -120,7 +125,9 @@ NEED_OVER_ESTIMATE_BYTES = _GIB
 # it, so the need adds what this rank has yet to map. One GPU read 0.05 GiB:
 # the term is the pair's alone.
 PAIR_SHARED_MEMORY_BYTES = int(5.6 * _GIB)
-RANK_SLOTS = 64          # the margin's low bits hold the rank: MIN then names the tightest one
+# The margin's low bits hold the rank, so MIN names the tightest one: one slot for every
+# rank the schema allows, and 2**20 MiB of margin times 256 still fits the exchange's int32.
+RANK_SLOTS = MAX_WORLD_SIZE
 NO_CLAIM_MIB = 1 << 20   # a rank that cannot work out its need claims room to spare, not a shortfall
 ELEMENTS = 5             # what ``Vote.elements`` adds to the guard's exchange, the same on every rank
 FREED_FLAG = "freed_for_sampler"  # on a store slot (stored_model.py): this agreement freed its backup
@@ -315,27 +322,6 @@ def _fact(fleet: list[dict], rank: int) -> dict | None:
     return next((fact for fact in fleet if fact.get("rank") == rank), None)
 
 
-def _need_words(unmapped: int) -> str:
-    """What the need is made of, for a refusal's figures."""
-    shared = (f", and {unmapped / _GIB:.1f} GiB of shared memory the rank had yet to map, which ComfyUI's "
-              "estimate does not count" if unmapped > 0 else "")
-    return f"1.15 times ComfyUI's estimate for the latent plus 1 GiB{shared}"
-
-
-def _figures(fact: dict) -> str:
-    """One rank's room and need in words, from its own facts."""
-    rank = fact.get("rank")
-    if fact.get("own"):
-        return f"rank {rank}'s device has memory of its own, so it took no part in the reading"
-    need = int(fact.get("need", -1))
-    if need < 0:
-        return f"rank {rank} could not work out what its sampler needs"
-    unmapped = int(fact.get("unmapped", 0))
-    shared = f", {unmapped / _GIB:.1f} GiB of it shared memory yet to map" if unmapped > 0 else ""
-    return (f"rank {rank} read {int(fact.get('room', 0)) / _GIB:.1f} GiB of room (its idle device pool "
-            f"counted) against {need / _GIB:.1f} GiB needed{shared}")
-
-
 def _refuse_room(margin_gib: float, rank: int, mine: Vote, state: str,
                  fleet: list[dict] | None = None) -> None:
     if state == "kept":
@@ -351,9 +337,9 @@ def _refuse_room(margin_gib: float, rank: int, mine: Vote, state: str,
                 "whose stack is already baked in")
     short = _fact(fleet, rank) if fleet else None
     if short is not None:
-        # Every rank's own figures crossed: the short rank's first, the others' after, the same
-        # words on every rank, so the user reads them whichever rank's error the driver receives.
-        others = [_figures(fact) for fact in fleet or () if fact and fact.get("rank") != rank]
+        # Every rank's own figures crossed: the short rank's first, the tightest others' after, the
+        # same words on every rank, so the user reads them whichever rank's error the driver receives.
+        others = _named_peers([fact for fact in fleet or () if fact and fact.get("rank") != rank])
         first = _figures(dict(short, unmapped=0))
         own = (f"{first[:1].upper()}{first[1:]} ({_need_words(int(short.get('unmapped', 0)))})"
                + (f"; {'; '.join(others)}" if others else ""))

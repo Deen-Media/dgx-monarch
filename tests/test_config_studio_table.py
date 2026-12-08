@@ -89,6 +89,16 @@ def test_driver_must_be_an_origin(value, message):
     assert str(raised.value) == message
 
 
+@pytest.mark.parametrize("value", ["http://127.0.0.1:0", "https://[::1]:0", "http://localhost:00"])
+def test_a_driver_on_port_zero_is_refused(value):
+    """No server listens on port 0; a typed 0 would fail later as a connection error."""
+    message = "studio.driver names port 0, which no driver listens on; use the port ComfyUI serves"
+    assert _refusal({"driver": value}) == f"{PATH}: {message}"
+    with pytest.raises(ValueError) as raised:
+        validate_driver_origin(value, local_only=True)
+    assert str(raised.value) == message
+
+
 @pytest.mark.parametrize("value", [None, 8188, ["http://127.0.0.1:8188"]])
 def test_driver_must_be_a_string(value):
     assert _refusal({"driver": value}) == f"{PATH}: studio.driver must be a non-empty string"

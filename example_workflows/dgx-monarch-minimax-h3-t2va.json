@@ -8,12 +8,12 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    790,
     80
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    80
    ],
    "size": [
-    315,
-    80
+    670,
+    272
    ],
    "flags": {},
    "order": 1,
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    1130,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -144,8 +144,8 @@
    "id": 4,
    "type": "CLIPLoader",
    "pos": [
-    80,
-    460
+    790,
+    940
    ],
    "size": [
     315,
@@ -179,8 +179,8 @@
    "id": 5,
    "type": "VAELoader",
    "pos": [
-    80,
-    650
+    790,
+    1296
    ],
    "size": [
     315,
@@ -212,8 +212,8 @@
    "id": 6,
    "type": "VAELoader",
    "pos": [
-    80,
-    840
+    790,
+    1486
    ],
    "size": [
     315,
@@ -244,8 +244,8 @@
    "id": 7,
    "type": "MiniMaxH3ImageToVideo",
    "pos": [
-    420,
-    460
+    1130,
+    940
    ],
    "size": [
     315,
@@ -306,12 +306,12 @@
    "id": 8,
    "type": "CLIPTextEncode",
    "pos": [
-    760,
-    460
+    1481,
+    940
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 7,
@@ -344,8 +344,8 @@
    "id": 9,
    "type": "EmptyMiniMaxH3LatentAV",
    "pos": [
-    760,
-    650
+    1481,
+    1296
    ],
    "size": [
     315,
@@ -378,8 +378,8 @@
    "id": 10,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1100,
-    270
+    1821,
+    596
    ],
    "size": [
     315,
@@ -447,8 +447,8 @@
    "id": 11,
    "type": "VAEDecode",
    "pos": [
-    1440,
-    270
+    2161,
+    596
    ],
    "size": [
     315,
@@ -488,8 +488,8 @@
    "id": 12,
    "type": "VAEDecodeAudio",
    "pos": [
-    1440,
-    460
+    2161,
+    940
    ],
    "size": [
     315,
@@ -529,12 +529,12 @@
    "id": 13,
    "type": "SaveImage",
    "pos": [
-    1780,
-    270
+    2501,
+    596
    ],
    "size": [
     315,
-    96
+    282
    ],
    "flags": {},
    "order": 12,
@@ -565,12 +565,12 @@
    "id": 14,
    "type": "SaveAudioAdvanced",
    "pos": [
-    1780,
-    460
+    2501,
+    940
    ],
    "size": [
     315,
-    118
+    306
    ],
    "flags": {},
    "order": 13,

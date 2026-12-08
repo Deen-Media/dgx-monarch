@@ -8,7 +8,8 @@ explicit STOCK map. Regenerate and commit the JSON after changing either:
 
     python tools/gen_templates.py
 
-``--check`` writes nothing and exits 1 if generated files differ.
+``--check`` writes nothing and exits 1 if a committed file's text differs from
+what the generator would write.
 """
 from __future__ import annotations
 
@@ -16,8 +17,10 @@ import argparse
 import contextlib
 import functools
 import json
+import math
 import os
 import sys
+import textwrap
 import types
 from collections.abc import Callable, Iterator
 
@@ -32,7 +35,7 @@ if _ADDED_SRC:
     sys.path.insert(0, _SRC)
 try:
     from dgx_monarch.demo_inputs import shipped as shipped_demo_inputs
-    from dgx_monarch.nodes import NODE_CLASS_MAPPINGS
+    from dgx_monarch.nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS
     from dgx_monarch.nodes.expander_prompt import TROUBLESHOOTING as EXPANDER_ENTRY
     from dgx_monarch.stock_widget_drift import NEWER as NAMED_STOCK
 finally:
@@ -126,6 +129,9 @@ STOCK = {
     # dynamic prompt pass.
     "StringTrim": ["string", "mode"],
     "StringCompare": ["string_a", "string_b", "mode", "case_sensitive"],
+    # Concatenate Text: the WanDancer graph joins its global prompt and the
+    # frame-rate phrase this way, as ComfyUI's own WanDancer graph does.
+    "StringConcatenate": ["string_a", "string_b", "delimiter"],
     # Extract Text and Replace Text (Regex), the caption read. Their three
     # flag widgets and group_index are advanced and still hold their slots.
     "RegexExtract": ["string", "regex_pattern", "mode", "case_insensitive", "multiline",
@@ -270,6 +276,7 @@ STOCK_OUTPUTS = {
     "StringReplace": [("STRING", "STRING")],
     "StringTrim": [("STRING", "STRING")],
     "StringCompare": [("BOOLEAN", "BOOLEAN")],
+    "StringConcatenate": [("STRING", "STRING")],
     "RegexExtract": [("STRING", "STRING")],
     "RegexReplace": [("STRING", "STRING")],
     "PH3ImageConditioning": [("positive", "CONDITIONING"), ("LATENT", "LATENT")],
@@ -694,6 +701,152 @@ def _workflow_id(title: str) -> str:
     return title.lower().replace(" ", "-").replace(":", "")
 
 
+# Node geometry. When the frontend loads a graph it grows every node to at
+# least the size LGraphNode.computeSize gives (comfyui_frontend_package 1.58.5,
+# loadGraphData), so a node saved smaller is drawn larger than saved and can
+# cover its neighbour. Each node is saved at no less than that size, and the
+# grid below places nodes by the size they are drawn at. computeSize: one slot
+# row of 20 for each input or output on the busier side, at least one; each
+# widget row 20 high, a multi-line text box at least 50, each followed by a gap
+# of 4; 8 under the last widget and 6 at the foot. The title bar, 30 high, sits
+# above a node's pos, outside its size. The width covers the title, 30 + 9.9 +
+# its text; the slot labels, 40 + 5 + the longest input and output label; and
+# a wired widget's label beside its value, 104 more. Text width uses the
+# frontend's own estimate, 0.6 of the font size a character (14 px titles, 12
+# px labels), which is wider than the Inter text it draws. A text box gets 72,
+# not the 50 this frontend computes: ComfyUI's own templates, saved by earlier
+# and later frontends, hold no CLIP Text Encode under 100 high and no three-box
+# Replace Text under 260, so a frontend that draws text boxes taller fits too.
+SLOT_HEIGHT = 20
+WIDGET_ROW = 20 + 4
+MULTILINE_ROW = 72 + 4
+TITLE_HEIGHT = 30
+TITLE_CHAR = 14 * 0.6
+LABEL_CHAR = 12 * 0.6
+WIDGET_VALUE_WIDTH = 42 + 2 * (15 + 6 + 10)
+# A node that shows a picture, a clip, a track or a text grows once it holds
+# one: a loader as soon as the graph opens, a save or preview node after a
+# render. The canvas image preview is at least 220 high and the audio and text
+# previews less, so those nodes get 224. A video preview takes the node's
+# width and the clip's shape (useNodeVideo: width over the clip's aspect, at
+# least 64), so a video node gets the room a 9:16 portrait clip takes at its
+# width: 560 at 315, past the 546 the shipped 480x832 clip takes.
+PREVIEW_ROW = 220 + 4
+PREVIEW_NODES = frozenset({"LoadImageMask", "SaveImage", "PreviewImage", "SaveWEBM", "SaveVideo",
+                           "SaveAudioAdvanced", "PreviewAny"})
+VIDEO_PREVIEW_NODES = frozenset({"LoadVideo", "SaveVideo", "SaveWEBM"})
+VIDEO_PORTRAIT = 16 / 9
+
+
+def _preview_room(ntype: str, names: list[str], width: int) -> int:
+    """The height a node's preview adds once it shows one, at the node's width."""
+    if ntype in VIDEO_PREVIEW_NODES:
+        return math.ceil(width * VIDEO_PORTRAIT) + 4
+    return PREVIEW_ROW if "upload" in names or ntype in PREVIEW_NODES else 0
+NODE_WIDTH = 315
+# The grid a spec's (col, row) names: a column 340 right of the one before and
+# a row 190 below, or more where the nodes before are wider or taller, keeping
+# 25 beside a node and 20 under it before the next title bar.
+COLUMN_PITCH, ROW_PITCH = 340, 190
+COLUMN_GAP, ROW_GAP = 25, 20
+# Stock text boxes the frontend draws multi-line (multiline in ComfyUI's input
+# spec; tests/test_template_layout.py holds this to the recorded schema).
+STOCK_MULTILINE = {
+    "CLIPTextEncode": {"text"},
+    "CLIPTextEncodeKandinsky5": {"clip_l", "qwen25_7b"},
+    "MiniMaxH3ImageConditioning": {"prompt"},
+    "MiniMaxH3ImageToVideo": {"prompt"},
+    "PH3ImageConditioning": {"prompt"},
+    "PrimitiveStringMultiline": {"value"},
+    "RegexExtract": {"string", "regex_pattern"},
+    "RegexReplace": {"string", "regex_pattern", "replace"},
+    "StringCompare": {"string_a", "string_b"},
+    "StringConcatenate": {"string_a", "string_b"},
+    "StringReplace": {"string", "find", "replace"},
+    "StringTrim": {"string"},
+    "TextEncodeMageFlowEdit": {"prompt", "negative_prompt"},
+    "TextEncodeQwenImage21": {"prompt", "negative_prompt"},
+    "TextGenerateV2": {"prompt"},
+}
+
+
+def _multiline(ntype: str, wname: str) -> bool:
+    if ntype == "Note":
+        return True
+    if ntype in STOCK:
+        return wname in STOCK_MULTILINE.get(ntype, ())
+    return bool(_widget_options(ntype, wname).get("multiline"))
+
+
+def _drawn_size(ntype: str, title: str, sockets: list, outputs: list,
+                names: list[str]) -> list[int]:
+    """[width, height] no smaller than the frontend draws this node at on load.
+
+    ``names`` are the node's widget rows, a Note's one text box included. The
+    height the generator saved before it sized nodes this way stays the floor,
+    so no node loses room this estimate leaves out.
+    """
+    slot_inputs = [name for name, _kind, widget in sockets if not widget]
+    rows = [MULTILINE_ROW if _multiline(ntype, name) else WIDGET_ROW for name in names]
+    height = SLOT_HEIGHT * max(len(slot_inputs), len(outputs), 1) + 6
+    if rows:
+        height += sum(rows) + 8
+    saved = 30 + 22 * (len(sockets) + len(outputs) + len(names))
+    labels = [name.rpartition(".")[2] for name in names if name != CONTROL_WIDGET]
+    width = math.ceil(max(
+        NODE_WIDTH,
+        TITLE_HEIGHT * 1.33 + TITLE_CHAR * len(title),
+        40 + 5 + LABEL_CHAR * (max(map(len, slot_inputs), default=0)
+                               + max((len(name) for name, _kind in outputs), default=0)),
+        WIDGET_VALUE_WIDTH + LABEL_CHAR * max(map(len, labels), default=0),
+    ))
+    height += _preview_room(ntype, names, width)
+    return [width, max(80, saved, height)]
+
+
+# The Note shows its whole text without a scroll bar. Its box holds monospace
+# text at the frontend's default textarea size (Comfy.TextareaWidget.FontSize,
+# 10 px, about 6.02 px a character) wrapped at the box's width, less 40 for its
+# margins, padding and a scroll bar, at 15 px a line (line height 1.5, the Vue
+# renderer's; the canvas renderer sets less), plus 24 of padding around the
+# text. The Note stands in a lane of its own left of the grid, so its height
+# moves no row and its width no column. NOTE_HEIGHT_CAP is what the longest
+# shipped note, MiniMax-H3-Image edit's, needs (1172), rounded up to the next
+# hundred; tests/test_template_layout.py fails on any note that needs more.
+NOTE_WIDTH = 560
+NOTE_CHAR = 10 * 0.602
+NOTE_LINE = 15
+NOTE_TEXT_INSET, NOTE_TEXT_PAD = 40, 24
+NOTE_HEIGHT_CAP = 1200
+LANE_GAP = 40
+
+
+def _note_size(text: str, title: str, floor: list[int]) -> list[int]:
+    """[width, height] of a Note whose box shows all of ``text``, up to the cap."""
+    width = max(NOTE_WIDTH, floor[0])
+    per_line = int((width - NOTE_TEXT_INSET) / NOTE_CHAR)
+    lines = sum(max(1, len(textwrap.wrap(paragraph, per_line))) for paragraph in text.split("\n"))
+    height = SLOT_HEIGHT + lines * NOTE_LINE + NOTE_TEXT_PAD + 4 + 8 + 6
+    return [width, max(floor[1], min(height, NOTE_HEIGHT_CAP))]
+
+
+def _grid(cells: list[tuple[int, int]], sizes: list[list[int]],
+          origin: int = 80) -> list[list[int]]:
+    """The pos of each node: its spec cell, moved right of the widest node of
+    every column before it and below the tallest node of every row above."""
+    widest: dict[int, int] = {}
+    tallest: dict[int, int] = {}
+    for (col, row), (width, height) in zip(cells, sizes, strict=True):
+        widest[col] = max(widest.get(col, 0), width)
+        tallest[row] = max(tallest.get(row, 0), height)
+    left, top = {0: origin}, {0: 80}
+    for col in range(1, max(widest) + 1):
+        left[col] = left[col - 1] + max(COLUMN_PITCH, widest.get(col - 1, 0) + COLUMN_GAP)
+    for row in range(1, max(tallest) + 1):
+        top[row] = top[row - 1] + max(ROW_PITCH, tallest.get(row - 1, 0) + TITLE_HEIGHT + ROW_GAP)
+    return [[left[col], top[row]] for col, row in cells]
+
+
 @_with_comfy_stubs
 def build(spec: dict) -> dict:
     """spec: {title, nodes: [{key, type, widgets:{name:value}, wire:{input: (key, out_idx)},
@@ -721,10 +874,14 @@ def build(spec: dict) -> dict:
             node_links.setdefault((key_to_id[src_key], out_idx), []).append(link_id)
             node_links[("in", nid, inp)] = link_id
 
+    cells = [tuple(n["pos"]) for n in spec["nodes"]]
+    shared = sorted({cell for cell in cells if cells.count(cell) > 1})
+    if shared:
+        raise ValueError(f"{spec['title']}: two nodes share grid cell(s) {shared}")
+    sizes = []
     for order, n in enumerate(spec["nodes"]):
         nid = key_to_id[n["key"]]
         ntype = n["type"]
-        col, row = n["pos"]
         widgets = n.get("widgets", {})
         names = [] if ntype == "Note" else _node_widget_names(ntype, widgets)
         if ntype == "Note":
@@ -756,21 +913,26 @@ def build(spec: dict) -> dict:
         outputs = [{"name": name, "type": kind, "slot_index": i,
                     "links": node_links.get((nid, i), [])}
                    for i, (name, kind) in enumerate(_outputs(ntype))]
+        if ntype == "Note":
+            title = "DGX Monarch | " + spec["title"].removeprefix("DGX Monarch ")
+        else:
+            # A node the reader must tell from its twins carries its own title.
+            title = n.get("title") or NODE_DISPLAY_NAME_MAPPINGS.get(ntype, ntype)
+        sizes.append(_drawn_size(ntype, title, sockets[n["key"]], _outputs(ntype),
+                                 ["text"] if ntype == "Note" else names))
+        if ntype == "Note":
+            sizes[-1] = _note_size(wv[0], title, sizes[-1])
         node_out = {
             "id": nid, "type": ntype,
-            "pos": [80 + col * 340, 80 + row * 190],
-            "size": [315, max(80, 30 + 22 * (len(inputs) + len(outputs) + len(wv)))],
+            "pos": None,  # placed below, once every node's size is known
+            "size": sizes[-1],
             "flags": {}, "order": order, "mode": 0,
             "inputs": inputs, "outputs": outputs,
             "properties": {"Node name for S&R": ntype},
             "widgets_values": wv,
         }
-        if ntype == "Note":
-            title = spec["title"].removeprefix("DGX Monarch ")
-            node_out["title"] = f"DGX Monarch | {title}"
-        elif "title" in n:
-            # A node the reader must tell from its twins carries its own title.
-            node_out["title"] = n["title"]
+        if ntype == "Note" or "title" in n:
+            node_out["title"] = title
         if ntype in NODE_CLASS_MAPPINGS or ntype in NAMED_STOCK:
             # This is the name-to-value map web/js/dgx_monarch_widgets.js saves,
             # so a widget added after release never sends a shipped template
@@ -779,6 +941,17 @@ def build(spec: dict) -> dict:
             # newer widgets restores the rest by name.
             node_out["dgxm_widgets"] = dict(zip(names, wv, strict=True))
         nodes_out.append(node_out)
+    # Notes first, in the lane, one under another; then the grid right of it.
+    notes = [i for i, node_out in enumerate(nodes_out) if node_out["type"] == "Note"]
+    top = 80
+    for i in notes:
+        nodes_out[i]["pos"] = [80, top]
+        top += sizes[i][1] + TITLE_HEIGHT + ROW_GAP
+    rest = [i for i in range(len(nodes_out)) if i not in notes]
+    origin = 80 + (max(sizes[i][0] for i in notes) + LANE_GAP if notes else 0)
+    for i, pos in zip(rest, _grid([cells[i] for i in rest], [sizes[i] for i in rest], origin),
+                      strict=True):
+        nodes_out[i]["pos"] = pos
     # A testing-only spec carries no layout, so its graph keeps an empty extra.
     extra = (_app_mode_extra(spec["app_mode"], spec["nodes"], key_to_id)
              if "app_mode" in spec else {})
@@ -1133,8 +1306,10 @@ TEMPLATES = {
              "qwen_image_vae.safetensors in models/vae, the VAE the official Krea 2 "
              "graphs name. The gate fixture tests/fixtures/workflows/krea2_uly2_api.json "
              "names wan_2.1_vae.safetensors because it records what one gate run "
-             "loaded. VAE decode runs after the ranks' results are gathered, so no "
-             "cross-rank or NRMS result depends on which VAE is used."},
+             "loaded. VAE decode runs after the ranks' results are gathered, so "
+             "the cross-rank latent check does not depend on which VAE is used. "
+             "The published NRMS figures compare decoded pixels, so each holds for "
+             "the VAE it decoded with."},
             {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
              "widgets": {"unet_name": "krea2_turbo_fp8_scaled.safetensors"},
              "wire": {"mesh": ("init", 0)}},
@@ -2048,21 +2223,24 @@ TEMPLATES = {
              "wan21_1.3b_flow_rvs_bf16.safetensors in models/diffusion_models, "
              "umt5_xxl_fp8_e4m3fn_scaled.safetensors in models/text_encoders, and "
              "wan21_flow_rvs_mask_vae_bf16.safetensors in models/vae. Every tensor "
-             "in that checkpoint is bf16, so set the loader's weight_dtype to bf16 "
-             "to keep that precision instead of the default's choice. Tests cover "
-             "BF16 synthetic-clip auto/Ulysses: cold and warm renders "
+             "in that checkpoint is bf16, so the loader's weight_dtype is set to "
+             "bf16, where ComfyUI's default would run it in fp16. Tests of this "
+             "graph before 2026-12-01, when its loader still held the default, "
+             "cover BF16 synthetic-clip auto/Ulysses: cold and warm renders "
              "completed, and the decoded 17-frame one-step probe matched its local "
-             "reference exactly. Real-media segmentation quality, other recipes and "
-             "FSDP have no passing reference comparison. " + DERIVED},
+             "reference exactly. The graph as it now ships, real-media segmentation "
+             "quality, other recipes and FSDP have no passing reference comparison. "
+             + DERIVED},
             {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
-             "widgets": {"unet_name": "wan21_1.3b_flow_rvs_bf16.safetensors"},
+             "widgets": {"unet_name": "wan21_1.3b_flow_rvs_bf16.safetensors",
+                         "weight_dtype": "bf16"},
              "wire": {"mesh": ("init", 0)}},
             {"key": "clip", "type": "CLIPLoader", "pos": (0, 2),
              "widgets": {"clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
                          "type": "wan"}},
+            # Names the one object the placed stand-in clip draws.
             {"key": "pos", "type": "CLIPTextEncode", "pos": (1, 2),
-             "widgets": {"text": "the person in the red jacket walking toward the "
-                                 "camera"},
+             "widgets": {"text": "the red box sliding across the frame"},
              "wire": {"clip": ("clip", 0)}},
             # cfg 1.0 evaluates one branch, so a typed negative would never be
             # read. The official graph zeroes the positive instead.
@@ -2364,7 +2542,10 @@ TEMPLATES = {
              "which wants a white background on the driving mask and a black "
              "background on the reference mask; Animation Mode (replacement_mode "
              "false) wants the reverse, and without a correct mask Animation behaves "
-             "like Replacement. To have the masks drawn for you, add the stock SAM3 "
+             "like Replacement. In both masks a character takes the same color, from "
+             "the palette Create SCAIL-2 Colored Mask paints with, blue for the first, "
+             "as the placed stand-ins draw it; white and black are grounds, not "
+             "character colors. To have the masks drawn for you, add the stock SAM3 "
              "nodes: Load Checkpoint on sam3.1_multiplex_fp16.safetensors, a CLIP Text "
              "Encode naming the tracking target (the official graph writes `human`, "
              "which is a tracking target, not the render prompt), one SAM3 Video "
@@ -2509,7 +2690,12 @@ TEMPLATES = {
              "lands on 30 fps and runs the local head on the global checkpoint, "
              "while a very long track leaves almost no keyframes in each segment. "
              "num_segments counts five-second steps of finished video, so raise it "
-             "only as far as your track reaches. Only the global expert takes a "
+             "only as far as your track reaches. The global prompt reaches its CLIP "
+             "Text Encode through Concatenate Text, which appends the frame-rate "
+             "phrase the global WanDancer Encode Audio writes, after a space, as the "
+             "official graph does: type the global prompt in Concatenate Text's "
+             "first box and the local one in its own CLIP Text Encode. Only the "
+             "global expert takes a "
              "Model Sampling SD3 node, because the official graph patches no model "
              "sampling onto the local checkpoint; adding a second one changes the "
              "local stage's math. Reference Latent typed-refuses on this family. FSDP "
@@ -2542,17 +2728,13 @@ TEMPLATES = {
             {"key": "clip", "type": "CLIPLoader", "pos": (0, 2),
              "widgets": {"clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
                          "type": "wan"}},
-            # The vendor ships its dance-genre prompts in Chinese, one file per
-            # genre, and the official template's strings are Chinese too.
+            # The global prompt reaches this encode through a link into its text
+            # widget, from gtext below.
             {"key": "posg", "type": "CLIPTextEncode", "pos": (1, 2),
-             "widgets": {"text": "一个人正在跳舞，舞蹈种类是拉丁舞"},  # noqa: RUF001
-             "wire": {"clip": ("clip", 0)}},
+             "widgets": {"text": ""},
+             "wire": {"clip": ("clip", 0), "text": ("gtext", 0)}},
             # The local prompt is the global one plus the clarity and amplitude
-            # clause the official graph appends. That graph also pastes the audio
-            # encoder's frame-rate string into the global prompt; the wire for it
-            # ends in a text widget, a shape this generator does not serialize,
-            # and the frame rate itself reaches the model through the audio
-            # encoder output either way.
+            # clause the official graph appends, with no frame-rate phrase.
             {"key": "posl", "type": "CLIPTextEncode", "pos": (1, 3),
              "widgets": {"text":
                          "一个人正在跳舞，舞蹈种类是拉丁舞,图像清晰程度高,人物动作幅度中等"},  # noqa: RUF001
@@ -2641,6 +2823,16 @@ TEMPLATES = {
             {"key": "save", "type": "SaveImage", "pos": (10, 1),
              "widgets": {"filename_prefix": "dgx_monarch_wandancer"},
              "wire": {"images": ("ldec", 0)}},
+            # The vendor ships its dance-genre prompts in Chinese, one file per
+            # genre, and the official template's strings are Chinese too. The
+            # official graph appends the global audio encode's frame-rate phrase
+            # (its fps_string output) to the global prompt with Concatenate Text
+            # and a space, and encodes the join; so does this one. The node comes
+            # last so every earlier node keeps the id saved Studio drafts name.
+            {"key": "gtext", "type": "StringConcatenate", "pos": (2, 6),
+             "widgets": {"string_a": "一个人正在跳舞，舞蹈种类是拉丁舞",  # noqa: RUF001
+                         "string_b": "", "delimiter": " "},
+             "wire": {"string_b": ("genc", 1)}},
         ],
     },
     "dgx-monarch-ltx-t2v": {
@@ -4881,10 +5073,14 @@ TEMPLATES = {
                                  "high-def render, futuristic dystopian mood"},
              "wire": {"clip": ("clip", 0)}},
             # Anima runs true CFG at 4.0, so the negative is a real encode of the card's
-            # recommended negative tags rather than a Conditioning Zero Out. Splitting
-            # that pair across ranks is not on offer either: this family pads no
-            # conditioning, so an asymmetric pair past the 512-token text length takes
-            # the cfg-parallel typed refusal.
+            # recommended negative tags rather than a Conditioning Zero Out. auto does
+            # not split that pair across ranks: since 2026-11-10 stock's own 512-row
+            # text pad runs before ComfyUI decides to batch, so one GPU folds a pair of
+            # at most 512 T5 ids into one batch-2 call, which cfg2's two batch-1 halves
+            # do not reproduce, and auto takes uly2 (topology_table row 48). The driver
+            # pads no conditioning of its own here: an explicit cfg2 slices that call,
+            # and a longer pair whose padded rows differ sends one conditioning to each
+            # rank (adapters/anima.py).
             {"key": "neg", "type": "CLIPTextEncode", "pos": (1, 3),
              "widgets": {"text": "worst quality, low quality, score_1, score_2, "
                                  "score_3, artist name, blurry, jpeg artifacts, "
@@ -5454,8 +5650,12 @@ def _flux3_template(*, base: bool, edit: bool) -> dict:
         "own graphs can run an optional "
         "prompt upsampler, "
         "qwen3.5_9b_flux3_prompt_upsampler_int8_convrot.safetensors, which "
-        "rewrites a short request into such a caption on the driver; its 9.7 "
-        "GB is outside dgx-monarch's driver memory estimate. The stock Flux3 "
+        "rewrites a short request into such a caption on the driver. This graph "
+        "does not wire it. In a graph that runs it, its 9.7 GB file is in "
+        "dgx-monarch's driver memory estimate like every text encoder the graph "
+        "runs, at 1.15 times its size; a loader that feeds only the side a "
+        "switch does not select is not priced, and the room Generate Text takes "
+        "while it writes is not priced apart. The stock Flux3 "
         "Layout Prompt node turns bounding boxes into prompt text. Either can "
         "feed CLIP Text Encode with no change to this graph. "
         "The INT8 ConvRot files pin an approximate attention kernel: a world "
@@ -5661,11 +5861,12 @@ def _moss_note(*, checkpoint: str, turbo: bool, layout: bool) -> str:
             "weights, because its delta sits close to the BF16 rounding step; "
             "Load LoRA (DGX Monarch) bakes it into the weights with ComfyUI's own "
             "math, so a render can differ from the card's unmerged diffusers run. "
-            "It also differs from stock ComfyUI's default loader, which applies "
-            "the LoRA as each weight is cast: in the 2026-10-21 tests the bake "
-            "matched stock's merge on every patched weight, and at strength 1.0 "
-            "the render landed 0.0489 to 0.0635 one-step NRMS from stock's "
-            "default render. ")
+            "It bakes the weight stock ComfyUI's default loader computes when it "
+            "applies the LoRA as each weight is cast (docs/TROUBLESHOOTING.md "
+            "#145), not yet measured against stock on this family: in the "
+            "2026-10-21 tests the classic bake of earlier releases matched stock's "
+            "merge on every patched weight, and at strength 1.0 its render landed "
+            "0.0489 to 0.0635 one-step NRMS from stock's default render. ")
     else:
         note = (
             f"{title}{' layout' if layout else ''} text to image: 1024x1024, Euler "
@@ -5737,7 +5938,8 @@ def _moss_note(*, checkpoint: str, turbo: bool, layout: bool) -> str:
     note += (
         "Comfy-Org's own MOSS-Image graphs can rewrite a short request into a full "
         "caption with Text Generate on this same encoder; that step runs on the "
-        "driver, and its memory is outside dgx-monarch's driver estimate. ")
+        "driver, where dgx-monarch's driver estimate already prices the encoder "
+        "but not the room Text Generate takes while it writes. ")
     if turbo:
         note += (
             "The INT8 ConvRot DiT files cannot be used on this graph, which "
@@ -6117,6 +6319,21 @@ H3I_SIZES = ("ComfyUI's template notes say the model works from about 4 MP to 20
              "6272x2688, sides swapped for portrait.")
 
 
+def _minimax_h3_image_record(*, edit: bool) -> str:
+    """What docs/VALIDATION.md, under MiniMax-H3-Image, records of this graph."""
+    shapes = ("edits with one and three pictures at 2048" if edit else
+              "text to image at 1024, 2048 and 4096 square")
+    return (
+        "On 2026-11-11 on hardware, this graph's " + shapes + " on the INT8 ConvRot "
+        "DiT matched stock ComfyUI bit for bit at one step: on uly2 against stock "
+        "on a copy of the file without its attention pins, and in a world of one "
+        "GPU against stock with them; on 2026-11-14 the release test rendered this "
+        "graph on the pair at one step. docs/VALIDATION.md, under MiniMax-H3-Image, "
+        "lists what is still NOT RUN, among it this graph's full 6-step render as "
+        "shipped under auto and in a world of one GPU, and the picture stage with "
+        "the expander on.")
+
+
 def _minimax_h3_image_note(*, edit: bool) -> str:
     if edit:
         head = (
@@ -6210,10 +6427,8 @@ def _minimax_h3_image_note(*, edit: bool) -> str:
         "the 21.0 GB DiT. " + GATE + " This graph samples with KSampler (DGX "
         "Monarch), so where the gate renders, each proof render is two KSampler steps, 1.0 to 0.75 to 0.0 "
         "on this schedule; they span head blocks the 6-step render takes one at a "
-        "time, and every proof leg spans them alike. No render of this family has "
-        "run on hardware yet: docs/VALIDATION.md, under MiniMax-H3-Image, lists "
-        "each hardware leg as NOT RUN beside the adapter's CPU proof against stock "
-        "ComfyUI. Needs ComfyUI 0.45.0 or newer on the driver and every Worker. "
+        "time, and every proof leg spans them alike. " + _minimax_h3_image_record(edit=edit) +
+        " Needs ComfyUI 0.45.0 or newer on the driver and every Worker. "
         "Expects " + H3I_DIT + " in models/diffusion_models, " + H3I_ENCODER +
         " and " + H3I_EXPANDER + " in models/text_encoders (CLIP type minimax), "
         "and " + H3I_VAE + " in models/vae. " + DERIVED)
@@ -6611,6 +6826,30 @@ def _wan_animate2_bf16_warm_spec() -> dict:
 TEMPLATES["dgx-monarch-wan-animate2-bfloat16-warm"] = _wan_animate2_bf16_warm_spec()
 
 
+# ComfyUI's own graphs for these families can have a text model rewrite the
+# request before it is encoded, behind a switch (comfyui_workflow_templates
+# 0.11.106). These graphs leave that prompt enhancer out and wire nothing in
+# its place, and each note says so at its end, as the Ernie note does in its
+# own words. tests/test_template_note_claims.py holds the list.
+_ENHANCER = ("ComfyUI's own {family} graphs can have {node} rewrite the request before "
+             "it is encoded; that prompt enhancer is not part of this graph, so write "
+             "the full prompt yourself.")
+ENHANCER_LEFT_OUT = {
+    "dgx-monarch-krea2-t2i": _ENHANCER.format(family="Krea 2", node="Generate Text"),
+    **{name: _ENHANCER.format(family="Qwen Image 2.1", node="Generate Text")
+       for name in ("dgx-monarch-qwen-image21-t2i", "dgx-monarch-qwen-image21-edit-rgba",
+                    "dgx-monarch-qwen-image21-edit-mask-rgba")},
+    **{name: _ENHANCER.format(family="LTX 2.3", node="Generate LTX2 Prompt")
+       for name in ("dgx-monarch-ltx-t2v", "dgx-monarch-ltx-i2v-av")},
+    **{name: _ENHANCER.format(family="LTX 2.5", node="Generate LTX2 Prompt")
+       for name in ("dgx-monarch-ltx25-i2v", "dgx-monarch-ltx25-flf2v",
+                    "dgx-monarch-ltx25-i2v-guide")},
+}
+for _name, _sentence in ENHANCER_LEFT_OUT.items():
+    _note_node = next(node for node in TEMPLATES[_name]["nodes"] if node["type"] == "Note")
+    _note_node["note"] = _note_node["note"].rstrip() + " " + _sentence
+
+
 # App Mode layouts. ComfyUI keeps a workflow's App Mode in extra.linearData:
 # `inputs` lists [node id, widget name] pairs in display order, and `outputs`
 # lists the ids of the nodes whose results the app view shows. In
@@ -6798,7 +7037,7 @@ APP_MODE = {
     # Two passes, global then local, each with its own prompt, model and
     # sampler. The music decides the motion.
     "dgx-monarch-wandancer": _layout(
-        {"prompt": ("posg.text", "posl.text")}, _NEGATIVE,
+        {"prompt": ("gtext.string_a", "posl.text")}, _NEGATIVE,
         {"size": ("gvid.width", "gvid.height", "lvid.width", "lvid.height")},
         _stage("gks"), _stage("lks"), {"media": ("image.image", "audio.audio")},
         {"model": ("gunet.unet_name", "lunet.unet_name")}),
@@ -7096,7 +7335,7 @@ def _minimax_h3_image_grid_spec() -> dict:
         "a language model.")
     nodes = [({**node, "note": _testing_note(base, purpose)}
               if node["type"] == "Note" else node) for node in spec["nodes"]]
-    return {"title": "MiniMax-H3-Image on its sigma grid", "nodes": nodes}
+    return {"title": "MiniMax-H3-Image on its sigma grid", "nodes": nodes, "testing": True}
 
 
 TESTING_TEMPLATES = {
@@ -7533,6 +7772,11 @@ TESTING_TEMPLATES = {
 }
 
 
+def _serialized(graph: dict) -> str:
+    """The text a template file holds: what main writes, and what --check compares."""
+    return json.dumps(graph, indent=1)
+
+
 def _template_membership_drift(out_dir: str, names, cards: bool = True) -> list[str]:
     # Cards are the browser's tile art. The testing-only set never reaches the
     # browser, so it declares no jpg and any jpg found there is drift.
@@ -7590,18 +7834,20 @@ def main(argv: list[str] | None = None) -> int:
             os.makedirs(directory, exist_ok=True)
         for name, spec in specs.items():
             path = os.path.join(directory, f"{name}.json")
-            generated = build(spec)
+            generated = _serialized(build(spec))
             if args.check:
+                # The written text, not the parsed values: Python's == takes
+                # true for 1 and 1 for 1.0, which the browser reads apart.
                 try:
-                    with open(path) as f:
-                        committed = json.load(f)
-                except (OSError, ValueError):
+                    with open(path, encoding="utf-8") as f:
+                        committed = f.read()
+                except (OSError, UnicodeDecodeError):
                     committed = None
                 if committed != generated:
                     drift.append(path)
                 continue
-            with open(path, "w") as f:
-                json.dump(generated, f, indent=1)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(generated)
             print(f"wrote {path}")
     if drift:
         print(

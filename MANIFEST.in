@@ -47,6 +47,7 @@ include benchmark/sweep/matrix.py
 include benchmark/sweep/media.py
 include benchmark/sweep/memhog.py
 include benchmark/sweep/memsample.py
+include benchmark/sweep/records.py
 include benchmark/sweep/report.py
 include benchmark/sweep/run.py
 include benchmark/sweep/sweep.example.toml
