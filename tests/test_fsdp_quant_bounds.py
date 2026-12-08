@@ -7,7 +7,9 @@ torch gives for a plain tensor of the same rows, or a refusal that names the
 value.
 
 - A split size of zero or less reached the wrapper as it was called and its
-  loop never advanced. It refuses now.
+  loop never advanced: it appended a piece on every turn until the host ran out
+  of memory. It refuses now, and every test here runs under a bound on the
+  pieces cut, so the loop's return fails a test at once and fills nothing.
 - torch checks a chunk count and a narrow itself before the wrapper sees them
   (on torch 2.15 a narrow arrives as a slice whose start torch has already
   counted from the end), so through torch these were right before. The wrapper
@@ -36,6 +38,25 @@ def _same_bytes(mine: torch.Tensor, theirs: torch.Tensor) -> bool:
     """The same stored bytes in the same shape (torch has no equal for FP8 values)."""
     return mine.shape == theirs.shape and torch.equal(
         mine.contiguous().view(torch.uint8), theirs.contiguous().view(torch.uint8))
+
+
+@pytest.fixture(autouse=True)
+def _a_split_stops(monkeypatch):
+    """No call here cuts more pieces than there are rows, so a split loop that does
+    not advance fails at once with a reason, where it would otherwise fill the host's
+    memory (the loop these tests are for appended a piece on every turn)."""
+    klass = fsdp_quant.sharded_quant_class()
+    slice_rows = klass._slice_rows
+    cut = 0
+
+    def bounded(self, start, stop):
+        nonlocal cut
+        cut += 1
+        assert cut <= 4 * ROWS, (
+            f"the split did not stop: {cut} pieces cut from {ROWS} rows (last {start}:{stop})")
+        return slice_rows(self, start, stop)
+
+    monkeypatch.setattr(klass, "_slice_rows", bounded)
 
 
 @pytest.fixture(params=["fp8", "int8_rowwise"])
