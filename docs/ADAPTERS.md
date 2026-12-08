@@ -224,10 +224,17 @@ than stacks on a repeat call.
    local rows are real on this rank (`scale_rows.real_rows`), and the scale
    takes the amax over those rows alone; a Linear named for a stream whose
    input has other rows refuses as a dgx-monarch fault. Mage Flow keeps its
-   own row scope (`mage_nvfp4_scale.py`). `tests/test_scale_rows_coverage.py`
+   own row scope (`mage_nvfp4_scale.py`). A scope belongs to the block call
+   it was opened around: a forward of the whole model that a patch or a
+   wrapper starts inside a block begins with no scope, so its input, time
+   and final layers count their whole input as in any other forward, and the
+   block finds its own rows again when that forward returns or raises
+   (`scale_rows.clear_at_model_entry`). `tests/test_scale_rows_coverage.py`
    holds every sharding adapter to a scope and a test, or to a written reason
-   it needs neither, and `tests/test_scale_rows_families.py` runs each
-   family's Linears under the shared scale with NaN pad rows against one GPU.
+   it needs neither, `tests/test_scale_rows_families.py` runs each
+   family's Linears under the shared scale with NaN pad rows against one GPU,
+   and `tests/test_scale_rows_nested_families.py` runs each family once more
+   with its forward entered again inside a block.
 
    That ring/hybrid refusal
    carries an expert class K waiver: default off, never automatic, output

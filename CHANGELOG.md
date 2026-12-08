@@ -2551,7 +2551,11 @@ sections after them list every change.
   such a Linear took its whole input, pad rows and all, into the scale while
   other layers of the same stream left them out. Every Linear of the layouts
   ComfyUI builds today is named, Flux's gated Ovis MLP included, so nothing
-  that renders today changes.
+  that renders today changes. The rows a block names apply to that block
+  call alone: a model that a patch or a wrapper runs again inside a block
+  starts its forward with no rows named, so its input, time and final layers
+  count their whole input, and a second model run there is no longer read
+  against the first one's rows.
 
 ### Operations
 

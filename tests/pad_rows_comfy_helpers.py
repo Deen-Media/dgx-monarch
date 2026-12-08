@@ -22,7 +22,9 @@ included: what pure ring2 does with rows it cannot exclude.
 from __future__ import annotations
 
 import copy
+import functools
 import threading
+import types
 from collections.abc import Callable, Sequence
 
 import torch
@@ -370,3 +372,115 @@ def assert_ring_pad_refusal(error: BaseException) -> None:
     tag = parse_refusal_tag(str(error))
     assert tag is not None and tag.refusal_class is RefusalClass.KNOWN_WRONG
     assert tag.guard == base.RING_PAD_GUARD and tag.waivable
+
+
+class Reentered:
+    """Each rank's model runs once more, inside its first block call under a row scope.
+
+    A patch or a wrapper that runs inside a block may run the whole model
+    again. Armed before a family's shared-scale test runs, this does so on
+    every rank model the test wraps (``ScaleRecorder.install`` with a group
+    reduce): the first module a rank calls while ``scale_rows`` holds a scope
+    first runs the model again, with the arguments of the rank's own outermost
+    call, through ``model(...)`` (``how`` "call") or through the very method
+    the test entered (``how`` "entry"). The inner forward is a whole forward on
+    the same inputs, so per Linear it adds one forward's calls at the point the
+    outer one had reached; ``expected`` splices the one-GPU calls that way.
+    """
+
+    ENTRIES = ("forward", "_forward", "forward_orig")
+
+    def __init__(self, monkeypatch, how: str) -> None:
+        from dgx_monarch.adapters import scale_rows
+
+        self.how = how
+        self.at: dict[int, dict[str, int]] = {}   # thread: calls per Linear before it re-entered
+        self.through: set[str] = set()
+        self.entry_layers: set[str] = set()
+        self._recorder: ScaleRecorder | None = None
+        state = threading.local()
+        original_init, original_install = ScaleRecorder.__init__, ScaleRecorder.install
+
+        def init(recorder, *args, **kwargs):
+            original_init(recorder, *args, **kwargs)
+            self._recorder = recorder
+            recorded = scale_rows.spans
+
+            def spans(path, value):
+                # A Linear the inner forward runs outside its own block loops.
+                if getattr(state, "inner", False) and scale_rows._SCOPE.get() is None:
+                    with recorder._lock:
+                        self.entry_layers.add(path)
+                return recorded(path, value)
+
+            monkeypatch.setattr(scale_rows, "spans", spans)
+
+        def watch(model, reduce=None):
+            wrapped = original_install(model, reduce)
+            if reduce is not None:
+                for name in self.ENTRIES:
+                    if callable(getattr(model, name, None)):
+                        setattr(model, name, self._outermost(state, model, name))
+            return wrapped
+
+        def reenter(_module, _args):
+            outer = getattr(state, "outer", None)
+            if outer is None or scale_rows._SCOPE.get() is None:
+                return
+            state.outer = None   # once a rank
+            model, name, args, kwargs = outer
+            recorder = self._recorder
+            assert recorder is not None
+            with recorder._lock:
+                counts: dict[str, int] = {}
+                for path, _value in recorder.calls.get(threading.get_ident(), []):
+                    counts[path] = counts.get(path, 0) + 1
+                self.at[threading.get_ident()] = counts
+                self.through.add(name)
+            state.inner = True
+            try:
+                if self.how == "call":
+                    assert name != "forward_orig", "the test entered below the model's own call"
+                    model(*args, **kwargs)
+                else:
+                    getattr(model, name)(*args, **kwargs)
+            finally:
+                state.inner = False
+
+        monkeypatch.setattr(ScaleRecorder, "__init__", init)
+        monkeypatch.setattr(ScaleRecorder, "install", staticmethod(watch))
+        handle = torch.nn.modules.module.register_module_forward_pre_hook(reenter)
+        self.close = handle.remove
+
+    @staticmethod
+    def _outermost(state, model, name):
+        bound = getattr(model, name)
+
+        # It names what it wraps, as any wrapper of a model's forward should:
+        # an adapter may read the stock method behind it (MiniMax H3 does).
+        @functools.wraps(bound)
+        def entry(_self, *args, **kwargs):
+            if getattr(state, "depth", 0) == 0 and not getattr(state, "seen", False):
+                state.seen, state.outer = True, (model, name, args, kwargs)
+            state.depth = getattr(state, "depth", 0) + 1
+            try:
+                return bound(*args, **kwargs)
+            finally:
+                state.depth -= 1
+
+        return types.MethodType(entry, model)
+
+    def expected(self, stock: list[tuple[str, float]], world: int) -> list[tuple[str, float]]:
+        """The one-GPU calls with one more forward's calls spliced in per Linear."""
+        assert len(self.at) == world, f"{len(self.at)} of {world} ranks re-entered"
+        assert self.entry_layers, "the inner forward ran no Linear outside its block loops"
+        counts = list(self.at.values())
+        assert all(count == counts[0] for count in counts), "the ranks re-entered at different calls"
+        grouped: dict[str, list[float]] = {}
+        for path, value in stock:
+            grouped.setdefault(path, []).append(value)
+        spliced = []
+        for path, values in grouped.items():
+            at = counts[0].get(path, 0)
+            spliced += [(path, value) for value in values[:at] + values + values[at:]]
+        return spliced

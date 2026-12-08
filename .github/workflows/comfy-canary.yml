@@ -110,6 +110,7 @@ on:
       - "tests/test_radiance_auto.py"
       - "tests/test_scale_rows_flags.py"
       - "tests/test_scale_rows_every_family.py"
+      - "tests/test_scale_rows_nested_families.py"
       - "tests/test_custom_node_comfy_order.py"
       # No step runs these files, but the files the steps run import them. The
       # pad-exclusion file holds the Ernie, FLUX.3, Hunyuan, Ideogram4, Lens and
@@ -122,6 +123,7 @@ on:
       - "tests/module_location_helpers.py"
       - "tests/rank_exit_helpers.py"
       - "tests/stock_prefix_checkouts.py"
+      - "tests/test_scale_rows_coverage.py"
       - "tests/test_fsdp_lora.py"
       - "tests/test_flux_pad_exclusion.py"
       - "tests/test_lens_order.py"
@@ -302,8 +304,8 @@ jobs:
         run: pytest -q tests/test_sequence_tag_forwards.py
       # Real comfy CogVideoX, Wan, Anima and Kandinsky5 against their own
       # unsplit forwards at odd lengths, and every sharded family's Linears
-      # under the shared nvfp4 scale with NaN pad rows. They skip in the
-      # regular CI job.
+      # under the shared nvfp4 scale with NaN pad rows, once more with the
+      # forward entered again inside a block. They skip in the regular CI job.
       - name: Pad rows and the shared nvfp4 scale vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
@@ -311,7 +313,7 @@ jobs:
         run: >-
           pytest -q tests/test_cogvideo_pad_exclusion.py tests/test_wan_pad_exclusion.py
           tests/test_anima_pad_exclusion.py tests/test_kandinsky5_pad_exclusion.py
-          tests/test_scale_rows_families.py
+          tests/test_scale_rows_families.py tests/test_scale_rows_nested_families.py
       # Verify the spatial latent ratio from ComfyUI's checkpoint detection.
       # The real-ComfyUI cases skip in ordinary CI, which has no ComfyUI checkout.
       - name: Auto-topology latent ratio vs comfy master (CPU)
@@ -742,4 +744,5 @@ jobs:
           tests/test_radiance_auto.py
           tests/test_scale_rows_flags.py
           tests/test_scale_rows_every_family.py
+          tests/test_scale_rows_nested_families.py
           tests/test_custom_node_comfy_order.py

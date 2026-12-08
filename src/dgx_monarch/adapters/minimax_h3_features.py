@@ -7,6 +7,7 @@ attention mask, a 'dit' block replacement, and a latent noise mask.
 """
 from __future__ import annotations
 
+import inspect
 import math
 from numbers import Real
 from typing import Any
@@ -21,7 +22,11 @@ def _has_current_audio_carry_outer(forward: Any) -> bool:
     The payload and model modules can be version-skewed while method signatures
     remain identical, so code constants distinguish the required conversion.
     """
-    function = getattr(forward, "__func__", forward)
+    # Through a wrapper that names what it wraps: the shared scale's install
+    # wraps the model's forward (scale_rows.clear_at_model_entry), and the
+    # contract is the stock forward's that still runs under it.
+    stock = inspect.unwrap(forward)
+    function = getattr(stock, "__func__", stock)
     code = getattr(function, "__code__", None)
     if code is None:
         return False

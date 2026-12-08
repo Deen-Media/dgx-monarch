@@ -349,7 +349,10 @@ def install(
     switch set the scan still counts, so the class-K guard reads a switched-off
     render as uncovered; under the trace knob it also wraps, with an empty plan,
     which issues no collective and takes comfy's own fallback scale unchanged,
-    so the "before" leg is stock math with the per-rank amax printed.
+    so the "before" leg is stock math with the per-rank amax printed. A model
+    that holds a wrapped Linear also gets its forward wrapped, so that no
+    forward of the whole model reads a row scope its caller opened
+    (scale_rows.clear_at_model_entry).
     """
     plan = plan_for_topology(topology, dual_model_cfg=dual_model_cfg, reducers=reducers)
     enabled = enabled_now()
@@ -394,6 +397,9 @@ def install(
             continue
         _wrap(module, path, plan, divisor, trace, paths)
         wrapped += 1
+    if wrapped:  # a forward of the whole model starts under no caller's row scope
+        from . import scale_rows
+        scale_rows.clear_at_model_entry(diffusion_model)
     coverage = ScaleCoverage(family=str(family), reducers=plan.names, wrapped=wrapped,
                              declined=declined, shard_dependent=shard_dependent,
                              enabled=enabled)

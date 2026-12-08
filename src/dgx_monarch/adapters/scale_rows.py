@@ -24,6 +24,10 @@ reduction copies nothing beyond the ``abs`` the whole-tensor amax took
 already. A rank whose rows are all padding contributes zero, so it still
 issues every reduction its peers issue.
 
+A scope belongs to the block call it was opened around. A forward of the
+whole model that starts inside one, run by a patch or a wrapper, starts with
+no scope and gets the caller's back on return (``clear_at_model_entry``).
+
 Mage-Flow keeps its own scope (adapters/mage_nvfp4_scale.py); a family whose
 forward sets neither is listed in tests/test_scale_rows_coverage.py with the
 reason it needs none.
@@ -32,9 +36,12 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import functools
 import re
+import types
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 
@@ -158,8 +165,10 @@ def whole_rows() -> Iterator[None]:
     A full-row text projection (adapters/chroma_text.full_row_text_projections)
     gathers its stream and trims the pad before it calls the Linear, so the
     input holds real rows only. Mage-Flow's own row scope steps aside too.
+    A forward of the whole model runs under it as well
+    (``clear_at_model_entry``).
 
-    No production file reaches this today. The full-row projections select a
+    No production file reaches the full-row use today. The full-row projections select a
     ``torch.nn.Linear``, and Boogu's selector also an fp8 mixed-precision
     Linear whose input scale is a constant, and Mage-Flow's an unquantized
     one; an NVFP4 layer is none of these, so no Linear the shared scale wraps
@@ -174,6 +183,56 @@ def whole_rows() -> Iterator[None]:
             yield
         finally:
             _SCOPE.reset(token)
+
+
+# Every method a forward of the whole model can start at: ComfyUI calls
+# ``forward``, and its wrapper executor, a wrapper or a patch the next two.
+MODEL_ENTRIES = ("forward", "_forward", "forward_orig")
+_ENTRY_ATTR = "_dgxm_scale_rows_entry"
+
+
+def clear_at_model_entry(diffusion_model: Any) -> None:
+    """Start every forward of ``diffusion_model`` under no row scope.
+
+    A patch or a wrapper that runs inside a block call can run a whole model
+    once more, this one or another. The rows the outer block named say
+    nothing about that forward: its entry layers (an input projection, a time
+    embedding, a final layer) read the whole, unsharded input, and its own
+    block loop names its own rows. Left in place, the outer scope would refuse
+    an entry layer its table does not know, check another model against a
+    table that is not its own, or let Mage-Flow's scope cut an input it was
+    never set for. So each entry method clears both scopes for the length of
+    its call and puts the caller's back when it returns or raises
+    (``whole_rows``); a layer a patch calls by itself inside a block is still
+    read under that block's rows.
+
+    The shared scale's install calls this once the adapter has bound its
+    forward (adapters/quant_activation_scale.py), for a model that holds a
+    layer the scale wraps. A method already wrapped is left alone, so a second
+    install changes nothing, and one an adapter bound again since is wrapped
+    again.
+    """
+    for name in MODEL_ENTRIES:
+        bound = getattr(diffusion_model, name, None)
+        if not callable(bound) or getattr(bound, _ENTRY_ATTR, False):
+            continue
+        setattr(diffusion_model, name, types.MethodType(_entry(bound), diffusion_model))
+
+
+def _entry(bound: Callable[..., Any]) -> Callable[..., Any]:
+    # The function, called on whichever model the wrapper is bound to, so a
+    # copy of the model runs its own forward and not the one it was copied from.
+    function = getattr(bound, "__func__", None)
+
+    @functools.wraps(bound)
+    def entry(self: Any, *args: Any, **kwargs: Any) -> Any:
+        with whole_rows():
+            if function is None:
+                return bound(*args, **kwargs)
+            return function(self, *args, **kwargs)
+
+    setattr(entry, _ENTRY_ATTR, True)
+    return entry
 
 
 def _refuse(path: str, detail: str) -> None:
