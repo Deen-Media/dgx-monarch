@@ -12,6 +12,7 @@ every rank alike since every rank holds the same options.
 """
 from __future__ import annotations
 
+import sys
 import types
 
 import pytest
@@ -98,15 +99,35 @@ FORWARDS = {
 }
 
 
-def _past_the_checks(run, options) -> None:
-    """The forward passes its checks and goes on into the stand-in, which holds no
-    model to run. What stops it there depends on the stand-in and on whether a
-    ComfyUI is importable (a missing field, a None input, a failed import), so
-    the claim is what it is not: a refusal of any kind. The real forwards run a
-    marked hook to stock's output in tests/test_shard_local_hook_forwards.py."""
-    with pytest.raises(Exception) as caught:
-        run(options)
-    assert not isinstance(caught.value, UnsupportedModelError), caught.value
+def _past_the_checks(monkeypatch, run, options, checked: tuple[str, ...]) -> None:
+    """The forward's scope check reads ``options`` and returns, having asked about the
+    hooks ``checked`` and no others, and the forward goes on.
+
+    The claim is the check's own answer, taken where it is given. The forward then
+    runs into the stand-in, which holds no model: what stops it there (a missing
+    field, a None input, a failed import where no ComfyUI is installed) says nothing
+    about the check, but a refusal of any kind fails the test. The real forwards
+    run a marked hook to stock's output in tests/test_shard_local_hook_forwards.py.
+    """
+    answered: list[tuple[str, ...]] = []
+    check = attention_patches.assert_usp_scope
+
+    def spy(transformer_options, family, hook_names=()):
+        assert transformer_options is options
+        check(transformer_options, family, hook_names)
+        answered.append(tuple(hook_names))   # it returned: nothing refused
+
+    with monkeypatch.context() as patch:
+        for module in {sys.modules[spec[0].__module__] for spec in FORWARDS.values()}:
+            assert module.assert_usp_scope is check
+            patch.setattr(module, "assert_usp_scope", spy)
+        try:
+            run(options)
+        except UnsupportedModelError as refused:
+            pytest.fail(f"refused after the scope check: {refused}")
+        except Exception as stopped:  # the stand-in's own end; see the docstring
+            assert answered, f"the forward stopped before its scope check: {stopped!r}"
+    assert answered == [checked]
 
 
 def _bound(name):
@@ -130,19 +151,19 @@ def test_a_foreign_override_refuses_before_the_forward_reads_anything(name):
 
 
 @pytest.mark.parametrize("name", sorted(name for name, spec in FORWARDS.items() if spec[4]))
-def test_an_unmarked_hook_stock_runs_on_local_rows_refuses_first(name):
+def test_an_unmarked_hook_stock_runs_on_local_rows_refuses_first(monkeypatch, name):
     run, hooks = _bound(name)
     for hook in hooks:
         with pytest.raises(UnsupportedModelError, match="sequence_shard_local"):
             run({"patches": {hook: [_marked()]}})
         # A hook marked shard-local is not refused.
-        _past_the_checks(run, {"patches": {hook: [
-            _marked(attention_patches.SEQUENCE_SHARD_LOCAL_CAPABILITY)]}})
+        _past_the_checks(monkeypatch, run, {"patches": {hook: [
+            _marked(attention_patches.SEQUENCE_SHARD_LOCAL_CAPABILITY)]}}, hooks)
 
 
 @pytest.mark.parametrize("name", sorted(name for name, spec in FORWARDS.items() if not spec[4]))
-def test_a_hook_stock_never_runs_is_not_refused(name):
+def test_a_hook_stock_never_runs_is_not_refused(monkeypatch, name):
     """Kandinsky5's, Ernie's and PixelDiT's stock forwards run no attention hook, so one
     left in the options changes nothing and is not refused."""
     run, _hooks = _bound(name)
-    _past_the_checks(run, {"patches": {"attn1_patch": [_marked()]}})
+    _past_the_checks(monkeypatch, run, {"patches": {"attn1_patch": [_marked()]}}, ())

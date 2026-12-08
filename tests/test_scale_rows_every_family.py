@@ -145,8 +145,7 @@ NUMERIC = {
     ("MiniMaxH3ImageModel", "gate_compress"):
         f"{_FLAG_LAYOUTS}[minimax-h3-image-compress-gate]",
     ("QwenImage21Transformer2DModel", "fused_mlp"): f"{_FLAG_LAYOUTS}[qwen-image21-split-mlp]",
-    # The LTX test's own toy builds the gated attention.
-    ("LTXAVModel", "apply_gated_attention"): "tests/test_scale_rows_families.py::test_ltx",
+    ("LTXAVModel", "apply_gated_attention"): f"{_FLAG_LAYOUTS}[ltx-gated-attention]",
 }
 
 

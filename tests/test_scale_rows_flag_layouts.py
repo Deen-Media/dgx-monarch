@@ -3,8 +3,9 @@
 tests/test_scale_rows_every_family.py holds every family's role table to every
 layout ComfyUI's detection builds, by name: each block Linear has a role. A
 name is no proof of the role. So each flag that builds a block Linear the
-default layout lacks (Flux's gated MLP, FLUX.3's fused q/k/v, Qwen-Image 2.1's
-split MLP) runs here through its family's own shared-scale test
+default layout lacks (Flux's gated MLP, FLUX.3's fused q/k/v, LTX's gated
+attention, Qwen-Image 2.1's split MLP) runs here through its family's own
+shared-scale test
 (tests/test_scale_rows_families.py: every Linear wrapped as NVFP4, NaN pad
 rows, two rank threads, every reduced amax against one GPU's) with the model
 class building that layout. The model must hold the Linear the flag builds,
@@ -16,10 +17,9 @@ the same way and hold the opposite: the Linear is there, and neither the
 one-GPU forward nor a rank quantized it, so there is no count to get wrong. A
 forward that starts calling it turns the case red.
 
-LTX's gated attention needs no case here: the LTX test's own toy builds it.
-The every-family walk refuses a flag that adds a block Linear and has no test
-named in ``NUMERIC``, so a flag new on ComfyUI master cannot join by name
-alone.
+The every-family walk refuses a flag that adds a block Linear and has no case
+here named in ``NUMERIC``, so a flag new on ComfyUI master cannot join by
+name alone.
 
 The file skips where no ComfyUI is importable; the comfy-canary job runs it
 against comfy master and the newest release.
@@ -42,6 +42,10 @@ CASES = {
     "flux3-fused-qkv": ("Flux3", {"fused_qkv": True}, "single_blocks.0.qkv", True,
                         # the odd grid pads the joint stream the fused projection reads
                         lambda monkeypatch: families.test_flux3(monkeypatch, "odd-grid")),
+    "ltx-gated-attention": (
+        "LTXAVModel", {"apply_gated_attention": True},
+        "transformer_blocks.0.attn1.to_gate_logits", True,
+        lambda monkeypatch: families.test_ltx(monkeypatch, (13, 6, 1, False))),
     "minimax-h3-compress-gate": (
         "MiniMaxH3Model", {"gate_compress": True}, "blocks.0.attn.to_gate_compress", False,
         lambda monkeypatch: families.test_minimax_h3(monkeypatch, (5, 7), 0)),
@@ -109,14 +113,15 @@ def test_a_flag_built_block_linear_counts_what_one_gpu_counts(monkeypatch, case)
 
 
 def test_every_flag_the_walk_wants_counted_has_a_case_that_runs_it():
-    """``NUMERIC`` names, for each flag that builds a block Linear, the test that counts
-    its rows or shows no forward calls it: a case of this file, or a family test whose
-    own toy builds the layout."""
+    """``NUMERIC`` names, for each flag that builds a block Linear, the case of this file
+    that counts its rows or shows no forward calls it, and every case is named there."""
+    named = set()
     for (class_name, flag), where in sorted(NUMERIC.items()):
         file, _, test = where.partition("::")
         name, _, case = test.partition("[")
         module = importlib.import_module(file.removeprefix("tests/").removesuffix(".py"))
-        assert callable(getattr(module, name, None)), (class_name, flag, where)
-        if module.__name__ == __name__:
-            case_class, case_flags, *_rest = CASES[case.rstrip("]")]
-            assert (case_class, list(case_flags)) == (class_name, [flag]), where
+        assert module.__name__ == __name__ and callable(getattr(module, name, None)), where
+        case_class, case_flags, *_rest = CASES[case.rstrip("]")]
+        assert (case_class, list(case_flags)) == (class_name, [flag]), where
+        named.add(case.rstrip("]"))
+    assert named == set(CASES)
