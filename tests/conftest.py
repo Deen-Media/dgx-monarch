@@ -843,7 +843,10 @@ def service_manager_guard_calls(request):
 # rewritten in place two levels down is not seen), and what changed goes into
 # one notice at the end of the session. The live Worker's own places are left
 # out: its ledger with the ledger's writer lock file, its runtime folder and
-# the hardware-evidence folder.
+# the hardware-evidence folder. The ledger is judged by the loop it names
+# instead: when a test ends with another loop in the record than it began
+# with, and the test is not charged, the notice names both loops; the
+# Worker's own rewrites keep the loop and add nothing.
 
 _LIVE_STATE_RELS = (".local/state/dgx-monarch", ".config/systemd/user", ".config/dgx-monarch",
                     ".local/share/dgx-monarch")
@@ -1077,6 +1080,55 @@ def ledger_loop(path: str, mark_before: tuple | None) -> int | None:
         return None
 
 
+# The ledger's own file mark says nothing about who holds the record: the live
+# Worker rewrites it every minute and keeps the same loop. So the loop it names
+# is read before and after each test, as (pid, starttime), and a change of loop
+# that the test is not charged with goes into the end notice. The file is read
+# again only when its mark moved since the last read.
+_LEDGER_LAST_READ: dict[str, tuple] = {}
+
+
+def ledger_holder(path: str) -> tuple[int | None, int | None] | None:
+    """The (pid, starttime) of the loop the ledger at ``path`` names; None when it names none or does not read."""
+    mark = _entry_mark(path)
+    last = _LEDGER_LAST_READ.get(path)
+    if last is not None and last[0] == mark:
+        return last[1]
+    holder = None
+    try:
+        with _GUARD_OPEN(path, encoding="utf-8") as handle:
+            loop = json.load(handle)["loop"]
+        if loop is not None:
+            starttime = loop.get("starttime")
+            holder = (int(loop["pid"]), None if starttime is None else int(starttime))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        holder = None
+    _LEDGER_LAST_READ[path] = (mark, holder)
+    return holder
+
+
+def ledger_loop_change(before: tuple | None, after: tuple | None) -> str | None:
+    """The notice line for a ledger whose loop is another than before the test, else None.
+
+    A rewrite that names the same loop, as the live Worker's heartbeat does, is no change.
+    """
+    if before == after:
+        return None
+
+    def named(holder: tuple | None) -> str:
+        if holder is None:
+            return "no loop"
+        pid, starttime = holder
+        try:  # field 22 of stat, after the command name: the start time
+            with _GUARD_OPEN(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as handle:
+                runs = starttime is None or int(handle.read().rpartition(")")[2].split()[19]) == starttime
+        except (OSError, ValueError, IndexError):
+            runs = False
+        return f"loop {pid} (start {starttime}, {'running' if runs else 'not running'})"
+
+    return f"the real ledger's loop changed from {named(before)} to {named(after)}"
+
+
 def ledger_names_a_test_process(pid: int, root: int | None = None) -> str | None:
     """Why a loop pid is this test process (``root``) or a live descendant of it, or None."""
     root = os.getpid() if root is None else root
@@ -1101,7 +1153,7 @@ def _no_test_writes_the_live_state(request):
     """Fail a test for a live state write that is certainly its own; note every other change."""
     start = len(LIVE_STATE_WRITES)
     roots = (REAL_STATE, *(os.path.join(_REAL_HOME, rel) for rel in _LIVE_STATE_RELS[1:]))
-    marks, ledger = live_state_marks(roots), _entry_mark(REAL_LEDGER)
+    marks, ledger, holder = live_state_marks(roots), _entry_mark(REAL_LEDGER), ledger_holder(REAL_LEDGER)
     request.node.live_state_writes_start = start
     yield
     LIVE_STATE_SEEN.extend((request.node.nodeid, change) for change in live_state_changes(marks, roots))
@@ -1110,8 +1162,10 @@ def _no_test_writes_the_live_state(request):
     named = None if pid is None else ledger_names_a_test_process(pid)
     if named:
         found = [*found, named]
-    elif pid is not None and not os.path.exists(f"/proc/{pid}"):
-        LIVE_STATE_SEEN.append((request.node.nodeid, f"the real ledger named a loop ({pid}) that has exited"))
+    else:  # another loop than before, by a process that cannot be tied to this test: into the notice
+        change = ledger_loop_change(holder, ledger_holder(REAL_LEDGER))
+        if change:
+            LIVE_STATE_SEEN.append((request.node.nodeid, change))
     if found:
         # With its traceback: pytest prints the notes the later guards add only for such an error.
         raise LiveStateWrite(

@@ -26,7 +26,9 @@ from conftest import (
     REAL_STATE,
     STAND_IN_HOME,
     _entry_mark,
+    ledger_holder,
     ledger_loop,
+    ledger_loop_change,
     ledger_names_a_test_process,
     live_state_changes,
     live_state_marks,
@@ -510,10 +512,19 @@ def test_an_inner_run_fails_only_what_is_certainly_its_own_and_notes_the_rest(tm
            "test_inner_live.py::test_an_unrelated_change_fails_nothing" in out
 
 
-def _inner_run(tmp_path: Path, source: str) -> str:
-    """Run ``source`` as a test file through this conftest, the inner session's home under tmp_path."""
+def _starttime(pid: int) -> int:
+    return int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19])
+
+
+def _inner_run(tmp_path: Path, source: str, *, ends: int = 1, loop: dict | None = None) -> str:
+    """Run ``source`` as a test file through this conftest, the inner session's home under tmp_path.
+
+    ``loop`` is the loop record the inner session's ledger names when it starts.
+    """
     home = tmp_path / "home"
     (home / ".local/state/dgx-monarch").mkdir(parents=True)
+    if loop is not None:
+        (home / ".local/state/dgx-monarch/actor-procs.json").write_text(json.dumps({"version": 1, "loop": loop}))
     (tmp_path / "test_inner_live.py").write_text(source, encoding="utf-8")
     tests = Path(__file__).resolve().parent
     env = {**os.environ, "HOME": str(home), "INNER_OPERATOR_HOME": str(home),
@@ -525,7 +536,7 @@ def _inner_run(tmp_path: Path, source: str) -> str:
          "--rootdir", str(tmp_path), "--basetemp", str(tmp_path / "inner-tmp"),
          str(tmp_path / "test_inner_live.py")],
         cwd=tmp_path, capture_output=True, text=True, env=env, timeout=600)
-    assert result.returncode == 1, result.stdout[-3000:] + result.stderr[-2000:]
+    assert result.returncode == ends, result.stdout[-3000:] + result.stderr[-2000:]
     return result.stdout
 
 
@@ -620,3 +631,140 @@ def test_a_verdict_is_kept_for_a_test_marked_as_a_known_failure(tmp_path):
     assert f"ERROR {both}" in out and f"{both} left process-wide logging changed" in out
     assert "DGXM_INNER_PROBE" in out
     assert "5 errors" in out and "1 passed" in out
+
+
+def _name_loop(ledger: Path, pid: int, starttime: int | None, **more) -> None:
+    """Rewrite the ledger the Worker's way: a temporary file, then a rename over it."""
+    loop = {"pid": pid, **({} if starttime is None else {"starttime": starttime}), **more}
+    temporary = ledger.with_name(ledger.name + ".rewrite")
+    temporary.write_text(json.dumps({"version": 1, "loop": loop}))
+    os.replace(temporary, ledger)
+
+
+def test_the_ledger_is_judged_by_the_loop_it_names(tmp_path):
+    """A rewrite that keeps the loop is no change; another loop is, and the line names both."""
+    ledger = tmp_path / "actor-procs.json"
+    assert ledger_holder(str(ledger)) is None  # no ledger yet
+    me, mine, parent = os.getpid(), _starttime(os.getpid()), os.getppid()
+    _name_loop(ledger, me, mine)
+    before = ledger_holder(str(ledger))
+    assert before == (me, mine)
+    for beat in range(3):  # the live Worker's heartbeat: a new file each time, the same loop
+        _name_loop(ledger, me, mine, written_at=beat)
+        assert ledger_loop_change(before, ledger_holder(str(ledger))) is None
+    _name_loop(ledger, parent, _starttime(parent))
+    assert ledger_loop_change(before, ledger_holder(str(ledger))) == (
+        f"the real ledger's loop changed from loop {me} (start {mine}, running) "
+        f"to loop {parent} (start {_starttime(parent)}, running)")
+    # The same pid with another start time is another process: the recorded loop is gone.
+    _name_loop(ledger, me, mine + 1)
+    assert ledger_loop_change(before, ledger_holder(str(ledger))) == (
+        f"the real ledger's loop changed from loop {me} (start {mine}, running) "
+        f"to loop {me} (start {mine + 1}, not running)")
+    ledger.write_text("not json")
+    assert ledger_loop_change(before, ledger_holder(str(ledger))).endswith("to no loop")
+    _name_loop(ledger, me, None)  # a record with no start time is judged by its pid
+    assert ledger_holder(str(ledger)) == (me, None)
+
+
+_INNER_LOOPS = '''\
+import json, os, subprocess, sys, time
+from pathlib import Path
+
+LEDGER = Path(os.environ["INNER_OPERATOR_HOME"]) / ".local/state/dgx-monarch/actor-procs.json"
+HERE = Path(__file__).parent
+
+# Another process, given the operator's home, rewrites the ledger the Worker's way.
+REWRITE = """
+import json, os, sys
+ledger, pid, extra = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+pid = pid or os.getpid()
+start = int(open(f"/proc/{pid}/stat").read().rpartition(")")[2].split()[19])
+with open(ledger + ".rewrite", "w") as handle:
+    json.dump({"version": 1, "written_at": extra, "loop": {"pid": pid, "starttime": start}}, handle)
+os.replace(ledger + ".rewrite", ledger)
+"""
+
+# A process that leaves this session's process tree, waits to be told, names itself, and stays.
+DETACHED = """
+import os, sys, time
+if os.fork():
+    os._exit(0)
+os.setsid()
+null = os.open(os.devnull, os.O_RDWR)
+for stream in (0, 1, 2):  # hold no pipe of the session that started it
+    os.dup2(null, stream)
+here = sys.argv[4]
+with open(here + "/detached.pid", "w") as handle:
+    handle.write(str(os.getpid()))
+while not os.path.exists(here + "/go"):
+    time.sleep(0.02)
+exec(open(here + "/rewrite.py").read())
+open(here + "/done", "w").close()
+time.sleep(120)
+"""
+
+
+def _rewrite(pid, extra):
+    (HERE / "rewrite.py").write_text(REWRITE)
+    subprocess.run([sys.executable, str(HERE / "rewrite.py"), str(LEDGER), str(pid), extra], check=True)
+
+
+def _wait_for(path):
+    deadline = time.monotonic() + 30
+    while not path.exists():
+        assert time.monotonic() < deadline, f"{path.name} did not appear"
+        time.sleep(0.02)
+
+
+def test_a_heartbeat_keeps_the_loop():
+    loop = json.loads(LEDGER.read_text())["loop"]
+    for beat in ("1", "2"):
+        _rewrite(loop["pid"], beat)
+
+
+def test_another_process_names_another_live_loop():
+    _rewrite(1, "3")
+
+
+def test_a_process_leaves_the_tree_and_waits():
+    (HERE / "rewrite.py").write_text(REWRITE)
+    (HERE / "detached.py").write_text(DETACHED)
+    subprocess.run([sys.executable, str(HERE / "detached.py"), str(LEDGER), "0", "4", str(HERE)], check=True)
+    _wait_for(HERE / "detached.pid")
+
+
+def test_then_it_names_itself_during_this_test():
+    (HERE / "go").touch()
+    _wait_for(HERE / "done")
+
+
+def test_nothing_changes_afterwards():
+    pass
+'''
+
+
+def test_a_change_of_the_ledgers_loop_by_another_process_is_listed_once_and_a_heartbeat_is_not(tmp_path):
+    """No inner test is charged: the loops named are live and no descendant of the inner session.
+
+    The notice names each change of loop with both loops and the test it
+    happened during. The rewrites that keep the loop add no line.
+    """
+    me, mine, first = os.getpid(), _starttime(os.getpid()), _starttime(1)
+    try:
+        out = _inner_run(tmp_path, _INNER_LOOPS, ends=0, loop={"pid": me, "starttime": mine})
+    finally:
+        if (tmp_path / "detached.pid").exists():  # the process that left the inner session's tree
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int((tmp_path / "detached.pid").read_text()), signal.SIGKILL)
+    assert "5 passed" in out, out[-3000:]
+    detached = int((tmp_path / "detached.pid").read_text())
+    named = json.loads((tmp_path / "home/.local/state/dgx-monarch/actor-procs.json").read_text())["loop"]
+    assert named["pid"] == detached
+    prefix = "test_inner_live.py::test_"
+    assert out.count("the real ledger's loop changed") == 2, out[-3000:]
+    assert (f"  the real ledger's loop changed from loop {me} (start {mine}, running) to loop 1 "
+            f"(start {first}, running): 1 time(s), during {prefix}another_process_names_another_live_loop") in out
+    assert (f"  the real ledger's loop changed from loop 1 (start {first}, running) to loop {detached} "
+            f"(start {named['starttime']}, running): 1 time(s), during {prefix}then_it_names_itself_during_this_test"
+            ) in out

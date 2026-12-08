@@ -132,9 +132,19 @@ it. Nothing may write
 under the operator's own `~/.local/state/dgx-monarch`, `~/.config/systemd/user`,
 `~/.config/dgx-monarch` or `~/.local/share/dgx-monarch`: a write from the test
 process is refused and fails the test by name, and so does a real actor ledger
-that names the test process or one of its children. Other changes there during
-a run are listed once at its end, charged to no test, since a live Worker or
-another test run on the machine writes there too. Stand in for anything that
+that names the test process or one of its children; a write through a symbolic
+link that points into those folders counts as a write in them. The verdict
+stands for a test marked `xfail` too. What else changes there during a run is
+listed once at its end, charged to no test, since a live Worker or another
+test run on the machine writes there too. Listed: an entry added, removed or
+changed directly in one of the four folders or in one of their subfolders,
+and a change of the loop the actor ledger names (the notice gives the loop
+before and after, each by pid and start time). Not listed: a file rewritten
+in place two levels down or deeper, anything in the Worker's own `runtime`
+and `hardware-evidence` folders, the ledger's lock file, and a rewrite of the
+ledger that keeps the same loop, as the Worker's own heartbeat does. A write
+that a child process makes through a path that does not go through `HOME` is
+not refused, only listed. Stand in for anything that
 starts the actor ledger tracker, a daemon thread that outlives its test. Ranks that bind a port picked earlier
 take theirs through `tests/rank_port_helpers.py`, which starts them again on a
 new port when another process took it first.
