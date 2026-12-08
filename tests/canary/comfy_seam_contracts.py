@@ -1397,18 +1397,90 @@ def _assert_cond_dispatch_seam() -> None:
         )
 
     inner = inspect.getsource(comfy.samplers._calc_cond_batch)
-    allocate = inner.index("out_conds.append(torch.zeros_like(x_in))")
-    assert allocate < inner.index("if cond is not None:"), (
-        "cond dispatch seam: _calc_cond_batch no longer allocates every cond's output "
-        "before testing that cond, so masking a cond index would shorten the returned "
-        "list instead of zeroing one entry"
-    )
+    _assert_cond_output_shape(inner)
     assert "cond_or_uncond.append(o[1])" in inner, (
         "cond dispatch seam: _calc_cond_batch no longer labels a batched chunk with its "
         "own cond index, so masking the list would renumber the labels the model sees"
     )
+    _assert_masked_cond_outputs()
 
     _assert_cond_fold_rule(inner)
+
+
+def _assert_cond_output_shape(inner: str) -> None:
+    """How stock gives every cond index an output: one of two known shapes, and no third.
+
+    Up to ComfyUI 0.47 ``_calc_cond_batch`` appended a zero output for each
+    index before it read that cond. From 2026-12-05 on master (a8c86af0, "Use
+    less memory for cond weights and accumulators") it starts every index at
+    None, allocates an output after the cond's first model call, and fills an
+    index that got no output with zeros at the end. Both return one exact-zero
+    output for a masked index; a third shape fails here so that someone reads
+    it before the dispatch relies on it.
+    """
+    upfront = "out_conds.append(torch.zeros_like(x_in))"
+    deferred = ("out_conds = [None] * len(conds)", "if out_conds[i] is None:",
+                "out_conds[i] = torch.zeros_like(x_in)")
+    if upfront in inner:
+        assert not any(token in inner for token in deferred), (
+            "cond dispatch seam: _calc_cond_batch mixes the up-front and the end-of-call "
+            "output allocation")
+        assert inner.index(upfront) < inner.index("if cond is not None:"), (
+            "cond dispatch seam: _calc_cond_batch no longer allocates every cond's output "
+            "before testing that cond, so masking a cond index would shorten the returned "
+            "list instead of zeroing one entry"
+        )
+        return
+    assert all(token in inner for token in deferred), (
+        "cond dispatch seam: _calc_cond_batch gives each cond index its output in neither "
+        "known shape (zeros appended up front, or None up front and zeros filled in at the "
+        "end), so a masked index may no longer come back as exact zeros")
+    start, fill = inner.index(deferred[0]), inner.index(deferred[1])
+    assert start < inner.index("if cond is not None:") and fill > inner.index(
+        "output = model.apply_model("), (
+        "cond dispatch seam: _calc_cond_batch no longer starts every index at None before it "
+        "reads the conds and fills the empty ones after the model calls")
+
+
+def _assert_masked_cond_outputs() -> None:
+    """Stock's own ``_calc_cond_batch`` on a cond list with one index masked to None.
+
+    This is the call the dispatch makes on each rank: the list keeps its
+    length, the masked index comes back as exact zeros, the kept index as the
+    model's output, and the model sees the kept index's own label.
+    """
+    import comfy.conds
+    import comfy.samplers
+    import torch
+
+    labels: list = []
+
+    class _Patcher:
+        prepare_state = staticmethod(lambda timestep, model_options: None)
+        get_free_memory = staticmethod(lambda device: 1 << 40)
+        apply_hooks = staticmethod(lambda hooks=None: {})
+
+    class _Model:
+        current_patcher = _Patcher()
+
+        def memory_required(self, input_shape, cond_shapes=None):
+            return 0
+
+        def apply_model(self, x, t, transformer_options=None, **_conds):
+            labels.append(list(transformer_options["cond_or_uncond"]))
+            return torch.full_like(x, 3.0)
+
+    x_in = torch.zeros(1, 4, 8, 8)
+    for kept in (0, 1):
+        conds = [[{"uuid": index, "model_conds": {"c_crossattn": comfy.conds.CONDCrossAttn(
+            torch.zeros(1, 7, 16))}}] if index == kept else None for index in range(2)]
+        out = comfy.samplers._calc_cond_batch(_Model(), conds, x_in, torch.zeros(1), {})
+        assert len(out) == 2 and torch.equal(out[1 - kept], torch.zeros_like(x_in)), (
+            f"cond dispatch seam: with cond {1 - kept} masked, _calc_cond_batch returned "
+            f"{len(out)} outputs, and the masked one is not exact zeros")
+        assert torch.equal(out[kept], torch.full_like(x_in, 3.0)) and labels[-1] == [kept], (
+            f"cond dispatch seam: the kept cond {kept} came back changed or ran under the "
+            f"labels {labels[-1]}")
 
 
 def _assert_cond_fold_rule(inner: str) -> None:
@@ -7065,11 +7137,22 @@ def _assert_minimax_h3_image_layout_seam() -> None:
         "minimax h3 image layout seam: extra_conds no longer rounds the latent to even")
     assert "denoise_mask" not in inspect.signature(h3.MiniMaxH3ImageModel._forward).parameters
     mask = torch.zeros(1, 1, 1, 8, 8)
+    # H3's mask cond builder, under one of its two names: private up to ComfyUI
+    # 0.47, public on master from 2026-12-06 (4fecde51), when the sequential
+    # window sampler began to call it. Exactly one is H3's own.
+    names = [name for name in ("_denoise_mask_conds", "denoise_mask_conds")
+             if name in vars(comfy.model_base.MiniMaxH3)]
+    assert len(names) == 1, (
+        f"minimax h3 image layout seam: MiniMaxH3 defines {names} of the two known names of "
+        "its mask cond builder")
+    source = inspect.getsource(comfy.model_base.MiniMaxH3.extra_conds)
+    assert f"out.update(self.{names[0]}(denoise_mask, latent_shapes))" in source, (
+        f"minimax h3 image layout seam: extra_conds no longer merges {names[0]}'s mask conds")
     # A bare instance: these methods read no state when there is one stream or none.
     image = object.__new__(comfy.model_base.MiniMaxH3Image)
     for shapes in (None, [(1, 24, 1, 8, 8)]):
         # What extra_conds merges into its output for a mask on one stream.
-        assert image._denoise_mask_conds(mask, shapes) == {}, (
+        assert getattr(image, names[0])(mask, shapes) == {}, (
             "minimax h3 image layout seam: one image stream now gets a mask cond")
     model = _h3_image_tiny(h3)
     plain = _h3_image_run(h3, model, (4, 4), [])
