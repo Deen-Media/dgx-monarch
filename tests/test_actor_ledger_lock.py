@@ -1,0 +1,253 @@
+"""The actor ledger's writer lock: a read, the holder check and the write are one step.
+
+Two Worker loops that start together must not both find the loop record free.
+Each test below writes a ledger under ``tmp_path``; none starts a Worker loop.
+"""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import stat
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from dgx_monarch import worker_proc_id
+from dgx_monarch.cli import actor_ledger, actor_ledger_lock
+
+ADDRESS_A = "tcp://192.0.2.1:26600"
+ADDRESS_B = "tcp://192.0.2.2:26600"
+SRC = str(Path(actor_ledger.__file__).resolve().parents[2])
+
+
+@pytest.fixture(autouse=True)
+def _each_test_starts_with_no_missed_lock(monkeypatch):
+    monkeypatch.setattr(actor_ledger_lock, "_MISSED", set())
+
+
+@pytest.fixture
+def warned(monkeypatch):
+    lines: list[str] = []
+    monkeypatch.setattr(actor_ledger_lock.log, "warning", lambda text, *args: lines.append(text % args))
+    return lines
+
+
+def _ledger(home: Path) -> Path:
+    return home / actor_ledger.LEDGER_REL
+
+
+def _hold(home: Path) -> int:
+    """Take the writer lock as another writer would, through a descriptor of its own."""
+    _ledger(home).parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(actor_ledger_lock.lock_path(str(_ledger(home))), os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def test_two_publishers_that_start_together_cannot_both_find_the_record_free(monkeypatch, tmp_path):
+    """Each publisher stops inside its first read until the other reads too, or half a second passes.
+
+    With the lock the second cannot enter its read while the first is between
+    its read and its write, so the two never meet there, the second reads the
+    first's record, and exactly one holds the record. The first also stops at
+    its replace: no other publisher may read while that write is pending.
+    """
+    monkeypatch.setattr(actor_ledger_lock, "LOCK_WAIT_S", 60.0)
+    real_read, real_replace = actor_ledger.read_ledger, os.replace
+    both_reading = threading.Barrier(2)
+    another_reads = threading.Event()
+    parked: list[str] = []
+    met: list[str] = []
+    first_reads: dict[str, int | None] = {}
+    writing: list[str] = []
+    read_during_a_write: list[str] = []
+
+    def reading(*args, **kwargs):
+        me = threading.current_thread().name
+        first = me not in parked
+        if first:
+            parked.append(me)
+            if len(parked) == 2:
+                another_reads.set()
+            if writing:
+                read_during_a_write.append(me)
+            try:
+                both_reading.wait(timeout=0.5)
+                met.append(me)
+            except threading.BrokenBarrierError:
+                pass
+        ledger = real_read(*args, **kwargs)
+        if first:
+            first_reads[me] = (ledger["loop"] or {}).get("pid")
+        return ledger
+
+    def replacing(source, target):
+        writing.append(threading.current_thread().name)
+        another_reads.wait(0.5)
+        try:
+            return real_replace(source, target)
+        finally:
+            writing.clear()
+
+    monkeypatch.setattr(actor_ledger, "read_ledger", reading)
+    monkeypatch.setattr(os, "replace", replacing)
+    pids = {"a": os.getpid(), "b": os.getppid()}  # two live processes stand for two loops
+    published: dict[str, bool] = {}
+
+    def publish(name: str, address: str) -> None:
+        published[name] = actor_ledger.publish_loop(
+            address, proc_id=f"{name * 16}", loop_pid=pids[name], home=str(tmp_path))
+
+    threads = [threading.Thread(target=publish, args=pair, name=pair[0])
+               for pair in (("a", ADDRESS_A), ("b", ADDRESS_B))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(120)
+    assert not any(thread.is_alive() for thread in threads)
+
+    assert met == []  # never two publishers between the read and the write
+    assert read_during_a_write == []
+    winner, loser = parked
+    assert first_reads == {winner: None, loser: pids[winner]}
+    assert published == {winner: True, loser: False}
+    assert json.loads(_ledger(tmp_path).read_text())["loop"]["pid"] == pids[winner]
+
+
+_PUBLISHER = """
+import sys
+from dgx_monarch import worker_proc_id
+from dgx_monarch.cli import actor_ledger
+for line in sys.stdin:
+    done = actor_ledger.publish_loop(sys.argv[1], proc_id=worker_proc_id.current(), home=line.strip())
+    print(int(done), flush=True)
+"""
+
+
+def test_two_real_processes_publishing_together_leave_one_holder(tmp_path):
+    """Two processes publish into one home at the same moment, thirty homes in a row."""
+    script = tmp_path / "publisher.py"
+    script.write_text(_PUBLISHER, encoding="utf-8")
+    loops = [subprocess.Popen([sys.executable, str(script), address], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True, env={**os.environ, "PYTHONPATH": SRC})
+             for address in (ADDRESS_A, ADDRESS_B)]
+    try:
+        for round_ in range(30):
+            home = tmp_path / f"home-{round_}"
+            for loop in loops:
+                loop.stdin.write(f"{home}\n")
+            for loop in loops:
+                loop.stdin.flush()
+            answers = [loop.stdout.readline().strip() for loop in loops]
+            assert sorted(answers) == ["0", "1"], (round_, answers)
+            holder = loops[answers.index("1")]
+            assert json.loads(_ledger(home).read_text())["loop"]["pid"] == holder.pid
+    finally:
+        for loop in loops:
+            loop.kill()
+            loop.wait()
+
+
+def test_a_publisher_whose_wait_runs_out_changes_nothing_and_says_so_once(monkeypatch, tmp_path, warned):
+    monkeypatch.setattr(actor_ledger_lock, "LOCK_WAIT_S", 0.0)
+    assert actor_ledger.publish_loop(ADDRESS_A, proc_id=worker_proc_id.current(), home=str(tmp_path))
+    before = _ledger(tmp_path).read_bytes()
+    mark = _ledger(tmp_path).stat().st_mtime_ns
+    other = _hold(tmp_path)
+    try:
+        # A later start of this loop serves a new id; a tick long after is due a heartbeat write.
+        assert actor_ledger.publish_loop(ADDRESS_A, proc_id="f" * 16, home=str(tmp_path)) is False
+        kept = actor_ledger.tick(ADDRESS_A, home=str(tmp_path), proc_id="f" * 16, now=10.0 ** 10)
+        actor_ledger.prune_dead_rows(str(_ledger(tmp_path)))
+        assert kept["loop"]["proc_id"] != "f" * 16
+        assert _ledger(tmp_path).read_bytes() == before and _ledger(tmp_path).stat().st_mtime_ns == mark
+        assert len(warned) == 1 and "another writer holds it" in warned[0]
+    finally:
+        os.close(other)
+    assert actor_ledger.publish_loop(ADDRESS_A, proc_id="f" * 16, home=str(tmp_path)) is True
+    assert len(warned) == 1
+    other = _hold(tmp_path)
+    try:
+        actor_ledger.tick(ADDRESS_A, home=str(tmp_path), proc_id="e" * 16)
+    finally:
+        os.close(other)
+    assert len(warned) == 2  # a new miss after a write that took the lock is said again
+
+
+def test_a_prune_that_cannot_take_the_lock_removes_no_row(monkeypatch, tmp_path):
+    monkeypatch.setattr(actor_ledger_lock, "LOCK_WAIT_S", 0.0)
+    path = str(_ledger(tmp_path))
+    ledger = actor_ledger.read_ledger(path)
+    ledger["actors"] = [{"pid": 2 ** 22 + 7, "starttime": 1, "address": ADDRESS_A, "loop_pid": 0,
+                         "loop_starttime": 0, "marker": "cmdline", "first_seen": 1.0, "last_seen": 1.0,
+                         "orphan_since": None}]
+    assert actor_ledger.write_ledger(ledger, path)
+    other = _hold(tmp_path)
+    try:
+        actor_ledger.prune_dead_rows(path)
+        assert len(actor_ledger.read_ledger(path)["actors"]) == 1
+    finally:
+        os.close(other)
+    actor_ledger.prune_dead_rows(path)
+    assert actor_ledger.read_ledger(path)["actors"] == []
+
+
+def test_a_lock_file_that_does_not_open_stops_the_write(monkeypatch, tmp_path, warned):
+    assert actor_ledger.publish_loop(ADDRESS_A, proc_id=worker_proc_id.current(), home=str(tmp_path))
+    lock = Path(actor_ledger_lock.lock_path(str(_ledger(tmp_path))))
+    lock.unlink()
+    lock.symlink_to(tmp_path / "elsewhere")  # never followed
+    assert actor_ledger.publish_loop(ADDRESS_A, proc_id="f" * 16, home=str(tmp_path)) is False
+    assert not (tmp_path / "elsewhere").exists()
+    assert len(warned) == 1 and "does not open" in warned[0]
+
+
+_HOLDER = """
+import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+print("held", flush=True)
+time.sleep(600)
+"""
+
+
+def test_a_killed_holders_lock_does_not_block_the_next_writer(monkeypatch, tmp_path):
+    monkeypatch.setattr(actor_ledger_lock, "LOCK_WAIT_S", 0.0)
+    _ledger(tmp_path).parent.mkdir(parents=True)
+    holder = subprocess.Popen(
+        [sys.executable, "-c", _HOLDER, actor_ledger_lock.lock_path(str(_ledger(tmp_path)))],
+        stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        assert actor_ledger.publish_loop(ADDRESS_A, proc_id=worker_proc_id.current(), home=str(tmp_path)) is False
+        assert not _ledger(tmp_path).exists()
+    finally:
+        holder.kill()
+        holder.wait()
+    assert actor_ledger.publish_loop(ADDRESS_A, proc_id=worker_proc_id.current(), home=str(tmp_path)) is True
+
+
+def test_the_lock_file_is_private_stays_and_is_no_leftover(tmp_path):
+    """Beside the ledger, mode 0600, never removed, and not a temporary file the write sweep judges."""
+    value = worker_proc_id.current()
+    assert actor_ledger.publish_loop(ADDRESS_A, proc_id=value, home=str(tmp_path))
+    folder = _ledger(tmp_path).parent
+    lock = folder / "actor-procs.json.lock"
+    assert sorted(entry.name for entry in folder.iterdir()) == ["actor-procs.json", lock.name]
+    assert stat.S_IMODE(lock.stat().st_mode) == 0o600 and lock.stat().st_size == 0
+    inode = lock.stat().st_ino
+    actor_ledger.tick(ADDRESS_A, home=str(tmp_path), proc_id=value, now=10.0 ** 10)
+    actor_ledger.prune_dead_rows(str(_ledger(tmp_path)))
+    assert actor_ledger.sweep_dead_temps(str(_ledger(tmp_path))) == 0
+    assert lock.stat().st_ino == inode
+
+
+def test_a_reader_takes_no_lock(monkeypatch, tmp_path):
+    value = worker_proc_id.current()
+    assert actor_ledger.publish_loop(ADDRESS_A, proc_id=value, home=str(tmp_path))
+    monkeypatch.setattr(fcntl, "flock", lambda *_a: pytest.fail("a reader asked for the lock"))
+    assert actor_ledger.read_ledger(home=str(tmp_path))["loop"]["proc_id"] == value

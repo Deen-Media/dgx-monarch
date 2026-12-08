@@ -2518,7 +2518,10 @@ sections after them list every change.
   started with, instead of reading `HOME` again on every tick. A Worker loop
   no longer overwrites the record of another live loop of the same account:
   the first keeps it, and the second says it could not publish its id and
-  refuses attaches until the first exits.
+  refuses attaches until the first exits. Two loops that start at the same
+  moment can no longer both take the record: every write of the ledger holds
+  a lock file beside it, `actor-procs.json.lock`, from its read to its
+  write. The file stays in `~/.local/state/dgx-monarch/`; leave it there.
 - Worker commands now find Worker loops of the calling account only, and a
   process lookup that fails (pgrep or pkill exiting with a fault) reads as
   UNKNOWN, never as a stopped loop: `dgxm down` no longer reports a host down

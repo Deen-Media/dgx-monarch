@@ -371,8 +371,12 @@ not writable by the user the Worker service runs as; make it writable. The
 second: another live loop of this account on that machine holds the record.
 One account keeps one loop record per machine, the first live loop keeps it
 until it exits, and a second loop writes nothing over it (two Worker loops of
-one account on one machine are outside the supported layout). Find the holder
-by the pid in the record, then stop that loop:
+one account on one machine are outside the supported layout). Loops that
+start together take turns at the record through the lock file beside it,
+`actor-procs.json.lock`, which stays in that folder and is never removed; a
+loop that waited three seconds for the lock without getting it writes
+nothing and logs `the writer lock ... could not be taken` once. Find the
+holder by the pid in the record, then stop that loop:
 
 ```bash
 python3 -c "import json, os; print(json.load(open(os.path.expanduser('~/.local/state/dgx-monarch/actor-procs.json')))['loop'])"

@@ -165,6 +165,7 @@ def test_the_live_worker_s_ledger_writes_add_nothing_to_the_notice(tmp_path):
     root.mkdir()
     (root / "actor-procs.json").write_text("{}")
     marks = live_state_marks([str(root)], live_writer=str(root))
+    (root / "actor-procs.json.lock").touch()  # the writer lock, made by the first write and kept
     for rewrite in range(3):  # the ledger writer's own steps: a temporary file, then a rename over the ledger
         temporary = root / f"actor-procs.json.{os.getpid()}.4242.{rewrite}.tmp"
         temporary.write_text("{}")

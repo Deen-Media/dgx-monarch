@@ -842,7 +842,8 @@ def service_manager_guard_calls(request):
 # changed directly in one of them or in one of its subfolders; a file
 # rewritten in place two levels down is not seen), and what changed goes into
 # one notice at the end of the session. The live Worker's own places are left
-# out: its ledger, its runtime folder and the hardware-evidence folder.
+# out: its ledger with the ledger's writer lock file, its runtime folder and
+# the hardware-evidence folder.
 
 _LIVE_STATE_RELS = (".local/state/dgx-monarch", ".config/systemd/user", ".config/dgx-monarch",
                     ".local/share/dgx-monarch")
@@ -889,7 +890,8 @@ LIVE_STATE_ROOTS: list[str] = sorted({
     form for rel in _LIVE_STATE_RELS
     for form in (os.path.join(_REAL_HOME, rel), os.path.realpath(os.path.join(_REAL_HOME, rel)))})
 # The live Worker writes these itself; the ledger is judged by the loop it names.
-_LIVE_WRITERS_OWN = re.compile(r"actor-procs\.json(\.\d+\.(\d+|nostat)\.\d+\.tmp)?|runtime|hardware-evidence")
+_LIVE_WRITERS_OWN = re.compile(
+    r"actor-procs\.json(\.lock|\.\d+\.(\d+|nostat)\.\d+\.tmp)?|runtime|hardware-evidence")
 LIVE_STATE_WRITES: list[str] = []
 # (test, change) for each change under the folders that no test is charged with.
 LIVE_STATE_SEEN: list[tuple[str, str]] = []
