@@ -456,7 +456,7 @@ def register(app: Any, web: Any) -> None:
                 {"t": time.time(), "pending": [], "active": [],
                  "consent_error": "TimeoutError"},
                 status=503)
-        return web.json_response(json.loads(json.dumps(payload, default=str)))
+        return web.json_response(routes._json_payload(payload))  # strict JSON, as every route
 
     @app.routes.post("/dgxm/consent")
     async def dgxm_consent(request):
@@ -495,6 +495,6 @@ def register(app: Any, web: Any) -> None:
             return web.json_response(
                 {"ok": False, "detail": "consent action timed out server-side; see driver log"},
                 status=503)
-        return web.json_response(payload, status=status)
+        return web.json_response(routes._json_payload(payload), status=status)
 
     log.info("consent routes registered: /dgxm/consents /dgxm/consent")

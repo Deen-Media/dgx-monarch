@@ -137,14 +137,19 @@ def record_capacity_stop(
         "capacity_detail": capacity_classification(refused) or None,
     }
     try:
-        ledger.record(key, artifacts, commit, CAPACITY_STOP_VERDICT, row,
-                      capability_context)
+        # GateLedger.record answers False for a ledger it could not write.
+        written = ledger.record(key, artifacts, commit, CAPACITY_STOP_VERDICT, row,
+                                capability_context) is not False
     except Exception as record_exc:
+        written = False
         safe_call(log.warning,
                   "could not persist the identity gate's capacity row: %r",
                   record_exc)
+    outcome = ("recorded one INCONCLUSIVE capacity row and took no residency lever."
+               if written else
+               "took no residency lever; it could not record its INCONCLUSIVE capacity "
+               "row, because the gate ledger did not take it (the driver log says why).")
     head, newline, tail = failure_text(refused).partition("\n")
     return CeremonyCapacityStop(
         f"{head.rstrip()} The identity gate ran no proof render: this request "
-        f"cannot fit {path}, so it recorded one INCONCLUSIVE capacity row and "
-        f"took no residency lever.{newline}{tail}")
+        f"cannot fit {path}, so it {outcome}{newline}{tail}")

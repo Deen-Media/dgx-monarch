@@ -19,6 +19,35 @@ def _artifact_stat_key(path: str, stat: os.stat_result) -> tuple:
     )
 
 
+def opened_stat_keys(paths: Iterable[str | None]) -> tuple:
+    """Each file's stat key as a load is about to open it; None for a file it cannot stat.
+
+    A resident keeps these (actor/stored_model.py), so resident-adoption evidence
+    binds the file it hashes to the one the load opened by identity, not by clock.
+    """
+    keys: list[tuple | None] = []
+    for path in paths:
+        try:
+            keys.append(None if path is None else _artifact_stat_key(path, os.stat(path)))
+        except (OSError, TypeError, ValueError):
+            keys.append(None)
+    return tuple(keys)
+
+
+def stable_stat_record(value: os.stat_result) -> dict[str, int]:
+    """The stat fields that must not move while a file is hashed (adoption_evidence)."""
+    return {
+        "dev": int(value.st_dev),
+        "ino": int(value.st_ino),
+        "mode": int(value.st_mode),
+        "nlink": int(value.st_nlink),
+        "uid": int(value.st_uid),
+        "size": int(value.st_size),
+        "mtime_ns": int(value.st_mtime_ns),
+        "ctime_ns": int(value.st_ctime_ns),
+    }
+
+
 def _sample_offsets(size: int) -> tuple[int, int, int]:
     return (0, max(0, size // 2 - _SAMPLE_BYTES // 2), max(0, size - _SAMPLE_BYTES))
 

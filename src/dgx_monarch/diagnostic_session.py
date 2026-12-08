@@ -106,6 +106,8 @@ class Capture:
             self._gaps[reason] = self._gaps.get(reason, 0) + 1
 
     def _stream(self, name: str, block: object, identity: dict) -> None:
+        if self._stopped is not None:
+            return  # a bound already met: no later stream adds to it or renames it
         if not isinstance(block, dict) or block.get("available") is not True or block.get("schema") != 1:
             self.gap("collector_missing")
             return

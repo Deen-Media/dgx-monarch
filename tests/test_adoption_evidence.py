@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 import types
 
 import pytest
@@ -72,6 +73,118 @@ def test_malformed_context_is_rejected(mutate):
         adoption_evidence.validate_context(value)
 
 
+def _opened(*paths) -> tuple:
+    """The stat keys a load reads as it opens these files (actor/store_load.py)."""
+    from dgx_monarch.gate_artifacts import opened_stat_keys
+
+    return opened_stat_keys([str(path) for path in paths])
+
+
+def _one_checkpoint_rig(tmp_path):
+    from dgx_monarch.gate_artifacts import artifact_signature
+
+    checkpoint = tmp_path / "model.safetensors"
+    loaded = bytes(b"\x11" * (8 << 20))
+    checkpoint.write_bytes(loaded)
+
+    def identity(_name, _loras):
+        return {"artifacts": [{"kind": "diffusion_models",
+                               "signature": artifact_signature(str(checkpoint))}]}
+
+    expected = identity(None, None)
+    resident = types.SimpleNamespace(artifact_identity=expected, slab=None,
+                                     artifact_stat_keys=_opened(checkpoint))
+    worker = types.SimpleNamespace(
+        store=types.SimpleNamespace(current=resident, uncond=None, lora_low_rss=True),
+        _setup_generation=7, rank=0, world=1,
+        topology={"ulysses": 1, "ring": 1, "cfg": 1, "dp": 1}, _active_worker_args={})
+    request = {
+        "kind": "ksampler",
+        "model": {"unet_name": checkpoint.name, "options": {}, "loras": [],
+                  "model_sampling": None},
+        "_dgxm_render_id": "d" * 32,
+        "_dgxm_normal_residency_mode": "required",
+        adoption_evidence.CONTEXT_REQUEST_KEY: _context(),
+    }
+
+    def build():
+        return adoption_evidence.build_worker_evidence(
+            worker, request, [expected], resolver=lambda _kind, _name: str(checkpoint),
+            identity_fn=identity)
+
+    return checkpoint, loaded, resident, identity, expected, build
+
+
+def _edit_outside_the_samples(checkpoint, loaded: bytes) -> None:
+    time.sleep(0.05)  # past the kernel's coarse file clock, so the edit moves the stat key
+    edited = bytearray(loaded)
+    edited[2 << 20:(2 << 20) + 4096] = b"\x22" * 4096  # outside every sample window
+    checkpoint.write_bytes(bytes(edited))
+
+
+@pytest.mark.parametrize("when", ["during the load", "on a clock that runs behind"])
+def test_worker_evidence_binds_the_file_its_load_opened_by_identity_not_by_clock(
+        tmp_path, when):
+    """The load read the file's stat key as it opened it. A change made while the
+    load ran, or on storage whose clock runs behind the Worker's, has a ctime
+    before the resident's load time, so a clock compare let it through; the key
+    compare refuses it."""
+    checkpoint, loaded, resident, identity, expected, build = _one_checkpoint_rig(tmp_path)
+    _edit_outside_the_samples(checkpoint, loaded)  # after the load opened it
+    resident.loaded_at = time.time() + (0.05 if when == "during the load" else 3600.0)
+    assert identity(None, None) == expected  # the bounded identity cannot see it
+    with pytest.raises(adoption_evidence.ResidentAdoptionEvidenceError,
+                       match="changed after the resident loaded it"):
+        build()
+
+
+def test_worker_evidence_refuses_a_file_changed_after_the_resident_loaded_it(tmp_path):
+    """The full hash is of the file now; it binds the resident only while the file
+    is the one its load opened. An edit outside the bounded identity's sample
+    windows passes that identity, so the evidence refuses it by the stat key."""
+    from dgx_monarch.gate_artifacts import artifact_signature
+
+    checkpoint = tmp_path / "model.safetensors"
+    loaded = bytes(b"\x11" * (8 << 20))
+    checkpoint.write_bytes(loaded)
+
+    def identity(_name, _loras):
+        return {"artifacts": [{"kind": "diffusion_models",
+                               "signature": artifact_signature(str(checkpoint))}]}
+
+    expected = identity(None, None)
+    resident = types.SimpleNamespace(artifact_identity=expected, slab=None,
+                                     artifact_stat_keys=_opened(checkpoint))
+    worker = types.SimpleNamespace(
+        store=types.SimpleNamespace(current=resident, uncond=None, lora_low_rss=True),
+        _setup_generation=7, rank=0, world=1,
+        topology={"ulysses": 1, "ring": 1, "cfg": 1, "dp": 1}, _active_worker_args={})
+    request = {
+        "kind": "ksampler",
+        "model": {"unet_name": checkpoint.name, "options": {}, "loras": [],
+                  "model_sampling": None},
+        "_dgxm_render_id": "d" * 32,
+        "_dgxm_normal_residency_mode": "required",
+        adoption_evidence.CONTEXT_REQUEST_KEY: _context(),
+    }
+
+    def build():
+        return adoption_evidence.build_worker_evidence(
+            worker, request, [expected], resolver=lambda _kind, _name: str(checkpoint),
+            identity_fn=identity)
+
+    assert build()["models"][0]["artifacts"][0]["sha256"] == hashlib.sha256(loaded).hexdigest()
+    _edit_outside_the_samples(checkpoint, loaded)
+    assert identity(None, None) == expected  # the bounded identity cannot see it
+    with pytest.raises(adoption_evidence.ResidentAdoptionEvidenceError,
+                       match="changed after the resident loaded it"):
+        build()
+    checkpoint.write_bytes(loaded)
+    resident.artifact_stat_keys = ()  # a resident that kept no key proves nothing either
+    with pytest.raises(adoption_evidence.ResidentAdoptionEvidenceError):
+        build()
+
+
 def test_stable_full_content_hash_and_worker_evidence_are_path_free(tmp_path):
     checkpoint = tmp_path / "private-model-name.sft"
     lora = tmp_path / "private-lora-name.sft"
@@ -96,6 +209,7 @@ def test_stable_full_content_hash_and_worker_evidence_are_path_free(tmp_path):
     resident = types.SimpleNamespace(
         artifact_identity=expected,
         slab=object(),
+        artifact_stat_keys=_opened(checkpoint, lora),  # what its load opened
     )
     worker = types.SimpleNamespace(
         store=types.SimpleNamespace(
@@ -215,6 +329,28 @@ def test_full_content_identity_rejects_symlinks_and_multiple_links(tmp_path):
     ):
         adoption_evidence.stable_file_identity(
             str(target), label="model-0-artifact-0")
+
+
+def test_full_content_identity_refuses_a_named_pipe_without_waiting_for_a_writer(tmp_path):
+    """A FIFO at the checkpoint path used to block the open until something
+    wrote to it; it opens at once now and fails the regular-file check."""
+    pipe = tmp_path / "model.safetensors"
+    os.mkfifo(pipe)
+    outcome: list[BaseException | None] = []
+
+    def identify():
+        try:
+            adoption_evidence.stable_file_identity(str(pipe), label="model-0-artifact-0")
+            outcome.append(None)
+        except BaseException as exc:
+            outcome.append(exc)
+
+    reader = threading.Thread(target=identify, daemon=True)
+    reader.start()
+    reader.join(timeout=10)
+    assert not reader.is_alive(), "the identity read waited on a named pipe"
+    assert isinstance(outcome[0], adoption_evidence.ResidentAdoptionEvidenceError)
+    assert "one owner-held regular file" in str(outcome[0])
 
 
 def test_full_hash_cache_is_exact_stat_keyed_and_advises_each_chunk(

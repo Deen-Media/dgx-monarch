@@ -48,8 +48,12 @@ def _action_request_allowed(
             return False, f"malformed Host or Origin on {action} request"
 
         def endpoint(parts, endpoint_scheme: str) -> tuple[str, int]:
+            # The name as written (a trailing dot is another spelling) and a real
+            # port: an explicit 0 names no port, so it is malformed, not the default.
+            if parts.port == 0:
+                raise ValueError("port 0")
             default_port = 443 if endpoint_scheme == "https" else 80
-            return parts.hostname.lower().rstrip("."), parts.port or default_port
+            return parts.hostname.lower(), parts.port or default_port
 
         host_endpoint = endpoint(host_parts, scheme)
         origin_endpoint = endpoint(origin_parts, origin_parts.scheme.lower())

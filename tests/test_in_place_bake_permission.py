@@ -211,6 +211,40 @@ def test_the_real_submit_strips_an_incoming_field_and_stamps_its_own(monkeypatch
     assert request.get(IN_PLACE_BAKE_PROVEN, False) is (is_proven is True)
 
 
+def test_the_permission_reads_the_graphs_own_policy_not_the_stock_fallback(monkeypatch, tmp_path):
+    """A default Init with the switch turned off and no lora-off PASS: authorization
+    falls back to stock and injects slab_weights=False, which hid the default
+    Init's PASS (recorded with slab_weights absent) from the permission. That
+    fallback is the very case the permission exists for, so it reads the policy
+    the graph asked for (after any FAIL quarantine), as DESIGN says."""
+    import dgx_monarch.nodes.common as common
+    from dgx_monarch import mesh_setup
+    from dgx_monarch.nodes.pending import PendingRenderHandoff
+    from render_sessions_helpers import _real_handle, _stub_direct_submit
+    from test_gating_off_posture import _lora_model
+
+    graph, ledger_handle = _lora_model(monkeypatch, tmp_path, auto_gate="first_use", state="unknown")
+    graph = dataclasses.replace(graph, mesh=dataclasses.replace(
+        graph.mesh, worker_args={"lora_low_rss": False}))  # slab_weights left at auto
+    handle = _real_handle()
+    for name in ("config", "config_fingerprint", "n_hosts", "gpus_per_host"):
+        setattr(handle, name, getattr(ledger_handle, name))
+    _stub_direct_submit(monkeypatch, handle, lambda *_args, **_kwargs: object())
+    seen = []
+    monkeypatch.setattr(permission, "proven",
+                        lambda model, *_args, **_kwargs: seen.append(dict(model.mesh.worker_args)))
+
+    def setup(*_args, **_kwargs):
+        raise _ReachedSetup()
+
+    monkeypatch.setattr(mesh_setup, "ensure_request_setup", setup)
+    spec = dataclasses.replace(graph, mesh=dataclasses.replace(graph.mesh, handle=handle))
+    with pytest.raises(_ReachedSetup):
+        common.submit_render(spec, {}, {"samples": object()}, cfg_value=1.0, steps_hint=2,
+                             handoff=PendingRenderHandoff())
+    assert seen == [{"lora_low_rss": False}]
+
+
 def _worker(seen):
     def ensure(*args, **kwargs):
         seen.append((in_place_fallback.permitted(), kwargs))

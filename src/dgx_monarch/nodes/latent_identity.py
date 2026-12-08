@@ -55,13 +55,22 @@ def direct_nested_tensor_parts(value: object) -> tuple[Any, ...] | None:
     return parts
 
 
-def compare_latents(left: object, right: object) -> tuple[bool, float | None]:
-    """Compare every finite tensor in a plain or direct Comfy latent exactly.
+def _same_bytes(lhs: Any, rhs: Any) -> bool:
+    """Whether two tensors of one dtype and shape hold the same bytes, element by element."""
+    import torch
 
-    Identity-gate PASS requires the same representation and exact values.
-    Unsupported wrappers, malformed modalities, incompatible tensor metadata,
-    non-finite values, and comparison failures all deny identity without
-    raising after the proof renders have completed.
+    return bool(torch.equal(lhs.contiguous().reshape(-1).view(torch.uint8),
+                            rhs.contiguous().reshape(-1).view(torch.uint8)))
+
+
+def compare_latents(left: object, right: object) -> tuple[bool, float | None]:
+    """Compare every finite tensor in a plain or direct Comfy latent bit for bit.
+
+    Identity-gate PASS requires the same representation and the same bytes,
+    so +0.0 against -0.0 is no PASS, though the two values are equal and the
+    reported difference is 0.0. Unsupported wrappers, malformed modalities,
+    incompatible tensor metadata, non-finite values, and comparison failures
+    all deny identity without raising after the proof renders have completed.
     """
     import torch
 
@@ -102,7 +111,7 @@ def compare_latents(left: object, right: object) -> tuple[bool, float | None]:
         identical = True
         max_diff = 0.0
         for lhs, rhs in pairs:
-            component_identical = bool(torch.equal(lhs, rhs))
+            component_identical = bool(torch.equal(lhs, rhs)) and _same_bytes(lhs, rhs)
             identical = identical and component_identical
             if component_identical or not lhs.numel():
                 continue

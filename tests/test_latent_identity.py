@@ -220,6 +220,22 @@ def test_nonfinite_plain_or_nested_latents_never_grant_identity(
     ) == (False, None)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float64])
+def test_opposite_signed_zeros_are_not_bit_for_bit_identical(nested_tensor_type, dtype):
+    """A PASS means the bytes match; +0.0 and -0.0 are equal values in other bytes."""
+    positive = torch.tensor([[0.0, 1.5], [2.0, 0.0]], dtype=dtype)
+    negative = torch.tensor([[-0.0, 1.5], [2.0, 0.0]], dtype=dtype)
+    assert torch.equal(positive, negative)  # equal values, so only the bytes can tell
+
+    assert compare_latents(positive, positive.clone()) == (True, 0.0)
+    assert compare_latents(positive, negative) == (False, 0.0)
+    assert compare_latents(positive.t(), negative.t()) == (False, 0.0)  # not contiguous
+    assert compare_latents(
+        _packed(nested_tensor_type, audio=positive),
+        _packed(nested_tensor_type, audio=negative),
+    ) == (False, 0.0)
+
+
 def test_finite_exact_float64_extremes_remain_pass_eligible():
     latent = torch.tensor([torch.finfo(torch.float64).max], dtype=torch.float64)
 

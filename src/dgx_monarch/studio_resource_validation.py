@@ -46,8 +46,11 @@ def validate_studio_resources(root: str, require_all: bool = True) -> dict[str, 
                 # may let another account write though the group is private.
                 if members - {owner} or has_access_list(descriptor):
                     raise RuntimeError("Studio resource is writable by another owner")
-            chunks = []
+            chunks, total = [], 0
             while chunk := os.read(descriptor, 1024 * 1024):
+                total += len(chunk)
+                if total > before.st_size:  # it grew: refuse now, never read on
+                    raise RuntimeError("Studio resource changed during validation")
                 chunks.append(chunk)
             after = os.fstat(descriptor)
         finally:
@@ -122,6 +125,21 @@ _REQUIRED_RESOURCES = frozenset({"studio/data/parity.json", "studio/data/present
                                  "studio/data/workflows.json", "studio/static/index.html"})
 _ASSET_PATH = r"studio/static/assets/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|css)"
 _RESOURCE_LIMIT = 2048
+_RESOURCE_BYTES = 32 * 1024 * 1024  # the strict reader's per-file cap
+
+
+def _capped_sha256(entry: Any, name: str) -> str:
+    """Hash one packaged file, refusing it once it passes ``_RESOURCE_BYTES``."""
+    import hashlib
+
+    digest, total = hashlib.sha256(), 0
+    with entry.open("rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            total += len(chunk)
+            if total > _RESOURCE_BYTES:
+                raise RuntimeError(f"{name} is larger than {_RESOURCE_BYTES} bytes")
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def check_packaged_studio_resources(root: Any = None) -> dict[str, str]:
@@ -134,7 +152,6 @@ def check_packaged_studio_resources(root: Any = None) -> dict[str, str]:
     directory with the same layout.
     """
     import ast
-    import hashlib
     import re
     from importlib.resources import files
 
@@ -185,7 +202,7 @@ def check_packaged_studio_resources(root: Any = None) -> dict[str, str]:
         problems = [f"missing {name}" for name in missing[:5]] + [f"unexpected {name}" for name in extra[:5]]
         raise RuntimeError("the packaged files differ from the manifest: " + ", ".join(problems))
     changed = sorted(relative for relative in table
-                     if hashlib.sha256(package.joinpath(*relative.split("/")).read_bytes()).hexdigest() != table[relative])
+                     if _capped_sha256(package.joinpath(*relative.split("/")), relative) != table[relative])
     if changed:
         raise RuntimeError("these files differ from their manifest hash: " + ", ".join(changed[:5]))
     return table

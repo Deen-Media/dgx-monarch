@@ -49,6 +49,10 @@ BUDGET = ("minimax_h3 activation preflight: 60.1 GiB needed per rank, 56.3 GiB "
 STOP_SENTENCE = ("The identity gate ran no proof render: this request cannot fit "
                  "the slab path, so it recorded one INCONCLUSIVE capacity row and "
                  "took no residency lever.")
+UNRECORDED_STOP_SENTENCE = (
+    "The identity gate ran no proof render: this request cannot fit the slab path, "
+    "so it took no residency lever; it could not record its INCONCLUSIVE capacity "
+    "row, because the gate ledger did not take it (the driver log says why).")
 
 
 def _refused(error: type[Exception] = mesh_safety.StockLoadCapacityError) -> Exception:
@@ -255,17 +259,22 @@ def test_the_vocabulary_accepts_the_stop_row(tmp_path):
         gate_inconclusive.NO_QUARANTINE_VERDICTS)
 
 
-def test_a_failed_append_still_stops(monkeypatch):
+@pytest.mark.parametrize("failure", ["raises", "returns False"])
+def test_a_failed_append_still_stops(monkeypatch, failure):
     """A ledger that cannot take the row logs it; the stop stands, and the
-    next request prices again."""
+    next request prices again. The sentence then says the row was not recorded,
+    whether the ledger raised or answered False (GateLedger.record does that)."""
     class Ledger:
         def record(self, *_args):
-            raise OSError("read-only output directory")
+            if failure == "raises":
+                raise OSError("read-only output directory")
+            return False
 
     stop = record_capacity_stop(
         Ledger(), "combo", "artifact", "commit", {}, "model.safetensors",
         origin="explicit", run_id="x", loras=0, worker_args=SLAB, refused=_refused())
-    assert str(stop).endswith(STOP_SENTENCE)
+    assert str(stop).endswith(UNRECORDED_STOP_SENTENCE)
+    assert "recorded one INCONCLUSIVE" not in str(stop)
 
 
 # 3. The automatic path.

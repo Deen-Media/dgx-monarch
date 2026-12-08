@@ -526,6 +526,122 @@ def test_retest_guard_atomically_denies_every_context_until_exact_finals(
     ] == ["inconclusive"] * 3
 
 
+_RETEST_CONTEXTS = [
+    {"kind": "normal", "worker_args": {}},
+    {"kind": "fleet", "worker_args": {}},
+    {"kind": "normal", "worker_args": {"slab_weights": True}},
+]
+
+
+def _withdrawable_retest(tmp_path):
+    """A PASS, an INCONCLUSIVE and no row at all, then one retest over the three."""
+    led = GateLedger(str(tmp_path))
+    led.record("k", "sig", "commit", "PASS", context=_RETEST_CONTEXTS[0])
+    led.record("k", "sig", "commit", "INCONCLUSIVE", context=_RETEST_CONTEXTS[1])
+    before = [led.lookup_with_integrity("k", "sig", "commit", context)
+              for context in _RETEST_CONTEXTS]
+    led.begin_retest_required("k", "sig", "commit", _RETEST_CONTEXTS,
+                              {"phase": "ceremony-preflight", "retest_id": "a" * 32})
+    assert [led.lookup("k", "sig", "commit", context)
+            for context in _RETEST_CONTEXTS] == ["inconclusive"] * 3
+    return led, before
+
+
+def test_a_withdrawn_retest_reads_exactly_as_the_ledger_stood_before_it(tmp_path):
+    """A fleet fault is no verdict: its withdrawal restores each context it denied,
+    the PASS, the INCONCLUSIVE and the absent row alike, and every reader sees
+    neither row. A process killed before the withdrawal keeps the denial above."""
+    led, before = _withdrawable_retest(tmp_path)
+
+    assert led.withdraw_retest("k", "sig", "commit", _RETEST_CONTEXTS, "a" * 32,
+                               {"reason": "a fleet fault"}) is True
+    restarted = GateLedger(str(tmp_path))
+    assert [restarted.lookup_with_integrity("k", "sig", "commit", context)
+            for context in _RETEST_CONTEXTS] == before
+    assert [entry["verdict"] for entry in restarted.entries()] == ["PASS", "INCONCLUSIVE"]
+    with open(restarted.path, encoding="utf-8") as handle:  # append-only: all four rows remain
+        assert [json.loads(line)["verdict"] for line in handle] == [
+            "PASS", "INCONCLUSIVE", "RETESTING", "WITHDRAWN"]
+
+
+@pytest.mark.parametrize("change", ["id", "contexts", "source", "commit", "earlier"])
+def test_a_withdrawal_that_does_not_match_its_retest_exactly_withdraws_nothing(
+        tmp_path, monkeypatch, change):
+    led, _before = _withdrawable_retest(tmp_path)
+    retest_id, contexts, commit = "a" * 32, _RETEST_CONTEXTS, "commit"
+    if change == "id":
+        retest_id = "b" * 32
+    elif change == "contexts":
+        contexts = _RETEST_CONTEXTS[:2]
+    elif change == "commit":
+        commit = "other"
+    elif change == "source":
+        cached = ledger_mod.runtime_provenance.cached_dgx_source_manifest_sha256
+        monkeypatch.setattr(ledger_mod.runtime_provenance,
+                            "cached_dgx_source_manifest_sha256", lambda: "f" * 64)
+    if change == "earlier":  # a withdrawal can only follow its retest
+        led2 = GateLedger(str(tmp_path / "earlier"))
+        assert led2.withdraw_retest("k", "sig", "commit", contexts, retest_id, {})
+        led2.begin_retest_required("k", "sig", "commit", contexts, {"retest_id": retest_id})
+        led = led2
+    else:
+        assert led.withdraw_retest("k", "sig", commit, contexts, retest_id, {})
+    if change == "source":
+        monkeypatch.setattr(ledger_mod.runtime_provenance,
+                            "cached_dgx_source_manifest_sha256", cached)
+    assert [led.lookup("k", "sig", "commit", context)
+            for context in _RETEST_CONTEXTS] == ["inconclusive"] * 3
+    assert all(entry["verdict"] != "WITHDRAWN" for entry in led.entries())
+
+
+def test_a_reader_that_does_not_know_a_withdrawal_still_reads_the_denial(tmp_path, monkeypatch):
+    """A build without the pairing sees an audit row it never matches to a combination."""
+    from dgx_monarch import gate_ledger_withdrawal
+    from dgx_monarch.gate_audit_vocab import trust_rows
+
+    led, _before = _withdrawable_retest(tmp_path)
+    assert led.withdraw_retest("k", "sig", "commit", _RETEST_CONTEXTS, "a" * 32, {})
+    monkeypatch.setattr(gate_ledger_withdrawal, "drop_withdrawn", lambda entries: entries)
+    assert [led.lookup("k", "sig", "commit", context)
+            for context in _RETEST_CONTEXTS] == ["inconclusive"] * 3
+    assert led.lookup("k", "sig", "commit") == "inconclusive"
+    assert [row["verdict"] for row in trust_rows(led.entries())] == [
+        "PASS", "INCONCLUSIVE", "RETESTING"]
+
+
+def test_a_withdrawal_that_cannot_be_written_leaves_the_denial(tmp_path, monkeypatch):
+    led, _before = _withdrawable_retest(tmp_path)
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("read-only output directory")
+
+    monkeypatch.setattr(led, "_append", refuse)
+    assert led.withdraw_retest("k", "sig", "commit", _RETEST_CONTEXTS, "a" * 32, {}) is False
+    assert [led.lookup("k", "sig", "commit", context)
+            for context in _RETEST_CONTEXTS] == ["inconclusive"] * 3
+
+
+def test_repair_and_the_consent_quarantine_read_a_withdrawn_retest_as_absent(
+        tmp_path, monkeypatch):
+    """`dgxm gate --repair` finds no open transaction in a withdrawn retest and the
+    consent quarantine reads the PASS it had held; a withdrawal that names another
+    retest leaves both reading as today."""
+    from dgx_monarch.cli.gate_repair import find_orphans
+    from dgx_monarch.nodes import consent_quarantine
+
+    paths = types.ModuleType("folder_paths")
+    paths.get_output_directory = lambda: str(tmp_path)
+    monkeypatch.setitem(sys.modules, "folder_paths", paths)
+    led, _before = _withdrawable_retest(tmp_path)
+    assert led.withdraw_retest("k", "sig", "commit", _RETEST_CONTEXTS, "b" * 32, {})
+    assert len(find_orphans(led.entries_with_integrity()[0])[0]) == 1
+    assert consent_quarantine.quarantine_decision("k", "sig", _RETEST_CONTEXTS[0]).state == "denied"
+
+    assert led.withdraw_retest("k", "sig", "commit", _RETEST_CONTEXTS, "a" * 32, {})
+    assert find_orphans(led.entries_with_integrity()[0]) == ([], 0)
+    assert consent_quarantine.quarantine_decision("k", "sig", _RETEST_CONTEXTS[0]).state == "clear"
+
+
 def test_a_terminal_inconclusive_supersedes_one_blocked_context_only(tmp_path):
     """The abort arm closes its transaction one context at a time (2026-09-02).
 
@@ -650,7 +766,9 @@ def test_existing_ledger_read_error_is_not_clean_unknown(
     def unreadable(*_args, **_kwargs):
         raise PermissionError("denied")
 
-    monkeypatch.setattr(ledger_mod, "open", unreadable, raising=False)
+    from dgx_monarch import gate_ledger_io  # the locked read lives there
+
+    monkeypatch.setattr(gate_ledger_io, "open", unreadable, raising=False)
     with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
         led.lookup("k", "sig", "commit")
 
@@ -1222,16 +1340,162 @@ def test_the_first_append_to_a_fresh_directory_syncs_the_directory(tmp_path, mon
     assert synced == [False]
 
 
-def test_a_directory_that_will_not_sync_leaves_the_row_written(tmp_path, monkeypatch):
-    """Durability of the name is unknown; the row itself is on disk either way."""
+@pytest.mark.parametrize("failure", ["open", "fsync"])
+def test_a_first_row_whose_directory_will_not_sync_is_not_reported_durable(
+        tmp_path, monkeypatch, failure):
+    """The row is on disk, but its file's name may not survive a power cut, so the
+    write answers False: an audit row then refuses its grant and no consent is saved
+    without its row. Reversed on purpose since its first form: the retry against the
+    now-existing file syncs the directory again, so while the sync keeps failing the
+    retry answers False too, where it used to answer True with no sync."""
     gate = GateLedger(str(tmp_path / "fresh"))
+    real_open, real_fsync = os.open, os.fsync
 
-    def refuse(path, flags):
-        raise OSError("no directory handle here")
+    def refuse_open(path, flags, *args):
+        if flags & getattr(os, "O_DIRECTORY", 0):
+            raise OSError("no directory handle here")
+        return real_open(path, flags, *args)
 
-    monkeypatch.setattr(ledger_mod.os, "open", refuse)
-    assert gate.record("combo", "sig", "commit", "PASS")
+    def refuse_fsync(fd):
+        if os.fstat(fd).st_mode & 0o170000 == 0o040000:
+            raise OSError(5, "directory sync failed")
+        return real_fsync(fd)
+
+    if failure == "open":
+        monkeypatch.setattr(ledger_mod.os, "open", refuse_open)
+    else:
+        monkeypatch.setattr(ledger_mod.os, "fsync", refuse_fsync)
+    assert gate.record("combo", "sig", "commit", "PASS") is False
     assert gate.lookup("combo", "sig", "commit") == "pass"
+    assert gate.record("combo", "sig", "commit", "FAIL") is False
+
+
+def test_a_retry_after_a_failed_directory_sync_syncs_until_one_succeeds(tmp_path, monkeypatch):
+    """Until a sync of the ledger's name has succeeded, every append syncs it again;
+    once one has, later appends need none."""
+    gate = GateLedger(str(tmp_path / "fresh"))
+    real_fsync, directory_syncs, failing = os.fsync, [], [True]
+
+    def fsync(fd):
+        if os.fstat(fd).st_mode & 0o170000 == 0o040000:
+            directory_syncs.append(failing[0])
+            if failing[0]:
+                raise OSError(5, "directory sync failed")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(ledger_mod.os, "fsync", fsync)
+    assert gate.record("combo", "sig", "commit", "PASS") is False
+    failing[0] = False
+    assert gate.record("combo", "sig", "commit", "FAIL") is True  # the retry synced
+    assert gate.record("combo", "sig", "commit", "PASS") is True
+    assert directory_syncs == [True, False]  # synced once it worked, then no more
+
+
+def test_a_ledger_deleted_and_written_again_syncs_its_new_name(tmp_path, monkeypatch):
+    """A synced path that is empty again (deleted or moved aside, then written by
+    the same process) is a new name, and the append syncs the directory again."""
+    gate = GateLedger(str(tmp_path / "fresh"))
+    real_fsync, directory_syncs = os.fsync, []
+
+    def fsync(fd):
+        if os.fstat(fd).st_mode & 0o170000 == 0o040000:
+            directory_syncs.append(fd)
+        return real_fsync(fd)
+
+    monkeypatch.setattr(ledger_mod.os, "fsync", fsync)
+    assert gate.record("combo", "sig", "commit", "PASS")
+    assert gate.record("combo", "sig", "commit", "PASS")
+    assert len(directory_syncs) == 1
+    os.unlink(gate.path)
+    assert gate.record("combo", "sig", "commit", "FAIL")
+    assert len(directory_syncs) == 2
+
+
+def test_a_reader_does_not_wait_past_its_bound_for_a_stopped_writer(tmp_path, monkeypatch):
+    """A writer stopped while it holds the lock (Ctrl-Z, a frozen cgroup, a stalled
+    fsync) must not hold the render path: the read waits at most its bound, then
+    reads without the lock."""
+    import fcntl
+    import time as time_mod
+
+    from dgx_monarch import gate_ledger_io
+
+    monkeypatch.setattr(gate_ledger_io, "READ_LOCK_DEADLINE_S", 0.2)
+    gate = GateLedger(str(tmp_path))
+    assert gate.record("combo", "sig", "commit", "PASS")
+    with open(gate.path, "a+b") as stopped:
+        fcntl.flock(stopped.fileno(), fcntl.LOCK_EX)
+        started = time_mod.monotonic()
+        entries, damage = gate.entries_with_integrity()
+        waited = time_mod.monotonic() - started
+        fcntl.flock(stopped.fileno(), fcntl.LOCK_UN)
+    assert 0.15 <= waited < 10
+    assert [entry["verdict"] for _line, entry in entries] == ["PASS"] and damage == 0
+
+
+def test_the_first_writer_syncs_the_new_name_before_it_lets_go_of_the_lock(
+        tmp_path, monkeypatch):
+    """No second writer can take the lock, append and return before the name is durable."""
+    import fcntl
+
+    from dgx_monarch import gate_ledger_io
+
+    events: list[str] = []
+    real_flock, real_sync = fcntl.flock, gate_ledger_io.fsync_directory
+
+    def flock(fd, operation):
+        if operation == fcntl.LOCK_UN:
+            events.append("unlock")
+        return real_flock(fd, operation)
+
+    def sync(directory):
+        events.append("directory synced")
+        return real_sync(directory)
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+    monkeypatch.setattr(gate_ledger_io, "fsync_directory", sync)
+    assert GateLedger(str(tmp_path / "fresh")).record("combo", "sig", "commit", "PASS")
+    assert events == ["directory synced", "unlock"]
+
+
+def test_a_reader_waits_for_a_live_writer_and_never_reads_its_half_row(tmp_path):
+    """A writer holds the exclusive lock through its whole row; a reader takes the
+    shared one, so it reads the row whole or not at all, never as damage."""
+    import fcntl
+    import threading
+    import time as time_mod
+
+    gate = GateLedger(str(tmp_path))
+    assert gate.record("combo", "sig", "commit", "PASS")
+    row = (json.dumps({"key": "combo", "artifacts": "sig", "comfy": "commit",
+                       "verdict": "FAIL"}) + "\n").encode()
+    seen: list = []
+    with open(gate.path, "a+b") as writer:
+        fcntl.flock(writer.fileno(), fcntl.LOCK_EX)
+        writer.write(row[:20])
+        writer.flush()
+        reader = threading.Thread(target=lambda: seen.append(gate.entries_with_integrity()))
+        reader.start()
+        time_mod.sleep(0.2)
+        assert reader.is_alive(), "the reader did not wait for the writer's lock"
+        writer.write(row[20:])
+        writer.flush()
+        fcntl.flock(writer.fileno(), fcntl.LOCK_UN)
+    reader.join(timeout=10)
+    ((entries, damage),) = seen
+    assert damage == 0
+    assert [entry["verdict"] for _line, entry in entries] == ["PASS", "FAIL"]
+
+
+def test_a_non_finite_detail_is_written_as_null_in_strict_json(tmp_path):
+    """No writer sends one today; a FAIL row that did must still be written."""
+    gate = GateLedger(str(tmp_path))
+    assert gate.record("combo", "sig", "commit", "FAIL", {"max_abs_latent_diff": float("nan")})
+    with open(gate.path, encoding="utf-8") as handle:
+        text = handle.read()
+    assert "NaN" not in text
+    assert json.loads(text)["max_abs_latent_diff"] is None
+    assert gate.lookup("combo", "sig", "commit") == "fail"
 
 
 def _git_branch_head(root, commit):
@@ -1271,6 +1535,47 @@ def test_comfy_commit_reads_the_code_checkout_under_base_directory(tmp_path, mon
     link.symlink_to(checkout, target_is_directory=True)
     folder_paths.__file__ = str(link / "folder_paths.py")
     assert ledger_mod.comfy_commit() == "a" * 12
+
+
+def test_comfy_commit_reads_a_linked_worktree_and_a_submodule(tmp_path, monkeypatch):
+    """A worktree's or submodule's ``.git`` is a file naming the git dir; a worktree's
+    git dir names the shared one, where its branch lives, in ``commondir``."""
+    repo = tmp_path / "repo"
+    _git_branch_head(repo, "c" * 40)
+    worktree_git = repo / ".git" / "worktrees" / "ComfyUI"
+    worktree_git.mkdir(parents=True)
+    (worktree_git / "HEAD").write_text("ref: refs/heads/master\n")
+    (worktree_git / "commondir").write_text("../..\n")
+    checkout = tmp_path / "ComfyUI"
+    checkout.mkdir()
+    (checkout / ".git").write_text(f"gitdir: {worktree_git}\n")
+    _folder_paths_stub(monkeypatch, base_path=checkout, module_file=checkout / "folder_paths.py")
+    assert ledger_mod.comfy_commit() == "c" * 12
+
+    module_git = tmp_path / "parent" / ".git" / "modules" / "ComfyUI"
+    _git_branch_head(module_git.parent, "d" * 40)  # a decoy one level up
+    (module_git / "refs" / "heads").mkdir(parents=True)
+    (module_git / "HEAD").write_text("ref: refs/heads/master\n")
+    (module_git / "refs" / "heads" / "master").write_text("e" * 40 + "\n")
+    submodule = tmp_path / "parent" / "ComfyUI"
+    submodule.mkdir(parents=True)
+    (submodule / ".git").write_text("gitdir: ../.git/modules/ComfyUI\n")
+    _folder_paths_stub(monkeypatch, base_path=submodule, module_file=submodule / "folder_paths.py")
+    assert ledger_mod.comfy_commit() == "e" * 12
+
+
+def test_comfy_commit_matches_a_packed_ref_by_its_whole_name(tmp_path, monkeypatch):
+    checkout = tmp_path / "ComfyUI"
+    git = checkout / ".git"
+    git.mkdir(parents=True)
+    (git / "HEAD").write_text("ref: refs/heads/master\n")
+    (git / "packed-refs").write_text(
+        "# pack-refs with: peeled fully-peeled sorted\n"
+        + "f" * 40 + " refs/remotes/mirror/refs/heads/master\n"
+        + "^" + "9" * 40 + "\n"
+        + "1" * 40 + " refs/heads/master\n")
+    _folder_paths_stub(monkeypatch, base_path=checkout, module_file=checkout / "folder_paths.py")
+    assert ledger_mod.comfy_commit() == "1" * 12
 
 
 def test_comfy_commit_is_unknown_only_when_the_checkout_has_no_git(tmp_path, monkeypatch):

@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..transfer_utils import raise_with_distinct_cause, reconcile_error, safe_call
+from . import gate_retest
 from .gate_capacity_stop import CeremonyCapacityStop
 from .gate_fsdp import (
     FSDP_PROOF_KIND,
@@ -117,6 +118,8 @@ def run_identity_ceremony(
                         model, handle, timeout_s=600, uncond=request.get("uncond_model"))
                 return result
         except BaseException as exc:
+            # A fault of the fleet its ceremony recorded nothing for takes nothing here.
+            took_nothing = gate_retest.session_took_nothing(exc, fsdp_scope_state)
             # A settled refusal keeps its own class here too: the ceremony
             # below has already recorded and retracted for it, so rewriting it
             # into an untyped abort would lose the guard the operator acts on.
@@ -128,6 +131,7 @@ def run_identity_ceremony(
                 and isinstance(exc, Exception)
                 and not isinstance(exc, FsdpGateProofError)
                 and settled_refusal_tag(exc) is None
+                and not took_nothing
                 else exc
             )
             primary = surfaced
@@ -141,6 +145,7 @@ def run_identity_ceremony(
             elif (
                 claimed
                 and not isinstance(exc, (FsdpGateProofError, CeremonyCapacityStop))
+                and not took_nothing
             ):
                 try:
                     with session.activate():

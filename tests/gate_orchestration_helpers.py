@@ -150,11 +150,17 @@ def _cross_mode_rig(
         def __init__(self):
             self.records = []
             self.retests = []
+            self.withdrawals = []
             self.events = events
 
         def begin_retest_required(self, *args):
             self.events.append(("retest", args[0]))
             self.retests.append(args)
+
+        def withdraw_retest(self, *args):
+            self.events.append(("withdraw", args[0]))
+            self.withdrawals.append(args)
+            return True
 
         def record(self, *args):
             self.records.append(args)

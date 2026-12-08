@@ -1948,12 +1948,14 @@ def test_a_pipeline_at_depth_two_stops_nothing_before_its_abort_retires_the_leas
     assert _trace(driver, "restart_reattach")[-1]["reason"] == "pinned_leases_held"
 
 
-def test_a_gate_run_quarantines_pushes_nothing_and_the_next_attach_is_fresh(
+def test_a_gate_run_takes_no_lever_pushes_nothing_and_the_next_attach_is_fresh(
         driver, monkeypatch):
     """An Identity Gate ceremony under its own real session: its leg meets
-    every loop restarted, the stale fleet is retired, the abort writes the
-    quarantine as for any abort and pushes nothing to the gone actors, the
-    session is released, and the next attach is a fresh fleet."""
+    every loop restarted, the stale fleet is retired, the session is released,
+    and the next attach is a fresh fleet. Reversed on purpose since 1.5: a
+    restart is a fault of the fleet, no verdict about the model, so the abort
+    takes no lever (nodes/gate_retest.py); it used to quarantine the
+    combination for the session. Nothing is pushed to the gone actors either way."""
     from dgx_monarch.mesh_session import RenderSession
     from dgx_monarch.nodes import common, gate, gate_identity, gate_session
 
@@ -1980,7 +1982,10 @@ def test_a_gate_run_quarantines_pushes_nothing_and_the_next_attach_is_fresh(
         gate_session.run_identity_ceremony(model, {}, {}, 4.5, 10, "auto_first_use", "run1",
                                            runtime=runtime)
     assert "The Worker loops restarted; queue again" in str(raised.value)
-    assert quarantined == [raised.value] and events == ["dispatch"]
+    assert quarantined == [] and events == ["dispatch"]
+    from dgx_monarch.nodes import gate_retest
+
+    assert gate_retest.recorded_nothing(raised.value)  # the automatic path renders on, no lever
     RenderSession().bind(fresh := mesh_mod.ensure_live(handle))  # released; a fresh fleet
     assert fresh is not handle and len(driver.dials) == 2
 

@@ -177,6 +177,29 @@ def test_waiver_builder_refuses_malformed_input(overrides):
         gate_audit.build_waiver_row(action="grant", **_waiver_fields(**overrides))
 
 
+@pytest.mark.parametrize("guard", ["ring_pad:", "ring_pad:minimax_h3\n"])
+def test_a_scoped_guard_with_an_empty_or_newline_scope_is_refused(guard):
+    from dgx_monarch.gate_audit_vocab import check_guard
+
+    assert check_guard("waive-known-wrong:ring-pad", "ring_pad:minimax_h3") == "ring_pad:minimax_h3"
+    with pytest.raises(ValueError):
+        check_guard("waive-known-wrong:ring-pad", guard)
+    with pytest.raises(ValueError):  # the stamp is there, so only the guard can refuse
+        gate_audit.build_waiver_row(action="grant", **_waiver_fields(
+            waiver_kind="waive-known-wrong:ring-pad", target_guard=guard,
+            stamp="rendered-under-waiver"))
+
+
+def test_a_digest_one_short_with_a_trailing_newline_is_refused():
+    from dgx_monarch.gate_audit_vocab import check_hex
+
+    assert check_hex(CONSENT, "consent_id", 32) == CONSENT
+    with pytest.raises(ValueError):
+        check_hex(CONSENT[:31] + "\n", "consent_id", 32)
+    with pytest.raises(ValueError):
+        gate_audit.build_waiver_row(action="grant", **_waiver_fields(consent_id=CONSENT[:31] + "\n"))
+
+
 def test_waiver_builder_refuses_a_missing_conditional_field():
     with pytest.raises(ValueError):  # action="use" needs the run id
         gate_audit.build_waiver_row(action="use", **_waiver_fields())

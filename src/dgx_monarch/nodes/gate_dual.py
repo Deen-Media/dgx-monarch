@@ -18,13 +18,15 @@ Three placements get no dual proof, because the proof cannot run there:
 - Comfy-managed residency: no proof covers two models under it, so the stock
   stamp meets the Worker's comfy-managed refusal.
 
-The conditional slot's swap report stands for both slots' residency: one
-worker policy and one family govern both, and the slab-off leg compares the
+Both slots report their family and residency on every rank, and the proof
+covers one family on one residency: two slots that report another family or
+another residency earn no dual proof. The slab-off leg then compares the
 whole dual render.
 """
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from .. import mesh_setup, residency_mode
@@ -96,38 +98,79 @@ def ceremony_stacks(model_request: dict, request: dict) -> tuple[list[dict], lis
     return [*cond, *(dict(entry) for entry in uncond.get("loras") or [])], cond
 
 
-def fold_uncond_cycle(handle: Any, cond_rows: list, request: dict, binding: dict,
-                      setup_token: Any) -> list:
-    """Add the unconditional slot's swap cycle to each rank's report when it carries a stack.
+def single_model_contexts(contexts: list, request: Mapping[str, Any]) -> list:
+    """``contexts`` without Fleet's for a dual render, whose key Fleet never reads.
 
-    A slot with no stack has nothing to swap, so it neither proves nor spoils
-    the fold; a slot with a stack must hot-swap both ways on every rank.
+    A PASS vouches for exactly the path its check exercised, so a dual check
+    neither revokes nor writes a Fleet context, its explicit-on sibling included.
     """
+    if request.get("uncond_model") is None:
+        return list(contexts)
+    return [context for context in contexts
+            if not (isinstance(context, Mapping) and context.get("capability"))]
+
+
+def fold_uncond_cycle(handle: Any, cond_rows: list, request: dict, binding: dict,
+                      setup_token: Any, note: Callable[[list], Any] | None = None) -> list:
+    """Add the unconditional slot's report to each rank's report.
+
+    Every rank reports that slot's family and residency, with an empty stack
+    when it carries none. A slot with no stack has nothing to swap, so its
+    swaps neither prove nor spoil the fold; a slot with a stack must hot-swap
+    both ways on every rank. A report that does not cover the fleet exactly
+    (every rank once, this world, this setup generation) proves nothing.
+
+    ``note`` (the ceremony's retest) classifies the conditional slot's report
+    before the unconditional call, so a fault of the fleet in that call is
+    decided on swap evidence already in hand (nodes/gate_retest.py).
+    """
+    if note is not None:
+        note(cond_rows)
     uncond = request.get("uncond_model")
-    stack = [dict(entry) for entry in (uncond or {}).get("loras") or []]
-    if uncond is None or not stack:
+    if uncond is None:
         return cond_rows
+    from .slab_proof import _cycle_state
+
+    stack = [dict(entry) for entry in uncond.get("loras") or []]
     uncond_rows = handle.call_all(
         "gate_swap_cycle", uncond["unet_name"], dict(uncond.get("options") or {}), stack,
         binding["artifact_sets"][1], timeout_s=1800, slot="uncond",
         **mesh_setup.token_kwargs(setup_token))
-    by_rank = {row.get("rank"): row for row in uncond_rows or () if isinstance(row, dict)}
-    return [_fold(row, by_rank.get(row.get("rank"))) if isinstance(row, dict) else row
-            for row in cond_rows]
+    covered = _cycle_state(uncond_rows, handle)[1]
+    by_rank = {row["rank"]: row for row in uncond_rows} if covered else {}
+    return [_fold(row, by_rank.get(row.get("rank")), bool(stack)) if isinstance(row, dict)
+            else row for row in cond_rows]
 
 
-def _fold(cond: dict, uncond: dict | None) -> dict:
+def _apart(cond: dict, uncond: dict) -> str | None:
+    """Why one dual proof cannot cover these two slots, or None when it can."""
+    if uncond.get("family") != cond.get("family"):
+        return (f"the two model slots report different families ({cond.get('family')}, "
+                f"{uncond.get('family')}), and one dual proof covers one family")
+    if (cond.get("slab_active") is True) != (uncond.get("slab_active") is True):
+        return ("the two model slots report different weight residency (slab on one, "
+                "stock on the other), and one dual proof covers one residency")
+    return None
+
+
+def _fold(cond: dict, uncond: dict | None, swaps: bool) -> dict:
     if uncond is None or uncond.get("setup_generation") != cond.get("setup_generation"):
         return {**cond, "conclusive": False, CYCLE_KEY: False,
                 "reason": "no current unconditional-slot swap report from this rank"}
-    cond_settled = bool(cond.get("conclusive")) or bool(cond.get(CYCLE_KEY))
-    swapped = bool(uncond.get("conclusive")) and cond_settled
+    apart = _apart(cond, uncond)
+    if apart is not None:
+        return {**cond, "conclusive": False, CYCLE_KEY: False, "reason": apart}
+    cond_nothing = cond.get(CYCLE_KEY) is True
+    if not swaps:  # nothing to swap on this slot: the conditional slot's report stands
+        return {**cond, CYCLE_KEY: cond_nothing and uncond.get(CYCLE_KEY) is True}
+    cond_settled = cond.get("conclusive") is True or cond_nothing
+    swapped = uncond.get("conclusive") is True and cond_settled
     row = {**cond, "conclusive": swapped, CYCLE_KEY: False,
            "transitions": {"cond": cond.get("transitions"), "uncond": uncond.get("transitions")}}
     row.pop("reason", None)
     if not swapped:
         reasons = [str(text) for text in (
-            None if cond.get(CYCLE_KEY) else cond.get("reason"), uncond.get("reason")) if text]
+            None if cond_nothing else cond.get("reason"), uncond.get("reason")) if text]
         row["reason"] = "; ".join(reasons) or "the unconditional slot's swaps fell back to reload"
     return row
 
@@ -137,6 +180,7 @@ def authorize_dual(model: Any, handle: Any, uncond: dict, *, requested: dict,
                    resolved_topology: Any, resolved_attention: str):
     """Authorize one dual-model dispatch: a dual PASS grant, stock, or the FSDP refusal."""
     from ..mesh_safety import fleet_policy_is_risky
+    from ..refusal import RefusalClass, refusal
     from .gate_fsdp import FsdpGateProofError
     from .gate_identity import NormalRenderAuthorization
 
@@ -145,12 +189,13 @@ def authorize_dual(model: Any, handle: Any, uncond: dict, *, requested: dict,
     first_use = getattr(model.mesh, "auto_gate", "off") == "first_use"
     if topology_resolves_fsdp(resolved_topology):
         if first_use and not gate_active:
-            # A literal opening: the sweep reads untagged refusals from raise sites.
-            raise FsdpGateProofError(
-                "automatic FSDP execution is unavailable for a dual-model request: "
-                f"{FSDP_REASON}, so the first-use gate cannot prove both checkpoints. Use a "
-                "topology without FSDP, or set auto_gate=off to run it under FSDP with slab "
-                "and low-RSS residency off")
+            # Typed (class P): no proof can run here, and the text names the alternatives.
+            raise FsdpGateProofError(refusal(
+                RefusalClass.PHYSICS,
+                "automatic FSDP execution is unavailable for a dual-model request on topology "
+                f"{getattr(model.mesh, 'topology_preset', 'unknown')}: {FSDP_REASON}, so the "
+                "first-use gate cannot prove both checkpoints. Use a topology without FSDP, or "
+                "set auto_gate=off to run it under FSDP with slab and low-RSS residency off"))
         return stock
     risky = any(fleet_policy_is_risky(spec, effective) for spec in (model_request, uncond))
     reason = skip_reason(resolved_topology, effective)

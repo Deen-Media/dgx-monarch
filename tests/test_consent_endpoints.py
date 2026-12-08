@@ -415,6 +415,28 @@ def _post(client, body, action="consent"):
                        data=json.dumps(body))
 
 
+def test_both_consent_routes_answer_strict_json(monkeypatch):
+    """A non-finite number reads as null, as on every other driver route, never as NaN."""
+    monkeypatch.setattr(consent_routes, "consent_state",
+                        lambda: {"t": float("nan"), "pending": [], "active": []})
+    monkeypatch.setattr(consent_routes, "handle_action",
+                        lambda _body: (200, {"ok": True, "t": float("inf")}))
+
+    async def scenario():
+        client = await _build_client(monkeypatch)
+        try:
+            for resp in (await client.get("/dgxm/consents"),
+                         await _post(client, {"action": "dismiss", "key": "k"})):
+                text = await resp.text()
+                assert resp.status == 200, text
+                assert "NaN" not in text and "Infinity" not in text
+                assert json.loads(text)["t"] is None
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
 def test_get_serves_cards_active_rows_and_the_toggle(tmp_path, monkeypatch):
     path = _checkpoint(tmp_path)
     consent_pending.register_pending(_descriptor(path))
