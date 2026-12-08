@@ -224,26 +224,31 @@ before ComfyUI 0.45.0 the MiniMax-H3-Image seams say the model is absent
                               node under DynamicVRAM, which lets the loader charge
                               a guide encode and the render activations as
                               alternatives
- 63. minimax h3 packed total  the length one model call packs, text, guides,
+ 63. ephemeral model release  the state ComfyUI's sampler loads for one run
+                              and registers, and the executor's release of it
+                              after each node, which the Worker mirrors after
+                              each sample, touching no model a residency
+                              setting keeps
+ 64. minimax h3 packed total  the length one model call packs, text, guides,
                               references, audio and video, for H3 and
                               MiniMax-H3-Image, which the driver's ring-pad
                               check counts to refuse before the load
- 64. driver spend wraps       the executor's run of Add Guide reaching the
+ 65. driver spend wraps       the executor's run of Add Guide reaching the
                               driver's spend price, Load CLIP reaching the
                               wrapped load, and the running prompt's id and
                               graph, which price a re-queue's encode or load
                               the loader did not see
- 65. adaptive-step samplers   the samplers whose model call count follows the
+ 66. adaptive-step samplers   the samplers whose model call count follows the
                               latent, which the driver refuses under data
                               parallelism with FSDP, by name, as the SAMPLER
                               objects ComfyUI builds for them, and as the
                               KSamplerSelect and SamplerDPMAdaptative nodes
                               the loader's graph walk reads
- 66. held encoder mark        the is_clip mark ComfyUI sets on a CLIP's
+ 67. held encoder mark        the is_clip mark ComfyUI sets on a CLIP's
                               patcher and keeps on its clones, and a loaded
                               entry's size, which tell the loader's held
                               credit a text encoder from any other model
- 67. cfg pad row stamp        a conditioning's own model_conds kept by
+ 68. cfg pad row stamp        a conditioning's own model_conds kept by
                               convert_cond and under encode_model_conds, a
                               one-value CONDRegular repeated and batched with
                               the text, and an int64 model cond reaching the
@@ -7925,6 +7930,154 @@ def _assert_per_node_pool_reset_seam() -> None:
         "get_output_data when comfy.memory_management.aimdo_enabled")
 
 
+# Names that load, unload or move a model. Stock's ephemeral release must reach none.
+_MODEL_MOVES = frozenset({
+    "load_models_gpu", "unload_model_and_clones", "free_memory", "unload_all_models",
+    "model_unload", "partially_unload", "partially_unload_ram", "detach", "unpatch_model",
+    "cleanup_models", "cleanup_models_gc", "to_empty", "load", "load_model_gpu",
+})
+
+# Every call ModelState.release makes, on ComfyUI after 0.47.
+_EPHEMERAL_RELEASE_CALLS = frozenset({
+    "SAVED_STATES.get", "SAVED_STATES.pop", "self._prompt_ref", "self._values.write_pending",
+    "self.patcher.attachments.get", "self.patcher.attachments.pop",
+    "self.patcher.discard_writes", "self.patcher.is_dynamic",
+})
+
+
+def _assert_ephemeral_model_release_seam() -> None:
+    """A Worker releases what stock's sampler marked ephemeral, and only that.
+
+    ComfyUI after 0.47 has ``CFGGuider.inner_sample`` load a writable model's
+    state (Qwen Image 2.1's prefix K/V cache) into a fresh, ownerless
+    ``ModelState`` and ``register_ephemeral_model`` it, and its executor calls
+    ``cleanup_ephemeral_models`` in the ``finally`` around each node. A Worker
+    samples outside that executor, so ``comfy_bridge.release_ephemeral_models``
+    calls the same clean-up after each sample (``run_sample``). That is safe for
+    the models a residency setting keeps loaded only while the clean-up pops
+    the registered states and calls ``release`` on each, and ``release`` loads,
+    unloads and moves nothing. ComfyUI 0.47.0 and earlier have none of the three
+    names and register nothing, so the Worker's call does nothing there. The
+    seam accepts exactly those two shapes.
+    """
+    import ast
+    import textwrap
+
+    import comfy.model_management as mm
+    import comfy.samplers
+
+    from dgx_monarch.actor import comfy_bridge
+
+    names = ("register_ephemeral_model", "cleanup_ephemeral_models", "EPHEMERAL_MODELS")
+    present = {name for name in names if hasattr(mm, name)}
+    executor = (Path(mm.__file__).resolve().parents[1] / "execution.py").read_text(encoding="utf-8")
+    sampler_source = inspect.getsource(comfy.samplers.CFGGuider.inner_sample)
+    if not present:
+        assert "register_ephemeral_model" not in sampler_source, (
+            "ephemeral model release seam: inner_sample registers an ephemeral state on a "
+            "ComfyUI without cleanup_ephemeral_models")
+        assert "cleanup_ephemeral_models" not in executor, (
+            "ephemeral model release seam: execution.py calls cleanup_ephemeral_models, "
+            "which this ComfyUI lacks")
+        comfy_bridge.release_ephemeral_models()
+        return
+    assert present == set(names), (
+        f"ephemeral model release seam: a third shape: comfy.model_management has "
+        f"{sorted(present)} of {list(names)}")
+
+    def body(function) -> str:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(inspect.unwrap(function))))
+        statements = tree.body[0].body
+        if (statements and isinstance(statements[0], ast.Expr)
+                and isinstance(statements[0].value, ast.Constant)):
+            statements = statements[1:]
+        return "\n".join(ast.unparse(statement) for statement in statements)
+
+    assert body(mm.register_ephemeral_model) == "EPHEMERAL_MODELS.append(state)", (
+        "ephemeral model release seam: register_ephemeral_model does more than append the state")
+    assert body(mm.cleanup_ephemeral_models) == (
+        "while EPHEMERAL_MODELS:\n    EPHEMERAL_MODELS.pop().release()"), (
+        "ephemeral model release seam: cleanup_ephemeral_models does more than release each "
+        "registered state")
+
+    import comfy.model_patcher
+    import comfy.model_state
+
+    def calls(function) -> set[str]:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(inspect.unwrap(function))))
+        return {ast.unparse(call.func) for call in ast.walk(tree) if isinstance(call, ast.Call)}
+
+    released = calls(comfy.model_state.ModelState.release)
+    assert released == _EPHEMERAL_RELEASE_CALLS, (
+        "ephemeral model release seam: ModelState.release makes other calls now: "
+        f"{sorted(released ^ _EPHEMERAL_RELEASE_CALLS)}")
+    dynamic = comfy.model_patcher.ModelPatcherDynamic
+    reached = {
+        "ModelState.release": released,
+        "_StateValues.write_pending": calls(comfy.model_state._StateValues.write_pending),
+        "_StateValues.read": calls(comfy.model_state._StateValues.read),
+        "_read_tensors": calls(comfy.model_state._read_tensors),
+        "_save_tensors": calls(comfy.model_state._save_tensors),
+        "ModelPatcherDynamic.discard_writes": calls(dynamic.discard_writes),
+        "ModelPatcherDynamic.flush_writes": calls(dynamic.flush_writes),
+        "ModelPatcherDynamic.release_prompt_ref": calls(dynamic.release_prompt_ref),
+    }
+    moves = {where: sorted(name for name in found if name.rsplit(".", 1)[-1] in _MODEL_MOVES)
+             for where, found in reached.items()}
+    assert not any(moves.values()), (
+        f"ephemeral model release seam: the release path now loads, unloads or moves a model: "
+        f"{ {where: names for where, names in moves.items() if names} }")
+
+    sampler = ast.parse(textwrap.dedent(sampler_source))
+    registered = [call for call in ast.walk(sampler) if isinstance(call, ast.Call)
+                  and ast.unparse(call.func) == "comfy.model_management.register_ephemeral_model"]
+    assert len(registered) == 1, (
+        "ephemeral model release seam: inner_sample no longer registers one ephemeral state")
+    built = [node for node in ast.walk(sampler) if isinstance(node, ast.Assign)
+             and ast.unparse(node.value) == "comfy.model_state.ModelState()"]
+    assert built and ast.unparse(registered[0].args[0]) == ast.unparse(built[0].targets[0]), (
+        "ephemeral model release seam: inner_sample registers a state it did not build fresh")
+    owners = [ast.unparse(target) for node in ast.walk(sampler) if isinstance(node, ast.Assign)
+              for target in node.targets if ast.unparse(target).endswith(".owner")]
+    assert not owners, (
+        f"ephemeral model release seam: inner_sample now gives its state an owner ({owners}), "
+        "so its load can reach another model's patcher")
+
+    found = False
+    for node in ast.walk(ast.parse(executor)):
+        if not isinstance(node, ast.Try):
+            continue
+        runs_node = any(isinstance(call, ast.Call) and ast.unparse(call.func) == "get_output_data"
+                        for stmt in node.body for call in ast.walk(stmt))
+        found = found or (runs_node and any(
+            isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+            and ast.unparse(stmt.value.func) == "comfy.model_management.cleanup_ephemeral_models"
+            for stmt in node.finalbody))
+    assert found, (
+        "ephemeral model release seam: execution.py no longer calls "
+        "comfy.model_management.cleanup_ephemeral_models() in the finally around a node's "
+        "get_output_data, which the Worker mirrors")
+
+    class _State:
+        def __init__(self):
+            self.released = 0
+
+        def release(self):
+            self.released += 1
+
+    saved = list(mm.EPHEMERAL_MODELS)
+    state = _State()
+    try:
+        mm.EPHEMERAL_MODELS[:] = []
+        mm.register_ephemeral_model(state)
+        comfy_bridge.release_ephemeral_models()
+        assert mm.EPHEMERAL_MODELS == [] and state.released == 1, (
+            "ephemeral model release seam: the Worker's release left the state registered "
+            "or released it more than once")
+    finally:
+        mm.EPHEMERAL_MODELS[:] = saved
+
+
 def _assert_driver_spend_wraps_seam() -> None:
     """The driver's spend price reaches ComfyUI's own run of the nodes it wraps.
 
@@ -8271,6 +8424,7 @@ SEAMS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("copy-free drop", _assert_copy_free_drop_seam),
     ("whole load condition", _assert_whole_load_condition_seam),
     ("per-node pool reset", _assert_per_node_pool_reset_seam),
+    ("ephemeral model release", _assert_ephemeral_model_release_seam),
     ("minimax h3 packed total", _assert_minimax_h3_packed_total_seam),
     ("driver spend wraps", _assert_driver_spend_wraps_seam),
     ("adaptive-step samplers", _assert_adaptive_step_samplers_seam),

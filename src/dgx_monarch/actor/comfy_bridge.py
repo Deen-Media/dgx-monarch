@@ -10,6 +10,7 @@ import contextlib
 import os
 import sys
 import time
+from collections.abc import Iterator
 from typing import Any, cast
 
 from ..kernels import int8_gemm
@@ -478,6 +479,55 @@ def gpu_load_seconds_reset() -> float:
     v = _GPU_LOAD_S[0]
     _GPU_LOAD_S[0] = 0.0
     return v
+
+
+def release_ephemeral_models() -> None:
+    """Release what stock's sampler loaded for one run, as ComfyUI's executor does.
+
+    ComfyUI after 0.47 loads a writable model's state for one sampling run
+    (Qwen Image 2.1's prefix K/V cache under dynamic VRAM, cache device
+    ``auto``) and registers it with ``register_ephemeral_model``; its executor
+    calls ``cleanup_ephemeral_models`` when each node ends. A Worker samples
+    outside that executor, so without this call every such render would keep
+    its state, and the cache model loaded for it, alive. The clean-up releases
+    only the states on that list: each drops its hold on its own patcher, and
+    nothing is loaded, unloaded or moved (the comfy canary's ephemeral model
+    release seam pins this). Stock registers through its loaded
+    ``comfy.model_management``, so the release reads that module where it is
+    loaded and imports nothing: a process that never loaded it, or a ComfyUI
+    without the function, has registered nothing, and there is nothing to
+    release.
+    """
+    release = getattr(sys.modules.get("comfy.model_management"), "cleanup_ephemeral_models", None)
+    if release is not None:
+        release()
+
+
+@contextlib.contextmanager
+def ephemeral_models_released() -> Iterator[None]:
+    """Release the sample's ephemeral model states when it ends, even when it raises.
+
+    A failed release never replaces the sample's own error: a refusal keeps
+    its tag and a cancel stays a cancel, with the release's error noted on it.
+    After a sample that succeeded, a failed release raises, as it fails the
+    node in ComfyUI.
+    """
+    primary: BaseException | None = None
+    try:
+        yield
+    except BaseException as caught:
+        primary = caught
+        raise
+    finally:
+        try:
+            release_ephemeral_models()
+        except BaseException as release_error:
+            if primary is None:
+                raise
+            strongest, cause = reconcile_error(
+                primary, release_error, "ephemeral model release also failed")
+            if strongest is not primary:
+                raise_with_distinct_cause(strongest, cause)
 
 
 def _apply_worker_args(worker_args: dict) -> None:

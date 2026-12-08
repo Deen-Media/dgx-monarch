@@ -221,6 +221,9 @@ OPTIONAL_TOUCHPOINTS: tuple[str, ...] = (
     "comfy.ops.mixed_precision_ops.Linear.input_scale",
     # ModelSamplingMiniMaxH3 (DGX Monarch): absent, an H3 shift render refuses class P.
     "comfy_extras.nodes_minimax_h3.MiniMaxH3SigmaShift.execute",
+    # The Worker's release after each sample (actor/comfy_bridge.py): absent, as on
+    # 0.47 and earlier, the sampler registers nothing, so there is nothing to release.
+    "comfy.model_management.cleanup_ephemeral_models",
 )
 
 

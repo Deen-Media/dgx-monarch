@@ -1788,6 +1788,14 @@ Category **"DGX Monarch"**. The node surface is small by design:
   503d785f0 or later, `auto` under dynamic VRAM refuses on Ulysses, because
   stock then uses its writable K/V cache instead
   ([TROUBLESHOOTING #134](TROUBLESHOOTING.md#134-a-qwen-image-21-ulysses-render-with-the-cache-device-auto-refuses-on-comfyui-503d785f0-or-later)).
+  On ComfyUI after 0.47, stock's sampler loads that writable cache for one run
+  and registers it as ephemeral, and ComfyUI's executor releases it when the
+  node ends. A Worker samples outside that executor, so it calls the same
+  release (`cleanup_ephemeral_models`) after each sample, refused or not. The
+  release drops each registered state's hold on its own cache model and loads,
+  unloads or moves no other model, which the comfy canary's ephemeral model
+  release seam pins; on 0.47 and earlier nothing is registered and the call
+  does nothing.
 - `DGXMonarchKSampler` + `DGXMonarchKSamplerAdvanced`: stock sampler semantics,
   with the same widget names in the same order as the stock nodes.
 - `DGXMonarchKSamplerPipeline`: a seed sweep that takes a seeds string (one

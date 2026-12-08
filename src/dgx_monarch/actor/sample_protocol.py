@@ -426,7 +426,7 @@ def run_sample(
                 guider_spec["positive"], guider_spec["negative"] = equalize_cond_lengths(
                     adapter, guider_spec["positive"], guider_spec["negative"], latent_samples)
 
-    from .comfy_bridge import gpu_load_seconds_reset
+    from .comfy_bridge import ephemeral_models_released, gpu_load_seconds_reset
 
     render_patcher = model_sampling_render_clone(patcher, primary_sampling)
     render_patcher = guidance_render.apply_skip_layer_guidance(render_patcher, request, worker)
@@ -450,16 +450,21 @@ def run_sample(
     if alone:
         raise_if_sample_cancelled(cancel_event)
     cancel_agreement.bind(cancel_event, worker)  # a step-locked fleet crosses the flag at every step
-    if request["kind"] in ("ksampler", "ksampler_advanced"):
-        samples, out = run_ksampler(
-            render_patcher, request, progress_port, cancel_event=cancel_event,
-            dp_cond_exempt_keys=dp_cond_exempt_keys)
-    elif request["kind"] == "custom":
-        samples, out = run_custom(
-            render_patcher, request, render_uncond_patcher, progress_port,
-            cancel_event=cancel_event, dp_cond_exempt_keys=dp_cond_exempt_keys)
-    else:
-        raise ValueError(f"unknown sample kind {request['kind']!r}")
+    # ComfyUI after 0.47 loads a writable model's state for one sampling run
+    # and its executor releases it when the node ends. A Worker samples outside
+    # that executor, so it releases the same states here, after the sample or
+    # its refusal.
+    with ephemeral_models_released():
+        if request["kind"] in ("ksampler", "ksampler_advanced"):
+            samples, out = run_ksampler(
+                render_patcher, request, progress_port, cancel_event=cancel_event,
+                dp_cond_exempt_keys=dp_cond_exempt_keys)
+        elif request["kind"] == "custom":
+            samples, out = run_custom(
+                render_patcher, request, render_uncond_patcher, progress_port,
+                cancel_event=cancel_event, dp_cond_exempt_keys=dp_cond_exempt_keys)
+        else:
+            raise ValueError(f"unknown sample kind {request['kind']!r}")
     elapsed = time.perf_counter() - t0
     gpu_load_s = gpu_load_seconds_reset()
     from ..transfer import is_nested_tensor

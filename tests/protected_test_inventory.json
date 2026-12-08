@@ -3683,6 +3683,15 @@
       "test_the_stock_wall_says_here_and_names_no_host": "8e11eed0bdf4e204",
       "test_the_words_come_from_the_one_rule": "495f2f81001f0daa"
     },
+    "tests/test_worker_ephemeral_release.py": {
+      "test_a_failed_release_after_a_good_sample_raises": "aa355380981043b4",
+      "test_a_failed_release_keeps_the_samples_own_error": "e896227c92043adc",
+      "test_run_sample_calls_every_sampler_inside_the_release": "691e43688b11989c",
+      "test_the_held_model_check_sees_a_clean_up_that_unloads": "c734a79dd60e9ff8",
+      "test_the_release_runs_after_the_sample_and_after_a_refusal": "dcdc2ef3322d4ffe",
+      "test_the_worker_releases_stocks_ephemeral_state_and_leaves_a_held_model_in_place": "e1e6d4eb653d1aa9",
+      "test_without_stocks_clean_up_the_release_does_nothing": "39c0b959f6ba1ae1"
+    },
     "tests/test_worker_runtime.py": {
       "test_a_cached_pass_on_a_mixed_pair_refuses_instead_of_granting": "50fadbf972b73aed",
       "test_a_fleet_job_with_a_grant_on_a_mixed_pair_refuses": "5b183187e43196dd",

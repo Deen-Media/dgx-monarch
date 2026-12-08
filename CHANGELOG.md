@@ -1443,6 +1443,12 @@ sections after them list every change.
   one loop. The pack's behaviour holds on both: a masked cond still comes back
   as exact zeros, and every node still runs in inference mode. Each seam now
   accepts the release's form or master's, and no third.
+- On ComfyUI after 0.47 a Worker releases, after each sample, the model state
+  stock's sampler loaded for that one run, as ComfyUI's own executor does when
+  a node ends. Without it, each Qwen Image 2.1 render with the cache device
+  `auto` under dynamic VRAM kept its writable K/V cache loaded, one more per
+  render. The release touches no other model; on 0.47 it does nothing. No
+  render has measured it on hardware yet.
 - A Worker now reads the right kind off a loaded file of four formats it took
   for another. A file of ComfyUI's 3, 5 or 6 bit grouped formats
   (`w3a8_int8`, `w5a8_int8`, `w6a8_int8`) reads `w4a8` once loaded, as its
