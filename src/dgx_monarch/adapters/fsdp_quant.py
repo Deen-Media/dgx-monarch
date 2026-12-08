@@ -197,12 +197,22 @@ def _build_class():
                 raise RuntimeError("FSDP quantized shard: only dim-0 chunking is supported")
             rows = self._rows()
             if func is aten.chunk.default:
-                chunk = math.ceil(rows / int(args[1]))
+                count = int(args[1])
+                if count < 1:
+                    raise RuntimeError(f"FSDP quantized shard: chunk count {count} is not a "
+                                       "positive number of chunks")
+                chunk = math.ceil(rows / count)
             else:
                 size = args[1]
                 if isinstance(size, (list, tuple)):
                     raise RuntimeError("FSDP quantized shard: uneven split lists are not supported")
                 chunk = int(size)
+                # The loop below advances by the size, so one below 1 would never end.
+                if chunk < 0 or (chunk == 0 and rows):
+                    raise RuntimeError(f"FSDP quantized shard: split size {chunk} cannot split "
+                                       f"{rows} rows; it must be 1 or more")
+            if not rows:  # torch answers one piece of no rows, at any size it accepts
+                return [self._slice_rows(0, 0)]
             out = []
             start = 0
             while start < rows:
@@ -213,8 +223,16 @@ def _build_class():
 
         def _narrow(self, func, args, kwargs):
             if func is aten.narrow.default:
+                # torch 2.15 turns every narrow into a checked slice before it
+                # gets here; a build that hands narrow over as it was called
+                # gets torch's own reading: a negative start counts from the end.
                 dim, start, length = int(args[1]), int(args[2]), int(args[3])
-                stop = start + length
+                rows = self._rows()
+                first = start + rows if start < 0 else start
+                if not 0 <= first <= rows or length < 0 or first + length > rows:
+                    raise RuntimeError(f"FSDP quantized shard: narrow from start {start} and "
+                                       f"length {length} does not fit {rows} rows")
+                start, stop = first, first + length
             else:
                 dim = int(args[1]) if len(args) > 1 else 0
                 start = int(args[2]) if len(args) > 2 and args[2] is not None else 0
