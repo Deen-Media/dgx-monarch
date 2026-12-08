@@ -1227,6 +1227,9 @@ sections after them list every change.
   Before, after another tab dismissed a card and the render raised it again,
   the first Accept in the first tab was refused
   ([TROUBLESHOOTING #53](docs/TROUBLESHOOTING.md#53-a-render-failed-and-the-panel-is-asking-for-one-click)).
+- The ComfyUI panel's "always" box belongs to one card: a card that replaces
+  one dismissed here or answered in another tab, or one whose dismiss
+  failed, starts unchecked, and the same card keeps its check across polls.
 - When Studio cannot cancel a running job because the driver has no
   prompt-specific route, every request that joined the cancellation stays
   unspent, as the first one did. Before, a second request that joined while the
@@ -2511,6 +2514,49 @@ sections after them list every change.
   makes true.
 - The slab capacity card no longer calls its 5.0 GiB floor "above" a larger
   `uma_reserve_gb` that the arena cap clipped under it.
+- The LoRA bake's memory price charges the whole checkpoint for a file that
+  mixes ordinary LoRA pairs with keys of a form it does not map (LoKr, LoHa,
+  OFT, GLoRA), where it priced only the LoRA pairs. A LoCon file's
+  `.lora_mid.weight` prices with its pair, and a bare `.weight` or `.bias`
+  that ComfyUI's loader never applies (a `video_embedder` pair saved beside a
+  LoRA) adds nothing, as before: one of 68 LoRA files on the test box would
+  otherwise have been priced as its whole 5 or 9.5 GiB checkpoint and could
+  refuse a render that fits.
+- The cross-rank capacity agreement refuses, before anything loads, a reply
+  set in which a rank that will hold a requested model slot returned no price
+  for it (a Worker of another build, or a reply cut short), where it admitted
+  the load when any one rank priced the slot. On a dual-model cfg2 pair each
+  slot is read from the rank that holds it; everywhere else every rank must
+  price every slot. The refusal names the slot and the rank, says nothing was
+  loaded, and points at
+  [TROUBLESHOOTING #93](docs/TROUBLESHOOTING.md#93-a-multi-rank-render-refuses-before-any-rank-loads-and-names-a-box).
+- The cfg2 notice on a prompt and a negative of equal text rows names the
+  checkpoint and the sizes at which uly2 read bytes equal to one GPU (for
+  example the Krea2 Turbo FP8 checkpoint at 1536 square), so a user can tell
+  whether the reading covers their own file.
+- TROUBLESHOOTING #50 now says that MiniMax H3's dispatch price and sample
+  deadline count the largest single model call, with the negative only where
+  the sampler runs it, and MODELS says the same of MiniMax-H3-Image's dispatch
+  price.
+- A held model whose size the driver cannot read earns no credit at the loader
+  price, as DESIGN now says.
+- A Worker-assisted VAE decode checks that each Worker's VAE holds the
+  driver's weights: the driver sends a digest of every weight at the VAE's
+  compute dtype, and a Worker whose load hashes differently, whose file
+  changed while it loaded, or whose request carries no digest declines, and a
+  held VAE whose digest differs is loaded again. Hashing at the compute dtype
+  keeps the validated splits of F16 VAE files (Wan 2.2, HunyuanVideo 1.5,
+  MiniMax H3 video) at `--bf16-vae` under ComfyUI's DynamicVRAM, where the
+  driver keeps the file's F16 weights. The digest reads the whole VAE on each
+  routed decode, only once a remote rank will be asked, uncached: about 0.1 s
+  for Wan 2.1's VAE up to about 2.5 s for MiniMax H3 video's on a GB10's CPU.
+  A driver that cannot read its VAE's weights keeps the decode
+  ([TROUBLESHOOTING #140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
+- With `compile_dit` on, a rank whose compile failed for one model of a
+  two-model render now runs its other model eager too, so every rank and
+  every model runs one path. Every rank, the one that failed included, logs
+  `a rank could not compile its DiT blocks`
+  ([TROUBLESHOOTING #14](docs/TROUBLESHOOTING.md#14-first-render-pauses-9-s-with-compile_dit-on)).
 
 ### Operations
 
@@ -2537,8 +2583,14 @@ sections after them list every change.
   `/usr/local/lib/systemd/user` is noted, not refused, and the verified
   update accepts it too. A syncing `dgxm up` runs the start's checks before
   it copies the package, so a host whose start will refuse gets nothing.
-- `dgxm install-service` checks the user manager again after its reload and
-  restarts the unit, so a unit running under an earlier address is replaced.
+- `dgxm install-service` runs a start's checks on each host (the Worker loop
+  lookups, another account's loop, the user manager's view after a checked
+  reload) before it syncs the package, and a host where one fails reads
+  `FAILED (...); nothing was changed there`. It checks the user manager again
+  after its reload and restarts the unit, so a unit running under an earlier
+  address is replaced; when that check or the reload fails after the new unit
+  is written, the host says the unit is in place but was not enabled or
+  started and no loop was stopped (TROUBLESHOOTING entry 90).
 - A Worker unit that a stop left `failed` is cleared and reported, in
   `dgxm down`, a failed start's settlement, guided setup's compensation and
   the verified update's stop, instead of being read as still running.
@@ -2551,6 +2603,44 @@ sections after them list every change.
   same path. A stop now waits up to 150 s, past the 90 s a unit's stop can
   take and the actor sweep, and `dgxm down` and `dgxm restart` say before
   each host's stop how long it can take.
+- `dgxm up`, `down` and `restart` read a user manager that fails a
+  `daemon-reload`, or answers `systemctl --user show` without a load state,
+  as no answer: the host reads UNKNOWN, nothing is stopped or started there,
+  and `restart` stops no Worker on any host (TROUBLESHOOTING entry 76). The
+  start's second reload, just before it stops the old loop, is checked too.
+- A Worker loop of another account whose owner cannot be read makes the
+  loop lookup unknown, so a start refuses there instead of reading the
+  address free, and `dgxm status` says it could not tell.
+- A Worker loop owns its listener only when one of its descriptors is
+  exactly that socket; a loop whose `stat` or descriptor link cannot be read
+  leaves the owner unknown, never "another process".
+- The check behind a failed bring-up's poison counts a process of yours that
+  is there but cannot be read as unknown, not as gone.
+- Guided setup reads a process whose first thread has ended through the
+  threads that still run, in its ownership check and before and after it
+  publishes the unit, so an actor or Worker there is never missed. Before it
+  starts the Worker it checks that the user manager loaded the unit from the
+  file it just wrote, and starts nothing otherwise. Ownership evidence it
+  cannot parse, such as a drop-in list beside a claim of no overrides, reads
+  unknown.
+- A verified update that stops partway says the hosts "may run different
+  releases" when none was left untouched, and tells a Worker that did not
+  start apart from one it could not confirm running.
+- A receipt write that fails after the receipt was published (its folder's
+  sync or close failed, or the rollback could not remove it) no longer reads
+  as failed. `dgxm update` and `dgxm doctor --repair` say the receipt may be
+  on disk at its path and to check it before trying again; `dgxm setup`
+  prints `receipt: UNKNOWN` with the path, and its JSON reports
+  `receipt_write_unknown`. Studio's update reads such a receipt as unknown.
+- A ComfyUI port that answers the pack's route with a success whose body is
+  not JSON, such as a login page, no longer proves the pack absent: the
+  update reads driver activity as unknown and refuses.
+- `dgxm top --replay` refuses a recording row whose timestamp is too large
+  to read and names its line.
+- `scripts/setup_env.sh --worker` checks `DGXM_SIBLING` before it changes
+  anything, and a test holds that order with fake programs only.
+- INSTALL's removal step keeps the checkout while a Worker or Studio unit is
+  only a link to a missing file.
 - The actor sweep holds an actor whose parent cannot be read, signals nothing
   on that host and says why; it signals through a pidfd, and it skips a host
   only when its package has no reaper module, not when the reaper cannot load
@@ -2778,7 +2868,8 @@ sections after them list every change.
   started a second fleet beside processes whose stop was unknown.
 - Fix: a cluster.toml saved while a render attaches no longer leaves a fleet
   built from the old settings that later attaches reuse as matching the new
-  file.
+  file. The attach reads the file once, takes its settings and its digest
+  from those bytes, and refuses a file it cannot read, naming it.
 - Fix: the restart-ComfyUI refusal after a failed bring-up that followed a
   liveness release now says the fleet it replaced was proven gone, where
   only the handle's text said so before.
@@ -2889,8 +2980,10 @@ sections after them list every change.
   process its queued spawn started when the loop resumed running for good,
   and the session refused every render until ComfyUI restarted, which did
   not end that process either. An actor that no client ever leases now exits
-  by itself at its first-lease deadline (360 s at the defaults), so the next
-  render lifts the poison (an actor whose Worker runs an older package keeps
+  by itself at its first-lease deadline (360 s at the defaults), which frees
+  its memory; for a spawn the driver never saw settle, the next render lifts
+  the poison only once `dgxm restart` has replaced that host's Worker loop
+  (an actor whose Worker runs an older package keeps
   that package's own lease, so a driver updated first loses no fleet); the refusal, the Reset answer, `dgxm status` and
   `dgxm doctor` name the hosts that still hold it and `dgxm restart`, which
   ends it at once, where they said to restart ComfyUI; and `dgxm doctor`,
@@ -2925,7 +3018,10 @@ sections after them list every change.
   repeats finalize's check, keeps this update's slot and the one it replaced
   by real path, and removes only a slot whose own transaction is over and
   that no process of yours still uses; a slot another update is staging, a
-  slot guided setup installed, and anything unreadable stay. A slot is
+  slot guided setup installed, and anything unreadable stay. A process of
+  yours that allows no inspection, such as your `systemd --user` manager or
+  an `ssh-agent`, holds each slot its argument list names, and every slot
+  when that list cannot be read either. A slot is
   renamed before removal, a host starts no new removal after 120 seconds,
   and the receipt counts the slots removed, their bytes and the slots kept
   back. Every update used to leave its slot behind and nothing
@@ -3123,8 +3219,13 @@ sections after them list every change.
 - Fix: `dgxm-studio --token-file` no longer replaces, and at exit removes,
   an existing file at that path because it has a token's shape: it replaces
   only a file its state directory records it wrote there, by path and
-  content, and at exit removes a file only while it still holds this run's
-  token, so a file another program rewrote in place stays. In the state
+  content, and at exit removes a file only while it is still the file this
+  run wrote and holds its token, so a file another program rewrote in place
+  or put there stays. Each replacement or removal first moves the file it
+  read aside and checks it there, so a file another program puts at the path
+  while the token is written is kept and the start is refused. The record
+  keeps up to four earlier paths whose files killed starts left, so a failed
+  switch to a new path never strands them. In the state
   directory itself it can name only `owner-token`, so the token can never
   land in `operations.lock` ([Studio](docs/STUDIO.md)).
 - Fix: `dgxm studio down` holds the companion's lock while it removes a dead
@@ -3143,8 +3244,9 @@ sections after them list every change.
   as the rest of Studio does ([Studio](docs/STUDIO.md#keep-studio-running)).
 - Fix: Studio's driver controls and Studio update now also refuse a driver
   unit that another service's `PartOf=`, `BindsTo=`, `Requires=`,
-  `Requisite=`, `Upholds=` or `Conflicts=` names, so a stop or restart never
-  carries to a service nobody reviewed, and one that a socket, timer or path
+  `Requisite=`, `Upholds=` or `Conflicts=` names, or whose own `Upholds=`
+  names another service, so a stop or restart never carries to a service
+  nobody reviewed, and one that a socket, timer or path
   unit triggers or another unit's `OnFailure=` or `OnSuccess=` names, which
   would start it again after a stop. They accept a
   drop-in the distribution ships for every user service and record it with
@@ -3152,6 +3254,22 @@ sections after them list every change.
   Studio process sees, refuse a unit path with `..` parts, and read each
   identity file once through a descriptor that follows no link
   ([Studio](docs/STUDIO.md#start-studio-with-the-driver)).
+- Fix: Studio and Studio update count a group-writable file or folder that
+  carries a POSIX access list as writable by another account, as the command
+  line does: the driver unit and source files, the driver and update
+  interpreters (read on the file a venv's `python` link names), the update
+  checkout, the Studio unit file, its folder and the folders above it, the
+  unit lock and cluster.toml. Remove the list with `setfacl -b`, or the group
+  write bit with `chmod g-w`
+  ([TROUBLESHOOTING #124](docs/TROUBLESHOOTING.md#124-studio-refuses-a-submission-retry-upload-cancellation-operation-or-update),
+  [TROUBLESHOOTING #132](docs/TROUBLESHOOTING.md#132-dgxm-studio-up-refuses-or-the-always-on-studio-does-not-start)).
+- Fix: an artifact keeps its place in Studio's history when it is added to or
+  removed from a project; that change no longer counts as a new write.
+- Fix: a Studio management operation that cannot be scheduled, as when the
+  companion is shutting down, reads failed with `dispatch_failed`, where it
+  stayed `applying` with nothing running it.
+- Fix: a Studio update whose receipt write is interrupted, or fails after the
+  receipt was published, records the receipt as unknown, not failed.
 - Fix: a Sol install review no longer marks staging made on other machines
   (another host's SSH name or user) as removed after asking only the current
   hosts; it lists that staging as `other_hosts` and leaves it for a review
@@ -3256,7 +3374,10 @@ sections after them list every change.
 - Fix: a Worker that makes room for its GPU context now also weighs a cgroup
   memory limit on its unit or above it, so it never writes past a
   `MemoryMax=` or `MemoryHigh=` an operator added; it read only the host's
-  available memory.
+  available memory. This holds under cgroup v1 and on a hybrid host as under
+  v2. A limit the Worker cannot read, or a limit file that holds no byte
+  count, leaves no room, so the step writes nothing and logs a WARNING
+  naming the file; before, it read as no limit.
 - Fix: a Worker that fails inside ComfyUI's sampling preparation now still
   crosses the exchange its peers wait in, so the healthy Worker refuses at once
   naming a peer's failure, where it waited for supervision or the 600 s stall
@@ -3340,6 +3461,42 @@ sections after them list every change.
 - Fix: Studio's Queue no longer offers Retry on a failed or cancelled job
   that another ComfyUI client queued, which the companion always refused; the
   row says to reuse and review its workflow instead.
+- A guided render's spend marks, and the loader's record of the checkpoint it
+  priced, are keyed by the task id ComfyUI's queue gives each run. Where the
+  driver cannot read that id, nothing matches and every spend is priced live,
+  where the key fell back to the queue item's number, which is the client's
+  priority, so a client that sent one prompt id twice at one priority could
+  carry one run's marks to the next. The comfy seam canary now pins the task
+  id.
+- With native latent return on, the driver checks each RDMA descriptor before
+  any read: every part must name an integer offset and byte count, the parts
+  must tile the tensor in order with no gap or overlap, and each part's buffer
+  must report exactly its byte count. A descriptor that fails reads nothing
+  and settles its buffers as any other refusal before a read, where a lone
+  part without a byte count, or a buffer shorter than its part, could leave
+  the end of the latent unwritten.
+- A consent memo whose bytes are not a memo no longer blocks every grant,
+  revoke and toggle until someone deletes it by hand. The next one keeps the
+  old bytes as `consent_memo.json.corrupt-<n>`, logs at ERROR that every
+  earlier grant is gone, and starts an empty memo; until then the memo holds
+  no grant and `GET /dgxm/consents` reports it under `memo_problem`. A memo
+  the OS will not let the driver read still refuses, and the refusal now
+  names the file and the step that clears it
+  ([TROUBLESHOOTING #157](docs/TROUBLESHOOTING.md#157-a-consent-click-says-the-consent-memo-could-not-be-read-or-every-consent-is-gone)).
+- An identity-gate FAIL that cannot read the consent memo logs an ERROR
+  naming the checkpoint, where it revoked nothing without a word, and its
+  revoke of every class C consent for the checkpoint is one memo write. The
+  quarantine refuses the checkpoint either way.
+- A pending consent card carries the id of the prompt that raised it, as
+  `prompt_id` on each row of `GET /dgxm/consents`, where the driver can tell
+  which prompt that was: ComfyUI's execution context names it, and without
+  one the driver takes the queue's running prompt only when exactly one
+  prompt is running. A question raised again by a later prompt names the
+  later prompt. `POST /dgxm/consent` takes an optional `prompt_id` on accept
+  and dismiss: when it names a prompt other than the one that holds the
+  card, the driver answers 409 and the card stays for that prompt, so an
+  automatic client never answers a card another prompt has taken over. The
+  panel and Studio name no prompt and work as before.
 
 ### Development
 
@@ -3515,6 +3672,73 @@ sections after them list every change.
   switch script could still print that it had switched. The tests that held
   the lifecycle lock around them now hold it around the real installation
   helper.
+- The H3 context-window and sigma-shift tests against a real ComfyUI skip only
+  on a ComfyUI older than 0.44.0. On 0.44.0 or newer a missing H3 node or
+  helper fails the test, naming the version, where it skipped green.
+- The pair scope grid test lets any exception other than the topology
+  refusal fail the test, where any exception counted as a refused cell.
+- The INT8 layout tests read ComfyUI's version from `comfyui_version.py`
+  only where every top-level binding of `__version__` is a plain, chained or
+  annotated assignment. A tuple target, an augmented assignment, a binding
+  inside a block, an import, `:=` or `del` leaves the version unread, so no
+  missing format is excused.
+- CPU tests now pin the stop probe's reading of a rank (a zombie leader whose
+  other threads run, or whose thread group is unknown, counts as running; a
+  leader reaped between two reads counts as gone) and the real-ComfyUI test
+  helper's restore of a checkout module outside the comfy namespace.
+- The sweep grants and dismisses only a consent card its own prompt raised:
+  the grant takes a card of the cell's cold leg and the dismissal a card of
+  the refused leg, each sends `prompt_id` with its request, and a card that
+  names another prompt, or none, is left. A sweep beside another tab, Studio
+  or a script on one driver could otherwise grant or dismiss a card that
+  other work raised for the same checkpoint
+  ([SWEEP](docs/SWEEP.md#1-cells-and-expected-results)).
+- A sweep leg records the files its own prompt's history names, frames and
+  audio alike, where it took every file under the leg's prefix, and an audio
+  leg's files are recorded and vouched for as frames are. A compare reads
+  each side by the names its leg's record holds, reads each file once, checks
+  it against the recorded size and SHA-256 and decodes those same bytes, so a
+  file replaced between the check and the decode is never scored. The compare
+  reads CHECK with `changed between check and decode` or `is not one its
+  leg's record names`.
+- The sweep scores a PNG's transparent colour (its tRNS chunk) as alpha in a
+  gray or RGB frame of 8 bits or fewer; two frames that differ only in which
+  colour is transparent read as different, where they read identical. A
+  16-bit frame that carries one is not scored and reads CHECK.
+- A sweep record, a sweep media file and the matrix runner's latent sidecar
+  are each written to a hidden sibling with a new name on every write, made
+  exclusively, and renamed into place: two writers never share a partial
+  file, where each kind had one name for it, and a symlink at the name is
+  replaced and not written through. The file keeps the mode a plain open
+  gives under your umask.
+- A sweep record whose `cell`, `pin`, `fidelity` or `legs` is not a table,
+  whose leg is not a table, or whose `findings` or `notes` is not a list
+  reads as unreadable: the resume keeps it aside and runs the cell again, and
+  the report lists it and reports the rest, where either could end in a
+  traceback.
+- A sweep file kept aside (`<id>.attempt<N>.json`, `<id>.json.unreadable<N>`)
+  takes the number after the highest in use, so removing one never makes a
+  later one replace another, and a cell id that holds a glob character is
+  numbered like any other.
+- The sweep summary's JSON carries each row's own `pin`. When the records
+  come from more than one build the top `pin` changes shape: `mixed: true`,
+  a `count`, the keys that differ under `differs` and every pin under
+  `pins`, and the Markdown gains a "mixed build pins" heading that names
+  those keys. It was the first record's pin, whatever the others held.
+- A sweep's wait on the driver's queue keeps its bound: each queue request
+  and each pause between two takes no more than the time left, where a short
+  bound could wait a full 60 s request and a 5 s pause.
+- `benchmark/run_matrix.py` stops before any case runs when the matrix file
+  sets `mode` or `config`, under `[defaults]` or on a case: the command line
+  sets both, and the file's value was dropped unseen. A flux2 case needs no
+  `negative`; a ksampler case still does.
+- `benchmark/rdma_return_bench.py` refuses a timing report whose repeat count
+  or row count is a Boolean, whose minimum, median and maximum are out of
+  order, or whose single repeat reports a spread.
+- `tools/check_artifacts.py --strict` and `--pending` apply after `--sync`
+  and `--capture` too: a write that leaves rows pending fails under
+  `--strict`, where it returned 0
+  ([INSTALL](docs/INSTALL.md)).
 
 ## [1.4.0] - 2026-10-28
 

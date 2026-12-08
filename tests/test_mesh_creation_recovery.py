@@ -270,7 +270,7 @@ def test_a_cluster_file_edit_still_replaces_the_fleet(isolated_mesh_runtime, mon
         raise RuntimeError("replacement attach reached")
 
     monkeypatch.setattr(mesh, "find_config_path", lambda _path=None: path)
-    monkeypatch.setattr(mesh, "load_cluster_config", lambda _path: config)
+    monkeypatch.setattr(mesh, "load_cluster_config", lambda _path, data=None: config)
     monkeypatch.setattr(mesh, "_attach_cluster", replacement_reached)
     monkeypatch.setattr(mesh, "_MESHES", {key: handle})
     monkeypatch.setattr(mesh, "_TRANSPORT_MODE", "cluster")
@@ -537,8 +537,9 @@ def test_bind_evidence_interruption_cannot_release_cluster_transport(
         hosts=[types.SimpleNamespace(gpus=1)],
     )
     monkeypatch.setattr(mesh, "find_config_path", lambda _path: config.source)
-    monkeypatch.setattr(mesh, "load_cluster_config", lambda _path: config)
-    monkeypatch.setattr(mesh, "config_fingerprint", lambda _path: "config-digest")
+    monkeypatch.setattr(mesh, "read_config_bytes", lambda _path: b"")  # no file on disk
+    monkeypatch.setattr(mesh, "load_cluster_config", lambda _path, data=None: config)
+    monkeypatch.setattr(mesh, "config_fingerprint", lambda _path, data=None: "config-digest")
 
     def fail_after_bind(_config, _cluster, _gph, _attach, _bootstrap, handoff):
         mesh._TRANSPORT_BIND = config.client_bind

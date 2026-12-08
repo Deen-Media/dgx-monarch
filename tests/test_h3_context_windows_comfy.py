@@ -13,7 +13,8 @@ clip, so the sharded forward rebuilds the packed sequence per window
 (adapters/minimax_h3.py), the contract the hardware compare then checks.
 
 The fixture forces ``--cpu`` because comfy.cli_args parses argv on import, and
-skips where ComfyUI is not importable or predates the node.
+skips where ComfyUI is not importable or its version predates the node; a
+ComfyUI of 0.44.0 or newer that lacks it fails (comfy_version_helpers).
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from comfy_version_helpers import skip_or_fail
 from dgx_monarch import h3_context_windows as windows
 from dgx_monarch import h3_rows
 from dgx_monarch.actor import context_windows_render
@@ -72,12 +74,12 @@ def comfy():
                     "comfy_extras.nodes_context_windows",
                     "comfy_extras.nodes_minimax_h3",
                 }:
-                    pytest.skip("this ComfyUI has no MiniMax H3 context windows (ComfyUI 0.44.0 added them)")
+                    skip_or_fail(options, f"MiniMax H3 context windows ({exc.name})")
                 raise
             if not hasattr(nodes_context_windows, "MiniMaxH3ContextWindowsNode") or not hasattr(
                 nodes_minimax_h3, "video_latent_t"
             ):
-                pytest.skip("this ComfyUI predates MiniMax H3 context windows (ComfyUI 0.44.0 added them)")
+                skip_or_fail(options, "MiniMaxH3ContextWindowsNode or nodes_minimax_h3.video_latent_t")
             MiniMaxH3ContextWindowsNode = nodes_context_windows.MiniMaxH3ContextWindowsNode
             video_latent_t = nodes_minimax_h3.video_latent_t
             import comfy.conds

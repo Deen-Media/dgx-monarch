@@ -165,6 +165,28 @@ ULA = ":".join(["fd7a", "115c", "a1e0"]) + "::12"
 LINK_LOCAL = "fe80::1%enp1s0"
 
 
+def test_every_drivers_name_is_redacted_when_the_records_come_from_two_builds(tmp_path):
+    """A summary of mixed pins lists each pin and gives each row its own: both shapes
+    pass through the redaction, in the Markdown and in the JSON."""
+    out = tmp_path / "out"
+    first = _record("http://rigbox-east:8191", "cold leg: crash")
+    second = _record(f"http://[{ULA}]:8191", "cold leg: crash")
+    second["cell"] = dict(second["cell"], id="fed654cba321")
+    second["pin"] = dict(second["pin"], source_digest="4" * 16)
+    run.write_record(out, "abc123def456", first)
+    run.write_record(out, "fed654cba321", second)
+    config = tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path / "comfy"}"\n'
+                      'driver = "http://127.0.0.1:8191"\nattach_pace_s = 1.0\n')
+    assert report.main(["--config", str(config), "--session", "cluster"]) == 0
+    text = _both(out)
+    assert "rigbox-east" not in text and ULA not in text and "fd7a" not in text.lower()
+    payload = json.loads((out / "summary_cluster.json").read_text())
+    assert payload["pin"]["mixed"] is True and len(payload["pin"]["pins"]) == 2
+    assert payload["pin"]["differs"] == ["driver", "source_digest"]
+    assert [row["pin"]["source_digest"] for row in payload["rows"]] == ["3" * 16, "4" * 16]
+
+
 def test_private_ipv6_and_a_rig_name_in_another_case_are_redacted(tmp_path):
     finding = (f"cold leg: peer {ULA} and {LINK_LOCAL} lost; {SIBLING.upper()} and "
                f"{LOCAL.title()} stopped; ::1 stays")

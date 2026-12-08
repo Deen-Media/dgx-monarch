@@ -653,6 +653,79 @@ def test_retire_holds_back_a_slot_with_an_open_or_mapped_file(layout, capsys):
     assert _retire(request, capsys)[-1] == "RETIRED 2 0 0"
 
 
+def _guarded(pid: int, argv: list[bytes] | None, *, cwd: Path | None = None) -> Path:
+    """A process of this account, in the scan's proc root, whose cwd, fd, maps and environ reads fail.
+
+    The kernel gates those four reads behind one check that this account's own
+    service manager, its helper and an agent that blocks inspection of itself
+    refuse. Entries of the wrong type make each read fail whoever runs the test.
+    ``argv`` is the argument list, which the kernel does not gate; None makes
+    that read fail too. ``cwd`` makes the cwd read answer, to show that what one
+    source shows is kept when another fails.
+    """
+    process = retire_remote.RETIRE_PROC / str(pid)
+    process.mkdir()
+    if cwd is None:
+        (process / "cwd").write_bytes(b"")
+    else:
+        (process / "cwd").symlink_to(cwd)
+    (process / "fd").write_bytes(b"")
+    (process / "maps").mkdir()
+    (process / "environ").mkdir()
+    if argv is None:
+        (process / "cmdline").mkdir()
+    else:
+        (process / "cmdline").write_bytes(b"".join(arg + b"\0" for arg in argv))
+    return process
+
+
+def test_retire_removes_a_dead_slot_beside_a_process_that_blocks_inspection(layout, capsys):
+    """A user manager names no slot in its arguments, so it holds none, and the dead slot goes."""
+    base, request = _releases_with_a_prior_slot(layout)
+    dead = _old_slot(base, "u-cccccccccccc-dddddddddddddddd", journal="finalized")
+    _finalized(request, capsys)
+    _guarded(4242, [b"/usr/lib/systemd/systemd", b"--user"])
+    _guarded(4243, [b"(sd-pam)"])
+    assert _retire(request, capsys) == [f"REMOVED {dead.name} 100", "RETIRED 1 0 0"]
+    assert not dead.exists()
+
+
+def test_a_process_that_blocks_inspection_holds_the_slots_its_arguments_name(layout, capsys):
+    base, request = _releases_with_a_prior_slot(layout)
+    named = _old_slot(base, "u-cccccccccccc-dddddddddddddddd", journal="finalized")
+    embedded = _old_slot(base, "u-dddddddddddd-eeeeeeeeeeeeeeee", journal="finalized")
+    other = _old_slot(base, "u-eeeeeeeeeeee-ffffffffffffffff", journal="finalized")
+    _finalized(request, capsys)
+    _guarded(4242, [b"python3", b"--source=" + str(named / "site" / "run.py").encode()])
+    # A zombie leader shows no arguments; a live thread of it still does.
+    zombie = _guarded(4243, [])
+    (zombie / "task" / "4244").mkdir(parents=True)
+    (zombie / "task" / "4244" / "cmdline").write_bytes(
+        b"python3\0-c\0import sys; sys.path.insert(0, '" + str(embedded / "site").encode() + b"')\0")
+    assert _retire(request, capsys) == [f"REMOVED {other.name} 100", "RETIRED 1 0 2"]
+    assert named.is_dir() and embedded.is_dir() and not other.exists()
+
+
+def test_a_process_whose_arguments_cannot_be_read_either_holds_every_slot(layout, capsys):
+    base, request = _releases_with_a_prior_slot(layout)
+    slots = [_old_slot(base, f"u-cccccccccccc-{index:016x}", journal="finalized") for index in range(2)]
+    _finalized(request, capsys)
+    _guarded(4242, None)
+    assert _retire(request, capsys) == ["RETIRED 0 0 2"]
+    assert all(slot.is_dir() for slot in slots)
+
+
+def test_a_refused_read_keeps_what_another_source_of_the_same_process_showed(layout, capsys):
+    """The working folder still holds its slot when the environment, maps and open files cannot be read."""
+    base, request = _releases_with_a_prior_slot(layout)
+    working = _old_slot(base, "u-cccccccccccc-dddddddddddddddd", journal="finalized")
+    other = _old_slot(base, "u-dddddddddddd-eeeeeeeeeeeeeeee", journal="finalized")
+    _finalized(request, capsys)
+    _guarded(4242, [b"sleep", b"60"], cwd=working / "site")
+    assert _retire(request, capsys) == [f"REMOVED {other.name} 100", "RETIRED 1 0 1"]
+    assert working.is_dir()
+
+
 def test_retire_reads_the_running_workers_own_source_path(layout, monkeypatch, capsys):
     base, request = _releases_with_a_prior_slot(layout)
     other = _old_slot(base, "u-cccccccccccc-dddddddddddddddd", journal="finalized")

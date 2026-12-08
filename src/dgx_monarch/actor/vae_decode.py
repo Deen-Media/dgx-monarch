@@ -8,7 +8,10 @@ decline with its reason, and the driver decodes it instead.
 
 What the actor may hold: one VAE, the last one a decode asked for, built from
 this host's own copy of the file the driver's VAE came from (same name, same
-artifact signature) with the driver's dtype. It is placed on the GPU directly,
+artifact signature, a file that did not change during the load) with the
+driver's dtype, whose weights at that dtype hash to the digest the driver sent
+(vae_decode_env.weight_fingerprint); a request without one is declined, and a
+held VAE whose digest differs is loaded again. It is placed on the GPU directly,
 outside ComfyUI's model manager, so loading it can never evict the resident
 DiT. Its load is priced against MemAvailable before any byte is read, and each
 unit's working set before it runs, both with the absolute host floor; a price
@@ -113,13 +116,17 @@ def _validated(request: object) -> UnitRequest:
     folder, name = vae.get("folder"), vae.get("name")
     if folder not in _FOLDERS or not isinstance(name, str) or not name or os.path.isabs(name) or ".." in name.split("/"):
         raise Decline("the request's VAE name is not a plain name under the vae folders")
+    digest = vae.get("weight_fingerprint")
+    if not isinstance(digest, str) or not digest:
+        raise Decline("the request carries no digest of the driver's VAE weights, so this rank cannot prove it "
+                      "holds the same VAE; update the driver and the Workers together")
     metadata = vae.get("metadata")
     output_dtype = request.get("output_dtype")
     return UnitRequest(
         kind=str(kind), unit=int(request.get("unit", -1)), input=tensor, folder=str(folder), name=name,
         signature=str(vae.get("signature", "")), metadata=metadata if isinstance(metadata, dict) else None,
         dtype=_dtype(vae.get("dtype")), output_dtype=None if output_dtype is None else _dtype(output_dtype),
-        env=env, weight_fingerprint=str(vae.get("weight_fingerprint", "") or ""))
+        env=env, weight_fingerprint=digest)
 
 
 def _available_bytes() -> int:
@@ -156,7 +163,7 @@ def _load(worker: Any, spec: UnitRequest) -> ResidentVae:
     """Build this host's copy of the driver's VAE and place it on the GPU."""
     from ..capacity_fit import STOCK_LOAD_TRANSIENT_FACTOR
     from ..gate_artifacts import artifact_signature
-    from ..vae_decode_remote import weight_fingerprint
+    from ..vae_decode_env import weight_fingerprint
     from .comfy_bridge import resolve_model_path
 
     try:
@@ -190,7 +197,9 @@ def _load(worker: Any, spec: UnitRequest) -> ResidentVae:
     if built != spec.env.get("vae_class"):
         raise Decline(f"this host built {built} where the driver has {spec.env.get('vae_class')}")
     loaded_fp = weight_fingerprint(vae)
-    if spec.weight_fingerprint and loaded_fp != spec.weight_fingerprint:
+    if not loaded_fp:
+        raise Decline(f"this host could not read the weights of its {spec.folder}/{spec.name}")
+    if loaded_fp != spec.weight_fingerprint:
         raise Decline(f"this host's {spec.folder}/{spec.name} loaded weights that differ from the driver's VAE")
     size = int(vae.model_size())
     _require_room(worker, size, "place the VAE")
@@ -206,8 +215,7 @@ def _load(worker: Any, spec: UnitRequest) -> ResidentVae:
 def _resident(worker: Any, spec: UnitRequest) -> tuple[ResidentVae, bool]:
     key = (spec.folder, spec.name, spec.signature, str(spec.dtype), _metadata_digest(spec.metadata))
     held: ResidentVae | None = getattr(worker, "_vae_resident", None)
-    if (held is not None and held.key == key
-            and (not spec.weight_fingerprint or held.weight_fingerprint == spec.weight_fingerprint)):
+    if held is not None and held.key == key and held.weight_fingerprint == spec.weight_fingerprint:
         return held, False
     drop_resident(worker)
     worker._vae_resident = _load(worker, spec)

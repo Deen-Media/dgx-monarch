@@ -68,8 +68,10 @@ both files when it exits. While it runs, `dgxm studio open` turns them into a
 link. `--token-file /absolute/path`, a `dgxm-studio` option, writes the token
 to another file instead, whose directory must belong to you with mode 0700. It
 replaces a file already at that path only when the state directory records that
-the companion wrote it there. At exit it removes the file only while it is still
-the file its own run wrote and still holds that run's token.
+the companion wrote it there; a file that another program puts at the path
+while the companion writes is kept, and the start is refused. At exit it
+removes the file only while it is still the file its own run wrote and still
+holds that run's token.
 Treat the token as a local password. It changes on each launch, and it can land
 in terminal scrollback, the token file and the browser's session storage. The
 sign-in link holds the token, and the browser keeps it in its history; treat it
@@ -416,7 +418,9 @@ Line by line:
   editable install that is the checkout the driver imports, which Studio update
   requires. `up` refuses while `PYTHONPATH` is set in its own environment, so a
   service started at boot never runs a worktree by accident, and it refuses an
-  interpreter, source or dependency path that another account can change.
+  interpreter, source or dependency path that another account can change. A
+  group-writable entry that carries a POSIX access list counts as one another
+  account can change.
 - `WorkingDirectory=/` matches the preflight run of the service command.
   `NoNewPrivileges=yes` and `UMask=0077` need no privilege.
 - `KillMode=control-group` ends every process the companion started when the
@@ -584,6 +588,10 @@ drop-ins must sit in `~/.config/systemd/user` (or under an absolute
 `XDG_CONFIG_HOME` that the Studio process itself sees), except a drop-in the
 distribution ships under `/usr/lib/systemd/user` or
 `/usr/local/lib/systemd/user`, which the review records like the unit file.
+The unit file, its drop-ins and the ComfyUI source files Studio reads
+must be regular files you own (root may own a distribution's drop-in), and the
+interpreter yours or root's; another account may write none of them, and a
+group-writable one that carries a POSIX access list counts as writable.
 This one copies the exports and the arguments of
 `scripts/comfy-driver.sh`. Replace `/home/user` and the interpreter with yours:
 

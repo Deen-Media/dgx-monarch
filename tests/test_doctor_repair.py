@@ -228,6 +228,33 @@ def test_cli_repair_writes_a_sanitized_receipt(tmp_path: Path, monkeypatch) -> N
     assert "no services" in output.getvalue()
 
 
+@pytest.mark.parametrize(("mode", "said"), [(0o600, "config is already private, but"),
+                                            (0o644, "config permissions tightened to 0600, but")],
+                         ids=["already-private", "tightened"])
+def test_cli_repair_says_a_receipt_whose_folder_close_failed_may_be_on_disk(
+    tmp_path: Path, monkeypatch, mode: int, said: str,
+) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+    path = _config(tmp_path, mode)
+    receipt = tmp_path / "receipts" / "receipt.json"
+    real_close = os.close
+    failed = {"close": False}
+
+    def failing_close(fd: int) -> None:
+        if not failed["close"] and receipt.exists() and os.path.samefile(f"/proc/self/fd/{fd}", receipt.parent):
+            failed["close"] = True
+            real_close(fd)
+            raise OSError(5, "simulated close EIO")
+        real_close(fd)
+
+    monkeypatch.setattr("dgx_monarch.cli.operator_receipt.os.close", failing_close)
+    output = io.StringIO()
+    ok, written = run_config_permission_repair(path, assume_yes=True, receipt_path=receipt, output=output)
+    assert failed["close"] and receipt.is_file()
+    assert ok is False and written is None
+    assert f"{said} the receipt may be on disk at {receipt}; check it before you try again" in output.getvalue()
+
+
 def test_cli_repair_decline_changes_nothing(tmp_path: Path) -> None:
     path = _config(tmp_path)
     receipt = tmp_path / "declined.json"

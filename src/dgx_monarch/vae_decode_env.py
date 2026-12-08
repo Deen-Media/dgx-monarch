@@ -126,6 +126,56 @@ def describe(vae: Any) -> dict[str, Any]:
     }
 
 
+# Elements read, cast and copied to host memory at a time by weight_fingerprint.
+FINGERPRINT_CHUNK_ELEMENTS = 1 << 20
+
+
+def weight_fingerprint(vae: Any) -> str:
+    """A digest of the weights ``vae`` decodes with, or '' where they cannot be read.
+
+    Both sides hash what the decode computes with: each floating tensor of the
+    model's state at the VAE's compute dtype (``vae.vae_dtype``), and any other
+    tensor as stored. Under DynamicVRAM, stock ComfyUI's default on CUDA, the
+    driver's VAE keeps the file's dtype and casts at each call (a Wan 2.2,
+    HunyuanVideo 1.5 or MiniMax H3 video VAE is an F16 file), while a Worker
+    builds its VAE in the compute dtype; hashing the stored bytes would tell
+    them apart and refuse every split. A VAE with no ``vae_dtype`` hashes as
+    stored. Each tensor is read a chunk at a time, cast and copied to host
+    memory, so the hash holds one chunk beside the weights; it reads every
+    byte on each call, about 2 GiB/s on a GB10's CPU.
+    """
+    import hashlib
+
+    import torch
+
+    state_fn = getattr(getattr(vae, "first_stage_model", None), "state_dict", None)
+    if not callable(state_fn):
+        return ""
+    compute = getattr(vae, "vae_dtype", None)
+    if not isinstance(compute, torch.dtype) or not compute.is_floating_point:
+        compute = None
+    digest, seen = hashlib.sha256(), 0
+    try:
+        state = state_fn()
+        if not isinstance(state, dict):
+            return ""
+        for key in sorted(state):
+            tensor = state[key]
+            if not isinstance(tensor, torch.Tensor):
+                continue
+            seen += 1
+            dtype = compute if compute is not None and tensor.is_floating_point() else tensor.dtype
+            flat = tensor.detach().reshape(-1)
+            count = int(flat.numel())
+            digest.update(f"{key}:{tuple(tensor.shape)}:{dtype}:{count}\0".encode())
+            for start in range(0, count, FINGERPRINT_CHUNK_ELEMENTS):
+                chunk = flat[start:start + FINGERPRINT_CHUNK_ELEMENTS].to(device="cpu", dtype=dtype)
+                digest.update(chunk.contiguous().view(torch.uint8).numpy().tobytes())
+    except Exception:
+        return ""
+    return digest.hexdigest()[:32] if seen else ""
+
+
 def mismatches(driver: dict[str, Any], here: dict[str, Any]) -> list[str]:
     """The compared fields that differ, as ``field: here != driver`` text."""
     return [f"{name} {here.get(name)!r} differs from the driver's {driver.get(name)!r}"

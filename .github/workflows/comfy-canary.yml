@@ -80,6 +80,8 @@ on:
       - "tests/test_skip_layer_guidance_comfy.py"
       - "tests/test_h3_context_windows_comfy.py"
       - "tests/test_h3_sigma_shift_comfy.py"
+      # Both H3 files above read the ComfyUI version through it.
+      - "tests/comfy_version_helpers.py"
       - "tests/test_p_h3_image_comfy_exactness.py"
       - "tests/test_h3_head_form_comfy.py"
       - "tests/test_minimax_h3_image_comfy.py"

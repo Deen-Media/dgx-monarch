@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import prompt_queue_helpers
 from dgx_monarch import (
     config,
     driver_footprint,
@@ -47,6 +48,8 @@ def admitted(monkeypatch):
     """Admit a graph at the loader site, roomy, in an executing prompt; return what was recorded."""
     monkeypatch.setattr(driver_spend_marks, "_CHARGED", {})
     monkeypatch.setattr(graph_load_price, "executing_prompt_id", lambda: PROMPT)
+    # ComfyUI's queue runs the prompt, so its marks are keyed by a task id the read finds again.
+    prompt_queue_helpers.install(monkeypatch, prompt_queue_helpers.RunningQueue(lambda: PROMPT))
     monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 120 * GIB)
 
     def admit(graph: dict, preset: str = "uly2") -> None:

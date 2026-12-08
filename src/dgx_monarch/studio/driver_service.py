@@ -61,12 +61,15 @@ def validate_unit_name(unit: str) -> None:
         raise _refuse("Persistent Monarch Worker services cannot be selected as the ComfyUI driver.")
 
 
-def _others_can_write(info: os.stat_result, where: Path | int | None = None) -> bool:
+def _others_can_write(info: os.stat_result, where: Path | str | int) -> bool:
     """Write access for anyone but the owner, including POSIX access lists.
 
     Group write counts only when the group holds another user or the path
     carries a POSIX access list. A group of just the owner (the usual umask 002
-    setup) without an access list grants nothing more.
+    setup) without an access list grants nothing more. ``where`` is a
+    descriptor or a path; a path's list is read on the entry it resolves to,
+    as a followed stat describes it (a link's own stat reads 0777 and is
+    refused above).
     """
     if info.st_mode & 0o002:
         return True
@@ -80,7 +83,7 @@ def _others_can_write(info: os.stat_result, where: Path | int | None = None) -> 
         return True
     if members - {owner}:
         return True
-    return where is not None and has_access_list(where)
+    return has_access_list(where if isinstance(where, int) else os.path.realpath(where))
 
 
 def _record(path: Path, owners: frozenset[int], *, limit: int = _IDENTITY_LIMIT) -> tuple[dict[str, Any], bytes]:

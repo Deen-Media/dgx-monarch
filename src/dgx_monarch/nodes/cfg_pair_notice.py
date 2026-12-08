@@ -9,8 +9,9 @@ pair only where the row it falls to is bytes equal to one GPU
 chose cfg2 by hand or holds a file with no such row (Krea2 FP8, Chroma FP8 from
 1.2 to 1.64 MP, any MXFP8 or NVFP4 file, a full-precision file cast to fp8 at
 load). Nothing refuses: the notice says what differs, that cfg2 there equals
-stock's separate calls, and which layout is bytes equal for the file where one
-is recorded. A hand-chosen cfg2 shows it as a browser notice, once
+stock's separate calls, and, where a reading is recorded for the family and
+kind, which checkpoint at which size uly2 read bytes equal to one GPU, so a
+user can tell whether the reading covers their own file. A hand-chosen cfg2 shows it as a browser notice, once
 per queued prompt (a Pipeline sweep is one prompt), and every render logs it;
 one `auto` kept on cfg2 logs it at INFO only. It is not a mark on the node.
 
@@ -40,9 +41,10 @@ _READINGS = {
 }
 # Files whose pure Ulysses render on the Init node's Torch Flash kernel has a
 # dated reading of bytes equal against one GPU, by (family, kind as auto reads
-# it), each with the date and the reference it was read against: a one-GPU
-# render, or row 0 of a same-build dp2 render, the one-GPU reference (each dp2
-# rank renders its latent alone, with one GPU's cond and uncond batching). An
+# it), each with the date, the reference it was read against (a one-GPU
+# render, or row 0 of a same-build dp2 render, the one-GPU reference: each dp2
+# rank renders its latent alone, with one GPU's cond and uncond batching), and
+# the checkpoint and sizes the reading took, which the notice prints. An
 # fp8 kind here is FP8 storage: a block-scaled MXFP8 or NVFP4 file, and a
 # full-precision file cast to fp8 at load, read apart
 # (topology_cfg_evidence.pair_kind) and are never claimed.
@@ -51,27 +53,35 @@ DP2_ROW_0 = "row 0 of a same-build dp2 render, the one-GPU reference"
 # Read-only after import.
 _BYTES_EQUAL_ULYSSES = {
     # Row 12: 2026-10-06 RAW BF16 at 1536 and 1448; 2026-11-24 at 1280, both zeroed forms.
-    ("krea2", "bf16"): ("2026-10-06 and 2026-11-24", ONE_GPU),
+    ("krea2", "bf16"): ("2026-10-06 and 2026-11-24", ONE_GPU,
+                        "Krea2 RAW BF16 checkpoint at 1536, 1448 and 1280 square"),
     # Row 11: 2026-10-06 Turbo FP8 on TORCH_FLASH at 1536.
-    ("krea2", "fp8"): ("2026-10-06", ONE_GPU),
+    ("krea2", "fp8"): ("2026-10-06", ONE_GPU, "Krea2 Turbo FP8 checkpoint at 1536 square"),
     # Row 12: 2026-10-06 RAW INT8 at 1536.
-    ("krea2", "int8"): ("2026-10-06", ONE_GPU),
+    ("krea2", "int8"): ("2026-10-06", ONE_GPU, "Krea2 RAW INT8 checkpoint at 1536 square"),
     # Row 71: 2026-10-06 base 2512 FP8 at 1328 and 1024.
-    ("qwen_image", "fp8"): ("2026-10-06", ONE_GPU),
+    ("qwen_image", "fp8"): ("2026-10-06", ONE_GPU,
+                            "Qwen-Image 2512 FP8 checkpoint at 1328 and 1024 square"),
     # Row 22: 2026-10-02 Chroma1-HD BF16, exact decoded pixels against a
     # same-build one-GPU render at 1024 and 1536 on the 44/44 and 100/28 pairs,
     # tensor bytes equal in the instrumented 1024 run.
-    ("chroma", "bf16"): ("2026-10-02", ONE_GPU),
+    ("chroma", "bf16"): ("2026-10-02", ONE_GPU,
+                         "Chroma1-HD BF16 checkpoint at 1024 and 1536 square"),
     # Campaign K, 2026-10-14: Chroma1-HD FP8-mixed and INT8 ConvRot at 1152 to
     # 1280 square, uly2 on Torch Flash bit-identical in every cell. auto keeps an
     # FP8 pair on cfg2 all the same where cfg2 runs, since its uly2 there runs
     # SAGE (row 21).
-    ("chroma", "fp8"): ("2026-10-14", DP2_ROW_0),
-    ("chroma", "int8"): ("2026-10-14", DP2_ROW_0),
+    ("chroma", "fp8"): ("2026-10-14", DP2_ROW_0,
+                        "Chroma1-HD FP8-mixed checkpoint at 1152 to 1280 square"),
+    ("chroma", "int8"): ("2026-10-14", DP2_ROW_0,
+                         "Chroma1-HD INT8 ConvRot checkpoint at 1152 to 1280 square"),
     # 2026-11-24 BF16 at 1024 under auto (uly2), with a zeroed negative.
-    ("qwen_image21", "bf16"): ("2026-11-24", ONE_GPU),
-    # Row 78: 2026-10-06 fp8_scaled file, uly2 bit-identical to dp2.
-    ("boogu", "fp8"): ("2026-10-06", DP2_ROW_0),
+    ("qwen_image21", "bf16"): ("2026-11-24", ONE_GPU,
+                               "Qwen-Image 2.1 BF16 checkpoint at 1024 square"),
+    # Row 78: 2026-10-06 fp8_scaled file, uly2 bit-identical to dp2 (VALIDATION's
+    # Boogu record: all seven 1024 and 1040 controls).
+    ("boogu", "fp8"): ("2026-10-06", DP2_ROW_0,
+                       "Boogu fp8_scaled checkpoint at 1024 and 1040"),
 }
 # Driver state of process lifetime, one queued prompt at a time: the prompt
 # whose browser notice already went out. ComfyUI runs one prompt at a time, and
@@ -86,7 +96,7 @@ def text(family: str, quant: str) -> str:
     differs = (f"differ from its batched call ({reading})" if reading is not None
                else "may differ from its batched call (not measured for this family)")
     dated = _BYTES_EQUAL_ULYSSES.get((family, quant))
-    layout = (f"uly2 on the Torch Flash kernel rendered the tested {family} {quant} checkpoint bytes equal "
+    layout = (f"uly2 on the Torch Flash kernel rendered the tested {dated[2]} bytes equal "
               f"to one GPU (read {dated[0]} against {dated[1]})." if dated is not None
               else "No layout is recorded bytes equal to one GPU's batched call for this file.")
     return (f"cfg2 is running a prompt and a negative of equal text rows. One GPU folds "

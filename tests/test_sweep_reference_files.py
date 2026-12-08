@@ -226,3 +226,287 @@ def test_a_selected_reference_runs_before_the_dependent_listed_ahead_of_it(tmp_p
                                                          tmp_path, PIN)
     assert [cell["id"] for cell in ordered] == ["single01", "cfg01"]
     assert pulled == [] and blocked == {}
+
+
+# One listing serves the record, the reference check and the compare: frames and
+# audio, by the names the record holds.
+
+
+class _Sampler:
+    def __init__(self, *_args, **_kwargs):
+        self.summary = {}
+
+    def start(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def _file_entry(name: str) -> dict:
+    return {"filename": name, "subfolder": "", "type": "output"}
+
+
+def _run_leg(tmp_path: Path, monkeypatch, cell_id: str, outputs: dict, out: Path | None = None) -> dict:
+    """One rendered warm leg through run_leg, with ComfyUI's history faked as ``outputs``."""
+    rendered = {"status": {"status_str": "success", "completed": True, "messages": []},
+                "outputs": outputs}
+    monkeypatch.setattr(run, "Sampler", _Sampler)
+    monkeypatch.setattr(run, "queue_and_wait", lambda *_args, **_kwargs: (1.0, rendered, "", "p-1"))
+    return run.run_leg({"id": cell_id}, {"driver": "http://fake", "comfy_dir": tmp_path / "ComfyUI"},
+                       "client", "warm", {}, f"sweep_{cell_id}_warm", 10.0, [""], out or tmp_path)
+
+
+def _audio_pair(output: Path) -> None:
+    """A frame and an audio file for the reference and for the dependent, equal bytes."""
+    for cell_id in (REF, DEP):
+        _png(output / f"sweep_{cell_id}_warm_00001_.png", 7)
+        (output / f"sweep_{cell_id}_warm_00001_.flac").write_bytes(b"the-same-audio-bytes")
+
+
+def _score_audio(output: Path, wave: Path, monkeypatch, legs: dict | None = None) -> dict:
+    """Score the dependent against the reference with the audio decode faked.
+
+    The fake answers after the compare's own check of each file against its
+    record, so the digests are still read; no audio library is needed.
+    """
+    from benchmark.sweep import compare
+
+    monkeypatch.setattr(compare, "_read_audio", lambda path, raw=None: (
+        np.linspace(0.0, 1.0, 2048).reshape(-1, 1),
+        {"file": path.name, "rate": 8, "channels": 1, "frames": 2048, "seconds": 256.0}))
+    record = {"pin": PIN, "graph_digest": "G-A", "findings": [], "notes": [],
+              "verdict": "PASS", "legs": legs or {}}
+    cell = {"id": DEP, "probe": False, "audio": True,
+            "reference": {"kind": "cell", "cell": REF, "bar": "bit-identical"}}
+    run._fidelity(record, cell, output, 0.10, wave)
+    return record["fidelity"]
+
+
+@pytest.mark.parametrize("history_names_files", [True, False])
+def test_a_leg_with_audio_records_frames_and_audio_and_vouches_for_them(
+        tmp_path, monkeypatch, history_names_files):
+    output, _wave = _waves(tmp_path)
+    _png(output / "sweep_c1_warm_00001_.png", 7)
+    (output / "sweep_c1_warm_00001_.flac").write_bytes(b"audio")
+    outputs = ({"9": {"images": [_file_entry("sweep_c1_warm_00001_.png")]},
+                "10": {"audio": [_file_entry("sweep_c1_warm_00001_.flac")]}}
+               if history_names_files else {})
+    leg = _run_leg(tmp_path, monkeypatch, "c1", outputs)
+    assert [entry["file"] for entry in leg["frame_digests"]] == [
+        "sweep_c1_warm_00001_.png", "sweep_c1_warm_00001_.flac"]
+    assert leg["frames"] == 1  # frames count PNGs; the audio file is not a frame
+    assert run._files_unvouched("c1", "warm", leg, output) == ""
+
+
+def test_a_save_node_that_reports_no_file_entry_still_counts_its_frames(tmp_path, monkeypatch):
+    """History holds outputs, but none names a file: the leg is listed by its prefix."""
+    output, _wave = _waves(tmp_path)
+    _png(output / "sweep_c1_warm_00001_.png", 7)
+    leg = _run_leg(tmp_path, monkeypatch, "c1", {"9": {"text": ["hello"]}})
+    assert leg["frames"] == 1
+    assert [entry["file"] for entry in leg["frame_digests"]] == ["sweep_c1_warm_00001_.png"]
+    assert run._files_unvouched("c1", "warm", leg, output) == ""
+
+
+def test_a_frame_reported_under_a_key_of_the_nodes_own_is_recorded(tmp_path, monkeypatch):
+    output, _wave = _waves(tmp_path)
+    _png(output / "sweep_c1_warm_00001_.png", 7)
+    _png(output / "sweep_c1_warm_00002_.png", 9)
+    leg = _run_leg(tmp_path, monkeypatch, "c1",
+                   {"9": {"gifs": [_file_entry("sweep_c1_warm_00002_.png")]}})
+    assert [entry["file"] for entry in leg["frame_digests"]] == ["sweep_c1_warm_00002_.png"]
+
+
+@pytest.mark.parametrize("entry", [
+    {"filename": "sweep_c1_warm_00002_.png", "subfolder": "sub", "type": "output"},
+    {"filename": "sweep_c1_warm_00002_.png", "subfolder": "", "type": "temp"},
+    {"filename": "sweep_other_warm_00002_.png", "subfolder": "", "type": "output"},
+    {"filename": "sweep_c1_warm_00009_.png", "subfolder": "", "type": "output"},  # not on disk
+])
+def test_a_history_entry_that_is_not_a_file_of_this_leg_names_nothing(tmp_path, monkeypatch, entry):
+    output, _wave = _waves(tmp_path)
+    _png(output / "sweep_c1_warm_00001_.png", 7)
+    _png(output / "sweep_other_warm_00002_.png", 9)
+    leg = _run_leg(tmp_path, monkeypatch, "c1", {"9": {"images": [entry]}})
+    assert [item["file"] for item in leg["frame_digests"]] == ["sweep_c1_warm_00001_.png"]
+
+
+def test_the_reference_check_reads_the_names_the_record_holds(tmp_path, monkeypatch):
+    """A file under the prefix that the prompt did not save is in neither the record nor the check."""
+    output, _wave = _waves(tmp_path)
+    _png(output / "sweep_c1_warm_00001_.png", 7)
+    _png(output / "sweep_c1_warm_00002_.png", 9)
+    leg = _run_leg(tmp_path, monkeypatch, "c1",
+                   {"9": {"images": [_file_entry("sweep_c1_warm_00002_.png")]}})
+    assert [entry["file"] for entry in leg["frame_digests"]] == ["sweep_c1_warm_00002_.png"]
+    assert run._files_unvouched("c1", "warm", leg, output) == ""
+    _png(output / "sweep_c1_warm_00002_.png", 200)  # the recorded file itself is replaced
+    assert "not the ones its record names" in run._files_unvouched("c1", "warm", leg, output)
+
+
+@pytest.mark.parametrize("entry", [
+    {"file": "sweep_c1_warm_00001_.png", "error": "FileNotFoundError"},
+    {"file": "../sweep_c1_warm_00001_.png", "bytes": 1, "sha256": "0" * 64},
+    {"file": "", "bytes": 1, "sha256": "0" * 64},
+    "sweep_c1_warm_00001_.png",
+])
+def test_a_record_entry_without_a_digest_or_a_plain_name_vouches_for_nothing(tmp_path, entry):
+    """A file that left while its leg recorded it has an entry with no digest: no file, present
+    or still missing, matches it. A name with a folder in it is not read at all."""
+    output, _wave = _waves(tmp_path)
+    leg = {"outcome": "render", "frames": 1, "frame_digests": [entry]}
+    assert "not the ones its record names" in run._files_unvouched("c1", "warm", leg, output)
+
+
+def test_an_audio_reference_this_build_rendered_scores(tmp_path, monkeypatch):
+    """The reference leg is recorded by run_leg itself, then a dependent is scored against it."""
+    output, wave = _waves(tmp_path)
+    _audio_pair(output)
+    leg = _run_leg(tmp_path, monkeypatch, REF, {
+        "9": {"images": [_file_entry(f"sweep_{REF}_warm_00001_.png")]},
+        "10": {"audio": [_file_entry(f"sweep_{REF}_warm_00001_.flac")]}}, wave)
+    _reference_record(wave, output, {"warm": leg})
+    fidelity = _score_audio(output, wave, monkeypatch)
+    assert "error" not in fidelity and fidelity["identical"] is True
+    assert "error" not in fidelity["audio"] and fidelity["audio"]["identical"] is True
+
+
+def test_an_audio_reference_whose_record_lists_frames_and_audio_together_scores(tmp_path, monkeypatch):
+    """Records written before the leg read the history list every file under the prefix."""
+    output, wave = _waves(tmp_path)
+    _audio_pair(output)
+    _reference_record(wave, output)  # frame_digests(): the prefix listing, frames then audio
+    fidelity = _score_audio(output, wave, monkeypatch)
+    assert "error" not in fidelity and fidelity["identical"] is True
+    assert "error" not in fidelity["audio"]
+
+
+def test_an_audio_reference_is_not_rendered_again_on_every_resume(tmp_path, monkeypatch):
+    output, wave = _waves(tmp_path)
+    _audio_pair(output)
+    leg = _run_leg(tmp_path, monkeypatch, REF, {}, wave)
+    _reference_record(wave, output, {"warm": leg})
+    reference = {"id": REF, "session": "local", "sampled_out": False, "label": "render"}
+    dependent = {"id": DEP, "session": "local", "sampled_out": False, "label": "render",
+                 "probe": False, "waiver": False, "waiver_guards": [],
+                 "reference": {"kind": "cell", "cell": REF, "bar": "bit-identical"}}
+    assert run.references_to_rerender([dependent], [reference, dependent], wave, output) == {}
+
+
+def _swap_after_check(monkeypatch, swap) -> None:
+    """Run ``swap`` once the reference check has passed, before the compare reads a file."""
+    real = run.reference_files_moved
+
+    def checked_then_swapped(*args, **kwargs):
+        answer = real(*args, **kwargs)
+        swap()
+        return answer
+
+    monkeypatch.setattr(run, "reference_files_moved", checked_then_swapped)
+
+
+def test_a_reference_frame_replaced_after_the_check_is_not_scored(tmp_path, monkeypatch):
+    """The compare decodes the bytes it held against the record, not the path a second time."""
+    output, wave = _waves(tmp_path)
+    reference = output / f"sweep_{REF}_warm_00001_.png"
+    _png(reference, 7)
+    _png(output / f"sweep_{DEP}_warm_00001_.png", 7)
+    _reference_record(wave, output)
+    _swap_after_check(monkeypatch, lambda: _png(reference, 200))
+    record = _score(output, wave)
+    assert "changed between check and decode" in record["fidelity"]["error"]
+    assert "nrms" not in record["fidelity"] and record["verdict"] == "CHECK"
+
+
+def test_a_reference_audio_file_replaced_after_the_check_is_not_scored(tmp_path, monkeypatch):
+    output, wave = _waves(tmp_path)
+    _audio_pair(output)
+    _reference_record(wave, output)
+    sound = output / f"sweep_{REF}_warm_00001_.flac"
+    _swap_after_check(monkeypatch, lambda: sound.write_bytes(b"another-take-of-it!!"))
+    fidelity = _score_audio(output, wave, monkeypatch)
+    assert "changed between check and decode" in fidelity["audio"]["error"]
+    assert "identical" not in fidelity["audio"]
+
+
+def test_the_decode_reads_the_checked_bytes_of_a_reference_frame(tmp_path, monkeypatch):
+    """The file is replaced after the compare read and checked it: the score is of the checked bytes."""
+    from benchmark.sweep import compare
+
+    output, wave = _waves(tmp_path)
+    reference = output / f"sweep_{REF}_warm_00001_.png"
+    _png(reference, 7)
+    _png(output / f"sweep_{DEP}_warm_00001_.png", 7)
+    _reference_record(wave, output)
+    real = compare._checked
+
+    def checked_then_replaced(path, recorded, side):
+        raw = real(path, recorded, side)
+        if path == reference:
+            _png(reference, 200)
+        return raw
+
+    monkeypatch.setattr(compare, "_checked", checked_then_replaced)
+    record = _score(output, wave)
+    assert record["fidelity"]["identical"] is True
+
+
+@pytest.mark.parametrize("side", ["candidate", "reference"])
+def test_each_side_of_a_frame_compare_is_decoded_from_the_bytes_its_check_read(
+        tmp_path, monkeypatch, side):
+    """Either file may be replaced after its check; the score is of the checked bytes of both."""
+    from benchmark.sweep import compare
+
+    mine, theirs = tmp_path / "mine_00001_.png", tmp_path / "theirs_00001_.png"
+    _png(mine, 7)
+    _png(theirs, 7)
+    replaced = mine if side == "candidate" else theirs
+    real = compare._checked
+
+    def checked_then_replaced(path, recorded, checked_side):
+        raw = real(path, recorded, checked_side)
+        if path == replaced:
+            _png(replaced, 200)
+        return raw
+
+    monkeypatch.setattr(compare, "_checked", checked_then_replaced)
+    result = compare.compare_frames([mine], [theirs], candidate_digests=run.file_digests([mine]),
+                                    reference_digests=run.file_digests([theirs]))
+    assert result.get("identical") is True, result
+    # The files now differ on disk, which a compare with no record to hold them to reads.
+    monkeypatch.setattr(compare, "_checked", real)
+    assert compare.compare_frames([mine], [theirs])["identical"] is False
+
+
+def test_the_dependents_own_leg_is_read_by_the_names_its_record_holds(tmp_path, monkeypatch):
+    """A second file under the dependent's prefix that its prompt did not save is not a frame of it."""
+    output, wave = _waves(tmp_path)
+    _png(output / f"sweep_{REF}_warm_00001_.png", 7)
+    _reference_record(wave, output)
+    _png(output / f"sweep_{DEP}_warm_00001_.png", 99)
+    _png(output / f"sweep_{DEP}_warm_00002_.png", 7)
+    leg = _run_leg(tmp_path, monkeypatch, DEP,
+                   {"9": {"images": [_file_entry(f"sweep_{DEP}_warm_00002_.png")]}}, wave)
+    record = {"pin": PIN, "graph_digest": "G-A", "findings": [], "notes": [],
+              "verdict": "PASS", "legs": {"warm": leg}}
+    cell = {"id": DEP, "probe": False, "audio": False,
+            "reference": {"kind": "cell", "cell": REF, "bar": "bit-identical"}}
+    run._fidelity(record, cell, output, 0.10, wave)
+    assert record["fidelity"]["identical"] is True and record["fidelity"]["frames"] == 1
+
+
+def test_a_frame_digest_is_found_by_file_name_among_frames_and_audio(tmp_path):
+    from benchmark.sweep import compare
+
+    output, _wave = _waves(tmp_path)
+    _png(output / "a_00001_.png", 7)
+    _png(output / "b_00001_.png", 7)
+    (output / "b_00001_.flac").write_bytes(b"audio")
+    entries = run.file_digests([output / "b_00001_.flac", output / "b_00001_.png"])
+    result = compare.compare_frames([output / "a_00001_.png"], [output / "b_00001_.png"],
+                                    reference_digests=entries)
+    assert result["identical"] is True
+    unnamed = compare.compare_frames([output / "a_00001_.png"], [output / "b_00001_.png"],
+                                     reference_digests=entries[:1])
+    assert "is not one its leg's record names" in unnamed["error"]

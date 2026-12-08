@@ -19,7 +19,7 @@ from dgx_monarch import (
     h3_rows,
     transfer,
     transfer_utils,
-    vae_decode_remote,
+    vae_decode_env,
 )
 from dgx_monarch.actor import vae_decode
 from dgx_monarch.nodes import loader_graph, render_preflight
@@ -48,7 +48,7 @@ def _make_record(path: str) -> consent_store.ConsentRecord:
     )
 
 
-def test_consent_revoke_raises_when_memo_is_unreadable_or_corrupt(tmp_path, monkeypatch):
+def test_consent_revoke_raises_when_memo_is_unreadable_and_sets_a_corrupt_one_aside(tmp_path, monkeypatch):
     memo = tmp_path / "cache" / "consent_memo.json"
     monkeypatch.setattr(consent_store, "MEMO_PATH", str(memo))
     ckpt = tmp_path / "model.safetensors"
@@ -70,9 +70,11 @@ def test_consent_revoke_raises_when_memo_is_unreadable_or_corrupt(tmp_path, monk
     monkeypatch.setattr(consent_store, "MEMO_PATH", str(memo))
     assert consent_store.lookup("rescue-slab", str(ckpt), {"combo_key": "c" * 24, "weight_dtype": "default"}) is not None
 
+    # Bytes read whole that are not a memo hold no grant: the revoke sets them aside.
     memo.write_text("{corrupt json")
-    with pytest.raises(consent_store.ConsentStoreError):
-        consent_store.revoke(key)
+    assert consent_store.revoke(key) is False
+    assert (tmp_path / "cache" / "consent_memo.json.corrupt-1").read_text() == "{corrupt json"
+    assert not memo.exists()
 
 
 def test_consent_mutate_raises_when_cross_process_lock_fails(tmp_path, monkeypatch):
@@ -187,8 +189,8 @@ def test_split_vae_detects_driver_cache_mismatch_and_worker_swap(tmp_path, monke
 
     driver_vae = SimpleNamespace(first_stage_model=Net(1.0))
     other_vae = SimpleNamespace(first_stage_model=Net(2.0))
-    fp_driver = vae_decode_remote.weight_fingerprint(driver_vae)
-    fp_other = vae_decode_remote.weight_fingerprint(other_vae)
+    fp_driver = vae_decode_env.weight_fingerprint(driver_vae)
+    fp_other = vae_decode_env.weight_fingerprint(other_vae)
     assert fp_driver and fp_other and fp_driver != fp_other
 
     comfy_sd = types.ModuleType("comfy.sd")
@@ -245,8 +247,8 @@ def test_vae_weight_fingerprint_hashes_all_interior_bytes():
                 data[257] = 1.0
             self.w = torch.nn.Parameter(data)
 
-    fp_a = vae_decode_remote.weight_fingerprint(SimpleNamespace(first_stage_model=WideNet(False)))
-    fp_b = vae_decode_remote.weight_fingerprint(SimpleNamespace(first_stage_model=WideNet(True)))
+    fp_a = vae_decode_env.weight_fingerprint(SimpleNamespace(first_stage_model=WideNet(False)))
+    fp_b = vae_decode_env.weight_fingerprint(SimpleNamespace(first_stage_model=WideNet(True)))
     assert fp_a and fp_b and fp_a != fp_b
 
 
@@ -255,6 +257,9 @@ def test_vae_weight_fingerprint_hashes_all_interior_bytes():
     [{"buffer": object(), "offset": 0, "nbytes": 5}, {"buffer": object(), "offset": 4, "nbytes": 4}],
     [{"buffer": object(), "offset": 0, "nbytes": 4}],
     [],
+    # The byte sum is the tensor's in both, so only the contiguity check refuses them.
+    [{"buffer": object(), "offset": 0, "nbytes": 4}, {"buffer": object(), "offset": 2, "nbytes": 4}],
+    [{"buffer": object(), "offset": 4, "nbytes": 4}, {"buffer": object(), "offset": 0, "nbytes": 4}],
 ])
 def test_rdma_receiver_rejects_malformed_multipart_descriptors_before_reading(bad_parts):
     with pytest.raises(ValueError):

@@ -37,7 +37,8 @@ ignored sentinel file does not enter the archive.
 `GET /dgxm/telemetry`, `GET /dgxm/metrics`, and `GET /dgxm/consents` are
 read-only but expose runtime and topology information to clients admitted by
 the surrounding ComfyUI and proxy controls, or to any client that can reach an
-unprotected deployment.
+unprotected deployment. A pending card `GET /dgxm/consents` lists carries the
+id of the prompt that raised it, where the driver can tell which that was.
 
 `GET /dgxm/execution-events` serves prompt-bound runtime observations of the
 same kind, and it is not read-only: every GET or HEAD renews a 30 s observer
@@ -232,7 +233,8 @@ loopback or behind HTTPS with a valid server certificate.
 `--driver-service` names an existing ComfyUI systemd user unit. Before it
 stops or starts that unit, the companion checks that the unit runs ComfyUI's
 `main.py` directly with a Python interpreter that only the owner or root can
-modify, that the running process matches that command and the unit's control
+modify (a group-writable one that carries a POSIX access list counts as
+modifiable by others), that the running process matches that command and the unit's control
 group, and that the unit's ComfyUI listen address, port and scheme serve the
 `--driver` origin. It refuses any other unit. It installs no unit and adds no
 permission; stop and start go through the owner's user manager.
@@ -253,7 +255,11 @@ write, and a `PYTHONPATH` in its own environment. `up` writes the absolute
 path of the cluster.toml it used into the unit, and every management command
 the service runs uses that file; it refuses a cluster.toml found in the
 working directory, and every Studio command refuses a cluster.toml another
-account can write. With `[studio] driver_service` the unit declares `Wants=`
+account can write. In each of these checks a file or folder whose group
+may write counts as writable by another account when its group holds
+another account or when it carries a POSIX access list, whose named
+entries the group bits do not show; the list is read on the file a link
+names. With `[studio] driver_service` the unit declares `Wants=`
 and `After=` on that driver unit, after `up` checked that the unit serves the
 configured origin; it never edits the driver unit, whose own dependencies
 `--driver-service` checks. `up`, `down` and `token --rotate` take a per-user
@@ -693,8 +699,15 @@ build identities can still be sensitive; review the file before sharing it.
   ([TRUST.md](TRUST.md)). A consent memo write, for an accept or a revoke,
   reports success only after the rename and a parent-directory fsync, and a
   full waiver-audit buffer leaves the request unwaived instead of discarding
-  records needed for an active request's permanent use row. Reading `GET /dgxm/consents`
-  discloses pending model and capability-context detail on the same
+  records needed for an active request's permanent use row. A memo the driver
+  cannot read refuses the write and changes nothing; one whose bytes are not a
+  memo is set aside on the next write, which drops every grant in it. A request
+  may name the prompt it answers for; the driver then refuses it when another
+  prompt has taken the card over. That stops an automatic client from answering
+  another prompt's card; it is no credential, and a request that names no
+  prompt acts as a panel click does. Reading `GET /dgxm/consents`
+  discloses pending model and capability-context detail, and the memo's path
+  and read error when it cannot be used, on the same
   unauthenticated terms as telemetry.
 - **Studio owner token.** A local process or log reader that obtains the token,
   from any copy listed under

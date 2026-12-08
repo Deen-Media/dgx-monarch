@@ -6,7 +6,8 @@ from dataclasses import replace
 from typing import Any, cast
 
 from . import operator_receipt
-from .setup_config_io import ConfigMutation, ConfigSnapshot, decode_snapshot, publish_receipt, verify_setup
+from .operator_receipt import publish_receipt
+from .setup_config_io import ConfigMutation, ConfigSnapshot, decode_snapshot, verify_setup
 from .setup_config_transaction import ConfigTransaction
 from .setup_models import SetupOps, SetupOutcome, SetupPlan, SetupRequest
 from .setup_recheck import recheck_setup
@@ -176,9 +177,9 @@ def run_confirmed_setup(
                 mutation.changed,
                 services_changed,
                 request.verify,
-                "receipt_write_failed",
+                "receipt_write_failed" if written is False else "receipt_write_unknown",
                 receipt,
-                False,
+                written,
             )
         return SetupOutcome(
             "succeeded", plan, True, mutation.changed, services_changed, request.verify, None, receipt, written

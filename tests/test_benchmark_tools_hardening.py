@@ -1,231 +1,184 @@
-"""Regression tests for sweep, run_matrix, rdma_return_bench, setup_env, and check_artifacts hardening."""
+"""The sweep's queue wait keeps its bound, and the setup script checks the sibling first.
+
+Two checks that have no test file of their own. The other benchmark tools'
+checks sit beside the code they test: the sweep's records, media, compare and
+report in the tests/test_sweep_*.py files, the matrix runner's keys in
+tests/test_run_matrix_case_keys.py, the return timing plan in
+tests/test_rdma_return_timing.py, and the artifact manifest's write modes in
+tests/test_artifact_manifest.py.
+
+The setup script is run here with a PATH that holds fake programs only, so no
+case can reach a real installer, an interpreter's venv module or the network.
+"""
 from __future__ import annotations
 
-import hashlib
+import shlex
+import shutil
 import subprocess
 import sys
-import types
 from pathlib import Path
-from types import SimpleNamespace
 
-import numpy as np
 import pytest
-import torch
-from PIL import Image
 
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from benchmark import rdma_return_bench, run_matrix  # noqa: E402
-from benchmark.sweep import compare, driver, media, records, report, run  # noqa: E402
+from benchmark.sweep import driver  # noqa: E402
 
-from dgx_monarch import consent_pending  # noqa: E402
-
-
-def test_pending_card_binds_prompt_id_and_sweep_ignores_other_prompts(tmp_path, monkeypatch):
-    consent_pending.clear_all()
-    ckpt = tmp_path / "m.safetensors"
-    ckpt.write_bytes(b"stub")
-    fake_server = types.ModuleType("server")
-    fake_server.PromptServer = SimpleNamespace(instance=SimpleNamespace(last_prompt_id="prompt-a"))
-    monkeypatch.setitem(sys.modules, "server", fake_server)
-    card = consent_pending.register_pending(consent_pending.ConsentDescriptor(
-        kind="rescue-slab", path=str(ckpt),
-        memo_context={"combo_key": "k", "weight_dtype": "default"},
-        combo_key="k", artifacts="a", artifact="m.safetensors",
-    ))
-    assert card is not None and card["prompt_id"] == "prompt-a"
-    consent_pending.clear_all()
-
-    cell = {"waiver_guards": ["padded_ring"], "unets": {"u": "m.safetensors"}}
-    pending_rows = [
-        {"kind": "padded-ring", "class": "K", "artifact": "m.safetensors", "key": "k1", "id": "p-1", "prompt_id": "other"},
-    ]
-    monkeypatch.setattr(driver, "get", lambda _url, **_kw: {"pending": pending_rows})
-    granted = driver.grant_pending_consent("http://fake", cell, prompt_id="mine")
-    assert granted["granted"] is False
-    dismissed = driver.dismiss_pending_consent("http://fake", cell, prompt_id="mine")
-    assert dismissed["dismissed"] == []
+SETUP = REPO / "scripts" / "setup_env.sh"
+REFUSED = "DGXM_SIBLING must be the other box's fabric IP address"
+FAKE_STOP = 97  # what every fake program exits with when asked to do real work
 
 
-def test_run_matrix_rejects_case_mode_and_config_and_replaces_symlink_on_npy_save(tmp_path):
-    problems = run_matrix._matrix_problems(
-        [{"name": "c1", "mode": "local", "config": "/etc/passwd"}],
-        {"mode": "cluster", "config": ""},
-    )
-    assert any("CLI --mode / --config" in p for p in problems)
+class _Clock:
+    """A monotonic clock the queue wait reads; each request and each sleep moves it."""
 
-    target_outside = tmp_path / "outside.bin"
-    target_outside.write_bytes(b"original")
-    keep = tmp_path / "latents"
-    keep.mkdir()
-    (keep / "case1_latent.npy").symlink_to(target_outside)
-    run_matrix._save_latent_npy({"case1": {"name": "case1", "latent": torch.zeros(1, 2, 2)}}, str(keep))
-    assert target_outside.read_bytes() == b"original"
-    assert not (keep / "case1_latent.npy").is_symlink()
+    def __init__(self, monkeypatch, request_s: float, queue: dict):
+        self.now, self.timeouts, self.sleeps, self.left = 1000.0, [], [], []
+        self.deadline = 0.0
+        monkeypatch.setattr(driver.time, "monotonic", lambda: self.now)
+        monkeypatch.setattr(driver.time, "sleep", self._sleep)
+        monkeypatch.setattr(driver, "get", self._get)
+        self.request_s, self.queue = request_s, queue
 
+    def _get(self, _url, timeout=60.0):
+        self.timeouts.append(timeout)
+        self.left.append(self.deadline - self.now)
+        self.now += self.request_s
+        return self.queue
 
-def test_sweep_media_and_records_use_unique_temp_siblings_and_validate_cell_dict(tmp_path):
-    target = tmp_path / "out.txt"
-    seen_partials = []
+    def _sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
 
-    def writer(p: str) -> None:
-        seen_partials.append(p)
-        Path(p).write_text("ok", encoding="utf-8")
-
-    media.write_whole(str(target), writer)
-    media.write_whole(str(target), writer)
-    assert len(seen_partials) == 2 and seen_partials[0] != seen_partials[1]
-
-    bad_rec = tmp_path / "bad.json"
-    bad_rec.write_text('{"cell": "not-a-dict"}', encoding="utf-8")
-    assert records.read_record(bad_rec) is None
-
-    good_rec = tmp_path / "good.json"
-    records.write_json(good_rec, {"cell": {"id": "a", "session": "local"}})
-    assert records.read_record(good_rec) == {"cell": {"id": "a", "session": "local"}}
+    def wait(self, bound_s: float) -> list[str]:
+        self.deadline = self.now + bound_s
+        return driver._still_queued("http://driver.invalid", bound_s)
 
 
-def test_compare_expands_png_trns_alpha_and_verifies_reference_digest_single_read(tmp_path):
-    p1 = tmp_path / "a.png"
-    p2 = tmp_path / "b.png"
-    img = Image.fromarray(np.full((4, 4, 3), 100, dtype=np.uint8), mode="RGB")
-    img.save(p1, transparency=(100, 100, 100))
-    img.save(p2, transparency=(200, 200, 200))
-    result = compare.compare_frames([p1], [p2])
-    assert result["identical"] is False and result["max_abs"] == 255
-
-    raw = p2.read_bytes()
-    wrong_digest = [{"file": p2.name, "bytes": len(raw), "sha256": "0" * 64}]
-    checked = compare.compare_frames([p1], [p2], expected_reference_digests=wrong_digest)
-    assert "changed between check and decode" in checked["error"]
-
-    right_digest = [{"file": p2.name, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}]
-    ok = compare.compare_frames([p1], [p2], expected_reference_digests=right_digest)
-    assert "error" not in ok
+BUSY = {"queue_running": [[1, "p1"]], "queue_pending": [[2, "p2"]]}
 
 
-def test_still_queued_clamps_timeout_and_sleep_to_remaining(monkeypatch):
-    timeouts = []
-    sleeps = []
-    now = [0.0]
-
-    def fake_monotonic():
-        return now[0]
-
-    def fake_get(_url, timeout=60.0):
-        timeouts.append(timeout)
-        now[0] += 0.5
-        return {"queue_running": [[1, "p1"]], "queue_pending": []}
-
-    def fake_sleep(seconds):
-        sleeps.append(seconds)
-        now[0] += seconds
-
-    monkeypatch.setattr(driver.time, "monotonic", fake_monotonic)
-    monkeypatch.setattr(driver.time, "sleep", fake_sleep)
-    monkeypatch.setattr(driver, "get", fake_get)
-
-    assert driver._still_queued("http://fake", 2.0) == ["p1"]
-    assert all(t <= 2.0 for t in timeouts)
-    assert all(s <= 2.0 for s in sleeps)
+@pytest.mark.parametrize("bound_s, request_s", [(2.0, 0.5), (12.0, 0.5), (7.0, 3.0), (0.3, 0.01)])
+def test_no_request_and_no_pause_of_the_queue_wait_outlasts_what_is_left(
+        monkeypatch, bound_s, request_s):
+    clock = _Clock(monkeypatch, request_s, BUSY)
+    assert clock.wait(bound_s) == ["p1", "p2"]
+    assert clock.timeouts and clock.sleeps
+    # Each request may take what is left of the bound and no more (0.1 s at the least).
+    assert all(timeout <= max(0.1, left) + 1e-9
+               for timeout, left in zip(clock.timeouts, clock.left, strict=True))
+    assert all(0 < pause <= 5.0 for pause in clock.sleeps)
+    # The wait as a whole ends within one request of its bound.
+    assert clock.now - (clock.deadline - bound_s) <= bound_s + request_s + 1e-9
 
 
-def test_report_build_tracks_mixed_pins_and_per_row_pins():
-    r1 = {"cell": {"id": "c1", "label": "render", "template": "t", "preset": "p", "attention": "a", "session": "local"},
-          "pin": {"source_digest": "aaa"}, "legs": {}, "verdict": "PASS"}
-    r2 = {"cell": {"id": "c2", "label": "render", "template": "t", "preset": "p", "attention": "a", "session": "local"},
-          "pin": {"source_digest": "bbb"}, "legs": {}, "verdict": "PASS"}
-    payload = report.build([r1, r2], "local")
-    assert payload["pin"]["mixed"] is True
-    assert payload["pin"]["count"] == 2
-    assert [row["pin"]["source_digest"] for row in payload["rows"]] == ["aaa", "bbb"]
-    assert "## mixed build pins" in report.render(payload)
+def test_a_long_bound_keeps_the_usual_request_timeout_and_pause(monkeypatch):
+    clock = _Clock(monkeypatch, 0.5, BUSY)
+    assert clock.wait(600.0) == ["p1", "p2"]
+    assert clock.timeouts[0] == 60.0 and clock.sleeps[0] == 5.0
 
 
-def test_archive_naming_does_not_overwrite_existing_file_when_gaps_exist(tmp_path):
-    cells = tmp_path / "cells"
-    cells.mkdir()
-    (cells / "c1.attempt2.json").write_text("keep-me", encoding="utf-8")
-    (cells / "c1.json").write_text("new-attempt", encoding="utf-8")
-    kept = run.keep_attempt(tmp_path, "c1")
-    assert kept.name == "c1.attempt3.json"
-    assert (cells / "c1.attempt2.json").read_text(encoding="utf-8") == "keep-me"
+def test_an_empty_queue_ends_the_wait_at_once(monkeypatch):
+    clock = _Clock(monkeypatch, 0.5, {"queue_running": [], "queue_pending": []})
+    assert clock.wait(30.0) == [] and clock.sleeps == [] and len(clock.timeouts) == 1
 
 
-def test_run_leg_uses_prompt_history_outputs_when_present(tmp_path, monkeypatch):
-    class Sampler:
-        def __init__(self, *_a, **_kw):
-            self.summary = {}
-
-        def start(self):
-            pass
-
-        def close(self):
-            pass
-
-    output = tmp_path / "output"
-    output.mkdir()
-    Image.new("RGB", (4, 4), (10, 20, 30)).save(output / "sweep_c1_cold_00001_.png")
-    Image.new("RGB", (4, 4), (40, 50, 60)).save(output / "sweep_c1_cold_00002_.png")
-    rendered = {
-        "status": {"status_str": "success", "completed": True, "messages": []},
-        "outputs": {"9": {"images": [{"filename": "sweep_c1_cold_00002_.png", "subfolder": "", "type": "output"}]}},
-    }
-    monkeypatch.setattr(run, "Sampler", Sampler)
-    monkeypatch.setattr(run, "queue_and_wait", lambda *_a, **_kw: (1.0, rendered, "", "pid-1"))
-    leg = run.run_leg({"id": "c1"}, {"driver": "http://fake", "comfy_dir": tmp_path}, "client",
-                      "cold", {}, "sweep_c1_cold", 10.0, [""], tmp_path)
-    assert leg["prompt_id"] == "pid-1"
-    assert leg["frames"] == 1
-    assert [d["file"] for d in leg["frame_digests"]] == ["sweep_c1_cold_00002_.png"]
+def test_a_bound_of_zero_asks_once_with_the_usual_timeout(monkeypatch):
+    clock = _Clock(monkeypatch, 0.5, BUSY)
+    assert clock.wait(0.0) == ["p1", "p2"]
+    assert clock.timeouts == [60.0] and clock.sleeps == []
 
 
-def test_rdma_return_bench_rejects_bool_repeats_and_inconsistent_min_median_max():
-    base_strata = [
-        {"cycle": c, "owner_rank": r, "first_use_total_s": 0.2,
-         "warm": {"8": {"n": 1, "min_total_s": 0.1, "median_total_s": 0.2, "max_total_s": 0.3}}}
-        for c in (0, 1) for r in (0, 1)
-    ]
-    good = {"timing": {"sizes_mib": [8], "warm_repeats": 1}, "timing_summary": base_strata}
-    rdma_return_bench.require_plan_complete(good)
+# The setup script. Every program it could reach is a fake that logs its
+# arguments and stops; the fake python3 runs one thing for real, the address
+# check itself, in an interpreter that reads no site directory.
 
-    bad_bool = {"timing": {"sizes_mib": [8], "warm_repeats": True}, "timing_summary": base_strata}
-    with pytest.raises(rdma_return_bench.QualificationRefused):
-        rdma_return_bench.require_plan_complete(bad_bool)
-
-    bad_order_strata = [
-        {"cycle": c, "owner_rank": r, "first_use_total_s": 0.2,
-         "warm": {"8": {"n": 1, "min_total_s": 0.5, "median_total_s": 0.2, "max_total_s": 0.3}}}
-        for c in (0, 1) for r in (0, 1)
-    ]
-    with pytest.raises(rdma_return_bench.QualificationRefused):
-        rdma_return_bench.require_plan_complete({"timing": {"sizes_mib": [8], "warm_repeats": 1},
-                                                 "timing_summary": bad_order_strata})
+ADDRESS_CHECK = "ipaddress.ip_address(sys.argv[1])"
 
 
-def test_setup_env_validates_dgxm_sibling_before_setup_base(tmp_path):
-    res = subprocess.run(
-        ["bash", str(REPO / "scripts/setup_env.sh"), "--worker"],
-        capture_output=True, text=True,
-        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "DGXM_SIBLING": "not-an-ip"},
-    )
-    assert res.returncode == 1
-    assert "DGXM_SIBLING must be the other box's fabric IP" in res.stderr
-    assert not (tmp_path / "monarch-env").exists()
+def _fake_programs(tmp_path: Path) -> tuple[Path, Path]:
+    bindir, log = tmp_path / "fakebin", tmp_path / "calls.log"
+    bindir.mkdir()
+    bash = shutil.which("bash")
+    assert bash
+    # Builtins only: the PATH these run under holds no basename and no cat.
+    stop = (f"#!{bash}\nprintf '%s' \"${{0##*/}}\" >> {shlex.quote(str(log))}\n"
+            f"printf ' %s' \"$@\" >> {shlex.quote(str(log))}\n"
+            f"printf '\\n' >> {shlex.quote(str(log))}\n")
+    python = (stop + f"if [ \"$#\" = 3 ] && [ \"$1\" = -c ] && [[ \"$2\" == *{shlex.quote(ADDRESS_CHECK)}* ]]; then\n"
+              f"  exec {shlex.quote(sys.executable)} -I -S \"$@\"\nfi\nexit {FAKE_STOP}\n")
+    for name in ("python3", "python"):
+        (bindir / name).write_text(python)
+    for name in ("pip", "pip3", "uv", "ssh", "scp", "rsync", "curl", "wget", "git", "sudo"):
+        (bindir / name).write_text(stop + f"exit {FAKE_STOP}\n")
+    for program in bindir.iterdir():
+        program.chmod(0o755)
+    return bindir, log
 
 
-def test_check_artifacts_sync_respects_strict_flag(tmp_path):
-    manifest = tmp_path / "manifest.json"
-    res = subprocess.run(
-        [sys.executable, str(REPO / "tools/check_artifacts.py"),
-         "--manifest", str(manifest), "--sync", "--strict"],
-        capture_output=True, text=True,
-    )
-    assert manifest.is_file()
-    # If any template artifact is pending, --sync --strict must fail non-zero instead of returning 0.
-    if "pending:" in res.stdout:
-        assert res.returncode == 1
-    else:
-        assert res.returncode == 0
+def _setup(tmp_path: Path, sibling: str | None, *args: str, env_python: bool = False):
+    """Run the script with only the fakes on PATH and an empty HOME; (result, calls, home)."""
+    bindir, log = _fake_programs(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    if env_python:
+        # The environment's own interpreter, when there is one, is a fake too.
+        (home / "monarch-env" / "bin").mkdir(parents=True)
+        shutil.copy(bindir / "python3", home / "monarch-env" / "bin" / "python")
+        shutil.copy(bindir / "pip", home / "monarch-env" / "bin" / "pip")
+    env = {"PATH": str(bindir), "HOME": str(home)}
+    if sibling is not None:
+        env["DGXM_SIBLING"] = sibling
+    result = subprocess.run([shutil.which("bash"), str(SETUP), *args], capture_output=True,
+                            text=True, env=env, timeout=60, cwd=tmp_path)
+    calls = log.read_text().splitlines() if log.exists() else []
+    return result, calls, home
+
+
+def _real_work(calls: list[str]) -> list[str]:
+    return [call for call in calls if ADDRESS_CHECK not in call]
+
+
+@pytest.mark.parametrize("env_python", [False, True])
+@pytest.mark.parametrize("sibling", [
+    "not-an-ip", "rigbox-north", ".".join(["0"] * 4), "::", "224.0.0.1", "ff02::1",
+    "192.0.2.300", "",
+])
+def test_a_sibling_that_is_no_fabric_address_stops_setup_before_any_install(
+        tmp_path, sibling, env_python):
+    result, calls, home = _setup(tmp_path, sibling, "--worker", env_python=env_python)
+    assert result.returncode == 1, result.stderr
+    assert (REFUSED if sibling else "--worker needs DGXM_SIBLING") in result.stderr
+    # Nothing was asked to install, make an environment or reach another box.
+    assert _real_work(calls) == [], calls
+    assert len(calls) == (1 if sibling else 0)
+    assert env_python or not (home / "monarch-env").exists()
+
+
+def test_an_unset_sibling_stops_a_worker_setup_before_any_install(tmp_path):
+    result, calls, home = _setup(tmp_path, None, "--comfy", "--worker")
+    assert result.returncode == 1 and "--worker needs DGXM_SIBLING" in result.stderr
+    assert calls == [] and not (home / "monarch-env").exists()
+
+
+@pytest.mark.parametrize("sibling", ["192.0.2.7", "2001:db8::7"])
+def test_a_fabric_address_passes_the_check_and_only_then_is_the_first_install_step_asked(
+        tmp_path, sibling):
+    """The order is the point: the check is the first thing asked of any program. The
+    first install step then meets a fake, which stops the script."""
+    result, calls, home = _setup(tmp_path, sibling, "--worker")
+    assert REFUSED not in result.stderr
+    assert result.returncode == FAKE_STOP, (result.returncode, result.stderr)
+    assert ADDRESS_CHECK in calls[0] and calls[0].startswith("python3 ")
+    assert _real_work(calls) == ["python3 -m venv " + str(home / "monarch-env")]
+
+
+def test_the_fakes_stop_a_setup_that_would_install(tmp_path):
+    """Proof of the harness: with no --worker the script goes straight to its first
+    install step, and that is a fake which runs nothing."""
+    result, calls, home = _setup(tmp_path, None)
+    assert result.returncode == FAKE_STOP
+    assert calls == ["python3 -m venv " + str(home / "monarch-env")]
+    assert not (home / "monarch-env").exists()

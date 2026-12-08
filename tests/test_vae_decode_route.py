@@ -297,10 +297,11 @@ def test_the_vae_source_names_the_loader_file(monkeypatch, tmp_path):
     folder_paths = types.ModuleType("folder_paths")
     folder_paths.get_folder_paths = lambda folder: [str(root)] if folder == "vae" else []
     monkeypatch.setitem(sys.modules, "folder_paths", folder_paths)
-    vae = SimpleNamespace(vae_dtype=torch.bfloat16, patcher=SimpleNamespace(
-        cached_patcher_init=(load_vae_patcher, (str(path), {"config": "{}"}, None))))
+    vae = SimpleNamespace(vae_dtype=torch.bfloat16, first_stage_model=torch.nn.Linear(2, 2),
+                          patcher=SimpleNamespace(
+                              cached_patcher_init=(load_vae_patcher, (str(path), {"config": "{}"}, None))))
     source = vae_decode_remote.vae_source(vae)
-    assert isinstance(source, dict)
+    assert isinstance(source, dict) and source["weight_fingerprint"]
     assert source["folder"] == "vae" and source["name"] == "video/wan.safetensors"
     assert source["metadata"] == {"config": "{}"} and source["dtype"] == "torch.bfloat16"
     assert source["signature"] not in ("unreadable", "unstable")

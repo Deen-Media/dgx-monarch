@@ -19,11 +19,13 @@ def write_json(path: Path, data: object) -> None:
     The text goes to a unique O_EXCL hidden sibling, reaches the disk, then takes
     the name in one rename, so a kill or a power cut mid-write leaves the old file
     or the new one, never a cut one. The sibling's name ends in ``.tmp``, so no
-    reader's ``*.json`` glob takes it.
+    reader's ``*.json`` glob takes it. The file gets the mode a plain ``open``
+    would give it (0o666 less the umask). A writer killed outright leaves its
+    sibling behind, and nothing sweeps those.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp")
-    fd = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    fd = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(json.dumps(data, indent=2, default=str))
@@ -53,8 +55,25 @@ def read_record(path: Path) -> dict | None:
         record = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):  # UnicodeDecodeError and JSONDecodeError are ValueErrors
         return None
-    if not isinstance(record, dict):
-        return None
-    if "cell" in record and not isinstance(record["cell"], dict):
-        return None
-    return record
+    return record if isinstance(record, dict) and not _misshapen(record) else None
+
+
+def _misshapen(record: dict) -> str:
+    """The first field whose shape no reader of a record could take, or "".
+
+    The runner, the resume plan and the report read ``cell``, ``pin`` and
+    ``fidelity`` as tables, ``legs`` as a table of tables, and ``findings``
+    and ``notes`` as lists. A record edited by hand into another shape would
+    end a report or a resume in a traceback, so it reads as unreadable
+    instead, and its neighbours are still read. A field that is absent or
+    null has no shape to be wrong.
+    """
+    for key in ("cell", "pin", "fidelity", "legs"):
+        if record.get(key) is not None and not isinstance(record[key], dict):
+            return key
+    if any(not isinstance(leg, dict) for leg in (record.get("legs") or {}).values()):
+        return "legs"
+    for key in ("findings", "notes"):
+        if record.get(key) is not None and not isinstance(record[key], list):
+            return key
+    return ""

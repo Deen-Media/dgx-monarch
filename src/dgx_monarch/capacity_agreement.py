@@ -225,7 +225,7 @@ def decide(answers: list[RankAnswer], world: int, *,
            unet_name: str = "this checkpoint",
            deadline_s: float = CAPACITY_QUOTE_DEADLINE_S,
            keep: frozenset[str] = frozenset(),
-           requested: Mapping[str, int] | None = None) -> None:
+           requested: Mapping[str, int] | None = None, owners: Mapping[str, int] | None = None) -> None:
     """Evaluate fleet replies and raise on a definite refusal or invalid evidence."""
     if world < 2:
         return
@@ -244,12 +244,12 @@ def decide(answers: list[RankAnswer], world: int, *,
     if silent or len(answers) != world or len(set(ranks)) != len(ranks) or disagree:
         _log_fleet(answers, "unavailable")
         _refuse_unavailable(_unavailable_text(answers, silent, world, disagree, deadline_s))
+    slot_gap = capacity_reply.fleet_slot_problem(answers, requested, owners)
+    if slot_gap:  # before any price is weighed: a rank's share is unpriced, so no verdict is whole
+        _log_fleet(answers, "unavailable")
+        _refuse_unavailable(f"{_NEEDS_EVERY_RANK}, and {slot_gap}. {capacity_reply.SLOT_GAP_CAUSE} {_NOTHING_LOADED}")
     refusing = _pairs(answers, VERDICT_REFUSE)
     rescuing = _pairs(answers, VERDICT_RESCUE)
-    slot_gap = capacity_reply.fleet_slot_problem(answers, requested)
-    if slot_gap and not refusing:
-        _log_fleet(answers, "unavailable")
-        _refuse_unavailable(slot_gap)
     # Priced with what a load does not replace still held: a clear may make room.
     short = refusing + rescuing
     # ``keep``: the models this request and graph load are never in the way.
@@ -552,7 +552,7 @@ def agree_or_refuse(handle: Any, request: dict, *,
     try:
         decide(answers, world, unet_name=unet_name, deadline_s=deadline_s,
                keep=keep | old_model.named_in(request.get("specs")) | old_model.graph_names(),
-               requested=capacity_reply.requested_slots(request))
+               **capacity_reply.slot_terms(handle, request))
     except BaseException as exc:
         if isinstance(exc, old_model.OldModelRefusal):
             exc.fleet = handle  # its card may reset this fleet and no later one

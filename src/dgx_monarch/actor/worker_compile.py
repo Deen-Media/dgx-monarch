@@ -172,5 +172,5 @@ def agree_on_compile(patcher, uncond_patcher, world: int | None) -> None:
             unwrapped = True
         _remember(model, _FAILED_ATTR, True)
     if held or unwrapped:
-        safe_call(log.warning, "DiT compile: a peer rank could not compile its DiT blocks, so this rank "
+        safe_call(log.warning, "DiT compile: a rank could not compile its DiT blocks, so this rank "
                   "runs every block eager too; the ranks must run one path (that rank's journal names the cause)")

@@ -1131,8 +1131,12 @@ def _save_latent_npy(results: dict[str, dict], keep_dir: str) -> None:
             continue
         array = samples.detach().to(device="cpu").contiguous().float().numpy()
         target = out_dir / f"{row['name']}_latent.npy"
+        # A new hidden sibling takes the name in one rename, so a link already
+        # at the name is replaced, never written through. The file gets the
+        # mode a plain open would give it (0o666 less the umask). A writer
+        # killed outright leaves its sibling behind; nothing sweeps those.
         tmp = out_dir / f".{target.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
-        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666)
         try:
             with os.fdopen(fd, "wb") as handle:
                 np.save(handle, array)

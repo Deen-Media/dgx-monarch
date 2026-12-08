@@ -121,7 +121,7 @@ def test_a_twin_that_refuses_k_after_the_cells_waiver_reads_check(monkeypatch, t
     frame.write_bytes(b"not read")
     monkeypatch.setattr(run, "Sampler", _Sampler)
     monkeypatch.setattr(run, "queue_and_wait", lambda *args, **kwargs: next(answers))
-    monkeypatch.setattr(run, "grant_pending_consent", lambda driver, cell: {
+    monkeypatch.setattr(run, "grant_pending_consent", lambda driver, cell, *, prompt_id: {
         "granted": True, "key": GUARDS[guard].consent_kind})
     monkeypatch.setattr(run, "frames_for", lambda output_dir, prefix: [frame])
     monkeypatch.setattr(run, "frame_digests", lambda output_dir, prefix: [])

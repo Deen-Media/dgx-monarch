@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import json
 from copy import deepcopy
 from itertools import count
 from pathlib import Path
@@ -149,6 +150,86 @@ def test_token_record_preserves_prior_path_when_switching_to_failing_new_target(
     # Prior target A must remain recorded and replaceable.
     pat = token_record.claim(state, path_a, "D" * 43 + "\n")
     assert pat.fullmatch(token_a) is not None
+
+
+def _killed_start(state: Path, path: Path, token: str) -> None:
+    """A start that recorded path, wrote its token there and was killed before its exit cleanup."""
+    token_record.claim(state, path, token)
+    path.write_text(token)
+    path.chmod(0o600)
+
+
+def _folder(parent: Path, name: str) -> Path:
+    folder = parent / name
+    folder.mkdir(mode=0o700)
+    return folder
+
+
+def test_two_killed_starts_at_two_paths_keep_both_files_recorded(tmp_path):
+    state = _folder(tmp_path, "state")
+    path_a, path_b, path_c = (_folder(tmp_path, name) / "tok" for name in ("a", "b", "c"))
+    _killed_start(state, path_a, "A" * 43 + "\n")
+    _killed_start(state, path_b, "B" * 43 + "\n")
+    token_record.claim(state, path_c, "C" * 43 + "\n")
+    token_record.forget(state, path_c)  # C's write failed
+    assert token_record.claim(state, path_b, "D" * 43 + "\n").fullmatch("B" * 43 + "\n") is not None
+    token_record.forget(state, path_b)
+    assert token_record.claim(state, path_a, "E" * 43 + "\n").fullmatch("A" * 43 + "\n") is not None
+
+
+def test_a_switch_whose_write_fails_restores_the_earlier_record(tmp_path):
+    state = _folder(tmp_path, "state")
+    path_a, path_b = (_folder(tmp_path, name) / "tok" for name in ("a", "b"))
+    _killed_start(state, path_a, "A" * 43 + "\n")
+    token_record.claim(state, path_b, "B" * 43 + "\n")
+    token_record.forget(state, path_b)
+    assert token_record.claim(state, path_a, "C" * 43 + "\n").fullmatch("A" * 43 + "\n") is not None
+
+
+def test_the_earlier_paths_kept_are_the_newest_four(tmp_path):
+    state = _folder(tmp_path, "state")
+    paths = [_folder(tmp_path, f"p{index}") / "tok" for index in range(6)]
+    tokens = [chr(ord("A") + index) * 43 + "\n" for index in range(6)]
+    for path, token in zip(paths, tokens, strict=True):
+        _killed_start(state, path, token)
+    token_record.claim(state, _folder(tmp_path, "new") / "tok", "Z" * 43 + "\n")
+    # The four newest earlier paths stay replaceable; the two oldest fail closed.
+    for path, token in zip(paths[:1:-1], tokens[:1:-1], strict=True):
+        assert token_record.claim(state, path, "Y" * 43 + "\n").fullmatch(token) is not None
+        token_record.forget(state, path)
+    for path in paths[:2]:
+        assert token_record.claim(state, path, "Y" * 43 + "\n") is token_record.NOTHING
+
+
+def test_long_earlier_paths_never_make_the_record_too_large_to_read(tmp_path):
+    state = _folder(tmp_path, "state")
+    paths = []
+    for index in range(5):
+        folder = tmp_path
+        for level in range(4):
+            folder = _folder(folder, f"{index}{level}" + "d" * 200)
+        paths.append(folder / "tok")
+    for index, path in enumerate(paths):
+        _killed_start(state, path, chr(ord("A") + index) * 43 + "\n")
+    assert len((state / token_record.RECORD_FILE).read_bytes()) <= 4096
+    # The newest earlier path is always kept, so the last killed start's file stays replaceable.
+    assert token_record.claim(state, paths[-1], "Z" * 43 + "\n").fullmatch("E" * 43 + "\n") is not None
+    token_record.forget(state, paths[-1])
+    assert token_record.claim(state, paths[-2], "Y" * 43 + "\n").fullmatch("D" * 43 + "\n") is not None
+
+
+def test_a_record_with_one_earlier_entry_still_reads(tmp_path):
+    # The shape an earlier build of this release wrote: "previous" holds one entry, not a list.
+    state = _folder(tmp_path, "state")
+    path_a, path_b = (_folder(tmp_path, name) / "tok" for name in ("a", "b"))
+    for path, token in ((path_a, "A" * 43 + "\n"), (path_b, "B" * 43 + "\n")):
+        path.write_text(token)
+        path.chmod(0o600)
+    digest = token_record._digest
+    record = {"path": str(path_b), "sha256": [digest("B" * 43 + "\n")],
+              "previous": {"path": str(path_a), "sha256": [digest("A" * 43 + "\n")]}}
+    sign_in.replace_private(state / token_record.RECORD_FILE, json.dumps(record).encode("ascii"))
+    assert token_record.claim(state, path_a, "C" * 43 + "\n").fullmatch("A" * 43 + "\n") is not None
 
 
 def test_operations_apply_marks_failed_when_create_task_raises(tmp_path, monkeypatch):

@@ -69,8 +69,11 @@ def comfy_checkout_version(root: str | os.PathLike[str]) -> str | None:
     ``comfyui_version.py`` at ``root``, the file ComfyUI reads its own version
     from. The file is read, never imported, so a ``comfyui_version`` module
     elsewhere on the path or already imported cannot answer for this checkout.
-    None when the file is missing or unreadable, does not parse, or its last
-    ``__version__`` is not a plain string literal.
+    Only top-level assignments to plain names are read (``__version__ = ...``,
+    chained or annotated). None when the file is missing or unreadable, does
+    not parse, its last ``__version__`` is not a plain string literal, or any
+    statement binds ``__version__`` another way: a tuple target, an augmented
+    assignment, a binding inside a block, an import, ``:=`` or ``del``.
     """
     import ast
 
@@ -80,18 +83,43 @@ def comfy_checkout_version(root: str | os.PathLike[str]) -> str | None:
         return None
     value: str | None = None
     for node in tree.body:
-        assigned = False
-        constant: ast.expr | None = None
-        if isinstance(node, ast.Assign):
+        if (isinstance(node, ast.Assign) and all(isinstance(t, ast.Name) for t in node.targets)
+                and not _binds_version(node.value)):
             if any(isinstance(t, ast.Name) and t.id == "__version__" for t in node.targets):
-                assigned, constant = True, node.value
-        elif isinstance(node, ast.AnnAssign):
-            if isinstance(node.target, ast.Name) and node.target.id == "__version__" and node.value is not None:
-                assigned, constant = True, node.value
-        if assigned:
-            value = (constant.value if isinstance(constant, ast.Constant)
-                     and isinstance(constant.value, str) else None)
+                value = _string_literal(node.value)
+        elif (isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+                and (node.value is None or not _binds_version(node.value))):
+            if node.target.id == "__version__" and node.value is not None:
+                value = _string_literal(node.value)
+        elif _binds_version(node):
+            return None
     return value
+
+
+def _string_literal(node: Any) -> str | None:
+    import ast
+
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _binds_version(node: Any) -> bool:
+    """Whether ``node`` binds or unbinds ``__version__`` anywhere inside it (a star import may)."""
+    import ast
+
+    name = "__version__"
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name) and sub.id == name and isinstance(sub.ctx, (ast.Store, ast.Del)):
+            return True
+        if isinstance(sub, ast.alias) and (sub.name == "*" or (sub.asname or sub.name.split(".")[0]) == name):
+            return True
+        if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler,
+                            ast.MatchAs, ast.MatchStar)) and getattr(sub, "name", None) == name:
+            return True
+        if isinstance(sub, (ast.Global, ast.Nonlocal)) and name in sub.names:
+            return True
+        if isinstance(sub, ast.MatchMapping) and sub.rest == name:
+            return True
+    return False
 
 
 def _release(version: str | None) -> tuple[int, int, int] | None:

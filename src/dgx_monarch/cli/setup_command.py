@@ -11,11 +11,11 @@ from typing import Any, cast
 
 from ..operator_profiles import ProfileResolution, compile_profile
 from . import operator_receipt
+from .operator_receipt import publish_receipt
 from .setup_config_carry import KEPT_WARNING, CarriedCandidate, carry_existing_tables, kept_counts
 from .setup_config_io import (
     ConfigSnapshot,
     decode_snapshot,
-    publish_receipt,
     recommend_fabric,
     render_setup_config,
     setup_readiness,

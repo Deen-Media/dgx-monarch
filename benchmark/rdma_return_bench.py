@@ -685,7 +685,11 @@ def require_plan_complete(report):
                 "timing report holds a timing that is not a finite positive number")
         require(all(row["min_total_s"] <= row["median_total_s"] <= row["max_total_s"]
                     for row in warm.values()),
-                "timing report holds an inconsistent min/median/max ordering")
+                "timing report holds a warm size whose minimum, median and maximum are out of order")
+        # One return is its own minimum, median and maximum.
+        require(repeats > 1 or all(row["min_total_s"] == row["median_total_s"] == row["max_total_s"]
+                                   for row in warm.values()),
+                "timing report holds one repeat whose minimum, median and maximum differ")
 
 
 def load_timing_reports(paths, sha, manifest):

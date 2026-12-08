@@ -242,11 +242,13 @@ def _open(vae: Any, samples: Any, entry: str) -> _Route | None:
         from .vae_decode_remote import remote_ranks, vae_source
 
         ranks = remote_ranks(handle)
-        source = vae_source(vae)
         if not ranks:
             reason = "no Worker rank sits on a GPU other than this driver's"
-        elif isinstance(source, str):
-            reason = source
+        else:
+            # Only now: the source hashes every byte of the VAE (vae_decode_env.weight_fingerprint).
+            source = vae_source(vae)
+            if isinstance(source, str):
+                reason = source
     if reason or family is None or not isinstance(source, dict):
         record.reason = reason
         publish(record)

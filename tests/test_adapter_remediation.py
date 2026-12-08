@@ -477,7 +477,8 @@ def test_cluster_world_drift_refuses_inside_mesh_resolution_before_side_effects(
     key = mesh_mod._mesh_cache_key("/cluster.toml", "/comfy", True)
     monkeypatch.setattr(mesh_mod, "install_fault_hook", lambda: None)
     monkeypatch.setattr(mesh_mod, "find_config_path", lambda _path: "/cluster.toml")
-    monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _path: current)
+    monkeypatch.setattr(mesh_mod, "read_config_bytes", lambda _path: b"")  # no file on disk
+    monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _path, data=None: current)
     monkeypatch.setattr(mesh_mod, "_detect_comfy_dir", lambda _path: "/comfy")
     monkeypatch.setattr(mesh_mod, "_coherent_lifecycle_verdict", lambda _handle: "live")
     monkeypatch.setattr(mesh_mod, "_MESHES", {key: old})
@@ -490,7 +491,7 @@ def test_cluster_world_drift_refuses_inside_mesh_resolution_before_side_effects(
         "spawn_worker_fleet",
         lambda *_args: pytest.fail("unsafe config spawned a replacement mesh"),
     )
-    monkeypatch.setattr(mesh_mod, "config_fingerprint", lambda *_args: "new")  # read with the file
+    monkeypatch.setattr(mesh_mod, "config_fingerprint", lambda *_args, **_kw: "new")  # read with the file
     monkeypatch.setattr(  # the cache key is the first step past the preflight
         mesh_mod, "_mesh_cache_key",
         lambda *_args, **_kwargs: pytest.fail("preflight ran after cache transition began"),

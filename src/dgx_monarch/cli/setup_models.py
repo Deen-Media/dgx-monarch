@@ -206,7 +206,8 @@ class SetupOutcome:
     verified: bool
     failure: str | None
     receipt: Mapping[str, object]
-    receipt_written: bool
+    # None when the write failed after the receipt was published: it may be on disk.
+    receipt_written: bool | None
 
     def as_dict(self) -> dict[str, object]:
         return {

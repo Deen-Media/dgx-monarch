@@ -67,10 +67,16 @@ ATTACH_INIT_WAIT_S = _attach_init_wait()
 FUTURE_GET_JOIN_MARGIN_S = 15.0
 
 
-def config_fingerprint(path: str | os.PathLike[str] | None) -> str:
-    """Content identity for a small cluster TOML (mtime alone is lossy)."""
+def config_fingerprint(path: str | os.PathLike[str] | None, data: bytes | None = None) -> str:
+    """Content identity for a small cluster TOML (mtime alone is lossy).
+
+    ``data``: the file's bytes, where the caller already read them
+    (``pinned_cluster_config``); the digest is then of those bytes.
+    """
     if not path:
         return "local"
+    if data is not None:
+        return hashlib.sha256(data).hexdigest()
     try:
         with open(path, "rb") as f:
             return hashlib.sha256(f.read()).hexdigest()
@@ -300,25 +306,24 @@ def get_off_loop(future, timeout_s: float, thread_name: str = "dgxm-await"):
         thread_name)
 
 
-def pinned_cluster_config(path, load, fingerprint, error_type: type[Exception]):
-    """cluster.toml's settings from ``load`` and the digest of the very bytes they came from.
-
-    When using the standard loader and fingerprint, reads the file bytes once
-    and hashes and parses that exact byte sequence so an A-B-A edit cannot
-    miskey the cached fleet. Custom test seams retain the before/after loop.
-    """
+def read_config_bytes(path) -> bytes:
+    """cluster.toml's bytes, read once for ``pinned_cluster_config``."""
     from pathlib import Path
 
-    from . import config as config_mod
+    return Path(path).expanduser().read_bytes()
 
-    if load is config_mod.load_cluster_config and fingerprint is config_fingerprint:
-        raw = Path(path).expanduser().read_bytes()
-        return load(path, data=raw), hashlib.sha256(raw).hexdigest()
-    digest = fingerprint(path)
-    for _attempt in range(4):
-        config = load(path)
-        after = fingerprint(path)
-        if after == digest:
-            return config, digest
-        digest = after
-    raise error_type(f"{path} kept changing while the driver read it; retry once the edit is saved")
+
+def pinned_cluster_config(path, load, fingerprint, error_type: type[Exception], read=read_config_bytes):
+    """cluster.toml's settings from ``load`` and the digest of the very bytes they came from.
+
+    The file is read once (``read``), and both ``load(path, data=raw)`` and
+    ``fingerprint(path, data=raw)`` take those bytes, so an edit between two
+    reads (A, then B, then A again) cannot stamp B's settings with A's digest
+    and miskey the cached fleet. Every caller, test stand-ins included, takes
+    this one path.
+    """
+    try:
+        raw = read(path)
+    except OSError as exc:
+        raise error_type(f"{path} could not be read: {exc}") from exc
+    return load(path, data=raw), fingerprint(path, data=raw)

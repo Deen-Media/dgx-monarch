@@ -1084,8 +1084,12 @@ while 21 GiB or more is available it writes to up to 16 GiB of memory and
 releases it at once, which makes the system give that much page cache back,
 and then makes its context straight away. Where a memory limit sits on the
 Worker's unit or above it (a `MemoryMax=` or `MemoryHigh=` an operator added,
-or a container), "available" is the least room under that limit, so the step
-never writes past it; the product sets no such limit. What you may see:
+or a container, under cgroup v2, v1 or both), "available" is the least room
+under that limit, so the step never writes past it; the product sets no such
+limit. A limit the Worker cannot read, or a limit file that holds no byte
+count, leaves 0 available, so the step writes nothing, and the journal says
+once, at WARNING, `the Worker cannot tell its cgroup memory limit` with the
+file. What you may see:
 
 - **In the Worker's journal, `free memory was N GiB with M GiB available, so
   the Worker made room for its GPU context: X GiB touched and released in S
@@ -1315,9 +1319,10 @@ the Worker unwraps the blocks it had wrapped, so the whole model runs eager on
 that rank (log `DiT block compile failed (...); every block of this model runs
 eager on this rank`). On a fleet the ranks then agree before sampling: where
 one rank's compile failed, every rank runs eager and says so (log `DiT compile:
-a peer rank could not compile its DiT blocks, so this rank runs every block
-eager too`), so no render runs one model compiled on one box and eager on the
-other. Wrapping is all these logs cover: dynamo traces each block on its first
+a rank could not compile its DiT blocks, so this rank runs every block eager
+too`), so no render runs one model compiled on one box and eager on the
+other. A rank whose compile failed for one of its models also unwraps its
+other model, so both run eager. Wrapping is all these logs cover: dynamo traces each block on its first
 forward, inside the render, and a failure there fails that render instead of
 falling back to eager. Community GB10 tuning notes report one such failure
 for MiniMax H3 INT8, whose MLP takes ComfyUI's `linear_input_act` path into
@@ -2588,7 +2593,10 @@ in [#52](#52-driver-side-footprint-preflight-refused-a-render).
 **Capacity estimate.** The row count in
 [#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence) grows linearly
 in frames and in canvas area: at 1344x768 the video term alone is 1008 rows per
-latent frame, and a 124-frame clip carries 37 latent frames. Start from the
+latent frame, and a 124-frame clip carries 37 latent frames. The price and the
+sample deadline count the largest single model call: ComfyUI runs each
+conditioning, the negative included wherever the sampler runs it, as its own call,
+so a long negative prices that call and a short one adds nothing. Start from the
 smallest measured shape, 512x320 at 5 frames and 1 step (the small-shape H3
 retest in docs/VALIDATION.md), then grow canvas and length one step at a time.
 The loader-site capacity check prices the text encoder and the two VAEs from
@@ -4812,9 +4820,11 @@ later started the failed bring-up's process 1 s after it resumed, and that
 process ran on under its live loop, after ComfyUI exited too. Since 1.5.0
 such a process, which no client ever leases, exits by itself at its
 first-lease deadline (the readiness budget, two renewal passes and two
-minutes: 360 s at the defaults), and the next check then lifts the poison;
-`dgxm restart` ends it at once with its loop (9.6 s on the pair), where a
-ComfyUI restart does not. The refusal, the Reset answer and the mesh row name
+minutes: 360 s at the defaults), which frees its memory. The poison stays:
+the loop check alone decides when a fleet may attach again, and for a spawn
+the driver never saw settle it refuses until `dgxm restart` replaces that
+host's loop. `dgxm restart` also ends the process at once with its loop
+(9.6 s on the pair), where a ComfyUI restart does not. The refusal, the Reset answer and the mesh row name
 the hosts the last check read alive, and `dgxm doctor`, run on the driver's
 box, lists such a process on any host as a stray actor once its driver is
 gone (a `<host> stray actor procs` row for each other host). A host that cannot list its loops is
@@ -5032,6 +5042,15 @@ session layer, and rerun the read after telemetry is back. Do not treat
 by design; the meanings and aggregation rules are in
 [CONCEPTS.md](CONCEPTS.md#operator-words).
 
+**Worker lifecycle:** `dgxm up`, `down` and `restart` print `<host>: UNKNOWN
+(the systemd user manager did not answer (daemon-reload or show failed), ...)`
+for a host with a Worker unit whose user manager failed a `daemon-reload` or
+answered `systemctl --user show` without a load state; `install-service`
+prints the same words after `FAILED`. Nothing was stopped or started there,
+and `restart` stops no Worker on any host. Check that host's user manager
+(`systemctl --user status` in a login shell there; a shell without
+`XDG_RUNTIME_DIR` reaches no user manager), then rerun the command.
+
 **Guided setup:** fix the named host or prerequisite and rerun the dry run; do
 not add `--apply` to make a blocker go away. For an ownership conflict, stop
 and inspect the existing unit, enablement and source deployment, then use
@@ -5080,13 +5099,23 @@ activation, target start, compensation or prior restart runs nothing more; an
 unknown doctor, cluster smoke, exact readback or driver commit after target
 start runs one `fail_closed_stop` and nothing more. Inspect each host before
 you start anything. Preconditions and settlement are canonical in
-[INSTALL.md](INSTALL.md#updating).
+[INSTALL.md](INSTALL.md#updating). After an update that succeeded, `<n> old
+release slots on <host> were not removed this time; the next update tries
+again` means retirement kept those slots back: a process of yours still uses
+one, a process of yours allowed no inspection and named it in its arguments
+(or its argument list could not be read either, which keeps every slot), or
+the step ran out of its 120 seconds. The update itself is fine. The slots go
+at the first later verified update that finds no process holding them; the
+rule is in [INSTALL.md](INSTALL.md#verified-activation-and-recovery).
 
 **Receipts:** a disclosure-reduced receipt is not automatically safe to
 publish. Review it before sharing, and keep full private logs for omitted
 details. The default and custom path rules, how the `setup_compensation`
 counts tell an unchanged config from a rolled-back one, and every no-receipt
 and partial-publication case are in [INSTALL.md](INSTALL.md#operator-receipts).
+When a command says the receipt may be on disk at a path, its write failed
+after the receipt was published (setup's JSON reads `receipt_write_unknown`):
+read that file before you rerun anything.
 
 The [operator checks](VALIDATION.md#operator-checks) cover readiness, repair
 (including refusal during a conflicting operation), guided setup and its
@@ -6151,11 +6180,21 @@ as after an uninstall that left one behind. A refused `down` leaves that host's 
 running and says so; stop the unit with `systemctl --user stop
 dgxm-worker.service` if it is yours, or remove the file and reinstall.
 
+Before it syncs the package or writes anything on a host, install runs the
+checks a start runs: the Worker loop lookup, another account's loop on the
+Worker's address, and the user manager's view after a checked
+`daemon-reload`. A failed one reads `FAILED (<reason>); nothing was changed
+there`, the reason being that the loop lookup failed (check procps), that
+another account runs a Worker loop on this address (stop it under that
+account, or give this host's Worker another address), or that the systemd
+user manager did not answer
+([#76](#76-an-operator-workflow-refuses-reports-unknown-or-leaves-worker-services-stopped)).
 Install checks the user manager again after its reload, before it stops or
 starts any loop, and starts the unit with `restart`, so a unit already running
-under an earlier address is replaced. When that second check refuses, the new
-unit file is in place but not enabled or started: remove what it names, then
-rerun `dgxm install-service`.
+under an earlier address is replaced. When that second check refuses, or the
+manager fails that reload, the new unit file is in place but not enabled or
+started and no loop was stopped, and the host says so: remove what it names or
+fix the manager, then rerun `dgxm install-service`.
 
 **The drop-in refusal.** systemd reads `dgxm-worker.service.d/*.conf` after
 the unit. An override can replace `ExecStart=` while the unit body remains
@@ -6371,7 +6410,13 @@ Six shapes reach the operator:
   while the other has not.
 * **A rank did not answer.** A timeout at 30 s, a row count short of the world,
   two rows carrying one rank id, or ranks disagreeing about the checkpoint's
-  own bytes all refuse the same way. This is not a capacity verdict: a rank
+  own bytes all refuse the same way. So does a reply that leaves a slot unpriced:
+  "the sibling returned no price for the requested uncond slot". Every rank
+  prices every slot it will hold, which is both on every rank except under the
+  split two-machine CFG preset, where rank 0 holds the cond model and rank 1
+  the uncond. A Worker of another build, or a reply cut short, gives this
+  shape; it refuses before any rank's own verdict is read, since that verdict
+  covers only the rows the rank sent. This is not a capacity verdict: a rank
   that cannot answer a memory question in thirty seconds is starved or gone,
   and it has not said it cannot load anything. Nothing is torn down and no rank
   is evicted.
@@ -8332,8 +8377,13 @@ startup, before it does anything else
   group or other access. The companion replaces a file at that path only when
   its state directory's `token-file.json` records that it wrote that file
   there, by path and content; a file of a token's shape that it did not write
-  is refused and kept. In the state directory itself `--token-file` can name
-  only `owner-token`.
+  is refused and kept. It writes a new file with an exclusive create, and it
+  moves an earlier file aside and checks it before the new one takes the
+  path, so a file another program puts at the path during the write is
+  kept and the start is refused; when that file could not go back, the
+  refusal names where it is. The record keeps up to four earlier paths
+  whose files killed starts left, so each stays replaceable. In the state
+  directory itself `--token-file` can name only `owner-token`.
 - Port: the companion binds its port before it prints anything, so no token
   exists yet when another process holds the port, and it writes no token file
   or sign-in page and binds a fresh state directory to no driver origin.
@@ -8433,7 +8483,7 @@ one of these reasons:
   <scheme> on <addresses> port <port>, not the --driver origin; select the unit
   that runs that driver.").
 - Update: `update_config`, `update_driver_service`, `update_repository`,
-  `update_controller_source`, `update_release_slot`,
+  `update_interpreter`, `update_controller_source`, `update_release_slot`,
   `update_release_slot_unknown`, `update_changed`, `update_receipt` ("The
   receipt path cannot take a new receipt (<reason>), so nothing changed;
   review the update again with a new path or none."), `update_lock` ("Another
@@ -8485,7 +8535,11 @@ refuses Workers that run from release slots. A driver service must serve the
   service couples to, that a socket, timer or path unit triggers, or that
   another unit's `OnFailure=` or `OnSuccess=` names refuses until that other
   unit no longer names it
-  ([STUDIO.md](STUDIO.md#start-studio-with-the-driver)).
+  ([STUDIO.md](STUDIO.md#start-studio-with-the-driver)). A unit, source file
+  or interpreter refused as not owner-controlled may be group-writable with a
+  POSIX access list that lets another account write (`getfacl` shows it, on
+  the file a link names): remove the list with `setfacl -b <path>` or the
+  group write bit with `chmod g-w <path>`.
 - When `dgxm studio up`, `down` or `token --rotate` is stopping or restarting
   Studio, nothing was accepted or changed; review the operation again once
   Studio answers.
@@ -8497,6 +8551,10 @@ refuses Workers that run from release slots. A driver service must serve the
   once, so after each of the next three refusals review the update again.
   After `update_receipt`, choose a receipt path that does not exist yet in a
   folder you own. After `update_lock`, wait for the other update to end.
+  After `update_repository` or `update_interpreter` on a checkout or
+  interpreter you own, look for a POSIX access list on it (on the file a
+  venv's `python` link names) and remove it, or the group write bit, as for
+  the driver unit above.
   After `update_driver_busy`, wait for ComfyUI's queue to empty, or for a
   ComfyUI that does not answer, stop its service first. Each of these
   refusals leaves ComfyUI running.
@@ -8909,7 +8967,11 @@ preflight takes more than 60 seconds, `up` exits 75 and installs nothing.
 - Paths: the service imports the source and dependencies of the `dgxm` that
   ran `up`, so `up` refuses while `PYTHONPATH` is set, refuses a path another
   account can change, a `~/.config/systemd/user` that is not yours alone, and
-  a path the unit cannot hold.
+  a path the unit cannot hold. Here, for the config, the unit file and the
+  unit lock too, a group-writable file or folder that carries a POSIX access
+  list counts as one another account can write, since the group bits show
+  only the list's mask: remove the list with `setfacl -b <path>`, or the
+  group write bit with `chmod g-w <path>`.
 - Unit ownership: `up` and `down` touch only a unit dgxm wrote, never a
   symbolic link, and refuse while a drop-in sits in `dgxm-studio.service.d` or
   `dgxm-.service.d`, or while systemd loads the unit from another file or
@@ -9445,6 +9507,7 @@ decode, or one unit of it, on the driver. The line names the reason:
 | `no live DGX Monarch mesh`, `has not finished setup` | no Init node ran in this ComfyUI process, or no render has set the mesh up | queue the graph with its Init node and sampler |
 | `no Worker rank sits on a GPU other than this driver's` | every rank shares the driver's GPU | none |
 | `did not come from a VAE loader file`, `outside ComfyUI's vae folders` | no Worker can name the VAE's bytes | load the VAE with Load VAE from `models/vae`; a file or folder there that is a symlink to other storage counts, under the name Load VAE lists |
+| `the VAE's weights could not be read here` | the driver could not read its own VAE's weights to send their digest, so no Worker can prove it holds the same VAE | none: it decodes on the driver |
 | `decodes this VAE on the CPU` | the driver's ComfyUI runs with `--cpu-vae` or `--cpu`, and a Worker decodes on its GPU, a different result | none while the driver decodes on the CPU; drop the flag to split |
 | `holds quantized layers` | Load VAE builds a quantized VAE's layers to compute in a dtype of its own, and a Worker builds them in the VAE dtype, so a Worker's decode could differ | none: it decodes on the driver |
 | `the mesh is busy or not ready` | another render session held the mesh | queue again once it ends |
@@ -9456,6 +9519,16 @@ The WARNING names the rank and its first cause:
 
 - `is not the driver's file` or `was not found here`: copy the driver's VAE
   file into that Worker's `models/vae` under the same name.
+- `could not stat`, `changed during load` or `changed between signature check
+  and load`: the file on that Worker was being replaced while it loaded; let
+  the copy finish and queue again.
+- `loaded weights that differ from the driver's VAE`: the Worker's file has
+  the driver's signature but its weights, at the VAE's compute dtype, hash
+  differently from the driver's; copy the driver's file over it. `could not
+  read the weights of its` names a file that loaded but whose weights the
+  Worker could not read back; the same copy cures it.
+- `carries no digest of the driver's VAE weights`: the driver is of an older
+  build than the Worker; update both together.
 - `differs from the driver's` (ComfyUI commit, torch, CUDA, comfy-kitchen or
   VAE class): bring that Worker host to the driver's versions; `dgxm doctor`
   compares torch across hosts.
@@ -10259,3 +10332,52 @@ rendered and its first-use check passed
 the sampler change has run on hardware. The Sampler Custom form, the refusal
 at the sampler and the Identity Gate node, and `dp2+fsdp`, `uly2+fsdp` and
 `cfg2+fsdp` on four Sparks or more have not.
+
+## 157. A consent click says the consent memo could not be read, or every consent is gone
+
+**Symptom:** one of two.
+
+- A consent click (accept, revoke, or either standing toggle) fails with HTTP
+  503, and the text after "consent could not be saved:" (or "could not be
+  revoked:", or "the toggle could not be saved:") reads "consent memo
+  '<path>' could not be read (<error>), so nothing was changed. Make it
+  readable by the account ComfyUI runs as, or move it aside (every consent in
+  it is then gone), then try again". The driver log holds the same text at
+  ERROR, followed by "it holds no grant until it is fixed, and the next grant,
+  revoke or toggle is refused".
+- The driver log holds an ERROR line "consent memo '<path>' does not decode
+  (<error>)" or "consent memo '<path>' is not a memo object", followed by "it
+  holds no grant until it is fixed, and the next grant, revoke or toggle sets
+  it aside and starts an empty memo". After the next click it logs "moved it
+  to <path>.corrupt-1 and started an empty memo, so every earlier grant is
+  gone: grant each consent again, and turn the standing toggles back on if
+  they were on".
+
+In both cases the panel lists no active consent, a render that needs one
+raises its card again, and `GET /dgxm/consents` carries the first text under
+`memo_problem`.
+
+**Cause:** the consent memo (`~/.cache/dgx-monarch/consent_memo.json`) holds
+every consent grant and the two standing toggles, Auto-allow capacity rescue
+and Always clear and retry. In the first case the OS refused the
+read (a lost permission or an I/O error), so the driver cannot tell what the
+file holds and will not replace it. In the second the driver read the file
+whole and its bytes are not a memo (a torn copy, a hand edit, a disk fault).
+No grant in such a file can be honored, so the driver treats it as holding
+none. Losing the memo only narrows what may run: it records grants and
+toggles, never a denial, and a quarantine lives in the gate ledger, not here.
+A memo of another schema is a separate case: it reads as empty with a
+WARNING and the next write replaces it.
+
+**Fix:** in the first case, make the file readable by the account ComfyUI
+runs as (check its owner, its mode and the disk), or move it aside, then
+click again. In the second, just act: the next grant, revoke or toggle keeps
+the old bytes as `consent_memo.json.corrupt-1` beside the memo (then `-2`,
+and so on; an earlier one is never replaced) and starts an empty memo. Then
+grant each consent again, and turn the standing toggles back on if they were
+on. Delete the `.corrupt-<n>` files when you no longer want them.
+
+**Check:** the click succeeds, the ERROR lines stop, and `memo_problem` in
+`GET /dgxm/consents` is null. Both cases have run under the CPU tests
+(`tests/test_consent_store.py`, `tests/test_consent_endpoints.py`), not on
+hardware.

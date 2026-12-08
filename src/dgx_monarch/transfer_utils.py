@@ -173,6 +173,26 @@ def byte_split(nbytes: int, count: int) -> list[tuple[int, int]]:
     return ranges
 
 
+def _require_buffer_size(idx: int, buffer: Any, nbytes: int) -> None:
+    """Refuse a part whose buffer does not hold exactly its declared bytes.
+
+    ``RDMABuffer.read_into`` fills ``size()`` bytes at the front of its
+    destination, so a buffer shorter than its part leaves the rest of the
+    tensor unwritten, and a longer one refuses the read. Monarch's size is the
+    registered slice's byte length. A buffer with no ``size`` (a test stand-in)
+    is taken at its part's word.
+    """
+    size = getattr(buffer, "size", None)
+    if not callable(size):
+        return
+    try:
+        held = size()
+    except Exception as exc:
+        raise ValueError(f"RDMA part {idx} buffer could not report its size: {exc!r}") from exc
+    if type(held) is not int or held != nbytes:
+        raise ValueError(f"RDMA part {idx} buffer holds {held!r} bytes, not the {nbytes} the part declares")
+
+
 def validate_rdma_descriptor(desc: Any, parts: Any) -> tuple[torch.dtype, tuple[int, ...], int]:
     """Validate RDMA descriptor dtype, shape, and exact partition coverage."""
     if not isinstance(desc, dict):
@@ -201,22 +221,18 @@ def validate_rdma_descriptor(desc: Any, parts: Any) -> tuple[torch.dtype, tuple[
         part = parts[idx]
         if not isinstance(part, dict) or part.get("buffer") is None:
             raise ValueError(f"RDMA part {idx} is malformed")
+        # The sender writes both on every part (transfer._register_parts); a part
+        # without them claims no size, and a lone one would be read over the
+        # whole tensor with no evidence its buffer covers it.
         offset = part.get("offset")
         nbytes = part.get("nbytes")
-        if len(parts) == 1 and nbytes is None:
-            length = part.get("length")
-            if offset is not None and (type(offset) is not int or offset != 0):
-                raise ValueError(f"RDMA part {idx} offset/nbytes must be ints")
-            if length is not None and (type(length) is not int or length != total_bytes):
-                raise ValueError(f"RDMA part {idx} length {length!r} does not match {total_bytes}")
-            cursor = total_bytes
-            continue
         if type(offset) is not int or type(nbytes) is not int:
             raise ValueError(f"RDMA part {idx} offset/nbytes must be ints")
         if offset < 0 or nbytes <= 0 or offset + nbytes > total_bytes:
             raise ValueError(f"RDMA part {idx} range [{offset}, {offset + nbytes}) out of bounds for {total_bytes}")
         if offset != cursor:
             raise ValueError(f"RDMA part {idx} starts at {offset}, expected contiguous offset {cursor}")
+        _require_buffer_size(idx, part["buffer"], nbytes)
         cursor += nbytes
     if cursor != total_bytes:
         raise ValueError(f"RDMA parts cover {cursor} bytes, expected {total_bytes}")

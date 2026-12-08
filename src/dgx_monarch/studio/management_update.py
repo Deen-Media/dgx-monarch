@@ -61,8 +61,12 @@ RESTART_POLICY = ("Restore the stopped driver only after the update succeeds or 
                   "anything, and only while the stopped driver identity still matches.")
 
 
-def writers_trusted(info: os.stat_result, where: Path | int | None = None) -> bool:
-    """The checkout trust rule: no world write, and group write only via a single-owner group without an ACL."""
+def writers_trusted(info: os.stat_result, where: Path | str | int) -> bool:
+    """The checkout trust rule: no world write, and group write only via a single-owner group without an ACL.
+
+    ``where`` is a descriptor or a path; a path's list is read on the entry it resolves to, as a followed
+    stat describes it (a link's own stat reads 0777 and is refused above).
+    """
     if info.st_mode & 0o002:
         return False
     if not info.st_mode & 0o020:
@@ -75,13 +79,23 @@ def writers_trusted(info: os.stat_result, where: Path | int | None = None) -> bo
         return False
     if members - {owner}:
         return False
-    return where is None or not has_access_list(where)
+    return not has_access_list(where if isinstance(where, int) else os.path.realpath(where))
 
 
 def checkout_identity(repo: Path) -> dict[str, Any]:
-    info = repo.stat()
-    if not repo.is_dir() or info.st_uid != os.getuid() or not writers_trusted(info, repo):
-        raise StudioError("update_repository", "Select an owner-controlled source checkout that other users cannot write.", 409)
+    refused = StudioError("update_repository", "Select an owner-controlled source checkout that other users cannot write.",
+                          409)
+    # The stat and the access list come from one descriptor, so a checkout named through a link is judged as its folder.
+    try:
+        descriptor = os.open(repo, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except NotADirectoryError:
+        raise refused from None
+    try:
+        info = os.fstat(descriptor)
+        if info.st_uid != os.getuid() or not writers_trusted(info, descriptor):
+            raise refused
+    finally:
+        os.close(descriptor)
     with (repo / "pyproject.toml").open("rb") as stream:
         project = tomllib.load(stream)
     if project.get("project", {}).get("name") != "dgx-monarch" or not (repo / "src/dgx_monarch/__init__.py").is_file():

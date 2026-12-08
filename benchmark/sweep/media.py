@@ -149,11 +149,15 @@ def write_whole(path: str, write) -> None:
     A plain run keeps any file already under its name, so a writer that dies
     part way (ffmpeg failing on an MP4, an interrupt during a save) must leave
     nothing there: the partial goes, and a file the run was replacing stays.
+    The file gets the mode a plain ``open`` would give it (0o666 less the
+    umask): the media land in ComfyUI's input folder, which a ComfyUI under
+    another account must be able to read. A writer killed outright leaves its
+    partial behind, and nothing sweeps those: no reader takes a hidden name.
     """
     import secrets
 
     partial = partial_path(path, f"{os.getpid()}-{secrets.token_hex(8)}")
-    fd = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    fd = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666)
     os.close(fd)
     try:
         write(partial)

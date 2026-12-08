@@ -206,7 +206,8 @@ def _render_client(config, log: _Log, recycle: bool = False) -> None:
     mesh_helpers.start_client_lease = lambda: True
     mesh_mod.spawn_worker_fleet = spawn
     mesh_mod.find_config_path = lambda path: path or None
-    mesh_mod.load_cluster_config = lambda _path: config
+    mesh_mod.read_config_bytes = lambda _path: b""  # no file on disk
+    mesh_mod.load_cluster_config = lambda _path, data=None: config
     mesh_mod._detect_comfy_dir = lambda _value: "/nonexistent/comfy"
     mesh_liveness.probe_fleet = lambda handle, **_kwargs: mesh_liveness.LivenessEvidence(
         mesh_liveness.GONE, tuple((host.address, mesh_liveness.GONE) for host in config.hosts),
@@ -369,7 +370,8 @@ def _lifecycle_client(config, log: _Log, mode: str) -> None:
     mesh_helpers.start_client_lease = lambda: True
     mesh_mod.spawn_worker_fleet = spawn
     mesh_mod.find_config_path = lambda path: path or None
-    mesh_mod.load_cluster_config = lambda _path: config
+    mesh_mod.read_config_bytes = lambda _path: b""  # no file on disk
+    mesh_mod.load_cluster_config = lambda _path, data=None: config
     mesh_mod._detect_comfy_dir = lambda _value: "/nonexistent/comfy"
     mesh_liveness.probe_fleet = lambda handle, **_kwargs: mesh_liveness.LivenessEvidence(
         mesh_liveness.UNKNOWN, tuple((host.address, mesh_liveness.UNKNOWN) for host in config.hosts),

@@ -230,9 +230,10 @@ before ComfyUI 0.45.0 the MiniMax-H3-Image seams say the model is absent
                               check counts to refuse before the load
  64. driver spend wraps       the executor's run of Add Guide reaching the
                               driver's spend price, Load CLIP reaching the
-                              wrapped load, and the running prompt's id and
+                              wrapped load, the running prompt's id and
                               graph, which price a re-queue's encode or load
-                              the loader did not see
+                              the loader did not see, and the running task
+                              id that keys what the loader charged
  65. adaptive-step samplers   the samplers whose model call count follows the
                               latent, which the driver refuses under data
                               parallelism with FSDP, by name, as the SAMPLER
@@ -7686,8 +7687,10 @@ def _assert_driver_spend_wraps_seam() -> None:
         its start and never reloads a node module in place;
      4. the executing context carries the prompt and node id; the server keeps
         its queue as ``PromptServer.instance.prompt_queue``; the prompt worker
-        runs ``item[2]`` under the id ``item[1]``; and a running queue item is
-        (number, prompt id, prompt, ...), read with ``get_current_queue_volatile``.
+        runs ``item[2]`` under the id ``item[1]``; a running queue item is
+        (number, prompt id, prompt, ...), read with ``get_current_queue_volatile``;
+        and the task id ``PromptQueue.get`` returns keys that item in
+        ``currently_running`` (``_assert_running_task_counter``).
     """
     import asyncio
     import importlib
@@ -7826,10 +7829,11 @@ def _assert_driver_spend_wraps_seam() -> None:
         queue = execution.PromptQueue(StandInServer())
         graph = {"1": {"class_type": "X", "inputs": {}}}
         queue.put((0, "seam-prompt", graph, {}, [], {}))
-        queue.get(timeout=1)
+        _item, task_id = queue.get(timeout=1)
         running, _queued = queue.get_current_queue_volatile()
         assert running and running[0][1] == "seam-prompt" and running[0][2] == graph, (
             "driver spend wraps seam: a running queue item is no longer (number, prompt id, prompt, ...)")
+        _assert_running_task_counter(queue, "seam-prompt", task_id)
     finally:
         for owner, attr, value in kept:
             setattr(owner, attr, value)
@@ -7839,6 +7843,26 @@ def _assert_driver_spend_wraps_seam() -> None:
             setattr(nodes.NODE_CLASS_MAPPINGS[name], attribute, method)
         for name in added:
             nodes.NODE_CLASS_MAPPINGS.pop(name, None)
+
+
+def _assert_running_task_counter(queue: object, prompt_id: str, task_id: object) -> None:
+    """The counter the driver keys a prompt's spend marks by (driver_spend_marks.queue_key).
+
+    ``PromptQueue.get`` hands the executor a task id, from a counter it never
+    reuses, that keys ``currently_running`` with the prompt id at index 1, and
+    the driver reads that id for the prompt. Without it the driver cannot tell
+    two runs of one client prompt id and priority apart, so it prices every
+    spend live: safe, but each guided render is priced twice.
+    """
+    from dgx_monarch import driver_spend_marks
+
+    running = getattr(queue, "currently_running", None)
+    item = running.get(task_id) if isinstance(running, dict) else None
+    assert isinstance(item, (list, tuple)) and len(item) > 2 and item[1] == prompt_id, (
+        "driver spend wraps seam: PromptQueue.get's task id no longer keys currently_running with the "
+        "prompt id at index 1, so the driver prices every spend live (driver_spend_marks.queue_key)")
+    assert driver_spend_marks._running_task_id(queue, prompt_id) == f"task:{task_id}", (
+        "driver spend wraps seam: the driver no longer reads the running task id ComfyUI assigned")
 
 
 def _assert_adaptive_step_samplers_seam() -> None:

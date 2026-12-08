@@ -2064,6 +2064,32 @@ def test_required_receipt_publication_failure_is_a_partial_outcome(tmp_path: Pat
     assert (tmp_path / "cluster.toml").exists()
 
 
+def test_a_receipt_whose_folder_close_failed_reads_as_maybe_written(tmp_path: Path, monkeypatch):
+    """Published before its folder's close failed, the receipt may be on disk: neither written nor absent."""
+    runner, _calls = _runner()
+    target = tmp_path / "receipts" / "setup.json"
+    real_close = os.close
+    failed = {"close": False}
+
+    def failing_close(fd: int) -> None:
+        if not failed["close"] and target.exists() and os.path.samefile(f"/proc/self/fd/{fd}", target.parent):
+            failed["close"] = True
+            real_close(fd)
+            raise OSError(5, "simulated close EIO")
+        real_close(fd)
+
+    monkeypatch.setattr(operator_receipt.os, "close", failing_close)
+    outcome = setup_command.run_setup(
+        _request(tmp_path, apply=True, assume_yes=True),
+        ops=_ops(runner, write_receipt=lambda receipt, _path=None: operator_receipt.write_receipt(receipt, target)),
+    )
+
+    assert failed["close"] and target.is_file()
+    assert outcome.status == "partial"
+    assert outcome.failure == "receipt_write_unknown"
+    assert outcome.receipt_written is None
+
+
 # A re-apply over an existing file keeps the operator's override tables
 # (setup_config_carry.py, docs/CLUSTER.md#re-running-setup). The fabric block is
 # the switched-fabric override a four-Spark owner reported in the forum.

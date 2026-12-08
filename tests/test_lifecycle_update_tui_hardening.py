@@ -4,6 +4,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import shutil
 import subprocess
 import urllib.request
 from types import SimpleNamespace
@@ -23,33 +24,11 @@ from dgx_monarch.cli import (
     setup_services_evidence,
     setup_services_scripts,
     update_release_report,
-    update_retire_remote,
 )
 from dgx_monarch.cli.update_types import Certainty, UpdateResult
 from dgx_monarch.config import ClusterConfig, HostConfig
 from dgx_monarch.studio import update_controller
 from dgx_monarch.tui import data as tui_data
-
-
-def test_retire_slots_in_use_keeps_cwd_evidence_when_environ_unreadable_and_holds(tmp_path, monkeypatch):
-    proc = tmp_path / "proc"
-    releases = tmp_path / "releases"
-    slot = releases / "u-cccccccccccc-dddddddddddddddd"
-    (slot / "site").mkdir(parents=True)
-    pid_dir = proc / "4242"
-    (pid_dir / "fd").mkdir(parents=True)
-    (pid_dir / "cwd").symlink_to(slot / "site")
-    (pid_dir / "maps").write_text("", encoding="utf-8")
-    env_file = pid_dir / "environ"
-    env_file.write_bytes(b"")
-    env_file.chmod(0o000)
-    monkeypatch.setattr(update_retire_remote, "RETIRE_PROC", proc)
-    try:
-        names, unreadable = update_retire_remote._scan_slots_in_use(releases)
-        assert slot.name in names
-        assert unreadable is True
-    finally:
-        env_file.chmod(0o600)
 
 
 def test_actor_liveness_counts_unreadable_present_stat_as_unreadable(tmp_path):
@@ -131,17 +110,51 @@ def test_operator_receipt_directory_close_error_marks_publication_unknown(tmp_pa
         operator_receipt.write_receipt(receipt, target)
     assert operator_receipt.publication_uncertain(exc_info.value) is True
     assert target.is_file()
+    assert str(target) in (operator_receipt.uncertain_receipt_note(exc_info.value) or "")
 
     root = tmp_path / "ctrl"
     root.mkdir(mode=0o700)
     monkeypatch.setattr(
         operator_receipt,
         "write_receipt",
-        lambda *_a, **_kw: (_ for _ in ()).throw(operator_receipt._uncertain_publication_error("close failed")),
+        lambda *_a, **_kw: (_ for _ in ()).throw(
+            operator_receipt._uncertain_publication_error("close failed", target)),
     )
     update_controller._publish(root, UpdateResult(0, "ok", "ok", receipt), str(target))
     pub = update_controller.receipt_publication({"path": str(root)}, str(target))
     assert pub is not None and pub["state"] == "unknown"
+
+
+@pytest.mark.parametrize("rollback_refused", [True, False], ids=["receipt-left", "receipt-removed"])
+def test_operator_receipt_rollback_that_leaves_the_receipt_marks_publication_unknown(
+    tmp_path, monkeypatch, rollback_refused,
+):
+    """A failure after the link rolls the receipt back; one the rollback could not remove may still be read."""
+    builder = operator_receipt.OperatorReceiptBuilder("update")
+    builder.add_step("stage", "succeeded")
+    receipt = builder.finish("succeeded")
+    target = tmp_path / "receipts" / "r.json"
+    real_fsync, real_unlink_owned = os.fsync, operator_receipt._unlink_owned
+    failed = {"fsync": False}
+
+    def failing_fsync(fd: int) -> None:
+        if not failed["fsync"] and target.exists() and os.path.samefile(f"/proc/self/fd/{fd}", target.parent):
+            failed["fsync"] = True
+            raise OSError(5, "simulated directory fsync EIO")
+        real_fsync(fd)
+
+    def refusing_unlink(directory_fd: int, name: str, identity: tuple[int, int]) -> bool:
+        if failed["fsync"] and rollback_refused:
+            raise PermissionError(1, "simulated rollback refusal")
+        return real_unlink_owned(directory_fd, name, identity)
+
+    monkeypatch.setattr(operator_receipt.os, "fsync", failing_fsync)
+    monkeypatch.setattr(operator_receipt, "_unlink_owned", refusing_unlink)
+    with pytest.raises(OSError) as exc_info:
+        operator_receipt.write_receipt(receipt, target)
+    assert failed["fsync"]
+    assert operator_receipt.publication_uncertain(exc_info.value) is rollback_refused
+    assert target.is_file() is rollback_refused
 
 
 def test_foreign_loop_returns_unknown_when_proc_status_unreadable_while_pid_exists(tmp_path):
@@ -258,6 +271,20 @@ def test_owned_listener_probe_requires_exact_socket_line_and_fails_closed_on_unr
         assert "RC=2" in res2.stdout
     finally:
         (pid / "stat").chmod(0o600)
+
+    # A descriptor that exists but whose link cannot be read may be the listener: unknown, not absent.
+    (pid / "fd/4").symlink_to("socket:[98765]")
+    real_readlink = shutil.which("readlink")
+    readlink = tools / "readlink"
+    readlink.write_text(
+        "#!/bin/sh\nstatus=0\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    --) ;;\n    */fd/4) status=1;;\n"
+        f"    *) {real_readlink} -- \"$arg\" || status=1;;\n  esac\ndone\nexit $status\n", encoding="ascii")
+    readlink.chmod(0o700)
+    res3 = subprocess.run(
+        ["bash", "-s"], input=shell + "\ndgxm_owned_listener_ready; echo RC=$?\n",
+        capture_output=True, text=True, env={"PATH": f"{tools}:/usr/bin:/bin", "HOME": str(tmp_path)},
+    )
+    assert "RC=2" in res3.stdout
 
 
 def test_comfy_ports_treats_incomplete_read_as_unknown(monkeypatch):

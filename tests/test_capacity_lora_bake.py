@@ -616,6 +616,72 @@ def test_flux2_diffusers_to_comfy_fusion_is_not_modeled(tmp_path):
     assert priced == os.path.getsize(ckpt_path)
 
 
+def _qkv_and_embedder_checkpoint(tmp_path):
+    """A checkpoint of two 16 MiB BF16 weights: the attention one a LoRA patches, and
+    an embedder no adapter in these files reaches."""
+    ckpt_path = tmp_path / "base.safetensors"
+    _write_safetensors(ckpt_path, {"blocks.0.attn.qkv.weight": ("BF16", [2048, 4096]),
+                                   "embedder.weight": ("BF16", [2048, 4096])})
+    return ckpt_path, read_safetensors_header(str(ckpt_path)).tensors
+
+
+def _price_one(tmp_path, ckpt_path, tensors, lora_keys) -> int:
+    lora_path = tmp_path / "l.safetensors"
+    _write_safetensors(lora_path, lora_keys)
+    return capacity_lora_bake.lora_bake_bytes(
+        str(ckpt_path), tensors, [{"name": "l.safetensors"}], _resolver({"l.safetensors": str(lora_path)}))
+
+
+_QKV_PAIR = {"blocks.0.attn.qkv.lora_down.weight": ("BF16", [4, 4096]),
+             "blocks.0.attn.qkv.lora_up.weight": ("BF16", [2048, 4]),
+             "blocks.0.attn.qkv.alpha": ("BF16", [])}
+
+
+def test_a_locon_mid_weight_prices_the_weight_its_pair_patches(tmp_path):
+    """ComfyUI's LoRAAdapter loads ``.lora_mid.weight`` with the pair, for the same weight."""
+    ckpt_path, tensors = _qkv_and_embedder_checkpoint(tmp_path)
+    priced = _price_one(tmp_path, ckpt_path, tensors,
+                        {**_QKV_PAIR, "blocks.0.attn.qkv.lora_mid.weight": ("BF16", [4, 4])})
+    assert priced == 16 << 20
+
+
+def test_a_bare_weight_and_bias_no_adapter_reads_price_nothing_more(tmp_path):
+    """A bare ``.weight``/``.bias`` pair whose stem carries no adapter key is one ComfyUI's
+    load_lora never applies ("lora key not loaded"), so it patches nothing."""
+    ckpt_path, tensors = _qkv_and_embedder_checkpoint(tmp_path)
+    priced = _price_one(tmp_path, ckpt_path, tensors, {
+        **_QKV_PAIR, "embedder.weight": ("BF16", [2048, 8]), "embedder.bias": ("BF16", [2048])})
+    assert priced == 16 << 20
+    lora_path = tmp_path / "l.safetensors"
+    assert capacity_lora_bake.patched_base_keys(tensors, [str(lora_path)]) == {"blocks.0.attn.qkv.weight"}
+    # Under an export prefix, beside a sibling module's own pair and alpha, and two stray pairs at once.
+    prefixed = {f"diffusion_model.{key}": entry for key, entry in _QKV_PAIR.items()}
+    assert _price_one(tmp_path, ckpt_path, tensors, {
+        **prefixed, "diffusion_model.embedder.weight": ("BF16", [2048, 8]),
+        "diffusion_model.embedder.bias": ("BF16", [2048]),
+        "diffusion_model.head.weight": ("BF16", [8, 8]), "diffusion_model.head.bias": ("BF16", [8])}) == 16 << 20
+    sibling = {key.replace("blocks.0.attn.qkv", "qkv"): entry for key, entry in _QKV_PAIR.items()}
+    ckpt_top = tmp_path / "top.safetensors"
+    _write_safetensors(ckpt_top, {"qkv.weight": ("BF16", [2048, 4096]), "embedder.weight": ("BF16", [2048, 4096])})
+    top = read_safetensors_header(str(ckpt_top)).tensors
+    assert _price_one(tmp_path, ckpt_top, top, {
+        **sibling, "embedder.weight": ("BF16", [2048, 8]), "embedder.bias": ("BF16", [2048])}) == 16 << 20
+
+
+def test_a_bare_weight_beside_an_adapter_key_of_its_stem_still_prices_whole(tmp_path):
+    """Whole pricing stays the default for a key the table does not know: a bare weight
+    whose stem carries another adapter key, and a part beside other parts of one module
+    (GLoRA's ``a1``), may patch that block."""
+    ckpt_path, tensors = _qkv_and_embedder_checkpoint(tmp_path)
+    whole = os.path.getsize(ckpt_path)
+    assert _price_one(tmp_path, ckpt_path, tensors, {
+        **_QKV_PAIR, "embedder.weight": ("BF16", [2048, 8]), "embedder.alpha": ("BF16", [])}) == whole
+    assert _price_one(tmp_path, ckpt_path, tensors, {
+        **_QKV_PAIR, "embedder.a1.weight": ("BF16", [4, 4096]), "embedder.a2.weight": ("BF16", [2048, 4]),
+        "embedder.b1.weight": ("BF16", [4, 4096]), "embedder.b2.weight": ("BF16", [2048, 4])}) == whole
+    assert _price_one(tmp_path, ckpt_path, tensors, {"embedder.weight": ("BF16", [2048, 8])}) == whole
+
+
 # A swap over a stock resident of the same checkpoint: under slab auto the store
 # adopts it, so the bake term gets one file of credit (docs/VALIDATION.md,
 # 2026-09-29 comfy-bump validation).

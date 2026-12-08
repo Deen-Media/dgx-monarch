@@ -108,7 +108,10 @@ export PYTHONPYCACHEPREFIX={shlex.quote(SOURCE_ONLY_PYCACHE_PREFIX)}
 UNIT="{unit_path}"
 if [ -f "$UNIT" ]; then
   systemctl --user set-environment PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX={shlex.quote(SOURCE_ONLY_PYCACHE_PREFIX)}
-  systemctl --user daemon-reload
+  if ! systemctl --user daemon-reload >/dev/null 2>&1; then
+    echo {MANAGER_VIEW_UNKNOWN}
+    exit 75
+  fi
   systemctl --user stop {unit_name} 2>/dev/null || true
   dgxm_loop_signal {quoted} || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
   sleep 0.5

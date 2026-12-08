@@ -15,6 +15,7 @@ import ast
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import types
@@ -241,10 +242,15 @@ def _source(graph: tuple[dict, dict], node: dict, name: str | None = None) -> di
     return None if socket is None else nodes[links[socket["link"]][1]]
 
 
-def _scail_mask_grounds() -> dict[str, set[str]]:
-    """Each mask file a shipped SCAIL-2 graph loads, with the ground its mode wants."""
+def _scail_mask_grounds(templates: list[Path] | None = None) -> dict[str, set[str]]:
+    """Each mask file a shipped SCAIL-2 graph loads, with the ground its mode wants.
+
+    A mask chain that loops, or that ends at a node with no wired input, fails
+    with the template, the socket and the node: without that the walk would
+    spin for ever on the first, and die on a bare None on the second.
+    """
     grounds: dict[str, set[str]] = {}
-    for path in TEMPLATES:
+    for path in TEMPLATES if templates is None else templates:
         document = json.loads(path.read_text(encoding="utf-8"))
         graph = ({node["id"]: node for node in _nodes(document)},
                  {link[0]: link for link in document.get("links", [])})
@@ -275,6 +281,58 @@ SCAIL_MASKS = _scail_mask_grounds()
 def test_the_shipped_scail2_graph_loads_two_masks_each_on_one_ground():
     assert set(SCAIL_MASKS) == {"driving_video_mask.mp4", "reference_character_mask.png"}
     assert all(len(grounds) == 1 for grounds in SCAIL_MASKS.values()), SCAIL_MASKS
+
+
+def _scail_graph(tmp_path: Path, chain: list[dict], links: list[list]) -> list[Path]:
+    """A one-template folder: a SCAIL node in Replacement Mode whose driving mask is link 1."""
+    widgets = [0] * len(_widget_order("WanSCAILToVideo"))
+    widgets[_widget_order("WanSCAILToVideo").index("replacement_mode")] = True
+    scail = {"id": 1, "type": "WanSCAILToVideo", "widgets_values": widgets,
+             "inputs": [{"name": "pose_video_mask", "link": 1},
+                        {"name": "reference_image_mask", "link": None}]}
+    path = tmp_path / "synthetic.json"
+    path.write_text(json.dumps({"nodes": [scail, *chain], "links": links}), encoding="utf-8")
+    return [path]
+
+
+def _through(node_id: int, link: int | None) -> dict:
+    return {"id": node_id, "type": "ImageScale", "widgets_values": [],
+            "inputs": [{"name": "image", "link": link}]}
+
+
+def test_the_mask_walk_reads_a_loader_behind_other_nodes(tmp_path):
+    loader = {"id": 4, "type": "LoadVideo", "widgets_values": ["mask.mp4"], "inputs": []}
+    templates = _scail_graph(tmp_path, [_through(2, 2), _through(3, 3), loader],
+                             [[1, 2, 0, 1, 0, "IMAGE"], [2, 3, 0, 2, 0, "IMAGE"],
+                              [3, 4, 0, 3, 0, "IMAGE"]])
+    assert _scail_mask_grounds(templates) == {"mask.mp4": {"white"}}
+
+
+def test_the_mask_walk_names_a_chain_that_loops(tmp_path):
+    templates = _scail_graph(tmp_path, [_through(2, 2), _through(3, 3)],
+                             [[1, 2, 0, 1, 0, "IMAGE"], [2, 3, 0, 2, 0, "IMAGE"],
+                              [3, 2, 0, 3, 0, "IMAGE"]])
+    def spun(_signal, _frame):
+        raise TimeoutError("the mask walk went round the loop without naming it")
+
+    # A walk that does not name the loop would never return; end it instead.
+    signal.signal(signal.SIGALRM, spun)
+    signal.setitimer(signal.ITIMER_REAL, 10.0)
+    try:
+        with pytest.raises(AssertionError) as caught:
+            _scail_mask_grounds(templates)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0.0)
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    assert str(caught.value).startswith(str(("synthetic.json", "pose_video_mask", 2)))
+
+
+def test_the_mask_walk_names_a_chain_that_ends_at_no_loader(tmp_path):
+    templates = _scail_graph(tmp_path, [_through(2, 2), _through(3, None)],
+                             [[1, 2, 0, 1, 0, "IMAGE"], [2, 3, 0, 2, 0, "IMAGE"]])
+    with pytest.raises(AssertionError) as caught:
+        _scail_mask_grounds(templates)
+    assert str(caught.value).startswith(str(("synthetic.json", "pose_video_mask", 3)))
 
 
 def _gen_demo_inputs():

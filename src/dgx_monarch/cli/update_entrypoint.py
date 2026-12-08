@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 
-from .operator_receipt import write_receipt
+from .operator_receipt import uncertain_receipt_note, write_receipt
 from .receipt_preflight import check_receipt_destination
 from .update_lock import UpdateLock, UpdateLockUnavailable
 from .update_receipt import interrupted_receipt
@@ -48,10 +48,9 @@ def run_serialized_update(
         try:
             published = write_receipt(result.receipt, receipt_path)
         except (OSError, TypeError, ValueError) as exc:
-            print(
-                f"{result.message}; receipt publication failed: {type(exc).__name__}",
-                file=sys.stderr,
-            )
+            # A write that failed after the receipt was published may have left it on disk.
+            note = uncertain_receipt_note(exc) or f"receipt publication failed: {type(exc).__name__}"
+            print(f"{result.message}; {note}", file=sys.stderr)
             return 1
         stream = sys.stdout if result.succeeded else sys.stderr
         print(result.message, file=stream)

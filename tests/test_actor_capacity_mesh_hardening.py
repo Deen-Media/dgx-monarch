@@ -1,7 +1,9 @@
-"""Regression tests for capacity slot coverage, config pinning, dual-model compile undo, and layout version parsing."""
+"""Regression tests for capacity slot coverage, dual-model compile undo, and layout version parsing.
+
+The cluster.toml single read is pinned in tests/test_cluster_config_single_read.py.
+"""
 from __future__ import annotations
 
-import hashlib
 from collections import Counter
 from types import SimpleNamespace
 
@@ -10,8 +12,6 @@ import pytest
 from dgx_monarch import (
     capacity_agreement,
     capacity_reply,
-    config,
-    mesh_runtime,
     topology_table,
 )
 from dgx_monarch.actor import capacity_quote, cgroup_room, partial_load_guard, worker_compile
@@ -37,18 +37,11 @@ def test_fleet_agreement_refuses_missing_uncond_slot_when_both_ranks_price_only_
         capacity_agreement.RankAnswer(rank=0, box="a", gpu=0, quotes=(_quote("cond"),)),
         capacity_agreement.RankAnswer(rank=1, box="b", gpu=0, quotes=(_quote("uncond"),)),
     ]
-    capacity_agreement.decide(split_answers, 2, requested=Counter({"cond": 1, "uncond": 1}))
-    assert capacity_reply.fleet_slot_problem(split_answers, Counter({"cond": 1, "uncond": 1})) is None
-
-
-def test_pinned_cluster_config_reads_bytes_once_preventing_aba_key_mismatch(tmp_path):
-    cfg_file = tmp_path / "cluster.toml"
-    body = b'[cluster]\n\n[[hosts]]\nname = "a"\naddress = "tcp://10.0.0.1:26600"\ngpus = 1\n'
-    cfg_file.write_bytes(body)
-    loaded, digest = mesh_runtime.pinned_cluster_config(
-        cfg_file, config.load_cluster_config, mesh_runtime.config_fingerprint, RuntimeError)
-    assert loaded.hosts[0].address == "tcp://10.0.0.1:26600"
-    assert digest == hashlib.sha256(body).hexdigest()
+    # The split shape stands only under the split CFG preset, where each rank holds one slot.
+    owners = {"cond": 0, "uncond": 1}
+    capacity_agreement.decide(split_answers, 2, requested=Counter({"cond": 1, "uncond": 1}), owners=owners)
+    assert capacity_reply.fleet_slot_problem(split_answers, Counter({"cond": 1, "uncond": 1}), owners) is None
+    assert capacity_reply.fleet_slot_problem(split_answers, Counter({"cond": 1, "uncond": 1})) is not None
 
 
 def test_agree_on_compile_unwraps_successful_second_model_when_first_failed(monkeypatch):
@@ -68,15 +61,26 @@ def test_agree_on_compile_unwraps_successful_second_model_when_first_failed(monk
     cond_p = SimpleNamespace(model=SimpleNamespace(diffusion_model=cond_dm))
     uncond_p = SimpleNamespace(model=SimpleNamespace(diffusion_model=uncond_dm))
 
+    warnings: list[str] = []
+    monkeypatch.setattr(worker_compile, "log", SimpleNamespace(
+        warning=lambda text, *args: warnings.append(text % args if args else text)))
     worker_compile.agree_on_compile(cond_p, uncond_p, world=2)
     assert block.forward == "orig"
     assert getattr(uncond_dm, worker_compile._FAILED_ATTR) is True
+    # This rank's own compile failed: the line it logs as it unwraps its other model must hold here too.
+    assert len(warnings) == 1 and "a rank could not compile" in warnings[0] and "peer" not in warnings[0]
 
 
 def test_cfg_pair_notice_scopes_equal_pair_claim_to_tested_checkpoint():
     msg = cfg_pair_notice.text("krea2", "fp8")
     assert "renders this file bytes equal" not in msg
-    assert "rendered the tested krea2 fp8 checkpoint bytes equal" in msg
+    # The checkpoint and the size the reading took, so a user can tell whether it covers their file.
+    assert "rendered the tested Krea2 Turbo FP8 checkpoint at 1536 square bytes equal" in msg
+    assert "Turbo FP8" in msg and "1536" in msg
+    for family, kind in cfg_pair_notice._BYTES_EQUAL_ULYSSES:
+        tested = cfg_pair_notice._BYTES_EQUAL_ULYSSES[family, kind][2]
+        assert "checkpoint at " in tested and any(ch.isdigit() for ch in tested.split(" at ")[1])
+        assert tested in cfg_pair_notice.text(family, kind)
 
 
 def test_topology_table_notes_match_1_2_mp_threshold():

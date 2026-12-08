@@ -54,9 +54,15 @@ def binding(driver: dict[str, Any] | None) -> dict[str, Any]:
     from .management_update import writers_trusted
 
     executable = Path(driver["config"]["executable"] if driver else sys.executable)
-    info = executable.stat()
+    # A venv's python is a link: the stat and the access list come from one descriptor on the file it names.
+    descriptor = os.open(executable, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        info = os.fstat(descriptor)
+        trusted = writers_trusted(info, descriptor)
+    finally:
+        os.close(descriptor)
     if (not executable.is_absolute() or not stat.S_ISREG(info.st_mode) or info.st_uid not in {0, os.getuid()}
-            or not writers_trusted(info, executable)):
+            or not trusted):
         raise StudioError("update_interpreter", "Update controller requires the reviewed owner-controlled Python interpreter.", 409)
     environment = []
     for path in (executable.parent / "pyvenv.cfg", executable.parent.parent / "pyvenv.cfg"):

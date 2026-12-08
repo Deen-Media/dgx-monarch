@@ -11,12 +11,15 @@ spend charged at 0 (a guide on a checkpoint whose family the loader could not
 read, another family's loader in a mixed graph, a load the held-model credit
 took) is priced at the node.
 
-A mark is keyed by the running queue item's number as well as the prompt id:
-ComfyUI takes a client's own prompt id, checking only its form, so a client
-that sends an id again must not find the first queue's marks on the second.
+A mark is keyed by ComfyUI's running task counter as well as the prompt id
+(``queue_key``): ComfyUI takes a client's own prompt id, checking only its
+form, and the queue item's number is the client's priority, so a client that
+sends both again must not find the first queue's marks on the second. Where the
+counter cannot be read, no mark matches and every spend prices live.
 """
 from __future__ import annotations
 
+import itertools
 import sys
 import threading
 from collections.abc import Mapping
@@ -30,6 +33,8 @@ _LOCK = threading.Lock()
 # (prompt id, term). A lost entry prices a spend the loader held; it never
 # skips one.
 _CHARGED: dict[str, int] = {}
+# Process lifetime: the next number of a queue key whose task counter could not be read (queue_key).
+_UNREAD = itertools.count()
 
 
 def remember(store: dict, key: str, value: Any) -> None:
@@ -82,12 +87,16 @@ def _running_task_id(queue: Any, prompt_id: str) -> str | None:
 
 
 def queue_key(prompt_id: str) -> str:
-    """This execution of this prompt: its id and ComfyUI's unique running task handle.
+    """This execution of this prompt: its id and ComfyUI's running task counter.
 
-    Prefers ``PromptQueue.currently_running``'s monotonic task counter so two
-    submissions reusing both a client prompt id and priority number never collide.
-    Falls back to the queue item's number when only ``get_current_queue_volatile``
-    is available.
+    ``PromptQueue.currently_running`` keys the running item by the counter
+    ``PromptQueue.get`` assigns, which a process never reuses, so two
+    executions that reuse both a client's prompt id and its priority number
+    get two keys. Where that counter cannot be read the key is one no later
+    call returns, so no mark and no price record can match it: every spend
+    then prices live, and a sampler prices its queue again. That costs a second
+    price; it never skips one. The queue item's number is no fallback: a client
+    chooses it, as it chooses the prompt id.
     """
     if prompt_id:
         try:
@@ -99,8 +108,7 @@ def queue_key(prompt_id: str) -> str:
                     return f"{prompt_id}\x00{task_key}"
         except Exception:
             pass
-    item = running_item(prompt_id)
-    return f"{prompt_id}\x00{'' if item is None else item[0]}"
+    return f"{prompt_id}\x00unread:{next(_UNREAD)}"
 
 
 def _key(prompt_id: str, term: str) -> str:

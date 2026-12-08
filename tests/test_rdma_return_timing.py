@@ -304,6 +304,24 @@ def _rewrite(path, change):
     Path(path).write_text(json.dumps(report))
 
 
+def _one_repeat(report, n=1, spread=False):
+    """Make the report a plan of one warm return per size: each row is one observation."""
+    report["timing"]["warm_repeats"] = 1
+    for stratum in report["timing_summary"]:
+        for row in stratum["warm"].values():
+            row.update(n=n, min_total_s=row["median_total_s"], max_total_s=row["median_total_s"])
+            if spread:
+                row["max_total_s"] = row["median_total_s"] * 2
+
+
+def test_a_plan_of_one_repeat_whose_rows_are_single_observations_is_complete(tmp_path):
+    module = _bench()
+    paths = _campaign(module, tmp_path)
+    for path in paths:
+        _rewrite(path, _one_repeat)
+    assert len(module.compare_timing(module.load_timing_reports(paths, SHA, MANIFEST))["strata"]) == 8
+
+
 @pytest.mark.parametrize("change, reason", [
     (lambda r: r.update(timing_summary=[]), "cycles 0 and 1 for both owners"),
     (lambda r: r.update(timing_summary=r["timing_summary"][:1]), "cycles 0 and 1 for both owners"),
@@ -315,6 +333,12 @@ def _rewrite(path, change):
     (lambda r: r["timing_summary"][2].update(cycle="1"), "integer cycle and owner"),
     (lambda r: r["timing_summary"][2].update(owner_rank=True), "integer cycle and owner"),
     (lambda r: r["timing_summary"][0]["warm"]["32"].update(median_total_s=0.0), "finite positive"),
+    # A Boolean is an int to isinstance, and True equals 1: neither counts returns.
+    (lambda r: r["timing"].update(warm_repeats=True), "state a plan"),
+    (lambda r: _one_repeat(r, n=True), "the plan's repeats"),
+    (lambda r: r["timing_summary"][0]["warm"]["32"].update(min_total_s=9.0), "out of order"),
+    (lambda r: r["timing_summary"][0]["warm"]["32"].update(median_total_s=9.0), "out of order"),
+    (lambda r: _one_repeat(r, spread=True), "one repeat whose minimum, median and maximum"),
 ])
 def test_the_summary_refuses_a_report_short_of_its_own_plan(tmp_path, change, reason):
     # The qualifier writes a complete summary, so a short one was edited, cut or

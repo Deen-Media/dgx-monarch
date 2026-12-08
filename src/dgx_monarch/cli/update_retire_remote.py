@@ -63,24 +63,55 @@ def settled_slot(base: Path, name: str) -> bool:
     return isinstance(record, dict) and (record.get("schema"), record.get("token"), record.get("ordinal")) == (1, token, int(ordinal))
 
 
-def _scan_slots_in_use(releases: Path) -> tuple[set[str], bool]:
-    """Return ``(slot_names, had_unreadable)`` across this user's processes.
+def _arguments(process: Path) -> str:
+    """A process's argument list as one text; a zombie leader shows none, so its live threads' instead."""
+    raw = (process / "cmdline").read_bytes()
+    if not raw.strip(b"\0"):
+        try:
+            tasks = list((process / "task").iterdir())
+        except FileNotFoundError:
+            tasks = []
+        for task in tasks:
+            try:
+                raw += b"\0" + (task / "cmdline").read_bytes()
+            except FileNotFoundError:
+                continue  # that thread ended meanwhile
+    return raw.replace(b"\0", b" ").decode(errors="replace")
 
-    Each procfs evidence source (``cwd``, ``fd``, ``maps``, ``environ``) is
-    read independently so a refusal on one never discards evidence already read
-    from another. Any non-vanished read error on a process of this user marks
-    ``had_unreadable`` so retirement fails closed instead of deleting a slot
-    that process might still use.
+
+def _scan_slots_in_use(releases: Path) -> tuple[set[str], bool]:
+    """Return the slot names this user's processes still use, and whether one could not be placed.
+
+    Each procfs source (``cwd``, ``fd``, ``maps``, ``environ``) is read on its
+    own, so a refusal on one keeps what another showed. The kernel gates those
+    four behind one check, which this user's own service manager, its helper
+    and an agent that blocks inspection of itself refuse. A live process with
+    such a failed read is placed by its argument list, which is not gated: it
+    holds each slot its arguments name, anywhere in an argument, and nothing
+    else. The second value is True only when a live process's argument list
+    cannot be read either; ``retire`` then holds every slot.
     """
     roots = {str(releases), str(releases.resolve())}
     names: set[str] = set()
-    unreadable = False
+    unplaced = False
+    named = [re.compile(re.escape(root + "/") + "(?:" + re.escape(RETIRING) + ")?(" + RELEASE_NAME.pattern + ")")
+             for root in roots]
 
     def note(path: str) -> None:
         for root in roots:
             if path.startswith(root + "/"):
                 name = path[len(root) + 1:].split("/", 1)[0]
                 names.add(name[len(RETIRING):] if name.startswith(RETIRING) else name)
+
+    def note_arguments(text: str) -> None:
+        for pattern in named:
+            names.update(match.group(1) for match in pattern.finditer(text))
+        for piece in re.split(r"[\s:=,;'\"]+", text):
+            if piece.startswith("/"):
+                try:
+                    note(str(Path(piece).resolve()))  # a slot named through a symlink
+                except (OSError, RuntimeError, ValueError):
+                    pass
 
     def alive(process: Path) -> bool:
         try:
@@ -94,43 +125,39 @@ def _scan_slots_in_use(releases: Path) -> tuple[set[str], bool]:
     for process in RETIRE_PROC.iterdir():
         if not process.name.isdigit():
             continue
+        failed = False
         try:
             st = process.stat()
         except FileNotFoundError:
             continue
         except OSError:
-            unreadable = True
-            continue
-        if st.st_uid != os.geteuid():
+            failed = True  # owner unknown: its arguments still say what it holds
+        if not failed and st.st_uid != os.geteuid():
             continue
 
         try:
             note(os.readlink(process / "cwd"))
         except OSError:
-            if alive(process):
-                unreadable = True
+            failed = True
 
         try:
             fds = list((process / "fd").iterdir())
         except OSError:
             fds = []
-            if alive(process):
-                unreadable = True
+            failed = True
         for link in fds:
             try:
                 note(os.readlink(link))
             except FileNotFoundError:
                 pass
             except OSError:
-                if alive(process):
-                    unreadable = True
+                failed = True
 
         try:
             maps = (process / "maps").read_text(errors="replace").splitlines()
         except OSError:
             maps = []
-            if alive(process):
-                unreadable = True
+            failed = True
         for line in maps:
             fields = line.split(None, 5)
             if len(fields) == 6:
@@ -140,21 +167,21 @@ def _scan_slots_in_use(releases: Path) -> tuple[set[str], bool]:
             environ = (process / "environ").read_bytes().split(b"\0")
         except OSError:
             environ = []
-            if alive(process):
-                unreadable = True
+            failed = True
         for value in environ:
             if value.startswith(b"PYTHONPATH="):
                 for part in value[len(b"PYTHONPATH="):].decode(errors="replace").split(":"):
                     if part.startswith("/"):
                         note(part)
                         note(str(Path(part).resolve()))
-    return names, unreadable
 
-
-def slots_in_use(releases: Path) -> set[str]:
-    """Slot names a process of this user still uses: its folder, a mapped or open file, or PYTHONPATH."""
-    names, _ = _scan_slots_in_use(releases)
-    return names
+        if failed and alive(process):
+            try:
+                note_arguments(_arguments(process))
+            except OSError:
+                if alive(process):
+                    unplaced = True
+    return names, unplaced
 
 
 def remove_tree(path: Path) -> int:
@@ -194,7 +221,7 @@ def retire(base: Path, token: str, prior: dict) -> None:
             keep.add(root / parts[len(root.parts)])
     installation.checked(releases, directory=True)
     deadline, removed, failed, held = time.monotonic() + RETIRE_BUDGET_S, 0, 0, 0
-    busy, unreadable = _scan_slots_in_use(releases)
+    busy, unplaced = _scan_slots_in_use(releases)
     for entry in sorted(releases.iterdir(), key=lambda entry: (not entry.name.startswith(RETIRING), entry.name)):
         name = entry.name[len(RETIRING):] if entry.name.startswith(RETIRING) else entry.name
         leftover = name != entry.name
@@ -206,8 +233,8 @@ def retire(base: Path, token: str, prior: dict) -> None:
                 continue
         except (OSError, ValueError):
             continue
-        if unreadable or name in busy or time.monotonic() > deadline:
-            held += 1  # still in use, unreadable proc scan, or out of time; the next update tries again
+        if unplaced or name in busy or time.monotonic() > deadline:
+            held += 1  # in use, a process that could not be placed, or out of time; the next update tries again
             continue
         try:
             renamed = releases / (RETIRING + name)

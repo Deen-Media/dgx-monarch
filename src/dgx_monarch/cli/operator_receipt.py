@@ -322,17 +322,40 @@ def receipt_destination(path: str | os.PathLike[str]) -> Path:
 
 
 _UNCERTAIN_ATTR = "_dgxm_receipt_publication_uncertain"
+_UNCERTAIN_PATH_ATTR = "_dgxm_receipt_publication_path"
 
 
-def _uncertain_publication_error(message: str) -> OSError:
+def _uncertain_publication_error(message: str, destination: Path) -> OSError:
     err = OSError(message)
     setattr(err, _UNCERTAIN_ATTR, True)
+    setattr(err, _UNCERTAIN_PATH_ATTR, destination)
     return err
 
 
 def publication_uncertain(exc: BaseException) -> bool:
     """Return True when write_receipt failed after publication reached disk or close failed."""
     return bool(getattr(exc, _UNCERTAIN_ATTR, False))
+
+
+def uncertain_receipt_note(exc: BaseException) -> str | None:
+    """What a command says for a receipt that may have reached disk, naming where; None for a plain failure."""
+    if not publication_uncertain(exc):
+        return None
+    where = getattr(exc, _UNCERTAIN_PATH_ATTR, None) or "its path"
+    return f"the receipt may be on disk at {where}; check it before you try again"
+
+
+def publish_receipt(
+    writer: Callable[..., Path], receipt: Mapping[str, object], path: Path | None, *, required: bool
+) -> bool | None:
+    """Publish through ``writer``: True when written, False when not, None when it may be on disk."""
+    if path is None and not required:
+        return False
+    try:
+        writer(receipt, path)
+        return True
+    except Exception as exc:
+        return None if publication_uncertain(exc) else False
 
 
 def write_receipt(receipt: Mapping[str, object], path: str | os.PathLike[str] | None = None,
@@ -442,7 +465,7 @@ def write_receipt(receipt: Mapping[str, object], path: str | os.PathLike[str] | 
                     pass
         if still_present:
             raise _uncertain_publication_error(
-                "operator receipt publication outcome is uncertain after link attempt"
+                "operator receipt publication outcome is uncertain after link attempt", destination
             ) from primary_exc
         raise
     # The receipt is published and durable: closing its folder can no longer
@@ -451,6 +474,6 @@ def write_receipt(receipt: Mapping[str, object], path: str | os.PathLike[str] | 
         os.close(directory_fd)
     except OSError as exc:
         raise _uncertain_publication_error(
-            f"operator receipt published, but directory close failed: {exc}"
+            f"operator receipt published, but directory close failed: {exc}", destination
         ) from exc
     return destination

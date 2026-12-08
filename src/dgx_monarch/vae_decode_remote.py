@@ -11,14 +11,14 @@ reports and ``clear_vram`` drops.
 
 What crosses the wire, per unit: the unit's latent as a CPU tensor in the
 VAE's dtype (the cast the stock decode function makes first), the VAE's folder,
-name, artifact signature, header metadata and dtype, the output dtype, and the
+name, artifact signature, header metadata and dtype, a digest of its weights at
+that dtype (vae_decode_env.weight_fingerprint), the output dtype, and the
 driver's decode environment (vae_decode_env.describe). The reply carries the
 decoded unit as a CPU tensor in the dtype the stock function returns: the
 output dtype for a tile, the VAE dtype for an H3 chunk canvas.
 """
 from __future__ import annotations
 
-import hashlib
 import os
 from collections.abc import Callable
 from typing import Any
@@ -38,43 +38,15 @@ UNIT_TIMEOUT_S = 300.0
 REPLY_BUDGET_BYTES = 2 << 30
 
 
-def weight_fingerprint(vae: Any) -> str:
-    """Deterministic digest of a live VAE's loaded parameter tensors, or '' when unavailable."""
-    fsm = getattr(vae, "first_stage_model", None)
-    state_fn = getattr(fsm, "state_dict", None)
-    if not callable(state_fn):
-        return ""
-    try:
-        state = state_fn()
-    except Exception:
-        return ""
-    if not isinstance(state, dict) or not state:
-        return ""
-    import torch
-
-    digest = hashlib.sha256()
-    seen = 0
-    for key in sorted(state):
-        tensor = state[key]
-        if not isinstance(tensor, torch.Tensor):
-            continue
-        seen += 1
-        flat = tensor.detach().reshape(-1)
-        n = int(flat.numel())
-        digest.update(f"{key}:{tuple(tensor.shape)}:{tensor.dtype}:{n}\0".encode())
-        chunk_elems = 1 << 20
-        for start in range(0, n, chunk_elems):
-            chunk = flat[start:start + chunk_elems].to(device="cpu").contiguous().view(torch.uint8)
-            digest.update(chunk.numpy().tobytes())
-    return digest.hexdigest()[:32] if seen else ""
-
-
 def vae_source(vae: Any) -> dict[str, Any] | str:
     """The file a Worker loads to hold the driver's VAE, or why there is none.
 
     ComfyUI's VAELoader records ``(comfy.sd.load_vae_patcher, (path, metadata,
     device))`` on the VAE's patcher as its reload factory. A VAE from a
     checkpoint or built in memory has no such record and stays on the driver.
+    The source carries a digest of the weights the driver decodes with
+    (``vae_decode_env.weight_fingerprint``), which reads every byte of the VAE,
+    so the route asks for a source only once a remote rank will be asked.
     """
     init = getattr(getattr(vae, "patcher", None), "cached_patcher_init", None)
     if not isinstance(init, tuple) or len(init) != 2 or not isinstance(init[1], tuple) or not init[1]:
@@ -109,13 +81,14 @@ def vae_source(vae: Any) -> dict[str, Any] | str:
                 signature = artifact_signature(opened)
                 if signature in ("unreadable", "unstable"):
                     return f"the VAE file's identity is {signature} on this host"
-                source = {"folder": folder, "name": relative.replace(os.sep, "/"),
-                          "signature": signature, "metadata": metadata,
-                          "dtype": str(getattr(vae, "vae_dtype", ""))}
-                wfp = weight_fingerprint(vae)
-                if wfp:
-                    source["weight_fingerprint"] = wfp
-                return source
+                from .vae_decode_env import weight_fingerprint
+
+                digest = weight_fingerprint(vae)
+                if not digest:
+                    return "the VAE's weights could not be read here, so no Worker can prove it holds them"
+                return {"folder": folder, "name": relative.replace(os.sep, "/"),
+                        "signature": signature, "metadata": metadata,
+                        "dtype": str(getattr(vae, "vae_dtype", "")), "weight_fingerprint": digest}
     return "the VAE file is outside ComfyUI's vae folders, so the Workers cannot name it"
 
 

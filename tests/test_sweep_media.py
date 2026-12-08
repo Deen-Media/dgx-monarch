@@ -95,3 +95,43 @@ def test_a_finished_write_lands_under_its_name_and_a_plain_run_keeps_it(tmp_path
     assert sorted(p.name for p in tmp_path.iterdir()) == ["dgxm_test_portrait.png"]
     assert media.main(["--out-dir", str(tmp_path)]) == 0
     assert "kept" in capsys.readouterr().out
+
+
+def test_each_writer_gets_a_partial_of_its_own_made_exclusively(tmp_path, monkeypatch):
+    """Two generators writing one fixture at once must not fill one partial file."""
+    import os
+
+    handed: list[str] = []
+    opened: list[tuple[str, int]] = []
+    real = os.open
+
+    def spy(path, flags, mode=0o777, **kwargs):
+        opened.append((str(path), flags))
+        return real(path, flags, mode, **kwargs)
+
+    def writer(path):
+        handed.append(path)
+        Path(path).write_bytes(b"fixture")
+
+    monkeypatch.setattr(media.os, "open", spy)
+    target = tmp_path / "dgxm_test_portrait.png"
+    media.write_whole(str(target), writer)
+    media.write_whole(str(target), writer)
+    assert len(set(handed)) == 2 and all(Path(path).suffix == ".png" for path in handed)
+    made = dict(opened)
+    assert all(made[path] & os.O_EXCL and made[path] & os.O_NOFOLLOW for path in handed)
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["dgxm_test_portrait.png"]
+
+
+@pytest.mark.parametrize("umask, mode", [(0o022, 0o644), (0o002, 0o664), (0o077, 0o600)])
+def test_a_fixture_has_the_mode_a_plain_open_gives_under_the_umask(tmp_path, umask, mode):
+    """The media land in ComfyUI's input folder, which a ComfyUI under another account reads."""
+    import os
+
+    target = tmp_path / "dgxm_test_portrait.png"
+    old = os.umask(umask)
+    try:
+        media.write_whole(str(target), lambda path: Path(path).write_bytes(b"fixture"))
+    finally:
+        os.umask(old)
+    assert target.stat().st_mode & 0o777 == mode

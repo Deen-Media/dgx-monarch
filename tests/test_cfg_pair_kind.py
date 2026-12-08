@@ -158,10 +158,10 @@ def test_a_cast_qwen_image_equal_pair_keeps_cfg2(monkeypatch, tmp_path):
 
 
 def test_the_notice_claims_a_bytes_equal_layout_only_for_fp8_storage():
-    assert ("uly2 on the Torch Flash kernel rendered the tested qwen_image fp8 checkpoint "
-            "bytes equal to one GPU") in cfg_pair_notice.text("qwen_image", "fp8")
-    assert ("uly2 on the Torch Flash kernel rendered the tested krea2 fp8 checkpoint "
-            "bytes equal to one GPU") in cfg_pair_notice.text("krea2", "fp8")
+    assert ("uly2 on the Torch Flash kernel rendered the tested Qwen-Image 2512 FP8 checkpoint at 1328 "
+            "and 1024 square bytes equal to one GPU") in cfg_pair_notice.text("qwen_image", "fp8")
+    assert ("uly2 on the Torch Flash kernel rendered the tested Krea2 Turbo FP8 checkpoint at 1536 "
+            "square bytes equal to one GPU") in cfg_pair_notice.text("krea2", "fp8")
     for family in ("qwen_image", "krea2", "boogu"):
         for kind in (BLOCK_SCALED_FP8, CAST_FP8):
             message = cfg_pair_notice.text(family, kind)

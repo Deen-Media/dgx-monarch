@@ -102,7 +102,7 @@ set -eu
 {invalidate_generation_command_shell()} || exit $?
 {_unit_publish_script(unit)}
 echo UNIT_PUBLISHED
-systemctl --user daemon-reload
+systemctl --user daemon-reload >/dev/null 2>&1 || {{ echo {MANAGER_VIEW_UNKNOWN}; exit 75; }}
 {manager_unit_check_shell(refuse_dropins=True)}
 # A nohup loop from `dgxm up` would hold the bind address and crash-loop the
 # Clear the unit first to avoid EADDRINUSE (idempotent install).
@@ -144,8 +144,8 @@ echo "LINGER=$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null 
             )
             if "UNIT_PUBLISHED" in lines:
                 print(f"  {host.name}: FAILED ({cause})")
-                print("    The new unit file is in place and daemon-reload ran, but the unit was not "
-                      "enabled or started; fix the host fault, then rerun dgxm install-service.")
+                print("    The new unit file is in place, but the unit was not enabled or started and no "
+                      "loop was stopped; fix the host fault, then rerun dgxm install-service.")
             else:
                 print(f"  {host.name}: FAILED ({cause}); nothing was changed there")
             continue

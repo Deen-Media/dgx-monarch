@@ -7,9 +7,11 @@ joined, so a reply that names a slot more often than the request asked it, a
 slot the request did not ask for, or another world is a Worker fault or a
 mixed-build pair, and it reads as a rank that did not answer: never as a
 price. Under dm-cfg2 each rank prices
-only its own slot (actor/worker_capacity._my_slots), so a reply may name fewer
-slots than the request. A reply from a Worker that is not set up carries rows
-that make no claim, which admit by a recorded choice; that is left alone.
+only its own slot (actor/dm_cfg2_residency.priced_specs), so a reply may name
+fewer slots than the request; :func:`fleet_slot_problem` checks, across the
+replies, that each rank priced every slot it will hold. A reply from a Worker
+that is not set up carries rows that make no claim, which admit by a recorded
+choice; that is left alone.
 """
 from __future__ import annotations
 
@@ -73,26 +75,59 @@ def requested_slots(request: Any) -> Counter[str] | None:
                    for spec in specs if isinstance(spec, dict))
 
 
+def slot_owners(topology: Any, request: Any) -> dict[str, int] | None:
+    """The one rank that prices each slot under the split two-machine CFG preset, or None.
+
+    The Worker's own test (actor/dm_cfg2_residency.priced_specs over
+    sample_protocol._dual_model_cfg2_topology): world 2, cfg 2, no sequence or
+    data parallelism, no FSDP, and a request of both slots. There the CFG rank,
+    which is the rank in a world of 2, prices cond on rank 0 and uncond on rank
+    1. Anywhere else, a topology this driver has not published included, every
+    rank holds and prices every slot.
+    """
+    asked = requested_slots(request)
+    if asked is None or set(asked) != set(WORKER_SLOTS) or topology is None:
+        return None
+    try:
+        split = (int(topology.cfg) == 2 and int(topology.ulysses) * int(topology.ring) == 1
+                 and int(topology.dp) == 1 and int(topology.world) == 2 and not topology.fsdp)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return {"cond": 0, "uncond": 1} if split else None
+
+
+def slot_terms(handle: Any, request: Any) -> dict[str, Any]:
+    """``capacity_agreement.decide``'s ``requested`` and ``owners`` for this request on this fleet."""
+    return {"requested": requested_slots(request),
+            "owners": slot_owners(getattr(handle, "topology", None), request)}
+
+
+# What the refusal for an unpriced slot says of its cause: no Worker of this build leaves one.
+SLOT_GAP_CAUSE = (
+    "A Worker of another build, or a reply cut short, leaves a slot unpriced, and a load "
+    "priced on part of what a rank will hold can need more memory than the rank has.")
+
+
 def fleet_slot_problem(
     answers: Iterable[Any],
     slots: Iterable[str] | Mapping[str, int] | None,
+    owners: Mapping[str, int] | None = None,
 ) -> str | None:
-    """Why the combined fleet replies fail to cover every requested slot, or None."""
-    if slots is None:
-        return None
-    asked = Counter(slots)
-    if not asked:
-        return None
-    seen: Counter[str] = Counter()
-    for answer in answers:
-        if getattr(answer, "silent", None):
-            continue
-        for quote in getattr(answer, "quotes", ()):
-            seen[quote.slot] += 1
-    missing = [slot for slot, need in asked.items() if seen[slot] < need]
-    if missing:
-        joined = ", ".join(sorted(missing))
-        return f"no rank priced the requested {joined} slot"
+    """Which rank left a requested slot unpriced, as a clause naming it and the slot, or None.
+
+    Every rank that holds a slot prices it (``owners`` from :func:`slot_owners`
+    says which rank holds it under the split CFG preset; otherwise every rank
+    holds every slot), as often as the request asks it. A fleet total is not
+    enough: one rank's row never prices what another rank will load.
+    """
+    asked = Counter(slots) if slots is not None else Counter()
+    answered = {answer.rank: answer for answer in answers if not getattr(answer, "silent", None)}
+    for slot, need in sorted(asked.items()):
+        for rank in [owners[slot]] if owners and slot in owners else sorted(answered):
+            answer = answered.get(rank)
+            if answer is None or sum(quote.slot == slot for quote in answer.quotes) < need:
+                where = answer.where if answer is not None else "the rank that holds it"
+                return f"{where} returned no price for the requested {slot} slot"
     return None
 
 

@@ -31,6 +31,7 @@ from .compare import (
     audio_line,
     compare_outputs,
     frames_for,
+    scored_kind,
 )
 from .convert import set_probe_steps
 from .driver import (
@@ -464,8 +465,13 @@ def frame_digests(output_dir: Path, prefix: str) -> list[dict]:
     in every out directory, so the record keeps what its leg saved: a later
     compare against this leg then reads only these files.
     """
+    return file_digests([*frames_for(output_dir, prefix), *audio_for(output_dir, prefix)])
+
+
+def file_digests(paths: list[Path]) -> list[dict]:
+    """Name, size and SHA-256 of each file, in the order given."""
     found: list[dict] = []
-    for path in [*frames_for(output_dir, prefix), *audio_for(output_dir, prefix)]:
+    for path in paths:
         digest = hashlib.sha256()
         try:
             with open(path, "rb") as handle:
@@ -481,49 +487,44 @@ def frame_digests(output_dir: Path, prefix: str) -> list[dict]:
     return found
 
 
-def _prompt_output_frames(entry: dict | None, output_dir: Path, prefix: str) -> list[Path] | None:
-    """When ComfyUI history reports outputs, return only the PNGs this prompt saved under prefix."""
+def _history_names(entry: dict | None, prefix: str) -> list[str]:
+    """The files under ``prefix`` that ComfyUI's history says this prompt saved, of the kinds a compare reads.
+
+    A save node lists what it wrote as ``{"filename", "subfolder", "type"}``
+    entries under a key of its own choosing (``images`` for frames, ``audio``
+    for sound), so every key is read. The sweep saves into the output folder
+    itself, so an entry in a subfolder or of another type is not a leg's file.
+    """
     outputs = entry.get("outputs") if isinstance(entry, dict) else None
-    if not isinstance(outputs, dict) or not outputs:
-        return None
-    paths: list[Path] = []
-    for node_out in outputs.values():
-        if not isinstance(node_out, dict):
-            continue
-        for key in ("images", "gifs", "videos"):
-            items = node_out.get(key)
-            if not isinstance(items, list):
-                continue
-            for item in items:
-                if not isinstance(item, dict):
-                    continue
-                if item.get("type", "output") != "output":
-                    continue
-                filename = item.get("filename")
-                subfolder = item.get("subfolder") or ""
-                if (not isinstance(filename, str) or not filename.startswith(f"{prefix}_")
-                        or not filename.endswith(".png")):
-                    continue
-                candidate = (output_dir / subfolder / filename) if subfolder else (output_dir / filename)
-                if candidate.is_file():
-                    paths.append(candidate)
-    return sorted(dict.fromkeys(paths))
+    names: set[str] = set()
+    for node_out in (outputs.values() if isinstance(outputs, dict) else ()):
+        for items in (node_out.values() if isinstance(node_out, dict) else ()):
+            for item in (items if isinstance(items, list) else ()):
+                name = item.get("filename") if isinstance(item, dict) else None
+                if (isinstance(name, str) and name.startswith(f"{prefix}_")
+                        and Path(name).name == name and scored_kind(name)
+                        and item.get("type", "output") == "output"
+                        and not item.get("subfolder")):
+                    names.add(name)
+    return sorted(names)
 
 
-def _frame_digests_for_paths(paths: list[Path]) -> list[dict]:
-    found = []
-    for path in paths:
-        digest = hashlib.sha256()
-        try:
-            with open(path, "rb") as handle:
-                for chunk in iter(lambda: handle.read(1 << 20), b""):
-                    digest.update(chunk)
-                size = os.fstat(handle.fileno()).st_size
-        except OSError as exc:
-            found.append({"file": path.name, "error": type(exc).__name__})
-            continue
-        found.append({"file": path.name, "bytes": size, "sha256": digest.hexdigest()})
-    return found
+def leg_files(entry: dict | None, output_dir: Path, prefix: str) -> list[Path]:
+    """Every file a compare reads that this leg saved: its frames, then its audio.
+
+    This one listing feeds the leg's record (``frames`` and ``frame_digests``),
+    and the reference check and the compare then read the names the record
+    holds. Frames and audio are each the files the prompt's own history names,
+    where it names any that are on disk; a kind the history does not name (a
+    save node that reports under no file entry, an entry with no outputs) is
+    listed by the prefix, so a rendered leg is never read as having saved
+    nothing while its files are there.
+    """
+    named = [path for name in _history_names(entry, prefix)
+             if (path := Path(output_dir) / name).is_file()]
+    frames = [path for path in named if scored_kind(path.name) == "frame"]
+    sound = [path for path in named if scored_kind(path.name) == "audio"]
+    return [*(frames or frames_for(output_dir, prefix)), *(sound or audio_for(output_dir, prefix))]
 
 
 def run_leg(cell: dict, config: dict, client_id: str, leg: str, patched: dict,
@@ -560,14 +561,14 @@ def run_leg(cell: dict, config: dict, client_id: str, leg: str, patched: dict,
         wall, outcome, message = 0.0, "cell-error", f"{type(exc).__name__}: {exc}"
     finally:
         sampler.close()
-    reported_frames = _prompt_output_frames(entry, output_dir, prefix)
-    saved_frames = reported_frames if reported_frames is not None else frames_for(output_dir, prefix)
+    saved = leg_files(entry, output_dir, prefix)
     record.update({"wall_s": round(wall, 1), "outcome": outcome,
-                   "message": message[-MESSAGE_KEEP:],
-                   "memory": sampler.summary, "frames": len(saved_frames)})
+                   "message": message[-MESSAGE_KEEP:], "memory": sampler.summary,
+                   "frames": sum(1 for path in saved if scored_kind(path.name) == "frame")})
     if outcome == "render":
-        # What a later compare against this leg may read (reference_files_moved).
-        record["frame_digests"] = _frame_digests_for_paths(saved_frames)
+        # What a compare of this leg, or against it, reads: frames and audio
+        # (_files_unvouched, compare_outputs).
+        record["frame_digests"] = file_digests(saved)
     print(f"[{cell['id']}] {leg}: {outcome} in {wall:.1f} s", flush=True)
     return record
 
@@ -728,12 +729,21 @@ def reference_files_moved(reference: dict, leg: str, output_dir: Path, out: Path
 
 
 def _files_unvouched(name: str, leg: str, leg_record: dict, output_dir: Path) -> str:
-    """Why a rendered leg's record does not vouch for the files on disk, or ""."""
+    """Why a rendered leg's record does not vouch for the files on disk, or "".
+
+    The check reads the names the record holds (frames and audio), not the
+    prefix listing: those are the files a compare against this leg reads. An
+    entry without a digest (a file that left while the leg recorded it) or
+    with a name that is not a plain file name vouches for nothing.
+    """
     recorded = leg_record.get("frame_digests")
     if not isinstance(recorded, list):
         return (f"reference cell {name}'s record names no files for its {leg} leg (it was "
                 "written before records kept them); name it to re-render before this cell")
-    if frame_digests(output_dir, f"sweep_{name}_{leg}") != recorded:
+    whole = all(isinstance(entry, dict) and isinstance(entry.get("sha256"), str)
+                and isinstance(entry.get("file"), str) and entry["file"]
+                and Path(entry["file"]).name == entry["file"] for entry in recorded)
+    if not whole or file_digests([output_dir / entry["file"] for entry in recorded]) != recorded:
         return (f"the files of reference cell {name}'s {leg} leg on disk are not the ones its "
                 "record names: another wave or a later run replaced them; name it to "
                 "re-render before this cell")
@@ -771,6 +781,12 @@ def references_to_rerender(runnable: list[dict], cells: list[dict], out: Path,
     return needed
 
 
+def _recorded_files(leg_record: object) -> list[dict] | None:
+    """The file entries a leg's record holds, or None for a leg that kept none."""
+    found = leg_record.get("frame_digests") if isinstance(leg_record, dict) else None
+    return found if isinstance(found, list) else None
+
+
 def _fidelity(record: dict, cell: dict, output_dir: Path, floor: float,
               out: Path | None = None) -> None:
     reference = cell["reference"]
@@ -784,16 +800,20 @@ def _fidelity(record: dict, cell: dict, output_dir: Path, floor: float,
                  or reference_files_moved(reference, leg, output_dir, out)):
         fidelity: dict = {"error": stale}
     else:
-        expected_digests: list[dict] | None = None
-        if reference.get("kind") != "resident-leg" and out is not None:
+        # Each side is read by the names its own leg's record holds, and each
+        # file is held against its entry there (compare_outputs). A leg with
+        # no such list is read by its prefix.
+        legs = record.get("legs") or {}
+        if reference.get("kind") == "resident-leg":
+            theirs = _recorded_files(legs.get("resident"))
+        elif out is not None:
             ref_done = read_record(out / "cells" / f"{reference['cell']}.json") or {}
-            ref_leg = (ref_done.get("legs") or {}).get(leg) or {}
-            if isinstance(ref_leg.get("frame_digests"), list):
-                expected_digests = ref_leg["frame_digests"]
+            theirs = _recorded_files((ref_done.get("legs") or {}).get(leg))
+        else:
+            theirs = None
         fidelity = compare_outputs(
             output_dir, f"sweep_{cell['id']}_{leg}", against, cell["audio"],
-            expected_reference_digests=expected_digests,
-        )
+            candidate_digests=_recorded_files(legs.get(leg)), reference_digests=theirs)
     bar = WAIVED_BAR if waived_leg_bar(record, cell, reference["bar"]) else reference["bar"]
     fidelity["bar"] = bar
     record["fidelity"] = fidelity
@@ -1301,23 +1321,18 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
         observed, rendered = leg_record["outcome"], leg_record["outcome"] == "render"
         if not rendered:
             # A waivable guard refused and offered a consent card: grant it,
-            # free the execution cache, and queue the same graph.
+            # free the execution cache, and queue the same graph. The grant and
+            # the dismissal act only on a card that names the refused leg's own
+            # prompt, so each is handed that leg's prompt id.
             cold_prompt_id = str(leg_record.get("prompt_id") or "")
-            def _with_prompt_id(fn, pid: str):
-                import inspect
-
-                if pid and "prompt_id" in inspect.signature(fn).parameters:
-                    return fn(driver, cell, prompt_id=pid)
-                return fn(driver, cell)
-
             if not waivable(cell, observed):
                 if observed == "refuse:K":
-                    # A class K refusal raises a card this cell will not grant.
-                    # Left pending, it makes the next grant of its kind
-                    # ambiguous (dismiss_pending_consent says why).
-                    record["consent_dismissed"] = _with_prompt_id(dismiss_pending_consent, cold_prompt_id)
+                    # A class K refusal raises a card this cell will not grant;
+                    # dismiss_pending_consent says why it does not stay.
+                    record["consent_dismissed"] = dismiss_pending_consent(
+                        driver, cell, prompt_id=cold_prompt_id)
                 break
-            record["consent"] = _with_prompt_id(grant_pending_consent, cold_prompt_id)
+            record["consent"] = grant_pending_consent(driver, cell, prompt_id=cold_prompt_id)
             record.setdefault("cache_bust", {})["waived"] = busted = free_cache(driver)
             if wedged := cache_wedge(cell, "waived", busted):
                 record["findings"].append(
@@ -1331,8 +1346,8 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
             rendered = waived["outcome"] == "render"
             if not rendered:
                 if waived["outcome"] == "refuse:K":
-                    record["consent_dismissed"] = _with_prompt_id(
-                        dismiss_pending_consent, str(waived.get("prompt_id") or ""))
+                    record["consent_dismissed"] = dismiss_pending_consent(
+                        driver, cell, prompt_id=str(waived.get("prompt_id") or ""))
                 granted = record["consent"].get("granted")
                 record["findings"].append(
                     f"waiver {'granted' if granted else 'not granted'}, "
@@ -1490,14 +1505,19 @@ def settle_verdict(record: dict) -> str:
 
 
 def _next_archive_path(directory: Path, prefix: str, suffix: str = "") -> Path:
-    """Return the next unused numbered archive path, never overwriting gaps."""
+    """The next numbered name to keep a file aside under: one past the highest in use.
+
+    A count of the files there would reuse a number once one was removed, and
+    the rename would then replace evidence. Names are matched as plain text,
+    so an id that holds a glob character is numbered like any other.
+    """
     highest = 0
-    for existing in directory.glob(f"{prefix}*{suffix}"):
+    for existing in directory.iterdir():
         name = existing.name
         if not name.startswith(prefix) or (suffix and not name.endswith(suffix)):
             continue
         middle = name[len(prefix): len(name) - len(suffix) if suffix else len(name)]
-        if middle.isdigit():
+        if middle.isascii() and middle.isdigit():
             highest = max(highest, int(middle))
     number = highest + 1
     while True:
