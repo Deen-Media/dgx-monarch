@@ -896,40 +896,107 @@ LIVE_STATE_WRITES: list[str] = []
 # (test, change) for each change under the folders that no test is charged with.
 LIVE_STATE_SEEN: list[tuple[str, str]] = []
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
-# Audit event: the (path index, dir_fd index or None) pairs it writes.
+# Audit event: the (path index, dir_fd index or None, follows) triples it
+# writes. A path is always judged by where its entry stands: its folder with
+# every link followed, then its last name. ``follows`` marks an operation that
+# goes on through a link in the last name to what the link names (an open, a
+# truncate, a change of mode, owner or times); such a path is judged by that
+# target too. Removing, renaming or creating an entry acts on the entry, so
+# an alias outside the folders may itself be removed or renamed. chmod and
+# chown raise one event for both forms, so the no-follow forms are judged as
+# the forms that follow.
 _WRITE_EVENTS = {
-    "os.mkdir": ((0, 2),), "os.remove": ((0, 1),), "os.rmdir": ((0, 1),),
-    "os.rename": ((0, 2), (1, 3)), "os.symlink": ((1, 2),), "os.link": ((1, 3),),
-    "os.chmod": ((0, 2),), "os.chown": ((0, 3),), "os.utime": ((0, 3),), "os.truncate": ((0, None),),
-    "os.mkfifo": ((0, 2),), "os.mknod": ((0, 3),), "os.setxattr": ((0, None),),
-    "os.removexattr": ((0, None),), "shutil.copyfile": ((1, None),), "shutil.rmtree": ((0, 1),),
-    "shutil.move": ((0, None), (1, None)),
+    "os.mkdir": ((0, 2, False),), "os.remove": ((0, 1, False),), "os.rmdir": ((0, 1, False),),
+    "os.rename": ((0, 2, False), (1, 3, False)), "os.symlink": ((1, 2, False),), "os.link": ((1, 3, False),),
+    "os.chmod": ((0, 2, True),), "os.chown": ((0, 3, True),), "os.utime": ((0, 3, True),),
+    "os.truncate": ((0, None, True),), "os.mkfifo": ((0, 2, False),), "os.mknod": ((0, 3, False),),
+    "os.setxattr": ((0, None, True),), "os.removexattr": ((0, None, True),),
+    "shutil.copyfile": ((1, None, True),), "shutil.rmtree": ((0, 1, False),),
+    "shutil.move": ((0, None, False), (1, None, False)),
 }
+# Bound at load, like the guard's other reads: tests replace these names.
+_GUARD_LSTAT_LINKS = os.lstat
+_GUARD_READLINK = os.readlink
+_GUARD_GETCWD = os.getcwd
+_LINKS_FOLLOWED_AT_MOST = 40
 
 
-def _live_state_path(path: object, dir_fd: object = None) -> str | None:
-    """The absolute path when it lies in a guarded folder, else None."""
+def _resolved(path: str) -> str:
+    """``path`` made absolute with every symbolic link followed, as the kernel walks it.
+
+    A name that does not exist stays as written, with the names after it.
+    """
+    pending = [part for part in path.split(os.sep) if part not in ("", ".")][::-1]
+    done: list[str] = [] if os.path.isabs(path) else [part for part in _GUARD_GETCWD().split(os.sep) if part]
+    links, missing = 0, False
+    while pending:
+        part = pending.pop()
+        if part == "..":
+            if done:
+                done.pop()
+            continue
+        done.append(part)
+        if missing:
+            continue
+        here = os.sep + os.sep.join(done)
+        try:
+            if not stat_module.S_ISLNK(_GUARD_LSTAT_LINKS(here).st_mode):
+                continue
+            target = _GUARD_READLINK(here)
+        except OSError:
+            missing = True
+            continue
+        links += 1
+        if links > _LINKS_FOLLOWED_AT_MOST:
+            raise OSError(errno.ELOOP, "too many links", path)
+        done.pop()
+        if os.path.isabs(target):
+            done.clear()
+        pending.extend(part for part in target.split(os.sep)[::-1] if part not in ("", "."))
+    return os.sep + os.sep.join(done)
+
+
+def _in_live_state(full: str) -> bool:
+    return any(full == root or full.startswith(root + os.sep) for root in LIVE_STATE_ROOTS)
+
+
+def _live_state_path(path: object, dir_fd: object = None, follows: bool = True) -> str | None:
+    """The absolute path when the operation lands in a guarded folder, else None.
+
+    Judged as written, then by where the entry stands (its folder resolved),
+    then, for an operation that follows a link in the last name, by the
+    resolved target: a write through an alias outside the folders is a write
+    in them.
+    """
     if isinstance(path, int) or path is None:
         return None
     try:
         text = os.fsdecode(path)
         if not os.path.isabs(text) and isinstance(dir_fd, int) and dir_fd >= 0:
-            text = os.path.join(os.readlink(f"/proc/self/fd/{dir_fd}"), text)
+            text = os.path.join(_GUARD_READLINK(f"/proc/self/fd/{dir_fd}"), text)
+        full = os.path.abspath(text)
+        if _in_live_state(full):
+            return full
+        folder, name = os.path.split(text.rstrip(os.sep))
+        whole = name in ("", ".", "..") or text.endswith(os.sep)  # the kernel follows these to the end
+        stands = _resolved(text) if whole else os.path.join(_resolved(folder or "."), name)
+        if _in_live_state(stands):
+            return stands
+        target = _resolved(text) if follows and not whole else stands
     except (OSError, TypeError, ValueError):
         return None
-    full = os.path.abspath(text)
-    return full if any(full == root or full.startswith(root + os.sep) for root in LIVE_STATE_ROOTS) else None
+    return target if _in_live_state(target) else None
 
 
 def _live_state_target(event: str, args: tuple) -> str | None:
     if event == "open":
         if not (isinstance(args[2], int) and args[2] & _WRITE_FLAGS):
             return None
-        pairs: tuple = ((0, None),)
+        triples: tuple = ((0, None, True),)
     else:
-        pairs = _WRITE_EVENTS.get(event, ())
-    for index, fd_index in pairs:
-        full = _live_state_path(args[index], args[fd_index] if fd_index is not None else None)
+        triples = _WRITE_EVENTS.get(event, ())
+    for index, fd_index, follows in triples:
+        full = _live_state_path(args[index], args[fd_index] if fd_index is not None else None, follows)
         if full is not None:
             return full
     return None

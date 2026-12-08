@@ -37,11 +37,13 @@ from conftest import (
 @contextlib.contextmanager
 def _guarded(root: Path) -> Iterator[Path]:
     root.mkdir(parents=True, exist_ok=True)
-    LIVE_STATE_ROOTS.append(str(root))
+    forms = list(dict.fromkeys((str(root), os.path.realpath(root))))  # as written and as resolved
+    LIVE_STATE_ROOTS.extend(forms)
     try:
         yield root
     finally:
-        LIVE_STATE_ROOTS.remove(str(root))
+        for form in forms:
+            LIVE_STATE_ROOTS.remove(form)
 
 
 def _this_test() -> str:
@@ -116,6 +118,88 @@ def test_a_replace_through_a_directory_descriptor_is_refused(tmp_path, live_stat
     assert os.listdir(tmp_path / "state") == [] and (tmp_path / "outside").exists()
     refused = live_state_guard_writes()
     assert len(refused) == 1 and f"{tmp_path / 'state' / 'moved'}" in refused[0]
+
+
+@pytest.mark.parametrize("write", [
+    lambda alias: (alias / "file").write_text("y"),
+    lambda alias: (alias / "file").open("a"),
+    lambda alias: os.truncate(alias / "file", 0),
+    lambda alias: os.chmod(alias / "file", 0o600),
+    lambda alias: os.utime(alias / "file", (1, 1)),
+    lambda alias: (alias / "folder" / "new").write_text("y"),
+    lambda alias: os.replace(alias / "outside", alias / "folder" / "kept"),
+    lambda alias: os.remove(alias / "folder" / "kept"),
+    lambda alias: os.mkdir(alias / "folder" / "made"),
+    lambda alias: os.symlink("/nonexistent", alias / "folder" / "link"),
+    lambda alias: (alias / "twice").write_text("y"),
+    lambda alias: (alias / "folder" / ".." / "state" / "kept").write_text("y"),
+], ids=["file-write", "file-append", "file-truncate", "file-chmod", "file-utime", "folder-create",
+        "folder-replace-into", "folder-remove", "folder-mkdir", "folder-symlink", "alias-of-an-alias",
+        "dot-dot-after-the-alias"])
+def test_a_write_through_an_alias_outside_the_folders_is_refused(tmp_path, live_state_guard_writes, write):
+    """A symbolic link in the session's own folder that points into a guarded one.
+
+    ``file`` names a guarded file and ``folder`` the guarded folder; a write
+    that goes through either lands in the folder, so it is refused before it
+    happens and charged to the test, by the path it lands on.
+    """
+    state, alias = tmp_path / "state", tmp_path / "own"
+    state.mkdir()
+    alias.mkdir()
+    (state / "kept").write_text("kept\n")
+    (state / "kept").chmod(0o644)
+    os.utime(state / "kept", (5, 5))
+    (alias / "outside").write_text("x")
+    (alias / "file").symlink_to(state / "kept")
+    (alias / "folder").symlink_to(state, target_is_directory=True)
+    (alias / "twice").symlink_to(alias / "file")
+    before = sorted(os.listdir(state))
+    with _guarded(state), pytest.raises(PermissionError, match="live state"):
+        write(alias)
+    assert sorted(os.listdir(state)) == before
+    kept = (state / "kept").stat()
+    assert ((state / "kept").read_text(), kept.st_mode & 0o777, kept.st_mtime) == ("kept\n", 0o644, 5)
+    refused = live_state_guard_writes()
+    assert len(refused) == 1 and refused[0].startswith(_this_test()) and f" {state}" in refused[0], refused
+
+
+def test_an_alias_itself_may_be_removed_renamed_and_made(tmp_path, live_state_guard_writes):
+    """Removing, renaming or creating the link acts on the link, which stands outside the folders."""
+    state, alias = tmp_path / "state", tmp_path / "own"
+    state.mkdir()
+    alias.mkdir()
+    (state / "kept").write_text("kept\n")
+    with _guarded(state):
+        (alias / "file").symlink_to(state / "kept")
+        (alias / "folder").symlink_to(state, target_is_directory=True)
+        os.rename(alias / "file", alias / "renamed")
+        os.replace(alias / "folder", alias / "moved")
+        os.remove(alias / "renamed")
+        os.unlink(alias / "moved")
+        (alias / "plain").write_text("a write beside the aliases")
+    assert live_state_guard_writes() == []
+    assert os.listdir(state) == ["kept"] and (state / "kept").read_text() == "kept\n"
+    assert os.listdir(alias) == ["plain"]
+
+
+def test_an_alias_is_followed_with_functions_bound_before_any_test(tmp_path, monkeypatch, live_state_guard_writes):
+    """A test that replaced the os names the walk uses does not blind the guard."""
+    state, alias = tmp_path / "state", tmp_path / "own"
+    state.mkdir()
+    alias.mkdir()
+    (alias / "folder").symlink_to(state, target_is_directory=True)
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("a patched read")
+
+    # The patches end with the block, also when the check fails: pytest's own report reads files.
+    with _guarded(state), monkeypatch.context() as patched:
+        for name in ("lstat", "readlink", "getcwd"):
+            patched.setattr(os, name, refuse)
+        patched.setattr(os.path, "realpath", refuse)
+        with pytest.raises(PermissionError, match="live state"):
+            os.mkdir(alias / "folder" / "made")
+    assert os.listdir(state) == [] and len(live_state_guard_writes()) == 1
 
 
 def test_a_read_is_allowed(tmp_path, live_state_guard_writes):
