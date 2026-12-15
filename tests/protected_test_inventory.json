@@ -197,10 +197,11 @@
       "test_without_sequence_parallelism_an_approximate_pin_runs_and_refuses_class_k": "8fe6e8910e3093c0"
     },
     "tests/test_attention_pins_spark.py": {
+      "test_a_bound_share_that_drifts_in_binary_reads_back_as_written": "676411ce72827206",
       "test_a_bound_spark_pin_reads_as_spark_with_the_share_bound_at_the_pin": "5ee3ca8d17979ab1",
       "test_a_comfyui_that_predates_spark_ignores_it_and_so_does_the_reader": "0c95e86373e1f959",
       "test_a_live_spark_module_whose_share_differs_from_the_scan_counts_as_a_lora_pin": "db32171f2cbba886",
-      "test_a_spark_pin_that_would_run_refuses_with_no_card_even_under_a_granted_waiver": "d7d56f882d5188bc",
+      "test_a_spark_pin_that_would_run_refuses_with_no_card_even_under_a_granted_waiver": "d78b2c5921805715",
       "test_an_unbound_spark_pin_reads_the_share_comfyui_would_bind": "8c1cd4d4bd42caf2",
       "test_on_one_gpu_a_lora_that_sets_a_spark_pin_refuses_with_no_card": "6c11365bb4eb06b7",
       "test_the_sweep_predicts_comfyuis_spark_load": "0a1e595824649c87",
@@ -3304,7 +3305,7 @@
       "test_a_multi_type_widget_keeps_its_name_and_its_slot": "74aa81798e6d9784",
       "test_a_numeric_lever_is_scored_probe_against_probe": "19b2f410fae202ac",
       "test_a_numeric_lever_the_probe_cannot_cut_keeps_the_full_render_bar": "1fc90b451bdea8a5",
-      "test_a_pin_config_whose_load_the_matrix_cannot_predict_is_named": "88e7da63484c607d",
+      "test_a_pin_config_whose_load_the_matrix_cannot_predict_is_named": "b08eda46fbb59bbb",
       "test_a_pinned_bf16_checkpoint_reaches_the_fsdp_shard_build_which_clears_its_pins": "72905f8f2e09ea48",
       "test_a_pinned_cfg_cell_at_cfg_one_is_waivable_only_where_the_grant_renders": "ce3bce23f9652096",
       "test_a_pinned_checkpoint_refuses_class_k_wherever_its_pins_run_off_one_gpu": "9a4598cf38e5f2e2",
@@ -3728,7 +3729,7 @@
       "test_the_words_come_from_the_one_rule": "495f2f81001f0daa"
     },
     "tests/test_worker_ephemeral_release.py": {
-      "test_a_failed_release_after_a_good_sample_raises": "ff77943e354e492e",
+      "test_a_failed_release_after_a_good_sample_fails_the_render_and_says_why": "a6a519b95dc4f046",
       "test_a_failed_release_keeps_the_samples_own_error": "388bc53151b01f3d",
       "test_run_sample_calls_every_sampler_inside_the_release": "691e43688b11989c",
       "test_the_held_model_check_sees_a_clean_up_that_unloads": "c53b7c4cf49b99e5",

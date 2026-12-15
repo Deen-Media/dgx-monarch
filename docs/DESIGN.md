@@ -1818,7 +1818,12 @@ Category **"DGX Monarch"**. The node surface is small by design:
   release drops each registered state's hold on its own cache model and loads,
   unloads or moves no other model, which the comfy canary's ephemeral model
   release seam pins; on 0.47 and earlier nothing is registered and the call
-  does nothing.
+  does nothing. A failed release fails the render, even after a good sample,
+  as it fails the node in stock: the state it could not release may still
+  hold memory on that Worker, so the error says the sample's result was
+  dropped and that `dgxm restart` clears the state, with the release's own
+  error as its cause. A sample's own error, a refusal or a cancel stays what
+  it was.
 - `DGXMonarchKSampler` + `DGXMonarchKSamplerAdvanced`: stock sampler semantics,
   with the same widget names in the same order as the stock nodes.
 - `DGXMonarchKSamplerPipeline`: a seed sweep that takes a seeds string (one

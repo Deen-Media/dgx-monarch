@@ -768,14 +768,18 @@ class PinConfigError(ValueError):
 
 
 def _comfy_load_fails(config: object) -> bool:
-    """Whether ComfyUI's own walk over this decoded config raises at load.
+    """Whether ComfyUI's own walk over this decoded config raises at load, on 0.48.0 or later.
 
     ``ComfyAttention._load_from_state_dict`` (comfy/ldm/modules/attention.py)
     calls ``.get`` on each entry in order and stops at the first kernel it
-    binds, and every kernel it knows binds on the pair this harness drives; a
-    spark entry whose ``keep_percent`` is not a number between 0 and 100 raises
-    there. An entry that is not an object before that point raises, and so does
-    a config that is not an object or a list at all. An ``attention`` value that
+    binds. Sol and INT8 bind on the GB10 this harness drives, and so does spark
+    from ComfyUI 0.48.0 on, which raises there on a spark entry whose
+    ``keep_percent`` is not a number between 0 and 100. ComfyUI 0.45 to 0.47
+    do not know spark: they log it as an unknown method and read the next
+    entry, so such an entry fails nothing on them, though this check still
+    predicts the failure. An entry that is not an object before that point
+    raises, and so does a config that is not an object or a list at all. An
+    ``attention`` value that
     is not a string (a list, an object, a number) fails nothing: ComfyUI compares it
     with the kernel names, logs it as an unknown method and reads the next
     entry, and the runtime reader (``attention_pins._declared``) skips it too.
@@ -808,7 +812,8 @@ def _pin_config(handle, path: Path, key: str, tensor) -> object:
         raise PinConfigError(f"{where} is not JSON, so ComfyUI's load fails on it") from None
     if _comfy_load_fails(config):
         raise PinConfigError(f"{where} holds an entry that is not an object ahead of "
-                             "every kernel ComfyUI binds, so ComfyUI's load fails on it")
+                             "every kernel ComfyUI binds, or a spark share outside 0 to 100, "
+                             "so ComfyUI's load fails on it")
     return config
 
 
@@ -823,18 +828,21 @@ def checkpoint_pins(paths: Iterable[Path]) -> dict[str, attention_pins.BlockPin]
     a config naming no kernel ComfyUI knows pins nothing here either.
 
     The header cannot say whether a host binds the kernel. ComfyUI binds one
-    where comfy-kitchen can run it on the device, and both kernels it knows run
-    on the pair this harness drives (GB10, compute capability 12.1), so every
-    pin reads as bound. Only a render on one GPU reads that binding
-    (``attention_pins.assert_waived``); every other topology decides from the
-    pins alone.
+    where comfy-kitchen can run it on the device, and Sol, INT8 and spark all
+    run on the GB10 this harness drives (compute capability 12.1), so every pin
+    reads as bound, as ComfyUI 0.48.0 and later bind it. ComfyUI 0.45 to 0.47
+    do not know spark and bind the next entry's kernel, or none, so on them a
+    spark pin read here is one the load never binds. Only a render on one GPU
+    reads that binding (``attention_pins.assert_waived``); every other topology
+    decides from the pins alone.
 
     A file the reader cannot parse pins nothing, as ``fp32_patched_count``
     counts nothing. A config whose load the matrix cannot predict raises
     PinConfigError, and build_cells drops the artifact set with that note: one
     that is not uint8, one past the read bound, and one ComfyUI's own load
-    fails on (not JSON, or an entry that is not an object ahead of every kernel
-    it binds). A load that fails runs no guard, so no label would hold.
+    fails on (not JSON, an entry that is not an object ahead of every kernel it
+    binds, or a spark share outside 0 to 100). A load that fails runs no guard,
+    so no label would hold.
     """
     pins: dict[str, attention_pins.BlockPin] = {}
     for path in paths:

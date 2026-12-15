@@ -1447,8 +1447,12 @@ sections after them list every change.
   stock's sampler loaded for that one run, as ComfyUI's own executor does when
   a node ends. Without it, each Qwen Image 2.1 render with the cache device
   `auto` under dynamic VRAM kept its writable K/V cache loaded, one more per
-  render. The release touches no other model; on 0.47 it does nothing. No
-  render has measured it on hardware yet.
+  render. The release touches no other model; on 0.47 it does nothing. When
+  the release fails, the render fails, as the node does in stock: the error
+  says the sample finished, that its result was dropped, that the Worker may
+  still hold the state, and that `dgxm restart` clears it
+  ([TROUBLESHOOTING #134](docs/TROUBLESHOOTING.md#134-a-qwen-image-21-ulysses-render-with-the-cache-device-auto-refuses-on-comfyui-503d785f0-or-later)).
+  No render has measured it on hardware yet.
 - Ideogram 4 renders sharded again on ComfyUI 0.48.0 and later, and Ideogram
   4.6 renders sharded too. ComfyUI 0.48.0 (commit `7f20a415`) rebuilt how the
   model packs its rows, and the sharded forward failed at import there. It now
@@ -1478,7 +1482,10 @@ sections after them list every change.
   keyed by checkpoint, topology and world, not by kernel and share, so a
   grant made for another kernel would have let spark run. Sequence-parallel
   topologies drop the pin as before, and on one GPU the checkpoint's own pin
-  runs as stock runs it
+  runs as stock runs it; the refusal names both. The sweep matrix reads a
+  spark pin as ComfyUI 0.48.0 and later bind it, so on 0.45 to 0.47, which
+  skip spark, it predicts a pin, and for a kept share outside 0 to 100 a load
+  failure, that the load does not give
   ([TROUBLESHOOTING #117](docs/TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
 - A Worker now reads the right kind off a loaded file of four formats it took
   for another. A file of ComfyUI's 3, 5 or 6 bit grouped formats

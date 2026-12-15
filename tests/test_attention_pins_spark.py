@@ -54,6 +54,16 @@ def test_a_bound_spark_pin_reads_as_spark_with_the_share_bound_at_the_pin():
     assert attention_pins.block_pin(sol(0.7)).label == "comfy_kitchen_sol tau=0.7"
 
 
+@pytest.mark.parametrize("keep", [7, 14, 28, 29, 55, 58])
+def test_a_bound_share_that_drifts_in_binary_reads_back_as_written(keep):
+    # ComfyUI binds keep / 100, and 0.07 * 100 is 7.000000000000001.
+    assert (keep / 100) * 100 != keep
+    bound, written = attention_pins.block_pin(spark(keep)), attention_pins.block_pin(spark(keep, bound=False))
+    assert bound == attention_pins.BlockPin(SPARK, bound=True, keep=float(keep))
+    assert bound.keep == written.keep == keep
+    assert bound.label == written.label == f"comfy_kitchen_spark keep={keep}%"
+
+
 def test_an_unbound_spark_pin_reads_the_share_comfyui_would_bind():
     assert attention_pins.block_pin(spark(12.5, bound=False)) == attention_pins.BlockPin(
         SPARK, bound=False, keep=12.5)
@@ -112,7 +122,10 @@ def test_a_spark_pin_that_would_run_refuses_with_no_card_even_under_a_granted_wa
     assert "comfy_kitchen_spark keep=30% on 1 attention module" in message
     assert f"Topology {label} runs no sequence parallelism" in message
     assert "This refusal cannot be waived yet, so no card is offered" in message
-    assert "uly2" in message
+    # Both ways out: sequence parallelism drops the pin, and one GPU runs the checkpoint's own.
+    assert "Pick a sequence-parallel topology such as uly2, where dgx-monarch drops the pin" in message
+    assert ("or render on one GPU with no LoRA that sets a pin, where the checkpoint's own pins "
+            "run as stock runs them.") in message
     # The Sol grant was never read: no stamp, no ledger row.
     assert accuracy_waiver.stamps() == []
     # Without spark the same grant lets Sol run, as before.

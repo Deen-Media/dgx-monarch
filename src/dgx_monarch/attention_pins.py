@@ -178,7 +178,9 @@ def block_pin(module: Any) -> BlockPin | None:
             keywords = keywords if isinstance(keywords, Mapping) else {}
             if SPARK_KEYWORD in keywords:  # spark, bound through Sol's function
                 ratio = _tau(keywords[SPARK_KEYWORD])
-                keep = None if ratio is None else round(ratio * 100, 6)  # 0.3 * 100 is not 30
+                # ComfyUI binds keep_percent / 100; for the whole shares 7, 14, 28, 29 and
+                # 55 to 58 that times 100 drifts (7.000000000000001), so round it back.
+                keep = None if ratio is None else round(ratio * 100, 6)
                 return BlockPin(SPARK, bound=True, keep=keep)
             return BlockPin(kernel, _tau(keywords.get("tau")), bound=True)
         name, tau, keep = (declared[0] if declared
@@ -422,7 +424,8 @@ def _refuse_unwaivable(approximate: Mapping[str, int], topology_label: str, *,
         "world, not by the kernel and its kept share, so a waiver granted for another "
         "kernel would let this one run. Pick a sequence-parallel topology such as uly2, where "
         "dgx-monarch drops the pin and the Init widget's kernel runs (exact under "
-        "TORCH_FLASH).",
+        "TORCH_FLASH), or render on one GPU with no LoRA that sets a pin, where the "
+        "checkpoint's own pins run as stock runs them.",
         troubleshooting=117,
     ))
 

@@ -14,7 +14,13 @@ import contextlib
 import sys
 from collections.abc import Iterator
 
-from ..error_utils import raise_with_distinct_cause, reconcile_error
+from ..error_utils import failure_summary, raise_with_distinct_cause, reconcile_error
+
+RELEASE_FAILED_AFTER_SAMPLE = (
+    "The sample finished, but its result was dropped because ComfyUI's release of "
+    "its one-run model state (cleanup_ephemeral_models) failed: {error}. This Worker "
+    "may still hold that state and the memory behind it; restarting the Workers "
+    "(dgxm restart) clears it. ComfyUI fails the node the same way.")
 
 
 def release_ephemeral_models() -> None:
@@ -39,8 +45,10 @@ def ephemeral_models_released() -> Iterator[None]:
 
     A failed release never replaces the sample's own error: a refusal keeps
     its tag and a cancel stays a cancel, with the release's error noted on it.
-    After a sample that succeeded, a failed release raises, as it fails the
-    node in ComfyUI.
+    After a sample that succeeded, a failed release fails the render, as it
+    fails the node in ComfyUI: the state it could not release may still hold
+    memory, and only a restart is sure to free it. The error says so, with the
+    release's own error as its cause; a cancel during the release stays a cancel.
     """
     primary: BaseException | None = None
     try:
@@ -53,7 +61,10 @@ def ephemeral_models_released() -> Iterator[None]:
             release_ephemeral_models()
         except BaseException as release_error:
             if primary is None:
-                raise
+                if not isinstance(release_error, Exception):
+                    raise
+                raise RuntimeError(RELEASE_FAILED_AFTER_SAMPLE.format(
+                    error=failure_summary(release_error))) from release_error
             strongest, cause = reconcile_error(
                 primary, release_error, "ephemeral model release also failed")
             if strongest is not primary:

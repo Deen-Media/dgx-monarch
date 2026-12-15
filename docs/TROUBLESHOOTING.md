@@ -9152,6 +9152,17 @@ on one GPU with stock's forward, so it is not refused. The refusal stays
 until a hardware test compares a sharded `auto` render on such a ComfyUI with
 stock; as of 2026-10-22 none has run.
 
+**A render fails with "The sample finished, but its result was dropped":**
+on ComfyUI after 0.47, stock's sampler loads a model state for one sampling
+run (the writable cache above, when it admits one) and registers it with
+`register_ephemeral_model`. After each sample the Worker calls stock's
+`cleanup_ephemeral_models`, as ComfyUI's executor does when a node ends. When
+that release fails, the render fails, as the node fails in stock, and the
+error names the release's own error. The Worker may still hold the state and
+the memory behind it. Run `dgxm restart` to clear it, then queue the render
+again. A render that never loads such a state, which is every render on
+ComfyUI 0.47 and earlier, cannot meet this error.
+
 ## 135. A MOSS-Image edit with an image strength other than 1.0 refuses under sequence parallelism
 
 **Symptom:** a `moss_image` render (MOSS-Image SFT, Base or Kromoss) on a

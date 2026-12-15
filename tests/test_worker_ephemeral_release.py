@@ -88,8 +88,8 @@ def test_a_failed_release_keeps_the_samples_own_error(monkeypatch):
     assert cancelled.value is cancel
 
 
-def test_a_failed_release_after_a_good_sample_raises(monkeypatch):
-    failed = RuntimeError("the release failed")
+def test_a_failed_release_after_a_good_sample_fails_the_render_and_says_why(monkeypatch):
+    failed = ValueError("the release failed")
 
     def failing():
         raise failed
@@ -97,7 +97,24 @@ def test_a_failed_release_after_a_good_sample_raises(monkeypatch):
     _stock(monkeypatch, cleanup=failing)
     with pytest.raises(RuntimeError) as caught, comfy_ephemeral.ephemeral_models_released():
         pass
-    assert caught.value is failed
+    text = str(caught.value)
+    assert caught.value is not failed and caught.value.__cause__ is failed
+    assert text.startswith("The sample finished, but its result was dropped because ComfyUI's "
+                           "release of its one-run model state (cleanup_ephemeral_models) failed: ")
+    assert "ValueError('the release failed')" in text
+    assert "This Worker may still hold that state" in text
+    assert "restarting the Workers (dgxm restart) clears it" in text
+    assert parse_leading_refusal_tag(text) is None  # a failure, not a refusal
+
+    cancel = _Cancel("cancelled during the release")
+
+    def cancelled():
+        raise cancel
+
+    _stock(monkeypatch, cleanup=cancelled)
+    with pytest.raises(_Cancel) as stopped, comfy_ephemeral.ephemeral_models_released():
+        pass
+    assert stopped.value is cancel
 
 
 def test_run_sample_calls_every_sampler_inside_the_release():
