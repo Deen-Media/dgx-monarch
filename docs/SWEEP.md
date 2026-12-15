@@ -135,7 +135,10 @@ runtime's own pin guard (`attention_pins.py`), so these labels read basis
   only a card the cell's cold leg raised and the dismissal only a card the
   refused leg raised, and each sends that id with its request. A card that
   names another prompt, or none, is left where it is, and the grant's detail
-  counts the cards it left.
+  counts the cards it left. A dismissal counts as done only where the driver
+  answers that it dismissed the card; an answer that dismissed nothing (the
+  card was gone, or another prompt had taken it) is recorded as a failure
+  with what the driver said.
 - **A pinned bf16 or fp16 file under FSDP asks nothing at the pin guard.** The
   FSDP launch check does not count its uint8 config tensors, so it proves the
   file's precision, and the shard build clears the pins; the record says
@@ -509,8 +512,11 @@ identical; such a compare reads CHECK, as does a frame against one of another
 bit depth. A PNG's transparent colour (its tRNS chunk) is scored as alpha in
 a gray or RGB frame of 8 bits or fewer, and a 16-bit frame that carries one
 is not scored. The files a leg saved are the ones its own prompt's history
-names in the output folder, frames and audio alike; where the history names
-none of a kind, the leg takes the files under its prefix. Each side of a
+names as plain files at the top of the output folder, frames and audio
+alike, which may be none: a name in a subfolder, of type temp or missing from
+disk is not one, and does not let the leg take other files. Only where the
+history names no file of a kind under the leg's prefix does the leg take the
+files of that kind under its prefix. Each side of a
 compare is read by the names its leg's record holds. Each file is read once,
 checked against the recorded size and SHA-256, and decoded from those same
 bytes, so a file replaced after the check is never scored: the compare reads

@@ -382,10 +382,14 @@ def dismiss_pending_consent(driver: str, cell: dict, refusal_class: str = "K", *
             continue
         sent = _consent_action(driver, {"action": "dismiss", "key": row.get("key"),
                                         "id": row.get("id"), "prompt_id": prompt_id})
-        if sent["ok"]:
+        if not sent["ok"]:
+            failed.append(f"{row.get('kind')}: {sent['detail']}")
+        elif isinstance(sent["response"], dict) and sent["response"].get("dismissed") is True:
             dismissed.append(str(row.get("kind", "")))
         else:
-            failed.append(f"{row.get('kind')}: {sent['detail']}")
+            # The route answers 200 with "dismissed": false when the card was gone or
+            # taken by the time it looked; only the route's own yes is a dismissal.
+            failed.append(f"{row.get('kind')}: the driver answered {sent['response']!r} and dismissed nothing")
     return {"dismissed": dismissed, **({"failed": failed} if failed else {})}
 
 

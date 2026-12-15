@@ -3215,14 +3215,14 @@
       "test_unwaivable_and_plain_failures_read_without_invented_structure": "ca827b81b7ebdcd7"
     },
     "tests/test_sweep_leg_attempts.py": {
-      "test_a_cache_reset_behind_other_work_ends_the_session_as_other_work": "cc69d5f41cf0c520",
-      "test_a_leg_with_no_answer_reruns_once_then_settles_as_a_finding": "7ead41ea69b63671",
+      "test_a_cache_reset_behind_other_work_ends_the_session_as_other_work": "b8f54d32219459f1",
+      "test_a_leg_with_no_answer_reruns_once_then_settles_as_a_finding": "070ffcc56c4be5de",
       "test_a_probe_leg_that_crashes_counts_the_same_way": "3d7b4306ca7aa89a",
       "test_a_waived_leg_with_no_answer_reruns_once_then_settles": "03eafbafd74ec199",
-      "test_an_attempt_on_another_build_starts_the_count_again": "d02edecdb2e94ade",
-      "test_skip_crashed_references_lets_a_twins_crash_stand": "9236f12bcde2a2b8",
-      "test_skip_crashed_references_retries_a_twin_crash_a_fresh_fleet_answers": "f5873796a83d9826",
-      "test_the_count_is_the_records_whichever_leg_fails": "25560b60d3554dff"
+      "test_an_attempt_on_another_build_starts_the_count_again": "b24fb0a9f11c9fa5",
+      "test_skip_crashed_references_lets_a_twins_crash_stand": "7f987c461e7dc637",
+      "test_skip_crashed_references_retries_a_twin_crash_a_fresh_fleet_answers": "1213967f621d75f7",
+      "test_the_count_is_the_records_whichever_leg_fails": "b081371b29a38df7"
     },
     "tests/test_sweep_matrix.py": {
       "test_a_box_that_gives_no_reading_is_recorded_not_waited_on": "7480ed4464841a53",
@@ -3351,16 +3351,16 @@
       "test_wan_scail_refuses_cfg_parallel_and_ring_past_world_two": "10b8411a347fac46"
     },
     "tests/test_sweep_resident_reference.py": {
-      "test_a_twin_that_crashed_or_timed_out_is_a_finding_that_runs_again": "ddda9252a5cf9199",
-      "test_a_twin_that_hits_a_capacity_wall_keeps_the_verdict": "7aca5590c2fc60f6",
-      "test_a_twin_that_refuses_another_class_is_a_finding_that_stays": "81a922b9eda261aa",
-      "test_a_twin_that_refuses_k_after_the_cells_waiver_reads_check": "37785c80c9ce9b34"
+      "test_a_twin_that_crashed_or_timed_out_is_a_finding_that_runs_again": "2466c9dd11966617",
+      "test_a_twin_that_hits_a_capacity_wall_keeps_the_verdict": "f63eaf70493c9d03",
+      "test_a_twin_that_refuses_another_class_is_a_finding_that_stays": "bbd0d4d1382f57ab",
+      "test_a_twin_that_refuses_k_after_the_cells_waiver_reads_check": "15a329c5b62b1b4a"
     },
     "tests/test_sweep_run.py": {
       "test_a_box_that_answers_nothing_is_recorded_and_the_other_box_still_lands": "74f7e305c99c1fef",
       "test_a_cache_reset_that_leaves_the_queue_busy_ends_the_session": "58f81d6ab48d71ff",
       "test_a_capacity_risk_keeps_non_capacity_outcomes_as_findings": "e80f39d17142733e",
-      "test_a_card_no_cell_grants_is_dismissed_so_the_next_grant_finds_one": "5da27161778bed3f",
+      "test_a_card_no_cell_grants_is_dismissed_so_the_next_grant_finds_one": "ab26246bbb80177a",
       "test_a_cell_scored_against_a_pinned_reference_names_the_reference": "1502aa1be4e8c95d",
       "test_a_cfg_cell_that_did_not_split_reads_check": "b3c5b2353a835e39",
       "test_a_cold_leg_that_passed_never_survives_a_waived_leg_that_crashed": "6e71e5b42791a653",

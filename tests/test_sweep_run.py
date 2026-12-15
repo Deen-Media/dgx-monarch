@@ -2026,8 +2026,10 @@ def test_a_card_no_cell_grants_is_dismissed_so_the_next_grant_finds_one(monkeypa
 
     def post(_url, body, *_args, **_kwargs):
         posted.append(body)
+        held = len(pending)
         pending[:] = [row for row in pending if row["key"] != body["key"]]
-        return {"ok": True}
+        # What consent_routes.handle_action answers a dismissal.
+        return {"ok": True, **({"dismissed": len(pending) < held} if body["action"] == "dismiss" else {})}
 
     monkeypatch.setattr(driver, "get", lambda *_args, **_kwargs: {"pending": list(pending)})
     monkeypatch.setattr(driver, "post", post)

@@ -458,16 +458,6 @@ def seeded_nodes(graph: dict) -> list[str]:
                   if any(isinstance((node.get("inputs") or {}).get(key), int) for key in SEED_KEYS))
 
 
-def frame_digests(output_dir: Path, prefix: str) -> list[dict]:
-    """Name, size and SHA-256 of every file a compare reads under ``prefix``.
-
-    ComfyUI's output folder is shared by every wave, and a cell id is the same
-    in every out directory, so the record keeps what its leg saved: a later
-    compare against this leg then reads only these files.
-    """
-    return file_digests([*frames_for(output_dir, prefix), *audio_for(output_dir, prefix)])
-
-
 def file_digests(paths: list[Path]) -> list[dict]:
     """Name, size and SHA-256 of each file, in the order given."""
     found: list[dict] = []
@@ -487,26 +477,34 @@ def file_digests(paths: list[Path]) -> list[dict]:
     return found
 
 
-def _history_names(entry: dict | None, prefix: str) -> list[str]:
-    """The files under ``prefix`` that ComfyUI's history says this prompt saved, of the kinds a compare reads.
+def _history_names(entry: dict | None, prefix: str) -> tuple[list[str], set[str]]:
+    """What ComfyUI's history says this prompt saved under ``prefix``, of the kinds a compare reads.
 
-    A save node lists what it wrote as ``{"filename", "subfolder", "type"}``
-    entries under a key of its own choosing (``images`` for frames, ``audio``
-    for sound), so every key is read. The sweep saves into the output folder
-    itself, so an entry in a subfolder or of another type is not a leg's file.
+    Returns the names of the leg's own files, and every kind the history
+    names under the prefix at all. A save node lists what it wrote as
+    ``{"filename", "subfolder", "type"}`` entries under a key of its own
+    choosing (``images`` for frames, ``audio`` for sound), so every key is
+    read. The sweep saves into the output folder itself, so an entry in a
+    subfolder or of another type is not a leg's file, though it still names
+    its kind.
     """
     outputs = entry.get("outputs") if isinstance(entry, dict) else None
     names: set[str] = set()
+    kinds: set[str] = set()
     for node_out in (outputs.values() if isinstance(outputs, dict) else ()):
         for items in (node_out.values() if isinstance(node_out, dict) else ()):
             for item in (items if isinstance(items, list) else ()):
                 name = item.get("filename") if isinstance(item, dict) else None
-                if (isinstance(name, str) and name.startswith(f"{prefix}_")
-                        and Path(name).name == name and scored_kind(name)
-                        and item.get("type", "output") == "output"
+                if not isinstance(name, str) or not Path(name).name.startswith(f"{prefix}_"):
+                    continue
+                kind = scored_kind(name)
+                if not kind:
+                    continue
+                kinds.add(kind)
+                if (Path(name).name == name and item.get("type", "output") == "output"
                         and not item.get("subfolder")):
                     names.add(name)
-    return sorted(names)
+    return sorted(names), kinds
 
 
 def leg_files(entry: dict | None, output_dir: Path, prefix: str) -> list[Path]:
@@ -514,17 +512,20 @@ def leg_files(entry: dict | None, output_dir: Path, prefix: str) -> list[Path]:
 
     This one listing feeds the leg's record (``frames`` and ``frame_digests``),
     and the reference check and the compare then read the names the record
-    holds. Frames and audio are each the files the prompt's own history names,
-    where it names any that are on disk; a kind the history does not name (a
-    save node that reports under no file entry, an entry with no outputs) is
-    listed by the prefix, so a rendered leg is never read as having saved
-    nothing while its files are there.
+    holds. Where the prompt's own history names files of a kind under this
+    leg's prefix, the leg's files of that kind are those of its names that are
+    plain files at the top of the output folder, which may be none (a name in
+    a subfolder, of type temp or missing from disk is not one). Only a kind
+    the history does not name at all (a save node that reports under no file
+    entry, an entry with no outputs) is listed by the prefix, so a rendered
+    leg is never read as having saved nothing while its files are there.
     """
-    named = [path for name in _history_names(entry, prefix)
-             if (path := Path(output_dir) / name).is_file()]
+    names, kinds = _history_names(entry, prefix)
+    named = [path for name in names if (path := Path(output_dir) / name).is_file()]
     frames = [path for path in named if scored_kind(path.name) == "frame"]
     sound = [path for path in named if scored_kind(path.name) == "audio"]
-    return [*(frames or frames_for(output_dir, prefix)), *(sound or audio_for(output_dir, prefix))]
+    return [*(frames if "frame" in kinds else frames_for(output_dir, prefix)),
+            *(sound if "audio" in kinds else audio_for(output_dir, prefix))]
 
 
 def run_leg(cell: dict, config: dict, client_id: str, leg: str, patched: dict,

@@ -44,11 +44,16 @@ def _waves(tmp_path: Path) -> tuple[Path, Path]:
     return output, wave
 
 
+def _prefix_digests(output: Path, prefix: str) -> list[dict]:
+    """A leg's record of every file under its prefix: what a leg whose history names no file records."""
+    return run.file_digests(run.leg_files(None, output, prefix))
+
+
 def _reference_record(wave: Path, output: Path, legs: dict | None = None) -> None:
     record = {"cell": {"id": REF}, "pin": PIN, "graph_digest": "G-A", "observed": "render",
               "legs": legs if legs is not None else {
                   "warm": {"outcome": "render", "frames": 1,
-                           "frame_digests": run.frame_digests(output, f"sweep_{REF}_warm")}}}
+                           "frame_digests": _prefix_digests(output, f"sweep_{REF}_warm")}}}
     run.write_record(wave, REF, record)
 
 
@@ -144,7 +149,7 @@ def _settled_reference(out: Path, output: Path, digests: bool) -> None:
     _png(output / "sweep_single01_warm_00001_.png", 90)
     warm = {"outcome": "render", "frames": 1}
     if digests:
-        warm["frame_digests"] = run.frame_digests(output, "sweep_single01_warm")
+        warm["frame_digests"] = _prefix_digests(output, "sweep_single01_warm")
     run.write_record(out, "single01", {
         "cell": {"id": "single01", "label": "render", "reference": {"kind": "resident-leg"}},
         "pin": PIN, "graph_digest": run.graph_digest(out, "chroma"), "verdict": "PASS",
@@ -318,18 +323,35 @@ def test_a_frame_reported_under_a_key_of_the_nodes_own_is_recorded(tmp_path, mon
     assert [entry["file"] for entry in leg["frame_digests"]] == ["sweep_c1_warm_00002_.png"]
 
 
-@pytest.mark.parametrize("entry", [
-    {"filename": "sweep_c1_warm_00002_.png", "subfolder": "sub", "type": "output"},
-    {"filename": "sweep_c1_warm_00002_.png", "subfolder": "", "type": "temp"},
-    {"filename": "sweep_other_warm_00002_.png", "subfolder": "", "type": "output"},
-    {"filename": "sweep_c1_warm_00009_.png", "subfolder": "", "type": "output"},  # not on disk
+@pytest.mark.parametrize("entry,recorded", [
+    # The history names this leg's frame, but not as a file at the output folder's top: the
+    # leg's frames are those of its names that are, so none; the top file of that name is not it.
+    ({"filename": "sweep_c1_warm_00002_.png", "subfolder": "sub", "type": "output"}, []),
+    ({"filename": "sweep_c1_warm_00002_.png", "subfolder": "", "type": "temp"}, []),
+    ({"filename": "sweep_c1_warm_00009_.png", "subfolder": "", "type": "output"}, []),  # not on disk
+    # Another leg's file names no frame of this one, so this leg's frames are its prefix's.
+    ({"filename": "sweep_other_warm_00002_.png", "subfolder": "", "type": "output"},
+     ["sweep_c1_warm_00001_.png", "sweep_c1_warm_00002_.png"]),
 ])
-def test_a_history_entry_that_is_not_a_file_of_this_leg_names_nothing(tmp_path, monkeypatch, entry):
+def test_a_history_entry_that_is_not_a_file_of_this_leg_names_nothing(tmp_path, monkeypatch, entry, recorded):
     output, _wave = _waves(tmp_path)
     _png(output / "sweep_c1_warm_00001_.png", 7)
+    _png(output / "sweep_c1_warm_00002_.png", 8)
     _png(output / "sweep_other_warm_00002_.png", 9)
     leg = _run_leg(tmp_path, monkeypatch, "c1", {"9": {"images": [entry]}})
-    assert [item["file"] for item in leg["frame_digests"]] == ["sweep_c1_warm_00001_.png"]
+    assert [item["file"] for item in leg["frame_digests"]] == recorded
+    assert leg["frames"] == len(recorded)
+
+
+def test_a_history_that_names_this_legs_audio_elsewhere_records_no_audio(tmp_path, monkeypatch):
+    """Audio follows the frames' rule: named in a subfolder, the top file of that name is not the leg's."""
+    output, _wave = _waves(tmp_path)
+    _png(output / "sweep_c1_warm_00001_.png", 7)
+    (output / "sweep_c1_warm_00001_.flac").write_bytes(b"audio")
+    leg = _run_leg(tmp_path, monkeypatch, "c1", {
+        "9": {"images": [_file_entry("sweep_c1_warm_00001_.png")]},
+        "10": {"audio": [{"filename": "sweep_c1_warm_00001_.flac", "subfolder": "audio", "type": "output"}]}})
+    assert [entry["file"] for entry in leg["frame_digests"]] == ["sweep_c1_warm_00001_.png"]
 
 
 def test_the_reference_check_reads_the_names_the_record_holds(tmp_path, monkeypatch):
@@ -376,7 +398,7 @@ def test_an_audio_reference_whose_record_lists_frames_and_audio_together_scores(
     """Records written before the leg read the history list every file under the prefix."""
     output, wave = _waves(tmp_path)
     _audio_pair(output)
-    _reference_record(wave, output)  # frame_digests(): the prefix listing, frames then audio
+    _reference_record(wave, output)  # the prefix listing, frames then audio
     fidelity = _score_audio(output, wave, monkeypatch)
     assert "error" not in fidelity and fidelity["identical"] is True
     assert "error" not in fidelity["audio"]

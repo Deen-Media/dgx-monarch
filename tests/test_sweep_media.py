@@ -123,6 +123,27 @@ def test_each_writer_gets_a_partial_of_its_own_made_exclusively(tmp_path, monkey
     assert sorted(path.name for path in tmp_path.iterdir()) == ["dgxm_test_portrait.png"]
 
 
+def test_a_symlink_at_the_name_is_replaced_and_not_written_through(tmp_path):
+    """The write lands under the name; the file a symlink there pointed at keeps its bytes."""
+    target = tmp_path / "elsewhere.png"
+    target.write_bytes(b"keep-me")
+    path = tmp_path / "input" / "dgxm_test_portrait.png"
+    path.parent.mkdir()
+    path.symlink_to(target)
+    seen: list[bool] = []
+
+    def write(partial):
+        Path(partial).write_bytes(b"half")
+        seen.append(path.is_symlink() and target.read_bytes() == b"keep-me")
+        Path(partial).write_bytes(b"whole")
+
+    media.write_whole(str(path), write)
+    assert seen == [True]
+    assert target.read_bytes() == b"keep-me"
+    assert not path.is_symlink() and path.read_bytes() == b"whole"
+    assert [p.name for p in path.parent.iterdir()] == ["dgxm_test_portrait.png"]
+
+
 @pytest.mark.parametrize("umask, mode", [(0o022, 0o644), (0o002, 0o664), (0o077, 0o600)])
 def test_a_fixture_has_the_mode_a_plain_open_gives_under_the_umask(tmp_path, umask, mode):
     """The media land in ComfyUI's input folder, which a ComfyUI under another account reads."""

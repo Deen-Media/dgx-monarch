@@ -3704,11 +3704,18 @@ sections after them list every change.
   the refused leg, each sends `prompt_id` with its request, and a card that
   names another prompt, or none, is left. A sweep beside another tab, Studio
   or a script on one driver could otherwise grant or dismiss a card that
-  other work raised for the same checkpoint
+  other work raised for the same checkpoint. A dismissal counts as done only
+  where the driver answers that it dismissed the card; an answer that
+  dismissed nothing is recorded as a failure with what the driver said
   ([SWEEP](docs/SWEEP.md#1-cells-and-expected-results)).
 - A sweep leg records the files its own prompt's history names, frames and
   audio alike, where it took every file under the leg's prefix, and an audio
-  leg's files are recorded and vouched for as frames are. A compare reads
+  leg's files are recorded and vouched for as frames are. Where the history
+  names files of a kind under the leg's prefix, only those of its names that
+  are plain files at the top of the output folder count, which may be none: a
+  name in a subfolder, of type temp or missing from disk never lets the leg
+  take other files under its prefix. Only a kind the history names no file of
+  is listed by the prefix. A compare reads
   each side by the names its leg's record holds, reads each file once, checks
   it against the recorded size and SHA-256 and decodes those same bytes, so a
   file replaced between the check and the decode is never scored. The compare

@@ -51,7 +51,11 @@ class FakeComfy:
         elif route == "interrupt" and body.get("prompt_id") in self.running:
             self.running.remove(body["prompt_id"])
         elif route == "consent":
+            held = len(self.cards)
             self.cards = [card for card in self.cards if card["key"] != body["key"]]
+            if body.get("action") == "dismiss":  # what consent_routes.handle_action answers
+                return {"ok": True, "dismissed": len(self.cards) < held}
+            return {"ok": True}
         return {}
 
     def get(self, url, timeout=60.0):
@@ -367,6 +371,24 @@ def test_a_dismissal_takes_only_its_own_prompts_cards(comfy_factory):
     assert [card["key"] for card in comfy.cards] == ["k-1", "k-3"]
     assert comfy.posts == [("consent", {"action": "dismiss", "key": "k-2", "id": "p-k-2",
                                         "prompt_id": PROMPT})]
+
+
+def test_a_dismissal_the_driver_answers_with_nothing_dismissed_is_not_recorded_as_done(
+        comfy_factory, monkeypatch):
+    """The route answers 200 with "dismissed": false when the card was gone by the time it looked."""
+    comfy_factory(cards=[_card("k-1", KIND, "mine.safetensors")])
+    sent: list[dict] = []
+
+    def answered(url, body, headers=None, timeout=120.0):
+        sent.append(body)
+        return {"ok": True, "dismissed": False}
+
+    monkeypatch.setattr(driver, "post", answered)
+    monkeypatch.setattr(driver, "action_headers", lambda *_args: {})
+    answer = driver.dismiss_pending_consent("http://fake", CELL, prompt_id=PROMPT)
+    assert answer["dismissed"] == [] and len(sent) == 1
+    assert answer["failed"] == [
+        f"{KIND}: the driver answered {{'ok': True, 'dismissed': False}} and dismissed nothing"]
 
 
 def test_a_leg_with_no_prompt_id_takes_no_card(comfy_factory):
