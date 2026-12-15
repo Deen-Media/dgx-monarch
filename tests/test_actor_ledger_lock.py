@@ -196,15 +196,18 @@ def test_a_prune_that_cannot_take_the_lock_removes_no_row(monkeypatch, tmp_path)
     assert actor_ledger.read_ledger(path)["actors"] == []
 
 
-def test_a_publish_during_a_prune_waits_for_its_write_and_keeps_the_record(monkeypatch, tmp_path):
-    """A sweep's prune stops just after its read while a new loop publishes.
+@pytest.mark.parametrize("park", ["read", "write"], ids=["at-its-read", "at-its-write"])
+def test_a_publish_during_a_prune_waits_for_its_write_and_keeps_the_record(monkeypatch, tmp_path, park):
+    """A sweep's prune stops while a new loop publishes: just after its read, or as it enters its write.
 
     The ledger names a loop that has exited and the row of an exited actor, so
     the prune has a row to remove and the new loop may take the record. The
-    prune holds the lock from its read to its write, so the publish meets the
-    lock, waits for the prune's write and then takes the record. A prune that
-    read before it took the lock would let the publish land first and would
-    then write the exited loop back over it.
+    prune holds the lock from before its read until after its write, so the
+    publish meets the lock, waits for the prune's write and then takes the
+    record. A prune that read before it took the lock, or left the lock
+    before it wrote, would let the publish land first and would then write
+    the exited loop back over it. The prune goes on only once the publish has
+    met the lock or ended, so no timing decides the order.
     """
     monkeypatch.setattr(actor_ledger_lock, "LOCK_WAIT_S", 60.0)
     path = str(_ledger(tmp_path))
@@ -215,19 +218,26 @@ def test_a_publish_during_a_prune_waits_for_its_write_and_keeps_the_record(monke
                          "loop_starttime": 1, "marker": "cmdline", "first_seen": 1.0, "last_seen": 1.0,
                          "orphan_since": None}]
     assert actor_ledger.write_ledger(ledger, path)
-    real_read, real_flock = actor_ledger.read_ledger, fcntl.flock
-    prune_read = threading.Event()
+    real_read, real_write, real_flock = actor_ledger.read_ledger, actor_ledger.write_ledger, fcntl.flock
+    prune_parked = threading.Event()
     publisher_moved = threading.Event()  # the publish met the held lock, or it ended
     met_the_lock: list[str] = []
     prune_waited_out: list[str] = []
 
-    def reading(*args, **kwargs):
-        read = real_read(*args, **kwargs)
-        if threading.current_thread().name == "prune" and not prune_read.is_set():
-            prune_read.set()
+    def park_the_prune_once() -> None:
+        if threading.current_thread().name == "prune" and not prune_parked.is_set():
+            prune_parked.set()
             if not publisher_moved.wait(60):
                 prune_waited_out.append("prune")
+
+    def reading(*args, **kwargs):
+        read = real_read(*args, **kwargs)
+        park_the_prune_once()
         return read
+
+    def writing(*args, **kwargs):
+        park_the_prune_once()
+        return real_write(*args, **kwargs)
 
     def flocking(fd, operation):
         try:
@@ -238,7 +248,10 @@ def test_a_publish_during_a_prune_waits_for_its_write_and_keeps_the_record(monke
                 publisher_moved.set()
             raise
 
-    monkeypatch.setattr(actor_ledger, "read_ledger", reading)
+    if park == "read":
+        monkeypatch.setattr(actor_ledger, "read_ledger", reading)
+    else:
+        monkeypatch.setattr(actor_ledger, "write_ledger", writing)
     monkeypatch.setattr(fcntl, "flock", flocking)
     published: dict[str, bool] = {}
 
@@ -250,7 +263,7 @@ def test_a_publish_during_a_prune_waits_for_its_write_and_keeps_the_record(monke
 
     prune = threading.Thread(target=actor_ledger.prune_dead_rows, args=(path,), name="prune")
     prune.start()
-    assert prune_read.wait(60)
+    assert prune_parked.wait(60)
     publisher = threading.Thread(target=publish, name="publisher")
     publisher.start()
     for thread in (prune, publisher):
@@ -258,9 +271,10 @@ def test_a_publish_during_a_prune_waits_for_its_write_and_keeps_the_record(monke
     assert not any(thread.is_alive() for thread in (prune, publisher))
 
     record = json.loads(_ledger(tmp_path).read_text())
-    assert record["loop"]["pid"] == os.getpid() and record["loop"]["proc_id"] == "b" * 16
+    # The loop the record names, beside what the publish read: never the exited loop after a True.
+    assert (record["loop"]["pid"], published) == (os.getpid(), {"new": True})
+    assert record["loop"]["proc_id"] == "b" * 16
     assert all(row["pid"] != gone + 1 for row in record["actors"])
-    assert published == {"new": True}
     assert met_the_lock and prune_waited_out == []  # the publish waited on the prune's lock
 
 
