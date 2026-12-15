@@ -2518,10 +2518,12 @@ sections after them list every change.
   mixes ordinary LoRA pairs with keys of a form it does not map (LoKr, LoHa,
   OFT, GLoRA), where it priced only the LoRA pairs. A LoCon file's
   `.lora_mid.weight` prices with its pair, and a bare `.weight` or `.bias`
-  that ComfyUI's loader never applies (a `video_embedder` pair saved beside a
-  LoRA) adds nothing, as before: one of 68 LoRA files on the test box would
-  otherwise have been priced as its whole 5 or 9.5 GiB checkpoint and could
-  refuse a render that fits.
+  that ComfyUI's `load_lora` reports as not loaded adds nothing, as before.
+  A file that ComfyUI's `convert_lora` rewrites before loading (the Flux BFL
+  and MOSS-Image control forms, Wan Fun, USO) prices whole, since its
+  converters turn bare keys into applied patches; the control forms widen
+  the model's input, which the Worker's LoRA shape guard refuses before any
+  bake.
 - The cross-rank capacity agreement refuses, before anything loads, a reply
   set in which a rank that will hold a requested model slot returned no price
   for it (a Worker of another build, or a reply cut short), where it admitted
@@ -3508,8 +3510,10 @@ sections after them list every change.
   later prompt. `POST /dgxm/consent` takes an optional `prompt_id` on accept
   and dismiss: when it names a prompt other than the one that holds the
   card, the driver answers 409 and the card stays for that prompt, so an
-  automatic client never answers a card another prompt has taken over. The
-  panel and Studio name no prompt and work as before.
+  automatic client never answers a card another prompt has taken over. A
+  card that names no prompt answers such a request 409 too, saying the card
+  names none, and stays for the panel. The panel and Studio name no prompt
+  and work as before.
 
 ### Development
 

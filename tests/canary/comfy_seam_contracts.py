@@ -150,8 +150,10 @@ The seams, in run order:
  44. skip layer guidance simple  the stock node's widgets, and the two
                               single-cond calls with an identity skip it makes
                               inside its window, one call outside or at CFG 1
- 45. lora shape-changing set  the shape test the LoRA shape guard runs, and the
-                              control LoRA that widens video_embedder
+ 45. lora shape-changing set  the shape test the LoRA shape guard runs, the
+                              control LoRA that widens video_embedder, and
+                              convert_lora's trigger key sets, which the bake
+                              price charges whole
  46. dynamic prompt asymmetry  CLIP Text Encode's text declares dynamicPrompts and
                               Text (Multiline)'s value does not, which the JSON
                               prompts of the MOSS-Image layout and Ideogram 4
@@ -6340,6 +6342,47 @@ def _assert_lora_shape_changing_set_seam() -> None:
         "lora shape-changing set seam: a plain LoRA patch now changes the weight's shape")
     assert comfy.lora.calculate_shape(plain.patches[key], weight, key) == weight.shape, (
         "lora shape-changing set seam: a same-shape diff patch now changes the weight's shape")
+    _assert_convert_lora_triggers()
+
+
+def _assert_convert_lora_triggers() -> None:
+    """convert_lora's trigger key sets are the ones capacity_lora_bake prices whole.
+
+    capacity_lora_bake reads a LoRA's keys as load_lora would and skips a bare
+    ``.weight`` or ``.bias`` no adapter reads; a file convert_lora rewrites first
+    can turn such a key into an applied patch, so the bake price charges a file
+    that matches one of these sets whole (``_CONVERT_LORA_TRIGGERS``). Each
+    ``if`` of convert_lora must test only ``"<key>" in sd`` terms joined by
+    ``and``, and the sets must equal the repo's: a new converter fails here.
+    """
+    import ast
+    import textwrap
+
+    import comfy.lora_convert
+
+    from dgx_monarch.capacity_lora_bake import _CONVERT_LORA_TRIGGERS
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(comfy.lora_convert.convert_lora)))
+    function = tree.body[0]
+    assert isinstance(function, ast.FunctionDef), "lora convert trigger seam: convert_lora is no function"
+    found: set[frozenset[str]] = set()
+    for node in ast.walk(function):
+        if not isinstance(node, ast.If):
+            continue
+        terms = node.test.values if isinstance(node.test, ast.BoolOp) and isinstance(node.test.op, ast.And) \
+            else [node.test]
+        keys = []
+        for term in terms:
+            assert (isinstance(term, ast.Compare) and len(term.ops) == 1 and isinstance(term.ops[0], ast.In)
+                    and isinstance(term.left, ast.Constant) and isinstance(term.left.value, str)), (
+                f"lora convert trigger seam: convert_lora tests {ast.unparse(node.test)!r}, "
+                "which is no set of key-in-dict terms")
+            keys.append(term.left.value)
+        found.add(frozenset(keys))
+    pinned = {frozenset(trigger) for trigger in _CONVERT_LORA_TRIGGERS}
+    assert found == pinned, (
+        f"lora convert trigger seam: convert_lora triggers on {sorted(map(sorted, found))}, "
+        f"capacity_lora_bake on {sorted(map(sorted, pinned))}")
 
 
 def _assert_dynamic_prompt_asymmetry_seam() -> None:

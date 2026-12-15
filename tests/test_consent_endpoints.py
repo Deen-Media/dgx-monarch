@@ -1224,6 +1224,8 @@ def test_a_card_raised_outside_any_prompt_refuses_a_request_that_names_one(tmp_p
     status, payload = consent_routes.handle_action(
         {"action": "dismiss", "key": card["key"], "id": card["id"], "prompt_id": "prompt-a"})
     assert status == 409 and consent_pending.pending_count() == 1
+    assert "this consent card names no prompt" in payload["detail"]
+    assert "the card stays for the panel" in payload["detail"] and "another prompt" not in payload["detail"]
     status, _payload = consent_routes.handle_action(
         {"action": "dismiss", "key": card["key"], "id": card["id"], "prompt_id": 7})
     assert status == 400 and consent_pending.pending_count() == 1

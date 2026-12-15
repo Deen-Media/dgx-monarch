@@ -3695,10 +3695,17 @@ covers the whole load by itself. Three rules follow.
   share. A LoRA in a form the mapping does not know (LoHa, LoKr, GLoRA, OFT,
   BOFT) reads as unmapped and is charged for every weight of its
   checkpoint, the dearer side, and so does a file that mixes such keys with
-  ordinary LoRA pairs. A bare `.weight` or `.bias` whose module carries no
-  other key, and whose name is no adapter part ComfyUI reads, is a key
-  ComfyUI's loader never applies ("lora key not loaded"), so it adds
-  nothing; LoCon's `.lora_mid.weight` prices with its pair.
+  ordinary LoRA pairs. A file whose keys match one of the sets on which
+  ComfyUI's `comfy.lora_convert.convert_lora` rewrites a LoRA (the Flux BFL
+  and MOSS-Image control forms, Wan Fun, USO) is charged whole too: those
+  converters rename keys and turn bare keys into applied patches (the MOSS
+  control `video_embedder` pair becomes a set_weight, a BFL `.lora_B.bias` a
+  bias diff), and the comfy seam canary pins the list
+  (`capacity_lora_bake._CONVERT_LORA_TRIGGERS`). In any other file, a bare
+  `.weight` or `.bias` whose module carries no other key, and whose name is
+  no adapter part ComfyUI reads, is one `load_lora` reports as "lora key not
+  loaded", so it adds nothing; LoCon's `.lora_mid.weight` prices with its
+  pair.
   The mapping from a
   LoRA's keys to the weights it patches knows ComfyUI's spellings of a LoRA
   pair (`.lora.down.weight` and four more were missing, so one Qwen Image

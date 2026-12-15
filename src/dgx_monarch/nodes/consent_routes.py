@@ -388,6 +388,11 @@ def handle_action(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         return 400, {"ok": False, "detail": "a consent prompt_id must be a non-empty string"}
     if action in ("accept", "dismiss") and prompt_id is not None:
         card = consent_pending.peek_pending(key, pending_id)
+        if card is not None and card.prompt_id is None:
+            return 409, {"ok": False, "detail": (
+                "this consent card names no prompt (it was raised where the driver could not tell "
+                "which prompt asked), so a request that names one cannot answer it; nothing was "
+                "changed, and the card stays for the panel")}
         if card is not None and card.prompt_id != prompt_id:
             return 409, {"ok": False, "detail": (
                 "this consent card now belongs to another prompt that asked the same question, "
