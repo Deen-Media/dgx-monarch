@@ -191,14 +191,19 @@ def _reject_ring_guide_bias() -> None:
         raise UnsupportedModelError(_GUIDE_ATTENUATION_RING_REFUSAL)
 
 
-def _reject_ring_padding(pad_rows: dict[str, list[int]]) -> None:
-    """Refuse pads ring cannot drop, before any collective; both ranks agree."""
+def _reject_ring_padding(pad_rows: dict[str, list[int]], model: torch.nn.Module | None = None) -> None:
+    """Refuse pads ring cannot drop, before any collective; both ranks agree. The
+    remedy names what runs by ``model``'s head counts (ring_refusals.counts_remedy)."""
     total = sum(len(rows) for rows in pad_rows.values())
     if not total:
         return
     from xfuser.core.distributed import get_ring_parallel_world_size
 
-    assert_ulysses_only_padding(get_ring_parallel_world_size(), total)
+    from .ring_refusals import counts_remedy_here, head_counts
+
+    ring = get_ring_parallel_world_size()
+    assert_ulysses_only_padding(ring, total, remedy=counts_remedy_here(head_counts(model))
+                                if ring > 1 and model is not None else None)
 
 
 def _stream_pad_rows(orig: int, local: int) -> list[int]:
@@ -334,7 +339,7 @@ class LTXAdapter(Adapter):
             # contiguous input, as stock's is (LTXV's plain text cross attention reads it raw).
             x = x.contiguous()
             pad_rows = {VIDEO: _stream_pad_rows(orig_len, x.shape[1])}
-            _reject_ring_padding(pad_rows)
+            _reject_ring_padding(pad_rows, self)
             guide_bias = _shard_guide_bias(self_attention_mask, orig_len)
             pe = _shard_pe(pe)
             if timestep is not None and torch.is_tensor(timestep) and timestep.ndim == 3 and timestep.shape[1] > 1:
@@ -428,7 +433,7 @@ class LTXAdapter(Adapter):
                 a_pe = _shard_pe(a_pe)
                 av_cross_a = _shard_pe(av_cross_a)
                 pad_rows[AUDIO] = _stream_pad_rows(a_orig, ax.shape[1])
-            _reject_ring_padding(pad_rows)
+            _reject_ring_padding(pad_rows, self)
 
             v_ts = shard_maybe_compressed(timestep[0])
             a_ts = shard_maybe_compressed(timestep[1]) if has_audio else timestep[1]

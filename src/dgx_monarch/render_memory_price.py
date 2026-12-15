@@ -57,6 +57,15 @@ class RenderMemoryPriceError(RuntimeError):
 
 def _meta_state_dict(path: str) -> dict[str, Any]:
     """Build a shapes-only meta state dict from the safetensors header."""
+    return _meta_header(path)[0]
+
+
+def _meta_header(path: str) -> tuple[dict[str, Any], dict[str, str] | None]:
+    """The shapes-only meta state dict and the ``__metadata__`` strings of a header.
+
+    The metadata is what comfy's loader hands its detection (``load_torch_file``
+    with ``return_metadata``): None where the header carries none.
+    """
     import torch
 
     from .safetensors_header import open_regular_file
@@ -71,7 +80,8 @@ def _meta_state_dict(path: str) -> dict[str, Any]:
         shape = spec.get("shape")
         if isinstance(shape, list):
             out[key] = torch.empty(shape, device="meta")
-    return out
+    metadata = header.get("__metadata__")
+    return out, (dict(metadata) if isinstance(metadata, dict) else None)
 
 
 def detect_comfy_model_config(path: str) -> Any:
@@ -99,17 +109,21 @@ def _detect_by_identity(
 
 
 def _detect_uncached(path: str) -> Any:
+    # The file's metadata never reaches this one (loader_config below hands it over).
+    return _detect_from(_meta_state_dict(path), None)[0]
+
+
+def _detect_from(sd: dict[str, Any], metadata: dict[str, str] | None) -> tuple[Any, dict[str, Any]]:
     import comfy.model_detection as model_detection
     import comfy.utils
 
-    sd = _meta_state_dict(path)
     # These steps follow comfy.sd.load_diffusion_model_state_dict's detection
     # and fallbacks, because callers must model what the loader will build: for
     # a drifted header that can be a different class than the artifact intends
     # (measured 2026-08-27: an l2p pixel-space file that comfy detects as latent
-    # ZImage, factor 2.8). They do not match comfy exactly: the file's metadata
-    # never reaches them, and the quant conversion and fallbacks differ.
-    sd, metadata = comfy.utils.convert_old_quants(sd, "", metadata=None)
+    # ZImage, factor 2.8). They do not match comfy exactly: the quant conversion
+    # and fallbacks differ.
+    sd, metadata = comfy.utils.convert_old_quants(sd, "", metadata=metadata)
     prefix = model_detection.unet_prefix_from_state_dict(sd)
     stripped = comfy.utils.state_dict_prefix_replace(
         sd, {prefix: ""}, filter_keys=True)
@@ -122,7 +136,34 @@ def _detect_uncached(path: str) -> Any:
             config = model_detection.model_config_from_unet(converted, "")
     if config is None:
         config = model_detection.model_config_from_diffusers_unet(sd)
-    return config
+    return config, sd
+
+
+def loader_config(path: str) -> tuple[Any, dict[str, Any]]:
+    """The config comfy's loader builds for this header, and the state dict it builds from.
+
+    The detection above with the file's own ``__metadata__``, as
+    ``load_torch_file`` hands it to the loader: a class such as
+    MiniMax-H3-Image's takes a value only the metadata holds. A legacy
+    scaled-fp8 file's input scales are left out: the loader reads them by
+    value, to drop the unit ones, and no class or count depends on them, so
+    the read stays shapes-only. The four-Spark fold's stream readers and head
+    read take this (adapters/stream_rows.unet_config,
+    nodes/auto_streams.header_heads); the price and the latent scale keep the
+    detection above. Raises where comfy or the header cannot be read; the
+    config is None where comfy names none. Cached by file identity.
+    """
+    stat = os.stat(path)
+    return _loader_by_identity(str(path), stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+
+
+@lru_cache(maxsize=16)
+def _loader_by_identity(
+    path: str, _mtime_ns: int, _ctime_ns: int, _size: int
+) -> tuple[Any, dict[str, Any]]:
+    sd, metadata = _meta_header(path)
+    sd = {key: value for key, value in sd.items() if not key.endswith(".scale_input")}
+    return _detect_from(sd, metadata)
 
 
 def comfy_render_memory_bound(path: str, latent_shape: Any) -> tuple[int, dict] | None:

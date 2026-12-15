@@ -1600,17 +1600,22 @@ family's text stream can need padding on its own; cfg_pp samplers evaluate the
 negative prompt even at cfg 1.0 (an empty negative is 5 tokens).
 `auto` picks from the rule table, whose rows carry different evidence
 levels; [MODELS.md](MODELS.md) states which are hardware-tested.
-At world 4 with batch 1 or 3, `auto` folds a uly2 row's spare ranks into ring
+At world 4 with an odd batch, `auto` folds a uly2 row's spare ranks into ring
 (uly2+ring2). Since 1.5.0 it folds them into uly4 instead where it can count
 the streams from the sampler's prompts and one pads, on the families whose
 heads split four ways (proved on CPU, not yet run on four machines;
-[MODELS.md](MODELS.md#checking-the-four-spark-uly4-fold)), so this refusal
-then comes only from a render the driver could not count. MiniMax H3 takes
-uly4 at world 4 whatever its length, on community runs this project has not
-reproduced ([#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)).
-Where the model's heads do not split the ring's world, the refusal says no
-pure-Ulysses route runs there and names the smaller Ulysses degrees they do
-split and one GPU.
+[MODELS.md](MODELS.md#checking-the-four-spark-uly4-fold)), so from that fold
+this refusal then comes only on a render the driver could not count or whose
+heads do not split four ways. It still comes on any padded render on an
+explicit `ring2` or `ring4`, and on `auto`'s `ring3` at world 3. MiniMax H3
+takes uly4 at world 4 whatever its length, on community runs this project has
+not reproduced
+([#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)).
+Where the model's heads do not split the ring's world, or no preset runs that
+many ranks on pure Ulysses (worlds 3, 5 and 6), the refusal says no
+pure-Ulysses route runs there and names the smaller Ulysses presets whose
+degree the heads split, and one GPU. Every family's refusal does so where it
+can read its heads (MiniMax H3 words its own).
 Fixes, any one of: use a `uly*` or `single` topology at this resolution; pick
 a resolution whose token grid divides the SP degree; adjust prompt/negative
 lengths to divisible counts. On MiniMax H3 the `single` preset is not one of
@@ -3388,7 +3393,7 @@ variable and restart the driver. Prefer the panel for narrowly scoped grants.
 resolved topology, and world size, bound to file identity. A different degree
 asks again. An explicit pad waiver also covers `auto` if it resolves to that
 same topology: world 3 can resolve `ring3`, and at world 4 a `uly2` row with
-batch 1 or 3 resolves `uly2+ring2` where its streams divide, where the driver
+an odd batch resolves `uly2+ring2` where its streams divide, where the driver
 cannot count them, or where the model's heads do not split four ways. Since
 1.5.0, where a stream pads and the heads split four ways, that row resolves
 `uly4` instead (MiniMax H3's does whatever its length). `auto` reads no waiver

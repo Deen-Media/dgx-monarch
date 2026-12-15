@@ -781,25 +781,33 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   latent with each conditioning entry's text rows, extra shapes and whether
   ComfyUI calls the model on it whole (`nodes/called_rows.py`); the driver
   counts each family's sharded streams from that tag and the grid the sampler
-  runs (`adapters/stream_rows.py`), and reads the heads from the stock class
-  built on the meta device from the header (`nodes/auto_streams.py`). The keep
+  runs, in the form the family's latent format gives it
+  (`adapters/stream_rows.py`), and reads the heads from the stock class
+  built on the meta device from the header and its metadata, as ComfyUI's
+  loader hands them over (`nodes/auto_streams.py`); the readers take that
+  class's unet_config too (`render_memory_price.loader_config`). A legacy
+  scaled-fp8 file's input scales, which the loader reads by value, are left
+  out of that read, so such a file folds as any other does. The keep
   mask most text encoders ship counts as no row where the family's base never
   reads it, its forward never does, or it keeps every row. A render the driver
   cannot count (no tag, an extra it does not model, a family with no reader)
   keeps the ring fold, and so does every render whose streams divide, which
   ring runs today; so does a render with UltraTex views or a pair the
   sequence forward refuses, whatever auto answers for it today. The readers cover Flux, Flux 2, LongCat,
-  Chroma, Qwen-Image, Lens, Mage Flow, Krea2, Ernie-Image, FLUX.3, MOSS-Image,
-  MiniMax-H3-Image, CogVideoX, Wan text and image to video, Kandinsky 5 and
-  Anima; each is held on CPU against the lengths its real forward shards at
+  Chroma (not Radiance, whose NeRF head they do not model), Qwen-Image, Lens,
+  Mage Flow, Krea2, Ernie-Image, FLUX.3, MOSS-Image, MiniMax-H3-Image,
+  CogVideoX, Wan text and image to video, Kandinsky 5 and Anima; each is held on CPU against the lengths its real forward shards at
   four ranks, with four-rank Ulysses against stock at every residue
   (tests/test_stream_rows.py). No render of this fold on four machines is on
   record. Qwen-Image 2.1 and PixelDiT gather their whole sequence for their
   own attention, so their ring runs a padded stream and they keep it. Where a
-  stream pads and the heads do not split, no new refusal comes from auto: the
-  ring_pad refusal says no pure-Ulysses route runs at that world and names
-  the smaller Ulysses degrees the heads split, one GPU, and sizes that pad
-  nothing, beside its waiver. The fold reads no waiver: a ring_pad waiver is
+  stream pads and the heads do not split, no new refusal comes from auto:
+  each ring_pad refusal that can read the model's heads (the attention's, and
+  LTX's, Wan's, FLUX.3's and MOSS-Image's own; MiniMax H3's keeps its words,
+  `adapters/ring_refusals.counts_remedy`) says no pure-Ulysses route runs at that world and names
+  the smaller Ulysses presets whose degree the heads split, one GPU, and
+  sizes that pad nothing, beside its waiver; it names only presets
+  topology's table holds (`topology_fold.ulysses_presets`). The fold reads no waiver: a ring_pad waiver is
   consent to the pad-attended result, not a claim on the ring, so a render
   that ran on the ring under one takes uly4 and spends none, while a padded
   render auto keeps on the ring still spends it;

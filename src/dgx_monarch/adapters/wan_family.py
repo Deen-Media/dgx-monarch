@@ -75,23 +75,28 @@ def refuse_padded_ring(family: str, rows: int, world: int, pad_rows: int, heads:
 
     Ring attention has no full-sequence point where the pad rows could be left
     out, so the generic refusal at the attention would fire anyway; this one
-    runs before the block loop. It offers pure Ulysses at the same world where
-    the ``heads`` divide it, and the nearest video frame counts whose stream
-    divides (``dividing_frames``) where the family can count its rows by frame.
+    runs before the block loop. It offers what runs by the ``heads``
+    (ring_refusals.heads_remedy: a pure-Ulysses preset at the same world where
+    they divide it and one exists, else the smaller ones and one GPU), and the
+    nearest video frame counts whose stream divides (``dividing_frames``) where
+    the family can count its rows by frame.
     The ring_pad waiver lets the render attend them, stamped.
     """
     ring = _ring_degree()
     if ring <= 1 or not pad_rows or accuracy_waiver.waived(RING_PAD_GUARD):
         return
+    from .ring_refusals import heads_remedy
+
     counts = (dividing_frames(rows_at, frames, world)
               if rows_at is not None and frames is not None and frames > 1 else [])
-    options = []
-    if heads and heads % world == 0:
-        options.append(f"Use uly{world}, which leaves the pad rows out exactly")
+    # By the heads: a pure-Ulysses preset at this world, or the smaller ones and one
+    # GPU (ring_refusals.heads_remedy names only presets that exist).
+    options = [heads_remedy(heads, heads, world)] if heads else []
     if counts:
         options.append("render " + " or ".join(f"{count} frames" for count in counts)
                        + ", where the patched count divides")
-    options.append("render on topology 'single'")
+    if not heads:
+        options.append("render on topology 'single'")
     assert_ulysses_only_padding(ring, pad_rows, remedy=(
         f"{family}: {rows} patched tokens do not divide the {world} ranks. "
         + "; or ".join(options)))

@@ -107,6 +107,47 @@ def _walked_heads(model):
             and not isinstance(value, bool) and value > 0}
 
 
+# The ComfyUI classes each family's files load as (comfy.supported_models). A class's
+# latent format turns the sampler's latent into the grid the driver hands the reader.
+COMFY_CLASS = {"flux": ("Flux",), "flux2": ("Flux2",), "longcat": ("LongCatImage",),
+               "chroma": ("Chroma", "ChromaRadiance"), "qwen_image": ("QwenImage",),
+               "lens": ("Lens",), "mage_flow": ("MageFlow",), "krea2": ("Krea2",),
+               "ernie": ("ErnieImage",), "flux3": ("Flux3",), "moss_image": ("MOSSImage",),
+               "minimax_h3_image": ("MiniMaxH3Image",), "cogvideo": ("CogVideoX_T2V",),
+               "wan": ("WAN21_T2V", "WAN22_T2V"), "kandinsky5": ("Kandinsky5", "Kandinsky5Image"),
+               "anima": ("Anima",)}
+
+
+def test_every_reader_has_its_comfy_class():
+    assert set(COMFY_CLASS) == set(stream_rows.READERS)
+
+
+def _driver_shapes(spec):
+    """The grids the driver hands the reader for this latent, one per class the family's
+    files load as: stock's fix on the class's real latent format
+    (latent_scale.rendered_latent_shape), never the shape as built. A 2D format's
+    sampler holds a one-frame latent without its frame axis; it runs no longer one."""
+    import comfy.supported_models as supported
+
+    from dgx_monarch.sampling_contract import fixed_latent_shape
+
+    shapes = []
+    for name in COMFY_CLASS[spec.family]:
+        model_class = getattr(supported, name, None)
+        if model_class is None:
+            continue
+        latent_format = model_class.latent_format()
+        sampled = tuple(spec.shape)
+        if latent_format.latent_dimensions == 2 and len(sampled) == 5:
+            if sampled[2] != 1:
+                continue
+            sampled = sampled[:2] + sampled[3:]
+        shapes.append(fixed_latent_shape(torch.ones(sampled), latent_format))
+    if not shapes:
+        pytest.skip(f"this ComfyUI has none of {COMFY_CLASS[spec.family]}")
+    return shapes
+
+
 def _check(monkeypatch, recorded, spec):
     with torch.no_grad():
         stock = spec.call(spec.build())
@@ -126,8 +167,11 @@ def _check(monkeypatch, recorded, spec):
     assert seen_heads <= _walked_heads(spec.build()), (seen_heads,)
     for output in outputs:
         assert same(output, stock)
-    counted = stream_rows.READERS[spec.family](
-        spec.config, spec.shape, spec.text, stream_rows.normalized_extras(spec.family, spec.extras))
+    extras = stream_rows.normalized_extras(spec.family, spec.extras)
+    counts = [stream_rows.READERS[spec.family](spec.config, shape, spec.text, extras)
+              for shape in _driver_shapes(spec)]
+    counted = counts[0]
+    assert all(count == counted for count in counts), counts
     seen = set(recorded)
     if getattr(spec, "padded_index", False):
         # MiniMax-H3-Image shards a row index it pads to the multiple first.
@@ -496,7 +540,15 @@ def test_krea2(monkeypatch, recorded, text_rows, latent_hw):
     from test_scale_rows_families import _sdpa_kernel
 
     with real_comfy("stream-rows-krea2", "comfy.ldm.krea2.model") as modules:
+        import comfy.supported_models as supported
+
+        from dgx_monarch.sampling_contract import fixed_latent_shape
+
         x, t, context = k2._inputs(text_rows, latent_hw, 1)
+        # Krea2's latent format is 3D: stock lifts the latent to one frame, and the
+        # forward and the driver both see that grid.
+        x = x.reshape(fixed_latent_shape(x, supported.Krea2.latent_format()))
+        assert x.dim() == 5
         torch.set_num_threads(1)
         _check(monkeypatch, recorded, _spec(
             "krea2", Krea2Adapter(), k2._toy(modules), _sdpa_kernel,

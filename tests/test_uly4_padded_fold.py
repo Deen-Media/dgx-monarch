@@ -1,7 +1,7 @@
 """Auto at four Sparks folds a padded render into uly4, not into a ring that refuses it.
 
-A uly2 row at world 4 leaves two data-parallel ranks a batch of one or three
-cannot split, and auto folds them into sequence parallelism. Ring needs no
+A uly2 row at world 4 leaves two data-parallel ranks an odd batch cannot
+split, and auto folds them into sequence parallelism. Ring needs no
 head count but attends divisibility pad rows, so every family's sharded
 forward refuses a padded ring call (class K, the ring_pad waiver); pure
 Ulysses leaves them out exactly. ``topology_fold.padded_ulysses_fold`` takes
@@ -45,7 +45,7 @@ def test_the_fold_takes_ulysses_only_for_a_padded_stream_whose_heads_tile():
     assert _fold(cfg=2, ulysses=1, dp=2) is None     # a cfg row never folds
 
 
-@pytest.mark.parametrize("batch", [1, 3])
+@pytest.mark.parametrize("batch", [1, 3, 5, 7])  # every batch two dp ranks cannot split
 def test_auto_at_world_4_takes_uly4_for_a_padded_odd_batch(batch):
     padded = choose_auto_topology("flux", "bf16", 1.0, 4, cfg_value=1.0, batch_size=batch,
                                   stream_rows=(4096, 7, 4103), header_heads=(24,))
@@ -85,6 +85,118 @@ def test_the_ring_pad_refusal_names_what_runs_by_the_heads():
     grouped = heads_remedy(28, 7, 4)    # Boogu's 7 key-value heads
     assert "28 query and 7 key-value attention heads" in grouped and "uly2" not in grouped
     assert "divide 4" in grouped
+
+
+@pytest.mark.parametrize("degree", [2, 3, 4, 5, 6])
+@pytest.mark.parametrize("heads", [(24, 24), (40, 40), (18, 18), (60, 60), (28, 7)])
+def test_the_ring_pad_remedy_names_only_presets_that_resolve(degree, heads):
+    """Worlds 3, 5 and 6 have no pure-Ulysses preset (auto's ring3 and uly2+ring3 reach
+    them), so the remedy names none there; every preset it names resolves."""
+    import re
+
+    from dgx_monarch.adapters.ring_refusals import heads_remedy
+    from dgx_monarch.topology import PRESETS, topology_from_preset
+
+    remedy = heads_remedy(*heads, degree)
+    named = re.findall(r"\b(uly\d+)\b", remedy)
+    for name in named:
+        assert name in PRESETS, (name, remedy)
+        topology_from_preset(name, int(name[3:]))  # resolves at its own world
+    if f"uly{degree}" in named:
+        assert remedy.startswith(f"Use uly{degree}") and f"divide {degree}" in remedy
+    else:
+        assert "topology 'single'" in remedy and f"divide {degree}" in remedy
+    if degree in (3, 5, 6) and heads[0] % degree == 0 == heads[1] % degree:
+        assert remedy.startswith(f"No preset runs {degree} ranks on pure Ulysses"), remedy
+
+
+class _Heads(torch.nn.Module):
+    """A model whose attention modules carry these head counts and nothing else."""
+
+    def __init__(self, *counts):
+        super().__init__()
+        self.blocks = torch.nn.ModuleList()
+        for count in counts:
+            block = torch.nn.Module()
+            block.heads = count
+            self.blocks.append(block)
+
+
+def _refuse_at(site, counts, world):
+    """Each site that refuses a padded ring call itself, on a ring of two inside a
+    sequence-parallel world of ``world``; returns its refusal's words."""
+    from dgx_monarch.adapters import base, wan_family
+    from dgx_monarch.adapters.flux3_packing import refuse_padded_ring
+    from dgx_monarch.adapters.ltx import _reject_ring_padding
+    from dgx_monarch.adapters.wan_ring_attention import _CallPreflight
+
+    calls = {
+        "ltx": lambda: _reject_ring_padding({"video": [5], "audio": [3]}, _Heads(*counts)),
+        "flux3": lambda: refuse_padded_ring(1, 3, _Heads(*counts)),  # MOSS-Image too
+        "wan ring": lambda: _CallPreflight(2).surface(
+            None, None, None, counts[0], None, None, False, False, False, [0], None, None, {}),
+        "wan": lambda: wan_family.refuse_padded_ring("wan", 13, world, 3, counts[0]),
+    }
+    with pytest.raises(base.UnsupportedModelError) as caught:
+        calls[site]()
+    return str(caught.value)
+
+
+@pytest.mark.parametrize("site", ["ltx", "flux3", "wan ring", "wan"])
+@pytest.mark.parametrize("world,counts,words", [
+    (4, (18,), "This model's 18 attention heads do not split 4 ways"),
+    (4, (30, 32), "do not split 4 ways"),
+    (4, (24,), "Use uly4"),
+    (3, (24,), "No preset runs 3 ranks on pure Ulysses"),
+    (6, (24,), "No preset runs 6 ranks on pure Ulysses"),
+])
+def test_every_ring_pad_site_names_what_runs_by_the_heads(monkeypatch, site, world, counts,
+                                                          words):
+    """LTX, FLUX.3 and MOSS-Image, Wan's ring attention and Wan's block-loop check each
+    refuse a padded ring call themselves: each names the way out by the model's heads,
+    and only presets that resolve (the attention site in adapters/base.py is held above)."""
+    import re
+
+    from dgx_monarch.adapters import base, wan_family
+    from dgx_monarch.topology import PRESETS
+
+    if site in ("wan ring", "wan") and len(counts) > 1:
+        pytest.skip("one head count per Wan call")
+    distributed = types.ModuleType("xfuser.core.distributed")
+    distributed.get_ring_parallel_world_size = lambda: 2
+    for name, module in (("xfuser", types.ModuleType("xfuser")),
+                         ("xfuser.core", types.ModuleType("xfuser.core")),
+                         ("xfuser.core.distributed", distributed)):
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(base, "sp_world", lambda: world)
+    monkeypatch.setattr(wan_family, "_ring_degree", lambda: 2)
+    message = _refuse_at(site, counts, world)
+    assert words in message, message
+    assert "uly* or single" not in message  # never the generic words where heads are read
+    for name in re.findall(r"\b(uly\d+)\b", message):
+        assert name in PRESETS, (name, message)
+    if "Use uly4" not in words:
+        assert "render on 2 machines with uly2" in message and "topology 'single'" in message
+
+
+@pytest.mark.parametrize("module,check", [
+    ("ltx", "_reject_ring_padding"), ("flux3", "refuse_padded_ring"),
+    ("moss_image", "refuse_padded_ring")])
+def test_each_forward_hands_its_ring_pad_check_the_model(module, check):
+    """The forwards that call a ring_pad check of their own pass ``self``, the
+    diffusion model, so the remedy reads its heads; without it the words fall back
+    to the generic ones above."""
+    import ast
+    import importlib
+    import inspect
+
+    tree = ast.parse(inspect.getsource(importlib.import_module(f"dgx_monarch.adapters.{module}")))
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+             and getattr(node.func, "id", getattr(node.func, "attr", None)) == check]
+    assert calls, (module, check)
+    for call in calls:
+        assert any(isinstance(arg, ast.Name) and arg.id == "self" for arg in call.args), \
+            (module, ast.unparse(call))
 
 
 def test_a_fabric_that_reads_no_world_keeps_the_generic_remedy(monkeypatch):
@@ -242,8 +354,9 @@ RADIANCE = SimpleNamespace(latent_channels=3, spacial_downscale_ratio=1, latent_
 
 def test_radiance_reads_every_entry_the_worker_pads(monkeypatch, tmp_path):
     """The Worker pads a cfg pair whose entries' rows differ, combined or hooked
-    ones included, and refuses that on a pixel-space grid; the tag lets auto
-    see such a pair, which the single-entry pair tag reads as unread."""
+    ones included, and refuses that on a pixel-space grid; a pair that ships
+    keep-masks it leaves alone, and cfg-parallel refuses it there too. The tag
+    lets auto see such a pair, which the single-entry pair tag reads as unread."""
     pixel = torch.zeros(1, 3, 1024, 1024)
     combined = render_preflight.sampler_latent(
         {"samples": pixel}, "euler",
@@ -251,29 +364,47 @@ def test_radiance_reads_every_entry_the_worker_pads(monkeypatch, tmp_path):
     entries = combined[called_rows.CALLED_ROWS_METADATA_KEY]
     tags = auto_streams.call_tags("unused", "chroma", (1, 3, 1024, 1024), 2, False, entries)
     assert tags.get("cfg_refused") is True
+    # What cfg2 does with that pair: the single-entry pair tag reads it as no
+    # difference, so auto without the tag kept cfg2, and the Worker's equalizer
+    # refuses it before the first model call. Skipping cfg2 moves no render that runs.
+    from dgx_monarch.actor.sampling import equalize_cond_lengths
+    from dgx_monarch.adapters.base import UnsupportedModelError
+    from dgx_monarch.adapters.flux_family import ChromaAdapter
+    from dgx_monarch.cfg_pair import text_rows_differ
+
+    pair = ([[torch.zeros(1, 7, 8), {}], [torch.zeros(1, 9, 8), {}]], [[torch.zeros(1, 7, 8), {}]])
+    assert text_rows_differ(*pair) is False
+    with pytest.raises(UnsupportedModelError, match="pixel-space cfg-parallel"):
+        equalize_cond_lengths(ChromaAdapter(), *pair, pixel)
     hooked = render_preflight.sampler_latent(
         {"samples": pixel}, "euler",
         calls={"positive": [_entry(7, hooks=object())], "negative": [_entry(5)]}, cfg_value=4.0)
     assert auto_streams.call_tags("unused", "chroma", (1, 3, 1024, 1024), 2, False,
                                   hooked[called_rows.CALLED_ROWS_METADATA_KEY])["cfg_refused"]
-    # Equal rows, or an entry with its own mask, the Worker leaves alone.
+    # Equal rows run on cfg2.
     equal = render_preflight.sampler_latent(
         {"samples": pixel}, "euler",
         calls={"positive": [_entry(7)], "negative": [_entry(7)]}, cfg_value=4.0)
     assert "cfg_refused" not in auto_streams.call_tags(
         "unused", "chroma", (1, 3, 1024, 1024), 2, False,
         equal[called_rows.CALLED_ROWS_METADATA_KEY])
-    masked = render_preflight.sampler_latent(
-        {"samples": pixel}, "euler",
-        calls={"positive": [_entry(7, attention_mask=torch.ones(1, 7))],
-               "negative": [_entry(5)]}, cfg_value=4.0)
-    assert "cfg_refused" not in auto_streams.call_tags(
-        "unused", "chroma", (1, 3, 1024, 1024), 2, False,
-        masked[called_rows.CALLED_ROWS_METADATA_KEY])
-    # Through the driver: the combined pair on Radiance skips cfg2.
-    topo, _sage, reason = _resolve(monkeypatch, tmp_path, combined, "chroma", world=2,
-                                   fmt=RADIANCE, config={"patch_size": 16}, cfg=4.0)
-    assert topo.describe() == "uly2" and "pixel-space" in reason
+    # Rows that differ with keep-masks: the equalizer leaves the pair alone, ComfyUI
+    # batches no conds of different rows, and cfg-parallel refuses the batch-one
+    # calls, so cfg2 runs this pair no more than an unmasked one. A mask set to None
+    # is no mask either way.
+    for mask in (torch.ones(1, 7), None):
+        masked = render_preflight.sampler_latent(
+            {"samples": pixel}, "euler",
+            calls={"positive": [_entry(7, attention_mask=mask)],
+                   "negative": [_entry(5, attention_mask=torch.ones(1, 5))]}, cfg_value=4.0)
+        assert auto_streams.call_tags(
+            "unused", "chroma", (1, 3, 1024, 1024), 2, False,
+            masked[called_rows.CALLED_ROWS_METADATA_KEY])["cfg_refused"]
+    # Through the driver: the combined pair and the masked one on Radiance skip cfg2.
+    for tagged in (combined, masked):
+        topo, _sage, reason = _resolve(monkeypatch, tmp_path, tagged, "chroma", world=2,
+                                       fmt=RADIANCE, config={"patch_size": 16}, cfg=4.0)
+        assert topo.describe() == "uly2" and "pixel-space" in reason
 
 
 def test_the_header_heads_are_the_live_models_heads(tmp_path):
@@ -294,6 +425,151 @@ def test_the_header_heads_are_the_live_models_heads(tmp_path):
                 and not isinstance(value, bool) and value > 0}
         auto_streams._heads_by_identity.cache_clear()
         assert set(auto_streams.header_heads(str(path))) == live == {fv.HEADS}
+
+
+# Per family the readers name: the ComfyUI class its files load as, the unet_config
+# comfy's detection reads from a released header (blocks cut to one), the heads that
+# config builds, and the metadata a file of it carries where the class needs it.
+_FLUX = {"axes_dim": [16, 56, 56], "num_heads": 24, "mlp_ratio": 4.0, "theta": 10000,
+         "qkv_bias": True, "txt_ids_dims": [], "hidden_size": 3072, "patch_size": 2,
+         "depth": 1, "depth_single_blocks": 1}
+_WAN = {"image_model": "wan2.1", "dim": 5120, "out_dim": 16, "num_heads": 40, "ffn_dim": 13824,
+        "num_layers": 1, "patch_size": (1, 2, 2), "freq_dim": 256, "window_size": (-1, -1),
+        "qk_norm": True, "cross_attn_norm": True, "eps": 1e-06, "in_dim": 16,
+        "model_type": "t2v"}
+RELEASED_CLASSES = {
+    "flux": ("Flux", {**_FLUX, "image_model": "flux", "out_channels": 16, "in_channels": 16,
+                      "context_in_dim": 4096, "vec_in_dim": 768, "guidance_embed": True}, (24,)),
+    "longcat": ("LongCatImage", {**_FLUX, "image_model": "flux", "out_channels": 16,
+                                 "in_channels": 16, "txt_ids_dims": [1, 2],
+                                 "context_in_dim": 3584, "vec_in_dim": None,
+                                 "guidance_embed": False}, (24,)),
+    "chroma": ("Chroma", {**_FLUX, "image_model": "chroma", "out_channels": 64,
+                          "in_channels": 64, "context_in_dim": 4096, "vec_in_dim": None,
+                          "in_dim": 64, "out_dim": 3072, "hidden_dim": 5120, "n_layers": 5},
+               (24,)),
+    "flux2": ("Flux2", {"image_model": "flux2", "axes_dim": [32, 32, 32, 32], "num_heads": 32,
+                        "mlp_ratio": 3.0, "theta": 2000, "out_channels": 128,
+                        "global_modulation": True, "mlp_silu_act": True, "qkv_bias": False,
+                        "ops_bias": False, "txt_ids_dims": [3], "in_channels": 128,
+                        "hidden_size": 4096, "context_in_dim": 12288, "patch_size": 1,
+                        "vec_in_dim": None, "depth": 1, "depth_single_blocks": 1,
+                        "guidance_embed": False}, (32,)),
+    "flux3": ("Flux3", {"image_model": "flux3", "hidden_size": 3072, "num_heads": 24,
+                        "fused_qkv": False, "flow_map": False, "depth": 1,
+                        "depth_single_blocks": 1}, (24,)),
+    "ernie": ("ErnieImage", {"image_model": "ernie"}, (32,)),
+    "moss_image": ("MOSSImage", {"image_model": "moss_image", "dim": 3072, "ffn_dim": 8192,
+                                 "num_heads": 24, "num_layers": 1, "fused_qkv": True}, (24,)),
+    "lens": ("Lens", {"image_model": "lens", "in_channels": 128, "out_channels": 32,
+                      "num_layers": 1, "num_attention_heads": 24, "enc_hidden_dim": 2880,
+                      "multi_layer_encoder_feature": True, "selected_layer_index": (0, 1, 2, 3)},
+             (24,)),
+    "mage_flow": ("MageFlow", {"image_model": "mage_flow", "in_channels": 128, "num_layers": 1},
+                  (24,)),
+    "krea2": ("Krea2", {"image_model": "krea2", "features": 6144, "channels": 16, "patch": 2,
+                        "layers": 1, "heads": 48, "kvheads": 12, "txtlayers": 12,
+                        "txtdim": 2560, "num_heads": -1, "num_head_channels": 64}, (20, 48)),
+    "qwen_image": ("QwenImage", {"image_model": "qwen_image", "in_channels": 64,
+                                 "num_layers": 1}, (24,)),
+    "kandinsky5": ("Kandinsky5", {"image_model": "kandinsky5", "model_dim": 1792,
+                                  "axes_dims": (16, 24, 24), "time_dim": 512, "ff_dim": 7168,
+                                  "visual_embed_dim": 132, "num_text_blocks": 1,
+                                  "num_visual_blocks": 1}, (28,)),
+    "anima": ("Anima", {"image_model": "anima", "max_img_h": 240, "max_img_w": 240,
+                        "max_frames": 128, "in_channels": 16, "out_channels": 16,
+                        "patch_spatial": 2, "patch_temporal": 1, "model_channels": 2048,
+                        "concat_padding_mask": True, "crossattn_emb_channels": 1024,
+                        "pos_emb_cls": "rope3d", "pos_emb_learnable": True,
+                        "pos_emb_interpolation": "crop", "min_fps": 1, "max_fps": 30,
+                        "use_adaln_lora": True, "adaln_lora_dim": 256, "num_blocks": 1,
+                        "num_heads": 16, "extra_per_block_abs_pos_emb": False,
+                        "rope_h_extrapolation_ratio": 4.0, "rope_w_extrapolation_ratio": 4.0,
+                        "rope_t_extrapolation_ratio": 1.0}, (16,)),
+    "cogvideo": ("CogVideoX_T2V", {"image_model": "cogvideox", "num_attention_heads": 48,
+                                   "attention_head_dim": 64, "time_embed_dim": 512,
+                                   "num_layers": 1, "patch_size": 2, "patch_size_t": 2,
+                                   "in_channels": 16, "text_embed_dim": 4096,
+                                   "use_learned_positional_embeddings": False,
+                                   "use_rotary_positional_embeddings": True}, (48,)),
+    "wan": ("WAN21_T2V", _WAN, (40,)),
+    "minimax_h3_image": ("MiniMaxH3Image", {
+        "image_model": "minimax_h3_image", "num_layers": 1, "token_refiner_num_layers": 1,
+        "hidden_size": 5376, "latents_dim": 24, "attention_head_dim": 128,
+        "num_attention_heads": 56, "ffn_hidden_size": 14336, "text_dim": 5120,
+        "adaln_curve_grid": 1025, "time_embed_dim": 8, "rope_inv_freq_len": 16,
+        "gate_compress": False}, (56,)),
+}
+
+
+def _released_header(path, state, metadata):
+    """A safetensors header of these shapes and no tensor bytes: the reader reads no more."""
+    import json
+    import struct
+
+    header: dict = {"__metadata__": metadata} if metadata else {}
+    offset = 0
+    for key, tensor in state.items():
+        size = 2 * tensor.numel()
+        header[key] = {"dtype": "BF16", "shape": list(tensor.shape),
+                       "data_offsets": [offset, offset + size]}
+        offset += size
+    raw = json.dumps(header).encode()
+    path.write_bytes(struct.pack("<Q", len(raw)) + raw)
+
+
+@pytest.mark.parametrize("family", sorted(RELEASED_CLASSES))
+def test_the_header_read_builds_every_readers_released_class(monkeypatch, tmp_path, family):
+    """The fold reads the heads from the class comfy's detection names for the header,
+    built on meta with the file's metadata, as comfy's loader builds it. MiniMax-H3-Image's
+    class takes its PDD grid from that metadata and builds nothing without it, and the
+    read says so once per file."""
+    import json
+
+    import test_minimax_h3_image_comfy as hi
+    from dgx_monarch.adapters import stream_rows
+    from real_comfy_helpers import real_comfy
+
+    assert set(RELEASED_CLASSES) == set(stream_rows.READERS)
+    name, config, heads = RELEASED_CLASSES[family]
+    with real_comfy(f"released-{family}", "comfy.supported_models") as (_ops, supported):
+        model_class = getattr(supported, name, None)
+        if model_class is None:
+            pytest.skip(f"this ComfyUI has no {name}")
+        metadata = ({"config": json.dumps({"transformer": {
+            "pdd_steps": hi.PDD_STEPS, "pdd_sigmas": hi.GRID}})}
+            if family == "minimax_h3_image" else None)
+        with torch.device("meta"):
+            built = model_class({**config, **json.loads(metadata["config"])["transformer"]}
+                                if metadata else dict(config)).get_model(
+                {}, "", device=torch.device("meta")).diffusion_model
+        path = tmp_path / f"{family}.safetensors"
+        _released_header(path, built.state_dict(), metadata)
+        auto_streams._heads_by_identity.cache_clear()
+        assert auto_streams.header_heads(str(path)) == heads
+        if metadata:  # without the file's metadata the class does not build
+            _released_header(path, built.state_dict(), None)
+            auto_streams._heads_by_identity.cache_clear()
+            said = []
+            monkeypatch.setattr(auto_streams.log, "warning", lambda *line: said.append(line))
+            assert auto_streams.header_heads(str(path)) == auto_streams.header_heads(str(path)) == ()
+            assert len(said) == 1 and said[0][1] == path.name and said[0][2] == "MiniMaxH3Image"
+            return
+        # A legacy scaled-fp8 file (ComfyUI's older layout: a scaled_fp8 marker and each
+        # layer's scale_weight and scale_input): the loader reads each input scale's
+        # value, which a header read has not. The heads and the readers' unet_config
+        # need none, so such a file folds as the plain one does.
+        legacy = dict(built.state_dict())
+        legacy["scaled_fp8"] = torch.empty(2, device="meta")
+        for key in [key for key in legacy if key.endswith(".weight") and legacy[key].dim() == 2]:
+            stem = key[:-len(".weight")]
+            legacy[f"{stem}.scale_weight"] = torch.empty(1, device="meta")
+            legacy[f"{stem}.scale_input"] = torch.empty(1, device="meta")
+        old = tmp_path / f"{family}-legacy.safetensors"
+        _released_header(old, legacy, None)
+        auto_streams._heads_by_identity.cache_clear()
+        assert auto_streams.header_heads(str(old)) == heads
+        assert stream_rows.unet_config(str(old)) == stream_rows.unet_config(str(path)) != {}
 
 
 # The model base each family in stream_rows.MASK_NEVER_READ loads through.
@@ -461,7 +737,7 @@ def _render(monkeypatch, tmp_path, batch, render_id, heads=(24,)):
 
 
 @pytest.mark.parametrize("grant", ["memo", "environment"])
-@pytest.mark.parametrize("batch", [1, 3])
+@pytest.mark.parametrize("batch", [1, 3, 5, 7])  # every batch two dp ranks cannot split
 def test_a_ring_pad_waiver_neither_keeps_the_ring_nor_is_spent(
         waiver_rig, monkeypatch, tmp_path, batch, grant):
     """The fold reads no waiver: a render that ran on the ring under one now runs

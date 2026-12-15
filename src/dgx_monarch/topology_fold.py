@@ -17,7 +17,7 @@ from typing import Any
 from .refusal import RefusalClass, refusal
 
 # The one world this fold runs at: four Sparks, where a uly2 row leaves two
-# spare ranks a batch of one or three cannot split.
+# spare ranks an odd batch cannot split.
 PADDED_FOLD_WORLD = 4
 # What the logged reason says the fold rests on: exact by construction and
 # proved on CPU, with no run on four machines behind it.
@@ -53,6 +53,18 @@ def padded_ulysses_fold(topo: Any, world: int, stream_rows: tuple[int, ...],
         f"pads to split {degree} ways, which ring would attend and Ulysses leaves out "
         f"exactly, and the file's heads ({', '.join(map(str, sorted(set(heads))))}) tile "
         f"{degree}; {PADDED_FOLD_STANDING}")
+
+
+def ulysses_presets() -> dict[int, str]:
+    """Each degree a preset runs on pure Ulysses and nothing else, with that preset's name.
+
+    Read from topology's own table, so words that name one name a preset that
+    resolves (adapters/ring_refusals.heads_remedy).
+    """
+    from .topology import PRESETS
+
+    return {int(degrees["ulysses"]): name for name, degrees in PRESETS.items()
+            if set(degrees) == {"ulysses"} and int(degrees["ulysses"]) > 1}
 
 
 def presets_tiling(world: int) -> list[str]:

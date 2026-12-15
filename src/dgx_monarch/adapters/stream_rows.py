@@ -263,7 +263,10 @@ READERS: dict[str, Reader] = {
     "mage_flow": _image_text(lambda shape: (shape[-2] * shape[-1]) if len(shape) == 4 else None,
                              references=True),
     # Krea2's single-stream blocks attend [text, image] per rank, each stream sharded apart.
-    "krea2": _image_text(lambda shape: _grid2d(shape, 2)),
+    # Its latent format is 3D, so the driver hands it [B, C, 1, H, W]; its forward folds
+    # the frames into the batch, and each frame is one image stream.
+    "krea2": _image_text(lambda shape: _grid2d(
+        shape if len(shape) == 4 else (shape[0] * shape[2], *shape[1:2], *shape[3:]), 2)),
     "wan": _wan,
     "kandinsky5": _kandinsky5,
     "anima": _anima,
@@ -279,11 +282,12 @@ CROSS_ATTENTION_TEXT = frozenset({"cogvideo"})
 
 
 def unet_config(path: str) -> dict[str, Any]:
-    """comfy's detected unet_config for this header, or {} where comfy names none."""
+    """The unet_config of the class comfy's loader builds for this header, its metadata
+    included (render_memory_price.loader_config), or {} where comfy names none."""
     try:
-        from ..render_memory_price import detect_comfy_model_config
+        from ..render_memory_price import loader_config
 
-        config = detect_comfy_model_config(path)
+        config = loader_config(path)[0]
     except Exception:
         return {}
     return dict(getattr(config, "unet_config", None) or {})

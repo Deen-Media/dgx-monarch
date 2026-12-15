@@ -10,6 +10,8 @@ these from their forwards (re-exported through ``adapters/base.py``).
 """
 from __future__ import annotations
 
+from typing import Any
+
 import torch
 
 from .. import accuracy_waiver
@@ -50,38 +52,87 @@ def assert_ulysses_only_padding(ring_world: int, n_pad_rows: int,
         ) + accuracy_waiver.card_tail(RING_PAD_GUARD))
 
 
-def heads_remedy(heads: int, kv_heads: int, degree: int) -> str:
-    """The way out of a padded ring call, by whether the heads split ``degree`` ways.
+# The module attributes a head count lives under in comfy's attention classes; the
+# driver's header read (nodes/auto_streams.py) walks the same names.
+HEAD_ATTRIBUTES = ("heads", "num_heads", "n_heads", "num_attention_heads", "head_num", "n_head",
+                   "num_kv_heads", "n_kv_heads", "kv_heads", "num_key_value_heads")
 
-    Where the query and key-value heads both do, pure Ulysses at the same
-    world leaves the pad rows out exactly (auto at four Sparks takes it where
-    it can count the streams, topology_fold.padded_ulysses_fold). Where they
-    do not, no pure-Ulysses route runs at this world, so the words name the
-    smaller Ulysses degrees both split, one GPU, and the sizes that pad
-    nothing; the class K waiver card follows either way.
+
+def head_counts(model: Any) -> tuple[int, ...]:
+    """Every head count a module of ``model`` carries: an over-count, since a module
+    no forward shards counts too, so a remedy can only under-promise. () for an
+    object with no modules, whose refusal then keeps the generic remedy."""
+    modules = getattr(model, "modules", None)
+    if not callable(modules):
+        return ()
+    counts = set()
+    for module in modules():
+        for name in HEAD_ATTRIBUTES:
+            value = getattr(module, name, None)
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                counts.add(value)
+    return tuple(sorted(counts))
+
+
+def heads_remedy(heads: int, kv_heads: int, degree: int) -> str:
+    """The way out of a padded ring call, by whether the heads split ``degree`` ways."""
+    count = f"{heads}" if heads == kv_heads else f"{heads} query and {kv_heads} key-value"
+    return counts_remedy((heads, kv_heads), degree, count)
+
+
+def counts_remedy(counts: tuple[int, ...], degree: int, words: str | None = None) -> str:
+    """The way out of a padded ring call, by whether every head count splits ``degree`` ways.
+
+    Where they all do and a preset runs that many ranks on pure Ulysses, that
+    preset leaves the pad rows out exactly at the same world (auto at four
+    Sparks takes it where it can count the streams,
+    topology_fold.padded_ulysses_fold). Otherwise no pure-Ulysses route runs
+    at this world, so the words name the smaller Ulysses presets whose degree
+    every count splits, one GPU, and the sizes that pad nothing; the class K
+    waiver card follows either way. Every preset named is one topology's
+    table holds (topology_fold.ulysses_presets), never a name spelled here.
     """
     import math
 
-    shared = math.gcd(heads, kv_heads)
-    if shared > 0 and degree > 1 and shared % degree == 0:
-        return (f"Use uly{degree}, which leaves the pad rows out exactly at this world, or "
-                "a single topology, or a resolution and prompt lengths whose token counts "
-                f"divide {degree}")
-    count = f"{heads}" if heads == kv_heads else f"{heads} query and {kv_heads} key-value"
-    fewer = [d for d in (2, 4, 8) if d < degree and shared > 0 and shared % d == 0]
-    machines = "".join(f"render on {d} machines with uly{d}, or " for d in fewer)
-    return (f"This model's {count} attention heads do not split {degree} ways, so no "
-            f"pure-Ulysses route runs at this world: {machines}render on one GPU "
-            "(topology 'single'), or pick a resolution and prompt lengths whose token "
-            f"counts divide {degree}")
+    from ..topology_fold import ulysses_presets
+
+    presets = ulysses_presets()
+    shared = math.gcd(*counts)
+    split = shared > 0 and degree > 1 and shared % degree == 0
+    sizes = f"a resolution and prompt lengths whose token counts divide {degree}"
+    if split and degree in presets:
+        return (f"Use {presets[degree]}, which leaves the pad rows out exactly at this world, "
+                f"or topology 'single', or {sizes}")
+    words = words or " and ".join(str(count) for count in sorted(set(counts)))
+    lead = (f"No preset runs {degree} ranks on pure Ulysses" if split
+            else f"This model's {words} attention heads do not split {degree} ways")
+    fewer = [(d, name) for d, name in sorted(presets.items())
+             if d < degree and shared > 0 and shared % d == 0]
+    machines = "".join(f"render on {d} machines with {name}, or " for d, name in fewer)
+    return (f"{lead}, so no pure-Ulysses route runs at this world: {machines}render on one "
+            f"GPU (topology 'single'), or pick {sizes}")
+
+
+def counts_remedy_here(counts: tuple[int, ...]) -> str | None:
+    """``counts_remedy`` at this process's sequence-parallel world, or None where unread.
+
+    None keeps the refusal's generic remedy: a fabric that answers no
+    sequence-parallel world (a stand-in in a test), or no head count, still
+    gets the typed refusal.
+    """
+    if not counts:
+        return None
+    try:
+        from .base import sp_world
+
+        degree = int(sp_world())
+    except Exception:
+        return None
+    return counts_remedy(tuple(counts), degree) if degree > 1 else None
 
 
 def heads_remedy_here(heads: int, kv_heads: int) -> str | None:
-    """``heads_remedy`` at this process's sequence-parallel world, or None where unread.
-
-    None keeps the refusal's generic remedy: a fabric that answers no
-    sequence-parallel world (a stand-in in a test) still gets the typed refusal.
-    """
+    """``heads_remedy`` at this process's sequence-parallel world, or None where unread."""
     try:
         from .base import sp_world
 

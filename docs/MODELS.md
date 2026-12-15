@@ -2784,18 +2784,22 @@ every layout but uly4 failed the one-step check. At world 4, `auto` stays
 conservative by design: a batch-1 render on a cfg row refuses class K rather
 than build a cfg-plus-sequence layout no record has measured, since every cfg
 row was measured at world 2 ([DESIGN.md](DESIGN.md#54-topology--auto-mode)).
-A batch-1 render on a Ulysses row folds the spare ranks into ring
-(uly2+ring2). Since 1.5.0 it folds them into `uly4` instead where one of
-the streams the model splits does not divide four ranks, so ring would
+An odd batch on a Ulysses row, which its two data-parallel ranks cannot
+split, folds the spare ranks into ring (uly2+ring2). Since 1.5.0 it folds
+them into `uly4` instead where one of the streams the model splits does not
+divide four ranks, so ring would
 refuse the pad rows, and every head count in the file splits four ways. That
-covers Flux, Flux 2, LongCat, Chroma, Qwen-Image, Lens, Mage Flow, Krea2,
-Ernie-Image, FLUX.3, MOSS-Image, MiniMax-H3-Image, CogVideoX, Wan text and
-image to video, Kandinsky 5 and Anima. Each of these world 4 rows is proved
+covers Flux, Flux 2, LongCat, Chroma (not Radiance), Qwen-Image, Lens, Mage
+Flow, Krea2, Ernie-Image, FLUX.3, MOSS-Image, MiniMax-H3-Image, CogVideoX,
+Wan text and image to video, Kandinsky 5 and Anima. A file in ComfyUI's older
+scaled-fp8 layout (a `scaled_fp8` marker with each layer's input scale) folds
+too: the driver reads its class from the header and leaves the input scales
+out, since no head count or grid depends on them. Each of these world 4 rows is proved
 on CPU against stock at four ranks and has not run on four machines; no
 speed or memory figure is claimed for it. A render whose streams all divide
 keeps uly2+ring2, as does any render the driver cannot count (see
 [DESIGN.md](DESIGN.md#54-topology--auto-mode)). The other exception is
-MiniMax H3, which since 1.5.0 folds into `uly4` at batch 1 whatever its length:
+MiniMax H3, which since 1.5.0 folds into `uly4` at any odd batch whatever its length:
 another community four-Spark user reported an H3 graph on `uly4` with a
 latent identical to their pair's `uly2` (issue #188), and that, with the
 matrix's passing one-step checks above, is the one fold `auto` takes on
