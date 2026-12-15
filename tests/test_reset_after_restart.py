@@ -9,6 +9,11 @@ every loop's id first, as the render's restart heal does, and when every loop
 serves a new id it records the death, so its stop ends on the fleet-wide
 liveness proof and a timeout is the after-death one the proof releases.
 
+A Reset pressed while `dgxm restart` still ran, or after one host's restart, finds
+not every loop moved and keeps that rule. Its timeout is read again at each door
+that asks the proof: once every loop serves a new id it becomes the after-death
+one, so `dgxm restart` on every host heals it with no ComfyUI restart.
+
 CPU only. The id reading, the host scan and Monarch's stop are stood in; the
 Reset transaction, the stop's proof slots, the latch and its release are the
 real code.
@@ -28,6 +33,7 @@ from dgx_monarch import (
     mesh_safety,
     mesh_stop,
     mesh_teardown,
+    restart_evidence,
     restart_reattach,
 )
 from dgx_monarch.cli import listener_generation
@@ -223,11 +229,12 @@ def test_the_group_teardown_waits_the_restart_heals_bound_only_after_a_restart(f
 
 @pytest.mark.parametrize("shape", ["no_hosts", "blocked", "defunct"])
 def test_no_reading_for_a_fleet_that_is_not_live_and_cluster(fleet, shape):
-    """A local fleet has no loops to read; a blocked or defunct one keeps its own path."""
+    """A local fleet has no loops to read; a blocked or defunct one keeps its own path.
+    (A stop timeout with no death is read by the door instead: the tests below.)"""
     handle = _handle(config=SimpleNamespace(hosts=()) if shape == "no_hosts" else None)
     if shape == "blocked":
-        handle.replacement_blocked = "an earlier stop timed out"
-        handle._block_cause = mesh_teardown.TAG_STOP_TIMEOUT_DELIBERATE
+        handle.replacement_blocked = "an earlier stop failed"
+        handle._block_cause = mesh_teardown.TAG_STOP_REPORTED_FAILURE
     if shape == "defunct":
         handle.defunct = True
     _reset(fleet, handle)
@@ -250,3 +257,153 @@ def test_an_exit_during_the_reading_records_no_death(fleet, monkeypatch):
         _reset(fleet, handle)
     assert getattr(handle, "_supervision_death_report", None) is None
     assert handle.procs.reasons == []
+
+
+# ------------------------- a stop that timed out with no worker death behind it
+
+
+def _deliberate(fleet, monkeypatch, now=None):
+    """A Reset that found no loop moved, then timed out: the latch a probe alone never lifts.
+
+    The doors below read the loops after it; a zero reuse window lets each one read."""
+    monkeypatch.setattr(mesh_liveness, "PROBE_MIN_INTERVAL_S", 0.0)
+    fleet.ids = dict(OLD)
+    handle = _handle()
+    outcome, _calls = _reset(fleet, handle)
+    assert outcome.status is RecycleStatus.PROC_STOP_TIMED_OUT
+    assert mesh_teardown.block_cause(handle) == mesh_teardown.TAG_STOP_TIMEOUT_DELIBERATE
+    fleet.reads.clear()
+    fleet.ids = dict(NEW) if now is None else now
+    return handle
+
+
+def test_dgxm_restart_after_a_deliberate_timeout_lets_the_next_render_replace_the_fleet(
+        fleet, monkeypatch):
+    """The render's door reads every loop on a new id, records the death, and releases
+    on the fleet-wide proof. The reading holds no lock and uses the first read's bound."""
+    handle = _deliberate(fleet, monkeypatch)
+    assert mesh_liveness.try_release(handle) is True
+    assert handle.teardown_complete is True and handle.replacement_blocked is None
+    assert handle._supervision_death_report.startswith(restart_evidence.REPORT_PREFIX)
+    assert fleet.reads == [(restart_reattach.PRECHECK_PROBE_S, False)]
+    assert fleet.probes == 1
+
+
+def test_a_reset_after_dgxm_restart_clears_a_deliberate_latch(fleet, monkeypatch):
+    handle = _deliberate(fleet, monkeypatch)
+    outcome, calls = _reset(fleet, handle)
+    assert outcome.status is RecycleStatus.RECYCLED and outcome.already_recycled is True
+    assert calls == ["retire"]
+
+
+class _RestartDuringTheStop(NeverAcknowledged):
+    """`dgxm restart` finishes while the Reset's stop waits: every loop moves meanwhile."""
+
+    def __init__(self, fleet) -> None:
+        super().__init__()
+        self.fleet = fleet
+
+    def stop(self, reason):
+        self.fleet.ids = dict(NEW)
+        return super().stop(reason)
+
+
+def test_a_reset_pressed_during_dgxm_restart_is_released_once_its_restart_ends(
+        fleet, monkeypatch):
+    """The Reset read the old ids, so its stop asked no proof and timed out. When it
+    asks once more after the stop, every loop is new and every host reads gone."""
+    monkeypatch.setattr(mesh_liveness, "PROBE_MIN_INTERVAL_S", 0.0)
+    fleet.ids = dict(OLD)
+    handle = _handle()
+    handle.procs = _RestartDuringTheStop(fleet)
+    outcome, calls = _reset(fleet, handle)
+    assert outcome.status is RecycleStatus.RECYCLED, outcome.detail
+    assert calls == ["retire"] and fleet.proofs == []
+    assert [owned for _timeout, owned in fleet.reads] == [False, False]
+
+
+@pytest.mark.parametrize("now", [
+    dict(OLD),
+    {A: NEW[A], B: OLD[B]},
+    {A: NEW[A], B: "not-an-id"},
+], ids=["no_loop_moved", "one_host_restarted", "one_id_unreadable"])
+def test_a_deliberate_latch_stays_while_not_every_loop_moved(fleet, monkeypatch, now):
+    """One host restarted, none, or an id that cannot be read: nothing is recorded and no
+    probe runs, so the latch stays, and both doors still name `dgxm restart`."""
+    handle = _deliberate(fleet, monkeypatch, now)
+    assert mesh_liveness.try_release(handle) is False
+    outcome, _calls = _reset(fleet, handle)
+    assert outcome.status is RecycleStatus.PRIOR_TEARDOWN_UNKNOWN
+    assert "`dgxm restart`" in outcome.detail
+    assert fleet.probes == 0 and len(fleet.reads) == 2
+    assert mesh_teardown.block_cause(handle) == mesh_teardown.TAG_STOP_TIMEOUT_DELIBERATE
+    assert getattr(handle, "_supervision_death_report", None) is None
+
+
+def test_every_loop_moved_but_a_host_still_holds_them_keeps_the_latch(fleet, monkeypatch):
+    """The reading alone lifts nothing: the proof reads a host alive, so the latch stays
+    with the after-death words and that host's answer."""
+    handle = _deliberate(fleet, monkeypatch)
+    fleet.after = "alive"
+    assert mesh_liveness.try_release(handle) is False
+    assert handle.teardown_complete is False
+    assert mesh_teardown.block_cause(handle) == mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
+    text = mesh_teardown.blocked_refusal(handle, mesh_teardown.ENSURE_LIVE_DOOR)
+    assert mesh_teardown.sentence_for_cause(mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH) in text
+    assert "answered alive" in text
+
+
+def test_the_reading_is_reused_inside_the_probe_window(fleet, monkeypatch):
+    handle = _deliberate(fleet, monkeypatch, dict(OLD))
+    assert mesh_liveness.try_release(handle) is False
+    monkeypatch.setattr(mesh_liveness, "PROBE_MIN_INTERVAL_S", 60.0)
+    fleet.ids = dict(NEW)
+    for _ in range(3):
+        assert mesh_liveness.try_release(handle) is False
+    assert len(fleet.reads) == 1
+    monkeypatch.setattr(mesh_liveness, "PROBE_MIN_INTERVAL_S", 0.0)
+    assert mesh_liveness.try_release(handle) is True
+    assert len(fleet.reads) == 2
+
+
+def test_a_loop_this_driver_never_dialed_is_not_read(fleet, monkeypatch):
+    handle = _deliberate(fleet, monkeypatch)
+    monkeypatch.setattr(mesh_attach, "_LAST_DIALED", {A: OLD[A]})
+    assert mesh_liveness.try_release(handle) is False
+    assert fleet.reads == []
+
+
+@pytest.mark.parametrize("cause", [
+    mesh_teardown.TAG_STOP_REPORTED_FAILURE,
+    mesh_teardown.TAG_STOP_INTERRUPTED,
+    mesh_teardown.TAG_SETUP_ROLLBACK_INTERRUPTED,
+    mesh_teardown.TAG_CREATION_CLEANUP_UNCONFIRMED,
+])
+def test_only_a_timeout_with_no_death_is_read_again(fleet, monkeypatch, cause):
+    handle = _deliberate(fleet, monkeypatch)
+    handle._block_cause = cause
+    assert mesh_liveness.try_release(handle) is False
+    assert fleet.reads == [] and mesh_teardown.block_cause(handle) == cause
+
+
+def test_an_exit_during_the_doors_reading_changes_nothing(fleet, monkeypatch):
+    from dgx_monarch import driver_exit
+
+    handle = _deliberate(fleet, monkeypatch)
+    monkeypatch.setattr(driver_exit, "_EXITING", threading.Event())
+    real = listener_generation.fleet
+
+    def read_then_exit(config, **kwargs):
+        driver_exit._EXITING.set()
+        return real(config, **kwargs)
+
+    monkeypatch.setattr(listener_generation, "fleet", read_then_exit)
+    assert mesh_liveness.try_release(handle) is False
+    assert mesh_teardown.block_cause(handle) == mesh_teardown.TAG_STOP_TIMEOUT_DELIBERATE
+    assert getattr(handle, "_supervision_death_report", None) is None
+
+
+def test_the_deliberate_words_name_dgxm_restart_and_promise_no_heal():
+    sentence = mesh_teardown.sentence_for_cause(mesh_teardown.TAG_STOP_TIMEOUT_DELIBERATE)
+    assert "`dgxm restart`" in sentence and "restart ComfyUI" in sentence
+    assert "the next attach" not in sentence

@@ -248,7 +248,16 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   once every host shows the old processes gone, and a timeout is the
   after-death one the liveness proof releases (the Reset asks once more, and
   the next render's door after it). Any other reading, an unread id among
-  them, changes nothing. Mechanism and evidence:
+  them, changes nothing. A stop timeout with no death behind it (a Reset
+  pressed while `dgxm restart` still ran, or after one host's restart, a
+  detach, a stall-guard eviction) is read again by each door that asks the
+  liveness proof, before any lock and at most once per probe interval
+  (`restart_evidence.retag`): once every loop this driver dialed serves a new
+  id, the actors that stop could not reach died with their loops, so the cause
+  becomes the after-death one and the same fleet-wide proof may release it.
+  `dgxm restart` on every host therefore clears that latch without a ComfyUI
+  restart; a fleet whose loops did not all move stays latched. Mechanism and
+  evidence:
   [TROUBLESHOOTING.md #2](TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach).
 - The ComfyUI process is the single Monarch client: when it dies its procs die,
   so no orphaned process holds a model. A supervision-class failure on a

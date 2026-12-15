@@ -187,8 +187,9 @@ def timeout_cause(handle: Any) -> str:
     Only a stop that times out after supervision reported a worker death can be
     released by a liveness proof. The same timeout on a Reset an operator
     pressed, on a clean detach, or on a stall-guard eviction has no death behind
-    it, so no liveness proof may release it. One Reset has: one that found every
-    Worker loop serving a new id records that death first (mesh_recycle).
+    it, so no liveness proof may release it, until every Worker loop serves a new
+    id: a Reset that reads that records the death first, and a later door turns
+    this cause into the after-death one (restart_evidence).
     """
     death = getattr(handle, "_supervision_death_report", None)
     deliberate = bool(getattr(handle, "_deferred_eviction_deliberate", False))
@@ -433,7 +434,7 @@ def retire_after_liveness_proof(handle: Any, evidence: Any) -> bool:
     widen any of them:
 
     1. supervision stored a death report through its non-deliberate route, or a
-       Reset stored one on finding every Worker loop on a new id. The route is
+       reading found every Worker loop on a new id (restart_evidence). The route is
        the test, never the wording: a classified supervision death often never
        contains the word stopped;
     2. the recorded cause is the after-death timeout, and only that one;

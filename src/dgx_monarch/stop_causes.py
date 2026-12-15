@@ -22,7 +22,9 @@ _CONFIRM_GONE = "restart ComfyUI after confirming the worker processes are gone"
 
 # One sentence per cause, each naming the action that clears that cause. Only
 # the after-death timeout promises a self-heal: it is the one cause a liveness
-# proof can release (``mesh_teardown.retire_after_liveness_proof``).
+# proof can release (``mesh_teardown.retire_after_liveness_proof``). A timeout
+# with no death becomes that one only once every Worker loop is new
+# (restart_evidence.retag), so its sentence names `dgxm restart`.
 _BLOCK_CAUSE_SENTENCES: dict[str | None, str] = {
     None: ("Reset the Attached mesh; restart ComfyUI only after confirming the "
            "worker processes are gone."),
@@ -36,8 +38,10 @@ _BLOCK_CAUSE_SENTENCES: dict[str | None, str] = {
         "The driver checks the worker processes on the next attach; it "
         "replaces the fleet by itself if they are gone."),
     TAG_STOP_TIMEOUT_DELIBERATE: (
-        f"A stop timed out with no worker death reported, so no second stop "
-        f"will be issued: {_CONFIRM_GONE}."),
+        "A stop timed out with no worker death reported, so no second stop "
+        "will be issued. Run `dgxm restart`: once every Worker loop is new, the "
+        "next render or Reset replaces the fleet when every host shows the old "
+        f"processes gone. Otherwise {_CONFIRM_GONE}."),
     TAG_SETUP_ROLLBACK_INTERRUPTED: (
         f"The setup rollback stop was interrupted: {_CONFIRM_GONE}."),
     TAG_STOP_INTERRUPTED: (

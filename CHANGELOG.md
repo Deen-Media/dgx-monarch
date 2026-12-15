@@ -2851,6 +2851,11 @@ sections after them list every change.
   fleet's death, its stop ends once every host shows the old processes gone,
   and a stop that still times out is released by that same proof
   ([TROUBLESHOOTING #2](docs/TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)).
+  A stop that timed out with no worker death behind it, a Reset pressed while
+  `dgxm restart` still ran among them, no longer needs a ComfyUI restart once
+  `dgxm restart` has run on every host: the next render or Reset finds every
+  loop on a new id and releases the latch when every host shows the old
+  processes gone. Its refusal now says so.
 - Fix: a Worker lost while nothing runs is stopped as soon as Monarch reports
   its fleet lost, about 30 s after the loss, where nothing happened until a
   status call or the next render asked. A render queued while the driver

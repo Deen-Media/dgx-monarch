@@ -18,9 +18,17 @@ an unknown is never read as a death. The death report it writes lets the stop
 end on the fleet-wide liveness proof (mesh_stop._death_proof) and makes a stop
 timeout the after-death one that proof releases (mesh_teardown.timeout_cause);
 the latch still lifts only when every host shows the old processes gone.
+
+A stop that timed out with no death behind it (a Reset pressed while `dgxm
+restart` still ran, or after one host's restart) is read again at each door
+that asks the liveness proof (``retag``): once every loop serves a new id, the
+actors that stop could not reach died with their loops, so the timeout becomes
+the after-death one and the same fleet-wide proof may release it.
 """
 from __future__ import annotations
 
+import time
+from contextlib import nullcontext
 from typing import Any
 
 from . import driver_exit
@@ -65,4 +73,41 @@ def record_death(handle: Any, moves: Any) -> bool:
     handle._supervision_death_report = report(moves)
     log.warning("every Worker loop serves a new proc id (%s); the old fleet's stop ends once "
                 "every host shows its processes gone", ",".join(moves.moved))
+    return True
+
+
+def retag(handle: Any) -> bool:
+    """Make a stop timeout with no death reported the after-death one, once every loop moved.
+
+    Called by mesh_liveness.try_release before any lock. It reads only where this
+    driver dialed every loop, and at most once per ``PROBE_MIN_INTERVAL_S``. The
+    reading alone releases nothing: the caller still asks the fleet-wide proof.
+    """
+    from . import mesh_attach, mesh_liveness, mesh_teardown
+
+    deliberate = mesh_teardown.TAG_STOP_TIMEOUT_DELIBERATE
+    if mesh_teardown.block_cause(handle) != deliberate:
+        return False
+    hosts = tuple(getattr(getattr(handle, "config", None), "hosts", None) or ())
+    if not hosts or any(mesh_attach.last_dialed(host.address) is None for host in hosts):
+        return False
+    moves: Any
+    taken, moves = getattr(handle, "_loop_ids_read", None) or (float("-inf"), None)
+    if time.monotonic() - taken > mesh_liveness.PROBE_MIN_INTERVAL_S:
+        moves = read(handle)
+        if moves is None or driver_exit.exiting():  # an exit during the reading: no change
+            return False
+        handle._loop_ids_read = (time.monotonic(), moves)
+    if not every_loop_moved(moves):
+        return False
+    lock = getattr(handle, "lock", None)
+    with lock if lock is not None else nullcontext():
+        if (mesh_teardown.block_cause(handle) != deliberate
+                or not getattr(handle, "replacement_blocked", None)
+                or getattr(handle, "teardown_complete", False)):
+            return False
+        handle._supervision_death_report = report(moves)
+        handle._block_cause = mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
+    log.warning("a stop that timed out with no worker death reported now has one: every "
+                "Worker loop serves a new proc id (%s)", ",".join(moves.moved))
     return True

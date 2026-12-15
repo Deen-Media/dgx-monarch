@@ -116,7 +116,8 @@ def _restart_reading(handle: Any) -> Any:
 
 
 def _timed_out(handle: Any, retire_completed: Callable[[], None]) -> RecycleOutcome:
-    """After the lock: a stop that timed out after a death is released on the proof, else named."""
+    """After the lock: a stop that timed out after a death, or whose loops have all moved
+    since (restart_evidence.retag), is released on the proof; any other is named."""
     if mesh_liveness.try_release(handle):
         retire_completed()
         return RecycleOutcome(

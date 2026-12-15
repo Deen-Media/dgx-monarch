@@ -222,10 +222,17 @@ death, and at the driver's 15 s proc-state limit Monarch often ends such a
 stop with its timeout: in a 1.5.0 pre-release on the pair, a Reset 3 s after
 `dgxm restart` answered `proc_stop_timed_out` after 32 s two times in three,
 and only a ComfyUI restart cleared the session. A Reset pressed while `dgxm
-restart` still runs does not find every loop on a new id, so it keeps the rule
-for a timeout without a worker death
-([#87](#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn)):
-wait for `dgxm restart` to return first.
+restart` still runs, or after a restart of one host's Worker service alone,
+does not find every loop on a new id, so its stop asks no proof, and a timeout
+is the one without a worker death
+([#87](#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn)).
+That timeout is read again: the Reset asks once more after its stop, and so
+does each later render or Reset, at most once every 2 s. Once every loop
+serves a new id, the log shows `a stop that timed out with no worker death
+reported now has one: every Worker loop serves a new proc id (...)`, then the
+liveness lines above, and the latch is released when every host shows the old
+processes gone. So when `dgxm restart` has finished on every host, the next
+render or Reset clears it, with no ComfyUI restart.
 
 A ComfyUI that exits normally (Ctrl+C, or the server closing) while a render
 is attaching again, or a Pipeline or Gate render is retiring the stale mesh,
@@ -6050,12 +6057,17 @@ Logs show every result as `liveness probe host=... answer=...` and
 
 **A timeout without worker death is different.** An operator Reset, clean
 detach, or stall-guard eviction whose stop times out cannot be released by this
-proof and gets no second stop. Confirm the workers are gone, then restart
-ComfyUI. The render, panel, and Reset error distinguish this state from the
-worker-death recovery above. One Reset is not of this kind: a Reset that finds
-every Worker loop serving a new proc id records the old fleet's death before
-its stop, so its timeout is the worker-death one above
-([#2](#2-every-attach-times-out-after-one-failed-attach)).
+proof alone and gets no second stop. The render, panel, and Reset error
+distinguish this state from the worker-death recovery above, and name two ways
+out. Run `dgxm restart`: once every Worker loop serves a new proc id, the next
+render or Reset reads that, takes the timeout for the worker-death one above,
+and releases it when every host shows the old processes gone
+([#2](#2-every-attach-times-out-after-one-failed-attach)). Or confirm the
+workers are gone, then restart ComfyUI. While not every loop has a new id (one
+host restarted, or an id that cannot be read), the latch stays: the probe's
+answer alone never lifts it. A Reset that finds every loop on a new id before
+its stop records the old fleet's death first, so its timeout is the
+worker-death one from the start.
 
 ## 88. The first render of an FSDP topology refuses with a capacity figure and no proof
 
