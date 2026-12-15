@@ -896,12 +896,14 @@ copied from historical evidence.
     after a crash. The standing toggle reads the memo back after that error,
     in either direction, and the memo as read decides: off writes its revoke
     row, on clears the eligible cards, and each answers 200 with a `notice`
-    that the setting may not survive a power cut, the one case where a power
-    cut can bring back a bypass the ledger calls revoked; a memo that still
-    reads the old value answers 503, and an OFF then writes no revoke row. An
-    unreadable memo reads as off, as for every reader. Within one ComfyUI
-    process, toggle changes take turns under one lock with a bounded wait;
-    two processes that share one cache directory are not serialized. An ON
+    that the setting may not survive a power cut; a memo that still reads the
+    old value answers 503, and an OFF then writes no revoke row. An unreadable
+    memo reads as off, as for every reader. Within one ComfyUI process, toggle
+    changes take turns under one lock with a bounded wait; two processes that
+    share one cache directory are not serialized. Those are the two cases
+    where the ledger can call revoked a bypass in force: a power cut after an
+    OFF so answered can bring the toggle back on behind its revoke row, and an
+    ON and an OFF from two processes can overlap. An ON
     whose grant row lands after its route timed out does not save, and an OFF
     that lands late stands and is logged once; an ON can still land late
     while another writer holds the memo's lock, since that wait is not bounded

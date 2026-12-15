@@ -2154,7 +2154,9 @@ revoke runs the other way round. Revoking one consent, or turning the standing
 auto-rescue toggle off (`nodes/consent_standing.py`), changes the memo first
 and then writes the revoke row as best it can, since revoking is the safe
 direction: after a failure the ledger can show a grant that nothing honours,
-never a bypass in force that it calls revoked. One case remains. When the
+never a bypass in force that it calls revoked. Two cases remain, both for the
+toggle: a memo whose directory does not sync, and two ComfyUI processes that
+share one cache directory. In the first, when the
 toggle's memo is replaced but its directory does not sync, the store raises,
 yet the memo already reads the new value, so the toggle reads it back, in
 either direction, and the memo as read decides: off is off and writes its
@@ -2162,11 +2164,13 @@ revoke row, on is on and clears the eligible cards, each with a 200 that says
 the setting may not survive a power cut, and a power cut can then bring the
 toggle back on while the ledger holds a revoke row. A memo that still reads
 the old value answers 503, and an OFF writes no revoke row. An unreadable memo
-reads as off, as it does for every reader (`consent_store.read`). Within one
-ComfyUI process, changes to the toggle take turns under one lock, so an ON and
-an OFF that overlap cannot leave the bypass on behind a revoke row; a post that
-cannot take the lock within its bound answers 503 and changes nothing. Two
-processes that share one cache directory are not serialized. A change past
+reads as off, as it does for every reader (`consent_store.read`). For the
+second: within one ComfyUI process, changes to the toggle take turns under one
+lock, so an ON and an OFF that overlap cannot leave the bypass on behind a
+revoke row; a post that cannot take the lock within its bound answers 503 and
+changes nothing. Two processes that share one cache directory are not
+serialized, so an ON in one and an OFF in the other can still overlap that
+way. A change past
 the lock can still wait on the ledger's lock or the memo's lock after its
 route has answered that it timed out. An ON checks the route's deadline again
 after its grant row and does not save past it, leaving a grant row that
@@ -2177,8 +2181,9 @@ bound after that check; an OFF posted after it has landed turns rescue off
 again. A 200 from `POST
 /dgxm/consent` whose user must know something (a revoke row not durable or not
 written, a setting that may not survive a power cut) carries that text in
-`notice`, a field a plain 200 never has; `detail` keeps its meaning, the words
-of a refusal. The panel shows a notice where it shows a failure, under the
+`notice`, a new field present only in those two cases. `detail` carries what
+it carried before: the words of a refusal and, on a 200 from a clear-and-retry
+accept, what the clear did (`nodes/old_model_clear.py`). The panel shows a notice where it shows a failure, under the
 toggle or in place of the revoked row, without "Could not", until the next
 action on that control or until a card or grant comes back under that key.
 

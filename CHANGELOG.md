@@ -2211,8 +2211,10 @@ sections after them list every change.
 - Turning Auto-allow capacity rescue off, like revoking one consent, now takes
   effect first and writes its audit row after, as best it can: turning a
   bypass off is the safe direction, so the ledger may show a grant that
-  nothing honours, and calls revoked a bypass still in force only when a power
-  cut undoes a setting whose folder did not sync (below). The toggle used to
+  nothing honours, and calls revoked a bypass still in force in two cases
+  only: a power cut that undoes a setting whose folder did not sync, and two
+  ComfyUI processes sharing one cache directory whose toggle changes overlap
+  (both below). The toggle used to
   write the row first and stay on when the row failed. When the row
   is not durable or not written, the answer is a 200 that says so in a new
   `notice` field, and the panel shows those words under the toggle, or in
@@ -2226,7 +2228,8 @@ sections after them list every change.
   does everywhere. Within one ComfyUI process, two toggle changes now take
   turns, so an on and an off at once can no longer leave rescue on behind a
   revoke row; one that cannot take its turn within its bound answers 503 and
-  changes nothing. An on whose audit row lands after its request timed out
+  changes nothing. Two processes that share one cache directory still do not
+  take turns. An on whose audit row lands after its request timed out
   no longer turns rescue on afterwards; an off that lands late still stands,
   and the driver log says so. The panel's ledger count reads "audit records", not
   "waivers": it counts every waiver and certificate key, revoked ones
