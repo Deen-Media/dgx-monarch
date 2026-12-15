@@ -404,11 +404,12 @@ class GateLedger:
 
     def record(self, key: str, artifacts: str | ArtifactSetSignature, commit: str, verdict: str,
                detail: dict | None = None, context: dict | str | None = None) -> bool | str:
-        """Append one row; True when durable, False when no row was written.
+        """Append one row; True when durable, False when the append failed.
 
         ``NAME_NOT_DURABLE`` (truthy) when the row is written and only the directory
         sync after it failed: readers read it, and a power cut could still lose it.
-        An audit row grants only on True (``gate_audit``)."""
+        False most often means no row, but a row whose own fsync failed may be in the
+        file, where a new reader reads it. An audit row grants only on True (``gate_audit``)."""
         entry = self._entry(key, artifacts, commit, verdict, detail, context)
         try:
             self._append(entry, strict_lock=False)
@@ -463,13 +464,14 @@ class GateLedger:
 
     def withdraw_retest(self, key: str, artifacts: str | ArtifactSetSignature, commit: str,
                         contexts: Iterable[dict | str], retest_id: str, detail: dict) -> bool | str:
-        """Withdraw one retest a fleet fault cut short; False when no row was written.
+        """Withdraw one retest a fleet fault cut short; False when the append failed.
 
         The row repeats the retest's identity as ``begin_retest_required`` wrote
         it in this process, so a reader pairs the two (``gate_ledger_withdrawal``);
         without the row the retest's denial stands. ``NAME_NOT_DURABLE`` (truthy)
         when the row is written and only the directory sync after it failed:
-        readers read the withdrawal, and a power cut could still lose it.
+        readers read the withdrawal, and a power cut could still lose it. False
+        most often means no row, but one whose own fsync failed may still be read.
         """
         try:
             retest = {"key": key, "comfy": commit, gate_ledger_withdrawal.RETEST_ID: retest_id,

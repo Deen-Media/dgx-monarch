@@ -172,7 +172,9 @@ def append_row(path: str, entry: dict[str, Any], *, strict_lock: bool) -> None:
     A non-finite number is written as null, so every row is strict JSON and
     still writable. The row is serialized before the file is opened, so a row
     that cannot be serialized writes nothing. ``NameNotDurable`` is the one
-    failure that leaves the row in the file.
+    failure known to leave the row in the file. A failed fsync of the file
+    itself raises a plain OSError, though the row may be in it and a new reader
+    may read it.
     """
     payload = (json.dumps(replace_nonfinite(entry), separators=(",", ":"),
                           allow_nan=False) + "\n").encode()

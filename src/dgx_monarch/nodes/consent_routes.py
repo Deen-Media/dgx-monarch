@@ -18,6 +18,7 @@ import time
 from typing import Any
 
 from .. import consent_pending, consent_store
+from ..gate_audit_vocab import unsynced_words
 from ..gate_ledger_withdrawal import NAME_NOT_DURABLE
 from ..log import get_logger
 from . import old_model_clear, routes
@@ -60,8 +61,10 @@ def record_waiver(
     stamp: str | None = None,
     run_id: str | None = None,
 ) -> str | None:
-    """Append a permanent WAIVER row and return its key on success, else None;
-    ``NAME_NOT_DURABLE`` for a revoke row readers read whose directory did not sync.
+    """Append a permanent WAIVER row and return its key on success, else None.
+
+    ``NAME_NOT_DURABLE`` when the row is in the ledger but its directory did not
+    sync. A grant so answered is refused, as on None: only a key grants.
 
     The ledger's builder validates row structure and derives the waiver class.
     Audit namespaces and discriminated contexts keep waiver rows from granting
@@ -77,17 +80,10 @@ def record_waiver(
         log.error("consent waiver not recorded (%r); the consent was not saved", exc)
         return None
     fields: dict[str, Any] = {
-        "combo_key": combo_key,
-        "waiver_kind": kind,
-        "target_guard": target_guard,
-        "consent_id": consent_id,
-        "consent_source": consent_source,
-        "memo_context": memo_context,
-        "capability_context": capability_context,
-        "file_identity": file_identity,
-        "unet_name": unet_name,
-        "loras": loras,
-        "reason": reason,
+        "combo_key": combo_key, "waiver_kind": kind, "target_guard": target_guard,
+        "consent_id": consent_id, "consent_source": consent_source, "memo_context": memo_context,
+        "capability_context": capability_context, "file_identity": file_identity,
+        "unet_name": unet_name, "loras": loras, "reason": reason,
     }
     if revoked_by is not None:
         fields["revoked_by"] = revoked_by
@@ -103,11 +99,11 @@ def record_waiver(
             # A grant is refused unless its audit row is durable.
             gate_audit.record_waiver_grant(ledger, artifacts, commit, **fields)
         elif (took := gate_audit.record_waiver(ledger, artifacts, commit, action=action, **fields)) is not True:
-            return NAME_NOT_DURABLE if took == NAME_NOT_DURABLE else None  # the former, a revoke only
+            return NAME_NOT_DURABLE if took == NAME_NOT_DURABLE else None
     except (OSError, TypeError, ValueError, WaiverNotAuditedError) as exc:
-        # A persistence or schema error returns None, which refuses a grant.
+        # A persistence or schema error refuses a grant; so does a row not durable.
         log.error("consent waiver row rejected (%r)", exc)
-        return None
+        return NAME_NOT_DURABLE if getattr(exc, "row_in_ledger", False) else None
     return waiver_key(kind, combo_key)
 
 
@@ -279,6 +275,9 @@ def _accept(key: str, pending_id: str, source: str = "panel") -> tuple[int, dict
         loras=desc.loras,
         stamp=_stamp_for(spec),
     )
+    if ledger_key == NAME_NOT_DURABLE:  # refused all the same: no consent outlives its row
+        return 503, {"ok": False, "detail": unsynced_words(
+            "the waiver's row", " and the consent was not saved") + ", then click again"}
     if ledger_key is None:
         return 503, {"ok": False,
                      "detail": ("the waiver could not be recorded in the identity-gate ledger, "
@@ -400,6 +399,9 @@ def _auto_rescue(value: object, source: str = "panel") -> tuple[int, dict[str, A
         return 503, {"ok": False,
                      "detail": ("the standing authorization could not be recorded in the identity-gate ledger, so "
                                 "the toggle did not change; check that the ComfyUI output directory is writable")}
+    if value and standing == NAME_NOT_DURABLE:  # a grant is refused unless its row is durable
+        return 503, {"ok": False, "detail": unsynced_words(
+            "the standing authorization's row", " and the toggle did not change")}
     try:
         consent_store.set_auto_rescue(value)
     except consent_store.ConsentStoreError as exc:
@@ -409,10 +411,8 @@ def _auto_rescue(value: object, source: str = "panel") -> tuple[int, dict[str, A
     cleared = consent_pending.clear_auto_eligible() if value else 0
     log.info("auto-rescue on capacity set to %s from the %s (%d card(s) cleared)", value, source, cleared)
     if standing == NAME_NOT_DURABLE:  # a revoke row readers read: revoking is the safe direction
-        return 200, {"ok": True, "auto_rescue": value, "cleared": cleared, "detail": (
-            "the toggle is off. Its revoke row is in the identity-gate ledger and readers read it, but the ledger's "
-            "directory did not sync, so the row may not survive a power cut; check the disk that holds the ComfyUI "
-            "output directory")}
+        return 200, {"ok": True, "auto_rescue": value, "cleared": cleared,
+                     "detail": "the toggle is off. " + unsynced_words("Its revoke row")}
     return 200, {"ok": True, "auto_rescue": value, "cleared": cleared}
 
 

@@ -1380,8 +1380,9 @@ def test_the_toggle_turns_off_when_its_revoke_row_is_read_but_its_directory_did_
 
 
 def test_the_toggle_holds_when_a_grant_is_not_durable_or_a_revoke_is_not_written(tmp_path, monkeypatch):
-    """A grant whose row is not durable is refused, as every consent is; a revoke
-    whose row was not written at all is refused, as it always was."""
+    """A grant whose row is not durable is refused, as every consent is, and the
+    answer says its row is in the ledger; a revoke whose row was not written at
+    all is refused, as it always was, with the words it had."""
     from dgx_monarch import gate_ledger_io
 
     kind = consent_routes.STANDING_KIND
@@ -1389,16 +1390,66 @@ def test_the_toggle_holds_when_a_grant_is_not_durable_or_a_revoke_is_not_written
         unsynced.setattr(gate_ledger_io, "fsync_directory", _failing_directory_sync)
         status, body = _toggle(monkeypatch, True)
     assert status == 503 and "the toggle did not change" in body["detail"]
+    assert body["detail"].startswith(
+        "the standing authorization's row is in the identity-gate ledger and readers read it")
+    assert "check the disk that holds the ComfyUI output directory" in body["detail"]
     assert consent_store.auto_rescue() is False
     assert _standing_rows(tmp_path) == [(kind, "grant")]
-    assert _toggle(monkeypatch, True)[0] == 200
 
     def no_space(*_args, **_kwargs):
         raise OSError(28, "No space left on device")
 
     with monkeypatch.context() as full:
         full.setattr(gate_ledger_io, "_open_locked", no_space)
+        status, body = _toggle(monkeypatch, True)
+    assert status == 503 and body["detail"].startswith("the standing authorization could not be recorded")
+    assert consent_store.auto_rescue() is False
+    assert _toggle(monkeypatch, True)[0] == 200
+
+    with monkeypatch.context() as full:
+        full.setattr(gate_ledger_io, "_open_locked", no_space)
         status, body = _toggle(monkeypatch, False)
     assert status == 503 and "the toggle did not change" in body["detail"]
+    assert body["detail"].startswith("the standing authorization could not be recorded")
     assert consent_store.auto_rescue() is True
     assert _standing_rows(tmp_path) == [(kind, "grant"), (kind, "grant")]
+
+
+def test_an_accept_whose_row_is_read_but_not_durable_is_refused_and_says_so(tmp_path, monkeypatch):
+    """No consent outlives its audit row, so the grant is refused; the answer says
+    the row is in the ledger and may not survive a power cut, never that it was
+    not recorded. A row not written at all keeps the words it had."""
+    from dgx_monarch import gate_ledger_io
+
+    path = _checkpoint(tmp_path)
+    card = consent_pending.register_pending(_descriptor(path))
+    seen = []
+
+    async def accept():
+        client = await _build_client(monkeypatch)
+        try:
+            resp = await _post(client, {"action": "accept", "key": card["key"], "id": card["id"]})
+            seen.append((resp.status, (await resp.json())["detail"]))
+        finally:
+            await client.close()
+
+    with monkeypatch.context() as unsynced:
+        unsynced.setattr(gate_ledger_io, "fsync_directory", _failing_directory_sync)
+        asyncio.run(accept())
+    status, said = seen[0]
+    assert status == 503
+    assert said.startswith("the waiver's row is in the identity-gate ledger and readers read it")
+    assert "may not survive a power cut and the consent was not saved" in said
+    assert said.endswith("check the disk that holds the ComfyUI output directory, then click again")
+    assert consent_store.read()["consents"] == {}
+    assert _standing_rows(tmp_path) == [("rescue-slab", "grant")]
+
+    def no_space(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as full:
+        full.setattr(gate_ledger_io, "_open_locked", no_space)
+        asyncio.run(accept())
+    assert seen[1][0] == 503 and seen[1][1].startswith("the waiver could not be recorded")
+    assert consent_store.read()["consents"] == {}
+    assert consent_pending.pending_count() == 1

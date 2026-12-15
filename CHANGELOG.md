@@ -2200,8 +2200,10 @@ sections after them list every change.
   not to the one it opened. A row whose folder sync fails after it is written
   is in the ledger and readers read it, so the words about it say that it is
   in the ledger and may not survive a power cut: the ledger's log line, a
-  withdrawal, the capacity stop's sentence, `dgxm gate --repair`, a refused
-  consent and a rescue load's certificate used to say the verdicts will not
+  withdrawal, the capacity stop's sentence, `dgxm gate --repair`, the
+  panel's and Studio's answer to a refused consent, the Auto-allow toggle's
+  answer, the log lines for a standing or environment bypass and for a waived
+  render, and a rescue load's certificate used to say the verdicts will not
   persist, the denial stands, or the row could not be recorded, appended,
   written or kept. A consent whose audit row met this is still refused, and
   the repair still stops there with exit 2. Turning Auto-allow capacity rescue

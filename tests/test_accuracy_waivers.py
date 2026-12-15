@@ -1401,3 +1401,30 @@ def test_a_checkpoint_pin_grant_and_its_use_row_carry_the_pin_guard(rig):
     assert grant["target_guard"] == PIN_SOL_ATTN and grant["waiver_kind"] == SOL_KIND
     assert use["target_guard"] == PIN_SOL_ATTN and use["verdict"] == "WAIVER"
     assert use["run_id"] == "r-pin" and use["stamp"].startswith("rendered-under-waiver")
+
+
+def test_a_use_row_whose_directory_will_not_sync_says_it_is_in_the_ledger(rig, monkeypatch, caplog):
+    """The use row is in the ledger and readers read it, though its name may not
+    survive a power cut: the log says so, never that the render was not written."""
+    import logging
+
+    from dgx_monarch import gate_ledger_io
+
+    monkeypatch.setenv("DGXM_WAIVE_KNOWN_WRONG", "ring_pad")
+    accuracy_waiver.activate(_worker_request(rig, _model(), render_id="r-unsynced"))
+    _bind_worker()
+    base.assert_ulysses_only_padding(2, 1)
+
+    def failing_sync(_directory):
+        raise OSError(5, "directory sync failed")
+
+    monkeypatch.setattr(gate_ledger_io, "fsync_directory", failing_sync)
+    with caplog.at_level(logging.ERROR):
+        consent_waiver.stamp_result({}, [{"waived": accuracy_waiver.stamps()}])
+    said = " ".join(record.getMessage() for record in caplog.records)
+    assert "its use row is in the identity-gate ledger and readers read it" in said
+    assert "may not survive a power cut" in said
+    assert "check the disk that holds the ComfyUI output directory" in said
+    assert "was not written" not in said
+    use = [row for row in GateLedger(rig.output).entries() if row.get("action") == "use"]
+    assert [row["run_id"] for row in use] == ["r-unsynced"]

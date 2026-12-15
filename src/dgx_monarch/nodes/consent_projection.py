@@ -14,7 +14,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .. import residency_mode
+from ..gate_audit_vocab import unsynced_words
 from ..gate_ledger import GateLedgerLookup
+from ..gate_ledger_withdrawal import NAME_NOT_DURABLE
 from ..log import get_logger
 from . import gate_inconclusive
 from .consent_rescue import (
@@ -271,11 +273,14 @@ def audit_non_memo_grant(grant: Any, *, combo_key: str, artifacts: Any, unet_nam
     except Exception as exc:
         log.error("a %s capacity bypass for %s could not be audited (%r)", source, unet_name, exc)
     finally:
-        if recorded is None:  # no row, so the next bypass must try again
+        if recorded is None or recorded == NAME_NOT_DURABLE:  # the next bypass tries again
             with _AUDIT_LOCK:
                 if _AUDITED_NON_MEMO_GRANTS.get(token) is claim:
                     del _AUDITED_NON_MEMO_GRANTS[token]
-    if recorded is None:
+    if recorded == NAME_NOT_DURABLE:
+        log.error("a %s capacity bypass for %s still applies; %s", source, unet_name,
+                  unsynced_words("its grant row", ", so the next bypass writes its row again"))
+    elif recorded is None:
         log.error("a %s capacity bypass for %s was not written to the identity-gate ledger; "
                   "check that the ComfyUI output directory is writable", source, unet_name)
 

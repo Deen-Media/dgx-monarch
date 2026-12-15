@@ -519,18 +519,22 @@ def test_a_grant_whose_directory_will_not_sync_is_refused_though_its_row_is_writ
     said = str(refused.value)
     assert "is in the identity-gate ledger and readers read it" in said and "power cut" in said
     assert "could not be written" not in said
-    # A revoke row answers that it is written but not durable, since revoking is
-    # the safe direction; a grant or use row answers as before, True or False.
+    assert refused.value.row_in_ledger is True
+    # A revoke or use row answers that it is written but not durable, since
+    # revoking is the safe direction and a use row records what already ran; a
+    # grant row answers as before, True or False.
+    unsynced = ledger_mod.gate_ledger_withdrawal.NAME_NOT_DURABLE
     assert gate_audit.record_waiver(led, _artifacts(), COMMIT, action="revoke", revoked_by="gate_fail",
-                                    **_waiver_fields()) == ledger_mod.gate_ledger_withdrawal.NAME_NOT_DURABLE
+                                    **_waiver_fields()) == unsynced
     assert gate_audit.record_waiver(led, _artifacts(), COMMIT, action="grant", **_waiver_fields()) is False
     assert gate_audit.record_waiver(led, _artifacts(), COMMIT, action="use", run_id="run-7",
-                                    **_waiver_fields(stamp="rendered-under-waiver")) is False
+                                    **_waiver_fields(stamp="rendered-under-waiver")) == unsynced
     assert [row["action"] for row in led.entries()] == ["grant", "revoke", "grant", "use"]
     led.record = lambda *args, **kwargs: False
     with pytest.raises(gate_audit.WaiverNotAuditedError) as unwritten:
         gate_audit.record_waiver_grant(led, _artifacts(), COMMIT, **_waiver_fields())
     assert "this consent could not be written to the identity-gate ledger" in str(unwritten.value)
+    assert unwritten.value.row_in_ledger is False
 
 
 def test_a_certificate_whose_directory_will_not_sync_says_its_row_is_in_the_ledger(

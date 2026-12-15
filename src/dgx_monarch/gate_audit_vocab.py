@@ -119,8 +119,22 @@ class WaiverNotAuditedError(GateAuditError):
     ledger, but its name may not survive a power cut); the panel refuses that grant.
 
     A standing or environment bypass still applies, and
-    ``audit_non_memo_grant`` logs the failure.
+    ``audit_non_memo_grant`` logs the failure. ``row_in_ledger`` is True when
+    the row is in the ledger and only its directory sync failed.
     """
+
+    def __init__(self, message: str, *, row_in_ledger: bool = False) -> None:
+        super().__init__(message)
+        self.row_in_ledger = row_in_ledger
+
+
+def unsynced_words(row: str, outcome: str = "") -> str:
+    """What a caller says of a row that is in the ledger but whose directory did
+    not sync (``NAME_NOT_DURABLE``): ``row`` names it, ``outcome`` says what was
+    therefore not done."""
+    return (f"{row} is in the identity-gate ledger and readers read it, but the ledger's directory did "
+            f"not sync, so the row may not survive a power cut{outcome}; check the disk that holds the "
+            "ComfyUI output directory")
 
 
 def new_consent_id() -> str:

@@ -229,9 +229,10 @@ def record_waiver(ledger: GateLedger, artifacts: str | ArtifactSetSignature, com
                   **fields: Any) -> bool | str:
     """Append grant, revoke, or actual class-K use; raise on malformed input.
 
-    True when the row is durable, else False, except that a revoke row whose
-    directory did not sync answers ``NAME_NOT_DURABLE``: readers read it, and
-    revoking is the safe direction, so its caller still turns the consent off.
+    True when the row is durable, else False, except that a revoke or use row
+    whose directory did not sync answers ``NAME_NOT_DURABLE``: readers read it,
+    revoking is the safe direction, and a use row records what already ran. A
+    grant row never answers so (``record_waiver_grant``).
 
     Class C/U residency facts belong in per-load CAPACITY_CERTIFIED rows, which
     avoids redundant per-render rows in a linearly scanned ledger.
@@ -239,7 +240,7 @@ def record_waiver(ledger: GateLedger, artifacts: str | ArtifactSetSignature, com
     _check_artifacts(artifacts)
     row = build_waiver_row(**fields)
     took = _append(ledger, row, artifacts, commit)
-    return took if took == NAME_NOT_DURABLE and row.detail["action"] == "revoke" else took is True
+    return took if took == NAME_NOT_DURABLE and row.detail["action"] != "grant" else took is True
 
 
 def record_waiver_grant(ledger: GateLedger, artifacts: str | ArtifactSetSignature, commit: str,
@@ -258,7 +259,8 @@ def record_waiver_grant(ledger: GateLedger, artifacts: str | ArtifactSetSignatur
             "ledger's directory did not sync, so the row may not survive a power cut. For that "
             "reason, if the consent came from the panel or Studio, it was not granted; a "
             "standing or environment bypass still applies without its audit row. Check the "
-            "disk that holds the ComfyUI output directory; the next click or load tries again.")
+            "disk that holds the ComfyUI output directory; the next click or load tries again.",
+            row_in_ledger=True)
     if took is not True:
         raise WaiverNotAuditedError(
             "this consent could not be written to the identity-gate ledger. If it came from the panel or "

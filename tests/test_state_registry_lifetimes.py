@@ -1065,3 +1065,42 @@ def test_retained_ownership_and_the_poison_latch_cannot_disagree():
     finally:
         slab_lifetime._RETAINED_FAILED_LOAD_RESOURCES.clear()
         slab_lifetime._FAILED_LOAD_CLEANUP_POISONED = False
+
+
+def test_a_bypass_row_whose_directory_will_not_sync_says_it_is_in_the_ledger(
+        tmp_path, monkeypatch, caplog, _restore_residency_memos):
+    """The grant row is in the ledger and readers read it, though its name may
+    not survive a power cut: the log says so, the bypass still applies, and the
+    claim is released, so the next bypass writes its row again."""
+    import logging
+    import types
+
+    from dgx_monarch import gate_ledger_io
+    from dgx_monarch.gate_ledger import GateLedger
+
+    output = tmp_path / "out"
+    folder = types.ModuleType("folder_paths")
+    folder.get_output_directory = lambda: str(output)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "folder_paths", folder)
+    checkpoint = tmp_path / "model.safetensors"
+    checkpoint.write_bytes(b"0")
+    combo = "3a91c0d4e77b21f508ac6b39"
+    grant = SimpleNamespace(key=None, consent_source="env", kind="rescue-slab",
+                            id="c" * 32, reason="headless bypass")
+
+    def failing_sync(_directory):
+        raise OSError(5, "directory sync failed")
+
+    monkeypatch.setattr(gate_ledger_io, "fsync_directory", failing_sync)
+    with caplog.at_level(logging.ERROR):
+        consent_projection.audit_non_memo_grant(
+            grant, combo_key=combo, artifacts="a" * 64, unet_name=checkpoint.name,
+            path=str(checkpoint), context={})
+    said = " ".join(record.getMessage() for record in caplog.records)
+    assert "a env capacity bypass for model.safetensors still applies" in said
+    assert "its grant row is in the identity-gate ledger and readers read it" in said
+    assert "the next bypass writes its row again" in said
+    assert "check the disk that holds the ComfyUI output directory" in said
+    assert "was not written" not in said
+    assert ("rescue-slab", combo, "env", "c" * 32) not in consent_projection._AUDITED_NON_MEMO_GRANTS
+    assert [row["action"] for row in GateLedger(str(output)).entries()] == ["grant"]

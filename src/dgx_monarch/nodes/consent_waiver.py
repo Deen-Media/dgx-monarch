@@ -457,6 +457,8 @@ def stamp_result(out: dict, results: object, source: object = None) -> dict:
 def _record_use_row(entry: Mapping[str, Any]) -> None:
     """Write one permanent row for a waiver this render used."""
     from ..consent_kinds import KIND_SPECS
+    from ..gate_audit_vocab import unsynced_words
+    from ..gate_ledger_withdrawal import NAME_NOT_DURABLE
     from .consent_routes import _reason_for, record_waiver
 
     run_id = str(entry.get("run_id", "") or "")
@@ -474,17 +476,15 @@ def _record_use_row(entry: Mapping[str, Any]) -> None:
         consent_id=str(entry.get("consent_id", "") or ""),
         consent_source=str(entry.get("consent_source", "") or "panel"),
         # Grant and use rows share the exact card-reason builder.
-        reason=_reason_for(spec, None),
-        combo_key=str(facts["combo_key"]), artifacts=str(facts["artifacts"]),
-        memo_context=dict(facts["memo_context"]),
-        capability_context=dict(facts["capability_context"]),
+        reason=_reason_for(spec, None), combo_key=str(facts["combo_key"]), artifacts=str(facts["artifacts"]),
+        memo_context=dict(facts["memo_context"]), capability_context=dict(facts["capability_context"]),
         unet_name=str(facts["unet_name"]), file_identity=str(facts["file_identity"]),
-        loras=int(facts["loras"]), stamp=str(entry.get("stamp", "") or ""),
-        run_id=run_id)
-    if recorded is None:
-        log.error("a render under waiver %s was not written to the identity-gate "
-                  "ledger; check that the ComfyUI output directory is writable",
-                  entry.get("consent_id"))
+        loras=int(facts["loras"]), stamp=str(entry.get("stamp", "") or ""), run_id=run_id)
+    if recorded == NAME_NOT_DURABLE:
+        log.error("a render under waiver %s: %s", entry.get("consent_id"), unsynced_words("its use row"))
+    elif recorded is None:
+        log.error("a render under waiver %s was not written to the identity-gate ledger; check that "
+                  "the ComfyUI output directory is writable", entry.get("consent_id"))
 
 
 def retire_audit(render_id: object) -> None:
