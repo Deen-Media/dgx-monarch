@@ -10,6 +10,7 @@ Python 3.9.
 from __future__ import annotations
 
 import base64
+import errno
 import importlib
 import json
 import os
@@ -17,6 +18,7 @@ import re
 import shutil
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -79,17 +81,90 @@ def _arguments(process: Path) -> str:
     return raw.replace(b"\0", b" ").decode(errors="replace")
 
 
+GONE = (errno.ENOENT, errno.ESRCH)    # the thread or process has ended
+GATED = (errno.EACCES, errno.EPERM)   # the kernel's inspection check refused the read
+
+
+def _read_sources(where: Path, note: Callable[[str], None]) -> dict[str, int]:
+    """Note each path ``where``'s cwd, open files, maps and PYTHONPATH show; return the reads that failed, by errno.
+
+    ``where`` is a process or one of its threads (``task/<tid>``). Each source
+    is read on its own, so a refusal on one keeps what another showed.
+    """
+    failed: dict[str, int] = {}
+    try:
+        note(os.readlink(where / "cwd"))
+    except OSError as exc:
+        failed["cwd"] = exc.errno or errno.EIO
+    try:
+        fds = list((where / "fd").iterdir())
+    except OSError as exc:
+        fds, failed["fd"] = [], exc.errno or errno.EIO
+    for link in fds:
+        try:
+            note(os.readlink(link))
+        except OSError as exc:
+            if exc.errno not in GONE:  # a descriptor closed meanwhile holds nothing
+                failed["fd"] = exc.errno or errno.EIO
+    try:
+        maps = (where / "maps").read_text(errors="replace").splitlines()
+    except OSError as exc:
+        maps, failed["maps"] = [], exc.errno or errno.EIO
+    for line in maps:
+        fields = line.split(None, 5)
+        if len(fields) == 6:
+            note(fields[5])
+    try:
+        environ = (where / "environ").read_bytes().split(b"\0")
+    except OSError as exc:
+        environ, failed["environ"] = [], exc.errno or errno.EIO
+    for value in environ:
+        if value.startswith(b"PYTHONPATH="):
+            for part in value[len(b"PYTHONPATH="):].decode(errors="replace").split(":"):
+                if part.startswith("/"):
+                    note(part)
+                    note(str(Path(part).resolve()))
+    return failed
+
+
+def _through_threads(process: Path, note: Callable[[str], None], alive: Callable[[Path], bool]) -> str:
+    """Read a process whose own reads failed through each of its threads; say how it is placed.
+
+    A leader thread that has exited while others run answers its process's own
+    reads with nothing (cwd ENOENT, environ refused, maps and arguments empty),
+    while each live thread still shows its working folder, open files, maps
+    and environment. A read that says its thread has ended holds nothing.
+    Returns ``"placed"`` when the threads answered (what they showed is
+    noted), ``"gated"`` when one refused a read for the kernel's inspection
+    check, and ``"unknown"`` when a read failed in any other way, or the
+    thread list cannot be read while the process still lives.
+    """
+    try:
+        tasks = list((process / "task").iterdir())
+    except OSError as exc:
+        return "placed" if exc.errno in GONE and not alive(process) else "unknown"
+    gated = False
+    for task in tasks:
+        errors = {error for error in _read_sources(task, note).values() if error not in GONE}
+        if errors - set(GATED):
+            return "unknown"
+        gated = gated or bool(errors)
+    return "gated" if gated else "placed"
+
+
 def _scan_slots_in_use(releases: Path) -> tuple[set[str], bool]:
     """Return the slot names this user's processes still use, and whether one could not be placed.
 
-    Each procfs source (``cwd``, ``fd``, ``maps``, ``environ``) is read on its
-    own, so a refusal on one keeps what another showed. The kernel gates those
-    four behind one check, which this user's own service manager, its helper
-    and an agent that blocks inspection of itself refuse. A live process with
-    such a failed read is placed by its argument list, which is not gated: it
-    holds each slot its arguments name, anywhere in an argument, and nothing
-    else. The second value is True only when a live process's argument list
-    cannot be read either; ``retire`` then holds every slot.
+    Each process's ``cwd``, ``fd``, ``maps`` and ``environ`` are read on their
+    own (``_read_sources``). Where one of its own reads fails, it is read again
+    through each of its threads (``_through_threads``), which answer for a
+    process whose leader thread has exited. The kernel gates those four reads
+    behind one check, which this user's own service manager, its helper and an
+    agent that blocks inspection of itself refuse on every thread: such a
+    process is placed by its argument list, which is not gated. It holds each
+    slot its arguments name, anywhere in an argument, and nothing else. The
+    second value is True when a live process can be placed by neither its
+    threads nor its arguments; ``retire`` then holds every slot.
     """
     roots = {str(releases), str(releases.resolve())}
     names: set[str] = set()
@@ -125,57 +200,21 @@ def _scan_slots_in_use(releases: Path) -> tuple[set[str], bool]:
     for process in RETIRE_PROC.iterdir():
         if not process.name.isdigit():
             continue
-        failed = False
+        owner_unknown = False
         try:
             st = process.stat()
         except FileNotFoundError:
             continue
         except OSError:
-            failed = True  # owner unknown: its arguments still say what it holds
-        if not failed and st.st_uid != os.geteuid():
+            owner_unknown = True  # its threads and arguments still say what it holds
+        if not owner_unknown and st.st_uid != os.geteuid():
             continue
-
-        try:
-            note(os.readlink(process / "cwd"))
-        except OSError:
-            failed = True
-
-        try:
-            fds = list((process / "fd").iterdir())
-        except OSError:
-            fds = []
-            failed = True
-        for link in fds:
-            try:
-                note(os.readlink(link))
-            except FileNotFoundError:
-                pass
-            except OSError:
-                failed = True
-
-        try:
-            maps = (process / "maps").read_text(errors="replace").splitlines()
-        except OSError:
-            maps = []
-            failed = True
-        for line in maps:
-            fields = line.split(None, 5)
-            if len(fields) == 6:
-                note(fields[5])
-
-        try:
-            environ = (process / "environ").read_bytes().split(b"\0")
-        except OSError:
-            environ = []
-            failed = True
-        for value in environ:
-            if value.startswith(b"PYTHONPATH="):
-                for part in value[len(b"PYTHONPATH="):].decode(errors="replace").split(":"):
-                    if part.startswith("/"):
-                        note(part)
-                        note(str(Path(part).resolve()))
-
-        if failed and alive(process):
+        if not _read_sources(process, note) and not owner_unknown:
+            continue
+        placed = _through_threads(process, note, alive)
+        if placed == "unknown" and alive(process):
+            unplaced = True
+        elif placed == "gated" and alive(process):
             try:
                 note_arguments(_arguments(process))
             except OSError:

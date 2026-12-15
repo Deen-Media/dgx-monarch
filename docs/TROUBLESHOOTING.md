@@ -5102,8 +5102,10 @@ you start anything. Preconditions and settlement are canonical in
 [INSTALL.md](INSTALL.md#updating). After an update that succeeded, `<n> old
 release slots on <host> were not removed this time; the next update tries
 again` means retirement kept those slots back: a process of yours still uses
-one, a process of yours allowed no inspection and named it in its arguments
-(or its argument list could not be read either, which keeps every slot), or
+one (a thread of it, where its first thread has exited), a process of yours
+allowed no inspection and named it in its arguments, a process of yours could
+be placed neither by its threads nor by its arguments (which keeps every
+slot), or
 the step ran out of its 120 seconds. The update itself is fine. The slots go
 at the first later verified update that finds no process holding them; the
 rule is in [INSTALL.md](INSTALL.md#verified-activation-and-recovery).
@@ -5114,8 +5116,9 @@ details. The default and custom path rules, how the `setup_compensation`
 counts tell an unchanged config from a rolled-back one, and every no-receipt
 and partial-publication case are in [INSTALL.md](INSTALL.md#operator-receipts).
 When a command says the receipt may be on disk at a path, its write failed
-after the receipt was published (setup's JSON reads `receipt_write_unknown`):
-read that file before you rerun anything.
+after the receipt was published (setup's result code reads
+`receipt_write_unknown`, or ends in `_receipt_write_unknown` for a setup that
+was refused or failed): read that file before you rerun anything.
 
 The [operator checks](VALIDATION.md#operator-checks) cover readiness, repair
 (including refusal during a conflicting operation), guided setup and its

@@ -358,6 +358,17 @@ def publish_receipt(
         return None if publication_uncertain(exc) else False
 
 
+def receipt_failure(failure: str, written: bool | None) -> str:
+    """``failure`` as a result code that also says what is true of its receipt, from ``publish_receipt``'s answer.
+
+    A written receipt keeps the code; one that was not written adds
+    ``_receipt_write_failed``, and one that may be on disk ``_receipt_write_unknown``.
+    """
+    if written:
+        return failure
+    return f"{failure}_receipt_write_{'failed' if written is False else 'unknown'}"
+
+
 def write_receipt(receipt: Mapping[str, object], path: str | os.PathLike[str] | None = None,
                   *, state_home: str | os.PathLike[str] | None = None) -> Path:
     """Publish an immutable 0600 receipt without overwriting; fsync its file and directories."""

@@ -1901,13 +1901,18 @@ starts from the kept slot. It then removes only a slot it can prove dead:
   `compensated`, or a failed guided setup's `closed.json`. A slot that guided
   setup installed has no such mark and stays;
 - no process of yours works in it, runs or maps a file from it, holds a file
-  open in it, or names it in `PYTHONPATH`. The kernel shows those four facts
-  only for a process that allows inspection, and some of yours do not: your
-  own `systemd --user` manager, its `(sd-pam)` helper, an `ssh-agent`. For a
-  process whose reads fail, retirement reads its argument list, which the
-  kernel always shows you, and that process holds each slot whose path
-  appears anywhere in an argument and no other. If the argument list cannot
-  be read either, every slot stays until the next update.
+  open in it, or names it in `PYTHONPATH`. Where a process's own reads fail,
+  retirement reads those four facts again through each of its threads: a
+  process whose first thread has exited while others run (a Monarch actor
+  shutting down) shows nothing itself, and its live threads still show where
+  they work. The kernel shows those facts only for a process that allows
+  inspection, and some of yours do not: your own `systemd --user` manager,
+  its `(sd-pam)` helper, an `ssh-agent`. A process whose threads refuse for
+  that reason is placed by its argument list, which the kernel always shows
+  you, and holds each slot whose path appears anywhere in an argument and no
+  other. If its threads fail any other way, its thread list cannot be read,
+  or its argument list cannot be read either, every slot stays until the
+  next update.
 
 Every other folder stays, including a slot another update is still staging.
 Each slot is renamed to `.retiring-<name>` before removal, so a stop halfway

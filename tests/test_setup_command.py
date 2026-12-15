@@ -2090,6 +2090,37 @@ def test_a_receipt_whose_folder_close_failed_reads_as_maybe_written(tmp_path: Pa
     assert outcome.receipt_written is None
 
 
+@pytest.mark.parametrize("uncertain", [True, False], ids=["may-be-on-disk", "not-written"])
+@pytest.mark.parametrize("refusal", ["readiness_blocked", "config_lock_unavailable"])
+def test_a_refused_setup_says_what_is_true_of_its_receipt(tmp_path: Path, refusal: str, uncertain: bool):
+    """A refused setup's result code says whether its receipt may be on disk, as a setup that succeeded does."""
+    runner, _calls = _runner()
+    target = tmp_path / "receipts" / "setup.json"
+
+    def write_receipt(_receipt, _path=None):
+        if uncertain:
+            raise operator_receipt._uncertain_publication_error("published, but its folder's close failed", target)
+        raise OSError("state directory unavailable")
+
+    def unavailable(_path):
+        raise OSError("lock")
+
+    changes = {"transport_security": ""} if refusal == "readiness_blocked" else {}
+    ops_changes = {"config_lock": unavailable} if refusal == "config_lock_unavailable" else {}
+    outcome = setup_command.run_setup(_request(tmp_path, apply=True, assume_yes=True, **changes),
+                                      ops=_ops(runner, write_receipt=write_receipt, **ops_changes))
+
+    assert outcome.status == "partial"
+    assert outcome.failure == f"{refusal}_receipt_write_{'unknown' if uncertain else 'failed'}"
+    assert outcome.receipt_written is (None if uncertain else False)
+
+
+def test_a_result_code_names_its_receipt_by_what_publication_answered():
+    assert operator_receipt.receipt_failure("live_readiness_changed", True) == "live_readiness_changed"
+    assert operator_receipt.receipt_failure("live_readiness_changed", False) == "live_readiness_changed_receipt_write_failed"
+    assert operator_receipt.receipt_failure("live_readiness_changed", None) == "live_readiness_changed_receipt_write_unknown"
+
+
 # A re-apply over an existing file keeps the operator's override tables
 # (setup_config_carry.py, docs/CLUSTER.md#re-running-setup). The fabric block is
 # the switched-fabric override a four-Spark owner reported in the forum.

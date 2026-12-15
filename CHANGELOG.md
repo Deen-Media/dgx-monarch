@@ -2645,8 +2645,10 @@ sections after them list every change.
   sync or close failed, or the rollback could not remove it) no longer reads
   as failed. `dgxm update` and `dgxm doctor --repair` say the receipt may be
   on disk at its path and to check it before trying again; `dgxm setup`
-  prints `receipt: UNKNOWN` with the path, and its JSON reports
-  `receipt_write_unknown`. Studio's update reads such a receipt as unknown.
+  prints `receipt: UNKNOWN` with the path, and its result code reads
+  `receipt_write_unknown`, or ends in `_receipt_write_unknown` for a setup
+  that was refused or failed. Studio's update reads such a receipt as
+  unknown.
 - A ComfyUI port that answers the pack's route with a success whose body is
   not JSON, such as a login page, no longer proves the pack absent: the
   update reads driver activity as unknown and refuses.
@@ -3033,10 +3035,13 @@ sections after them list every change.
   repeats finalize's check, keeps this update's slot and the one it replaced
   by real path, and removes only a slot whose own transaction is over and
   that no process of yours still uses; a slot another update is staging, a
-  slot guided setup installed, and anything unreadable stay. A process of
+  slot guided setup installed, and anything unreadable stay. A process whose
+  own reads fail is read again through its threads, so a live thread of a
+  process whose first thread has exited still holds its slot. A process of
   yours that allows no inspection, such as your `systemd --user` manager or
   an `ssh-agent`, holds each slot its argument list names, and every slot
-  when that list cannot be read either. A slot is
+  when that list cannot be read either; so does a process whose threads fail
+  any other way. A slot is
   renamed before removal, a host starts no new removal after 120 seconds,
   and the receipt counts the slots removed, their bytes and the slots kept
   back. Every update used to leave its slot behind and nothing

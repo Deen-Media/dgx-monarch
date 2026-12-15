@@ -11,7 +11,7 @@ from typing import Any, cast
 
 from ..operator_profiles import ProfileResolution, compile_profile
 from . import operator_receipt
-from .operator_receipt import publish_receipt
+from .operator_receipt import publish_receipt, receipt_failure
 from .setup_config_carry import KEPT_WARNING, CarriedCandidate, carry_existing_tables, kept_counts
 from .setup_config_io import (
     ConfigSnapshot,
@@ -132,7 +132,7 @@ def run_setup(request: SetupRequest, *, ops: SetupOps | None = None, plan: Setup
         receipt = builder.finish("failed", notes=["Setup refused before any change: readiness checks found blockers."])
         written = publish_receipt(ops.write_receipt, receipt, request.receipt_path, required=True)
         blocked_status: operator_receipt.ReceiptStatus = "failed" if written else "partial"
-        failure = "readiness_blocked" if written else "readiness_blocked_receipt_write_failed"
+        failure = receipt_failure("readiness_blocked", written)
         return SetupOutcome(blocked_status, plan, False, False, False, False, failure, receipt, written)
     if not request.assume_yes and ops.confirm("Apply the reviewed setup plan? [y/N] ") is not True:
         receipt = builder.finish("planned", notes=["The operator did not confirm the plan."])
@@ -181,7 +181,7 @@ def _lock_failure(
             raise primary
         raise interruption from primary
     status: operator_receipt.ReceiptStatus = "failed" if written else "partial"
-    failure = "config_lock_unavailable" if written else "config_lock_unavailable_receipt_write_failed"
+    failure = receipt_failure("config_lock_unavailable", written)
     return SetupOutcome(status, plan, False, False, False, False, failure, receipt, written)
 
 

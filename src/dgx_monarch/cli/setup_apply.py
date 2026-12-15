@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import Any, cast
 
 from . import operator_receipt
-from .operator_receipt import publish_receipt
+from .operator_receipt import publish_receipt, receipt_failure
 from .setup_config_io import ConfigMutation, ConfigSnapshot, decode_snapshot, verify_setup
 from .setup_config_transaction import ConfigTransaction
 from .setup_models import SetupOps, SetupOutcome, SetupPlan, SetupRequest
@@ -62,7 +62,7 @@ def run_confirmed_setup(
             receipt = builder.finish("failed", notes=["The reviewed setup evidence changed; setup made no changes."])
             written = publish_receipt(ops.write_receipt, receipt, request.receipt_path, required=True)
             status: operator_receipt.ReceiptStatus = "failed" if written else "partial"
-            failure = "live_readiness_changed" if written else "live_readiness_changed_receipt_write_failed"
+            failure = receipt_failure("live_readiness_changed", written)
             return SetupOutcome(status, plan, False, False, False, False, failure, receipt, written)
         candidate_config = replace(plan.config, source=str(plan.config_path))
         if request.install_service:
@@ -268,7 +268,7 @@ def run_confirmed_setup(
                 interruption = publish_error
         if not written:
             status = "partial"
-            failure = f"{failure}_receipt_write_failed"
+            failure = receipt_failure(failure, written)
         if interruption is not None:
             if interruption is primary:
                 raise
@@ -374,7 +374,7 @@ def _pre_config_service_outcome(
     written = publish_receipt(ops.write_receipt, receipt, request.receipt_path, required=True)
     if not written:
         status = "partial"
-        failure = f"{failure}_receipt_write_failed"
+        failure = receipt_failure(failure, written)
     return SetupOutcome(status, plan, False, False, services_changed, False, failure, receipt, written)
 
 
@@ -396,7 +396,7 @@ def _uncertain_verification_outcome(
     )
     written = publish_receipt(ops.write_receipt, receipt, request.receipt_path, required=True)
     if not written:
-        failure = f"{failure}_receipt_write_failed"
+        failure = receipt_failure(failure, written)
     return SetupOutcome("partial", plan, True, mutation.changed, services_changed, False, failure, receipt, written)
 
 
@@ -429,7 +429,7 @@ def _failed_outcome(
     written = publish_receipt(ops.write_receipt, receipt, request.receipt_path, required=True)
     if not written:
         status = "partial"
-        failure = f"{failure}_receipt_write_failed"
+        failure = receipt_failure(failure, written)
     return SetupOutcome(status, plan, True, mutation.changed, services_changed, False, failure, receipt, written)
 
 
