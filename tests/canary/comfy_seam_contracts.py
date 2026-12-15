@@ -152,8 +152,9 @@ The seams, in run order:
                               inside its window, one call outside or at CFG 1
  45. lora shape-changing set  the shape test the LoRA shape guard runs, the
                               control LoRA that widens video_embedder, and
-                              convert_lora's trigger key sets, which the bake
-                              price charges whole
+                              convert_lora's trigger key sets in order, each
+                              with the bake price's treatment: whole, or by
+                              its mapped weights for a prefix rename only
  46. dynamic prompt asymmetry  CLIP Text Encode's text declares dynamicPrompts and
                               Text (Multiline)'s value does not, which the JSON
                               prompts of the MOSS-Image layout and Ideogram 4
@@ -6345,15 +6346,44 @@ def _assert_lora_shape_changing_set_seam() -> None:
     _assert_convert_lora_triggers()
 
 
+def _convert_lora_treatment(converter: Callable[..., object]) -> str:
+    """"rename" for a converter that only renames prefixes capacity_lora_bake's
+    ``_normalize`` cannot tell apart (one ``state_dict_prefix_replace`` call with
+    literal pairs), so the ordinary mapping reads the file as ComfyUI patches it;
+    "whole" for any other converter, which may turn keys into new patches."""
+    import ast
+    import textwrap
+
+    from dgx_monarch.capacity_lora_bake import _normalize
+
+    function = ast.parse(textwrap.dedent(inspect.getsource(converter))).body[0]
+    body = [stmt for stmt in function.body
+            if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))]
+    call = body[0].value if len(body) == 1 and isinstance(body[0], ast.Return) else None
+    if not (isinstance(call, ast.Call) and ast.unparse(call.func) == "comfy.utils.state_dict_prefix_replace"
+            and len(call.args) == 2 and not call.keywords and isinstance(call.args[1], ast.Dict)):
+        return "whole"
+    table = call.args[1]
+    sides = [*table.keys, *table.values]
+    if not table.keys or not all(isinstance(side, ast.Constant) and isinstance(side.value, str) for side in sides):
+        return "whole"  # a ``**`` entry or a computed name: not a plain rename
+    olds = [side.value for side in table.keys]  # type: ignore[union-attr]
+    news = [side.value for side in table.values]  # type: ignore[union-attr]
+    return "rename" if [_normalize(old) for old in olds] == [_normalize(new) for new in news] else "whole"
+
+
 def _assert_convert_lora_triggers() -> None:
-    """convert_lora's trigger key sets are the ones capacity_lora_bake prices whole.
+    """convert_lora's trigger key sets, in its order, and how capacity_lora_bake prices each.
 
     capacity_lora_bake reads a LoRA's keys as load_lora would and skips a bare
-    ``.weight`` or ``.bias`` no adapter reads; a file convert_lora rewrites first
-    can turn such a key into an applied patch, so the bake price charges a file
-    that matches one of these sets whole (``_CONVERT_LORA_TRIGGERS``). Each
-    ``if`` of convert_lora must test only ``"<key>" in sd`` terms joined by
-    ``and``, and the sets must equal the repo's: a new converter fails here.
+    ``.weight`` or ``.bias`` no adapter reads. A file convert_lora rewrites first
+    can turn such a key into an applied patch, so a set whose converter does more
+    than rename prices whole; one whose converter only renames a prefix the
+    mapping ignores (Wan Fun's) prices by its mapped weights
+    (``_CONVERT_LORA_TRIGGERS``). Each ``if`` of convert_lora must test only
+    ``"<key>" in sd`` terms joined by ``and`` and return its converter on ``sd``;
+    the sets, their order and each converter's treatment must equal the repo's,
+    so a new converter, or a rename that starts doing more, fails here.
     """
     import ast
     import textwrap
@@ -6365,7 +6395,7 @@ def _assert_convert_lora_triggers() -> None:
     tree = ast.parse(textwrap.dedent(inspect.getsource(comfy.lora_convert.convert_lora)))
     function = tree.body[0]
     assert isinstance(function, ast.FunctionDef), "lora convert trigger seam: convert_lora is no function"
-    found: set[frozenset[str]] = set()
+    found: list[tuple[frozenset[str], str]] = []
     for node in ast.walk(function):
         if not isinstance(node, ast.If):
             continue
@@ -6378,11 +6408,15 @@ def _assert_convert_lora_triggers() -> None:
                 f"lora convert trigger seam: convert_lora tests {ast.unparse(node.test)!r}, "
                 "which is no set of key-in-dict terms")
             keys.append(term.left.value)
-        found.add(frozenset(keys))
-    pinned = {frozenset(trigger) for trigger in _CONVERT_LORA_TRIGGERS}
+        returned = node.body[0].value if len(node.body) == 1 and isinstance(node.body[0], ast.Return) else None
+        assert (isinstance(returned, ast.Call) and isinstance(returned.func, ast.Name)
+                and hasattr(comfy.lora_convert, returned.func.id)), (
+            f"lora convert trigger seam: convert_lora's branch on {sorted(keys)} returns no converter of sd")
+        found.append((frozenset(keys), _convert_lora_treatment(getattr(comfy.lora_convert, returned.func.id))))
+    pinned = [(frozenset(trigger), how) for trigger, how in _CONVERT_LORA_TRIGGERS]
     assert found == pinned, (
-        f"lora convert trigger seam: convert_lora triggers on {sorted(map(sorted, found))}, "
-        f"capacity_lora_bake on {sorted(map(sorted, pinned))}")
+        f"lora convert trigger seam: convert_lora triggers on {[(sorted(k), how) for k, how in found]}, "
+        f"capacity_lora_bake on {[(sorted(k), how) for k, how in pinned]}")
 
 
 def _assert_dynamic_prompt_asymmetry_seam() -> None:

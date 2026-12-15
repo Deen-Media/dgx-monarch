@@ -2519,11 +2519,13 @@ sections after them list every change.
   OFT, GLoRA), where it priced only the LoRA pairs. A LoCon file's
   `.lora_mid.weight` prices with its pair, and a bare `.weight` or `.bias`
   that ComfyUI's `load_lora` reports as not loaded adds nothing, as before.
-  A file that ComfyUI's `convert_lora` rewrites before loading (the Flux BFL
-  and MOSS-Image control forms, Wan Fun, USO) prices whole, since its
-  converters turn bare keys into applied patches; the control forms widen
-  the model's input, which the Worker's LoRA shape guard refuses before any
-  bake.
+  A file that ComfyUI's `convert_lora` turns into new patches before loading
+  prices whole: the Flux BFL and MOSS-Image control forms, whose converters
+  make bare keys into applied patches and widen the model's input (which the
+  Worker's LoRA shape guard refuses before any bake), and USO, whose
+  converter names a slice of a fused weight the price cannot place. A Wan
+  Fun file, which `convert_lora` only renames (`lora_unet__` to
+  `lora_unet_`), prices by the weights it patches, as before.
 - The cross-rank capacity agreement refuses, before anything loads, a reply
   set in which a rank that will hold a requested model slot returned no price
   for it (a Worker of another build, or a reply cut short), where it admitted

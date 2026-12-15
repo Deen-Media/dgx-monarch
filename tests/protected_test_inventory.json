@@ -405,6 +405,7 @@
       "test_a_resolution_failure_prices_the_whole_checkpoint": "c27428bb95a0407f",
       "test_a_stack_of_two_loras_dedupes_a_shared_target": "f66f783cc6590b52",
       "test_a_stock_swap_of_the_same_checkpoint_credits_one_file": "bacf1c16e921e52a",
+      "test_a_wan_fun_lora_prices_the_weights_its_renamed_keys_patch": "b49a4887930b5a70",
       "test_an_empty_stack_changes_nothing": "ff29fc91da27e068",
       "test_an_unmapped_target_prices_the_whole_checkpoint": "c8002f989477025d",
       "test_an_unrecognized_lora_container_prices_the_whole_checkpoint": "0bdfd296be35674a",

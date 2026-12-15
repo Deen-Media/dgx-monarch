@@ -704,6 +704,29 @@ def test_a_flux_bfl_control_lora_prices_whole(tmp_path):
         "img_in.lora_A.weight": ("BF16", [4, 64]), "img_in.lora_B.weight": ("BF16", [2048, 4])}) == 2048 * 64 * 2
 
 
+def test_a_wan_fun_lora_prices_the_weights_its_renamed_keys_patch(tmp_path):
+    """convert_lora's Wan Fun converter only renames ``lora_unet__`` to ``lora_unet_``; it makes
+    no new patch, so the file prices by the weights its stems map to, as ComfyUI patches them,
+    and a bare weight in it is still one load_lora skips."""
+    ckpt_path = tmp_path / "wan.safetensors"
+    _write_safetensors(ckpt_path, {"blocks.0.cross_attn.k.weight": ("BF16", [1024, 1024]),
+                                   "blocks.0.self_attn.o.weight": ("BF16", [1024, 1024]),
+                                   "blocks.0.ffn.0.weight": ("BF16", [4096, 1024]),
+                                   "blocks.1.ffn.2.weight": ("BF16", [1024, 4096])})
+    tensors = read_safetensors_header(str(ckpt_path)).tensors
+    wan_fun = {}
+    for stem, (out_f, in_f) in (("lora_unet__blocks_0_cross_attn_k", (1024, 1024)),
+                                ("lora_unet__blocks_0_self_attn_o", (1024, 1024))):
+        wan_fun.update({f"{stem}.lora_down.weight": ("BF16", [16, in_f]),
+                        f"{stem}.lora_up.weight": ("BF16", [out_f, 16]), f"{stem}.alpha": ("BF16", [])})
+    patched = 2 * 1024 * 1024 * 2
+    assert _price_one(tmp_path, ckpt_path, tensors, wan_fun) == patched < os.path.getsize(ckpt_path)
+    assert _price_one(tmp_path, ckpt_path, tensors, {
+        **wan_fun, "lora_unet__blocks_1_ffn_2.weight": ("BF16", [8, 8])}) == patched
+    assert capacity_lora_bake.patched_base_keys(tensors, [str(tmp_path / "l.safetensors")]) == {
+        "blocks.0.cross_attn.k.weight", "blocks.0.self_attn.o.weight"}
+
+
 def test_a_bare_weight_beside_an_adapter_key_of_its_stem_still_prices_whole(tmp_path):
     """Whole pricing stays the default for a key the table does not know: a bare weight
     whose stem carries another adapter key, and a part beside other parts of one module

@@ -10,8 +10,8 @@ checkpoint headers and the LoRA path resolver, avoiding torch/Comfy imports.
 Mapped quantized weights retain their stored width; plain weights cost two
 bytes per element. An unmapped target, unreadable LoRA, resolution failure, a
 key these tables do not know (LoKr, LoHa, OFT, GLoRA), or a file ComfyUI's
-``convert_lora`` rewrites charges the whole checkpoint file as a conservative
-bound; elsewhere a bare ``.weight`` or ``.bias`` that ``load_lora`` skips, or a
+``convert_lora`` turns into new patches charges the whole checkpoint file as a
+conservative bound; elsewhere a bare ``.weight`` or ``.bias`` that ``load_lora`` skips, or a
 LoRA of per-block attention configs alone, patches no weight and charges nothing.
 
 See docs/VALIDATION.md, "The LoRA bake's unpriced slab stray" (2026-09-28),
@@ -62,14 +62,16 @@ _LORA_SUFFIXES: tuple[tuple[str, str], ...] = (
 # A per-block attention pin a LoRA can carry; it patches no weight.
 _ATTENTION_CONFIG_SUFFIX = ".comfy_attention.config"
 
-# The key sets (Flux BFL control, MOSS-Image control, Wan Fun, USO) on which ComfyUI's
-# convert_lora rewrites a file before load_lora, turning bare keys into applied patches:
-# such a file prices whole. The comfy seam canary pins this list against convert_lora.
-_CONVERT_LORA_TRIGGERS: tuple[tuple[str, ...], ...] = (
-    ("img_in.lora_A.weight", "single_blocks.0.norm.key_norm.scale"),
-    ("video_embedder.weight", "layers.0.proj.q.lora_A.weight"),
-    ("lora_unet__blocks_0_cross_attn_k.lora_down.weight",),
-    ("single_blocks.37.processor.qkv_lora.up.weight", "double_blocks.18.processor.qkv_lora2.up.weight"))
+# The key sets on which ComfyUI's convert_lora rewrites a file before load_lora, in its order
+# (the first match wins), each with its price. "whole": the converter turns bare keys into
+# applied patches (Flux BFL and MOSS-Image control) or names a slice these tables cannot place
+# (USO's linear1_qkv). "rename": it only renames a prefix _normalize drops (Wan Fun's
+# lora_unet__), so the file prices by its mapped weights. The comfy seam canary pins both.
+_CONVERT_LORA_TRIGGERS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("img_in.lora_A.weight", "single_blocks.0.norm.key_norm.scale"), "whole"),
+    (("video_embedder.weight", "layers.0.proj.q.lora_A.weight"), "whole"),
+    (("lora_unet__blocks_0_cross_attn_k.lora_down.weight",), "rename"),
+    (("single_blocks.37.processor.qkv_lora.up.weight", "double_blocks.18.processor.qkv_lora2.up.weight"), "whole"))
 
 # Non-weight companion tensors carried beside standard LoRA weights.
 _COMPANION_SUFFIXES: tuple[str, ...] = (".alpha", ".dora_scale", ".scale", ".weight_scale", ".input_scale",
@@ -135,9 +137,9 @@ def _keys_under(prefix: str, sorted_keys: list[str]) -> Iterator[str]:
         at += 1
 
 
-def _rewritten_by_comfy(holds: Callable[[str], bool]) -> bool:
-    """Whether ComfyUI's convert_lora rewrites a file that ``holds`` these keys (``_CONVERT_LORA_TRIGGERS``)."""
-    return any(all(holds(key) for key in trigger) for trigger in _CONVERT_LORA_TRIGGERS)
+def _comfy_rewrite(holds: Callable[[str], bool]) -> str | None:
+    """How convert_lora rewrites a file that ``holds`` these keys (``_CONVERT_LORA_TRIGGERS``); None if not."""
+    return next((how for trigger, how in _CONVERT_LORA_TRIGGERS if all(holds(key) for key in trigger)), None)
 
 
 def _is_stray_bare_key(key: str, sorted_keys: list[str]) -> bool:
@@ -147,12 +149,12 @@ def _is_stray_bare_key(key: str, sorted_keys: list[str]) -> bool:
     module (``{x}.lora_up.weight``, ``{x}.a1.weight``, ``{x}.diff`` and the like)
     and logs any other as "lora key not loaded". So a bare ``{stem}.weight`` or
     ``{stem}.bias`` whose stem carries no other key patches nothing, in a file
-    convert_lora leaves as it is; in one it rewrites, no key is stray. A key named as
-    an adapter part (``_ADAPTER_WEIGHT_PARTS``), or one whose stem carries another
-    key, stays unknown and prices whole.
+    convert_lora leaves as it is or only renames; in one it prices whole, no key is stray.
+    A key named as an adapter part (``_ADAPTER_WEIGHT_PARTS``), or one whose stem carries
+    another key, stays unknown and prices whole.
     """
     if (not key.endswith(_BARE_SUFFIXES) or key.endswith(_ADAPTER_WEIGHT_PARTS)
-            or _rewritten_by_comfy(lambda other: next(_keys_under(other, sorted_keys), None) == other)):
+            or _comfy_rewrite(lambda other: next(_keys_under(other, sorted_keys), None) == other) == "whole"):
         return False
     stem = key.rsplit(".", 1)[0]
     own = {stem + suffix for suffix in _BARE_SUFFIXES}
@@ -169,11 +171,11 @@ def _lora_targets(lora_keys: Mapping[str, object]) -> set[tuple[str, str]] | Non
     patch, a new ``ComfyAttention`` module that holds no weight, so it bakes
     nothing (attention_pins.py). Any other key the tables do not know (LoKr,
     LoHa, OFT, GLoRA) returns ``None``: it may patch blocks the recognized keys
-    do not name, and so does a file convert_lora rewrites (``_CONVERT_LORA_TRIGGERS``).
+    do not name, and so does a file convert_lora prices whole (``_CONVERT_LORA_TRIGGERS``).
     A bare weight no adapter reads is skipped (``_is_stray_bare_key``)."""
     targets: set[tuple[str, str]] = set()
     saw_recognized_suffix = False
-    if _rewritten_by_comfy(lora_keys.__contains__):
+    if _comfy_rewrite(lora_keys.__contains__) == "whole":
         return None
     if lora_keys and all(key.endswith(_ATTENTION_CONFIG_SUFFIX) for key in lora_keys):
         return targets

@@ -3695,13 +3695,18 @@ covers the whole load by itself. Three rules follow.
   share. A LoRA in a form the mapping does not know (LoHa, LoKr, GLoRA, OFT,
   BOFT) reads as unmapped and is charged for every weight of its
   checkpoint, the dearer side, and so does a file that mixes such keys with
-  ordinary LoRA pairs. A file whose keys match one of the sets on which
-  ComfyUI's `comfy.lora_convert.convert_lora` rewrites a LoRA (the Flux BFL
-  and MOSS-Image control forms, Wan Fun, USO) is charged whole too: those
-  converters rename keys and turn bare keys into applied patches (the MOSS
+  ordinary LoRA pairs. ComfyUI's `comfy.lora_convert.convert_lora` rewrites
+  a LoRA whose keys match one of four sets, and the price follows what each
+  converter does. The Flux BFL and MOSS-Image control forms are charged
+  whole: their converters turn bare keys into applied patches (the MOSS
   control `video_embedder` pair becomes a set_weight, a BFL `.lora_B.bias` a
-  bias diff), and the comfy seam canary pins the list
-  (`capacity_lora_bake._CONVERT_LORA_TRIGGERS`). In any other file, a bare
+  bias diff). So is USO, whose converter names `linear1_qkv`, a slice of the
+  fused `linear1` the mapping cannot place. Wan Fun's converter only renames
+  the prefix `lora_unet__` to `lora_unet_`, which the mapping ignores, so a
+  Wan Fun file is charged for the weights it patches. The comfy seam canary
+  pins the sets, their order and each one's treatment against the
+  converters' code (`capacity_lora_bake._CONVERT_LORA_TRIGGERS`), so a new
+  converter, or a rename that starts doing more, fails it. In any other file, a bare
   `.weight` or `.bias` whose module carries no other key, and whose name is
   no adapter part ComfyUI reads, is one `load_lora` reports as "lora key not
   loaded", so it adds nothing; LoCon's `.lora_mid.weight` prices with its
