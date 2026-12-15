@@ -3746,9 +3746,9 @@ covers the whole load by itself. Three rules follow.
   `comfy.utils.state_dict_prefix_replace` of that parameter and the one
   table `{"lora_unet__": "lora_unet_"}`, called by a `convert_lora` branch
   on `convert_lora`'s own argument alone, in a `convert_lora` that holds
-  nothing but its key tests and a last `return sd`. Any other converter,
-  table or branch reads whole and fails the canary, and a person then reads
-  the new converter. Of the helper, the canary checks only that it runs
+  nothing but its key tests and a last `return sd`. Any other form of the
+  Wan Fun converter, its table or its branch fails the canary, and a person
+  then reads the change. Of the helper, the canary checks only that it runs
   the def in `comfy/utils.py` as that file spells it and that, on one
   sample, it moves a prefixed key and keeps another. In any other file, a bare
   `.weight` or `.bias` whose module carries no other key, and whose name is
