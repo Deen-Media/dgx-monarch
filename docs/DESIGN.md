@@ -2166,7 +2166,15 @@ reads as off, as it does for every reader (`consent_store.read`). Within one
 ComfyUI process, changes to the toggle take turns under one lock, so an ON and
 an OFF that overlap cannot leave the bypass on behind a revoke row; a post that
 cannot take the lock within its bound answers 503 and changes nothing. Two
-processes that share one cache directory are not serialized. A 200 from `POST
+processes that share one cache directory are not serialized. A change past
+the lock can still wait on the ledger's lock or the memo's lock after its
+route has answered that it timed out. An ON checks the route's deadline again
+after its grant row and does not save past it, leaving a grant row that
+nothing honours; an OFF that lands late stands, the safe direction, and the
+driver log says so once. The memo's own lock wait is not bounded, so an ON
+can still land late if another writer holds the memo's lock past the route's
+bound after that check; an OFF posted after it has landed turns rescue off
+again. A 200 from `POST
 /dgxm/consent` whose user must know something (a revoke row not durable or not
 written, a setting that may not survive a power cut) carries that text in
 `notice`, a field a plain 200 never has; `detail` keeps its meaning, the words

@@ -35,6 +35,8 @@ STANDING_REASON = ("Capacity rescue is allowed without asking: when stock reside
 # and nothing takes that lock while holding this one. The wait is bounded well
 # inside the route's own 20 s (consent_routes._ACTION_TIMEOUT_S), and by the
 # route's deadline, so a change whose route gave up while it waited never acts.
+# An ON checks the deadline again between its row and its memo; the memo's own
+# lock wait (consent_store) is not bounded, so an ON can still land late there.
 _LOCK = threading.Lock()
 _LOCK_WAIT_S = 5.0
 _DEADLINE_MARGIN_S = 1.0
@@ -67,7 +69,11 @@ def _save(value: bool) -> tuple[bool, str | None]:
     return True, None
 
 
-def _change(value: bool, source: str) -> tuple[int, dict[str, Any]]:
+def _late(deadline: float | None, margin: float = 0.0) -> bool:
+    return deadline is not None and time.monotonic() > deadline - margin
+
+
+def _change(value: bool, source: str, deadline: float | None) -> tuple[int, dict[str, Any]]:
     if value:
         standing = _row(True, source)  # a grant is refused unless its row is durable
         if standing is None:
@@ -77,6 +83,13 @@ def _change(value: bool, source: str) -> tuple[int, dict[str, Any]]:
         if standing == NAME_NOT_DURABLE:
             return 503, {"ok": False, "detail": unsynced_words(
                 "the standing authorization's row", " and the toggle did not change")}
+        # The row can wait on the ledger's lock past the route's answer: an ON
+        # the user was told timed out must not turn rescue on afterwards.
+        if _late(deadline, _DEADLINE_MARGIN_S):
+            log.warning("auto-rescue on capacity was not turned on from the %s: its request ran out of time "
+                        "after its grant row was written, so the toggle did not change, and the ledger shows "
+                        "a standing grant that nothing honours, the safe direction", source)
+            return 503, {"ok": False, "detail": "the request ran out of time, so the toggle did not change"}
     took, unsaved = _save(value)
     if not took:
         return 503, {"ok": False, "detail": f"the toggle could not be saved and did not change: {unsaved}"}
@@ -107,6 +120,10 @@ def toggle(value: object, source: str = "panel", deadline: float | None = None) 
         return 503, {"ok": False, "detail": ("another change to this setting is under way, so nothing was "
                                              "changed; try again in a moment")}
     try:
-        return _change(value, source)
+        status, payload = _change(value, source, deadline)
     finally:
         _LOCK.release()
+    if status == 200 and _late(deadline):  # an OFF stands (the safe direction); the route answered already
+        log.warning("auto-rescue on capacity set to %s from the %s after its request timed out; the change "
+                    "stands%s", value, source, f". {payload['notice']}" if "notice" in payload else "")
+    return status, payload

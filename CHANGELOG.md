@@ -2226,7 +2226,9 @@ sections after them list every change.
   does everywhere. Within one ComfyUI process, two toggle changes now take
   turns, so an on and an off at once can no longer leave rescue on behind a
   revoke row; one that cannot take its turn within its bound answers 503 and
-  changes nothing. The panel's ledger count reads "audit records", not
+  changes nothing. An on whose audit row lands after its request timed out
+  no longer turns rescue on afterwards; an off that lands late still stands,
+  and the driver log says so. The panel's ledger count reads "audit records", not
   "waivers": it counts every waiver and certificate key, revoked ones
   included.
 - A consent refused because its row is in the ledger but not durable now

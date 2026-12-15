@@ -1598,9 +1598,11 @@ def test_an_on_and_an_off_at_once_take_turns(tmp_path, monkeypatch):
 
 
 def test_a_change_whose_route_gave_up_does_nothing(tmp_path, monkeypatch):
-    """A post that waits for another change stops waiting inside its route's
-    bound and answers that nothing changed, so it never acts after its route
-    gave up; and a change that would start too late does nothing."""
+    """A post that waits for the toggle's lock while another change holds it
+    stops waiting inside its route's bound and answers that nothing changed, so
+    its wait never outlives its route; and a change that would start too late
+    does nothing. A change already past the lock when its route gives up is the
+    case of the two tests below."""
     in_store, release = threading.Event(), threading.Event()
     real = consent_store.set_auto_rescue
 
@@ -1638,6 +1640,106 @@ def test_a_change_whose_route_gave_up_does_nothing(tmp_path, monkeypatch):
     status, body = _toggle(monkeypatch, False)
     assert (status, body["detail"]) == (503, "the request ran out of time before it started, so nothing was changed")
     assert consent_store.auto_rescue() is True and len(_standing_rows(tmp_path)) == 1
+
+
+def _held_flock(path):
+    """Hold ``path``'s exclusive flock, as another writer would; returns its release."""
+    import fcntl
+
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def release():
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+    return release
+
+
+class _Said:
+    """The toggle module's log, kept as lines."""
+
+    def __init__(self):
+        self.lines = []
+
+    def _add(self, message, *args):
+        self.lines.append(message % args)
+
+    info = warning = error = _add
+
+
+@pytest.mark.parametrize("later_off", [False, True], ids=["alone", "then_off"])
+def test_an_on_whose_route_gave_up_does_not_turn_rescue_on_later(tmp_path, monkeypatch, later_off):
+    """Another writer holds the ledger's lock past the route's bound, so the ON's
+    grant row waits and its route answers that it timed out. The row lands once
+    the ledger is free, but the ON is then past its deadline and does not save;
+    an OFF posted meanwhile finds the change under way and is refused. Rescue
+    stays off, as the user was told, behind a grant row nothing honours."""
+    from dgx_monarch.gate_ledger import LEDGER_NAME
+    from dgx_monarch.nodes import consent_standing
+
+    said = _Said()
+    monkeypatch.setattr(consent_standing, "log", said)
+    monkeypatch.setattr(consent_routes, "_ACTION_TIMEOUT_S", 1.5)
+    release = _held_flock(os.path.join(str(tmp_path), LEDGER_NAME))
+    seen = {}
+
+    async def scenario():
+        client = await _build_client(monkeypatch)
+        try:
+            on = await _post(client, {"action": "auto_rescue", "value": True})
+            seen["on"] = on.status, await on.json()
+            if later_off:
+                off = await _post(client, {"action": "auto_rescue", "value": False})
+                seen["off"] = off.status, await off.json()
+        finally:
+            release()
+            await client.close()
+
+    asyncio.run(scenario())  # joins the stale ON's thread once the ledger is free
+    assert seen["on"] == (503, {"ok": False, "detail": "consent action timed out server-side; see driver log"})
+    if later_off:
+        assert seen["off"] == (503, {"ok": False, "detail": (
+            "another change to this setting is under way, so nothing was changed; try again in a moment")})
+    assert consent_store.auto_rescue() is False
+    assert _standing_rows(tmp_path) == [(consent_routes.STANDING_KIND, "grant")]
+    assert said.lines == [  # one line, and none that says a change stands
+        "auto-rescue on capacity was not turned on from the panel: its request ran out of time after its grant "
+        "row was written, so the toggle did not change, and the ledger shows a standing grant that nothing "
+        "honours, the safe direction"]
+
+
+def test_an_off_whose_route_gave_up_still_turns_rescue_off_and_logs_it_once(tmp_path, monkeypatch):
+    """Another writer holds the memo's lock past the route's bound, so the OFF's
+    route answers that it timed out. Turning rescue off is the safe direction:
+    once the memo is free the OFF stands, its revoke row follows, and the log
+    says once that it landed after its request timed out."""
+    from dgx_monarch.nodes import consent_standing
+
+    assert _toggle(monkeypatch, True)[0] == 200
+    said = _Said()
+    monkeypatch.setattr(consent_standing, "log", said)
+    monkeypatch.setattr(consent_routes, "_ACTION_TIMEOUT_S", 1.5)
+    release = _held_flock(consent_store.MEMO_PATH + ".lock")
+    seen = {}
+
+    async def scenario():
+        client = await _build_client(monkeypatch)
+        try:
+            off = await _post(client, {"action": "auto_rescue", "value": False})
+            seen["off"] = off.status, await off.json()
+        finally:
+            release()
+            await client.close()
+
+    asyncio.run(scenario())  # joins the OFF's thread once the memo is free
+    assert seen["off"] == (503, {"ok": False, "detail": "consent action timed out server-side; see driver log"})
+    assert consent_store.auto_rescue() is False
+    assert _standing_rows(tmp_path) == [(consent_routes.STANDING_KIND, "grant"), (consent_routes.STANDING_KIND,
+                                                                                  "revoke")]
+    assert [line for line in said.lines if "timed out" in line] == [
+        "auto-rescue on capacity set to False from the panel after its request timed out; the change stands"]
 
 
 def _accept_then_revoke(tmp_path, monkeypatch, broken):
