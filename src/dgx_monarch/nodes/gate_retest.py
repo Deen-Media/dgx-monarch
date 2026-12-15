@@ -44,7 +44,7 @@ from .gate_fleet_types import fault_name
 from .gate_fleet_types import fleet_types as _fleet_types
 from .gate_fleet_types import stalled_io as _stalled_io
 
-log =get_logger(__name__)
+log = get_logger(__name__)
 
 FLEET_ABORT_LIMIT = 2
 # Set on an exception whose ceremony recorded nothing and took no lever.

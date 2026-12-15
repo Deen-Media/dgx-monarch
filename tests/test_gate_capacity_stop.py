@@ -19,7 +19,13 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from dgx_monarch import fsdp_reload_price, gate_audit_vocab, gate_ledger, mesh_safety
+from dgx_monarch import (
+    fsdp_reload_price,
+    gate_audit_vocab,
+    gate_ledger,
+    gate_ledger_io,
+    mesh_safety,
+)
 from dgx_monarch.log import get_logger
 from dgx_monarch.nodes import (
     common,
@@ -53,6 +59,11 @@ UNRECORDED_STOP_SENTENCE = (
     "The identity gate ran no proof render: this request cannot fit the slab path, "
     "so it took no residency lever; it could not record its INCONCLUSIVE capacity "
     "row, because the gate ledger did not take it (the driver log says why).")
+UNSYNCED_STOP_SENTENCE = (
+    "The identity gate ran no proof render: this request cannot fit the slab path, "
+    "so it recorded one INCONCLUSIVE capacity row and took no residency lever; the "
+    "row is in the gate ledger and readers read it, though a power cut could lose it, "
+    "because the ledger's directory did not sync.")
 
 
 def _refused(error: type[Exception] = mesh_safety.StockLoadCapacityError) -> Exception:
@@ -275,6 +286,27 @@ def test_a_failed_append_still_stops(monkeypatch, failure):
         origin="explicit", run_id="x", loras=0, worker_args=SLAB, refused=_refused())
     assert str(stop).endswith(UNRECORDED_STOP_SENTENCE)
     assert "recorded one INCONCLUSIVE" not in str(stop)
+
+
+def test_a_stop_row_whose_directory_will_not_sync_is_named_as_written(tmp_path, monkeypatch):
+    """The row is written and only the directory sync after it failed, so every
+    reader reads it: the stop says so, and never that the ledger did not take it."""
+    led = gate_ledger.GateLedger(str(tmp_path))
+    key = gate_ledger.combo_key("model.safetensors", {}, [])
+    context = {"worker_args": dict(SLAB), "world": 2}
+
+    def failing_sync(_directory):
+        raise OSError(5, "directory sync failed")
+
+    monkeypatch.setattr(gate_ledger_io, "fsync_directory", failing_sync)
+    stop = record_capacity_stop(
+        led, key, "artifact", "commit", context, "model.safetensors",
+        origin="auto_first_use", run_id="", loras=0, worker_args=SLAB, refused=_refused())
+    read = gate_ledger.GateLedger(str(tmp_path)).lookup_with_integrity(
+        key, "artifact", "commit", context)
+    assert read.state == "inconclusive" and read.entry["cross_mode"] == "CAPACITY"
+    assert str(stop).endswith(UNSYNCED_STOP_SENTENCE)
+    assert "did not take it" not in str(stop)
 
 
 # 3. The automatic path.

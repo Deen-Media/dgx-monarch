@@ -50,6 +50,7 @@ from .gate_ledger import ArtifactSetSignature, GateLedger
 # TRUST citations anchor the private name. Sharing the ledger encoder prevents
 # fingerprint and stored-context drift.
 from .gate_ledger import _canonical_capability_context as canonical_capability_context
+from .gate_ledger_withdrawal import NAME_NOT_DURABLE
 from .log import get_logger
 
 log = get_logger(__name__)
@@ -204,15 +205,24 @@ def build_capacity_row(
     )
 
 
-def _record(ledger: GateLedger, row: AuditRow, artifacts: str | ArtifactSetSignature,
-            commit: str) -> bool:
-    """Append a row, normalizing record rejection to ``False``."""
+def _append(ledger: GateLedger, row: AuditRow, artifacts: str | ArtifactSetSignature,
+            commit: str) -> bool | str:
+    """Append a row: ``GateLedger.record``'s answer, or ``False`` when it raised."""
     try:
-        return bool(ledger.record(
-            row.key, _check_artifacts(artifacts), commit, row.verdict, row.detail, row.context))
+        return ledger.record(
+            row.key, _check_artifacts(artifacts), commit, row.verdict, row.detail, row.context)
     except (TypeError, ValueError, RecursionError) as exc:
         log.error("v9 %s row could not be written for %s: %r", row.verdict, row.key, exc)
         return False
+
+
+def _record(ledger: GateLedger, row: AuditRow, artifacts: str | ArtifactSetSignature,
+            commit: str) -> bool:
+    """Append a row; ``True`` only when it is durable.
+
+    A row whose directory sync failed (``NAME_NOT_DURABLE``) is in the ledger,
+    but no consent may outlive its audit row through a power cut."""
+    return _append(ledger, row, artifacts, commit) is True
 
 
 def record_waiver(ledger: GateLedger, artifacts: str | ArtifactSetSignature, commit: str,
@@ -235,7 +245,15 @@ def record_waiver_grant(ledger: GateLedger, artifacts: str | ArtifactSetSignatur
     """
     _check_artifacts(artifacts)
     row = build_waiver_row(action="grant", **fields)
-    if not _record(ledger, row, artifacts, commit):
+    took = _append(ledger, row, artifacts, commit)
+    if took == NAME_NOT_DURABLE:
+        raise WaiverNotAuditedError(
+            "this consent's row is in the identity-gate ledger and readers read it, but the "
+            "ledger's directory did not sync, so the row may not survive a power cut. For that "
+            "reason, if the consent came from the panel or Studio, it was not granted; a "
+            "standing or environment bypass still applies without its audit row. Check the "
+            "disk that holds the ComfyUI output directory; the next click or load tries again.")
+    if took is not True:
         raise WaiverNotAuditedError(
             "this consent could not be written to the identity-gate ledger. If it came from the panel or "
             "Studio, it was not granted; a standing or environment bypass still applies without its audit row. "
@@ -305,11 +323,15 @@ def record_rescue_certificate(ledger: GateLedger, key: str,
     except (TypeError, ValueError) as exc:
         log.error("capacity certificate row not recorded for %s: %r", unet_name, exc)
         return False
-    written = _record(ledger, row, artifacts, commit)
-    if not written:
+    took = _append(ledger, row, artifacts, commit)
+    if took == NAME_NOT_DURABLE:
+        log.error("slab load of %s was certified and its v9 audit row is in the ledger, where "
+                  "readers read it, but the ledger's directory did not sync, so the row may not "
+                  "survive a power cut and the certificate is not reported saved", unet_name)
+    elif took is not True:
         log.error("slab load of %s was certified but its v9 audit row did not persist",
                   unet_name)
-    return written
+    return took is True
 
 
 def ceremony_file_identity(unet_name: object, certificate: Mapping[str, Any]) -> str:

@@ -102,8 +102,9 @@ REFUSAL_CLASSES = frozenset({
     "FleetCapacityError",
     "FleetQuoteUnavailableError",
     # The same refusal, typed for the identity gate when every rank that gave no
-    # price reported a stalled I/O thread (capacity_quote_errors.py): the user
-    # reads the same class C words.
+    # price reported a stalled I/O thread or was a lost Worker (another fault on
+    # the closed list counts too; capacity_quote_errors.py): the user reads the
+    # same class C words.
     "FleetQuoteStalledError",
     # A delivery failure to a fleet actor ends that agreement's wait early
     # (delivery_faults.py, restart_reattach.py, issue #47). Class C on the same

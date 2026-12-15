@@ -2197,10 +2197,15 @@ sections after them list every change.
   under 1 ms where it was measured, and rows are written per check, consent
   and waived render, never per plain render). A writer that finds the ledger
   replaced while it waited for the lock writes to the file the path now names,
-  not to the one it opened. A withdrawal whose folder sync fails says that its
-  row is in the ledger and may not survive a power cut, where it used to say
-  the denial stands while readers read the withdrawal. A non-finite number is
-  written as null.
+  not to the one it opened. A row whose folder sync fails after it is written
+  is in the ledger and readers read it, so the words about it say that it is
+  in the ledger and may not survive a power cut: the ledger's log line, a
+  withdrawal, the capacity stop's sentence, `dgxm gate --repair`, a refused
+  consent and a rescue load's certificate used to say the verdicts will not
+  persist, the denial stands, or the row could not be recorded, appended,
+  written or kept. A consent whose audit row met this is still refused, and
+  the repair still stops there with exit 2. A non-finite number is written as
+  null.
 - A LoRA graph on a `+fsdp` preset with the default Init passes its first-use
   identity check once and keeps that PASS. The check expected the slab path,
   which FSDP never takes, so it ended INCONCLUSIVE in every session ("slab
@@ -2226,7 +2231,8 @@ sections after them list every change.
   Under FSDP a fault of the Worker fleet that cuts the check short keeps its
   own type, and its text adds one sentence naming the model and the preset and
   saying the check recorded no verdict, changed no setting, and runs again on
-  the next render.
+  the next render; a typed class C refusal, such as a refused price, keeps its
+  own words.
 - A fault of the Worker fleet during an identity check costs the model nothing.
   On the pair one killed actor turned a PASS into RETESTING for good and turned
   `lora_low_rss` and `slab_weights` off for the session, after which each LoRA
@@ -2239,9 +2245,9 @@ sections after them list every change.
   thread is stalled on a stuck read (`this Worker's I/O thread did not answer
   ...`) counts as such a fault too, since that thread reads bounded sample
   windows and headers of the model files, capacity and status, and never loads
-  the weights or runs the path under test. The stall counts through both of
-  its doors to a check: the file identity, and the load's price a render asks
-  before it. A Worker lost at that price counts too, as it does at every
+  the weights or runs the path under test. The stall counts at both of the
+  calls that reach a check: the file identity, and the load's price a render
+  asks before it. A Worker lost at that price counts too, as it does at every
   later call: a refused price counts when every rank that gave no price
   reported the stall itself or failed as a lost Worker or another fault of
   the fleet (the class C refusal reads as before; a rank that did not answer

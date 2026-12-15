@@ -115,7 +115,8 @@ class GateAuditError(RuntimeError):
 
 
 class WaiverNotAuditedError(GateAuditError):
-    """A grant's audit row was not written; the panel refuses that grant.
+    """A grant's audit row was not written, or not durably (the row is in the
+    ledger, but its name may not survive a power cut); the panel refuses that grant.
 
     A standing or environment bypass still applies, and
     ``audit_non_memo_grant`` logs the failure.

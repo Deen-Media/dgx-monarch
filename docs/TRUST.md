@@ -123,7 +123,7 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
    the protocol, version, and manifest, and lists its blocked contexts. The
    implementation is
    [`gate_ledger.py:372-399`](../src/dgx_monarch/gate_ledger.py#L372-L399 "anchor:_entry") and
-   [`gate_ledger.py:405-414`](../src/dgx_monarch/gate_ledger.py#L405-L414 "anchor:record");
+   [`gate_ledger.py:405-423`](../src/dgx_monarch/gate_ledger.py#L405-L423 "anchor:record");
    row normalization and stamps are covered by
    [`test_gate_ledger.py:209-213`](../tests/test_gate_ledger.py#L209-L213 "anchor:test_record_normalizes_explicit_artifact_set_to_current_digest"),
    [`test_gate_ledger.py:248-270`](../tests/test_gate_ledger.py#L248-L270 "anchor:test_pass_is_bound_to_protocol_version_and_capability_context") and
@@ -131,7 +131,7 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
    A write `OSError` is logged. The covered pre-open failure leaves no row;
    durable reuse depends only on what a later lookup finds on disk. The
    failure path is
-   [`gate_ledger.py:405-414`](../src/dgx_monarch/gate_ledger.py#L405-L414 "anchor:record"),
+   [`gate_ledger.py:405-423`](../src/dgx_monarch/gate_ledger.py#L405-L423 "anchor:record"),
    covered by
    [`test_gate_ledger.py:475-488`](../tests/test_gate_ledger.py#L475-L488 "anchor:test_record_write_failure_logs_and_leaves_no_durable_row").
 2. On supported Linux systems, the append attempts one advisory lock around the
@@ -145,9 +145,10 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
    Every append then syncs the file's directory before the lock is released;
    the process keeps no memory of an earlier sync and no descriptor of the
    ledger, so a file deleted, moved or hard-linked away and back is synced like
-   any other. A failed sync fails the append, so `record()` answers False and
-   an audit row refuses its grant, though the row stays in the file and a
-   later reader reads it; readers take the shared lock when a writer lets go of it within
+   any other. A failed sync fails the append, though the row stays in the file
+   and a later reader reads it: `record()` answers `NAME_NOT_DURABLE`, neither
+   True nor False, its callers say the row is in the ledger and may not survive
+   a power cut, and an audit row refuses its grant; readers take the shared lock when a writer lets go of it within
    1.5 s (`gate_ledger_io.READ_LOCK_DEADLINE_S`), so a live writer's row is never
    read half written, and read without it past that bound, so a stopped writer
    never holds a render. The
@@ -243,7 +244,7 @@ covered by `tests/test_gate_fleet_faults.py` and the withdrawal tests in
 The schema, strict append, and its
 placement before ceremony side effects are
 [`gate_ledger.py:150-179`](../src/dgx_monarch/gate_ledger.py#L150-L179 "anchor:_valid_entry_schema"),
-[`gate_ledger.py:416-453`](../src/dgx_monarch/gate_ledger.py#L416-L453 "anchor:begin_retest_required"), and
+[`gate_ledger.py:425-462`](../src/dgx_monarch/gate_ledger.py#L425-L462 "anchor:begin_retest_required"), and
 [`gate_ceremony.py:212-254`](../src/dgx_monarch/nodes/gate_ceremony.py#L212-L254 "anchor:gather_ceremony_evidence").
 Atomic multi-context denial, malformed-guard refusal, strict write/lock
 failure, and side-effect ordering are covered by
@@ -333,7 +334,7 @@ copied from historical evidence.
    canonical package-source manifest; any change re-proves.** Contextual rows
    are stamped and selected at
    [`gate_ledger.py:251-335`](../src/dgx_monarch/gate_ledger.py#L251-L335 "anchor:lookup_with_integrity") and
-   [`gate_ledger.py:405-414`](../src/dgx_monarch/gate_ledger.py#L405-L414 "anchor:record").
+   [`gate_ledger.py:405-423`](../src/dgx_monarch/gate_ledger.py#L405-L423 "anchor:record").
    One ceremony also resolves and claims one handle before entering the gate
    engine, freezes the complete effective worker policy into a clone pinned to
    that handle, and uses that clone for every render and capability context.
@@ -766,7 +767,7 @@ copied from historical evidence.
     [`test_accuracy_waivers.py:738-751`](../tests/test_accuracy_waivers.py#L738-L751 "anchor:test_a_513th_outstanding_waived_dispatch_is_not_stamped").
     The vocabulary, builders and namespace are
     [`gate_audit_vocab.py:20-20`](../src/dgx_monarch/gate_audit_vocab.py#L20-L20 "anchor:AUDIT_KEY_PREFIX") and
-    [`gate_audit.py:218-226`](../src/dgx_monarch/gate_audit.py#L218-L226 "anchor:record_waiver"), and the
+    [`gate_audit.py:228-236`](../src/dgx_monarch/gate_audit.py#L228-L236 "anchor:record_waiver"), and the
     neutrality, non-damage, no-grant and no-displacement properties are covered
     by
     [`test_ledger_v9.py:269-291`](../tests/test_ledger_v9.py#L269-L291 "anchor:test_audit_context_can_never_equal_a_trust_context"),
@@ -893,7 +894,7 @@ copied from historical evidence.
     was allowed; the FAIL
     records what was later proven unsafe and governs trust lookup. Quarantine
     after a certified load fails is covered by
-    [`test_ledger_v9.py:533-556`](../tests/test_ledger_v9.py#L533-L556 "anchor:test_a_certified_load_that_later_fails_still_quarantines").
+    [`test_ledger_v9.py:597-620`](../tests/test_ledger_v9.py#L597-L620 "anchor:test_a_certified_load_that_later_fails_still_quarantines").
 15. **An approximate attention kernel skips the ceremony instead of passing
    it.** The ceremony compares residency under one kernel, so it cannot judge an
    approximate one. Under the Sol-Attn kernel no ceremony runs, no ledger row is
@@ -1056,9 +1057,9 @@ copied from historical evidence.
   capacity checks refuse before its `RETESTING` row has not aborted: it writes
   one terminal INCONCLUSIVE row, publishes no process-local verdict and takes
   no lever, and the render it gates dispatches stock
-  ([`gate_capacity_stop.py:103-155`](../src/dgx_monarch/nodes/gate_capacity_stop.py#L103-L155 "anchor:record_capacity_stop"),
-  [`test_gate_capacity_stop.py:107-134`](../tests/test_gate_capacity_stop.py#L107-L134 "anchor:test_a_request_that_cannot_fit_runs_no_proof_render"),
-  [`test_gate_capacity_stop.py:282-317`](../tests/test_gate_capacity_stop.py#L282-L317 "anchor:test_the_automatic_path_renders_stock_and_the_next_request_checks_again")).
+  ([`gate_capacity_stop.py:104-161`](../src/dgx_monarch/nodes/gate_capacity_stop.py#L104-L161 "anchor:record_capacity_stop"),
+  [`test_gate_capacity_stop.py:118-145`](../tests/test_gate_capacity_stop.py#L118-L145 "anchor:test_a_request_that_cannot_fit_runs_no_proof_render"),
+  [`test_gate_capacity_stop.py:314-349`](../tests/test_gate_capacity_stop.py#L314-L349 "anchor:test_the_automatic_path_renders_stock_and_the_next_request_checks_again")).
   Early aborts, late post-A
   validation errors, and terminal A/B FAIL each attempt exactly one all-rank
   unload while retaining their exact cleanup authority. Two cases need no

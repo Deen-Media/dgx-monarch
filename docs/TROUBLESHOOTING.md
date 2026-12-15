@@ -3764,7 +3764,7 @@ from; it answers again once the read returns, and stopping the Worker never
 waits on that read. An identity check that the stalled thread cuts short costs
 the model nothing: it is a fault of that host, so the check records no verdict,
 keeps every residency setting, and runs again on the next render. The stall
-reaches a check through two doors and both end this way: the class C price
+reaches a check at two calls and both end this way: the class C price
 refusal above, which a render asks before the file identity, when every rank
 that gave no price reported the stall itself or was a lost Worker (`failed to
 answer (SupervisionError)`, for example), and the stalled thread's own error

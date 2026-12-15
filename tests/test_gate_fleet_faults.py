@@ -1265,6 +1265,54 @@ def test_a_price_with_a_late_rank_or_a_failure_off_the_list_keeps_todays_rule(ki
     assert gate_retest.fault_name(refused) == "FleetQuoteUnavailableError"
 
 
+@pytest.mark.parametrize("third", ["stalled", "lost"])
+def test_a_price_whose_priced_ranks_disagree_on_the_bytes_keeps_todays_rule(third):
+    """Two ranks that priced the load but read different sizes for its file see
+    different bytes. That is a fact about the files, not the fleet, whatever the
+    third rank met, so the price stays the plain refusal; the same three ranks
+    reading one size are the typed one."""
+    from dataclasses import replace
+
+    from dgx_monarch import capacity_agreement
+    from dgx_monarch.capacity_quote_errors import FleetQuoteStalledError
+
+    answers, _waits, _refused = _priced_by("priced", "priced", third)
+
+    def refusal_when_read(*sizes):
+        sized = [replace(answer, quotes=tuple(replace(quote, checkpoint_bytes=size)
+                                              for quote in answer.quotes))
+                 for answer, size in zip(answers, (*sizes, 0), strict=True)]
+        with pytest.raises(capacity_agreement.FleetQuoteUnavailableError) as raised:
+            capacity_agreement.decide(sized, 3)
+        return raised.value
+
+    refused = refusal_when_read(100 << 20, 200 << 20)
+    assert type(refused) is capacity_agreement.FleetQuoteUnavailableError
+    assert not gate_retest.fleet_fault(refused)
+    agreed = refusal_when_read(100 << 20, 100 << 20)
+    assert type(agreed) is FleetQuoteStalledError and gate_retest.fleet_fault(agreed)
+
+
+@pytest.mark.parametrize("again", ["stalled", "lost"])
+def test_a_price_where_one_rank_answered_twice_keeps_todays_rule(again):
+    """Three answers from a fleet of three, one rank twice and one rank not at
+    all: no answer stands for the missing rank, so nothing says its host was at
+    fault, and the price stays the plain refusal. The same answers, one from
+    each rank, are the typed refusal."""
+    from dataclasses import replace
+
+    from dgx_monarch import capacity_agreement
+    from dgx_monarch.capacity_quote_errors import FleetQuoteStalledError
+
+    answers, _waits, typed = _priced_by("priced", "priced", again)
+    assert type(typed) is FleetQuoteStalledError
+    twice = [*answers[:2], replace(answers[2], rank=1)]
+    with pytest.raises(capacity_agreement.FleetQuoteUnavailableError) as raised:
+        capacity_agreement.decide(twice, 3)
+    assert type(raised.value) is capacity_agreement.FleetQuoteUnavailableError
+    assert not gate_retest.fleet_fault(raised.value)
+
+
 def test_a_price_whose_fault_reader_will_not_import_keeps_todays_rule(monkeypatch):
     """The price reads a failed rank with the identity check's own reader; when
     that will not import, nobody can place the error, so the price is the plain

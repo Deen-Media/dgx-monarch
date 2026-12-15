@@ -403,11 +403,20 @@ class GateLedger:
         gate_ledger_io.append_row(self.path, entry, strict_lock=strict_lock)
 
     def record(self, key: str, artifacts: str | ArtifactSetSignature, commit: str, verdict: str,
-               detail: dict | None = None, context: dict | str | None = None) -> bool:
-        """Append one row; False when it is not durable (an audit row then refuses its grant)."""
+               detail: dict | None = None, context: dict | str | None = None) -> bool | str:
+        """Append one row; True when durable, False when no row was written.
+
+        ``NAME_NOT_DURABLE`` (truthy) when the row is written and only the directory
+        sync after it failed: readers read it, and a power cut could still lose it.
+        An audit row grants only on True (``gate_audit``)."""
         entry = self._entry(key, artifacts, commit, verdict, detail, context)
         try:
             self._append(entry, strict_lock=False)
+        except gate_ledger_io.NameNotDurable as exc:
+            log.warning("gate ledger row written, but the ledger's directory did not sync (%r): "
+                        "the row is in the ledger and readers read it, though a power cut "
+                        "could lose it", exc)
+            return gate_ledger_withdrawal.NAME_NOT_DURABLE
         except (OSError, TypeError, ValueError, RecursionError) as exc:
             log.warning("gate ledger not writable (%r); verdicts will not persist", exc)
             return False

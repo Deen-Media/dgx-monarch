@@ -27,6 +27,7 @@ from ..fsdp_reload_price import (
     CAPACITY_STOP_VERDICT,
     capacity_classification,
 )
+from ..gate_ledger_withdrawal import NAME_NOT_DURABLE
 from ..log import get_logger
 from . import pending_load_relief, render_preflight
 
@@ -137,18 +138,23 @@ def record_capacity_stop(
         "capacity_detail": capacity_classification(refused) or None,
     }
     try:
-        # GateLedger.record answers False for a ledger it could not write.
+        # GateLedger.record answers False for a ledger it could not write, and
+        # NAME_NOT_DURABLE for a row written whose directory sync then failed.
         written = ledger.record(key, artifacts, commit, CAPACITY_STOP_VERDICT, row,
-                                capability_context) is not False
+                                capability_context)
     except Exception as record_exc:
         written = False
         safe_call(log.warning,
                   "could not persist the identity gate's capacity row: %r",
                   record_exc)
-    outcome = ("recorded one INCONCLUSIVE capacity row and took no residency lever."
-               if written else
-               "took no residency lever; it could not record its INCONCLUSIVE capacity "
-               "row, because the gate ledger did not take it (the driver log says why).")
+    outcome = ("took no residency lever; it could not record its INCONCLUSIVE capacity "
+               "row, because the gate ledger did not take it (the driver log says why)."
+               if written is False else
+               "recorded one INCONCLUSIVE capacity row and took no residency lever; the "
+               "row is in the gate ledger and readers read it, though a power cut could "
+               "lose it, because the ledger's directory did not sync."
+               if written == NAME_NOT_DURABLE else
+               "recorded one INCONCLUSIVE capacity row and took no residency lever.")
     head, newline, tail = failure_text(refused).partition("\n")
     return CeremonyCapacityStop(
         f"{head.rstrip()} The identity gate ran no proof render: this request "

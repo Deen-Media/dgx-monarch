@@ -2170,7 +2170,8 @@ optimizations before dispatching the requested render.
   render refused at attach) counts for nothing. Under FSDP the render after one
   such fault gets the fault in its own type, its text carrying one Gate
   sentence (the model, the preset, no verdict recorded, no setting changed, a
-  check again next render). A render that waited for such a ceremony follows
+  check again next render), except that a typed class C refusal (a refused
+  price, a failed delivery) keeps its own words. A render that waited for such a ceremony follows
   the ledger the same way. `dgxm gate --repair` and the consent quarantine read
   the withdrawn pair as absent, through the same `entries_with_integrity`.
   The driver's fault hook marks a lost fleet defunct at once, so the
@@ -2239,12 +2240,18 @@ optimizations before dispatching the requested render.
   sync a row, measured under 1 ms on the development machine's ext4 and one
   more journal commit on a slower disk; rows are written per ceremony, per
   consent and per waived render, never per plain render. A sync that fails
-  after the row is written leaves the row in the file: the append answers
-  False (`gate_ledger_io.NameNotDurable`), yet later readers read the row. A
-  PASS or FAIL so read is a real verdict, a RETESTING row denies, an audit row
-  grants nothing, and a WITHDRAWN row is honoured, so the withdrawal's log
-  lines say the row is in the ledger and may not survive a power cut, never
-  that the denial stands. A writer that holds the lock reads the path again:
+  after the row is written leaves the row in the file
+  (`gate_ledger_io.NameNotDurable`), and later readers read it. A PASS or
+  FAIL so read is a real verdict, a RETESTING row denies, an audit row grants
+  nothing, and a WITHDRAWN row is honoured, so `record()` and the withdrawal
+  answer `NAME_NOT_DURABLE`, neither True nor False, and every message about
+  such a row (the ledger's log lines, the capacity stop's sentence, `dgxm
+  gate --repair`, a refused consent, a rescue load's certificate) says it is
+  in the ledger and may not survive a power cut, never that it was not
+  written or that the denial stands. A consent whose audit row answered so is
+  refused all the same, since no consent may outlive its audit row, every
+  other audit row answers False as before, and the repair stops there with
+  exit 2. A writer that holds the lock reads the path again:
   if it names another file than the one locked (the ledger deleted, moved
   aside or replaced while the writer waited) the writer opens the path again,
   and after 3 such tries (`gate_ledger_io._OPEN_TRIES`) fails with no row

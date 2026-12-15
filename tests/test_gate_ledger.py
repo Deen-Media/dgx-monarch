@@ -1341,14 +1341,20 @@ def test_the_first_append_to_a_fresh_directory_syncs_the_directory(tmp_path, mon
     assert synced == [False, True]
 
 
+# What ``record`` answers for a row written whose directory sync then failed.
+NAME_NOT_DURABLE = ledger_mod.gate_ledger_withdrawal.NAME_NOT_DURABLE
+
+
 @pytest.mark.parametrize("failure", ["open", "fsync"])
 def test_a_first_row_whose_directory_will_not_sync_is_not_reported_durable(
         tmp_path, monkeypatch, failure):
     """The row is on disk, but its file's name may not survive a power cut, so the
-    write answers False: an audit row then refuses its grant and no consent is saved
-    without its row. Reversed on purpose since its first form: the retry against the
-    now-existing file syncs the directory again, so while the sync keeps failing the
-    retry answers False too, where it used to answer True with no sync."""
+    write is not reported durable (``NAME_NOT_DURABLE``, never True): an audit row
+    then refuses its grant and no consent is saved without its row. Reversed on
+    purpose since its first form: the retry against the now-existing file syncs the
+    directory again, so while the sync keeps failing the retry answers the same,
+    where it used to answer True with no sync. It answered False before the answer
+    told a written row apart."""
     gate = GateLedger(str(tmp_path / "fresh"))
     real_open, real_fsync = os.open, os.fsync
 
@@ -1366,9 +1372,9 @@ def test_a_first_row_whose_directory_will_not_sync_is_not_reported_durable(
         monkeypatch.setattr(ledger_mod.os, "open", refuse_open)
     else:
         monkeypatch.setattr(ledger_mod.os, "fsync", refuse_fsync)
-    assert gate.record("combo", "sig", "commit", "PASS") is False
+    assert gate.record("combo", "sig", "commit", "PASS") == NAME_NOT_DURABLE
     assert gate.lookup("combo", "sig", "commit") == "pass"
-    assert gate.record("combo", "sig", "commit", "FAIL") is False
+    assert gate.record("combo", "sig", "commit", "FAIL") == NAME_NOT_DURABLE
 
 
 def test_a_retry_after_a_failed_directory_sync_syncs_until_one_succeeds(tmp_path, monkeypatch):
@@ -1385,7 +1391,7 @@ def test_a_retry_after_a_failed_directory_sync_syncs_until_one_succeeds(tmp_path
         return real_fsync(fd)
 
     monkeypatch.setattr(ledger_mod.os, "fsync", fsync)
-    assert gate.record("combo", "sig", "commit", "PASS") is False
+    assert gate.record("combo", "sig", "commit", "PASS") == NAME_NOT_DURABLE
     failing[0] = False
     assert gate.record("combo", "sig", "commit", "FAIL") is True  # the retry synced
     assert gate.record("combo", "sig", "commit", "PASS") is True
@@ -1431,7 +1437,7 @@ def _directory_syncs(monkeypatch, failing):
 def test_a_recreated_ledger_whose_directory_will_not_sync_is_not_durable_on_the_retry(
         tmp_path, monkeypatch):
     """A ledger this process synced, then deleted and written again, is a new name.
-    While the directory sync of that new name fails, every append answers False,
+    While the directory sync of that new name fails, no append is reported durable,
     the retry against the now non-empty file included: what this process knew
     about the old file says nothing about the new one. No identity of the file is
     read, so a filesystem that gives the new file the old one's inode changes
@@ -1442,8 +1448,8 @@ def test_a_recreated_ledger_whose_directory_will_not_sync_is_not_durable_on_the_
     assert gate.record("combo", "sig", "commit", "PASS") is True
     os.unlink(gate.path)
     failing[0] = True
-    assert gate.record("combo", "sig", "commit", "FAIL") is False
-    assert gate.record("combo", "sig", "commit", "FAIL") is False  # the retry syncs again
+    assert gate.record("combo", "sig", "commit", "FAIL") == NAME_NOT_DURABLE
+    assert gate.record("combo", "sig", "commit", "FAIL") == NAME_NOT_DURABLE  # syncs again
     failing[0] = False
     assert gate.record("combo", "sig", "commit", "FAIL") is True
     assert gate.record("combo", "sig", "commit", "PASS") is True
@@ -1465,8 +1471,8 @@ def test_a_ledger_moved_aside_and_made_again_by_another_writer_syncs_its_new_nam
         other.write((json.dumps({"key": "combo", "artifacts": "sig", "comfy": "commit",
                                  "verdict": "FAIL"}) + "\n").encode())
     failing[0] = True
-    assert gate.record("combo", "sig", "commit", "PASS") is False
-    assert gate.record("combo", "sig", "commit", "PASS") is False
+    assert gate.record("combo", "sig", "commit", "PASS") == NAME_NOT_DURABLE
+    assert gate.record("combo", "sig", "commit", "PASS") == NAME_NOT_DURABLE
     failing[0] = False
     assert gate.record("combo", "sig", "commit", "PASS") is True
     assert gate.record("combo", "sig", "commit", "PASS") is True
@@ -1490,7 +1496,8 @@ def test_a_ledger_taken_away_and_put_back_syncs_the_name_it_now_has(
         tmp_path, monkeypatch, how):
     """The same file, with its rows, under a directory entry nobody has synced: the
     entry was made by the move or the link back. The append syncs the directory
-    again, answers False while that sync fails, and its retry syncs once more."""
+    again, is not reported durable while that sync fails, and its retry syncs once
+    more."""
     gate = GateLedger(str(tmp_path / "fresh"))
     failing = [False]
     syncs = _directory_syncs(monkeypatch, failing)
@@ -1502,8 +1509,8 @@ def test_a_ledger_taken_away_and_put_back_syncs_the_name_it_now_has(
     assert syncs == ["synced", "synced"]
     _away_and_back(gate.path, how)
     failing[0] = True
-    assert gate.record("combo", "sig", "commit", "FAIL") is False
-    assert gate.record("combo", "sig", "commit", "FAIL") is False  # the retry syncs again
+    assert gate.record("combo", "sig", "commit", "FAIL") == NAME_NOT_DURABLE
+    assert gate.record("combo", "sig", "commit", "FAIL") == NAME_NOT_DURABLE  # syncs again
     failing[0] = False
     assert gate.record("combo", "sig", "commit", "FAIL") is True
     assert syncs == ["synced", "synced", "failed", "failed", "synced"]
@@ -1528,7 +1535,7 @@ def test_no_append_leaves_a_descriptor_or_a_memory_of_the_ledger_behind(tmp_path
     os.unlink(gates[0].path)
     assert gates[0].record("combo", "sig", "commit", "FAIL") is True
     failing[0] = True
-    assert gates[1].record("combo", "sig", "commit", "FAIL") is False
+    assert gates[1].record("combo", "sig", "commit", "FAIL") == NAME_NOT_DURABLE
     assert open_descriptors() == before
     assert len(syncs) == len(gates) + 2
     state = {name: value for name, value in vars(gate_ledger_io).items()
@@ -1654,6 +1661,25 @@ def test_a_withdrawal_whose_directory_will_not_sync_says_what_a_reader_reads(
     assert "its retest withdrawn in the ledger" in said and "power cut" in said
     assert [GateLedger(str(tmp_path)).lookup_with_integrity("k", "sig", "commit", context)
             for context in _RETEST_CONTEXTS] == before
+
+
+def test_a_verdict_whose_directory_will_not_sync_says_what_a_reader_reads(
+        tmp_path, monkeypatch, caplog):
+    """A FAIL row written and fsynced whose directory sync then fails is read by
+    every reader, so ``record`` answers as the withdrawal does, neither "durable"
+    nor "not written", and its log line says the row is in the ledger."""
+    import logging
+
+    gate = GateLedger(str(tmp_path))
+    assert gate.record("combo", "sig", "commit", "PASS") is True
+    _directory_syncs(monkeypatch, [True])
+    with caplog.at_level(logging.WARNING):
+        took = gate.record("combo", "sig", "commit", "FAIL")
+    assert took == NAME_NOT_DURABLE and took is not True
+    assert GateLedger(str(tmp_path)).lookup("combo", "sig", "commit") == "fail"
+    said = " ".join(record.getMessage() for record in caplog.records)
+    assert "will not persist" not in said and "not writable" not in said
+    assert "the row is in the ledger and readers read it" in said and "power cut" in said
 
 
 def test_a_reader_does_not_wait_past_its_bound_for_a_stopped_writer(tmp_path, monkeypatch):
