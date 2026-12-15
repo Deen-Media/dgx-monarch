@@ -203,10 +203,37 @@ def test_a_second_install_and_a_rebound_forward_wrap_each_entry_once(reduced):
     model.forward_orig = types.MethodType(rebound, model)
     install(model)
     assert model.forward_orig.__func__ is not rebound
-    assert model.forward_orig.__wrapped__.__func__ is rebound
+    assert model.forward_orig.__wrapped__ is rebound
     inner = _image(pad=7.0, top=3.0)
     model(_image(pad=9.0), lambda: model.forward_orig(inner))
     assert seen == [9.0, 7.0, 3.0, 7.0, 2.0, 9.0]
+
+
+def test_install_leaves_the_signature_each_entry_reports(reduced):
+    """A reader of a model's forward, a custom node or a later check, sees the
+    signature each entry had before install: the class's own method, one an
+    adapter bound on the instance, and a plain callable set on the instance."""
+    import inspect
+    import types
+
+    install, seen = reduced
+    model = _FluxShaped()
+
+    def adapter_forward_orig(self, img, patch=None, control=None):
+        return type(self).forward_orig(self, img, patch)
+
+    def plain_forward(img, patch=None, *, transformer_options=None):
+        return model._forward(img, patch)
+
+    model.forward_orig = types.MethodType(adapter_forward_orig, model)
+    model.forward = plain_forward
+    before = {name: inspect.signature(getattr(model, name)) for name in ENTRIES}
+    assert str(before["_forward"]) == "(img, patch=None)"
+    install(model)
+    assert all(name in vars(model) for name in ENTRIES)   # each one wrapped
+    assert {name: inspect.signature(getattr(model, name)) for name in ENTRIES} == before
+    model(_image(pad=9.0))
+    assert (model.forwards, seen) == (1, [9.0, 2.0, 9.0])
 
 
 def test_a_copy_of_a_wrapped_model_runs_its_own_forward(reduced):

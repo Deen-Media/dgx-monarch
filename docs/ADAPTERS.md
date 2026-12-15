@@ -229,7 +229,8 @@ than stacks on a repeat call.
    wrapper starts inside a block begins with no scope, so its input, time
    and final layers count their whole input as in any other forward, and the
    block finds its own rows again when that forward returns or raises
-   (`scale_rows.clear_at_model_entry`). `tests/test_scale_rows_coverage.py`
+   (`scale_rows.clear_at_model_entry`; the wrapped method keeps its name and
+   the signature a reader saw before). `tests/test_scale_rows_coverage.py`
    holds every sharding adapter to a scope and a test, or to a written reason
    it needs neither, `tests/test_scale_rows_families.py` runs each
    family's Linears under the shared scale with NaN pad rows against one GPU,

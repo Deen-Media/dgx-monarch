@@ -37,6 +37,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import functools
+import inspect
 import re
 import types
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -224,13 +225,24 @@ def _entry(bound: Callable[..., Any]) -> Callable[..., Any]:
     # copy of the model runs its own forward and not the one it was copied from.
     function = getattr(bound, "__func__", None)
 
-    @functools.wraps(bound)
+    # The wrapper is bound to the model in its turn, so it names the plain
+    # function (self first) as what it wraps: named after the bound method,
+    # a reader of its signature would lose one more parameter.
+    @functools.wraps(bound if function is None else function)
     def entry(self: Any, *args: Any, **kwargs: Any) -> Any:
         with whole_rows():
             if function is None:
                 return bound(*args, **kwargs)
             return function(self, *args, **kwargs)
 
+    if function is None:
+        # A plain callable set on the instance takes no self: report its own
+        # signature behind the self the binding drops.
+        with contextlib.suppress(TypeError, ValueError):
+            signature = inspect.signature(bound)
+            self_parameter = inspect.Parameter("self", inspect.Parameter.POSITIONAL_ONLY)
+            entry.__signature__ = signature.replace(  # type: ignore[attr-defined]
+                parameters=[self_parameter, *signature.parameters.values()])
     setattr(entry, _ENTRY_ATTR, True)
     return entry
 
