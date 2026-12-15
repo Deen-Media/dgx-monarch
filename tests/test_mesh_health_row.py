@@ -150,7 +150,10 @@ def test_a_stop_that_timed_out_after_a_death_says_the_next_render_replaces_it(ab
 def test_after_a_check_that_found_a_host_holding_them_the_state_blocks_and_every_door_names_it(answer):
     """Once the render's own check answered alive or unknown and it refused, the row may
     not say "nothing to do": doctor fails, status exits 1, and the row and both doors'
-    refusals name each host and its answer."""
+    refusals name each host and its answer. The check is the one the next render
+    would reuse, taken just now."""
+    import time
+
     from dgx_monarch import mesh_liveness, mesh_teardown
 
     address_a, address_b = "tcp://10.0.0.1:26600", "tcp://10.0.0.2:26600"
@@ -159,7 +162,7 @@ def test_after_a_check_that_found_a_host_holding_them_the_state_blocks_and_every
     handle.config = SimpleNamespace(hosts=(SimpleNamespace(name="a", address=address_a),
                                            SimpleNamespace(name="b", address=address_b)))
     handle._liveness_evidence = mesh_liveness.LivenessEvidence(
-        answer, ((address_a, answer), (address_b, "gone")), 0.0)
+        answer, ((address_a, answer), (address_b, "gone")), time.monotonic())
     block = mesh_health.health_of([handle]).as_dict()
     assert block["heals_on_next_render"] is False
     assert mesh_health_row.doctor_verdict(block)[0] == "fail"
@@ -176,6 +179,44 @@ def test_after_a_check_that_found_a_host_holding_them_the_state_blocks_and_every
         "gone", ((address_a, "gone"), (address_b, "gone")), 0.0)
     assert mesh_health.health_of([handle]).as_dict()["heals_on_next_render"] is True
     assert "last check" not in mesh_teardown.blocked_refusal(handle, mesh_teardown.GET_MESH_DOOR)
+
+
+@pytest.mark.parametrize("answer", ["alive", "unknown"])
+def test_a_check_older_than_the_next_renders_reuse_window_is_named_not_obeyed(answer):
+    """A frozen sibling's stop timed out after the death; its last proof read the sibling
+    alive. 46 s later the old actors were gone, yet doctor failed "Every attach fails" and
+    status exited 1, while the next render asked every host again and attached at once.
+    A render reuses an alive or unknown answer only within PROBE_MIN_INTERVAL_S, so the
+    row grades an older one as that render does: it names the answer and its age, and
+    says the next render checks again, never that it heals. Inside the window it still
+    fails."""
+    import time
+
+    from dgx_monarch import mesh_liveness, mesh_teardown
+
+    address_a, address_b = "tcp://192.0.2.1:26600", "tcp://192.0.2.2:26600"
+    handle = _handle(replacement_blocked="proc stop timed out")
+    handle._block_cause = mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
+    handle.config = SimpleNamespace(hosts=(SimpleNamespace(name="a", address=address_a),
+                                           SimpleNamespace(name="b", address=address_b)))
+    handle._liveness_evidence = mesh_liveness.LivenessEvidence(
+        answer, ((address_a, "gone"), (address_b, answer)), time.monotonic() - 46.0)
+    block = mesh_health.health_of([handle]).as_dict()
+    assert block["heals_on_next_render"] is True
+    assert mesh_health_row.doctor_verdict(block)[0] == "warn"
+    assert f"answered {answer} (" in block["reason"] and "46 s ago" in block["reason"]
+    assert block["remedy"].startswith("the next render checks every host again and "
+                                      "replaces the fleet once the old processes are gone")
+    assert "nothing to do" not in block["remedy"] and "heal" not in block["remedy"]
+    line = mesh_health_row.status_line(block)
+    assert "46 s ago" in line and ".." not in line, line
+    window = mesh_liveness.PROBE_MIN_INTERVAL_S
+    handle._liveness_evidence = mesh_liveness.LivenessEvidence(
+        answer, ((address_a, "gone"), (address_b, answer)), time.monotonic() - window / 4)
+    current = mesh_health.health_of([handle]).as_dict()
+    assert current["heals_on_next_render"] is False
+    assert mesh_health_row.doctor_verdict(current)[0] == "fail"
+    assert " s ago" not in current["reason"]
 
 
 @pytest.mark.parametrize("cause", ["stop_timeout_deliberate", "stop_reported_failure", None])

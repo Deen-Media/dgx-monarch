@@ -8,12 +8,13 @@ diagnostic reader must not reverse that order.
 """
 from __future__ import annotations
 
+import math
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
-from . import client_lease, failed_bring_up, mesh_safety, mesh_teardown
+from . import client_lease, failed_bring_up, mesh_liveness, mesh_safety, mesh_teardown
 from .log import get_logger
 
 log = get_logger(__name__)
@@ -94,19 +95,29 @@ class MeshHealth:
     # What the last liveness check of a blocked fleet answered when not gone
     # (stop_causes.last_check_text): a host still held its processes, or could not be read.
     last_check: str = ""
+    # How long ago that check ran, in seconds.
+    last_check_age_s: float = 0.0
 
     @property
     def poisoned(self) -> bool:
         return bool(self.poison)
 
     @property
+    def last_check_current(self) -> bool:
+        """Whether the next render acts on that check: it reuses an alive or unknown answer
+        only within mesh_liveness.PROBE_MIN_INTERVAL_S and asks every host again after it."""
+        return bool(self.last_check) and self.last_check_age_s <= mesh_liveness.PROBE_MIN_INTERVAL_S
+
+    @property
     def heals_on_next_render(self) -> bool:
         """Whether the next render clears this by itself: a stop that timed out after a
         Worker's death, which that render's door releases on the liveness proof
-        (mesh_liveness.try_release) and replaces; an abandoned sample does not hold it."""
+        (mesh_liveness.try_release) and replaces; an abandoned sample does not hold it.
+        A check that read alive or unknown blocks while the next render would reuse
+        it, as the render was told; an older one is asked again."""
         return (not self.poison and not self.pending and self.verdict == "blocked"
                 and self.block_cause == mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
-                and not self.last_check)  # a check that read alive or unknown blocks, as the render was told
+                and not self.last_check_current)
 
     @property
     def dirty(self) -> bool:
@@ -184,6 +195,8 @@ class MeshHealth:
                 "an earlier attached-mesh process stop failed, so replacement "
                 "is blocked" + (f" ({label})" if label else "")
                 + (f"; {_lower_first(self.last_check.strip().rstrip('.'))}" if self.last_check else "")
+                + ("" if not self.last_check or self.last_check_current
+                   else f", {self.last_check_age_s:.0f} s ago")
             )
         elif self.verdict == "unresolved" and not self.busy_phase:
             parts.append("the previous teardown outcome is unresolved")
@@ -223,6 +236,11 @@ class MeshHealth:
                     "is unconfirmed or its state cannot be read, it refuses with a typed error that "
                     "says to restart ComfyUI. "
                     "The sidebar Reset attached mesh cannot reach a fleet the cache never held")
+        if self.heals_on_next_render and self.last_check:
+            # An older check that read alive or unknown: the next render asks again.
+            return ("the next render checks every host again and replaces the fleet once "
+                    "the old processes are gone; if a host still holds them, that render "
+                    "names it")
         if self.heals_on_next_render:
             return (f"nothing to do. {mesh_teardown.sentence_for_cause(self.block_cause)} If a "
                     "host still holds them, that attach names it")
@@ -267,6 +285,13 @@ def _handle_health(handle: Any) -> MeshHealth:
         generation = int(getattr(handle, "setup_generation", 0) or 0)
     except (TypeError, ValueError):
         generation = 0
+    last_check = mesh_teardown.last_check_text(handle) if verdict == "blocked" else ""
+    try:
+        age = float(handle._liveness_evidence.age_s) if last_check else 0.0
+    except (AttributeError, TypeError, ValueError):
+        age = 0.0
+    if not math.isfinite(age):
+        age = 0.0  # an age that cannot be read keeps the check current, so it still blocks
     return MeshHealth(
         cached=True,
         verdict=verdict,
@@ -276,7 +301,8 @@ def _handle_health(handle: Any) -> MeshHealth:
         # Only `unresolved` can still represent active work.
         busy_phase=_busy_phase(handle) if verdict == "unresolved" else "",
         block_cause=str(mesh_teardown.block_cause(handle) or ""),
-        last_check=mesh_teardown.last_check_text(handle) if verdict == "blocked" else "",
+        last_check=last_check,
+        last_check_age_s=age,
     )
 
 

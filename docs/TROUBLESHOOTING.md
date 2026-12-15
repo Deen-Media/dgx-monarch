@@ -4406,7 +4406,16 @@ timed out after a Worker's death, with or without the render's abandoned
 sample. The next render checks every host and, once the old processes are
 gone, replaces the fleet by itself, so the row says so ("nothing to do. The
 driver checks the worker processes on the next attach ..."), `doctor` warns and `dgxm status` exits
-0. Active leases are not a fault; they are renders in flight.
+0. After a render's own check the row also names each host's answer
+(`answered alive (the head: gone, the sibling: alive)`, or `unknown` for a host
+it could not read). The next render reuses that answer for 2 s, so for 2 s the
+row fails as above. An older answer carries its age (`..., 46 s ago`) and the
+row says that the next render checks every host again and replaces the fleet
+once the old processes are gone; if a host still holds them, that render
+refuses and names it. `doctor` then warns and `dgxm status` exits 0. In a
+1.5.0 pre-release both failed 17 s after the sibling had resumed, on an
+answer 46 s old, while the next render attached at once.
+Active leases are not a fault; they are renders in flight.
 
 **`busy` is not a fault either.** A cold first load runs for minutes and a
 gate cycle longer, and the driver holds the same lifecycle latch throughout.

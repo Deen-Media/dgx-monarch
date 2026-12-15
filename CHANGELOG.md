@@ -2870,7 +2870,12 @@ sections after them list every change.
 - Fix: after a Worker was lost mid-render, `dgxm doctor` printed FAIL "Every
   attach fails until this clears" and `dgxm status` exited 1, while the next
   render replaced the fleet by itself. Both now say that the next render
-  checks every host and replaces it, doctor warns and status exits 0. Doctor
+  checks every host and replaces it, doctor warns and status exits 0. The
+  same holds once a render's check has read a host alive or unreadable and
+  that answer is older than the 2 s the next render reuses it: the row prints
+  the answer with its age and says that the next render checks every host
+  again and replaces the fleet once the old processes are gone. A newer answer
+  still fails. Doctor
   no longer fails a Worker loop that restarted less than a minute ago and has
   not yet published its id; it warns and says to run it again.
 - Fix: a Reset sent while a render's interrupt is still landing waits for it,
