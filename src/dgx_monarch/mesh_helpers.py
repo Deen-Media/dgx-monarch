@@ -321,7 +321,8 @@ def mark_defunct_on_supervision_failure(handle, exc: BaseException, *,
     if not supervision_chain and not _absorb.hits(
             "string-fallback", text, ("Supervision", "peer closed")):
         return
-    _publish_defunct(handle, exc, text, holding_lock=holding_lock)
+    if not mesh_teardown.stop_owns_quote_refusal(handle):  # that stop holds the lock this publishes under
+        _publish_defunct(handle, exc, text, holding_lock=holding_lock)
 
 
 def mark_defunct_deliberate(handle, exc: BaseException, *,

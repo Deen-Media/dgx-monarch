@@ -17,9 +17,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from .log import get_logger
 from .mesh_stop import ACTOR_STOP_S, RECONCILE_GROUP_S, proc_stop_bound_s, reconcile_join_s, shutdown_phases
 
 RECONCILE_STARTED = "_supervision_reconcile_started"
+log = get_logger("dgx_monarch.mesh")
 
 
 def lost_fleet_stop_s() -> float:
@@ -96,15 +98,50 @@ def unless_quote_refused(exc: BaseException) -> Iterator[None]:
     (docs/DESIGN.md), so that stop runs detached, as it does for a caller that
     holds the lifecycle lock, and the next render meets it at its door
     (cleanup_wait). On the pair the refusal came 58.7 s into a render whose
-    quote had decided at 12.6 s. Any other error waits, as before.
+    quote had decided at 12.6 s. When that fleet is already stopping, the hook
+    leaves it to that stop (stop_owns_quote_refusal). Any other error waits, as
+    before.
     """
     from .capacity_agreement import FleetQuoteUnavailableError
 
     if not isinstance(exc, FleetQuoteUnavailableError):
         yield
         return
-    with caller_does_not_wait():
-        yield
+    previous = getattr(_CALLER, "quote_refused", False)
+    _CALLER.quote_refused = True
+    try:
+        with caller_does_not_wait():
+            yield
+    finally:
+        _CALLER.quote_refused = previous
+
+
+def stop_owns_quote_refusal(handle: Any) -> bool:
+    """Whether a refused quote's failure hook leaves this fleet to the stop already running.
+
+    On the pair the quote's own price wait evicted the fleet first
+    (capacity_agreement.collect: a silent rank's wait falls through to
+    handle._await_or_evict without waiting), so the stop was running, with the
+    Worker's own error, when the refusal reached the render's failure hook. The
+    stop takes the fleet's lock before it marks its teardown, and a hook that
+    came in that gap waited on the lock for the whole stop (46 s). So inside
+    unless_quote_refused, and only there, the hook publishes nothing while that
+    stop runs: the eviction that started it published the failure once, and the
+    stop publishes its outcome. The stop is this fleet's: the eviction stores
+    its thread on the fleet's own handle (mesh_helpers._launch_reconcile_thread),
+    the hook asks the handle its render dispatched on, a new fleet is a new
+    handle with none, and no render dispatches on a handle marked defunct. With
+    no stop running, or for any other error, the hook publishes as before.
+    """
+    thread = getattr(handle, "_supervision_reconcile_thread", None)
+    try:
+        running = bool(getattr(_CALLER, "quote_refused", False) and thread is not None and thread.is_alive())
+    except Exception:
+        return False
+    if running:
+        log.info("the refused quote's fleet is already stopping; that stop publishes its outcome, "
+                 "and the refusal goes back now")
+    return running
 
 
 def note_started(handle: Any) -> None:

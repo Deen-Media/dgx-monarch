@@ -283,9 +283,11 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   meets a running cleanup waits for it, within that cleanup's own limit and
   holding no lock, and then decides as after any ended stop
   (`cleanup_wait`); a capacity quote never waits for it, and neither does the
-  render it refused, which starts that cleanup detached
-  (`reconcile_running.unless_quote_refused`, by the error's type), so its
-  deadline is the wait it states. A cluster bring-up that
+  render it refused, decided by the error's type
+  (`reconcile_running.unless_quote_refused`): that render starts the cleanup
+  detached, or, when the quote's own wait already started it, leaves the
+  failure to that running cleanup and never waits on the fleet it holds
+  (`stop_owns_quote_refusal`), so its deadline is the wait it states. A cluster bring-up that
   failed with a Worker's loss poisons the session only until every host shows
   the processes it spawned gone (`failed_bring_up`): the next render and the
   Reset ask. One that failed before every rank's process started may still

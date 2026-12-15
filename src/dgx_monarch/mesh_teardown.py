@@ -19,6 +19,7 @@ from .mesh_stop import shutdown_phases as shutdown_phases
 from .reconcile_running import caller_waits as caller_waits
 from .reconcile_running import cleanup_running as cleanup_running  # re-exported for the refusals' callers
 from .reconcile_running import cleanup_running_sentence as cleanup_running_sentence
+from .reconcile_running import stop_owns_quote_refusal as stop_owns_quote_refusal
 from .reconcile_running import unresolved_refusal as unresolved_refusal
 from .stop_causes import TAG_CREATION_CLEANUP_UNCONFIRMED as TAG_CREATION_CLEANUP_UNCONFIRMED  # re-exported causes
 from .stop_causes import TAG_NO_STOP_ISSUED as TAG_NO_STOP_ISSUED
