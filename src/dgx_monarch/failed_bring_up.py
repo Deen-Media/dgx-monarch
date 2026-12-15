@@ -289,6 +289,8 @@ def release(runtime: dict[str, Any], *, runner: Any = None, fresh: bool = False)
     proof = (keys, evidence, held)
     _store(proof)
     if held and not driver_exit.exiting() and _heal(runtime, poison, claims, held):
+        if driver_exit.exiting():  # an exit that began inside the restart asks no host
+            return False
         evidence = mesh_liveness.probe_fleet(SimpleNamespace(config=config), runner=runner)
         if driver_exit.exiting():
             return False

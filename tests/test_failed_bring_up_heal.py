@@ -334,6 +334,79 @@ def test_no_restart_once_the_driver_is_exiting(monkeypatch):
     assert restart.calls == [] and runtime["_TRANSPORT_POISON"] == POISON
 
 
+@pytest.mark.parametrize("when", ["inside_the_restart", "inside_the_fresh_check"])
+def test_an_exit_that_begins_once_the_restart_started_asks_no_more_and_lifts_nothing(monkeypatch, when):
+    """The restart runs to its end; an exit begun inside it asks no host, and one begun inside the fresh check lifts nothing."""
+    exit_begun = threading.Event()
+    monkeypatch.setattr(driver_exit, "exiting", exit_begun.is_set)
+    _cfg, runner, restart = _held_on_a(monkeypatch, during=exit_begun.set if when == "inside_the_restart" else None)
+    runtime = _runtime()
+
+    def ask(config, host, script, timeout=None):
+        answer = runner(config, host, script, timeout=timeout)
+        if when == "inside_the_fresh_check" and len(runner.asked) > 2:
+            exit_begun.set()
+        return answer
+
+    assert failed_bring_up.release(runtime, runner=ask) is False
+
+    assert len(restart.calls) == 1
+    assert len(runner.asked) == (2 if when == "inside_the_restart" else 4)
+    assert runtime["_TRANSPORT_POISON"] == POISON and mesh_factory.creation_cleanup_pending() is True
+
+
+def test_a_fresh_check_that_holds_for_another_reason_is_the_hold_the_refusal_names(monkeypatch):
+    """After a finished restart box-a cannot list its loops: the refusal names that, not the restart it had."""
+    _cfg, runner, restart = _held_on_a(monkeypatch, moves=False)
+    restart.during = lambda: runner.answers.update({ADDRESS_A: _line()})
+    runtime = _runtime()
+
+    assert failed_bring_up.release(runtime, runner=runner) is False
+
+    assert len(restart.calls) == 1 and len(runner.asked) == 4
+    assert failed_bring_up.held_hosts() == ((ADDRESS_A, "unlisted"),)
+    text = failed_bring_up.refusal(POISON)
+    assert "box-a could not list its Worker loops" in text and "run dgxm up" in text
+    assert "the Worker loop it attached to still runs" not in text
+
+
+def test_a_restart_is_not_marked_while_another_door_lifts_the_poison(monkeypatch):
+    """The mark and the lift take the same lock: a restart marked inside a lift would stop the fleet built next."""
+    runtime, outcome = _runtime(), {}
+    paused, go = threading.Event(), threading.Event()
+    _cfg, gone, restart = _held_on_a(monkeypatch, answers={ADDRESS_A: _line(loop_gens=[NEW_LOOP]),
+                                                          ADDRESS_B: _line(loop_gens=[])})
+
+    class _Paused(Runner):
+        """The healing door's check: box-a still runs the dialed loop; it pauses before its hold is read."""
+
+        def __call__(self, config, host, script, timeout=None):
+            answer = super().__call__(config, host, script, timeout)
+            if len(self.asked) == 2:
+                paused.set()
+                go.wait(10.0)
+            return answer
+
+    healing = _Paused(**{ADDRESS_A: _line(loop_gens=[DIALED[ADDRESS_A]]), ADDRESS_B: _line(loop_gens=[])})
+    door = threading.Thread(target=lambda: outcome.update(healed=failed_bring_up.release(runtime, runner=healing)))
+    real = failed_bring_up._retire_claims
+
+    def lifting(claims):
+        go.set()  # the healing door reads its hold and tries to mark its restart now
+        door.join(1.0)
+        return real(claims)
+
+    monkeypatch.setattr(failed_bring_up, "_retire_claims", lifting)
+    door.start()
+    assert paused.wait(10.0)
+
+    assert failed_bring_up.release(runtime, runner=gone, fresh=True) is True  # the lifting door
+
+    door.join(10.0)
+    assert outcome == {"healed": False} and restart.calls == []
+    assert runtime["_TRANSPORT_POISON"] is None and failed_bring_up.restarting() is False
+
+
 def test_a_spawn_that_settled_lifts_with_no_restart(monkeypatch):
     """Nothing can still be queued, so the same loops running hold nothing."""
     config = _config(ADDRESS_A, ADDRESS_B)

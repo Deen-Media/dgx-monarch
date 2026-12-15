@@ -190,8 +190,8 @@ def doctor_verdict(block: Mapping | None) -> tuple[str, str]:
         # The next render asks every host and releases it on a fleet-wide gone: no failure yet.
         return "warn", f"{_reason(block)}; {_remedy(block)}. See {_ENTRY}"
     if mesh_block_dirty(block):
-        return "fail", (f"{_reason(block)}. Every attach fails until this "
-                        f"clears, whatever the Worker service rows say. "
+        return "fail", (f"{_reason(block)}. Every attach fails until "
+                        f"{block.get('attach_fails_until') or 'this clears'}, whatever the Worker service rows say. "
                         f"{_remedy(block)}. See {_ENTRY}")
     state = _state(block)
     if state == "ok":

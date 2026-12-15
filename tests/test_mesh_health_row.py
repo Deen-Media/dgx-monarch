@@ -249,6 +249,27 @@ def test_every_other_blocked_stop_still_fails_doctor(cause):
     assert mesh_health_row.doctor_verdict(block)[0] == "fail"
 
 
+def test_a_deliberate_stop_timeout_fails_until_every_loop_restarted_and_a_door_finds_them_gone():
+    """After `dgxm restart` the next render or Reset releases this latch, so the fail words name that,
+    not "until this clears", which read as false once the user had run it."""
+    handle = _handle(replacement_blocked="proc stop failed")
+    handle._block_cause = "stop_timeout_deliberate"
+    block = mesh_health.health_of([handle]).as_dict()
+
+    kind, detail = mesh_health_row.doctor_verdict(block)
+
+    assert kind == "fail"
+    assert ("Every attach fails until every Worker loop has restarted and the next render or Reset "
+            "finds the old processes gone, whatever the Worker service rows say.") in detail
+    assert "until this clears" not in detail
+    other = _handle(replacement_blocked="proc stop failed")
+    other._block_cause = "stop_reported_failure"
+    assert "Every attach fails until this clears," in mesh_health_row.doctor_verdict(
+        mesh_health.health_of([other]).as_dict())[1]
+    del block["attach_fails_until"]  # an older driver's block
+    assert "Every attach fails until this clears," in mesh_health_row.doctor_verdict(block)[1]
+
+
 def test_a_lost_teardown_outcome_is_dirty():
     for handle in (_handle(setup_cleanup_state=_lost()), _handle(defunct=True)):
         health = mesh_health.health_of([handle])

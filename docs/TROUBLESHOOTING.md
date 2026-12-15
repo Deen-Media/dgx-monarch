@@ -2677,7 +2677,9 @@ under way when the exit begins runs to its end, so it may still restart a
 Worker service it found dead, and the attach stops right after it. Its restart
 for a failed bring-up's queued spawn ([#69](#69-worker-bring-up-is-interrupted-during-spawn-rollback-or-client-lease-startup))
 never starts once the exit has begun; one already under way runs to its end,
-and no check follows it. A render's
+and no host is asked after it. An exit that begins during the check that
+follows that restart lets the check ask the hosts it has left, and it lifts
+nothing. A render's
 call that
 the exit stops can read like a lost contact; the driver then words no lost
 Worker and logs no lost-Worker warning, since none was lost. In CPU tests over
@@ -4480,9 +4482,14 @@ that fleet first and then asks every host afresh, and says what it did for
 each. When the row instead says a spawn may still be queued in a
 host's Worker loop, restart the Worker service on that host and render again
 ([#69](#69-worker-bring-up-is-interrupted-during-spawn-rollback-or-client-lease-startup)).
-With `auto_heal` on, the render or Reset that found it has already restarted
-every Worker service once, so a row that still names it means that restart
-did not clear it.
+With `auto_heal` on, the render or Reset that found it restarts every Worker
+service itself, once for that bring-up, and only when every host answered gone
+and every host it holds on still runs the loop the bring-up dialed; while that
+restart runs, the row says the driver is restarting every Worker service. No
+restart is made while a held host cannot list its loops or has no loop
+recorded: the row then names each host with its own remedy. A row that still
+names a running loop after an `attach_trace event=heal_restart` line in the
+driver log means that restart did not clear it.
 A `DIRTY` row
 naming a fleet that was created and never published is the other one. The reset
 route reads the published cache only, so it answers `no_live_mesh` there and

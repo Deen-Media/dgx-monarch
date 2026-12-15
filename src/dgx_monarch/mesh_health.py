@@ -120,6 +120,18 @@ class MeshHealth:
                 and not self.last_check_current)
 
     @property
+    def attach_fails_until(self) -> str:
+        """What ends a failing row's refusal of every attach. A stop that timed out with no
+        death behind it ends once every Worker loop is new and a door then finds the old
+        processes gone (restart_evidence); status reads no loop ids, so it cannot tell
+        whether `dgxm restart` already ran."""
+        if (not self.poison and self.verdict == "blocked"
+                and self.block_cause == mesh_teardown.TAG_STOP_TIMEOUT_DELIBERATE):
+            return ("every Worker loop has restarted and the next render or Reset finds "
+                    "the old processes gone")
+        return "this clears"
+
+    @property
     def dirty(self) -> bool:
         if self.poison:
             return True
@@ -272,6 +284,7 @@ class MeshHealth:
             "remedy": self.remedy,
             # dgxm status and doctor read this: the next render clears the state itself.
             "heals_on_next_render": self.dirty and self.heals_on_next_render,
+            "attach_fails_until": self.attach_fails_until,
         }
 
 

@@ -2855,7 +2855,9 @@ sections after them list every change.
   `dgxm restart` still ran among them, no longer needs a ComfyUI restart once
   `dgxm restart` has run on every host: the next render or Reset finds every
   loop on a new id and releases the latch when every host shows the old
-  processes gone. Its refusal now says so.
+  processes gone. Its refusal now says so, and so does doctor's FAIL row,
+  which said "Every attach fails until this clears" even after `dgxm restart`
+  had run.
 - Fix: a Worker lost while nothing runs is stopped as soon as Monarch reports
   its fleet lost, about 30 s after the loss, where nothing happened until a
   status call or the next render asked. A render queued while the driver
