@@ -189,16 +189,22 @@ def release_handed() -> None:
 
     The thread's end runs this whatever the stop's outcome. The render has
     already returned its refusal, so a release that fails is logged here and the
-    next one still runs.
+    next one still runs. When any was left, one line then counts those run and
+    those failed, so the log shows that the stop ran them.
     """
     with _HANDOFF:
         handed = _HANDED.get(threading.current_thread()) or []
         _HANDED[threading.current_thread()] = None
+    failed = 0
     for release in handed:
         try:
             release()
         except BaseException as exc:
+            failed += 1
             log.error("an owner release a refused render left to the fleet's stop failed: %r", exc)
+    if handed:
+        log.info("the fleet's stop, after letting go of the fleet's lock, ran %d owner release(s) "
+                 "a refused render left to it; %d failed", len(handed), failed)
 
 
 def note_started(handle: Any) -> None:

@@ -292,7 +292,12 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   the cleanup runs the render leaves both to the cleanup's thread, which
   releases them once, whatever its outcome, after its shutdown has let the lock
   go (`reconcile_running.hand_to_stop`). So the refused render's deadline is
-  the wait it states. A cluster bring-up that
+  the wait it states, with one exception: a refused quote in the KSampler
+  Pipeline node, with the Init node's `pipeline_depth` at 2 or more while
+  earlier seeds are still in flight, still waits for those seeds (up to
+  `DGXM_PIPELINE_ABORT_TIMEOUT`, 30 s by default) and then for the fleet's
+  stop; depth 1, the default, and every other sampler return within the
+  quote's deadline. A cluster bring-up that
   failed with a Worker's loss poisons the session only until every host shows
   the processes it spawned gone (`failed_bring_up`): the next render and the
   Reset ask. One that failed before every rank's process started may still

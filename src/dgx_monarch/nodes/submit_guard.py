@@ -91,6 +91,7 @@ class SubmitRenderGuard:
                 # Both take the fleet's lock. When a refused quote's fleet is
                 # stopping under that lock, the stop releases them at its end,
                 # and the refusal goes back now (reconcile_running.hand_to_stop).
+                # Only an exception raised in here between hand and mark releases twice; both are idempotent.
                 if not self._future_cleaned and reconcile_running.hand_to_stop(
                         self.handle, primary, self._release_owners):
                     self._future_cleaned = self._candidate_cleaned = True

@@ -6,12 +6,14 @@ teardown. With the real guard, its prepared SetupBoundFuture and its bound
 session, a refused quote came back only when the stop ended: 32 s after the
 refusal with the stop held 32 s, past the quote's 30 s deadline. The cleanup
 now leaves both to that stop, which releases them once, on its own thread,
-after its shutdown let the lock go. Every other error, and a refused quote
+after its shutdown let the lock go, and writes one line that counts the
+releases it ran and those that failed. Every other error, and a refused quote
 with no stop running, still releases both inline before the error surfaces.
 
 These tests run the real submit_render, the real guard and the real dispatch
 up to the quote; the stand-ins are the model checks, the quote and the stop,
-which an event holds open.
+which an event holds open. The last ones hold the hand-off itself open at each
+step, on the real thread target of the stop, with events and no sleeps.
 
 CPU only: the driver fixture of test_restart_reattach (no Monarch, no ssh).
 """
@@ -21,6 +23,7 @@ import sys
 import threading
 import time
 import traceback
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -201,6 +204,40 @@ def _both_released(handle, render) -> None:
     assert _owner(handle) is None
 
 
+def _count(ran: int, failed: int) -> str:
+    """The stop's one line about the releases a refused render left to it."""
+    return (f"the fleet's stop, after letting go of the fleet's lock, ran {ran} owner release(s) "
+            f"a refused render left to it; {failed} failed")
+
+
+def _count_lines(monkeypatch, handle=None) -> list[SimpleNamespace]:
+    """Each count line as written: its text, its thread, its time, and whether the hand-off or fleet lock was held."""
+    lines: list[SimpleNamespace] = []
+    real = reconcile_running.log
+
+    class Recorder:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def info(self, msg, *args, **kwargs):
+            if "owner release(s)" in msg:
+                lines.append(SimpleNamespace(
+                    text=msg % args, by=threading.current_thread().name, at=time.monotonic(),
+                    handoff_held=reconcile_running._HANDOFF.locked(),
+                    fleet_lock_held=handle is not None and handle.lock._is_owned()))
+            real.info(msg, *args, **kwargs)
+
+    monkeypatch.setattr(reconcile_running, "log", Recorder())
+    return lines
+
+
+def _counted(lines, ran: int, failed: int, after: float = 0.0) -> None:
+    """One count line, by the stop's thread, after ``after``, with neither lock held."""
+    assert [(line.text, line.by, line.handoff_held, line.fleet_lock_held) for line in lines] == [
+        (_count(ran, failed), STOPPER, False, False)]
+    assert lines[0].at >= after
+
+
 @pytest.mark.parametrize("hold", ["before_its_token", "in_the_proc_stop"])
 @pytest.mark.parametrize("started_by", ["the_quotes_own_wait", "the_renders_hook"])
 def test_a_refused_quote_returns_while_the_stop_holds_the_lock_and_that_stop_releases_both_owners(
@@ -210,7 +247,7 @@ def test_a_refused_quote_returns_while_the_stop_holds_the_lock_and_that_stop_rel
         release.set()  # the proc stop itself answers at once
     handle = _held_fleet(release)
     stop = _Stop(monkeypatch, handle, release, hold)
-    calls, leases = _released(monkeypatch), _leases(handle)
+    calls, leases, lines = _released(monkeypatch), _leases(handle), _count_lines(monkeypatch, handle)
     hook = _hook_waits_for_the_stop(monkeypatch, stop.holding) if started_by == "the_renders_hook" else None
     render = _render(monkeypatch, handle, wait=_evicts(stop.holding) if hook is None else None)
     try:
@@ -221,13 +258,14 @@ def test_a_refused_quote_returns_while_the_stop_holds_the_lock_and_that_stop_rel
         assert hook is None or hook.held  # that stop held the lock before the cleanup ran
         (future,) = render.futures
         assert future.state == "active" and _owner(handle) is not None  # left to the stop, not dropped
-        assert calls == [] and not stop.go.is_set() and reconcile_running.cleanup_running(handle)
+        assert calls == [] and lines == [] and not stop.go.is_set() and reconcile_running.cleanup_running(handle)
     finally:
         _let_go(handle, render, stop.go, release)
     _stop_ended(handle)
     assert handle.teardown_complete and len(handle.procs.stops) == 1
     _both_released(handle, render)
     _released_once_by(calls, STOPPER)
+    _counted(lines, 1, 0, after=calls[-1][2])
     assert _leases(handle) == leases
 
 
@@ -252,7 +290,7 @@ def test_a_stop_that_fails_still_releases_both_owners_and_latches_as_for_any_oth
                 raise RuntimeError("the stop was cut off before any outcome")
 
         monkeypatch.setattr(mesh_teardown, "reconcile_stop", interrupted)
-    calls, leases = _released(monkeypatch), _leases(handle)
+    calls, leases, lines = _released(monkeypatch), _leases(handle), _count_lines(monkeypatch, handle)
     failure = _supervision_error() if error == "any_other_error" else None
     render = _render(monkeypatch, handle, wait=_evicts(stop.holding), error=failure)
     try:
@@ -271,7 +309,12 @@ def test_a_stop_that_fails_still_releases_both_owners_and_latches_as_for_any_oth
         assert mesh_teardown.block_cause(handle) == mesh_teardown.TAG_NO_STOP_ISSUED
         assert handle.replacement_blocked == NO_OUTCOME and handle.procs.stops == []
     _both_released(handle, render)
-    _released_once_by(calls, STOPPER if error == "quote_refused" else "render")
+    if error == "quote_refused":
+        _released_once_by(calls, STOPPER)
+        _counted(lines, 1, 0, after=calls[-1][2])
+    else:
+        _released_once_by(calls, "render")
+        assert lines == []  # nothing was left to the stop: no line
     assert _leases(handle) == leases
 
 
@@ -281,7 +324,7 @@ def test_any_other_error_still_waits_for_the_stop_and_releases_both_owners_befor
     release.set()
     handle = _held_fleet(release)
     stop = _Stop(monkeypatch, handle, release, "before_its_token")
-    calls = _released(monkeypatch)
+    calls, lines = _released(monkeypatch), _count_lines(monkeypatch, handle)
     render = _render(monkeypatch, handle, wait=_evicts(stop.holding), error=_supervision_error())
     try:
         assert render.refused.wait(5.0)
@@ -294,6 +337,7 @@ def test_any_other_error_still_waits_for_the_stop_and_releases_both_owners_befor
     _released_once_by(calls, "render")
     assert all(at <= render.ended for _what, _by, at in calls)  # before the error surfaced
     _both_released(handle, render)
+    assert lines == []
 
 
 def test_a_refused_quote_with_no_stop_running_releases_both_owners_inline_before_it_surfaces(
@@ -302,7 +346,7 @@ def test_a_refused_quote_with_no_stop_running_releases_both_owners_inline_before
     release = threading.Event()
     release.set()
     handle = _held_fleet(release)
-    calls = _released(monkeypatch)
+    calls, lines = _released(monkeypatch), _count_lines(monkeypatch, handle)
     render = _render(monkeypatch, handle, wait=_evicts(threading.Event(), then_ends=True))
     _let_go(handle, render)
     assert not render.thread.is_alive() and render.error is render.failure
@@ -310,14 +354,16 @@ def test_a_refused_quote_with_no_stop_running_releases_both_owners_inline_before
     _released_once_by(calls, "render")
     assert all(at <= render.ended for _what, _by, at in calls)
     _both_released(handle, render)
+    assert lines == []
 
 
 def test_only_a_refused_quote_hands_its_release_to_a_running_stop_which_runs_each_once_and_then_takes_none(
         monkeypatch):
     ran: list[str] = []
     errors: list[tuple] = []
+    counts: list[str] = []
     monkeypatch.setattr(reconcile_running, "log", SimpleNamespace(
-        error=lambda *args: errors.append(args), info=lambda *_args: None))
+        error=lambda *args: errors.append(args), info=lambda msg, *args: counts.append(msg % args)))
     go, took, end = threading.Event(), threading.Event(), threading.Event()
 
     def stop_body() -> None:
@@ -349,6 +395,7 @@ def test_only_a_refused_quote_hands_its_release_to_a_running_stop_which_runs_eac
         assert took.wait(5.0)
         assert ran == ["fails", "second"]  # each once, in order, the second after the first failed
         assert len(errors) == 1 and "the release failed" in repr(errors[0])
+        assert counts == [_count(2, 1)]  # the failure's own line stays, and one count after both
         assert not reconcile_running.hand_to_stop(handle, refusal, fails)  # still alive, but it took its releases
     finally:
         go.set()
@@ -367,7 +414,7 @@ def test_only_a_refused_quote_hands_its_release_to_a_running_stop_which_runs_eac
     idle = threading.Thread(target=empty, daemon=True)
     idle.start()
     idle.join(5.0)
-    assert raised == [] and errors[1:] == []
+    assert raised == [] and errors[1:] == [] and counts[1:] == []  # nothing handed: no line
 
 
 def test_the_guard_hands_both_owners_once_and_the_stop_closes_the_candidate_even_when_abandoning_fails(
@@ -392,3 +439,184 @@ def test_the_guard_hands_both_owners_once_and_the_stop_closes_the_candidate_even
     with pytest.raises(RuntimeError, match="abandoning failed"):
         handed[0][2]()
     assert calls == ["abandon", "close"]
+
+
+class _Interrupt(BaseException):
+    """An interruption that is not an Exception, as KeyboardInterrupt is not."""
+
+
+class _WatchedHandoff:
+    """reconcile_running._HANDOFF, noting for each acquire, before it waits, whether it found the lock held."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._tries: list[tuple[str, bool]] = []
+        self._tried = threading.Condition()
+
+    def __enter__(self) -> _WatchedHandoff:
+        free = self._lock.acquire(blocking=False)
+        with self._tried:
+            self._tries.append((threading.current_thread().name, not free))
+            self._tried.notify_all()
+        if not free:
+            self._lock.acquire()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._lock.release()
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+    def found_held(self, thread: str) -> bool | None:
+        """Whether that thread's first acquire found the lock held; None when it never tried."""
+        with self._tried:
+            self._tried.wait_for(lambda: any(name == thread for name, _ in self._tries), 5.0)
+            return next((held for name, held in self._tries if name == thread), None)
+
+
+class _PausedOnce(weakref.WeakKeyDictionary):
+    """reconcile_running._HANDED, paused once inside ``method`` on the thread named ``thread`` until ``go_on``."""
+
+    def __init__(self, method: str, thread: str) -> None:
+        super().__init__()
+        self.method, self.thread = method, thread
+        self.inside, self.go_on = threading.Event(), threading.Event()
+
+    def _pause(self, method: str) -> None:
+        if method == self.method and threading.current_thread().name == self.thread and not self.inside.is_set():
+            self.inside.set()
+            self.go_on.wait(10.0)
+
+    def setdefault(self, key, default=None):
+        result = super().setdefault(key, default)
+        self._pause("setdefault")
+        return result
+
+    def get(self, key, default=None):
+        result = super().get(key, default)
+        self._pause("get")
+        return result
+
+
+def _stub_fleet(**fields) -> SimpleNamespace:
+    """A fleet handle for the hand-off alone: its lock, its stop's outcome, and the event its stop waits for."""
+    return SimpleNamespace(**{"lock": threading.RLock(), "teardown_complete": True, "replacement_blocked": None,
+                              "go": threading.Event(), **fields})
+
+
+def _stop_thread(monkeypatch, fleet) -> threading.Thread:
+    """The fleet's stop on its real thread target; its reconcile_stop waits for ``fleet.go`` and publishes nothing."""
+    monkeypatch.setattr(mesh_teardown, "reconcile_stop", lambda handle, _exc, _token: handle.go.wait(10.0))
+    thread = threading.Thread(target=mesh_helpers._reconcile_thread_main, args=(fleet, RuntimeError("lost"), object()),
+                              name=STOPPER, daemon=True)
+    fleet._supervision_reconcile_thread = thread
+    return thread
+
+
+def _hand(fleet, ran: list[str], name: str = "render") -> tuple[threading.Thread, dict]:
+    """A refused render's hand-off on a thread of its own; its release notes the thread it runs on."""
+    out: dict = {}
+    thread = threading.Thread(target=lambda: out.update(handed=reconcile_running.hand_to_stop(
+        fleet, _quote_refusal(), lambda: ran.append(threading.current_thread().name))), name=name, daemon=True)
+    return thread, out
+
+
+def _end(*threads: threading.Thread) -> None:
+    for thread in threads:
+        if thread.ident is not None:
+            thread.join(10.0)
+
+
+def test_a_stop_that_takes_its_releases_while_a_render_adds_one_waits_for_the_add_and_runs_it(monkeypatch):
+    handoff, handed = _WatchedHandoff(), _PausedOnce("setdefault", "render")
+    monkeypatch.setattr(reconcile_running, "_HANDOFF", handoff)
+    monkeypatch.setattr(reconcile_running, "_HANDED", handed)
+    fleet = _stub_fleet()
+    stop, ran = _stop_thread(monkeypatch, fleet), []
+    render, out = _hand(fleet, ran)
+    stop.start()
+    render.start()
+    try:
+        assert handed.inside.wait(5.0)  # the render is inside its add
+        fleet.go.set()  # the stop's work ends, and it comes to take its releases
+        assert handoff.found_held(STOPPER) is True, "the stop took its releases while a render was adding one"
+    finally:
+        handed.go_on.set()
+        fleet.go.set()
+        _end(render, stop)
+    assert out == {"handed": True} and ran == [STOPPER]
+
+
+def test_a_render_that_hands_off_while_the_stop_takes_its_releases_waits_for_the_take_and_is_refused(monkeypatch):
+    """Refused, the render releases inline: nothing is dropped, and nothing runs twice."""
+    handoff, handed = _WatchedHandoff(), _PausedOnce("get", STOPPER)
+    monkeypatch.setattr(reconcile_running, "_HANDOFF", handoff)
+    monkeypatch.setattr(reconcile_running, "_HANDED", handed)
+    fleet = _stub_fleet()
+    stop, ran = _stop_thread(monkeypatch, fleet), []
+    render, out = _hand(fleet, ran)
+    stop.start()
+    fleet.go.set()
+    try:
+        assert handed.inside.wait(5.0)  # the stop is inside its take
+        render.start()
+        assert handoff.found_held("render") is True, "a render added a release while the stop was taking them"
+    finally:
+        handed.go_on.set()
+        _end(render, stop)
+    assert out == {"handed": False} and ran == []
+
+
+def test_the_handoff_lock_is_never_held_across_a_release(monkeypatch):
+    """While fleet A's stop runs a release, a render of fleet B hands off to B's stop and never meets that lock."""
+    handoff = _WatchedHandoff()
+    monkeypatch.setattr(reconcile_running, "_HANDOFF", handoff)
+    a, b = _stub_fleet(), _stub_fleet()
+    stop_a, stop_b = _stop_thread(monkeypatch, a), _stop_thread(monkeypatch, b)
+    ran_b: list[str] = []
+    render_b, out = _hand(b, ran_b, "render-b")
+    met: list[bool | None] = []
+
+    def release_a() -> None:  # on A's stop
+        render_b.start()
+        met.append(handoff.found_held("render-b"))
+
+    stop_a.start()
+    stop_b.start()
+    try:
+        assert reconcile_running.hand_to_stop(a, _quote_refusal(), release_a)
+        a.go.set()
+        _end(stop_a, render_b)
+        assert met == [False], "a render met the hand-off lock another fleet's stop held across its release"
+        assert out == {"handed": True} and ran_b == []  # left to B's stop, which still runs
+    finally:
+        a.go.set()
+        b.go.set()
+        _end(stop_a, render_b, stop_b)
+    assert ran_b == [STOPPER]
+
+
+@pytest.mark.parametrize("raised", [RuntimeError, _Interrupt])
+def test_a_release_that_raises_skips_neither_the_next_release_nor_the_count_nor_the_stops_latch(monkeypatch, raised):
+    """A stop that ends with no outcome still latches it after a release it ran raised, an Exception or not."""
+    fleet = _stub_fleet(teardown_complete=False)
+    stop, ran = _stop_thread(monkeypatch, fleet), []
+    lines = _count_lines(monkeypatch, fleet)
+
+    def fails() -> None:
+        ran.append("fails")
+        raise raised("the release failed")
+
+    stop.start()
+    try:
+        assert reconcile_running.hand_to_stop(fleet, _quote_refusal(), fails)
+        assert reconcile_running.hand_to_stop(
+            fleet, _quote_refusal(), lambda: ran.append(threading.current_thread().name))
+    finally:
+        fleet.go.set()
+        _end(stop)
+    assert ran == ["fails", STOPPER]
+    _counted(lines, 2, 1)
+    assert fleet.replacement_blocked == NO_OUTCOME
+    assert mesh_teardown.block_cause(fleet) == mesh_teardown.TAG_NO_STOP_ISSUED
