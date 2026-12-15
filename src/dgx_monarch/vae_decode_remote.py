@@ -103,6 +103,20 @@ def vae_source(vae: Any, *, digest: bool = True) -> dict[str, Any] | str:
     return "the VAE file is outside ComfyUI's vae folders, so the Workers cannot name it"
 
 
+def weighed_source(vae: Any) -> dict[str, Any] | str:
+    """``vae_source`` with the digest, or why there is none.
+
+    The route takes it inside the split, past the guard that keeps a failed
+    plan on the driver, so any error here is a reason the decode stays on the
+    driver and never fails the user's decode. A cancel or an exit
+    (``BaseException``) passes through.
+    """
+    try:
+        return vae_source(vae)
+    except Exception as exc:
+        return f"no Worker can prove it holds this VAE's weights: taking its digest failed ({type(exc).__name__}: {exc})"
+
+
 def _driver_gpu_index() -> int:
     """The physical GPU this ComfyUI process decodes on."""
     try:

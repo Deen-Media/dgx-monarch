@@ -20,6 +20,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import copy
+import errno
 import re
 import sys
 import types
@@ -601,6 +602,89 @@ def test_a_digest_the_driver_cannot_prove_keeps_the_decode_here_and_says_why(tmp
     assert taken == [vae] and route.record.units == 0
     assert route._notes == ["no Worker can prove it holds this VAE's weights: the VAE's weights could not be "
                             "read (RuntimeError: weights offloaded)"]
+
+
+@pytest.mark.parametrize("error", [OSError(errno.EIO, "Input/output error"), RecursionError("header too deep")])
+def test_a_digest_that_fails_to_read_its_file_keeps_the_decode_here_and_says_why(tmp_path, monkeypatch, error):
+    """An I/O or parse error while the driver weighs its VAE is a reason, never an error of the decode."""
+    from dgx_monarch import safetensors_header
+
+    vae = _loader_vae(tmp_path, monkeypatch)
+    route = _route(monkeypatch, vae, (1,))
+    _plan(monkeypatch, [vae_decode_plan.Geometry(0, (1, 4, 4, 4), (256, 64, 8, 1)),
+                        vae_decode_plan.Geometry(4, (1, 4, 4, 4), (256, 64, 8, 1))])
+
+    def broken(_path):
+        raise error
+
+    monkeypatch.setattr(safetensors_header, "read_safetensors_header", broken)
+    assert route.split_multidim(lambda **_kw: "stock", _arguments()) == "stock"
+    assert route.record.units == 0
+    assert route._notes == [f"no Worker can prove it holds this VAE's weights: the digest of wan.safetensors "
+                            f"could not be taken ({type(error).__name__}: {error})"]
+
+
+@pytest.mark.parametrize("error", [ValueError("bad metadata"), KeyboardInterrupt()], ids=["error", "cancel"])
+def test_any_failure_of_the_drivers_source_keeps_the_decode_here_and_a_cancel_passes(tmp_path, monkeypatch, error):
+    vae = _loader_vae(tmp_path, monkeypatch)
+    _plan(monkeypatch, [vae_decode_plan.Geometry(0, (1, 4, 4, 4), (256, 64, 8, 1)),
+                        vae_decode_plan.Geometry(4, (1, 4, 4, 4), (256, 64, 8, 1))])
+    route = _route(monkeypatch, vae, (1,))
+
+    def failing(_vae, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(vae_decode_remote, "vae_source", failing)
+    if isinstance(error, KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            route.split_multidim(lambda **_kw: "stock", _arguments())
+        return
+    assert route.split_multidim(lambda **_kw: "stock", _arguments()) == "stock"
+    assert route._notes == ["no Worker can prove it holds this VAE's weights: taking its digest failed "
+                            "(ValueError: bad metadata)"]
+
+
+def test_a_worker_that_cannot_take_its_own_digest_declines_and_says_why(tmp_path, monkeypatch):
+    """The Worker's rank refuses the split with the cause, where an unguarded error failed the decode."""
+    from dgx_monarch import safetensors_header
+
+    model = torch.nn.Linear(4, 4)
+    real = safetensors_header.read_safetensors_header
+
+    def build(sd=None, metadata=None, dtype=None):
+        built = torch.nn.Linear(4, 4)
+        built.load_state_dict(sd)
+        return _built(built, dtype)
+
+    def broken(path):
+        if str(path).endswith("worker/wan.safetensors"):
+            raise OSError(errno.EIO, "Input/output error")
+        return real(path)
+
+    monkeypatch.setattr(safetensors_header, "read_safetensors_header", broken)
+    with pytest.raises(vae_decode.Decline, match=re.escape(
+            "this host cannot prove its vae/wan.safetensors holds the driver's weights: the digest of "
+            "wan.safetensors could not be taken (OSError: [Errno 5] Input/output error)")):
+        _worker_load(tmp_path, monkeypatch, model.state_dict(), build)
+    with pytest.raises(KeyboardInterrupt):
+        monkeypatch.setattr(safetensors_header, "read_safetensors_header",
+                            lambda _path: (_ for _ in ()).throw(KeyboardInterrupt()))
+        vae_decode_env.weight_fingerprint(SimpleNamespace(first_stage_model=model, vae_dtype=torch.bfloat16),
+                                          str(tmp_path / "worker" / "wan.safetensors"))
+
+
+def test_a_change_past_the_first_chunk_of_a_file_only_entry_changes_the_digest(tmp_path, monkeypatch):
+    """Every chunk of an entry the model does not hold is hashed, not only the first."""
+    model = torch.nn.Linear(2, 2)
+    vae = SimpleNamespace(first_stage_model=model, vae_dtype=torch.float32)
+    leftover = torch.zeros(64)
+    changed = leftover.clone()
+    changed[-1] = 1.0
+    first = _file(tmp_path, model, "a.safetensors", leftover=leftover)
+    second = _file(tmp_path, model, "b.safetensors", leftover=changed)
+    monkeypatch.setattr(vae_decode_env, "FINGERPRINT_CHUNK_ELEMENTS", 2)  # 8-byte reads of the 256-byte entry
+    assert vae_decode_env.weight_fingerprint(vae, first).unheld == 1
+    assert vae_decode_env.weight_fingerprint(vae, first).digest != vae_decode_env.weight_fingerprint(vae, second).digest
 
 
 def _request(digest):

@@ -2557,7 +2557,10 @@ sections after them list every change.
   why: a file that is not safetensors or whose header cannot be read, an
   entry held with another shape, or a file entry the model does not hold
   beside one the file does not supply (a loader that renamed or converted a
-  weight). A Worker whose digest differs, whose file changed while it loaded,
+  weight). Any other error while a side takes its digest, such as an I/O
+  error reading the file, declines the same way and names the error's kind
+  and the file: the driver decodes alone rather than failing the decode, and
+  a Worker's rank refuses the split. A Worker whose digest differs, whose file changed while it loaded,
   or whose request carries no digest declines, and a held VAE whose digest
   differs is loaded again. Hashing at the compute dtype keeps the validated
   splits of F16 VAE files (Wan 2.2, HunyuanVideo 1.5, MiniMax H3 video) at

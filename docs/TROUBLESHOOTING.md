@@ -9510,7 +9510,7 @@ decode, or one unit of it, on the driver. The line names the reason:
 | `no live DGX Monarch mesh`, `has not finished setup` | no Init node ran in this ComfyUI process, or no render has set the mesh up | queue the graph with its Init node and sampler |
 | `no Worker rank sits on a GPU other than this driver's` | every rank shares the driver's GPU | none |
 | `did not come from a VAE loader file`, `outside ComfyUI's vae folders` | no Worker can name the VAE's bytes | load the VAE with Load VAE from `models/vae`; a file or folder there that is a symlink to other storage counts, under the name Load VAE lists |
-| `no Worker can prove it holds this VAE's weights: <cause>` | the driver could not map its VAE file onto the model ComfyUI built, so it has no digest to send. The cause names which check failed and at most one key of each kind: `is not a safetensors file`, `safetensors header cannot be read`, `with shape <a> where the file has <b>`, `as a <type>, not a tensor`, `does not hold N of the file's entries under their names ... and holds M the file does not supply` (a loader that renamed or converted a weight), `holds none of the file's entries`, `weights could not be read`, or `the VAE file changed while its entries were read` | none for a VAE whose loader renames its entries: it decodes on the driver. For a changed file, queue again once the copy finishes |
+| `no Worker can prove it holds this VAE's weights: <cause>` | the driver could not map its VAE file onto the model ComfyUI built, so it has no digest to send. The cause names which check failed and at most one key of each kind: `is not a safetensors file`, `safetensors header cannot be read`, `with shape <a> where the file has <b>`, `as a <type>, not a tensor`, `does not hold N of the file's entries under their names ... and holds M the file does not supply` (a loader that renamed or converted a weight), `holds none of the file's entries`, `weights could not be read`, `the VAE file changed while its entries were read`, `the digest of <file> could not be taken (<error kind>: ...)` (an I/O error reading the file, for one), or `taking its digest failed (<error kind>: ...)` | none for a VAE whose loader renames its entries: it decodes on the driver. For a changed file, queue again once the copy finishes; for an I/O error, check the disk that holds the file |
 | `the VAE carries weight patches a Worker would not apply` | a node added weight patches to the VAE's patcher, and a Worker loads the plain file | none while the patches are on: it decodes on the driver |
 | `decodes this VAE on the CPU` | the driver's ComfyUI runs with `--cpu-vae` or `--cpu`, and a Worker decodes on its GPU, a different result | none while the driver decodes on the CPU; drop the flag to split |
 | `holds quantized layers` | Load VAE builds a quantized VAE's layers to compute in a dtype of its own, and a Worker builds them in the VAE dtype, so a Worker's decode could differ | none: it decodes on the driver |
@@ -9538,6 +9538,9 @@ The WARNING names the rank and its first cause:
   Worker could not map its file onto the model it built; the cause reads as in
   the driver's row above. `changed between load and digest` names a file
   replaced while the Worker hashed it; let the copy finish and queue again.
+  `the digest of <file> could not be taken (<error kind>: ...)` names an
+  error the Worker met while it hashed its file, an I/O error for one; that
+  rank refuses the split and the driver decodes its units.
 - `carries no digest of the driver's VAE weights`: the driver is of an older
   build than the Worker; update both together.
 - `differs from the driver's` (ComfyUI commit, torch, CUDA, comfy-kitchen or

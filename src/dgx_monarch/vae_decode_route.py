@@ -315,9 +315,9 @@ class _Route:
         decode call, so no digest outlives the weights it was taken from.
         """
         if self._weighed_source is None:
-            from .vae_decode_remote import vae_source
+            from .vae_decode_remote import weighed_source  # any failure is a reason, never an error
 
-            self._weighed_source = vae_source(self.vae)
+            self._weighed_source = weighed_source(self.vae)
         if isinstance(self._weighed_source, str):
             self.note(self._weighed_source)
             return None

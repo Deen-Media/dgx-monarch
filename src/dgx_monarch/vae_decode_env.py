@@ -170,10 +170,25 @@ def weight_fingerprint(vae: Any, path: str) -> WeightDigest:
     an entry held with another shape or as no tensor, a file entry the model
     does not hold beside a model entry the file does not supply (a loader that
     renamed or converted a weight), a model that holds none of the file's
-    entries, and weights that cannot be read. Each tensor is read a chunk at a
+    entries, and weights that cannot be read. Any other failure (an I/O error
+    reading the file, a header too deep to parse) is a ``Decline`` too, naming
+    its kind and the file, so a digest that cannot be taken keeps the decode on
+    the driver and makes a Worker refuse the split; a cancel or an exit
+    (``BaseException``) passes through. Each tensor is read a chunk at a
     time, so the hash holds one chunk beside the weights; it reads every byte
     on each call, about 1.1 to 2 GiB/s on a GB10's CPU.
     """
+    try:
+        return _weight_fingerprint(vae, path)
+    except Decline:
+        raise
+    except Exception as exc:
+        raise Decline(f"the digest of {os.path.basename(str(path))} could not be taken "
+                      f"({type(exc).__name__}: {exc})") from exc
+
+
+def _weight_fingerprint(vae: Any, path: str) -> WeightDigest:
+    """``weight_fingerprint``'s work, which may raise any error."""
     import hashlib
 
     import torch
