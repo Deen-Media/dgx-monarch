@@ -1523,6 +1523,7 @@
       "test_admitted_kinds_and_profiles": "5b387ae0d24a2320",
       "test_chunk_pad_copy_view_keep_bytes_and_row_scales": "999dcc911aa033c2",
       "test_fsdp2_forward_computes_on_the_wrapper": "d8bebde3a4986ad2",
+      "test_fsdp2_on_every_rank_of_a_world_with_an_empty_shard": "7127dc7899d6b87c",
       "test_hook_round_trip_rebuilds_the_full_wrapper": "22709576d772dcdc",
       "test_layout_refusals_name_the_layout": "95bdd16a55458b01",
       "test_live_cast_refuses_typed": "c651aa5104d3e87d",

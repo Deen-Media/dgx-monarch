@@ -166,6 +166,11 @@ GATES_OUTSIDE_THE_DEV_EXTRA = {
     "comfy.model_management": (
         "ComfyUI itself; the same render-memory canary reads the flash-path "
         "switch it mirrors"),
+    "torch.testing._internal.distributed.fake_pg": (
+        "torch's fake process group, a private module of torch itself, which "
+        "CI installs first; the FSDP2 empty-shard test behind this gate runs "
+        "in the canary's quantized-weight step, and a torch that moves the "
+        "module skips it by name"),
 }
 # `importorskip` names the module; the extra names the distribution that ships it.
 IMPORT_NAME_TO_DISTRIBUTION = {"yaml": "pyyaml", "PIL": "pillow"}

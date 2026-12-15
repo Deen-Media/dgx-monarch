@@ -4,8 +4,10 @@ comfy_kitchen's QuantizedTensor cannot be chunked by FSDP2's init; the
 ShardedQuantWeight subclass adds the structural ops and the two all-gather
 hooks. Pinned here on CPU: chunking that keeps every scale whole, the hook
 round trip through FSDP2's own init ops for every row count from 1 to 8 at
-world 2 and 4, the launch admission, and a one-rank gloo FSDP2 forward whose
-module weight is the wrapper during compute.
+world 2 and 4, the launch admission, a one-rank gloo FSDP2 forward whose
+module weight is the wrapper during compute, and FSDP2's own init, lazy init
+and gathers on every rank of worlds 2 and 4, a rank with an empty shard among
+them, through torch's fake process group.
 """
 from __future__ import annotations
 
@@ -320,3 +322,135 @@ def test_the_empty_filler_chunk_keeps_the_column_shape():
         # A wrong column shape still refuses.
         with pytest.raises(UnsupportedModelError, match="column shape"):
             w.new_empty((3, 5))
+
+
+class _RecordedGathers:
+    """FSDP2's all-gather for one rank of torch's fake process group.
+
+    The fake group moves no bytes. So every rank runs twice: the first run
+    records the bytes FSDP2's own copy-in put in this rank's slot of each
+    gather, and the second fills every slot with the bytes each rank recorded
+    and checks that this rank put the same bytes there again. FSDP2 calls only
+    ``allocate`` and the call itself (``FSDPModule.set_custom_all_gather``).
+    """
+
+    def __init__(self, world: int, rank: int, recorded: dict):
+        self.world, self.rank, self.recorded = world, rank, recorded
+        self.calls = 0
+
+    def allocate(self, size, *, dtype, device):
+        return torch.empty(*size, dtype=dtype, device=device)
+
+    def __call__(self, output_tensor, input_tensor, group, async_op=False):
+        assert (group.size(), group.rank()) == (self.world, self.rank)
+        slots = self.recorded.setdefault(self.calls, {})
+        self.calls += 1
+        if len(slots) == self.world:
+            assert torch.equal(input_tensor, slots[self.rank])
+            torch.cat([slots[r] for r in range(self.world)], out=output_tensor)
+        else:
+            slots[self.rank] = input_tensor.clone()
+            n = input_tensor.numel()
+            for r in range(self.world):
+                if r != self.rank:
+                    output_tensor.narrow(0, r * n, n).zero_()
+        return None
+
+
+@pytest.mark.parametrize("world, rows", [(2, 1), (4, 3)])
+@pytest.mark.parametrize("make", [_fp8, _int8_rowwise])
+def test_fsdp2_on_every_rank_of_a_world_with_an_empty_shard(monkeypatch, make, world, rows):
+    """FSDP2 hands the wrapper a rank-local shard of no rows where a weight has
+    fewer rows than the world gives chunks (1 row at world 2, 3 rows at world
+    4). Its own code meets that shard in init (the empty chunk's filler and the
+    detach), in lazy init (new_zeros on it and a copy into no rows) and in both
+    gather hooks; the hand copy of those ops above stops short of FSDP2 itself.
+
+    Every rank of each world runs torch's real fully_shard, lazy init and two
+    forwards: the empty rank's shard stays at no rows, every split the wrapper
+    answers comes from the whole weight at a size of 1 or more, and every rank
+    computes on a gathered weight equal to the unsharded one.
+    """
+    fake_pg = pytest.importorskip(
+        "torch.testing._internal.distributed.fake_pg",
+        reason="torch's fake process group lives in the private module "
+               "torch.testing._internal.distributed.fake_pg, which this torch lacks")
+    import torch.distributed as dist
+    import torch.distributed.fsdp
+    from torch.distributed.device_mesh import init_device_mesh
+
+    if dist.is_initialized():
+        pytest.skip("a process group is already initialized in this session")
+    cls = fsdp_quant.sharded_quant_class()
+    splits: list[tuple[str, int, int]] = []
+    split = cls._split
+
+    def recording_split(self, func, args, kwargs):
+        splits.append((str(func), self._rows(), int(args[1])))
+        return split(self, func, args, kwargs)
+
+    monkeypatch.setattr(cls, "_split", recording_split)
+
+    def weight():
+        torch.manual_seed(1000 * world + rows)
+        return make(rows, 4)
+
+    qt = weight()
+    x = torch.ones(2, 4, dtype=torch.bfloat16)
+    reference = torch.nn.functional.linear(x, qt)
+    local_rows = [len(c) for c in torch.arange(rows).chunk(world)]
+    local_rows += [0] * (world - len(local_rows))
+    assert 0 in local_rows  # the case holds an empty rank
+
+    class _Block(torch.nn.Module):
+        def __init__(self, seen):
+            super().__init__()
+            self.lin = torch.nn.Linear(4, rows, bias=False, dtype=torch.bfloat16)
+            self.lin.weight = torch.nn.Parameter(weight(), requires_grad=False)
+            self.seen = seen
+
+        def forward(self, x):
+            w = self.lin.weight
+            self.seen.append((type(w), w._qdata.clone(), w._params.scale.clone()))
+            return torch.nn.functional.linear(x, w)
+
+    class _Root(torch.nn.Module):
+        def __init__(self, seen):
+            super().__init__()
+            self.blocks = torch.nn.ModuleList([_Block(seen)])
+
+        def forward(self, x):
+            return self.blocks[0](x)
+
+    recorded: dict = {}
+    for filled in (False, True):
+        for rank in range(world):
+            dist.init_process_group(backend="fake", rank=rank, world_size=world,
+                                    store=fake_pg.FakeStore())
+            try:
+                seen: list = []
+                model = _Root(seen)
+                assert fsdp_quant.wrap_quantized_parameters(model) == 1
+                mesh = init_device_mesh("cpu", (world,))
+                splits.clear()
+                torch.distributed.fsdp.fully_shard(model.blocks[0], mesh=mesh)
+                torch.distributed.fsdp.fully_shard(model, mesh=mesh, reshard_after_forward=True)
+                model.blocks[0].set_custom_all_gather(_RecordedGathers(world, rank, recorded))
+                assert splits and all(
+                    seen_rows == rows and size >= 1 for _, seen_rows, size in splits), splits
+                assert model.blocks[0].lin.weight._local_tensor._rows() == local_rows[rank]
+                with torch.no_grad():
+                    outs = [model(x), model(x)]
+                local = model.blocks[0].lin.weight._local_tensor
+                assert type(local) is cls and local._rows() == local_rows[rank]
+                assert len(seen) == 2
+                if filled:
+                    for kind, qdata, scale in seen:
+                        assert kind is cls
+                        assert torch.equal(qdata, qt._qdata)
+                        assert torch.equal(scale, qt._params.scale)
+                    for out in outs:
+                        assert torch.equal(out.float(), reference.float())
+            finally:
+                dist.destroy_process_group()
+    assert sorted(recorded) == [0, 1]  # one gather per forward, each filled from every rank
