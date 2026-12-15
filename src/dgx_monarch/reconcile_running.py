@@ -86,6 +86,27 @@ def caller_waits() -> bool:
     return not getattr(_CALLER, "no_wait", False)
 
 
+@contextmanager
+def unless_quote_refused(exc: BaseException) -> Iterator[None]:
+    """A refused capacity quote never waits for the stop its failure sets off.
+
+    Decided by the error's type, never its words: the quote's refusal names each
+    silent rank's error type, a SupervisionError among them, so the render's
+    failure hook evicts that fleet. The quote's deadline is the wait it states
+    (docs/DESIGN.md), so that stop runs detached, as it does for a caller that
+    holds the lifecycle lock, and the next render meets it at its door
+    (cleanup_wait). On the pair the refusal came 58.7 s into a render whose
+    quote had decided at 12.6 s. Any other error waits, as before.
+    """
+    from .capacity_agreement import FleetQuoteUnavailableError
+
+    if not isinstance(exc, FleetQuoteUnavailableError):
+        yield
+        return
+    with caller_does_not_wait():
+        yield
+
+
 def note_started(handle: Any) -> None:
     """Stamp the reconcile's start on its handle (the thread's first act); never raises."""
     try:

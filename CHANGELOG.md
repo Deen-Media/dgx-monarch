@@ -2866,7 +2866,10 @@ sections after them list every change.
 - Fix: a capacity quote against a frozen Worker refuses within its deadline,
   where its refusal said "(deadline 30 s)" after 94 s on the pair: the quote
   no longer waits for the stop of the fleet it found broken, and a slow poll
-  step counts the time it took. Ctrl+C during a quote ends it instead of
+  step counts the time it took. Neither does the render the quote refused,
+  which still waited for that stop (on the pair the quote decided at 12.6 s
+  and the refusal arrived at 58.7 s): the stop now runs on while the refusal
+  reaches you, and the next render waits for it at its start. Ctrl+C during a quote ends it instead of
   reading as a rank that did not answer.
 - Fix: stopping ComfyUI with Ctrl+C during a render prints the exit notice
   and nothing after it, where the render's raw "Endpoint call ... failed"

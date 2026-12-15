@@ -282,8 +282,10 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   ranks (`fault_cleanup`), so an idle loss needs no one to ask. A render that
   meets a running cleanup waits for it, within that cleanup's own limit and
   holding no lock, and then decides as after any ended stop
-  (`cleanup_wait`); a capacity quote never waits for it, so its deadline is
-  the wait it states. A cluster bring-up that
+  (`cleanup_wait`); a capacity quote never waits for it, and neither does the
+  render it refused, which starts that cleanup detached
+  (`reconcile_running.unless_quote_refused`, by the error's type), so its
+  deadline is the wait it states. A cluster bring-up that
   failed with a Worker's loss poisons the session only until every host shows
   the processes it spawned gone (`failed_bring_up`): the next render and the
   Reset ask. One that failed before every rank's process started may still
