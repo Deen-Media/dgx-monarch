@@ -173,10 +173,10 @@ def _mixed_precision_class(cls: type) -> type:
     (``comfy_cast_weights`` and the like), which some forwards read."""
     if cls not in _MIXED:
         carried = {}
-        for base in reversed(cls.__mro__):
-            if base.__module__.startswith("torch") or base is object:
+        for parent in reversed(cls.__mro__):
+            if parent.__module__.startswith("torch") or parent is object:
                 continue
-            carried.update({key: value for key, value in vars(base).items()
+            carried.update({key: value for key, value in vars(parent).items()
                             if not key.startswith("__") and key not in ("forward", "_conv_forward")})
         _MIXED[cls] = type(f"MixedPrecision{cls.__name__}", (MixedPrecisionLinear,), carried)
     return _MIXED[cls]
