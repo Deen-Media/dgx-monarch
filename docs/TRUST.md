@@ -620,7 +620,7 @@ copied from historical evidence.
     Authorization, setup binding, driver validation, and
     worker revalidation are
     [`gate_identity.py:344-483`](../src/dgx_monarch/nodes/gate_identity.py#L344-L483 "anchor:authorize_normal_render"),
-    [`render_submit.py:227-470`](../src/dgx_monarch/nodes/render_submit.py#L227-L470 "anchor:_submit_render_guarded"),
+    [`render_submit.py:228-471`](../src/dgx_monarch/nodes/render_submit.py#L228-L471 "anchor:_submit_render_guarded"),
     [`mesh_residency.py:96-161`](../src/dgx_monarch/mesh_residency.py#L96-L161 "anchor:assert_normal_render_residency_mode"),
     [`mesh_residency.py:253-397`](../src/dgx_monarch/mesh_residency.py#L253-L397 "anchor:assert_normal_render_residency_grant"),
     [`mesh_rpc.py:276-399`](../src/dgx_monarch/mesh_rpc.py#L276-L399 "anchor:verify_request_artifacts"), and
@@ -867,7 +867,7 @@ copied from historical evidence.
   boundaries are
   [`gate_identity.py:286-299`](../src/dgx_monarch/nodes/gate_identity.py#L286-L299 "anchor:model_for_request"),
   [`gate_identity.py:344-483`](../src/dgx_monarch/nodes/gate_identity.py#L344-L483 "anchor:authorize_normal_render"),
-  [`render_submit.py:227-470`](../src/dgx_monarch/nodes/render_submit.py#L227-L470 "anchor:_submit_render_guarded"),
+  [`render_submit.py:228-471`](../src/dgx_monarch/nodes/render_submit.py#L228-L471 "anchor:_submit_render_guarded"),
   [`mesh_rpc.py:276-399`](../src/dgx_monarch/mesh_rpc.py#L276-L399 "anchor:verify_request_artifacts"),
   [`worker_authorization.py:9-65`](../src/dgx_monarch/actor/worker_authorization.py#L9-L65 "anchor:verify_sample_artifact_authorization"), and
   [`worker_authorization.py:145-155`](../src/dgx_monarch/actor/worker_authorization.py#L145-L155 "anchor:assert_resident_artifact_identity"), with source-skew coverage in
