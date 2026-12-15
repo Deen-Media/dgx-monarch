@@ -403,6 +403,25 @@ def test_an_exit_during_the_doors_reading_changes_nothing(fleet, monkeypatch):
     assert getattr(handle, "_supervision_death_report", None) is None
 
 
+@pytest.mark.parametrize("change", ["released", "another_cause"])
+def test_a_latch_that_changed_during_the_reading_is_left_as_it_is(fleet, monkeypatch, change):
+    """The reading holds no lock, so the latch is checked again under it before any write."""
+    handle = _deliberate(fleet, monkeypatch)
+    real = listener_generation.fleet
+
+    def read_then_change(config, **kwargs):
+        if change == "released":
+            handle.teardown_complete, handle.replacement_blocked = True, None
+        else:
+            handle._block_cause = mesh_teardown.TAG_STOP_REPORTED_FAILURE
+        return real(config, **kwargs)
+
+    monkeypatch.setattr(listener_generation, "fleet", read_then_change)
+    assert restart_evidence.retag(handle) is False
+    assert getattr(handle, "_supervision_death_report", None) is None
+    assert getattr(handle, "_block_cause", None) != mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
+
+
 def test_the_deliberate_words_name_dgxm_restart_and_promise_no_heal():
     sentence = mesh_teardown.sentence_for_cause(mesh_teardown.TAG_STOP_TIMEOUT_DELIBERATE)
     assert "`dgxm restart`" in sentence and "restart ComfyUI" in sentence

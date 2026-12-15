@@ -219,6 +219,26 @@ def test_a_check_older_than_the_next_renders_reuse_window_is_named_not_obeyed(an
     assert " s ago" not in current["reason"]
 
 
+@pytest.mark.parametrize("age", [float("nan"), float("inf"), "unreadable", None])
+def test_a_check_whose_age_cannot_be_read_counts_as_current_and_still_fails(age):
+    """An unknown age is never read as an old one: the row blocks as the render was told."""
+    from dgx_monarch import mesh_teardown
+
+    address_a, address_b = "tcp://192.0.2.1:26600", "tcp://192.0.2.2:26600"
+    handle = _handle(replacement_blocked="proc stop timed out")
+    handle._block_cause = mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
+    handle.config = SimpleNamespace(hosts=(SimpleNamespace(name="a", address=address_a),
+                                           SimpleNamespace(name="b", address=address_b)))
+    evidence = SimpleNamespace(answer="alive", per_host=((address_a, "gone"), (address_b, "alive")))
+    if age is not None:
+        evidence.age_s = age
+    handle._liveness_evidence = evidence
+    block = mesh_health.health_of([handle]).as_dict()
+    assert block["heals_on_next_render"] is False
+    assert mesh_health_row.doctor_verdict(block)[0] == "fail"
+    assert " s ago" not in block["reason"]
+
+
 @pytest.mark.parametrize("cause", ["stop_timeout_deliberate", "stop_reported_failure", None])
 def test_every_other_blocked_stop_still_fails_doctor(cause):
     handle = _handle(replacement_blocked="proc stop failed")
