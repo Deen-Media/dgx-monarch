@@ -2561,7 +2561,7 @@ sections after them list every change.
   never returned and grew without bound. A weight with no rows now refuses a
   size below zero and answers one piece of no rows at any other size, as
   torch does; before, it answered at once with no pieces. FSDP itself always
-  splits into a positive number of pieces, so no render reached either.
+  splits into a positive number of pieces, so no render reached it.
 
 ### Operations
 
