@@ -162,6 +162,80 @@ def test_a_ledger_the_loop_cannot_write_reports_false(tmp_path):
         ADDRESS_A, proc_id=worker_proc_id.current(), home=str(blocked)) is False
 
 
+def test_the_first_live_loop_keeps_the_record_and_a_second_publishes_once_it_exits(tmp_path):
+    """Two loops of one account on one machine: the second's publish reads False until the first exits.
+
+    The second loop then prints its warning and its attaches refuse, loudly,
+    instead of the pair's record changing hands under the driver.
+    """
+    import subprocess
+    import sys
+
+    first = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        assert actor_ledger.publish_loop(ADDRESS_A, proc_id=worker_proc_id.current(), loop_pid=first.pid,
+                                         home=str(tmp_path))
+        held = actor_ledger.read_ledger(home=str(tmp_path))
+        assert held["loop"]["pid"] == first.pid
+        # This process, on another address, finds the first loop alive: nothing is written.
+        assert actor_ledger.publish_loop(ADDRESS_B, proc_id=worker_proc_id.current(), home=str(tmp_path)) is False
+        assert actor_ledger.read_ledger(home=str(tmp_path))["loop"] == held["loop"]
+    finally:
+        first.kill()
+        first.wait()
+    # Once the first loop has exited, as after a restart's stop, the next write takes the record.
+    assert actor_ledger.publish_loop(ADDRESS_B, proc_id=worker_proc_id.current(), home=str(tmp_path)) is True
+    assert actor_ledger.read_ledger(home=str(tmp_path))["loop"]["pid"] == os.getpid()
+
+
+def test_a_reused_pid_does_not_hold_the_record(tmp_path):
+    """The record names a live pid whose start time is not the recorded loop's: that loop is gone."""
+    import subprocess
+    import sys
+
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        assert actor_ledger.publish_loop(ADDRESS_A, proc_id=worker_proc_id.current(), loop_pid=other.pid,
+                                         home=str(tmp_path))
+        path = tmp_path / actor_ledger.LEDGER_REL
+        record = json.loads(path.read_text())
+        record["loop"]["starttime"] += 1  # the pid lives, as another process than the recorded loop
+        path.write_text(json.dumps(record))
+        assert actor_ledger.publish_loop(ADDRESS_B, proc_id=worker_proc_id.current(), home=str(tmp_path)) is True
+        assert actor_ledger.read_ledger(home=str(tmp_path))["loop"]["pid"] == os.getpid()
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_a_loop_rewrites_its_own_record(tmp_path):
+    value = worker_proc_id.current()
+    assert actor_ledger.publish_loop(ADDRESS_A, proc_id=value, home=str(tmp_path))
+    assert actor_ledger.publish_loop(ADDRESS_A, proc_id=value, monarch="9.8.7", home=str(tmp_path))
+    assert actor_ledger.read_ledger(home=str(tmp_path))["loop"]["monarch"] == "9.8.7"
+
+
+def test_the_tracker_keeps_the_ledger_path_of_the_home_it_started_with(monkeypatch, tmp_path):
+    """A tracker left running after HOME changes back must not follow it to another home's ledger."""
+    made: list[dict] = []
+
+    class _Thread:
+        def __init__(self, **kwargs):
+            made.append(kwargs)
+
+        def start(self):
+            pass
+
+    monkeypatch.setenv("HOME", str(tmp_path / "start"))
+    actor_ledger.start_tracker(ADDRESS_A, proc_id=worker_proc_id.current(), thread_factory=_Thread)
+    monkeypatch.setenv("HOME", str(tmp_path / "later"))
+    (only,) = made
+    assert only["kwargs"]["path"] == str(tmp_path / "start" / actor_ledger.LEDGER_REL)
+    given = str(tmp_path / "given.json")
+    actor_ledger.start_tracker(ADDRESS_A, path=given, thread_factory=_Thread)
+    assert made[1]["kwargs"]["path"] == given
+
+
 def test_the_worker_loop_publishes_then_serves_the_id_it_published():
     from dgx_monarch.cli import worker_loop
 

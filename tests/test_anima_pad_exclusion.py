@@ -29,6 +29,7 @@ from dgx_monarch.adapters.base import InjectionContext
 from pad_rows_comfy_helpers import (
     WORLD,
     ScaleRecorder,
+    assert_every_block_linear_named,
     assert_ring_pad_refusal,
     assert_scales_match,
     fabric_max,
@@ -39,6 +40,7 @@ from pad_rows_comfy_helpers import (
     plain,
     real_comfy,
     replicas,
+    role_table_of,
     run_ranks,
     same,
 )
@@ -124,6 +126,41 @@ def _sharded(monkeypatch, comfy_cosmos, model, inputs, *, pure_ulysses=True, rin
     return outputs, harness
 
 
+@pytest.mark.parametrize("nest", [True, False])
+def test_a_forward_reentered_from_a_block_keeps_the_outer_pads(monkeypatch, comfy_cosmos, nest):
+    """A block that runs the model once more, as a patch or wrapper might, re-enters
+    the forward, which names its own pad rows; on return the outer forward finds its
+    own rows again, so no pad (NaN here) reaches its output and the result is stock's."""
+    model = _toy(comfy_cosmos)
+    inputs = _inputs((1, 6, 10), 1)  # patched height 3: one pad row on two ranks
+    expected, _calls = _stock(comfy_cosmos, model, inputs)
+    nan_pads(monkeypatch)
+    harness = install(monkeypatch, _kernel(comfy_cosmos[1]))
+    models = replicas(model)
+    dispatch = base.make_usp_attention("TORCH_FLASH")
+    for rank_model in models:
+        AnimaAdapter().inject_usp(rank_model, InjectionContext(
+            topology_sp=WORLD, usp_attention=dispatch, pure_ulysses=True))
+
+    def call(rank_model):
+        entered: list[bool] = []
+
+        def reenter(_module, _args, _kwargs):
+            if nest and not entered:
+                entered.append(True)
+                rank_model._forward(*inputs, transformer_options={})
+
+        handle = rank_model.blocks[0].register_forward_pre_hook(reenter, with_kwargs=True)
+        try:
+            return rank_model._forward(*inputs, transformer_options={})
+        finally:
+            handle.remove()
+
+    outputs = run_ranks(harness, models, call)
+    assert not torch.isnan(outputs[0]).any()
+    assert same(outputs[0], expected)
+
+
 @pytest.mark.parametrize("batch", [1, 2])
 @pytest.mark.parametrize("latent", LATENTS)
 def test_pure_ulysses_attends_stock_keys_and_returns_stock_output(
@@ -155,6 +192,7 @@ def test_the_shared_nvfp4_scale_counts_only_real_rows(monkeypatch, comfy_cosmos,
     to the one GPU's amax, the padded H rows (NaN here) left out of both the
     flattened attention inputs and the MLP's grid."""
     model = _toy(comfy_cosmos)
+    assert_every_block_linear_named(model, role_table_of(AnimaAdapter))
     inputs = _inputs(latent, 1)
     recorder = ScaleRecorder(monkeypatch)
     stock = replicas(model, 1)[0]

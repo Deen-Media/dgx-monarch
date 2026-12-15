@@ -74,7 +74,8 @@ log = get_logger(__name__)
 # and shards dim 0); each block's adaLN projection reads the replicated
 # timestep embedding, one row a modulation row. MiniMax-H3-Image shares the
 # block layout.
-H3_SCALE_ROLES = scale_rows.by_pattern([(r"blocks\.\d+\.(attn|mlp)\.\w+", "packed")])
+H3_SCALE_ROLES = scale_rows.by_pattern([(r"blocks\.\d+\.(attn|mlp)\.\w+", "packed"),
+                                         (r"blocks\.\d+\.adaln_proj\.linear", None)])
 
 # Exact ComfyUI model class allowed for this family. detect.py owns checkpoint
 # discrimination.

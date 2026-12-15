@@ -201,7 +201,16 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
 - Worker identity is per start. Each Worker loop start serves
   `<proc-id>@tcp://<fabric-ip>:<port>` with a new Monarch proc id
   (`worker_proc_id.py`) and records the id in its actor ledger loop record
-  before it listens, with the torchmonarch version it imported. The driver
+  before it listens, with the torchmonarch version it imported. One account
+  keeps one loop record per machine: the first live loop keeps it until it
+  exits, and a second loop writes nothing over it and says it could not
+  publish its id. Every writer of the ledger (the loop's publish, its
+  tracker, a sweep's prune) holds an exclusive `flock` on
+  `actor-procs.json.lock` beside the ledger from its read to its write
+  (`cli/actor_ledger_lock.py`), so two loops that start together cannot both
+  find the record free. The lock file is never removed, the kernel frees the
+  lock when its holder dies, the wait is bounded, and a writer that cannot
+  take the lock writes nothing; readers take no lock. The driver
   dials only an id it read from that host's listener-generation probe for the
   current attempt, and keeps every bookkeeping key (the released check, the
   attach trace, errors) on the bare address. When the first reading of an
@@ -875,6 +884,18 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   so far), and an
   explicit preset outside them refuses alike (`adapters/flux_views.py`,
   TROUBLESHOOTING #148);
+- a pair of different text rows on a pixel-space latent (Chroma Radiance,
+  which reads as Chroma) skips every cfg row that would run cfg: cfg2 makes
+  the pair one batch by padding the shorter side under a joint attention
+  mask, which has no latent grid to map onto, so the Worker would refuse it.
+  One predicate (`cfg_parallel.pixel_space_pad_refused`) decides both, the
+  Worker before it pads and auto before it picks a row, each on the grid
+  after stock's empty-latent fix on the model's latent format (so a stock
+  Empty Latent Image of 4 channels reads as Radiance's 3), and the reason
+  names the skipped row. Where the driver cannot name the format it reads the
+  latent as built, and the Worker's refusal still stands. A pair the sequence
+  forward refuses too has no route to fall to, so it keeps the cfg row and
+  its refusal;
 - sage auto-on only for fp8 + USP at high res;
 - FSDP only when the model does not fit resident (capacity mode), never for speed;
 - every auto decision logs its row and reason, for example
@@ -906,7 +927,9 @@ forward-prefetch list empty (`set_modules_to_forward_prefetch([])`). That is a
 defensive pin on a torch default, not a second half of the fix: the list
 already starts empty, and the default forward path overlaps each group's
 all-gather one ahead on its own stream either way. A `worker_args` depth of 2 to 8 names that many blocks ahead through the
-explicit list instead, trading reserved memory for speed; a changed depth is a
+explicit list instead, trading reserved memory for speed, in the order each
+forward runs its block lists (`adapters/fsdp_blocks.py`; a list that runs only
+for some inputs, the reference refiner, is left out); a changed depth is a
 new capability context and requires a new Gate proof. `cfg2+fsdp` and `dp2+fsdp` presets join
 `uly2+fsdp`: the launch-order guard already counts cfg as model parallelism,
 and a dual-model family (Ideogram4) typed-refuses cfg-parallel under fsdp

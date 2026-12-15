@@ -286,16 +286,19 @@ def sniff_fsdp_launch_quant(path: str | Path) -> str | None:
 
 
 def _has_scale_beside_quantized_weight(keys: list[str], tensors: dict) -> bool:
-    """Detect a comfy-kitchen scale sidecar beside an F8, F4, or I8 weight.
+    """Detect a comfy-kitchen scale sidecar beside an F8, F4, I8 or packed U8 weight.
 
-    A plain FP8 checkpoint without ``*.weight_scale``, such as Qwen-Image,
-    does not match.
+    The weight dtypes are the upstream gate's own (``SCALED_WEIGHT_DTYPES``),
+    so the two lists cannot drift apart. A plain FP8 checkpoint without
+    ``*.weight_scale``, such as Qwen-Image, does not match.
     """
+    from ..upstream_gate import SCALED_WEIGHT_DTYPES
+
     for key in keys:
         if not key.endswith(".weight_scale"):
             continue
         weight_dtype = tensors.get(key[: -len(".weight_scale")] + ".weight", {}).get("dtype", "")
-        if weight_dtype.startswith("F8") or weight_dtype in ("I8", "F4"):
+        if weight_dtype.startswith("F8") or weight_dtype in SCALED_WEIGHT_DTYPES:
             return True
     return False
 
@@ -305,7 +308,7 @@ def fsdp_lora_admission_property(path: str | Path) -> str | None:
 
     Comfy-kitchen quantized weights cannot use ``actor.fsdp_lora``. Recognized
     markers are ``scaled_fp8``, any I8 tensor, ``*.comfy_quant``, embedded
-    ``_quantization_metadata``, and a scale sidecar beside an F8, F4, or I8 weight.
+    ``_quantization_metadata``, and a scale sidecar beside an F8, F4, I8 or U8 weight.
     Plain FP8 files without these markers remain eligible.
 
     FP32 islands require a live check: the header cannot tell whether the

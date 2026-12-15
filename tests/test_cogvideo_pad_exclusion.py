@@ -28,6 +28,7 @@ from dgx_monarch.adapters.cogvideo import CogVideoXAdapter
 from pad_rows_comfy_helpers import (
     WORLD,
     ScaleRecorder,
+    assert_every_block_linear_named,
     assert_ring_pad_refusal,
     assert_scales_match,
     fabric_max,
@@ -38,6 +39,7 @@ from pad_rows_comfy_helpers import (
     plain,
     real_comfy,
     replicas,
+    role_table_of,
     run_ranks,
     same,
 )
@@ -247,6 +249,7 @@ def test_the_shared_nvfp4_scale_counts_only_real_rows(
     reduced amax is the one GPU's amax over the whole tensor, the pad rows
     (NaN here) left out."""
     model = _toy(comfy_cogvideo, variant)
+    assert_every_block_linear_named(model, role_table_of(CogVideoXAdapter))
     inputs = _inputs(text_rows, latent, 1)
     recorder = ScaleRecorder(monkeypatch)
     stock = replicas(model, 1)[0]

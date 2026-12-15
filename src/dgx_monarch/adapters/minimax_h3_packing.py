@@ -104,8 +104,8 @@ def head_schedule(form: str, final_layer: Any, shifts: tuple[float, ...],
 
     ``shifts`` holds one flow shift per output stream, video first. ``grid`` is
     a checkpoint's own explicit sigma grid, the one grid of a model without an
-    audio stream, which the head takes as given. No caller passes ``grid`` yet;
-    the MiniMax-H3-Image adapter will, for its ``pdd_sigmas``.
+    audio stream, which the head takes as given. The MiniMax-H3-Image adapter
+    passes its ``pdd_sigmas`` here; the video adapter passes none.
     """
     if form == HEAD_SHIFTS:
         return tuple(shifts)

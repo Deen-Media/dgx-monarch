@@ -152,6 +152,23 @@ def test_a_file_without_its_sigma_grid_refuses_first(tmp_path, metadata):
     assert "a file without the grid raises a TypeError" in body
 
 
+def test_a_grid_stock_takes_passes_the_gate_as_stock_takes_it(tmp_path):
+    """The gate asks only whether the grid is there, by choice: stock ComfyUI builds the
+    model from any list of numbers (``self.pdd_sigmas = [float(s) for s in pdd_sigmas]``),
+    an infinite value included, and the head takes the grid as given. A stricter gate would
+    refuse a file stock renders, so a value past float range passes here too."""
+    from dgx_monarch.adapters.minimax_h3_packing import HEAD_GRIDS, head_schedule
+
+    raw = '{"transformer": {"pdd_sigmas": [1e400, 0.5, 0.0]}}'  # 1e400 decodes to infinity
+    assert not h3_image.grid_missing({"config": raw})
+    path = h3i.write(tmp_path / "inf.safetensors", "bf16", blocks=2, metadata={"config": raw})
+    assert upstream_gate.refusal_for(str(path)) is None
+    stock = [float(s) for s in json.loads(raw)["transformer"]["pdd_sigmas"]]
+    assert stock[0] == float("inf")
+    assert head_schedule(HEAD_GRIDS, None, (), None,
+                         grid=json.loads(raw)["transformer"]["pdd_sigmas"]) == (stock,)
+
+
 def test_with_its_grid_every_published_format_passes_the_gate(files):
     """The family refusal retired with the adapter: each published DiT reaches the load."""
     for kind in h3i.KINDS:

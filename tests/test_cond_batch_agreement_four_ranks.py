@@ -22,8 +22,6 @@ from __future__ import annotations
 
 import json
 import os
-import socket
-import subprocess
 import sys
 from pathlib import Path
 
@@ -31,6 +29,7 @@ import pytest
 import xfuser.core.distributed  # noqa: F401  (a required dependency: a skip would hide the exchange in CI)
 
 from rank_exit_helpers import ENDING
+from rank_port_helpers import run_ranks
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 # Model calls each dp group's sampler makes, as two batch slices under
@@ -163,32 +162,20 @@ print(json.dumps({"rank": rank, "dp_rank": dp_rank, "outcome": outcome, "made": 
 """ + ENDING
 
 
-def _free_port() -> str:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return str(probe.getsockname()[1])
-
-
 def _run(tmp_path, topology: dict, free_gib: list[float]) -> list[dict]:
     """Every rank, each in its own process; what each reported, rank 0 first."""
     scenario = {"topology": topology, "free_gib": free_gib, "calls": CALLS,
                 "init_s": INIT_S, "wait_s": WAIT_S, "done_dir": str(tmp_path)}
-    port = _free_port()
     env = {**os.environ, "PYTHONPATH": str(SRC), "OMP_NUM_THREADS": "1", "CUDA_VISIBLE_DEVICES": ""}
-    ranks = [subprocess.Popen([sys.executable, "-c", _RANK, str(rank), port, json.dumps(scenario)],
-                              env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-             for rank in range(len(free_gib))]
-    reports = []
-    try:
-        for process in ranks:
-            out, err = process.communicate(timeout=INIT_S + 60)
-            assert process.returncode == 0, err[-3000:]
-            reports.append(json.loads(out.strip().splitlines()[-1]))
-    finally:
-        for process in ranks:
-            if process.poll() is None:
-                process.kill()
-                process.communicate()
+
+    def ranks_on(port: str) -> list[list[str]]:
+        for stale in tmp_path.glob("done-*"):  # a start again on a new port begins clean
+            stale.unlink()
+        return [[sys.executable, "-c", _RANK, str(rank), port, json.dumps(scenario)]
+                for rank in range(len(free_gib))]
+
+    outputs = run_ranks(ranks_on, env=env, timeout=INIT_S + 60)
+    reports = [json.loads(out.strip().splitlines()[-1]) for out in outputs]
     return sorted(reports, key=lambda report: report["rank"])
 
 

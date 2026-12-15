@@ -13,11 +13,16 @@ keeps the class-K Sol-Attn waiver. "Its own" is read strictly:
   A module that differs, or a path that no longer resolves, counts as a LoRA
   pin: a stale LoRA module left live never renders quietly.
 
+``forward_modules`` names that module once per path, and both this check and
+the render record (``attention_pins.effective_pins``) read it, so the kernel the
+record names and the one the waiver asks about are the one the forward runs.
+
 Cost: one attribute chain per pinned path and per backed-up pin path, about 50
 on the largest pinned file; no module walk. Standard library only.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Final
 
 # In a world of one GPU only a pin the checkpoint's header did not set reaches
@@ -25,27 +30,50 @@ from typing import Any, Final
 ALONE_SOURCE: Final = ("In a world of one GPU the checkpoint's own pins run as stock runs them and "
                        "ask nothing; this stack's LoRA changes the checkpoint's pins, or a live "
                        "attention module differs from the checkpoint's. ")
+PATCH, BACKUP, LIVE = "patch", "backup", "live"
+
+
+def _on_pin_path(path: Any) -> bool:
+    from .attention_pins import PIN_MODULE
+
+    return isinstance(path, str) and path.rpartition(".")[2] == PIN_MODULE
+
+
+def forward_modules(patcher: Any, header: Mapping[str, Any]) -> dict[str, tuple[str, Any]]:
+    """The module the forward runs at each pinned path, and where it comes from.
+
+    A path counts when the load scan (``header``), a LoRA object patch or the
+    shared backup names it. The source is ``PATCH`` (``patch_model`` puts it in
+    place), ``BACKUP`` (``unpatch_model`` puts it back before the forward) or
+    ``LIVE``; a live path that no longer resolves gives None.
+    """
+    from .attention_pins import _resolve
+
+    model = getattr(patcher, "model", None)
+    patches = {path: module for path, module in
+               (getattr(patcher, "object_patches", None) or {}).items() if _on_pin_path(path)}
+    backup = {path: module for path, module in
+              (getattr(patcher, "object_patches_backup", None) or {}).items() if _on_pin_path(path)}
+    found: dict[str, tuple[str, Any]] = {}
+    for path in {**header, **backup, **patches}:
+        if path in patches:
+            found[path] = (PATCH, patches[path])
+        elif path in backup:
+            found[path] = (BACKUP, backup[path])
+        else:
+            found[path] = (LIVE, None if model is None else _resolve(model, path))
+    return found
 
 
 def checkpoint_only(patcher: Any) -> bool:
     """Whether every pin ``patcher`` renders is its checkpoint's own, unchanged."""
     from . import attention_pins as pins
 
-    model = getattr(patcher, "model", None)
-    if model is None:
-        return False
-
-    def on_pin_path(path: Any) -> bool:
-        return isinstance(path, str) and path.rpartition(".")[2] == pins.PIN_MODULE
-
-    if any(on_pin_path(path) for path in (getattr(patcher, "object_patches", None) or {})):
+    if getattr(patcher, "model", None) is None:
         return False
     header = pins._checkpoint_pins(patcher)
-    backup = {path: module for path, module in
-              (getattr(patcher, "object_patches_backup", None) or {}).items() if on_pin_path(path)}
-    for path in set(header) | set(backup):
-        module = backup[path] if path in backup else pins._resolve(model, path)
-        if module is None:
+    for path, (source, module) in forward_modules(patcher, header).items():
+        if source == PATCH or module is None:
             return False
         want = header.get(path)
         if want is not None and want.cleared:

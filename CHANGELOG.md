@@ -2568,9 +2568,68 @@ sections after them list every change.
   makes true.
 - The slab capacity card no longer calls its 5.0 GiB floor "above" a larger
   `uma_reserve_gb` that the arena cap clipped under it.
+- Radiance on `auto` with a prompt and a negative of different text rows now
+  renders on Ulysses. It reads as Chroma, whose cfg2 rows took such a pair
+  below 1.64 MP, and the Worker then refused it, since cfg2 cannot pad the
+  pair on a pixel-space latent. Auto now asks the Worker's own rule before it
+  picks a cfg row, and the reason names the row it skipped. A pair it cannot
+  read (two entries, a ControlNet, a timestep range or an area) still keeps
+  cfg2 on a Radiance file cast to FP8 at load, or an MXFP8 or NVFP4 one, below
+  1.64 MP, and on any FP8-kind file from 1.2 to 1.64 MP, and the Worker
+  refuses it if its rows differ.
+- The attention pin record and its waiver read the module the forward will
+  run at each pinned path, not the pin the load cached. A LoRA's attention
+  module left in place over a pin this host could not bind no longer runs
+  unasked on one GPU, and the record and the card name its kernel.
+- A MOSS-Image text attention bias that cannot be read refuses before
+  sampling on a topology that splits the prompts across cfg ranks (uly2+cfg2),
+  on the driver and on every Worker rank alike. Before, only the cfg group
+  holding that prompt failed, and the other waited at the cfg gather until
+  the stall guard ended the render.
+- With `fsdp_prefetch_depth` above 1, FSDP now prefetches blocks in the order
+  each forward runs them. Z-Image, Omnigen2, Boogu, Kandinsky5, PixelDiT and
+  FLUX.3 run a stage the wrap listed later, so the last block of the late
+  stage gathered blocks that had already run and held them whole between
+  steps. Omnigen2's and Boogu's reference refiner, which runs only with
+  reference images, is no longer prefetched at all. The default depth of 1
+  prefetches nothing and is unchanged.
+- A FIFO or a folder at a checkpoint's path no longer blocks the driver: the
+  header sniff, the upstream gate, the layer-record reader, the Gate's
+  fingerprint and the render memory price open without blocking and treat
+  anything but a regular file as a file they cannot read.
+- Every sequence-parallel forward now refuses, class P and before its first
+  collective, an attention override dgx-monarch did not install, and Wan, its
+  variants, Qwen-Image and Anima refuse an attention hook not marked
+  shard-local that their stock forward would run on a rank's own rows. Before,
+  most forwards dropped such an override unread and ran such a hook on local
+  rows. No shipped graph can carry either to a Worker today.
+- Under the shared NVFP4 activation scale, a sharded Linear that its family's
+  list of Linears does not name refuses, class P, and names its path. Before,
+  such a Linear took its whole input, pad rows and all, into the scale while
+  other layers of the same stream left them out. Every Linear of the layouts
+  ComfyUI builds today is named, Flux's gated Ovis MLP included, so nothing
+  that renders today changes. The rows a block names apply to that block
+  call alone: a model that a patch or a wrapper runs again inside a block
+  starts its forward with no rows named, so its input, time and final layers
+  count their whole input, and a second model run there is no longer read
+  against the first one's rows.
+- An FSDP quantized weight with rows, split at a size of zero or less, now
+  refuses and names the size and the least one it takes. Before, that split
+  never returned and grew without bound. A weight with no rows now refuses a
+  size below zero and answers one piece of no rows at any other size, as
+  torch does; before, it answered at once with no pieces. FSDP itself always
+  splits into a positive number of pieces, so no render reached it.
 
 ### Operations
 
+- The Worker's actor ledger tracker keeps the ledger path of the home it
+  started with, instead of reading `HOME` again on every tick. A Worker loop
+  no longer overwrites the record of another live loop of the same account:
+  the first keeps it, and the second says it could not publish its id and
+  refuses attaches until the first exits. Two loops that start at the same
+  moment can no longer both take the record: every write of the ledger holds
+  a lock file beside it, `actor-procs.json.lock`, from its read to its
+  write. The file stays in `~/.local/state/dgx-monarch/`; leave it there.
 - Worker commands now find Worker loops of the calling account only, and a
   process lookup that fails (pgrep or pkill exiting with a fault) reads as
   UNKNOWN, never as a stopped loop: `dgxm down` no longer reports a host down
@@ -3400,6 +3459,20 @@ sections after them list every change.
 
 ### Development
 
+- The test battery keeps off the machine's own Worker. It runs with a
+  private `HOME` of its own (with links to `~/ComfyUI` and `~/monarch-env`),
+  service manager tools meet a stand-in that fails the test, and a write by
+  the test process under the operator's `~/.local/state/dgx-monarch`,
+  `~/.config/systemd/user`, `~/.config/dgx-monarch` or
+  `~/.local/share/dgx-monarch` is refused and fails the test by name, as does
+  a real actor ledger naming the test process or one of its children; other
+  changes there during a run are listed once at its end. A test had left the
+  actor ledger tracker running, which rewrote the real ledger with the test
+  process as the loop until the run ended, and every attach on the real pair
+  refused meanwhile; four Doctor repair tests left a lock file in the real
+  config lock folder on every run.
+- Tests whose ranks bind a port picked earlier start them again on a new port
+  when another process took it first, instead of failing on EADDRINUSE.
 - Two real-ComfyUI test files, the auto latent ratio and MOSS-Image support,
   now also remove ComfyUI's top-level `node_helpers` module when they hand
   ComfyUI's modules back. Since ComfyUI `7ab6aa1b`, `comfy.supported_models`

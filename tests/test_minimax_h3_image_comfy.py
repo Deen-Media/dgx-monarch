@@ -276,6 +276,23 @@ def test_a_grid_that_misses_the_head_refuses_class_p_at_inject(comfy):
         _run(comfy, model, x, context, 0.75, ON_GRID, [], (4, 4))
 
 
+def test_a_ulysses_degree_the_heads_do_not_divide_refuses_class_p_at_inject(comfy, monkeypatch):
+    """The image DiT reads its own head count before any bind, as the video DiT does:
+    a hand-picked degree that does not divide the heads refuses in words, not inside
+    the all-to-all's reshape. The tiny model has 2 heads; degree 2 divides them."""
+    from dgx_monarch.adapters import flux3_packing
+
+    model = _tiny(comfy)
+    monkeypatch.setattr(flux3_packing, "ulysses_degree", lambda: 3)
+    with pytest.raises(UnsupportedModelError) as caught:
+        _bound(model, world=3)
+    assert parse_leading_refusal_tag(str(caught.value)).refusal_class is RefusalClass.PHYSICS
+    assert "2 attention heads, which the Ulysses degree 3 does not divide" in str(caught.value)
+    assert "_forward" not in vars(model)
+    monkeypatch.setattr(flux3_packing, "ulysses_degree", lambda: 2)
+    assert "_forward" in vars(_bound(model, world=2))
+
+
 def test_a_one_block_head_never_reads_the_grid_and_goes_on(comfy, world_one):
     model = _tiny(comfy, grid=GRID[:3], pdd_steps=1)
     bound = _bound(model)
