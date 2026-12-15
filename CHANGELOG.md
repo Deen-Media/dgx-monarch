@@ -2556,10 +2556,11 @@ sections after them list every change.
   starts its forward with no rows named, so its input, time and final layers
   count their whole input, and a second model run there is no longer read
   against the first one's rows.
-- An FSDP quantized weight split at a size of zero or less now refuses and
-  names the size. Before, the split never returned and grew without bound.
-  FSDP itself always splits into a positive number of pieces, so no render
-  reached it.
+- An FSDP quantized weight split at a size torch refuses for its rows (zero
+  or less, or below zero for a weight with no rows) now refuses and names the
+  size and the least one it takes. Before, the split never returned and grew
+  without bound. FSDP itself always splits into a positive number of pieces,
+  so no render reached it.
 
 ### Operations
 

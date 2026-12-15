@@ -104,13 +104,27 @@ def test_a_slice_with_negative_bounds_returns_the_rows_torch_returns(wrapped, st
     assert _same_bytes(wrapped[start:stop]._qdata, want)
 
 
+def _least_split_size(rows: torch.Tensor) -> int:
+    """The smallest split size torch takes for these plain rows."""
+    for size in (-1, 0, 1):
+        try:
+            torch.split(rows, size, dim=0)
+        except RuntimeError:
+            continue
+        return size
+    raise AssertionError("torch took no split size from -1 to 1")
+
+
 @pytest.mark.parametrize("size", [0, -1, -ROWS])
 def test_a_split_size_below_one_refuses_by_name_and_does_not_loop(wrapped, size):
-    """A size of zero or less never advanced the split's loop over a weight with rows."""
+    """A size of zero or less never advanced the split's loop over a weight with
+    rows. The refusal names the least size torch takes for those rows."""
     with pytest.raises(RuntimeError):
         torch.split(wrapped._qdata, size, dim=0)         # torch refuses it on plain rows
+    least = _least_split_size(wrapped._qdata)
+    assert least == 1
     with pytest.raises(RuntimeError, match=f"FSDP quantized shard: split size {size} cannot "
-                                           f"split {ROWS} rows"):
+                                           f"split {ROWS} rows; it must be {least} or more$"):
         torch.split(wrapped, size, dim=0)
 
 
@@ -141,5 +155,17 @@ def test_a_weight_with_no_rows_splits_as_torch_splits_it(size):
     got = torch.split(empty, size, dim=0)
     assert [tuple(piece.shape) for piece in got] == [tuple(piece.shape) for piece in want]
     assert [tuple(piece.shape) for piece in got] == [(0, 4)]
-    with pytest.raises(RuntimeError, match="FSDP quantized shard: split size -1 cannot split"):
-        torch.split(empty, -1, dim=0)
+
+
+@pytest.mark.parametrize("size", [-1, -ROWS])
+def test_a_weight_with_no_rows_refuses_a_size_below_zero_and_names_zero(size):
+    """With no rows torch takes a size of zero, so the refusal of a negative size
+    says zero or more, not one or more."""
+    empty = fsdp_quant.sharded_quant_class().from_quantized(_fp8(ROWS, 4))[0:0]
+    with pytest.raises(RuntimeError):
+        torch.split(empty._qdata, size, dim=0)
+    least = _least_split_size(empty._qdata)
+    assert least == 0
+    with pytest.raises(RuntimeError, match=f"FSDP quantized shard: split size {size} cannot "
+                                           f"split 0 rows; it must be {least} or more$"):
+        torch.split(empty, size, dim=0)

@@ -208,9 +208,11 @@ def _build_class():
                     raise RuntimeError("FSDP quantized shard: uneven split lists are not supported")
                 chunk = int(size)
                 # The loop below advances by the size, so one below 1 would never end.
-                if chunk < 0 or (chunk == 0 and rows):
+                # torch takes 0 only where there are no rows, and then so does this.
+                least = 1 if rows else 0
+                if chunk < least:
                     raise RuntimeError(f"FSDP quantized shard: split size {chunk} cannot split "
-                                       f"{rows} rows; it must be 1 or more")
+                                       f"{rows} rows; it must be {least} or more")
             if not rows:  # torch answers one piece of no rows, at any size it accepts
                 return [self._slice_rows(0, 0)]
             out = []

@@ -60,6 +60,8 @@ on:
       - "tests/test_upstream_gate_extra_tensor.py"
       - "tests/test_forced_family_comfy.py"
       - "tests/test_fsdp_lora_replicated.py"
+      - "tests/test_fsdp_quant.py"
+      - "tests/test_fsdp_quant_bounds.py"
       - "tests/test_ideogram4_stock_equivalence.py"
 
       - "tests/test_hunyuan_stock_equivalence.py"
@@ -365,6 +367,15 @@ jobs:
           COMFY_DIR: ../ComfyUI
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_fsdp_lora_replicated.py
+      # The FSDP quantized weight against comfy-kitchen's QuantizedTensor: its
+      # chunks keep every scale whole, its gather hooks round-trip through
+      # FSDP2's own init ops, a one-rank gloo forward computes with it, and a
+      # split, chunk or narrow takes the bounds torch takes or refuses by name.
+      # Both files need comfy-kitchen, which ComfyUI's requirements install
+      # here and ci.yml does not, so they skip in the regular CI job.
+      - name: FSDP quantized weight vs comfy-kitchen (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pytest -q tests/test_fsdp_quant.py tests/test_fsdp_quant_bounds.py
       # Compare Ideogram4's sharded forward with ComfyUI operand by operand.
       # Ordinary CI lacks ComfyUI and skips this file. Equality also requires
       # row-count-independent CPU GEMM results; otherwise that check skips
@@ -702,6 +713,8 @@ jobs:
           tests/test_upstream_gate_extra_tensor.py
           tests/test_forced_family_comfy.py
           tests/test_fsdp_lora_replicated.py
+          tests/test_fsdp_quant.py
+          tests/test_fsdp_quant_bounds.py
           tests/test_ideogram4_stock_equivalence.py
           tests/test_qwen_text_projections.py
           tests/test_worker_latent_size_tags.py
