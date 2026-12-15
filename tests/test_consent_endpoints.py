@@ -1332,3 +1332,73 @@ def test_the_ledger_seam_fails_closed(tmp_path, monkeypatch):
     # and a driver that cannot import a module the ledger write needs (folder_paths here) refuses too
     monkeypatch.setitem(sys.modules, "folder_paths", None)
     assert consent_routes.record_waiver(**_seam_fields()) is None
+
+
+def _failing_directory_sync(_directory):
+    raise OSError(5, "directory sync failed")
+
+
+def _toggle(monkeypatch, value):
+    """Set the standing toggle through the real route and the real ledger."""
+    seen = {}
+
+    async def scenario():
+        client = await _build_client(monkeypatch)
+        try:
+            resp = await _post(client, {"action": "auto_rescue", "value": value})
+            seen["status"], seen["body"] = resp.status, await resp.json()
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+    return seen["status"], seen["body"]
+
+
+def _standing_rows(tmp_path):
+    from dgx_monarch.gate_ledger import GateLedger
+
+    return [(row["waiver_kind"], row["action"]) for row in GateLedger(str(tmp_path)).entries()]
+
+
+def test_the_toggle_turns_off_when_its_revoke_row_is_read_but_its_directory_did_not_sync(
+        tmp_path, monkeypatch):
+    """Revoking is the safe direction: the revoke row is in the ledger and every
+    reader reads it, so the bypass goes off, and the answer says the row may not
+    survive a power cut."""
+    from dgx_monarch import gate_ledger_io
+
+    assert _toggle(monkeypatch, True)[0] == 200
+    monkeypatch.setattr(gate_ledger_io, "fsync_directory", _failing_directory_sync)
+    status, body = _toggle(monkeypatch, False)
+    assert status == 200, body
+    assert (body["ok"], body["auto_rescue"]) == (True, False)
+    assert "Its revoke row is in the identity-gate ledger and readers read it" in body["detail"]
+    assert "may not survive a power cut" in body["detail"]
+    assert consent_store.auto_rescue() is False
+    kind = consent_routes.STANDING_KIND
+    assert _standing_rows(tmp_path) == [(kind, "grant"), (kind, "revoke")]
+
+
+def test_the_toggle_holds_when_a_grant_is_not_durable_or_a_revoke_is_not_written(tmp_path, monkeypatch):
+    """A grant whose row is not durable is refused, as every consent is; a revoke
+    whose row was not written at all is refused, as it always was."""
+    from dgx_monarch import gate_ledger_io
+
+    kind = consent_routes.STANDING_KIND
+    with monkeypatch.context() as unsynced:
+        unsynced.setattr(gate_ledger_io, "fsync_directory", _failing_directory_sync)
+        status, body = _toggle(monkeypatch, True)
+    assert status == 503 and "the toggle did not change" in body["detail"]
+    assert consent_store.auto_rescue() is False
+    assert _standing_rows(tmp_path) == [(kind, "grant")]
+    assert _toggle(monkeypatch, True)[0] == 200
+
+    def no_space(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as full:
+        full.setattr(gate_ledger_io, "_open_locked", no_space)
+        status, body = _toggle(monkeypatch, False)
+    assert status == 503 and "the toggle did not change" in body["detail"]
+    assert consent_store.auto_rescue() is True
+    assert _standing_rows(tmp_path) == [(kind, "grant"), (kind, "grant")]

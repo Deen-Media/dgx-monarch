@@ -226,14 +226,20 @@ def _record(ledger: GateLedger, row: AuditRow, artifacts: str | ArtifactSetSigna
 
 
 def record_waiver(ledger: GateLedger, artifacts: str | ArtifactSetSignature, commit: str,
-                  **fields: Any) -> bool:
+                  **fields: Any) -> bool | str:
     """Append grant, revoke, or actual class-K use; raise on malformed input.
+
+    True when the row is durable, else False, except that a revoke row whose
+    directory did not sync answers ``NAME_NOT_DURABLE``: readers read it, and
+    revoking is the safe direction, so its caller still turns the consent off.
 
     Class C/U residency facts belong in per-load CAPACITY_CERTIFIED rows, which
     avoids redundant per-render rows in a linearly scanned ledger.
     """
     _check_artifacts(artifacts)
-    return _record(ledger, build_waiver_row(**fields), artifacts, commit)
+    row = build_waiver_row(**fields)
+    took = _append(ledger, row, artifacts, commit)
+    return took if took == NAME_NOT_DURABLE and row.detail["action"] == "revoke" else took is True
 
 
 def record_waiver_grant(ledger: GateLedger, artifacts: str | ArtifactSetSignature, commit: str,

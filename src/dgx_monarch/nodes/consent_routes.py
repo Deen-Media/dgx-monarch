@@ -18,6 +18,7 @@ import time
 from typing import Any
 
 from .. import consent_pending, consent_store
+from ..gate_ledger_withdrawal import NAME_NOT_DURABLE
 from ..log import get_logger
 from . import old_model_clear, routes
 
@@ -59,7 +60,8 @@ def record_waiver(
     stamp: str | None = None,
     run_id: str | None = None,
 ) -> str | None:
-    """Append a permanent WAIVER row and return its key on success.
+    """Append a permanent WAIVER row and return its key on success, else None;
+    ``NAME_NOT_DURABLE`` for a revoke row readers read whose directory did not sync.
 
     The ledger's builder validates row structure and derives the waiver class.
     Audit namespaces and discriminated contexts keep waiver rows from granting
@@ -100,8 +102,8 @@ def record_waiver(
         if action == "grant":
             # A grant is refused unless its audit row is durable.
             gate_audit.record_waiver_grant(ledger, artifacts, commit, **fields)
-        elif not gate_audit.record_waiver(ledger, artifacts, commit, action=action, **fields):
-            return None
+        elif (took := gate_audit.record_waiver(ledger, artifacts, commit, action=action, **fields)) is not True:
+            return NAME_NOT_DURABLE if took == NAME_NOT_DURABLE else None  # the former, a revoke only
     except (OSError, TypeError, ValueError, WaiverNotAuditedError) as exc:
         # A persistence or schema error returns None, which refuses a grant.
         log.error("consent waiver row rejected (%r)", exc)
@@ -385,23 +387,15 @@ STANDING_REASON = ("Capacity rescue is allowed without asking: when stock reside
 def _auto_rescue(value: object, source: str = "panel") -> tuple[int, dict[str, Any]]:
     if not isinstance(value, bool):
         return 400, {"ok": False, "detail": "auto_rescue needs a boolean value"}
-    # Audit the standing decision separately from each later rescue event.
+    # Audit the standing decision separately from each later rescue event. A row not
+    # written, or a grant whose row is not durable, changes nothing.
     standing = record_waiver(
-        action="grant" if value else "revoke",
-        kind=STANDING_KIND,
-        target_guard=None,
-        consent_id=consent_pending.new_consent_id(),
-        consent_source=source,
-        reason=STANDING_REASON,
-        combo_key=STANDING_COMBO,
-        artifacts="0" * 64,
-        memo_context={"scope": "standing"},
-        capability_context=None,
-        unet_name="(every checkpoint)",
-        file_identity="(standing authorization, no checkpoint)",
-        loras=0,
-        revoked_by="user" if not value else None,
-    )
+        action="grant" if value else "revoke", kind=STANDING_KIND, target_guard=None,
+        consent_id=consent_pending.new_consent_id(), consent_source=source, reason=STANDING_REASON,
+        combo_key=STANDING_COMBO, artifacts="0" * 64, memo_context={"scope": "standing"},
+        capability_context=None, unet_name="(every checkpoint)",
+        file_identity="(standing authorization, no checkpoint)", loras=0,
+        revoked_by="user" if not value else None)
     if standing is None:
         return 503, {"ok": False,
                      "detail": ("the standing authorization could not be recorded in the identity-gate ledger, so "
@@ -414,6 +408,11 @@ def _auto_rescue(value: object, source: str = "panel") -> tuple[int, dict[str, A
     # rows. Class K is never eligible. Disabling revokes nothing.
     cleared = consent_pending.clear_auto_eligible() if value else 0
     log.info("auto-rescue on capacity set to %s from the %s (%d card(s) cleared)", value, source, cleared)
+    if standing == NAME_NOT_DURABLE:  # a revoke row readers read: revoking is the safe direction
+        return 200, {"ok": True, "auto_rescue": value, "cleared": cleared, "detail": (
+            "the toggle is off. Its revoke row is in the identity-gate ledger and readers read it, but the ledger's "
+            "directory did not sync, so the row may not survive a power cut; check the disk that holds the ComfyUI "
+            "output directory")}
     return 200, {"ok": True, "auto_rescue": value, "cleared": cleared}
 
 

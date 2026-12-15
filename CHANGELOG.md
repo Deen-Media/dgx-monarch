@@ -2204,8 +2204,12 @@ sections after them list every change.
   consent and a rescue load's certificate used to say the verdicts will not
   persist, the denial stands, or the row could not be recorded, appended,
   written or kept. A consent whose audit row met this is still refused, and
-  the repair still stops there with exit 2. A non-finite number is written as
-  null.
+  the repair still stops there with exit 2. Turning Auto-allow capacity rescue
+  off is the one change that goes on: its revoke row is in the ledger, and
+  turning a bypass off is the safe direction, so the toggle goes off and its
+  answer says the row may not survive a power cut. A revoke row that could
+  not be written at all still leaves the toggle as it was. A non-finite number is
+  written as null.
 - A LoRA graph on a `+fsdp` preset with the default Init passes its first-use
   identity check once and keeps that PASS. The check expected the slab path,
   which FSDP never takes, so it ended INCONCLUSIVE in every session ("slab

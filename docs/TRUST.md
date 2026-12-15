@@ -148,7 +148,10 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
    any other. A failed sync fails the append, though the row stays in the file
    and a later reader reads it: `record()` answers `NAME_NOT_DURABLE`, neither
    True nor False, its callers say the row is in the ledger and may not survive
-   a power cut, and an audit row refuses its grant; readers take the shared lock when a writer lets go of it within
+   a power cut, and an audit row refuses its grant, while a revoke row so
+   written still turns the standing auto-rescue toggle off
+   ([`test_consent_endpoints.py:1363-1379`](../tests/test_consent_endpoints.py#L1363-L1379 "anchor:test_the_toggle_turns_off_when_its_revoke_row_is_read_but_its_directory_did_not_sync"));
+   readers take the shared lock when a writer lets go of it within
    1.5 s (`gate_ledger_io.READ_LOCK_DEADLINE_S`), so a live writer's row is never
    read half written, and read without it past that bound, so a stopped writer
    never holds a render. The
@@ -767,7 +770,7 @@ copied from historical evidence.
     [`test_accuracy_waivers.py:738-751`](../tests/test_accuracy_waivers.py#L738-L751 "anchor:test_a_513th_outstanding_waived_dispatch_is_not_stamped").
     The vocabulary, builders and namespace are
     [`gate_audit_vocab.py:20-20`](../src/dgx_monarch/gate_audit_vocab.py#L20-L20 "anchor:AUDIT_KEY_PREFIX") and
-    [`gate_audit.py:228-236`](../src/dgx_monarch/gate_audit.py#L228-L236 "anchor:record_waiver"), and the
+    [`gate_audit.py:228-242`](../src/dgx_monarch/gate_audit.py#L228-L242 "anchor:record_waiver"), and the
     neutrality, non-damage, no-grant and no-displacement properties are covered
     by
     [`test_ledger_v9.py:269-291`](../tests/test_ledger_v9.py#L269-L291 "anchor:test_audit_context_can_never_equal_a_trust_context"),
@@ -858,7 +861,7 @@ copied from historical evidence.
     A later current-source PASS permits a fresh consent, and the older FAIL
     then stays in the ledger only as audit history. These rules are implemented in
     [`consent_quarantine.py:349-422`](../src/dgx_monarch/nodes/consent_quarantine.py#L349-L422 "anchor:quarantine_decisions") and
-    [`consent_routes.py:144-172`](../src/dgx_monarch/nodes/consent_routes.py#L144-L172 "anchor:_live_rows"), and covered by
+    [`consent_routes.py:146-174`](../src/dgx_monarch/nodes/consent_routes.py#L146-L174 "anchor:_live_rows"), and covered by
     [`test_consent_endpoints.py:501-519`](../tests/test_consent_endpoints.py#L501-L519 "anchor:test_accept_refuses_a_card_after_persisted_gate_fail"),
     [`test_consent_endpoints.py:522-543`](../tests/test_consent_endpoints.py#L522-L543 "anchor:test_consent_state_omits_quarantined_rows_without_mutating_them"),
     [`test_consent_endpoints.py:546-570`](../tests/test_consent_endpoints.py#L546-L570 "anchor:test_consent_state_uses_one_memo_snapshot_for_rows_and_quarantine"),
@@ -894,7 +897,7 @@ copied from historical evidence.
     was allowed; the FAIL
     records what was later proven unsafe and governs trust lookup. Quarantine
     after a certified load fails is covered by
-    [`test_ledger_v9.py:597-620`](../tests/test_ledger_v9.py#L597-L620 "anchor:test_a_certified_load_that_later_fails_still_quarantines").
+    [`test_ledger_v9.py:602-625`](../tests/test_ledger_v9.py#L602-L625 "anchor:test_a_certified_load_that_later_fails_still_quarantines").
 15. **An approximate attention kernel skips the ceremony instead of passing
    it.** The ceremony compares residency under one kernel, so it cannot judge an
    approximate one. Under the Sol-Attn kernel no ceremony runs, no ledger row is

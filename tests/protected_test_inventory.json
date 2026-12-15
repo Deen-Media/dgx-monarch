@@ -872,6 +872,8 @@
       "test_the_same_failing_graph_queued_five_times_is_one_card": "bf8abee3ec091ee9",
       "test_the_standing_toggle_never_grants_a_known_wrong_waiver": "9edd338d2faef9a1",
       "test_the_standing_toggle_records_the_interface_that_set_it": "f0e839febba41576",
+      "test_the_toggle_holds_when_a_grant_is_not_durable_or_a_revoke_is_not_written": "8265d717fce1e892",
+      "test_the_toggle_turns_off_when_its_revoke_row_is_read_but_its_directory_did_not_sync": "e55eae889396fe01",
       "test_torn_row_after_fail_then_pass_hides_and_refuses_without_mutation": "9b6b9ba2134d8aa9",
       "test_unscoped_pass_cannot_clear_unscoped_fail_for_contextual_consent": "9d46a0c789857404"
     },
@@ -2043,7 +2045,7 @@
       "test_a_certificate_whose_directory_will_not_sync_says_its_row_is_in_the_ledger": "298cd49a694c1bd6",
       "test_a_certified_load_that_later_fails_still_quarantines": "489d0abb0ed6d598",
       "test_a_digest_one_short_with_a_trailing_newline_is_refused": "5113be2a6f9a125e",
-      "test_a_grant_whose_directory_will_not_sync_is_refused_though_its_row_is_written": "182ed5067209fbaa",
+      "test_a_grant_whose_directory_will_not_sync_is_refused_though_its_row_is_written": "7a0c64ac54b7a960",
       "test_a_scoped_guard_with_an_empty_or_newline_scope_is_refused": "d58ec098228b4c69",
       "test_a_written_grant_returns_the_detail_the_memo_is_built_from": "44cae4b3be7a9058",
       "test_audit_context_can_never_equal_a_trust_context": "202476a39ef89c5e",

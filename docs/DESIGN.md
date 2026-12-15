@@ -2246,12 +2246,16 @@ optimizations before dispatching the requested render.
   nothing, and a WITHDRAWN row is honoured, so `record()` and the withdrawal
   answer `NAME_NOT_DURABLE`, neither True nor False, and every message about
   such a row (the ledger's log lines, the capacity stop's sentence, `dgxm
-  gate --repair`, a refused consent, a rescue load's certificate) says it is
-  in the ledger and may not survive a power cut, never that it was not
-  written or that the denial stands. A consent whose audit row answered so is
-  refused all the same, since no consent may outlive its audit row, every
-  other audit row answers False as before, and the repair stops there with
-  exit 2. A writer that holds the lock reads the path again:
+  gate --repair`, a refused consent, a rescue load's certificate, the
+  auto-rescue toggle turned off) says it is in the ledger and may not survive
+  a power cut, never that it was not written or that the denial stands. A
+  consent whose grant row answered so is refused all the same, since no
+  consent may outlive its audit row. A revoke row that answered so still
+  turns the standing auto-rescue toggle off, with a 200 that says so, since
+  revoking is the safe direction and readers read the row; a revoke row not
+  written at all leaves the toggle on, as before. Every other audit row
+  answers False as before, and the repair stops there with exit 2. A writer
+  that holds the lock reads the path again:
   if it names another file than the one locked (the ledger deleted, moved
   aside or replaced while the writer waited) the writer opens the path again,
   and after 3 such tries (`gate_ledger_io._OPEN_TRIES`) fails with no row
