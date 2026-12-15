@@ -1728,13 +1728,17 @@ it for the mesh it attaches (`vae_decode_route.py`). Six rules hold it:
   the driver only if a framed name, shape or dtype differs. A side declines,
   naming the cause and at most one key of each kind, on a file that is not
   safetensors, a header it cannot read, an entry held with another shape or
-  as no tensor, and a file entry the model does not hold beside a model entry
+  as no tensor, a file entry the model does not hold beside a model entry
   the file does not supply, which is what a loader that renamed or converted
   a weight looks like (FLUX.2's diffusers-layout VAE, Mage's and the LTX audio
-  VAEs, none of them a split family). A digest that cannot be taken for any
-  other reason, an I/O error reading the file for one, is a decline as well,
-  naming the error's kind and the file, and logs one WARNING per file and
-  error kind until a digest of that file is taken. On the driver the decode
+  VAEs, none of them a split family), a model that holds none of the file's
+  entries or no weights, a state that is not a mapping, and a file that ends
+  inside an entry or changes while it is read. A digest that cannot be taken
+  for any other reason (an error reading or hashing the model's weights, an
+  I/O error reading the file) is a decline as well, naming the error's kind
+  and the file by its folder and name, never its full path; only such a
+  decline logs a WARNING, once per file and error kind until a digest of
+  that file is taken. On the driver the decode
   then runs here alone, where an unguarded error failed the user's decode;
   on a Worker the rank refuses the split with that cause, where an unguarded
   error came back as a refusal that named only the failure. A cancel or an

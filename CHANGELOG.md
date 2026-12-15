@@ -2555,13 +2555,17 @@ sections after them list every change.
   whatever memory they were given, so hashing them by value refused every
   HunyuanVideo 1.5 split). A side that cannot map the file declines and says
   why: a file that is not safetensors or whose header cannot be read, an
-  entry held with another shape, or a file entry the model does not hold
-  beside one the file does not supply (a loader that renamed or converted a
-  weight). Any other error while a side takes its digest, such as an I/O
-  error reading the file, declines the same way and names the error's kind
-  and the file, with one WARNING per file and error kind until a digest of
-  that file is taken: the driver decodes alone rather than failing the
-  decode, and a Worker's rank refuses the split. A Worker whose digest
+  entry held with another shape or as no tensor, a file entry the model does
+  not hold beside one the file does not supply (a loader that renamed or
+  converted a weight), a model that holds none of the file's entries or no
+  weights, a state that is not a mapping, or a file that ends inside an
+  entry or changes while it is read. Any other error while a side takes its
+  digest, such as an I/O error reading the file or an error reading or
+  hashing the model's weights, declines the same way and names the error's
+  kind and the file by its folder and name, never its full path, with one
+  WARNING per file and error kind until a digest of that file is taken: the
+  driver decodes alone rather than failing the decode, and a Worker's rank
+  refuses the split. A Worker whose digest
   differs, whose file changed while it loaded,
   or whose request carries no digest declines, and a held VAE whose digest
   differs is loaded again. Hashing at the compute dtype keeps the validated

@@ -158,7 +158,7 @@ class WeightDigest:
                 "file entries the model does not hold, by their bytes")
 
 
-def weight_fingerprint(vae: Any, path: str) -> WeightDigest:
+def weight_fingerprint(vae: Any, path: str, label: str | None = None) -> WeightDigest:
     """A digest of the weights ``vae`` decodes with, mapped onto ``path``, the file it was built from.
 
     Which entries are weights comes from the file's own safetensors header,
@@ -173,43 +173,64 @@ def weight_fingerprint(vae: Any, path: str) -> WeightDigest:
     file entry the model does not hold (LTX 2.5's ``decoder.type_emb``) is
     hashed by its bytes in the file. So every entry the file supplies is
     hashed, and anything that cannot be mapped so raises ``Decline`` naming
-    the cause: a file that is not safetensors or whose header cannot be read,
-    an entry held with another shape or as no tensor, a file entry the model
-    does not hold beside a model entry the file does not supply (a loader that
-    renamed or converted a weight), a model that holds none of the file's
-    entries, and weights that cannot be read. Any other failure (an I/O error
-    reading the file, a header too deep to parse) is a ``Decline`` too, naming
-    its kind and the file, so a digest that cannot be taken keeps the decode on
-    the driver and makes a Worker refuse the split; a cancel or an exit
-    (``BaseException``) passes through. Such an error also logs one WARNING
-    per file and error kind (``warn_once``), until a digest of that file is
-    taken; the ordinary declines above stay quiet. Each tensor is read a chunk at a
-    time, so the hash holds one chunk beside the weights; it reads every byte
-    on each call, about 1.1 to 2 GiB/s on a GB10's CPU.
+    the cause. These ordinary declines are quiet: a file that is not
+    safetensors or whose header cannot be read, an entry held with another
+    shape or as no tensor, a file entry the model does not hold beside a model
+    entry the file does not supply (a loader that renamed or converted a
+    weight), a model that holds none of the file's entries, a VAE that holds
+    no weights or whose state is not a mapping, and a file that ends inside an
+    entry or changes while it is read. Any other failure (an error reading or
+    hashing the model's weights, an I/O error reading the file, a header too
+    deep to parse) is a ``Decline`` too, naming its kind, and logs one WARNING
+    per file and error kind (``warn_once``) until a digest of that file is
+    taken. So a digest that cannot be taken keeps the decode on the driver and
+    makes a Worker refuse the split; a cancel or an exit (``BaseException``)
+    passes through. The declines and the WARNING name the file as ``label``
+    (its folder and name; the file name when none is given), never by its full
+    path. Each tensor is read a chunk at a time, so the hash holds one chunk
+    beside the weights; it reads every byte on each call, about 1.1 to 2 GiB/s
+    on a GB10's CPU.
     """
+    name = label or os.path.basename(str(path))
     try:
-        digest = _weight_fingerprint(vae, path)
+        digest = _weight_fingerprint(vae, path, name)
     except Decline:
         raise
     except Exception as exc:
-        warn_once(str(path), exc, f"the VAE weight digest of {path} could not be taken")
-        raise Decline(f"the digest of {os.path.basename(str(path))} could not be taken "
-                      f"({type(exc).__name__}: {exc})") from exc
+        raise _fault(path, name, exc, f"the digest of {name} could not be taken") from exc
     forget(str(path))
     return digest
 
 
+def said(exc: BaseException, path: str | None = None, name: str = "") -> str:
+    """``exc``'s kind and message for a line a user may report, with no full
+    path in it: an OSError reads as its number and text without the file names
+    it carries, and ``path`` anywhere else reads as ``name``."""
+    if isinstance(exc, OSError) and exc.strerror:
+        text = exc.strerror if exc.errno is None else f"[Errno {exc.errno}] {exc.strerror}"
+    else:
+        text = str(exc) if not path else str(exc).replace(str(path), name)
+    return f"{type(exc).__name__}: {text}"
+
+
+def _fault(path: str, name: str, exc: Exception, what: str) -> Decline:
+    """The ``Decline`` ``what (<kind>: <message>)`` for an error the digest did
+    not expect, logged as one WARNING per file and error kind."""
+    detail = said(exc, path, name)
+    warn_once(str(path), exc, f"the VAE weight digest of {name} could not be taken ({detail})")
+    return Decline(f"{what} ({detail})")
+
+
 def warn_once(scope: str, exc: BaseException, what: str) -> None:
-    """Log ``what`` with ``exc``'s kind and message as one WARNING, once per
-    ``scope`` and error kind until ``forget(scope)``: a fault that lasts logs
-    once, not on every decode."""
+    """Log ``what`` as one WARNING, once per ``scope`` and ``exc``'s kind until
+    ``forget(scope)``: a fault that lasts logs once, not on every decode."""
     key = (scope, type(exc).__name__)
     with _WARNED_LOCK:
         if key in _WARNED:
             return
         _WARNED.add(key)
-    log.warning("%s (%s: %s), so this side does not split the decode; this warning comes back once the "
-                "same step has succeeded again", what, type(exc).__name__, exc)
+    log.warning("%s, so this side does not split the decode; this warning comes back once the same step has "
+                "succeeded again", what)
 
 
 def forget(scope: str) -> None:
@@ -218,7 +239,7 @@ def forget(scope: str) -> None:
         _WARNED.difference_update({key for key in _WARNED if key[0] == scope})
 
 
-def _weight_fingerprint(vae: Any, path: str) -> WeightDigest:
+def _weight_fingerprint(vae: Any, path: str, name: str) -> WeightDigest:
     """``weight_fingerprint``'s work, which may raise any error."""
     import hashlib
 
@@ -231,14 +252,15 @@ def _weight_fingerprint(vae: Any, path: str) -> WeightDigest:
     try:
         header = read_safetensors_header(path)
     except SafetensorsHeaderError as exc:
-        raise Decline(f"the VAE file's safetensors header cannot be read ({exc})") from exc
+        raise Decline(f"the VAE file's safetensors header cannot be read ({str(exc).replace(str(path), name)})") \
+            from exc
     state_fn = getattr(getattr(vae, "first_stage_model", None), "state_dict", None)
     if not callable(state_fn):
         raise Decline("the VAE holds no weights to read")
     try:
         state = state_fn()
     except Exception as exc:
-        raise Decline(f"the VAE's weights could not be read ({type(exc).__name__}: {exc})") from exc
+        raise _fault(path, name, exc, "the VAE's weights could not be read") from exc
     if not isinstance(state, dict):
         raise Decline("the VAE's weights could not be read (its state is not a mapping)")
     file = header.tensors
@@ -278,15 +300,15 @@ def _weight_fingerprint(vae: Any, path: str) -> WeightDigest:
                 chunk = flat[start:start + FINGERPRINT_CHUNK_ELEMENTS].to(device="cpu", dtype=dtype)
                 digest.update(chunk.contiguous().view(torch.uint8).numpy().tobytes())
     except Exception as exc:
-        raise Decline(f"the VAE's weights could not be read ({type(exc).__name__}: {exc})") from exc
+        raise _fault(path, name, exc, "the VAE's weights could not be read") from exc
     if unheld:
-        _hash_file_entries(digest, path, header, unheld)
+        _hash_file_entries(digest, path, header, unheld, name)
     return WeightDigest(digest=digest.hexdigest()[:32], held=len(tensors) - len(framed), framed=len(framed),
                         unheld=len(unheld), dtype=str(compute) if compute is not None else "the stored dtypes",
                         identity=header.file_identity)
 
 
-def _hash_file_entries(digest: Any, path: str, header: Any, keys: list[str]) -> None:
+def _hash_file_entries(digest: Any, path: str, header: Any, keys: list[str], name: str) -> None:
     """Hash the bytes of the file entries ``keys``, a bounded read at a time, from the file ``header`` read."""
     from .safetensors_header import SafetensorsFileIdentity
 
@@ -294,7 +316,7 @@ def _hash_file_entries(digest: Any, path: str, header: Any, keys: list[str]) -> 
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
     except OSError as exc:
-        raise Decline(f"the VAE file could not be read ({exc})") from exc
+        raise _fault(path, name, exc, "the VAE file could not be read") from exc
     try:
         for key in keys:
             entry = header.tensors[key]
@@ -310,7 +332,7 @@ def _hash_file_entries(digest: Any, path: str, header: Any, keys: list[str]) -> 
         if SafetensorsFileIdentity.from_stat(os.fstat(fd)) != header.file_identity:
             raise Decline("the VAE file changed while its entries were read")
     except OSError as exc:
-        raise Decline(f"the VAE file could not be read ({exc})") from exc
+        raise _fault(path, name, exc, "the VAE file could not be read") from exc
     finally:
         os.close(fd)
 

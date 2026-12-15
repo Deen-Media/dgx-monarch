@@ -198,7 +198,7 @@ def _load(worker: Any, spec: UnitRequest) -> ResidentVae:
     if built != spec.env.get("vae_class"):
         raise Decline(f"this host built {built} where the driver has {spec.env.get('vae_class')}")
     try:
-        weights = weight_fingerprint(vae, path)
+        weights = weight_fingerprint(vae, path, f"{spec.folder}/{spec.name}")
     except Decline as decline:
         raise Decline(f"this host cannot prove its {spec.folder}/{spec.name} holds the driver's weights: "
                       f"{decline}") from decline
@@ -283,8 +283,9 @@ def run(worker: Any, request: object) -> dict:
         reply.update(ok=True, output=_decode(worker, held, spec), loaded=loaded,
                      load_s=round(held.load_s, 3) if loaded else None)
     except Decline as decline:
-        # A digest error arrives here as a Decline and skips the poison check below: safe while
-        # weight_fingerprint copies each chunk to the CPU, so no CUDA fault can start in it.
+        # A digest error arrives here as a Decline and skips the poison check below. Safe while the
+        # Worker digests only a VAE _load built a moment earlier, whose weights ComfyUI's VAE() leaves
+        # in host memory, and a reuse compares the stored digest without hashing: no CUDA work runs.
         reply.update(ok=False, reason=str(decline))
     except Exception as exc:
         _empty_cache()

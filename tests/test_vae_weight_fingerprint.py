@@ -22,6 +22,7 @@ import contextlib
 import copy
 import errno
 import logging
+import os
 import re
 import sys
 import types
@@ -606,10 +607,13 @@ def test_a_digest_the_driver_cannot_prove_keeps_the_decode_here_and_says_why(tmp
 
 
 @pytest.mark.parametrize("error", [OSError(errno.EIO, "Input/output error"), RecursionError("header too deep")])
-def test_a_digest_that_fails_to_read_its_file_keeps_the_decode_here_and_says_why(tmp_path, monkeypatch, error):
+def test_a_digest_that_fails_to_read_its_file_keeps_the_decode_here_and_says_why(tmp_path, monkeypatch, caplog,
+                                                                                error):
     """An I/O or parse error while the driver weighs its VAE is a reason, never an error of the decode."""
     from dgx_monarch import safetensors_header
 
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    monkeypatch.setattr(vae_decode_env, "_WARNED", set(), raising=False)
     vae = _loader_vae(tmp_path, monkeypatch)
     route = _route(monkeypatch, vae, (1,))
     _plan(monkeypatch, [vae_decode_plan.Geometry(0, (1, 4, 4, 4), (256, 64, 8, 1)),
@@ -621,8 +625,10 @@ def test_a_digest_that_fails_to_read_its_file_keeps_the_decode_here_and_says_why
     monkeypatch.setattr(safetensors_header, "read_safetensors_header", broken)
     assert route.split_multidim(lambda **_kw: "stock", _arguments()) == "stock"
     assert route.record.units == 0
-    assert route._notes == [f"no Worker can prove it holds this VAE's weights: the digest of wan.safetensors "
+    assert route._notes == [f"no Worker can prove it holds this VAE's weights: the digest of vae/wan.safetensors "
                             f"could not be taken ({type(error).__name__}: {error})"]
+    assert [line.split(" could not be taken")[0] for line in _warnings(caplog)] == [
+        "the VAE weight digest of vae/wan.safetensors"]
 
 
 @pytest.mark.parametrize("error", [ValueError("bad metadata"), KeyboardInterrupt()], ids=["error", "cancel"])
@@ -645,10 +651,12 @@ def test_any_failure_of_the_drivers_source_keeps_the_decode_here_and_a_cancel_pa
                             "(ValueError: bad metadata)"]
 
 
-def test_a_worker_that_cannot_take_its_own_digest_declines_and_says_why(tmp_path, monkeypatch):
+def test_a_worker_that_cannot_take_its_own_digest_declines_and_says_why(tmp_path, monkeypatch, caplog):
     """The Worker's rank refuses the split with the cause, where an unguarded error failed the decode."""
     from dgx_monarch import safetensors_header
 
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    monkeypatch.setattr(vae_decode_env, "_WARNED", set(), raising=False)
     model = torch.nn.Linear(4, 4)
     real = safetensors_header.read_safetensors_header
 
@@ -665,8 +673,11 @@ def test_a_worker_that_cannot_take_its_own_digest_declines_and_says_why(tmp_path
     monkeypatch.setattr(safetensors_header, "read_safetensors_header", broken)
     with pytest.raises(vae_decode.Decline, match=re.escape(
             "this host cannot prove its vae/wan.safetensors holds the driver's weights: the digest of "
-            "wan.safetensors could not be taken (OSError: [Errno 5] Input/output error)")):
+            "vae/wan.safetensors could not be taken (OSError: [Errno 5] Input/output error)")):
         _worker_load(tmp_path, monkeypatch, model.state_dict(), build)
+    assert _warnings(caplog) == ["the VAE weight digest of vae/wan.safetensors could not be taken (OSError: "
+                                 "[Errno 5] Input/output error), so this side does not split the decode; this "
+                                 "warning comes back once the same step has succeeded again"]
     with pytest.raises(KeyboardInterrupt):
         monkeypatch.setattr(safetensors_header, "read_safetensors_header",
                             lambda _path: (_ for _ in ()).throw(KeyboardInterrupt()))
@@ -700,7 +711,7 @@ def test_a_digest_error_logs_one_warning_per_file_and_kind_until_a_digest_is_tak
     for _decode in range(3):
         with pytest.raises(vae_decode_env.Decline, match="could not be taken"):
             vae_decode_env.weight_fingerprint(vae, path)
-    assert _warnings(caplog) == [f"the VAE weight digest of {path} could not be taken (OSError: [Errno 5] "
+    assert _warnings(caplog) == ["the VAE weight digest of vae.safetensors could not be taken (OSError: [Errno 5] "
                                  "Input/output error), so this side does not split the decode; this warning comes "
                                  "back once the same step has succeeded again"]
     error[0] = AttributeError("'NoneType' object has no attribute 'shape'")
@@ -708,7 +719,7 @@ def test_a_digest_error_logs_one_warning_per_file_and_kind_until_a_digest_is_tak
         with pytest.raises(vae_decode_env.Decline):
             vae_decode_env.weight_fingerprint(vae, name)
     assert len(_warnings(caplog)) == 3 and "(AttributeError: " in _warnings(caplog)[1]
-    assert other in _warnings(caplog)[2]
+    assert "digest of other.safetensors " in _warnings(caplog)[2]
     monkeypatch.setattr(safetensors_header, "read_safetensors_header", real)
     vae_decode_env.weight_fingerprint(vae, path)
     monkeypatch.setattr(safetensors_header, "read_safetensors_header", broken)
@@ -716,7 +727,75 @@ def test_a_digest_error_logs_one_warning_per_file_and_kind_until_a_digest_is_tak
         vae_decode_env.weight_fingerprint(vae, path)
     with pytest.raises(vae_decode_env.Decline):
         vae_decode_env.weight_fingerprint(vae, other)
-    assert len(_warnings(caplog)) == 4 and path in _warnings(caplog)[3]
+    assert len(_warnings(caplog)) == 4 and "digest of vae.safetensors " in _warnings(caplog)[3]
+
+
+class _FailingOs:
+    """``os`` as vae_decode_env sees it, with one call failing."""
+
+    def __init__(self, name, error):
+        self._name, self._error = name, error
+
+    def __getattr__(self, name):
+        if name == self._name:
+            def fail(*_args, **_kwargs):
+                raise self._error
+            return fail
+        return getattr(os, name)
+
+
+@pytest.mark.parametrize("where", ["reading the state", "hashing the values", "reading a file-only entry"])
+def test_an_unexpected_error_inside_the_digest_logs_one_warning(tmp_path, monkeypatch, caplog, where):
+    """The digest's own catches warn as its wrapper does: only the named ordinary declines stay quiet."""
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    monkeypatch.setattr(vae_decode_env, "_WARNED", set(), raising=False)
+    model = torch.nn.Linear(4, 4)
+    path = _file(tmp_path, model, **{"extra.weight": torch.ones(3)})
+    vae = SimpleNamespace(first_stage_model=model, vae_dtype=torch.float32)
+    if where == "reading the state":
+        vae.first_stage_model = SimpleNamespace(state_dict=lambda: None.items())
+        detail, cause = "AttributeError: 'NoneType' object has no attribute 'items'", "the VAE's weights could not be read"
+    elif where == "hashing the values":
+        monkeypatch.setattr(vae_decode_env, "FINGERPRINT_CHUNK_ELEMENTS", None)
+        detail, cause = "TypeError: ", "the VAE's weights could not be read"
+    else:
+        monkeypatch.setattr(vae_decode_env, "os", _FailingOs("pread", OSError(errno.EIO, "Input/output error")))
+        detail, cause = "OSError: [Errno 5] Input/output error", "the VAE file could not be read"
+    for _decode in range(3):
+        with pytest.raises(vae_decode_env.Decline, match=re.escape(f"{cause} ({detail}")):
+            vae_decode_env.weight_fingerprint(vae, path, "vae/wan.safetensors")
+    assert len(_warnings(caplog)) == 1
+    assert _warnings(caplog)[0].startswith(f"the VAE weight digest of vae/wan.safetensors could not be taken "
+                                           f"({detail}")
+
+
+@pytest.mark.parametrize("where", ["the header's open", "the digest's catch-all", "a file-only entry's open",
+                                   "an error that quotes the path"])
+def test_no_digest_line_carries_the_files_full_path(tmp_path, monkeypatch, caplog, where):
+    """A user reports the WARNING and the reason: they name the file by its folder and name, never by the
+    full path an OSError carries, so no home folder reaches a public report."""
+    from dgx_monarch import safetensors_header
+
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    monkeypatch.setattr(vae_decode_env, "_WARNED", set(), raising=False)
+    model = torch.nn.Linear(4, 4)
+    path = _file(tmp_path, model, **{"extra.weight": torch.ones(3)})
+    error, said = FileNotFoundError(errno.ENOENT, "No such file or directory", path), "No such file or directory"
+    if where == "the header's open":
+        Path(path).unlink()
+    elif where == "a file-only entry's open":
+        monkeypatch.setattr(vae_decode_env, "os", _FailingOs("open", error))
+    else:
+        if where == "an error that quotes the path":
+            error, said = ValueError(f"{path} holds a header too deep to parse"), "vae/wan.safetensors holds a header"
+        monkeypatch.setattr(safetensors_header, "read_safetensors_header",
+                            lambda _path: (_ for _ in ()).throw(error))
+    with pytest.raises(vae_decode_env.Decline) as declined:
+        vae_decode_env.weight_fingerprint(SimpleNamespace(first_stage_model=model, vae_dtype=torch.float32), path,
+                                          "vae/wan.safetensors")
+    lines = [str(declined.value), *_warnings(caplog)]
+    assert lines[0].count(said) == 1 and len(lines) == (1 if "header" in where else 2)
+    assert not [line for line in lines if str(tmp_path) in line], lines
 
 
 @pytest.mark.parametrize("case", ["not safetensors", "shape", "renamed", "none held"])
@@ -759,6 +838,13 @@ def test_a_failed_driver_source_logs_one_warning_until_a_source_is_read(tmp_path
     monkeypatch.setattr(vae_decode_remote, "vae_source", failing)
     vae_decode_remote.weighed_source(vae)
     assert len(_warnings(caplog)) == 2
+    vae_decode_remote.weighed_source(SimpleNamespace())  # another VAE, the same kind: once per kind for all
+    assert len(_warnings(caplog)) == 2
+    denied = PermissionError(errno.EACCES, "Permission denied", str(tmp_path / "vae" / "wan.safetensors"))
+    monkeypatch.setattr(vae_decode_remote, "vae_source", lambda _vae, **_kwargs: (_ for _ in ()).throw(denied))
+    reason = vae_decode_remote.weighed_source(vae)
+    assert reason.endswith("taking its digest failed (PermissionError: [Errno 13] Permission denied)")
+    assert len(_warnings(caplog)) == 3 and str(tmp_path) not in _warnings(caplog)[2]
 
 
 def test_a_change_past_the_first_chunk_of_a_file_only_entry_changes_the_digest(tmp_path, monkeypatch):
