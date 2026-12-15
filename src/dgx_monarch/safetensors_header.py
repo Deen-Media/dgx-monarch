@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import stat
 import struct
 from dataclasses import dataclass
 from pathlib import Path
@@ -154,17 +155,33 @@ def _read_exact(fd: int, offset: int, length: int) -> bytes:
     return b"".join(chunks)
 
 
+def open_regular_file(path: str | os.PathLike[str]) -> int:
+    """Open ``path`` read-only without blocking; raise OSError for anything but a regular file.
+
+    A plain open of a FIFO waits for a writer, so a FIFO at a checkpoint's path
+    would hang the read. ``O_NONBLOCK`` changes nothing for a regular file.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{Path(path).name}: not a regular file")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def read_safetensors_header(path: str | os.PathLike[str]) -> SafetensorsHeader:
     """Parse and validate a safetensors header without reading tensor bytes.
 
     Validation covers a bounded header allocation, complete descriptors, byte
     ranges that match dtype and shape, in-file offsets, non-overlapping ranges
-    (padding gaps are legal) and a file identity that holds for the whole read.
+    (padding gaps pass, as ComfyUI's own loader passes them, though the
+    reference reader refuses them) and a file identity that holds for the whole read.
     """
     display = Path(path).name
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
     try:
-        fd = os.open(path, flags)
+        fd = open_regular_file(path)
     except OSError as exc:
         raise SafetensorsHeaderError(f"{display}: cannot open checkpoint ({exc})") from exc
 
@@ -303,8 +320,12 @@ def read_safetensors_header(path: str | os.PathLike[str]) -> SafetensorsHeader:
                 f"{display}: tensor {name!r} overlaps byte offset {cursor}"
             )
         if desc.begin > cursor:
-            # Some producers emit alignment padding between tensors, a legal
-            # layout. Each descriptor was bounds- and size-checked above, and
+            # Some producers emit alignment padding between tensors. The
+            # reference safetensors reader refuses such a gap, and trailing
+            # bytes too; ComfyUI's own loader, which a DynamicVRAM process takes,
+            # checks only each tensor's bounds and size and accepts both. This
+            # read matches that loader by choice: each descriptor was bounds-
+            # and size-checked above, no unindexed byte becomes a weight, and
             # overlap stays an error.
             log.debug("%s: %d alignment-padding bytes before tensor %r",
                       display, desc.begin - cursor, name)

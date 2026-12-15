@@ -50,6 +50,9 @@ _SCALE_ROLES = scale_rows.by_pattern([
     (r"double_stream_layers\.\d+\.img_instruct_attn\.to_out\.\d+", "joint"),
     (r"single_stream_layers\.\d+\.(attn\.(to_q|to_k|to_v|to_out\.\d+)|feed_forward\.\w+)",
      "single"),
+    (r"context_refiner\.\d+\.[\w.]+", None),
+    (r"(noise_refiner|ref_image_refiner|double_stream_layers|single_stream_layers)\.\d+"
+     r"\.(\w+_)?norm\d\.linear", None),
 ])
 
 # USP expands 7 K/V heads to 28 before Ulysses partitions the head axis.

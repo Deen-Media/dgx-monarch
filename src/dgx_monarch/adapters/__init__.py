@@ -94,6 +94,11 @@ DUAL_MODEL_CFG_FAMILIES: frozenset[str] = frozenset(
     a.family for a in ADAPTERS if getattr(a, "dual_model_cfg_supported", False))
 
 
+def cfg_cond_padding_for(family: str) -> str:
+    """The cfg pad rule of the adapter that answers ``family``; "none" where none does."""
+    return next((a.cfg_cond_padding for a in ADAPTERS if a.family == family), "none")
+
+
 def family_supports_dual_model_cfg(family: str) -> bool:
     """Whether a family runs the dm-cfg2 split guider (grant carried by its adapter)."""
     return family in DUAL_MODEL_CFG_FAMILIES

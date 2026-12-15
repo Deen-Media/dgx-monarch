@@ -30,6 +30,7 @@ from dgx_monarch.adapters.wan_variants import SCAIL2Adapter, SCAILAdapter, WanDa
 from pad_rows_comfy_helpers import (
     WORLD,
     ScaleRecorder,
+    assert_every_block_linear_named,
     assert_ring_pad_refusal,
     assert_scales_match,
     fabric_max,
@@ -40,6 +41,7 @@ from pad_rows_comfy_helpers import (
     plain,
     real_comfy,
     replicas,
+    role_table_of,
     run_ranks,
     same,
 )
@@ -186,6 +188,7 @@ def test_pure_ulysses_attends_stock_keys_and_returns_stock_output(
 
 def _scale_run(monkeypatch, comfy_wan, kind, latent, per_frame, world, *, loud_context=False):
     model = _model(comfy_wan, kind)
+    assert_every_block_linear_named(model, role_table_of(WanAdapter))
     args, kwargs = _inputs(kind, latent, 1, per_frame=per_frame)
     if loud_context:
         # The text context's last row holds every key and value input's largest

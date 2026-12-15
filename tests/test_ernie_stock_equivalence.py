@@ -229,6 +229,56 @@ def test_pure_ulysses_hands_every_kernel_stock_operands_and_returns_stock_bits(
     assert _same(outputs[0], expected)
 
 
+@pytest.mark.parametrize("nest", [True, False])
+def test_a_forward_reentered_from_a_layer_keeps_the_outer_pads(monkeypatch, comfy_ernie, nest):
+    """A layer that runs the model once more, as a patch or wrapper might, re-enters
+    the forward, which names its own pad rows; on return the outer forward finds its
+    own rows again, so its later layers leave the pad out as stock's call has none."""
+    model = _tiny_ernie(comfy_ernie)
+    inputs = _inputs((3, 4), 5, 1)  # an odd joint stream: one pad row on two ranks
+    expected, _stock_calls, kernel = _stock(monkeypatch, comfy_ernie, model, inputs, {})
+    harness = _StockKernelHarness(WORLD, kernel)
+    _install_stubs(monkeypatch, harness)
+    dispatch = base.make_usp_attention("TORCH_FLASH")
+    models = [copy.deepcopy(model) for _ in range(WORLD)]
+    for rank_model in models:
+        ErnieAdapter().inject_usp(rank_model, InjectionContext(
+            topology_sp=WORLD, usp_attention=dispatch, pure_ulysses=True))
+    outputs: list = [None] * WORLD
+    errors: list = [None] * WORLD
+
+    def body(rank):
+        rank_model = models[rank]
+        entered: list[bool] = []
+
+        def reenter(_module, _args, _kwargs):
+            if nest and not entered:
+                entered.append(True)
+                rank_model(*inputs, transformer_options={})
+
+        handle = rank_model.layers[0].register_forward_pre_hook(reenter, with_kwargs=True)
+        try:
+            _LOCAL.rank = rank
+            with torch.no_grad():
+                outputs[rank] = rank_model(*inputs, transformer_options={})
+        except BaseException as exc:  # re-raised in the test body
+            errors[rank] = exc
+            harness.fabric.barrier.abort()
+        finally:
+            handle.remove()
+
+    threads = [threading.Thread(target=body, args=(rank,)) for rank in range(WORLD)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=90)
+    for error in errors:
+        if error is not None:
+            raise error
+    assert torch.equal(outputs[0], outputs[1])
+    assert _same(outputs[0], expected)
+
+
 @pytest.mark.parametrize("grid,text_rows", [((3, 4), 5), ((3, 3), 4)])
 def test_a_waived_ring_render_attends_the_pad_and_differs_from_stock(
     monkeypatch, comfy_ernie, grid, text_rows

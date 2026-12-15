@@ -442,9 +442,40 @@ def _old_slot(base, name, *, journal=None, closed=False, payload=100):
     return site.parent
 
 
+def _exec_finished(pid: int, entry: bytes | None = None, timeout: float = 10.0) -> None:
+    """Wait until a child just started shows its new program's arguments and environment.
+
+    Popen returns when the child's close-on-exec pipe closes, which the kernel
+    does before it sets the new image's argument and environment bounds: for a
+    moment ``/proc/<pid>/environ`` reads empty, and a scan that reads it then
+    sees no PYTHONPATH (an arm64 runner caught one). ``entry`` is a NAME=value
+    the environment must hold.
+    """
+    import time
+
+    own = Path("/proc/self/cmdline").read_bytes()
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            argv = Path(f"/proc/{pid}/cmdline").read_bytes()
+            environ = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+        except OSError:
+            argv, environ = b"", []
+        if argv and argv != own and any(environ) and (entry is None or entry in environ):
+            return
+        if time.monotonic() > deadline:
+            raise AssertionError(f"process {pid} did not show its new program within {timeout} s")
+        time.sleep(0.01)
+
+
 def _seen(*pids: int) -> None:
-    """Let retirement's process scan see these processes, and no other process of this machine."""
+    """Let retirement's process scan see these processes, and no other process of this machine.
+
+    Each child's exec has finished before the scan can read it.
+    """
     for pid in pids:
+        if pid != os.getpid():
+            _exec_finished(pid)
         (retire_remote.RETIRE_PROC / str(pid)).symlink_to(f"/proc/{pid}", target_is_directory=True)
 
 
@@ -620,12 +651,13 @@ def test_retire_holds_back_a_slot_a_process_still_uses(layout, capsys):
     in_folder = _old_slot(base, "u-cccccccccccc-dddddddddddddddd", journal="finalized")
     on_path = _old_slot(base, "s-eeeeeeeeeeeeeeee-2", closed=True)
     _finalized(request, capsys)
-    sleepers = [
-        subprocess.Popen(["sleep", "60"], cwd=in_folder / "site"),
-        subprocess.Popen(["sleep", "60"], env={**os.environ, "PYTHONPATH": f"/nowhere:{on_path / 'site'}"}),
-    ]
-    _seen(*(sleeper.pid for sleeper in sleepers))
-    try:
+    sleepers: list[subprocess.Popen] = []
+    try:  # every wait is inside: one that fails must still stop the children
+        sleepers.append(subprocess.Popen(["sleep", "60"], cwd=in_folder / "site"))
+        sleepers.append(subprocess.Popen(
+            ["sleep", "60"], env={**os.environ, "PYTHONPATH": f"/nowhere:{on_path / 'site'}"}))
+        _exec_finished(sleepers[1].pid, f"PYTHONPATH=/nowhere:{on_path / 'site'}".encode())
+        _seen(*(sleeper.pid for sleeper in sleepers))
         assert _retire(request, capsys) == ["RETIRED 0 0 2"]
         assert in_folder.is_dir() and on_path.is_dir()
     finally:
@@ -642,15 +674,17 @@ def test_retire_holds_back_a_slot_with_an_open_or_mapped_file(layout, capsys):
     _finalized(request, capsys)
     with open(opened / "site" / "payload.bin", "rb") as held:
         reader = subprocess.Popen(["sleep", "60"], stdin=held)  # the file is open only in the child
-    with open(mapped / "site" / "payload.bin", "rb") as source:
-        view = mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ)  # mapped here; the file is closed
-    _seen(reader.pid, os.getpid())
-    try:
+    view = None
+    try:  # the wait is inside: one that fails must still stop the child
+        with open(mapped / "site" / "payload.bin", "rb") as source:
+            view = mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ)  # mapped here; the file is closed
+        _seen(reader.pid, os.getpid())
         assert _retire(request, capsys) == ["RETIRED 0 0 2"]
     finally:
         reader.kill()
         reader.wait()
-        view.close()
+        if view is not None:
+            view.close()
     assert _retire(request, capsys)[-1] == "RETIRED 2 0 0"
 
 
@@ -829,9 +863,10 @@ def test_retire_reads_the_running_workers_own_source_path(layout, monkeypatch, c
     _finalized(request, capsys)
     for source, allowed in ((other / "site", False), (base / "src", True)):
         worker = subprocess.Popen(["sleep", "60"], env={"PYTHONPATH": str(source), "PATH": os.defpath})
-        _seen(worker.pid)
-        monkeypatch.setattr(remote, "unit_state", lambda _unit, pid=worker.pid, **_kwargs: {"MainPID": str(pid)})
-        try:
+        try:  # the waits are inside: one that fails must still stop the child
+            _exec_finished(worker.pid, f"PYTHONPATH={source}".encode())
+            _seen(worker.pid)
+            monkeypatch.setattr(remote, "unit_state", lambda _unit, pid=worker.pid, **_kwargs: {"MainPID": str(pid)})
             if allowed:
                 assert _retire(request, capsys)[-1] == "RETIRED 1 0 0"
             else:
@@ -841,6 +876,45 @@ def test_retire_reads_the_running_workers_own_source_path(layout, monkeypatch, c
         finally:
             worker.kill()
             worker.wait()
+
+
+@pytest.mark.parametrize("failing", ["_exec_finished", "_seen"])
+@pytest.mark.parametrize("case", [
+    "test_retire_holds_back_a_slot_a_process_still_uses",
+    "test_retire_holds_back_a_slot_with_an_open_or_mapped_file",
+    "test_retire_reads_the_running_workers_own_source_path",
+])
+def test_a_wait_that_fails_still_stops_the_children(layout, monkeypatch, capsys, case, failing):
+    """Each test above waits for its children inside the block that stops them.
+
+    The wait is made to fail; every process the test started has then been
+    killed and reaped, none is left to sleep out its minute.
+    """
+    import inspect
+
+    started: list[subprocess.Popen] = []
+    real = subprocess.Popen
+
+    def recording(*args, **kwargs):
+        started.append(real(*args, **kwargs))
+        return started[-1]
+
+    def fail(*_pids, **_kwargs):
+        raise AssertionError("the wait was made to fail")
+
+    monkeypatch.setattr(subprocess, "Popen", recording)
+    monkeypatch.setitem(globals(), failing, fail)
+    test = globals()[case]
+    given = {"layout": layout, "monkeypatch": monkeypatch, "capsys": capsys}
+    try:
+        with pytest.raises(AssertionError, match="the wait was made to fail"):
+            test(**{name: given[name] for name in inspect.signature(test).parameters})
+        assert started and all(child.returncode is not None for child in started)
+    finally:
+        for child in started:  # only where the tested code left one running
+            if child.poll() is None:
+                child.kill()
+                child.wait()
 
 
 @pytest.mark.parametrize("mark", ["finalized", "compensated"])

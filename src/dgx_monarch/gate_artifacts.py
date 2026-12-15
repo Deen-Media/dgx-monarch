@@ -6,6 +6,8 @@ import os
 import threading
 from collections.abc import Iterable
 
+from .safetensors_header import open_regular_file
+
 _ARTIFACT_CACHE: dict[tuple, str] = {}
 _ARTIFACT_CACHE_LOCK = threading.Lock()
 _ARTIFACT_CACHE_LIMIT = 128
@@ -81,7 +83,7 @@ def artifact_signature(path: str) -> str:
         offsets: tuple[int, ...] = ()
         size = 0
         try:
-            fd = os.open(path, os.O_RDONLY)
+            fd = open_regular_file(path)  # a FIFO reads "unreadable", never blocks
             before = os.fstat(fd)
             size = before.st_size
             key = _artifact_stat_key(path, before)

@@ -60,6 +60,8 @@ on:
       - "tests/test_upstream_gate_extra_tensor.py"
       - "tests/test_forced_family_comfy.py"
       - "tests/test_fsdp_lora_replicated.py"
+      - "tests/test_fsdp_quant.py"
+      - "tests/test_fsdp_quant_bounds.py"
       - "tests/test_ideogram4_stock_equivalence.py"
 
       - "tests/test_hunyuan_stock_equivalence.py"
@@ -110,6 +112,13 @@ on:
       - "tests/test_attention_pin_slab_comfy.py"
       - "tests/test_cond_batch_agreement.py"
       - "tests/test_fp8_paths_tool.py"
+      - "tests/test_fsdp_block_order.py"
+      - "tests/test_radiance_auto.py"
+      - "tests/test_scale_rows_flags.py"
+      - "tests/test_scale_rows_every_family.py"
+      - "tests/test_scale_rows_flag_layouts.py"
+      - "tests/test_scale_rows_nested_families.py"
+      - "tests/test_shard_local_hook_forwards.py"
       - "tests/test_custom_node_comfy_order.py"
       # No step runs these files, but the files the steps run import them. The
       # pad-exclusion file holds the Ernie, FLUX.3, Hunyuan, Ideogram4, Lens and
@@ -122,6 +131,7 @@ on:
       - "tests/module_location_helpers.py"
       - "tests/rank_exit_helpers.py"
       - "tests/stock_prefix_checkouts.py"
+      - "tests/test_scale_rows_coverage.py"
       - "tests/test_fsdp_lora.py"
       - "tests/test_flux_pad_exclusion.py"
       - "tests/test_lens_order.py"
@@ -302,8 +312,10 @@ jobs:
         run: pytest -q tests/test_sequence_tag_forwards.py
       # Real comfy CogVideoX, Wan, Anima and Kandinsky5 against their own
       # unsplit forwards at odd lengths, and every sharded family's Linears
-      # under the shared nvfp4 scale with NaN pad rows. They skip in the
-      # regular CI job.
+      # under the shared nvfp4 scale with NaN pad rows, once more with the
+      # forward entered again inside a block, and the families whose stock
+      # forward runs an attention hook on a rank's rows with such a hook
+      # marked shard-local. They skip in the regular CI job.
       - name: Pad rows and the shared nvfp4 scale vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
@@ -311,7 +323,8 @@ jobs:
         run: >-
           pytest -q tests/test_cogvideo_pad_exclusion.py tests/test_wan_pad_exclusion.py
           tests/test_anima_pad_exclusion.py tests/test_kandinsky5_pad_exclusion.py
-          tests/test_scale_rows_families.py
+          tests/test_scale_rows_families.py tests/test_scale_rows_nested_families.py
+          tests/test_shard_local_hook_forwards.py
       # Verify the spatial latent ratio from ComfyUI's checkpoint detection.
       # The real-ComfyUI cases skip in ordinary CI, which has no ComfyUI checkout.
       - name: Auto-topology latent ratio vs comfy master (CPU)
@@ -358,6 +371,15 @@ jobs:
           COMFY_DIR: ../ComfyUI
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_fsdp_lora_replicated.py
+      # The FSDP quantized weight against comfy-kitchen's QuantizedTensor: its
+      # chunks keep every scale whole, its gather hooks round-trip through
+      # FSDP2's own init ops, a one-rank gloo forward computes with it, and a
+      # split, chunk or narrow takes the bounds torch takes or refuses by name.
+      # Both files need comfy-kitchen, which ComfyUI's requirements install
+      # here and ci.yml does not, so they skip in the regular CI job.
+      - name: FSDP quantized weight vs comfy-kitchen (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pytest -q tests/test_fsdp_quant.py tests/test_fsdp_quant_bounds.py
       # Compare Ideogram4's sharded forward with ComfyUI operand by operand.
       # Ordinary CI lacks ComfyUI and skips this file. Equality also requires
       # row-count-independent CPU GEMM results; otherwise that check skips
@@ -403,6 +425,15 @@ jobs:
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_ernie_stock_equivalence.py
+      # Boogu's two-rank pure-Ulysses forward against stock, every attention
+      # operand and the output. A comparison keeps stock's bits only where the
+      # runner's GEMM gives the same bits at each row count the ranks run each
+      # part at, and float rounding where it does not.
+      - name: Boogu two-rank pure-Ulysses forward vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          COMFYUI_DIR: ../ComfyUI
+        run: pytest -q tests/test_boogu_comfy_exactness.py
       # FLUX.3's two-phase sharded forward against stock operand by operand,
       # padded and unpadded, with references, the flow map and fused qkv, and
       # the LoRA key map and bakes on a tiny real model. The cond-branch file
@@ -691,12 +722,15 @@ jobs:
           tests/test_upstream_gate_extra_tensor.py
           tests/test_forced_family_comfy.py
           tests/test_fsdp_lora_replicated.py
+          tests/test_fsdp_quant.py
+          tests/test_fsdp_quant_bounds.py
           tests/test_ideogram4_stock_equivalence.py
           tests/test_qwen_text_projections.py
           tests/test_worker_latent_size_tags.py
           tests/test_mage_flow_comfy_differential.py
           tests/test_hunyuan_stock_equivalence.py
           tests/test_ernie_stock_equivalence.py
+          tests/test_boogu_comfy_exactness.py
           tests/test_flux3_comfy_exactness.py
           tests/test_flux3_cond_branch.py
           tests/test_flux_views_comfy_exactness.py
@@ -744,4 +778,11 @@ jobs:
           tests/test_cond_batch_agreement.py
           tests/test_anima_cond_branch.py
           tests/test_h3_image_row_check_tool.py
+          tests/test_fsdp_block_order.py
+          tests/test_radiance_auto.py
+          tests/test_scale_rows_flags.py
+          tests/test_scale_rows_every_family.py
+          tests/test_scale_rows_flag_layouts.py
+          tests/test_scale_rows_nested_families.py
+          tests/test_shard_local_hook_forwards.py
           tests/test_custom_node_comfy_order.py
