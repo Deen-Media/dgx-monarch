@@ -11,8 +11,8 @@ reports and ``clear_vram`` drops.
 
 What crosses the wire, per unit: the unit's latent as a CPU tensor in the
 VAE's dtype (the cast the stock decode function makes first), the VAE's folder,
-name, artifact signature, header metadata and dtype, a digest of its weights at
-that dtype (vae_decode_env.weight_fingerprint), the output dtype, and the
+name, artifact signature, header metadata and dtype, a digest of its weights
+mapped onto its file (vae_decode_env.weight_fingerprint), the output dtype, and the
 driver's decode environment (vae_decode_env.describe). The reply carries the
 decoded unit as a CPU tensor in the dtype the stock function returns: the
 output dtype for a tile, the VAE dtype for an H3 chunk canvas.
@@ -38,15 +38,17 @@ UNIT_TIMEOUT_S = 300.0
 REPLY_BUDGET_BYTES = 2 << 30
 
 
-def vae_source(vae: Any) -> dict[str, Any] | str:
+def vae_source(vae: Any, *, digest: bool = True) -> dict[str, Any] | str:
     """The file a Worker loads to hold the driver's VAE, or why there is none.
 
     ComfyUI's VAELoader records ``(comfy.sd.load_vae_patcher, (path, metadata,
     device))`` on the VAE's patcher as its reload factory. A VAE from a
     checkpoint or built in memory has no such record and stays on the driver.
-    The source carries a digest of the weights the driver decodes with
-    (``vae_decode_env.weight_fingerprint``), which reads every byte of the VAE,
-    so the route asks for a source only once a remote rank will be asked.
+    The source carries a digest of the weights the driver decodes with, mapped
+    onto that file (``vae_decode_env.weight_fingerprint``). The digest reads
+    every byte of the VAE, so the route opens with ``digest=False``, which
+    makes only the cheap checks, and takes the digest where it builds the
+    first unit request.
     """
     init = getattr(getattr(vae, "patcher", None), "cached_patcher_init", None)
     if not isinstance(init, tuple) or len(init) != 2 or not isinstance(init[1], tuple) or not init[1]:
@@ -61,6 +63,11 @@ def vae_source(vae: Any) -> dict[str, Any] | str:
     if patched is not None:
         return (f"the VAE Compute Dtype node set this VAE to compute in {patched} over the loader's "
                 "weights, and a Worker builds its VAE in one dtype, so the decode stays here")
+    # Patches on the VAE's patcher change the weights it decodes with; under
+    # DynamicVRAM they apply at each cast, where no digest of the held weights
+    # sees them, and a Worker loads the file without them.
+    if getattr(vae.patcher, "patches", None):
+        return "the VAE carries weight patches a Worker would not apply, so the decode stays here"
     # The loader joined a vae folder and the name its widget lists, so the name is the path under
     # that folder as written. Links are not resolved: a symlinked file or folder, or a second name
     # for a file, keeps the name a Worker resolves in its own folder and checks by signature. The
@@ -81,14 +88,18 @@ def vae_source(vae: Any) -> dict[str, Any] | str:
                 signature = artifact_signature(opened)
                 if signature in ("unreadable", "unstable"):
                     return f"the VAE file's identity is {signature} on this host"
-                from .vae_decode_env import weight_fingerprint
-
-                digest = weight_fingerprint(vae)
+                source = {"folder": folder, "name": relative.replace(os.sep, "/"),
+                          "signature": signature, "metadata": metadata,
+                          "dtype": str(getattr(vae, "vae_dtype", ""))}
                 if not digest:
-                    return "the VAE's weights could not be read here, so no Worker can prove it holds them"
-                return {"folder": folder, "name": relative.replace(os.sep, "/"),
-                        "signature": signature, "metadata": metadata,
-                        "dtype": str(getattr(vae, "vae_dtype", "")), "weight_fingerprint": digest}
+                    return source
+                from .vae_decode_env import Decline, weight_fingerprint
+
+                try:
+                    weights = weight_fingerprint(vae, opened)
+                except Decline as decline:
+                    return f"no Worker can prove it holds this VAE's weights: {decline}"
+                return {**source, "weight_fingerprint": weights.digest}
     return "the VAE file is outside ComfyUI's vae folders, so the Workers cannot name it"
 
 

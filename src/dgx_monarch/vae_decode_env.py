@@ -18,9 +18,11 @@ default actor. Three rules follow, applied by the Worker before each unit:
 from __future__ import annotations
 
 import importlib
+import os
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any
 
 COMPARED = ("comfy", "torch", "cuda", "kitchen", "vae_class")
@@ -128,52 +130,143 @@ def describe(vae: Any) -> dict[str, Any]:
 
 # Elements read, cast and copied to host memory at a time by weight_fingerprint.
 FINGERPRINT_CHUNK_ELEMENTS = 1 << 20
+# ComfyUI's load_torch_file reads these suffixes as safetensors and anything else with torch.load.
+_SAFETENSORS_SUFFIXES = (".safetensors", ".sft")
 
 
-def weight_fingerprint(vae: Any) -> str:
-    """A digest of the weights ``vae`` decodes with, or '' where they cannot be read.
+@dataclass(frozen=True)
+class WeightDigest:
+    """A digest of the weights a VAE decodes with, and what it compared."""
 
-    Both sides hash what the decode computes with: each floating tensor of the
-    model's state at the VAE's compute dtype (``vae.vae_dtype``), and any other
-    tensor as stored. Under DynamicVRAM, stock ComfyUI's default on CUDA, the
-    driver's VAE keeps the file's dtype and casts at each call (a Wan 2.2,
-    HunyuanVideo 1.5 or MiniMax H3 video VAE is an F16 file), while a Worker
-    builds its VAE in the compute dtype; hashing the stored bytes would tell
-    them apart and refuse every split. A VAE with no ``vae_dtype`` hashes as
-    stored. Each tensor is read a chunk at a time, cast and copied to host
-    memory, so the hash holds one chunk beside the weights; it reads every
-    byte on each call, about 2 GiB/s on a GB10's CPU.
+    digest: str
+    held: int
+    framed: int
+    unheld: int
+    dtype: str
+    identity: Any  # the file's safetensors_header.SafetensorsFileIdentity when its header was read
+
+    def compared(self) -> str:
+        return (f"compared: {self.held} weights the file supplies, by value at {self.dtype}; {self.framed} "
+                f"entries ComfyUI builds that the file does not supply, by name, shape and dtype; {self.unheld} "
+                "file entries the model does not hold, by their bytes")
+
+
+def weight_fingerprint(vae: Any, path: str) -> WeightDigest:
+    """A digest of the weights ``vae`` decodes with, mapped onto ``path``, the file it was built from.
+
+    Which entries are weights comes from the file's own safetensors header,
+    read on each side from its own copy, never from key names written here and
+    never from tensor values. A file entry the model holds under its name and
+    shape is hashed by value at the VAE's compute dtype (``vae.vae_dtype``):
+    under DynamicVRAM, stock ComfyUI's default on CUDA, the driver's VAE keeps
+    an F16 file's dtype and casts at each call, while a Worker builds its VAE
+    in the compute dtype. A model entry the file does not supply (HunyuanVideo
+    1.5's ``temb_proj`` tensors, which ComfyUI builds and leaves holding
+    whatever memory they were given) is framed by name, shape and dtype only. A
+    file entry the model does not hold (LTX 2.5's ``decoder.type_emb``) is
+    hashed by its bytes in the file. So every entry the file supplies is
+    hashed, and anything that cannot be mapped so raises ``Decline`` naming
+    the cause: a file that is not safetensors or whose header cannot be read,
+    an entry held with another shape or as no tensor, a file entry the model
+    does not hold beside a model entry the file does not supply (a loader that
+    renamed or converted a weight), a model that holds none of the file's
+    entries, and weights that cannot be read. Each tensor is read a chunk at a
+    time, so the hash holds one chunk beside the weights; it reads every byte
+    on each call, about 1.1 to 2 GiB/s on a GB10's CPU.
     """
     import hashlib
 
     import torch
 
+    from .safetensors_header import SafetensorsHeaderError, read_safetensors_header
+
+    if not str(path).lower().endswith(_SAFETENSORS_SUFFIXES):
+        raise Decline("the VAE file is not a safetensors file, so the entries it supplies cannot be read")
+    try:
+        header = read_safetensors_header(path)
+    except SafetensorsHeaderError as exc:
+        raise Decline(f"the VAE file's safetensors header cannot be read ({exc})") from exc
     state_fn = getattr(getattr(vae, "first_stage_model", None), "state_dict", None)
     if not callable(state_fn):
-        return ""
+        raise Decline("the VAE holds no weights to read")
+    try:
+        state = state_fn()
+    except Exception as exc:
+        raise Decline(f"the VAE's weights could not be read ({type(exc).__name__}: {exc})") from exc
+    if not isinstance(state, dict):
+        raise Decline("the VAE's weights could not be read (its state is not a mapping)")
+    file = header.tensors
+    for key in sorted(file):
+        if key not in state:
+            continue
+        held = state[key]
+        if not isinstance(held, torch.Tensor):
+            raise Decline(f"ComfyUI holds the file's {key!r} as a {type(held).__name__}, not a tensor")
+        if tuple(held.shape) != file[key].shape:
+            raise Decline(f"ComfyUI holds the file's {key!r} with shape {list(held.shape)} where the file "
+                          f"has {list(file[key].shape)}")
+    tensors = {key: value for key, value in state.items() if isinstance(value, torch.Tensor)}
+    unheld = sorted(key for key in file if key not in tensors)
+    framed = sorted(key for key in tensors if key not in file)
+    if unheld and framed:
+        raise Decline(f"ComfyUI does not hold {len(unheld)} of the file's entries under their names (such as "
+                      f"{unheld[0]!r}) and holds {len(framed)} the file does not supply (such as {framed[0]!r}), "
+                      "so its loader may have renamed or converted a weight")
+    if len(tensors) == len(framed):
+        raise Decline("ComfyUI holds none of the file's entries under their names")
     compute = getattr(vae, "vae_dtype", None)
     if not isinstance(compute, torch.dtype) or not compute.is_floating_point:
         compute = None
-    digest, seen = hashlib.sha256(), 0
+    digest = hashlib.sha256()
     try:
-        state = state_fn()
-        if not isinstance(state, dict):
-            return ""
-        for key in sorted(state):
-            tensor = state[key]
-            if not isinstance(tensor, torch.Tensor):
-                continue
-            seen += 1
+        for key in sorted(tensors):
+            tensor = tensors[key]
             dtype = compute if compute is not None and tensor.is_floating_point() else tensor.dtype
+            if key not in file:
+                digest.update(f"framed\0{key}\0{tuple(tensor.shape)}\0{dtype}\0".encode())
+                continue
             flat = tensor.detach().reshape(-1)
             count = int(flat.numel())
-            digest.update(f"{key}:{tuple(tensor.shape)}:{dtype}:{count}\0".encode())
+            digest.update(f"held\0{key}\0{tuple(tensor.shape)}\0{dtype}\0{count}\0".encode())
             for start in range(0, count, FINGERPRINT_CHUNK_ELEMENTS):
                 chunk = flat[start:start + FINGERPRINT_CHUNK_ELEMENTS].to(device="cpu", dtype=dtype)
                 digest.update(chunk.contiguous().view(torch.uint8).numpy().tobytes())
-    except Exception:
-        return ""
-    return digest.hexdigest()[:32] if seen else ""
+    except Exception as exc:
+        raise Decline(f"the VAE's weights could not be read ({type(exc).__name__}: {exc})") from exc
+    if unheld:
+        _hash_file_entries(digest, path, header, unheld)
+    return WeightDigest(digest=digest.hexdigest()[:32], held=len(tensors) - len(framed), framed=len(framed),
+                        unheld=len(unheld), dtype=str(compute) if compute is not None else "the stored dtypes",
+                        identity=header.file_identity)
+
+
+def _hash_file_entries(digest: Any, path: str, header: Any, keys: list[str]) -> None:
+    """Hash the bytes of the file entries ``keys``, a bounded read at a time, from the file ``header`` read."""
+    from .safetensors_header import SafetensorsFileIdentity
+
+    chunk_bytes = FINGERPRINT_CHUNK_ELEMENTS * 4
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+    except OSError as exc:
+        raise Decline(f"the VAE file could not be read ({exc})") from exc
+    try:
+        for key in keys:
+            entry = header.tensors[key]
+            digest.update(f"unheld\0{key}\0{entry.shape}\0{entry.dtype}\0{entry.nbytes}\0".encode())
+            offset, remaining = entry.start, entry.nbytes
+            while remaining:
+                chunk = os.pread(fd, min(remaining, chunk_bytes), offset)
+                if not chunk:
+                    raise Decline(f"the VAE file ended inside its entry {key!r}")
+                digest.update(chunk)
+                offset += len(chunk)
+                remaining -= len(chunk)
+        if SafetensorsFileIdentity.from_stat(os.fstat(fd)) != header.file_identity:
+            raise Decline("the VAE file changed while its entries were read")
+    except OSError as exc:
+        raise Decline(f"the VAE file could not be read ({exc})") from exc
+    finally:
+        os.close(fd)
 
 
 def mismatches(driver: dict[str, Any], here: dict[str, Any]) -> list[str]:

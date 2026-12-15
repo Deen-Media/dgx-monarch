@@ -170,7 +170,7 @@ def _open(monkeypatch, vae, samples, entry, *, handle="armed", ranks=(1,), sourc
     armed = _handle() if handle == "armed" else handle
     monkeypatch.setattr(vae_decode_route, "armed_handle", lambda: armed)
     monkeypatch.setattr(vae_decode_remote, "remote_ranks", lambda _handle: list(ranks))
-    monkeypatch.setattr(vae_decode_remote, "vae_source", lambda _vae: source or {
+    monkeypatch.setattr(vae_decode_remote, "vae_source", lambda _vae, **_kwargs: source or {
         "folder": "vae", "name": "wan_2.1_vae.safetensors", "signature": "abc", "metadata": None,
         "dtype": "torch.bfloat16"})
     monkeypatch.setattr("dgx_monarch.vae_decode_env.describe", lambda _vae: {"vae_class": "x"})
@@ -289,7 +289,10 @@ def test_the_vae_source_names_the_loader_file(monkeypatch, tmp_path):
     root = tmp_path / "vae"
     (root / "video").mkdir(parents=True)
     path = root / "video" / "wan.safetensors"
-    path.write_bytes(b"\0" * 4096)
+    model = torch.nn.Linear(2, 2)
+    from safetensors.torch import save_file
+
+    save_file({key: value.detach().contiguous() for key, value in model.state_dict().items()}, str(path))
 
     def load_vae_patcher(vae_path, metadata=None, device=None):
         return None
@@ -297,11 +300,13 @@ def test_the_vae_source_names_the_loader_file(monkeypatch, tmp_path):
     folder_paths = types.ModuleType("folder_paths")
     folder_paths.get_folder_paths = lambda folder: [str(root)] if folder == "vae" else []
     monkeypatch.setitem(sys.modules, "folder_paths", folder_paths)
-    vae = SimpleNamespace(vae_dtype=torch.bfloat16, first_stage_model=torch.nn.Linear(2, 2),
+    vae = SimpleNamespace(vae_dtype=torch.bfloat16, first_stage_model=model,
                           patcher=SimpleNamespace(
                               cached_patcher_init=(load_vae_patcher, (str(path), {"config": "{}"}, None))))
     source = vae_decode_remote.vae_source(vae)
     assert isinstance(source, dict) and source["weight_fingerprint"]
+    cheap = vae_decode_remote.vae_source(vae, digest=False)
+    assert cheap == {key: value for key, value in source.items() if key != "weight_fingerprint"}
     assert source["folder"] == "vae" and source["name"] == "video/wan.safetensors"
     assert source["metadata"] == {"config": "{}"} and source["dtype"] == "torch.bfloat16"
     assert source["signature"] not in ("unreadable", "unstable")

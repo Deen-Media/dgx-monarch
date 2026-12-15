@@ -9507,7 +9507,8 @@ decode, or one unit of it, on the driver. The line names the reason:
 | `no live DGX Monarch mesh`, `has not finished setup` | no Init node ran in this ComfyUI process, or no render has set the mesh up | queue the graph with its Init node and sampler |
 | `no Worker rank sits on a GPU other than this driver's` | every rank shares the driver's GPU | none |
 | `did not come from a VAE loader file`, `outside ComfyUI's vae folders` | no Worker can name the VAE's bytes | load the VAE with Load VAE from `models/vae`; a file or folder there that is a symlink to other storage counts, under the name Load VAE lists |
-| `the VAE's weights could not be read here` | the driver could not read its own VAE's weights to send their digest, so no Worker can prove it holds the same VAE | none: it decodes on the driver |
+| `no Worker can prove it holds this VAE's weights: <cause>` | the driver could not map its VAE file onto the model ComfyUI built, so it has no digest to send. The cause names which check failed and at most one key of each kind: `is not a safetensors file`, `safetensors header cannot be read`, `with shape <a> where the file has <b>`, `as a <type>, not a tensor`, `does not hold N of the file's entries under their names ... and holds M the file does not supply` (a loader that renamed or converted a weight), `holds none of the file's entries`, `weights could not be read`, or `the VAE file changed while its entries were read` | none for a VAE whose loader renames its entries: it decodes on the driver. For a changed file, queue again once the copy finishes |
+| `the VAE carries weight patches a Worker would not apply` | a node added weight patches to the VAE's patcher, and a Worker loads the plain file | none while the patches are on: it decodes on the driver |
 | `decodes this VAE on the CPU` | the driver's ComfyUI runs with `--cpu-vae` or `--cpu`, and a Worker decodes on its GPU, a different result | none while the driver decodes on the CPU; drop the flag to split |
 | `holds quantized layers` | Load VAE builds a quantized VAE's layers to compute in a dtype of its own, and a Worker builds them in the VAE dtype, so a Worker's decode could differ | none: it decodes on the driver |
 | `the mesh is busy or not ready` | another render session held the mesh | queue again once it ends |
@@ -9522,11 +9523,18 @@ The WARNING names the rank and its first cause:
 - `could not stat`, `changed during load` or `changed between signature check
   and load`: the file on that Worker was being replaced while it loaded; let
   the copy finish and queue again.
-- `loaded weights that differ from the driver's VAE`: the Worker's file has
-  the driver's signature but its weights, at the VAE's compute dtype, hash
-  differently from the driver's; copy the driver's file over it. `could not
-  read the weights of its` names a file that loaded but whose weights the
-  Worker could not read back; the same copy cures it.
+- `loaded weights that differ from the driver's VAE (compared: ...)`: the
+  Worker's file has the driver's signature but its weights hash differently
+  from the driver's; copy the driver's file over it. The bracket says what was
+  compared: the weights the file supplies by value at the VAE's compute dtype,
+  the entries ComfyUI builds that the file does not supply by name, shape and
+  dtype only, and the file entries the model does not hold by their bytes. A
+  Worker whose ComfyUI builds other entries than the driver's also lands
+  here; bring it to the driver's ComfyUI commit.
+- `cannot prove its <folder>/<name> holds the driver's weights: <cause>`: the
+  Worker could not map its file onto the model it built; the cause reads as in
+  the driver's row above. `changed between load and digest` names a file
+  replaced while the Worker hashed it; let the copy finish and queue again.
 - `carries no digest of the driver's VAE weights`: the driver is of an older
   build than the Worker; update both together.
 - `differs from the driver's` (ComfyUI commit, torch, CUDA, comfy-kitchen or

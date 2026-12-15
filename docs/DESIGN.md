@@ -1688,18 +1688,38 @@ it for the mesh it attaches (`vae_decode_route.py`). Six rules hold it:
   (`vae_decode_route._open`). The Worker resolves the file by the name Load VAE
   lists, not by where a symlink under the vae folder points. It also refuses a
   file whose stat changed between its signature check and its load, and a load
-  whose weights do not hash to the digest the driver sent: a digest of each
-  weight at the VAE's compute dtype (`vae_decode_env.weight_fingerprint`), so
-  a driver whose ComfyUI runs DynamicVRAM, which keeps an F16 file's weights in
-  F16 and casts them at each call, matches a Worker that built the same file in
-  bf16. A held decode VAE whose digest differs is loaded again, a request
-  without a digest is declined, and a driver that cannot read its VAE's
-  weights keeps the decode. The digest reads every byte of the VAE on each
-  routed decode, uncached, on ComfyUI's prompt thread, and only once a remote
-  rank will be asked: about 2 GiB/s on a GB10's CPU, so about 0.1 s for Wan
-  2.1's VAE, 0.65 s for Wan 2.2's, 1.1 to 1.35 s for HunyuanVideo 1.5's and
-  2.3 to 2.5 s for MiniMax H3 video's, measured over the files' mapped tensors.
-  No cache: a key that ComfyUI's in-place weight copy leaves unchanged would
+  whose weights do not hash to the digest the driver sent
+  (`vae_decode_env.weight_fingerprint`). Each side reads its own file's
+  safetensors header, never key names written in Monarch, and maps it onto
+  the model ComfyUI built: a file entry the model holds under its name and
+  shape is hashed by value at the VAE's compute dtype, a file entry the model
+  does not hold is hashed by its bytes in the file (LTX 2.5's VAE file has
+  one, `decoder.type_emb`, which ComfyUI neither builds nor reads), and a
+  model entry the file does not supply is framed by name, shape and dtype
+  (HunyuanVideo 1.5's VAE has eight `temb_proj` tensors that ComfyUI builds
+  and leaves holding whatever memory they were given). So every byte the file
+  supplies counts, and a driver whose ComfyUI runs DynamicVRAM, which keeps an
+  F16 file's weights in F16 and casts them at each call, matches a Worker that
+  built the same file in bf16. What is not proven: the value of a framed
+  entry, which neither side compares; a model whose code reads one stays on
+  the driver only if a framed name, shape or dtype differs. A side declines,
+  naming the cause and at most one key of each kind, on a file that is not
+  safetensors, a header it cannot read, an entry held with another shape or
+  as no tensor, and a file entry the model does not hold beside a model entry
+  the file does not supply, which is what a loader that renamed or converted
+  a weight looks like (FLUX.2's diffusers-layout VAE, Mage's and the LTX audio
+  VAEs, none of them a split family). A held decode VAE whose digest differs
+  is loaded again, a request without a digest is declined, a driver that
+  cannot prove its weights keeps the decode, and so does a VAE whose patcher
+  carries weight patches, which a Worker loading the file would not apply.
+  The digest reads every byte of the VAE, uncached, on ComfyUI's prompt
+  thread, once per routed decode and only where the split builds its first
+  unit request (`vae_decode_route._Route._weighed`), so a decode that stays
+  here (a busy mesh, a plan that cannot be read, one tile or one chunk) never
+  pays it. Measured on a GB10's CPU under load until hardware times it: about
+  0.1 s for Wan 2.1's VAE, up to about 1.1 s for Wan 2.2's, up to about 2.8 s
+  for HunyuanVideo 1.5's and up to about 4.5 s for MiniMax H3 video's. No
+  cache: a key that ComfyUI's in-place weight copy leaves unchanged would
   serve a stale digest.
 - **What an actor may hold.** One decode VAE beside its DiT, placed on the GPU
   directly rather than through ComfyUI's model manager, so loading it never

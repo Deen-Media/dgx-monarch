@@ -245,8 +245,9 @@ def _open(vae: Any, samples: Any, entry: str) -> _Route | None:
         if not ranks:
             reason = "no Worker rank sits on a GPU other than this driver's"
         else:
-            # Only now: the source hashes every byte of the VAE (vae_decode_env.weight_fingerprint).
-            source = vae_source(vae)
+            # The cheap checks only: the weight digest reads every byte of the VAE, so the
+            # split takes it where it builds the first unit request (_Route._weighed).
+            source = vae_source(vae, digest=False)
             if isinstance(source, str):
                 reason = source
     if reason or family is None or not isinstance(source, dict):
@@ -299,10 +300,28 @@ class _Route:
         self.token: Any = None
         self._retired: set[int] = set()
         self._notes: list[str] = []
+        self._weighed_source: dict[str, Any] | str | None = None
 
     def note(self, why: str) -> None:
         if why not in self._notes:
             self._notes.append(why)
+
+    def _weighed(self) -> dict[str, Any] | None:
+        """The source with the digest of the weights, or None after noting why there is none.
+
+        Taken once per routed decode, only once a plan has units for a remote
+        rank: the digest reads every byte of the VAE, about 0.1 s for Wan 2.1
+        and several seconds for MiniMax H3 video. The route lives for one
+        decode call, so no digest outlives the weights it was taken from.
+        """
+        if self._weighed_source is None:
+            from .vae_decode_remote import vae_source
+
+            self._weighed_source = vae_source(self.vae)
+        if isinstance(self._weighed_source, str):
+            self.note(self._weighed_source)
+            return None
+        return self._weighed_source
 
     def run(self, call: Callable[[], Any]) -> Any:
         started = time.perf_counter()
@@ -348,10 +367,11 @@ class _Route:
 
     @contextmanager
     def _pumps(self, board: UnitBoard, kind: str, inputs: list[Any], output_dtype: Any,
-               expected: Callable[[int], tuple[int | None, ...]], reply_dtype: Any) -> Iterator[None]:
+               expected: Callable[[int], tuple[int | None, ...]], reply_dtype: Any,
+               source: dict[str, Any]) -> Iterator[None]:
         from . import vae_decode_remote as remote
 
-        base = remote.request_base(kind, self.source, self.env, output_dtype)
+        base = remote.request_base(kind, source, self.env, output_dtype)
         send = remote.sender(self.handle, self.token, base, inputs)
         wait = remote.waiter(self.handle)
         accept = remote.acceptor(reply_dtype, expected)
@@ -414,6 +434,9 @@ class _Route:
         if len(plan) < 2:
             self.note("the tiled decode is one tile here, so there is nothing to split")
             return original(**arguments)
+        source = self._weighed()
+        if source is None:
+            return original(**arguments)
         inputs = [multidim_input(samples, geometry, self.vae.vae_dtype) for geometry in plan]
         # Every dimension of a reply is checked against what the stock decode
         # returns for that tile, so a wrong-size reply never reaches the blend.
@@ -422,7 +445,7 @@ class _Route:
         board = self._board(shapes, output_dtype)
         replay = MultidimReplay(board, plan, samples, arguments["function"], arguments["output_device"],
                                 max_wait_s=self._wait_s(), check_interrupt=_interrupt)
-        with self._pumps(board, MULTIDIM, inputs, output_dtype, shapes.__getitem__, output_dtype):
+        with self._pumps(board, MULTIDIM, inputs, output_dtype, shapes.__getitem__, output_dtype, source):
             result = original(**{**arguments, "function": replay})
         self._broken(replay)
         return result
@@ -448,6 +471,9 @@ class _Route:
         if len(plan) < 2:
             self.note("the H3 decode is one temporal chunk here, so there is nothing to split")
             return original(z, output_buffer)
+        source = self._weighed()
+        if source is None:
+            return original(z, output_buffer)
         if output_buffer is not None and output_buffer.device.type == "cpu":
             output_buffer.zero_()  # pre-touch from the CPU before the GPU writes it
         inputs = [window.contiguous().cpu() for window in plan]
@@ -459,7 +485,7 @@ class _Route:
             # The canvas dtype is the decoder's, which a quantized decoder may
             # not share with the latent, so the replay checks it against the
             # first stock canvas instead of here.
-            with self._pumps(board, H3_CHUNK, inputs, None, shapes.__getitem__, None):
+            with self._pumps(board, H3_CHUNK, inputs, None, shapes.__getitem__, None, source):
                 return original(z, output_buffer)
         finally:
             fsm.__dict__.pop("_adaptive_decode", None)

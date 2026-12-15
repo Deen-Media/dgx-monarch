@@ -1,18 +1,26 @@
-"""The digest a split VAE decode checks: the weights each side decodes with, at the compute dtype.
+"""The digest a split VAE decode checks: the weights each side decodes with, mapped onto the VAE's file.
 
 Under DynamicVRAM, stock ComfyUI's default on CUDA, the driver's VAE keeps the
 file's dtype and casts at each call, while a Worker builds its VAE in the
-compute dtype (``comfy.sd.VAE``: ``assign=patcher.is_dynamic()`` and no cast).
-Hashing the stored bytes told the two apart and declined every split of an F16
-VAE file (Wan 2.2, HunyuanVideo 1.5, MiniMax H3 video) at ``--bf16-vae``.
-The digest lives in a leaf both sides import, it is computed only once a
-remote rank will be asked, an empty one is a refusal on the driver and a
-decline on the Worker, and a held VAE whose digest differs is loaded again.
+compute dtype (``comfy.sd.VAE``: ``assign=patcher.is_dynamic()`` and no cast),
+so each weight is hashed at the compute dtype. Which entries are weights comes
+from the file's own safetensors header on each side: an entry the file supplies
+and the model holds under its name is hashed by value, an entry ComfyUI builds
+that the file does not supply (HunyuanVideo 1.5's eight ``temb_proj`` tensors,
+which hold whatever memory they were given) is framed by name, shape and dtype,
+and a file entry the model does not hold (LTX 2.5's ``decoder.type_emb``) is
+hashed by its bytes. A side that cannot map the file onto the model declines
+and says why. The digest lives in a leaf both sides import, the driver takes it
+where the first unit request is built, an unproven digest keeps the decode on
+the driver, a Worker declines a request without one, and a held VAE whose
+digest differs is loaded again.
 """
 from __future__ import annotations
 
 import ast
+import contextlib
 import copy
+import re
 import sys
 import types
 from pathlib import Path
@@ -21,7 +29,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from dgx_monarch import vae_decode_env, vae_decode_remote, vae_decode_route, vae_decode_telemetry
+from dgx_monarch import vae_decode_env, vae_decode_plan, vae_decode_remote, vae_decode_route, vae_decode_telemetry
 from dgx_monarch.actor import vae_decode
 from dgx_monarch.vae_decode_families import DECODE_TILED
 from test_vae_decode_route import _handle, _vae
@@ -41,26 +49,136 @@ def _side(model: torch.nn.Module, stored, compute) -> SimpleNamespace:
     return SimpleNamespace(first_stage_model=copy.deepcopy(model).to(stored), vae_dtype=compute)
 
 
+def _save(path: Path, state: dict) -> Path:
+    from safetensors.torch import save_file
+
+    save_file({key: value.detach().contiguous() for key, value in state.items()}, str(path))
+    return path
+
+
+def _file(tmp_path: Path, model: torch.nn.Module, name: str = "vae.safetensors", **extra) -> str:
+    return str(_save(tmp_path / name, {**model.state_dict(), **extra}))
+
+
 @pytest.mark.parametrize("file_dtype", [torch.float16, torch.float32])
-def test_a_dynamic_driver_and_a_worker_built_in_the_compute_dtype_hash_alike(file_dtype):
+def test_a_dynamic_driver_and_a_worker_built_in_the_compute_dtype_hash_alike(tmp_path, file_dtype):
     """The driver holds the file's dtype, the Worker the compute dtype: one digest."""
     weights = _model().to(file_dtype)
+    path = _file(tmp_path, weights)
     driver = _side(weights, file_dtype, torch.bfloat16)
     worker = _side(weights, torch.bfloat16, torch.bfloat16)
-    digest = vae_decode_env.weight_fingerprint(driver)
-    assert digest and digest == vae_decode_env.weight_fingerprint(worker)
+    digest = vae_decode_env.weight_fingerprint(driver, path)
+    assert digest.digest and digest.digest == vae_decode_env.weight_fingerprint(worker, path).digest
+    assert (digest.held, digest.framed, digest.unheld) == (len(weights.state_dict()), 0, 0)
     stored = SimpleNamespace(first_stage_model=driver.first_stage_model)  # no compute dtype: hashed as stored
-    assert vae_decode_env.weight_fingerprint(stored) != digest
+    assert vae_decode_env.weight_fingerprint(stored, path).digest != digest.digest
 
 
 @pytest.mark.parametrize("file_dtype", [torch.float16, torch.float32])
-def test_one_changed_element_on_the_driver_changes_the_digest(file_dtype):
+def test_one_changed_element_on_the_driver_changes_the_digest(tmp_path, file_dtype):
     weights = _model().to(file_dtype)
+    path = _file(tmp_path, weights)
     worker = _side(weights, torch.bfloat16, torch.bfloat16)
     driver = _side(weights, file_dtype, torch.bfloat16)
     with torch.no_grad():
         driver.first_stage_model[0].weight.view(-1)[5] += 1.0  # survives the cast to bf16
-    assert vae_decode_env.weight_fingerprint(driver) != vae_decode_env.weight_fingerprint(worker)
+    assert (vae_decode_env.weight_fingerprint(driver, path).digest
+            != vae_decode_env.weight_fingerprint(worker, path).digest)
+
+
+def test_an_entry_the_file_does_not_supply_is_framed_never_hashed_by_value(tmp_path):
+    """Whatever memory an entry ComfyUI built for itself holds, the digest is the same;
+    its name, shape and dtype still count."""
+    weights = _model().to(torch.float16)  # an F16 file, as HunyuanVideo 1.5's is
+    path = str(_save(tmp_path / "vae.safetensors",
+                     {k: v for k, v in weights.state_dict().items() if k != "2.bias"}))
+    driver, worker = _side(weights, torch.float16, torch.bfloat16), _side(weights, torch.bfloat16, torch.bfloat16)
+    with torch.no_grad():
+        driver.first_stage_model[2].bias.fill_(7.0)
+        worker.first_stage_model[2].bias.fill_(-3.0)
+    digest = vae_decode_env.weight_fingerprint(driver, path)
+    assert (digest.framed, digest.unheld) == (1, 0)
+    assert digest.digest == vae_decode_env.weight_fingerprint(worker, path).digest
+    wider = _side(weights, torch.bfloat16, torch.bfloat16)
+    wider.first_stage_model[2].bias = torch.nn.Parameter(torch.zeros(3))
+    with pytest.raises(vae_decode_env.Decline, match=re.escape("'2.bias'")):
+        vae_decode_env.weight_fingerprint(wider, str(_save(tmp_path / "wide.safetensors", {
+            **{k: v for k, v in weights.state_dict().items() if k != "2.bias"}, "2.bias": torch.zeros(2)})))
+    assert vae_decode_env.weight_fingerprint(wider, path).digest != digest.digest  # framed shape differs
+    other = _side(weights, torch.bfloat16, torch.bfloat16)
+    other.first_stage_model[2].bias = torch.nn.Parameter(torch.zeros(2, dtype=torch.int64), requires_grad=False)
+    assert vae_decode_env.weight_fingerprint(other, path).digest != digest.digest  # framed dtype differs
+
+
+def test_an_entry_the_model_does_not_hold_is_hashed_by_the_files_bytes(tmp_path):
+    """LTX 2.5's VAE file carries decoder.type_emb, which ComfyUI never builds or reads."""
+    weights = _model().to(torch.float16)
+    vae = _side(weights, torch.bfloat16, torch.bfloat16)
+    path = _file(tmp_path, weights, "a.safetensors", type_emb=torch.ones(8, dtype=torch.bfloat16))
+    first = vae_decode_env.weight_fingerprint(vae, path)
+    assert (first.held, first.framed, first.unheld) == (len(weights.state_dict()), 0, 1)
+    driver = vae_decode_env.weight_fingerprint(_side(weights, torch.float16, torch.bfloat16), path)
+    assert driver.digest == first.digest  # the leftover matches across a dynamic driver and a Worker
+    second = vae_decode_env.weight_fingerprint(vae, _file(tmp_path, weights, "b.safetensors",
+                                                          type_emb=torch.full((8,), 2.0, dtype=torch.bfloat16)))
+    assert first.digest != second.digest
+
+
+def test_a_file_replaced_while_its_leftover_bytes_are_read_declines(tmp_path, monkeypatch):
+    """The leftover's bytes are read from the file whose header named them, or the digest declines."""
+    from dgx_monarch import safetensors_header
+
+    weights = _model().to(torch.float16)
+    path = _file(tmp_path, weights, "a.safetensors", type_emb=torch.ones(8, dtype=torch.bfloat16))
+    swap = _file(tmp_path, weights, "b.safetensors", type_emb=torch.ones(8, dtype=torch.bfloat16))
+    real = safetensors_header.read_safetensors_header
+
+    def read_then_replace(where):
+        header = real(where)
+        Path(swap).replace(where)  # same bytes, another file
+        return header
+
+    monkeypatch.setattr(safetensors_header, "read_safetensors_header", read_then_replace)
+    with pytest.raises(vae_decode_env.Decline, match="the VAE file changed while its entries were read"):
+        vae_decode_env.weight_fingerprint(_side(weights, torch.bfloat16, torch.bfloat16), path)
+
+
+@pytest.mark.parametrize("layout,cause", [
+    ("renamed", "does not hold 7 of the file's entries under their names (such as '0.bias converted')"),
+    ("one_renamed", "does not hold 1 of the file's entries under their names (such as '0.b') and holds 1 "
+                    "the file does not supply (such as '0.bias')"),
+    ("reshaped", "with shape [4, 3, 3, 3] where the file has [4, 27]"),
+])
+def test_a_file_the_model_does_not_map_onto_declines_and_says_why(tmp_path, layout, cause):
+    """A loader that renames, converts or drops what the file supplies must never leave a weight out."""
+    weights = _model()
+    state = weights.state_dict()
+    if layout == "renamed":
+        file = {key + " converted": value for key, value in state.items()}
+    elif layout == "one_renamed":
+        file = {("0.b" if key == "0.bias" else key): value for key, value in state.items()}
+    else:
+        file = {key: (value.reshape(4, 27) if key == "0.weight" else value) for key, value in state.items()}
+    path = str(_save(tmp_path / "vae.safetensors", file))
+    with pytest.raises(vae_decode_env.Decline, match=re.escape(cause)):
+        vae_decode_env.weight_fingerprint(_side(weights, torch.bfloat16, torch.bfloat16), path)
+
+
+@pytest.mark.parametrize("case,cause", [
+    ("not_safetensors", "is not a safetensors file"),
+    ("no_header", "safetensors header cannot be read"),
+    ("missing", "safetensors header cannot be read"),
+])
+def test_a_file_whose_entries_cannot_be_read_declines(tmp_path, case, cause):
+    weights = _model()
+    path = tmp_path / "vae.safetensors"
+    if case == "not_safetensors":
+        path = tmp_path / "vae.pt"
+        torch.save(weights.state_dict(), path)
+    elif case == "no_header":
+        path.write_bytes(b"\0" * 4096)
+    with pytest.raises(vae_decode_env.Decline, match=cause):
+        vae_decode_env.weight_fingerprint(_side(weights, torch.bfloat16, torch.bfloat16), str(path))
 
 
 def test_comfys_own_vae_built_dynamic_on_the_driver_and_static_on_a_worker_hashes_alike(
@@ -88,28 +206,116 @@ def test_comfys_own_vae_built_dynamic_on_the_driver_and_static_on_a_worker_hashe
     driver = comfy.sd.VAE(sd=load_file(str(path)), config=config, device=torch.device("cpu"), dtype=torch.bfloat16)
     held = {tensor.dtype for tensor in driver.first_stage_model.state_dict().values()}
     assert held == {torch.float16} and driver.vae_dtype == worker.vae_dtype == torch.bfloat16
-    digest = vae_decode_env.weight_fingerprint(driver)
-    assert digest and digest == vae_decode_env.weight_fingerprint(worker)
+    digest = vae_decode_env.weight_fingerprint(driver, str(path)).digest
+    assert digest and digest == vae_decode_env.weight_fingerprint(worker, str(path)).digest
 
 
-def test_the_digest_reads_in_chunks_and_every_chunk_counts(monkeypatch):
-    long = SimpleNamespace(first_stage_model=torch.nn.Linear(64, 64), vae_dtype=torch.bfloat16)
-    whole = vae_decode_env.weight_fingerprint(long)
+def _wan_file(comfy, folder: Path, drop: str | None = None) -> Path:  # noqa: F811
+    """A small real Wan 2.1 VAE file in F16, as Load VAE finds one; ``drop`` leaves one entry out."""
+    from comfy.ldm.wan.vae import WanVAE
+
+    model = WanVAE(dim=8, z_dim=16, dim_mult=[1, 2, 4, 4], num_res_blocks=2, attn_scales=[],
+                   temperal_downsample=[False, True, True])
+    generator = torch.Generator().manual_seed(5)
+    state = {key: (torch.randn(value.shape, generator=generator) * 0.05).to(torch.float16)
+             for key, value in model.state_dict().items() if key != drop}
+    return _save(folder / "wan_small.safetensors", state)
+
+
+def _dynamic_driver(comfy, path: Path):  # noqa: F811
+    """The driver's VAE as Load VAE builds it under DynamicVRAM (assign=True, the file's F16 kept)."""
+    import comfy.model_patcher as patchers
+
+    class Dynamic(patchers.ModelPatcher):
+        def is_dynamic(self):
+            return True
+
+    saved = patchers.CoreModelPatcher
+    patchers.CoreModelPatcher = Dynamic
+    try:
+        vae = comfy.sd.VAE(sd=comfy.utils.load_torch_file(str(path)), dtype=torch.bfloat16)
+    finally:
+        patchers.CoreModelPatcher = saved
+    vae.patcher.cached_patcher_init = (comfy.sd.load_vae_patcher, (str(path), None, None))
+    return vae
+
+
+def _worker_paths(monkeypatch, folder: Path):
+    from dgx_monarch.actor import comfy_bridge
+
+    monkeypatch.setattr(comfy_bridge, "resolve_model_path", lambda _folder, name: str(folder / name))
+    monkeypatch.setattr(vae_decode, "_available_bytes", lambda: 1 << 40)
+    return SimpleNamespace(uma_reserve_gb=0.0, _vae_resident=None, rank=1)
+
+
+def _unit_request(source: dict, env: dict) -> dict:
+    base = vae_decode_remote.request_base("multidim", source, env, torch.float32)
+    return {**base, "unit": 0, "input": torch.zeros(1, 16, 1, 2, 2)}
+
+
+def test_an_entry_comfy_builds_that_the_file_lacks_matches_on_the_load_and_reuse_paths(
+        comfy, tmp_path, monkeypatch):  # noqa: F811
+    """HunyuanVideo 1.5's case on a real ComfyUI VAE: a DynamicVRAM driver and a static Worker,
+    each holding other memory in the entry the file lacks, through the real request, the
+    Worker's load and its reuse; a supplied weight changed by one value still declines."""
+    import folder_paths
+
+    from dgx_monarch.vae_decode_env import describe
+
+    folder = tmp_path / "vae"
+    folder.mkdir()
+    _paths, extensions = folder_paths.folder_names_and_paths["vae"]
+    monkeypatch.setitem(folder_paths.folder_names_and_paths, "vae", ([str(folder)], extensions))
+    missing = "decoder.head.2.bias"
+    path = _wan_file(comfy, folder, drop=missing)
+    driver = _dynamic_driver(comfy, path)
+    lacking = comfy.utils.get_attr(driver.first_stage_model, missing)
+    with torch.no_grad():
+        lacking.fill_(7.0)  # stands for whatever memory the driver's build was given
+    source = vae_decode_remote.vae_source(driver)
+    assert isinstance(source, dict), source
+    worker = _worker_paths(monkeypatch, folder)
+    request = _unit_request(source, describe(driver))
+    held, loaded = vae_decode._resident(worker, vae_decode._validated(request))
+    assert loaded is True and held.weight_fingerprint == source["weight_fingerprint"]
+    assert vae_decode._resident(worker, vae_decode._validated(request)) == (held, False)
+    with torch.no_grad():
+        lacking.fill_(-9.0)
+    assert vae_decode_remote.vae_source(driver)["weight_fingerprint"] == source["weight_fingerprint"]
+    key = "decoder.head.2.weight"
+    changed = comfy.utils.get_attr(driver.first_stage_model, key).detach().clone()
+    changed.view(-1)[3] += 1.0  # survives the cast to bf16
+    comfy.utils.set_attr_param(driver.first_stage_model, key, changed)
+    moved = vae_decode_remote.vae_source(driver)
+    assert moved["weight_fingerprint"] != source["weight_fingerprint"]
+    with pytest.raises(vae_decode.Decline, match="loaded weights that differ from the driver's VAE"):
+        vae_decode._resident(worker, vae_decode._validated(_unit_request(moved, describe(driver))))
+
+
+def test_the_digest_reads_in_chunks_and_every_chunk_counts(tmp_path, monkeypatch):
+    model = torch.nn.Linear(64, 64)
+    path = _file(tmp_path, model)
+    long = SimpleNamespace(first_stage_model=model, vae_dtype=torch.bfloat16)
+    whole = vae_decode_env.weight_fingerprint(long, path).digest
     monkeypatch.setattr(vae_decode_env, "FINGERPRINT_CHUNK_ELEMENTS", 7)
-    assert vae_decode_env.weight_fingerprint(long) == whole
+    assert vae_decode_env.weight_fingerprint(long, path).digest == whole
     with torch.no_grad():
         long.first_stage_model.weight.view(-1)[-1] += 1.0
-    assert vae_decode_env.weight_fingerprint(long) != whole
+    assert vae_decode_env.weight_fingerprint(long, path).digest != whole
 
 
-@pytest.mark.parametrize("fsm", [
-    None,
-    SimpleNamespace(state_dict=lambda: (_ for _ in ()).throw(RuntimeError("weights offloaded"))),
-    SimpleNamespace(state_dict=lambda: {}),
-    SimpleNamespace(state_dict=lambda: {"w": torch.empty(2, device="meta")}),
+@pytest.mark.parametrize("fsm,cause", [
+    (None, "the VAE holds no weights"),
+    (SimpleNamespace(state_dict=lambda: (_ for _ in ()).throw(RuntimeError("weights offloaded"))),
+     "weights could not be read .RuntimeError: weights offloaded"),
+    (SimpleNamespace(state_dict=lambda: {}), "ComfyUI holds none of the file's entries under their names"),
+    (SimpleNamespace(state_dict=lambda: {"w": torch.empty(2, device="meta")}), "weights could not be read"),
+    (SimpleNamespace(state_dict=lambda: {"w": "packed"}), "ComfyUI holds the file's 'w' as a str, not a tensor"),
 ])
-def test_weights_that_cannot_be_read_give_no_digest(fsm):
-    assert vae_decode_env.weight_fingerprint(SimpleNamespace(first_stage_model=fsm, vae_dtype=torch.bfloat16)) == ""
+def test_weights_that_cannot_be_read_decline_and_say_why(tmp_path, fsm, cause):
+    path = str(_save(tmp_path / "vae.safetensors", {"w": torch.zeros(2)}))
+    with pytest.raises(vae_decode_env.Decline, match=cause):
+        vae_decode_env.weight_fingerprint(SimpleNamespace(first_stage_model=fsm, vae_dtype=torch.bfloat16), path)
 
 
 def test_the_worker_imports_no_driver_mesh_module_for_its_decode():
@@ -120,14 +326,16 @@ def test_the_worker_imports_no_driver_mesh_module_for_its_decode():
     assert not {name for name in imported if name == "vae_decode_remote" or name.startswith("mesh")}, imported
     leaf = ast.parse((SRC / "vae_decode_env.py").read_text(encoding="utf-8"))
     sources = {node.module for node in ast.walk(leaf) if isinstance(node, ast.ImportFrom) and node.level}
-    assert sources <= {"gate_ledger"}, sources
+    assert sources <= {"gate_ledger", "safetensors_header"}, sources
 
 
-def _loader_vae(tmp_path, monkeypatch, **fsm_attributes):
+def _loader_vae(tmp_path, monkeypatch, model=None, file_state=None, **fsm_attributes):
+    """A Wan VAE as Load VAE leaves it: its reload factory names a file under the vae folder."""
     root = tmp_path / "vae"
-    root.mkdir()
+    root.mkdir(exist_ok=True)
     path = root / "wan.safetensors"
-    path.write_bytes(b"\0" * 4096)
+    model = model if model is not None else torch.nn.Linear(4, 4)
+    _save(path, file_state if file_state is not None else model.state_dict())
 
     def load_vae_patcher(vae_path, metadata=None, device=None):
         return None
@@ -136,9 +344,147 @@ def _loader_vae(tmp_path, monkeypatch, **fsm_attributes):
     folder_paths.get_folder_paths = lambda folder: [str(root)] if folder == "vae" else []
     monkeypatch.setitem(sys.modules, "folder_paths", folder_paths)
     vae = _vae("comfy.ldm.wan.vae.WanVAE", formula=(4, 8, 8), **fsm_attributes)
+    if "state_dict" not in fsm_attributes:
+        vae.first_stage_model.state_dict = model.state_dict
     vae.vae_dtype = torch.bfloat16
     vae.patcher = SimpleNamespace(cached_patcher_init=(load_vae_patcher, (str(path), None, None)))
     return vae
+
+
+def test_the_drivers_digest_covers_a_file_entry_its_model_does_not_hold(tmp_path, monkeypatch):
+    """Through the source a request carries: two files that differ only in an entry the model
+    never holds give two digests."""
+    model = torch.nn.Linear(4, 4)
+    vae = _loader_vae(tmp_path, monkeypatch, model, {**model.state_dict(), "type_emb": torch.ones(8)})
+    first = vae_decode_remote.vae_source(vae)
+    _save(tmp_path / "vae" / "wan.safetensors", {**model.state_dict(), "type_emb": torch.full((8,), 2.0)})
+    second = vae_decode_remote.vae_source(vae)
+    assert isinstance(first, dict) and isinstance(second, dict), (first, second)
+    assert first["weight_fingerprint"] != second["weight_fingerprint"]
+
+
+@pytest.mark.parametrize("case,cause", [
+    ("renamed", "does not hold 2 of the file's entries under their names"),
+    ("not_safetensors", "header cannot be read"),
+    ("patched", "weight patches"),
+])
+def test_a_driver_that_cannot_prove_its_weights_sends_no_source(tmp_path, monkeypatch, case, cause):
+    model = torch.nn.Linear(4, 4)
+    state = {"old." + key: value for key, value in model.state_dict().items()} if case == "renamed" else None
+    vae = _loader_vae(tmp_path, monkeypatch, model, state)
+    if case == "not_safetensors":
+        (tmp_path / "vae" / "wan.safetensors").write_bytes(b"\0" * 4096)
+    if case == "patched":
+        vae.patcher.patches = {"weight": [(torch.ones(4, 4),)]}
+    source = vae_decode_remote.vae_source(vae)
+    assert isinstance(source, str) and cause in source, source
+
+
+def _stub_comfy(monkeypatch, build):
+    """``comfy.sd.VAE`` and ``comfy.utils.load_torch_file`` as the Worker's load calls them."""
+    from safetensors.torch import load_file
+
+    package = types.ModuleType("comfy")
+    sd, utils = types.ModuleType("comfy.sd"), types.ModuleType("comfy.utils")
+    sd.VAE = build
+    utils.load_torch_file = lambda path: load_file(path)
+    package.sd, package.utils = sd, utils
+    for name, module in (("comfy", package), ("comfy.sd", sd), ("comfy.utils", utils)):
+        monkeypatch.setitem(sys.modules, name, module)
+
+
+class _Renamed(torch.nn.Module):
+    """A model whose loader takes the file's ``old.`` entries under other names."""
+
+    def __init__(self):
+        super().__init__()
+        self.proj = torch.nn.Linear(4, 4)
+
+
+def _built(model: torch.nn.Module, dtype) -> SimpleNamespace:
+    return SimpleNamespace(first_stage_model=model.to(dtype), vae_dtype=dtype, device=torch.device("cpu"),
+                           throw_exception_if_invalid=lambda: None, model_size=lambda: 1 << 10,
+                           patcher=SimpleNamespace(patch_model=lambda **_kwargs: None))
+
+
+def _worker_load(tmp_path, monkeypatch, file_state, build, digest="driver-digest"):
+    folder = tmp_path / "worker"
+    folder.mkdir()
+    path = _save(folder / "wan.safetensors", file_state)
+    _stub_comfy(monkeypatch, build)
+    worker = _worker_paths(monkeypatch, folder)
+    from dgx_monarch.gate_artifacts import artifact_signature
+    from dgx_monarch.vae_decode_env import qualified
+
+    model_class = qualified(type(build(sd=dict(file_state), dtype=torch.bfloat16).first_stage_model))
+    request = {"schema": 1, "kind": "multidim", "unit": 0, "input": torch.zeros(1, 4, 1, 2, 2),
+               "output_dtype": "torch.float32", "env": {"vae_class": model_class},
+               "vae": {"folder": "vae", "name": "wan.safetensors", "signature": artifact_signature(str(path)),
+                       "metadata": None, "dtype": "torch.bfloat16", "weight_fingerprint": digest}}
+    return vae_decode._resident(worker, vae_decode._validated(request))
+
+
+def test_a_worker_whose_loader_renames_the_files_entries_declines_and_says_why(tmp_path, monkeypatch):
+    model = _Renamed()
+    file_state = {"old." + key: value for key, value in model.state_dict().items()}
+
+    def build(sd=None, metadata=None, dtype=None):
+        built = _Renamed()
+        built.load_state_dict({key[len("old."):]: value for key, value in sd.items()})
+        return _built(built, dtype)
+
+    with pytest.raises(vae_decode.Decline, match=re.escape(
+            "cannot prove its vae/wan.safetensors holds the driver's weights: "
+            "ComfyUI does not hold 2 of the file's entries under their names")):
+        _worker_load(tmp_path, monkeypatch, file_state, build)
+
+
+def test_a_worker_whose_file_is_replaced_after_its_load_declines(tmp_path, monkeypatch):
+    """The digest maps the model onto the file the Worker loaded, not one that took its name since."""
+    model = torch.nn.Linear(4, 4)
+    calls: list[int] = []
+
+    def build(sd=None, metadata=None, dtype=None):
+        calls.append(1)
+        built = torch.nn.Linear(4, 4)
+        built.load_state_dict(sd)
+        if len(calls) == 2:  # the Worker's own build (the first call only names the class)
+            _save(tmp_path / "worker" / "next.safetensors", sd).replace(tmp_path / "worker" / "wan.safetensors")
+        return _built(built, dtype)
+
+    with pytest.raises(vae_decode.Decline, match=re.escape("vae/wan.safetensors changed between load and digest")):
+        _worker_load(tmp_path, monkeypatch, model.state_dict(), build)
+
+
+def test_a_worker_that_frames_other_entries_than_the_driver_declines(tmp_path, monkeypatch):
+    """The framed set differs between the sides: the names are in the digest, so the Worker declines."""
+    model = torch.nn.Linear(4, 4)
+    path = _save(tmp_path / "driver.safetensors", model.state_dict())
+    driver = vae_decode_env.weight_fingerprint(SimpleNamespace(first_stage_model=model, vae_dtype=torch.bfloat16),
+                                               str(path))
+
+    def build(sd=None, metadata=None, dtype=None):
+        built = torch.nn.Linear(4, 4)
+        built.load_state_dict(sd)
+        built.register_buffer("extra", torch.zeros(2))  # an entry this host's ComfyUI builds and the driver's does not
+        return _built(built, dtype)
+
+    with pytest.raises(vae_decode.Decline, match=r"loaded weights that differ from the driver's VAE \(compared: "
+                                                  r"2 weights the file supplies, by value at torch.bfloat16; 1 entries"):
+        _worker_load(tmp_path, monkeypatch, model.state_dict(), build, digest=driver.digest)
+
+
+# The route: the digest is taken only where the first unit request is built.
+
+
+def _counted(monkeypatch, taken: list, *, decline: str | None = None):
+    def fingerprint(vae, *args, **kwargs):
+        taken.append(vae)
+        if decline is not None:
+            raise vae_decode_env.Decline(decline)
+        return SimpleNamespace(digest="digest")
+
+    monkeypatch.setattr(vae_decode_env, "weight_fingerprint", fingerprint)
 
 
 def _route(monkeypatch, vae, ranks):
@@ -148,27 +494,113 @@ def _route(monkeypatch, vae, ranks):
     return vae_decode_route._open(vae, torch.empty(1, 16, 21, 60, 104), DECODE_TILED)
 
 
-@pytest.mark.parametrize("ranks", [(), (1,)])
-def test_the_digest_is_taken_only_once_a_remote_rank_will_be_asked(tmp_path, monkeypatch, ranks):
-    """Each digest reads the whole VAE: about 0.1 s for Wan 2.1 up to about 2.5 s for MiniMax H3 video."""
+def _arguments():
+    return {"samples": torch.zeros(1, 4, 8, 8), "function": None, "tile": (4, 4), "overlap": 1,
+            "upscale_amount": 8, "out_channels": 3, "output_device": "cpu", "downscale": False,
+            "index_formulas": None, "pbar": None}
+
+
+def _plan(monkeypatch, plan):
+    def multidim_plan(*_args, **_kwargs):
+        if isinstance(plan, Exception):
+            raise plan
+        return plan
+
+    monkeypatch.setattr(vae_decode_plan, "multidim_plan", multidim_plan)
+
+
+class _Chunked:
+    """A MiniMax H3 decoder whose stock temporal decode returns a marker."""
+
+    def decode_temporal(self, z, output_buffer=None):
+        return "stock"
+
+
+@pytest.mark.parametrize("path", ["no_ranks", "busy", "plan_error", "one_tile", "h3_unreadable", "h3_one_chunk"])
+def test_a_decode_that_asks_no_rank_never_takes_the_digest(tmp_path, monkeypatch, path):
+    """Each digest reads the whole VAE: about 0.1 s for Wan 2.1 up to several seconds for MiniMax H3 video."""
     taken: list = []
-    monkeypatch.setattr(vae_decode_env, "weight_fingerprint", lambda vae: taken.append(vae) or "digest")
+    _counted(monkeypatch, taken)
     vae = _loader_vae(tmp_path, monkeypatch)
-    route = _route(monkeypatch, vae, ranks)
-    if ranks:
-        assert route is not None and route.source["weight_fingerprint"] == "digest" and taken == [vae]
-    else:
-        assert route is None and taken == []
+    route = _route(monkeypatch, vae, () if path == "no_ranks" else (1,))
+    if path == "no_ranks":
+        assert route is None
         assert "no Worker rank sits on a GPU other than this driver's" in vae_decode_telemetry.last()["reason"]
+    elif path == "busy":
+        from dgx_monarch import mesh_session
+
+        monkeypatch.setattr(mesh_session, "mutation_render_session",
+                            lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("another render holds the mesh")))
+        assert route.run(lambda: "stock") == "stock"
+        assert "the mesh is busy or not ready" in vae_decode_telemetry.last()["reason"]
+    elif path in ("plan_error", "one_tile"):
+        _plan(monkeypatch, vae_decode_plan.PlanError("no plan") if path == "plan_error"
+              else [vae_decode_plan.Geometry(0, (1, 4, 4, 4), (64, 16, 4, 1))])
+        assert route.split_multidim(lambda **_kw: "stock", _arguments()) == "stock"
+    else:
+        def h3_plan(_fsm, z):
+            if path == "h3_unreadable":
+                raise AttributeError("no _decode_temporal_chunks")
+            return [z]
+
+        monkeypatch.setattr(vae_decode_plan, "h3_plan", h3_plan)
+        assert route.split_h3(_Chunked(), torch.zeros(1, 24, 3, 2, 2)) == "stock"
+    assert taken == []
 
 
-def test_a_vae_whose_weights_cannot_be_read_stays_on_the_driver_and_says_why(tmp_path, monkeypatch):
-    vae = _loader_vae(tmp_path, monkeypatch,
-                      state_dict=lambda: (_ for _ in ()).throw(RuntimeError("weights offloaded")))
-    assert _route(monkeypatch, vae, (1,)) is None
-    record = vae_decode_telemetry.last()
-    assert record["split"] is False
-    assert record["reason"] == "the VAE's weights could not be read here, so no Worker can prove it holds them"
+def test_a_decode_that_will_ask_a_rank_takes_the_digest_once_and_sends_it(tmp_path, monkeypatch):
+    taken: list = []
+    _counted(monkeypatch, taken)
+    vae = _loader_vae(tmp_path, monkeypatch)
+    route = _route(monkeypatch, vae, (1,))
+    _plan(monkeypatch, [vae_decode_plan.Geometry(0, (1, 4, 4, 4), (256, 64, 8, 1)),
+                        vae_decode_plan.Geometry(4, (1, 4, 4, 4), (256, 64, 8, 1))])
+    vae.vae_output_dtype = lambda: torch.float32
+    sent: list = []
+
+    @contextlib.contextmanager
+    def pumps(self, board, kind, inputs, *rest):
+        sent.append(rest[-1] if len(rest) == 4 else self.source)
+        yield
+
+    monkeypatch.setattr(vae_decode_route._Route, "_pumps", pumps)
+    monkeypatch.setattr(vae_decode_plan, "MultidimReplay", lambda *_a, **_k: SimpleNamespace(broken=None))
+    assert route.split_multidim(lambda **_kw: "stock", _arguments()) == "stock"
+    assert route.split_multidim(lambda **_kw: "stock", _arguments()) == "stock"
+    assert taken == [vae] and [source["weight_fingerprint"] for source in sent] == ["digest", "digest"]
+
+
+def test_the_unit_requests_carry_the_weighed_source(monkeypatch):
+    """The route opens with the cheap source; each unit request carries the one with the digest."""
+    from dgx_monarch.vae_decode_families import Family
+
+    bases: list[dict] = []
+    monkeypatch.setattr(vae_decode_remote, "sender", lambda _h, _t, base, _inputs: bases.append(base) or None)
+    monkeypatch.setattr(vae_decode_remote, "waiter", lambda _handle: None)
+    monkeypatch.setattr(vae_decode_route, "pump", lambda *_args, **_kwargs: None)
+    cheap = {"folder": "vae", "name": "wan.safetensors", "signature": "s", "metadata": None,
+             "dtype": "torch.bfloat16"}
+    route = vae_decode_route._Route(_handle(), Family("wan21", "multidim", frozenset({DECODE_TILED})),
+                                    SimpleNamespace(), [1], cheap, {"vae_class": "x"},
+                                    vae_decode_telemetry.DecodeRecord(family="wan21", entry=DECODE_TILED))
+    board = vae_decode_route._Route._board([(1, 3, 8, 8)], torch.float32)
+    with route._pumps(board, "multidim", [torch.zeros(1, 4, 1, 1)], torch.float32, lambda _unit: (1, 3, 8, 8),
+                      torch.float32, {**cheap, "weight_fingerprint": "digest"}):
+        pass
+    assert [base["vae"].get("weight_fingerprint") for base in bases] == ["digest"]
+
+
+def test_a_digest_the_driver_cannot_prove_keeps_the_decode_here_and_says_why(tmp_path, monkeypatch):
+    taken: list = []
+    _counted(monkeypatch, taken, decline="the VAE's weights could not be read (RuntimeError: weights offloaded)")
+    vae = _loader_vae(tmp_path, monkeypatch)
+    route = _route(monkeypatch, vae, (1,))
+    _plan(monkeypatch, [vae_decode_plan.Geometry(0, (1, 4, 4, 4), (256, 64, 8, 1)),
+                        vae_decode_plan.Geometry(4, (1, 4, 4, 4), (256, 64, 8, 1))])
+    assert route.split_multidim(lambda **_kw: "stock", _arguments()) == "stock"
+    assert taken == [vae] and route.record.units == 0
+    assert route._notes == ["no Worker can prove it holds this VAE's weights: the VAE's weights could not be "
+                            "read (RuntimeError: weights offloaded)"]
 
 
 def _request(digest):

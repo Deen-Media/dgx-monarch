@@ -163,6 +163,7 @@ def _load(worker: Any, spec: UnitRequest) -> ResidentVae:
     """Build this host's copy of the driver's VAE and place it on the GPU."""
     from ..capacity_fit import STOCK_LOAD_TRANSIENT_FACTOR
     from ..gate_artifacts import artifact_signature
+    from ..safetensors_header import SafetensorsFileIdentity
     from ..vae_decode_env import weight_fingerprint
     from .comfy_bridge import resolve_model_path
 
@@ -196,11 +197,17 @@ def _load(worker: Any, spec: UnitRequest) -> ResidentVae:
     built = qualified(type(vae.first_stage_model))
     if built != spec.env.get("vae_class"):
         raise Decline(f"this host built {built} where the driver has {spec.env.get('vae_class')}")
-    loaded_fp = weight_fingerprint(vae)
-    if not loaded_fp:
-        raise Decline(f"this host could not read the weights of its {spec.folder}/{spec.name}")
+    try:
+        weights = weight_fingerprint(vae, path)
+    except Decline as decline:
+        raise Decline(f"this host cannot prove its {spec.folder}/{spec.name} holds the driver's weights: "
+                      f"{decline}") from decline
+    if weights.identity != SafetensorsFileIdentity.from_stat(before):
+        raise Decline(f"this host's {spec.folder}/{spec.name} changed between load and digest")
+    loaded_fp = weights.digest
     if loaded_fp != spec.weight_fingerprint:
-        raise Decline(f"this host's {spec.folder}/{spec.name} loaded weights that differ from the driver's VAE")
+        raise Decline(f"this host's {spec.folder}/{spec.name} loaded weights that differ from the driver's VAE "
+                      f"({weights.compared()})")
     size = int(vae.model_size())
     _require_room(worker, size, "place the VAE")
     # Placed directly rather than through load_models_gpu: ComfyUI's manager

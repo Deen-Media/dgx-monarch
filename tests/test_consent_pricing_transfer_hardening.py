@@ -179,18 +179,19 @@ def test_mixed_lora_and_unknown_lokr_falls_back_to_whole_checkpoint(tmp_path):
 
 
 def test_split_vae_detects_driver_cache_mismatch_and_worker_swap(tmp_path, monkeypatch):
-    vae_file = tmp_path / "demo.safetensors"
-    vae_file.write_bytes(b"original-vae-bytes")
+    from safetensors.torch import save_file
 
     class Net(torch.nn.Module):
         def __init__(self, fill: float):
             super().__init__()
             self.w = torch.nn.Parameter(torch.full((4, 4), fill))
 
-    driver_vae = SimpleNamespace(first_stage_model=Net(1.0))
-    other_vae = SimpleNamespace(first_stage_model=Net(2.0))
-    fp_driver = vae_decode_env.weight_fingerprint(driver_vae)
-    fp_other = vae_decode_env.weight_fingerprint(other_vae)
+    vae_file = tmp_path / "demo.safetensors"
+    save_file({"w": torch.full((4, 4), 1.0)}, str(vae_file))
+    driver_vae = SimpleNamespace(first_stage_model=Net(1.0), vae_dtype=torch.float32)
+    other_vae = SimpleNamespace(first_stage_model=Net(2.0), vae_dtype=torch.float32)
+    fp_driver = vae_decode_env.weight_fingerprint(driver_vae, str(vae_file)).digest
+    fp_other = vae_decode_env.weight_fingerprint(other_vae, str(vae_file)).digest
     assert fp_driver and fp_other and fp_driver != fp_other
 
     comfy_sd = types.ModuleType("comfy.sd")
@@ -238,7 +239,9 @@ def test_split_vae_detects_driver_cache_mismatch_and_worker_swap(tmp_path, monke
         vae_decode._load(worker, spec)
 
 
-def test_vae_weight_fingerprint_hashes_all_interior_bytes():
+def test_vae_weight_fingerprint_hashes_all_interior_bytes(tmp_path):
+    from safetensors.torch import save_file
+
     class WideNet(torch.nn.Module):
         def __init__(self, tweaked: bool):
             super().__init__()
@@ -247,8 +250,10 @@ def test_vae_weight_fingerprint_hashes_all_interior_bytes():
                 data[257] = 1.0
             self.w = torch.nn.Parameter(data)
 
-    fp_a = vae_decode_env.weight_fingerprint(SimpleNamespace(first_stage_model=WideNet(False)))
-    fp_b = vae_decode_env.weight_fingerprint(SimpleNamespace(first_stage_model=WideNet(True)))
+    path = tmp_path / "wide.safetensors"
+    save_file({"w": torch.zeros(4096, dtype=torch.float32)}, str(path))
+    fp_a = vae_decode_env.weight_fingerprint(SimpleNamespace(first_stage_model=WideNet(False)), str(path)).digest
+    fp_b = vae_decode_env.weight_fingerprint(SimpleNamespace(first_stage_model=WideNet(True)), str(path)).digest
     assert fp_a and fp_b and fp_a != fp_b
 
 

@@ -2541,16 +2541,29 @@ sections after them list every change.
 - A held model whose size the driver cannot read earns no credit at the loader
   price, as DESIGN now says.
 - A Worker-assisted VAE decode checks that each Worker's VAE holds the
-  driver's weights: the driver sends a digest of every weight at the VAE's
-  compute dtype, and a Worker whose load hashes differently, whose file
-  changed while it loaded, or whose request carries no digest declines, and a
-  held VAE whose digest differs is loaded again. Hashing at the compute dtype
-  keeps the validated splits of F16 VAE files (Wan 2.2, HunyuanVideo 1.5,
-  MiniMax H3 video) at `--bf16-vae` under ComfyUI's DynamicVRAM, where the
-  driver keeps the file's F16 weights. The digest reads the whole VAE on each
-  routed decode, only once a remote rank will be asked, uncached: about 0.1 s
-  for Wan 2.1's VAE up to about 2.5 s for MiniMax H3 video's on a GB10's CPU.
-  A driver that cannot read its VAE's weights keeps the decode
+  driver's weights. Each side reads its own file's safetensors header and
+  maps the file onto the model ComfyUI built from it: every entry the file
+  supplies is hashed, by the model's value at the VAE's compute dtype where
+  the model holds it under the file's name and shape, and by the file's own
+  bytes where it does not (LTX 2.5's VAE file carries one such entry);
+  every entry ComfyUI builds that the file does not supply is framed by
+  name, shape and dtype only (HunyuanVideo 1.5's VAE has eight, which hold
+  whatever memory they were given, so hashing them by value refused every
+  HunyuanVideo 1.5 split). A side that cannot map the file declines and says
+  why: a file that is not safetensors or whose header cannot be read, an
+  entry held with another shape, or a file entry the model does not hold
+  beside one the file does not supply (a loader that renamed or converted a
+  weight). A Worker whose digest differs, whose file changed while it loaded,
+  or whose request carries no digest declines, and a held VAE whose digest
+  differs is loaded again. Hashing at the compute dtype keeps the validated
+  splits of F16 VAE files (Wan 2.2, HunyuanVideo 1.5, MiniMax H3 video) at
+  `--bf16-vae` under ComfyUI's DynamicVRAM, where the driver keeps the
+  file's F16 weights. A VAE with weight patches on its patcher stays on the
+  driver, since a Worker loads the file without them. The driver takes the
+  digest once per routed decode, where it builds the first unit request, so
+  a decode the split would not send to a Worker never pays it: about 0.1 s
+  for Wan 2.1's VAE up to about 4.5 s for MiniMax H3 video's, measured on a
+  GB10's CPU under load until hardware times it
   ([TROUBLESHOOTING #140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
 - With `compile_dit` on, a rank whose compile failed for one model of a
   two-model render now runs its other model eager too, so every rank and
