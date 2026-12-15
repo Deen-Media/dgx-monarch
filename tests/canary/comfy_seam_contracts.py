@@ -6348,14 +6348,17 @@ def _assert_lora_shape_changing_set_seam() -> None:
 
 def _module_def(module: object, name: str) -> object | None:
     """The ``ast.FunctionDef`` of ``module``'s one top-level ``def name``, when the
-    function the module holds under ``name`` runs exactly that def's code, compiled
-    again from the module's file, with the module's own globals: no wrapper, other
-    def, swapped code or rebinding. None for anything else."""
+    function the module holds under ``name``, in its namespace (what its own code
+    calls) and as its attribute (what a caller outside reads) alike, runs exactly
+    that def's code, compiled again from the module's file, with the module's own
+    globals: no wrapper, other def, swapped code or rebinding. None for anything
+    else."""
     import ast
     import types
 
-    function = getattr(module, name, None)
-    if not (isinstance(function, types.FunctionType) and function.__globals__ is vars(module)):
+    function = vars(module).get(name)
+    if not (isinstance(function, types.FunctionType) and getattr(module, name, None) is function
+            and function.__globals__ is vars(module)):
         return None
     source = inspect.getsource(module)  # type: ignore[arg-type]
     defs = [node for node in ast.parse(source).body if getattr(node, "name", None) == name]
@@ -6395,8 +6398,10 @@ def _is_name(node: object, name: str) -> bool:
 def _comfy_prefix_replace(module: object, func: object) -> bool:
     """``func`` spells ``comfy.utils.state_dict_prefix_replace``, ``module``'s
     ``comfy`` is the comfy package, that function runs the def in comfy/utils.py
-    (``_module_def``), and it still moves each key with the prefix to the new
-    prefix and keeps every value and every other key."""
+    as that file spells it (``_module_def``), and on one sample it moves a key
+    with the prefix to the new prefix and keeps another key, each value the same
+    object. One sample shows no more than that: the check does not pin the def's
+    own text, so a helper that also rewrote a key the sample lacks would pass."""
     import ast
 
     if not (isinstance(func, ast.Attribute) and func.attr == "state_dict_prefix_replace"
@@ -6418,14 +6423,12 @@ def _comfy_prefix_replace(module: object, func: object) -> bool:
 def _convert_lora_treatment(module: object, name: str) -> str:
     """"rename" ONLY for a converter of exactly one form: a plain one-parameter
     def (``_plain_function``) whose body, past a docstring, is the lone
-    ``return comfy.utils.state_dict_prefix_replace(<that parameter>, {<str
-    constant>: <str constant>, ...})`` with no other argument, whose pairs
-    capacity_lora_bake's ``_normalize`` cannot tell apart, so the ordinary
-    mapping reads the file as ComfyUI patches it. "whole" for anything else,
-    which may turn keys into new patches."""
+    ``return comfy.utils.state_dict_prefix_replace(<that parameter>,
+    {"lora_unet__": "lora_unet_"})`` with no other argument: the one table the
+    Wan Fun converter was validated with, whose rename the ordinary mapping
+    ignores. "whole" for anything else, any other table included, which may
+    turn keys into new patches, so a person reads the new converter."""
     import ast
-
-    from dgx_monarch.capacity_lora_bake import _normalize
 
     node = _plain_function(module, name)
     if node is None:
@@ -6437,12 +6440,10 @@ def _convert_lora_treatment(module: object, name: str) -> str:
             and _comfy_prefix_replace(module, call.func)):
         return "whole"
     table = call.args[1]
-    sides = [*table.keys, *table.values]
-    if not table.keys or not all(isinstance(side, ast.Constant) and isinstance(side.value, str) for side in sides):
-        return "whole"  # a ``**`` entry or a computed name: not a plain rename
-    olds = [side.value for side in table.keys]  # type: ignore[union-attr]
-    news = [side.value for side in table.values]  # type: ignore[union-attr]
-    return "rename" if [_normalize(old) for old in olds] == [_normalize(new) for new in news] else "whole"
+    # A ``**`` entry has no key node and a computed side is no Constant: either reads None.
+    pairs = [(old.value, new.value) if isinstance(old, ast.Constant) and isinstance(new, ast.Constant) else None
+             for old, new in zip(table.keys, table.values, strict=True)]
+    return "rename" if pairs == [("lora_unet__", "lora_unet_")] else "whole"
 
 
 def _assert_convert_lora_triggers() -> None:
@@ -6458,9 +6459,9 @@ def _assert_convert_lora_triggers() -> None:
     exactly convert_lora's own ``sd``; its body holds nothing else, past a
     docstring, but a last ``return sd``, so nothing rebinds ``sd`` before a
     branch. The sets, their order and each converter's treatment
-    (``_convert_lora_treatment``, which reads "rename" for one exact form only)
-    must equal the repo's, so a new converter, or a rename whose converter or
-    branch does anything more, fails here.
+    (``_convert_lora_treatment``, which reads "rename" for one exact form and
+    one table only) must equal the repo's, so a new converter or table, or a
+    branch that does anything more, fails here.
     """
     import ast
     import importlib

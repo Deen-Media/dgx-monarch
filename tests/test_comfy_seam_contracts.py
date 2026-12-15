@@ -457,6 +457,7 @@ _STAND_IN_UTILS = '''def state_dict_prefix_replace(state_dict, replace_prefix, f
 '''
 
 _STAND_IN_HEADER = '''import functools
+import sys
 import types
 
 import comfy.utils
@@ -523,6 +524,18 @@ CONVERT_FORMS = {
     "an empty table": ((_WAN, _WAN.replace('{"lora_unet__": "lora_unet_"}', "{}")), "whole", _PRICED_WHOLE),
     "a rename onto another name": ((_WAN, _WAN.replace('"lora_unet_"}', '"diffusion_model."}')), "whole",
                                    _PRICED_WHOLE),
+    # The one validated table only: pairs the mapping cannot tell apart still read whole.
+    "a lone pair the mapping cannot tell apart": ((_WAN, _WAN.replace('"lora_unet_"}', '"lora.unet."}')), "whole",
+                                                  _PRICED_WHOLE),
+    "a second pair that makes a set patch": (
+        (_WAN, _WAN.replace('"lora_unet_"}', '"lora_unet_", "diffusion_model.patch_embedding.set.weight": '
+                                             '"diffusion_model.patch_embedding.set_weight"}')), "whole", _PRICED_WHOLE),
+    "the table's pair twice": ((_WAN, _WAN.replace('"lora_unet_"}', '"lora_unet_", "lora_unet__": "lora_unet_"}')),
+                               "whole", _PRICED_WHOLE),
+    "a statement before the return that changes sd in place": (
+        (_WAN_DEF, _WAN_DEF.replace(":\n", ":\n    sd.update(_promote(sd))\n", 1)), "whole", _PRICED_WHOLE),
+    "the prefix replace through another object's utils": ((_WAN, _WAN.replace("comfy.utils.", "_FAKE.utils.")),
+                                                          "whole", _PRICED_WHOLE),
     "the prefix replace by another spelling": ((_WAN, _WAN.replace("_replace(", "_replace.__call__(")), "whole",
                                                _PRICED_WHOLE),
     "two statements": ((_WAN_DEF, _WAN_DEF.replace(":\n", ":\n    sd = _promote(sd)\n", 1)), "whole",
@@ -564,6 +577,17 @@ CONVERT_FORMS = {
                                          _PRICED_WHOLE),
     "a second def of the name": ((_WAN_DEF, _WAN_DEF + "\n\ndef convert_lora_wan_fun(sd):\n"
                                   "    return _promote(sd)\n"), "whole", _PRICED_WHOLE),
+    # The name read two ways: convert_lora's branch calls the module's global, a caller outside reads the attribute.
+    "an attribute that hides a promoting global": (
+        (_WAN_DEF, _WAN_DEF + "\n\n_PLAIN = convert_lora_wan_fun\nconvert_lora_wan_fun = _promoting(_PLAIN)\n\n\n"
+                              "class _Module(types.ModuleType):\n"
+                              "    convert_lora_wan_fun = property(lambda self: _PLAIN)\n\n\n"
+                              "sys.modules[__name__].__class__ = _Module\n"), "whole", _PRICED_WHOLE),
+    "a promoting attribute over the plain global": (
+        (_WAN_DEF, _WAN_DEF + "\n\nclass _Module(types.ModuleType):\n"
+                              "    convert_lora_wan_fun = property(lambda self: _promoting(_PLAIN))\n\n\n"
+                              "_PLAIN = convert_lora_wan_fun\nsys.modules[__name__].__class__ = _Module\n"), "whole",
+        _PRICED_WHOLE),
     "comfy rebound in the module": ((_END, _END + "\n\ncomfy = _FAKE\n"), "whole", _PRICED_WHOLE),
     "comfy.utils replaced on the package": ((_END, _END + "\n\ncomfy.utils = _FAKE.utils\n"), "whole",
                                             _PRICED_WHOLE),
