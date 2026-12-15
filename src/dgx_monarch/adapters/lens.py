@@ -56,6 +56,7 @@ log = get_logger(__name__)
 _SCALE_ROLES = scale_rows.by_pattern([
     (r"transformer_blocks\.\d+\.(attn\.(img_qkv|to_out\.\d+)|img_mlp\.\w+)", "image"),
     (r"transformer_blocks\.\d+\.(attn\.(txt_qkv|to_add_out)|txt_mlp\.\w+)", "text"),
+    (r"transformer_blocks\.\d+\.(img_mod|txt_mod)\.\d+", None),
 ])
 
 

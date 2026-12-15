@@ -124,7 +124,13 @@ runtime's own pin guard (`attention_pins.py`), so these labels read basis
   its own card. The runner grants one card per cell and retries once, so a
   granted leg would meet the pin guard, and that cell carries no waiver
   either. The runner dismisses the card such a refusal raises, so a
-  later cell's grant still finds exactly one card of its kind.
+  later cell's grant still finds exactly one card of its kind. Both the grant
+  and the dismissal read only cards that name a checkpoint the cell loads, so
+  a card another tab, Studio or a script raised on the same driver is never
+  granted or dismissed by the sweep. The whole name below the model folder
+  must match: the same file name in another folder is another checkpoint,
+  and a card that names only the file name of a checkpoint the cell loads
+  from a folder is not taken, since any folder's copy could have raised it.
 - **A pinned bf16 or fp16 file under FSDP asks nothing at the pin guard.** The
   FSDP launch check does not count its uint8 config tensors, so it proves the
   file's precision, and the shard build clears the pins; the record says
@@ -198,7 +204,14 @@ python -m benchmark.sweep.report --config <cfg> --session cluster
 
 `python -m benchmark.sweep.matrix --config <cfg> --convert` runs step 1 in the
 same call, but falls back to the repository's widget map when the driver does
-not answer. A template token in `--cells` keeps the template's waivable cells.
+not answer. Both forms stop on a template that does not convert: `convert`
+exits 1 and `--convert` derives no cells. The graph of such a template goes,
+and so does one whose template left its folder, so no cell is derived from a
+graph that is not today's template. A template folder that is absent is a
+failure too, and leaves the graphs the run could not renew. A run whose
+`cells.jsonl` still names a template whose graph is gone stops before it
+touches the fleet and names the template: convert and derive again. A template token
+in `--cells` keeps the template's waivable cells.
 
 Every PR must pass the CPU and doctrine tests. Family PRs must also pass this
 hardware gate.
@@ -270,7 +283,13 @@ again.
    is what CI runs.
 2. Convert, then derive. The order matters: the matrix without `--convert`
    reads whatever graphs are on disk, so a template edited without a
-   re-convert derives cells from the old graph.
+   re-convert derives cells from the old graph. The converter reads a Reroute
+   and a bypassed node the way Studio does: an edge through a Reroute reads
+   its one input, an edge through a bypassed node reads that node's one
+   linked input of the output's type, and a PrimitiveNode's value is folded
+   into the widget it feeds. A muted node that feeds a node which runs, a
+   bypass with no such input or with several, or a PrimitiveNode holding more
+   than one value and a seed control fails conversion with the node named.
 3. Read the derived cells for the new template in `cells.jsonl` and the counts
    table in `cells_counts.md`. Every cut the derivation made is printed in the
    pruned block, so a template that derived nothing says why.
@@ -351,7 +370,9 @@ separated. A cell id or template token keeps every cell it names. Selecting a la
 `--include-waivers` is also set. `--limit N` runs only the first N selected
 cells; without it, every selected image cell runs and only the first video
 cell. A stale reference that a selected cell reads runs as well, on top of
-either count ("Isolating a crash-prone cell" below). `run_pruned_<session>.json`
+either count ("Isolating a crash-prone cell" below). A selected reference runs
+before any selected cell that reads it, wherever the list puts it.
+`run_pruned_<session>.json`
 names the cells left out. `--cooldown-s` and `--timeout-s` override the config
 for one run.
 
@@ -370,12 +391,18 @@ can still reach a fidelity compare: `render`, or a refusal with a waiver guard
 that can render on its waived leg. Any other dependent never reads the
 reference, so it runs normally and nothing is pulled for it. Blocking carries
 down the reference chain: a cell two or more links from the crash is blocked
-too.
+too. The flag also lets an FSDP cell's resident twin crash stand on the same
+terms, rather than run the cell again, when the twin is the cell's only
+counted leg that gave no answer.
 
 `--timeout-s`, or the config's image or video timeout, bounds each leg from
 submission through the last history poll. Each HTTP request gets the time left
 in that budget, so a long LoRA bake is not cut off by a fixed poll limit. A
-poll failure after the driver returned a prompt ID is recorded and drained. If
+poll failure after the driver returned a prompt ID is recorded and drained.
+The drain touches only that prompt: it leaves the pending queue by its ID and
+is interrupted by its ID, so work another tab, Studio or a script queued
+stays. If that work is still on the queue when the drain's ten minutes end,
+the session ends and says so; let the work finish, then resume. If
 submission loses its response, the runner stops the session: the driver may
 have queued the prompt, but no ID is available to settle it. Check the
 driver's queue and settle that work before restarting the sweep.
@@ -394,16 +421,24 @@ evicts it. If that recycle does not answer `ok`, the session summary's
 `close_recycle` names what it answered and the runner exits non-zero. A
 response the runner cannot read, a body that is not JSON or one cut short,
 is such an answer. The fleet may still be up, so restart the driver and the
-worker loops before the next session. The cell records stand.
+worker loops before the next session. The cell records stand. A session that
+ends on another client's work (section 5) leaves the fleet to that work: it
+skips the recycle, `close_recycle` says so, and the runner exits 3.
 
 **What re-runs.** A resume keeps a record when all of these match: the ComfyUI
 commit, the digest of the runtime source under `src/dgx_monarch`, torch, NCCL
 and the world; the label and capacity-risk basis the cell was scored against;
 the reference spec (its kind, the cell it names, the bar and the probe steps);
 and the converted graph's own digest. The record must also have settled: the
-cell rendered or refused. A timeout, a crash or a transport error is the rig
-saying it was unavailable, not the cell answering, so those re-run. So does a
-record a wedged driver wrote, whatever class it carries. The resume reads the
+cell rendered or refused, and so did its resident twin, warm, probe and
+waived legs where it has them. A timeout, a crash or a transport error is the
+rig saying it was unavailable, not the cell answering, so those re-run. The
+cell's own timeout or crash always re-runs. The twin, warm, probe and waived
+legs have one limit: when two attempts in a row on the same question each
+leave one of those legs unanswered, whichever leg it is, the second settles as
+a finding that names its legs and the count, which the record keeps under
+`unanswered`. A record a wedged driver wrote always re-runs, whatever class it
+carries and however many attempts came before it. The resume reads the
 runner's own wedge signals (section 5) back off the record, so the session that
 ends on one and the record that carries one cannot disagree. The repository
 commit is not part of that identity, because a harness-only commit would then
@@ -435,17 +470,46 @@ image renders on Torch Flash, cuDNN and SAGE_AUTO, LoRA image cells, and a
 | PASS | the observed class matched the label, and any bar the cell carries held |
 | PASS-capacity | a memory-capacity check refused the run first on a cell flagged `capacity_risk`; that is not a fault of the cell |
 | CHECK | a measured difference above its limit, a full-render difference, or a measurement the harness could not prove, on a cell that otherwise passed |
-| FINDING | an expected refusal rendered, an expected render refused, a leg crashed or timed out, a warm leg, probe leg or waived leg did not render, a leg after the cold one rendered and saved no frame, or a `bit-identical` comparison differed |
+| FINDING | an expected refusal rendered, an expected render refused, a leg crashed or timed out, a warm leg, probe leg or waived leg did not render, a resident twin did not render for a reason other than capacity, a leg after the cold one rendered and saved no frame, or a `bit-identical` comparison differed |
 
 A typed refusal the matrix predicted is a PASS. No PASS survives a finding
 filed against the same cell: the findings list is the defect list. Two kinds
 of line report something unproven rather than a fault, and those read CHECK: a
 reference compare the harness could not make (no reference record, a reference
-rendered on another build, missing or unequal frames, audio files that differ
+rendered on another build, reference files its record does not name, missing
+or unequal frames, a frame mode it does not score, audio files that differ
 in count, sample rate, channel count or length, an audio envelope it could not
-correlate) and a warm leg the execution cache may have served. An
-FSDP cell whose resident twin does not render keeps its verdict, with the
-reason in its notes and no fidelity number.
+correlate) and a warm leg the execution cache may have served.
+
+Every wave saves into ComfyUI's one output folder, and a cell has the same id
+in every out directory, so another wave, or a later run of the reference,
+replaces the files an older wave's record describes. Each leg that renders
+records the name, size and SHA-256 of every file it saved, and a compare
+against another cell reads its files only when they are the ones that cell's
+record names. Files that differ, a reference leg that did not render in its
+record, or a record written before the digests make the compare unproven,
+with the reference named to re-render. The runner does that itself where it
+can: when a selected cell reads a reference of its own session whose record
+rendered but cannot vouch for its files, it renders that reference again
+first, even though its record would resume, and runs the dependent again
+too, even one whose record had settled, so it scores in the same session. A
+reference in the other session cannot run there, so the
+dependent's CHECK line names it. A frame is scored by what it shows: a
+palette frame through its palette, a 16-bit gray frame at full range. A
+16-bit colour PNG (RGB, RGBA, or gray with alpha) is not scored, since Pillow
+reads it at 8 bits and two frames that differ in the low byte would read
+identical; such a compare reads CHECK, as does a frame against one of another
+bit depth.
+
+An FSDP cell whose resident twin meets a capacity wall (class C, or a
+capacity wall's own refusal) keeps its verdict, with the reason in its notes
+and no fidelity number: that wall is why the FSDP row exists. A twin that
+refuses class K again after the cell's waiver was granted reads CHECK, as a
+compare the harness could not make: the grant does not carry to the twin's
+preset, so nothing was compared and nothing is known to be wrong. Any other
+answer of the twin is a finding, also with no fidelity number, and a twin that
+crashed, timed out or lost its poll leaves the cell unsettled, so a resume
+runs it again, once ("What re-runs").
 
 Every cell carries `cfg_path`, the cfg-parallel path its renders were expected
 to take: `slice` cuts one batched cond and uncond call across the ranks,
@@ -544,7 +608,13 @@ FSDP cell's twin, `probe` where the cell has one, and `waived`, the same graph
 queued again after a waivable guard fired and the runner asked to grant its
 card. An attempt that did not settle is kept beside it as
 `<id>.attempt<N>.json`, because the crash a fresh fleet answers is how the
-fleet is known to have been dirty. The eighteen /proc/meminfo fields, sampled
+fleet is known to have been dirty. A record reaches the disk whole or not at
+all: the runner writes a hidden sibling and renames it, so a kill or a power
+cut leaves the old record or the new one. A record that does not read, cut
+short before writes were whole or edited by hand, is unsettled: the next
+resume keeps it as `<id>.json.unreadable<N>` and runs the cell again, a
+dependent's compare names it, and the report lists it under its own heading.
+The eighteen /proc/meminfo fields, sampled
 at 1 Hz on both boxes across every leg, live under `mem/<id>_<leg>.jsonl`.
 
 A cell `--skip-crashed-references` left without a reference carries no legs:
@@ -557,10 +627,17 @@ it over a record that already resumes.
 row per cell with the cell id, template, preset, kernel, label, observed
 answer, per-leg outcomes, cold and warm times, the fidelity numbers, the frame count and
 the verdict, then the findings, then the floorless measurements under their own
-headings, then each audio comparison under its own heading. The report is
-redacted; generation fails if a private value remains. The per-cell records
-are not redacted: they carry the driver address and are keyed by host name,
-so they stay rig-local.
+headings, then each audio comparison under its own heading. Both files are
+redacted the same way: private paths, this box's host name, the driver's and
+the sibling's hosts as the config names them, the driver each record names,
+and any private IPv4 address (10/8, 172.16/12, 192.168/16, 100.64/10,
+169.254/16) or private IPv6 address (fc00::/7, fe80::/10, in either case)
+become placeholders, while loopback stays. A host name matches whole and in
+any case, so one inside a longer name, such as a template's, stays. Both are checked before
+either is written, and neither is written if a private value remains in
+either. The counts table `cells_counts.md` passes the same redaction. The
+per-cell records are not redacted: they carry the driver address and are
+keyed by host name, so they stay rig-local.
 
 **Comparing two output directories.** Cell ids are a digest of the cell's own
 definition, so the same cell has the same id in every output directory, and
@@ -583,7 +660,19 @@ not leave the queue idle, a prompt submission whose response is lost, a
 recycle still rate limited after three tries, and a transport probe that
 cannot open the session's mesh. The runner writes the reason into `run_summary_<session>.json`
 beside the records and exits non-zero, so the shell around it can restart the
-driver and the worker loops. Restarting both is what clears it. A
+driver and the worker loops. Restarting both is what clears it. One answer of
+the drain (after a leg, the clear graph or the transport probe) and of the
+cache reset is not a wedge of the rig: "another client's work is still queued"
+names work the sweep did not queue, which the next leg would wait behind.
+The session ends on it too, but under its own key: the summary names it under
+`other_work`, leaves `wedged` empty, and the runner exits 3 rather than 1, so
+a shell that restarts on exit 1 leaves that work alone. Such a session skips
+the close recycle too, since a render of that work holds the fleet's lease
+and its queued work would lose the fleet, and the summary's `close_recycle`
+says so. Exit 3 outranks every other ending of the session: a template
+rejected earlier in it is still listed under `rejected_templates`, but the
+runner exits 3, not 1. The remedy is to let that work finish and resume, not
+to restart anything. A
 session-close recycle that does not answer `ok` also exits non-zero, with its
 answer in the summary's `close_recycle` beside the cell counts; no cell record
 changes.

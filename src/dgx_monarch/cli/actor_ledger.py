@@ -24,9 +24,11 @@ through ``cli/proc_identity.established_counts`` when needed.
 The loop record also carries the id the loop serves on this start
 (``worker_proc_id.py``). ``publish_loop`` writes it before the loop serves, so
 the listener-generation probe never finds a listener whose record names the
-previous loop. A sweep's ``prune_dead_rows`` writes back the loop record it
-read; when that read predates the loop's first write, the next tracker tick
-restores the record, because its payload then differs from the file.
+previous loop. The tracker's tick and a sweep's ``prune_dead_rows`` each hold
+the writer lock (``actor_ledger_lock.py``) from their read to their write, so
+neither writes back a record another writer replaced in between, and two
+loops that start together cannot both find the record free. A writer that
+cannot take the lock in time writes nothing. Readers take no lock.
 """
 from __future__ import annotations
 
@@ -42,6 +44,7 @@ from typing import Any
 
 from ..log import get_logger
 from . import proc_identity
+from .actor_ledger_lock import writer_lock
 
 log = get_logger(__name__)
 
@@ -213,9 +216,7 @@ def _temp_writer(name: str, base: str) -> tuple[int, int | None] | None:
     return int(match.group(1)), None if starttime is None else int(starttime)
 
 
-def sweep_dead_temps(
-    target: str, *, proc_root: str = proc_identity.PROC_ROOT
-) -> int:
+def sweep_dead_temps(target: str, *, proc_root: str = proc_identity.PROC_ROOT) -> int:
     """Remove temporary files beside ``target`` whose writer has exited.
 
     A writer killed between creating its file and renaming it leaves the file
@@ -259,21 +260,21 @@ def sweep_dead_temps(
     return removed
 
 
-def prune_dead_rows(
-    path: str | None = None, *, proc_root: str = proc_identity.PROC_ROOT
-) -> None:
+def prune_dead_rows(path: str | None = None, *, proc_root: str = proc_identity.PROC_ROOT) -> None:
     """Remove rows for exited processes so repeated sweeps have no effect.
 
-    The tracker also removes dead rows on each tick. If it overwrites a concurrent
-    prune, the next tick repeats the removal. Both writers replace the file
-    atomically, so readers never see a partial write.
+    The read and the write share the writer lock, so the prune never writes
+    back a loop record that a loop replaced after the read. A prune that
+    cannot take the lock removes nothing; the tracker removes dead rows on
+    each tick too. Readers never see a partial write.
     """
-    ledger = read_ledger(path, proc_root=proc_root)
-    rows = [row for row in ledger["actors"]
-            if proc_identity.alive(row["pid"], row["starttime"], proc_root)]
-    if len(rows) != len(ledger["actors"]):
-        ledger["actors"] = rows
-        write_ledger(ledger, path, proc_root=proc_root)
+    with writer_lock(ledger_path() if path is None else path, only_existing=True) as held:
+        ledger = read_ledger(path, proc_root=proc_root)
+        rows = [row for row in ledger["actors"]
+                if proc_identity.alive(row["pid"], row["starttime"], proc_root)]
+        if held and len(rows) != len(ledger["actors"]):
+            ledger["actors"] = rows
+            write_ledger(ledger, path, proc_root=proc_root)
 
 
 def loop_identity(
@@ -403,10 +404,8 @@ def _payload(ledger: dict[str, Any]) -> str:
     another change or at the heartbeat interval.
     """
     stable = {key: value for key, value in ledger.items() if key != "written_at"}
-    stable["actors"] = [
-        {key: value for key, value in row.items() if key != "last_seen"}
-        for row in ledger.get("actors") or []
-    ]
+    stable["actors"] = [{key: value for key, value in row.items() if key != "last_seen"}
+                        for row in ledger.get("actors") or []]
     return json.dumps(stable, sort_keys=True)
 
 
@@ -421,26 +420,30 @@ def tick(
     writer: Callable[..., bool] = write_ledger,
     proc_id: str | None = None, monarch: str | None = None,
 ) -> dict[str, Any]:
-    """One tracker observation: read, adopt, refresh, write when it changed."""
+    """One tracker observation: read, adopt, refresh, write when it changed and no other live loop holds it.
+
+    The process scan comes first; the read, the holder check and the write
+    then run under the writer lock, as one step no other writer can enter.
+    Without the lock (another writer kept it for the whole wait) nothing is written.
+    """
     moment = time.time() if now is None else float(now)
     boot = proc_identity.boot_id(proc_root)
-    current = read_ledger(path, home=home, boot=boot, proc_root=proc_root)
     loop = loop_identity(address, pid=loop_pid, proc_root=proc_root, proc_id=proc_id, monarch=monarch)
-    merged = {
-        "version": LEDGER_VERSION,
-        "boot_id": boot,
-        "written_at": moment,
-        "loop": loop,
-        "actors": merge_rows(
-            current["actors"],
-            scan_loop_actors(loop, proc_root=proc_root, now=moment),
-            now=moment,
-            proc_root=proc_root,
-        ),
-    }
-    stale = moment - current["written_at"] >= HEARTBEAT_S
-    if stale or _payload(merged) != _payload(current):
-        writer(merged, path, home=home, proc_root=proc_root)
+    observed = scan_loop_actors(loop, proc_root=proc_root, now=moment)
+    with writer_lock(ledger_path(home) if path is None else path) as locked:
+        current = read_ledger(path, home=home, boot=boot, proc_root=proc_root)
+        held = current["loop"] or {}
+        other = ledger_int(held.get("pid")) or 0
+        if not locked or (other != loop["pid"] and proc_identity.alive(
+                other, ledger_int(held.get("starttime")) or 0, proc_root)):
+            return current  # the first live writer keeps the record; this loop's publish reads False
+        merged = {
+            "version": LEDGER_VERSION, "boot_id": boot, "written_at": moment, "loop": loop,
+            "actors": merge_rows(current["actors"], observed, now=moment, proc_root=proc_root),
+        }
+        stale = moment - current["written_at"] >= HEARTBEAT_S
+        if stale or _payload(merged) != _payload(current):
+            writer(merged, path, home=home, proc_root=proc_root)
     return merged
 
 
@@ -481,20 +484,17 @@ def _track(address: str, tick_s: float, sleeper: Callable[[float], None],
 
 
 def start_tracker(
-    address: str,
-    *,
-    tick_s: float = TRACKER_TICK_S,
-    sleeper: Callable[[float], None] = time.sleep,
-    thread_factory: Any = threading.Thread,
-    **kwargs: Any,
+    address: str, *, tick_s: float = TRACKER_TICK_S, sleeper: Callable[[float], None] = time.sleep,
+    thread_factory: Any = threading.Thread, **kwargs: Any,
 ) -> Any:
-    """Start the loop-side tracker as a daemon thread. Returns the thread."""
-    thread = thread_factory(
-        target=_track,
-        args=(address, tick_s, sleeper),
-        kwargs=kwargs,
-        name="dgxm-actor-ledger",
-        daemon=True,
-    )
+    """Start the loop-side tracker as a daemon thread. Returns the thread.
+
+    The ledger path is fixed here, from the home the loop starts with. Read on
+    each tick, it followed a later change of HOME: a tracker left running in a
+    test process wrote the real home's ledger, naming that process the loop.
+    """
+    kwargs["path"] = kwargs.get("path") or ledger_path(kwargs.get("home"))
+    thread = thread_factory(target=_track, args=(address, tick_s, sleeper), kwargs=kwargs,
+                            name="dgxm-actor-ledger", daemon=True)
     thread.start()
     return thread

@@ -2668,9 +2668,68 @@ sections after them list every change.
   makes true.
 - The slab capacity card no longer calls its 5.0 GiB floor "above" a larger
   `uma_reserve_gb` that the arena cap clipped under it.
+- Radiance on `auto` with a prompt and a negative of different text rows now
+  renders on Ulysses. It reads as Chroma, whose cfg2 rows took such a pair
+  below 1.64 MP, and the Worker then refused it, since cfg2 cannot pad the
+  pair on a pixel-space latent. Auto now asks the Worker's own rule before it
+  picks a cfg row, and the reason names the row it skipped. A pair it cannot
+  read (two entries, a ControlNet, a timestep range or an area) still keeps
+  cfg2 on a Radiance file cast to FP8 at load, or an MXFP8 or NVFP4 one, below
+  1.64 MP, and on any FP8-kind file from 1.2 to 1.64 MP, and the Worker
+  refuses it if its rows differ.
+- The attention pin record and its waiver read the module the forward will
+  run at each pinned path, not the pin the load cached. A LoRA's attention
+  module left in place over a pin this host could not bind no longer runs
+  unasked on one GPU, and the record and the card name its kernel.
+- A MOSS-Image text attention bias that cannot be read refuses before
+  sampling on a topology that splits the prompts across cfg ranks (uly2+cfg2),
+  on the driver and on every Worker rank alike. Before, only the cfg group
+  holding that prompt failed, and the other waited at the cfg gather until
+  the stall guard ended the render.
+- With `fsdp_prefetch_depth` above 1, FSDP now prefetches blocks in the order
+  each forward runs them. Z-Image, Omnigen2, Boogu, Kandinsky5, PixelDiT and
+  FLUX.3 run a stage the wrap listed later, so the last block of the late
+  stage gathered blocks that had already run and held them whole between
+  steps. Omnigen2's and Boogu's reference refiner, which runs only with
+  reference images, is no longer prefetched at all. The default depth of 1
+  prefetches nothing and is unchanged.
+- A FIFO or a folder at a checkpoint's path no longer blocks the driver: the
+  header sniff, the upstream gate, the layer-record reader, the Gate's
+  fingerprint and the render memory price open without blocking and treat
+  anything but a regular file as a file they cannot read.
+- Every sequence-parallel forward now refuses, class P and before its first
+  collective, an attention override dgx-monarch did not install, and Wan, its
+  variants, Qwen-Image and Anima refuse an attention hook not marked
+  shard-local that their stock forward would run on a rank's own rows. Before,
+  most forwards dropped such an override unread and ran such a hook on local
+  rows. No shipped graph can carry either to a Worker today.
+- Under the shared NVFP4 activation scale, a sharded Linear that its family's
+  list of Linears does not name refuses, class P, and names its path. Before,
+  such a Linear took its whole input, pad rows and all, into the scale while
+  other layers of the same stream left them out. Every Linear of the layouts
+  ComfyUI builds today is named, Flux's gated Ovis MLP included, so nothing
+  that renders today changes. The rows a block names apply to that block
+  call alone: a model that a patch or a wrapper runs again inside a block
+  starts its forward with no rows named, so its input, time and final layers
+  count their whole input, and a second model run there is no longer read
+  against the first one's rows.
+- An FSDP quantized weight with rows, split at a size of zero or less, now
+  refuses and names the size and the least one it takes. Before, that split
+  never returned and grew without bound. A weight with no rows now refuses a
+  size below zero and answers one piece of no rows at any other size, as
+  torch does; before, it answered at once with no pieces. FSDP itself always
+  splits into a positive number of pieces, so no render reached it.
 
 ### Operations
 
+- The Worker's actor ledger tracker keeps the ledger path of the home it
+  started with, instead of reading `HOME` again on every tick. A Worker loop
+  no longer overwrites the record of another live loop of the same account:
+  the first keeps it, and the second says it could not publish its id and
+  refuses attaches until the first exits. Two loops that start at the same
+  moment can no longer both take the record: every write of the ledger holds
+  a lock file beside it, `actor-procs.json.lock`, from its read to its
+  write. The file stays in `~/.local/state/dgx-monarch/`; leave it there.
 - Worker commands now find Worker loops of the calling account only, and a
   process lookup that fails (pgrep or pkill exiting with a fault) reads as
   UNKNOWN, never as a stopped loop: `dgxm down` no longer reports a host down
@@ -3500,6 +3559,20 @@ sections after them list every change.
 
 ### Development
 
+- The test battery keeps off the machine's own Worker. It runs with a
+  private `HOME` of its own (with links to `~/ComfyUI` and `~/monarch-env`),
+  service manager tools meet a stand-in that fails the test, and a write by
+  the test process under the operator's `~/.local/state/dgx-monarch`,
+  `~/.config/systemd/user`, `~/.config/dgx-monarch` or
+  `~/.local/share/dgx-monarch` is refused and fails the test by name, as does
+  a real actor ledger naming the test process or one of its children; other
+  changes there during a run are listed once at its end. A test had left the
+  actor ledger tracker running, which rewrote the real ledger with the test
+  process as the loop until the run ended, and every attach on the real pair
+  refused meanwhile; four Doctor repair tests left a lock file in the real
+  config lock folder on every run.
+- Tests whose ranks bind a port picked earlier start them again on a new port
+  when another process took it first, instead of failing on EADDRINUSE.
 - CONTRIBUTING.md says what a report from a cluster larger than two Sparks
   must carry (the versions, the graph's shape, the driver's topology line and
   refusal, the latent's sha256 on that layout and on a validated one for the
@@ -3569,6 +3642,95 @@ sections after them list every change.
 - Fix: the sweep's audio note says when the samples differ, and the
   bit-identical bar says it holds the frames only
   ([SWEEP](docs/SWEEP.md#5-reading-results)).
+- Fix: `benchmark/run_matrix.py` loads a case's `loras` through the LoRA
+  loader in order and lists them under `loras_applied`, where before it
+  rendered the base model and recorded the stack, and it passes every
+  DGXMonarchInit widget a case sets, such as `attention` or `compile_dit`,
+  checked against the widget. Before the first case renders it checks every
+  case: a key it does not know, a case name that is not one file name (the
+  latent sidecar used it as a path), or a bad value for the sampling route,
+  an Init widget, the LoRA stack, the SD3 shift or the Skip Layer Guidance
+  widgets stops the matrix. `vae` is kept for the reader and changes nothing
+  measured. A key the case's route does not read (cfg, scheduler and the
+  negative on the flux2 route, guidance on the ksampler route) stays in the
+  row and is named under `settings_not_applied`, since one `[defaults]`
+  block can serve both routes.
+- Fix: the sweep's matrix step raises the node pack's loggers to WARNING
+  only while it runs and then puts each level back, where it left them
+  raised for the rest of any process that called it, a test session
+  included. The test suite now fails, by name, any test that leaves the root
+  logger, a `dgx_monarch` logger or `logging.disable` changed, and restores
+  them ([CONTRIBUTING](CONTRIBUTING.md#test-and-citation-maintenance)).
+- Fix: the sweep touches only its own work on a shared driver. A drain after
+  a timeout deletes and interrupts the sweep's prompt by its id instead of
+  wiping the whole queue, and names other work still queued at its bound,
+  which ends the session with no restart asked for; the cache reset before a
+  leg and the transport probe at session open name such work the same way.
+  Such a session skips the close recycle, which would take the fleet from
+  that work, and writes `other_work` in its
+  summary, not `wedged`, and exits 3, not 1, even after a template was
+  rejected earlier in the session. The consent grant and dismissal read only
+  cards for a checkpoint the cell loads, by its whole name below the model
+  folder: the same file name in another folder does not match, and a card
+  naming only the file name of a checkpoint in a folder is not taken
+  ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
+- Fix: a sweep cell is scored only against the reference files its
+  reference's record names. Each rendered leg records the name, size and
+  SHA-256 of every file it saved; files another wave or a later run replaced
+  in ComfyUI's shared output folder, a reference leg that did not render, or
+  a record from before the digests read CHECK and name the reference to
+  re-render. A reference of the same session whose record cannot vouch for
+  its files is rendered again before the selected cell that reads it, so
+  that cell scores in the same session. A selected reference runs before the
+  selected cell that reads it ([SWEEP](docs/SWEEP.md#5-reading-results)).
+- Fix: an FSDP sweep cell keeps its verdict past its resident twin only when
+  the twin met a capacity wall. A twin that refuses class K again after the
+  cell's waiver reads CHECK, since nothing was compared; any other answer of
+  the twin is a finding. A
+  twin, warm, probe or waived leg that crashed, timed out or lost its poll
+  leaves the record unsettled, so a resume runs it again once; at the second
+  such attempt in a row, whichever leg failed, the record settles as a
+  finding naming the legs and the count, where a warm, probe or waived leg
+  used to settle at the first and a twin could re-run on every resume. A
+  record a wedged driver wrote still always re-runs, and so does the cell's
+  own timeout or crash. `--skip-crashed-references` lets a twin's
+  deterministic crash stand when the twin is the only unanswered leg
+  ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
+- Fix: sweep records reach the disk whole, through a hidden sibling and one
+  rename. A record that does not read no longer stops the resume or the
+  report: the resume keeps it as `<id>.json.unreadable<N>` and runs the cell
+  again, and the report lists it. The sweep's waits run on the monotonic
+  clock, and a memory sampler that will not stop is reported without an
+  error that ended the session.
+- Fix: both sweep report files and `cells_counts.md` redact this box's host
+  name, the driver's and the sibling's hosts in any case, the driver each
+  record names and any private IPv4 or IPv6 address (IPv6 in either case),
+  and neither report file is written if a private value survives in either.
+  The JSON summary carried the driver address unchecked
+  ([SWEEP](docs/SWEEP.md#5-reading-results)).
+- Fix: the sweep converter reads an edge through a Reroute or a bypassed
+  node from the node behind it, as Studio does, folds a PrimitiveNode's value
+  into the widget it feeds, and names a muted source, an ambiguous bypass or
+  a PrimitiveNode it cannot fold. A template that fails to convert or left its folder
+  leaves no graph behind, `matrix --convert` derives no cells after a
+  failure, and a run whose cells name a graph that is gone stops before it
+  touches the fleet. Media annotated `[output]` or `[temp]` is looked up in that
+  folder, palette frames and 16-bit gray frames are scored by what they
+  show, a 16-bit colour PNG, which Pillow reads at 8 bits, is not scored and
+  reads CHECK instead of matching a frame that differs from it, and the
+  media generator renames each file only once it is whole
+  ([SWEEP](docs/SWEEP.md#3-adding-a-template)).
+- Fix: the native-return timing summary refuses a report short of its own
+  plan, and the Chroma numerics probe copies only the layers `--layers`
+  keeps.
+- The three campaign pages count records whose resident comparison was
+  skipped in a column of their own, which no count showed before, with a
+  dated correction on each (3, 5 and 3 primary records); no record or
+  verdict changed. `tools/campaign_stats.py` reads cell records through the
+  sweep's own reader, so a record cut short is named and left out of an
+  export instead of stopping it. The Chroma pad matrix gains a divisible control under its
+  own settings, not yet measured, in place of a pointer to a control that
+  differed in cfg, sampler, scheduler and seed.
 - Fix: the protected-test digest now covers module-level xunit hooks,
   `__test__`, `pytest_generate_tests`, a skip or importorskip that runs at
   import under any name, through a helper of the module, in a class body or

@@ -609,7 +609,13 @@ Benchmark reports written outside the gitignored default are redacted for host
 identity, GPU UUID, and private paths before the destination is opened;
 `--no-redact` is an explicit full-fidelity override
 ([run_matrix.py](../benchmark/run_matrix.py),
-[tests](../tests/test_run_matrix_sanitize.py)). CI also scans every Git-tracked
+[tests](../tests/test_run_matrix_sanitize.py)). The sweep's shared report, both
+its Markdown and its JSON, and its counts table pass the same redaction and
+lose this box's host name, the driver's and the sibling's hosts, the driver each
+record names, and any private IPv4 or IPv6 address too; neither report file is
+written while a private value
+remains in either ([report.py](../benchmark/sweep/report.py),
+[tests](../tests/test_sweep_report_redaction.py)). CI also scans every Git-tracked
 working-tree file for structural workstation residue and common credential
 shapes. The scanner does not carry exact private usernames, host identities, or
 key filenames, and its allowlist covers only explicit fictional fixtures

@@ -238,7 +238,8 @@ def summary_json(campaigns: dict[str, list[Row]]) -> str:
                 "nrms": _dist(rep.num(r.get("fidelity.nrms")) for r in members),
                 "max_abs": _dist(rep.num(r.get("fidelity.max_abs")) for r in members),
                 "identical": sum(1 for r in members if r.get("fidelity.identical") == "true"),
-                "scored": sum(1 for r in members if r.get("fidelity.nrms"))}
+                "scored": sum(1 for r in members if r.get("fidelity.nrms")),
+                "skipped": sum(1 for r in members if rep.skipped_compare(r))}
             memory: dict = {}
             for leg in rep.LEGS:
                 for host in rep.HOSTS:
@@ -305,7 +306,7 @@ def render(campaigns: dict[str, list[Row]]) -> dict[str, str]:
                 "[the column dictionary](../CAMPAIGN_COLUMNS.md) apply to every table here.", "",
                 "Families: " + ", ".join(f"[{fam}](#{_anchor(rep.family_title(fam, title))}) ({n})"
                                          for fam, n in families) + ".", "", *header[2:]]
-        page += rep.family_overview(prim, title)
+        page += rep.family_overview(prim, title, rep.CORRECTIONS.get(name, ()))
         page += ["## Data", "",
                  f"[Download all records](../../benchmark/reports/{name}_cells.csv.gz). "
                  "The export retains recipe settings, comparison references, timing, memory, refusal "

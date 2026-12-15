@@ -88,6 +88,8 @@ _SCALE_ROLES = scale_rows.by_pattern([
     (r"transformer_blocks\.\d+\.(audio_attn1\.[\w.]+|audio_attn2\.(to_q|to_gate_logits"
      r"|to_out\.\d+)|video_to_audio_attn\.(to_q|to_gate_logits|to_out\.\d+)"
      r"|audio_to_video_attn\.(to_k|to_v)|audio_ff\.net\.[\w.]+)", AUDIO),
+    # The text cross-attention keys and values read the replicated context.
+    (r"transformer_blocks\.\d+\.(attn2|audio_attn2)\.(to_k|to_v)", None),
 ])
 
 # The two comfy.model_base classes this adapter binds, matched exactly: an

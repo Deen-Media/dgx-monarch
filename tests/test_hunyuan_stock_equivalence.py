@@ -34,7 +34,7 @@ import pytest
 import torch
 
 from dgx_monarch.adapters import chroma_text, hunyuan
-from dgx_monarch.adapters.base import InjectionContext, make_usp_attention
+from dgx_monarch.adapters.base import USP_ATTENTION_OVERRIDE_ATTR, InjectionContext, make_usp_attention
 from dgx_monarch.adapters.hunyuan import HunyuanAdapter
 from module_location_helpers import from_checkout
 from test_flux_pad_exclusion import _LOCAL, _Harness, _install_stubs, _rank
@@ -155,6 +155,8 @@ def _stock_attention(sink: list):
         sink.append(("stock", q.clone(), k.clone(), v.clone()))
         out = _kernel(q, k, v)
         return out.transpose(1, 2).reshape(out.shape[0], out.shape[2], -1)
+    # The rank calls ride the pack's own hook, so a sharded forward keeps it.
+    setattr(override, USP_ATTENTION_OVERRIDE_ATTR, True)
     return override
 
 

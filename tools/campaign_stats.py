@@ -66,17 +66,42 @@ def _load_leak_check():
 leak_check = _load_leak_check()
 
 
+def _load_records_module():
+    """The sweep's own record reader, loaded by path: it imports the standard library only."""
+    path = REPO / "benchmark" / "sweep" / "records.py"
+    spec = importlib.util.spec_from_file_location("dgxm_sweep_records", path)
+    if spec is None or spec.loader is None:
+        raise SystemExit("benchmark/sweep/records.py is missing")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+sweep_records = _load_records_module()
+
+
 class CampaignStatsError(RuntimeError):
     """The records could not be exported safely."""
 
 
 def load_records(cells: Path) -> list[tuple[str, dict[str, Any]]]:
-    """Every ``<id>.json`` and ``<id>.attemptN.json`` record, sorted by name."""
-    out = []
+    """Every ``<id>.json`` and ``<id>.attemptN.json`` record, sorted by name.
+
+    Records are read as the sweep reads them (benchmark/sweep/records.py): one
+    that does not read, cut short before the runner wrote records whole or
+    edited by hand, is named on stderr and left out of the export.
+    """
+    out, unreadable = [], []
     for path in sorted(cells.iterdir()):
         if PRIMARY_RE.match(path.name):
-            with path.open(encoding="utf-8") as fh:
-                out.append((path.name, json.load(fh)))
+            record = sweep_records.read_record(path)
+            if record is None:
+                unreadable.append(path.name)
+            else:
+                out.append((path.name, record))
+    if unreadable:
+        print(f"campaign_stats: {len(unreadable)} record(s) in {cells.name} could not be read "
+              f"and are not exported: {', '.join(unreadable)}", file=sys.stderr)
     if not out:
         raise CampaignStatsError(f"no cell records in {cells.name}")
     return out

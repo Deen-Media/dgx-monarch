@@ -42,7 +42,7 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
   cryptographic attestation. Each file contributes three sampled windows of up
   to 1 MiB each, at the start, middle, and end, and the aggregate binds every ordered
   signature without truncation. This is enforced by
-  [`gate_artifacts.py:106-163`](../src/dgx_monarch/gate_artifacts.py#L106-L163 "anchor:artifact_signature") and
+  [`gate_artifacts.py:108-165`](../src/dgx_monarch/gate_artifacts.py#L108-L165 "anchor:artifact_signature") and
   [`gate_ledger.py:106-124`](../src/dgx_monarch/gate_ledger.py#L106-L124 "anchor:artifact_set_signature"), and
   covered by
   [`test_gate_ledger.py:48-59`](../tests/test_gate_ledger.py#L48-L59 "anchor:test_artifact_signature_tracks_bytes"),
@@ -473,7 +473,7 @@ copied from historical evidence.
    load at [`gate_ceremony.py:241-259`](../src/dgx_monarch/nodes/gate_ceremony.py#L241-L259 "anchor:gather_ceremony_evidence").
    FSDP disables slab residency, and it takes a LoRA stack only with
    `lora_low_rss` on at
-   [`fsdp.py:356-368`](../src/dgx_monarch/adapters/fsdp.py#L356-L368 "anchor:validate_fsdp_launch_loras"),
+   [`fsdp.py:345-357`](../src/dgx_monarch/adapters/fsdp.py#L345-L357 "anchor:validate_fsdp_launch_loras"),
    so a no-LoRA FSDP ceremony has a separate exact proof rather than counting
    either risky lineage as run.
    Under a resolved FSDP capability only, every worker must hold the bound
@@ -493,17 +493,17 @@ copied from historical evidence.
    Audited family-specific mixed-live classification and public precision
    admission remain adapter-owned; actor and gate code consume only their
    generic evidence contract at
-   [`fsdp.py:169-169`](../src/dgx_monarch/adapters/fsdp.py#L169-L169 "anchor:classify_audited_live_precision") and
-   [`fsdp.py:191-191`](../src/dgx_monarch/adapters/fsdp.py#L191-L191 "anchor:fsdp_precision_profile_is_admitted").
+   [`fsdp.py:158-158`](../src/dgx_monarch/adapters/fsdp.py#L158-L158 "anchor:classify_audited_live_precision") and
+   [`fsdp.py:180-180`](../src/dgx_monarch/adapters/fsdp.py#L180-L180 "anchor:fsdp_precision_profile_is_admitted").
    Each FSDP injection runs only cheap quant and LoRA refusals before adapter
    and compile preparation. The sole authoritative live-precision scan runs
    after that preparation and immediately before the first FSDP parameter
    mutation; direct calls use the same path. This is enforced by
    [`store_fsdp.py:103-120`](../src/dgx_monarch/actor/store_fsdp.py#L103-L120 "anchor:validate_injection") and
-   [`fsdp.py:380-439`](../src/dgx_monarch/adapters/fsdp.py#L380-L439 "anchor:apply_fsdp_capacity_mode"), with one-scan and same-patcher drift coverage in
-   [`test_fsdp_capacity.py:1207-1207`](../tests/test_fsdp_capacity.py#L1207-L1207 "anchor:test_worker_runs_one_live_precision_scan_after_preparation"),
-   [`test_fsdp_capacity.py:1237-1237`](../tests/test_fsdp_capacity.py#L1237-L1237 "anchor:test_worker_live_scan_observes_same_patcher_model_replacement"), and
-   [`test_fsdp_capacity.py:1278-1278`](../tests/test_fsdp_capacity.py#L1278-L1278 "anchor:test_worker_live_scan_observes_dtype_mutation_during_compile_preparation").
+   [`fsdp.py:369-430`](../src/dgx_monarch/adapters/fsdp.py#L369-L430 "anchor:apply_fsdp_capacity_mode"), with one-scan and same-patcher drift coverage in
+   [`test_fsdp_capacity.py:1228-1228`](../tests/test_fsdp_capacity.py#L1228-L1228 "anchor:test_worker_runs_one_live_precision_scan_after_preparation"),
+   [`test_fsdp_capacity.py:1258-1258`](../tests/test_fsdp_capacity.py#L1258-L1258 "anchor:test_worker_live_scan_observes_same_patcher_model_replacement"), and
+   [`test_fsdp_capacity.py:1299-1299`](../tests/test_fsdp_capacity.py#L1299-L1299 "anchor:test_worker_live_scan_observes_dtype_mutation_during_compile_preparation").
    Normal stock/swap and slab/fresh comparisons route through the same
    fail-closed comparator at
    [`latent_identity.py:66-127`](../src/dgx_monarch/nodes/latent_identity.py#L66-L127 "anchor:compare_latents").
@@ -1042,7 +1042,7 @@ copied from historical evidence.
   same transaction get no skip
   ([`gate_inconclusive.py:310-310`](../src/dgx_monarch/nodes/gate_inconclusive.py#L310-L310 "anchor:remember_kind")).
   This is enforced at
-  [`common.py:306-384`](../src/dgx_monarch/nodes/common.py#L306-L384 "anchor:run_render"),
+  [`common.py:290-368`](../src/dgx_monarch/nodes/common.py#L290-L368 "anchor:run_render"),
   [`auto_gate.py:205-273`](../src/dgx_monarch/nodes/auto_gate.py#L205-L273 "anchor:auto_gate_required"),
   [`auto_gate.py:276-492`](../src/dgx_monarch/nodes/auto_gate.py#L276-L492 "anchor:maybe_auto_gate"), and
   [`pipeline.py:283-376`](../src/dgx_monarch/nodes/pipeline.py#L283-L376 "anchor:_push_bound"), with
@@ -1260,7 +1260,7 @@ Passing this check grants no model-gate verdict or hardware acceptance.
 |---|---|
 | Unexpected pip output or exit status must fail. | [`test_check_dependencies.py:77-93`](../tests/test_check_dependencies.py#L77-L93 "anchor:test_other_results_fail_without_download") |
 | Platform, package, download and installed-file mismatches must fail. | [`test_check_dependencies.py:96-118`](../tests/test_check_dependencies.py#L96-L118 "anchor:test_exception_requires_original_wheel") |
-| CPU jobs must use the reviewed GitHub-hosted images. | [`test_release_surfaces.py:458-478`](../tests/test_release_surfaces.py#L458-L478 "anchor:test_public_source_has_no_hardware_route") |
+| CPU jobs must use the reviewed GitHub-hosted images. | [`test_release_surfaces.py:464-484`](../tests/test_release_surfaces.py#L464-L484 "anchor:test_public_source_has_no_hardware_route") |
 
 Verified-update file ownership follows [troubleshooting entry 110](TROUBLESHOOTING.md#110-verified-update-refuses-color-matcher-test-files).
 The color-matcher allowance applies to bundled test files only and grants

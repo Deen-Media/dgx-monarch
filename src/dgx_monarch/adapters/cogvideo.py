@@ -37,6 +37,7 @@ log = get_logger(__name__)
 # its LayerNormZero Linears read the per-batch time embedding.
 _SCALE_ROLES = scale_rows.by_pattern([
     (r"blocks\.\d+\.(q|k|v|attn_out|ff_proj|ff_out)", "joint"),
+    (r"blocks\.\d+\.norm\d\.linear", None),
 ])
 
 

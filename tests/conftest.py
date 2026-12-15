@@ -2,7 +2,8 @@
 
 Autouse fixtures isolate placeholder DNS, source-only imports, gate state,
 and family memo files, and reject unexpected SSH calls. Plugins detect and
-restore leaked ComfyUI modules, sys.path entries, and environment variables.
+restore leaked ComfyUI modules, sys.path entries, environment variables, and
+process-wide logging (the root and dgx_monarch loggers, logging.disable).
 The sp and isolated_environ fixtures are opt-in. Collection excludes canary
 scripts and the modules whose optional test dependencies are missing, and
 freezes imported objects; settings also configure Hypothesis and filter SWIG
@@ -12,21 +13,31 @@ warnings.
 from __future__ import annotations
 
 import atexit
+import errno
 import fnmatch
 import gc
 import importlib.util
+import json
+import logging
 import os
+import re
 import socket
+import stat as stat_module
 import subprocess
 import sys
+import threading
 import time
 import warnings
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 from hypothesis import settings
 
 _TESTS = Path(__file__).resolve().parent
+# The operator's home, read before the live state guard below gives the
+# session a private one; the guard protects its folders.
+_OPERATOR_HOME = os.path.abspath(os.path.expanduser("~"))
 
 
 def _importable(name: str) -> bool:
@@ -87,13 +98,16 @@ def pytest_ignore_collect(collection_path, config):
 
 
 def pytest_terminal_summary(terminalreporter):
-    """Say which modules a missing optional dependency kept out of the run."""
+    """Say which modules a missing optional dependency kept out of the run, and what changed
+    under the operator's live state folders without a test to charge (the live state guard)."""
     for pattern, missing in _LEFT_OUT:
         if _LEFT_OUT_COUNTS[pattern]:
             terminalreporter.write_line(
                 f"Left out {_LEFT_OUT_COUNTS[pattern]} module(s) matching tests/{pattern}: "
                 f"{' and '.join(missing)} not installed; install the dev extra to run them."
             )
+    for line in live_state_notice(LIVE_STATE_SEEN):
+        terminalreporter.write_line(line)
 
 
 def pytest_collection_finish(session):
@@ -389,7 +403,7 @@ def _family_memo_stays_out_of_the_operator_cache(monkeypatch, tmp_path):
 
 def _operator_memo_stamp() -> tuple[str, int | None]:
     """The default family memo's path and its mtime, or None when it is absent."""
-    path = os.path.expanduser("~/.cache/dgx-monarch/family_memo.json")
+    path = os.path.join(_OPERATOR_HOME, ".cache/dgx-monarch/family_memo.json")
     try:
         return path, os.stat(path).st_mtime_ns
     except OSError:
@@ -594,6 +608,78 @@ def _the_battery_never_shells_out_to_ssh(monkeypatch):
     )
 
 
+# --- session folders -------------------------------------------------------
+#
+# A session's own temporary folders (the service guard's stand-ins, the
+# private HOME) go with its atexit handler; a session killed before that
+# leaves them behind. Each holds a lock file its session keeps locked
+# (flock, exclusive) for its whole life. A later session removes a folder of
+# this account, by its name, only when it can take that lock without waiting;
+# a folder whose lock is held stays, and so does one with no lock file. The
+# lock, not a pid, decides: a pid lookup misreads a session in another pid
+# namespace that shares /tmp, and needs /proc.
+
+_SESSION_LOCK = ".dgxm-session.lock"
+# The open lock descriptors, held for the session's whole life; the process's
+# exit releases them. Not inherited by child processes (os.open's default).
+_SESSION_LOCKS: list[int] = []
+
+
+def hold_session_lock(folder: str) -> None:
+    """Create ``folder``'s lock file and keep it locked until this process ends.
+
+    The file is locked under a temporary name and only then renamed to the
+    name a cleanup looks for: a cleanup that runs in between finds no lock
+    file and leaves the folder, never a free lock it may take.
+    """
+    import fcntl
+
+    final = os.path.join(folder, _SESSION_LOCK)
+    temporary = f"{final}.{os.getpid()}.tmp"
+    fd = os.open(temporary, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    os.rename(temporary, final)
+    _SESSION_LOCKS.append(fd)
+
+
+def remove_abandoned_session_folders(root: str, name: re.Pattern[str]) -> list[str]:
+    """Remove this account's folders under ``root`` named by ``name`` whose session lock is free.
+
+    rmtree removes links, never what they name.
+    """
+    import fcntl
+    import shutil
+
+    removed: list[str] = []
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return removed
+    for entry in names:
+        path = os.path.join(root, entry)
+        try:
+            info = os.lstat(path)
+        except OSError:
+            continue
+        if name.fullmatch(entry) is None or not stat_module.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            continue
+        try:
+            fd = os.open(os.path.join(path, _SESSION_LOCK), os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+        except OSError:
+            continue  # no lock file: not a folder this rule may judge
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            continue  # its session runs
+        try:
+            shutil.rmtree(path, ignore_errors=True)
+            removed.append(path)
+        finally:
+            os.close(fd)
+    return removed
+
+
 # --- service manager guard -------------------------------------------------
 #
 # Lifecycle, setup and update scripts call systemctl, systemd-run, loginctl and
@@ -611,11 +697,17 @@ _SERVICE_MANAGER_TOOLS = ("systemctl", "systemd-run", "loginctl", "journalctl")
 _SERVICE_MANAGER_EXIT = 97
 
 
+_SERVICE_GUARD_NAME = re.compile(r"dgxm-service-guard-[A-Za-z0-9_]{8}")
+
+
 def _install_service_manager_guard() -> Path:
     import shutil
     import tempfile
 
+    # A killed session's guard folders, whose lock no session holds, go first (session folders above).
+    remove_abandoned_session_folders(tempfile.gettempdir(), _SERVICE_GUARD_NAME)
     guard = Path(tempfile.mkdtemp(prefix="dgxm-service-guard-"))
+    hold_session_lock(str(guard))
     log = guard / "calls.log"
     log.touch()
     for name in _SERVICE_MANAGER_TOOLS:
@@ -704,6 +796,469 @@ def no_user_manager(tmp_path_factory, monkeypatch):
 def service_manager_guard_calls(request):
     """Return a reader of the guard calls this test made; it also clears them, for the guard's own test."""
     return lambda: _service_manager_guard_calls_since(request.node)
+
+
+# --- live state guard ------------------------------------------------------
+#
+# The operator's own Worker, Studio and installs keep their state in four
+# folders of the home this session starts with. A test that writes there can
+# break the live pair: one left the actor ledger tracker running, which wrote
+# the real ledger with the test process as the loop, and every attach on the
+# pair refused until the run ended.
+#
+# First, the session gets a home of its own: a private folder, set as HOME
+# before any test module loads, so every default under ~ (the state, config
+# and share folders, the ~/.cache memos, the Studio files) lands there, in this
+# process and in every process a test starts. The checkouts tests find through
+# the home, ~/ComfyUI and ~/monarch-env, are links to the operator's, so the
+# real-model tests still run. The XDG folder variables are removed so they
+# follow HOME. What the stand-in changes: git reads no ~/.gitconfig, ~/.cache
+# (Hugging Face, Triton, pip) starts empty, a system Python started by a test
+# sees no user site-packages, and the password database still names the real
+# home, so code that reads the account's home from it (Studio's %h, the
+# verified update's "home") still sees the operator's. The folder is
+# /tmp/dgxm-h<pid>-<random>; a session killed before its atexit handler
+# leaves it behind, and a later session removes it once no session holds its
+# lock (session folders, above).
+#
+# Then a guard on the operator's own four folders, for the paths that do not
+# go through HOME (one built from the password database, a test that sets HOME
+# back, an absolute path). A test fails, by name, only for what is certainly
+# its own:
+# - In this process, an audit hook refuses each write under those folders
+#   (an open for writing, a create, a rename or replace into them, a remove,
+#   mkdir, link, chmod, utime or truncate) from any thread, before it
+#   happens, with PermissionError, and records it. The test fails at
+#   teardown, since code that swallows the error, as the ledger writer does,
+#   would otherwise pass. An os.open relative to a dir_fd carries no folder
+#   in its audit event, so the hook cannot judge it.
+# - The real ledger names its writer: a ledger rewritten during the test
+#   whose loop is this process or a live descendant of it fails the test.
+# Any other change under those folders during a test is not charged to it. A
+# file carries no writer, so the live Worker, another test run on this
+# machine, an operator command and a child of this test all look the same;
+# with the private HOME, a child reaches them only by such a path.
+# Each test ends with a look at the folders (an entry added, removed or
+# changed directly in one of them or in one of its subfolders; a file
+# rewritten in place two levels down is not seen), and what changed goes into
+# one notice at the end of the session. The live Worker's own places are left
+# out: its ledger with the ledger's writer lock file, its runtime folder and
+# the hardware-evidence folder. The ledger is judged by the loop it names
+# instead: when a test ends with another loop in the record than it began
+# with, and the test is not charged, the notice names both loops; the
+# Worker's own rewrites keep the loop and add nothing.
+
+_LIVE_STATE_RELS = (".local/state/dgx-monarch", ".config/systemd/user", ".config/dgx-monarch",
+                    ".local/share/dgx-monarch")
+_REAL_HOME = _OPERATOR_HOME
+_HOME_CHECKOUTS = ("ComfyUI", "monarch-env")
+
+
+_STAND_IN_NAME = re.compile(r"dgxm-h\d+-[A-Za-z0-9_]{8}")
+
+
+def _install_stand_in_home() -> str:
+    """Give this session a private HOME, with links to the checkouts tests find through it.
+
+    A short folder under /tmp, ``dgxm-h<pid>-<random>``: socket paths built
+    under the home must stay within the 108-byte limit of a Unix socket
+    address. The session's atexit handler removes it; a session killed before
+    that leaves it behind, and a later session removes it once its session
+    lock is free (session folders above). The pid in the name is for people.
+    """
+    import shutil
+    import tempfile
+
+    # The same short root as the Worker's own runtime fallback (worker_process_env).
+    root = "/tmp" if os.path.isdir("/tmp") else tempfile.gettempdir()  # noqa: S108
+    remove_abandoned_session_folders(root, _STAND_IN_NAME)
+    home = tempfile.mkdtemp(prefix=f"dgxm-h{os.getpid()}-", dir=root)
+    hold_session_lock(home)
+    for name in _HOME_CHECKOUTS:
+        if os.path.isdir(os.path.join(_REAL_HOME, name)):
+            os.symlink(os.path.join(_REAL_HOME, name), os.path.join(home, name))
+    for name in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+        os.environ.pop(name, None)
+    os.environ["HOME"] = home
+    atexit.register(shutil.rmtree, home, True)  # removes the links, never what they name
+    return home
+
+
+STAND_IN_HOME = _install_stand_in_home()
+REAL_STATE = os.path.join(_REAL_HOME, _LIVE_STATE_RELS[0])
+REAL_LEDGER = os.path.join(REAL_STATE, "actor-procs.json")
+# The folders the hook refuses, as written and as resolved; the guard's own
+# test adds a folder of its own for the length of a check.
+LIVE_STATE_ROOTS: list[str] = sorted({
+    form for rel in _LIVE_STATE_RELS
+    for form in (os.path.join(_REAL_HOME, rel), os.path.realpath(os.path.join(_REAL_HOME, rel)))})
+# The live Worker writes these itself; the ledger is judged by the loop it names.
+_LIVE_WRITERS_OWN = re.compile(
+    r"actor-procs\.json(\.lock|\.\d+\.(\d+|nostat)\.\d+\.tmp)?|runtime|hardware-evidence")
+LIVE_STATE_WRITES: list[str] = []
+# (test, change) for each change under the folders that no test is charged with.
+LIVE_STATE_SEEN: list[tuple[str, str]] = []
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+# Audit event: the (path index, dir_fd index or None, follows) triples it
+# writes. A path is always judged by where its entry stands: its folder with
+# every link followed, then its last name. ``follows`` marks an operation that
+# goes on through a link in the last name to what the link names (an open, a
+# truncate, a change of mode, owner or times); such a path is judged by that
+# target too. Removing, renaming or creating an entry acts on the entry, so
+# an alias outside the folders may itself be removed or renamed. chmod and
+# chown raise one event for both forms, so the no-follow forms are judged as
+# the forms that follow.
+_WRITE_EVENTS = {
+    "os.mkdir": ((0, 2, False),), "os.remove": ((0, 1, False),), "os.rmdir": ((0, 1, False),),
+    "os.rename": ((0, 2, False), (1, 3, False)), "os.symlink": ((1, 2, False),), "os.link": ((1, 3, False),),
+    "os.chmod": ((0, 2, True),), "os.chown": ((0, 3, True),), "os.utime": ((0, 3, True),),
+    "os.truncate": ((0, None, True),), "os.mkfifo": ((0, 2, False),), "os.mknod": ((0, 3, False),),
+    "os.setxattr": ((0, None, True),), "os.removexattr": ((0, None, True),),
+    "shutil.copyfile": ((1, None, True),), "shutil.rmtree": ((0, 1, False),),
+    "shutil.move": ((0, None, False), (1, None, False)),
+}
+# Bound at load, like the guard's other reads: tests replace these names.
+_GUARD_LSTAT_LINKS = os.lstat
+_GUARD_READLINK = os.readlink
+_GUARD_GETCWD = os.getcwd
+_LINKS_FOLLOWED_AT_MOST = 40
+
+
+def _resolved(path: str) -> str:
+    """``path`` made absolute with every symbolic link followed, as the kernel walks it.
+
+    A name that does not exist stays as written, with the names after it.
+    """
+    pending = [part for part in path.split(os.sep) if part not in ("", ".")][::-1]
+    done: list[str] = [] if os.path.isabs(path) else [part for part in _GUARD_GETCWD().split(os.sep) if part]
+    links, missing = 0, False
+    while pending:
+        part = pending.pop()
+        if part == "..":
+            if done:
+                done.pop()
+            continue
+        done.append(part)
+        if missing:
+            continue
+        here = os.sep + os.sep.join(done)
+        try:
+            if not stat_module.S_ISLNK(_GUARD_LSTAT_LINKS(here).st_mode):
+                continue
+            target = _GUARD_READLINK(here)
+        except OSError:
+            missing = True
+            continue
+        links += 1
+        if links > _LINKS_FOLLOWED_AT_MOST:
+            raise OSError(errno.ELOOP, "too many links", path)
+        done.pop()
+        if os.path.isabs(target):
+            done.clear()
+        pending.extend(part for part in target.split(os.sep)[::-1] if part not in ("", "."))
+    return os.sep + os.sep.join(done)
+
+
+def _in_live_state(full: str) -> bool:
+    return any(full == root or full.startswith(root + os.sep) for root in LIVE_STATE_ROOTS)
+
+
+def _live_state_path(path: object, dir_fd: object = None, follows: bool = True) -> str | None:
+    """The absolute path when the operation lands in a guarded folder, else None.
+
+    Judged as written, then by where the entry stands (its folder resolved),
+    then, for an operation that follows a link in the last name, by the
+    resolved target: a write through an alias outside the folders is a write
+    in them.
+    """
+    if isinstance(path, int) or path is None:
+        return None
+    try:
+        text = os.fsdecode(path)
+        if not os.path.isabs(text) and isinstance(dir_fd, int) and dir_fd >= 0:
+            text = os.path.join(_GUARD_READLINK(f"/proc/self/fd/{dir_fd}"), text)
+        full = os.path.abspath(text)
+        if _in_live_state(full):
+            return full
+        folder, name = os.path.split(text.rstrip(os.sep))
+        whole = name in ("", ".", "..") or text.endswith(os.sep)  # the kernel follows these to the end
+        stands = _resolved(text) if whole else os.path.join(_resolved(folder or "."), name)
+        if _in_live_state(stands):
+            return stands
+        target = _resolved(text) if follows and not whole else stands
+    except (OSError, TypeError, ValueError):
+        return None
+    return target if _in_live_state(target) else None
+
+
+def _live_state_target(event: str, args: tuple) -> str | None:
+    if event == "open":
+        if not (isinstance(args[2], int) and args[2] & _WRITE_FLAGS):
+            return None
+        triples: tuple = ((0, None, True),)
+    else:
+        triples = _WRITE_EVENTS.get(event, ())
+    for index, fd_index, follows in triples:
+        full = _live_state_path(args[index], args[fd_index] if fd_index is not None else None, follows)
+        if full is not None:
+            return full
+    return None
+
+
+def _refuse_live_state_writes(event: str, args: tuple) -> None:
+    try:
+        full = _live_state_target(event, args)
+    except Exception:  # an event shaped otherwise, or interpreter shutdown: never break the caller
+        return
+    if full is not None:
+        test = os.environ.get("PYTEST_CURRENT_TEST", "collection or session set-up")
+        LIVE_STATE_WRITES.append(f"{test}: {event} {full} (thread {threading.current_thread().name})")
+        raise PermissionError(errno.EACCES, "test guard: this is the operator's live state; "
+                              "write under tmp_path instead", full)
+
+
+sys.addaudithook(_refuse_live_state_writes)
+
+
+# Like the service manager guard, this guard reads with the functions found at
+# load, never names a test can replace until after its teardown.
+_GUARD_LSTAT = os.lstat
+_GUARD_LISTDIR = os.listdir
+
+
+def _entry_mark(path: str) -> tuple | None:
+    try:
+        info = _GUARD_LSTAT(path)
+    except OSError:
+        return None
+    return (info.st_ino, info.st_mtime_ns, info.st_size, stat_module.S_ISDIR(info.st_mode))
+
+
+def live_state_marks(roots: Sequence[str], live_writer: str | None = None) -> dict[str, tuple | None]:
+    """Each folder and each entry directly in it, then in each subfolder of it, with its mark.
+
+    A folder's own mark is the list of its entries, not its mtime: the live
+    Worker's ledger write renames a temporary file into ``live_writer`` (the
+    real state folder by default), which changes that folder's mtime alone,
+    and its own entries are left out. A subfolder's mark changes when an entry
+    in it is added, removed or renamed, so its contents need no listing.
+    """
+    live_writer = REAL_STATE if live_writer is None else live_writer
+    marks: dict[str, tuple | None] = {}
+    for root in roots:
+        info = _entry_mark(root)
+        marks[root] = info
+        if info is None or not info[3]:
+            continue
+        try:
+            names = _GUARD_LISTDIR(root)
+        except OSError:
+            continue
+        kept = sorted(name for name in names if not (root == live_writer and _LIVE_WRITERS_OWN.fullmatch(name)))
+        marks[root] = ("folder", info[0], tuple(kept))
+        for name in kept:
+            marks[os.path.join(root, name)] = _entry_mark(os.path.join(root, name))
+    return marks
+
+
+def live_state_changes(before: dict[str, tuple | None], roots: Sequence[str],
+                       live_writer: str | None = None) -> list[str]:
+    after = live_state_marks(roots, live_writer)
+    return sorted(
+        f"{'added' if before.get(path) is None else 'removed' if after.get(path) is None else 'changed'} {path}"
+        for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+
+
+def ledger_loop(path: str, mark_before: tuple | None) -> int | None:
+    """The loop pid of the ledger at ``path`` when it was rewritten since ``mark_before``, else None."""
+    if _entry_mark(path) == mark_before:
+        return None
+    try:
+        with _GUARD_OPEN(path, encoding="utf-8") as handle:
+            return int(json.load(handle)["loop"]["pid"])
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+# The ledger's own file mark says nothing about who holds the record: the live
+# Worker rewrites it every minute and keeps the same loop. So the loop it names
+# is read before and after each test, as (pid, starttime), and a change of loop
+# that the test is not charged with goes into the end notice. The file is read
+# again only when its mark moved since the last read.
+_LEDGER_LAST_READ: dict[str, tuple] = {}
+
+
+def ledger_holder(path: str) -> tuple[int | None, int | None] | None:
+    """The (pid, starttime) of the loop the ledger at ``path`` names; None when it names none or does not read."""
+    mark = _entry_mark(path)
+    last = _LEDGER_LAST_READ.get(path)
+    if last is not None and last[0] == mark:
+        return last[1]
+    holder = None
+    try:
+        with _GUARD_OPEN(path, encoding="utf-8") as handle:
+            loop = json.load(handle)["loop"]
+        if loop is not None:
+            starttime = loop.get("starttime")
+            holder = (int(loop["pid"]), None if starttime is None else int(starttime))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        holder = None
+    _LEDGER_LAST_READ[path] = (mark, holder)
+    return holder
+
+
+def ledger_loop_change(before: tuple | None, after: tuple | None) -> str | None:
+    """The notice line for a ledger whose loop is another than before the test, else None.
+
+    A rewrite that names the same loop, as the live Worker's heartbeat does, is no change.
+    """
+    if before == after:
+        return None
+
+    def named(holder: tuple | None) -> str:
+        if holder is None:
+            return "no loop"
+        pid, starttime = holder
+        try:  # field 22 of stat, after the command name: the start time
+            with _GUARD_OPEN(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as handle:
+                runs = starttime is None or int(handle.read().rpartition(")")[2].split()[19]) == starttime
+        except (OSError, ValueError, IndexError):
+            runs = False
+        return f"loop {pid} (start {starttime}, {'running' if runs else 'not running'})"
+
+    return f"the real ledger's loop changed from {named(before)} to {named(after)}"
+
+
+def ledger_names_a_test_process(pid: int, root: int | None = None) -> str | None:
+    """Why a loop pid is this test process (``root``) or a live descendant of it, or None."""
+    root = os.getpid() if root is None else root
+    if pid == root:
+        return f"the real ledger names this test process ({pid}) as the loop"
+    ancestor = pid
+    for _ in range(64):
+        try:
+            with _GUARD_OPEN(f"/proc/{ancestor}/stat", encoding="utf-8", errors="replace") as handle:
+                ancestor = int(handle.read().rpartition(")")[2].split()[1])
+        except (OSError, ValueError, IndexError):
+            return None  # gone, or unreadable: it cannot be tied to this test
+        if ancestor == root:
+            return f"the real ledger names a process this test started ({pid}) as the loop"
+        if ancestor <= 1:
+            return None
+    return None
+
+
+@pytest.fixture(autouse=True)
+def _no_test_writes_the_live_state(request):
+    """Fail a test for a live state write that is certainly its own; note every other change."""
+    start = len(LIVE_STATE_WRITES)
+    roots = (REAL_STATE, *(os.path.join(_REAL_HOME, rel) for rel in _LIVE_STATE_RELS[1:]))
+    marks, ledger, holder = live_state_marks(roots), _entry_mark(REAL_LEDGER), ledger_holder(REAL_LEDGER)
+    request.node.live_state_writes_start = start
+    yield
+    LIVE_STATE_SEEN.extend((request.node.nodeid, change) for change in live_state_changes(marks, roots))
+    found = LIVE_STATE_WRITES[request.node.live_state_writes_start:]
+    pid = ledger_loop(REAL_LEDGER, ledger)
+    named = None if pid is None else ledger_names_a_test_process(pid)
+    if named:
+        found = [*found, named]
+    else:  # another loop than before, by a process that cannot be tied to this test: into the notice
+        change = ledger_loop_change(holder, ledger_holder(REAL_LEDGER))
+        if change:
+            LIVE_STATE_SEEN.append((request.node.nodeid, change))
+    if found:
+        # With its traceback: pytest prints the notes the later guards add only for such an error.
+        raise LiveStateWrite(
+            f"this test wrote, or a process it started wrote, under the operator's live state "
+            f"({len(found)}; the first: {found[0][:300]}). Point HOME or the path at tmp_path")
+
+
+# A guard's verdict stays a failure for a test marked xfail. pytest's skipping
+# plugin turns every failed phase of such a test into an expected failure,
+# teardown included, which would report the verdict as XFAIL and never print
+# it. The live state guard raises its own from the fixture's teardown; the
+# environment and logging guards run after that and add theirs to the error
+# already on its way as a note, so one error can hold several verdicts, and so
+# can a group of teardown errors. Those two guards mark an error they add a
+# note to (the attribute below), and this guard's report hook keeps the
+# outcome failed for any teardown error that holds a verdict of any guard.
+
+LIVE_STATE_GUARD_PLUGIN = "dgx_monarch_live_state_guard"
+_HOLDS_VERDICT = "_dgxm_holds_guard_verdict"
+
+
+class LiveStateWrite(pytest.fail.Exception):
+    """The guard's verdict, kept a failure for a test marked xfail as well."""
+
+
+def holds_guard_verdict(error: BaseException | None) -> bool:
+    """Whether a teardown error is a guard's verdict, carries one as a note, or groups one that does."""
+    if error is None:
+        return False
+    if isinstance(error, (LiveStateWrite, EnvironmentLeak, LoggingLeak)) or getattr(error, _HOLDS_VERDICT, False):
+        return True
+    return isinstance(error, BaseExceptionGroup) and any(holds_guard_verdict(each) for each in error.exceptions)
+
+
+def keep_guard_verdict_failed(call, report):
+    """Put a teardown report that holds a guard's verdict back to failed, with every verdict in its text.
+
+    pytest prints a failure raised without a traceback as its message alone,
+    so a verdict that a later guard added to such an error as a note would
+    never be read; the notes are added to the report here.
+    """
+    if call.when == "teardown" and call.excinfo is not None and holds_guard_verdict(call.excinfo.value):
+        report.outcome = "failed"
+        if hasattr(report, "wasxfail"):
+            del report.wasxfail
+        error = call.excinfo.value
+        notes = getattr(error, "__notes__", None)
+        if notes and isinstance(error, pytest.fail.Exception) and not error.pytrace:
+            report.longrepr = "\n".join([str(report.longrepr), *notes])
+    return report
+
+
+class _LiveStateGuard:
+    """The live state guard's report hook, registered as a plugin of its own like the guards below."""
+
+    @pytest.hookimpl(specname="pytest_runtest_makereport", wrapper=True, tryfirst=True)
+    def pytest_live_state_guard_makereport(self, call):
+        """Keep the verdict a failure for a test marked xfail (see the environment guard)."""
+        return keep_guard_verdict_failed(call, (yield))
+
+
+@pytest.hookimpl(specname="pytest_configure")
+def pytest_live_state_guard_configure(config):
+    """Register the report hook as a plugin of its own, which no node's hook proxy can drop."""
+    if not config.pluginmanager.has_plugin(LIVE_STATE_GUARD_PLUGIN):
+        config.pluginmanager.register(_LiveStateGuard(), name=LIVE_STATE_GUARD_PLUGIN)
+
+
+def live_state_notice(seen: Sequence[tuple[str, str]]) -> list[str]:
+    """The end-of-session lines for changes under the live folders that no test was charged with."""
+    if not seen:
+        return []
+    by_path: dict[str, list[str]] = {}
+    for test, change in seen:
+        by_path.setdefault(change, []).append(test)
+    lines = ["Changes under the operator's live state folders during this run, charged to no test:"]
+    for change, tests in sorted(by_path.items()):
+        lines.append(f"  {change}: {len(tests)} time(s), during {tests[0]}"
+                     + (f" .. {tests[-1]}" if len(tests) > 1 else ""))
+    lines.append("If nothing else on this machine was writing there (a live Worker, another test run, "
+                 "an operator command), a child process of those tests did.")
+    return lines
+
+
+@pytest.fixture
+def live_state_guard_writes(request):
+    """Return a reader of the writes the hook refused in this test; it also clears them, for the guard's own test."""
+    def read() -> list[str]:
+        start = request.node.live_state_writes_start
+        request.node.live_state_writes_start = len(LIVE_STATE_WRITES)
+        return LIVE_STATE_WRITES[start:]
+
+    return read
 
 
 # --- comfy module guard ----------------------------------------------------
@@ -1262,6 +1817,7 @@ class _EnvironGuard:
             verdict = self._verdict()
             if verdict:
                 error.add_note(verdict)
+                error._dgxm_holds_guard_verdict = True  # type: ignore[attr-defined]  # kept failed under xfail
             raise
         verdict = self._verdict()
         if verdict:
@@ -1291,3 +1847,228 @@ def pytest_environ_guard_configure(config):
     """Register the guard as a plugin of its own, which no node's hook proxy can drop."""
     if not config.pluginmanager.has_plugin(ENVIRON_GUARD_PLUGIN):
         config.pluginmanager.register(_EnvironGuard(), name=ENVIRON_GUARD_PLUGIN)
+
+
+# --- logging guard -----------------------------------------------------------
+#
+# Logging is process state. A test that leaves the root logger or a node-pack
+# logger changed (a level, logging.disable, disabled, propagate, a handler)
+# changes what every later test's caplog sees, far from the cause. Each test
+# must hand back the root logger, the dgx_monarch loggers and logging.disable
+# as it found them; the guard puts back what one left changed, so the leak
+# stops there, and fails that test by name.
+#
+# pytest's own capture handlers come and go with each phase and are left out.
+# A node-pack logger that get_logger configures for the first time (its one
+# handler, INFO, no propagation) is the package's own setup, not a leak. A
+# module-, class-, package- or session-scoped fixture owns what its setup
+# changed until it finishes, then must have put it back. The session also
+# ends as its first test found it. Registered as a plugin of its own for the
+# hook-proxy reason the guards above give.
+
+LOGGING_GUARD_PLUGIN = "dgx_monarch_logging_guard"
+_LOGGING_DISABLE = "logging.disable"
+_LOGGING_ROOT = "root logger"
+_LOGGER_UNTOUCHED = (logging.NOTSET, False, True, (), False)
+
+
+def _logger_kept(logger: logging.Logger) -> tuple:
+    """What a later test meets on one logger: level, disabled, propagate, the
+    handlers code attached (not pytest's), and whether get_logger configured it."""
+    handlers = tuple(handler for handler in logger.handlers
+                     if not type(handler).__module__.startswith("_pytest."))
+    return (logger.level, logger.disabled, logger.propagate, handlers,
+            bool(getattr(logger, "_dgxm_configured", False)))
+
+
+def _logging_now() -> dict[str, tuple]:
+    """logging.disable, the root logger and every dgx_monarch logger, as one value."""
+    state = {_LOGGING_DISABLE: (logging.root.manager.disable,),
+             _LOGGING_ROOT: _logger_kept(logging.root)}
+    for name, logger in list(logging.root.manager.loggerDict.items()):
+        if (name == "dgx_monarch" or name.startswith("dgx_monarch.")) and isinstance(logger, logging.Logger):
+            state[name] = _logger_kept(logger)
+    return state
+
+
+def _first_configuration(was: tuple, now: tuple) -> bool:
+    """A node-pack logger meeting get_logger for the first time (log.get_logger).
+
+    get_logger sets INFO. The level may also read as the test found it: a
+    caplog level set on the logger before its module was first imported in
+    the same test hands back that level (NOTSET) after the import set INFO.
+    """
+    if len(now) != len(_LOGGER_UNTOUCHED):
+        return False  # logging.disable
+    level, disabled, propagate, handlers, configured = now
+    return (was == _LOGGER_UNTOUCHED and configured and level in (logging.INFO, was[0])
+            and not disabled and propagate is False and len(handlers) == 1)
+
+
+def _logging_changes(before: dict[str, tuple], after: dict[str, tuple]) -> dict[str, tuple]:
+    """Each entry that differs, as (was, now); a logger first named counts as untouched."""
+    changes = {}
+    for name in before.keys() | after.keys():
+        was = before.get(name, _LOGGER_UNTOUCHED)
+        now = after.get(name, _LOGGER_UNTOUCHED)
+        if was != now and not _first_configuration(was, now):
+            changes[name] = (was, now)
+    return changes
+
+
+def _logging_put(name: str, state: tuple) -> None:
+    if name == _LOGGING_DISABLE:
+        logging.disable(state[0])
+        return
+    logger = logging.root if name == _LOGGING_ROOT else logging.getLogger(name)
+    level, disabled, propagate, handlers, configured = state
+    logger.setLevel(level)
+    logger.disabled, logger.propagate = disabled, propagate
+    pytests_own = [handler for handler in logger.handlers
+                   if type(handler).__module__.startswith("_pytest.")]
+    logger.handlers[:] = [*handlers, *pytests_own]
+    if configured:
+        logger._dgxm_configured = True  # type: ignore[attr-defined]
+    else:
+        logger.__dict__.pop("_dgxm_configured", None)
+
+
+def _logging_describe(state: tuple) -> str:
+    if len(state) == 1:
+        return logging.getLevelName(state[0]) if state[0] else "off"
+    level, disabled, propagate, handlers, _configured = state
+    named = ", ".join(type(handler).__name__ for handler in handlers) or "none"
+    return (f"level {logging.getLevelName(level)}, disabled {disabled}, "
+            f"propagate {propagate}, handlers [{named}]")
+
+
+class LoggingLeak(pytest.fail.Exception):
+    """The guard's verdict, kept a failure for a test marked xfail as well."""
+
+
+class _LoggingGuard:
+    """The guard's hooks and the state they share, registered as one plugin.
+
+    ``expected`` is what the running test must hand back: the state its setup
+    began with, plus what a wider fixture's setup changed, which that fixture
+    holds (``claims``: each entry with the value due back when it finishes).
+    ``first`` is the state the session's first test found.
+    """
+
+    def __init__(self) -> None:
+        self.expected: dict[str, tuple] | None = None
+        self.claims: dict[object, dict[str, tuple]] = {}
+        self.notes: dict[str, str] = {}
+        self.first: dict[str, tuple] | None = None
+
+    @pytest.hookimpl(specname="pytest_runtest_setup", wrapper=True)
+    def pytest_logging_guard_setup(self):
+        """Record the logging this test must hand back, before any fixture runs."""
+        self.notes.clear()
+        self.expected = _logging_now()
+        if self.first is None:
+            self.first = dict(self.expected)
+        return (yield)
+
+    @pytest.hookimpl(specname="pytest_fixture_setup", wrapper=True)
+    def pytest_logging_guard_fixture_setup(self, fixturedef):
+        """Book what a wider fixture's setup changed: it holds that until it finishes."""
+        if fixturedef.scope == "function":
+            return (yield)
+        before = _logging_now()
+        try:
+            return (yield)
+        finally:
+            changes = _logging_changes(before, _logging_now())
+            if changes and self.expected is not None:
+                claim = self.claims.setdefault(fixturedef, {})
+                for name, (was, now) in changes.items():
+                    claim.setdefault(name, was)
+                    self.expected[name] = now
+
+    @pytest.hookimpl(specname="pytest_fixture_post_finalizer")
+    def pytest_logging_guard_fixture_finished(self, fixturedef):
+        """A finished fixture's claim ends: what it changed is due back as it found it."""
+        claim = self.claims.pop(fixturedef, None)
+        if not claim or self.expected is None:
+            return
+        for name, owed in claim.items():
+            self.expected[name] = owed
+            self.notes[name] = (f"the {fixturedef.scope}-scoped fixture {fixturedef.argname!r} "
+                                "finished here without putting it back")
+
+    def _verdict(self, nodeid: str) -> str | None:
+        """Put back whatever the finished test left changed, and say what it was."""
+        expected, self.expected = self.expected, None
+        if expected is None:
+            return None
+        changes = _logging_changes(expected, _logging_now())
+        for name, (was, _now) in changes.items():
+            _logging_put(name, was)
+        if not changes:
+            return None
+        lines = [f"{nodeid} left process-wide logging changed (before -> after); "
+                 "the guard has put it back:"]
+        for name in sorted(changes):
+            was, now = changes[name]
+            note = self.notes.get(name)
+            lines.append(f"  {name}: {_logging_describe(was)} -> {_logging_describe(now)}"
+                         + (f" ({note})" if note else ""))
+        lines.append("Code that runs in this process hands back what it changes: a "
+                     "level raised for one call is lowered again when the call ends, "
+                     "and a test that must change logging restores what it found. "
+                     "If a library adds a handler to the root logger when it is first "
+                     "imported, the test named is the one that imported it first.")
+        return "\n".join(lines)
+
+    @pytest.hookimpl(specname="pytest_runtest_teardown", wrapper=True)
+    def pytest_logging_guard_teardown(self, item):
+        """Compare after every fixture of the test is torn down; restore, then fail it."""
+        try:
+            result = yield
+        except BaseException as error:
+            verdict = self._verdict(item.nodeid)
+            if verdict:
+                error.add_note(verdict)
+                error._dgxm_holds_guard_verdict = True  # type: ignore[attr-defined]  # kept failed under xfail
+            raise
+        verdict = self._verdict(item.nodeid)
+        if verdict:
+            raise LoggingLeak(verdict, pytrace=False)
+        return result
+
+    @pytest.hookimpl(specname="pytest_runtest_makereport", wrapper=True, tryfirst=True)
+    def pytest_logging_guard_makereport(self, call):
+        """Keep the verdict a failure for a test marked xfail (see the environment guard)."""
+        report = yield
+        if (call.when == "teardown" and call.excinfo is not None
+                and isinstance(call.excinfo.value, LoggingLeak)):
+            report.outcome = "failed"
+            if hasattr(report, "wasxfail"):
+                del report.wasxfail
+        return report
+
+    @pytest.hookimpl(specname="pytest_sessionfinish")
+    def pytest_logging_guard_sessionfinish(self, session):
+        """The session ends with logging as its first test found it, or it fails."""
+        if self.first is None:
+            return
+        changes = _logging_changes(self.first, _logging_now())
+        if not changes:
+            return
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is not None:
+            reporter.write_line("logging guard: the session ends with process-wide logging "
+                                "changed outside every test (before -> after):")
+            for name in sorted(changes):
+                was, now = changes[name]
+                reporter.write_line(f"  {name}: {_logging_describe(was)} -> {_logging_describe(now)}")
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+@pytest.hookimpl(specname="pytest_configure")
+def pytest_logging_guard_configure(config):
+    """Register the guard as a plugin of its own, which no node's hook proxy can drop."""
+    if not config.pluginmanager.has_plugin(LOGGING_GUARD_PLUGIN):
+        config.pluginmanager.register(_LoggingGuard(), name=LOGGING_GUARD_PLUGIN)
+# --- end logging guard -------------------------------------------------------

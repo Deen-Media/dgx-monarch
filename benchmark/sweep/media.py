@@ -2,11 +2,14 @@
 """Write the seven synthetic inputs used by testing-only workflows.
 
 Use the workflows' dimensions and ComfyUI input directory. Preserve existing
-files unless --force is set.
+files unless --force is set. Each file takes its name only once its writer
+finished, so a run that stops part way leaves no cut fixture for the next one
+to keep.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import subprocess
 import wave
@@ -128,6 +131,36 @@ JOBS = (
 )
 
 
+def partial_path(path: str) -> str:
+    """The hidden sibling a writer fills before it takes the real name.
+
+    The real extension stays last, because PIL and ffmpeg pick the format from
+    the name.
+    """
+    directory, name = os.path.split(path)
+    stem, extension = os.path.splitext(name)
+    return os.path.join(directory, f".{stem}.partial{extension}")
+
+
+def write_whole(path: str, write) -> None:
+    """Run ``write`` into the partial sibling and give it the real name only once whole.
+
+    A plain run keeps any file already under its name, so a writer that dies
+    part way (ffmpeg failing on an MP4, an interrupt during a save) must leave
+    nothing there: the partial goes, and a file the run was replacing stays.
+    """
+    partial = partial_path(path)
+    try:
+        write(partial)
+        with open(partial, "rb") as written:
+            os.fsync(written.fileno())
+        os.replace(partial, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(partial)
+        raise
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="write the sweep's test media")
     parser.add_argument("--out-dir", default=os.path.expanduser("~/ComfyUI/input"),
@@ -140,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
         if os.path.exists(path) and not args.force:
             print(f"kept {path}")
             continue
-        write(path)
+        write_whole(path, write)
         print(f"wrote {path}")
     return 0
 

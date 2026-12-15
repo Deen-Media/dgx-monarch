@@ -621,7 +621,16 @@ class _ToyModel:
         return x * 10.0 + t.reshape(-1, 1)
 
 
-def _drive_apply_model_seam(monkeypatch, rank, gathered):
+class _ToyModelOtherVariadic(_ToyModel):
+    """A forward whose variadic keyword parameter has another name than ``kwargs``."""
+
+    def _apply_model(self, x, t, c_concat=None, c_crossattn=None, control=None,
+                     transformer_options={}, **extra):  # noqa: B006
+        return super()._apply_model(x, t, c_concat, c_crossattn, control,
+                                    transformer_options, **extra)
+
+
+def _drive_apply_model_seam(monkeypatch, rank, gathered, model_cls=_ToyModel):
     """Install the split on the apply_model seam and run one batch-2 call."""
     import dgx_monarch.adapters.cfg_parallel as cfg_parallel
 
@@ -634,7 +643,7 @@ def _drive_apply_model_seam(monkeypatch, rank, gathered):
         _ApplyModelSeamAdapter(), model_options)
     assert wrapper_type == "apply_model"
 
-    model = _ToyModel(model_options)
+    model = model_cls(model_options)
     transformer_options = {
         **model_options["transformer_options"],
         "cond_or_uncond": [0, 1], "uuids": ["cond", "uncond"],
@@ -680,6 +689,51 @@ def test_apply_model_seam_ranks_cover_the_batch_between_them(monkeypatch):
         model, _ = _drive_apply_model_seam(monkeypatch, rank, [])
         rows.append(model.seen[0]["x"])
     assert torch.equal(torch.cat(rows, dim=0), torch.arange(8.0).reshape(2, 4))
+
+
+def test_the_variadic_keywords_are_sliced_whatever_the_parameter_is_called(monkeypatch):
+    """The slice rule finds the forward's variadic keyword parameter by its kind, so a
+    forward that names it otherwise still has its extra arguments sliced to the rank's rows."""
+    model, _ = _drive_apply_model_seam(monkeypatch, 1, [], model_cls=_ToyModelOtherVariadic)
+    call = model.seen[0]
+    assert torch.equal(call["attention_mask"], torch.ones(1, 5))
+    assert call["num_tokens"] == 7
+    assert call["transformer_options"]["cond_or_uncond"] == [1]
+
+
+def test_options_inside_a_renamed_variadic_are_checked_and_sliced_as_options(monkeypatch):
+    """Options that ride inside the variadic keywords meet the output-hook check, and are
+    sliced as options: the condition labels follow the rank's rows, sigmas stay whole."""
+    import dgx_monarch.adapters.cfg_parallel as cfg_parallel
+
+    _install_patcher_extension(monkeypatch)
+    monkeypatch.setattr(cfg_parallel, "cfg_world", lambda: 2)
+    monkeypatch.setattr(cfg_parallel, "cfg_rank", lambda: 0)
+    monkeypatch.setattr(cfg_parallel, "_all_gather_cfg", lambda local: local)
+    seen: list = []
+
+    class Executor:
+        def __init__(self):
+            self.original = self.forward
+            self.class_obj = None
+
+        def forward(self, x, **extra):
+            raise AssertionError("signature only")
+
+        def __call__(self, x, **extra):
+            seen.append(extra)
+            return x
+
+    wrapper = cfg_parallel.make_cfg_parallel_wrapper(_ApplyModelSeamAdapter())
+    hooked = {"patches": {"attn1_output_patch": [lambda *a, **k: None]}}
+    with pytest.raises(UnsupportedModelError, match="attn1_output_patch"):
+        wrapper(Executor(), torch.zeros(2, 4), transformer_options=hooked)
+    assert seen == []
+    options = {"cond_or_uncond": [0, 1], "uuids": ["cond", "uncond"],
+               "sigmas": torch.tensor([3.0, 3.0])}
+    wrapper(Executor(), torch.zeros(2, 4), transformer_options=options)
+    assert seen[0]["transformer_options"]["cond_or_uncond"] == [0]
+    assert torch.equal(seen[0]["transformer_options"]["sigmas"], torch.tensor([3.0, 3.0]))
 
 
 def test_install_is_idempotent_across_a_reload(monkeypatch):
