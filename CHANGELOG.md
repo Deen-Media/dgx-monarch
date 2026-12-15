@@ -2872,8 +2872,10 @@ sections after them list every change.
   which still waited for that stop (on the pair the quote decided at 12.6 s
   and the refusal arrived at 58.7 s): the quote's own wait had already
   started the stop, and the render's error handling then waited 46 s for the
-  fleet that stop held. The stop now runs on while the refusal reaches you,
-  and the next render waits for it at its start. Ctrl+C during a quote ends it instead of
+  fleet that stop held. Its cleanup, which gives back the render's prepared
+  sample and its claim on the fleet, waited on the same lock. The stop now
+  runs on while the refusal reaches you, gives those two back itself when it
+  ends, and the next render waits for it at its start. Ctrl+C during a quote ends it instead of
   reading as a rank that did not answer.
 - Fix: stopping ComfyUI with Ctrl+C during a render prints the exit notice
   and nothing after it, where the render's raw "Endpoint call ... failed"

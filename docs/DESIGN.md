@@ -287,7 +287,12 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   (`reconcile_running.unless_quote_refused`): that render starts the cleanup
   detached, or, when the quote's own wait already started it, leaves the
   failure to that running cleanup and never waits on the fleet it holds
-  (`stop_owns_quote_refusal`), so its deadline is the wait it states. A cluster bring-up that
+  (`stop_owns_quote_refusal`). Its own cleanup, which abandons its prepared
+  sample and closes its render session, takes that fleet's lock too, so while
+  the cleanup runs the render leaves both to the cleanup's thread, which
+  releases them once, whatever its outcome, after its shutdown has let the lock
+  go (`reconcile_running.hand_to_stop`). So the refused render's deadline is
+  the wait it states. A cluster bring-up that
   failed with a Worker's loss poisons the session only until every host shows
   the processes it spawned gone (`failed_bring_up`): the next render and the
   Reset ask. One that failed before every rank's process started may still

@@ -322,6 +322,7 @@ def reconcile_thread_main(handle: Any, exc: BaseException, token: object) -> Non
             latch_reconcile_launch_failure(
                 handle, "supervision reconcile thread ended without a terminal outcome")
     finally:
+        reconcile_running.release_handed()  # a refused render's owners (hand_to_stop), with the lock let go
         if (not getattr(handle, "teardown_complete", False)
                 and not getattr(handle, "replacement_blocked", None)
                 and not mesh_safety.token_present(id(handle))):
