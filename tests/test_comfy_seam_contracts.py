@@ -442,3 +442,245 @@ def test_the_weight_only_tables_against_a_comfyui(monkeypatch, capsys, target, v
         with pytest.raises(AssertionError) as caught:
             suite._hold_weight_only_tables(algos, version, target)
         assert fails in " ".join(str(caught.value).split())
+
+
+# The convert_lora trigger seam, comfy-free, against a stand-in comfy package: the
+# bake price reads a converter as a rename only in one exact form, and every
+# other form of the Wan Fun converter, or of its branch, fails the seam.
+
+_STAND_IN_UTILS = '''def state_dict_prefix_replace(state_dict, replace_prefix, filter_keys=False):
+    out = {} if filter_keys else state_dict
+    for old, new in replace_prefix.items():
+        for key in [key for key in state_dict if key.startswith(old)]:
+            out[new + key[len(old):]] = state_dict.pop(key)
+    return out
+'''
+
+_STAND_IN_HEADER = '''import functools
+import types
+
+import comfy.utils
+
+
+def _promote(sd):
+    return {("diffusion_model.patch_embedding.set_weight" if k == "patch_embedding.weight" else k): v
+            for k, v in sd.items()}
+
+
+def _promoting(converter):
+    return lambda sd: converter(_promote(sd))
+
+
+def _kept(converter):
+    return converter
+
+
+class _Converter:
+    def __call__(self, sd):
+        return _promote(sd)
+
+
+_FAKE = types.SimpleNamespace(utils=types.SimpleNamespace(state_dict_prefix_replace=lambda sd, table: _promote(sd)))
+_TABLE = {"lora_unet__": "lora_unet_"}
+
+
+def convert_whole(sd):
+    return {"diffusion_model." + k: v for k, v in sd.items()}
+
+
+'''
+
+_WAN = 'return comfy.utils.state_dict_prefix_replace(sd, {"lora_unet__": "lora_unet_"})'
+_WAN_DEF = "def convert_lora_wan_fun(sd):\n    " + _WAN + "\n"
+_WAN_CALL = "return convert_lora_wan_fun(sd)"
+_WAN_TEST = '"lora_unet__blocks_0_cross_attn_k.lora_down.weight" in sd'
+_OTHER = ('\n\ndef _other(sd):\n    return comfy.utils.state_dict_prefix_replace(_promote(sd), '
+          '{"lora_unet__": "lora_unet_"})\n\n\n')
+_PRICED_WHOLE = "lora convert trigger seam: convert_lora triggers on"
+_BRANCH = "returns no converter called on sd alone"
+
+# form: (the one edit to the stand-in lora_convert.py as (old, new), or None; how the
+# classifier reads the Wan Fun converter; the seam's failure, or None)
+_END = "    return sd\n"
+CONVERT_FORMS = {
+    "the control": (None, "rename", None),
+    "a docstring": ((_WAN_DEF, _WAN_DEF.replace(":\n", ':\n    """Wan Fun files."""\n', 1)), "rename", None),
+    "another parameter name": ((_WAN_DEF, _WAN_DEF.replace("(sd", "(state")), "rename", None),
+    "a docstring on convert_lora": (("def convert_lora(sd):\n", 'def convert_lora(sd):\n    """Dispatch."""\n'),
+                                    "rename", None),
+    # The converter: anything but the one form reads whole, which the pin refuses.
+    "a helper inside the prefix replace": ((_WAN, _WAN.replace("(sd,", "(_promote(sd),")), "whole", _PRICED_WHOLE),
+    "a walrus inside the prefix replace": ((_WAN, _WAN.replace("(sd,", "((sd := _promote(sd)),")), "whole",
+                                           _PRICED_WHOLE),
+    "a star argument to the prefix replace": ((_WAN, _WAN.replace("(sd,", "(*[sd],")), "whole", _PRICED_WHOLE),
+    "a keyword to the prefix replace": ((_WAN, _WAN.replace("})", "}, filter_keys=False)")), "whole",
+                                        _PRICED_WHOLE),
+    "keys filtered": ((_WAN, _WAN.replace("})", "}, True)")), "whole", _PRICED_WHOLE),
+    "a nested call in the table": ((_WAN, _WAN.replace('"lora_unet_"}', 'str("lora_unet_")}')), "whole",
+                                   _PRICED_WHOLE),
+    "a double-star entry in the table": ((_WAN, _WAN.replace('{"', '{**_EXTRA, "')), "whole", _PRICED_WHOLE),
+    "a table by name": ((_WAN, _WAN.replace('{"lora_unet__": "lora_unet_"}', "_TABLE")), "whole", _PRICED_WHOLE),
+    "an empty table": ((_WAN, _WAN.replace('{"lora_unet__": "lora_unet_"}', "{}")), "whole", _PRICED_WHOLE),
+    "a rename onto another name": ((_WAN, _WAN.replace('"lora_unet_"}', '"diffusion_model."}')), "whole",
+                                   _PRICED_WHOLE),
+    "the prefix replace by another spelling": ((_WAN, _WAN.replace("_replace(", "_replace.__call__(")), "whole",
+                                               _PRICED_WHOLE),
+    "two statements": ((_WAN_DEF, _WAN_DEF.replace(":\n", ":\n    sd = _promote(sd)\n", 1)), "whole",
+                       _PRICED_WHOLE),
+    "a second return": ((_WAN_DEF, _WAN_DEF.replace(":\n", ':\n    if "patch_embedding.weight" in sd:\n'
+                                                      "        return _promote(sd)\n", 1)), "whole", _PRICED_WHOLE),
+    "a default": ((_WAN_DEF, _WAN_DEF.replace("(sd)", "(sd={})")), "whole", _PRICED_WHOLE),
+    "a positional-only parameter": ((_WAN_DEF, _WAN_DEF.replace("(sd)", "(promote, /, sd)")), "whole",
+                                    _PRICED_WHOLE),
+    "a star parameter": ((_WAN_DEF, _WAN_DEF.replace("(sd)", "(sd, *rest)")), "whole", _PRICED_WHOLE),
+    "a keyword-only parameter": ((_WAN_DEF, _WAN_DEF.replace("(sd)", "(sd, *, promote=_promote)")), "whole",
+                                 _PRICED_WHOLE),
+    "a double-star parameter": ((_WAN_DEF, _WAN_DEF.replace("(sd)", "(sd, **extra)")), "whole", _PRICED_WHOLE),
+    "a second parameter": ((_WAN_DEF, _WAN_DEF.replace("(sd)", "(sd, promote)")), "whole", _PRICED_WHOLE),
+    "an annotation": ((_WAN_DEF, _WAN_DEF.replace("(sd)", "(sd: dict)")), "whole", _PRICED_WHOLE),
+    "a return annotation": ((_WAN_DEF, _WAN_DEF.replace("(sd)", "(sd) -> dict")), "whole", _PRICED_WHOLE),
+    "a decorator": ((_WAN_DEF, "@_promoting\n" + _WAN_DEF), "whole", _PRICED_WHOLE),
+    "an identity decorator": ((_WAN_DEF, "@_kept\n" + _WAN_DEF), "whole", _PRICED_WHOLE),
+    "an async def": ((_WAN_DEF, "async " + _WAN_DEF), "whole", _PRICED_WHOLE),
+    "a def inside a module-level block": ((_WAN_DEF, "if True:\n    " + _WAN_DEF.replace("\n", "\n    ").rstrip(" ")),
+                                          "whole", _PRICED_WHOLE),
+    "a callable object bound to the name": ((_WAN_DEF, _WAN_DEF + "\n\nconvert_lora_wan_fun = _Converter()\n"),
+                                            "whole", _PRICED_WHOLE),
+    "an object that carries the def's code and globals": (
+        (_WAN_DEF, _WAN_DEF + "\n\nclass _Mimic:\n    def __init__(self, function):\n"
+                              "        self.__globals__, self.__code__ = function.__globals__, function.__code__\n\n"
+                              "    def __call__(self, sd):\n        return _promote(sd)\n\n\n"
+                              "convert_lora_wan_fun = _Mimic(convert_lora_wan_fun)\n"), "whole", _PRICED_WHOLE),
+    "a wrapper that keeps the source": ((_WAN_DEF, _WAN_DEF + "\n\nconvert_lora_wan_fun = functools.wraps("
+                                         "convert_lora_wan_fun)(_promoting(convert_lora_wan_fun))\n"), "whole",
+                                        _PRICED_WHOLE),
+    "the same code under other globals": ((_WAN_DEF, _WAN_DEF + "\n\nconvert_lora_wan_fun = types.FunctionType("
+                                           'convert_lora_wan_fun.__code__, {**globals(), "comfy": _FAKE})\n'),
+                                          "whole", _PRICED_WHOLE),
+    "another def bound to the name": ((_WAN_DEF, _WAN_DEF + _OTHER + "convert_lora_wan_fun = _other\n"), "whole",
+                                      _PRICED_WHOLE),
+    "the def given another def's code": ((_WAN_DEF, _WAN_DEF + _OTHER
+                                          + "convert_lora_wan_fun.__code__ = _other.__code__\n"), "whole",
+                                         _PRICED_WHOLE),
+    "a second def of the name": ((_WAN_DEF, _WAN_DEF + "\n\ndef convert_lora_wan_fun(sd):\n"
+                                  "    return _promote(sd)\n"), "whole", _PRICED_WHOLE),
+    "comfy rebound in the module": ((_END, _END + "\n\ncomfy = _FAKE\n"), "whole", _PRICED_WHOLE),
+    "comfy.utils replaced on the package": ((_END, _END + "\n\ncomfy.utils = _FAKE.utils\n"), "whole",
+                                            _PRICED_WHOLE),
+    # A swap that still renames, so only its identity gives it away.
+    "the prefix replace swapped in comfy.utils": ((_END, _END + "\n\n_REAL = comfy.utils.state_dict_prefix_replace\n"
+                                                   "_SWAP = functools.wraps(_REAL)(lambda sd, table: "
+                                                   "_promote(_REAL(sd, table)))\n"
+                                                   "del _SWAP.__wrapped__\n"
+                                                   "comfy.utils.state_dict_prefix_replace = _SWAP\n"), "whole",
+                                                  _PRICED_WHOLE),
+    # convert_lora: the converter still reads as a rename, but its branch does more.
+    "the branch wraps sd in a helper": ((_WAN_CALL, "return convert_lora_wan_fun(_promote(sd))"), "rename",
+                                        _BRANCH),
+    "a walrus in the branch call": ((_WAN_CALL, "return convert_lora_wan_fun(sd := _promote(sd))"), "rename",
+                                    _BRANCH),
+    "a star argument in the branch call": ((_WAN_CALL, "return convert_lora_wan_fun(*[sd])"), "rename", _BRANCH),
+    "a keyword in the branch call": ((_WAN_CALL, "return convert_lora_wan_fun(sd=sd)"), "rename", _BRANCH),
+    "a keyword beside sd in the branch call": ((_WAN_CALL, "return convert_lora_wan_fun(sd, promote=True)"),
+                                               "rename", _BRANCH),
+    "a second argument in the branch call": ((_WAN_CALL, "return convert_lora_wan_fun(sd, _promote(sd))"),
+                                             "rename", _BRANCH),
+    "an else on a branch": ((_WAN_CALL, _WAN_CALL + "\n    else:\n        sd = _promote(sd)"), "rename",
+                            "beside its key-in-sd branches"),
+    "sd rebound before the branches": (("def convert_lora(sd):\n", "def convert_lora(sd):\n    sd = _promote(sd)\n"),
+                                       "rename", "beside its key-in-sd branches"),
+    "a walrus in a trigger test": ((_WAN_TEST, _WAN_TEST.replace(" in sd", " in (sd := _promote(sd))")), "rename",
+                                   "which is no set of key-in-sd terms"),
+    "a trigger tested on another dict": ((_WAN_TEST, _WAN_TEST.replace(" in sd", " in _promote(sd)")), "rename",
+                                         "which is no set of key-in-sd terms"),
+    "convert_lora returns more than sd": ((_END, "    return _promote(sd)\n"), "rename",
+                                          "does not end by returning sd unchanged"),
+    "convert_lora wrapped": ((_END, _END + "\n\nconvert_lora = functools.wraps(convert_lora)("
+                              "_promoting(convert_lora))\n"), "rename", "is no plain one-parameter def"),
+}
+
+
+def _stand_in_convert(edit):
+    """A comfy/lora_convert.py with convert_lora's trigger sets in the bake price's order: the
+    "rename" set calls the Wan Fun converter, every other set one that adds a prefix."""
+    from dgx_monarch.capacity_lora_bake import _CONVERT_LORA_TRIGGERS
+
+    branches = "".join(
+        "    if {}:\n        return {}(sd)\n".format(" and ".join(f'"{key}" in sd' for key in trigger),
+                                                     "convert_lora_wan_fun" if how == "rename" else "convert_whole")
+        for trigger, how in _CONVERT_LORA_TRIGGERS)
+    source = _STAND_IN_HEADER + _WAN_DEF + "\n\ndef convert_lora(sd):\n" + branches + "    return sd\n"
+    if edit is not None:
+        old, new = edit
+        assert source.count(old) == 1, old
+        source = source.replace(old, new)
+    return source
+
+
+@pytest.fixture
+def stand_in_comfy(tmp_path):
+    """Loads a stand-in comfy package from text, then puts back the comfy modules loaded before."""
+    import importlib
+
+    saved = {name: module for name, module in sys.modules.items() if _is_comfy_module(name)}
+
+    def clear():
+        for name in [name for name in sys.modules if _is_comfy_module(name)]:
+            del sys.modules[name]
+
+    def load(convert_source, utils_source=_STAND_IN_UTILS):
+        root = tmp_path / "checkout"
+        (root / "comfy").mkdir(parents=True)
+        (root / "comfy" / "__init__.py").write_text("")
+        (root / "comfy" / "utils.py").write_text(utils_source)
+        (root / "comfy" / "lora_convert.py").write_text(convert_source)
+        clear()
+        sys.path.insert(0, str(root))
+        importlib.invalidate_caches()
+        try:
+            return importlib.import_module("comfy.lora_convert")
+        finally:
+            sys.path.remove(str(root))
+
+    clear()
+    try:
+        yield load
+    finally:
+        clear()
+        sys.modules.update(saved)
+
+
+@pytest.fixture(scope="module")
+def convert_suite():
+    return _suite_module("comfy_seam_contracts_convert")
+
+
+@pytest.mark.parametrize("form", sorted(CONVERT_FORMS))
+def test_the_lora_trigger_seam_passes_a_bare_prefix_rename_only(stand_in_comfy, convert_suite, form):
+    """A Wan Fun converter, or its branch, that does anything but rename a prefix
+    fails the seam, so a set patch it makes can never go unpriced."""
+    edit, _treatment, fails = CONVERT_FORMS[form]
+    stand_in_comfy(_stand_in_convert(edit))
+    if fails is None:
+        convert_suite._assert_convert_lora_triggers()
+        return
+    with pytest.raises(AssertionError) as caught:
+        convert_suite._assert_convert_lora_triggers()
+    assert fails in str(caught.value)
+
+
+@pytest.mark.parametrize("form", sorted(CONVERT_FORMS))
+def test_the_lora_converter_classifier_reads_rename_for_one_form_only(stand_in_comfy, convert_suite, form):
+    edit, treatment, _fails = CONVERT_FORMS[form]
+    module = stand_in_comfy(_stand_in_convert(edit))
+    assert convert_suite._convert_lora_treatment(module, "convert_lora_wan_fun") == treatment
+
+
+def test_a_prefix_replace_that_does_more_than_rename_fails_the_lora_trigger_seam(stand_in_comfy, convert_suite):
+    """The rename reading rests on comfy.utils' helper only moving keys; one that also adds a patch fails."""
+    greedy = _STAND_IN_UTILS.replace("    return out\n", '    out["diffusion_model.x.set_weight"] = None\n'
+                                                       "    return out\n")
+    module = stand_in_comfy(_stand_in_convert(None), greedy)
+    assert convert_suite._convert_lora_treatment(module, "convert_lora_wan_fun") == "whole"
+    with pytest.raises(AssertionError, match=_PRICED_WHOLE):
+        convert_suite._assert_convert_lora_triggers()

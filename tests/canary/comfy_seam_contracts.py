@@ -6346,22 +6346,95 @@ def _assert_lora_shape_changing_set_seam() -> None:
     _assert_convert_lora_triggers()
 
 
-def _convert_lora_treatment(converter: Callable[..., object]) -> str:
-    """"rename" for a converter that only renames prefixes capacity_lora_bake's
-    ``_normalize`` cannot tell apart (one ``state_dict_prefix_replace`` call with
-    literal pairs), so the ordinary mapping reads the file as ComfyUI patches it;
-    "whole" for any other converter, which may turn keys into new patches."""
+def _module_def(module: object, name: str) -> object | None:
+    """The ``ast.FunctionDef`` of ``module``'s one top-level ``def name``, when the
+    function the module holds under ``name`` runs exactly that def's code, compiled
+    again from the module's file, with the module's own globals: no wrapper, other
+    def, swapped code or rebinding. None for anything else."""
     import ast
-    import textwrap
+    import types
+
+    function = getattr(module, name, None)
+    if not (isinstance(function, types.FunctionType) and function.__globals__ is vars(module)):
+        return None
+    source = inspect.getsource(module)  # type: ignore[arg-type]
+    defs = [node for node in ast.parse(source).body if getattr(node, "name", None) == name]
+    compiled = [const for const in compile(source, "<module>", "exec", dont_inherit=True).co_consts
+                if isinstance(const, types.CodeType) and const.co_name == name]
+    return defs[0] if defs and isinstance(defs[0], ast.FunctionDef) and compiled == [function.__code__] else None
+
+
+def _plain_function(module: object, name: str) -> object | None:
+    """``_module_def`` for a def of one plain parameter: no decorator, default,
+    annotation, star, keyword-only or positional-only parameter."""
+    node = _module_def(module, name)
+    if node is None:
+        return None
+    arguments = node.args  # type: ignore[attr-defined]
+    if (node.decorator_list or node.returns is not None or arguments.posonlyargs or arguments.vararg
+            or arguments.kwonlyargs or arguments.kwarg or arguments.defaults or len(arguments.args) != 1
+            or arguments.args[0].annotation is not None):
+        return None
+    return node
+
+
+def _without_docstring(body: list) -> list:
+    import ast
+
+    leading = body[:1] and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+        and isinstance(body[0].value.value, str)
+    return body[1:] if leading else body
+
+
+def _is_name(node: object, name: str) -> bool:
+    import ast
+
+    return isinstance(node, ast.Name) and node.id == name
+
+
+def _comfy_prefix_replace(module: object, func: object) -> bool:
+    """``func`` spells ``comfy.utils.state_dict_prefix_replace``, ``module``'s
+    ``comfy`` is the comfy package, that function runs the def in comfy/utils.py
+    (``_module_def``), and it still moves each key with the prefix to the new
+    prefix and keeps every value and every other key."""
+    import ast
+
+    if not (isinstance(func, ast.Attribute) and func.attr == "state_dict_prefix_replace"
+            and isinstance(func.value, ast.Attribute) and func.value.attr == "utils"
+            and _is_name(func.value.value, "comfy")):
+        return False
+    package, utils = sys.modules.get("comfy"), sys.modules.get("comfy.utils")
+    if vars(module).get("comfy") is not package or getattr(package, "utils", None) is not utils:
+        return False
+    if _module_def(utils, "state_dict_prefix_replace") is None:
+        return False
+    replace = utils.state_dict_prefix_replace  # type: ignore[union-attr]
+    kept, moved = object(), object()
+    out = replace({"lora_unet__a.weight": moved, "b.weight": kept}, {"lora_unet__": "lora_unet_"})
+    return (isinstance(out, dict) and sorted(out) == ["b.weight", "lora_unet_a.weight"]
+            and out["lora_unet_a.weight"] is moved and out["b.weight"] is kept)
+
+
+def _convert_lora_treatment(module: object, name: str) -> str:
+    """"rename" ONLY for a converter of exactly one form: a plain one-parameter
+    def (``_plain_function``) whose body, past a docstring, is the lone
+    ``return comfy.utils.state_dict_prefix_replace(<that parameter>, {<str
+    constant>: <str constant>, ...})`` with no other argument, whose pairs
+    capacity_lora_bake's ``_normalize`` cannot tell apart, so the ordinary
+    mapping reads the file as ComfyUI patches it. "whole" for anything else,
+    which may turn keys into new patches."""
+    import ast
 
     from dgx_monarch.capacity_lora_bake import _normalize
 
-    function = ast.parse(textwrap.dedent(inspect.getsource(converter))).body[0]
-    body = [stmt for stmt in function.body
-            if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))]
+    node = _plain_function(module, name)
+    if node is None:
+        return "whole"
+    body = _without_docstring(node.body)
     call = body[0].value if len(body) == 1 and isinstance(body[0], ast.Return) else None
-    if not (isinstance(call, ast.Call) and ast.unparse(call.func) == "comfy.utils.state_dict_prefix_replace"
-            and len(call.args) == 2 and not call.keywords and isinstance(call.args[1], ast.Dict)):
+    if not (isinstance(call, ast.Call) and len(call.args) == 2 and not call.keywords
+            and _is_name(call.args[0], node.args.args[0].arg) and isinstance(call.args[1], ast.Dict)
+            and _comfy_prefix_replace(module, call.func)):
         return "whole"
     table = call.args[1]
     sides = [*table.keys, *table.values]
@@ -6381,38 +6454,47 @@ def _assert_convert_lora_triggers() -> None:
     than rename prices whole; one whose converter only renames a prefix the
     mapping ignores (Wan Fun's) prices by its mapped weights
     (``_CONVERT_LORA_TRIGGERS``). Each ``if`` of convert_lora must test only
-    ``"<key>" in sd`` terms joined by ``and`` and return its converter on ``sd``;
-    the sets, their order and each converter's treatment must equal the repo's,
-    so a new converter, or a rename that starts doing more, fails here.
+    ``"<key>" in sd`` terms joined by ``and`` and return one converter called on
+    exactly convert_lora's own ``sd``; its body holds nothing else, past a
+    docstring, but a last ``return sd``, so nothing rebinds ``sd`` before a
+    branch. The sets, their order and each converter's treatment
+    (``_convert_lora_treatment``, which reads "rename" for one exact form only)
+    must equal the repo's, so a new converter, or a rename whose converter or
+    branch does anything more, fails here.
     """
     import ast
-    import textwrap
-
-    import comfy.lora_convert
+    import importlib
 
     from dgx_monarch.capacity_lora_bake import _CONVERT_LORA_TRIGGERS
 
-    tree = ast.parse(textwrap.dedent(inspect.getsource(comfy.lora_convert.convert_lora)))
-    function = tree.body[0]
-    assert isinstance(function, ast.FunctionDef), "lora convert trigger seam: convert_lora is no function"
+    module = importlib.import_module("comfy.lora_convert")
+    function = _plain_function(module, "convert_lora")
+    assert function is not None, (
+        "lora convert trigger seam: comfy.lora_convert.convert_lora is no plain one-parameter def of its module")
+    parameter = function.args.args[0].arg  # type: ignore[attr-defined]
+    body = _without_docstring(function.body)  # type: ignore[attr-defined]
+    assert body and isinstance(body[-1], ast.Return) and _is_name(body[-1].value, parameter), (
+        f"lora convert trigger seam: convert_lora does not end by returning {parameter} unchanged")
     found: list[tuple[frozenset[str], str]] = []
-    for node in ast.walk(function):
-        if not isinstance(node, ast.If):
-            continue
+    for node in body[:-1]:
+        assert isinstance(node, ast.If) and not node.orelse, (
+            f"lora convert trigger seam: convert_lora runs {ast.unparse(node)[:120]!r} beside its key-in-sd branches")
         terms = node.test.values if isinstance(node.test, ast.BoolOp) and isinstance(node.test.op, ast.And) \
             else [node.test]
         keys = []
         for term in terms:
             assert (isinstance(term, ast.Compare) and len(term.ops) == 1 and isinstance(term.ops[0], ast.In)
-                    and isinstance(term.left, ast.Constant) and isinstance(term.left.value, str)), (
+                    and isinstance(term.left, ast.Constant) and isinstance(term.left.value, str)
+                    and _is_name(term.comparators[0], parameter)), (
                 f"lora convert trigger seam: convert_lora tests {ast.unparse(node.test)!r}, "
-                "which is no set of key-in-dict terms")
+                f"which is no set of key-in-{parameter} terms")
             keys.append(term.left.value)
         returned = node.body[0].value if len(node.body) == 1 and isinstance(node.body[0], ast.Return) else None
-        assert (isinstance(returned, ast.Call) and isinstance(returned.func, ast.Name)
-                and hasattr(comfy.lora_convert, returned.func.id)), (
-            f"lora convert trigger seam: convert_lora's branch on {sorted(keys)} returns no converter of sd")
-        found.append((frozenset(keys), _convert_lora_treatment(getattr(comfy.lora_convert, returned.func.id))))
+        assert (isinstance(returned, ast.Call) and isinstance(returned.func, ast.Name) and not returned.keywords
+                and len(returned.args) == 1 and _is_name(returned.args[0], parameter)), (
+            f"lora convert trigger seam: convert_lora's branch on {sorted(keys)} returns no converter called "
+            f"on {parameter} alone")
+        found.append((frozenset(keys), _convert_lora_treatment(module, returned.func.id)))
     pinned = [(frozenset(trigger), how) for trigger, how in _CONVERT_LORA_TRIGGERS]
     assert found == pinned, (
         f"lora convert trigger seam: convert_lora triggers on {[(sorted(k), how) for k, how in found]}, "

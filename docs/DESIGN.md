@@ -3709,8 +3709,15 @@ covers the whole load by itself. Three rules follow.
   the prefix `lora_unet__` to `lora_unet_`, which the mapping ignores, so a
   Wan Fun file is charged for the weights it patches. The comfy seam canary
   pins the sets, their order and each one's treatment against the
-  converters' code (`capacity_lora_bake._CONVERT_LORA_TRIGGERS`), so a new
-  converter, or a rename that starts doing more, fails it. In any other file, a bare
+  converters' code (`capacity_lora_bake._CONVERT_LORA_TRIGGERS`). It reads a
+  converter as a rename in one exact form only: a plain one-parameter def,
+  the very code its module holds under that name, whose whole body returns
+  `comfy.utils.state_dict_prefix_replace` of that parameter and a table of
+  string pairs the mapping cannot tell apart, called by a `convert_lora`
+  branch on `convert_lora`'s own argument alone, in a `convert_lora` that
+  holds nothing but its key tests and a last `return sd`. Any other form
+  reads whole, so a new converter, or a rename whose converter or branch
+  does anything more, fails the canary. In any other file, a bare
   `.weight` or `.bias` whose module carries no other key, and whose name is
   no adapter part ComfyUI reads, is one `load_lora` reports as "lora key not
   loaded", so it adds nothing; LoCon's `.lora_mid.weight` prices with its
