@@ -7,7 +7,6 @@ import ipaddress
 import os
 import secrets
 import sqlite3
-import sys
 import time
 from contextlib import ExitStack, suppress
 from pathlib import Path
@@ -115,9 +114,7 @@ def _remove_private_file(path: Path, identity: tuple[int, int], text: str) -> No
         try:
             os.unlink(sign_in.take_aside(path, identity, text.encode("ascii")))
         except sign_in.EntryChanged as exc:
-            if exc.kept is not None:
-                print(f"Studio moved a file it did not write from {path} to {exc.kept} and could not put it back.",
-                      file=sys.stderr, flush=True)
+            sign_in.say_kept(exc)
 
 
 def _mismatch(exc: StudioError, store: Any, state: Path, asked: str) -> str:

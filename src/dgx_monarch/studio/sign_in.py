@@ -160,19 +160,31 @@ def read_token_file(path: Path) -> tuple[str, int] | None:
     return found[0].rstrip("\n"), found[1].st_mtime_ns
 
 
+def say_kept(exc: EntryChanged) -> None:
+    """Name, on stderr, a file another program put at a path that was moved aside and could not go back."""
+    if exc.kept is not None:
+        print(f"Studio moved a file it did not write from {exc.path} to {exc.kept} and could not put it back.",
+              file=sys.stderr, flush=True)
+
+
 def remove_matching(path: Path, pattern: re.Pattern[str]) -> bool:
     """Remove an owner-only regular file whose whole content matches pattern; True when removed.
 
     The read checks the open descriptor, and the file read is taken aside
     (private_file.take_aside) before it is removed, so a file swapped in
-    meanwhile stays.
+    meanwhile stays. A file another program put there that the take-aside
+    moved and could not put back is named on stderr (``say_kept``), for
+    ``dgxm studio down`` and a start alike.
     """
     try:
         found = read_private_entry(path, max(_PAGE_LIMIT, _TOKEN_LIMIT))
         if found is None or pattern.fullmatch(found[0].decode("utf-8", "replace")) is None:
             return False
         os.unlink(take_aside(path, (found[1].st_dev, found[1].st_ino), found[0]))
-    except (OSError, ValueError, EntryChanged):
+    except EntryChanged as exc:
+        say_kept(exc)
+        return False
+    except (OSError, ValueError):
         return False
     return True
 

@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from dgx_monarch.studio import __main__ as companion
-from dgx_monarch.studio import sign_in, token_record
+from dgx_monarch.studio import sign_in, token_record, unit_state
 from dgx_monarch.studio.contracts import StudioError
 
 TOKEN_A = "A" * 43 + "\n"
@@ -261,6 +261,38 @@ def test_shutdown_removal_takes_its_own_file_and_names_one_it_could_not_put_back
     assert target.read_text() == THIRD and len(kept) == 1 and kept[0].read_text() == THEIRS
     assert capsys.readouterr().err == (f"Studio moved a file it did not write from {target} to {kept[0]} "
                                        "and could not put it back.\n")
+
+
+@pytest.mark.parametrize("caller", ["down", "start"])
+def test_a_leftover_removal_names_a_file_it_could_not_put_back(tmp_path, monkeypatch, capsys, caller):
+    """``dgxm studio down`` (remove_leftovers) and a start (remove_matching on a killed start's file) both
+    print the exit removal's one line for another program's file they moved aside and could not put back."""
+    state = private(tmp_path, "state")
+    (state / unit_state.LOCK_FILE).write_text("")  # a lock no companion holds, as after down
+    target = state / sign_in.OWNER_FILE
+    target.write_text(TOKEN_A)
+    target.chmod(0o600)
+    around_the_move(monkeypatch, target, before=lambda: put(target, THEIRS), after=lambda: put(target, THIRD))
+    if caller == "down":
+        assert unit_state.remove_leftovers(state) == []
+    else:
+        assert sign_in.remove_matching(target, sign_in.EARLIER_TOKEN) is False
+    monkeypatch.undo()
+    [kept] = [p for p in state.iterdir() if p.name.startswith(".owner-token.")]
+    assert target.read_text() == THIRD and kept.read_text() == THEIRS
+    assert capsys.readouterr().err == (f"Studio moved a file it did not write from {target} to {kept} "
+                                       "and could not put it back.\n")
+
+
+def test_a_leftover_removal_that_puts_the_file_back_says_nothing(tmp_path, monkeypatch, capsys):
+    state = private(tmp_path, "state")
+    (state / unit_state.LOCK_FILE).write_text("")  # a lock no companion holds, as after down
+    target = state / sign_in.OWNER_FILE
+    target.write_text(TOKEN_A)
+    target.chmod(0o600)
+    around_the_move(monkeypatch, target, before=lambda: put(target, THEIRS))
+    assert unit_state.remove_leftovers(state) == []
+    assert target.read_text() == THEIRS and capsys.readouterr().err == ""
 
 
 def test_a_killed_starts_leftover_is_removed_only_while_it_is_the_file_read(tmp_path, monkeypatch):

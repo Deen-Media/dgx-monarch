@@ -197,6 +197,24 @@ def test_the_update_interpreter_is_judged_as_the_file_its_venv_link_names(tmp_pa
 
 
 @LISTED
+def test_the_update_interpreters_venv_config_with_a_list_is_refused(tmp_path, listed):
+    """The pyvenv.cfg above the interpreter is judged by its own access list, not the interpreter's."""
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    interpreter = venv / "bin" / "python3"
+    interpreter.write_text("#!/bin/sh\n", encoding="ascii")
+    interpreter.chmod(0o755)
+    config = _entry(venv / "pyvenv.cfg", folder=False, listed=listed)
+    if listed:
+        with pytest.raises(StudioError, match="environment configuration") as refused:
+            update_controller.binding({"config": {"executable": str(interpreter)}})
+        assert refused.value.code == "update_interpreter"
+    else:
+        environment = update_controller.binding({"config": {"executable": str(interpreter)}})["environment"]
+        assert [entry["path"] for entry in environment if entry["sha256"]] == [str(config)]
+
+
+@LISTED
 def test_the_driver_interpreter_with_a_list_is_refused(tmp_path, monkeypatch, listed):
     """The driver service's interpreter, named through a link as a venv names it."""
     unit_root = tmp_path / "units"

@@ -128,8 +128,10 @@ NOT_REFUSAL_CLASSES = frozenset({
     # not grant or override model, topology, capacity, or consent authority.
     "StudioError",
     # The entry at a token file path is not the file Studio read
-    # (studio/private_file.py): the writer turns it into a StudioError, the
-    # exit cleanup into one line. It answers no request.
+    # (studio/private_file.py): the writer turns it into a StudioError; the
+    # exit cleanup, `dgxm studio down` and a start's removal of a killed
+    # start's file into one line naming where another program's file went
+    # (sign_in.say_kept). It answers no request.
     "EntryChanged",
     "WorkflowError",
     "DraftError",

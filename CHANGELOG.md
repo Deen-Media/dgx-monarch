@@ -3250,7 +3250,10 @@ sections after them list every change.
   land in `operations.lock` ([Studio](docs/STUDIO.md)).
 - Fix: `dgxm studio down` holds the companion's lock while it removes a dead
   token file and sign-in page, so a Studio started at that moment keeps its
-  fresh sign-in link. A first Studio start that meets a busy port no longer
+  fresh sign-in link. Where that removal, or a start's removal of a killed
+  start's files, moved another program's file aside and could not put it
+  back, it names the file and where it now is on stderr, as the exit removal
+  does. A first Studio start that meets a busy port no longer
   binds its new state directory to the driver address it was given.
 - Fix: `dgxm studio up`, `down` and `token --rotate` now take their lock,
   `studio-unit.lock`, in the dgx-monarch folder of the config home the
