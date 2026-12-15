@@ -2149,6 +2149,31 @@ Four invariants that no consent can change:
    earn the sibling-context stamp, so a later `auto` render of the same file
    uses a different capability context and requires a separate proof.
 
+**Revokes go first.** A grant writes its row before its memo (invariant 1); a
+revoke runs the other way round. Revoking one consent, or turning the standing
+auto-rescue toggle off (`nodes/consent_standing.py`), changes the memo first
+and then writes the revoke row as best it can, since revoking is the safe
+direction: after a failure the ledger can show a grant that nothing honours,
+never a bypass in force that it calls revoked. One case remains. When the
+toggle's memo is replaced but its directory does not sync, the store raises,
+yet the memo already reads the new value, so the toggle reads it back, in
+either direction, and the memo as read decides: off is off and writes its
+revoke row, on is on and clears the eligible cards, each with a 200 that says
+the setting may not survive a power cut, and a power cut can then bring the
+toggle back on while the ledger holds a revoke row. A memo that still reads
+the old value answers 503, and an OFF writes no revoke row. An unreadable memo
+reads as off, as it does for every reader (`consent_store.read`). Within one
+ComfyUI process, changes to the toggle take turns under one lock, so an ON and
+an OFF that overlap cannot leave the bypass on behind a revoke row; a post that
+cannot take the lock within its bound answers 503 and changes nothing. Two
+processes that share one cache directory are not serialized. A 200 from `POST
+/dgxm/consent` whose user must know something (a revoke row not durable or not
+written, a setting that may not survive a power cut) carries that text in
+`notice`, a field a plain 200 never has; `detail` keeps its meaning, the words
+of a refusal. The panel shows a notice where it shows a failure, under the
+toggle or in place of the revoked row, without "Could not", until the next
+action on that control or until a card or grant comes back under that key.
+
 **What an aborted ceremony may take, and from whom.** If a Gate run ends
 without a verdict, first-use handling normally disables both residency
 optimizations before dispatching the requested render.
@@ -2276,10 +2301,9 @@ optimizations before dispatching the requested render.
   written or that the denial stands. A consent whose grant row answered so
   is refused all the same, since no consent may outlive its audit row; a
   standing or environment bypass still applies, as it does when its row is
-  not written, and the next bypass writes its row again. A revoke row that
-  answered so still turns the standing auto-rescue toggle off, with a 200
-  that says so, since revoking is the safe direction and readers read the
-  row; a revoke row not written at all leaves the toggle on, as before. The
+  not written, and the next bypass writes its row again. A revoke whose row
+  answered so, or was not written at all, revokes all the same ("Revokes go
+  first", above), with a 200 whose `notice` says which. The
   two capacity certificates answer False as before, and the repair stops
   there with exit 2. A failed fsync of the row itself is a plain write
   failure (False, and the words of a row not written), though a new reader

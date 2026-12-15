@@ -137,6 +137,19 @@ def unsynced_words(row: str, outcome: str = "") -> str:
             "ComfyUI output directory")
 
 
+def revoke_row_words(granted: str, *, in_ledger: bool) -> str:
+    """The sentence a revoke that took effect adds when its audit row is not durable.
+
+    ``granted`` names what the ledger may still show as granted. ``in_ledger``:
+    the row is in the ledger and only its directory did not sync
+    (``NAME_NOT_DURABLE``); otherwise it was not written, though a row whose own
+    fsync failed may still be in the file, hence "may"."""
+    if in_ledger:
+        return unsynced_words("Its revoke row") + "."
+    return (f"Its revoke could not be recorded in the identity-gate ledger, so the ledger may still show "
+            f"{granted} as granted; check that the ComfyUI output directory is writable.")
+
+
 def new_consent_id() -> str:
     """Mint the identifier shared by a pending consent, memo, and audit rows.
 

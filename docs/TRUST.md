@@ -149,9 +149,15 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
    and a later reader reads it: `record()` answers `NAME_NOT_DURABLE`, neither
    True nor False, its callers say the row is in the ledger and may not survive
    a power cut, a grant row so written refuses its grant
-   ([`test_consent_endpoints.py:1418-1455`](../tests/test_consent_endpoints.py#L1418-L1455 "anchor:test_an_accept_whose_row_is_read_but_not_durable_is_refused_and_says_so")),
-   and a revoke row so written still turns the standing auto-rescue toggle off
-   ([`test_consent_endpoints.py:1363-1379`](../tests/test_consent_endpoints.py#L1363-L1379 "anchor:test_the_toggle_turns_off_when_its_revoke_row_is_read_but_its_directory_did_not_sync"));
+   ([`test_consent_endpoints.py:1689-1726`](../tests/test_consent_endpoints.py#L1689-L1726 "anchor:test_an_accept_whose_row_is_read_but_not_durable_is_refused_and_says_so")),
+   and a revoke so answered still takes effect, since a revoke changes the memo
+   first and writes its row as best it can: the standing auto-rescue toggle goes
+   off whether its revoke row is not durable or not written at all, and one
+   consent's revoke stands, each with a 200 whose `notice` says which
+   ([`test_consent_endpoints.py:1363-1380`](../tests/test_consent_endpoints.py#L1363-L1380 "anchor:test_the_toggle_turns_off_when_its_revoke_row_is_read_but_its_directory_did_not_sync"),
+   [`test_consent_endpoints.py:1434-1460`](../tests/test_consent_endpoints.py#L1434-L1460 "anchor:test_the_toggle_turns_off_when_its_revoke_row_is_not_written"),
+   [`test_consent_endpoints.py:1463-1477`](../tests/test_consent_endpoints.py#L1463-L1477 "anchor:test_the_toggle_turns_off_before_its_revoke_row_and_on_after_its_grant_row"),
+   [`test_consent_endpoints.py:1665-1686`](../tests/test_consent_endpoints.py#L1665-L1686 "anchor:test_a_revoke_whose_row_is_not_durable_or_not_written_is_revoked_and_says_so"));
    readers take the shared lock when a writer lets go of it within
    1.5 s (`gate_ledger_io.READ_LOCK_DEADLINE_S`), so a live writer's row is never
    read half written, and read without it past that bound, so a stopped writer
@@ -862,7 +868,7 @@ copied from historical evidence.
     A later current-source PASS permits a fresh consent, and the older FAIL
     then stays in the ledger only as audit history. These rules are implemented in
     [`consent_quarantine.py:349-422`](../src/dgx_monarch/nodes/consent_quarantine.py#L349-L422 "anchor:quarantine_decisions") and
-    [`consent_routes.py:142-170`](../src/dgx_monarch/nodes/consent_routes.py#L142-L170 "anchor:_live_rows"), and covered by
+    [`consent_routes.py:145-173`](../src/dgx_monarch/nodes/consent_routes.py#L145-L173 "anchor:_live_rows"), and covered by
     [`test_consent_endpoints.py:501-519`](../tests/test_consent_endpoints.py#L501-L519 "anchor:test_accept_refuses_a_card_after_persisted_gate_fail"),
     [`test_consent_endpoints.py:522-543`](../tests/test_consent_endpoints.py#L522-L543 "anchor:test_consent_state_omits_quarantined_rows_without_mutating_them"),
     [`test_consent_endpoints.py:546-570`](../tests/test_consent_endpoints.py#L546-L570 "anchor:test_consent_state_uses_one_memo_snapshot_for_rows_and_quarantine"),
@@ -887,7 +893,25 @@ copied from historical evidence.
     the durability unknown, and the store raises `ConsentStoreError` instead of
     reporting durable success; cancellation keeps its exact identity. A revoke
     therefore never reports durable success while the old grant might return
-    after a crash. The publication boundary is
+    after a crash. The standing toggle reads the memo back after that error,
+    in either direction, and the memo as read decides: off writes its revoke
+    row, on clears the eligible cards, and each answers 200 with a `notice`
+    that the setting may not survive a power cut, the one case where a power
+    cut can bring back a bypass the ledger calls revoked; a memo that still
+    reads the old value answers 503, and an OFF then writes no revoke row. An
+    unreadable memo reads as off, as for every reader. Within one ComfyUI
+    process, toggle changes take turns under one lock with a bounded wait;
+    two processes that share one cache directory are not serialized
+    ([`consent_standing.py:56-67`](../src/dgx_monarch/nodes/consent_standing.py#L56-L67 "anchor:_save"),
+    [`consent_standing.py:70-93`](../src/dgx_monarch/nodes/consent_standing.py#L70-L93 "anchor:_change"),
+    [`consent_standing.py:96-112`](../src/dgx_monarch/nodes/consent_standing.py#L96-L112 "anchor:toggle"),
+    covered by
+    [`test_consent_endpoints.py:1488-1502`](../tests/test_consent_endpoints.py#L1488-L1502 "anchor:test_a_toggle_whose_memo_is_not_replaced_does_not_change_and_writes_no_revoke_row"),
+    [`test_consent_endpoints.py:1505-1543`](../tests/test_consent_endpoints.py#L1505-L1543 "anchor:test_the_toggle_follows_its_memo_when_only_the_memos_directory_did_not_sync"),
+    [`test_consent_endpoints.py:1546-1565`](../tests/test_consent_endpoints.py#L1546-L1565 "anchor:test_an_unreadable_memo_after_a_store_error_reads_as_off"),
+    [`test_consent_endpoints.py:1568-1597`](../tests/test_consent_endpoints.py#L1568-L1597 "anchor:test_an_on_and_an_off_at_once_take_turns") and
+    [`test_consent_endpoints.py:1600-1640`](../tests/test_consent_endpoints.py#L1600-L1640 "anchor:test_a_change_whose_route_gave_up_does_nothing")).
+    The publication boundary is
     [`consent_store.py:273-294`](../src/dgx_monarch/consent_store.py#L273-L294 "anchor:_write_atomic") and
     [`consent_store.py:297-311`](../src/dgx_monarch/consent_store.py#L297-L311 "anchor:_fsync_parent_directory"), covered by
     [`test_consent_store.py:122-140`](../tests/test_consent_store.py#L122-L140 "anchor:test_directory_fsync_failure_after_replace_is_loud") and
@@ -898,7 +922,7 @@ copied from historical evidence.
     was allowed; the FAIL
     records what was later proven unsafe and governs trust lookup. Quarantine
     after a certified load fails is covered by
-    [`test_ledger_v9.py:606-629`](../tests/test_ledger_v9.py#L606-L629 "anchor:test_a_certified_load_that_later_fails_still_quarantines").
+    [`test_ledger_v9.py:607-630`](../tests/test_ledger_v9.py#L607-L630 "anchor:test_a_certified_load_that_later_fails_still_quarantines").
 15. **An approximate attention kernel skips the ceremony instead of passing
    it.** The ceremony compares residency under one kernel, so it cannot judge an
    approximate one. Under the Sol-Attn kernel no ceremony runs, no ledger row is

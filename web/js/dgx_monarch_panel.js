@@ -219,7 +219,7 @@ function renderDetails(ledger, fleet) {
     const summary = Object.entries(combos).map(([verdict, n]) => `${verdict}:${n}`).join(" ");
     detailsLedger.textContent =
         `gate ledger: ${summary || "no combinations recorded"}` +
-        ` · waivers:${ledger?.waivers || 0}`;
+        ` · audit records:${ledger?.waivers || 0}`;
     return detailsZone;
 }
 
@@ -371,9 +371,11 @@ async function refreshOnce(root, zones) {
             g.appendChild(el("span", `color:${color};`, `${verdict}:${count}`));
             g.appendChild(document.createTextNode(" "));
         }
-        // Waiver rows have their own ledger key namespace, so they are counted
-        // beside the verdict chips, never inside one.
-        if (waivers) g.appendChild(el("span", "color:#fb923c;", `waivers:${waivers}`));
+        // Audit rows (waivers, capacity certificates) have their own ledger key
+        // namespace, so they are counted beside the verdict chips, never inside
+        // one. The count is of distinct audit keys, revoked ones included, so it
+        // reads "audit records", not waivers in force.
+        if (waivers) g.appendChild(el("span", "color:#fb923c;", `audit records:${waivers}`));
         frag.appendChild(g);
     }
 

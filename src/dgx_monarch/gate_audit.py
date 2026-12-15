@@ -258,7 +258,7 @@ def record_waiver_grant(ledger: GateLedger, artifacts: str | ArtifactSetSignatur
             "this consent's row is in the identity-gate ledger and readers read it, but the "
             "ledger's directory did not sync, so the row may not survive a power cut. For that "
             "reason, if the consent came from the panel or Studio, it was not granted; a "
-            "standing or environment bypass still applies without its audit row. Check the "
+            "standing or environment bypass still applies without a durable audit row. Check the "
             "disk that holds the ComfyUI output directory; the next click or load tries again.",
             row_in_ledger=True)
     if took is not True:

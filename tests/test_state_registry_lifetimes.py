@@ -1097,10 +1097,39 @@ def test_a_bypass_row_whose_directory_will_not_sync_says_it_is_in_the_ledger(
             grant, combo_key=combo, artifacts="a" * 64, unet_name=checkpoint.name,
             path=str(checkpoint), context={})
     said = " ".join(record.getMessage() for record in caplog.records)
-    assert "a env capacity bypass for model.safetensors still applies" in said
+    assert "a capacity bypass from env for model.safetensors still applies" in said
     assert "its grant row is in the identity-gate ledger and readers read it" in said
     assert "the next bypass writes its row again" in said
     assert "check the disk that holds the ComfyUI output directory" in said
     assert "was not written" not in said
     assert ("rescue-slab", combo, "env", "c" * 32) not in consent_projection._AUDITED_NON_MEMO_GRANTS
     assert [row["action"] for row in GateLedger(str(output)).entries()] == ["grant"]
+
+
+@pytest.mark.parametrize(("answer", "words"), [
+    (None, "a capacity bypass from auto_rescue for model.safetensors was not written to the identity-gate ledger"),
+    (RuntimeError("no ledger"), "a capacity bypass from auto_rescue for model.safetensors could not be audited"),
+])
+def test_a_bypass_log_line_names_its_source_after_the_words(
+        tmp_path, monkeypatch, caplog, _restore_residency_memos, answer, words):
+    """The source is data, so no article is built in front of it: every log
+    line of a bypass audit reads the same for any source it names."""
+    import logging
+
+    from dgx_monarch.nodes import consent_routes
+
+    def record_waiver(**_fields):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(consent_routes, "record_waiver", record_waiver)
+    checkpoint = tmp_path / "model.safetensors"
+    checkpoint.write_bytes(b"0")
+    grant = SimpleNamespace(key=None, consent_source="auto_rescue", kind="rescue-slab",
+                            id="d" * 32, reason="standing bypass")
+    with caplog.at_level(logging.ERROR):
+        consent_projection.audit_non_memo_grant(
+            grant, combo_key="5b02d1e8f88c32a619bd4c7a", artifacts="a" * 64,
+            unet_name=checkpoint.name, path=str(checkpoint), context={})
+    assert words in " ".join(record.getMessage() for record in caplog.records)

@@ -2206,12 +2206,33 @@ sections after them list every change.
   render, and a rescue load's certificate used to say the verdicts will not
   persist, the denial stands, or the row could not be recorded, appended,
   written or kept. A consent whose audit row met this is still refused, and
-  the repair still stops there with exit 2. Turning Auto-allow capacity rescue
-  off is the one change that goes on: its revoke row is in the ledger, and
-  turning a bypass off is the safe direction, so the toggle goes off and its
-  answer says the row may not survive a power cut. A revoke row that could
-  not be written at all still leaves the toggle as it was. A non-finite number is
-  written as null.
+  the repair still stops there with exit 2. A non-finite number is written as
+  null.
+- Turning Auto-allow capacity rescue off, like revoking one consent, now takes
+  effect first and writes its audit row after, as best it can: turning a
+  bypass off is the safe direction, so the ledger may show a grant that
+  nothing honours, and calls revoked a bypass still in force only when a power
+  cut undoes a setting whose folder did not sync (below). The toggle used to
+  write the row first and stay on when the row failed. When the row
+  is not durable or not written, the answer is a 200 that says so in a new
+  `notice` field, and the panel shows those words under the toggle, or in
+  place of the revoked consent's row, without "Could not". When the setting
+  could not be saved, the toggle reads it back, either way: if it reads the
+  new value (only its folder did not sync), the change stands, turning it on
+  clears the eligible cards as before, and the panel says the setting may not
+  survive a power cut; if it reads the old value, the answer is the 503 it
+  was, and an off writes no revoke row. Turning it on used to answer 503 here
+  while rescue ran without asking. An unreadable setting reads as off, as it
+  does everywhere. Within one ComfyUI process, two toggle changes now take
+  turns, so an on and an off at once can no longer leave rescue on behind a
+  revoke row; one that cannot take its turn within its bound answers 503 and
+  changes nothing. The panel's ledger count reads "audit records", not
+  "waivers": it counts every waiver and certificate key, revoked ones
+  included.
+- A consent refused because its row is in the ledger but not durable now
+  says a standing or environment bypass still applies "without a durable
+  audit row", as the log line beside it does, and that log line names its
+  source as "a capacity bypass from env" rather than "a env capacity bypass".
 - A LoRA graph on a `+fsdp` preset with the default Init passes its first-use
   identity check once and keeps that PASS. The check expected the slab path,
   which FSDP never takes, so it ended INCONCLUSIVE in every session ("slab

@@ -56,7 +56,7 @@ globalThis.document = {
   createElement: (tag) => new Node(tag),
   createDocumentFragment: () => new Node('#fragment'),
 };
-let payload = null, poll = null;
+let payload = null, poll = null, reply = null;
 const posted = [];
 globalThis.setInterval = (run) => { poll = run; return 1; };
 globalThis.fake_app = { registerExtension() {} };
@@ -64,7 +64,9 @@ globalThis.fake_api = {
   async fetchApi(path, options = {}) {
     if (options.method === 'POST') {
       posted.push(JSON.parse(options.body));
-      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      // A step's `reply` is the driver's answer to its click; a plain 200 otherwise.
+      const { status = 200, body = { ok: true } } = reply || {};
+      return { ok: status < 400, status, json: async () => structuredClone(body) };
     }
     return { ok: true, status: 200, json: async () => structuredClone(payload) };
   },
@@ -76,6 +78,7 @@ const text = (zone) => walk(zone).map((node) => node.textContent).filter(Boolean
 const out = [];
 for (const step of steps) {
   payload = step.payload;
+  reply = step.reply || null;
   if (poll) poll(); else startConsentPolling();
   await settle();
   const { pending, active } = consentZones();
@@ -87,8 +90,17 @@ for (const step of steps) {
   const sent = posted.length;
   if (step.click) {
     const zone = step.click.zone === 'active' ? active : pending;
-    const target = walk(zone).find((node) => node.tag === 'button' && node.textContent === step.click.label);
-    target.onclick();
+    if (step.click.toggle) {
+      // A standing toggle: flip the checkbox beside its text, as a click does.
+      const label = walk(zone).find((node) => node.tag === 'label'
+        && node.children.some((child) => child.textContent === step.click.toggle));
+      const box = label.children.find((child) => child.tag === 'input');
+      box.checked = !box.checked;
+      box.onchange();
+    } else {
+      const target = walk(zone).find((node) => node.tag === 'button' && node.textContent === step.click.label);
+      target.onclick();
+    }
     await settle();
   }
   out.push({ ...shown, posted: posted.slice(sent) });
@@ -165,3 +177,58 @@ def test_an_unchanged_poll_keeps_the_live_nodes():
     assert first["buttons"] and same["buttons"] == first["buttons"]
     assert set(first["buttons"]) >= {"pending:Load with slab residency", "pending:Dismiss", "active:Revoke"}
     assert same["posted"] == [{"action": "accept", "key": KEY, "id": "p-1"}]
+
+
+TOGGLE = "Auto-allow capacity rescue (slab residency)"
+TOGGLE_NOTICE = ("The toggle is off. Its revoke row is in the identity-gate ledger and readers read it, but the "
+                 "ledger's directory did not sync, so the row may not survive a power cut; check the disk that "
+                 "holds the ComfyUI output directory.")
+REVOKE_NOTICE = ("The consent is revoked. Its revoke could not be recorded in the identity-gate ledger, so the "
+                 "ledger may still show it as granted; check that the ComfyUI output directory is writable.")
+
+
+def test_a_toggle_answer_with_a_notice_shows_it_until_the_next_click():
+    """The toggle went off and the driver says what the user must know of it: the
+    words show under the toggle as they are, not as a failure, through the polls
+    that follow, and the next click's plain 200 clears them."""
+    on = {**_payload(), "auto_rescue": True}
+    first, noticed, polled, cleared = _run_panel([
+        {"payload": on, "click": {"zone": "active", "toggle": TOGGLE},
+         "reply": {"body": {"ok": True, "auto_rescue": False, "cleared": 0, "notice": TOGGLE_NOTICE}}},
+        {"payload": _payload()},
+        {"payload": _payload(), "click": {"zone": "active", "toggle": TOGGLE},
+         "reply": {"body": {"ok": True, "auto_rescue": True, "cleared": 0}}},
+        {"payload": on},
+    ])
+    assert first["posted"] == [{"action": "auto_rescue", "value": False}]
+    assert TOGGLE_NOTICE not in first["active"]
+    for shown in (noticed, polled):
+        assert f"{TOGGLE} | {TOGGLE_NOTICE}" in shown["active"]
+        assert "Could not" not in shown["active"]
+    assert polled["posted"] == [{"action": "auto_rescue", "value": True}]
+    assert TOGGLE_NOTICE not in cleared["active"]
+
+
+def test_a_revoke_answer_with_a_notice_outlives_its_row_until_the_key_is_served_again():
+    """A revoke removes the row it answers, so its notice takes that row's place
+    and stays through later polls; a grant served again under the key (another
+    id) clears it for good, and a plain 200 shows nothing."""
+    revoked, gone, still, regranted, dropped, third, plain = _run_panel([
+        {"payload": _payload(active=[grant("c-1", "panel")]), "click": {"zone": "active", "label": "Revoke"},
+         "reply": {"body": {"ok": True, "already": False, "notice": REVOKE_NOTICE}}},
+        {"payload": _payload()},
+        {"payload": _payload()},
+        {"payload": _payload(active=[grant("c-2", "panel")])},
+        # That grant went another way (a gate FAIL, another tab): the old notice stays gone.
+        {"payload": _payload()},
+        {"payload": _payload(active=[grant("c-3", "panel")]), "click": {"zone": "active", "label": "Revoke"}},
+        {"payload": _payload()},
+    ])
+    assert revoked["posted"] == [{"action": "revoke", "key": GRANT, "id": "c-1"}]
+    for shown in (gone, still):
+        assert REVOKE_NOTICE in shown["active"] and "Could not" not in shown["active"]
+    assert "rescue-slab · b.safetensors" in regranted["active"]
+    for shown in (regranted, dropped, third, plain):
+        assert REVOKE_NOTICE not in shown["active"]
+    assert third["posted"] == [{"action": "revoke", "key": GRANT, "id": "c-3"}]
+    assert "no active consents" in plain["active"]

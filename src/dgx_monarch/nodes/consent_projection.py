@@ -271,17 +271,17 @@ def audit_non_memo_grant(grant: Any, *, combo_key: str, artifacts: Any, unet_nam
             unet_name=unet_name, file_identity=consent_store.file_identity(path),
             loras=loras)
     except Exception as exc:
-        log.error("a %s capacity bypass for %s could not be audited (%r)", source, unet_name, exc)
+        log.error("a capacity bypass from %s for %s could not be audited (%r)", source, unet_name, exc)
     finally:
         if recorded is None or recorded == NAME_NOT_DURABLE:  # the next bypass tries again
             with _AUDIT_LOCK:
                 if _AUDITED_NON_MEMO_GRANTS.get(token) is claim:
                     del _AUDITED_NON_MEMO_GRANTS[token]
     if recorded == NAME_NOT_DURABLE:
-        log.error("a %s capacity bypass for %s still applies; %s", source, unet_name,
+        log.error("a capacity bypass from %s for %s still applies; %s", source, unet_name,
                   unsynced_words("its grant row", ", so the next bypass writes its row again"))
     elif recorded is None:
-        log.error("a %s capacity bypass for %s was not written to the identity-gate ledger; "
+        log.error("a capacity bypass from %s for %s was not written to the identity-gate ledger; "
                   "check that the ComfyUI output directory is writable", source, unet_name)
 
 

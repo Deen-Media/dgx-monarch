@@ -518,6 +518,7 @@ def test_a_grant_whose_directory_will_not_sync_is_refused_though_its_row_is_writ
     assert [row["action"] for row in led.entries()] == ["grant"]
     said = str(refused.value)
     assert "is in the identity-gate ledger and readers read it" in said and "power cut" in said
+    assert "a standing or environment bypass still applies without a durable audit row" in said
     assert "could not be written" not in said
     assert refused.value.row_in_ledger is True
     # A revoke or use row answers that it is written but not durable, since
