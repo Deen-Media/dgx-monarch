@@ -199,6 +199,11 @@ def _stranded_clause(rule: AutoRule, world: int, batch_size: int, spare: int) ->
             "the pair takes the row its scope sends an equal pair to")
 
 
+def _unpadded_clause(rule: AutoRule) -> str:
+    return (f"cfg2 table row {rule.row} cannot equalize this pair's prompt lengths on a "
+            "pixel-space latent, where the Worker would refuse it")
+
+
 @dataclass(frozen=True)
 class AutoDecision:
     topology: Topology
@@ -244,6 +249,7 @@ def choose_auto_topology(
     views: bool = False,
     pair_kind: str | None = None,
     sequence_refused: bool = False,
+    cfg_refused: bool = False,
 ) -> AutoDecision:
     """Resolve ``auto`` and log the selected row and rationale.
 
@@ -262,7 +268,11 @@ def choose_auto_topology(
     a row whose spare ranks this batch cannot split (``cfg_row_strands``): the
     pair falls back as the scope sends it, so the kind never turns a route
     into a refusal. A ``sequence_refused`` pair has no sequence route to fall
-    to, so it meets that refusal, which names what runs it. ``fits_resident=False``
+    to, so it meets that refusal, which names what runs it. ``cfg_refused``
+    says the Worker would refuse this pair on any cfg row
+    (``cfg_parallel.pixel_space_pad_refused``: a pair of different rows on a
+    pixel-space latent), so auto skips the cfg rows unless the pair is
+    ``sequence_refused`` too and has no route to fall to. ``fits_resident=False``
     adds FSDP for capacity. Spare ranks use data parallel only when the batch
     divides evenly; otherwise a pure sequence-parallel row folds them in, and
     a cfg row raises UnsupportedModelError. ``views`` says the conditioning
@@ -282,6 +292,7 @@ def choose_auto_topology(
     chosen: AutoRule | None = None
     skipped_cfg: AutoRule | None = None
     skipped_views: AutoRule | None = None
+    unpadded: AutoRule | None = None  # a cfg row the Worker could not pad this pair on
     untiled: str | None = None  # why a lift could not keep this pair on its cfg row
     for rule in AUTO_TABLE:
         if rule.family != family:
@@ -297,6 +308,10 @@ def choose_auto_topology(
             continue  # cfg-parallel has no uncond pass to parallelize at cfg 1.0
         if rule.topology.get("cfg", 1) != 1 and views:
             skipped_views = rule
+            continue
+        if (rule.topology.get("cfg", 1) != 1 and cfg_refused and not sequence_refused
+                and world % rule.topology["cfg"] == 0):  # an odd world runs it as pure ring
+            unpadded = rule
             continue
         if rule.topology.get("cfg", 1) != 1 and not cfg_row_is_eligible(
                 rule, quant_kind, variant, pair_differs or sequence_refused, pair_kind):
@@ -330,6 +345,8 @@ def choose_auto_topology(
         if skipped_views is not None:
             note = (f"cfg2 table row {skipped_views.row} would split the batch that holds each "
                     "UltraTex sample's views; uly2 is the proven topology for view conditioning")
+        elif unpadded is not None:
+            note = f"{_unpadded_clause(unpadded)}; uly2 is the conservative supported fallback"
         elif untiled is not None:
             note = f"{untiled}; uly2 is the conservative supported fallback"
         elif skipped_cfg is not None:
@@ -373,7 +390,7 @@ def choose_auto_topology(
         note = (f"{chosen.note}; cfg2 table row {skipped_views.row} would split the batch "
                 "that holds each UltraTex sample's views")
     if note is None:
-        note = chosen.note
+        note = chosen.note if unpadded is None else f"{chosen.note}; {_unpadded_clause(unpadded)}"
         excluded = cfg_evidence_for(skipped_cfg) if skipped_cfg is not None else None
         if untiled is not None:
             note = f"{note}; {untiled}"

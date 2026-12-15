@@ -34,7 +34,10 @@ _FORMATS_BY_IDENTITY: OrderedDict[SafetensorsFileIdentity, frozenset[str] | None
 
 
 def _open_readonly(path: str | Path) -> int:
-    return os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+    """Read-only, without blocking on a FIFO; OSError for anything but a regular file."""
+    from ..safetensors_header import open_regular_file
+
+    return open_regular_file(path)
 
 
 def _records_of(fd: int, identity: SafetensorsFileIdentity) -> frozenset[str] | None:

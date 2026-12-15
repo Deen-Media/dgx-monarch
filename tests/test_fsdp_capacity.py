@@ -188,6 +188,26 @@ def test_every_named_block_list_gets_per_block_wrapping(fully_shard_recorder, fa
     assert patcher._dgxm_fsdp is True
 
 
+def test_a_weight_two_modules_share_refuses_before_any_mutation(fully_shard_recorder):
+    """Sharding a weight two modules share would give one owner a shard and leave the
+    other its whole tensor, so the tie is lost. No stock model class ties a weight
+    (every published DiT built from its header on meta, three ComfyUI trees), so the wrap
+    refuses such a model, class P, on every rank alike, before it touches a parameter,
+    ahead of the quantized wrap and the streaming build alike."""
+    dm = _fake_diffusion_model({"blocks": 2})
+    dm.blocks[1].weight = dm.blocks[0].weight
+    patcher = _FakePatcher(dm)
+    before = {name: (param, param.requires_grad) for name, param
+              in dm.named_parameters(remove_duplicate=False)}
+    with pytest.raises(UnsupportedModelError) as caught:
+        apply_fsdp_capacity_mode(patcher, "bf16", None, _bf16_precision(patcher))
+    assert parse_refusal_tag(str(caught.value)).refusal_class is RefusalClass.PHYSICS
+    assert "blocks.0.weight" in str(caught.value) and "blocks.1.weight" in str(caught.value)
+    assert fully_shard_recorder.calls == []
+    assert {name: (param, param.requires_grad) for name, param
+            in dm.named_parameters(remove_duplicate=False)} == before
+
+
 def test_the_root_wrap_reshards_after_forward_and_blocks_keep_the_default(
     fully_shard_recorder,
 ):
@@ -570,7 +590,8 @@ def test_flux3_wraps_its_image_and_single_blocks_and_replicates_its_early_stream
     apply_fsdp_capacity_mode(patcher, "bf16", None, _bf16_precision(patcher))
 
     image = list(dm.content_mode_blocks["image"])
-    assert fully_shard_recorder.calls == [*dm.single_blocks, *image, dm]
+    # In forward order: stock runs the image blocks before the single blocks.
+    assert fully_shard_recorder.calls == [*image, *dm.single_blocks, dm]
     assert len(fully_shard_recorder.calls) == 5 + 28 + 1
     census = {p for module in (dm.txt_in, dm.time_in, dm.emb_in, dm.early_stream_modulations,
                                dm.txt_mode_blocks, dm.content_mode_blocks["image_cond"])

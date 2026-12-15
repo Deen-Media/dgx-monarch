@@ -24,6 +24,7 @@ from typing import Any
 
 from ..log import get_logger
 from . import cfg_pad_rows, scale_rows
+from .attention_patches import assert_usp_scope
 from .base import (
     Adapter,
     InjectionContext,
@@ -46,6 +47,9 @@ _KANDINSKY5_SUPPORTED_EXACT = ("Kandinsky5", "Kandinsky5Image")
 _SCALE_ROLES = scale_rows.by_pattern([
     (r"visual_transformer_blocks\.\d+\.(self_attention\.\w+|cross_attention\.(to_query|out_layer)"
      r"|feed_forward\.\w+)", "visual"),
+    (r"visual_transformer_blocks\.\d+\.(cross_attention\.(to_key|to_value)"
+     r"|visual_modulation\.out_layer)", None),
+    (r"text_transformer_blocks\.\d+\.[\w.]+", None),
 ])
 
 
@@ -117,6 +121,7 @@ class Kandinsky5Adapter(Adapter):
             # Shard visual embeddings and frequencies around the visual loop.
             # Text stays replicated, time_embed is per-batch, and gather must
             # precede the `(B, T, H, W, D)` reshape consumed by out_layer.
+            assert_usp_scope(transformer_options, "kandinsky5")
             transformer_options = stock_attention_options(transformer_options)
             patches_replace = transformer_options.get("patches_replace", {})
             context = self.text_embeddings(context)

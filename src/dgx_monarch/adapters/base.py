@@ -228,13 +228,15 @@ def _make_usp_attention_callable(
                       enable_gqa=False, drop_rows=None, kv_drop_rows=None,
                       query_bias_groups=None, sequence_order=None, segment_rows=None,
                       **kwargs):
+        if mask is not None and _mask_is_noop(mask):
+            mask = None  # it changes no logit; dropped before a kernel's check reads it
         if surface_validator is not None:
             surface_validator(
                 q, k, v, heads, mask, attn_precision, skip_reshape,
                 skip_output_reshape, enable_gqa, drop_rows, kv_drop_rows,
                 query_bias_groups, kwargs,
             )
-        if mask is not None and not _mask_is_noop(mask):
+        if mask is not None:
             # Effective masks must route to cfg or single, never disappear.
             raise UnsupportedModelError(
                 "this render carries a non-trivial attention mask, which the sharded "
@@ -358,8 +360,13 @@ def usp_options(transformer_options: dict, usp_attention, drop_rows=None,
     """Copy options with a block-loop-scoped attention override.
 
     `drop_rows` carries gathered-sequence pad indices into each scoped call, and
-    `segment_rows` those of them stock attends as a segment of their own.
+    `segment_rows` those of them stock attends as a segment of their own. An
+    override already there that the pack did not install refuses, since this
+    one would replace it unread.
     """
+    from .attention_patches import assert_no_foreign_attention_override
+
+    assert_no_foreign_attention_override(transformer_options, "the sharded forward")
     options = dict(transformer_options)
 
     def override(_func, *args, **kwargs):

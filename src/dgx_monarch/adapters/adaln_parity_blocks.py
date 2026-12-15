@@ -94,15 +94,23 @@ def bind_flux_norm_parity(block: Any) -> bool:
     if found is None:
         return False
     stock_forward: types.FunctionType = found
+    # Where the class forward takes its options by position, after ``self``; the
+    # call passes on exactly as it came, so a caller may use either form.
+    names = [p.name for p in inspect.signature(stock_forward).parameters.values()
+             if p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD][1:]
+    slot = names.index("transformer_options") if "transformer_options" in names else None
 
-    def forward(self, *args, transformer_options={}, **kwargs):
-        rows = (transformer_options or {}).get(NORM_ROWS)
+    def forward(self, *args, **kwargs):
+        options = kwargs.get("transformer_options")
+        if options is None and slot is not None and len(args) > slot:
+            options = args[slot]
+        rows = (options or {}).get(NORM_ROWS)
         if not rows:
-            return stock_forward(self, *args, transformer_options=transformer_options, **kwargs)
+            return stock_forward(self, *args, **kwargs)
         plan = _flux_plan(self, rows)
         routed = route_global(stock_forward, NORM_GLOBAL,
                               lambda stock_norm: _flux_parity_norm(stock_norm, plan))
-        return routed(self, *args, transformer_options=transformer_options, **kwargs)
+        return routed(self, *args, **kwargs)
 
     block.forward = types.MethodType(forward, block)
     return True

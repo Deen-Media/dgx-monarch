@@ -91,9 +91,9 @@ H3_IMAGE_QUANT_METADATA_REFUSAL = (
     "metadata of the export it came from."
 )
 
-# Weight dtypes whose scale sidecar ComfyUI must be told about. F8 (every
-# variant), F4 and I8 follow adapters.detect._has_scale_beside_quantized_weight.
-# U8 holds packed 4-bit weights: under DynamicVRAM ComfyUI's lazy Linear load
+# Weight dtypes whose scale sidecar ComfyUI must be told about, beside F8 of
+# every variant; adapters.detect._has_scale_beside_quantized_weight reads this
+# tuple. U8 holds packed 4-bit weights: under DynamicVRAM ComfyUI's lazy Linear load
 # assigns the packed tensor with no shape check and drops the scale, and the
 # render fails only at the first matmul, so U8 is examined too
 # (tests/test_dropped_scale_gate.py holds both load paths).
@@ -152,10 +152,10 @@ def _lenient_header(path: str) -> _LenientHeader | None:
     readers stop at a smaller one), its header is not UTF-8 JSON, or the JSON
     is not an object. Any other failure raises, and ``_verdict`` refuses on it.
     """
-    from .safetensors_header import MAX_HEADER_BYTES
+    from .safetensors_header import MAX_HEADER_BYTES, open_regular_file
 
-    try:
-        handle = open(path, "rb")
+    try:  # without blocking on a FIFO; anything but a regular file opens for no reader
+        handle = os.fdopen(open_regular_file(path), "rb")
     except OSError:
         return None
     with handle:

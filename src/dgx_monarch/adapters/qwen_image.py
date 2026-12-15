@@ -21,6 +21,7 @@ import torch
 
 from ..log import get_logger
 from . import cfg_pad_rows, scale_rows
+from .attention_patches import assert_usp_scope
 from .base import (
     Adapter,
     InjectionContext,
@@ -57,6 +58,7 @@ DUAL_STREAM_SCALE_ROLES = scale_rows.by_pattern([
     (r"transformer_blocks\.\d+\.(attn\.(add_q_proj|add_k_proj|add_v_proj|to_add_out)"
      r"|txt_mlp\.[\w.]+)", "text"),
     (r"transformer_blocks\.\d+\.(attn\.(to_q|to_k|to_v|to_out\.\d+)|img_mlp\.[\w.]+)", "image"),
+    (r"transformer_blocks\.\d+\.(img_mod|txt_mod)\.\d+", None),
 ])
 
 
@@ -135,7 +137,9 @@ class QwenImageAdapter(Adapter):
 
         def usp_forward(self, x, timesteps, context, attention_mask=None, ref_latents=None,
                         additional_t_cond=None, transformer_options={}, control=None, **kwargs):
-            # Shard both streams around the joint-attention block loop.
+            # Shard both streams around the joint-attention block loop. Stock's
+            # attention runs attn1_patch on the rows a rank holds.
+            assert_usp_scope(transformer_options, "qwen_image", ("attn1_patch",))
             if attention_mask is not None:
                 raise UnsupportedModelError(
                     "qwen_image: this render carries an encoder_hidden_states_mask, which "

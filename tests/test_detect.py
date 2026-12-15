@@ -151,7 +151,12 @@ def test_wan_animate2_uses_only_the_native_config_discriminator(tmp_path: Path):
     assert sniff_checkpoint(path) == ("wan_animate2", "bf16")
 
 
-@pytest.mark.parametrize("config", [None, "", "not json", "[]", "{}", '{"transformer":[]}', '{"transformer":{"model_type":"i2v"}}'])
+@pytest.mark.parametrize("config", [
+    None, "", "not json", "[]", "{}", '{"transformer":[]}', '{"transformer":{"model_type":"i2v"}}',
+    # Nested past the JSON decoder's recursion limit: it reads as no Animate2
+    # config, not as an untyped RecursionError out of the sniff.
+    "[" * 100_000 + "]" * 100_000,
+], ids=lambda config: f"nested{len(config) // 2}" if config and len(config) > 1000 else repr(config))
 def test_wan_animate2_does_not_invent_a_tensor_signature(tmp_path: Path, config):
     path = tmp_path / "ordinary_i2v.safetensors"
     metadata = {} if config is None else {"config": config}
@@ -477,6 +482,23 @@ def test_fsdp_lora_admission_property_refuses_a_weight_scale_beside_f8(
         "blocks.0.w.weight": {"dtype": "F8_E4M3", "shape": [1], "data_offsets": [0, 1]},
         "blocks.0.w.weight_scale": {"dtype": "F32", "shape": [1], "data_offsets": [1, 5]},
     })
+    assert fsdp_lora_admission_property(path) == "quantized_shards"
+
+
+def test_fsdp_lora_admission_property_refuses_a_weight_scale_beside_packed_u8(
+    tmp_path: Path,
+):
+    """Packed 4-bit weights (NVFP4) store U8 beside their scale. The upstream gate
+    examines the same weight dtypes (upstream_gate.SCALED_WEIGHT_DTYPES), so a file
+    with no other marker is a quantized file here too."""
+    from dgx_monarch.upstream_gate import SCALED_WEIGHT_DTYPES
+
+    path = tmp_path / "packed.safetensors"
+    _write_safetensors_header(path, {
+        "blocks.0.w.weight": {"dtype": "U8", "shape": [1], "data_offsets": [0, 1]},
+        "blocks.0.w.weight_scale": {"dtype": "F8_E4M3", "shape": [1], "data_offsets": [1, 2]},
+    })
+    assert "U8" in SCALED_WEIGHT_DTYPES
     assert fsdp_lora_admission_property(path) == "quantized_shards"
 
 

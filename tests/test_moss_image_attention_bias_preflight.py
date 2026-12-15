@@ -248,6 +248,18 @@ def test_a_bias_the_predicate_cannot_read_passes_on_the_driver(monkeypatch):
     assert calls == []
 
 
+def test_a_bias_the_predicate_cannot_read_refuses_on_the_driver_where_cfg_splits_the_prompts(
+        monkeypatch):
+    """Under a cfg split only one group's forward would meet it, and the other group would
+    wait at the cfg gather, so there it counts as effective and refuses before dispatch."""
+    _sniff(monkeypatch)
+    unreadable = torch.zeros(1, 3).as_subclass(_UnreadableBias)
+    request = {"negative": [[torch.zeros(1), {"context_attention_bias": unreadable}]]}
+    with pytest.raises(UnsupportedModelError) as caught:
+        preflight_moss_image_attention_bias(_model(), request, SHARDED["uly2+cfg2"])
+    assert parse_leading_refusal_tag(str(caught.value)).refusal_class is RefusalClass.PHYSICS
+
+
 GUIDERS = {
     "basic": {"kind": "basic", "positive": _biased(_BIAS)},
     "cfg-positive": {"kind": "cfg", "positive": _biased(_BIAS), "negative": _prompt(), "cfg": 3.0},
