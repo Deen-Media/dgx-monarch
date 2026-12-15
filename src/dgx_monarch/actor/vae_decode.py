@@ -283,6 +283,8 @@ def run(worker: Any, request: object) -> dict:
         reply.update(ok=True, output=_decode(worker, held, spec), loaded=loaded,
                      load_s=round(held.load_s, 3) if loaded else None)
     except Decline as decline:
+        # A digest error arrives here as a Decline and skips the poison check below: safe while
+        # weight_fingerprint copies each chunk to the CPU, so no CUDA fault can start in it.
         reply.update(ok=False, reason=str(decline))
     except Exception as exc:
         _empty_cache()

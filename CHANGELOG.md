@@ -2559,8 +2559,10 @@ sections after them list every change.
   beside one the file does not supply (a loader that renamed or converted a
   weight). Any other error while a side takes its digest, such as an I/O
   error reading the file, declines the same way and names the error's kind
-  and the file: the driver decodes alone rather than failing the decode, and
-  a Worker's rank refuses the split. A Worker whose digest differs, whose file changed while it loaded,
+  and the file, with one WARNING per file and error kind until a digest of
+  that file is taken: the driver decodes alone rather than failing the
+  decode, and a Worker's rank refuses the split. A Worker whose digest
+  differs, whose file changed while it loaded,
   or whose request carries no digest declines, and a held VAE whose digest
   differs is loaded again. Hashing at the compute dtype keeps the validated
   splits of F16 VAE files (Wan 2.2, HunyuanVideo 1.5, MiniMax H3 video) at

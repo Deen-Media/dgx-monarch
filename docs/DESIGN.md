@@ -1710,9 +1710,12 @@ it for the mesh it attaches (`vae_decode_route.py`). Six rules hold it:
   a weight looks like (FLUX.2's diffusers-layout VAE, Mage's and the LTX audio
   VAEs, none of them a split family). A digest that cannot be taken for any
   other reason, an I/O error reading the file for one, is a decline as well,
-  naming the error's kind and the file: the driver decodes alone and a
-  Worker's rank refuses the split, where an unguarded error would fail the
-  user's decode; a cancel or an exit still passes through. A held decode VAE whose digest differs
+  naming the error's kind and the file, and logs one WARNING per file and
+  error kind until a digest of that file is taken. On the driver the decode
+  then runs here alone, where an unguarded error failed the user's decode;
+  on a Worker the rank refuses the split with that cause, where an unguarded
+  error came back as a refusal that named only the failure. A cancel or an
+  exit still passes through. A held decode VAE whose digest differs
   is loaded again, a request without a digest is declined, a driver that
   cannot prove its weights keeps the decode, and so does a VAE whose patcher
   carries weight patches, which a Worker loading the file would not apply.

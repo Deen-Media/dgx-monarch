@@ -21,6 +21,7 @@ import ast
 import contextlib
 import copy
 import errno
+import logging
 import re
 import sys
 import types
@@ -327,7 +328,7 @@ def test_the_worker_imports_no_driver_mesh_module_for_its_decode():
     assert not {name for name in imported if name == "vae_decode_remote" or name.startswith("mesh")}, imported
     leaf = ast.parse((SRC / "vae_decode_env.py").read_text(encoding="utf-8"))
     sources = {node.module for node in ast.walk(leaf) if isinstance(node, ast.ImportFrom) and node.level}
-    assert sources <= {"gate_ledger", "safetensors_header"}, sources
+    assert sources <= {"gate_ledger", "log", "safetensors_header"}, sources  # log imports only the stdlib
 
 
 def _loader_vae(tmp_path, monkeypatch, model=None, file_state=None, **fsm_attributes):
@@ -671,6 +672,93 @@ def test_a_worker_that_cannot_take_its_own_digest_declines_and_says_why(tmp_path
                             lambda _path: (_ for _ in ()).throw(KeyboardInterrupt()))
         vae_decode_env.weight_fingerprint(SimpleNamespace(first_stage_model=model, vae_dtype=torch.bfloat16),
                                           str(tmp_path / "worker" / "wan.safetensors"))
+
+
+def _warnings(caplog):
+    return [record.getMessage() for record in caplog.records
+            if record.name == "dgx_monarch.vae_decode" and record.levelno == logging.WARNING]
+
+
+def test_a_digest_error_logs_one_warning_per_file_and_kind_until_a_digest_is_taken(tmp_path, monkeypatch, caplog):
+    """A lasting fault logs once, not on every decode; a new kind, or the same fault after the file's digest
+    was taken again, logs once more."""
+    from dgx_monarch import safetensors_header
+
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    monkeypatch.setattr(vae_decode_env, "_WARNED", set(), raising=False)
+    model = torch.nn.Linear(4, 4)
+    vae = SimpleNamespace(first_stage_model=model, vae_dtype=torch.float32)
+    path = _file(tmp_path, model)
+    other = _file(tmp_path, model, "other.safetensors")
+    real = safetensors_header.read_safetensors_header
+    error: list[BaseException] = [OSError(errno.EIO, "Input/output error")]
+
+    def broken(_path):
+        raise error[0]
+
+    monkeypatch.setattr(safetensors_header, "read_safetensors_header", broken)
+    for _decode in range(3):
+        with pytest.raises(vae_decode_env.Decline, match="could not be taken"):
+            vae_decode_env.weight_fingerprint(vae, path)
+    assert _warnings(caplog) == [f"the VAE weight digest of {path} could not be taken (OSError: [Errno 5] "
+                                 "Input/output error), so this side does not split the decode; this warning comes "
+                                 "back once the same step has succeeded again"]
+    error[0] = AttributeError("'NoneType' object has no attribute 'shape'")
+    for name in (path, path, other):
+        with pytest.raises(vae_decode_env.Decline):
+            vae_decode_env.weight_fingerprint(vae, name)
+    assert len(_warnings(caplog)) == 3 and "(AttributeError: " in _warnings(caplog)[1]
+    assert other in _warnings(caplog)[2]
+    monkeypatch.setattr(safetensors_header, "read_safetensors_header", real)
+    vae_decode_env.weight_fingerprint(vae, path)
+    monkeypatch.setattr(safetensors_header, "read_safetensors_header", broken)
+    with pytest.raises(vae_decode_env.Decline):
+        vae_decode_env.weight_fingerprint(vae, path)
+    with pytest.raises(vae_decode_env.Decline):
+        vae_decode_env.weight_fingerprint(vae, other)
+    assert len(_warnings(caplog)) == 4 and path in _warnings(caplog)[3]
+
+
+@pytest.mark.parametrize("case", ["not safetensors", "shape", "renamed", "none held"])
+def test_an_ordinary_digest_decline_logs_no_warning(tmp_path, monkeypatch, caplog, case):
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    monkeypatch.setattr(vae_decode_env, "_WARNED", set(), raising=False)
+    model = torch.nn.Linear(4, 4)
+    path = _file(tmp_path, model)
+    if case == "not safetensors":
+        path = str(Path(path).rename(tmp_path / "vae.ckpt"))
+    elif case == "shape":
+        model = torch.nn.Linear(4, 2)
+    elif case == "renamed":
+        path = str(_save(tmp_path / "renamed.safetensors", {"old." + key: value for key, value
+                                                            in model.state_dict().items()}))
+    else:
+        path = str(_save(tmp_path / "none.safetensors", {}))
+    with pytest.raises(vae_decode_env.Decline):
+        vae_decode_env.weight_fingerprint(SimpleNamespace(first_stage_model=model, vae_dtype=torch.float32), path)
+    assert _warnings(caplog) == []
+
+
+def test_a_failed_driver_source_logs_one_warning_until_a_source_is_read(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    monkeypatch.setattr(vae_decode_env, "_WARNED", set(), raising=False)
+    vae = _loader_vae(tmp_path, monkeypatch)
+
+    def failing(_vae, **_kwargs):
+        raise ValueError("bad metadata")
+
+    monkeypatch.setattr(vae_decode_remote, "vae_source", failing)
+    reasons = {vae_decode_remote.weighed_source(vae) for _decode in range(3)}
+    assert reasons == {"no Worker can prove it holds this VAE's weights: taking its digest failed "
+                       "(ValueError: bad metadata)"}
+    assert _warnings(caplog) == ["the driver could not read its VAE's source and digest (ValueError: bad "
+                                 "metadata), so this side does not split the decode; this warning comes back once "
+                                 "the same step has succeeded again"]
+    monkeypatch.setattr(vae_decode_remote, "vae_source", lambda _vae, **_kwargs: {"name": "wan.safetensors"})
+    assert vae_decode_remote.weighed_source(vae) == {"name": "wan.safetensors"}
+    monkeypatch.setattr(vae_decode_remote, "vae_source", failing)
+    vae_decode_remote.weighed_source(vae)
+    assert len(_warnings(caplog)) == 2
 
 
 def test_a_change_past_the_first_chunk_of_a_file_only_entry_changes_the_digest(tmp_path, monkeypatch):

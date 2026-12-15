@@ -20,12 +20,19 @@ from __future__ import annotations
 import importlib
 import os
 import sys
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from .log import get_logger
+
+log = get_logger("dgx_monarch.vae_decode")
 COMPARED = ("comfy", "torch", "cuda", "kitchen", "vae_class")
+# (scope, error kind) pairs already logged by warn_once; a scope's pairs go when forget(scope) runs.
+_WARNED: set[tuple[str, str]] = set()
+_WARNED_LOCK = threading.Lock()
 _ATTENTION_NAME = "optimized_attention"
 _GLOBAL = "global:"
 _ATTRIBUTE = "attr:" + _ATTENTION_NAME
@@ -174,17 +181,41 @@ def weight_fingerprint(vae: Any, path: str) -> WeightDigest:
     reading the file, a header too deep to parse) is a ``Decline`` too, naming
     its kind and the file, so a digest that cannot be taken keeps the decode on
     the driver and makes a Worker refuse the split; a cancel or an exit
-    (``BaseException``) passes through. Each tensor is read a chunk at a
+    (``BaseException``) passes through. Such an error also logs one WARNING
+    per file and error kind (``warn_once``), until a digest of that file is
+    taken; the ordinary declines above stay quiet. Each tensor is read a chunk at a
     time, so the hash holds one chunk beside the weights; it reads every byte
     on each call, about 1.1 to 2 GiB/s on a GB10's CPU.
     """
     try:
-        return _weight_fingerprint(vae, path)
+        digest = _weight_fingerprint(vae, path)
     except Decline:
         raise
     except Exception as exc:
+        warn_once(str(path), exc, f"the VAE weight digest of {path} could not be taken")
         raise Decline(f"the digest of {os.path.basename(str(path))} could not be taken "
                       f"({type(exc).__name__}: {exc})") from exc
+    forget(str(path))
+    return digest
+
+
+def warn_once(scope: str, exc: BaseException, what: str) -> None:
+    """Log ``what`` with ``exc``'s kind and message as one WARNING, once per
+    ``scope`` and error kind until ``forget(scope)``: a fault that lasts logs
+    once, not on every decode."""
+    key = (scope, type(exc).__name__)
+    with _WARNED_LOCK:
+        if key in _WARNED:
+            return
+        _WARNED.add(key)
+    log.warning("%s (%s: %s), so this side does not split the decode; this warning comes back once the "
+                "same step has succeeded again", what, type(exc).__name__, exc)
+
+
+def forget(scope: str) -> None:
+    """Let ``warn_once`` log again for ``scope``: its step has just succeeded."""
+    with _WARNED_LOCK:
+        _WARNED.difference_update({key for key in _WARNED if key[0] == scope})
 
 
 def _weight_fingerprint(vae: Any, path: str) -> WeightDigest:

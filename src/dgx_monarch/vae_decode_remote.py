@@ -108,13 +108,20 @@ def weighed_source(vae: Any) -> dict[str, Any] | str:
 
     The route takes it inside the split, past the guard that keeps a failed
     plan on the driver, so any error here is a reason the decode stays on the
-    driver and never fails the user's decode. A cancel or an exit
-    (``BaseException``) passes through.
+    driver and never fails the user's decode, logged as one WARNING per error
+    kind until a source is read again. A cancel or an exit (``BaseException``)
+    passes through.
     """
+    from .vae_decode_env import forget, warn_once
+
     try:
-        return vae_source(vae)
+        source = vae_source(vae)
     except Exception as exc:
+        warn_once("the VAE source", exc, "the driver could not read its VAE's source and digest")
         return f"no Worker can prove it holds this VAE's weights: taking its digest failed ({type(exc).__name__}: {exc})"
+    if isinstance(source, dict):
+        forget("the VAE source")
+    return source
 
 
 def _driver_gpu_index() -> int:
