@@ -201,7 +201,16 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
 - Worker identity is per start. Each Worker loop start serves
   `<proc-id>@tcp://<fabric-ip>:<port>` with a new Monarch proc id
   (`worker_proc_id.py`) and records the id in its actor ledger loop record
-  before it listens, with the torchmonarch version it imported. The driver
+  before it listens, with the torchmonarch version it imported. One account
+  keeps one loop record per machine: the first live loop keeps it until it
+  exits, and a second loop writes nothing over it and says it could not
+  publish its id. Every writer of the ledger (the loop's publish, its
+  tracker, a sweep's prune) holds an exclusive `flock` on
+  `actor-procs.json.lock` beside the ledger from its read to its write
+  (`cli/actor_ledger_lock.py`), so two loops that start together cannot both
+  find the record free. The lock file is never removed, the kernel frees the
+  lock when its holder dies, the wait is bounded, and a writer that cannot
+  take the lock writes nothing; readers take no lock. The driver
   dials only an id it read from that host's listener-generation probe for the
   current attempt, and keeps every bookkeeping key (the released check, the
   attach trace, errors) on the bare address. When the first reading of an
