@@ -2571,7 +2571,11 @@ sections after them list every change.
   run on four machines; no speed or memory figure is claimed for them. Where
   the heads do not split four ways, the ring_pad refusal now says so and names
   two Sparks, one GPU, or a size and prompt length that divide, beside its
-  waiver.
+  waiver. A render that ran there under a ring_pad waiver now runs `uly4`
+  with no waiver, so its output changes from the pad-attended result to the
+  exact one: the same seed gives different pixels. That waiver stays listed
+  in the panel until revoked, and it still covers a padded render `auto`
+  keeps on `uly2+ring2`.
 - Radiance on `auto` now also skips cfg2 for a pair of different rows the old
   check could not read (two entries, a ControlNet, a timestep range or an
   area): the driver reads every entry's rows from the sampler's tag, as the

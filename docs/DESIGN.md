@@ -799,7 +799,10 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   stream pads and the heads do not split, no new refusal comes from auto: the
   ring_pad refusal says no pure-Ulysses route runs at that world and names
   the smaller Ulysses degrees the heads split, one GPU, and sizes that pad
-  nothing, beside its waiver;
+  nothing, beside its waiver. The fold reads no waiver: a ring_pad waiver is
+  consent to the pad-attended result, not a claim on the ring, so a render
+  that ran on the ring under one takes uly4 and spends none, while a padded
+  render auto keeps on the ring still spends it;
 - ideogram4: auto takes Ulysses2, never cfg2; explicit Ring2 stays for
   diagnosis, and explicit cfg2 runs the dual-model split (MODELS.md);
 - flux3 earns no cfg2 row. Measured by Campaign K's method on 2026-10-15 and

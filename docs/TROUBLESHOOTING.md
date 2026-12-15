@@ -1600,7 +1600,7 @@ family's text stream can need padding on its own; cfg_pp samplers evaluate the
 negative prompt even at cfg 1.0 (an empty negative is 5 tokens).
 `auto` picks from the rule table, whose rows carry different evidence
 levels; [MODELS.md](MODELS.md) states which are hardware-tested.
-At world 4 with batch 1, `auto` folds a uly2 row's spare ranks into ring
+At world 4 with batch 1 or 3, `auto` folds a uly2 row's spare ranks into ring
 (uly2+ring2). Since 1.5.0 it folds them into uly4 instead where it can count
 the streams from the sampler's prompts and one pads, on the families whose
 heads split four ways (proved on CPU, not yet run on four machines;
@@ -3387,9 +3387,21 @@ variable and restart the driver. Prefer the panel for narrowly scoped grants.
 **Panel scope:** a memo covers the checkpoint, its options and LoRA names,
 resolved topology, and world size, bound to file identity. A different degree
 asks again. An explicit pad waiver also covers `auto` if it resolves to that
-same topology: world 3 can resolve `ring3`; a world-4 batch-1 `uly2` row can
-resolve `uly2+ring2` (MiniMax H3's resolves `uly4` since 1.5.0). The panel and
-ledger name the resolved topology. The driver's MiniMax H3 ring-pad count
+same topology: world 3 can resolve `ring3`, and at world 4 a `uly2` row with
+batch 1 or 3 resolves `uly2+ring2` where its streams divide, where the driver
+cannot count them, or where the model's heads do not split four ways. Since
+1.5.0, where a stream pads and the heads split four ways, that row resolves
+`uly4` instead (MiniMax H3's does whatever its length). `auto` reads no waiver
+when it chooses: `uly4` leaves the pad rows out exactly, so such a render
+needs no waiver, spends none, writes no use row and shows no card, and its
+output changes from the pad-attended result to the exact one for the same
+seed. A `uly2+ring2` waiver, such as one granted for that render before
+1.5.0, covers nothing it now needs. It still covers a padded render `auto`
+keeps on `uly2+ring2` (one the driver cannot count, or whose heads do not
+split four ways), and it stays listed in "Consents and waivers" until you
+revoke it there. No preset names `uly2+ring2`, so only `auto` reaches it; an
+explicit `ring4` or `uly4` is taken as written. The panel and ledger name the
+resolved topology. The driver's MiniMax H3 ring-pad count
 ([#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)) reads the
 same memo: a render it covers goes on to the Workers, whose guard spends it.
 

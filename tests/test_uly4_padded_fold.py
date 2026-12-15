@@ -8,8 +8,10 @@ Ulysses leaves them out exactly. ``topology_fold.padded_ulysses_fold`` takes
 uly4 for a render whose sharded stream pads (adapters/stream_rows.py, read
 from the calls the sampler tagged, nodes/called_rows.py) and whose file's
 heads tile four (nodes/auto_streams.header_heads); every other render keeps
-the route it has today. tests/test_stream_rows.py holds the readers and the
-four-rank proofs against stock; this file holds the decision and its inputs.
+the route it has today. The fold reads no ring_pad waiver, so a render that
+ran on the ring under one takes uly4 and spends none. tests/test_stream_rows.py
+holds the readers and the four-rank proofs against stock; this file holds the
+decision and its inputs.
 """
 from __future__ import annotations
 
@@ -146,15 +148,16 @@ def test_the_sampler_latent_carries_the_tag_and_the_wire_never_does():
 # ---- resolve_topology: the tag through the driver
 
 def _resolve(monkeypatch, tmp_path, latent, family, *, world=4, heads=(24,), config=None,
-             fmt=None, pair_differs=False, cfg=1.0):
+             fmt=None, pair_differs=False, cfg=1.0, own_paths=False):
     from dgx_monarch import render_memory_price
     from dgx_monarch.adapters import stream_rows
 
-    path = tmp_path / "model.safetensors"
-    path.write_bytes(b"")
-    folder_paths = types.ModuleType("folder_paths")
-    folder_paths.get_full_path = lambda _kind, _name: str(path)
-    monkeypatch.setitem(sys.modules, "folder_paths", folder_paths)
+    if not own_paths:  # a test that installs its own checkpoint and folder_paths keeps them
+        path = tmp_path / "model.safetensors"
+        path.write_bytes(b"")
+        folder_paths = types.ModuleType("folder_paths")
+        folder_paths.get_full_path = lambda _kind, _name: str(path)
+        monkeypatch.setitem(sys.modules, "folder_paths", folder_paths)
     monkeypatch.setattr(common, "sniff_checkpoint_for_topology", lambda _path: (family, "bf16"))
     monkeypatch.setattr(common, "file_tags", lambda *_args: {})
     fmt = fmt or SimpleNamespace(latent_channels=16, spacial_downscale_ratio=8,
@@ -168,7 +171,7 @@ def _resolve(monkeypatch, tmp_path, latent, family, *, world=4, heads=(24,), con
                       attention="TORCH_FLASH", sync_ulysses=True,
                       worker_args={family_select.WORKER_ARG_KEY: family}),
         unet_name="model.safetensors", options={})
-    extra = {"called": latent[called_rows.CALLED_ROWS_METADATA_KEY]} \
+    extra ={"called": latent[called_rows.CALLED_ROWS_METADATA_KEY]} \
         if called_rows.CALLED_ROWS_METADATA_KEY in latent else {}
     return common.resolve_topology(model, latent["samples"], cfg, pair_differs=pair_differs,
                                    **extra)
@@ -370,3 +373,131 @@ def test_the_tag_reaches_the_fold_through_the_latent(monkeypatch, tmp_path):
     assert topo.describe() == "uly4" and "77 rows" in reason
     untagged = {"samples": latent["samples"]}
     assert common._resolve_topology_for_latent(model, untagged, 1.0, 4)[0].describe() == "uly2+ring2"
+
+
+# ---- a ring_pad waiver neither holds the render on the ring nor is spent on uly4
+
+UNET = "model.safetensors"
+RING_KIND = "waive-known-wrong:ring-pad"
+RING_ROUTE = {"ulysses": 2, "ring": 2, "cfg": 1, "dp": 1, "fsdp": False}
+
+
+@pytest.fixture
+def waiver_rig(tmp_path, monkeypatch):
+    """A checkpoint, a consent store and a ledger, as tests/test_accuracy_waivers.py's rig."""
+    from dgx_monarch import accuracy_waiver, consent_pending, consent_store
+    from dgx_monarch.gate_ledger import GateLedger
+    from dgx_monarch.nodes import consent_routes, consent_waiver
+
+    checkpoint = tmp_path / UNET
+    checkpoint.write_bytes(b"weights" * 64)
+    output = tmp_path / "output"
+    output.mkdir()
+    folder_paths = types.ModuleType("folder_paths")
+    folder_paths.get_full_path = (  # type: ignore[attr-defined]
+        lambda _kind, name: str(checkpoint) if name == UNET else None)
+    folder_paths.get_output_directory = lambda: str(output)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "folder_paths", folder_paths)
+    monkeypatch.setattr(consent_store, "MEMO_PATH", str(tmp_path / "memo.json"))
+    monkeypatch.setattr(consent_routes, "_RATE",
+                        {"tokens": float(consent_routes.RATE_LIMIT_N), "t": 0.0})
+    for spec in consent_pending.KIND_SPECS.values():
+        monkeypatch.delenv(spec.env_var, raising=False)
+    monkeypatch.delenv(consent_pending.AUTO_RESCUE_ENV, raising=False)
+    consent_pending.clear_all()
+    accuracy_waiver.clear()
+    consent_waiver.reset_pending_audit()
+    monkeypatch.setattr(consent_waiver, "_gate_ceremony_active", lambda: False)
+    yield SimpleNamespace(checkpoint=str(checkpoint), ledger=GateLedger(str(output)))
+    consent_pending.clear_all()
+    accuracy_waiver.clear()
+    consent_waiver.reset_pending_audit()
+
+
+def _grant_the_ring_route(rig):
+    """The memo an owner granted for this render's ring route before the fold: card, click."""
+    from dgx_monarch import accuracy_waiver, consent_pending
+    from dgx_monarch.nodes import consent_routes
+    from dgx_monarch.nodes.consent_rescue import artifacts_digest, combo_identity
+
+    combo, artifacts = combo_identity(UNET, {}, rig.checkpoint)
+    card = consent_pending.register_pending(consent_pending.ConsentDescriptor(
+        kind=RING_KIND, path=rig.checkpoint, combo_key=combo,
+        memo_context=accuracy_waiver.waiver_context(combo_key=combo, topology=RING_ROUTE,
+                                                    world=4),
+        artifacts=artifacts_digest(artifacts), unet_name=UNET, target_guard="ring_pad",
+        loras=0))
+    assert card is not None
+    status, payload = consent_routes.handle_action(
+        {"action": "accept", "key": card["key"], "id": card["id"]})
+    assert status == 200 and payload["ok"], payload
+
+
+def _render(monkeypatch, tmp_path, batch, render_id, heads=(24,)):
+    """Resolve auto, stamp the dispatch as render_submit does, run the pad guard on
+    every rank as the sharded forward does, and fold the ranks' results."""
+    from dgx_monarch import accuracy_waiver
+    from dgx_monarch.adapters.base import assert_ulysses_only_padding
+    from dgx_monarch.nodes import consent_waiver
+
+    latent = _tagged(torch.randn(batch, 16, 128, 128), 77)  # 4096 + 77 rows pad at 4
+    topo, _sage, reason = _resolve(monkeypatch, tmp_path, latent, "flux", own_paths=True,
+                                   heads=heads)
+    model = SimpleNamespace(unet_name=UNET, options={}, loras=(),
+                            mesh=SimpleNamespace(worker_args={}, attention="TORCH_FLASH"))
+    request = {"model": {"unet_name": UNET, "options": {}, "loras": []},
+               "_dgxm_render_id": render_id}
+    consent_waiver.stamp_request(request, model, topo, 4, render_id)
+    ranks = []
+    for _rank in range(4):
+        accuracy_waiver.activate(request)
+        accuracy_waiver.bind_model(UNET, {}, [], consent_waiver.topology_wire(topo), 4,
+                                   dispatch=True)
+        assert_ulysses_only_padding(topo.ring, -(4096 + 77) % 4)
+        ranks.append({"waived": accuracy_waiver.stamps()})
+    out = consent_waiver.stamp_result({"samples": None}, ranks)
+    consent_waiver.retire_audit(render_id)
+    return topo, reason, request, out
+
+
+@pytest.mark.parametrize("grant", ["memo", "environment"])
+@pytest.mark.parametrize("batch", [1, 3])
+def test_a_ring_pad_waiver_neither_keeps_the_ring_nor_is_spent(
+        waiver_rig, monkeypatch, tmp_path, batch, grant):
+    """The fold reads no waiver: a render that ran on the ring under one now runs
+    uly4, which leaves the pad rows out exactly, and spends nothing. A render auto
+    keeps on the ring, or this one with the fold off, spends the waiver and writes
+    its row."""
+    from dgx_monarch import accuracy_waiver, consent_pending, topology
+
+    if grant == "memo":
+        _grant_the_ring_route(waiver_rig)
+    else:
+        monkeypatch.setenv("DGXM_WAIVE_KNOWN_WRONG", "ring_pad")
+
+    def uses():
+        return [row for row in waiver_rig.ledger.entries() if row.get("action") == "use"]
+
+    topo, reason, request, out = _render(monkeypatch, tmp_path, batch, "r-uly4")
+    assert topo.describe() == "uly4" and "folded into ulysses4, not ring" in reason
+    # A memo is scoped to the ring route's topology, so it rides no uly4 dispatch; an
+    # environment grant rides every dispatch, and no guard on uly4 spends it.
+    assert (accuracy_waiver.REQUEST_KEY in request) is (grant == "environment")
+    assert accuracy_waiver.STAMPED_RESULT_KEY not in out
+    assert uses() == [] and consent_pending.pending_cards() == []
+
+    # What the waiver still covers: a render auto keeps on the ring, here heads that
+    # do not split four ways, and the same render with the fold off. Each spends it,
+    # and the spend is seen where it happens. No preset names uly2+ring2.
+    kept = _render(monkeypatch, tmp_path, batch, "r-kept", heads=(18,))
+    monkeypatch.setattr(topology, "padded_ulysses_fold", lambda *_args: None)
+    fold_off = _render(monkeypatch, tmp_path, batch, "r-ring")
+    for topo, _reason, request, out in (kept, fold_off):
+        assert topo.describe() == "uly2+ring2" and accuracy_waiver.REQUEST_KEY in request
+        assert [entry["guard"] for entry in out[accuracy_waiver.STAMPED_RESULT_KEY]] == [
+            "ring_pad"]
+    assert [(row["target_guard"], row["run_id"]) for row in uses()] == [
+        ("ring_pad", "r-kept"), ("ring_pad", "r-ring")]
+    assert consent_pending.pending_cards() == []
+    with pytest.raises(ValueError, match="unknown topology preset"):
+        topology.topology_from_preset("uly2+ring2", 4)
