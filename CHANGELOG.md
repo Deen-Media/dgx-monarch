@@ -2844,6 +2844,13 @@ sections after them list every change.
   and reads the limit, so a Worker on any package is unaffected. `HYPERACTOR_MESH_GET_PROC_STATE_MAX_IDLE` where ComfyUI starts
   still raises it, up to a minute
   ([TROUBLESHOOTING #4](docs/TROUBLESHOOTING.md#4-supervisionerror--process-exited-with-non-zero-code)).
+  With the shorter limit, Monarch could end a Reset's stop with its timeout
+  when the Reset was pressed seconds after `dgxm restart`, and the session
+  stayed locked until ComfyUI restarted. Reset attached mesh now reads every
+  Worker loop's id first. When every loop serves a new id, it records the old
+  fleet's death, its stop ends once every host shows the old processes gone,
+  and a stop that still times out is released by that same proof
+  ([TROUBLESHOOTING #2](docs/TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)).
 - Fix: a Worker lost while nothing runs is stopped as soon as Monarch reports
   its fleet lost, about 30 s after the loss, where nothing happened until a
   status call or the next render asked. A render queued while the driver

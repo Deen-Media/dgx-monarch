@@ -239,7 +239,16 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   every loop moved and no earlier result is in flight, they retire the stale
   mesh the same way and refuse, so the next render attaches. The Fleet node, a
   one-host fleet and a render whose setup changed meet the old actors as
-  before and take the supervision path. Mechanism and evidence:
+  before and take the supervision path. Reset attached mesh reads the same
+  ids first, holding no lock (`mesh_recycle`): its deliberate-teardown token
+  absorbs every supervision event, so without that reading the old fleet's
+  death went unrecorded, its stop asked no liveness proof, and the timeout
+  Monarch can end that stop with latched until ComfyUI restarted. When every
+  loop serves a new id it records the death before its stop, so the stop ends
+  once every host shows the old processes gone, and a timeout is the
+  after-death one the liveness proof releases (the Reset asks once more, and
+  the next render's door after it). Any other reading, an unread id among
+  them, changes nothing. Mechanism and evidence:
   [TROUBLESHOOTING.md #2](TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach).
 - The ComfyUI process is the single Monarch client: when it dies its procs die,
   so no orphaned process holds a model. A supervision-class failure on a

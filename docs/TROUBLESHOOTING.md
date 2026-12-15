@@ -203,6 +203,30 @@ the loops were down. Next to `outcome=attached` they are expected, and no
 lost-Worker warning follows them: that warning comes only from a render's
 call that fails ([#4](#4-supervisionerror--process-exited-with-non-zero-code)).
 
+**Reset attached mesh after a Worker restart.** Since 1.5.0 the Reset reads
+every loop's id first, 3 s per host, and logs `restart evidence
+verdict=<all|partial|none|unknown>`. When every loop serves a new id, the old
+fleet's actors died with their loops: it logs `every Worker loop serves a new
+proc id (...); the old fleet's stop ends once every host shows its processes
+gone`, records that death, waits at most 2 s for the NCCL group teardown no
+actor can answer, and its stop ends as soon as every host shows the old
+processes gone (`proc stop (dgx-monarch recycle) ends on the liveness proof`),
+so it answers `recycled`. If Monarch ends that stop
+with its timeout first, the Reset asks every host once more and answers
+`recycled` on a fleet-wide gone; otherwise it answers `proc_stop_timed_out`
+with the after-death sentence of
+[#87](#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn)
+and the hosts' answers, and the next render releases the latch once the old
+processes are gone. Without that reading, the Reset's own teardown hid the
+death, and at the driver's 15 s proc-state limit Monarch often ends such a
+stop with its timeout: in a 1.5.0 pre-release on the pair, a Reset 3 s after
+`dgxm restart` answered `proc_stop_timed_out` after 32 s two times in three,
+and only a ComfyUI restart cleared the session. A Reset pressed while `dgxm
+restart` still runs does not find every loop on a new id, so it keeps the rule
+for a timeout without a worker death
+([#87](#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn)):
+wait for `dgxm restart` to return first.
+
 A ComfyUI that exits normally (Ctrl+C, or the server closing) while a render
 is attaching again, or a Pipeline or Gate render is retiring the stale mesh,
 ends that detour with no warning and no error after the exit's notice
@@ -6019,7 +6043,10 @@ Logs show every result as `liveness probe host=... answer=...` and
 detach, or stall-guard eviction whose stop times out cannot be released by this
 proof and gets no second stop. Confirm the workers are gone, then restart
 ComfyUI. The render, panel, and Reset error distinguish this state from the
-worker-death recovery above.
+worker-death recovery above. One Reset is not of this kind: a Reset that finds
+every Worker loop serving a new proc id records the old fleet's death before
+its stop, so its timeout is the worker-death one above
+([#2](#2-every-attach-times-out-after-one-failed-attach)).
 
 ## 88. The first render of an FSDP topology refuses with a capacity figure and no proof
 
