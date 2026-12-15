@@ -20,8 +20,10 @@ gives a row the same bits at a rank's row count as at stock's; a precondition
 checks it per case and per Linear, at the rows each Linear runs at on a rank,
 and where it fails (an x86 BLAS, or oneDNN off) the comparisons behind that
 Linear's part still hold the structure and every value within float rounding.
-Each case logs the row count of every GEMM both forwards run and holds the
-precondition to exactly those rows, Linear by Linear. Boogu takes no guidance input, and
+Each case logs the row count of every GEMM both forwards run, holds that log to
+every Linear call both forwards make (path and count, from a call counter apart
+from the GEMM patch), and holds the precondition to exactly those rows, Linear
+by Linear. Boogu takes no guidance input, and
 ComfyUI publishes no text mask when every token is real; a partial mask fails
 the ``num_tokens`` guard before any shard, so neither is a case here.
 
@@ -34,6 +36,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+from collections import Counter
 
 import pytest
 import torch
@@ -192,32 +195,54 @@ def _counting(linear, seen: list):
     return counting
 
 
-def _attribute(seen: list, gemm_rows: dict, batch: int, models: dict) -> None:
-    """File each logged GEMM under its model and Linear path, as rows per batch item."""
-    owners = {id(module.weight): (where, path) for where, model in models.items()
-              for path, module in model.named_modules() if isinstance(module, torch.nn.Linear)}
+def _calling(call, called: Counter, lock: threading.Lock):
+    """A Linear module's call, counting each call by the module (both forwards'
+    threads included)."""
+    def calling(self, *args, **kwargs):
+        with lock:
+            called[id(self)] += 1
+        return call(self, *args, **kwargs)
+    return calling
+
+
+def _attribute(seen: list, gemm_rows: dict, batch: int, models: dict, called: Counter) -> None:
+    """File each logged GEMM under its model and Linear path, as rows per batch
+    item, and hold the log complete: every call of a Linear module of the case
+    is in it, under that Linear's path, as many times as the module was called."""
+    linears = [(where, path, module) for where, model in models.items()
+               for path, module in model.named_modules() if isinstance(module, torch.nn.Linear)]
+    owners = {id(module.weight): (where, path) for where, path, module in linears}
     for ident, rows in seen:
         assert ident in owners, "a GEMM ran on a weight no Linear of the case holds"
         assert rows % batch == 0, (owners[ident], rows, batch)
         gemm_rows.setdefault(owners[ident], []).append(rows // batch)
+    made = Counter({(where, path): called[id(module)] for where, path, module in linears
+                    if called[id(module)]})
+    logged = Counter({key: len(rows) for key, rows in gemm_rows.items()})
+    assert made == logged, (
+        "the GEMM log does not hold every Linear call of the two forwards",
+        sorted((made - logged).items(), key=str)[:5], sorted((logged - made).items(), key=str)[:5])
 
 
 def _run(monkeypatch, comfy, text_rows, grid, refs, batch, *, pure_ulysses=True, prepare=None,
          ring_world=1, gemm_rows=None):
     """Stock's forward, then the two-rank sharded one. ``gemm_rows``, when given, is
     filled with the row count of every Linear GEMM each forward ran, by model
-    ("stock" or the rank) and path, in call order."""
+    ("stock" or the rank) and path, in call order, and the log is held to every
+    Linear module call both forwards made."""
     sdpa = _sdpa(comfy)
     stock = _model(comfy)
     x, timesteps, context, ref_latents = _inputs(text_rows, grid, refs, batch)
     stock_calls: dict[int, list] = {0: []}
     seen: list = []
-    linear = torch.nn.functional.linear
+    called: Counter = Counter()
+    linear, call = torch.nn.functional.linear, torch.nn.Linear.__call__
     if gemm_rows is not None:
         # Every Linear reaches torch's GEMM through this name, comfy's and the
         # full-row helper's calls included, so the log holds the rows each GEMM
         # really ran at, not the rows its caller was handed.
         monkeypatch.setattr(torch.nn.functional, "linear", _counting(linear, seen))
+        monkeypatch.setattr(torch.nn.Linear, "__call__", _calling(call, called, threading.Lock()))
     expected = stock.forward(x, timesteps, context, text_rows, ref_latents=ref_latents,
                              transformer_options={"optimized_attention_override":
                                                   _recorder(sdpa, stock_calls)})
@@ -256,11 +281,12 @@ def _run(monkeypatch, comfy, text_rows, grid, refs, batch, *, pure_ulysses=True,
         thread.join(timeout=120)
     if gemm_rows is not None:
         monkeypatch.setattr(torch.nn.functional, "linear", linear)
+        monkeypatch.setattr(torch.nn.Linear, "__call__", call)
     for error in errors:
         if error is not None:
             raise error
     if gemm_rows is not None:
-        _attribute(seen, gemm_rows, batch, {"stock": stock, **dict(enumerate(models))})
+        _attribute(seen, gemm_rows, batch, {"stock": stock, **dict(enumerate(models))}, called)
     calls = {rank: replicated[rank] + harness.operands[rank] for rank in range(WORLD)}
     return expected, outputs, stock_calls[0], calls, stock
 
