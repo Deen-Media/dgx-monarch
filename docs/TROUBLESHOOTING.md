@@ -2674,7 +2674,10 @@ fails: no id reading, no second attempt, no transport poison and no restart of
 the Worker services, which `auto_heal` used to start while ComfyUI was
 closing. The one exception is `auto_heal`'s check before an attach: one already
 under way when the exit begins runs to its end, so it may still restart a
-Worker service it found dead, and the attach stops right after it. A render's
+Worker service it found dead, and the attach stops right after it. Its restart
+for a failed bring-up's queued spawn ([#69](#69-worker-bring-up-is-interrupted-during-spawn-rollback-or-client-lease-startup))
+never starts once the exit has begun; one already under way runs to its end,
+and no check follows it. A render's
 call that
 the exit stops can read like a lost contact; the driver then words no lost
 Worker and logs no lost-Worker warning, since none was lost. In CPU tests over
@@ -4477,6 +4480,9 @@ that fleet first and then asks every host afresh, and says what it did for
 each. When the row instead says a spawn may still be queued in a
 host's Worker loop, restart the Worker service on that host and render again
 ([#69](#69-worker-bring-up-is-interrupted-during-spawn-rollback-or-client-lease-startup)).
+With `auto_heal` on, the render or Reset that found it has already restarted
+every Worker service once, so a row that still names it means that restart
+did not clear it.
 A `DIRTY` row
 naming a fleet that was created and never published is the other one. The reset
 route reads the published cache only, so it answers `no_live_mesh` there and
@@ -4846,7 +4852,16 @@ shows until it resumes. Every host must then also show that the loop the
 bring-up attached to no longer runs. Where it still runs, the refusal and the
 mesh row name the host: restart the Worker service there (`dgxm restart`),
 which ends the queued spawn with its loop, and the next render or **Reset
-attached mesh** builds a fresh fleet. A loop that resumes runs the spawn it
+attached mesh** builds a fresh fleet. With `auto_heal` on (the default) that
+render or Reset makes the restart itself, of every Worker service as the
+attach heal does, then asks every host again and builds the fleet: an
+`attach_trace event=heal_restart cause=queued_spawn` line names the hosts it
+held on. It does so once for a failed bring-up, and only when every host
+answered gone and every host it holds on still runs the loop the bring-up
+dialed. A host that cannot list its loops or one the attach kept no loop for
+restarts nothing, and the refusal names that host's remedy, below; with
+`auto_heal = false`, or after a restart that does not finish, the refusal
+names `dgxm restart`. A loop that resumes runs the spawn it
 held: on the pair a loop frozen right after the attach and resumed 13 s
 later started the failed bring-up's process 1 s after it resumed, and that
 process ran on under its live loop, after ComfyUI exited too. Since 1.5.0
@@ -6939,7 +6954,7 @@ after a Worker restart writes `restart_reattach` after it. A sequence with no
 |---|---|
 | `open` | the loop addresses and their count, `client_bind`, the `attach_config_timeout` in force, whether this process had already bound the transport, whether a liveness proof released the fleet just before (`released_predecessor`), whether auto-heal is on, and `init_wait_s`, the bound on the mesh wait |
 | `heal_probe` | which loops the pre-attach probe read as down, and which ones it never observed |
-| `heal_restart` | the loops read as down, and the loops the restart touched (every configured loop) |
+| `heal_restart` | the loops read as down (`dead`), or, with `cause=queued_spawn`, the hosts whose running loop may still hold a failed bring-up's spawn (`held`), and the loops the restart touched (every configured loop) |
 | `heal_settled` | whether worker health settled after that restart, and how long it took |
 | `loop_generation` | one line per loop before every attach attempt: the generation `gen`, the process that holds the loop's LISTEN socket and how long that process has been up, the unit restart count, `proc_id`, the id that process serves and the attempt dials (or why there is none: `bare`, `unpublished`, `malformed`, `unreadable`, `none`, `unknown`), `monarch`, the torchmonarch that process imported (`absent` from a release that does not record it), and `changed=true` when that process is not the one this driver read last time. A failed first attempt is followed by one more reading, `phase=before_attach_2`, even when no second attempt runs |
 | `proc_id_moved` | the loops whose id changed between the dial of the first attempt and the reading after it failed: they restarted during that attempt, so the second attempt dials their new ids |

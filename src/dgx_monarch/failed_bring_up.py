@@ -38,6 +38,15 @@ refusal names the host with the remedy for its reason (_HOLD_WORDS): a Worker
 service restart ends a spawn its loop still holds, and the next check lifts. A
 published fleet needs no such rule: its handle exists only after every rank's
 proc started.
+
+Where ``auto_heal`` is on the driver makes that restart itself (_heal), as the
+attach heal restarts a loop it saw down: once for a set of claims, and only
+when every host answered gone and every held host still runs the loop the
+bring-up dialed there. Then it asks every host once more. A host that cannot
+list its loops, one the attach kept no loop for, a restart already made for
+these claims, or ``auto_heal`` off restarts nothing, and a restart that does
+not finish leaves the hold as the check stored it: the refusal and its remedy
+stay as they were.
 """
 from __future__ import annotations
 
@@ -46,7 +55,7 @@ import threading
 from types import SimpleNamespace
 from typing import Any
 
-from . import mesh_creation, mesh_factory
+from . import attach_trace, mesh_creation, mesh_factory
 from .log import get_logger
 
 log = get_logger("dgx_monarch.mesh")
@@ -62,6 +71,9 @@ _GENERATION = re.compile(r"[0-9a-f]{12}")  # a listener generation (cli/listener
 # stored, under _PROOF_LOCK.
 _LAST_PROOF: tuple[frozenset[object], Any, tuple[tuple[str, str], ...]] | None = None
 _PROOF_LOCK = threading.Lock()
+# The claims the driver last restarted the Worker services for (auto_heal): a
+# set of claims gets one restart at most, finished or not. Replaced under _PROOF_LOCK.
+_HEALED_FOR: frozenset[object] = frozenset()
 
 
 # A spawn that failed before it called Monarch, outside the factory's own
@@ -147,8 +159,13 @@ def _loops_holding(claims: list[tuple[object, mesh_factory.FleetHandoff]],
     is the loop the bring-up dialed there. Otherwise it holds: ``running`` (that
     loop still runs), ``unlisted`` (the host answered without a complete list:
     an older package, a malformed list, a live loop the scan could not name) or
-    ``unrecorded`` (the attach kept no generation for it).
+    ``unrecorded`` (the attach kept no generation for it). Read on a fleet-wide
+    gone alone: an alive or unknown answer holds the poison by itself.
     """
+    from . import mesh_liveness
+
+    if evidence.answer != mesh_liveness.GONE:
+        return ()
     listed = dict(getattr(evidence, "loops", ()) or ())
     held: dict[str, str] = {}
     for _claim, handoff in claims:
@@ -188,12 +205,46 @@ def _store(proof: tuple[frozenset[object], Any, tuple[tuple[str, str], ...]] | N
             _LAST_PROOF = proof
 
 
+def _heal(claims: list[tuple[object, mesh_factory.FleetHandoff]], held: tuple[tuple[str, str], ...]) -> bool:
+    """Restart every Worker service for this hold (auto_heal); True only when the restart finished.
+
+    Only where every held host still runs the loop the bring-up dialed, which
+    the restart ends with the spawn it may hold, and once for a set of claims:
+    they are marked before the call, so a restart that fails, raises or still
+    runs when another door asks is never made twice. It restarts every
+    configured loop, as the attach heal does (mesh_attach.heal_dead_loops).
+    """
+    global _HEALED_FOR
+    from .cli import lifecycle
+
+    config: Any = claims[0][1].config
+    if any(reason != "running" for _address, reason in held) or getattr(config, "auto_heal", False) is not True:
+        return False
+    keys = frozenset(claim for claim, _handoff in claims)
+    with _PROOF_LOCK:
+        if not keys.isdisjoint(_HEALED_FOR):
+            return False
+        _HEALED_FOR = keys
+    attach_trace.note(log, "heal_restart", held=[address for address, _reason in held],
+                      restarted=list(_addresses(config)), cause="queued_spawn")
+    try:
+        done: object = lifecycle.restart(config, sync=False)
+    except Exception as exc:
+        done = f"raised {type(exc).__name__}"
+    if done is True:
+        return True
+    log.warning("the Worker restart for a failed bring-up's queued spawn did not finish (%s); the hold stays",
+                "failed" if done is False else "unknown" if done is None else done)
+    return False
+
+
 def release(runtime: dict[str, Any], *, runner: Any = None, fresh: bool = False) -> bool:
     """Lift the poison when every host shows the failed bring-up's processes gone.
 
     ``fresh`` asks every host again whatever the last answer was: the Reset
     passes it after stopping an attached fleet, whose own processes made any
-    earlier answer alive.
+    earlier answer alive. A hold that auto_heal may end restarts every Worker
+    service once (_heal), and every host is then asked once more.
     """
     from . import driver_exit, mesh_liveness
 
@@ -214,14 +265,21 @@ def release(runtime: dict[str, Any], *, runner: Any = None, fresh: bool = False)
     evidence = mesh_liveness._still_answers(seen_evidence) if seen_keys == keys and not fresh else None
     if evidence is not None and seen_held and evidence.age_s > mesh_liveness.PROBE_MIN_INTERVAL_S:
         evidence = None  # a loop hold is asked again, so a Worker restart there counts at once
+    config = claims[0][1].config
     if evidence is None:
-        config = claims[0][1].config
         evidence = mesh_liveness.probe_fleet(SimpleNamespace(config=config), runner=runner)
         if driver_exit.exiting():
             return False
-    held = _loops_holding(claims, evidence) if evidence.answer == mesh_liveness.GONE else ()
+    held = _loops_holding(claims, evidence)
     proof = (keys, evidence, held)
     _store(proof)
+    if held and not driver_exit.exiting() and _heal(claims, held):
+        evidence = mesh_liveness.probe_fleet(SimpleNamespace(config=config), runner=runner)
+        if driver_exit.exiting():
+            return False
+        held = _loops_holding(claims, evidence)  # the one fresh proof after the restart
+        proof = (keys, evidence, held)
+        _store(proof)
     if evidence.answer != mesh_liveness.GONE:
         log.warning("a failed bring-up's processes are not proven gone (answer=%s hosts=%s); "
                     "this session still refuses a new fleet", evidence.answer, _hosts_text(evidence))

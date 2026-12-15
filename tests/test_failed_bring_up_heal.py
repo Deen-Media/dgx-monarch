@@ -1,0 +1,257 @@
+"""With auto_heal on, the driver itself ends a failed bring-up's spawn that a running Worker loop may still hold.
+
+A bring-up that failed before every rank's process started may have left its
+spawn queued in a Worker loop that stalled rather than died. Every host can
+answer gone while that loop still runs, and the spawn lands when it resumes,
+so the poison holds and the refusal names the host and `dgxm restart`, which
+ends the spawn with its loop. Where auto_heal is on the driver makes that
+restart itself, once per set of claims, under one rule: every held host holds
+for that reason alone (the dialed loop is listed live), every host answered
+gone, and no restart was made for these claims yet. Anything less, and a
+restart that fails, leaves today's hold and refusal. The restart is a stand-in
+here: no host is reached.
+"""
+from __future__ import annotations
+
+import pytest
+
+from dgx_monarch import attach_trace, driver_exit, failed_bring_up, mesh_factory, mesh_liveness
+from dgx_monarch.cli import lifecycle
+from test_failed_bring_up import (
+    ADDRESS_A,
+    ADDRESS_B,
+    DIALED,
+    POISON,
+    Runner,
+    _config,
+    _failed_spawn,
+    _line,
+    _queued_spawn_session,
+    _runtime,
+)
+
+NEW_LOOP = "0123456789ab"  # the generation a restarted loop lists
+
+
+class _Log:
+    """Records what the bring-up check logs, so a test reads its trace lines."""
+
+    def __init__(self):
+        self.lines: list[str] = []
+
+    def info(self, fmt, *args):
+        self.lines.append(fmt % args)
+
+    warning = info
+
+    def traced(self, event):
+        parsed = [attach_trace.parse(line) for line in self.lines]
+        return [fields for fields in parsed if fields and fields["event"] == event]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_claims_proof_and_heal(monkeypatch):
+    monkeypatch.setattr(mesh_factory, "_CREATION_CLEANUP_CLAIMS", {})
+    monkeypatch.setattr(failed_bring_up, "_LAST_PROOF", None)
+    monkeypatch.setattr(failed_bring_up, "_HEALED_FOR", frozenset(), raising=False)
+    monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
+
+
+@pytest.fixture
+def log(monkeypatch):
+    record = _Log()
+    monkeypatch.setattr(failed_bring_up, "log", record)
+    return record
+
+
+class _Restart:
+    """Stands in for lifecycle.restart: records each call, then moves box-a's loop unless told not to."""
+
+    def __init__(self, runner, *, answer=True, moves=True, during=None):
+        self.runner, self.answer, self.moves, self.during = runner, answer, moves, during
+        self.calls: list[tuple[object, bool]] = []
+        self.proof_during = None
+
+    def __call__(self, config, sync=True):
+        self.calls.append((config, sync))
+        self.proof_during = failed_bring_up._LAST_PROOF
+        if self.during is not None and len(self.calls) == 1:
+            self.during()
+        if isinstance(self.answer, BaseException):
+            raise self.answer
+        if self.moves:
+            self.runner.answers[ADDRESS_A] = _line(loop_gens=[NEW_LOOP])
+        return self.answer
+
+
+def _held_on_a(monkeypatch, *, auto_heal=True, answers=None, gens=None, **restart):
+    """A spawn never reported settled whose dialed loop still runs on box-a; box-b's is gone."""
+    config = _config(ADDRESS_A, ADDRESS_B)
+    if auto_heal is not None:
+        config.auto_heal = auto_heal
+    _failed_spawn(config, spawn_settled=False, loop_gens=dict(DIALED) if gens is None else gens)
+    runner = Runner(**(answers or {ADDRESS_A: _line(loop_gens=[DIALED[ADDRESS_A]]),
+                                   ADDRESS_B: _line(loop_gens=[])}))
+    stand_in = _Restart(runner, **restart)
+    monkeypatch.setattr(lifecycle, "restart", stand_in)
+    return config, runner, stand_in
+
+
+def test_a_spawn_a_running_loop_may_hold_is_ended_by_one_worker_restart(monkeypatch, log):
+    """The restart ends the queued spawn with its loop; one fresh check then lifts the poison."""
+    config, runner, restart = _held_on_a(monkeypatch)
+    runtime = _runtime()
+
+    assert failed_bring_up.release(runtime, runner=runner) is True
+
+    assert restart.calls == [(config, False)]  # every Worker service, no package sync
+    assert runtime["_TRANSPORT_POISON"] is None and mesh_factory.creation_cleanup_pending() is False
+    assert runner.asked == [ADDRESS_A, ADDRESS_B, ADDRESS_A, ADDRESS_B]  # the check, then one fresh proof
+    assert restart.proof_during[2] == ((ADDRESS_A, "running"),)  # the hold is readable while it runs
+    (note,) = log.traced("heal_restart")
+    assert note["held"] == ADDRESS_A and note["restarted"] == f"{ADDRESS_A},{ADDRESS_B}"
+    assert note["cause"] == "queued_spawn"
+    assert failed_bring_up.held_hosts() == ()
+
+
+@pytest.mark.parametrize("auto_heal", [False, None], ids=["off", "unset"])
+def test_without_auto_heal_nothing_restarts_and_the_refusal_names_dgxm_restart(monkeypatch, auto_heal):
+    _cfg, runner, restart = _held_on_a(monkeypatch, auto_heal=auto_heal)
+    runtime = _runtime()
+
+    assert failed_bring_up.release(runtime, runner=runner) is False
+
+    assert restart.calls == [] and runtime["_TRANSPORT_POISON"] == POISON
+    assert failed_bring_up.held_hosts() == ((ADDRESS_A, "running"),)
+    assert "restart the Worker service on box-a (dgxm restart)" in failed_bring_up.refusal(POISON)
+
+
+@pytest.mark.parametrize(("answers", "gens", "held"), [
+    ({ADDRESS_A: _line(), ADDRESS_B: _line(loop_gens=[])}, None, ((ADDRESS_A, "unlisted"),)),
+    ({ADDRESS_A: _line(loop_gens=[]), ADDRESS_B: _line(loop_gens=[])}, {},
+     ((ADDRESS_A, "unrecorded"), (ADDRESS_B, "unrecorded"))),
+    ({ADDRESS_A: _line(loop_gens=[DIALED[ADDRESS_A]]), ADDRESS_B: _line()}, None,
+     ((ADDRESS_A, "running"), (ADDRESS_B, "unlisted"))),
+], ids=["unlisted", "unrecorded", "running_beside_unlisted"])
+def test_a_hold_a_worker_restart_may_not_end_restarts_nothing(monkeypatch, answers, gens, held):
+    """A host that cannot list its loops, or a loop the attach never recorded: no restart."""
+    _cfg, runner, restart = _held_on_a(monkeypatch, answers=answers, gens=gens)
+    runtime = _runtime()
+
+    assert failed_bring_up.release(runtime, runner=runner) is False
+
+    assert restart.calls == [] and runtime["_TRANSPORT_POISON"] == POISON
+    assert failed_bring_up.held_hosts() == held
+
+
+@pytest.mark.parametrize("answer", [_line(actors=1, loop_gens=[DIALED[ADDRESS_A]]),
+                                    _line(unreadable=1, loop_gens=[DIALED[ADDRESS_A]])],
+                         ids=["alive", "unknown"])
+def test_no_restart_unless_every_host_answers_gone(monkeypatch, answer):
+    """A host that still shows a process, or one it cannot read, is no ground for a restart."""
+    _cfg, runner, restart = _held_on_a(
+        monkeypatch, answers={ADDRESS_A: answer, ADDRESS_B: _line(loop_gens=[])})
+    runtime = _runtime()
+
+    assert failed_bring_up.release(runtime, runner=runner) is False
+
+    assert restart.calls == [] and runtime["_TRANSPORT_POISON"] == POISON
+    assert "dgxm restart" in failed_bring_up.refusal(POISON)
+
+
+def test_one_set_of_claims_gets_one_restart_even_when_the_hold_stays(monkeypatch, log):
+    """A loop the restart did not replace keeps the hold, and the next door does not restart again."""
+    monkeypatch.setattr(mesh_liveness, "PROBE_MIN_INTERVAL_S", 0.0)
+    _cfg, runner, restart = _held_on_a(monkeypatch, moves=False)
+    runtime = _runtime()
+
+    assert failed_bring_up.release(runtime, runner=runner) is False
+    assert len(runner.asked) == 4  # the restart reported done, so one fresh proof ran
+    assert failed_bring_up.release(runtime, runner=runner) is False
+
+    assert len(restart.calls) == 1 and len(log.traced("heal_restart")) == 1
+    assert runtime["_TRANSPORT_POISON"] == POISON
+    assert failed_bring_up.held_hosts() == ((ADDRESS_A, "running"),)
+    assert "restart the Worker service on box-a (dgxm restart)" in failed_bring_up.refusal(POISON)
+
+
+@pytest.mark.parametrize("answer", [False, None, RuntimeError("ssh: connect to host box-a")],
+                         ids=["failed", "unknown", "raised"])
+def test_a_restart_that_does_not_finish_leaves_the_hold_as_it_was(monkeypatch, log, answer):
+    """No fresh proof, the stored check untouched, and no second restart at the next door."""
+    _cfg, runner, restart = _held_on_a(monkeypatch, answer=answer, moves=False)
+    runtime = _runtime()
+
+    assert failed_bring_up.release(runtime, runner=runner) is False
+
+    assert runner.asked == [ADDRESS_A, ADDRESS_B]
+    assert failed_bring_up._LAST_PROOF is restart.proof_during
+    assert runtime["_TRANSPORT_POISON"] == POISON and mesh_factory.creation_cleanup_pending() is True
+    assert "restart the Worker service on box-a (dgxm restart)" in failed_bring_up.refusal(POISON)
+    assert any("the hold stays" in line for line in log.lines)
+
+    monkeypatch.setattr(mesh_liveness, "PROBE_MIN_INTERVAL_S", 0.0)
+    assert failed_bring_up.release(runtime, runner=runner) is False
+    assert len(restart.calls) == 1
+
+
+def test_a_door_that_asks_while_the_restart_runs_does_not_restart_again(monkeypatch):
+    runtime = _runtime()
+    inner: list[bool] = []
+    _cfg, runner, restart = _held_on_a(
+        monkeypatch, during=lambda: inner.append(failed_bring_up.release(runtime, runner=runner)))
+
+    assert failed_bring_up.release(runtime, runner=runner) is True
+
+    assert inner == [False] and len(restart.calls) == 1
+    assert runtime["_TRANSPORT_POISON"] is None
+
+
+def test_no_restart_once_the_driver_is_exiting(monkeypatch):
+    """An exit that begins after the check stored its hold and before the restart: nothing restarts."""
+    monkeypatch.setattr(driver_exit, "exiting", lambda: failed_bring_up._LAST_PROOF is not None)
+    _cfg, runner, restart = _held_on_a(monkeypatch)
+    runtime = _runtime()
+
+    assert failed_bring_up.release(runtime, runner=runner) is False
+
+    assert restart.calls == [] and runtime["_TRANSPORT_POISON"] == POISON
+
+
+def test_a_spawn_that_settled_lifts_with_no_restart(monkeypatch):
+    """Nothing can still be queued, so the same loops running hold nothing."""
+    config = _config(ADDRESS_A, ADDRESS_B)
+    config.auto_heal = True
+    _failed_spawn(config, loop_gens=dict(DIALED))
+    line = _line(loop_gens=[DIALED[ADDRESS_A], DIALED[ADDRESS_B]])
+    runner = Runner(**{ADDRESS_A: line, ADDRESS_B: line})
+    restart = _Restart(runner)
+    monkeypatch.setattr(lifecycle, "restart", restart)
+
+    assert failed_bring_up.release(_runtime(), runner=runner) is True
+    assert restart.calls == []
+
+
+@pytest.mark.parametrize("door", ["render", "reset"])
+def test_the_next_render_or_reset_restarts_the_workers_once_and_a_fresh_fleet_follows(
+        monkeypatch, tmp_path, door):
+    """Through the doors: the loop box-a's spawn was queued in still runs, frozen, until the restart."""
+    from dgx_monarch.nodes import recycle_drain
+
+    scans, (mesh, fresh, calls, _asked) = _queued_spawn_session(monkeypatch, tmp_path)
+    calls[0].config.auto_heal = True
+    scans.loops = {ADDRESS_A: [(6001, 4000, "T")], ADDRESS_B: [(7002, 5000, "S")]}
+    restarts: list[bool] = []
+
+    def restart(config, sync=True):
+        restarts.append(sync)
+        scans.loops[ADDRESS_A] = [(7001, 5000, "S")]
+        return True
+
+    monkeypatch.setattr(lifecycle, "restart", restart)
+
+    if door == "reset":
+        payload, _status = recycle_drain.recycle_attached_mesh()
+        assert payload["status"] == "poison_released"
+    assert mesh.get_mesh(mode="cluster").procs is fresh
+    assert restarts == [False] and len(calls) == 2

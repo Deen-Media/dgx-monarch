@@ -291,7 +291,11 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   Reset ask. One that failed before every rank's process started may still
   have a spawn queued in a stalled Worker loop, so it also needs the loop it
   attached to gone on every host, and the refusal names a host where it still
-  runs. One whose rollback stop completed without error, or that started no
+  runs. With `auto_heal` on, the driver restarts every Worker service itself
+  for that hold and asks every host again: once for that bring-up, and only
+  when every host answered gone and every host it holds on still runs the
+  dialed loop. Anything less, or a restart that does not finish, keeps the
+  refusal and its remedy as they were. One whose rollback stop completed without error, or that started no
   process, poisons nothing (`mesh_factory.left_nothing_running`). A mutation RPC that times out
   or is interrupted after its send latches the mesh DIRTY until a recycle
   (`mesh_rpc.call_all_bound`). `dgxm up` restarts wedged Worker services
