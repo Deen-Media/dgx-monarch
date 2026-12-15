@@ -42,7 +42,8 @@ def typed_refusals() -> tuple[type, ...]:
 
     Any other typed refusal answers for itself, so ``gate_retest.fleet_fault``
     reads these before it reads a refusal's tag: the Worker loops restarted, and
-    a load's price refused because every silent rank's I/O thread is stalled.
+    a load's price refused because every silent rank's I/O thread is stalled or
+    its wait failed with a fault of the fleet.
     """
     from ..capacity_quote_errors import FleetQuoteStalledError
     from ..delivery_faults import WorkerDeliveryError
@@ -77,11 +78,13 @@ def stalled_io(link: BaseException) -> BaseException | None:
 def fault_name(exc: BaseException) -> str:
     """The fault's type in a row or a log line: the Worker's own for a stalled I/O thread.
 
-    The stall has two doors to a proof render, its file identity and, before
-    that, its price; both are named for what happened on the Worker.
+    A load's price refused for faults of the fleet alone names what its silent
+    ranks met, each once, in rank order ("IoThreadStalled, WorkerLostError"),
+    never the refusal: the row says what happened on the Worker, whichever
+    call of the proof render it stopped.
     """
     from ..capacity_quote_errors import FleetQuoteStalledError
 
     if isinstance(exc, FleetQuoteStalledError):
-        return "IoThreadStalled"
+        return ", ".join(dict.fromkeys(getattr(exc, "faults", ()))) or type(exc).__name__
     return type(stalled_io(exc) or exc).__name__

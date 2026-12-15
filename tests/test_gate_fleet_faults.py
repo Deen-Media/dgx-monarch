@@ -910,9 +910,9 @@ def _stalled_quote():
 @pytest.mark.parametrize("ranks", [("priced", "stalled"), ("stalled", "stalled")])
 def test_a_price_refused_only_for_stalled_io_threads_is_a_fleet_fault_with_the_same_words(ranks):
     """Every dispatch of the pair asks the price before the file identity, and a
-    held I/O thread answers "stalled" there at once, so this is the usual door of
-    a stuck read. The refusal is typed for the identity check and is otherwise
-    the class C refusal it was: same family, same tag, same words."""
+    held I/O thread answers "stalled" there at once, so a stuck read can stop a
+    proof render at its price. The refusal is typed for the identity check and
+    is otherwise the class C refusal it was: same family, same tag, same words."""
     from dgx_monarch import capacity_agreement
     from dgx_monarch.nodes.gate_abort import settled_refusal_tag
     from dgx_monarch.refusal import RefusalClass
@@ -1061,7 +1061,8 @@ def test_only_the_stalled_io_thread_is_read_through_an_endpoint_error(fault):
     """An endpoint error is the Worker's own answer about the call, so it keeps
     today's rule; only the typed stall of its I/O thread says the host could not
     answer. A load's price the fleet could not give for any other reason than
-    stalled I/O threads stays the plain class C refusal."""
+    stalled I/O threads or errors the closed list places stays the plain class C
+    refusal."""
     assert not gate_retest.fleet_fault(fault())
 
 
@@ -1137,3 +1138,210 @@ def test_under_fsdp_a_stalled_io_thread_keeps_its_type_and_says_what_the_check_d
                 "and it runs again on the next render.")
     assert text.count(sentence) == 1
     assert text.splitlines()[0] == f"Actor call dgxm_worker.artifact_identity failed. {sentence}"
+
+
+# 6. A Worker lost at the price: the same fault of the fleet it is at any later call.
+
+class _PriceFleet:
+    """A fleet the driver's own ``capacity_agreement.collect`` asks for a price.
+
+    Each rank's wait returns its reply or raises its failure, as
+    ``MeshHandle._await_or_evict`` does: a Worker lost with its host up comes
+    back from there as the supervision failure, after it evicts the fleet."""
+
+    def __init__(self, waits):
+        self.world, self.gpus_per_host, self.config = len(waits), 1, None
+        self.defunct, self.setup_cleanup_state, self.setup_key = False, None, ("ready",)
+        self.waits = waits
+        self.workers = SimpleNamespace(extent=SimpleNamespace(labels=["hosts", "gpus"]),
+                                       slice=self._slice)
+
+    def _slice(self, **coords):
+        rank = coords["hosts"] * self.gpus_per_host + coords["gpus"]
+        return SimpleNamespace(capacity_quote=SimpleNamespace(call_one=lambda _request: rank))
+
+    def _await_or_evict(self, rank, _timeout_s):
+        wait = self.waits[rank]
+        if isinstance(wait, BaseException):
+            raise wait
+        return wait
+
+
+_RANK_FAILURES = {
+    "late": lambda: TimeoutError("the rank did not answer within the wait"),
+    "lost": lambda: worker_loss.WorkerLostError("The driver lost contact with the sibling."),
+    "supervised": _supervision_error,
+    "stall raised": _stalled_endpoint_error,
+    "broken": lambda: _endpoint_error(RuntimeError("the price's own code failed")),
+    "named loss": lambda: _endpoint_error(worker_loss.WorkerLostError("words a Worker's error carried")),
+}
+
+
+def _priced_by(*kinds):
+    """The answers the driver's own ``collect`` reads from a fleet whose ranks
+    answer as ``kinds`` say, the waits they came from, and the refusal
+    ``decide`` raises on them. A rank is "priced" (it has room), "stalled" (its
+    reply says a stuck read holds its I/O thread) or fails as ``_RANK_FAILURES``
+    names."""
+    from dgx_monarch import capacity_agreement
+    from dgx_monarch.actor.capacity_quote import RankPrice
+    from dgx_monarch.capacity_fit import StockFit
+
+    waits = {}
+    for rank, kind in enumerate(kinds):
+        if kind == "priced":
+            row = RankPrice(verdict="fits", rung="stock_fits", priced=True,
+                            measured=dict(StockFit(True, True, 19 << 30, 200 << 30).measured()),
+                            would_load="fresh", checkpoint_bytes=0, slot="cond", reason="fits")
+            waits[rank] = {"host": f"host{rank}", "rank": rank, "quotes": [row.to_row()]}
+        elif kind == "stalled":
+            waits[rank] = {"host": f"host{rank}", "rank": rank,
+                           "stalled": {"held_by": "the artifact identity", "held_s": 31.0}}
+        else:
+            waits[rank] = _RANK_FAILURES[kind]()
+    fleet = _PriceFleet(waits)
+    answers = capacity_agreement.collect(fleet, {}, fleet.world)
+    try:
+        capacity_agreement.decide(answers, fleet.world)
+    except capacity_agreement.FleetQuoteUnavailableError as refused:
+        return answers, waits, refused
+    raise AssertionError("the price was not refused")
+
+
+@pytest.mark.parametrize(("kinds", "named"), [
+    (("lost", "lost"), "WorkerLostError"),
+    (("priced", "lost"), "WorkerLostError"),
+    (("priced", "supervised"), "SupervisionError"),
+    (("stalled", "lost"), "IoThreadStalled, WorkerLostError"),
+    (("priced", "stall raised"), "IoThreadStalled"),
+], ids=["both lost", "one lost", "one gone under supervision", "one stalled, one lost",
+        "a stall raised"])
+def test_a_price_refused_only_for_faults_of_the_fleet_is_a_fleet_fault_with_the_same_words(
+        kinds, named):
+    """A Worker lost at the price is the fault of the fleet it is at the file
+    identity or the render. The price keeps each rank's error on its answer, and
+    a price whose silent ranks each reported the stall or failed with a type on
+    the closed list is the typed refusal, named for what each rank met. The
+    words a user reads stay the plain refusal's, whole, with no remote text."""
+    from dataclasses import replace
+
+    from dgx_monarch import capacity_agreement
+    from dgx_monarch.capacity_quote_errors import FleetQuoteStalledError
+    from dgx_monarch.nodes.gate_abort import settled_refusal_tag
+
+    answers, waits, refused = _priced_by(*kinds)
+    assert gate_retest.fleet_fault(refused)
+    assert type(refused) is FleetQuoteStalledError
+    assert gate_retest.fault_name(refused) == named
+    for answer in answers:  # each rank's own error, the very object its wait raised
+        failed = waits[answer.rank] if isinstance(waits[answer.rank], BaseException) else None
+        assert answer.failure is failed
+    assert settled_refusal_tag(refused).refusal_class is RefusalClass.CAPACITY
+    text = str(refused)
+    assert text.startswith("[dgxm:C")
+    assert "lost contact" not in text and "process exited" not in text
+    with pytest.raises(capacity_agreement.FleetQuoteUnavailableError) as plain:
+        capacity_agreement.decide([replace(answer, failure=None, stalled=False)
+                                   for answer in answers], len(kinds))
+    assert type(plain.value) is capacity_agreement.FleetQuoteUnavailableError
+    assert str(plain.value) == text
+    assert gate_retest.told(refused, SimpleNamespace(unet_name="m.safetensors")) is refused
+
+
+@pytest.mark.parametrize("kinds", [
+    ("lost", "late"), ("late", "lost"), ("lost", "broken"), ("priced", "broken"),
+    ("priced", "named loss"), ("stalled", "broken")],
+    ids=["lost, then late", "late, then lost", "one lost, one broken", "one broken",
+         "an endpoint error naming a loss", "one stalled, one broken"])
+def test_a_price_with_a_late_rank_or_a_failure_off_the_list_keeps_todays_rule(kinds):
+    """One rank that did not answer in time, or whose error the closed list
+    cannot place, keeps the whole price the plain refusal: a Worker the path
+    under test made deaf or broke must still be read against that path."""
+    from dgx_monarch import capacity_agreement
+
+    _answers, _waits, refused = _priced_by(*kinds)
+    assert type(refused) is capacity_agreement.FleetQuoteUnavailableError
+    assert not gate_retest.fleet_fault(refused)
+    assert gate_retest.fault_name(refused) == "FleetQuoteUnavailableError"
+
+
+def test_a_price_whose_fault_reader_will_not_import_keeps_todays_rule(monkeypatch):
+    """The price reads a failed rank with the identity check's own reader; when
+    that will not import, nobody can place the error, so the price is the plain
+    refusal it always was and never an import error."""
+    import sys
+
+    from dgx_monarch import capacity_agreement
+
+    monkeypatch.setitem(sys.modules, "dgx_monarch.nodes.gate_retest", None)
+    _answers, _waits, refused = _priced_by("lost", "lost")
+    assert type(refused) is capacity_agreement.FleetQuoteUnavailableError
+    assert "failed to answer (WorkerLostError)" in str(refused)
+
+
+@pytest.mark.parametrize("where", ["stock", "lineage", "cross"])
+def test_a_worker_lost_at_a_proof_renders_price_withdraws_and_takes_no_lever(
+        monkeypatch, tmp_path, where, caplog):
+    from dgx_monarch import capacity_agreement
+
+    _handle, ledger, model, worker_args = _fault_at(
+        monkeypatch, tmp_path, where, fault=lambda: _priced_by("priced", "lost")[2])
+    asked, before = dict(worker_args), _denials()
+    with caplog.at_level(logging.ERROR), pytest.raises(
+            capacity_agreement.FleetQuoteUnavailableError) as raised:
+        _run(model)
+
+    assert gate_retest.recorded_nothing(raised.value)
+    assert str(raised.value).startswith("[dgxm:C")
+    (retest,) = ledger.retests
+    (withdrawal,) = ledger.withdrawals
+    assert withdrawal[4] == retest[4]["retest_id"]
+    assert withdrawal[5]["fault"] == "WorkerLostError"
+    assert ledger.records == [] and model.mesh.worker_args == asked and _denials() == before
+    said = " ".join(record.getMessage() for record in caplog.records)
+    assert "stopped on a fault of the Worker fleet (WorkerLostError)" in said
+    assert "forcing stock residency" not in said
+    assert [count for count in gate_retest._FLEET_ABORTS.values() if count] == [1]
+
+
+@pytest.mark.parametrize("where", ["stock", "lineage", "cross"])
+def test_a_proof_render_whose_price_a_lost_and_a_late_rank_refused_keeps_todays_rule(
+        monkeypatch, tmp_path, where):
+    from dgx_monarch import capacity_agreement
+
+    _handle, ledger, model, worker_args = _fault_at(
+        monkeypatch, tmp_path, where, fault=lambda: _priced_by("lost", "late")[2])
+    asked = dict(worker_args)
+    try:
+        _run(model)  # a failed cross-residency leg ends in INCONCLUSIVE rows, not a raise
+    except capacity_agreement.FleetQuoteUnavailableError as raised:
+        assert not gate_retest.recorded_nothing(raised)
+    else:
+        assert where == "cross"
+    assert ledger.withdrawals == [] and len(ledger.retests) == 1
+    assert ledger.records or model.mesh.worker_args != asked  # a row, or the levers off
+    assert not any(gate_retest._FLEET_ABORTS.values())
+
+
+@pytest.mark.parametrize(("kinds", "withdrew"), [
+    (("priced", "lost"), True), (("priced", "late"), False)], ids=["a lost Worker", "a late rank"])
+def test_an_fsdp_proof_whose_price_a_lost_worker_refused_withdraws_and_writes_no_row(
+        monkeypatch, tmp_path, kinds, withdrew):
+    """The FSDP clean-reload ceremony, which has no stock to fall back to, reads
+    the price the same way: a Worker lost at it withdraws the retest and writes
+    no verdict row, where a price a late rank refused still ends INCONCLUSIVE."""
+    from dgx_monarch import capacity_agreement
+    from test_gate_fsdp_proof import _ceremony
+
+    _handle, ledger, model, _published = _ceremony(
+        monkeypatch, tmp_path, renders=[_priced_by(*kinds)[2], torch.zeros(1)])
+    with pytest.raises(capacity_agreement.FleetQuoteUnavailableError) as raised:
+        _run(model)
+    assert str(raised.value).startswith("[dgxm:C")
+    assert gate_retest.recorded_nothing(raised.value) is withdrew
+    assert len(ledger.retests) == 1
+    if withdrew:
+        (withdrawal,) = ledger.withdrawals
+        assert withdrawal[5]["fault"] == "WorkerLostError" and ledger.records == []
+    else:
+        assert ledger.withdrawals == [] and [row[3] for row in ledger.records] == ["INCONCLUSIVE"]

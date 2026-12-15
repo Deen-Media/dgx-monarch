@@ -2185,29 +2185,31 @@ optimizations before dispatching the requested render.
   Monarch's `SupervisionError`,
   `capacity_quote_errors.FleetQuoteStalledError`, and the Worker's own
   `actor.worker_io.IoThreadStalled`. That last one is a Worker's answer about a
-  read stuck on its I/O thread, and it has two doors to a proof render. Every
-  dispatch on two or more ranks asks the load's price first, and a Worker
-  whose I/O thread is held answers "stalled" there at once, so the usual door
-  is the price: the driver refuses class C with the words it always used, and
-  when every rank answered once, the ranks that priced agree on the bytes, and
-  every rank that gave no price reported the stall itself, the refusal is the
-  typed `FleetQuoteStalledError`, a fault of the fleet. A rank that did not
-  answer in time does not count: a Worker made deaf by the path under test
-  must still be read against that path (the reason a plain `TimeoutError` and
-  `SampleStallError` are not on the list), so a price refused with one stalled
-  rank and one late rank keeps the plain refusal and today's rule. The other
-  door is the file identity every proof render checks on each rank after the
-  price: there the stall reaches the driver inside Monarch's endpoint error
-  (`ActorError`), and it is the
-  only type the ceremony reads through that wrapper: the thread it names reads
-  bounded sample windows and headers of the model files, capacity and status,
-  and never loads the weights or runs the path under test, so a read stuck on
-  slow or dead storage is a fault of that host. Every other
-  endpoint error is the Worker's answer about the call and stays an ordinary
-  abort. Through either door the withdrawal row and the log name
-  `IoThreadStalled`, not the wrapper or the refusal, and one render counts one
-  stall toward the two-in-a-row rest, whichever door it came through. Outside
-  a ceremony the price's refusal is the class C refusal it always was.
+  read stuck on its I/O thread. It reaches the driver inside Monarch's endpoint
+  error (`ActorError`), from the file identity every proof render checks on
+  each rank, and it is the only type the ceremony reads through that wrapper:
+  the thread it names reads bounded sample windows and headers of the model
+  files, capacity and status, and never loads the weights or runs the path
+  under test, so a read stuck on slow or dead storage is a fault of that host.
+  Every other endpoint error is the Worker's answer about the call and stays
+  an ordinary abort. Every dispatch on two or more ranks asks the load's price
+  before that file identity, so a fault of the fleet can also stop a proof
+  render at its price: a held I/O thread answers "stalled" there at once, and
+  a lost Worker's wait raises there as anywhere. The price keeps each rank's
+  error and refuses class C with the words it always used. That refusal is the
+  typed `FleetQuoteStalledError`, a fault of the fleet, when every rank
+  answered once, the ranks that priced agree on the bytes, and every rank that
+  gave no price either reported the stall itself or failed with an error this
+  list places (read by the same `gate_retest.fleet_fault` as every other call
+  of the ceremony). A rank that did not answer in time, or failed with any
+  other error, does not count, and one such rank keeps the whole price the
+  plain refusal and today's rule: a Worker made deaf or broken by the path
+  under test must still be read against that path (the reason a plain
+  `TimeoutError` and `SampleStallError` are not on the list). The withdrawal
+  row and the log name what each Worker met (`IoThreadStalled`,
+  `WorkerLostError`), never the wrapper or the refusal, and one render counts
+  once toward the two-in-a-row rest, whichever call it stopped. Outside a
+  ceremony the price's refusal is the class C refusal it always was.
   Every other type the guards on the ceremony's calls raise is named in
   `gate_retest.NOT_FLEET_FAULTS` with its reason, and a test scans those guards
   so a new type, or a plain error that names a lost fleet, fails it.

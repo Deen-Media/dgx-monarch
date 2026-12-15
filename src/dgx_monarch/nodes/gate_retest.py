@@ -80,8 +80,8 @@ NOT_FLEET_FAULTS = {
 def fleet_fault(exc: BaseException | None) -> bool:
     """Whether a fault of the fleet stopped this, read by type along its cause chain.
 
-    The restart check's refusal and a price refused for stalled I/O threads are
-    typed and still the fleet's (``gate_fleet_types.typed_refusals``); any other
+    The restart check's refusal and a price refused for faults of the fleet alone
+    are typed and still the fleet's (``gate_fleet_types.typed_refusals``); any other
     typed refusal answers for itself. An exception nobody can read is not one.
     """
     if not isinstance(exc, Exception):

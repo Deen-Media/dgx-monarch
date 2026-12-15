@@ -29,7 +29,7 @@ from .actor.capacity_quote import (
 )
 from .capacity_classic_bake import IN_PLACE_BAKE_PROVEN
 from .capacity_fit import PROBE_PREFLIGHT_WALL, SlabFit, gib, stock_second_term
-from .capacity_quote_errors import FleetQuoteStalledError, FleetQuoteUnavailableError, only_stalled
+from .capacity_quote_errors import FleetQuoteStalledError, FleetQuoteUnavailableError, fleet_faults
 from .consent_descriptor import SlabResidencyRescueOffer
 from .delivery_faults import WorkerDeliveryError
 from .gate_audit_evidence import measured_tag
@@ -76,6 +76,7 @@ class RankAnswer:
     quotes: tuple[RankPrice, ...] = ()
     silent: str = ""
     stalled: bool = False  # silent because its I/O thread is stalled, by its own report
+    failure: BaseException | None = None  # silent because its wait raised this, kept to be read by type
     elapsed_s: float = 0.0
     # The rank's box in plain words and, on a box of several ranks, its GPU (box_names.py).
     box: str = ""
@@ -207,12 +208,12 @@ def _log_fleet(answers: list[RankAnswer], outcome: str) -> None:
     safe_call(log.info, "cross-rank capacity %s: %s", outcome, ", ".join(rows))
 
 
-def _refuse_unavailable(text: str, *, stalled: bool = False) -> NoReturn:
+def _refuse_unavailable(text: str, *, faults: tuple[str, ...] = ()) -> NoReturn:
     """The fleet could not be asked, so the load's price is unknown."""
-    if stalled:  # the same refusal, typed for an identity check (capacity_quote_errors)
+    if faults:  # the same refusal, typed for an identity check (capacity_quote_errors)
         raise FleetQuoteStalledError(refusal(
             RefusalClass.CAPACITY, text, guard=GUARD, waivable=False,
-            troubleshooting=TROUBLESHOOTING))
+            troubleshooting=TROUBLESHOOTING), faults=faults)
     raise FleetQuoteUnavailableError(refusal(
         RefusalClass.CAPACITY, text, guard=GUARD, waivable=False,
         troubleshooting=TROUBLESHOOTING))
@@ -246,7 +247,7 @@ def decide(answers: list[RankAnswer], world: int, *,
     if silent or len(answers) != world or len(set(ranks)) != len(ranks) or disagree:
         _log_fleet(answers, "unavailable")
         _refuse_unavailable(_unavailable_text(answers, silent, world, disagree, deadline_s),
-                            stalled=only_stalled(answers, silent, world, disagree))
+                            faults=fleet_faults(answers, silent, world, disagree))
     refusing = _pairs(answers, VERDICT_REFUSE)
     rescuing = _pairs(answers, VERDICT_RESCUE)
     # Priced with what a load does not replace still held: a clear may make room.
@@ -462,11 +463,11 @@ def collect(handle: Any, request: dict, world: int, *,
         except TimeoutError:
             answers.append(RankAnswer(index, silent="did not answer in time"))
         except Exception as exc:
-            # The remote text is not repeated: an actor error stringifies the
-            # whole remote traceback, and no card names another rank's internals.
-            # An interrupt (Ctrl+C, a cancelled task) is no rank's answer: it ends the quote.
+            # The remote text is not repeated (an actor error stringifies the whole remote traceback,
+            # and no card names another rank's internals); the error is kept, unshown, for an identity
+            # check to read by type. An interrupt (Ctrl+C, a cancelled task) ends the quote.
             answers.append(RankAnswer(
-                index, silent=f"failed to answer ({type(exc).__name__})"))
+                index, silent=f"failed to answer ({type(exc).__name__})", failure=exc))
         else:
             # Measure this rank's wait, not cumulative collection time: all futures
             # start together but are read in order.

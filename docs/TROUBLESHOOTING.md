@@ -3765,13 +3765,15 @@ waits on that read. An identity check that the stalled thread cuts short costs
 the model nothing: it is a fault of that host, so the check records no verdict,
 keeps every residency setting, and runs again on the next render. The stall
 reaches a check through two doors and both end this way: the class C price
-refusal above, when every rank that gave no price reported the stall itself
-(the usual door, since a render asks the price first), and the stalled
-thread's own error from the file identity (`this Worker's I/O thread did not
-answer ...`). The gate ledger's withdrawal row says `IoThreadStalled` for
-both. A price refused because a rank did not answer in time is not that case:
-the check keeps its denial, as it does for any timeout. After two stalls in a
-row once a check's proof renders began, the automatic check of that
+refusal above, which a render asks before the file identity, when every rank
+that gave no price reported the stall itself or was a lost Worker (`failed to
+answer (SupervisionError)`, for example), and the stalled thread's own error
+from the file identity (`this Worker's I/O thread did not answer ...`). The
+gate ledger's withdrawal row names what each Worker met: `IoThreadStalled`, or the lost
+Worker's error. A price refused because a rank did not answer in time, or
+failed in any other way, is not that case: the check keeps its denial, as it
+does for any timeout. After two such faults in a row once a check's proof
+renders began, the automatic check of that
 combination rests for the session and its renders run on stock residency (FSDP
 and comfy-managed residency refuse class P instead); run the Identity Gate
 node once the storage answers.

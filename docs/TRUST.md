@@ -215,11 +215,13 @@ by type from a closed list) is no verdict about the model. The stall is the one
 fault read through a Worker's endpoint error: that thread reads bounded sample
 windows and headers of the model files, capacity and status, and never loads
 the weights or runs the path under test, so its stall is no comparison of the
-model's numbers, while every other endpoint error keeps the denial. The same
-stall met at a proof render's price, which the dispatch asks first, is the
-typed class C refusal `FleetQuoteStalledError`, on the list too; it is raised
-only when every rank that gave no price reported the stall itself, so a rank
-that did not answer in time keeps the denial, as a timeout does. A ceremony such a fault cut short, before any comparison counted against
+model's numbers, while every other endpoint error keeps the denial. A stall
+or a lost Worker met at a proof render's price, which the dispatch asks before
+the file identity, is the typed class C refusal `FleetQuoteStalledError`, on
+the list too; it is raised only when every rank that gave no price reported
+the stall itself or failed with an error the list places (the price keeps each
+rank's error and reads it as every other call is read), so a rank that did not
+answer in time, or failed any other way, keeps the denial, as a timeout does. A ceremony such a fault cut short, before any comparison counted against
 the model (inconclusive swap evidence, proof renders that differ, a failed
 cross-residency leg; every proof render and swap cycle counts from the moment
 it returns, the stock reference included, whichever later call failed),

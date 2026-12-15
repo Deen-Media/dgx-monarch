@@ -2241,9 +2241,12 @@ sections after them list every change.
   windows and headers of the model files, capacity and status, and never loads
   the weights or runs the path under test. The stall counts through both of
   its doors to a check: the file identity, and the load's price a render asks
-  first, when every rank that gave no price reported the stall itself (the
-  class C refusal reads as before; a rank that did not answer in time is not
-  this case and keeps the denial). After two such
+  before it. A Worker lost at that price counts too, as it does at every
+  later call: a refused price counts when every rank that gave no price
+  reported the stall itself or failed as a lost Worker or another fault of
+  the fleet (the class C refusal reads as before; a rank that did not answer
+  in time, or failed in another way, is not this case and keeps the denial).
+  After two such
   faults in a row once a check's proof renders began, the automatic check of
   that combination rests for the session and renders it on stock residency
   (under FSDP or comfy-managed residency, which have no stock to fall back
