@@ -246,7 +246,9 @@ STOCK = {
     "LatentMultiply": ["multiplier"],
     "LTXVScheduler": ["steps", "max_shift", "base_shift", "stretch", "terminal"],
     "ManualSigmas": ["sigmas"],
-    "Ideogram4Scheduler": ["steps", "width", "height", "mu", "std"],
+    # alpha arrived in ComfyUI 0.48.0 (7f20a415); every template holds its
+    # default, 0.5, which dgx_monarch/stock_widget_drift.py lets older ComfyUI skip.
+    "Ideogram4Scheduler": ["steps", "width", "height", "mu", "std", "alpha"],
     "KSamplerSelect": ["sampler_name"],
     "RandomNoise": ["noise_seed"],
     "LatentUpscaleModelLoader": ["model_name"],
@@ -4081,7 +4083,7 @@ TEMPLATES = {
             # fewer steps.
             {"key": "sched", "type": "Ideogram4Scheduler", "pos": (2, 4),
              "widgets": {"steps": 20, "width": 1024, "height": 1024, "mu": 0.0,
-                         "std": 1.75}},
+                         "std": 1.75, "alpha": 0.5}},
             {"key": "sampler", "type": "KSamplerSelect", "pos": (1, 4),
              "widgets": {"sampler_name": "euler"}},
             {"key": "noise", "type": "RandomNoise", "pos": (1, 5),

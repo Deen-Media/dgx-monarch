@@ -26,13 +26,21 @@ loaded model. Each render reads that cache and the patcher's object patches, a
 dict of a few entries; nothing runs per step.
 
 Standard library only at import, so the driver reads the record helpers
-without loading torch.
+without loading torch. The record's fields and its one-line wording live in
+``attention_pins_record``, re-exported here.
 """
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Final
+
+from .attention_pins_record import MODEL_KEY as MODEL_KEY
+from .attention_pins_record import MODELS_FIELD as MODELS_FIELD
+from .attention_pins_record import RECORD_FIELDS as RECORD_FIELDS
+from .attention_pins_record import RESULT_KEY as RESULT_KEY
+from .attention_pins_record import describe as describe
+from .attention_pins_record import merge as merge
 
 # The names ComfyUI gives the pin; canary seam 39 holds each against the tree.
 PIN_MODULE: Final = "comfy_attention"
@@ -43,14 +51,25 @@ KERNEL_FUNCTIONS: Final = {
     "attention_comfy_kitchen_int8": "comfy_kitchen_int8",
     "attention_comfy_kitchen_sol": "comfy_kitchen_sol",
 }
-KNOWN_KERNELS: Final = frozenset(KERNEL_FUNCTIONS.values())
-# Kernels known to compute exact attention. Both ComfyUI kernels are
+# ComfyUI 834c9a9f (0.48.0) binds a third method through Sol's function, with
+# this keyword: the share of key blocks it keeps (keep_percent / 100). An older
+# ComfyUI ignores the method, as it ignores any method it does not know.
+SPARK: Final = "comfy_kitchen_spark"
+SPARK_KEYWORD: Final = "spark_topk_ratio"
+KNOWN_KERNELS: Final = frozenset((*KERNEL_FUNCTIONS.values(), SPARK))
+# Kernels known to compute exact attention. Every ComfyUI kernel is
 # approximate by construction: comfy_kitchen_sol attends a routed subset of key
-# blocks exactly and pools the rest, and comfy_kitchen_int8 rounds q, k and v
-# to signed 8-bit integers and the softmax weights to unsigned ones
+# blocks exactly and pools the rest, comfy_kitchen_spark attends only the top
+# share of key blocks, and comfy_kitchen_int8 rounds q, k and v to signed 8-bit
+# integers and the softmax weights to unsigned ones
 # (comfy_kitchen/sage_attention.py, int8_attention). A kernel not listed here
 # counts as approximate, so a new one cannot run unasked.
 EXACT_KERNELS: frozenset[str] = frozenset()
+# Approximate kernels no waiver may cover yet. The Sol-Attn waiver's key is the
+# checkpoint, the topology and the world (accuracy_waiver.waiver_context), not
+# the kernel or its parameter, so a grant made for one kernel would let another
+# run. Until the key carries the kernel's label, these refuse with no card.
+UNWAIVABLE_KERNELS: Final = frozenset({SPARK})
 
 # The cached load scan, set on the loaded model so every clone of its patcher
 # reads the same one.
@@ -58,12 +77,6 @@ _SCAN_ATTR: Final = "_dgxm_attention_pin_scan"
 # One guard for the pin route, under the Sol-Attn waiver kind. The refusal
 # ledger reads it from this constant.
 SOL_ATTN_PIN_GUARD = "sol_attn:checkpoint_pin"
-RESULT_KEY: Final = "attention_pins"
-RECORD_FIELDS: Final = ("attention_pins", "attention_pins_ran", "attention_pins_dropped")
-# Under dual-model cfg2 a rank's row names the slot it rendered (cond or
-# uncond), and the record keeps each model's own RECORD_FIELDS under MODELS_FIELD.
-MODEL_KEY: Final = "attention_pins_model"
-MODELS_FIELD: Final = "attention_pins_models"
 
 DROPPED_SEQUENCE_PARALLEL: Final = "sequence parallelism"
 DROPPED_FSDP: Final = "FSDP shard build"
@@ -74,25 +87,33 @@ _KERNEL_RISK: Final = {
                           "and pools the rest, so it is not identity preserving"),
     "comfy_kitchen_int8": ("comfy_kitchen_int8 rounds q, k, v and the attention weights "
                            "to 8-bit integers"),
+    SPARK: ("comfy_kitchen_spark attends only its kept share of key blocks and skips the "
+            "rest, so it is not identity preserving"),
 }
 
 
 @dataclass(frozen=True, slots=True)
 class BlockPin:
-    """One attention module's pin: the kernel, its tau, and whether it can run."""
+    """One attention module's pin: the kernel, its parameter, and whether it can run.
+
+    ``tau`` is Sol's; ``keep`` is the percent of key blocks spark keeps.
+    """
 
     kernel: str
     tau: float | None = None
     bound: bool = False
     cleared: bool = False
+    keep: float | None = None
 
     @property
     def label(self) -> str:
+        if self.keep is not None:
+            return f"{self.kernel} keep={self.keep:g}%"
         return self.kernel if self.tau is None else f"{self.kernel} tau={self.tau:g}"
 
 
 def _tau(value: Any) -> float | None:
-    """A Sol tau as a float, or None for a value that is not a number.
+    """A kernel parameter as a float, or None for a value that is not a number.
 
     ComfyUI binds whatever the JSON holds; a malformed tau fails in its kernel
     call, where the pin runs, never in this read.
@@ -102,15 +123,39 @@ def _tau(value: Any) -> float | None:
     return float(value)
 
 
-def _declared(config: Any) -> list[tuple[str, float | None]]:
-    """Every kernel a config names, in ComfyUI's order (a dict or a list of them)."""
-    out: list[tuple[str, float | None]] = []
+def _declared(config: Any) -> list[tuple[str, float | None, float | None]]:
+    """Every kernel a config names with its tau and keep, in ComfyUI's order.
+
+    The defaults are the ones ComfyUI's binding applies to a config that omits
+    the value (comfy/ldm/modules/attention.py), so the label names the value
+    that would run.
+    """
+    out: list[tuple[str, float | None, float | None]] = []
     for entry in config if isinstance(config, list) else [config]:
         method = entry.get("attention") if isinstance(entry, Mapping) else None
         if isinstance(method, str) and method:
-            tau = entry.get("tau", 1.0) if method == "comfy_kitchen_sol" else None
-            out.append((method, _tau(tau)))
+            tau = _tau(entry.get("tau", 1.0)) if method == "comfy_kitchen_sol" else None
+            keep = _tau(entry.get("keep_percent", 20.0)) if method == SPARK else None
+            out.append((method, tau, keep))
     return out
+
+
+def _comfy_binds_spark(module: Any) -> bool:
+    """Whether the ComfyUI that built ``module`` knows the spark method.
+
+    Read from the Sol binding's keywords in the module's own ComfyUI module; an
+    object from anywhere else (a header read) counts as the newest ComfyUI.
+    """
+    import inspect
+    import sys
+
+    sol = getattr(sys.modules.get(type(module).__module__), "attention_comfy_kitchen_sol", None)
+    if sol is None:
+        return True
+    try:
+        return SPARK_KEYWORD in inspect.signature(sol).parameters
+    except (TypeError, ValueError):
+        return True
 
 
 def block_pin(module: Any) -> BlockPin | None:
@@ -130,13 +175,18 @@ def block_pin(module: Any) -> BlockPin | None:
         kernel = KERNEL_FUNCTIONS.get(getattr(target, "__name__", ""))
         if kernel is not None:
             keywords = getattr(function, "keywords", None)
-            tau = keywords.get("tau") if isinstance(keywords, Mapping) else None
-            return BlockPin(kernel, _tau(tau), bound=True)
-        name, tau = declared[0] if declared else (getattr(target, "__name__", "unknown"), None)
-        return BlockPin(name, tau, bound=True)
-    for name, tau in declared:
-        if name in KNOWN_KERNELS:
-            return BlockPin(name, tau, bound=False)
+            keywords = keywords if isinstance(keywords, Mapping) else {}
+            if SPARK_KEYWORD in keywords:  # spark, bound through Sol's function
+                ratio = _tau(keywords[SPARK_KEYWORD])
+                keep = None if ratio is None else round(ratio * 100, 6)  # 0.3 * 100 is not 30
+                return BlockPin(SPARK, bound=True, keep=keep)
+            return BlockPin(kernel, _tau(keywords.get("tau")), bound=True)
+        name, tau, keep = (declared[0] if declared
+                           else (getattr(target, "__name__", "unknown"), None, None))
+        return BlockPin(name, tau, bound=True, keep=keep)
+    for name, tau, keep in declared:
+        if name in KNOWN_KERNELS and (name != SPARK or _comfy_binds_spark(module)):
+            return BlockPin(name, tau, bound=False, keep=keep)
     return None
 
 
@@ -340,6 +390,36 @@ def card_detail(counts: Mapping[str, int], topology_label: str,
             f", which runs on {topology_label}; a sequence-parallel topology drops the pin instead")
 
 
+def _refuse_unwaivable(approximate: Mapping[str, int], topology_label: str, *,
+                       alone: bool, pinned_by: str | None) -> None:
+    """Refuse, with no card, a pinned kernel no waiver may cover yet (UNWAIVABLE_KERNELS)."""
+    from .attention_pins_source import ALONE_SOURCE
+    from .refusal import RefusalClass, refusal
+
+    pinned = {name: count for name, count in approximate.items()
+              if name.split(" ", 1)[0] in UNWAIVABLE_KERNELS}
+    if not pinned:
+        return
+    risks = "; ".join(_KERNEL_RISK[name] for name in
+                      sorted({name.split(" ", 1)[0] for name in pinned}))
+    from .adapters.base import UnsupportedModelError
+
+    raise UnsupportedModelError(refusal(
+        RefusalClass.KNOWN_WRONG,
+        "this model pins an approximate kernel on its attention modules: "
+        f"{_phrase(pinned)}, set by {_source(pinned_by)} or a LoRA in its stack through "
+        f"ComfyUI's comfy_attention config. Topology {topology_label} runs no sequence "
+        "parallelism, so ComfyUI would run it as it does on one GPU. "
+        f"{ALONE_SOURCE if alone else ''}{risks}. This refusal cannot be waived yet, so "
+        "no card is offered: the Sol-Attn waiver is keyed by the checkpoint, topology and "
+        "world, not by the kernel and its kept share, so a waiver granted for another "
+        "kernel would let this one run. Pick a sequence-parallel topology such as uly2, where "
+        "dgx-monarch drops the pin and the Init widget's kernel runs (exact under "
+        "TORCH_FLASH).",
+        troubleshooting=117,
+    ))
+
+
 def assert_waived(summary: PinSummary | None, topology: Mapping[str, Any] | None, *,
                   family: str | None = None, alone: bool = False,
                   pinned_by: str | None = None) -> None:
@@ -370,9 +450,13 @@ def assert_waived(summary: PinSummary | None, topology: Mapping[str, Any] | None
     if summary is None or (alone and summary.checkpoint_only):
         return
     approximate = summary.approximate_running if alone else summary.approximate_live
-    if not approximate or accuracy_waiver.waived(SOL_ATTN_PIN_GUARD):
+    if not approximate:
         return
     label = accuracy_waiver.topology_label(topology)
+    # Before the waiver is read, so that no grant, and no ledger row, covers it.
+    _refuse_unwaivable(approximate, label, alone=alone, pinned_by=pinned_by)
+    if accuracy_waiver.waived(SOL_ATTN_PIN_GUARD):
+        return
     total = (f", {_modules(sum(approximate.values()))} in all" if len(approximate) > 1 else "")
     kernels = sorted({name.split(" ", 1)[0] for name in approximate})
     risks = "; ".join(_KERNEL_RISK.get(name, f"{name} is a kernel this project has not "
@@ -399,93 +483,3 @@ def assert_waived(summary: PinSummary | None, topology: Mapping[str, Any] | None
         troubleshooting=117,
     ) + accuracy_waiver.card_tail(SOL_ATTN_PIN_GUARD, family_hint=family,
                                   detail=card_detail(approximate, label, pinned_by)))
-
-
-def _counts(value: Any) -> dict[str, int]:
-    items = value.items() if isinstance(value, Mapping) else ()
-    return {key: n for key, n in items if isinstance(key, str) and isinstance(n, int)}
-
-
-def _fields(kernels: dict[str, int], dropped: dict[str, int], ran: bool) -> dict[str, Any]:
-    return {"attention_pins": kernels, "attention_pins_ran": ran,
-            "attention_pins_dropped": dropped or None}
-
-
-def merge(rows: Iterable[Any]) -> dict[str, Any] | None:
-    """Fold every rank's summary into the render record's fields, or None.
-
-    Ranks that hold one model report the same pinned modules; only a host
-    that could not bind a kernel drops what its peer ran, so the model keeps
-    the row of the rank that dropped most. Under dual-model cfg2 each cfg rank
-    renders its own checkpoint and names its slot (``MODEL_KEY``), so the
-    record sums the two models, as one rank holding both does (``summarize``),
-    and keeps each model's own fields under ``MODELS_FIELD``. Ran holds only
-    when every rank ran every pin.
-    """
-    models: dict[str | None, tuple[dict[str, int], dict[str, int], bool]] = {}
-    for row in rows:
-        pins = row.get(RESULT_KEY) if isinstance(row, Mapping) else None
-        if not isinstance(pins, Mapping):
-            continue
-        counts = pins.get("attention_pins")
-        if not isinstance(counts, Mapping) or not counts:
-            continue
-        slot = pins.get(MODEL_KEY)
-        slot = slot if isinstance(slot, str) else None
-        reasons = _counts(pins.get("attention_pins_dropped"))
-        ran = pins.get("attention_pins_ran") is True
-        held = models.get(slot)
-        if held is not None and sum(reasons.values()) <= sum(held[1].values()):
-            models[slot] = (held[0], held[1], held[2] and ran)
-        else:
-            models[slot] = (_counts(counts), reasons, ran and (held is None or held[2]))
-    if not models:
-        return None
-    kernels: dict[str, int] = {}
-    dropped: dict[str, int] = {}
-    for model_kernels, model_reasons, _ in models.values():
-        for label, count in model_kernels.items():
-            kernels[label] = kernels.get(label, 0) + count
-        for reason, count in model_reasons.items():
-            dropped[reason] = dropped.get(reason, 0) + count
-    record = _fields(kernels, dropped, all(ran for _, _, ran in models.values()))
-    if len(models) > 1 and None not in models:
-        record[MODELS_FIELD] = {str(slot): _fields(*held) for slot, held in
-                                sorted(models.items(), key=lambda item: str(item[0]))}
-    return record
-
-
-def _clause(record: Any) -> str:
-    """One model's pins and what it kept: "comfy_kitchen_sol x 40 modules, kept"."""
-    counts = record.get("attention_pins") if isinstance(record, Mapping) else None
-    if not isinstance(record, Mapping) or not isinstance(counts, Mapping) or not counts:
-        return ""
-    pinned = ", ".join(f"{label} x {count} module{'s' if count != 1 else ''}"
-                       for label, count in sorted(counts.items()))
-    if record.get("attention_pins_ran") is True:
-        return f"{pinned}, kept"
-    reasons = record.get("attention_pins_dropped")
-    reasons = reasons if isinstance(reasons, Mapping) else {}
-    why = ", ".join(sorted(str(reason) for reason in reasons))
-    dropped = sum(n for n in reasons.values() if isinstance(n, int))
-    total = sum(n for n in counts.values() if isinstance(n, int))
-    if not why or dropped >= total:
-        return f"{pinned}, dropped" + (f" ({why})" if why else "")
-    return f"{pinned}, kept on {total - dropped}, dropped on {dropped} ({why})"
-
-
-def describe(record: Mapping[str, Any] | None) -> str:
-    """One line for a result row or a log: "pinned: comfy_kitchen_sol x 40 modules, kept".
-
-    Under dual-model cfg2, when both models pin, one clause per model:
-    "pinned: cond model: ..., kept; uncond model: ..., dropped (...)".
-    """
-    models = record.get(MODELS_FIELD) if isinstance(record, Mapping) else None
-    entries = (sorted(models.items(), key=lambda item: str(item[0]))
-               if isinstance(models, Mapping) else [])
-    clauses = [f"{slot} model: {text}"
-               for slot, text in ((slot, _clause(fields)) for slot, fields in entries) if text]
-    if len(clauses) > 1:
-        return "pinned: " + "; ".join(clauses)
-    clause = _clause(record)
-    return f"pinned: {clause}" if clause else ""

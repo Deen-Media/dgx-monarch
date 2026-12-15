@@ -18838,7 +18838,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "b67511970cd63f0c14e94111e5004d85a0e6bc0afe334176608aa3afd9422419",
+      "digest": "a34dd850c2ac22c2aba2c4e6ff902eae6f02b7a9e65602ac5e54d2cd6242c3b9",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-ideogram4-t2i",
       "interfaces": {

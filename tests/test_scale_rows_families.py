@@ -482,6 +482,56 @@ def test_ideogram4(monkeypatch, text_rows, grid):
         assert_scales_match(expected, recorder.take(), WORLD)
 
 
+# Ideogram 4.6 (ComfyUI 7f20a415): the reference tokens are real rows of the one
+# packed stream, between the trimmed text and the image; the tree's own form.
+@pytest.mark.parametrize("text_rows,grid,refs", [(5, (2, 4), [(2, 2)]),
+                                                 (7, (2, 4), [(3, 3), (2, 2)])])
+def test_ideogram46(monkeypatch, text_rows, grid, refs):
+    import test_ideogram4_stock_equivalence as ig
+    from dgx_monarch.adapters.pixeldit import Ideogram4Adapter
+
+    with real_comfy("scale-ideogram4", "comfy.ldm.ideogram4.model") as (ops, ideogram):
+        ig._require_46(ideogram)
+        x, timesteps, context, latents = ig._inputs46(text_rows, grid, refs, 1)
+        recorder, expected = _whole(
+            monkeypatch, ig._model46(ops, ideogram),
+            lambda m: m._forward(x, timesteps, context, transformer_options={},
+                                 ref_latents=latents))
+        nan_pads(monkeypatch)
+        recorder.on_inject(monkeypatch, Ideogram4Adapter)
+        ig._sharded46(monkeypatch, ig._model46(ops, ideogram), x, timesteps, context, latents)
+        assert_scales_match(expected, recorder.take(), WORLD)
+
+
+# Ideogram 4.6 with a padded text mask: stock zeroes the masked tokens' text
+# features and runs them as a segment of their own, so their values, stock's,
+# enter each Linear's statistic beside the reference rows.
+@pytest.mark.parametrize("mask,grid,refs", [([1, 1, 0, 1, 1, 1, 1], (2, 4), [(2, 2)]),
+                                            ([1, 0, 1, 1, 0, 1, 1, 1], (3, 3), [(4, 2)])])
+def test_ideogram46_masked_text(monkeypatch, mask, grid, refs):
+    import test_ideogram4_stock_equivalence as ig
+    from dgx_monarch.adapters.pixeldit import Ideogram4Adapter
+
+    with real_comfy("scale-ideogram4", "comfy.ldm.ideogram4.model") as (ops, ideogram):
+        ig._require_46(ideogram)
+        x, timesteps, context, latents = ig._inputs46(len(mask), grid, refs, 1)
+        attention_mask = torch.tensor([mask])
+        recorder, expected = _whole(
+            monkeypatch, ig._model46(ops, ideogram),
+            lambda m: ig._stock46(m, x, timesteps, context, latents, attention_mask))
+        nan_pads(monkeypatch)
+        recorder.on_inject(monkeypatch, Ideogram4Adapter)
+        model = ig._model46(ops, ideogram)
+        _outputs, kernel, _drops = ig._sharded46(monkeypatch, model, x, timesteps, context,
+                                                 latents, attention_mask=attention_mask)
+        assert_scales_match(expected, recorder.take(), WORLD)
+        # The trim keeps the masked tokens before the last three.
+        rows, masked = ig._packed_rows(len(mask), grid, refs), mask[:-3].count(0)
+        for rank in range(WORLD):
+            keys = [call[3].shape[1] for call in kernel.calls if call[0] == rank]
+            assert keys == [rows - masked, masked] * len(model.layers), rank
+
+
 # Ideogram 4 with a padded text mask: stock runs the masked text tokens as a
 # segment of their own, and their values enter each Linear's statistic, so the
 # pack's segment call must give them stock's values (a tail mask, a mask

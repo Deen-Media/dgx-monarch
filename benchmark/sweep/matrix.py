@@ -772,11 +772,12 @@ def _comfy_load_fails(config: object) -> bool:
 
     ``ComfyAttention._load_from_state_dict`` (comfy/ldm/modules/attention.py)
     calls ``.get`` on each entry in order and stops at the first kernel it
-    binds, and both kernels it knows bind on the pair this harness drives. An
-    entry that is not an object before that point raises, and so does a config
-    that is not an object or a list at all. An ``attention`` value that is not
-    a string (a list, an object, a number) fails nothing: ComfyUI compares it
-    with the two kernel names, logs it as an unknown method and reads the next
+    binds, and every kernel it knows binds on the pair this harness drives; a
+    spark entry whose ``keep_percent`` is not a number between 0 and 100 raises
+    there. An entry that is not an object before that point raises, and so does
+    a config that is not an object or a list at all. An ``attention`` value that
+    is not a string (a list, an object, a number) fails nothing: ComfyUI compares it
+    with the kernel names, logs it as an unknown method and reads the next
     entry, and the runtime reader (``attention_pins._declared``) skips it too.
     """
     for entry in config if isinstance(config, list) else [config]:
@@ -784,7 +785,11 @@ def _comfy_load_fails(config: object) -> bool:
             return True
         method = entry.get("attention")
         if isinstance(method, str) and method in attention_pins.KNOWN_KERNELS:
-            return False
+            if method != attention_pins.SPARK:
+                return False
+            # ComfyUI 834c9a9f raises on a kept share outside 0 to 100 (or not a number).
+            keep = entry.get("keep_percent", 20.0)
+            return not (isinstance(keep, (int, float)) and 0 < keep < 100)
     return False
 
 

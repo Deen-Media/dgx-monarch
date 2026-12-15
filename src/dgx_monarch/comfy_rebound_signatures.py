@@ -248,11 +248,13 @@ REBOUND_METHOD_CONTRACTS: tuple[ReboundMethodContract, ...] = (
         "self x timesteps context num_tokens ref_latents attention_mask transformer_options", 5,
         variadic_keyword="kwargs",
     ),
+    # ComfyUI 7f20a415 (0.48.0) added ref_latents for Ideogram 4.6; the bound
+    # forward takes them on that tree, and the older tree never passes them.
     _rebound(
         "comfy.ldm.ideogram4.model", "Ideogram4Transformer2DModel._forward",
         ("ideogram4",), ("usp",),
         "self x timesteps context attention_mask transformer_options", 3,
-        variadic_keyword="kwargs",
+        variadic_keyword="kwargs", optional_trailing=("ref_latents",),
     ),
     _rebound(
         "comfy.ldm.pixeldit.model", "PixDiT_T2I._forward", ("pixeldit_comfy",),

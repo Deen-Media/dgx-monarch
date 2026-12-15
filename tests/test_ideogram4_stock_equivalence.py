@@ -9,11 +9,16 @@ call must receive stock's q, k and v, the same rows in the same order, and the
 latent must equal stock's with a largest difference of exactly zero.
 
 It covers odd and even text and image row counts, batch 1 and 2, and the
-unconditional model's image-only call. Ideogram4 takes no reference latents
+unconditional model's image-only call. Ideogram 4 takes no reference latents
 and no guidance. The shipped template feeds no attention mask; a padded text
-mask, which only a custom encoder makes, is covered at the end: pure Ulysses
+mask, which only a custom encoder makes, is covered after that: pure Ulysses
 leaves the masked tokens out of attention as stock's segment mask does, and
 ring or a batch of differently masked prompts refuses.
+
+ComfyUI 7f20a415 (0.48.0) rebuilt the packed stream and added Ideogram 4.6,
+whose reference latents sit between the text and the image. The tests above
+run on every tree, each against that tree's own `_forward`; the Ideogram 4.6
+tests at the end run where the tree has it and skip on an older one.
 
 The zero bound holds only where this CPU's GEMM gives a row the same bits at
 the shard's row count as at stock's. The per-block Linears are not treated for
@@ -372,3 +377,337 @@ def test_a_padded_text_mask_refuses_on_ring_and_for_mixed_prompts(monkeypatch, c
                      ring_world=ring, attention_mask=torch.tensor(mask))
         tag = parse_refusal_tag(str(caught.value))
         assert tag is not None and tag.refusal_class is RefusalClass.PHYSICS
+
+
+# Ideogram 4.6 (ComfyUI 7f20a415). (text rows, image grid, reference latent
+# sizes): each reference is a 16-channel latent, padded to even sides as stock
+# pads it, one token per 2x2 cells. With references stock drops the prompt's
+# last three tokens. None is the image-only call; [] passes no reference.
+CASES46 = [
+    (5, (2, 4), [(2, 2)]), (6, (3, 3), [(4, 2)]), (7, (2, 4), [(3, 3), (2, 2)]),
+    (6, (2, 4), []), (None, (3, 3), [(2, 2)]),
+]
+
+
+def _require_46(ideogram) -> None:
+    if not hasattr(ideogram, "ASSISTANT_PROMPT_TOKENS"):
+        pytest.skip("this ComfyUI predates Ideogram 4.6 (7f20a415); the tests above cover its form")
+
+
+def _model46(ops, ideogram):
+    """Comfy's Ideogram 4.6 model at toy size: references of 4 * 16 channels."""
+    torch.manual_seed(46)
+    model = ideogram.Ideogram4Transformer2DModel(
+        in_channels=16, num_layers=2, num_attention_heads=2, attention_head_dim=16,
+        intermediate_size=64, adaln_dim=16, llm_features_dim=32, rope_theta=10000.0,
+        mrope_section=(4, 2, 2), ref_in_channels=64, dtype=torch.float32, device="cpu",
+        operations=ops.disable_weight_init)
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            centre = 1.0 if "norm" in name else 0.0
+            parameter.copy_(torch.randn_like(parameter) * 0.2 + centre)
+    assert model.ref_latent_proj is not None and model.reference_latent_indicator is not None
+    return model.eval()
+
+
+def _inputs46(text_rows, grid, refs, batch):
+    x, timesteps, context = _inputs(text_rows, grid, batch)
+    generator = torch.Generator().manual_seed(4600 + batch)
+    return x, timesteps, context, [torch.randn(batch, 16, *size, generator=generator)
+                                   for size in refs]
+
+
+def _packed_rows(text_rows, grid, refs) -> int:
+    """Stock's packed rows: the trimmed text, the reference tokens, the image."""
+    text = (text_rows or 0) - (3 if text_rows and refs else 0)
+    return text + sum(-(-h // 2) * -(-w // 2) for h, w in refs) + grid[0] * grid[1]
+
+
+def _masked_attention(q, k, v, mask):
+    """`_attend` with comfy's mask applied before the softmax, over (B, L, H, D)."""
+    q_h, k_h, v_h = (t.transpose(1, 2).to(torch.float64) for t in (q, k, v))
+    scores = (q_h.unsqueeze(-2) * k_h.unsqueeze(-3)).sum(-1) / q_h.shape[-1] ** 0.5
+    scores = (scores.masked_fill(~mask, float("-inf")) if mask.dtype == torch.bool
+              else scores + mask.to(torch.float64))
+    weights = torch.softmax(scores, dim=-1)
+    return (weights.unsqueeze(-1) * v_h.unsqueeze(-3)).sum(-2).transpose(1, 2).to(q.dtype)
+
+
+def _stock46(model, x, timesteps, context, refs, attention_mask=None):
+    """Comfy's own `_forward` with references; unmasked calls are recorded."""
+    calls = []
+
+    def override(_func, q, k, v, heads, mask=None, **kwargs):
+        assert kwargs.get("skip_reshape") is True
+        q, k, v = (t.transpose(1, 2) for t in (q, k, v))  # (B, H, L, D) -> (B, L, H, D)
+        if mask is None:
+            calls.append((q.clone(), k.clone(), v.clone()))
+            out = _attend(q, k, v)
+        else:
+            out = _masked_attention(q, k, v, mask)
+        return out.reshape(out.shape[0], out.shape[1], -1)
+
+    out = model._forward(x, timesteps, context, attention_mask=attention_mask,
+                         transformer_options={"optimized_attention_override": override},
+                         ref_latents=refs)
+    return out, calls
+
+
+def _sharded46(monkeypatch, model, x, timesteps, context, refs, *, pure_ulysses=True,
+               ring_world=1, attention_mask=None):
+    """`_sharded` with the references stock's model_base hands the forward."""
+    kernel = _Kernel(WORLD)
+    _install_stubs(monkeypatch, kernel, ring_world=ring_world)
+    dispatch = base.make_usp_attention("TORCH_FLASH")
+    drops: list = []
+
+    def attn(*args, **kwargs):
+        drops.append(kwargs.get("drop_rows"))
+        return dispatch(*args, **kwargs)
+
+    models = [copy.deepcopy(model) for _ in range(WORLD)]
+    for copied in models:
+        Ideogram4Adapter().inject_usp(copied, InjectionContext(
+            topology_sp=WORLD, usp_attention=attn, pure_ulysses=pure_ulysses))
+    outputs: list = [None] * WORLD
+    errors: list = [None] * WORLD
+
+    def body(rank):
+        try:
+            _LOCAL.rank = rank
+            outputs[rank] = models[rank]._forward(
+                x, timesteps, context, attention_mask=attention_mask, transformer_options={},
+                ref_latents=refs)
+        except BaseException as exc:  # re-raised in the test body
+            errors[rank] = exc
+            kernel.fabric.barrier.abort()
+
+    threads = [threading.Thread(target=body, args=(rank,)) for rank in range(WORLD)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=90)
+    for error in errors:
+        if error is not None:
+            raise error
+    return outputs, kernel, drops
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+@pytest.mark.parametrize("text_rows,grid,refs", CASES46)
+def test_ideogram46_every_kernel_sees_stock_operands_and_the_latent_is_stock(
+    monkeypatch, comfy_ideogram4, text_rows, grid, refs, batch
+):
+    """Stock's construction on its own rows: the trimmed prompt, the reference
+    tokens at their own grid positions, the reference indicator on every row.
+    Each kernel call sees stock's keys, and the latent is stock's, bit for bit."""
+    ops, ideogram = comfy_ideogram4
+    _require_46(ideogram)
+    model = _model46(ops, ideogram)
+    rows = _packed_rows(text_rows, grid, refs)
+    if _gemm_bits_follow_row_count(model, batch, rows):
+        pytest.skip("this CPU's GEMM changes a row's bits with the row count, which is the "
+                    "untreated block-Linear departure, not the construction under test")
+    x, timesteps, context, latents = _inputs46(text_rows, grid, refs, batch)
+    expected, stock_calls = _stock46(model, x, timesteps, context, latents)
+    outputs, kernel, drops = _sharded46(monkeypatch, model, x, timesteps, context, latents)
+
+    padded = rows % WORLD != 0
+    local = -(-rows // WORLD)
+    assert len(stock_calls) == len(model.layers)
+    assert all(call[1].shape[1] == rows for call in stock_calls)
+    for rank in range(WORLD):
+        calls = [call[1:] for call in kernel.calls if call[0] == rank]
+        assert len(calls) == len(stock_calls)
+        for (entry, q, k, v), (stock_q, stock_k, stock_v) in zip(calls, stock_calls, strict=True):
+            assert torch.equal(k, stock_k) and torch.equal(v, stock_v)
+            if entry == "xfuser":
+                stock_q = stock_q[:, rank * local:(rank + 1) * local]
+            assert torch.equal(q, stock_q)
+            assert entry == ("exact" if padded else "xfuser")
+        assert outputs[rank].shape == expected.shape
+        assert (outputs[rank] - expected).abs().max().item() == 0.0
+    assert all(drop == list(range(rows, local * WORLD)) for drop in drops)
+    if refs:
+        # The negative control: the references move stock's latent, so the
+        # equality above holds only because the forward carries them.
+        without, _calls = _stock46(model, x, timesteps, context, None)
+        assert (without - expected).abs().max().item() > 1e-3
+
+
+# The Linears outside the blocks run replicated, before the shard and after the
+# gather, so one GPU's kernels see stock's rows there only if each runs on
+# stock's row set. A CPU whose GEMM gives a row the same bits at any row count
+# cannot tell row sets apart through the latent, so the rows are pinned here.
+_OUTER = ("input_proj", "llm_cond_proj", "ref_latent_proj", "final_layer.linear")
+
+
+def _outer_rows(model, run) -> dict[str, list[tuple[int, ...]]]:
+    """The input shape of every call to each outer Linear while ``run`` runs.
+
+    The hooks sit on ``model`` before ``_sharded46`` copies it, so every rank's
+    copy records into the same lists.
+    """
+    seen: dict[str, list[tuple[int, ...]]] = {}
+    handles = []
+    for name in _OUTER:
+        module = model
+        for part in name.split("."):
+            module = getattr(module, part, None)
+        if module is None:  # an Ideogram 4.0 model has no reference projection
+            continue
+        handles.append(module.register_forward_pre_hook(
+            lambda _module, args, name=name: seen.setdefault(name, []).append(tuple(args[0].shape))))
+    try:
+        run()
+    finally:
+        for handle in handles:
+            handle.remove()
+    return seen
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+@pytest.mark.parametrize("text_rows,grid,refs", [
+    (5, (2, 4), None), (4, (3, 3), None), (None, (3, 3), None),
+    (5, (2, 4), [(2, 2)]), (7, (2, 4), [(3, 3), (2, 2)]), (None, (3, 3), [(2, 2)]),
+])
+def test_every_linear_outside_the_blocks_runs_on_stocks_rows(
+    monkeypatch, comfy_ideogram4, text_rows, grid, refs, batch
+):
+    """On every tree, each projection and the final layer see the rows the
+    tree's own forward gives them: before 7f20a415 input_proj and the final
+    layer take every packed row, from it each part its own rows."""
+    ops, ideogram = comfy_ideogram4
+    if refs is None:
+        model = _model(ops, ideogram)
+        x, timesteps, context = _inputs(text_rows, grid, batch)
+        latents = None
+    else:
+        _require_46(ideogram)
+        model = _model46(ops, ideogram)
+        x, timesteps, context, latents = _inputs46(text_rows, grid, refs, batch)
+    stock = _outer_rows(model, lambda: _stock46(model, x, timesteps, context, latents))
+    sharded = _outer_rows(model, lambda: _sharded46(monkeypatch, model, x, timesteps, context,
+                                                    latents))
+    assert stock["input_proj"] and stock["final_layer.linear"]
+    assert ("llm_cond_proj" in stock) == (text_rows is not None)
+    assert ("ref_latent_proj" in stock) == bool(refs)
+    assert sharded == {name: shapes * WORLD for name, shapes in stock.items()}
+
+
+def _loop_calls(monkeypatch, model, run) -> dict[str, list[tuple]]:
+    """Each prefetch call and each block's ``block_index``, in order, by thread.
+
+    The prefetch queue does nothing on a CPU, so its calls are recorded
+    instead. Stock runs on the test's thread and each rank on its own; the
+    hooks and the layer numbers ride on ``model`` into each rank's copy.
+    """
+    import comfy.model_prefetch
+
+    calls: dict[str, list[tuple]] = {}
+
+    def note(entry):
+        calls.setdefault(threading.current_thread().name, []).append(entry)
+
+    for number, layer in enumerate(model.layers):
+        layer.loop_number = number
+    monkeypatch.setattr(comfy.model_prefetch, "make_prefetch_queue",
+                        lambda queue, device, options: note(("make", len(queue))))
+    monkeypatch.setattr(
+        comfy.model_prefetch, "prefetch_queue_pop",
+        lambda queue, device, module, dtype=None, **kwargs: note(
+            ("pop", getattr(module, "loop_number", module), dtype, kwargs)))
+    handles = [layer.register_forward_pre_hook(
+        lambda _layer, _args, kwargs: note(
+            ("block", kwargs["transformer_options"].get("block_index"))), with_kwargs=True)
+        for layer in model.layers]
+    try:
+        run()
+    finally:
+        for handle in handles:
+            handle.remove()
+    return calls
+
+
+def test_the_layer_loop_pops_stocks_prefetch_queue_and_names_each_block(
+    monkeypatch, comfy_ideogram4
+):
+    """On every tree each rank's block loop makes the prefetch calls the
+    tree's own loop makes, and hands each block the block_index it hands."""
+    ops, ideogram = comfy_ideogram4
+    model = _model(ops, ideogram)
+    x, timesteps, context = _inputs(5, (2, 4), 1)
+    stock = _loop_calls(monkeypatch, model, lambda: _stock46(model, x, timesteps, context, None))
+    sharded = _loop_calls(monkeypatch, model, lambda: _sharded46(
+        monkeypatch, model, x, timesteps, context, None))
+    (stock_calls,) = stock.values()
+    assert [call for call in stock_calls if call[0] == "block"]
+    assert len(sharded) == WORLD and all(calls == stock_calls for calls in sharded.values())
+
+
+def test_ideogram4_on_the_new_tree_ignores_references_as_stock_does(monkeypatch, comfy_ideogram4):
+    """An Ideogram 4.0 model has no reference projection: stock drops
+    references without trimming the prompt, and so does the forward."""
+    ops, ideogram = comfy_ideogram4
+    _require_46(ideogram)
+    model = _model(ops, ideogram)
+    assert model.ref_latent_proj is None
+    x, timesteps, context, latents = _inputs46(5, (2, 4), [(2, 2)], 1)
+    expected, stock_calls = _stock46(model, x, timesteps, context, latents)
+    assert stock_calls[0][1].shape[1] == 5 + 8
+    if _gemm_bits_follow_row_count(model, 1, 5 + 8):
+        pytest.skip("this CPU's GEMM changes a row's bits with the row count")
+    outputs, _kernel, _drops = _sharded46(monkeypatch, model, x, timesteps, context, latents)
+    assert all((out - expected).abs().max().item() == 0.0 for out in outputs)
+
+
+# (prompt mask before the trim, image grid, references): a masked token kept by
+# the trim, one on a packed total that pads, and masked tokens only in the
+# trimmed tail, which leaves no masked row.
+MASKS46 = [([1, 1, 0, 1, 1, 1, 1], (2, 4), [(2, 2)]),
+           ([1, 0, 1, 1, 0, 1, 1, 1], (3, 3), [(4, 2)]),
+           ([1, 1, 1, 1, 0, 0, 0], (2, 4), [(2, 2)])]
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+@pytest.mark.parametrize("mask,grid,refs", MASKS46)
+def test_ideogram46_a_padded_text_mask_is_trimmed_and_applied_under_pure_ulysses(
+    monkeypatch, comfy_ideogram4, mask, grid, refs, batch
+):
+    """Stock trims the mask with the prompt, then keeps real rows off the
+    masked tokens. The forward names exactly the masked rows the trim keeps,
+    and the latent is stock's to float32 rounding, as for Ideogram 4."""
+    ops, ideogram = comfy_ideogram4
+    _require_46(ideogram)
+    model = _model46(ops, ideogram)
+    x, timesteps, context, latents = _inputs46(len(mask), grid, refs, batch)
+    attention_mask = torch.tensor([mask] * batch)
+    expected, _calls = _stock46(model, x, timesteps, context, latents, attention_mask)
+    outputs, kernel, drops = _sharded46(monkeypatch, model, x, timesteps, context, latents,
+                                        attention_mask=attention_mask)
+    rows = _packed_rows(len(mask), grid, refs)
+    kept = mask[:-3]
+    masked = [index for index, keep in enumerate(kept) if not keep]
+    tail = list(range(rows, -(-rows // WORLD) * WORLD))
+    assert all(drop == masked + tail for drop in drops)
+    for rank in range(WORLD):
+        keys = [call[3].shape[1] for call in kernel.calls if call[0] == rank]
+        assert keys == [rows - len(masked)] * len(model.layers), rank
+    assert torch.equal(outputs[0], outputs[1])
+    assert (outputs[0] - expected).abs().max().item() <= 1e-6
+    if masked:
+        unmasked, _calls = _stock46(model, x, timesteps, context, latents, None)
+        assert (unmasked - expected).abs().max().item() > 1e-3
+
+
+def test_ideogram46_a_padded_ring_render_refuses(monkeypatch, comfy_ideogram4):
+    """Ring cannot leave the pad row out with references either: class K."""
+    ops, ideogram = comfy_ideogram4
+    _require_46(ideogram)
+    model = _model46(ops, ideogram)
+    x, timesteps, context, latents = _inputs46(5, (2, 4), [(2, 2)], 1)
+    assert _packed_rows(5, (2, 4), [(2, 2)]) % WORLD
+    with pytest.raises(base.UnsupportedModelError) as caught:
+        _sharded46(monkeypatch, model, x, timesteps, context, latents, pure_ulysses=False,
+                   ring_world=2)
+    assert_ring_pad_refusal(caught.value)

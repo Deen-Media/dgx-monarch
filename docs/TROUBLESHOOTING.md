@@ -7657,9 +7657,10 @@ stated reason. No consent or waiver bypasses this refusal.
 The refusal reads "this model pins an approximate kernel on its attention
 modules" and carries the Sol-Attn waiver card. ComfyUI lets a checkpoint, or a
 LoRA with `.comfy_attention.config` keys, pin an attention kernel on each
-attention module. It ships two such kernels, `comfy_kitchen_sol` (sparse
-attention, with a tau) and `comfy_kitchen_int8` (q, k, v and the attention
-weights rounded to 8 bits), and both are approximate by construction. On a
+attention module. It ships `comfy_kitchen_sol` (sparse attention, with a
+tau), `comfy_kitchen_int8` (q, k, v and the attention weights rounded to 8
+bits) and, from ComfyUI 0.48.0, `comfy_kitchen_spark` (the top share of key
+blocks only), and all are approximate by construction. On a
 topology without sequence parallelism ComfyUI runs the pinned kernel as it
 does on one GPU. In a world of one GPU (one rank: `mode=local` with one GPU,
 or one Spark by itself) the checkpoint's own pins run as stock ComfyUI runs
@@ -7695,6 +7696,16 @@ for the waiver on cfg2 and dp2, and render without it on uly2, which drops the
 pins and runs exact attention, so a uly2 render differs from stock INT8 on one
 GPU by construction. The BF16 files pin nothing, and the shipped MOSS-Image
 templates use BF16.
+
+**A spark pin gets no card.** `comfy_kitchen_spark` attends only its kept
+share of key blocks (the config's `keep_percent`, 20 when the config leaves it
+out) and skips the rest; the record names that share, for example
+"comfy_kitchen_spark keep=20%". Where its pin would run it refuses with no
+waiver card, because the Sol-Attn waiver is keyed by the checkpoint, topology
+and world, not by the kernel and its share, so a waiver granted for another
+kernel would let spark run. Render it on uly2, where dgx-monarch drops the
+pin, or on one GPU with the checkpoint's own pins, which run as stock runs
+them. ComfyUI 0.47 and older ignore the method, and so does dgx-monarch there.
 
 **Which to pick.** On one GPU a pinned file renders with its publisher's INT8
 attention, as stock ComfyUI does. On uly2 it renders with exact attention,

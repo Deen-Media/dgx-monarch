@@ -7,7 +7,7 @@ keeps the class-K Sol-Attn waiver. "Its own" is read strictly:
 * any LoRA object patch on a ``comfy_attention`` path makes the render's pins a
   LoRA's, one that restates the header pin unchanged included;
 * each module the forward will run at a pinned path must carry the kernel and
-  tau the load scan cached. That is the module ComfyUI puts back from the
+  its tau or kept share the load scan cached. That is the module ComfyUI puts back from the
   shared ``object_patches_backup`` before the forward (``ModelPatcher.unpatch_model``
   inside ``partially_load``) when it holds one, and the live module otherwise.
   A module that differs, or a path that no longer resolves, counts as a LoRA
@@ -55,6 +55,7 @@ def checkpoint_only(patcher: Any) -> bool:
         found = pins.block_pin(module)
         if (found is None) != (want is None):
             return False
-        if found is not None and want is not None and (found.kernel, found.tau) != (want.kernel, want.tau):
+        if found is not None and want is not None and (
+                (found.kernel, found.tau, found.keep) != (want.kernel, want.tau, want.keep)):
             return False
     return True

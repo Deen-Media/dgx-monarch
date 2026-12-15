@@ -5254,7 +5254,8 @@ def _assert_attention_pins_detected(operations) -> None:
     pack reads the pins to record them and to ask for the Sol-Attn waiver
     (dgx_monarch/attention_pins.py). It reads ``ComfyAttention.config`` and
     ``function``, names a bound kernel by its function's ``__name__`` and
-    ``tau`` keyword, and finds the module by its attribute name,
+    ``tau`` keyword (spark by Sol's function and its ``spark_topk_ratio``
+    keyword, on a ComfyUI that knows it), and finds the module by its attribute name,
     ``comfy_attention``; each is pinned here. A tiny real Wan 2.1 model loads
     a state dict carrying two config tensors encoded by ComfyUI's own
     ``_save_to_state_dict``, and the detector must report both. A partial
@@ -5293,12 +5294,21 @@ def _assert_attention_pins_detected(operations) -> None:
         bound = getattr(attention_module, name, None)
         assert bound is not None and bound.__name__ == name, (
             f"attention keyword handoff: ComfyUI no longer binds {kernel} as {name}")
-    tau = inspect.signature(attention_module.attention_comfy_kitchen_sol).parameters.get("tau")
+    sol_parameters = inspect.signature(attention_module.attention_comfy_kitchen_sol).parameters
+    tau = sol_parameters.get("tau")
     assert tau is not None and tau.kind is inspect.Parameter.KEYWORD_ONLY, (
         "attention keyword handoff: the Sol binding no longer takes tau by keyword")
     methods = set(re.findall(r'method == "([a-z0-9_]+)"',
                              inspect.getsource(attention_module.ComfyAttention._load_from_state_dict)))
-    assert methods == set(attention_pins.KNOWN_KERNELS), (
+    # ComfyUI 834c9a9f (0.48.0) added spark, bound through Sol's function with
+    # its kept share as a keyword; an older release has neither, and the
+    # detector reads the release's set from that keyword.
+    spark = sol_parameters.get(attention_pins.SPARK_KEYWORD)
+    knows_spark = attention_pins.SPARK in methods
+    assert knows_spark == (spark is not None and spark.kind is inspect.Parameter.KEYWORD_ONLY), (
+        "attention keyword handoff: ComfyAttention's spark method and the Sol binding's "
+        f"{attention_pins.SPARK_KEYWORD} keyword no longer arrive together")
+    assert methods == set(attention_pins.KNOWN_KERNELS) - (set() if knows_spark else {attention_pins.SPARK}), (
         f"attention keyword handoff: ComfyAttention now binds {sorted(methods)}; classify "
         "each kernel in attention_pins (exact or approximate) before this passes")
 
@@ -5307,6 +5317,26 @@ def _assert_attention_pins_detected(operations) -> None:
         module = attention_module.ComfyAttention()
         module.config = config
         return module.state_dict()["config"]
+
+    # A spark pin read back with its kept share, unbound as on this CPU and
+    # bound as ComfyUI binds it where comfy-kitchen runs Sol. Where ComfyUI
+    # ignores the method, the detector reads no pin either.
+    spark_config = encoded([{"attention": attention_pins.SPARK, "keep_percent": 30}])
+    kitchen = attention_module.comfy_kitchen
+    unbound = attention_module.ComfyAttention().with_config(spark_config)
+    saved_available = kitchen.sol_attn_is_available
+    kitchen.sol_attn_is_available = lambda _device: True
+    try:
+        bound = attention_module.ComfyAttention().with_config(spark_config)
+    finally:
+        kitchen.sol_attn_is_available = saved_available
+    read = (attention_pins.block_pin(unbound), attention_pins.block_pin(bound))
+    expected = (attention_pins.BlockPin(attention_pins.SPARK, bound=False, keep=30.0),
+                attention_pins.BlockPin(attention_pins.SPARK, bound=True, keep=30.0))
+    assert read == (expected if knows_spark else (None, None)), (
+        f"attention keyword handoff: the detector read {read} from a spark pin "
+        f"({'known' if knows_spark else 'unknown'} to this ComfyUI)")
+    assert not knows_spark or read[1].label == "comfy_kitchen_spark keep=30%", read[1]
 
     def wan():
         return WanModel(

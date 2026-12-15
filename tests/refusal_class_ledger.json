@@ -941,6 +941,12 @@
       "waivable": false
     },
     {
+      "site": "adapters/pixeldit.py::ideogram4_form::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/pixeldit.py::masked_text_rows::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -1315,6 +1321,12 @@
     {
       "site": "adapters/zimage.py::_sharded_backbone::UnsupportedModelError#1",
       "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "attention_pins.py::_refuse_unwaivable::UnsupportedModelError#0",
+      "class": "K",
       "guard": null,
       "waivable": false
     },

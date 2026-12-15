@@ -27,7 +27,9 @@ from dgx_monarch.comfy_forward_contracts import (
     REBOUND_FORWARD_TOUCHPOINTS,
     REBOUND_METHOD_CONTRACTS,
     REWRITTEN_FORWARD_CALLEE_TOUCHPOINTS,
+    STOCK_FORMS,
     ReboundMethodContract,
+    select_stock_form,
 )
 from dgx_monarch.comfy_rebound_validation import rebound_signature_incompatibility
 from dgx_monarch.comfy_surface import (
@@ -43,6 +45,7 @@ from dgx_monarch.comfy_surface import (
     Touchpoint,
     assert_comfy_surface,
 )
+from dgx_monarch.comfy_touchpoint import StockForm
 
 EXPECTED_MODEL_BASE_TOUCHPOINTS = {
     "Anima",
@@ -253,7 +256,24 @@ def _install(root: object, touchpoint: Touchpoint) -> None:
             current.__signature__ = _touchpoint_callable(touchpoint).__signature__
 
 
-def _fake_surface():
+def _families() -> tuple[str, ...]:
+    return tuple(dict.fromkeys(form.family for form in STOCK_FORMS))
+
+
+def _forms(family: str) -> list[StockForm]:
+    return [form for form in STOCK_FORMS if form.family == family]
+
+
+def _form_names(form: StockForm) -> tuple[Touchpoint, ...]:
+    return (form.marker, *form.touchpoints)
+
+
+def _install_form(modules: dict[str, object], form: StockForm) -> None:
+    for touchpoint in sorted(_form_names(form), key=lambda entry: entry.attribute.count(".")):
+        _install(modules.setdefault(touchpoint.module, _Namespace()), touchpoint)
+
+
+def _fake_surface(forms: tuple[StockForm, ...] | None = None):
     modules = {name: _Namespace() for name in {entry.module for entry in TOUCHPOINTS}}
     # Classes first: a rebound comfy.model_base method (Flux3.extra_conds)
     # installs onto its class, which must stay a class for the isinstance gate.
@@ -261,6 +281,9 @@ def _fake_surface():
         setattr(modules["comfy.model_base"], name, type(name, (), {}))
     for touchpoint in sorted(TOUCHPOINTS, key=lambda entry: entry.attribute.count(".")):
         _install(modules[touchpoint.module], touchpoint)
+    # One stock form per family, the newest unless a test names others.
+    for form in forms if forms is not None else tuple(_forms(family)[-1] for family in _families()):
+        _install_form(modules, form)
 
     quant_ops = modules["comfy.quant_ops"]
     layouts = {
@@ -795,8 +818,11 @@ def test_manifest_paths_are_unique_and_non_vacuous():
     }
     assert set(QUANT_ALGORITHM_FORMATS) == RESTORABLE_QUANT_FORMATS
     modules, patcher, detection, quantized = _fake_surface()
+    form_paths = [touchpoint.path for form in STOCK_FORMS for touchpoint in _form_names(form)]
+    assert len(form_paths) == len(set(form_paths)) and not set(form_paths) & set(paths)
     assert _assert_fake_surface(modules, patcher, detection, quantized) == (
         len(TOUCHPOINTS)
+        + sum(len(_form_names(_forms(family)[-1])) for family in _families())
         + len(EXPECTED_MODEL_BASE_TOUCHPOINTS)
         + len(BROAD_ADAPTER_SUBCLASS_CONTRACTS)
         + len(MODEL_PATCHER_INSTANCE_ATTRIBUTES)
@@ -880,6 +906,76 @@ def test_deleting_any_manifest_attribute_names_the_exact_touchpoint(touchpoint: 
     modules, patcher, detection, quantized = _fake_surface()
     _delete(modules[touchpoint.module], touchpoint.attribute)
 
+    with pytest.raises(RuntimeError) as error:
+        _assert_fake_surface(modules, patcher, detection, quantized)
+    assert str(error.value) == f"Comfy touchpoint missing: {touchpoint.path}"
+
+
+def test_the_stock_forms_are_exactly_the_reviewed_set():
+    """A stock form admits one reviewed upstream construction, never a general loosening."""
+    assert {(form.family, form.form): tuple(t.path for t in _form_names(form))
+            for form in STOCK_FORMS} == {
+        ("ideogram4", "indicator"): (
+            "comfy.ldm.ideogram4.model.LLM_TOKEN_INDICATOR",
+            "comfy.ldm.ideogram4.model.OUTPUT_IMAGE_INDICATOR",
+            "comfy.ldm.ideogram4.model.Ideogram4Transformer2DModel._image_position_ids",
+        ),
+        ("ideogram4", "parts"): (
+            "comfy.ldm.ideogram4.model.ASSISTANT_PROMPT_TOKENS",
+            "comfy.ldm.ideogram4.model.IMAGE_POSITION_OFFSET",
+            "comfy.ldm.ideogram4.model.Ideogram4Transformer2DModel._grid_position_ids",
+            "comfy.ldm.ideogram4.model.Ideogram4Transformer2DModel._ref_to_tokens",
+        ),
+    }
+
+
+def test_every_stock_form_name_lives_in_a_module_the_manifest_imports():
+    """The surface reads a form's names from the modules TOUCHPOINTS imported."""
+    imported = {touchpoint.module for touchpoint in TOUCHPOINTS}
+    assert {touchpoint.module for form in STOCK_FORMS for touchpoint in _form_names(form)} <= imported
+
+
+def _with_form(form: StockForm) -> tuple[StockForm, ...]:
+    """``form`` for its family and the newest form of every other."""
+    return tuple(form if family == form.family else _forms(family)[-1] for family in _families())
+
+
+@pytest.mark.parametrize("form", STOCK_FORMS, ids=lambda form: f"{form.family}:{form.form}")
+def test_each_stock_form_alone_passes_and_is_the_one_selected(form: StockForm):
+    modules, patcher, detection, quantized = _fake_surface(_with_form(form))
+    assert select_stock_form(form.family, modules[form.marker.module]) == form.form
+    assert _assert_fake_surface(modules, patcher, detection, quantized) > len(TOUCHPOINTS)
+
+
+@pytest.mark.parametrize("family", _families())
+def test_a_tree_with_no_form_or_two_forms_is_incompatible(family: str):
+    message = (f"Comfy touchpoint incompatible: {family} stock form (exactly one of "
+               + ", ".join(form.marker.path for form in _forms(family)) + " must exist)")
+    modules, patcher, detection, quantized = _fake_surface()
+    newest = _forms(family)[-1]
+    _delete(modules[newest.marker.module], newest.marker.attribute)
+    assert select_stock_form(family, modules[newest.marker.module]) is None
+    with pytest.raises(RuntimeError) as error:
+        _assert_fake_surface(modules, patcher, detection, quantized)
+    assert str(error.value) == message
+    modules, patcher, detection, quantized = _fake_surface()
+    _install_form(modules, _forms(family)[0])
+    assert select_stock_form(family, modules[newest.marker.module]) is None
+    with pytest.raises(RuntimeError) as error:
+        _assert_fake_surface(modules, patcher, detection, quantized)
+    assert str(error.value) == message
+
+
+FORM_CASES = [(form, touchpoint) for form in STOCK_FORMS for touchpoint in form.touchpoints]
+
+
+@pytest.mark.parametrize(("form", "touchpoint"), FORM_CASES,
+                         ids=lambda value: value.path if isinstance(value, Touchpoint) else value.form)
+def test_deleting_any_name_of_the_selected_form_names_the_exact_touchpoint(
+    form: StockForm, touchpoint: Touchpoint,
+):
+    modules, patcher, detection, quantized = _fake_surface(_with_form(form))
+    _delete(modules[touchpoint.module], touchpoint.attribute)
     with pytest.raises(RuntimeError) as error:
         _assert_fake_surface(modules, patcher, detection, quantized)
     assert str(error.value) == f"Comfy touchpoint missing: {touchpoint.path}"
@@ -1032,6 +1128,7 @@ def test_version_tolerant_contracts_are_exactly_the_reviewed_set():
         for contract in REBOUND_METHOD_CONTRACTS
         if contract.optional_trailing
     } == {
+        "comfy.ldm.ideogram4.model.Ideogram4Transformer2DModel._forward": ("ref_latents",),
         "comfy.ldm.minimax.model.MiniMaxH3Model._forward": (
             "denoise_mask", "audio_denoise_mask",
         ),

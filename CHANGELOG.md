@@ -1449,6 +1449,37 @@ sections after them list every change.
   `auto` under dynamic VRAM kept its writable K/V cache loaded, one more per
   render. The release touches no other model; on 0.47 it does nothing. No
   render has measured it on hardware yet.
+- Ideogram 4 renders sharded again on ComfyUI 0.48.0 and later, and Ideogram
+  4.6 renders sharded too. ComfyUI 0.48.0 (commit `7f20a415`) rebuilt how the
+  model packs its rows, and the sharded forward failed at import there. It now
+  reads which of the two constructions the installed ComfyUI has and builds
+  that one; on a ComfyUI with neither it refuses at its first forward, class
+  P. On CPU at two ranks it is bit-identical to stock: Ideogram 4 on ComfyUI
+  0.45.0, v0.49.1 and master, and Ideogram 4.6, with and without reference
+  images, on v0.49.1 and master. No hardware row exists for 4.6 yet; the
+  Identity Gate checks it against stock at first use. The comfy canary
+  requires exactly one construction on a tree, whole
+  ([Models](docs/MODELS.md#model-ideogram4)).
+- The same ComfyUI commit changed one of the 13 text encoder layers Ideogram 4
+  reads: the last now comes before the encoder's final norm. An Ideogram 4
+  render on ComfyUI 0.48.0 or later does not match one made on an older
+  ComfyUI, stock or sharded.
+- The Ideogram 4 template holds Ideogram4Scheduler's new `alpha` widget
+  (ComfyUI 0.48.0), the schedule's resolution shift, at its default 0.5, the
+  value older releases used. On ComfyUI 0.45 to 0.47, which lack the widget,
+  Studio, the sweep converter and the frontend extension skip it, as they
+  skip Create Video's `chroma_subsampling` on 0.43.
+- A checkpoint or LoRA that pins ComfyUI 0.48.0's third attention kernel,
+  comfy-kitchen's spark, which attends only a share of key blocks, is now
+  named for what it is. The render record read it as `comfy_kitchen_sol` with
+  no tau, because ComfyUI binds it through Sol's function; it now reads
+  `comfy_kitchen_spark keep=20%`, the share read at the pin. Where the pin
+  would run it refuses class K with no waiver card: the Sol-Attn waiver is
+  keyed by checkpoint, topology and world, not by kernel and share, so a
+  grant made for another kernel would have let spark run. Sequence-parallel
+  topologies drop the pin as before, and on one GPU the checkpoint's own pin
+  runs as stock runs it
+  ([TROUBLESHOOTING #117](docs/TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
 - A Worker now reads the right kind off a loaded file of four formats it took
   for another. A file of ComfyUI's 3, 5 or 6 bit grouped formats
   (`w3a8_int8`, `w5a8_int8`, `w6a8_int8`) reads `w4a8` once loaded, as its
@@ -3369,6 +3400,10 @@ sections after them list every change.
 
 ### Development
 
+- Two real-ComfyUI test files, the auto latent ratio and MOSS-Image support,
+  now also remove ComfyUI's top-level `node_helpers` module when they hand
+  ComfyUI's modules back. Since ComfyUI `7ab6aa1b`, `comfy.supported_models`
+  reaches it through `comfy.hooks`, and their teardown check failed on it.
 - CONTRIBUTING.md says what a report from a cluster larger than two Sparks
   must carry (the versions, the graph's shape, the driver's topology line and
   refusal, the latent's sha256 on that layout and on a validated one for the
