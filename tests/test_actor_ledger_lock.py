@@ -196,6 +196,74 @@ def test_a_prune_that_cannot_take_the_lock_removes_no_row(monkeypatch, tmp_path)
     assert actor_ledger.read_ledger(path)["actors"] == []
 
 
+def test_a_publish_during_a_prune_waits_for_its_write_and_keeps_the_record(monkeypatch, tmp_path):
+    """A sweep's prune stops just after its read while a new loop publishes.
+
+    The ledger names a loop that has exited and the row of an exited actor, so
+    the prune has a row to remove and the new loop may take the record. The
+    prune holds the lock from its read to its write, so the publish meets the
+    lock, waits for the prune's write and then takes the record. A prune that
+    read before it took the lock would let the publish land first and would
+    then write the exited loop back over it.
+    """
+    monkeypatch.setattr(actor_ledger_lock, "LOCK_WAIT_S", 60.0)
+    path = str(_ledger(tmp_path))
+    gone = 2 ** 22 + 7  # above the largest pid Linux hands out: no process has it
+    ledger = actor_ledger.read_ledger(path)
+    ledger["loop"] = {"pid": gone, "starttime": 1, "address": ADDRESS_A, "proc_id": "a" * 16}
+    ledger["actors"] = [{"pid": gone + 1, "starttime": 1, "address": ADDRESS_A, "loop_pid": gone,
+                         "loop_starttime": 1, "marker": "cmdline", "first_seen": 1.0, "last_seen": 1.0,
+                         "orphan_since": None}]
+    assert actor_ledger.write_ledger(ledger, path)
+    real_read, real_flock = actor_ledger.read_ledger, fcntl.flock
+    prune_read = threading.Event()
+    publisher_moved = threading.Event()  # the publish met the held lock, or it ended
+    met_the_lock: list[str] = []
+    prune_waited_out: list[str] = []
+
+    def reading(*args, **kwargs):
+        read = real_read(*args, **kwargs)
+        if threading.current_thread().name == "prune" and not prune_read.is_set():
+            prune_read.set()
+            if not publisher_moved.wait(60):
+                prune_waited_out.append("prune")
+        return read
+
+    def flocking(fd, operation):
+        try:
+            return real_flock(fd, operation)
+        except BlockingIOError:
+            if threading.current_thread().name == "publisher":
+                met_the_lock.append("publisher")
+                publisher_moved.set()
+            raise
+
+    monkeypatch.setattr(actor_ledger, "read_ledger", reading)
+    monkeypatch.setattr(fcntl, "flock", flocking)
+    published: dict[str, bool] = {}
+
+    def publish() -> None:
+        try:
+            published["new"] = actor_ledger.publish_loop(ADDRESS_B, proc_id="b" * 16, path=path)
+        finally:
+            publisher_moved.set()
+
+    prune = threading.Thread(target=actor_ledger.prune_dead_rows, args=(path,), name="prune")
+    prune.start()
+    assert prune_read.wait(60)
+    publisher = threading.Thread(target=publish, name="publisher")
+    publisher.start()
+    for thread in (prune, publisher):
+        thread.join(120)
+    assert not any(thread.is_alive() for thread in (prune, publisher))
+
+    record = json.loads(_ledger(tmp_path).read_text())
+    assert record["loop"]["pid"] == os.getpid() and record["loop"]["proc_id"] == "b" * 16
+    assert all(row["pid"] != gone + 1 for row in record["actors"])
+    assert published == {"new": True}
+    assert met_the_lock and prune_waited_out == []  # the publish waited on the prune's lock
+
+
 def test_a_prune_with_no_ledger_creates_nothing_and_says_nothing(tmp_path, warned):
     """A sweep on a host that never ran a loop leaves its home as it found it."""
     home = tmp_path / "home"

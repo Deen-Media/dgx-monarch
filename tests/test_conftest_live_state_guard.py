@@ -8,6 +8,7 @@ them, so the autouse check passes) and confirms nothing reached the folder.
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import signal
@@ -135,15 +136,19 @@ def test_a_replace_through_a_directory_descriptor_is_refused(tmp_path, live_stat
     lambda alias: os.symlink("/nonexistent", alias / "folder" / "link"),
     lambda alias: (alias / "twice").write_text("y"),
     lambda alias: (alias / "folder" / ".." / "state" / "kept").write_text("y"),
+    lambda alias: (alias / "near-file").write_text("y"),
+    lambda alias: (alias / "near-folder" / "new").write_text("y"),
 ], ids=["file-write", "file-append", "file-truncate", "file-chmod", "file-utime", "folder-create",
         "folder-replace-into", "folder-remove", "folder-mkdir", "folder-symlink", "alias-of-an-alias",
-        "dot-dot-after-the-alias"])
+        "dot-dot-after-the-alias", "relative-file-write", "relative-folder-create"])
 def test_a_write_through_an_alias_outside_the_folders_is_refused(tmp_path, live_state_guard_writes, write):
     """A symbolic link in the session's own folder that points into a guarded one.
 
-    ``file`` names a guarded file and ``folder`` the guarded folder; a write
-    that goes through either lands in the folder, so it is refused before it
-    happens and charged to the test, by the path it lands on.
+    ``file`` names a guarded file and ``folder`` the guarded folder;
+    ``near-file`` and ``near-folder`` name the same two by relative targets,
+    which start from the link's own folder. A write that goes through any of
+    them lands in the folder, so it is refused before it happens and charged
+    to the test, by the path it lands on.
     """
     state, alias = tmp_path / "state", tmp_path / "own"
     state.mkdir()
@@ -155,6 +160,8 @@ def test_a_write_through_an_alias_outside_the_folders_is_refused(tmp_path, live_
     (alias / "file").symlink_to(state / "kept")
     (alias / "folder").symlink_to(state, target_is_directory=True)
     (alias / "twice").symlink_to(alias / "file")
+    (alias / "near-file").symlink_to(Path("..") / "state" / "kept")
+    (alias / "near-folder").symlink_to(Path("..") / "state", target_is_directory=True)
     before = sorted(os.listdir(state))
     with _guarded(state), pytest.raises(PermissionError, match="live state"):
         write(alias)
@@ -202,6 +209,49 @@ def test_an_alias_is_followed_with_functions_bound_before_any_test(tmp_path, mon
         with pytest.raises(PermissionError, match="live state"):
             os.mkdir(alias / "folder" / "made")
     assert os.listdir(state) == [] and len(live_state_guard_writes()) == 1
+
+
+class _StillWalking(BaseException):
+    """Raised by the alarm below. Not an Exception, so the hook's own ``except Exception`` lets it through."""
+
+
+@pytest.mark.parametrize("write", [
+    lambda alias: (alias / "one").write_text("y"),
+    lambda alias: os.mkdir(alias / "one" / "made"),
+], ids=["through-the-last-name", "through-a-folder"])
+def test_a_write_through_two_links_naming_each_other_ends_in_eloop_and_no_hang(
+        tmp_path, live_state_guard_writes, write):
+    """The walk follows links only up to a bound, as the kernel does.
+
+    Two links that name each other never resolve. The guard gives up, refuses
+    nothing, and the kernel's own ELOOP reaches the test. A walk with no bound
+    would turn for ever inside the audit hook and hold the whole session, so
+    an alarm ends this check after five seconds.
+    """
+    alias = tmp_path / "own"
+    alias.mkdir()
+    (alias / "one").symlink_to(alias / "two")
+    (alias / "two").symlink_to(alias / "one")
+
+    def still_walking(*_args):
+        raise _StillWalking
+
+    hung = False
+    previous = signal.signal(signal.SIGALRM, still_walking)
+    signal.setitimer(signal.ITIMER_REAL, 5.0)
+    try:
+        with pytest.raises(OSError) as raised:
+            write(alias)
+    except _StillWalking:
+        hung = True
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    assert not hung, "the guard's walk through two links naming each other did not end within five seconds"
+    assert raised.value.errno == errno.ELOOP and not isinstance(raised.value, PermissionError), raised.value
+    assert live_state_guard_writes() == []
+    assert sorted(os.listdir(alias)) == ["one", "two"]
+    assert (alias / "one").is_symlink() and (alias / "two").is_symlink()
 
 
 def test_a_read_is_allowed(tmp_path, live_state_guard_writes):
