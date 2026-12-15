@@ -4861,7 +4861,10 @@ answered gone and every host it holds on still runs the loop the bring-up
 dialed. A host that cannot list its loops or one the attach kept no loop for
 restarts nothing, and the refusal names that host's remedy, below; with
 `auto_heal = false`, or after a restart that does not finish, the refusal
-names `dgxm restart`. A loop that resumes runs the spawn it
+names `dgxm restart`. While that restart runs, a render or Reset sent
+meanwhile asks no host and refuses with "the driver is restarting every
+Worker service": wait for it to finish rather than run `dgxm restart`
+beside it, and render again. A loop that resumes runs the spawn it
 held: on the pair a loop frozen right after the attach and resumed 13 s
 later started the failed bring-up's process 1 s after it resumed, and that
 process ran on under its live loop, after ComfyUI exited too. Since 1.5.0

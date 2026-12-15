@@ -2923,7 +2923,9 @@ sections after them list every change.
   fresh fleet when every host then shows the loop gone. It does so only when
   every host answered gone and every host it holds on still runs the loop the
   bring-up dialed; anything less, or a restart that does not finish, leaves
-  the refusal and its remedy as they were. None starts once ComfyUI is exiting.
+  the refusal and its remedy as they were. None starts once ComfyUI is
+  exiting. While it runs, a render or Reset refuses with words that name it,
+  so no fleet is built between its stop and its start.
 - Fix: an older Worker beside one that could not read its own source digest
   is refused as two builds; a capacity reply that answers a slot more often
   than the request asked it, a slot the request did not ask for, or another

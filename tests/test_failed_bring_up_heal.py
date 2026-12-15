@@ -13,6 +13,8 @@ here: no host is reached.
 """
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 from dgx_monarch import attach_trace, driver_exit, failed_bring_up, mesh_factory, mesh_liveness
@@ -54,6 +56,7 @@ def _fresh_claims_proof_and_heal(monkeypatch):
     monkeypatch.setattr(mesh_factory, "_CREATION_CLEANUP_CLAIMS", {})
     monkeypatch.setattr(failed_bring_up, "_LAST_PROOF", None)
     monkeypatch.setattr(failed_bring_up, "_HEALED_FOR", frozenset(), raising=False)
+    monkeypatch.setattr(failed_bring_up, "_HEALING", frozenset(), raising=False)
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
 
 
@@ -189,10 +192,11 @@ def test_a_restart_that_does_not_finish_leaves_the_hold_as_it_was(monkeypatch, l
     assert runtime["_TRANSPORT_POISON"] == POISON and mesh_factory.creation_cleanup_pending() is True
     assert "restart the Worker service on box-a (dgxm restart)" in failed_bring_up.refusal(POISON)
     assert any("the hold stays" in line for line in log.lines)
+    assert failed_bring_up.restarting() is False  # the in-flight mark is freed
 
     monkeypatch.setattr(mesh_liveness, "PROBE_MIN_INTERVAL_S", 0.0)
     assert failed_bring_up.release(runtime, runner=runner) is False
-    assert len(restart.calls) == 1
+    assert len(restart.calls) == 1 and len(runner.asked) == 4  # the next door asks again
 
 
 def test_a_door_that_asks_while_the_restart_runs_does_not_restart_again(monkeypatch):
@@ -205,6 +209,118 @@ def test_a_door_that_asks_while_the_restart_runs_does_not_restart_again(monkeypa
 
     assert inner == [False] and len(restart.calls) == 1
     assert runtime["_TRANSPORT_POISON"] is None
+
+
+STOPPED = {ADDRESS_A: _line(loop_gens=[]), ADDRESS_B: _line(loop_gens=[])}  # every loop down, none started
+
+
+def test_a_door_between_the_restarts_stop_and_its_start_asks_no_host_and_names_the_restart(monkeypatch):
+    """Every loop is stopped and none started yet: a proof now would read gone with nothing held."""
+    from dgx_monarch import mesh_health
+
+    monkeypatch.setattr(mesh_liveness, "PROBE_MIN_INTERVAL_S", 0.0)  # that door comes more than 2 s later
+    runtime, seen = _runtime(), {}
+
+    def stop_then_a_second_door():
+        runner.answers.update(STOPPED)
+        door = Runner(**STOPPED)
+        row = mesh_health.health_of([], poison=POISON)
+        seen.update(lifted=failed_bring_up.release(runtime, runner=door), asked=list(door.asked),
+                    poison=runtime["_TRANSPORT_POISON"], refusal=failed_bring_up.refusal(POISON),
+                    reason=row.reason, remedy=row.remedy)  # read now: the row reads the live state
+
+    _cfg, runner, restart = _held_on_a(monkeypatch, during=stop_then_a_second_door)
+
+    assert failed_bring_up.release(runtime, runner=runner) is True  # the restart's own door, after its start
+
+    assert seen["lifted"] is False and seen["asked"] == [] and seen["poison"] == POISON
+    assert ("the driver is restarting every Worker service, which ends the loop that may hold it on box-a, "
+            "so wait for that restart to finish") in seen["refusal"]
+    assert "dgxm restart" not in seen["refusal"]
+    assert "the driver is restarting every Worker service" in seen["reason"]
+    assert seen["remedy"].startswith("wait for that restart to finish")
+    assert len(restart.calls) == 1 and failed_bring_up.restarting() is False
+
+
+def test_a_check_already_asking_when_the_restart_is_marked_does_not_lift(monkeypatch):
+    """A door that began its check before the restart and reads every loop stopped still lifts nothing."""
+    runtime, outcome = _runtime(), []
+    asking, go = threading.Event(), threading.Event()
+
+    class _Late(Runner):
+        def __call__(self, config, host, script, timeout=None):
+            if not self.asked:
+                asking.set()
+                go.wait(10.0)
+            self.answers = STOPPED  # read after the restart's stop
+            return super().__call__(config, host, script, timeout)
+
+    door = threading.Thread(target=lambda: outcome.append(failed_bring_up.release(runtime, runner=_Late())))
+    _cfg, runner, restart = _held_on_a(monkeypatch, during=lambda: (go.set(), door.join(10.0)))
+    door.start()
+    assert asking.wait(10.0)
+
+    assert failed_bring_up.release(runtime, runner=runner) is True
+
+    door.join(10.0)
+    assert outcome == [False] and len(restart.calls) == 1
+
+
+@pytest.mark.parametrize("change", ["lifted", "creating"])
+def test_no_restart_once_another_door_lifted_the_poison_or_creates(monkeypatch, change):
+    """Read again under the lock the lift takes: a restart then would stop a fleet being built."""
+    runtime = _runtime()
+
+    def another_door():
+        if failed_bring_up._LAST_PROOF is not None and not runtime.get("changed"):
+            runtime["changed"] = True
+            if change == "lifted":
+                runtime["_TRANSPORT_POISON"] = None
+            else:
+                runtime["_MESH_CREATING"]["key"] = object()
+        return False
+
+    monkeypatch.setattr(driver_exit, "exiting", another_door)
+    _cfg, runner, restart = _held_on_a(monkeypatch)
+
+    assert failed_bring_up.release(runtime, runner=runner) is False
+    assert restart.calls == []
+
+
+def test_a_render_in_the_restarts_gap_is_refused_and_the_next_one_builds_the_fleet(monkeypatch, tmp_path):
+    """Through the doors: a Reset restarts every Worker service while a render arrives after its stop."""
+    from dgx_monarch.nodes import recycle_drain
+
+    scans, (mesh, fresh, calls, _asked) = _queued_spawn_session(monkeypatch, tmp_path)
+    calls[0].config.auto_heal = True
+    scans.loops = {ADDRESS_A: [(6001, 4000, "T")], ADDRESS_B: [(7002, 5000, "S")]}
+    monkeypatch.setattr(mesh_liveness, "PROBE_MIN_INTERVAL_S", 0.0)
+    stopped, start = threading.Event(), threading.Event()
+    restarts: list[bool] = []
+
+    def restart(config, sync=True):
+        restarts.append(sync)
+        scans.loops = {ADDRESS_A: [], ADDRESS_B: []}  # down(): every loop stopped
+        stopped.set()
+        start.wait(10.0)  # up(): still to come
+        scans.loops = {ADDRESS_A: [(7001, 5000, "S")], ADDRESS_B: [(7003, 5000, "S")]}
+        return True
+
+    monkeypatch.setattr(lifecycle, "restart", restart)
+    answers: list[object] = []
+    reset = threading.Thread(target=lambda: answers.append(recycle_drain.recycle_attached_mesh()))
+    reset.start()
+    assert stopped.wait(10.0)
+
+    with pytest.raises(mesh.MeshAttachError, match="the driver is restarting every Worker service"):
+        mesh.get_mesh(mode="cluster")
+    assert len(calls) == 1 and reset.is_alive()  # no fleet built while the restart runs
+
+    start.set()
+    reset.join(10.0)
+    assert answers[0][0]["status"] == "poison_released"
+    assert mesh.get_mesh(mode="cluster").procs is fresh
+    assert restarts == [False] and len(calls) == 2
 
 
 def test_no_restart_once_the_driver_is_exiting(monkeypatch):

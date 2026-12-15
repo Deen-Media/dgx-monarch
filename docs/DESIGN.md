@@ -295,7 +295,9 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   for that hold and asks every host again: once for that bring-up, and only
   when every host answered gone and every host it holds on still runs the
   dialed loop. Anything less, or a restart that does not finish, keeps the
-  refusal and its remedy as they were. One whose rollback stop completed without error, or that started no
+  refusal and its remedy as they were. While that restart runs, no door asks
+  the hosts or lifts the poison, and the refusal names the restart, so no
+  fleet is built between its stop and its start. One whose rollback stop completed without error, or that started no
   process, poisons nothing (`mesh_factory.left_nothing_running`). A mutation RPC that times out
   or is interrupted after its send latches the mesh DIRTY until a recycle
   (`mesh_rpc.call_all_bound`). `dgxm up` restarts wedged Worker services
