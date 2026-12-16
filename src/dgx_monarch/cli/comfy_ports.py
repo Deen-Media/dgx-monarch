@@ -173,12 +173,14 @@ def _confirmed_driver(candidate: str) -> bool | None:
 
     Return ``None`` when the answer proves nothing about the pack: a timeout or
     transport error, an HTTP error other than a missing route (a 401 or 403
-    from a login layer, a 429, a 5xx from a busy server), or an answer from
-    another address after a redirect, an error page included. Connection
+    from a login layer, a 429, a 5xx from a busy server), an answer from
+    another address after a redirect, an error page included, or a 200 whose
+    body is not JSON (a login page served as success, a cut body). Connection
     refusal, a missing route (404, 410) answered by the probed address itself,
     and a schema mismatch return ``False``. Callers publishing activity or
     lease state must preserve this distinction.
     """
+    import http.client
     import json
     import urllib.error
     import urllib.request
@@ -195,10 +197,10 @@ def _confirmed_driver(candidate: str) -> bool | None:
         return False if exc.code in _ABSENT_ROUTE and exc.geturl() == url else None
     except urllib.error.URLError as exc:
         return False if isinstance(exc.reason, ConnectionRefusedError) else None
-    except (TimeoutError, OSError):
+    except (TimeoutError, OSError, http.client.HTTPException):
         return None
     except Exception:
-        return False  # an answer this pack cannot read is not this pack
+        return None  # an answer that cannot be read shows neither this pack nor its absence
     return _init_schema(payload)
 
 

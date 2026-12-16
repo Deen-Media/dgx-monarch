@@ -816,12 +816,13 @@ def test_preacquisition_claim_registration_boundary_never_reaches_spawn(
     assert spawn_calls == 0
 
     monkeypatch.setattr(mesh, "find_config_path", lambda path: path or None)
+    monkeypatch.setattr(mesh, "read_config_bytes", lambda _path: b"")  # no file on disk
     monkeypatch.setattr(
         mesh, "load_cluster_config",
-        lambda path: SimpleNamespace(
+        lambda path, data=None: SimpleNamespace(
             source=path, comfy_dir=None,
             hosts=[SimpleNamespace(gpus=1)]))
-    monkeypatch.setattr(mesh, "config_fingerprint", lambda _path: "cluster")
+    monkeypatch.setattr(mesh, "config_fingerprint", lambda _path, data=None: "cluster")
     handle = mesh.get_mesh(
         mode="cluster", config_path="/fake/cluster.toml")
     assert isinstance(handle, mesh.MeshHandle)

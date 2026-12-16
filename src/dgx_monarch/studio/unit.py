@@ -219,7 +219,7 @@ def _read_unit(path: Path) -> tuple[UnitState, str | None]:
     if stat.S_ISLNK(info.st_mode):
         return "symlink", None
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_size > _UNIT_LIMIT
-            or _others_can_write(info)):
+            or _others_can_write(info, path)):
         return "foreign", None
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -295,7 +295,7 @@ def _write(path: Path, text: str) -> None:
     directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         info = os.fstat(directory)
-        if info.st_uid != os.geteuid() or _others_can_write(info):
+        if info.st_uid != os.geteuid() or _others_can_write(info, directory):
             raise SystemExit(UNIT_DIR_UNSAFE)
         temporary = f".{UNIT_NAME}.{secrets.token_hex(8)}.tmp"
         descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC,

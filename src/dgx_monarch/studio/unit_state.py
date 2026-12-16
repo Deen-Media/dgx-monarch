@@ -261,11 +261,11 @@ def unit_lock() -> Iterator[None]:
     descriptor = -1
     try:
         folder = os.fstat(parent)
-        if folder.st_uid != os.geteuid() or _others_can_write(folder):
+        if folder.st_uid != os.geteuid() or _others_can_write(folder, parent):
             raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory}")
         descriptor = os.open(UNIT_LOCK_FILE, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
         info = os.fstat(descriptor)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or _others_can_write(info):
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or _others_can_write(info, descriptor):
             raise SystemExit(f"{UNIT_LOCK_UNSAFE} {path}")
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)

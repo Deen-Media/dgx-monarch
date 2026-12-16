@@ -54,6 +54,31 @@ def _read(path: Path) -> bytes:
     return value
 
 
+def _read_group_identity(entry: Path, name: str, stat_bytes: bytes) -> bytes:
+    """Read ``cmdline`` or ``environ``, falling back to live sibling tasks if the leader is a zombie."""
+    raw = _read(entry / name)
+    if raw and raw.strip(b"\0"):
+        return raw
+    tail = stat_bytes.rsplit(b")", 1)
+    fields = tail[1].split() if len(tail) == 2 else []
+    if not fields or fields[0] != b"Z":
+        return raw
+    tasks = sorted(
+        (task for task in (entry / "task").iterdir() if task.name.isdigit() and task.name != entry.name),
+        key=lambda p: int(p.name),
+    )
+    for task in tasks:
+        try:
+            value = _read(task / name)
+        except FileNotFoundError:
+            continue
+        if value and value.strip(b"\0"):
+            return value
+    if tasks:
+        raise OSError("unreadable zombie thread group")
+    return raw
+
+
 def _starttime(stat_text: bytes) -> int:
     # comm may contain arbitrary bytes and parentheses; only parse the suffix.
     tail = stat_text.rsplit(b")", 1)
@@ -174,7 +199,8 @@ def scan(
             before_identity = _process_identity(entry)
             if not _includes_uid(before_identity, uid):
                 continue
-            before = _starttime(_read(entry / "stat"))
+            before_stat = _read(entry / "stat")
+            before = _starttime(before_stat)
         except FileNotFoundError:
             if _vanished(entry):
                 continue
@@ -185,7 +211,7 @@ def scan(
             continue
         argv: tuple[str, ...] = ()
         try:
-            argv = _argv(_read(entry / "cmdline"))
+            argv = _argv(_read_group_identity(entry, "cmdline", before_stat))
         except FileNotFoundError:
             if _vanished(entry):
                 continue
@@ -195,7 +221,7 @@ def scan(
         is_worker = _has_module(argv, WORKER_MODULE)
         is_actor = _has_module(argv, ACTOR_MODULE)
         try:
-            is_actor = is_actor or _actor_markers(_read(entry / "environ"))
+            is_actor = is_actor or _actor_markers(_read_group_identity(entry, "environ", before_stat))
         except FileNotFoundError:
             if _vanished(entry):
                 continue

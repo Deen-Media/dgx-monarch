@@ -477,8 +477,8 @@ copied from historical evidence.
    views cannot hide behind distinct storage objects; zero-length
    shared-storage detection uses public storage-object identity. The boundary is
    [`latent_outputs.py:115-135`](../src/dgx_monarch/nodes/latent_outputs.py#L115-L135 "anchor:_shares_storage"), covered for flat and packed outputs by
-   [`test_adapter_remediation.py:889-918`](../tests/test_adapter_remediation.py#L889-L918 "anchor:test_shifted_distinct_storages_are_detected_as_aliases"),
-   [`test_adapter_remediation.py:921-958`](../tests/test_adapter_remediation.py#L921-L958 "anchor:test_packed_empty_views_detect_shared_storage_without_false_positive"),
+   [`test_adapter_remediation.py:890-919`](../tests/test_adapter_remediation.py#L890-L919 "anchor:test_shifted_distinct_storages_are_detected_as_aliases"),
+   [`test_adapter_remediation.py:922-959`](../tests/test_adapter_remediation.py#L922-L959 "anchor:test_packed_empty_views_detect_shared_storage_without_false_positive"),
    [`test_sampling_dp.py:554-580`](../tests/test_sampling_dp.py#L554-L580 "anchor:test_sampler_leader_paths_reject_tensor_subclass_outputs"), and
    [`test_pipeline.py:975-985`](../tests/test_pipeline.py#L975-L985 "anchor:test_pipeline_rejects_tensor_subclass_outputs").
    Auto-active, policy-mismatch, failed-flip, fresh-load-ordering, and divergence
@@ -620,7 +620,7 @@ copied from historical evidence.
     Authorization, setup binding, driver validation, and
     worker revalidation are
     [`gate_identity.py:344-483`](../src/dgx_monarch/nodes/gate_identity.py#L344-L483 "anchor:authorize_normal_render"),
-    [`render_submit.py:227-470`](../src/dgx_monarch/nodes/render_submit.py#L227-L470 "anchor:_submit_render_guarded"),
+    [`render_submit.py:228-471`](../src/dgx_monarch/nodes/render_submit.py#L228-L471 "anchor:_submit_render_guarded"),
     [`mesh_residency.py:96-161`](../src/dgx_monarch/mesh_residency.py#L96-L161 "anchor:assert_normal_render_residency_mode"),
     [`mesh_residency.py:253-397`](../src/dgx_monarch/mesh_residency.py#L253-L397 "anchor:assert_normal_render_residency_grant"),
     [`mesh_rpc.py:276-399`](../src/dgx_monarch/mesh_rpc.py#L276-L399 "anchor:verify_request_artifacts"), and
@@ -800,7 +800,7 @@ copied from historical evidence.
     A later current-source PASS permits a fresh consent, and the older FAIL
     then stays in the ledger only as audit history. These rules are implemented in
     [`consent_quarantine.py:346-419`](../src/dgx_monarch/nodes/consent_quarantine.py#L346-L419 "anchor:quarantine_decisions") and
-    [`consent_routes.py:144-172`](../src/dgx_monarch/nodes/consent_routes.py#L144-L172 "anchor:_live_rows"), and covered by
+    [`consent_routes.py:78-106`](../src/dgx_monarch/nodes/consent_routes.py#L78-L106 "anchor:_live_rows"), and covered by
     [`test_consent_endpoints.py:479-497`](../tests/test_consent_endpoints.py#L479-L497 "anchor:test_accept_refuses_a_card_after_persisted_gate_fail"),
     [`test_consent_endpoints.py:500-521`](../tests/test_consent_endpoints.py#L500-L521 "anchor:test_consent_state_omits_quarantined_rows_without_mutating_them"),
     [`test_consent_endpoints.py:524-548`](../tests/test_consent_endpoints.py#L524-L548 "anchor:test_consent_state_uses_one_memo_snapshot_for_rows_and_quarantine"),
@@ -825,13 +825,23 @@ copied from historical evidence.
     the durability unknown, and the store raises `ConsentStoreError` instead of
     reporting durable success; cancellation keeps its exact identity. A revoke
     therefore never reports durable success while the old grant might return
-    after a crash. The publication boundary is
-    [`consent_store.py:273-294`](../src/dgx_monarch/consent_store.py#L273-L294 "anchor:_write_atomic") and
-    [`consent_store.py:297-311`](../src/dgx_monarch/consent_store.py#L297-L311 "anchor:_fsync_parent_directory"), covered by
+    after a crash. A memo the OS will not let the store read refuses every
+    grant, revoke and toggle with `ConsentStoreError`, naming the file and the
+    step that clears it, and changes nothing. A memo read whole whose bytes are
+    not a memo holds no grant anyone can honor: the next grant, revoke or toggle
+    keeps those bytes as `consent_memo.json.corrupt-<n>` (never replacing an
+    earlier one), logs at ERROR that every earlier grant is gone, and starts an
+    empty memo, which fails safe. A reader treats either as holding no grant and
+    logs it once. The publication boundary is
+    [`consent_memo_file.py:98-120`](../src/dgx_monarch/consent_memo_file.py#L98-L120 "anchor:write_atomic") and
+    [`consent_memo_file.py:123-137`](../src/dgx_monarch/consent_memo_file.py#L123-L137 "anchor:fsync_parent"), covered by
     [`test_consent_store.py:122-140`](../tests/test_consent_store.py#L122-L140 "anchor:test_directory_fsync_failure_after_replace_is_loud") and
     [`test_consent_store.py:143-165`](../tests/test_consent_store.py#L143-L165 "anchor:test_directory_fsync_cancellation_is_not_recast_as_success").
     A ceremony FAIL that quarantines a lever also revokes the class C memo that
-    covered it; a class K accuracy waiver clears a math guard rather than a
+    covered it, reading the memo under the same locks as the write: a memo that
+    cannot be read is an ERROR naming the checkpoint and the memo, never a read
+    of no grant, since the disproved grant would be live again once the
+    quarantine lifts. A class K accuracy waiver clears a math guard rather than a
     lever and is not revoked. Both rows remain on disk: the waiver records what
     was allowed; the FAIL
     records what was later proven unsafe and governs trust lookup. Quarantine
@@ -867,7 +877,7 @@ copied from historical evidence.
   boundaries are
   [`gate_identity.py:286-299`](../src/dgx_monarch/nodes/gate_identity.py#L286-L299 "anchor:model_for_request"),
   [`gate_identity.py:344-483`](../src/dgx_monarch/nodes/gate_identity.py#L344-L483 "anchor:authorize_normal_render"),
-  [`render_submit.py:227-470`](../src/dgx_monarch/nodes/render_submit.py#L227-L470 "anchor:_submit_render_guarded"),
+  [`render_submit.py:228-471`](../src/dgx_monarch/nodes/render_submit.py#L228-L471 "anchor:_submit_render_guarded"),
   [`mesh_rpc.py:276-399`](../src/dgx_monarch/mesh_rpc.py#L276-L399 "anchor:verify_request_artifacts"),
   [`worker_authorization.py:9-65`](../src/dgx_monarch/actor/worker_authorization.py#L9-L65 "anchor:verify_sample_artifact_authorization"), and
   [`worker_authorization.py:145-155`](../src/dgx_monarch/actor/worker_authorization.py#L145-L155 "anchor:assert_resident_artifact_identity"), with source-skew coverage in

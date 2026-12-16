@@ -56,12 +56,11 @@ def _run(monkeypatch, tmp_path, resident: tuple[str, str]) -> dict:
             "reference": {"kind": "resident-leg", "preset": "uly2", "bar": "bit-identical"}}
     answers = iter([_answer("render"), _answer("render"), _answer(*resident)])
     frame = tmp_path / "frame.png"
-    frame.write_bytes(b"not read")
+    frame.write_bytes(b"a frame the record hashes")
     monkeypatch.setattr(run, "Sampler", _Sampler)
     monkeypatch.setattr(run, "queue_and_wait", lambda *args, **kwargs: next(answers))
     monkeypatch.setattr(run, "drain", lambda driver, prompt_id: "drained")
     monkeypatch.setattr(run, "frames_for", lambda output_dir, prefix: [frame])
-    monkeypatch.setattr(run, "frame_digests", lambda output_dir, prefix: [])
     monkeypatch.setattr(run, "wait_for_memory", lambda *args, **kwargs: {"cleared": True})
     monkeypatch.setattr(run, "journal_lines", lambda host, since: [])
     monkeypatch.setattr(run, "free_cache", lambda driver: "idle")
@@ -118,13 +117,12 @@ def test_a_twin_that_refuses_k_after_the_cells_waiver_reads_check(monkeypatch, t
     refused = _answer("refuse", "[dgxm:K] pinned kernel")
     answers = iter([refused, _answer("render"), _answer("render"), refused])
     frame = tmp_path / "frame.png"
-    frame.write_bytes(b"not read")
+    frame.write_bytes(b"a frame the record hashes")
     monkeypatch.setattr(run, "Sampler", _Sampler)
     monkeypatch.setattr(run, "queue_and_wait", lambda *args, **kwargs: next(answers))
-    monkeypatch.setattr(run, "grant_pending_consent", lambda driver, cell: {
+    monkeypatch.setattr(run, "grant_pending_consent", lambda driver, cell, *, prompt_id: {
         "granted": True, "key": GUARDS[guard].consent_kind})
     monkeypatch.setattr(run, "frames_for", lambda output_dir, prefix: [frame])
-    monkeypatch.setattr(run, "frame_digests", lambda output_dir, prefix: [])
     monkeypatch.setattr(run, "wait_for_memory", lambda *args, **kwargs: {"cleared": True})
     monkeypatch.setattr(run, "journal_lines", lambda host, since: [])
     monkeypatch.setattr(run, "free_cache", lambda driver: "idle")

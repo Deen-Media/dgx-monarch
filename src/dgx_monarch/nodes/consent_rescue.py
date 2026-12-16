@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 
-from .. import consent_pending
+from .. import consent_pending, consent_store
 from ..log import get_logger
 from .consent_quarantine import (  # noqa: F401  # Public consent_rescue API.
     QuarantineDecision,
@@ -305,13 +305,15 @@ def live_grant(*, path: str, unet_name: str, options: Mapping[str, Any] | None,
 def _revoke_quarantined(path: str, context: dict[str, str]) -> None:
     """Best-effort removal of a memo disproved by identity-gate FAIL."""
     try:
-        from .. import consent_store
         from .consent_routes import revoke_memo_key
 
         key = consent_store.memo_key(RESCUE_KIND, path, dict(context))
         if revoke_memo_key(key):
             log.error("a persisted identity-gate FAIL revoked the slab-residency consent "
                       "for %s", path)
+    except consent_store.ConsentStoreError as exc:
+        log.error("a persisted identity-gate FAIL could not revoke the slab-residency consent "
+                  "for %s: %s. The quarantine still refuses it", path, exc)
     except Exception as exc:
         log.warning("quarantined consent could not be revoked (%r)", exc)
 
@@ -367,6 +369,12 @@ def revoke_consents_after_gate_fail(model: Any, levers: list[str]) -> str:
         if revoked:
             log.error("identity gate FAIL revoked %d slab-residency consent(s) for %s",
                       revoked, getattr(model, "unet_name", "?"))
+    except consent_store.ConsentStoreError as exc:
+        # Not read as holding nothing: a grant this FAIL disproves may still be in the
+        # memo, and would be live again once the quarantine lifts.
+        log.error("the identity-gate FAIL for %s could not revoke its slab-residency consents: "
+                  "%s. The quarantine still refuses the checkpoint; revoke its consent in the "
+                  "panel once the memo reads again", getattr(model, "unet_name", "?"), exc)
     except Exception as exc:
         log.warning("consent revocation after an identity-gate FAIL failed (%r)", exc)
     return joined

@@ -20,6 +20,7 @@ from dgx_monarch.cli.lifecycle_generation import (
     _OPERATIONS_LIBRARY,
     require_generation_shell,
 )
+from dgx_monarch.cli.lifecycle_systemd import MANAGER_VIEW_UNKNOWN_DETAIL
 from dgx_monarch.cli.loop_lookup import FOREIGN_ACCOUNT_LOOP, LOOKUP_UNKNOWN
 from dgx_monarch.cli.worker_health import _proc_listener_target, passive_worker_health
 from dgx_monarch.config import ClusterConfig, HostConfig
@@ -331,7 +332,7 @@ def test_install_refuses_another_accounts_loop_before_any_change(monkeypatch, tm
     if init_uid == str(os.geteuid()):
         pytest.skip("pid 1 runs under this test's own account here")
     home = _private_home(tmp_path)
-    tools, calls = _manager(tmp_path, "")
+    tools, calls = _manager(tmp_path, "LoadState=not-found\\nFragmentPath=\\nDropInPaths=\\n")
     _tool(tools, "pgrep", 'case " $* " in *" -u "*) exit 1;; esac\necho 1\n')
     _install_here(monkeypatch, home, tools)
     config, _host = _fleet()
@@ -344,7 +345,8 @@ def test_install_refuses_another_accounts_loop_before_any_change(monkeypatch, tm
 
 def test_install_notes_a_drop_in_the_distribution_ships_and_goes_on(monkeypatch, tmp_path, capsys):
     home = _private_home(tmp_path)
-    tools, calls = _manager(tmp_path, "DropInPaths=/usr/lib/systemd/user/service.d/10-timeout-abort.conf\\n")
+    tools, calls = _manager(tmp_path, "LoadState=not-found\\nFragmentPath=\\n"
+                                      "DropInPaths=/usr/lib/systemd/user/service.d/10-timeout-abort.conf\\n")
     _install_here(monkeypatch, home, tools)
     config, _host = _fleet()
 
@@ -376,6 +378,74 @@ def test_restart_refuses_before_any_stop_what_its_start_would_refuse(monkeypatch
     assert f"remove it with: rm -- {control}; " in out
     assert ("only the machine's administrator can remove /etc/systemd/user/service.d/10-site.conf, "
             "which this account does not own. Then run systemctl --user daemon-reload and rerun") in out
+    assert out.rstrip().endswith("restart refused before stopping any Worker service")
+    words = calls.read_text().split()
+    assert "stop" not in words and "start" not in words
+
+
+def _unanswering_manager(tmp_path: Path, unit: Path, fault: str) -> tuple[Path, Path]:
+    """A stand-in systemctl that answers as a working manager does, except where ``fault`` says.
+
+    ``reload``: every daemon-reload fails. ``second-reload``: the first answers and every later one
+    fails. ``show``: show fails. ``show-empty``: show exits 0 and prints no property.
+    """
+    tools = tmp_path / "bin"
+    calls = tmp_path / "calls"
+    reloaded = tmp_path / "reloaded"
+    _tool(tools, "systemctl", f'echo "$*" >> "{calls}"\ncase " $* " in\n'
+          f'  *" daemon-reload "*) case {fault} in reload) exit 1;; second-reload) [ -f "{reloaded}" ] && exit 1;; esac\n'
+          f'    : > "{reloaded}";;\n'
+          f'  *" show "*) case {fault} in show) exit 1;; show-empty) exit 0;; esac\n'
+          f'    printf "LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=\\n";;\n'
+          'esac\nexit 0\n')
+    _tool(tools, "pkill", "exit 1\n")
+    _tool(tools, "pgrep", "exit 1\n")
+    return tools, calls
+
+
+@pytest.mark.parametrize("fault", ["reload", "second-reload", "show", "show-empty"])
+def test_a_start_whose_manager_does_not_answer_is_unknown_and_stops_nothing(monkeypatch, tmp_path, capsys, fault):
+    """A failed reload or a show without its properties says nothing about the unit the manager would run."""
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    tools, calls = _unanswering_manager(tmp_path, unit, fault)
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet(sys.executable)
+
+    assert lifecycle.up(config, sync=False) is None
+    assert f"worker: UNKNOWN ({MANAGER_VIEW_UNKNOWN_DETAIL})" in capsys.readouterr().out
+    words = calls.read_text().split()
+    assert "stop" not in words and "start" not in words
+    assert words.count("daemon-reload") == (2 if fault == "second-reload" else 1)
+
+
+@pytest.mark.parametrize("fault", ["show", "show-empty"])
+def test_a_stop_whose_manager_does_not_answer_is_unknown_and_stops_nothing(monkeypatch, tmp_path, capsys, fault):
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    marker = home / ".local/state/dgx-monarch/worker-generation"
+    marker.write_text("prior-authority\n", encoding="ascii")
+    tools, calls = _unanswering_manager(tmp_path, unit, fault)
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet()
+
+    assert lifecycle.down(config) is None
+    assert f"worker: UNKNOWN ({MANAGER_VIEW_UNKNOWN_DETAIL})" in capsys.readouterr().out
+    assert "stop" not in calls.read_text().split()
+    assert marker.read_text(encoding="ascii") == "prior-authority\n"
+
+
+@pytest.mark.parametrize("fault", ["reload", "show", "show-empty"])
+def test_restart_whose_manager_does_not_answer_stops_nothing(monkeypatch, tmp_path, capsys, fault):
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    tools, calls = _unanswering_manager(tmp_path, unit, fault)
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet(sys.executable)
+
+    assert lifecycle.restart(config, sync=False) is False
+    out = capsys.readouterr().out
+    assert f"worker: UNKNOWN ({MANAGER_VIEW_UNKNOWN_DETAIL})" in out
     assert out.rstrip().endswith("restart refused before stopping any Worker service")
     words = calls.read_text().split()
     assert "stop" not in words and "start" not in words
@@ -619,9 +689,12 @@ def test_install_checks_the_manager_again_after_the_reload_and_starts_nothing(mo
     tools = tmp_path / "bin"
     calls = tmp_path / "calls"
     reloaded = tmp_path / "reloaded"
+    unit = home / ".config/systemd/user/dgxm-worker.service"
     _tool(tools, "systemctl", f'echo "$*" >> "{calls}"\n'
           f'case " $* " in *" daemon-reload "*) : > "{reloaded}";; *" show "*)\n'
-          f'  [ -f "{reloaded}" ] && printf "DropInPaths=/etc/systemd/user/service.d/x.conf\\n";; esac\nexit 0\n')
+          f'  if [ -f "{reloaded}" ]; then printf "LoadState=loaded\\nFragmentPath={unit}\\n'
+          'DropInPaths=/etc/systemd/user/service.d/x.conf\\n"\n'
+          '  else printf "LoadState=not-found\\nFragmentPath=\\nDropInPaths=\\n"; fi;; esac\nexit 0\n')
     _tool(tools, "pkill", "exit 1\n")
     _tool(tools, "pgrep", "exit 1\n")
     _install_here(monkeypatch, home, tools)
@@ -631,6 +704,31 @@ def test_install_checks_the_manager_again_after_the_reload_and_starts_nothing(mo
     output = capsys.readouterr().out
     assert "REFUSED_FOREIGN_DROPIN" in output and "/etc/systemd/user/service.d/x.conf" in output
     assert "in place but was not enabled or started" in output
+    words = calls.read_text().split()
+    assert "enable" not in words and "restart" not in words
+
+
+def test_install_whose_reload_after_publishing_fails_says_the_unit_is_in_place_and_starts_nothing(
+    monkeypatch, tmp_path, capsys,
+):
+    """The manager that took the start checks' reloads refuses the one that would read the new file."""
+    home = _private_home(tmp_path)
+    tools = tmp_path / "bin"
+    calls = tmp_path / "calls"
+    unit = home / ".config/systemd/user/dgxm-worker.service"
+    _tool(tools, "systemctl", f'echo "$*" >> "{calls}"\n'
+          f'case " $* " in *" daemon-reload "*) [ -f "{unit}" ] && exit 1;; *" show "*)\n'
+          '  printf "LoadState=not-found\\nFragmentPath=\\nDropInPaths=\\n";; esac\nexit 0\n')
+    _tool(tools, "pkill", "exit 1\n")
+    _tool(tools, "pgrep", "exit 1\n")
+    _install_here(monkeypatch, home, tools)
+    config, _host = _fleet()
+
+    assert lifecycle.install_systemd(config) is False
+    output = capsys.readouterr().out
+    assert f"FAILED ({MANAGER_VIEW_UNKNOWN_DETAIL})" in output
+    assert "The new unit file is in place, but the unit was not enabled or started" in output
+    assert unit.is_file()
     words = calls.read_text().split()
     assert "enable" not in words and "restart" not in words
 
@@ -700,9 +798,11 @@ def listener():
         held.close()
 
 
-def _passive(tmp_path: Path, address: str, pid: int) -> dict:
+def _passive(tmp_path: Path, address: str, pid: int, *, foreign_lookup_fails: bool = False) -> dict:
     tools = tmp_path / "bin"
-    _tool(tools, "pgrep", f"echo {pid}\n")
+    # The foreign-loop lookup is the one pgrep call without -u.
+    _tool(tools, "pgrep", f'case "$1" in -u) ;; *) exit 3;; esac\necho {pid}\n' if foreign_lookup_fails
+          else f"echo {pid}\n")
     host = HostConfig("worker", address)
     config = ClusterConfig(hosts=(host,))
 
@@ -734,6 +834,16 @@ def test_a_loop_that_owns_its_listener_is_healthy(tmp_path, listener):
 
     assert (health["running"], health["listening"], health["owner"]) == (True, True, True)
     assert health["healthy"] is True
+    assert "another account" not in health["mode"]
+
+
+def test_a_health_read_says_when_another_accounts_loop_cannot_be_ruled_out(tmp_path, listener):
+    """The start paths refuse when the other-account lookup fails; a health read says so in words."""
+    health = _passive(tmp_path, f"tcp://127.0.0.1:{listener.port}", listener.process.pid,
+                      foreign_lookup_fails=True)
+
+    assert (health["running"], health["listening"], health["owner"]) == (True, True, True)
+    assert "whether another account runs a loop on this address could not be read" in health["mode"]
 
 
 def _library(monkeypatch, tmp_path: Path, source: str) -> dict:

@@ -687,8 +687,8 @@ def test_freeing_a_wrapped_slab_tensor_runs_no_python(tmp_path):
     script.write_text(textwrap.dedent("""
         import ctypes, threading
         from dgx_monarch.actor import slab_wrap
-        buf = (ctypes.c_uint8 * 4096)()
-        base = ctypes.addressof(buf)
+        buf, errors = (ctypes.c_uint8 * 4096)(), []
+        base, threading.excepthook = ctypes.addressof(buf), lambda a: errors.append(a.exc_value)
         def churn():
             for i in range(5000):
                 t = slab_wrap.wrap_u8(base + (i % 64) * 64, 64, cuda=False)
@@ -698,7 +698,7 @@ def test_freeing_a_wrapped_slab_tensor_runs_no_python(tmp_path):
         for t in threads: t.start()
         for t in threads: t.join()
         kept = [slab_wrap.wrap_u8(base + i * 64, 64, cuda=False) for i in range(64)]
-        print("done", len(kept))
+        assert not errors, errors; print("done", len(kept))
     """))
     done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
                           timeout=120, env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})

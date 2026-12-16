@@ -169,7 +169,7 @@ class HostConfig:
 @dataclass(frozen=True)
 class ClusterConfig:
     hosts: tuple[HostConfig, ...] = ()
-    auto_heal: bool = True    # restart every Worker service before attach if one is down, and after a failed attach
+    auto_heal: bool = True    # restart every Worker service before attach if one is down, after a failed attach, and for a failed bring-up's queued spawn (failed_bring_up)
     client_bind: str = ""     # tcp://<fabric-ip>:0; a cluster attach refuses without it (docs/TROUBLESHOOTING.md #1)
     fabric_profile: str = "single-node"
     fabric_env: dict[str, str] = field(default_factory=dict)  # overrides/extends the profile

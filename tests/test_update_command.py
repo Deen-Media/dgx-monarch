@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 from dataclasses import replace
@@ -580,6 +581,35 @@ def test_command_returns_failure_when_receipt_is_taken_during_the_update(
     assert rc == 1
     assert destination.read_text(encoding="utf-8") == "keep"
     assert "receipt publication failed" in capsys.readouterr().err
+
+
+def test_command_says_a_receipt_whose_folder_close_failed_may_be_on_disk(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+):
+    """The receipt was published before its folder's close failed: not 'failed', but check before retrying."""
+    from dgx_monarch.cli import operator_receipt
+
+    destination = tmp_path / "receipts" / "update.json"
+    real_close = os.close
+    failed = {"close": False}
+
+    def failing_close(fd: int) -> None:
+        if not failed["close"] and destination.exists() and os.path.samefile(f"/proc/self/fd/{fd}", destination.parent):
+            failed["close"] = True
+            real_close(fd)
+            raise OSError(5, "simulated close EIO")
+        real_close(fd)
+
+    monkeypatch.setattr(operator_receipt.os, "close", failing_close)
+    rc = update_command.run_verified_update(
+        ClusterConfig(), repo=tmp_path, assume_yes=True,
+        receipt_path=destination, ops=_HappyOps(),
+    )
+
+    err = capsys.readouterr().err
+    assert failed["close"] and rc == 1 and destination.is_file()
+    assert f"the receipt may be on disk at {destination}; check it before you try again" in err
+    assert "receipt publication failed" not in err
 
 
 class _RecordingOps(_HappyOps):

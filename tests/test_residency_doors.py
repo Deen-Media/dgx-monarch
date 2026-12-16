@@ -391,7 +391,7 @@ def test_the_init_node_after_a_recycle_starts_a_fleet_and_keeps_the_preset_credi
         source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy")
     _key, retired = _replaceable_fleet(monkeypatch, config, events)
     retired.defunct, retired.teardown_complete, retired.config_fingerprint = True, True, "same"
-    monkeypatch.setattr(mesh_mod, "config_fingerprint", lambda _path: "same")
+    monkeypatch.setattr(mesh_mod, "config_fingerprint", lambda _path, data=None: "same")
     monkeypatch.setattr(monarch_launch, "prepare_driver", lambda _config: None)
     with pytest.raises(RuntimeError, match="replacement reached"):
         mesh_mod.get_mesh(mode="cluster")
@@ -409,7 +409,7 @@ def test_a_live_cached_fleet_marks_nothing(monkeypatch, isolated_environ):
         source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy")
     _key, live = _replaceable_fleet(monkeypatch, config, events)
     live.config_fingerprint = "same"
-    monkeypatch.setattr(mesh_mod, "config_fingerprint", lambda _path: "same")
+    monkeypatch.setattr(mesh_mod, "config_fingerprint", lambda _path, data=None: "same")
     assert mesh_mod.get_mesh(mode="cluster") is live
     assert pending_load_relief.dit_resident(UNET, charged=True)
 

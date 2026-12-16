@@ -154,9 +154,13 @@ def _handle(world=2):
 
 def _route(vae, kind, ranks, world=None):
     family = Family("test", kind, frozenset({"decode", "decode_tiled"}))
-    return vae_decode_route._Route(_handle(world or len(ranks) + 1), family, vae, list(ranks),
-                                   {"folder": "vae", "name": "x.safetensors", "signature": "s"},
-                                   {"vae_class": "test"}, DecodeRecord(family="test", entry="decode_tiled"))
+    route = vae_decode_route._Route(_handle(world or len(ranks) + 1), family, vae, list(ranks),
+                                    {"folder": "vae", "name": "x.safetensors", "signature": "s"},
+                                    {"vae_class": "test"}, DecodeRecord(family="test", entry="decode_tiled"))
+    if getattr(getattr(vae, "patcher", None), "cached_patcher_init", None) is None:
+        # A VAE no loader built has no file to digest; the ranks these tests ask are simulated.
+        route._weighed_source = {**route.source, "weight_fingerprint": "simulated"}
+    return route
 
 
 @pytest.fixture

@@ -19,6 +19,7 @@ from .mesh_stop import shutdown_phases as shutdown_phases
 from .reconcile_running import caller_waits as caller_waits
 from .reconcile_running import cleanup_running as cleanup_running  # re-exported for the refusals' callers
 from .reconcile_running import cleanup_running_sentence as cleanup_running_sentence
+from .reconcile_running import stop_owns_quote_refusal as stop_owns_quote_refusal
 from .reconcile_running import unresolved_refusal as unresolved_refusal
 from .stop_causes import TAG_CREATION_CLEANUP_UNCONFIRMED as TAG_CREATION_CLEANUP_UNCONFIRMED  # re-exported causes
 from .stop_causes import TAG_NO_STOP_ISSUED as TAG_NO_STOP_ISSUED
@@ -187,7 +188,9 @@ def timeout_cause(handle: Any) -> str:
     Only a stop that times out after supervision reported a worker death can be
     released by a liveness proof. The same timeout on a Reset an operator
     pressed, on a clean detach, or on a stall-guard eviction has no death behind
-    it, so no liveness proof may release it.
+    it, so no liveness proof may release it, until every Worker loop serves a new
+    id: a Reset that reads that records the death first, and a later door turns
+    this cause into the after-death one (restart_evidence).
     """
     death = getattr(handle, "_supervision_death_report", None)
     deliberate = bool(getattr(handle, "_deferred_eviction_deliberate", False))
@@ -319,6 +322,7 @@ def reconcile_thread_main(handle: Any, exc: BaseException, token: object) -> Non
             latch_reconcile_launch_failure(
                 handle, "supervision reconcile thread ended without a terminal outcome")
     finally:
+        reconcile_running.release_handed()  # a refused render's owners (hand_to_stop), with the lock let go
         if (not getattr(handle, "teardown_complete", False)
                 and not getattr(handle, "replacement_blocked", None)
                 and not mesh_safety.token_present(id(handle))):
@@ -431,9 +435,10 @@ def retire_after_liveness_proof(handle: Any, evidence: Any) -> bool:
     Five preconditions, all re-read under the handle lock so a race cannot
     widen any of them:
 
-    1. supervision stored a death report through its non-deliberate route. The
-       route is the test, never the wording: a classified supervision death
-       often never contains the word stopped;
+    1. supervision stored a death report through its non-deliberate route, or a
+       reading found every Worker loop on a new id (restart_evidence). The route is
+       the test, never the wording: a classified supervision death often never
+       contains the word stopped;
     2. the recorded cause is the after-death timeout, and only that one;
     3. the proof is a fleet-wide gone no older than the evidence window;
     4. no live sample lease and no pending read. An abandoned lease does not

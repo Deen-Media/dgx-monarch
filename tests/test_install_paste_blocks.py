@@ -70,7 +70,7 @@ def test_the_uninstall_step_quotes_only_what_the_command_prints(monkeypatch, cap
 
 
 def _run_removal(tmp_path: Path, *, units: tuple[str, ...] = (), comfy_dir: bool = True,
-                 link: bool = False, config_home: Path | None = None,
+                 link: bool = False, config_home: Path | None = None, dangling: bool = False,
                  ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
     _first, removal = _section_blocks("## Uninstalling")
     home = tmp_path / "home"
@@ -78,7 +78,11 @@ def _run_removal(tmp_path: Path, *, units: tuple[str, ...] = (), comfy_dir: bool
     unit_dir.mkdir(parents=True)
     (home / ".config").mkdir(parents=True, exist_ok=True)
     for unit in units:
-        (unit_dir / unit).write_text("[Unit]\n", encoding="ascii")
+        if dangling:
+            # A unit link whose file is gone still makes the manager load the unit as not-found.
+            (unit_dir / unit).symlink_to(tmp_path / "gone" / unit)
+        else:
+            (unit_dir / unit).write_text("[Unit]\n", encoding="ascii")
     comfy = tmp_path / "ComfyUI"
     checkout = tmp_path / "checkout" if link else comfy / "custom_nodes" / "dgx-monarch"
     (checkout / "src").mkdir(parents=True)
@@ -99,6 +103,21 @@ def _run_removal(tmp_path: Path, *, units: tuple[str, ...] = (), comfy_dir: bool
 @pytest.mark.parametrize("unit", ["dgxm-studio.service", "dgxm-worker.service"])
 def test_the_removal_keeps_the_checkout_while_a_service_unit_is_installed(tmp_path, unit):
     result, pack, _checkout = _run_removal(tmp_path, units=(unit,))
+    assert result.returncode != 0
+    assert (pack / "src" / "local-work.py").read_text(encoding="ascii") == "kept\n"
+    assert "finish step 1 first" in result.stdout
+
+
+@pytest.mark.parametrize(("unit", "redirected"), [
+    ("dgxm-studio.service", False), ("dgxm-studio.service", True), ("dgxm-worker.service", False),
+], ids=["studio", "studio-xdg-config", "worker"])
+def test_the_removal_keeps_the_checkout_while_a_unit_link_dangles(tmp_path, unit, redirected):
+    """A unit that is only a link to a missing file is still installed: step 1 has not finished.
+
+    Studio writes its unit under XDG_CONFIG_HOME when that is set; the Worker's is always under ~/.config.
+    """
+    result, pack, _checkout = _run_removal(
+        tmp_path, units=(unit,), dangling=True, config_home=tmp_path / "elsewhere" if redirected else None)
     assert result.returncode != 0
     assert (pack / "src" / "local-work.py").read_text(encoding="ascii") == "kept\n"
     assert "finish step 1 first" in result.stdout

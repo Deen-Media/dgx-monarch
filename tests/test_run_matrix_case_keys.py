@@ -211,15 +211,24 @@ def test_main_refuses_a_value_a_later_case_cannot_render_before_any_case_runs(
     assert "'b'" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("route, keys, unused", [
-    ("flux2", {"cfg": 3.5, "scheduler": "beta", "negative": "blurry"},
-     ["cfg", "negative", "scheduler"]),
-    ("ksampler", {"guidance": 4.0}, ["guidance"]),
+@pytest.mark.parametrize("table, keys", [
+    ("[defaults]", 'mode = "local"'), ("[defaults]", 'config = "/elsewhere/cluster.toml"'),
+    ('[[case]]\nname = "b"', 'mode = "local"'),
+    ('[[case]]\nname = "b"', 'config = "/elsewhere/cluster.toml"'),
 ])
-def test_a_key_the_route_does_not_read_is_named_beside_the_settings(fakes, monkeypatch, route,
-                                                                     keys, unused):
-    # A [defaults] block can serve both routes, so a route's unread keys stay
-    # in the row's settings, named under settings_not_applied.
+def test_main_refuses_mode_or_config_in_the_matrix_file_before_any_case_runs(
+        monkeypatch, tmp_path, capsys, table, keys):
+    """--mode and --config come from the command line; a matrix file that sets either would
+    have its value replaced unseen, so it stops the matrix instead."""
+    code, ran = _main(monkeypatch, tmp_path, f'{table}\n{keys}\n\n[[case]]\nname = "a"\n')
+    assert code == 2 and ran == []
+    err = capsys.readouterr().err
+    assert keys.split(" = ")[0] in err and "--mode / --config" in err
+    assert not (tmp_path / "out.json").exists()
+
+
+def _flux2_route(monkeypatch) -> None:
+    """Stand-ins for the ComfyUI nodes and the guider the flux2 route builds its sampler from."""
     import types
 
     def stub(name: str, **members) -> None:
@@ -238,8 +247,55 @@ def test_a_key_the_route_does_not_read_is_named_beside_the_settings(fakes, monke
     monkeypatch.setattr(samplers.DGXMonarchSamplerCustom, "sample",
                         lambda self, *args: ({"samples": torch.zeros(1, 4, 2, 2)},
                                              {"samples": torch.zeros(1, 4, 2, 2)}))
+
+
+@pytest.mark.parametrize("route, keys, unused", [
+    ("flux2", {"cfg": 3.5, "scheduler": "beta", "negative": "blurry"},
+     ["cfg", "negative", "scheduler"]),
+    ("ksampler", {"guidance": 4.0}, ["guidance"]),
+])
+def test_a_key_the_route_does_not_read_is_named_beside_the_settings(fakes, monkeypatch, route,
+                                                                     keys, unused):
+    # A [defaults] block can serve both routes, so a route's unread keys stay
+    # in the row's settings, named under settings_not_applied.
+    _flux2_route(monkeypatch)
     row = run_matrix.run_case(dict(CASE, sampling_path=route, **keys), {}, {}, [])
     assert row["settings_not_applied"] == unused
+
+
+def _encodes(monkeypatch) -> list[tuple]:
+    """Record what run_case hands the text encoder."""
+    encoded: list[tuple] = []
+
+    def encode_prompts(te, prompt, negative, *, encode_negative=True):
+        encoded.append((prompt, negative, encode_negative))
+        return "pos", "neg" if encode_negative else None
+
+    monkeypatch.setattr(run_matrix, "encode_prompts", encode_prompts)
+    return encoded
+
+
+@pytest.mark.parametrize("negative", [None, "blurry"])
+def test_a_flux2_case_needs_no_negative_and_encodes_none(fakes, monkeypatch, negative):
+    """The flux2 route has no negative pass: a case may leave the key out, and one that
+    sets it has it named as not applied; neither reaches the encoder."""
+    _flux2_route(monkeypatch)
+    encoded = _encodes(monkeypatch)
+    case = {key: value for key, value in CASE.items() if key != "negative"}
+    if negative is not None:
+        case["negative"] = negative
+    row = run_matrix.run_case(dict(case, sampling_path="flux2"), {}, {}, [])
+    assert row["status"] == "ok"
+    assert encoded == [("p", "", False)]
+
+
+def test_a_ksampler_case_encodes_its_negative_and_cannot_leave_it_out(fakes, monkeypatch):
+    encoded = _encodes(monkeypatch)
+    row = run_matrix.run_case(dict(CASE, negative="blurry"), {}, {}, [])
+    assert row["status"] == "ok" and encoded == [("p", "blurry", True)]
+    without = {key: value for key, value in CASE.items() if key != "negative"}
+    with pytest.raises(KeyError, match="negative"):
+        run_matrix.run_case(without, {}, {}, [])
 
 
 def test_a_case_whose_route_reads_every_key_it_sets_adds_no_field(fakes):
@@ -253,6 +309,62 @@ def test_the_sidecar_writer_refuses_a_name_outside_its_directory(tmp_path):
         run_matrix._save_latent_npy({"c": {"name": "../../escaped", "latent": torch.zeros(2)}},
                                     str(keep))
     assert not (tmp_path / "escaped_latent.npy").exists()
+
+
+@pytest.mark.parametrize("umask, mode", [(0o022, 0o644), (0o002, 0o664), (0o077, 0o600)])
+def test_the_sidecar_replaces_a_link_at_its_name_and_takes_the_umasks_mode(tmp_path, umask, mode):
+    """A link at the sidecar's name is replaced, not written through; no temp file stays; and
+    the file has the mode a plain open gives under the caller's umask."""
+    import os
+
+    import numpy as np
+
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(b"original")
+    keep = tmp_path / "latents"
+    keep.mkdir(mode=0o755)
+    (keep / "case1_latent.npy").symlink_to(outside)
+    old = os.umask(umask)
+    try:
+        run_matrix._save_latent_npy({"case1": {"name": "case1", "latent": torch.ones(1, 2, 2)}},
+                                    str(keep))
+    finally:
+        os.umask(old)
+    sidecar = keep / "case1_latent.npy"
+    assert outside.read_bytes() == b"original" and not sidecar.is_symlink()
+    assert sorted(path.name for path in keep.iterdir()) == ["case1_latent.npy"]
+    assert np.load(sidecar).tolist() == [[[1.0, 1.0], [1.0, 1.0]]]
+    assert sidecar.stat().st_mode & 0o777 == mode
+
+
+def test_the_sidecars_temp_file_is_new_each_time_and_made_exclusively(tmp_path, monkeypatch):
+    import os
+
+    opened: list[tuple[str, int]] = []
+    real = os.open
+
+    def spy(path, flags, mode=0o777, **kwargs):
+        opened.append((os.path.basename(str(path)), flags))
+        return real(path, flags, mode, **kwargs)
+
+    monkeypatch.setattr(run_matrix.os, "open", spy)
+    for _ in range(2):
+        run_matrix._save_latent_npy({"case1": {"name": "case1", "latent": torch.zeros(2)}},
+                                    str(tmp_path))
+    temps = [(name, flags) for name, flags in opened if name.endswith(".tmp")]
+    assert len({name for name, _flags in temps}) == 2
+    assert all(flags & os.O_EXCL and flags & os.O_NOFOLLOW for _name, flags in temps)
+
+
+def test_a_sidecar_write_that_fails_leaves_no_temp_file(tmp_path, monkeypatch):
+    def no_rename(*_args, **_kwargs):
+        raise OSError("the rename failed")
+
+    monkeypatch.setattr(run_matrix.os, "replace", no_rename)
+    with pytest.raises(OSError):
+        run_matrix._save_latent_npy({"case1": {"name": "case1", "latent": torch.zeros(2)}},
+                                    str(tmp_path))
+    assert list(tmp_path.iterdir()) == []
 
 
 MATRICES = sorted([*(REPO / "benchmark").glob("*.toml"),

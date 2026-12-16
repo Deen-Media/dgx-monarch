@@ -149,6 +149,10 @@ class _FakeRDMABuffer:
         self._src = data.clone()  # 1-D uint8 slice
         self.dropped = 0
 
+    def size(self):
+        """The registered slice's byte length, as RDMABuffer.size reports it."""
+        return int(self._src.numel())
+
     def read_into(self, dst, timeout=None):
         dst.copy_(self._src)
         return _FakeFuture(self._src.numel())

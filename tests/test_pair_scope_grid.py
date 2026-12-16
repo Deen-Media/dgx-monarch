@@ -27,6 +27,7 @@ import itertools
 import pytest
 
 from dgx_monarch import topology, topology_cfg_evidence
+from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.topology import choose_auto_topology
 from dgx_monarch.topology_cfg_evidence import BLOCK_SCALED_FP8, CAST_FP8
 from dgx_monarch.topology_table import AUTO_TABLE
@@ -75,7 +76,8 @@ _NOW_REFUSED_AT_ONCE = {
 def _outcome(family, quant, megapixels, world, **tags):
     try:
         decision = choose_auto_topology(family, quant, megapixels, world, **tags)
-    except Exception as exc:  # the kind of outcome is the datum
+    except UnsupportedModelError as exc:  # auto's typed refusal is the datum
+        # Any other raise is a fault, never an outcome: it fails the test here.
         return f"raise {type(exc).__name__}"
     return f"route {decision.topology.describe()} row{decision.rule.row}"
 
@@ -113,7 +115,7 @@ def test_no_cell_of_the_world_2_3_and_4_grids_turns_a_route_into_a_refusal(monke
         if plain not in memo:
             memo[plain] = _outcome(key[1], key[2], key[4], key[0], **tags)
         was, is_now = memo[plain], now[key]
-        if was.split()[0] != is_now.split()[0]:
+        if was.split()[0] != is_now.split()[0] or (was.startswith("raise") and was != is_now):
             assert key[0] == 4 and key[6] % 2 and not key[8], (key, was, is_now)
             (refused if is_now.startswith("raise") else routed).add((*key[:4], key[9]))
     assert refused == _NOW_REFUSED_AT_ONCE

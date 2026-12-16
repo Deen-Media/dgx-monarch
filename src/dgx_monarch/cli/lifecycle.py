@@ -30,8 +30,13 @@ from .lifecycle_managed import prepare_source_sync, restart_preflight, start_che
 from .lifecycle_scripts import STOP_BEGAN, STOP_RUN_TIMEOUT_S, build_start_script, build_stop_script
 from .lifecycle_scripts import worker_loop_args as _loop_args
 from .lifecycle_systemd import MANAGED_SRC_REL as _MANAGED_SRC_REL
+from .lifecycle_systemd import (
+    MANAGER_VIEW_UNKNOWN,
+    MANAGER_VIEW_UNKNOWN_DETAIL,
+    UNIT_OWNERSHIP_MARKER,
+    UNIT_REFUSALS,
+)
 from .lifecycle_systemd import UNIT_NAME as _UNIT_NAME
-from .lifecycle_systemd import UNIT_OWNERSHIP_MARKER, UNIT_REFUSALS
 from .lifecycle_systemd import package_src_dir as _pkg_src_dir
 from .lifecycle_systemd import systemd_worker_unit as _systemd_worker_unit  # noqa: F401 (kept name)
 from .lifecycle_systemd import unit_ownership_probe as _unit_ownership_probe  # noqa: F401 (kept name)
@@ -212,6 +217,10 @@ def up(
             ok = _combine_result(ok, None)
             print(f"  {host.name}: UNKNOWN ({LOOKUP_UNKNOWN_DETAIL})")
             continue
+        if MANAGER_VIEW_UNKNOWN in result.stdout.splitlines():
+            ok = _combine_result(ok, None)
+            print(f"  {host.name}: UNKNOWN ({MANAGER_VIEW_UNKNOWN_DETAIL})")
+            continue
         if _unit_refused(result.stdout):
             ok = _combine_result(ok, False)
             # The start's checks run before it changes anything, so this is what it did.
@@ -323,6 +332,7 @@ def _stop_host(
         else "worker generation fence unavailable" if "UNKNOWN_GENERATION_FENCE" in lines
         else "worker generation changed" if "REFUSED_GENERATION" in lines
         else LOOKUP_UNKNOWN_DETAIL if LOOKUP_UNKNOWN in lines
+        else MANAGER_VIEW_UNKNOWN_DETAIL if MANAGER_VIEW_UNKNOWN in lines
         else None
     )
     if unknown is not None:

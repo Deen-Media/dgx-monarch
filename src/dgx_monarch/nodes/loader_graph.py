@@ -442,7 +442,7 @@ def _comfy_held_bytes() -> tuple[int, int] | None:
         sizes = [(int(loaded.model_memory()), getattr(loaded.model, "is_clip", False) is True)
                  for loaded in mm.current_loaded_models if loaded.model is not None]
         return sum(size for size, _clip in sizes), sum(size for size, clip in sizes if clip)
-    except Exception:  # an unreadable size credits as before, the whole stack
+    except Exception:  # unreadable resident size earns no credit
         return None
 
 
@@ -479,18 +479,17 @@ def credited_terms(terms: DriverStackTerms, ratio: float = 1.0) -> DriverStackTe
         return terms
     if _comfy_has_loaded_models():
         read = _comfy_held_bytes()
-        if read is not None and read[0] < terms.models_bytes:
-            return _credit_held(terms, read[0], ratio, encoders=read[1])
-        return replace(terms, te_bytes=0, vae_bytes=0, model_bytes=0,
-                       credited=True,
-                       credit_reason="comfy already holds loaded models, so "
-                                     "the preflight assumes MemAvailable counts this stack")
+        if read is not None:
+            if read[0] < terms.models_bytes:
+                return _credit_held(terms, read[0], ratio, encoders=read[1])
+            return replace(terms, te_bytes=0, vae_bytes=0, model_bytes=0,
+                           credited=True,
+                           credit_reason="comfy already holds loaded models, so "
+                                         "the preflight assumes MemAvailable counts this stack")
     named = terms.models
     if named and all(name in _CHARGED_STACK_ARTIFACTS for name in named):
         return replace(terms, te_bytes=0, vae_bytes=0, model_bytes=0,
-                       credited=True,
-                       credit_reason="an earlier loader node charged "
-                                     "this stack")
+                       credited=True, credit_reason="an earlier loader node charged this stack")
     return terms
 
 

@@ -32,7 +32,7 @@ from .config import ClusterConfig, find_config_path, load_cluster_config, local_
 from .config_schema import actor_worker_args
 from .log import get_logger
 from .mesh_factory import FleetHandoff, WorkerSpawnError, spawn_worker_fleet
-from .mesh_runtime import pinned_cluster_config
+from .mesh_runtime import pinned_cluster_config, read_config_bytes
 from .topology import Topology
 
 _attach_once = mesh_helpers.attach_once
@@ -413,7 +413,8 @@ def get_mesh(
         )
     if use_cluster:  # the digest is the parsed bytes' own (pinned_cluster_config)
         assert resolved is not None  # noqa: S101  # Narrowed for mypy; guarded above.
-        config, cluster_digest = pinned_cluster_config(resolved, load_cluster_config, config_fingerprint, MeshAttachError)
+        config, cluster_digest = pinned_cluster_config(resolved, load_cluster_config, config_fingerprint,
+                                                       MeshAttachError, read=read_config_bytes)
     else:
         config, cluster_digest = local_config(resolved), ""
     comfy = _detect_comfy_dir(comfy_dir or config.comfy_dir)

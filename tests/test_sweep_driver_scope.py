@@ -4,7 +4,8 @@ Another ComfyUI tab, Studio or a script can queue work on the driver a sweep
 uses. A drain after a timeout removes and interrupts the sweep's prompt by its
 id and leaves the rest of the queue alone; other work still queued at the
 bound is named, so the session ends without anything being wiped. A consent
-card is granted or dismissed only when it names a checkpoint of this cell.
+card is granted or dismissed only when it names a checkpoint of this cell and
+the prompt of the leg whose refusal raised it.
 Every test fakes ComfyUI's queue and consent routes and makes urlopen raise.
 """
 from __future__ import annotations
@@ -50,7 +51,11 @@ class FakeComfy:
         elif route == "interrupt" and body.get("prompt_id") in self.running:
             self.running.remove(body["prompt_id"])
         elif route == "consent":
+            held = len(self.cards)
             self.cards = [card for card in self.cards if card["key"] != body["key"]]
+            if body.get("action") == "dismiss":  # what consent_routes.handle_action answers
+                return {"ok": True, "dismissed": len(self.cards) < held}
+            return {"ok": True}
         return {}
 
     def get(self, url, timeout=60.0):
@@ -261,8 +266,13 @@ def test_run_cell_raises_other_work_for_a_drain_or_cache_answer_naming_it():
         assert isinstance(error, driver.OtherClientWork) == (answer != "still busy")
 
 
-def _card(key: str, kind: str, artifact: str) -> dict:
-    return {"id": f"p-{key}", "key": key, "kind": kind, "class": "K", "artifact": artifact}
+PROMPT = "the-sweeps-own-prompt"
+
+
+def _card(key: str, kind: str, artifact: str, prompt: str | None = PROMPT) -> dict:
+    """A pending card as GET /dgxm/consents lists it; ``prompt`` None is a card that names none."""
+    return {"id": f"p-{key}", "key": key, "kind": kind, "class": "K", "artifact": artifact,
+            **({"prompt_id": prompt} if prompt is not None else {})}
 
 
 GUARD = "sol_attn:checkpoint_pin"
@@ -272,7 +282,7 @@ CELL = {"waiver_guards": [GUARD], "unets": {"4": "mine.safetensors"}}
 
 def test_a_grant_refuses_a_card_for_another_checkpoint(comfy_factory):
     comfy = comfy_factory(cards=[_card("k-1", KIND, "someone_elses.safetensors")])
-    answer = driver.grant_pending_consent("http://fake", CELL)
+    answer = driver.grant_pending_consent("http://fake", CELL, prompt_id=PROMPT)
     assert answer["granted"] is False and comfy.posts == []
 
 
@@ -280,9 +290,10 @@ def test_a_grant_takes_this_cells_card_beside_another_checkpoints(comfy_factory)
     cell = dict(CELL, unets={"4": "sub/mine.safetensors"})
     comfy = comfy_factory(cards=[_card("k-1", KIND, "someone_elses.safetensors"),
                                  _card("k-2", KIND, "sub/mine.safetensors")])
-    answer = driver.grant_pending_consent("http://fake", cell)
+    answer = driver.grant_pending_consent("http://fake", cell, prompt_id=PROMPT)
     assert answer["granted"] is True and answer["key"] == "k-2"
-    assert comfy.posts == [("consent", {"action": "accept", "key": "k-2", "id": "p-k-2"})]
+    assert comfy.posts == [("consent", {"action": "accept", "key": "k-2", "id": "p-k-2",
+                                        "prompt_id": PROMPT})]
 
 
 # A card names the checkpoint as the graph did, folder included (a refusal's
@@ -292,9 +303,9 @@ FOLDERED = dict(CELL, unets={"4": "mine/model.safetensors"})
 
 def test_the_same_file_name_in_another_folder_is_another_checkpoint(comfy_factory):
     comfy = comfy_factory(cards=[_card("k-1", KIND, "other/model.safetensors")])
-    answer = driver.grant_pending_consent("http://fake", FOLDERED)
+    answer = driver.grant_pending_consent("http://fake", FOLDERED, prompt_id=PROMPT)
     assert answer["granted"] is False and comfy.posts == []
-    assert driver.dismiss_pending_consent("http://fake", FOLDERED)["dismissed"] == []
+    assert driver.dismiss_pending_consent("http://fake", FOLDERED, prompt_id=PROMPT)["dismissed"] == []
     assert [card["key"] for card in comfy.cards] == ["k-1"]
 
 
@@ -302,23 +313,109 @@ def test_a_card_naming_only_the_file_name_is_not_taken_for_a_checkpoint_in_a_fol
         comfy_factory):
     # Any folder's model.safetensors could have raised it, so the match would be a guess.
     comfy = comfy_factory(cards=[_card("k-1", KIND, "model.safetensors")])
-    answer = driver.grant_pending_consent("http://fake", FOLDERED)
+    answer = driver.grant_pending_consent("http://fake", FOLDERED, prompt_id=PROMPT)
     assert answer["granted"] is False and comfy.posts == []
     assert "1 card(s) name only the file name" in answer["detail"]
-    assert driver.dismiss_pending_consent("http://fake", FOLDERED)["dismissed"] == []
+    assert driver.dismiss_pending_consent("http://fake", FOLDERED, prompt_id=PROMPT)["dismissed"] == []
     assert [card["key"] for card in comfy.cards] == ["k-1"]
 
 
 def test_a_card_with_the_same_relative_name_in_either_slash_is_this_cells(comfy_factory):
     comfy = comfy_factory(cards=[_card("k-1", KIND, "mine\\model.safetensors")])
-    answer = driver.grant_pending_consent("http://fake", FOLDERED)
+    answer = driver.grant_pending_consent("http://fake", FOLDERED, prompt_id=PROMPT)
     assert answer["granted"] is True and answer["key"] == "k-1"
-    assert comfy.posts == [("consent", {"action": "accept", "key": "k-1", "id": "p-k-1"})]
+    assert comfy.posts == [("consent", {"action": "accept", "key": "k-1", "id": "p-k-1",
+                                        "prompt_id": PROMPT})]
 
 
 def test_a_dismissal_spares_a_card_for_another_checkpoint(comfy_factory):
     comfy = comfy_factory(cards=[_card("k-1", "waive-known-wrong:ring-pad", "someone_elses.safetensors"),
                                  _card("k-2", "waive-known-wrong:ring-pad", "mine.safetensors")])
-    answer = driver.dismiss_pending_consent("http://fake", CELL)
+    answer = driver.dismiss_pending_consent("http://fake", CELL, prompt_id=PROMPT)
     assert answer["dismissed"] == ["waive-known-wrong:ring-pad"]
     assert [card["key"] for card in comfy.cards] == ["k-1"]
+    assert comfy.posts == [("consent", {"action": "dismiss", "key": "k-2", "id": "p-k-2",
+                                        "prompt_id": PROMPT})]
+
+
+# A card names the prompt that raised it. The sweep acts only on a card that
+# names the prompt of the leg whose refusal it is answering.
+
+
+@pytest.mark.parametrize("prompt", ["another-clients-prompt", None])
+def test_a_sole_card_another_prompt_raised_or_that_names_none_is_left_alone(comfy_factory, prompt):
+    comfy = comfy_factory(cards=[_card("k-1", KIND, "mine.safetensors", prompt)])
+    answer = driver.grant_pending_consent("http://fake", CELL, prompt_id=PROMPT)
+    assert answer["granted"] is False
+    assert "1 card(s) for this checkpoint name another prompt or none" in answer["detail"]
+    assert driver.dismiss_pending_consent("http://fake", CELL, prompt_id=PROMPT)["dismissed"] == []
+    assert comfy.posts == [] and [card["key"] for card in comfy.cards] == ["k-1"]
+
+
+def test_a_grant_takes_its_own_prompts_card_beside_another_prompts(comfy_factory):
+    comfy = comfy_factory(cards=[_card("k-1", KIND, "mine.safetensors", "another-clients-prompt"),
+                                 _card("k-2", KIND, "mine.safetensors"),
+                                 _card("k-3", KIND, "mine.safetensors", None)])
+    answer = driver.grant_pending_consent("http://fake", CELL, prompt_id=PROMPT)
+    assert answer["granted"] is True and answer["key"] == "k-2"
+    assert comfy.posts == [("consent", {"action": "accept", "key": "k-2", "id": "p-k-2",
+                                        "prompt_id": PROMPT})]
+
+
+def test_a_dismissal_takes_only_its_own_prompts_cards(comfy_factory):
+    comfy = comfy_factory(cards=[_card("k-1", KIND, "mine.safetensors", "another-clients-prompt"),
+                                 _card("k-2", KIND, "mine.safetensors"),
+                                 _card("k-3", KIND, "mine.safetensors", None)])
+    answer = driver.dismiss_pending_consent("http://fake", CELL, prompt_id=PROMPT)
+    assert answer["dismissed"] == [KIND]
+    assert [card["key"] for card in comfy.cards] == ["k-1", "k-3"]
+    assert comfy.posts == [("consent", {"action": "dismiss", "key": "k-2", "id": "p-k-2",
+                                        "prompt_id": PROMPT})]
+
+
+def test_a_dismissal_the_driver_answers_with_nothing_dismissed_is_not_recorded_as_done(
+        comfy_factory, monkeypatch):
+    """The route answers 200 with "dismissed": false when the card was gone by the time it looked."""
+    comfy_factory(cards=[_card("k-1", KIND, "mine.safetensors")])
+    sent: list[dict] = []
+
+    def answered(url, body, headers=None, timeout=120.0):
+        sent.append(body)
+        return {"ok": True, "dismissed": False}
+
+    monkeypatch.setattr(driver, "post", answered)
+    monkeypatch.setattr(driver, "action_headers", lambda *_args: {})
+    answer = driver.dismiss_pending_consent("http://fake", CELL, prompt_id=PROMPT)
+    assert answer["dismissed"] == [] and len(sent) == 1
+    assert answer["failed"] == [
+        f"{KIND}: the driver answered {{'ok': True, 'dismissed': False}} and dismissed nothing"]
+
+
+def test_a_leg_with_no_prompt_id_takes_no_card(comfy_factory):
+    """Without a prompt id no card can be known to be the leg's own, so none is touched."""
+    comfy = comfy_factory(cards=[_card("k-1", KIND, "mine.safetensors"),
+                                 _card("k-2", KIND, "mine.safetensors", None)])
+    answer = driver.grant_pending_consent("http://fake", CELL, prompt_id="")
+    assert answer == {"granted": False, "detail": driver.NO_PROMPT}
+    dismissed = driver.dismiss_pending_consent("http://fake", CELL, prompt_id="")
+    assert dismissed == {"dismissed": [], "detail": driver.NO_PROMPT}
+    assert comfy.posts == [] and len(comfy.cards) == 2
+
+
+def test_an_accept_the_driver_refuses_reads_not_granted_and_is_not_sent_again(
+        comfy_factory, monkeypatch):
+    """The driver refuses an accept whose card has passed to a later prompt (HTTP 409)."""
+    import urllib.error
+
+    comfy = comfy_factory(cards=[_card("k-1", KIND, "mine.safetensors")])
+    sent: list[dict] = []
+
+    def conflict(url, body, headers=None, timeout=120.0):
+        sent.append(body)
+        raise urllib.error.HTTPError(url, 409, "Conflict", None, None)
+
+    monkeypatch.setattr(driver, "post", conflict)
+    monkeypatch.setattr(driver, "action_headers", lambda *_args: {})
+    answer = driver.grant_pending_consent("http://fake", CELL, prompt_id=PROMPT)
+    assert answer == {"granted": False, "detail": "http 409: Conflict"}
+    assert len(sent) == 1 and [card["key"] for card in comfy.cards] == ["k-1"]

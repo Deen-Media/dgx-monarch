@@ -252,7 +252,8 @@ def _death_proof(handle: Any) -> Any:
     release covers (mesh_teardown.timeout_cause): the lost host's processes are
     gone and the live host's actors were just stopped, so every host can show
     no actor at all while Monarch still waits on the lost host. A Reset of a
-    live fleet has no death behind it and keeps its stop's own outcome. No
+    live fleet has no death behind it and keeps its stop's own outcome, unless
+    it found every Worker loop on a new id and recorded that death. No
     loop rule is needed (failed_bring_up): a handle exists only after every
     rank's proc started, so no spawn of it can still be queued.
     """
