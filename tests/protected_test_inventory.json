@@ -3305,7 +3305,7 @@
       "test_a_multi_type_widget_keeps_its_name_and_its_slot": "74aa81798e6d9784",
       "test_a_numeric_lever_is_scored_probe_against_probe": "19b2f410fae202ac",
       "test_a_numeric_lever_the_probe_cannot_cut_keeps_the_full_render_bar": "1fc90b451bdea8a5",
-      "test_a_pin_config_whose_load_the_matrix_cannot_predict_is_named": "b08eda46fbb59bbb",
+      "test_a_pin_config_whose_load_the_matrix_cannot_predict_is_named": "0243353ea5125f39",
       "test_a_pinned_bf16_checkpoint_reaches_the_fsdp_shard_build_which_clears_its_pins": "72905f8f2e09ea48",
       "test_a_pinned_cfg_cell_at_cfg_one_is_waivable_only_where_the_grant_renders": "ce3bce23f9652096",
       "test_a_pinned_checkpoint_refuses_class_k_wherever_its_pins_run_off_one_gpu": "9a4598cf38e5f2e2",
@@ -3729,7 +3729,7 @@
       "test_the_words_come_from_the_one_rule": "495f2f81001f0daa"
     },
     "tests/test_worker_ephemeral_release.py": {
-      "test_a_failed_release_after_a_good_sample_fails_the_render_and_says_why": "a6a519b95dc4f046",
+      "test_a_failed_release_after_a_good_sample_fails_the_render_and_says_why": "153e0c0878ace649",
       "test_a_failed_release_keeps_the_samples_own_error": "388bc53151b01f3d",
       "test_run_sample_calls_every_sampler_inside_the_release": "691e43688b11989c",
       "test_the_held_model_check_sees_a_clean_up_that_unloads": "c53b7c4cf49b99e5",

@@ -791,7 +791,7 @@ def _comfy_load_fails(config: object) -> bool:
         if isinstance(method, str) and method in attention_pins.KNOWN_KERNELS:
             if method != attention_pins.SPARK:
                 return False
-            # ComfyUI 834c9a9f raises on a kept share outside 0 to 100 (or not a number).
+            # ComfyUI 834c9a9f raises unless 0 < keep_percent < 100 (or on a share that is not a number).
             keep = entry.get("keep_percent", 20.0)
             return not (isinstance(keep, (int, float)) and 0 < keep < 100)
     return False
@@ -812,7 +812,7 @@ def _pin_config(handle, path: Path, key: str, tensor) -> object:
         raise PinConfigError(f"{where} is not JSON, so ComfyUI's load fails on it") from None
     if _comfy_load_fails(config):
         raise PinConfigError(f"{where} holds an entry that is not an object ahead of "
-                             "every kernel ComfyUI binds, or a spark share outside 0 to 100, "
+                             "every kernel ComfyUI binds, or a spark share not between 0 and 100, "
                              "so ComfyUI's load fails on it")
     return config
 
@@ -841,7 +841,7 @@ def checkpoint_pins(paths: Iterable[Path]) -> dict[str, attention_pins.BlockPin]
     PinConfigError, and build_cells drops the artifact set with that note: one
     that is not uint8, one past the read bound, and one ComfyUI's own load
     fails on (not JSON, an entry that is not an object ahead of every kernel it
-    binds, or a spark share outside 0 to 100). A load that fails runs no guard,
+    binds, or a spark share not between 0 and 100). A load that fails runs no guard,
     so no label would hold.
     """
     pins: dict[str, attention_pins.BlockPin] = {}

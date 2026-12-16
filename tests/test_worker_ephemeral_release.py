@@ -88,8 +88,9 @@ def test_a_failed_release_keeps_the_samples_own_error(monkeypatch):
     assert cancelled.value is cancel
 
 
-def test_a_failed_release_after_a_good_sample_fails_the_render_and_says_why(monkeypatch):
-    failed = ValueError("the release failed")
+@pytest.mark.parametrize("kind", [ValueError, RuntimeError])  # RuntimeError: torch's CUDA errors
+def test_a_failed_release_after_a_good_sample_fails_the_render_and_says_why(monkeypatch, kind):
+    failed = kind("the release failed")
 
     def failing():
         raise failed
@@ -101,7 +102,7 @@ def test_a_failed_release_after_a_good_sample_fails_the_render_and_says_why(monk
     assert caught.value is not failed and caught.value.__cause__ is failed
     assert text.startswith("The sample finished, but its result was dropped because ComfyUI's "
                            "release of its one-run model state (cleanup_ephemeral_models) failed: ")
-    assert "ValueError('the release failed')" in text
+    assert f"{kind.__name__}('the release failed')" in text
     assert "This Worker may still hold that state" in text
     assert "restarting the Workers (dgxm restart) clears it" in text
     assert parse_leading_refusal_tag(text) is None  # a failure, not a refusal

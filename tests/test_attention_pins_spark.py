@@ -165,7 +165,7 @@ def test_a_live_spark_module_whose_share_differs_from_the_scan_counts_as_a_lora_
     ({"attention": SPARK, "keep_percent": "20"}, True),
 ])
 def test_the_sweep_predicts_comfyuis_spark_load(entry, fails):
-    """ComfyUI raises at load on a kept share outside 0 to 100, or not a number."""
+    """ComfyUI raises at load unless 0 < keep_percent < 100, and on a share that is not a number."""
     repo = str(__import__("pathlib").Path(__file__).resolve().parents[1])
     if repo not in sys.path:
         sys.path.insert(0, repo)

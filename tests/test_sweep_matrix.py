@@ -2403,15 +2403,18 @@ def test_the_pin_read_takes_comfys_config_tensors_through_the_runtime_reader(tmp
     (_config_tensor([5, PIN_INT8]), "not an object ahead of every kernel"),
     (_config_tensor(None), "not an object ahead of every kernel"),
     (_config_tensor("comfy_kitchen_int8"), "not an object ahead of every kernel"),
+    # Stock refuses unless 0 < keep_percent < 100, so both ends refuse.
+    (_config_tensor({"attention": "comfy_kitchen_spark", "keep_percent": 0}),
+     "or a spark share not between 0 and 100"),
     (_config_tensor({"attention": "comfy_kitchen_spark", "keep_percent": 100}),
-     "or a spark share outside 0 to 100"),
+     "or a spark share not between 0 and 100"),
     (torch.tensor(list(json.dumps(PIN_INT8).encode()), dtype=torch.int8),
      "is I8, not the uint8 JSON ComfyUI writes"),
 ])
 def test_a_pin_config_whose_load_the_matrix_cannot_predict_is_named(tmp_path, tensor, reason):
     """ComfyUI's load raises on a config that is not JSON, on an entry that is
     not an object ahead of the kernel it binds, and (0.48.0 and later) on a
-    spark share outside 0 to 100, so no guard runs and no
+    spark share not between 0 and 100, so no guard runs and no
     label holds; ComfyUI writes uint8 alone, so another dtype is no config it
     wrote."""
     path = tmp_path / "odd_int8.safetensors"

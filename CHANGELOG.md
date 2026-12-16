@@ -1484,7 +1484,7 @@ sections after them list every change.
   topologies drop the pin as before, and on one GPU the checkpoint's own pin
   runs as stock runs it; the refusal names both. The sweep matrix reads a
   spark pin as ComfyUI 0.48.0 and later bind it, so on 0.45 to 0.47, which
-  skip spark, it predicts a pin, and for a kept share outside 0 to 100 a load
+  skip spark, it predicts a pin, and for a kept share not between 0 and 100 a load
   failure, that the load does not give
   ([TROUBLESHOOTING #117](docs/TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
 - A Worker now reads the right kind off a loaded file of four formats it took
