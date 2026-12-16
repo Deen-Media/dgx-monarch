@@ -2790,8 +2790,10 @@ An odd batch on a Ulysses row, which its two data-parallel ranks cannot
 split, folds the spare ranks into ring (uly2+ring2). Since 1.5.0 it folds
 them into `uly4` instead where one of the streams the model splits does not
 divide four ranks, so ring would
-refuse the pad rows, and every head count in the file splits four ways. That
-covers Flux, Flux 2, LongCat, Chroma (not Radiance), Qwen-Image, Lens, Mage
+refuse the pad rows, every head count in the file splits four ways, and the
+render runs one model; a dual-model guider keeps uly2+ring2, since it also
+runs a second file on every rank, whose heads the driver does not read, and
+the proof covers one model's forward. The fold covers Flux, Flux 2, LongCat, Chroma (not Radiance), Qwen-Image, Lens, Mage
 Flow, Krea2, Ernie-Image, FLUX.3, MOSS-Image, MiniMax-H3-Image, CogVideoX,
 Wan text and image to video, Kandinsky 5 and Anima. A file in ComfyUI's older
 scaled-fp8 layout (a `scaled_fp8` marker with each layer's input scale) folds
@@ -2819,7 +2821,8 @@ An owner of four Sparks can check the fold with the
 and the evidence [CONTRIBUTING](../CONTRIBUTING.md#reports-from-clusters-larger-than-ours)
 asks for:
 
-1. On `auto`, batch 1, render one of the families above with a prompt or
+1. On `auto`, batch 1, render one of the families above from one model (not
+   a dual-model guider, which keeps `uly2+ring2`) with a prompt or
    canvas whose rows do not divide four (for Qwen-Image, a short prompt at
    1328 by 1328). The driver's line reads
    `render topology: uly4 (auto: ... folded into ulysses4, not ring: a sharded stream of N rows pads ...)`.

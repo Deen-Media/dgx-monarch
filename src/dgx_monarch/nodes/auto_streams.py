@@ -16,6 +16,9 @@
   (adapters/stream_rows.py), and the head counts of the model the file's
   header builds, for topology_fold.padded_ulysses_fold. The heads are read
   only where a stream pads at four ranks, the one case the fold reads them.
+  A dual-model guider's render gets neither, so it keeps its route: it runs
+  a second file on every rank, whose heads nothing here reads, and the fold's
+  proof is one model's forward.
 """
 from __future__ import annotations
 
@@ -31,6 +34,11 @@ from ..topology_fold import PADDED_FOLD_WORLD
 from .called_rows import MASK, UNCOND_MODEL, Entry, extras_of, runs_whole
 
 log = get_logger(__name__)
+
+
+def _dual_model(entries: tuple[Entry, ...]) -> bool:
+    """Whether a dual-model guider made these calls (its negative runs on its second model)."""
+    return any(entry[0] == UNCOND_MODEL for entry in entries)
 
 
 def _rows_differ(entries: tuple[Entry, ...]) -> bool:
@@ -55,7 +63,7 @@ def cfg_pair_refused(rule: str, shape: tuple[int, ...], pair_differs: bool,
         return False
     if pair_differs or entries is None:
         return pair_differs
-    if any(entry[0] == UNCOND_MODEL for entry in entries):
+    if _dual_model(entries):
         return False
     return _rows_differ(entries) and all(extras_of(entry).get(MASK) is None for entry in entries)
 
@@ -66,7 +74,7 @@ def call_tags(path: str, family: str, shape: tuple[int, ...], world: int, pair_d
     tags: dict[str, Any] = {}
     if cfg_pair_refused(cfg_cond_padding_for(family), shape, pair_differs, entries):
         tags["cfg_refused"] = True
-    if world != PADDED_FOLD_WORLD or entries is None:
+    if world != PADDED_FOLD_WORLD or entries is None or _dual_model(entries):
         return tags
     from ..adapters.stream_rows import sharded_stream_rows
 

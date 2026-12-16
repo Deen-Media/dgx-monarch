@@ -38,7 +38,9 @@ MASK_ALL_ONES = "attention_mask.all_ones"
 # The side of a dual-model guider's negative, which runs on its second model:
 # the Worker pads no such pair against the first (actor/sample_protocol.run_sample
 # pads a KSampler's pair or a CFG guider's), and with no negative wired it runs an
-# image-only call there (actor/dual_model_cfg.build_dual_model_guider).
+# image-only call there (actor/dual_model_cfg.build_dual_model_guider). The tag
+# always holds one, so auto knows the render loads a second file
+# (nodes/auto_streams.py keeps such a render's route).
 UNCOND_MODEL = "uncond_model"
 
 Shapes = tuple[tuple[int, ...], ...] | None
@@ -105,7 +107,7 @@ def called_rows(source: Any, latent: Mapping[str, Any], cfg_value: Any) -> tuple
     uncond = _uncond_runs(source, cfg_value, latent)
     negative = source.get("negative")
     dual = source.get("kind") == "dual_model"
-    if dual and negative is None:
+    if dual and not _entries(negative):
         negative = [[None, {}]]
     tagged = []
     for side, runs, conditioning in (("positive", True, source.get("positive")),

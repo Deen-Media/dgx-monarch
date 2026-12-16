@@ -6,7 +6,8 @@ attention cannot leave divisibility pad rows out of the softmax, so the
 adapters refuse a padded ring call (class K, the ring_pad waiver;
 adapters/ring_refusals.py). ``padded_ulysses_fold`` takes pure Ulysses
 instead at four Sparks, for a render whose sharded stream pads there and
-whose file's own heads tile four ranks; every other render folds as before.
+whose file's own heads tile four ranks; every other render folds as before,
+a dual-model guider's among them (it runs a second file the driver does not read).
 A cfg row's spare ranks have no fold auto may derive (``refuse_stranded_cfg``).
 """
 from __future__ import annotations
@@ -34,7 +35,8 @@ def padded_ulysses_fold(topo: Any, world: int, stream_rows: tuple[int, ...],
     of every stream the family's forward shards on the calls this render makes
     whole (adapters/stream_rows.py), and ``heads`` every head count of the
     model built from the file's header (the head reader in
-    nodes/auto_streams.py); either is empty where the driver cannot read it.
+    nodes/auto_streams.py); either is empty where the driver cannot read it,
+    and both are for a dual-model guider's render.
     The fold takes Ulysses only at four Sparks, on a cfg-free layout whose
     degrees multiply to the world, where some stream does not divide the
     degree (so ring would refuse it) and every head count does (so the
