@@ -632,7 +632,22 @@ torchmonarch 0.8.0):
   log saying "this render waits for the driver's stop of the previous Worker
   fleet", and then attaches a fresh fleet; a capacity quote that meets the
   loss refuses within its own deadline and leaves that wait to the next
-  render. A Reset pressed, or a `dgxm status` call made, while that stop
+  render. In a KSampler Pipeline whose earlier seeds are still in flight
+  then, a thread of their own lets them go without their results ("a refused
+  quote ended this KSampler Pipeline with <n> render(s) in flight ..."), which
+  lets the stop run, and the next render waits for that and the stop; the
+  figure below then adds 5 s a seed. Should that thread fail, end without an
+  outcome or outlive its bound, the next render, Init and Reset refuse with
+  "a KSampler Pipeline's cleanup after a refused quote failed (...)" (or
+  "ended without an outcome", or "has not ended within about <n> s"): while
+  a seed's lease still lives, since the stop waits for it, and after the stop
+  until that thread has ended with its render session let go. `dgxm status`,
+  the doctor and Studio say the same meanwhile: the mesh row reads DIRTY with
+  those words and that remedy, the doctor's row fails, and Studio's attached
+  mesh reads blocked; none of them reads idle until the hold lifts. A thread
+  that outlived its bound lifts this when it ends with its work done;
+  otherwise, as the refusal says, ComfyUI should restart only once the old
+  Workers are gone. A Reset pressed, or a `dgxm status` call made, while that stop
   runs is refused or answered at once with "the driver is still stopping the
   previous Worker fleet; that stop ends within about 90 s; try again when it
   ends" (135 s before 1.5.0): a Reset or a ComfyUI restart cannot help before then. This figure adds the group teardown's 30 s, since

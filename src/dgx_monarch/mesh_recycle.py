@@ -15,6 +15,7 @@ from . import (
     mesh_safety,
     mesh_setup,
     mesh_teardown,
+    reconcile_running,
     restart_evidence,
 )
 from .log import get_logger
@@ -148,6 +149,17 @@ def recycle_detailed_impl(
         require_mutation_authority,
     )
 
+    # A KSampler Pipeline's cleanup after a refused quote holds no lock through
+    # most of its steps, so the checks below would each name one of them; until
+    # the stop's outcome it is the start of that stop (reconcile_running.PipelineAbort).
+    if reconcile_running.abort_stopping(handle):
+        log.warning("recycle waits for the running cleanup of a KSampler Pipeline after a refused quote")
+        return RecycleOutcome(RecycleStatus.LIFECYCLE_BUSY,
+                              f"recycle is blocked: {mesh_teardown.cleanup_running_sentence(handle)}",
+                              retryable=True)
+    if held := reconcile_running.unfinished_abort(handle):
+        log.error("recycle refused: %s", held)
+        return RecycleOutcome(RecycleStatus.ACTIVE_WORK, f"recycle is blocked: {held}")
     # Before the lifecycle lock (mesh_liveness.try_release says why). On a
     # release the already-reset branch below answers RECYCLED and retires the
     # handle, so a reset gets the same repair a render gets.
@@ -182,7 +194,7 @@ def recycle_detailed_impl(
             if mesh_teardown.cleanup_running(handle):
                 log.warning("recycle waits for the running cleanup: %s", exc)
                 return RecycleOutcome(RecycleStatus.PRIOR_TEARDOWN_UNKNOWN,
-                                      f"recycle is blocked: {mesh_teardown.cleanup_running_sentence()}")
+                                      f"recycle is blocked: {mesh_teardown.cleanup_running_sentence(handle)}")
             log.error("recycle remains blocked: %s", exc)
             return RecycleOutcome(
                 RecycleStatus.PRIOR_TEARDOWN_UNKNOWN,
@@ -283,7 +295,7 @@ def recycle_detailed_impl(
         if mesh_teardown.cleanup_running(handle):  # the reconcile holds the lock across its stop
             log.warning("recycle waits for the running cleanup: %s", exc)
             return RecycleOutcome(RecycleStatus.LIFECYCLE_BUSY,
-                                  f"recycle is blocked: {mesh_teardown.cleanup_running_sentence()}",
+                                  f"recycle is blocked: {mesh_teardown.cleanup_running_sentence(handle)}",
                                   retryable=True)
         log.error("recycle refused: %s", exc)
         return RecycleOutcome(

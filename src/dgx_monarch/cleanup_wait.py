@@ -13,14 +13,16 @@ confirmed stop is replaced, a stop that timed out after a death is released on
 the liveness proof, and anything else refuses with the words it always had.
 
 The wait is bounded by the cleanup's own limit (``reconcile_running.cleanup_running``
-reads false past ``reconcile_join_s`` from its start), ends at once when the
+reads false past ``reconcile_join_s`` from its start, and a KSampler Pipeline's
+cleanup after a refused quote, which comes before the stop, past that and
+``ABORT_STEP_S`` a render), ends at once when the
 driver begins to exit, ends within one slice of ComfyUI's Cancel with ComfyUI's
 own interrupt, takes no lock, and runs only on a thread whose caller waits (a
 status poll does not: ``reconcile_running.caller_does_not_wait``).
 """
 from __future__ import annotations
 
-import threading
+import time
 from typing import Any
 
 from . import driver_exit, reconcile_running
@@ -33,21 +35,36 @@ SLICE_S = 0.25
 
 
 def join_running(handle: Any) -> bool:
-    """Wait for ``handle``'s running cleanup to end, within its bound; True when it waited."""
-    if handle is None or not reconcile_running.caller_waits():
+    """Wait for ``handle``'s running cleanup to end, within its bound; True when it waited.
+
+    A KSampler Pipeline's cleanup after a refused quote comes first: its
+    renders' leases hold the stop back until it abandons them, and it is on
+    the handle from before its prompt raised (nodes.pipeline_abort). Then the
+    stop, and then that cleanup's close of its session, after the stop's
+    outcome, which this waits out without a line. Each is waited for, a slice
+    at a time, while it runs and within its bound; the thread is read again
+    for each slice, since the stop's is published only once the pipeline's
+    cleanup let its leases go. A cleanup of this fleet never waits here
+    (reconcile_running.on_cleanup_thread).
+    """
+    if (handle is None or not reconcile_running.caller_waits()
+            or reconcile_running.on_cleanup_thread(handle)):
         return False
-    thread = getattr(handle, "_supervision_reconcile_thread", None)
-    if thread is None or thread is threading.current_thread():
-        return False
-    waited = False
-    while reconcile_running.cleanup_running(handle) and not driver_exit.exiting():
-        if not waited:
+    waited = said = False
+    while (not driver_exit.exiting() and (reconcile_running.cleanup_running(handle)
+                                          or reconcile_running.abort_running(handle))):
+        thread = reconcile_running.running_thread(handle)
+        if not said and reconcile_running.cleanup_running(handle):
             log.info("this render waits for the driver's stop of the previous Worker fleet, "
                      "which ends within about %.0f s, then goes on",
-                     reconcile_running.reconcile_stop_limit_s())
-            waited = True
+                     reconcile_running.cleanup_limit_s(handle))
+            said = True
+        waited = True
         _end_on_cancel()
-        thread.join(SLICE_S)
+        if thread is not None and thread.ident is not None:
+            thread.join(SLICE_S)
+        else:  # handed over, its thread not started yet
+            time.sleep(SLICE_S)
     return waited
 
 

@@ -135,8 +135,15 @@ def admission_occupant(runtime: Runtime, key: tuple) -> Any | None:
     processes whose stop is unknown. get_mesh runs the liveness release on
     every cached and stranded handle first, so one proven gone is admitted.
     Another key's fleet whose stop is unconfirmed refuses too
-    (_refuse_beside_unknown_stop).
+    (_refuse_beside_unknown_stop), and so does any fleet a KSampler Pipeline's
+    cleanup after a refused quote may still hold (reconcile_running.unfinished_abort).
     """
+    from . import reconcile_running
+
+    for registry in ("_MESHES", "_MESH_PENDING"):  # a stop's outcome alone does not prove such a cleanup let go
+        for handle in list(runtime[registry].values()):
+            if held := reconcile_running.unfinished_abort(handle):
+                raise runtime["MeshAttachError"](f"the previous fleet cannot be replaced: {held}")
     published = runtime["_MESHES"].get(key)
     stranded = runtime["_MESH_PENDING"].get(key)
     if stranded is not None and stranded is not published:
@@ -220,7 +227,7 @@ def _stranded_refusal(stranded: Any, verdict: str) -> str:
         return (f"{head} is still live but was never published, and a second fleet "
                 "would share its transport; restart ComfyUI")
     if mesh_teardown.cleanup_running(stranded):
-        return f"{head} was never published, and {mesh_teardown.cleanup_running_sentence()}"
+        return f"{head} was never published, and {mesh_teardown.cleanup_running_sentence(stranded)}"
     label = (mesh_teardown.label_for_cause(mesh_teardown.block_cause(stranded))
              if verdict == "blocked" else "")
     state = {"blocked": "its stop failed", "unresolved": "its teardown has no outcome"}.get(

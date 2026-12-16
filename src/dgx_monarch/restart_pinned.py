@@ -73,7 +73,7 @@ def refuse_pinned(handle: Any, refused: WorkerDeliveryError) -> NoReturn:
         if held == "teardown_in_progress" and mesh_teardown.cleanup_running(handle):
             rr._refuse(f"every Worker loop serves a new proc id (on {rr._labels(handle, moves.moved)}), "
                        "and this render cannot attach again inside its run: "
-                       f"{mesh_teardown.cleanup_running_sentence()}.", refused)
+                       f"{mesh_teardown.cleanup_running_sentence(handle)}.", refused)
         raise refused
     try:
         teardown = rr._retire(handle, moves, refused)

@@ -301,12 +301,30 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   the cleanup runs the render leaves both to the cleanup's thread, which
   releases them once, whatever its outcome, after its shutdown has let the lock
   go (`reconcile_running.hand_to_stop`). So the refused render's deadline is
-  the wait it states, with one exception: a refused quote in the KSampler
-  Pipeline node, with the Init node's `pipeline_depth` at 2 or more while
-  earlier seeds are still in flight, still waits for those seeds (up to
-  `DGXM_PIPELINE_ABORT_TIMEOUT`, 30 s by default) and then for the fleet's
-  stop; depth 1, the default, and every other sampler return within the
-  quote's deadline. A cluster bring-up that
+  the wait it states, in the KSampler Pipeline node too. There, with the Init
+  node's `pipeline_depth` at 2 or more, earlier seeds can still be in flight,
+  and their sample leases hold the fleet's stop back until they retire. After
+  a refused quote on a fleet whose failure is published and deferred to those
+  leases, the pipeline's abort runs on a thread of its own
+  (`nodes.pipeline_abort`), handed over once the refused submission's own
+  handoff is cleaned up: it abandons those seeds without waiting for their
+  results, which lets the stop run, waits for that stop holding no lock, and
+  closes the pipeline's session. The fleet's handle carries every such
+  cleanup from before the refusal is raised (`reconcile_running.PipelineAbort`),
+  whichever prompt reaches a door next: the next render waits at its door for
+  the cleanup and then the stop, the Reset and status say the stop is running
+  until it has an outcome, and neither cleanup thread waits at a door for the
+  other. A cleanup that failed, ended without an outcome or outlived its bound
+  is never read as done (`reconcile_running.unfinished_abort`): no fleet is
+  attached over it until its leases, its thread and its render session have
+  all let the fleet go, and the mesh health block reads the same function, so
+  status, the doctor and Studio report the doors' refusal and remedy and never
+  read that fleet as idle. A refused quote on a fleet not marked lost, a
+  stalled I/O thread's included, cancels the seeds in flight and waits for
+  them on the prompt thread, up to `DGXM_PIPELINE_ABORT_TIMEOUT` (30 s by
+  default), since no stop waits on their leases; any other pipeline error, a
+  refused first push and depth 1 abort on the prompt thread as before. A
+  cluster bring-up that
   failed with a Worker's loss poisons the session only until every host shows
   the processes it spawned gone (`failed_bring_up`): the next render and the
   Reset ask. One that failed before every rank's process started may still
@@ -4829,6 +4847,8 @@ dgx-monarch/
 │   │   │                      #   before a model load still to come that the
 │   │   │                      #   Workers would not fit; refuses nothing
 │   │   ├── pipeline.py        # bounded FIFO submission/abort orchestration
+│   │   ├── pipeline_abort.py  # a refused quote's pipeline abort, on a
+│   │   │                      #   thread of its own
 │   │   ├── recycle_guard.py   # reset single-flight/rate ownership past HTTP timeout
 │   │   ├── render_session.py  # node-side names for the mesh_session.py API
 │   │   ├── resolved_topology.py # what auto read and chose, for telemetry
