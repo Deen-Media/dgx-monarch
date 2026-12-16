@@ -2828,7 +2828,12 @@ sections after them list every change.
   whose heads the driver does not read, and the proof covers one model's
   forward. The sampler nodes now record
   each prompt's rows on the latent so the driver can count the streams. A
-  render whose streams divide keeps `uly2+ring2`, which runs it today. These
+  render whose streams divide keeps `uly2+ring2`, which runs it today. The
+  Identity Gate reads a verdict only in the context it was proved in, and
+  that context holds the resolved topology, so a PASS a model earned on
+  `uly2+ring2` does not cover a render `auto` now folds into `uly4`: the
+  first such render runs the first-use check once, as in any new context,
+  and a render whose streams divide keeps that PASS. The fold's
   rows are proved on CPU against stock at four ranks and have not run on four
   machines; no speed or memory figure is claimed for them. Where the heads do
   not split four ways, every ring_pad refusal that can read the model's heads

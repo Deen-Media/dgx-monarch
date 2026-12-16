@@ -408,6 +408,57 @@ def test_a_dual_model_render_keeps_its_route_at_four_sparks(monkeypatch, tmp_pat
         assert topo == "uly4" and "a sharded stream of 77 rows" in reason, twin
 
 
+def test_a_pass_on_the_ring_route_does_not_cover_the_folded_render(monkeypatch, tmp_path):
+    """The Identity Gate keeps one verdict per capability context, and the context
+    holds the topology the render resolved (nodes/gate_identity.py). A PASS a Flux
+    file earned at four Sparks on uly2+ring2, by a canvas whose streams divide,
+    still covers that canvas; the padded render auto now folds into uly4 reads a
+    context with no row, so the first-use check runs once for it (the ledger reads
+    stale, nodes/auto_gate.py). Its check resolves uly4 from the same tagged
+    latent, so the PASS it writes covers the renders after it."""
+    import json
+
+    from dgx_monarch import gate_ledger
+    from dgx_monarch.nodes import gate, gate_identity
+
+    samples = torch.randn(1, 16, 128, 128)  # 4096 image tokens divide four ways
+    padded, divides = _tagged(samples, 77), _tagged(samples, 512)
+    # Installs the driver's stand-ins: a Flux file whose 24 heads split four ways.
+    assert _resolve(monkeypatch, tmp_path, padded, "flux")[0].describe() == "uly4"
+    handle = SimpleNamespace(world=4, n_hosts=4, gpus_per_host=1,
+                             config=SimpleNamespace(worker_args={}, hosts=(), source=""),
+                             effective_worker_args=lambda requested: dict(requested))
+    model = ModelSpec(
+        mesh=MeshSpec(handle=handle, topology_preset="auto", attention="TORCH_FLASH",
+                      sync_ulysses=True, worker_args={family_select.WORKER_ARG_KEY: "flux"}),
+        unet_name="model.safetensors")
+    artifacts = gate_ledger.artifact_set_signature(["model-sig"])
+    monkeypatch.setattr(gate, "_combo_of", lambda _model: ("combo", artifacts))
+    monkeypatch.setattr(gate, "_ledger_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(common, "ensure_live", lambda value: value)
+    monkeypatch.setattr(gate_ledger, "comfy_commit", lambda: "commit")
+
+    def lookup(latent):
+        state, token = common._auto_gate_context(model, "ksampler", latent, 1.0)
+        return state, json.loads(token[3])
+
+    state, ring = lookup(divides)
+    assert state == "unknown"
+    assert ring["topology_preset"] == "auto" and ring["resolved_topology"] == {
+        "ulysses": 2, "ring": 2, "cfg": 1, "dp": 1, "fsdp": False}
+    assert gate_ledger.GateLedger(str(tmp_path)).record(
+        "combo", artifacts, "commit", "PASS", {"model": model.unet_name}, ring) is True
+    assert lookup(divides)[0] == "pass"
+
+    state, folded = lookup(padded)
+    assert state == "stale", state  # a row of the combination stands, none in this context
+    assert folded["resolved_topology"] == {
+        "ulysses": 4, "ring": 1, "cfg": 1, "dp": 1, "fsdp": False}
+    assert {**folded, "resolved_topology": None} == {**ring, "resolved_topology": None}
+    # The check freezes the render's latent (gate_ceremony.py) and resolves from that copy.
+    assert lookup(gate_identity.freeze_transaction(padded)) == (state, folded)
+
+
 def test_a_cross_attention_pair_of_different_rows_is_not_counted(monkeypatch):
     """CogVideoX's text is a CONDCrossAttn, which comfy repeats to a common length
     when it batches a pair of different rows; whether it batches depends on free
