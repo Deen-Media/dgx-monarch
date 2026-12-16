@@ -1920,12 +1920,13 @@
       "test_the_head_count_is_read_from_the_first_layer": "59abac56fe705548"
     },
     "tests/test_ideogram4_stock_equivalence.py": {
-      "test_a_gemm_that_rounds_a_view_apart_holds_the_latent_to_rounding": "84fb3b5baf0348cb",
-      "test_a_host_whose_gemm_keeps_its_bits_held_every_comparison_to_its_own_bound": "c06d2099e37e9cbd",
-      "test_a_padded_text_mask_is_applied_exactly_under_pure_ulysses": "aed6cae990fbc4d2",
-      "test_a_padded_text_mask_refuses_on_ring_and_for_mixed_prompts": "de074c61646feea1",
-      "test_a_waived_ring_render_still_attends_the_pad_row": "4f5d119666083c43",
-      "test_every_kernel_sees_stock_operands_and_the_latent_is_stock": "8d0293aa7d2a5c81"
+      "test_a_gemm_of_one_row_at_a_time_loosens_no_comparison": "9fdeed7eedd354f8",
+      "test_a_gemm_that_rounds_a_view_apart_holds_the_latent_to_rounding": "e2706e736feafef9",
+      "test_a_host_whose_gemm_keeps_its_bits_held_every_comparison_to_its_own_bound": "8adf9a1ef5cafa48",
+      "test_a_padded_text_mask_is_applied_exactly_under_pure_ulysses": "f9bed7eca5b708a2",
+      "test_a_padded_text_mask_refuses_on_ring_and_for_mixed_prompts": "e1b8850a6d9d1de4",
+      "test_a_waived_ring_render_still_attends_the_pad_row": "1cb70a1b891e34ab",
+      "test_every_kernel_sees_stock_operands_and_the_latent_is_stock": "a8e7496ab1e9801f"
     },
     "tests/test_int8_gemm_kitchen_version.py": {
       "test_comfyuis_requirements_pin_a_validated_comfy_kitchen": "2f97315b8bfb8d10",

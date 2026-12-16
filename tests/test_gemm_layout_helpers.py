@@ -11,12 +11,17 @@ one), so no BLAS can change an answer.
 """
 from __future__ import annotations
 
+from collections import Counter
+
 import pytest
 import torch
 
 from gemm_layout_helpers import (
     Comparisons,
     Layout,
+    a_gemm_of_one_row_at_a_time,
+    a_gemm_per_batch_item_rounds_apart,
+    attributed,
     bits_differ,
     counting,
     differing,
@@ -103,6 +108,7 @@ class _Exact(torch.nn.Linear):
         super().__init__(4, 4, bias=False)
         with torch.no_grad():
             self.weight.copy_(torch.eye(4).roll(1, dims=0))
+        self.requires_grad_(False)   # frozen as a ComfyUI model is; the probe refuses any other
         self.drifts = drifts
         self.handed: list[Layout] = []
 
@@ -179,3 +185,65 @@ def test_a_comparison_holds_bits_or_rounding_and_is_counted_as_which():
     assert not held.same(reference[:, :2], reference[:, :2].reshape(2, 8), False)
     assert (held.exact, held.rounded, held.measured) == (2, 3, set())
     assert within_rounding(nudged, reference) and not within_rounding(reference + 1e-3, reference)
+    # A comparison whose own claim is a largest difference keeps that bound
+    # where it is exact, and is loosened to rounding like any other.
+    assert held.same(reference + 5e-7, reference, True, bound=1e-6)
+    assert not held.same(reference + 5e-6, reference, True, bound=1e-6)
+    assert held.same(reference + 5e-6, reference, False, bound=1e-6)
+    assert not held.same(reference[:, :2], reference, True, bound=1e-6)
+    assert (held.exact, held.rounded) == (5, 4)
+
+
+def test_the_probe_refuses_a_model_whose_weights_require_grad():
+    """ComfyUI freezes every diffusion model's weights, and torch folds every
+    input of a Linear whose weight requires grad into one GEMM, whatever its
+    strides. A toy model left with such a weight never runs the GEMM for each
+    batch item that the product runs on a view, so its forwards and a replay on
+    it are blind to a host that rounds that GEMM apart. The log's reader and
+    the replay both refuse it, and say why; frozen, the same model passes."""
+    model = torch.nn.Sequential(torch.nn.Linear(4, 4, bias=False), torch.nn.LayerNorm(4))
+    pair = (Layout.dense(2, 3, 4), Layout.sliced(2, 3, 4))
+    words = "torch folds every input of a Linear whose weight requires grad into one GEMM"
+    for frozen in ((), (model[0],), (model[1],)):   # no part, or one part alone, is not enough
+        model.requires_grad_(True)
+        for part in frozen:
+            part.requires_grad_(False)
+        with pytest.raises(AssertionError, match=words) as refused:
+            attributed([], 2, {"stock": model}, Counter())
+        assert "the model of stock" in str(refused.value) and "comfy/model_base.py" in str(refused.value)
+        assert "requires_grad_(False)" in str(refused.value)
+    model.requires_grad_(True)
+    with pytest.raises(AssertionError, match=words) as refused:
+        bits_differ(model[0], pair, None, 2, WORLD, _generator())
+    assert "the Linear the probe replays" in str(refused.value) and "weight" in str(refused.value)
+    model.requires_grad_(False)
+    assert attributed([], 2, {"stock": model}, Counter()) == {}
+    assert bits_differ(model[0], pair, None, 2, WORLD, _generator()) in (True, False)
+
+
+def test_the_two_made_hosts_round_a_view_apart_and_keep_every_rows_bits():
+    """The exactness files try both kinds of host on any CPU. The one that
+    rounds a GEMM per batch item apart moves the outputs of a view torch cannot
+    fold, at a batch above 1, and of nothing else. The one that runs each row
+    as a GEMM of its own gives a row the same bits dense, in a view and alone,
+    because each is the same call on the same row."""
+    linear = torch.nn.functional.linear
+    weight = torch.randn(5, 4, generator=_generator())
+    dense = torch.randn(2, 3, 4, generator=_generator())
+    view = torch.zeros(2, 5, 4)[:, :3]
+    view.copy_(dense)
+    assert not Layout.of(view).folds and Layout.of(dense).folds
+
+    drifting = a_gemm_per_batch_item_rounds_apart(linear)
+    for kept in (dense, dense[0], view[:1], view[0]):   # folded, or one batch item
+        assert torch.equal(drifting(kept, weight), linear(kept, weight))
+    moved = drifting(view, weight)
+    assert not torch.equal(moved, linear(view, weight)) and within_rounding(moved, linear(view, weight))
+
+    alone = a_gemm_of_one_row_at_a_time(linear)
+    rows = torch.stack([alone(row, weight) for row in dense.reshape(6, 4)]).reshape(2, 3, 5)
+    assert torch.equal(alone(dense, weight), rows) and torch.equal(alone(view, weight), rows)
+    assert within_rounding(rows, linear(dense, weight))
+    bias = torch.randn(5, generator=_generator())
+    assert alone(view, weight, bias).shape == (2, 3, 5)
+    assert within_rounding(alone(view, weight, bias), linear(dense, weight, bias))

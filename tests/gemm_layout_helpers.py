@@ -97,13 +97,37 @@ def calling(call, called: Counter, lock: threading.Lock):
     return counted
 
 
+def refuse_weights_that_require_grad(module: torch.nn.Module, what: str) -> None:
+    """A layout says which GEMM torch runs only where nothing requires grad.
+
+    ComfyUI freezes every diffusion model's weights when it builds the model
+    (comfy/model_base.py, ``BaseModel.__init__``:
+    ``self.diffusion_model.requires_grad_(False)``), so in the product a view
+    torch cannot fold runs as one GEMM per batch item. With a weight that
+    requires grad torch folds every input into one GEMM, in a copy. A toy model
+    left that way never runs the rank's GEMM, and a test on it cannot see a
+    host that rounds that GEMM apart, so the probe refuses it.
+    """
+    grad = sorted(name for name, parameter in module.named_parameters() if parameter.requires_grad)
+    if grad:   # raised whole: a rewritten assert would cut the middle of these words
+        raise AssertionError(
+            f"{what} has parameters that require grad ({', '.join(grad[:5])}). torch folds "
+            "every input of a Linear whose weight requires grad into one GEMM, so this model "
+            "does not run the GEMM for each batch item that a ComfyUI model, whose weights are "
+            "frozen (comfy/model_base.py), runs on a view. Freeze it: model.requires_grad_(False)")
+
+
 def attributed(seen: list, batch: int, models: dict, called: Counter) -> dict:
     """Each logged GEMM's layout under its model and Linear path, in call order.
 
     The log is held complete: every call of a Linear module of ``models`` is
     in it, under that Linear's path, as many times as the module was called
-    (``called``, from a call counter apart from the GEMM patch).
+    (``called``, from a call counter apart from the GEMM patch). A model with
+    a parameter that requires grad is refused: its layouts are not what torch
+    picked its GEMMs by.
     """
+    for where, model in models.items():
+        refuse_weights_that_require_grad(model, f"the model of {where}")
     linears = [(where, path, module) for where, model in models.items()
                for path, module in model.named_modules() if isinstance(module, torch.nn.Linear)]
     owners = {id(module.weight): (where, path) for where, path, module in linears}
@@ -133,6 +157,18 @@ def a_gemm_per_batch_item_rounds_apart(linear):
             out = torch.nextafter(out, torch.full_like(out, float("inf")))
         return out
     return drifting
+
+
+def a_gemm_of_one_row_at_a_time(linear):
+    """torch's Linear GEMM as on a host whose BLAS gives a row the same bits in
+    any company: every row runs as a GEMM of its own, so neither the row count
+    nor the layout of the input can reach a row's bits. This is such a host on
+    any CPU."""
+    def alone(input, weight, bias=None):
+        rows = input.reshape(-1, input.shape[-1])
+        out = torch.cat([linear(row[None], weight, bias) for row in rows])
+        return out.reshape(*input.shape[:-1], out.shape[-1])
+    return alone
 
 
 def forward_pairs(log: dict, world: int) -> dict[str, set[tuple[Layout, Layout]]]:
@@ -200,8 +236,10 @@ def bits_differ(module, pair, segments, batch: int, world: int, generator, tried
     segment lengths of the stream the rows belong to, of which a rank holds
     each one's shard; None where a rank ran every row stock ran and only the
     layout differs. ``tried``, when given, gets the pair of layouts of the
-    tensors the Linear was really handed.
+    tensors the Linear was really handed. A Linear whose weight requires grad
+    is refused, since torch would fold both replays into one GEMM.
     """
+    refuse_weights_that_require_grad(module, "the Linear the probe replays")
     stock, rank = pair
     features = stock.shape[-1]
     if segments is None:

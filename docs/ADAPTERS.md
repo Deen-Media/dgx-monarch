@@ -861,9 +861,16 @@ than stacks on a repeat call.
    int8; its unconditional image-only call is even at 1024, so a padded
    image-only call has not been measured. The tests pin the key set, key order and
    pad row against stock's with stub kernels, and one runs comfy's own model
-   at toy size in float32 against the sharded forward: every kernel call gets
-   stock's q, k and v and the latent equals stock's exactly, on a CPU whose
-   GEMM gives a row the same bits at either row count. On GB10 the block
+   at toy size in float32 against the sharded forward, at batch 1 and 2: every
+   kernel call gets stock's q, k and v and the latent equals stock's exactly,
+   on a CPU whose GEMM gives a row the same bits however a rank lays its rows
+   out. A rank runs each block Linear on half the rows, and at batch 2 it
+   hands each block's attention output projection a view of its rows, which
+   torch runs as one GEMM per batch item where stock's input runs as one GEMM
+   over every row. The test logs the layout of every Linear GEMM both
+   forwards run and replays each block Linear at both; on a CPU where the
+   bits differ it holds the operands and the latent within float rounding
+   (tests/test_ideogram4_stock_equivalence.py). On GB10 the block
    Linears still run on half the rows (2190 of 4379 at the template) and the
    head-split flash call runs at head dimension 256, and the measured latents
    show neither changes a bit at those shapes.
@@ -1040,14 +1047,22 @@ than stacks on a repeat call.
    (VALIDATION.md). The shipped template's one-step render on the sweep route
    matched one GPU exactly on the same build. ComfyUI's own
    `BooguTransformer2DModel` at toy size in float32 runs two ranks equal to
-   its stock forward exactly, over odd and even row counts in every
+   its stock forward, over odd and even row counts in every
    sharded stream, with and without reference latents, at batch 1 and 2
-   (tests/test_boogu_comfy_exactness.py). The kernel there is comfy's SDPA on
-   both sides, so the test proves operands and order, not a GPU kernel. Two
+   (tests/test_boogu_comfy_exactness.py): exactly on a CPU whose GEMM gives a
+   row the same bits however a rank lays its rows out, and within float
+   rounding on one that does not, which some x86 hosts are. The test logs the
+   layout of every Linear GEMM both forwards run, replays each Linear at
+   stock's layout and at the rank's, and loosens only the comparisons behind
+   a Linear whose bits differ on that host. The kernel there is comfy's SDPA on
+   both sides, so the test proves operands and order, not a GPU kernel. Three
    things stay untreated: the image-stream, `to_out.0` and single-block
-   Linears run on half the rows, and the sharded kernel attends K and V
+   Linears run on half the rows; at batch 2 a rank hands the `to_out.0` of
+   each sharded self-attention a view of its rows, which torch runs as one
+   GEMM per batch item where stock's input runs as one GEMM over every row;
+   and the sharded kernel attends K and V
    expanded to 28 heads where stock passes 7 with `enable_gqa`. The latents
-   show neither changes a bit at the measured shapes.
+   show none of them changes a bit at the measured shapes.
 
    Performance cost (not timed), pure Ulysses only. The template renders 25 steps at cfg
    4.0 as two model calls a step, because the 109-row cond and the 66-row

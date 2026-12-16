@@ -3478,6 +3478,22 @@ sections after them list every change.
   seam and ends naming each broken one. Until now the first failure stopped
   the run, so a broken seam on the release entry left about fifty checks
   unrun against ComfyUI 0.47.0 (2026-12-01).
+- Fix: the Boogu two-rank exactness test and the Ideogram 4 stock equivalence
+  tests no longer fail on a healthy tree on a CPU that rounds a GEMM of a
+  rank's rows apart from stock's. Their probe tried each Linear on dense rows
+  of each row count, so it could not see that at batch 2 a rank hands an
+  attention output projection a view of its rows, which torch runs as one
+  GEMM per batch item, and the Boogu test went red on some x86 runners. The
+  tests now log the layout of every Linear GEMM both forwards run, replay
+  each Linear at stock's layout and at the rank's, and hold the comparisons
+  behind a Linear to float rounding only on a host where those bits differ,
+  naming the Linear and both layouts; on any other host every comparison
+  still holds stock's bits. The Ideogram 4 tests skipped on such a host and
+  now run there. Their toy model's weights are now frozen, as ComfyUI freezes
+  every diffusion model's: torch folds every input of a Linear whose weight
+  requires grad into one GEMM, so those tests never ran the GEMM a rank runs
+  at batch 2, and the probe now refuses a model left that way
+  ([ADAPTERS](docs/ADAPTERS.md)).
 - Fix: the sweep runner reads a driver answer that urllib cannot parse, such
   as a body cut short or a malformed status line, as a transport error at
   every call, so it ends the session with its summary instead of a traceback

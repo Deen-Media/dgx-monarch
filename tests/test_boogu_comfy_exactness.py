@@ -58,6 +58,7 @@ from dgx_monarch.adapters.boogu import BooguAdapter
 from gemm_layout_helpers import (
     Comparisons,
     Layout,
+    a_gemm_of_one_row_at_a_time,
     a_gemm_per_batch_item_rounds_apart,
     assert_the_probe_tried_what_the_forward_ran,
     attributed,
@@ -136,8 +137,13 @@ def _model(comfy, state=None):
             torch.nn.init.normal_(parameter, std=0.2)
     else:
         model.load_state_dict(state)
-    for parameter in model.parameters():
-        parameter.requires_grad_(False)   # grad mode is per thread, so no_grad cannot reach the ranks
+    # ComfyUI freezes every diffusion model's weights (comfy/model_base.py,
+    # BaseModel.__init__: self.diffusion_model.requires_grad_(False)), so the
+    # product runs a view torch cannot fold as one GEMM per batch item. With a
+    # weight that requires grad torch folds every input into one GEMM, and the
+    # ranks here would never run the GEMM they run in a render. It also keeps
+    # autograd off every rank's thread, which a no_grad on this one cannot.
+    model.requires_grad_(False)
     return model
 
 
@@ -564,6 +570,7 @@ class _RoundsAt(torch.nn.Linear):
         super().__init__(4, 4, bias=False)
         with torch.no_grad():
             self.weight.copy_(torch.eye(4).roll(1, dims=0))
+        self.requires_grad_(False)   # frozen as the real model is; the probe refuses any other
         self.rows = rows
         self.unfolded = unfolded
 
@@ -753,6 +760,31 @@ def test_a_host_that_rounds_a_gemm_per_batch_item_apart_holds_to_rounding(
 
 
 @pytest.mark.usefixtures("one_thread")
+@pytest.mark.parametrize("text_rows,grid,refs", [(4, (2, 3), ()), (5, (3, 3), (2,))])
+def test_a_gemm_of_one_row_at_a_time_loosens_no_comparison(
+    monkeypatch, comfy, text_rows, grid, refs
+):
+    """The other way round, on any CPU: with every Linear's rows run as GEMMs
+    of one row each, no row count and no layout reaches a row's bits. At batch
+    2, where a rank's views stand against stock's folded rows, the probe then
+    finds no Linear, and no comparison is loosened for a difference that is
+    not there: each one is held to stock's bits."""
+    monkeypatch.setattr(torch.nn.functional, "linear",
+                        a_gemm_of_one_row_at_a_time(torch.nn.functional.linear))
+    gemm_log: dict = {}
+    expected, outputs, stock_calls, calls, stock = _run(
+        monkeypatch, comfy, text_rows, grid, refs, 2, gemm_log=gemm_log)
+    ran, tried, found = forward_pairs(gemm_log, WORLD), {}, {}
+    exact = _bit_exact(stock, 2, text_rows, grid[0] * grid[1], refs, ran, tried=tried, found=found)
+    _assert_the_probe_tries_what_the_forward_runs(ran, tried)
+    assert any(pair[0].folds and not pair[1].folds for pairs in ran.values() for pair in pairs)
+    assert all(exact.values()) and not any(found.values()), found
+    held = Comparisons()
+    _assert_matches_stock(expected, outputs, stock_calls, calls, stock, refs, exact, found, held)
+    assert held.exact and not held.rounded
+
+
+@pytest.mark.usefixtures("one_thread")
 @pytest.mark.parametrize("text_rows,grid,refs", [(5, (3, 3), ()), (4, (3, 3), (2,))])
 def test_ring_and_hybrid_contexts_keep_the_rank_major_path(monkeypatch, comfy, text_rows, grid, refs):
     """Without pure Ulysses the forward names no order, so the joint keys arrive
@@ -802,7 +834,7 @@ def test_a_host_whose_gemm_keeps_its_bits_held_every_comparison_to_stocks_bits()
         pytest.skip(f"this host's GEMM gives a row other bits at a rank's layout, so "
                     f"{_HELD.rounded} comparisons held to float rounding and {_HELD.exact} to "
                     f"stock's bits; first of {len(_HELD.measured)}: {min(_HELD.measured)}")
-    if not _HELD.exact:
+    if not _HELD.exact and not _HELD.rounded:
         pytest.skip("no real-ComfyUI case of this file ran before this test")
     assert _HELD.rounded == 0, (
         "comparisons were held to float rounding though the probe measured nothing", _HELD.rounded)
