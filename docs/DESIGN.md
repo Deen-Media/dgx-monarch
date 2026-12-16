@@ -929,6 +929,13 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   which reads as Chroma) skips every cfg row that would run cfg: cfg2 makes
   the pair one batch by padding the shorter side under a joint attention
   mask, which has no latent grid to map onto, so the Worker would refuse it.
+  A pair in which an entry ships its own keep-mask the Worker leaves
+  unpadded, so where the single-entry pair tag cannot read the pair, auto
+  reads every entry's rows and masks from the sampler's tag and skips the
+  cfg rows only for a pair the Worker would pad
+  (`auto_streams.cfg_pair_refused`; one test runs it and the Worker's
+  equalizer over one grid of pairs). Where the pair tag reads one plain
+  entry a side, its answer stands, a masked pair of different rows included.
   One predicate (`cfg_parallel.pixel_space_pad_refused`) decides both, the
   Worker before it pads and auto before it picks a row, each on the grid
   after stock's empty-latent fix on the model's latent format (so a stock

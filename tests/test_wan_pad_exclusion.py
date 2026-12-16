@@ -317,7 +317,7 @@ def test_at_four_ranks_the_remedy_names_uly4_only_where_the_heads_divide(monkeyp
                                       wan_family.stream_rows_at(rows, 21, 41 * 41), 21)
     message = str(caught.value)
     assert ("Use uly4" in message) is uly4 and "Use uly2" not in message
-    assert ("render on 2 machines with uly2" in message) is not uly4
+    assert ("uly2" not in message) if uly4 else ("render on 2 machines with uly2" in message)
     assert "patch taller" not in message and "topology 'single'" in message
     for count in (int(n) for n in re.findall(r"(\d+) frames", message)):
         assert ((count - 1) // 4 + 1) * 41 * 41 % 4 == 0

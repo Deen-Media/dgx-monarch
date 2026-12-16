@@ -11,8 +11,10 @@ the latent with it, as they tag the pair (render_preflight.sampler_latent):
 - on Chroma Radiance, whether the Worker would pad the pair to one length on
   a cfg row, which it refuses on a pixel-space latent (cfg_parallel).
 
-Each entry of the tag is one conditioning entry: its side, its text rows (the
-middle axis of a ``[batch, rows, width]`` tensor, None for anything else), the
+Each entry of the tag is one conditioning entry: its side (``positive``,
+``negative``, or ``UNCOND_MODEL`` for a dual-model guider's negative), its
+text rows (the middle axis of a ``[batch, rows, width]`` tensor, None for
+anything else), the
 shape of each extra it carries (a tensor, or a list of tensors such as
 reference latents; None for any other value), and whether ComfyUI calls the
 model on it whole at every step (h3_ring_pad.model_calls' rules: the negative
@@ -33,6 +35,11 @@ CALLED_ROWS_METADATA_KEY = "_dgxm_called_text_rows"
 # mask keeps every row (most encoders ship one even for a single prompt).
 MASK = "attention_mask"
 MASK_ALL_ONES = "attention_mask.all_ones"
+# The side of a dual-model guider's negative, which runs on its second model:
+# the Worker pads no such pair against the first (actor/sample_protocol.run_sample
+# pads a KSampler's pair or a CFG guider's), and with no negative wired it runs an
+# image-only call there (actor/dual_model_cfg.build_dual_model_guider).
+UNCOND_MODEL = "uncond_model"
 
 Shapes = tuple[tuple[int, ...], ...] | None
 Entry = tuple[str, int | None, tuple[tuple[str, Shapes], ...], bool]
@@ -96,9 +103,14 @@ def called_rows(source: Any, latent: Mapping[str, Any], cfg_value: Any) -> tuple
     if not isinstance(source, Mapping):
         return None
     uncond = _uncond_runs(source, cfg_value, latent)
+    negative = source.get("negative")
+    dual = source.get("kind") == "dual_model"
+    if dual and negative is None:
+        negative = [[None, {}]]
     tagged = []
-    for side, runs in (("positive", True), ("negative", uncond)):
-        for entry in _entries(source.get(side)):
+    for side, runs, conditioning in (("positive", True, source.get("positive")),
+                                     (UNCOND_MODEL if dual else "negative", uncond, negative)):
+        for entry in _entries(conditioning):
             read = _entry(side, entry, runs)
             if read is None:
                 return None

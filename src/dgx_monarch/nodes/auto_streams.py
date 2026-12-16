@@ -1,13 +1,16 @@
 """What auto reads off a render's tagged calls (nodes/called_rows.py), for resolve_topology.
 
-- ``cfg_refused``: on a pixel-space grid a cfg row runs no pair whose
-  entries carry text rows of different lengths, so auto skips the cfg rows.
-  The Worker's equalizer pads such a pair to one length and refuses the pad
-  there (cfg_parallel.pixel_space_pad_refused); a pair that ships its own
-  attention mask it leaves alone (actor/sampling.equalize_cond_lengths), and
-  ComfyUI then batches no such pair, so cfg-parallel refuses its batch-one
-  calls. Read from the tag, so a combined or hooked pair counts as the Worker
-  counts it. Without the tag, the single-entry pair tag answers, as before.
+- ``cfg_refused``: on a pixel-space grid the Worker's equalizer pads a cfg
+  pair whose entries carry text rows of different lengths and refuses the
+  pad (cfg_parallel.pixel_space_pad_refused), so auto skips the cfg rows for
+  it. A pair in which an entry ships its own keep-mask the equalizer leaves
+  unpadded (actor/sampling.equalize_cond_lengths), and cfg2 runs it, each
+  side on its own GPU where the per-cond dispatch takes it
+  (adapters/cfg_dispatch.py). Where the single-entry pair tag
+  (cfg_pair.text_rows_differ) reads one plain entry a side, its answer
+  stands, as before; where it cannot, the tag of every entry answers as the
+  equalizer would (``cfg_pair_refused``). Without that tag, the pair tag
+  answers.
 - ``stream_rows`` and ``header_heads``: at four Sparks, the rows each
   sharded stream holds on the calls the render makes whole
   (adapters/stream_rows.py), and the head counts of the model the file's
@@ -22,10 +25,10 @@ from typing import Any
 
 from ..adapters import cfg_cond_padding_for
 from ..adapters.cfg_parallel import pixel_space_pad_refused
-from ..adapters.ring_refusals import HEAD_ATTRIBUTES, head_counts  # noqa: F401  (the walk)
+from ..adapters.ring_refusals import head_counts
 from ..log import get_logger
 from ..topology_fold import PADDED_FOLD_WORLD
-from .called_rows import Entry, runs_whole
+from .called_rows import MASK, UNCOND_MODEL, Entry, extras_of, runs_whole
 
 log = get_logger(__name__)
 
@@ -36,12 +39,32 @@ def _rows_differ(entries: tuple[Entry, ...]) -> bool:
     return len(rows) > 1
 
 
+def cfg_pair_refused(rule: str, shape: tuple[int, ...], pair_differs: bool,
+                     entries: tuple[Entry, ...] | None) -> bool:
+    """Whether a cfg row's equalizer would pad this pair and refuse the pad here.
+
+    ``rule`` is the family's ``cfg_cond_padding``, ``pair_differs`` the single-entry
+    pair tag's answer, which stands where it reads the pair (where it reads equal
+    rows, the entries agree), and ``entries`` the tag of every entry, read where it
+    cannot: rows of more than one length and no entry whose keep-mask is set (the
+    tag holds its shape), as actor/sampling.equalize_cond_lengths reads them. A
+    dual-model guider's pair the Worker never pads. tests/test_uly4_padded_fold.py
+    runs the two over one grid of pairs.
+    """
+    if not pixel_space_pad_refused(rule, shape):
+        return False
+    if pair_differs or entries is None:
+        return pair_differs
+    if any(entry[0] == UNCOND_MODEL for entry in entries):
+        return False
+    return _rows_differ(entries) and all(extras_of(entry).get(MASK) is None for entry in entries)
+
+
 def call_tags(path: str, family: str, shape: tuple[int, ...], world: int, pair_differs: bool,
               entries: tuple[Entry, ...] | None) -> dict[str, Any]:
     """The choose_auto_topology arguments read from the tagged calls."""
     tags: dict[str, Any] = {}
-    differ = _rows_differ(entries) if entries is not None else pair_differs
-    if differ and pixel_space_pad_refused(cfg_cond_padding_for(family), shape):
+    if cfg_pair_refused(cfg_cond_padding_for(family), shape, pair_differs, entries):
         tags["cfg_refused"] = True
     if world != PADDED_FOLD_WORLD or entries is None:
         return tags

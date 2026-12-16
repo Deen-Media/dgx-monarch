@@ -100,7 +100,7 @@ def _ranks(monkeypatch, spec, *, ring_world=1):
 
 def _walked_heads(model):
     """The head counts the driver's header reader walks on this model (auto_streams)."""
-    from dgx_monarch.nodes.auto_streams import HEAD_ATTRIBUTES
+    from dgx_monarch.adapters.ring_refusals import HEAD_ATTRIBUTES
 
     return {value for module in model.modules() for name in HEAD_ATTRIBUTES
             if isinstance(value := getattr(module, name, None), int)

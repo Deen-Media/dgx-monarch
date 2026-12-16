@@ -2584,10 +2584,13 @@ sections after them list every change.
   canvas that divides and the one-GPU reference.
 - Radiance on `auto` now also skips cfg2 for a pair of different rows the old
   check could not read (two entries, a ControlNet, a timestep range or an
-  area): the driver reads every entry's rows from the sampler's tag, as the
-  Worker does before it pads, so such a pair takes Ulysses instead of meeting
-  the Worker's refusal. Such a pair never ran on cfg2: the Worker refused it
-  before the first step, so no render that ran before changes route.
+  area) where no entry ships a keep-mask: the driver reads every entry's rows
+  and masks from the sampler's tag, as the Worker does before it pads, so
+  such a pair takes Ulysses instead of meeting the Worker's refusal, which
+  came before the first step. A pair with a keep-mask the Worker does not
+  pad, so `auto` keeps cfg2 for it as before; cfg2 runs such a pair of two
+  entries or with a ControlNet, each side on its own GPU. No render that ran
+  before changes route.
 
 ### Operations
 

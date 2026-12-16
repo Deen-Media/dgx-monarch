@@ -68,9 +68,11 @@ FP8 from 1.2 to 1.64 MP and on an MXFP8, NVFP4 or cast file, which keep every
 pair on cfg2. Radiance skips them for a pair of different text rows, which
 cfg2 cannot pad on its pixel-space latent; the sampler records every entry's
 rows, so a pair of two entries, a ControlNet, a timestep range or an area is
-read too. Only a conditioning that record cannot read at all keeps cfg2 where
+read too. A pair of two entries or with a ControlNet in which an entry ships
+a keep-mask cfg2 does not pad, and runs each side on its own GPU, so it keeps
+cfg2. Only a conditioning that record cannot read at all keeps cfg2 where
 the rows above keep an equal pair, and the Worker refuses it if its rows
-differ. Anima's cfg2 row
+differ and no entry ships a keep-mask. Anima's cfg2 row
 was withdrawn on 2026-11-10, so `auto` keeps Ulysses for Anima at every size.
 Each family's Ulysses rows cover the rest. Auto takes a
 cfg2 row at any CFG other than 1, and at CFG 1 under a CFG++ sampler chosen
@@ -101,7 +103,7 @@ that match the tested configurations in its model details. See
 | Krea2 (RAW+Turbo) | ✓ | ★ | ★ | 🔒 | ✓ | **HW** | Auto cfg2 covers FP8 and BF16 from 1.2 to 2.36 MP; padded ring needs a waiver; reference-image graphs use single. [Details](#model-krea2-raw-turbo) · [Workflow](../example_workflows/dgx-monarch-krea2-t2i.json) |
 | Kroma | ✓ | 🔒 | ★ | 🔒 | ✓ | **HW** | BF16 and local INT8, pure Ulysses; BF16 2x refinement. Manual `uly2+fsdp`, batch 1; `dp2+fsdp` batch 2 **CHECK**. LoRA untested. cfg2 is measured, not the same math: on the shipped zeroed negative it read one-step NRMS 0.009 to 0.011 against one GPU at 1152 and 1536 and full renders diverged (2026-10-16), so `auto` keeps Ulysses. Padded ring needs a waiver. [Details](#model-kroma) · [Workflow](../example_workflows/dgx-monarch-kroma-t2i.json) |
 | Chroma | ✓ | ★ | ★ | ✓ | ✓ | **HW** | NVFP4 is waiver-only; Ulysses rejects effective masks. Auto cfg2 covers a prompt and a negative of different text rows, as on the shipped graph; an equal pair is measured, not the same math (BF16 NRMS 0.034 on cfg2), so `auto` keeps Ulysses for it, except on FP8 from 1.2 to 1.64 MP, where Ulysses runs SAGE, further from the one-GPU reference, and on an MXFP8, NVFP4 or cast file, where the pair stays on cfg2. [Details](#model-chroma) · [Workflow](../example_workflows/dgx-monarch-chroma-t2i.json) |
-| Radiance | ✓ | ★ | ★ | ✓ | ✓ | **HW** | cfg2 requires equal-length prompts, so `auto` skips Chroma's cfg2 rows for a Radiance pair of different text rows, a ControlNet, a timestep range or an area included: such a pair takes Ulysses, as the shipped zeroed negative does. [Details](#model-radiance) · [Workflow](../example_workflows/dgx-monarch-radiance-t2i.json) |
+| Radiance | ✓ | ★ | ★ | ✓ | ✓ | **HW** | cfg2 requires equal-length prompts, so `auto` skips Chroma's cfg2 rows for a Radiance pair of different text rows, a ControlNet, a timestep range or an area included: such a pair takes Ulysses, as the shipped zeroed negative does. A pair of two entries or with a ControlNet in which an entry ships a keep-mask keeps cfg2, which runs it unpadded. [Details](#model-radiance) · [Workflow](../example_workflows/dgx-monarch-radiance-t2i.json) |
 | Ideogram4 | ✓ | ✓ | ★ | 🔒 | ✓ | **HW** | Explicit cfg2 splits the two checkpoints; sharded attention uses Torch Flash. The fp8_scaled pair is measured, not the same math as the BF16 pair: one-step NRMS 0.161 against it on one GPU, past the 0.10 floor, from the file's quantization, not the parallel method. [Details](#model-ideogram4) · [Workflow](../example_workflows/dgx-monarch-ideogram4-t2i.json) |
 | Flux 1 Dev | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | Padded ring is guarded; distilled checkpoints use CFG 1. Use converted LoRAs. [Details](#model-flux-1-dev) · [Workflow](../example_workflows/dgx-monarch-flux1-t2i.json) |
 | Flux 1 Schnell | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | CFG 1; Schnell-specific padded inputs remain unmeasured. [Details](#model-flux-1-schnell) · [Workflow](../example_workflows/dgx-monarch-flux1-t2i.json) |
@@ -367,7 +369,7 @@ Detail status (`Radiance`): **HW**.
 
 **Tested configurations.** FP32 at 1024x1024 on Ulysses, ring2 and cfg2, including a 30-step render; Ulysses with odd-length text; FSDP against ordinary residency with the BF16 core and two replicated FP32 parameters.
 
-**Known limitations.** An explicit cfg2 preset refuses prompts of unequal lengths on the Worker, before its first model call, because the pad mask has no latent grid in pixel space. Chroma's fixes and controls cover Radiance only on the paths tested on Radiance. Radiance shares Chroma's rows, but `auto` reads the pixel-space latent and skips the cfg2 rows for a prompt and a negative of different text rows, so such a pair takes Ulysses (uly2 on two GPUs), as the shipped zeroed negative does. The sampler records every entry's rows, so a pair of two entries, a ControlNet, a timestep range or an area is read as the Worker reads it; only a conditioning that record cannot read at all keeps cfg2 where Chroma's rows keep an equal pair, and the Worker refuses it if its rows differ (pick uly2 for such a graph). Radiance cfg2 was compared at 1024 only.
+**Known limitations.** An explicit cfg2 preset refuses prompts of unequal lengths on the Worker, before its first model call, because the pad mask has no latent grid in pixel space, unless an entry ships its own keep-mask, which leaves the pair unpadded. Chroma's fixes and controls cover Radiance only on the paths tested on Radiance. Radiance shares Chroma's rows, but `auto` reads the pixel-space latent and skips the cfg2 rows for a prompt and a negative of different text rows, so such a pair takes Ulysses (uly2 on two GPUs), as the shipped zeroed negative does. The sampler records every entry's rows and keep-masks, so a pair of two entries, a ControlNet, a timestep range or an area is read as the Worker reads it, and such a pair with a keep-mask keeps cfg2 as before; only a conditioning that record cannot read at all keeps cfg2 where Chroma's rows keep an equal pair, and the Worker refuses it if its rows differ and no entry ships a keep-mask (pick uly2 for such a graph). Radiance cfg2 was compared at 1024 only.
 
 **Test results.** [Comparisons and limits](VALIDATION.md#evidence-radiance).
 

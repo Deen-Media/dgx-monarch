@@ -311,7 +311,7 @@ def test_the_sampler_latent_carries_the_tag_and_the_wire_never_does():
 # ---- resolve_topology: the tag through the driver
 
 def _resolve(monkeypatch, tmp_path, latent, family, *, world=4, heads=(24,), config=None,
-             fmt=None, pair_differs=False, cfg=1.0, own_paths=False):
+             fmt=None, pair_differs=False, cfg=1.0, own_paths=False, options=None, found=None):
     from dgx_monarch import render_memory_price
     from dgx_monarch.adapters import stream_rows
 
@@ -322,7 +322,7 @@ def _resolve(monkeypatch, tmp_path, latent, family, *, world=4, heads=(24,), con
         folder_paths.get_full_path = lambda _kind, _name: str(path)
         monkeypatch.setitem(sys.modules, "folder_paths", folder_paths)
     monkeypatch.setattr(common, "sniff_checkpoint_for_topology", lambda _path: (family, "bf16"))
-    monkeypatch.setattr(common, "file_tags", lambda *_args: {})
+    monkeypatch.setattr(common, "file_tags", lambda *_args: dict(found or {}))
     fmt = fmt or SimpleNamespace(latent_channels=16, spacial_downscale_ratio=8,
                                  latent_dimensions=2, temporal_downscale_ratio=1)
     monkeypatch.setattr(render_memory_price, "detect_comfy_model_config",
@@ -333,7 +333,7 @@ def _resolve(monkeypatch, tmp_path, latent, family, *, world=4, heads=(24,), con
         mesh=MeshSpec(handle=SimpleNamespace(world=world), topology_preset="auto",
                       attention="TORCH_FLASH", sync_ulysses=True,
                       worker_args={family_select.WORKER_ARG_KEY: family}),
-        unet_name="model.safetensors", options={})
+        unet_name="model.safetensors", options=dict(options or {}))
     extra ={"called": latent[called_rows.CALLED_ROWS_METADATA_KEY]} \
         if called_rows.CALLED_ROWS_METADATA_KEY in latent else {}
     return common.resolve_topology(model, latent["samples"], cfg, pair_differs=pair_differs,
@@ -403,59 +403,223 @@ RADIANCE = SimpleNamespace(latent_channels=3, spacial_downscale_ratio=1, latent_
                            temporal_downscale_ratio=1)
 
 
+PIXEL = (1, 3, 1024, 1024)
+
+
+def _mask(rows):
+    return torch.ones(1, rows, dtype=torch.long)
+
+
+def _radiance_tag(positive, negative):
+    """The pair tag and the tagged latent a Radiance sampler node hands the driver at CFG 4."""
+    from dgx_monarch.cfg_pair import text_rows_differ
+
+    differs = text_rows_differ(positive, negative)
+    return differs, render_preflight.sampler_latent(
+        {"samples": torch.zeros(PIXEL)}, "euler", differs,
+        calls={"positive": positive, "negative": negative}, cfg_value=4.0)
+
+
+def _radiance_route(monkeypatch, tmp_path, positive, negative):
+    """auto's route at two GPUs for a full-precision Radiance file loaded cast to FP8,
+    whose cfg2 row keeps a pair of any rows at 1024 square: where the pair tag reads
+    no difference, the file reads as a cast kind no pair scope names, as file_tags
+    reads it (topology_cfg_evidence.pair_kind)."""
+    from dgx_monarch.topology_cfg_evidence import CAST_FP8
+
+    differs, tagged = _radiance_tag(positive, negative)
+    topo, _sage, reason = _resolve(monkeypatch, tmp_path, tagged, "chroma", world=2,
+                                   fmt=RADIANCE, config={"patch_size": 16},
+                                   pair_differs=differs, cfg=4.0,
+                                   options={"weight_dtype": "fp8_e4m3fn"},
+                                   found={} if differs else {"pair_kind": CAST_FP8})
+    return topo.describe(), reason
+
+
 def test_radiance_reads_every_entry_the_worker_pads(monkeypatch, tmp_path):
-    """The Worker pads a cfg pair whose entries' rows differ, combined or hooked
-    ones included, and refuses that on a pixel-space grid; a pair that ships
-    keep-masks it leaves alone, and cfg-parallel refuses it there too. The tag
-    lets auto see such a pair, which the single-entry pair tag reads as unread."""
-    pixel = torch.zeros(1, 3, 1024, 1024)
-    combined = render_preflight.sampler_latent(
-        {"samples": pixel}, "euler",
-        calls={"positive": [_entry(7), _entry(9)], "negative": [_entry(7)]}, cfg_value=4.0)
-    entries = combined[called_rows.CALLED_ROWS_METADATA_KEY]
-    tags = auto_streams.call_tags("unused", "chroma", (1, 3, 1024, 1024), 2, False, entries)
-    assert tags.get("cfg_refused") is True
-    # What cfg2 does with that pair: the single-entry pair tag reads it as no
-    # difference, so auto without the tag kept cfg2, and the Worker's equalizer
-    # refuses it before the first model call. Skipping cfg2 moves no render that runs.
+    """The Worker pads a cfg pair whose entries' rows differ, combined, hooked or
+    controlled ones included, where no entry ships a keep-mask, and refuses the
+    pad on a pixel-space grid. The single-entry pair tag reads such a pair as
+    unread, so auto kept cfg2 and met that refusal; the tag of every entry lets
+    it skip cfg2 instead, which moves no render that runs."""
     from dgx_monarch.actor.sampling import equalize_cond_lengths
     from dgx_monarch.adapters.base import UnsupportedModelError
     from dgx_monarch.adapters.flux_family import ChromaAdapter
-    from dgx_monarch.cfg_pair import text_rows_differ
 
-    pair = ([[torch.zeros(1, 7, 8), {}], [torch.zeros(1, 9, 8), {}]], [[torch.zeros(1, 7, 8), {}]])
-    assert text_rows_differ(*pair) is False
-    with pytest.raises(UnsupportedModelError, match="pixel-space cfg-parallel"):
-        equalize_cond_lengths(ChromaAdapter(), *pair, pixel)
-    hooked = render_preflight.sampler_latent(
-        {"samples": pixel}, "euler",
-        calls={"positive": [_entry(7, hooks=object())], "negative": [_entry(5)]}, cfg_value=4.0)
-    assert auto_streams.call_tags("unused", "chroma", (1, 3, 1024, 1024), 2, False,
-                                  hooked[called_rows.CALLED_ROWS_METADATA_KEY])["cfg_refused"]
-    # Equal rows run on cfg2.
-    equal = render_preflight.sampler_latent(
-        {"samples": pixel}, "euler",
-        calls={"positive": [_entry(7)], "negative": [_entry(7)]}, cfg_value=4.0)
+    control = object()  # one ControlNet on both sides, as Apply ControlNet sets it
+    for positive, negative in (([_entry(77), _entry(84)], [_entry(77)]),
+                               ([_entry(77, hooks=object())], [_entry(84)]),
+                               ([_entry(77, control=control)], [_entry(84, control=control)]),
+                               ([_entry(77, attention_mask=None), _entry(84)], [_entry(77)])):
+        differs, tagged = _radiance_tag(positive, negative)
+        assert differs is False
+        assert auto_streams.call_tags("unused", "chroma", PIXEL, 2, differs,
+                                      tagged[called_rows.CALLED_ROWS_METADATA_KEY]
+                                      )["cfg_refused"] is True
+        with pytest.raises(UnsupportedModelError, match="pixel-space cfg-parallel"):
+            equalize_cond_lengths(ChromaAdapter(), positive, negative, torch.zeros(PIXEL))
+        route, reason = _radiance_route(monkeypatch, tmp_path, positive, negative)
+        assert route == "uly2" and "pixel-space" in reason
+    # Equal rows are not refused, and cfg2 runs them.
+    _differs, equal = _radiance_tag([_entry(77)], [_entry(77)])
     assert "cfg_refused" not in auto_streams.call_tags(
-        "unused", "chroma", (1, 3, 1024, 1024), 2, False,
-        equal[called_rows.CALLED_ROWS_METADATA_KEY])
-    # Rows that differ with keep-masks: the equalizer leaves the pair alone, ComfyUI
-    # batches no conds of different rows, and cfg-parallel refuses the batch-one
-    # calls, so cfg2 runs this pair no more than an unmasked one. A mask set to None
-    # is no mask either way.
-    for mask in (torch.ones(1, 7), None):
-        masked = render_preflight.sampler_latent(
-            {"samples": pixel}, "euler",
-            calls={"positive": [_entry(7, attention_mask=mask)],
-                   "negative": [_entry(5, attention_mask=torch.ones(1, 5))]}, cfg_value=4.0)
-        assert auto_streams.call_tags(
-            "unused", "chroma", (1, 3, 1024, 1024), 2, False,
-            masked[called_rows.CALLED_ROWS_METADATA_KEY])["cfg_refused"]
-    # Through the driver: the combined pair and the masked one on Radiance skip cfg2.
-    for tagged in (combined, masked):
-        topo, _sage, reason = _resolve(monkeypatch, tmp_path, tagged, "chroma", world=2,
-                                       fmt=RADIANCE, config={"patch_size": 16}, cfg=4.0)
-        assert topo.describe() == "uly2" and "pixel-space" in reason
+        "unused", "chroma", PIXEL, 2, False, equal[called_rows.CALLED_ROWS_METADATA_KEY])
+    assert _radiance_route(monkeypatch, tmp_path, [_entry(77)], [_entry(77)])[0] == "cfg2"
+
+
+class _Regular:
+    """comfy.conds.CONDRegular as the fold rule calls it: it concatenates at equal shape."""
+
+    def __init__(self, cond):
+        self.cond = cond
+
+    def process_cond(self, batch_size, **_kwargs):
+        return self
+
+    def can_concat(self, other):
+        return self.cond.shape == other.cond.shape
+
+
+def _comfy_cond(entry):
+    """One entry as comfy's cond batch holds it for Chroma: its extras, and the model
+    conds Flux's and Chroma's ``extra_conds`` publish (a text keep-mask is not one)."""
+    tensor, extras = entry
+    return {**extras, "cross_attn": tensor,
+            "model_conds": {"c_crossattn": _Regular(tensor), "guidance": _Regular(torch.zeros(1))}}
+
+
+def test_radiance_keeps_cfg2_for_a_masked_pair_that_runs_there(monkeypatch, tmp_path):
+    """A pair in which an entry ships its own keep-mask the Worker's equalizer
+    leaves unpadded, and comfy concatenates no conds of different rows, so the
+    per-cond dispatch runs each side on its own cfg rank: cfg2 runs it. Where the
+    single-entry pair tag cannot read such a pair (two entries, or a ControlNet),
+    auto keeps cfg2 for it, as before; where it reads one plain entry a side, its
+    answer stands, as before."""
+    from dgx_monarch.actor.sampling import equalize_cond_lengths
+    from dgx_monarch.adapters.cfg_dispatch import conds_fold
+    from dgx_monarch.adapters.cfg_parallel import cfg_dispatches_per_cond
+    from dgx_monarch.adapters.flux_family import ChromaAdapter
+
+    adapter, pixel = ChromaAdapter(), torch.zeros(PIXEL)
+    assert not cfg_dispatches_per_cond(adapter)  # the Worker runs the equalizer on the pair
+    control = object()
+    two_entries = ([_entry(77, attention_mask=_mask(77)), _entry(84, attention_mask=_mask(84))],
+                   [_entry(77, attention_mask=_mask(77))])
+    controlled = ([_entry(77, attention_mask=_mask(77), control=control)],
+                  [_entry(84, attention_mask=_mask(84), control=control)])
+    for positive, negative in (two_entries, controlled):
+        route, reason = _radiance_route(monkeypatch, tmp_path, positive, negative)
+        assert route == "cfg2", reason
+        out = equalize_cond_lengths(adapter, positive, negative, pixel)
+        assert out[0] is positive and out[1] is negative
+        conds = [[_comfy_cond(entry) for entry in positive],
+                 [_comfy_cond(entry) for entry in negative]]
+        assert conds_fold(conds, pixel, getattr(adapter, "cfg_batch_constant", None)) is False
+    # One masked entry a side: the pair tag reads it as differing, and that answer stands.
+    single = ([_entry(77, attention_mask=_mask(77))], [_entry(84, attention_mask=_mask(84))])
+    assert _radiance_tag(*single)[0] is True
+    assert _radiance_route(monkeypatch, tmp_path, *single)[0] == "uly2"
+
+
+def test_the_driver_and_the_worker_agree_on_which_pairs_pad_and_refuse():
+    """auto_streams.cfg_pair_refused predicts what the Worker's equalizer does with
+    a pair. Both run over one grid: rows equal and not, one and two entries a side,
+    an image-only negative, keep-masks of ones, with gaps or set to None on no, some
+    or every entry, a shared ControlNet or hook group on every entry or an area or a
+    step window on the first, for every padding rule, on a pixel-space and a latent
+    grid, as a KSampler's pair, a CFG guider's and a dual-model guider's (which the
+    Worker never equalizes: actor/sample_protocol.py pads only the first two).
+
+    a. Every pair the equalizer refuses is refused.
+    b. Where the single-entry pair tag cannot read the pair, the driver answers as
+       the equalizer does.
+    c. Where it reads the pair, the driver keeps that tag's answer, as before. That
+       answer is stricter than the equalizer on a masked pair of different rows, which
+       the equalizer leaves unpadded and cfg2 runs; skipping cfg2 there costs speed,
+       never fidelity, and moving those renders to cfg2 would change a route that
+       runs. This is the one place the two may differ."""
+    import itertools
+
+    from dgx_monarch.actor.sampling import equalize_cond_lengths
+    from dgx_monarch.adapters import cfg_cond_padding_for, cfg_dispatch
+    from dgx_monarch.adapters.base import UnsupportedModelError
+    from dgx_monarch.adapters.cfg_parallel import pixel_space_pad_refused
+    from dgx_monarch.adapters.flux_family import ChromaAdapter
+    from dgx_monarch.cfg_pair import text_rows_differ, text_rows_equal
+
+    assert cfg_cond_padding_for("chroma") == ChromaAdapter.cfg_cond_padding == "pad+mask"
+    adapters = [ChromaAdapter(), *(SimpleNamespace(family="toy", cfg_cond_padding=rule)
+                                   for rule in ("none", "pad", "pad+text-mask"))]
+    masks = {"ones": _mask,
+             "gaps": lambda rows: torch.cat([_mask(rows - 2), 0 * _mask(2)], dim=1),
+             "unset": lambda _rows: None}
+    shared = {"control": object(), "hooks": object()}
+    first = {"area": {"area": (8, 8, 0, 0), "strength": 1.0},
+             "window": {"start_percent": 0.0, "end_percent": 0.5}}
+
+    def side(rows_list, mask, first_only, extra):
+        out = []
+        for index, rows in enumerate(rows_list):
+            if rows is None:
+                out.append([None, {}])
+                continue
+            extras = {extra: shared[extra]} if extra in shared else {}
+            if extra in first and index == 0:
+                extras.update(first[extra])
+            if mask is not None and not (first_only and index):
+                extras["attention_mask"] = masks[mask](rows)
+            out.append([torch.zeros(1, rows, 8), extras])
+        return out
+
+    placements = [(None, None), *itertools.product(masks, ("both", "positive", "negative"))]
+    seen, stricter = set(), []
+    for pos_rows, neg_rows, (mask, where), extra in itertools.product(
+            ((7,), (9,), (7, 7), (7, 9)), ((7,), (5,), (7, 9), (None,)), placements,
+            (None, "control", "hooks", "area", "window")):
+        positive = side(pos_rows, mask if where in ("both", "positive") else None,
+                        where == "positive", extra)
+        negative = side(neg_rows, mask if where in ("both", "negative") else None, False,
+                        extra if extra in shared else None)
+        masked = any(entry[1].get("attention_mask") is not None for entry in [*positive, *negative])
+        for kind, adapter, shape in itertools.product(
+                (None, "cfg", "dual_model"), adapters, ((1, 3, 16, 16), (1, 16, 16, 16))):
+            pair = {"positive": positive, "negative": negative}
+            source = pair if kind is None else {"kind": kind, "cfg": 4.0, **pair}
+            # The sampler nodes and the CFG guider tag the pair; the dual-model guider does not.
+            differs = kind != "dual_model" and text_rows_differ(positive, negative)
+            reads = kind != "dual_model" and (differs or text_rows_equal(positive, negative))
+            entries = called_rows.called_rows(source, {}, 4.0)
+            driver = auto_streams.cfg_pair_refused(adapter.cfg_cond_padding, shape, differs, entries)
+            worker = False
+            if kind != "dual_model":
+                try:
+                    equalize_cond_lengths(adapter, positive, negative, torch.zeros(shape))
+                except UnsupportedModelError as exc:
+                    assert "pixel-space cfg-parallel" in str(exc)
+                    worker = True
+            case = (kind, pos_rows, neg_rows, mask, where, extra, adapter.cfg_cond_padding, shape)
+            assert driver or not worker, case                                        # a
+            if not reads:
+                assert driver == worker, case                                         # b
+            else:
+                assert driver == (differs and pixel_space_pad_refused(               # c
+                    adapter.cfg_cond_padding, shape)), case
+                if driver != worker:
+                    stricter.append(case)
+                    assert masked and not worker, case
+            seen.add((driver, worker, reads, masked))
+    cfg_dispatch.record_cfg_pair_lengths([])
+    # Not vacuous: both refuse an unmasked pair the pair tag cannot read and one it
+    # reads, both pass a masked pair it cannot read, and the one stricter case is met.
+    assert {(True, True, False, False), (True, True, True, False),
+            (False, False, False, True), (True, False, True, True)} <= seen
+    assert stricter
+    # A dual-model guider with no negative wired makes an image-only call on its second
+    # model (actor/dual_model_cfg.py); the tag records it, and the Worker pads nothing.
+    spec = {"kind": "dual_model", "cfg": 4.0, "positive": [_entry(7), _entry(9)], "negative": None}
+    entries = called_rows.called_rows(spec, {}, 4.0)
+    assert entries[-1] == (called_rows.UNCOND_MODEL, None, (), False)
+    assert auto_streams.cfg_pair_refused("pad+mask", (1, 3, 16, 16), False, entries) is False
 
 
 def test_the_header_heads_are_the_live_models_heads(tmp_path):
@@ -463,6 +627,7 @@ def test_the_header_heads_are_the_live_models_heads(tmp_path):
     from safetensors.torch import save_file
 
     import test_flux_views_comfy_exactness as fv
+    from dgx_monarch.adapters.ring_refusals import HEAD_ATTRIBUTES
     from real_comfy_helpers import real_comfy
 
     with real_comfy("header-heads", "comfy.ldm.flux.model", "comfy.sd") as (ops, model, sd):
@@ -471,7 +636,7 @@ def test_the_header_heads_are_the_live_models_heads(tmp_path):
         save_file({k: v.contiguous() for k, v in loaded.diffusion_model.state_dict().items()},
                   str(path))
         live = {value for module in loaded.diffusion_model.modules()
-                for name in auto_streams.HEAD_ATTRIBUTES
+                for name in HEAD_ATTRIBUTES
                 if isinstance(value := getattr(module, name, None), int)
                 and not isinstance(value, bool) and value > 0}
         auto_streams._heads_by_identity.cache_clear()
