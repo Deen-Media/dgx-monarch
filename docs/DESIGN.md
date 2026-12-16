@@ -1775,6 +1775,14 @@ sampling-spec drift fails closed.
   covers the helper waits above and assumes the lock can be released
   and the effects of each interrupted store can be checked.
 
+  Reset tracks the leases present when cancellation was sent. Retiring
+  a sibling replaces the counts for that interrupt. Retrying a retirement
+  still updates those counts once, even if the sibling retired first.
+  A later interrupt has its own identity, even at the same clock reading.
+  After sending cancellation the driver tries to snapshot the leases
+  without waiting for the mesh lock. If the lock is busy, Reset uses its
+  ordinary active-work check and skips the interrupt-specific wait.
+
   If both prebuilt scratch threads fail to start before either claim is applied
   while the caller is on an active event loop, there is no safe off-loop
   contender. The caller performs zero native reads, drops, or ACKs; the bounded

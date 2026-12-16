@@ -29,7 +29,24 @@ SENT_AT = "_dgxm_cancel_sent_at"
 LEASES_AT = "_dgxm_cancel_leases"
 
 
-def _from_that_interrupt(handle: Any) -> bool:
+class _SentAt(float):
+    """Distinct sends can have equal clock readings. Compare by identity."""
+
+
+class _Counts(dict[Any, int]):
+    def __init__(self, sent: _SentAt, values: dict[Any, int]):
+        super().__init__(values)
+        self.sent = sent
+
+
+def _same_interrupt(previous: Any, current: Any) -> bool:
+    """A sibling's retirement replaces the counts but keeps the send."""
+    return previous is current or (
+        isinstance(previous, _Counts) and isinstance(current, _Counts)
+        and previous.sent is current.sent)
+
+
+def _from_that_interrupt(handle: Any, sent: float) -> bool:
     """Whether every live lease was already live when the interrupt went out.
 
     A render queued after the interrupt holds a lease the interrupt never
@@ -40,15 +57,20 @@ def _from_that_interrupt(handle: Any) -> bool:
     """
     then = getattr(handle, LEASES_AT, None)
     now = _leases(handle)
-    return isinstance(then, dict) and bool(now) and all(
-        count <= int(then.get(generation, 0)) for generation, count in now.items())
+    if not isinstance(then, _Counts) or then.sent is not sent:
+        return False
+    for generation, count in now.items():
+        if count > then.get(generation, 0):
+            return False
+    return (bool(now) and getattr(handle, SENT_AT, None) is sent
+            and getattr(handle, LEASES_AT, None) is then)
 
 
 def still_landing_text(handle: Any) -> str | None:
     """The Reset's refusal while live leases follow an interrupt sent within NAMED_S, or None."""
     sent = getattr(handle, SENT_AT, None)
     if (not isinstance(sent, float) or not 0.0 <= time.monotonic() - sent <= NAMED_S
-            or not _from_that_interrupt(handle)):
+            or not _from_that_interrupt(handle, sent)):
         return None
     return (f"recycle is blocked: the interrupt this driver sent {time.monotonic() - sent:.0f} s "
             "ago has not landed yet (each Worker stops when it finishes the step in hand); "
@@ -58,13 +80,36 @@ def still_landing_text(handle: Any) -> str | None:
 def note_sent(handle: Any) -> None:
     """Stamp the moment an interrupt went to this fleet, and the leases live then; never raises."""
     try:
-        setattr(handle, LEASES_AT, _leases(handle))
-        setattr(handle, SENT_AT, time.monotonic())
+        # The cancel has already gone out. Never wait for a render or a
+        # lifecycle transition. On contention invalidate the old advice.
+        sent = _SentAt(time.monotonic())
+        setattr(handle, SENT_AT, sent)
+        lock = handle.lock
+        depth = getattr(lock, "_recursion_count", getattr(lock, "_is_owned", lambda: 0))
+        before = depth()
+        acquired = None
+        try:
+            acquired = lock.acquire(blocking=False)
+            if not acquired:
+                return
+            counts = _Counts(sent, _leases(handle))
+            if getattr(handle, SENT_AT, None) is sent:
+                setattr(handle, LEASES_AT, counts)
+        finally:
+            # An interrupt during acquisition or release must neither
+            # strand this level nor release one owned by our caller.
+            if acquired or (acquired is None and depth() > before):
+                try:
+                    lock.release()
+                except BaseException:
+                    if depth() > before:
+                        lock.release()
+                    raise
     except Exception:
         pass
 
 
-def lease_retired(handle: Any, generation: Any) -> None:
+def lease_retired(handle: Any, generation: Any, snapshot: Any = None) -> None:
     """One lease of this setup generation retired: take it off the interrupt's count; never raises.
 
     Leases are counts, so which render's lease retired is not known. Taking it
@@ -74,8 +119,14 @@ def lease_retired(handle: Any, generation: Any) -> None:
     """
     try:
         then = getattr(handle, LEASES_AT, None)
+        if snapshot is not None and not _same_interrupt(snapshot, then):
+            return
         if isinstance(then, dict) and int(then.get(generation, 0)) > 0:
-            setattr(handle, LEASES_AT, {**then, generation: int(then[generation]) - 1})
+            counts = {**then, generation: int(then[generation]) - 1}
+            if isinstance(then, _Counts):
+                counts = _Counts(then.sent, counts)
+            if getattr(handle, LEASES_AT, None) is then:
+                setattr(handle, LEASES_AT, counts)
     except Exception:
         pass
 
@@ -84,7 +135,7 @@ def landing(handle: Any) -> bool:
     """Whether an interrupt sent to this fleet within LANDING_S may still be landing on its leases."""
     sent = getattr(handle, SENT_AT, None)
     return (isinstance(sent, float) and 0.0 <= time.monotonic() - sent <= LANDING_S
-            and _from_that_interrupt(handle))
+            and _from_that_interrupt(handle, sent))
 
 
 def _leases(handle: Any) -> dict[Any, int]:

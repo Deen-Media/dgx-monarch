@@ -150,12 +150,16 @@ def apply_retirement_plan_locked(self) -> None:
     if plan is None:
         return
     _account_locked(self, plan)
-    # The cancellation ledger replaces the whole stamp on each change.
-    # Never replay this decrement against a different interrupt or lease.
-    if (plan.cancel_stamp is not None
-            and getattr(self.handle, cancel_landing.LEASES_AT, None) is plan.cancel_stamp):
-        cancel_landing.lease_retired(self.handle, self.generation)
-        plan.cancel_stamp = None
+    if plan.cancel_stamp is not None:
+        current = getattr(self.handle, cancel_landing.LEASES_AT, None)
+        # Check whether the snapshot changed even if the store raised.
+        # A sibling that ran between attempts kept the send identity.
+        try:
+            cancel_landing.lease_retired(self.handle, self.generation, plan.cancel_stamp)
+            plan.cancel_stamp = None
+        finally:
+            if getattr(self.handle, cancel_landing.LEASES_AT, None) is not current:
+                plan.cancel_stamp = None
     _detach_locked(self.handle, plan)
     self.state = plan.state
     self.retire_to = None

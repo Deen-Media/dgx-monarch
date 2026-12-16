@@ -763,6 +763,68 @@ def test_retirement_recovery_preserves_other_samples(monkeypatch, after, abandon
 
 
 @pytest.mark.parametrize("after", [False, True])
+@pytest.mark.parametrize("fresh", [False, True])
+@pytest.mark.parametrize("sibling", [1, 2])
+def test_retirement_recovery_debits_only_its_own_interrupt(monkeypatch, sibling, fresh, after):
+    from dgx_monarch import cancel_landing
+
+    handle, _old, _new = _handle(_Workers([]))
+    handle.sample_leases = {1: 2} if sibling == 1 else {1: 1, sibling: 1}
+    first = mesh_setup.SetupBoundFuture(object(), handle, 1)
+    second = mesh_setup.SetupBoundFuture(object(), handle, sibling)
+    old = first.begin_read()
+    first.end_read(old)
+    # Even consecutive interrupts can have the same clock reading.
+    monkeypatch.setattr(cancel_landing, "time", SimpleNamespace(monotonic=lambda: 10.0))
+    cancel_landing.note_sent(handle)
+    original = type(handle).__setattr__
+
+    def pause(self, name, value):
+        if self is handle and name == cancel_landing.LEASES_AT:
+            if after:
+                original(self, name, value)
+            raise KeyboardInterrupt("debit interrupted")
+        original(self, name, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(handle), "__setattr__", pause)
+        with pytest.raises(KeyboardInterrupt, match="debit interrupted"):
+            first.release()
+    assert handle.sample_leases == {sibling: 1}
+    second.release()
+    assert not handle.sample_leases
+    if fresh:
+        handle.sample_leases[1] = 1
+        cancel_landing.note_sent(handle)
+    del old
+    if not fresh:
+        handle.sample_leases[1] = 1
+    assert cancel_landing.landing(handle) is fresh
+    assert bool(cancel_landing.still_landing_text(handle)) is fresh
+
+
+def test_a_contended_cancel_stamp_never_waits_or_reuses_an_earlier_interrupt():
+    from dgx_monarch import cancel_landing
+
+    handle, _old, _new = _handle(_Workers([]))
+    handle.sample_leases = {1: 1}
+    cancel_landing.note_sent(handle)
+    assert cancel_landing.landing(handle)
+    attempts = []
+
+    class Busy:
+        def acquire(self, blocking=True):
+            attempts.append(blocking)
+            return False
+
+    handle.lock = Busy()
+    cancel_landing.note_sent(handle)
+    assert attempts == [False]
+    assert not cancel_landing.landing(handle)
+    assert cancel_landing.still_landing_text(handle) is None
+
+
+@pytest.mark.parametrize("after", [False, True])
 def test_supervision_retirement_preserves_a_later_error(monkeypatch, after):
     handle, _old, _new = _handle(_Workers([]))
     lease = _dispatch_sample(handle, lambda: _Future(_ValueMesh([])),
