@@ -107,13 +107,15 @@ def _quiet_user_manager(monkeypatch, tmp_path_factory):
     """An explicit fake systemctl, ahead of the battery's guard, for every script these tests run.
 
     Restart's preflight runs the start's own checks, which reload the user
-    manager and ask it about the unit. The fake answers both with nothing and
-    exit 0, as a manager with no such unit loaded would. The scripts run in a
-    shell the lifecycle lock starts, which inherits PATH but no shell function,
-    so the fake is a file first on PATH.
+    manager and ask it about the unit. The fake answers the reload with exit 0
+    and the question as a manager with no such unit loaded does: the load
+    state ``not-found`` and no file. The scripts run in a shell the lifecycle
+    lock starts, which inherits PATH but no shell function, so the fake is a
+    file first on PATH.
     """
     bindir = tmp_path_factory.mktemp('fake-systemctl')
-    (bindir / 'systemctl').write_text('#!/bin/sh\nexit 0\n')
+    (bindir / 'systemctl').write_text('#!/bin/sh\ncase " $* " in *" show "*)\n'
+                                      '  printf "LoadState=not-found\\nFragmentPath=\\nDropInPaths=\\n";; esac\nexit 0\n')
     (bindir / 'systemctl').chmod(0o700)
     monkeypatch.setenv('PATH', f"{bindir}:{os.environ['PATH']}")
 

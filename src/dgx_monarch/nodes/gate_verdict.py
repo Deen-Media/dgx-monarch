@@ -12,8 +12,12 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+from ..fsdp_proof_scope import topology_resolves_fsdp
+from ..gate_contexts import context_label
 from ..transfer_utils import safe_call
+from . import gate_retest
 from .gate_ceremony import CeremonyEvidence
+from .gate_cross_mode import return_to_proved_residency
 from .gate_proof_request import report_fields
 
 # What a rank's swap cycle reports with no LoRA stack (actor/gate_cycle.py).
@@ -154,7 +158,8 @@ def publish_ceremony_verdict(
             )
         else:
             runtime["log"].info("identity gate PASS (%s): its proof renders are bit-identical "
-                     "(%s, %d loras)", origin, model.unet_name, len(stack))
+                     "(%s, %d loras; %s)", origin, model.unet_name, len(stack),
+                     context_label(json.dumps(capability_context, sort_keys=True, default=str)))
     elif verdict == "INCONCLUSIVE":
         runtime["_gate_identity"].record_inconclusive(
             result, slab_proof, original_worker_args, fsdp_scope=fsdp_proof_scope)
@@ -203,12 +208,13 @@ def publish_ceremony_verdict(
         # The next dispatch of this combination turns comfy_managed off for
         # the whole Init node (nodes/render_quarantine), so say so here too.
         managed = residency_mode.WORKER_ARG in (getattr(model.mesh, "worker_args", None) or {})
-        runtime["log"].error("QUARANTINING: %s switched off for %s in this capability context; other "
+        runtime["log"].error("QUARANTINING: %s switched off for %s in this capability context (%s); other "
                   "checkpoints on this Init node keep their lora_low_rss and slab_weights.%s The gate "
                   "ledger keeps the FAIL for later sessions. Renders of this combination use comfy's stock "
                   "path where one exists; a live comfy_managed worker refuses them until a mesh reset. Report "
                   "this with your comfy commit and dgxm status.", " + ".join(levers),
                   f"{model.unet_name} (combination {key})",  # a dual proof's own key
+                  context_label(json.dumps(capability_context, sort_keys=True, default=str)),
                   " The next dispatch of this combination turns comfy_managed off for the whole Init node."
                   if managed else "")
         quarantined = runtime["_model_with_worker_overrides"](model, quarantined_args, handle=handle)
@@ -221,9 +227,15 @@ def publish_ceremony_verdict(
         emit("quarantine",
              model=model.unet_name,
              lever=runtime["_gate_identity"].revoke_consents_after_gate_fail(model, levers))
+    # A PASS vouches for exactly the storage path its check exercised. Under a
+    # sharded topology that is neither Fleet's world-1 path nor an explicit-on
+    # slab sibling, so only the check's own context gets a row (gate_ceremony).
+    own_only = fsdp_proof_scope or topology_resolves_fsdp(resolved_topology)
+    # A dual render's key is one Fleet never reads: a dual verdict names no Fleet context.
+    fleet = None if own_only or frozen_request.get("uncond_model") is not None else fleet_capability_context
     sibling_contexts = (
         []
-        if fsdp_proof_scope
+        if own_only
         else runtime["equivalent_slab_mode_contexts"](
             ceremony_model,
             handle,
@@ -235,16 +247,21 @@ def publish_ceremony_verdict(
             resolved_attention,
         )
     )
-    verdict_contexts = (
-        [capability_context]
-        if fsdp_proof_scope
-        else [capability_context, fleet_capability_context, *sibling_contexts]
-    )
+    from .gate_dual import single_model_contexts
+
+    sibling_contexts = single_model_contexts(sibling_contexts, frozen_request)  # nor Fleet's sibling
+    verdict_contexts = [capability_context, *([] if fleet is None else [fleet]), *sibling_contexts]
     process_tokens = [
         runtime["gate_verdict_token"](key, artifacts.current, commit, process_context)
         for process_context in verdict_contexts
     ]
     result["_gate_tokens"] = process_tokens
+    if evidence.retest is not None:
+        # A context the retest denied and this verdict does not cover (an explicit-on
+        # sibling a PASS without slab never ran) reads as it did before the retest, so
+        # its first render runs its own ceremony; its RETESTING row still says so.
+        evidence.retest.lift(process_tokens)
+        gate_retest.clear_fleet_aborts(process_tokens)  # a completed ceremony
     if origin != "auto_first_use":
         # Explicit ceremonies publish their newest normal/Fleet verdict as one
         # process-local transaction before ledger I/O. Auto publication waits
@@ -259,8 +276,7 @@ def publish_ceremony_verdict(
                      if cross_mode and cross_mode["verdict"] == "CAPACITY" else {})}
         record_verdict_rows(
             runtime, ledger, key, artifacts, commit, verdict, detail, result,
-            capability_context,
-            None if fsdp_proof_scope else fleet_capability_context, sibling_contexts)
+            capability_context, fleet, sibling_contexts)
         runtime["record_ceremony_certificate"](
             ledger, key, artifacts, commit, cross_mode, capability_context, detail)
         if verdict == "INCONCLUSIVE" and not fsdp_proof_scope:
@@ -271,6 +287,11 @@ def publish_ceremony_verdict(
         append_report_row(runtime, result)
     except Exception as exc:
         safe_call(runtime["log"].warning, "could not persist identity-gate verdict: %r", exc)
+    if verdict == "PASS" and not fsdp_reload_proof:
+        # After the rows: the verdict is the evidence, the drop is optional, and a
+        # hung or interrupted unload must not delay or lose the PASS row.
+        return_to_proved_residency(handle, slab_proof, cross_mode, model.unet_name,
+                                   runtime["log"])
     return result
 
 
@@ -279,7 +300,8 @@ def record_verdict_rows(runtime: Mapping[str, Any], ledger: Any, key: str, artif
                         capability_context: Any, fleet_capability_context: Any | None,
                         sibling_contexts: list) -> None:
     """The ledger rows one verdict writes: the context it exercised, the Fleet
-    context (None under an FSDP proof scope, which has none), and every
+    context (None where the check did not exercise Fleet's path: a sharded
+    topology, or a dual render, whose key Fleet never reads), and every
     explicit-on slab sibling. Shared with nodes/gate_nothing_to_gate.py, which
     passes neither, so its no-render verdict writes the exercised row this way
     and revokes nothing it did not exercise."""

@@ -298,8 +298,9 @@ def test_a_refused_port_is_a_definite_answer_and_a_timeout_is_not(monkeypatch):
     assert _confirm_raising(monkeypatch, refused) is False
     assert _confirm_raising(monkeypatch, urllib.error.HTTPError(
         _PROBED, 404, "Not Found", {}, None)) is False
-    assert _confirm_raising(monkeypatch, ValueError("not json")) is False
 
+    # A body that cannot be read (a login page served as success, a cut answer) proves nothing.
+    assert _confirm_raising(monkeypatch, ValueError("not json")) is None
     assert _confirm_raising(monkeypatch, TimeoutError("slow")) is None
     assert _confirm_raising(monkeypatch, urllib.error.URLError(
         TimeoutError("slow"))) is None
@@ -371,6 +372,10 @@ def test_the_pack_check_reads_a_real_loopback_server(monkeypatch):
         assert comfy_ports._confirmed_driver(candidate) is True
         routes[route] = (200, {"Content-Type": "application/json"}, b"{}")
         assert comfy_ports._confirmed_driver(candidate) is False
+        # A page served as success that is not JSON (a login form) shows neither the pack nor its absence.
+        routes[route] = (200, {"Content-Type": "text/html"}, b"<html><form>sign in</form></html>")
+        assert comfy_ports._confirmed_driver(candidate) is None
+        assert comfy_ports.driver_probe(candidate, ()) == (None, False)
         routes.pop(route)
         assert comfy_ports._confirmed_driver(candidate) is False
         for status in (401, 403, 503):

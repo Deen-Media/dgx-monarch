@@ -101,6 +101,11 @@ REFUSAL_CLASSES = frozenset({
     # StockLoadCapacityError family the cross-mode ceremony converts.
     "FleetCapacityError",
     "FleetQuoteUnavailableError",
+    # The same refusal, typed for the identity gate when every rank that gave no
+    # price reported a stalled I/O thread or was a lost Worker (another fault on
+    # the closed list counts too; capacity_quote_errors.py): the user reads the
+    # same class C words.
+    "FleetQuoteStalledError",
     # A delivery failure to a fleet actor ends that agreement's wait early
     # (delivery_faults.py, restart_reattach.py, issue #47). Class C on the same
     # guard and, like a silent rank, a liveness fault, never a capacity verdict.
@@ -127,6 +132,12 @@ NOT_REFUSAL_CLASSES = frozenset({
     # Studio validates HTTP records and graph serialization. These errors do
     # not grant or override model, topology, capacity, or consent authority.
     "StudioError",
+    # The entry at a token file path is not the file Studio read
+    # (studio/private_file.py): the writer turns it into a StudioError; the
+    # exit cleanup, `dgxm studio down` and a start's removal of a killed
+    # start's file into one line naming where another program's file went
+    # (sign_in.say_kept). It answers no request.
+    "EntryChanged",
     "WorkflowError",
     "DraftError",
     "CaptureAborted",
@@ -142,6 +153,10 @@ NOT_REFUSAL_CLASSES = frozenset({
     # fault_cleanup.py records the supervision event that started a lost fleet's
     # cleanup as the error that cleanup keeps; it is never raised to a caller.
     "FleetLostError",
+    # mesh_setup_state.py: a call on a fleet already marked lost, retired or
+    # replaced. A lifecycle fault the identity gate reads as the fleet's, like
+    # MeshAttachError, never a model or capacity refusal.
+    "DefunctFleetError",
     # cli/comfy_ports.py stands this in for a psutil error class a stub psutil
     # lacks (2026-10-27). Nothing raises it.
     "_NeverRaised",
@@ -162,6 +177,12 @@ NOT_REFUSAL_CLASSES = frozenset({
     # the process is ending, so nothing about the request is refused.
     "DriverExitingError",
     "ConsentStoreError",
+    # A consent memo whose bytes are not a memo (consent_memo_file.py): the next
+    # write sets it aside, and a reader holds no grant, so nothing is refused.
+    "MemoUndecodableError",
+    # A cgroup memory file the Worker cannot read (actor/cgroup_room.py): caught
+    # inside cgroup_headroom, which answers 0 room, so it never leaves the module.
+    "_UnknownLimit",
     "DriverPinError",
     "PayloadOwnershipError",
     # Optional package installation and idle-maintenance faults are operator
@@ -196,6 +217,9 @@ NOT_REFUSAL_CLASSES = frozenset({
     "FsdpGateProofError",
     "GateLedgerReadError",
     "GateLedgerWriteError",
+    # gate_ledger_io.py: a ledger row written whose directory sync then failed;
+    # the ledger's own callers catch it and answer for the row.
+    "NameNotDurable",
     "GateProvenanceError",
     "InvalidCleanupResult",
     "LifecycleBusyError",

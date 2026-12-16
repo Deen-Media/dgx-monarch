@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..cli.private_group import has_access_list
 from ..cli.proc_identity import LOOP_MODULE
 from ..config_schema import DRIVER_UNIT_PATTERN, WORKER_UNITS
 from .contracts import StudioError, digest
@@ -28,8 +29,8 @@ from .contracts import StudioError, digest
 # the driver's own forward ones, and the reverse ones systemd records on the driver for another service's
 # PartOf=, BindsTo=, Requires=, Requisite=, Upholds= and Conflicts=. A Wants= on the driver (WantedBy=),
 # such as the Studio unit's own, carries none of these.
-_COUPLINGS = ("Conflicts", "PartOf", "BindsTo", "PropagatesStopTo", "Requires", "Wants", "Requisite", "OnFailure",
-              "OnSuccess", "ConsistsOf", "BoundBy", "RequiredBy", "RequisiteOf", "UpheldBy", "ConflictedBy")
+_COUPLINGS = ("Conflicts", "PartOf", "BindsTo", "PropagatesStopTo", "Requires", "Wants", "Requisite", "Upholds",
+              "OnFailure", "OnSuccess", "ConsistsOf", "BoundBy", "RequiredBy", "RequisiteOf", "UpheldBy", "ConflictedBy")
 # Units of any type that would start the driver again after a stop: a socket, timer or path unit that
 # triggers it, and a unit whose OnFailure= or OnSuccess= names it.
 _STARTERS = ("TriggeredBy", "OnFailureOf", "OnSuccessOf")
@@ -60,12 +61,15 @@ def validate_unit_name(unit: str) -> None:
         raise _refuse("Persistent Monarch Worker services cannot be selected as the ComfyUI driver.")
 
 
-def _others_can_write(info: os.stat_result) -> bool:
-    """Write access for anyone but the owner.
+def _others_can_write(info: os.stat_result, where: Path | str | int) -> bool:
+    """Write access for anyone but the owner, including POSIX access lists.
 
-    Group write counts only when the group holds another user. A group of
-    just the owner (the usual umask 002 setup) grants nothing more. Update's
-    checkout_identity applies the same rule to the checkout.
+    Group write counts only when the group holds another user or the path
+    carries a POSIX access list. A group of just the owner (the usual umask 002
+    setup) without an access list grants nothing more. ``where`` is a
+    descriptor or a path; a path's list is read on the entry it resolves to,
+    as a followed stat describes it (a link's own stat reads 0777 and is
+    refused above).
     """
     if info.st_mode & 0o002:
         return True
@@ -77,14 +81,16 @@ def _others_can_write(info: os.stat_result) -> bool:
         members = {entry.pw_name for entry in pwd.getpwall() if entry.pw_gid == info.st_gid} | set(group.gr_mem)
     except KeyError:
         return True
-    return bool(members - {owner})
+    if members - {owner}:
+        return True
+    return has_access_list(where if isinstance(where, int) else os.path.realpath(where))
 
 
 def _record(path: Path, owners: frozenset[int], *, limit: int = _IDENTITY_LIMIT) -> tuple[dict[str, Any], bytes]:
     """The identity record and the bytes of one file, read once through a descriptor that follows no link."""
     try:
         metadata = path.lstat()
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid not in owners or _others_can_write(metadata):
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid not in owners or _others_can_write(metadata, path):
             raise _refuse("Driver unit and source files must be regular, owner-controlled files no other user can write.")
         if metadata.st_size > limit:
             raise _refuse("Driver identity file exceeds the supported size limit.")
@@ -314,7 +320,7 @@ class DriverService:
         try:
             interpreter = executable.resolve(strict=True)
             interpreter_stat = interpreter.stat()
-            if interpreter_stat.st_uid not in {0, self.uid} or _others_can_write(interpreter_stat):
+            if interpreter_stat.st_uid not in {0, self.uid} or _others_can_write(interpreter_stat, interpreter):
                 raise _refuse("Driver Python interpreter is not owner-controlled.")
         except OSError as exc:
             raise _refuse("Driver Python interpreter is unavailable.") from exc

@@ -828,7 +828,7 @@ def test_an_unreadable_second_host_after_a_switched_first_names_the_forward_repa
         Certainty.UNKNOWN, counts={"hosts_switched": 1, "hosts_unknown": 1, "hosts_not_reached": 0})
     err = capsys.readouterr().err
     assert "switched to the new release before it: one" in err
-    assert "the hosts run different releases, every Worker stopped: use the forward repair" in err
+    assert "the hosts may run different releases, every Worker stopped: use the forward repair" in err
     assert "dgxm up" not in err
 
 
@@ -875,7 +875,7 @@ def test_the_prior_start_tries_every_host_and_names_the_ones_that_did_not_start(
     capsys.readouterr()
     assert manager.start_prior_workers(RELEASE_ID).certainty == Certainty.UNKNOWN
     assert [call for call in calls if call[0] == "start_prior"] == [("start_prior", "one"), ("start_prior", "two")]
-    assert "the old release's Worker did not start on: one; `dgxm up` starts it" in capsys.readouterr().err
+    assert "the old release's Worker could not be confirmed running on: one;" in capsys.readouterr().err
 
 
 def test_retirement_runs_the_real_shipped_helpers_under_the_lock_and_fence(

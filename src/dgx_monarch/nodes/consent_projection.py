@@ -14,7 +14,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .. import residency_mode
+from ..gate_audit_vocab import unsynced_words
 from ..gate_ledger import GateLedgerLookup
+from ..gate_ledger_withdrawal import NAME_NOT_DURABLE
 from ..log import get_logger
 from . import gate_inconclusive
 from .consent_rescue import (
@@ -269,14 +271,17 @@ def audit_non_memo_grant(grant: Any, *, combo_key: str, artifacts: Any, unet_nam
             unet_name=unet_name, file_identity=consent_store.file_identity(path),
             loras=loras)
     except Exception as exc:
-        log.error("a %s capacity bypass for %s could not be audited (%r)", source, unet_name, exc)
+        log.error("a capacity bypass from %s for %s could not be audited (%r)", source, unet_name, exc)
     finally:
-        if recorded is None:  # no row, so the next bypass must try again
+        if recorded is None or recorded == NAME_NOT_DURABLE:  # the next bypass tries again
             with _AUDIT_LOCK:
                 if _AUDITED_NON_MEMO_GRANTS.get(token) is claim:
                     del _AUDITED_NON_MEMO_GRANTS[token]
-    if recorded is None:
-        log.error("a %s capacity bypass for %s was not written to the identity-gate ledger; "
+    if recorded == NAME_NOT_DURABLE:
+        log.error("a capacity bypass from %s for %s still applies; %s", source, unet_name,
+                  unsynced_words("its grant row", ", so the next bypass writes its row again"))
+    elif recorded is None:
+        log.error("a capacity bypass from %s for %s was not written to the identity-gate ledger; "
                   "check that the ComfyUI output directory is writable", source, unet_name)
 
 
@@ -321,24 +326,26 @@ def capacity_consent_authorization(
     wire = (render_consent_wire(model)
             if requested.get("slab_weights") is True and not model_request.get("loras")
             else None)
-    state = lookup.state
+    from ..gate_contexts import context_label
+
+    state, where = lookup.state, context_label(context)  # one verdict per context
     if wire is None:
         if gate_inconclusive.dispatch_grants_skip(lookup, token, process_verdict):
             log.info("normal render: the identity gate found nothing to gate for this "
-                     "combination, so it keeps that verdict; this dispatch runs on stock "
-                     "residency and the session's levers stay as configured")
+                     "combination in %s, so it keeps that verdict; this dispatch runs on stock "
+                     "residency and the session's levers stay as configured", where)
             return None
-        log.warning("normal render has no exact Gate PASS for the current %s state; "
-                    "forcing stock residency for this dispatch", state)
+        log.warning("normal render has no exact Gate PASS for the current %s state in %s; "
+                    "forcing stock residency for this dispatch", state, where)
         if requested.get("slab_weights") is True:
             # A stock refusal then names this, not the setting the user made.
             from .refusal_lead import note_forced_stock
 
-            note_forced_stock(state)
+            note_forced_stock(state, where)
         return None
-    log.warning("normal render has no exact Gate PASS for the current %s state; a "
+    log.warning("normal render has no exact Gate PASS for the current %s state in %s; a "
                 "capacity-rescue consent keeps slab residency for this dispatch (the "
-                "consent lets the load fit; it proves nothing about accuracy)", state)
+                "consent lets the load fit; it proves nothing about accuracy)", state, where)
     return NormalRenderAuthorization(
         requested,
         model_request,

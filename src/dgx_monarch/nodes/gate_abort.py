@@ -51,6 +51,26 @@ _DEFAULT_REMEDY = (
 )
 
 
+# What every refusal of an FSDP render that no exact Gate PASS authorizes says to
+# do next. The shards hold no stock residency to fall back to, so class P.
+FSDP_UNPROVEN_ALTERNATIVES = (
+    "Use a topology without +fsdp, where a render the gate has not proven runs on "
+    "stock residency instead, or set auto_gate=off on the Init node to render "
+    "under FSDP without the proof; to try the proof again, run the Identity Gate "
+    "node on this graph.")
+
+
+def fsdp_pass_refusal(body: str, *, verdict: str = "ERROR"):
+    """The typed (class P) refusal of an FSDP render no exact Gate PASS authorizes.
+
+    ``body`` names the verdict that stands and the context it was read in.
+    """
+    from .gate_fsdp import FsdpGateProofError
+
+    return FsdpGateProofError(refusal(
+        RefusalClass.PHYSICS, f"{body.rstrip('. ')}. {FSDP_UNPROVEN_ALTERNATIVES}"), verdict=verdict)
+
+
 def _inner_text(exc: BaseException) -> str:
     """The refused text, without stringifying a wrapper; never raises."""
     try:

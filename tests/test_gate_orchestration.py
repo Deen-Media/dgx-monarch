@@ -3808,7 +3808,12 @@ def test_post_provenance_rejects_setup_generation_drift_before_publication(
     assert handle.provenance_calls == 1
     assert any(method == "gate_swap_cycle" for method, _args in handle.calls)
     assert ledger.retests and ledger.records == []
-    assert worker_args == {"lora_low_rss": False, "slab_weights": False}
+    # A setup that moved under the ceremony is the fleet's change, not the
+    # model's: the ceremony withdraws its retest and takes no lever
+    # (nodes/gate_retest.py). It used to force stock for the session.
+    assert [withdrawal[4] for withdrawal in ledger.withdrawals] == [
+        ledger.retests[0][4]["retest_id"]]
+    assert worker_args == {"lora_low_rss": True, "slab_weights": False}
 
 
 def test_injected_provenance_observer_cannot_bypass_mandatory_cohort_check(

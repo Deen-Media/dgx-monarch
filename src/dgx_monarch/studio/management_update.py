@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..cli.private_group import has_access_list
 from ..cli.receipt_preflight import check_receipt_destination
 from ..cli.receipt_sanitize import sanitize_note
 from ..cli.update_command import SystemUpdateOps
@@ -60,25 +61,41 @@ RESTART_POLICY = ("Restore the stopped driver only after the update succeeds or 
                   "anything, and only while the stopped driver identity still matches.")
 
 
-def writers_trusted(info: os.stat_result) -> bool:
-    """The checkout trust rule: no world write, and group write only through a group that holds no other account."""
+def writers_trusted(info: os.stat_result, where: Path | str | int) -> bool:
+    """The checkout trust rule: no world write, and group write only via a single-owner group without an ACL.
+
+    ``where`` is a descriptor or a path; a path's list is read on the entry it resolves to, as a followed
+    stat describes it (a link's own stat reads 0777 and is refused above).
+    """
     if info.st_mode & 0o002:
         return False
     if not info.st_mode & 0o020:
         return True
     try:
-        owner = pwd.getpwuid(os.getuid()).pw_name
+        owner = pwd.getpwuid(info.st_uid).pw_name
         group = grp.getgrgid(info.st_gid)
         members = {entry.pw_name for entry in pwd.getpwall() if entry.pw_gid == info.st_gid} | set(group.gr_mem)
     except KeyError:
         return False
-    return not members - {owner}
+    if members - {owner}:
+        return False
+    return not has_access_list(where if isinstance(where, int) else os.path.realpath(where))
 
 
 def checkout_identity(repo: Path) -> dict[str, Any]:
-    info = repo.stat()
-    if not repo.is_dir() or info.st_uid != os.getuid() or not writers_trusted(info):
-        raise StudioError("update_repository", "Select an owner-controlled source checkout that other users cannot write.", 409)
+    refused = StudioError("update_repository", "Select an owner-controlled source checkout that other users cannot write.",
+                          409)
+    # The stat and the access list come from one descriptor, so a checkout named through a link is judged as its folder.
+    try:
+        descriptor = os.open(repo, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except NotADirectoryError:
+        raise refused from None
+    try:
+        info = os.fstat(descriptor)
+        if info.st_uid != os.getuid() or not writers_trusted(info, descriptor):
+            raise refused
+    finally:
+        os.close(descriptor)
     with (repo / "pyproject.toml").open("rb") as stream:
         project = tomllib.load(stream)
     if project.get("project", {}).get("name") != "dgx-monarch" or not (repo / "src/dgx_monarch/__init__.py").is_file():

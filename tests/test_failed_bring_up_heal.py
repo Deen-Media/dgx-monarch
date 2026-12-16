@@ -444,3 +444,124 @@ def test_the_next_render_or_reset_restarts_the_workers_once_and_a_fresh_fleet_fo
         assert payload["status"] == "poison_released"
     assert mesh.get_mesh(mode="cluster").procs is fresh
     assert restarts == [False] and len(calls) == 2
+
+
+# What a check that read a host alive tells the reader about an unsettled spawn, by what the
+# driver will still do for it (keeps_them_remedy's tail, shown in get_mesh's refusal and the mesh row).
+TAIL_OFF = ("though an unsettled spawn still needs dgxm restart to replace its Worker loop before "
+            "the next check can lift this")
+TAIL_HEALS = ("and once they are gone, if all that still holds this is a Worker loop the bring-up "
+              "attached to that still runs, the next check restarts every Worker service itself, once "
+              "for this bring-up (auto_heal), so dgxm restart is not needed for it, though it ends them "
+              "sooner")
+TAIL_SPENT = ("but the driver has already made its one Worker restart for this bring-up (auto_heal) "
+              "and makes no other, so an unsettled spawn whose Worker loop still runs needs dgxm "
+              "restart to replace that loop before the next check can lift this")
+PROMISE = "restarts every Worker service itself"
+NOT_YET = object()  # no check has held on a loop yet, so no restart was asked
+
+
+class _OlderPackage:
+    """A host's real scan as a package too old to list its loops prints it: no loop list."""
+
+    def __init__(self, scans, hosts):
+        self.scans, self.hosts, self.asked = scans, hosts, scans.asked
+
+    def __call__(self, config, host, script, timeout=None):
+        import json
+        from types import SimpleNamespace
+
+        answer = self.scans(config, host, script, timeout=timeout)
+        if host.address not in self.hosts:
+            return answer
+        line = json.loads(answer.stdout)
+        line.pop("loop_gens", None)
+        return SimpleNamespace(returncode=0, stdout=json.dumps(line), stderr="")
+
+
+def _shown(monkeypatch, tmp_path, *, auto_heal, restart=NOT_YET, alive=True, unlisted=(), recorded=True):
+    """A queued spawn whose frozen loop still runs on box-a, read through get_mesh and the mesh row.
+
+    With ``restart`` the first check holds on that loop and the driver's restart answers
+    it (``made`` records each one); then, with ``alive``, box-b reads a live process, so the
+    words shown are the remedy tail. Returns the refusal, the row's remedy and ``made``.
+    """
+    from dgx_monarch import mesh_health
+
+    scans, (mesh, _fresh, calls, _asked) = _queued_spawn_session(monkeypatch, tmp_path)
+    if auto_heal is not None:
+        calls[0].config.auto_heal = auto_heal
+    if not recorded:
+        calls[0].loop_gens = {}
+    if unlisted:
+        monkeypatch.setattr(lifecycle, "run_on_host", _OlderPackage(scans, unlisted))
+    monkeypatch.setattr(mesh_liveness, "PROBE_MIN_INTERVAL_S", 0.0)
+    made: list[bool] = []
+
+    def stand_in(_config, sync=True):
+        made.append(sync)
+        if isinstance(restart, BaseException):
+            raise restart
+        return restart
+
+    monkeypatch.setattr(lifecycle, "restart", stand_in)
+    scans.loops = {ADDRESS_A: [(6001, 4000, "T")], ADDRESS_B: [(7002, 5000, "S")]}
+    if restart is not NOT_YET:
+        with pytest.raises(mesh.MeshAttachError, match="still runs on box-a"):
+            mesh.get_mesh(mode="cluster")
+        assert made == [False]  # the driver's one restart, of every Worker service
+    if alive:
+        scans.zombie_leaders = {ADDRESS_B: "2"}  # a process box-b's scan cannot rule out
+    with pytest.raises(mesh.MeshAttachError) as refused:
+        mesh.get_mesh(mode="cluster")
+    row = mesh_health.health_of([], poison=mesh._TRANSPORT_POISON)
+    return str(refused.value), row.remedy, made
+
+
+@pytest.mark.parametrize("auto_heal", [False, None], ids=["off", "unset"])
+def test_without_auto_heal_the_remedy_tail_says_dgxm_restart_replaces_the_loop(monkeypatch, tmp_path, auto_heal):
+    refusal, remedy, made = _shown(monkeypatch, tmp_path, auto_heal=auto_heal)
+
+    assert made == []
+    for text in (refusal, remedy):
+        assert text.endswith(TAIL_OFF) and PROMISE not in text
+
+
+def test_before_any_restart_the_remedy_tail_says_the_driver_makes_it_and_on_what_condition(monkeypatch, tmp_path):
+    """auto_heal on and nothing asked of it yet: the reader need not run dgxm restart for the spawn."""
+    refusal, remedy, made = _shown(monkeypatch, tmp_path, auto_heal=True)
+
+    assert made == []  # a host read alive: no ground for a restart yet
+    for text in (refusal, remedy):
+        assert text.endswith(TAIL_HEALS) and TAIL_OFF not in text
+        assert "run dgxm restart, which ends them" in text  # it still ends them sooner
+
+
+@pytest.mark.parametrize("restart", [False, None, RuntimeError("ssh: connect to host box-a"), True],
+                         ids=["failed", "unknown", "raised", "done_but_the_loop_stays"])
+def test_once_the_drivers_one_restart_is_spent_the_remedy_tail_says_dgxm_restart_is_needed(
+        monkeypatch, tmp_path, restart):
+    """A restart that failed, raised, has no known outcome or left the loop: never read as one that worked."""
+    refusal, remedy, made = _shown(monkeypatch, tmp_path, auto_heal=True, restart=restart)
+
+    assert made == [False]  # the check that read box-b alive made no second restart
+    for text in (refusal, remedy):
+        assert text.endswith(TAIL_SPENT) and TAIL_HEALS not in text
+
+
+@pytest.mark.parametrize(("unlisted", "recorded", "remedies"), [
+    ((ADDRESS_A, ADDRESS_B), True, ["run dgxm up"]),
+    ((), False, ["restart ComfyUI"]),
+    ((ADDRESS_B,), True, ["restart the Worker service on box-a (dgxm restart)", "run dgxm up"]),
+], ids=["unlisted", "unrecorded", "running_beside_unlisted"])
+def test_a_hold_for_another_reason_names_its_own_remedy_and_promises_no_restart(
+        monkeypatch, tmp_path, unlisted, recorded, remedies):
+    """auto_heal on, every host gone: the driver restarts nothing, and no word shown says it will."""
+    refusal, remedy, made = _shown(monkeypatch, tmp_path, auto_heal=True, alive=False,
+                                   unlisted=unlisted, recorded=recorded)
+
+    assert made == []
+    assert "may still have a spawn queued in a Worker loop" in refusal
+    for text in (refusal, remedy):
+        assert all(words in text for words in remedies)
+        assert PROMISE not in text and "auto_heal" not in text

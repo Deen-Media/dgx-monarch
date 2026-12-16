@@ -365,6 +365,10 @@ def establish(raw_cycle: list, handle) -> FsdpReloadProof:
         or any(value != families[0] for value in families)
     ):
         reasons.add("FSDP reload cycle family evidence is missing or drifted")
+    # Every rank loads one verified file, so one checkpoint kind on every rank.
+    kinds = [row.get("quant") for row in cycle]
+    if not kinds or any(type(value) is not str or value != kinds[0] for value in kinds):
+        reasons.add("FSDP reload cycle checkpoint kind is missing or drifted across ranks")
 
     profiles = [row.get("live_dtype_profile") for row in cycle]
     if (
@@ -443,6 +447,8 @@ def establish(raw_cycle: list, handle) -> FsdpReloadProof:
             reasons.add(
                 "FSDP reload cycle lacks a freshly loaded, ready shard set of an admitted checkpoint kind"
             )
+        if baseline_quant != quant:  # one file, so one kind; the profile check below reads quant
+            reasons.add("FSDP baseline and reload name different checkpoint kinds")
         count = row.get("auxiliary_parameter_count")
         size = row.get("auxiliary_parameter_bytes")
         baseline_count = row.get("baseline_auxiliary_parameter_count")

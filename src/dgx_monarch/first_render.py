@@ -146,18 +146,22 @@ _GATE_STALE = ("stale or not vouched (a model or LoRA file, the dgx-monarch rele
                "row for this combination)")
 
 
-def gate_started(state: str, torch_change: str | None = None) -> None:
+def gate_started(state: str, torch_change: str | None = None, preset: str | None = None) -> None:
     """Open the identity-check window and announce its additional render steps.
 
     ``torch_change`` (gate_runtime.torch_change) replaces the general list of
     causes when a PASS differs from this render only in its torch build.
+    ``preset`` names the topology the verdict was read under: the ledger keeps
+    one verdict per topology and residency setting, so a combination can read
+    PASS under one preset and not under another.
     """
     _CEREMONY.active = True
     _CEREMONY.proofs = 0
     _tell_tracker("open")
+    _CEREMONY.where = where = f" on topology {preset}" if preset else ""
     notice(
         "gate",
-        "auto-gate: this model+stack combination is "
+        f"auto-gate: this model+stack combination{where} is "
         f"{torch_change or _GATE_REASON.get(state, _GATE_STALE)}, so the identity gate runs "
         "once now: 2-4 short proof renders (3 or 4 under slab residency; none on a "
         "graph with no LoRA stack whose model takes no slab residency), then "
@@ -222,16 +226,30 @@ _GATE_DONE_RESCUED = ("Stock residency cannot load this checkpoint, so there is 
 NO_MATERIAL_BASIS_KEY = "no_material_basis"
 
 
-def gate_finished(result: dict | None, capacity_stop: bool = False) -> None:
+def gate_finished(result: dict | None, capacity_stop: bool = False,
+                  fleet_fault: bool = False) -> None:
     """Close the identity-check window and report elapsed time without raising.
 
     ``capacity_stop`` marks a ceremony that ran no proof render because the
     request cannot fit the path it would prove; its render runs stock.
+    ``fleet_fault`` marks one a fault of the Worker fleet stopped: it recorded
+    nothing and took no lever (nodes/gate_retest.py).
     """
     proofs = int(getattr(_CEREMONY, "proofs", 0))
-    _CEREMONY.active = False
-    _CEREMONY.proofs = 0
+    where = str(getattr(_CEREMONY, "where", "") or "")  # the preset the verdict holds for
+    _CEREMONY.active, _CEREMONY.proofs, _CEREMONY.where = False, 0, ""
     _tell_tracker("close")
+    if not isinstance(result, dict) and fleet_fault:
+        notice(
+            "gate_done",
+            "auto-gate: the identity gate stopped on a fault of the Worker fleet, not on "
+            "your model. It recorded no verdict and changed no residency setting; your "
+            "render follows the gate ledger as it stood, and the next render of this "
+            "combination checks again. The driver log names the fault",
+            "gate stopped by a Worker fault, nothing recorded",
+            severity="warn",
+        )
+        return
     if not isinstance(result, dict) and capacity_stop:
         notice(
             "gate_done",
@@ -279,7 +297,7 @@ def gate_finished(result: dict | None, capacity_stop: bool = False) -> None:
     rescued = not passed and bool(result.get("capacity_rescue"))
     notice(
         "gate_done",
-        f"auto-gate: identity gate {verdict}{spent}{counted}. "
+        f"auto-gate: identity gate {verdict}{where}{spent}{counted}. "
         + (_GATE_DONE_VOUCHED if passed
            else _GATE_DONE_RESCUED if rescued else _GATE_DONE_DENIED),
         (f"gate {verdict}{spent}, render starting" if passed

@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+import prompt_queue_helpers
 from dgx_monarch import consent_pending, driver_footprint, driver_unload, mesh_safety, old_model
 from dgx_monarch.nodes import (
     graph_load_price,
@@ -67,6 +68,8 @@ def _prompt(monkeypatch):
     package.utils = utils  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "comfy_execution", package)
     monkeypatch.setitem(sys.modules, "comfy_execution.utils", utils)
+    # ComfyUI's queue runs the executing prompt, so its price record is keyed by a task id read again.
+    prompt_queue_helpers.install(monkeypatch, prompt_queue_helpers.RunningQueue(lambda: state.prompt_id))
     graph_load_price._PRICED_PROMPTS.clear()
     yield state
     graph_load_price._PRICED_PROMPTS.clear()
@@ -335,20 +338,15 @@ def test_a_client_that_sends_its_prompt_id_again_is_priced_at_the_sampler(_promp
     """Review of the 1.5.0 promotion: ComfyUI takes a client's own prompt id, checking only
     its form, so an outside client can send one id twice. The record of the loader's price was keyed
     by the id alone, so the second queue, whose loader ComfyUI kept, read as priced and the sampler
-    priced nothing. Each record now names the running queue item's number, as the spend marks do;
-    ComfyUI's queue is the server's, read as ``driver_spend_marks.running_item`` reads it."""
+    priced nothing. Each record now names ComfyUI's running task id, as the spend marks do
+    (``driver_spend_marks.queue_key``), so the same id at the same priority is still two queues."""
     reused = "3f2a6c1e-8b7d-4e2a-9c1f-0a1b2c3d4e5f"
-    running: list = []
-    queue = types.SimpleNamespace(get_current_queue_volatile=lambda: (list(running), []))
-    server = types.ModuleType("server")
-    server.PromptServer = types.SimpleNamespace(  # type: ignore[attr-defined]
-        instance=types.SimpleNamespace(prompt_queue=queue))
-    monkeypatch.setitem(sys.modules, "server", server)
+    queue = prompt_queue_helpers.install(monkeypatch, prompt_queue_helpers.RunningQueue())
     _prompt.prompt_id = reused
-    running[:] = [(1, reused, _graph(False), {}, [])]
+    queue.run(reused, _graph(False), number=1)
     mesh = _Mesh()
     assert loader_preflight.preflight_loader_footprint(mesh, DIT, {}, _graph(False)) is None
-    running[:] = [(2, reused, _graph(True), {}, [])]   # the same id, the switch on, the loader kept
+    queue.run(reused, _graph(True), number=1)   # the same id and priority, the switch on, the loader kept
     recycle_drain.drop_residency_memos()
     _comfy_holds(monkeypatch, TE, UPSAMPLER)
     monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: SHORT_AVAILABLE)

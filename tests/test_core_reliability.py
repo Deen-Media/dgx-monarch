@@ -94,7 +94,8 @@ def test_stale_config_retries_cached_shutdown_before_replacement(monkeypatch, is
     )
     key = mesh_mod._mesh_cache_key("cluster.toml", "/comfy", True)
     monkeypatch.setattr(mesh_mod, "find_config_path", lambda _path: "/cluster.toml")
-    monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _path: config)
+    monkeypatch.setattr(mesh_mod, "read_config_bytes", lambda _path: b"")  # no file on disk
+    monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _path, data=None: config)
     monkeypatch.setattr(mesh_mod, "_detect_comfy_dir", lambda _path: "/comfy")
     monkeypatch.setattr(mesh_mod.os.path, "getmtime", lambda _path: 2.0)
     monkeypatch.setattr(mesh_mod, "_MESHES", {key: handle})
@@ -176,12 +177,14 @@ def test_comfy_dir_only_change_retires_same_source_fleet(monkeypatch, isolated_e
         source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/new")
     calls = []
     handle = types.SimpleNamespace(
-        defunct=False, replacement_blocked=None, config_fingerprint="unreadable",
+        defunct=False, replacement_blocked=None, config_fingerprint="same",
         n_hosts=1, gpus_per_host=1, comfy_dir="/old",
         shutdown=lambda timeout_s, stop_timeout_s=None, _refuse_at_exit=False: calls.append((timeout_s, stop_timeout_s)))
     key = mesh_mod._mesh_cache_key(config.source, "/new", True)
     monkeypatch.setattr(mesh_mod, "find_config_path", lambda _path: "/cluster.toml")
-    monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _path: config)
+    monkeypatch.setattr(mesh_mod, "read_config_bytes", lambda _path: b"")  # no file on disk
+    monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _path, data=None: config)
+    monkeypatch.setattr(mesh_mod, "config_fingerprint", lambda _path, data=None: "same")
     monkeypatch.setattr(mesh_mod, "_detect_comfy_dir", lambda _path: "/new")
     monkeypatch.setattr(mesh_mod, "_MESHES", {key: handle})
     monkeypatch.setattr(mesh_mod, "_MESH_CREATING", {})
@@ -206,7 +209,8 @@ def _replaceable_fleet(monkeypatch, config, events):
         shutdown=lambda timeout_s, stop_timeout_s=None, _refuse_at_exit=False: events.append(("shutdown", timeout_s, stop_timeout_s)))
     key = mesh_mod._mesh_cache_key(config.source, "/comfy", True)
     monkeypatch.setattr(mesh_mod, "find_config_path", lambda _path: "/cluster.toml")
-    monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _path: config)
+    monkeypatch.setattr(mesh_mod, "read_config_bytes", lambda _path: b"")  # no file on disk
+    monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _path, data=None: config)
     monkeypatch.setattr(mesh_mod, "_detect_comfy_dir", lambda _path: "/comfy")
     monkeypatch.setattr(mesh_mod, "_MESHES", {key: handle})
     monkeypatch.setattr(mesh_mod, "_MESH_CREATING", {})
@@ -251,28 +255,39 @@ def test_driver_refusal_keeps_the_live_fleet_a_config_edit_would_replace(monkeyp
 
 
 def _saved_during_the_read(monkeypatch, versions, saves):
-    """cluster.toml as a file on disk: each read may be followed by a save that lands at once."""
+    """cluster.toml as a file on disk: each read may be followed by a save that lands at once.
+
+    ``versions`` pairs each saved body with the settings it parses to; the
+    digest of a body is the body itself. Returns the bodies read, in order.
+    """
     from dgx_monarch import mesh as mesh_mod
 
     disk = {"at": 0}
+    reads: list = []
+    parsed = {body.encode(): config for body, config in versions}
 
-    def load(_path):
-        config = versions[disk["at"]][1]
+    def read(_path):
+        body = versions[disk["at"]][0].encode()
+        reads.append(body)
         if saves and disk["at"] < len(versions) - 1:
             saves.pop(0)
             disk["at"] += 1
-        return config
+        return body
 
-    monkeypatch.setattr(mesh_mod, "load_cluster_config", load)
-    monkeypatch.setattr(mesh_mod, "config_fingerprint", lambda _path: versions[disk["at"]][0])
+    monkeypatch.setattr(mesh_mod, "read_config_bytes", read)
+    monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _path, data=None: parsed[data])
+    monkeypatch.setattr(mesh_mod, "config_fingerprint", lambda _path, data=None: data.decode())
+    return reads
 
 
-def test_a_save_that_lands_while_the_attach_reads_cluster_toml_builds_from_the_saved_file(
+def test_a_save_that_lands_after_the_attach_reads_cluster_toml_is_built_at_the_next_attach(
         monkeypatch, isolated_environ):
     """The digest a fleet is stamped with is the digest of the bytes its settings came from.
 
-    Stamping the old settings with the new file's digest would let every later
-    attach reuse that fleet as if it matched the file.
+    The attach reads the file once. Stamping the old settings with the new
+    file's digest would let every later attach reuse that fleet as if it
+    matched the file; here the attach that read the old bytes keeps the old
+    fleet, and the next attach reads the saved file and builds from it.
     """
     from dgx_monarch import mesh as mesh_mod
     from dgx_monarch import monarch_launch
@@ -285,7 +300,7 @@ def test_a_save_that_lands_while_the_attach_reads_cluster_toml_builds_from_the_s
     events: list = []
     _key, handle = _replaceable_fleet(monkeypatch, old, events)
     handle.config_fingerprint = "old"
-    _saved_during_the_read(monkeypatch, [("old", old), ("edited", edited)], saves=[1])
+    reads = _saved_during_the_read(monkeypatch, [("old", old), ("edited", edited)], saves=[1])
     admitted: list = []
 
     def admit(config):
@@ -293,27 +308,37 @@ def test_a_save_that_lands_while_the_attach_reads_cluster_toml_builds_from_the_s
         raise RuntimeError("admission reached")
 
     monkeypatch.setattr(monarch_launch, "prepare_driver", admit)
+    assert mesh_mod.get_mesh(mode="cluster") is handle
+    assert reads == [b"old"] and admitted == []
     with pytest.raises(RuntimeError, match="admission reached"):
         mesh_mod.get_mesh(mode="cluster")
+    assert reads == [b"old", b"edited"]
     assert len(admitted) == 1 and admitted[0] is edited
 
 
-def test_a_cluster_toml_that_keeps_changing_under_the_attach_is_refused_with_a_retry(
+def test_a_cluster_toml_that_keeps_changing_under_the_attach_is_read_once(
         monkeypatch, isolated_environ):
     from dgx_monarch import mesh as mesh_mod
     from dgx_monarch import monarch_launch
 
-    config = types.SimpleNamespace(
-        source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy")
+    versions = [(f"save-{index}", types.SimpleNamespace(
+        source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy"))
+        for index in range(8)]
     events: list = []
-    _replaceable_fleet(monkeypatch, config, events)
-    monkeypatch.setattr(monarch_launch, "prepare_driver", lambda _config: events.append("admit"))
-    versions = [(f"save-{index}", config) for index in range(8)]
-    _saved_during_the_read(monkeypatch, versions, saves=list(range(8)))
+    _replaceable_fleet(monkeypatch, versions[0][1], events)
+    admitted: list = []
 
-    with pytest.raises(mesh_mod.MeshAttachError, match="kept changing"):
+    def admit(config):
+        admitted.append(config)
+        raise RuntimeError("admission reached")
+
+    monkeypatch.setattr(monarch_launch, "prepare_driver", admit)
+    reads = _saved_during_the_read(monkeypatch, versions, saves=list(range(8)))
+
+    with pytest.raises(RuntimeError, match="admission reached"):
         mesh_mod.get_mesh(mode="cluster")
-    assert events == []
+    assert reads == [b"save-0"]
+    assert len(admitted) == 1 and admitted[0] is versions[0][1]
 
 
 def test_real_native_admission_refuses_before_recycling_the_fleet(monkeypatch, isolated_environ):
@@ -423,8 +448,9 @@ def _live_fleet(monkeypatch, old, edited, shutdown):
     key = mesh_mod._mesh_cache_key(old.source, "/comfy", True)
     current = {"config": edited, "digest": "edited"}
     monkeypatch.setattr(mesh_mod, "find_config_path", lambda _path: "/cluster.toml")
-    monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _path: current["config"])
-    monkeypatch.setattr(mesh_mod, "config_fingerprint", lambda _path: current["digest"])
+    monkeypatch.setattr(mesh_mod, "read_config_bytes", lambda _path: b"")  # no file on disk
+    monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _path, data=None: current["config"])
+    monkeypatch.setattr(mesh_mod, "config_fingerprint", lambda _path, data=None: current["digest"])
     monkeypatch.setattr(mesh_mod, "_detect_comfy_dir", lambda _path: "/comfy")
     monkeypatch.setattr(mesh_mod, "_MESHES", {key: handle})
     monkeypatch.setattr(mesh_mod, "_MESH_CREATING", {})
