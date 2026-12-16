@@ -1654,7 +1654,7 @@ covers one model's forward. The Identity Gate reads a verdict only in the
 context it was proved in, and that context holds the resolved topology, so a
 PASS a model earned on uly2+ring2 does not cover a render `auto` now folds
 into uly4: the first such render runs the first-use check once, as in any new
-context, and a render whose streams divide keeps that PASS. It still comes on any padded render on an
+context, and a render whose streams divide keeps that PASS. The refusal still comes on any padded render on an
 explicit `ring2` or `ring4`, and on `auto`'s `ring3` at world 3. MiniMax H3
 takes uly4 at world 4 whatever its length, on community runs this project has
 not reproduced
