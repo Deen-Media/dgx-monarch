@@ -49,7 +49,7 @@ generation_lock="$HOME/.local/state/dgx-monarch/worker-generation.lock"
 case "$1" in
  show)
   [ -z "${DGXM_TEST_SHOW_HOOK:-}" ] || "$DGXM_TEST_SHOW_HOOK"
-  if [ -f "$unit" ]; then echo LoadState=loaded; echo FragmentPath="$unit"
+  if [ -f "$unit" ]; then echo LoadState="${DGXM_TEST_LOAD_STATE:-loaded}"; echo FragmentPath="${DGXM_TEST_FRAGMENT:-$unit}"
   else echo LoadState=not-found; echo FragmentPath=; fi
   echo DropInPaths="${DGXM_TEST_DROPIN_PATHS:-}"
   state=""; [ -z "${DGXM_TEST_STATE_FILE:-}" ] || [ ! -f "$DGXM_TEST_STATE_FILE" ] || state=$(cat "$DGXM_TEST_STATE_FILE")
@@ -598,6 +598,44 @@ if value==2:
     assert probe.stdout.strip() == "UNKNOWN"
 
 
+def _zombie_leader_actor(env: dict[str, str], pid: int = 456) -> None:
+    """An actor whose first thread has ended: the leader is a zombie with an empty command line, and
+    a thread that still runs holds the actor's arguments."""
+    leader = Path(env["DGXM_TEST_PROC"]) / str(pid)
+    (leader / "fd").mkdir(parents=True)
+    (leader / "cmdline").write_bytes(b"")
+    (leader / "environ").write_bytes(b"")
+    (leader / "stat").write_text(f"{pid} (python) Z " + " ".join(["0"] * 19), encoding="ascii")
+    (leader / "task" / str(pid)).mkdir(parents=True)
+    thread = leader / "task" / str(pid + 1)
+    thread.mkdir()
+    (thread / "cmdline").write_bytes(b"python\0-m\0monarch._src.actor.bootstrap_main\0")
+    (thread / "environ").write_bytes(b"HOME=/nowhere\0")
+
+
+@pytest.mark.parametrize("script", ["ownership", "activation", "probe"])
+def test_each_setup_process_scan_sees_an_actor_behind_a_zombie_leader(tmp_path: Path, script: str) -> None:
+    """The three generated scans (setup's ownership check, the activation before it publishes, and the
+    readback after it) read a zombie leader's live thread, so its actor is never read as absent."""
+    if script == "ownership":
+        env, _digest, address, _site = _prepare(tmp_path, local=True)
+        _zombie_leader_actor(env)
+        result = _run(scripts.build_ownership_script(sys.executable, address, 1, local_source=True), env)
+        payload = json.loads(next(line.removeprefix(scripts.STATE_MARKER) for line in result.stdout.splitlines()
+                                  if line.startswith(scripts.STATE_MARKER)))
+        assert payload["actors_absent"] is False
+    elif script == "activation":
+        prepared = _prepare(tmp_path, local=False)
+        _zombie_leader_actor(prepared[0])
+        published = _activate(prepared, start=False, local=False)
+        assert published.returncode == 34 and "PUBLISHED" not in published.stdout
+    else:
+        env, digest, _address, _candidate = _stage(tmp_path, start=False, local=False)
+        _zombie_leader_actor(env)
+        probe = _run(scripts.build_probe_activation_script(sys.executable, TOKEN, 1, digest), env)
+        assert probe.stdout.strip() == "UNKNOWN"
+
+
 def test_status_parser_rejects_noise_around_an_allowlisted_word() -> None:
     result = subprocess.CompletedProcess(["fake"], 0, "sensitive-path\nMATCH\n", "")
     assert platform._word(result, frozenset({"MATCH"})) is None
@@ -762,6 +800,21 @@ def test_activation_starts_nothing_when_the_manager_lists_a_drop_in_after_the_re
     assert published.returncode == 42 and "PUBLISHED" not in published.stdout
     # The manager lists a file this account does not own (here, none at that path).
     assert f"FOUND_NOT_OWNED {listed}" in published.stdout.splitlines()
+    assert not (Path(env["DGXM_TEST_PROC"]) / "123").exists()
+
+
+@pytest.mark.parametrize(("variable", "value"), [("DGXM_TEST_FRAGMENT", "/elsewhere/dgxm-worker.service"),
+                                                 ("DGXM_TEST_LOAD_STATE", "bad-setting")],
+                         ids=["another-file", "not-loaded"])
+def test_activation_starts_nothing_when_the_manager_would_run_another_unit_after_the_reload(
+    tmp_path: Path, variable: str, value: str,
+) -> None:
+    """After the reload the manager must hold the unit just published, loaded, before anything starts."""
+    prepared = _prepare(tmp_path, local=False)
+    env = prepared[0]
+    env[variable] = value
+    published = _activate(prepared, start=True, local=False)
+    assert published.returncode == 35 and "PUBLISHED" not in published.stdout
     assert not (Path(env["DGXM_TEST_PROC"]) / "123").exists()
 
 

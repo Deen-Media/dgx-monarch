@@ -510,7 +510,9 @@ reports pending rows and passes; `--pending` names them, and `--strict` fails
 on them. Every committed row is filled or a placeholder, and CI runs the check
 with `--strict`. `--capture` with the same `--models-dir` first syncs, then
 sets `size` and `sha256` from each staged file, replacing any value already
-there, and writes the manifest back; it never fills `url`. Rows marked
+there, and writes the manifest back; it never fills `url`. After `--sync` or
+`--capture` has written the file, `--pending` and `--strict` mean the same:
+the first names the rows still pending and the second fails on them. Rows marked
 `placeholder = true` name files you supply yourself: the example and sweep
 LoRA names, and local conversions with no public download, such as the
 ComfyUI-layout CogVideoX checkpoints and the Kroma INT8 file. Each such row's
@@ -1875,7 +1877,8 @@ that never began is marked cancelled there, so a copy still waiting on the
 lock cannot run later. A host that reads back switched lets the next one
 switch; one that reads back unchanged, or in a state compensation restores,
 is a definite failure. Only a host that still cannot be read leaves the
-outcome unknown, and every host after it still runs the old release. The command
+outcome unknown, and every host after it still holds the old release on disk
+with its Worker stopped. The command
 starts Workers without syncing, runs target-code doctor and the client-owned
 cluster smoke, and checks release, dependency and all-rank source agreement.
 Only after those checks pass does it promote the verified driver pin,
@@ -1897,9 +1900,19 @@ starts from the kept slot. It then removes only a slot it can prove dead:
 - its own transaction is over: an update's journal holds `finalized` or
   `compensated`, or a failed guided setup's `closed.json`. A slot that guided
   setup installed has no such mark and stays;
-- no process of yours that it can read works in it, runs or maps a file from
-  it, holds a file open in it, or names it in `PYTHONPATH`. A process it
-  cannot read, such as one that blocks inspection of itself, is not checked.
+- no process of yours works in it, runs or maps a file from it, holds a file
+  open in it, or names it in `PYTHONPATH`. Where a process's own reads fail,
+  retirement reads those four facts again through each of its threads: a
+  process whose first thread has exited while others run (a Monarch actor
+  shutting down) shows nothing itself, and its live threads still show where
+  they work. The kernel shows those facts only for a process that allows
+  inspection, and some of yours do not: your own `systemd --user` manager,
+  its `(sd-pam)` helper, an `ssh-agent`. A process whose threads refuse for
+  that reason is placed by its argument list, which the kernel always shows
+  you, and holds each slot whose path appears anywhere in an argument and no
+  other. If its threads fail any other way, its thread list cannot be read,
+  or its argument list cannot be read either, every slot stays until the
+  next update.
 
 Every other folder stays, including a slot another update is still staging.
 Each slot is renamed to `.retiring-<name>` before removal, so a stop halfway
@@ -1953,9 +1966,10 @@ target start, compensation, or prior restart is unknown or throws, the command
 performs no later mutation; the one exception is the readback of an
 unanswered switch above, which writes only its cancel mark and runs the
 service-manager reload a finished switch would have run itself. After an
-unknown activation the command prints each host's state: the hosts before
-the one it could not read run the new release, and the hosts after it were
-never sent an activation.
+unknown activation the command prints each host's state while every Worker
+stays stopped: the hosts before the one it could not read hold the new release
+on disk, and the hosts after it were never sent an activation and still hold
+the old release.
 
 After target start is confirmed, an unknown, thrown, or cancelled doctor,
 cluster smoke, exact readback, or driver-commit step authorizes exactly one
@@ -2091,7 +2105,9 @@ For a normally returned applied setup, safe repair, or verified update, receipt
 publication is required before the command reports success. If the operation settles but its
 required receipt cannot be published, the command exits nonzero and reports a
 partial/receipt failure; it does not call an unrecorded mutation fully
-successful. Doctor may already have tightened the config mode before receipt
+successful. When the write fails after the receipt was published, the command
+says the receipt may be on disk at its path; read it before you rerun
+anything. Doctor may already have tightened the config mode before receipt
 publication fails; the permission change is not undone. A setup dry-run makes
 no config, service, or cluster change and writes a local audit receipt only
 when one was explicitly requested. These may return without a default receipt:
@@ -2170,7 +2186,9 @@ Uninstall in two steps, and start the second only after the first exits 0.
 
    ```bash
    if [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/dgxm-studio.service" ] \
-     || [ -e ~/.config/systemd/user/dgxm-studio.service ] || [ -e ~/.config/systemd/user/dgxm-worker.service ]; then
+     || [ -L "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/dgxm-studio.service" ] \
+     || [ -e ~/.config/systemd/user/dgxm-studio.service ] || [ -L ~/.config/systemd/user/dgxm-studio.service ] \
+     || [ -e ~/.config/systemd/user/dgxm-worker.service ] || [ -L ~/.config/systemd/user/dgxm-worker.service ]; then
      echo "a dgx-monarch service unit is still installed: finish step 1 first"; false
    else
      rm -rf -- "${COMFY_DIR:?set COMFY_DIR to your ComfyUI folder}/custom_nodes/dgx-monarch"

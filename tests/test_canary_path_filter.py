@@ -225,11 +225,12 @@ def test_the_one_process_step_runs_every_test_file_the_other_steps_run():
 
 
 def test_the_driver_reading_and_the_load_renames_run_against_comfy():
-    """Both files hold real-ComfyUI cases that the ordinary CI job skips: the
-    term of stock's free-memory reading the driver's wrapper adds, and the key
-    renames ComfyUI's model configs make at load."""
+    """These files hold real-ComfyUI cases that the ordinary CI job skips: the
+    term of stock's free-memory reading the driver's wrapper adds, the key
+    renames ComfyUI's model configs make at load, what Load VAE leaves the
+    split, and the VAE weight digest over ComfyUI's own VAE builds."""
     workflow = _workflow()
     run = {path for step in _pytest_steps(workflow) for path in _PYTEST_FILE.findall(step["run"])}
     for path in ("tests/test_driver_uma_memory.py", "tests/test_load_renames.py",
-                 "tests/test_vae_decode_driver_side.py"):
+                 "tests/test_vae_decode_driver_side.py", "tests/test_vae_weight_fingerprint.py"):
         assert path in run, path

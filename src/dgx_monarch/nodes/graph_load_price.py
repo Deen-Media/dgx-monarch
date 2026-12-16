@@ -58,11 +58,11 @@ def _site_words(site: str) -> str:
     return (f"at {node} (the UNET Loader's output came from an earlier queue)" if node
             else "at the loader node")
 # Session lifetime, FIFO-capped through loader_graph.remember: the queue (the
-# ComfyUI prompt id and the running item's number, ``driver_spend_marks.queue_key``)
+# ComfyUI prompt id and its running task id, ``driver_spend_marks.queue_key``)
 # and checkpoint of each price that ran, so a sampler prices only a queue whose
 # loader did not. A client may send its own prompt id again, and ComfyUI takes it,
-# so the id alone would carry one queue's price to the next. A lost entry prices
-# a queue twice; it never skips one.
+# so the id alone would carry one queue's price to the next. A lost entry, or a
+# task id that cannot be read, prices a queue twice; it never skips one.
 _PRICED_PROMPTS: dict[str, None] = {}
 
 

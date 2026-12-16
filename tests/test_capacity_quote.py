@@ -483,7 +483,7 @@ def test_a_quote_during_an_in_flight_load_reads_unknown_and_prices_fresh(monkeyp
     assert row.holds_resident == {"cond": "in_flight", "uncond": "slab"}
     assert row.retained_failed_load_slabs == 2
     assert row.failed_load_cleanup_pending is True
-    assert row.checkpoint_bytes == row.checkpoint_bytes  # reported, never invented
+    assert row.checkpoint_bytes == 0 and row.measured["checkpoint_bytes"] == 20 * 2 ** 30  # reported, never invented
 
 
 # The key ``ModelStore.ensure`` would build for ``_kwargs``'s own request

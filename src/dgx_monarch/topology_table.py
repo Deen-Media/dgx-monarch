@@ -44,7 +44,7 @@ AUTO_TABLE: tuple[AutoRule, ...] = (
              "does a Kroma file (2026-10-16: its shipped zeroed negative folds on one GPU "
              "and cfg2 read 1-step NRMS 0.0087 to 0.0108)"),
     AutoRule(11, "krea2", ("fp8",), 1.2, _INF, 2, {"ulysses": 2}, True,
-             "USP wins >= 1.5 MP; sage speeds up fp8 USP at high res (about 5-8% at 1536 in the "
+             "USP wins >= 1.2 MP; sage speeds up fp8 USP at high res (about 5-8% at 1536 in the "
              "2026-06 campaign, fp8 only; int8 was never benchmarked with sage); 2026-10-06 Turbo "
              "fp8 uly2 on TORCH_FLASH bit-identical to dp2 and one GPU at 1536 "
              "(was 1-step NRMS 0.035 that day before the fix); Campaign K (2026-10-14, "
@@ -52,7 +52,7 @@ AUTO_TABLE: tuple[AutoRule, ...] = (
              "square at 1-step NRMS 0.030 to 0.058 against one GPU and 1 to 4 percent "
              "faster than TORCH_FLASH uly2; row 15 takes cfg2 below 2.36 MP"),
     AutoRule(12, "krea2", (), 1.2, _INF, 2, {"ulysses": 2}, False,
-             "USP wins >= 1.5 MP; sage is slower on bf16; 2026-10-06 RAW BF16 "
+             "USP wins >= 1.2 MP; sage is slower on bf16; 2026-10-06 RAW BF16 "
              "and INT8 uly2 bit-identical to dp2 and one GPU (BF16 at 1536 and "
              "1448, INT8 at 1536; was 1-step NRMS 0.010 BF16 and 0.016 INT8 that "
              "day before the fix); Campaign K (2026-10-14) read RAW INT8 cfg2 "
@@ -75,12 +75,12 @@ AUTO_TABLE: tuple[AutoRule, ...] = (
              "1.30x to 1.31x faster than uly2 on BF16, 1.26x to 1.30x faster than uly2 "
              "with SAGE_AUTO on FP8 and 1.17x to 1.33x faster than uly2 on INT8"),
     AutoRule(21, "chroma", ("fp8",), 1.2, _INF, 2, {"ulysses": 2}, True,
-             "uly2 >= 1.5 MP; sage on for fp8 USP at high res; Campaign K (2026-10-14, "
+             "uly2 >= 1.2 MP; sage on for fp8 USP at high res; Campaign K (2026-10-14, "
              "head capped at 2100 MHz) read this sage route on FP8-mixed at 1152 to 1280 "
              "square at 1-step NRMS 0.057 to 0.078 against one GPU and 3 to 5 percent "
              "faster than TORCH_FLASH uly2; row 19 takes cfg2 below 1.64 MP"),
     AutoRule(22, "chroma", (), 1.2, _INF, 2, {"ulysses": 2}, False,
-             "uly2 >= 1.5 MP; sage off on bf16; on 2026-10-02 Chroma1-HD BF16 uly2 read "
+             "uly2 >= 1.2 MP; sage off on bf16; on 2026-10-02 Chroma1-HD BF16 uly2 read "
              "exact pixels against a same-build one-GPU render at 1024 and 1536, on a pair "
              "of equal text rows (44/44) and on the shipped one (100/28)"),
     # --- flux family (12B double/single DiT; rows seeded from chroma 20-22,

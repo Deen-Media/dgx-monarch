@@ -1337,7 +1337,11 @@ H3's activation calibration until this family's own leg runs: before an explicit
 preset loads, from the conditioning node's canvas (the target frame; text and
 references are not in the graph), and before dispatch, from the text, the
 reference pictures and the target. It prices the text encoder and the reference
-pictures as a driver stack.
+pictures as a driver stack. The dispatch price counts
+the largest single model call the sampler makes, not the sum of the
+conditionings: ComfyUI never batches two H3 conditionings, so each runs as its
+own call, and the negative counts only where the sampler runs it (CFG other
+than 1, or a sampler that keeps the negative's pass at CFG 1).
 
 **Sampling.** KSampler at 6 steps, CFG 1, `euler` and `simple` lands within a
 thousandth of the head's grid (canary seam 57), close enough for the head to
@@ -2525,7 +2529,15 @@ logs one line saying whether it split and why not
   driver's VAE dtype, attention functions and torch backend flags for the
   decode, so a driver started with `--use-sage-attention` needs the sage
   package on every Worker host. Any difference makes that rank decline, and
-  the driver decodes its units.
+  the driver decodes its units. The Worker also checks that the weights it
+  loaded match a digest of the driver's, mapped onto the file's own entries
+  at the VAE's compute dtype, which costs the driver one read of the whole
+  VAE per split decode, from about 0.1 s for Wan 2.1's VAE to about 4.5 s for
+  MiniMax H3 video's, measured on a GB10's CPU under load until hardware
+  times it. A VAE file whose loader renames or converts its entries (FLUX.2's
+  diffusers-layout VAE, Mage's, the LTX audio VAEs, none of them split
+  families) would decline that check, and so would a VAE with weight patches
+  on its patcher.
 - A Worker that took a unit keeps the decode VAE resident beside its DiT until
   `clear_vram`, `unload` or a teardown that releases models drops it: about
   5 GB for the MiniMax H3 video VAE in fp16 or bf16 (twice that in fp32) and

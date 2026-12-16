@@ -130,6 +130,11 @@ def test_a_host_that_still_shows_them_keeps_the_poison_and_the_refusal_says_so(a
     assert "Reset attached mesh" in text and "run dgxm restart" in text
     assert "a ComfyUI restart does not" in text
     assert (f"keeps them ({ADDRESS_B})" in text) is (answer == _line(actors=1))
+    # The first-lease deadline frees an unleased actor, but for a spawn that never settled the
+    # loop check still refuses after that actor exits, until dgxm restart replaces the loop: this
+    # config sets no auto_heal, so the driver makes no restart of its own (test_failed_bring_up_heal).
+    assert "exit by themselves within about" in text
+    assert "an unsettled spawn still needs dgxm restart to replace its Worker loop" in text
 
 
 @pytest.mark.parametrize("state", [
@@ -380,8 +385,9 @@ def _cluster_session(monkeypatch, hosts, refuse_rank=None, *, dialed=None, scans
         source="/cluster.toml", comfy_dir="", worker_args={}, client_bind=None,
         python_bin="~/venv/bin/python", monarch=SimpleNamespace(startup_timeout_s=180))
     monkeypatch.setattr(mesh, "find_config_path", lambda _path: "/cluster.toml")
-    monkeypatch.setattr(mesh, "load_cluster_config", lambda _path: config)
-    monkeypatch.setattr(mesh, "config_fingerprint", lambda _path: "digest")
+    monkeypatch.setattr(mesh, "read_config_bytes", lambda _path: b"")  # no file on disk
+    monkeypatch.setattr(mesh, "load_cluster_config", lambda _path, data=None: config)
+    monkeypatch.setattr(mesh, "config_fingerprint", lambda _path, data=None: "digest")
     monkeypatch.setattr(mesh.os.path, "getmtime", lambda _path: 0.0)
     actor = types.ModuleType("dgx_monarch.actor")
     actor.GPUWorker = object

@@ -15,21 +15,28 @@ context is audit data only: including worker policy would invalidate a rescue
 when it changes the residency it authorizes. See docs/DESIGN.md section 5.9.
 
 Mutations raise ``ConsentStoreError`` on persistence failure so the endpoint
-can report HTTP 503. The directory is private (0700) and files are 0600.
+can report HTTP 503. A memo the OS will not let them read is such a failure,
+named with its file and the step that clears it. A memo read whole whose bytes
+are not a memo holds no grant anyone can honor: the next mutation keeps it as
+``<memo>.corrupt-<n>``, logs at ERROR and starts empty, which drops every grant
+and so fails safe. Readers treat either as holding no grant and log it once.
+The directory is private (0700) and files are 0600.
 Consent never overrides quarantine or converts INCONCLUSIVE to PASS.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-import math
 import os
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any
 
+from . import consent_memo_file as memo_file
+from .consent_memo_file import ConsentStoreError as ConsentStoreError
+from .consent_memo_file import MemoUndecodableError as MemoUndecodableError
+from .consent_record import ConsentRecord as ConsentRecord
 from .log import get_logger
 
 log = get_logger(__name__)
@@ -53,10 +60,6 @@ _LOCK = threading.Lock()
 # memo per (memo key, source), so its consent id stays one value across the
 # WAIVER row, the certificate row and every dispatch that cites it.
 _HEADLESS: dict[tuple[str, str], ConsentRecord] = {}
-
-
-class ConsentStoreError(OSError):
-    """A consent could not be durably persisted or removed."""
 
 
 def file_identity(path: str) -> str:
@@ -93,124 +96,6 @@ def memo_key(kind: str, path: str, context: dict[str, Any]) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()[:32]
 
 
-@dataclass(frozen=True, slots=True)
-class ConsentRecord:
-    """One persisted authorization; ``list_active`` derives the panel's row."""
-
-    id: str
-    kind: str
-    target_guard: str
-    waiver_class: str
-    artifact: str
-    path: str
-    file_identity: str
-    memo_context: dict[str, Any]
-    granted_at: str
-    granted_epoch: float
-    consent_source: str
-    reason: str
-    ledger_key: str
-    combo_key: str | None = None
-    artifacts: str | None = None
-    artifacts_legacy: str | None = None
-    artifacts_legacy_complete: bool = False
-    capability_context: dict[str, Any] | None = None
-    unet_name: str | None = None
-    loras: int = 0
-    scope: dict[str, Any] | None = None
-
-    def as_json(self) -> dict[str, Any]:
-        epoch = _as_finite_float(self.granted_epoch)
-        if epoch is None:
-            raise ValueError("consent grant epoch must be finite")
-        return {
-            "id": self.id,
-            "kind": self.kind,
-            "target_guard": self.target_guard,
-            "waiver_class": self.waiver_class,
-            "artifact": self.artifact,
-            "path": self.path,
-            "file_identity": self.file_identity,
-            "memo_context": dict(self.memo_context),
-            "granted_at": self.granted_at,
-            "granted_epoch": epoch,
-            "consent_source": self.consent_source,
-            "reason": self.reason,
-            "ledger_key": self.ledger_key,
-            "combo_key": self.combo_key,
-            "artifacts": self.artifacts,
-            "artifacts_legacy": self.artifacts_legacy,
-            "artifacts_legacy_complete": self.artifacts_legacy_complete,
-            "capability_context": self.capability_context,
-            "unet_name": self.unet_name,
-            "loras": int(self.loras),
-            "scope": self.scope,
-        }
-
-    @classmethod
-    def from_json(cls, raw: object) -> ConsentRecord | None:
-        """Rebuild a record, or None when the row is not structurally sound.
-
-        A malformed row is treated as absent. Missing evidence never grants.
-        """
-        if not isinstance(raw, dict):
-            return None
-        required = ("id", "kind", "target_guard", "waiver_class", "artifact",
-                    "path", "file_identity", "granted_at", "consent_source",
-                    "reason", "ledger_key")
-        if not all(isinstance(raw.get(name), str) for name in required):
-            return None
-        if (raw.get("waiver_class") == "C"
-                and (not all(isinstance(raw.get(name), str) and raw[name]
-                             for name in ("combo_key", "artifacts", "artifacts_legacy"))
-                     or not isinstance(raw.get("artifacts_legacy_complete"), bool))):
-            return None
-        context = raw.get("memo_context")
-        capability = raw.get("capability_context")
-        scope = raw.get("scope")
-        loras = raw.get("loras", 0)
-        epoch = _as_finite_float(raw.get("granted_epoch"))
-        if epoch is None:
-            return None
-        return cls(
-            id=str(raw["id"]),
-            kind=str(raw["kind"]),
-            target_guard=str(raw["target_guard"]),
-            waiver_class=str(raw["waiver_class"]),
-            artifact=str(raw["artifact"]),
-            path=str(raw["path"]),
-            file_identity=str(raw["file_identity"]),
-            memo_context=dict(context) if isinstance(context, dict) else {},
-            granted_at=str(raw["granted_at"]),
-            granted_epoch=epoch,
-            consent_source=str(raw["consent_source"]),
-            reason=str(raw["reason"]),
-            ledger_key=str(raw["ledger_key"]),
-            combo_key=_as_optional_str(raw.get("combo_key")),
-            artifacts=_as_optional_str(raw.get("artifacts")),
-            artifacts_legacy=_as_optional_str(raw.get("artifacts_legacy")),
-            artifacts_legacy_complete=raw.get("artifacts_legacy_complete") is True,
-            capability_context=dict(capability) if isinstance(capability, dict) else None,
-            unet_name=_as_optional_str(raw.get("unet_name")),
-            loras=int(loras) if isinstance(loras, int) and not isinstance(loras, bool) else 0,
-            scope=dict(scope) if isinstance(scope, dict) else None,
-        )
-
-
-def _as_finite_float(value: object) -> float | None:
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        return None
-    try:
-        parsed = float(value)
-    except (OverflowError, ValueError):
-        return None
-    return parsed if math.isfinite(parsed) else None
-
-
-def _as_optional_str(value: object) -> str | None:
-    return value if isinstance(value, str) else None
-
-
 def _empty() -> dict[str, Any]:
     return {"schema": SCHEMA, "auto_rescue": False, "auto_clear": False, "consents": {}}
 
@@ -239,19 +124,61 @@ def _decode(raw: object) -> dict[str, Any]:
     }
 
 
+# The problem a read-only caller last reported, and the file state it was seen on,
+# so a memo that stays broken is reported once rather than on every lookup.
+_REPORTED: dict[str, Any] = {"seen": None, "text": None}
+
+
+def _load_strict() -> dict[str, Any]:
+    """The memo as stored; a missing file is empty. Raises as ``memo_file.load_object`` does."""
+    raw = memo_file.load_object(MEMO_PATH, SCHEMA)
+    return _empty() if raw is None else _decode(raw)
+
+
 def _read_unlocked() -> dict[str, Any]:
+    """Read the memo for lookup. A memo that cannot be read or decoded holds no grant
+    here; the problem is logged at ERROR once per file state and kept for ``memo_problem``."""
     try:
-        with open(MEMO_PATH) as handle:
-            raw = json.load(handle)
-    except (OSError, ValueError):
+        memo = _load_strict()
+    except ConsentStoreError as exc:
+        seen = (memo_file.file_state(MEMO_PATH), str(exc))
+        if _REPORTED["seen"] != seen:
+            _REPORTED["seen"] = seen
+            log.error("%s; it holds no grant until it is fixed, and the next grant, revoke or "
+                      "toggle %s", exc,
+                      "sets it aside and starts an empty memo"
+                      if isinstance(exc, MemoUndecodableError) else "is refused")
+        _REPORTED["text"] = str(exc)
         return _empty()
-    return _decode(raw)
+    _REPORTED["seen"] = _REPORTED["text"] = None
+    return memo
 
 
 def read() -> dict[str, Any]:
     """The whole memo file. A read failure degrades to empty, never to a grant."""
     with _LOCK:
         return _read_unlocked()
+
+
+def read_strict() -> dict[str, Any]:
+    """The whole memo file, or ``ConsentStoreError`` (``MemoUndecodableError`` for bad bytes)."""
+    with _LOCK:
+        return _load_strict()
+
+
+def memo_problem() -> str | None:
+    """Why the last read found no memo it could use, or None when it read cleanly."""
+    with _LOCK:
+        return _REPORTED["text"]
+
+
+def _set_aside_undecodable(reason: MemoUndecodableError) -> None:
+    """Keep undecodable bytes beside the memo and start empty. Caller holds both locks."""
+    aside = memo_file.set_aside(MEMO_PATH)
+    _REPORTED["seen"] = _REPORTED["text"] = None
+    log.error("%s; moved it to %s and started an empty memo, so every earlier grant is gone: "
+              "grant each consent again, and turn the standing toggles back on if they were on",
+              reason, aside)
 
 
 def _prune(memo: dict[str, Any]) -> None:
@@ -270,55 +197,8 @@ def _prune(memo: dict[str, Any]) -> None:
         consents.pop(next(iter(consents)))
 
 
-def _write_atomic(memo: dict[str, Any]) -> None:
-    tmp = f"{MEMO_PATH}.{os.getpid()}.tmp"
-    try:
-        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        # A previous process died between create and replace. The name is
-        # pid-scoped, so this one is ours and stale by definition.
-        os.unlink(tmp)
-        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    try:
-        with os.fdopen(fd, "w") as handle:
-            json.dump(memo, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, MEMO_PATH)
-        _fsync_parent_directory()
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-
-
-def _fsync_parent_directory() -> None:
-    """Persist the rename itself, not only the replacement file's contents.
-
-    A successful ``replace`` without a directory sync can disappear after a
-    power failure, restoring a consent the operator had just revoked.  A
-    failure here does not undo the ``replace``: the new memo is in place and
-    every reader sees it.  Only its survival across a power cut is unknown.
-    """
-    parent = os.path.dirname(MEMO_PATH) or "."
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-    directory_fd = os.open(parent, flags)
-    try:
-        os.fsync(directory_fd)
-    finally:
-        os.close(directory_fd)
-
-
 def _mutate(apply: Callable[[dict[str, Any]], bool]) -> None:
-    """Read, modify and durably replace the memo, or raise ConsentStoreError.
-
-    ``apply`` returns False when the mutation is a no-op, which skips the
-    write. The advisory lock on the sidecar serializes writers across
-    ComfyUI processes sharing a cache directory; ``os.replace`` is what makes a
-    reader see either the old file or the new one, never a torn one.
-    """
+    """Read, modify and durably replace the memo, or raise ConsentStoreError."""
     try:
         os.makedirs(os.path.dirname(MEMO_PATH), mode=0o700, exist_ok=True)
         with _LOCK:
@@ -326,19 +206,27 @@ def _mutate(apply: Callable[[dict[str, Any]], bool]) -> None:
             try:
                 try:
                     import fcntl
-
+                except ImportError:
+                    fcntl = None  # type: ignore[assignment]
+                if fcntl is not None:
                     lock_fd = os.open(f"{MEMO_PATH}.lock", os.O_CREAT | os.O_RDWR, 0o600)
                     fcntl.flock(lock_fd, fcntl.LOCK_EX)
-                except (ImportError, OSError):
-                    pass  # cross-process serialization is best effort; the replace is not
-                memo = _read_unlocked()
+                try:
+                    memo = _load_strict()
+                except MemoUndecodableError as exc:
+                    # Read whole and not a memo: no grant in it can be honored, so dropping
+                    # them all fails safe. The bytes are kept for whoever looks.
+                    _set_aside_undecodable(exc)
+                    memo = _empty()
                 if not apply(memo):
                     return
                 _prune(memo)
-                _write_atomic(memo)
+                memo_file.write_atomic(MEMO_PATH, memo)
             finally:
                 if lock_fd >= 0:
                     os.close(lock_fd)
+    except ConsentStoreError:
+        raise  # an unreadable memo: its text already names the file and the step
     except (OSError, TypeError, ValueError) as exc:
         raise ConsentStoreError(f"consent memo {MEMO_PATH!r} could not be written: {exc}") from exc
 
@@ -355,9 +243,7 @@ def lookup(kind: str, path: str, context: dict[str, Any]) -> ConsentRecord | Non
     except (OSError, TypeError, ValueError):
         return None
     record = ConsentRecord.from_json(read()["consents"].get(key))
-    if record is None:
-        return None
-    if record.kind != kind:
+    if record is None or record.kind != kind:
         return None
     return record
 
@@ -379,6 +265,27 @@ def revoke(key: str) -> bool:
         nonlocal removed
         removed = memo["consents"].pop(key, None) is not None
         return removed
+
+    _mutate(apply)
+    return removed
+
+
+def revoke_where(match: Callable[[str, ConsentRecord], bool]) -> list[tuple[str, ConsentRecord]]:
+    """Delete every authorization ``match`` selects, in one write, and return them.
+
+    The selection reads the memo under the same locks as the write, so a memo that
+    cannot be read raises ``ConsentStoreError`` instead of selecting nothing, and an
+    undecodable one is set aside (every grant in it is then gone).
+    """
+    removed: list[tuple[str, ConsentRecord]] = []
+
+    def apply(memo: dict[str, Any]) -> bool:
+        for key, raw in list(memo["consents"].items()):
+            record = ConsentRecord.from_json(raw)
+            if record is not None and match(key, record):
+                memo["consents"].pop(key)
+                removed.append((key, record))
+        return bool(removed)
 
     _mutate(apply)
     return removed

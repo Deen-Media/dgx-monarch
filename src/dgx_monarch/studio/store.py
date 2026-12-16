@@ -179,8 +179,15 @@ class Store:
                 preview_storage.sweep(self.db, now)
         if kind in preview_storage.PACKED_PATHS:
             value = preview_storage.pack(self.db, kind, value)
+        updated = timestamp()
+        if kind == "artifacts":
+            existing = self.db.execute(
+                "SELECT updated FROM objects WHERE kind='artifacts' AND id=?", (value["id"],)
+            ).fetchone()
+            if existing is not None:
+                updated = existing[0]
         self.db.execute("INSERT OR REPLACE INTO objects VALUES (?,?,?,?,?)",
-                        (kind, value["id"], revision, canonical(value), timestamp()))
+                        (kind, value["id"], revision, canonical(value), updated))
 
     def all(self, kind: str) -> builtins.list[dict[str, Any]]:
         """Internal reconciliation cannot truncate identities at the UI page limit."""

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import shlex
 
-from .setup_process_inspection import privileged_process_source
+from .setup_process_inspection import privileged_process_source, proc_identity_reader_source
 from .setup_services_activation_scripts import (
     build_activate_script,
     build_compensate_script,
@@ -79,6 +79,7 @@ export DGXM_SETUP_ADDRESS={shlex.quote(address)}
 exec "$PYBIN" -I -S -B - <<'PY'
 import ipaddress,json,os,pathlib,stat,subprocess
 {privileged_process_source(privileged_process_inspection)}
+{proc_identity_reader_source()}
 def run(args):
  try: return subprocess.run(args,capture_output=True,text=True,timeout=5)
  except (OSError,subprocess.TimeoutExpired): return None
@@ -111,8 +112,8 @@ def processes():
   if not entry.name.isdigit(): continue
   try:
    if entry.stat().st_uid!=os.geteuid(): continue
-   argv=[part.decode('utf-8','replace') for part in (entry/'cmdline').read_bytes().split(b'\\0') if part]
-   env=(entry/'environ').read_bytes().split(b'\\0')
+   argv=[part.decode('utf-8','replace') for part in _proc_identity_bytes(entry,'cmdline').split(b'\\0') if part]
+   env=_proc_identity_bytes(entry,'environ').split(b'\\0')
   except FileNotFoundError: continue
   except OSError: unknown=True; continue
   worker|=any(argv[n:n+2]==['-m','dgx_monarch.cli.worker_loop'] for n in range(len(argv)-1))

@@ -168,6 +168,37 @@ def test_sync_writes_the_committed_manifest_back(tmp_path):
     assert copy.read_text(encoding="utf-8") == MANIFEST.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("write", [["--sync"], ["--capture", "--models-dir", "MODELS"]])
+def test_a_write_that_leaves_rows_pending_fails_under_strict(tmp_path, capsys, write):
+    """A first write has every row blank. The file is written either way, and --strict
+    and --pending then mean what they mean without --sync."""
+    (tmp_path / "models").mkdir()
+    write = [str(tmp_path / "models") if word == "MODELS" else word for word in write]
+    new = tmp_path / "new.toml"
+    assert check_artifacts.main(["--manifest", str(new), *write]) == 0
+    first = new.read_text(encoding="utf-8")
+    blank = check_artifacts.report_pending(tomllib.loads(first)["artifact"])
+    assert blank, "a manifest built from the templates alone has rows to fill"
+    assert "pending" not in capsys.readouterr().out
+    new.unlink()
+
+    assert check_artifacts.main(["--manifest", str(new), *write, "--strict"]) == 1
+    report = capsys.readouterr()
+    assert new.read_text(encoding="utf-8") == first
+    assert f"pending: {len(blank)} rows" in report.out and "--pending names them" in report.out
+    assert "--strict: a pending row is a failure" in report.err
+
+    assert check_artifacts.main(["--manifest", str(new), *write, "--pending"]) == 0
+    assert blank[0] in capsys.readouterr().out
+
+
+def test_a_write_that_leaves_no_row_pending_passes_under_strict(tmp_path, capsys):
+    copy = tmp_path / "artifacts.toml"
+    copy.write_text(MANIFEST.read_text(encoding="utf-8"), encoding="utf-8")
+    assert check_artifacts.main(["--manifest", str(copy), "--sync", "--strict"]) == 0
+    assert "pending" not in capsys.readouterr().out
+
+
 # Every ordinary row is filled, so the cases below that need a blank
 # url, size and sha256 turn the last placeholder row into an ordinary row
 # and break one field of it.

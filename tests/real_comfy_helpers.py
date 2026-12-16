@@ -29,8 +29,8 @@ def real_comfy(label: str, *module_names: str) -> Iterator[tuple]:
     Yields ``comfy.ops`` followed by each named module. Skips where ComfyUI is
     not importable; the comfy-canary job runs these files against comfy master.
     """
-    preserved = {n: m for n, m in sys.modules.items() if _is_comfy_module(n)}
-    for name in preserved:
+    before = dict(sys.modules)
+    for name in [n for n in before if _is_comfy_module(n)]:
         sys.modules.pop(name, None)
     path_before, argv_before = list(sys.path), sys.argv
     if os.path.isdir(COMFY_DIR) and COMFY_DIR not in sys.path:
@@ -51,5 +51,7 @@ def real_comfy(label: str, *module_names: str) -> Iterator[tuple]:
                 if _is_comfy_module(name) or from_checkout(module, COMFY_DIR)]
         for name in gone:
             sys.modules.pop(name, None)
-        sys.modules.update(preserved)
+        for name in set(gone) | {n for n in before if _is_comfy_module(n)}:
+            if name in before:
+                sys.modules[name] = before[name]
         sys.path[:] = path_before

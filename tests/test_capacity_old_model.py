@@ -67,6 +67,12 @@ def _fits(rank: int, box: str) -> RankAnswer:
     return RankAnswer(rank, f"host{rank}", (row,), box=box)
 
 
+def _fits_in(rank: int, box: str, *slots: str) -> RankAnswer:
+    """``_fits`` with one size-less row for each slot the request names, as a Worker answers."""
+    (row,) = _fits(rank, box).quotes
+    return RankAnswer(rank, f"host{rank}", tuple(replace(row, slot=slot) for slot in slots), box=box)
+
+
 def _answer(rank: int, *rows: RankPrice, box: str = "") -> RankAnswer:
     return RankAnswer(rank, f"host{rank}", tuple(rows), elapsed_s=0.01,
                       box=box or (box_names.HEAD if rank == 0 else box_names.SIBLING))
@@ -982,8 +988,10 @@ def test_a_model_this_graph_loads_is_never_the_old_model(monkeypatch):
                keep=frozenset({OLD}))
     assert not isinstance(raised.value, old_model.OldModelRefusal)
     handle = types.SimpleNamespace(world=2, workers=object(), active_worker_args={})
+    # Each rank answers every slot the request asks, as a Worker of this build does.
+    short_uncond = _stock("refuse", size_gib=19.0, avail_gib=27.4, slot="uncond")
     monkeypatch.setattr(capacity_agreement, "collect", lambda *_a, **_k: [
-        _answer(0, short), _fits(1, box_names.SIBLING)])
+        _answer(0, short_uncond), _fits_in(1, box_names.SIBLING, "uncond")])
     with pytest.raises(FleetCapacityError) as eager:          # the uncond loader
         capacity_agreement.agree_load(handle, NEW, {}, [], "uncond", keep={OLD, NEW})
     assert not isinstance(eager.value, old_model.OldModelRefusal)
@@ -993,6 +1001,8 @@ def test_a_model_this_graph_loads_is_never_the_old_model(monkeypatch):
     assert old_model.graph_names() == frozenset()
     request = capacity_agreement.quote_request([
         {"unet_name": OLD, "slot": "cond"}, {"unet_name": NEW, "slot": "uncond"}])
+    monkeypatch.setattr(capacity_agreement, "collect", lambda *_a, **_k: [
+        _answer(0, short, short_uncond), _fits_in(1, box_names.SIBLING, "cond", "uncond")])
     with pytest.raises(FleetCapacityError) as sample:         # the sample path
         capacity_agreement.agree_or_refuse(handle, request, unet_name=NEW)
     assert not isinstance(sample.value, old_model.OldModelRefusal)

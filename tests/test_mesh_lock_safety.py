@@ -359,7 +359,8 @@ def _attach_fakes(monkeypatch):
     fake_cluster = types.SimpleNamespace(
         source="/fake/cluster.toml", comfy_dir=None,
         hosts=[types.SimpleNamespace(gpus=1)])
-    monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _p: fake_cluster)
+    monkeypatch.setattr(mesh_mod, "read_config_bytes", lambda _p: b"")  # no file on disk
+    monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _p, data=None: fake_cluster)
 
 
 def test_concurrent_local_and_cluster_attach_refuse_typed(transport_state, monkeypatch):
@@ -471,7 +472,7 @@ def test_active_creator_blocks_other_claims_without_releasing_mode_early(
     _attach_fakes(monkeypatch)
     monkeypatch.setattr(
         mesh_mod, "load_cluster_config",
-        lambda path: types.SimpleNamespace(
+        lambda path, data=None: types.SimpleNamespace(
             source=path, comfy_dir=None, hosts=[types.SimpleNamespace(gpus=1)]))
     a_entered, b_entered = threading.Event(), threading.Event()
     release_a, release_b = threading.Event(), threading.Event()
@@ -562,7 +563,7 @@ def test_cluster_attach_is_single_owner_until_its_transport_verdict(
     _attach_fakes(monkeypatch)
     monkeypatch.setattr(
         mesh_mod, "load_cluster_config",
-        lambda path: types.SimpleNamespace(
+        lambda path, data=None: types.SimpleNamespace(
             source=path, comfy_dir=None, hosts=[types.SimpleNamespace(gpus=1)]))
     attach_entered = threading.Event()
     release_attach = threading.Event()
@@ -613,7 +614,7 @@ def test_simultaneous_different_keys_admit_only_one_transport_acquisition(
     _attach_fakes(monkeypatch)
     monkeypatch.setattr(
         mesh_mod, "load_cluster_config",
-        lambda path: types.SimpleNamespace(
+        lambda path, data=None: types.SimpleNamespace(
             source=path, comfy_dir=None, hosts=[types.SimpleNamespace(gpus=1)]))
     ready = threading.Barrier(2)
     attach_entered = threading.Event()
@@ -678,7 +679,7 @@ def test_lost_cluster_attach_return_poisons_before_any_same_mode_retry(
     _attach_fakes(monkeypatch)
     monkeypatch.setattr(
         mesh_mod, "load_cluster_config",
-        lambda path: types.SimpleNamespace(
+        lambda path, data=None: types.SimpleNamespace(
             source=path, comfy_dir=None, hosts=[types.SimpleNamespace(gpus=1)]))
     attach_calls = 0
 
