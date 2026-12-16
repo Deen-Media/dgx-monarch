@@ -1705,8 +1705,8 @@ def test_an_on_whose_route_gave_up_does_not_turn_rescue_on_later(tmp_path, monke
     assert consent_store.auto_rescue() is False
     assert _standing_rows(tmp_path) == [(consent_routes.STANDING_KIND, "grant")]
     assert said.lines == [  # one line, and none that says a change stands
-        "auto-rescue on capacity was not turned on from the panel: its request ran out of time after its grant "
-        "row was written, so the toggle did not change, and the ledger shows a standing grant that nothing "
+        "auto-rescue on capacity was not turned on from the panel: its request ran out of time by the time its "
+        "grant row was written, so the toggle did not change, and the ledger shows a standing grant that nothing "
         "honours, the safe direction"]
 
 
@@ -1740,6 +1740,36 @@ def test_an_off_whose_route_gave_up_still_turns_rescue_off_and_logs_it_once(tmp_
                                                                                   "revoke")]
     assert [line for line in said.lines if "timed out" in line] == [
         "auto-rescue on capacity set to False from the panel after its request timed out; the change stands"]
+
+
+def test_an_on_whose_grant_row_lands_inside_the_margin_does_not_save(tmp_path, monkeypatch):
+    """The second check keeps the lock's 1 s margin, on the toggle's own clock:
+    an ON that takes the lock with 1.2 s left and finishes its grant row with
+    0.5 s left could not land its memo before the route gives up, so it answers
+    503 and saves nothing."""
+    from dgx_monarch.nodes import consent_standing
+
+    deadline = 1000.0
+    readings = iter([deadline - 1.2, deadline - 0.5])
+    monkeypatch.setattr(consent_standing, "time", types.SimpleNamespace(monotonic=lambda: next(readings)))
+    status, body = consent_standing.toggle(True, "panel", deadline)
+    assert (status, body) == (503, {"ok": False, "detail": "the request ran out of time, so the toggle did not change"})
+    assert consent_store.auto_rescue() is False
+    assert _standing_rows(tmp_path) == [(consent_routes.STANDING_KIND, "grant")]
+
+
+def test_a_toggle_answered_in_time_logs_no_late_line(tmp_path, monkeypatch):
+    """Only a change that lands after its route gave up says so in the log: an
+    ON and an OFF answered in time log their plain line and nothing else."""
+    from dgx_monarch.nodes import consent_standing
+
+    said = _Said()
+    monkeypatch.setattr(consent_standing, "log", said)
+    assert _toggle(monkeypatch, True)[0] == 200
+    assert _toggle(monkeypatch, False)[0] == 200
+    assert said.lines == [
+        "auto-rescue on capacity set to True from the panel (0 card(s) cleared)",
+        "auto-rescue on capacity set to False from the panel (0 card(s) cleared)"]
 
 
 def _accept_then_revoke(tmp_path, monkeypatch, broken):

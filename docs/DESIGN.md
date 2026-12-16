@@ -2156,36 +2156,38 @@ and then writes the revoke row as best it can, since revoking is the safe
 direction: after a failure the ledger can show a grant that nothing honours,
 never a bypass in force that it calls revoked. Two cases remain, both for the
 toggle: a memo whose directory does not sync, and two ComfyUI processes that
-share one cache directory. In the first, when the
-toggle's memo is replaced but its directory does not sync, the store raises,
-yet the memo already reads the new value, so the toggle reads it back, in
-either direction, and the memo as read decides: off is off and writes its
-revoke row, on is on and clears the eligible cards, each with a 200 that says
-the setting may not survive a power cut, and a power cut can then bring the
-toggle back on while the ledger holds a revoke row. A memo that still reads
-the old value answers 503, and an OFF writes no revoke row. An unreadable memo
-reads as off, as it does for every reader (`consent_store.read`). For the
-second: within one ComfyUI process, changes to the toggle take turns under one
-lock, so an ON and an OFF that overlap cannot leave the bypass on behind a
-revoke row; a post that cannot take the lock within its bound answers 503 and
-changes nothing. Two processes that share one cache directory are not
-serialized, so an ON in one and an OFF in the other can still overlap that
-way. A change past
-the lock can still wait on the ledger's lock or the memo's lock after its
-route has answered that it timed out. An ON checks the route's deadline again
-after its grant row and does not save past it, leaving a grant row that
-nothing honours; an OFF that lands late stands, the safe direction, and the
-driver log says so once. The memo's own lock wait is not bounded, so an ON
-can still land late if another writer holds the memo's lock past the route's
-bound after that check; an OFF posted after it has landed turns rescue off
-again. A 200 from `POST
-/dgxm/consent` whose user must know something (a revoke row not durable or not
-written, a setting that may not survive a power cut) carries that text in
-`notice`, a new field present only in those two cases. `detail` carries what
-it carried before: the words of a refusal and, on a 200 from a clear-and-retry
-accept, what the clear did (`nodes/old_model_clear.py`). The panel shows a notice where it shows a failure, under the
-toggle or in place of the revoked row, without "Could not", until the next
-action on that control or until a card or grant comes back under that key.
+share one cache directory. In the first, when the toggle's memo is replaced
+but its directory does not sync, the store raises, yet the memo already reads
+the new value, so the toggle reads it back, in either direction, and the memo
+as read decides: off is off and writes its revoke row, on is on and clears the
+eligible cards, each with a 200 that says the setting may not survive a power
+cut, and a power cut can then bring the toggle back on while the ledger holds
+a revoke row. A memo that still reads the old value answers 503, and an OFF
+writes no revoke row. An unreadable memo reads as off, as it does for every
+reader (`consent_store.read`). For the second: within one ComfyUI process,
+changes to the toggle take turns under one lock, so an ON and an OFF that
+overlap cannot leave the bypass on behind a revoke row; a post that cannot
+take the lock within its bound answers 503 and changes nothing. Two processes
+that share one cache directory are not serialized, so an ON in one and an OFF
+in the other can still overlap that way. A change past the lock can still wait
+on the ledger's lock or the memo's lock after its route has answered that it
+timed out. An ON checks the route's deadline again after its grant row, with a
+1 s margin, and does not save past it, leaving a grant row that nothing
+honours; an OFF that lands late stands, the safe direction, and the driver log
+says so once. The memo write after that check is not bounded, so an ON can
+still land late, when another writer holds the memo's lock or when its own
+memo write (its fsyncs on a slow disk) outlasts the margin. An OFF posted
+while that ON still waits is refused as another change under way, and the ON
+then lands, so the user turns rescue off again; an OFF posted after it has
+landed does so. A 200 from `POST /dgxm/consent` whose user must know something
+(a revoke row not durable or not written, a setting that may not survive a
+power cut) carries that text in `notice`, a new field present only in those
+two cases. `detail` carries what it carried before: the words of a refusal
+and, on a 200 from a clear-and-retry accept, what the clear did
+(`nodes/old_model_clear.py`). The panel shows a notice where it shows a
+failure, under the toggle or in place of the revoked row, without "Could not",
+until the next action on that control or until a card or grant comes back
+under that key.
 
 **What an aborted ceremony may take, and from whom.** If a Gate run ends
 without a verdict, first-use handling normally disables both residency

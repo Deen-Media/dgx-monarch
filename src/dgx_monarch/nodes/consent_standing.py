@@ -35,8 +35,11 @@ STANDING_REASON = ("Capacity rescue is allowed without asking: when stock reside
 # and nothing takes that lock while holding this one. The wait is bounded well
 # inside the route's own 20 s (consent_routes._ACTION_TIMEOUT_S), and by the
 # route's deadline, so a change whose route gave up while it waited never acts.
-# An ON checks the deadline again between its row and its memo; the memo's own
-# lock wait (consent_store) is not bounded, so an ON can still land late there.
+# An ON checks the deadline again between its row and its memo, with the same
+# margin. The memo write after it (consent_store) is not bounded, so an ON can
+# still land late, when another writer holds the memo's lock or when its own
+# fsyncs on a slow disk outlast the margin; an OFF posted while it waits is
+# refused as a change under way, and the user turns rescue off again.
 _LOCK = threading.Lock()
 _LOCK_WAIT_S = 5.0
 _DEADLINE_MARGIN_S = 1.0
@@ -87,7 +90,7 @@ def _change(value: bool, source: str, deadline: float | None) -> tuple[int, dict
         # the user was told timed out must not turn rescue on afterwards.
         if _late(deadline, _DEADLINE_MARGIN_S):
             log.warning("auto-rescue on capacity was not turned on from the %s: its request ran out of time "
-                        "after its grant row was written, so the toggle did not change, and the ledger shows "
+                        "by the time its grant row was written, so the toggle did not change, and the ledger shows "
                         "a standing grant that nothing honours, the safe direction", source)
             return 503, {"ok": False, "detail": "the request ran out of time, so the toggle did not change"}
     took, unsaved = _save(value)

@@ -149,7 +149,7 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
    and a later reader reads it: `record()` answers `NAME_NOT_DURABLE`, neither
    True nor False, its callers say the row is in the ledger and may not survive
    a power cut, a grant row so written refuses its grant
-   ([`test_consent_endpoints.py:1791-1828`](../tests/test_consent_endpoints.py#L1791-L1828 "anchor:test_an_accept_whose_row_is_read_but_not_durable_is_refused_and_says_so")),
+   ([`test_consent_endpoints.py:1821-1858`](../tests/test_consent_endpoints.py#L1821-L1858 "anchor:test_an_accept_whose_row_is_read_but_not_durable_is_refused_and_says_so")),
    and a revoke so answered still takes effect, since a revoke changes the memo
    first and writes its row as best it can: the standing auto-rescue toggle goes
    off whether its revoke row is not durable or not written at all, and one
@@ -157,7 +157,7 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
    ([`test_consent_endpoints.py:1363-1380`](../tests/test_consent_endpoints.py#L1363-L1380 "anchor:test_the_toggle_turns_off_when_its_revoke_row_is_read_but_its_directory_did_not_sync"),
    [`test_consent_endpoints.py:1434-1460`](../tests/test_consent_endpoints.py#L1434-L1460 "anchor:test_the_toggle_turns_off_when_its_revoke_row_is_not_written"),
    [`test_consent_endpoints.py:1463-1477`](../tests/test_consent_endpoints.py#L1463-L1477 "anchor:test_the_toggle_turns_off_before_its_revoke_row_and_on_after_its_grant_row"),
-   [`test_consent_endpoints.py:1767-1788`](../tests/test_consent_endpoints.py#L1767-L1788 "anchor:test_a_revoke_whose_row_is_not_durable_or_not_written_is_revoked_and_says_so"));
+   [`test_consent_endpoints.py:1797-1818`](../tests/test_consent_endpoints.py#L1797-L1818 "anchor:test_a_revoke_whose_row_is_not_durable_or_not_written_is_revoked_and_says_so"));
    readers take the shared lock when a writer lets go of it within
    1.5 s (`gate_ledger_io.READ_LOCK_DEADLINE_S`), so a live writer's row is never
    read half written, and read without it past that bound, so a stopped writer
@@ -903,21 +903,25 @@ copied from historical evidence.
     share one cache directory are not serialized. Those are the two cases
     where the ledger can call revoked a bypass in force: a power cut after an
     OFF so answered can bring the toggle back on behind its revoke row, and an
-    ON and an OFF from two processes can overlap. An ON
-    whose grant row lands after its route timed out does not save, and an OFF
-    that lands late stands and is logged once; an ON can still land late
-    while another writer holds the memo's lock, since that wait is not bounded
-    ([`consent_standing.py:58-69`](../src/dgx_monarch/nodes/consent_standing.py#L58-L69 "anchor:_save"),
-    [`consent_standing.py:76-106`](../src/dgx_monarch/nodes/consent_standing.py#L76-L106 "anchor:_change"),
-    [`consent_standing.py:109-129`](../src/dgx_monarch/nodes/consent_standing.py#L109-L129 "anchor:toggle"),
+    ON and an OFF from two processes can overlap. An ON whose grant row lands
+    within 1 s of its route's deadline, or after it, does not save, and an OFF
+    that lands late stands and is logged once. The memo write after that check
+    is not bounded, so an ON can still land late, when another writer holds
+    the memo's lock or when its own memo write (its fsyncs on a slow disk)
+    outlasts the margin; an OFF posted while it waits is refused as another
+    change under way, and the user turns rescue off again once it lands
+    ([`consent_standing.py:61-72`](../src/dgx_monarch/nodes/consent_standing.py#L61-L72 "anchor:_save"),
+    [`consent_standing.py:79-109`](../src/dgx_monarch/nodes/consent_standing.py#L79-L109 "anchor:_change"),
+    [`consent_standing.py:112-132`](../src/dgx_monarch/nodes/consent_standing.py#L112-L132 "anchor:toggle"),
     covered by
     [`test_consent_endpoints.py:1488-1502`](../tests/test_consent_endpoints.py#L1488-L1502 "anchor:test_a_toggle_whose_memo_is_not_replaced_does_not_change_and_writes_no_revoke_row"),
     [`test_consent_endpoints.py:1505-1543`](../tests/test_consent_endpoints.py#L1505-L1543 "anchor:test_the_toggle_follows_its_memo_when_only_the_memos_directory_did_not_sync"),
     [`test_consent_endpoints.py:1546-1565`](../tests/test_consent_endpoints.py#L1546-L1565 "anchor:test_an_unreadable_memo_after_a_store_error_reads_as_off"),
     [`test_consent_endpoints.py:1568-1597`](../tests/test_consent_endpoints.py#L1568-L1597 "anchor:test_an_on_and_an_off_at_once_take_turns"),
     [`test_consent_endpoints.py:1600-1642`](../tests/test_consent_endpoints.py#L1600-L1642 "anchor:test_a_change_whose_route_gave_up_does_nothing"),
-    [`test_consent_endpoints.py:1672-1710`](../tests/test_consent_endpoints.py#L1672-L1710 "anchor:test_an_on_whose_route_gave_up_does_not_turn_rescue_on_later") and
-    [`test_consent_endpoints.py:1713-1742`](../tests/test_consent_endpoints.py#L1713-L1742 "anchor:test_an_off_whose_route_gave_up_still_turns_rescue_off_and_logs_it_once")).
+    [`test_consent_endpoints.py:1672-1710`](../tests/test_consent_endpoints.py#L1672-L1710 "anchor:test_an_on_whose_route_gave_up_does_not_turn_rescue_on_later"),
+    [`test_consent_endpoints.py:1713-1742`](../tests/test_consent_endpoints.py#L1713-L1742 "anchor:test_an_off_whose_route_gave_up_still_turns_rescue_off_and_logs_it_once") and
+    [`test_consent_endpoints.py:1745-1758`](../tests/test_consent_endpoints.py#L1745-L1758 "anchor:test_an_on_whose_grant_row_lands_inside_the_margin_does_not_save")).
     The publication boundary is
     [`consent_store.py:273-294`](../src/dgx_monarch/consent_store.py#L273-L294 "anchor:_write_atomic") and
     [`consent_store.py:297-311`](../src/dgx_monarch/consent_store.py#L297-L311 "anchor:_fsync_parent_directory"), covered by
