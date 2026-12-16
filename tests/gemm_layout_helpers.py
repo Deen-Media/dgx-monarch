@@ -121,6 +121,20 @@ def attributed(seen: list, batch: int, models: dict, called: Counter) -> dict:
     return log
 
 
+def a_gemm_per_batch_item_rounds_apart(linear):
+    """torch's Linear GEMM as on a host whose BLAS rounds a batch item's few
+    rows apart from all the rows at once: every output of an input that torch
+    cannot fold into one GEMM, at a batch above 1, moves by one unit in the
+    last place. Some x86 runners are such hosts; this is one on any CPU."""
+    def drifting(input, weight, bias=None):
+        out = linear(input, weight, bias)
+        layout = Layout.of(input)
+        if layout.batch > 1 and not layout.folds:
+            out = torch.nextafter(out, torch.full_like(out, float("inf")))
+        return out
+    return drifting
+
+
 def forward_pairs(log: dict, world: int) -> dict[str, set[tuple[Layout, Layout]]]:
     """Each Linear path's (stock layout, rank layout) pairs, i-th call against
     i-th call, where the two differ: in the rows, or in the layout alone."""
@@ -210,6 +224,23 @@ def differing(path: str, pair) -> str:
     return f"{path}: stock ran it on {pair[0]}, a rank on {pair[1]}"
 
 
+def assert_the_probe_tried_what_the_forward_ran(ran: dict, probed: dict) -> None:
+    """Linear by Linear, the probe ran each one at exactly the (stock layout,
+    rank layout) pairs the forward ran it at where the two differ (``ran``):
+    every such Linear and pair is probed on tensors of those very layouts
+    (``probed``, each path's pairs as the probe built them), and no Linear is
+    probed at a pair it never ran. So no comparison loosens for a Linear's
+    rounding at a layout it never runs at, and none stays exact on a probe of
+    a layout the rank never used."""
+    missing = {path: sorted(pairs - probed.get(path, set()))
+               for path, pairs in sorted(ran.items()) if pairs - probed.get(path, set())}
+    extra = {path: sorted(pairs - ran.get(path, set()))
+             for path, pairs in sorted(probed.items()) if pairs - ran.get(path, set())}
+    assert not missing, (
+        "the probe never tries these Linears at the layouts the forward ran them at", missing)
+    assert not extra, ("the probe tries these Linears at layouts they never ran at", extra)
+
+
 class Comparisons:
     """The comparisons one file's cases made against stock, by how each was held.
 
@@ -227,13 +258,19 @@ class Comparisons:
         self.rounded = 0
         self.measured: set[str] = set()
 
-    def same(self, value: torch.Tensor, reference: torch.Tensor, exact: bool) -> bool:
-        """Stock's bits where ``exact``; otherwise within float rounding."""
-        if exact:
-            self.exact += 1
-            return torch.equal(value, reference)
-        self.rounded += 1
-        return within_rounding(value, reference)
+    def same(self, value: torch.Tensor, reference: torch.Tensor, exact: bool,
+             bound: float = 0.0) -> bool:
+        """Stock's bits where ``exact``, or, for a comparison whose own claim is
+        a largest difference of ``bound``, that bound; otherwise every value
+        within float rounding."""
+        if not exact:
+            self.rounded += 1
+            return within_rounding(value, reference)
+        self.exact += 1
+        if bound:
+            return value.shape == reference.shape and bool(
+                (value - reference).abs().max() <= bound)
+        return torch.equal(value, reference)
 
 
 def within_rounding(value: torch.Tensor, reference: torch.Tensor) -> bool:

@@ -58,6 +58,8 @@ from dgx_monarch.adapters.boogu import BooguAdapter
 from gemm_layout_helpers import (
     Comparisons,
     Layout,
+    a_gemm_per_batch_item_rounds_apart,
+    assert_the_probe_tried_what_the_forward_ran,
     attributed,
     bits_differ,
     calling,
@@ -425,21 +427,12 @@ def _bit_exact(model, batch, text_rows, image, refs, ran,
 
 
 def _assert_the_probe_tries_what_the_forward_runs(ran, tried):
-    """Linear by Linear, the probe ran each one at exactly the (stock layout,
-    rank layout) pairs the forward ran it at where the two differ (``ran``):
-    every such Linear and pair is probed on tensors of those very layouts, and
-    no Linear is probed at a pair it never ran, so no comparison loosens for a
-    Linear's rounding at a layout it never runs at, and none stays exact on a
-    probe of a layout the rank never used."""
-    probed = {_path(part, name): pairs for part, names in tried.items()
-              for name, pairs in names.items()}
-    missing = {path: sorted(pairs - probed.get(path, set()))
-               for path, pairs in sorted(ran.items()) if pairs - probed.get(path, set())}
-    extra = {path: sorted(pairs - ran.get(path, set()))
-             for path, pairs in sorted(probed.items()) if pairs - ran.get(path, set())}
-    assert not missing, (
-        "the probe never tries these Linears at the layouts the forward ran them at", missing)
-    assert not extra, ("the probe tries these Linears at layouts they never ran at", extra)
+    """Linear by Linear, the probe ran each one at exactly the pairs of layouts
+    the forward ran it at where stock's and a rank's differ (``ran``), and at
+    no other; ``tried`` is what the probe built, by part and Linear."""
+    assert_the_probe_tried_what_the_forward_ran(
+        ran, {_path(part, name): pairs for part, names in tried.items()
+              for name, pairs in names.items()})
 
 
 # Streams of two rows leave each rank one row, the smallest shard there is,
@@ -723,20 +716,6 @@ def test_real_instruct_linears_see_every_instruct_row(
         assert _HELD.same(outputs[rank], expected, exact["output"]), (rank, found["output"])
 
 
-def _a_gemm_per_batch_item_rounds_apart(linear):
-    """torch's Linear GEMM on a host whose BLAS rounds a batch item's few rows
-    apart from all the rows at once: every output of an input that torch
-    cannot fold into one GEMM, at a batch above 1, moves by one unit in the
-    last place. Some x86 runners are such hosts; this is one on any CPU."""
-    def drifting(input, weight, bias=None):
-        out = linear(input, weight, bias)
-        layout = Layout.of(input)
-        if layout.batch > 1 and not layout.folds:
-            out = torch.nextafter(out, torch.full_like(out, float("inf")))
-        return out
-    return drifting
-
-
 @pytest.mark.usefixtures("one_thread")
 @pytest.mark.parametrize("text_rows,grid,refs", [(4, (2, 3), ()), (5, (3, 3), (2,)),
                                                  (2, (1, 2), ())])
@@ -753,7 +732,7 @@ def test_a_host_that_rounds_a_gemm_per_batch_item_apart_holds_to_rounding(
     dense rows of the right count found nothing here and the case failed on
     such a host."""
     monkeypatch.setattr(torch.nn.functional, "linear",
-                        _a_gemm_per_batch_item_rounds_apart(torch.nn.functional.linear))
+                        a_gemm_per_batch_item_rounds_apart(torch.nn.functional.linear))
     gemm_log: dict = {}
     expected, outputs, stock_calls, calls, stock = _run(
         monkeypatch, comfy, text_rows, grid, refs, 2, gemm_log=gemm_log)
