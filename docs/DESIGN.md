@@ -319,8 +319,12 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   attached over it until its leases, its thread and its render session have
   all let the fleet go, and the mesh health block reads the same function, so
   status, the doctor and Studio report the doors' refusal and remedy and never
-  read that fleet as idle. Any other pipeline error, a refused first push and
-  depth 1 abort on the prompt thread as before. A cluster bring-up that
+  read that fleet as idle. A refused quote on a fleet not marked lost, a
+  stalled I/O thread's included, cancels the seeds in flight and waits for
+  them on the prompt thread, up to `DGXM_PIPELINE_ABORT_TIMEOUT` (30 s by
+  default), since no stop waits on their leases; any other pipeline error, a
+  refused first push and depth 1 abort on the prompt thread as before. A
+  cluster bring-up that
   failed with a Worker's loss poisons the session only until every host shows
   the processes it spawned gone (`failed_bring_up`): the next render and the
   Reset ask. One that failed before every rank's process started may still
