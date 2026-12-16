@@ -428,16 +428,31 @@ def test_begin_read_call_handoff_cannot_orphan_a_reader_token():
     assert handle.abandoned_sample_leases == {setup_token.generation: 1}
 
 
-@pytest.mark.parametrize("terminal", [False, True])
-def test_a_settled_read_token_can_die_on_the_thread_shutdown_waits_for(terminal):
+@pytest.mark.parametrize("phase", ["active", "terminal", "waiting", "delivering"])
+def test_a_settled_read_token_can_die_on_the_thread_shutdown_waits_for(phase):
     handle, _old, _new = _handle(_Workers([]))
     lease = _dispatch_sample(handle, lambda: _Future(_ValueMesh([])),
                              setup_token=mesh_setup.current_setup_token(handle))
     owner = [lease.begin_read()]
-    if terminal:
+    if phase == "terminal":
         lease.abandon()
     lease.end_read(owner[0])
     assert lease.readers == 0
+    if phase == "waiting":
+        live = lease.begin_read()
+        lease.abandon()
+    if phase == "delivering":
+        lease.add_finalizer(lambda: _collect_on_helper(handle, owner))
+        lease.release()
+    else:
+        _collect_on_helper(handle, owner)
+    if phase == "waiting":
+        assert lease.has_read_token(live)
+        lease.end_read(live)
+    assert not owner
+
+
+def _collect_on_helper(handle, owner):
     lock = handle.lock
     contention = []
 
@@ -464,6 +479,57 @@ def test_a_settled_read_token_can_die_on_the_thread_shutdown_waits_for(terminal)
     assert not contention
 
 
+def test_a_callback_can_drop_an_old_read_token_without_repeating_delivery(monkeypatch):
+    handle, _old, _new = _handle(_Workers([]))
+    lease = _dispatch_sample(handle, lambda: _Future(_ValueMesh([])),
+                             setup_token=mesh_setup.current_setup_token(handle))
+    holder = [lease.begin_read()]
+    lease.end_read(holder[0])
+    resumed, callbacks = [], []
+    failure = RuntimeError("deferred")
+    handle.deferred_supervision_error = failure
+    monkeypatch.setattr(lease, "_resume_deferred_supervision", resumed.append)
+
+    def finish():
+        callbacks.append(lease.state)
+        holder.clear()
+
+    lease.add_finalizer(finish)
+    lease.release()
+    assert resumed == [failure]
+    assert callbacks == ["consumed"]
+
+
+@pytest.mark.parametrize("concurrent", [False, True])
+def test_a_late_finalizer_joins_the_delivery_without_replaying_it(monkeypatch, concurrent):
+    handle, _old, _new = _handle(_Workers([]))
+    lease = _dispatch_sample(handle, lambda: _Future(_ValueMesh([])),
+                             setup_token=mesh_setup.current_setup_token(handle))
+    calls = []
+    original = lease._complete_finalization
+
+    def register():
+        lease.add_finalizer(lambda: calls.append("late"))
+        lease._drain_finalization()
+
+    def after_callbacks(deferred, callbacks):
+        original(deferred, callbacks)
+        if calls == ["first"]:
+            if concurrent:
+                thread = threading.Thread(target=register)
+                thread.start()
+                thread.join(5)
+                assert not thread.is_alive()
+            else:
+                register()
+
+    monkeypatch.setattr(lease, "_complete_finalization", after_callbacks)
+    lease.add_finalizer(lambda: calls.append("first"))
+    lease.release()
+    assert calls == ["first", "late"]
+    assert lease._pending_completion is None
+
+
 def test_a_republished_read_token_still_retires_only_its_own_read():
     handle, _old, _new = _handle(_Workers([]))
     lease = _dispatch_sample(handle, lambda: _Future(_ValueMesh([])),
@@ -476,6 +542,94 @@ def test_a_republished_read_token_still_retires_only_its_own_read():
     del token
     assert lease.readers == 1 and lease.has_read_token(other)
     lease.end_read(other)
+
+
+def test_a_failed_delivery_cannot_close_another_pending_render(monkeypatch):
+    from dgx_monarch import telemetry
+    from dgx_monarch.nodes.pending import PendingRender
+
+    monkeypatch.setattr(telemetry.render_progress, "finish", lambda: None)
+    handle, _old, _new = _handle(_Workers([]))
+    lease = _dispatch_sample(handle, lambda: _Future(_ValueMesh([])),
+                             setup_token=mesh_setup.current_setup_token(handle))
+    pending = PendingRender(handle, lease, SimpleNamespace(__exit__=lambda *_: None),
+                            None, {}, 1, "render", lambda *_: {})
+    attempts, errors, late = [], [], []
+    entered, resume = threading.Event(), threading.Event()
+
+    def fail():
+        attempts.append(1)
+        if len(attempts) == 8:  # last callback attempt of the last retirement retry
+            entered.set()
+            assert resume.wait(10)
+        if len(attempts) <= 8:
+            raise RuntimeError("delivery failed")
+
+    def release():
+        try:
+            lease.release()
+        except RuntimeError as error:
+            errors.append(str(error))
+
+    lease.add_finalizer(fail)
+    thread = threading.Thread(target=release)
+    thread.start()
+    try:
+        assert entered.wait(5)
+        def added():
+            late.append(True)
+        lease.add_finalizer(added)
+        lease.add_finalizer(added)
+        assert lease.has_finalizer(added)
+        with pytest.raises(RuntimeError, match="delivery"):
+            pending._close(abandoned=False)
+        assert not pending._lease_retired
+    finally:
+        resume.set()
+        thread.join(5)
+    assert not thread.is_alive() and errors == ["delivery failed"]
+    assert late == [True]
+    pending._close(abandoned=False)
+    # A failed batch retains all callbacks for the explicit retry.
+    assert pending._lease_retired and late == [True, True]
+
+
+@pytest.mark.parametrize("claiming", [True, False])
+def test_an_interruption_cannot_strand_the_delivery_claim(monkeypatch, claiming):
+    handle, _old, _new = _handle(_Workers([]))
+    lease = _dispatch_sample(handle, lambda: _Future(_ValueMesh([])),
+                             setup_token=mesh_setup.current_setup_token(handle))
+    calls = []
+    lease.add_finalizer(lambda: calls.append(lease.state))
+
+    class InterruptOnce(dict):
+        armed = True
+
+        def setdefault(self, key, value):
+            result = super().setdefault(key, value)
+            if claiming and self.armed:
+                self.armed = False
+                raise KeyboardInterrupt("delivery claim interrupted")
+            return result
+
+        def __delitem__(self, key):
+            if not claiming and self.armed:
+                self.armed = False
+                raise KeyboardInterrupt("delivery claim interrupted")
+            super().__delitem__(key)
+
+    def fail(*args):
+        raise RuntimeError("callback delivery interrupted")
+
+    lease._delivery_claim = InterruptOnce()
+    with monkeypatch.context() as patch:
+        if not claiming:
+            patch.setattr(lease, "_complete_finalization", fail)
+        with pytest.raises(KeyboardInterrupt, match="delivery claim interrupted"):
+            lease.release()
+    lease.release()
+    assert calls == ["consumed"]
+    assert not lease._delivery_claim and lease._pending_completion is None
 
 
 @pytest.mark.parametrize("interrupted", ["_finalize_locked", "_apply_retirement_plan_locked",

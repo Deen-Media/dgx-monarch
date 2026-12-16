@@ -143,24 +143,82 @@ def apply_retirement_plan_locked(self) -> None:
     self._retirement_plan = None
 
 
-def drain_finalization(self) -> None:
+def needs_recovery(self) -> bool:
+    return (not self._reader_tokens and (
+        self.retire_to is not None or self._retirement_plan is not None
+        or self._pending_completion is not None))
+
+
+def _drop_claim(self, owner: object) -> None:
+    if self._delivery_claim.get(None) is owner:
+        del self._delivery_claim[None]
+
+
+def drain_finalization(self, *, retired_key: object | None = None) -> None:
     """Complete one durable terminal handoff, retrying one interruption."""
-    first_error: BaseException | None = None
-    for _attempt in range(2):
+    owner = object()
+    try:
+        if retired_key is not None:
+            # Shutdown may hold the handle lock while waiting for this
+            # collector. Claim atomically before touching that lock, then
+            # recheck in case the previous owner finished in the meantime.
+            if self._delivery_claim.setdefault(None, owner) is not owner or not needs_recovery(self):
+                return
+            self._end_read_token(retired_key)
         with self.handle.lock:
             self._apply_retirement_plan_locked()
             completion = self._pending_completion
-        if completion is None:
-            if first_error is not None:
-                raise first_error
-            return
+            if completion is None or self._delivery_claim.setdefault(None, owner) is not owner:
+                return
+        _deliver(self, completion, owner)
+    finally:
+        # The claim spans callbacks and retries. A nested drain must never
+        # clear the outer claim. A failed delivery leaves the ticket intact.
         try:
-            self._complete_finalization(*completion)
-            with self.handle.lock:
-                if self._pending_completion is completion:
-                    self._pending_completion = None
+            _drop_claim(self, owner)
+        except BaseException:
+            # An interruption can land on either side of the store. Another
+            # drain may already have acquired a new claim after the store.
+            _drop_claim(self, owner)
+            raise
+
+
+def _deliver(self, completion, owner: object) -> None:
+    first_error: BaseException | None = None
+    for _attempt in range(2):
+        try:
+            deferred, callbacks = completion
+            batch = list(callbacks)
+            error: BaseException | None = None
+            try:
+                self._complete_finalization(deferred, batch)
+            except BaseException as exc:
+                error = exc
+            delivered = len(batch)
+            while True:
+                # add_finalizer can append even after the last callback
+                # returns. Observe the tail and retire under the same lock.
+                with self.handle.lock:
+                    if self._pending_completion is not completion:
+                        break
+                    if delivered == len(callbacks):
+                        if error is None:
+                            self._pending_completion = None
+                        elif _attempt == 1:
+                            _drop_claim(self, owner)
+                        break
+                    batch = callbacks[delivered:]
+                try:
+                    self._run_finalizers(batch)
+                except BaseException as exc:
+                    error = prefer_error(error, exc, "late sample finalizer failed")
+                delivered += len(batch)
+            if error is not None:
+                raise error
         except BaseException as exc:
             if first_error is None:
+                if self._pending_completion is not completion:
+                    raise
                 first_error = exc
                 continue
             prior = first_error

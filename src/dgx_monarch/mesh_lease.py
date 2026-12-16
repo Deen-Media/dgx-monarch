@@ -24,21 +24,20 @@ class _ReadToken:
         self.lease = lease
         self.key = object()
 
+    def _recover(self) -> None:
+        # The key set is copy-on-write. A caller rearming this token must
+        # still hold a reference to it. Retry only work that remains.
+        if self.key in self.lease._reader_tokens:
+            self.lease.end_read(self.key)
+        elif _retirement.needs_recovery(self.lease):
+            _retirement.drain_finalization(self.lease, retired_key=self.key)
+
     def __del__(self) -> None:
         try:
-            # Shutdown can hold the handle lock while waiting for the thread
-            # collecting this token. Only skip work that has already finished.
-            # The key set is copy-on-write and a caller rearming this token
-            # must still hold a reference to it. Check for interrupted handoff
-            # too, since the key disappears before retirement finishes.
-            lease = self.lease
-            if (self.key not in lease._reader_tokens and lease.retire_to is None
-                    and lease._retirement_plan is None and lease._pending_completion is None):
-                return
-            self.lease.end_read(self.key)
+            self._recover()
         except BaseException as exc:
             try:
-                self.lease.end_read(self.key)
+                self._recover()
             except BaseException as retry_exc:
                 strongest = prefer_error(
                     exc, retry_exc, "lost read-token cleanup retry failed")
@@ -63,6 +62,9 @@ class SetupBoundFuture:
     _pending_completion: tuple[BaseException | None, list[Any]] | None = field(
         default=None, repr=False)
     _pending_deliberate: bool = field(default=False, repr=False)
+    # One slot. dict.setdefault publishes an exact owner in one operation,
+    # even when a collector cannot safely take the handle lock first.
+    _delivery_claim: dict[None, object] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     @classmethod
     def prepared(cls, handle: Any, generation: int) -> SetupBoundFuture:
@@ -254,6 +256,8 @@ class SetupBoundFuture:
             self._retire_once(state)
         finally:
             self._drain_finalization()
+        if self._pending_completion is not None:
+            raise RuntimeError("sample lease callback delivery is still pending")
 
     def _retire_once(self, state: str) -> None:
         return _retirement.retire_once(self, state)

@@ -1742,10 +1742,19 @@ sampling-spec drift fails closed.
   registration, not the worker's registry backing.
 
   Shutdown can hold the mesh lock while it waits for a helper thread.
-  If that thread collects a read token after its key has retired and the
-  lease has no unfinished handoff, the finalizer skips the lock. A lost
-  live token, including one published again, still retires its own key.
-  The finalizer also retries unfinished retirement and pending callbacks.
+  A lost live token, including one published again, still retires its own
+  key. Once the key is gone, its finalizer skips the lock if another reader
+  remains, a caller owns delivery or cleanup is complete. It can still
+  recover an interrupted retirement or undelivered callbacks.
+
+  One caller owns delivery and runs supervision and callbacks outside
+  the mesh lock. A collector claiming unfinished work reserves it before
+  taking the lock and checks again that work remains. A callback registered
+  during delivery joins that caller's work. The caller checks for additions
+  under the lock before clearing the pending delivery. If delivery exhausts
+  its retries, the full callback list remains pending for recovery. A
+  competing release or abandonment that still sees a pending delivery
+  raises so its caller can retry the close.
 
   If both prebuilt scratch threads fail to start before either claim is applied
   while the caller is on an active event loop, there is no safe off-loop
