@@ -778,9 +778,9 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   ring refuses (class K, the ring_pad waiver) and Ulysses leaves out exactly,
   and where every head count of the model the file's header builds splits
   four ways (`topology_fold.padded_ulysses_fold`), for a render of one model
-  only: a dual-model guider keeps its route at every world, since it also
-  runs a second file on every rank (`actor/dual_model_cfg.py`), whose heads
-  the driver does not read, and the bit-equality proof is one model's
+  only: a dual-model guider keeps its route at every world, since, where the
+  route has no cfg split, it runs a second file on every rank
+  (`actor/dual_model_cfg.py`), whose heads the driver does not read, and the bit-equality proof is one model's
   forward, so where the tag holds the guider's second-model entry the driver
   reads no streams (`nodes/auto_streams.call_tags`). The sampler nodes tag the
   latent with each conditioning entry's text rows, extra shapes and whether

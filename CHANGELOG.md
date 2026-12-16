@@ -2566,9 +2566,10 @@ sections after them list every change.
   Lens, Mage Flow, Krea2, Ernie-Image, FLUX.3, MOSS-Image, MiniMax-H3-Image,
   CogVideoX, Wan text and image to video, Kandinsky 5 and Anima, a file in
   ComfyUI's older scaled-fp8 layout included, and only where the render runs
-  one model: a dual-model guider keeps its route at every world, since it
-  also runs a second file on every rank, whose heads the driver does not
-  read, and the proof covers one model's forward. The sampler nodes now record
+  one model: a dual-model guider keeps its route at every world, since,
+  where the route has no cfg split, it runs a second file on every rank,
+  whose heads the driver does not read, and the proof covers one model's
+  forward. The sampler nodes now record
   each prompt's rows on the latent so the driver can count the streams. A
   render whose streams divide keeps `uly2+ring2`, which runs it today. These
   rows are proved on CPU against stock at four ranks and have not run on four

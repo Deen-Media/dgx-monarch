@@ -71,8 +71,11 @@ Ideogram4, so they advise against it at world 4. Since 1.5.0 `auto` takes uly4
 for MiniMax H3 at world 4, on community reports: their passing one-step
 checks and a later report of a latent identical to a pair's `uly2` (issue
 #188), not on runs of this project's own. It also takes uly4 at world 4,
-at any odd batch, for a render whose split stream would pad, where ring would refuse
-it, on the families whose heads split four ways; that is proved on CPU and
+at any odd batch, for a render of one model whose split stream would pad, where ring would refuse
+it, on the families whose heads split four ways; a dual-model guider keeps
+uly2+ring2, since, where the route has no cfg split, it runs a second file on
+every rank, whose heads the driver does not read, and the proof covers one
+model's forward. The fold is proved on CPU and
 has not run on four machines
 ([MODELS.md](MODELS.md#checking-the-four-spark-uly4-fold)). Small or fast models gained
 nothing. On Wan SCAIL2, every four-Spark layout but uly4 failed the one-step

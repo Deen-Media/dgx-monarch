@@ -2791,9 +2791,9 @@ split, folds the spare ranks into ring (uly2+ring2). Since 1.5.0 it folds
 them into `uly4` instead where one of the streams the model splits does not
 divide four ranks, so ring would
 refuse the pad rows, every head count in the file splits four ways, and the
-render runs one model; a dual-model guider keeps uly2+ring2, since it also
-runs a second file on every rank, whose heads the driver does not read, and
-the proof covers one model's forward. The fold covers Flux, Flux 2, LongCat, Chroma (not Radiance), Qwen-Image, Lens, Mage
+render runs one model; a dual-model guider keeps uly2+ring2, since, where
+the route has no cfg split, it runs a second file on every rank, whose heads
+the driver does not read, and the proof covers one model's forward. The fold covers Flux, Flux 2, LongCat, Chroma (not Radiance), Qwen-Image, Lens, Mage
 Flow, Krea2, Ernie-Image, FLUX.3, MOSS-Image, MiniMax-H3-Image, CogVideoX,
 Wan text and image to video, Kandinsky 5 and Anima. A file in ComfyUI's older
 scaled-fp8 layout (a `scaled_fp8` marker with each layer's input scale) folds
