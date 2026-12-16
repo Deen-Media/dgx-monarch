@@ -22,9 +22,11 @@ rows, as the real one does (tests/test_flux_pad_exclusion.py,
 ``_a_ranks_rows_back``), so no rank runs a view where stock runs dense rows.
 The model's own code makes views on both sides: its double block slices the
 joint attention output into instruct and image rows and runs a Linear on each
-slice, so stock and a rank run that Linear on views of different row counts,
-and where a rank's share is one row its view folds into one GEMM while
-stock's does not (tests/gemm_layout_helpers.py). A
+slice, so at batch 2 stock and a rank both run the image rows' Linear as one
+GEMM per batch item, stock at all the image rows and a rank at its share,
+where dense rows would run as one GEMM over every row. Where a rank's share
+is one row, as at this file's smallest grid and at no render's size, its view
+folds into one GEMM while stock's does not (tests/gemm_layout_helpers.py). A
 precondition checks it per case and per Linear, on tensors laid out exactly as
 each forward handed them to that Linear, and where it fails (an x86 BLAS, or
 oneDNN off) the comparisons behind that Linear's part still hold the structure
@@ -199,7 +201,7 @@ class _WholeAxisUSP:
         harness = flux_harness._ACTIVE
         q, k, v = (torch.cat(harness.fabric.exchange(t), dim=1) for t in (q_l, k_l, v_l))
         # This rank's rows in a tensor of their own, as the real head gather
-        # returns them (yunchang/comm/all_to_all.py, lines 65 and 99 in 0.6.4;
+        # returns them (yunchang/comm/all_to_all.py, lines 65 and 100 in 0.6.4;
         # the pack reshapes what it gets, adapters/base.py: ``out.reshape(b,
         # -1, h * d)``), never a slice of the whole axis: see _a_ranks_rows_back.
         back = _a_ranks_rows_back(harness.attend("xfuser", q, k, v), harness.world, _rank())
@@ -791,10 +793,14 @@ def test_a_host_that_rounds_a_gemm_per_batch_item_apart_holds_to_rounding(
 
 @pytest.mark.usefixtures("one_thread")
 def test_the_models_own_slices_round_apart_where_a_ranks_share_is_one_row(monkeypatch, comfy):
-    """What the layout probe is for on the real forward, with nothing handed
-    over by the test. ComfyUI's double block slices the joint attention output
-    into instruct and image rows and runs a Linear on each slice, in stock and
-    on a rank. With two image rows a rank's share is one row: at batch 2
+    """The layout probe on the real forward, with nothing handed over by the
+    test, at the one shape where the model's own slices differ in kind.
+    ComfyUI's double block slices the joint attention output into instruct and
+    image rows and runs a Linear on each slice, in stock and on a rank. At
+    batch 2 both run the image rows' Linear as one GEMM per batch item, at
+    different row counts, at any size; that is why the probe replays logged
+    layouts and not dense rows. This file's smallest grid, two image rows,
+    adds a case no render has: a rank's share is one row, so at batch 2
     stock's slice is a view torch runs as one GEMM per batch item, and the
     rank's one-row slice folds into one GEMM. On a host whose two kernels round
     a row apart the probe finds that Linear at exactly those layouts, and the

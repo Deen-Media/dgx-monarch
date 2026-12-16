@@ -1059,10 +1059,14 @@ than stacks on a repeat call.
    comparisons behind a Linear whose bits differ on that host. The layouts
    matter because ComfyUI's double block slices the joint attention output
    into its instruct and image rows and runs a Linear on each slice, in stock
-   and on a rank alike, so the two run that Linear on views of different row
-   counts; the ranks' exchange itself hands a rank dense rows, in the library
-   and in the tests' stand-ins (tests/test_gemm_layout_helpers.py). The kernel
-   there is comfy's SDPA on
+   and on a rank alike, so at batch 2 both run the image rows' Linear as one
+   GEMM per batch item, stock at all the image rows and a rank at its share,
+   where a probe of dense rows would try one GEMM over every row. Only at the
+   test's smallest grid, where a rank's image share is one row, does a rank's
+   slice fold into one GEMM while stock's does not; no render has that shape.
+   The ranks' exchange itself hands a rank dense rows, in the library and in
+   the tests' stand-ins (tests/test_gemm_layout_helpers.py). The kernel there
+   is comfy's SDPA on
    both sides, so the test proves operands and order, not a GPU kernel. Two
    things stay untreated: the image-stream, `to_out.0` and single-block
    Linears run on half the rows, and the sharded kernel attends K and V

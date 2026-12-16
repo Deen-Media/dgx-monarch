@@ -74,7 +74,7 @@ def _a_ranks_rows_back(tensor: torch.Tensor, world: int, rank: int) -> torch.Ten
 
     The real exchange never hands a view of the whole axis. yunchang's
     ``all_to_all_4D`` ends each direction with ``.contiguous().reshape(...)``
-    (yunchang/comm/all_to_all.py, lines 65 and 99 in 0.6.4), the pack returns
+    (yunchang/comm/all_to_all.py, lines 65 and 100 in 0.6.4), the pack returns
     that tensor as it is (adapters/usp_full_axis.py:
     ``return SeqAllToAll4D.apply(usp_attn.ulysses_pg, out, 1, 2)``) and reshapes
     it (adapters/base.py: ``return out.reshape(b, -1, h * d)``), so the Linear

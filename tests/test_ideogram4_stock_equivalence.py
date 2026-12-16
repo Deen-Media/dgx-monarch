@@ -609,40 +609,44 @@ def _one_row_at_a_time(linear, _rows):
 
 
 # (the host's GEMM, what the test puts on a rank's rows back from the head
-# gather, whether the probe must find a Linear on that host)
+# gather, whether the probe must find a Linear on that host, the batches the
+# host is one at). A view of one batch item folds into one GEMM, so at batch 1
+# the first host would round nothing and leave the CPU's own GEMM to answer.
 _MADE_HOSTS = {
-    "a view rounds apart": (_a_view_rounds_apart, in_a_view_torch_cannot_fold, True),
-    "a rank's row count rounds apart": (_a_ranks_row_count_rounds_apart, None, True),
-    "one row at a time": (_one_row_at_a_time, in_a_view_torch_cannot_fold, False),
+    "a view rounds apart": (_a_view_rounds_apart, in_a_view_torch_cannot_fold, True, (2,)),
+    "a rank's row count rounds apart": (_a_ranks_row_count_rounds_apart, None, True, (1, 2)),
+    "one row at a time": (_one_row_at_a_time, in_a_view_torch_cannot_fold, False, (1, 2)),
 }
+_MADE_HOST_CASES = [(host, batch) for host, made in _MADE_HOSTS.items() for batch in made[3]]
 
 
-@pytest.mark.parametrize("host", list(_MADE_HOSTS))
+@pytest.mark.parametrize("host,batch", _MADE_HOST_CASES)
 @pytest.mark.parametrize("mask,grid", MASKS)
-def test_a_made_host_holds_the_masked_batch_2_latent_to_its_own_bound(
-    monkeypatch, comfy_ideogram4, mask, grid, host
+def test_a_made_host_holds_the_masked_latent_to_its_own_bound(
+    monkeypatch, comfy_ideogram4, mask, grid, host, batch
 ):
-    """The masked cases at batch 2 on each made host, on any CPU. A host that
-    rounds a rank's rows apart, in a view the test hands over or at the rank's
-    row count, moves the latent past 1e-6 whatever the pack does; the probe
-    finds the Linear, and the latent is then held to 1e-5 and to no more. A
-    host that runs each row alone loosens nothing, and the latent keeps 1e-6.
-    So a departure of the masked batch 2 path that is larger than a rank's
-    rounding fails here on every kind of host."""
-    gemm_of, rows_back, rounds = _MADE_HOSTS[host]
+    """The masked cases at batch 1 and 2 on each made host, on any CPU. A host
+    that rounds a rank's rows apart, in a view the test hands over or at the
+    rank's row count, moves the latent past 1e-6 whatever the pack does; the
+    probe finds the Linear, and the latent is then held to 1e-5 and to no
+    more. A host that runs each row alone loosens nothing, at either batch,
+    and the latent keeps 1e-6. So a departure of the masked path that is
+    larger than 1e-6 fails here on any CPU, whatever bound the CPU's own GEMM
+    gives the plain masked test."""
+    gemm_of, rows_back, rounds, _batches = _MADE_HOSTS[host]
     ops, ideogram = comfy_ideogram4
     model = _model(ops, ideogram)
     rows = grid[0] * grid[1] + len(mask)
-    x, timesteps, context = _inputs(len(mask), grid, 2)
-    attention_mask = torch.tensor([mask] * 2)
+    x, timesteps, context = _inputs(len(mask), grid, batch)
+    attention_mask = torch.tensor([mask] * batch)
     monkeypatch.setattr(torch.nn.functional, "linear",
-                        gemm_of(torch.nn.functional.linear, 2 * shard(rows, WORLD)))
+                        gemm_of(torch.nn.functional.linear, batch * shard(rows, WORLD)))
     gemm = _GemmLog(monkeypatch, model)
     expected = _stock_masked(model, x, timesteps, context, attention_mask)
     outputs, _kernel, _drops = _sharded(monkeypatch, model, x, timesteps, context,
                                         attention_mask=attention_mask, gemm=gemm,
                                         rows_back=rows_back)
-    found = _gemm_bits_follow_row_count(model, 2, rows, gemm.pairs(2))
+    found = _gemm_bits_follow_row_count(model, batch, rows, gemm.pairs(batch))
     assert bool(found) is rounds, found
     held = Comparisons()
     assert _masked_latent_is_stocks(held, outputs[0], expected, found), (

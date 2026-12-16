@@ -18,9 +18,12 @@ tests/test_flux_pad_exclusion.py, ``_a_ranks_rows_back``), so the Linear after
 a sharded attention runs dense rows on a rank as in stock. The views are the
 model's own: ComfyUI's Boogu double block slices the joint attention output
 into its instruct rows and its image rows, in stock and on a rank alike, and
-runs a Linear on each slice. The two sides then run that Linear on views of
-different row counts, and where a rank's share is a single row its view folds
-while stock's does not. The log and the probe are for those.
+runs a Linear on each slice. So at batch 2 both sides run the image rows'
+Linear as one GEMM per batch item, stock at all the image rows and a rank at
+its share, where a probe of dense rows would try one GEMM over every row: a
+kernel neither forward ran. That is what the log and the probe are for, at any
+size. Where a rank's share is a single row, as at the tests' smallest grid and
+at no render's size, its view folds into one GEMM while stock's does not.
 
 This is the shared part of the real-ComfyUI exactness tests:
 

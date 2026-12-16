@@ -1923,7 +1923,7 @@
       "test_a_gemm_of_one_row_at_a_time_loosens_no_comparison": "faa36ae58dbe7363",
       "test_a_gemm_that_rounds_a_view_apart_holds_the_latent_to_rounding": "3486df93ae39120d",
       "test_a_host_whose_gemm_keeps_its_bits_held_every_comparison_to_its_own_bound": "8adf9a1ef5cafa48",
-      "test_a_made_host_holds_the_masked_batch_2_latent_to_its_own_bound": "dd47ba37468c7b5b",
+      "test_a_made_host_holds_the_masked_latent_to_its_own_bound": "39c34b2443457b26",
       "test_a_padded_text_mask_is_applied_exactly_under_pure_ulysses": "b760a3328b43700d",
       "test_a_padded_text_mask_refuses_on_ring_and_for_mixed_prompts": "66917d89a9499a25",
       "test_a_waived_ring_render_still_attends_the_pad_row": "03943de48e1311e3",
