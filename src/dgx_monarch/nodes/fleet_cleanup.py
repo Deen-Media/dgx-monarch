@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from .. import mesh_setup, worker_box
+from .. import cancel_landing, mesh_setup, worker_box
 from ..transfer_utils import prefer_error
 from . import consent_waiver
 
@@ -41,6 +41,7 @@ def _cancel_fleet_pending(
     pending: Iterable[Any],
     *,
     extra_render_id: str | None = None,
+    extra_future: Any = None,
 ) -> BaseException | None:
     """Broadcast cancellation once for each reachable, unfinished Fleet job."""
     first_error: BaseException | None = None
@@ -67,7 +68,10 @@ def _cancel_fleet_pending(
             if item is not None:
                 # One request, sent without waiting, is all this side does.
                 item.cancel_requested = True
-            handle.cancel_sample(render_id, wait=False)
+            owner = extra_future if item is None else None
+            if isinstance(item, _FleetPending):
+                owner = item.future
+            cancel_landing.cancel(handle, render_id, owner)
         except BaseException as exc:
             first_error = prefer_error(
                 first_error, exc, "additional fleet cancellation failed")

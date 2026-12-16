@@ -266,6 +266,7 @@ class MeshHandle:
                       wait: bool = True) -> list:
         """Set the per-rank denoise cancellation event outside the GPU lock."""
         return mesh_rpc.cancel_sample(self, render_id, timeout_s, wait, log)
+    _cancel_by_id = cancel_sample  # Preserve the default dispatch identity across overrides.
 
     def shutdown(
         self, timeout_s: float = 60.0, *, stop_timeout_s: float | None = None, _reconcile_token: object | None = None,

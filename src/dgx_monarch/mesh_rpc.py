@@ -20,7 +20,7 @@ from .transfer_utils import (
 log = get_logger(__name__)
 
 
-def cancel_sample(handle: Any, render_id: str, timeout_s: float, wait: bool, logger: Any) -> list:
+def cancel_sample(handle: Any, render_id: str, timeout_s: float, wait: bool, logger: Any, *, owner: Any = ...) -> list:
     """Time cancellation dispatch without waiting for the GPU queue."""
     from .runtime_diagnostics import phase
 
@@ -28,12 +28,15 @@ def cancel_sample(handle: Any, render_id: str, timeout_s: float, wait: bool, log
         return []
     try:
         with phase("cancel"):
-            if not wait:
-                handle.workers.cancel_sample.broadcast(str(render_id))
-                cancel_landing.note_sent(handle)
-                return []
-            replies = handle.call_all("cancel_sample", str(render_id), timeout_s=timeout_s)
-            cancel_landing.note_sent(handle)
+            target = str(render_id)
+            attempt = cancel_landing.begin(handle, target, owner)
+            if wait:
+                replies = handle.call_all("cancel_sample", target, timeout_s=timeout_s)
+            else:
+                handle.workers.cancel_sample.broadcast(target)
+                replies = []
+            if attempt is not None:
+                attempt.sent = True
             return replies
     except Exception as exc:
         logger.warning("distributed cancellation request failed for %s: %r", render_id, exc)

@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
-from .. import mesh_setup, runtime_observer
+from .. import cancel_landing, mesh_setup, runtime_observer
 from ..log import get_logger
 from ..refusal import parse_leading_refusal_tag
 from ..retry_policy import retry_twice
@@ -329,7 +329,7 @@ class PendingRender:
             return True
 
     def cancel(self) -> None:
-        self._handle.cancel_sample(self._render_id, wait=False)
+        cancel_landing.cancel(self._handle, self._render_id, self._future)
 
     def _cancel_best_effort(self, context: str) -> BaseException | None:
         try:

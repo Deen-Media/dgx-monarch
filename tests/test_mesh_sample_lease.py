@@ -18,6 +18,7 @@ from topology_transition_helpers import (
     _Endpoint,
     _Future,
     _handle,
+    _named_lease,
     _ObservedLock,
     _ValueMesh,
     _Workers,
@@ -769,36 +770,37 @@ def test_retirement_recovery_debits_only_its_own_interrupt(monkeypatch, sibling,
     from dgx_monarch import cancel_landing
 
     handle, _old, _new = _handle(_Workers([]))
-    handle.sample_leases = {1: 2} if sibling == 1 else {1: 1, sibling: 1}
-    first = mesh_setup.SetupBoundFuture(object(), handle, 1)
-    second = mesh_setup.SetupBoundFuture(object(), handle, sibling)
+    first = _named_lease(handle, 1, "first")
+    second = _named_lease(handle, sibling, "second")
     old = first.begin_read()
     first.end_read(old)
     # Even consecutive interrupts can have the same clock reading.
     monkeypatch.setattr(cancel_landing, "time", SimpleNamespace(monotonic=lambda: 10.0))
-    cancel_landing.note_sent(handle)
-    original = type(handle).__setattr__
+    handle.cancel_sample("first", wait=False)
+    handle.cancel_sample("second", wait=False)
+    assert cancel_landing.landing(handle)
+    original = cancel_landing.retire_locked
 
-    def pause(self, name, value):
-        if self is handle and name == cancel_landing.LEASES_AT:
+    def pause(lease):
+        if lease is first:
             if after:
-                original(self, name, value)
+                original(lease)
             raise KeyboardInterrupt("debit interrupted")
-        original(self, name, value)
+        original(lease)
 
     with monkeypatch.context() as patch:
-        patch.setattr(type(handle), "__setattr__", pause)
+        patch.setattr(cancel_landing, "retire_locked", pause)
         with pytest.raises(KeyboardInterrupt, match="debit interrupted"):
             first.release()
     assert handle.sample_leases == {sibling: 1}
     second.release()
     assert not handle.sample_leases
     if fresh:
-        handle.sample_leases[1] = 1
-        cancel_landing.note_sent(handle)
+        _named_lease(handle, 1, "first")
+        handle.cancel_sample("first", wait=False)
     del old
     if not fresh:
-        handle.sample_leases[1] = 1
+        _named_lease(handle, 1, "first")
     assert cancel_landing.landing(handle) is fresh
     assert bool(cancel_landing.still_landing_text(handle)) is fresh
 
@@ -807,8 +809,8 @@ def test_a_contended_cancel_stamp_never_waits_or_reuses_an_earlier_interrupt():
     from dgx_monarch import cancel_landing
 
     handle, _old, _new = _handle(_Workers([]))
-    handle.sample_leases = {1: 1}
-    cancel_landing.note_sent(handle)
+    _named_lease(handle, 1, "first")
+    handle.cancel_sample("first", wait=False)
     assert cancel_landing.landing(handle)
     attempts = []
 
@@ -817,8 +819,9 @@ def test_a_contended_cancel_stamp_never_waits_or_reuses_an_earlier_interrupt():
             attempts.append(blocking)
             return False
 
-    handle.lock = Busy()
-    cancel_landing.note_sent(handle)
+    lock, handle.lock = handle.lock, Busy()
+    handle.cancel_sample("first", wait=False)
+    handle.lock = lock
     assert attempts == [False]
     assert not cancel_landing.landing(handle)
     assert cancel_landing.still_landing_text(handle) is None

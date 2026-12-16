@@ -599,7 +599,7 @@ copied from historical evidence.
    world, policy, full requests, artifacts, selected-worker parity, and finally
    recomputed from the worker's source identity before load and adoption at
    [`mesh_residency.py:165-245`](../src/dgx_monarch/mesh_residency.py#L165-L245 "anchor:assert_fleet_residency_grant"),
-   [`mesh_rpc.py:276-399`](../src/dgx_monarch/mesh_rpc.py#L276-L399 "anchor:verify_request_artifacts"),
+   [`mesh_rpc.py:279-402`](../src/dgx_monarch/mesh_rpc.py#L279-L402 "anchor:verify_request_artifacts"),
    [`worker_authorization.py:9-65`](../src/dgx_monarch/actor/worker_authorization.py#L9-L65 "anchor:verify_sample_artifact_authorization"), and
    [`worker_authorization.py:145-155`](../src/dgx_monarch/actor/worker_authorization.py#L145-L155 "anchor:assert_resident_artifact_identity"),
    with production call order at
@@ -688,10 +688,10 @@ copied from historical evidence.
     Authorization, setup binding, driver validation, and
     worker revalidation are
     [`gate_identity.py:346-486`](../src/dgx_monarch/nodes/gate_identity.py#L346-L486 "anchor:authorize_normal_render"),
-    [`render_submit.py:229-474`](../src/dgx_monarch/nodes/render_submit.py#L229-L474 "anchor:_submit_render_guarded"),
+    [`render_submit.py:229-476`](../src/dgx_monarch/nodes/render_submit.py#L229-L476 "anchor:_submit_render_guarded"),
     [`mesh_residency.py:96-161`](../src/dgx_monarch/mesh_residency.py#L96-L161 "anchor:assert_normal_render_residency_mode"),
     [`mesh_residency.py:253-397`](../src/dgx_monarch/mesh_residency.py#L253-L397 "anchor:assert_normal_render_residency_grant"),
-    [`mesh_rpc.py:276-399`](../src/dgx_monarch/mesh_rpc.py#L276-L399 "anchor:verify_request_artifacts"), and
+    [`mesh_rpc.py:279-402`](../src/dgx_monarch/mesh_rpc.py#L279-L402 "anchor:verify_request_artifacts"), and
     [`worker_authorization.py:9-65`](../src/dgx_monarch/actor/worker_authorization.py#L9-L65 "anchor:verify_sample_artifact_authorization").
     Exact precedence/topology, ledger-read refusal, field tampering, and mode
     regressions are
@@ -979,8 +979,8 @@ copied from historical evidence.
   boundaries are
   [`gate_identity.py:288-301`](../src/dgx_monarch/nodes/gate_identity.py#L288-L301 "anchor:model_for_request"),
   [`gate_identity.py:346-486`](../src/dgx_monarch/nodes/gate_identity.py#L346-L486 "anchor:authorize_normal_render"),
-  [`render_submit.py:229-474`](../src/dgx_monarch/nodes/render_submit.py#L229-L474 "anchor:_submit_render_guarded"),
-  [`mesh_rpc.py:276-399`](../src/dgx_monarch/mesh_rpc.py#L276-L399 "anchor:verify_request_artifacts"),
+  [`render_submit.py:229-476`](../src/dgx_monarch/nodes/render_submit.py#L229-L476 "anchor:_submit_render_guarded"),
+  [`mesh_rpc.py:279-402`](../src/dgx_monarch/mesh_rpc.py#L279-L402 "anchor:verify_request_artifacts"),
   [`worker_authorization.py:9-65`](../src/dgx_monarch/actor/worker_authorization.py#L9-L65 "anchor:verify_sample_artifact_authorization"), and
   [`worker_authorization.py:145-155`](../src/dgx_monarch/actor/worker_authorization.py#L145-L155 "anchor:assert_resident_artifact_identity"), with source-skew coverage in
   [`test_runtime_remediation.py:1777-1803`](../tests/test_runtime_remediation.py#L1777-L1803 "anchor:test_normal_grant_rejects_driver_worker_source_manifest_mismatch").

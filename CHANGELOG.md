@@ -2935,8 +2935,9 @@ sections after them list every change.
   releasing the mesh lock. A callback added during an interrupted retirement
   survives recovery. Retrying one sample's retirement preserves the
   counts and deferred failures of other samples.
-  Reset also distinguishes a new sample from earlier work whose
-  cancellation was interrupted during cleanup.
+  Reset now checks cancellation for each live request. Cancelling one
+  job no longer makes Reset wait for another job on the same setup or
+  attribute that job to the interrupt.
 - The Worker's actor ledger tracker keeps the ledger path of the home it
   started with, instead of reading `HOME` again on every tick. A Worker loop
   no longer overwrites the record of another live loop of the same account:

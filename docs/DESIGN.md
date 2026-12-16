@@ -1775,13 +1775,23 @@ sampling-spec drift fails closed.
   covers the helper waits above and assumes the lock can be released
   and the effects of each interrupted store can be checked.
 
-  Reset tracks the leases present when cancellation was sent. Retiring
-  a sibling replaces the counts for that interrupt. Retrying a retirement
-  still updates those counts once, even if the sibling retired first.
-  A later interrupt has its own identity, even at the same clock reading.
-  After sending cancellation the driver tries to snapshot the leases
-  without waiting for the mesh lock. If the lock is busy, Reset uses its
-  ordinary active-work check and skips the interrupt-specific wait.
+  A cancellation addresses one render ID. Before sending, the driver
+  identifies the exact request and records the start time of this
+  attempt. Only a successful return from dispatch or the requested
+  reply wait counts. A delayed return cannot mark a different request
+  or a later attempt. A progress monitor can cancel a queued request
+  before submission. Its identity becomes live only when that request
+  registers its lease. Retirement removes that identity independently
+  of other samples on the same setup.
+
+  Reset checks that every live sample lease belongs to a distinct
+  identified request with a recent cancellation. This includes sends
+  from cleanup. The oldest qualifying send limits the wait to 15 seconds
+  and the refusal message to 120 seconds. Repeated cancellation cannot
+  extend one Reset's wait beyond 15 seconds. A busy lock, duplicate ID
+  or missing evidence skips the advice. Reset still checks active work
+  under the mesh lock. The driver observes sends and lease ownership.
+  Neither proves that a Worker has stopped.
 
   If both prebuilt scratch threads fail to start before either claim is applied
   while the caller is on an active event loop, there is no safe off-loop

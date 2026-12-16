@@ -5,7 +5,7 @@ import time
 from contextlib import contextmanager
 from typing import Any
 
-from . import driver_exit, mesh_lease_retirement
+from . import cancel_landing, driver_exit, mesh_lease_retirement
 from . import mesh_setup_state as _state
 from .mesh_lease import (  # noqa: F401  # Public mesh_setup compatibility API.
     SetupBoundFuture,
@@ -249,6 +249,7 @@ def stop_failed_setup_procs(handle: Any) -> BaseException | None:
 def dispatch_sample(
     handle: Any, send: Any, *, setup_token: SetupToken | None,
     authority: SetupBoundFuture | None = None,
+    render_id: str | None = None,
 ) -> SetupBoundFuture:
     """Own a logical session through one sample's terminal lease."""
     from .mesh_session import RenderSession, claim_render_session
@@ -279,7 +280,7 @@ def dispatch_sample(
             with session.activate():
                 return _dispatch_sample_bound(
                     handle, send, setup_token=setup_token,
-                    sample_authority=sample_authority)
+                    sample_authority=sample_authority, render_id=render_id)
         except BaseException as exc:
             primary = exc
             if sample_authority is not None:
@@ -333,6 +334,7 @@ def _dispatch_sample_bound(
     *,
     setup_token: SetupToken | None,
     sample_authority: SetupBoundFuture,
+    render_id: str | None = None,
 ) -> SetupBoundFuture:
     """Authorize, lease, and enqueue under an activated logical session."""
     try:
@@ -351,6 +353,7 @@ def _dispatch_sample_bound(
                 raise RuntimeError("sample authority belongs to a different setup generation")
             driver_exit.refuse_new_call()  # waited for the lock: no lease, no abandoned mark
             sample_authority._register_locked()
+            cancel_landing.admit_locked(sample_authority, render_id)
             sample_authority._mark_enqueue_started_locked()
             future = send()
             sample_authority._bind_future_locked(future)
@@ -380,6 +383,7 @@ def dispatch_sample_to_actor(
     return dispatch_sample(
         handle,
         lambda: worker.sample.call_one(payload, progress_port=progress_port),
+        render_id=payload.get("_dgxm_render_id"),
         setup_token=setup_token,
         authority=authority)
 
@@ -403,6 +407,7 @@ def dispatch_collective_sample(
     return dispatch_sample(
         handle,
         lambda: handle.workers.sample.call(request, progress_port=progress_port),
+        render_id=request.get("_dgxm_render_id"),
         setup_token=setup_token,
         authority=authority)
 

@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import cancel_landing
 from . import mesh_lease_retirement as _retirement
 from .mesh_lease_retirement import (
     _RetirementPlan,
@@ -59,6 +60,7 @@ class SetupBoundFuture:
     _pending_completion: tuple[BaseException | None, list[Any]] | None = field(
         default=None, repr=False)
     _pending_deliberate: bool = field(default=False, repr=False)
+    _cancel_request: cancel_landing._Admission | None = field(default=None, init=False, repr=False, compare=False)
     # One slot. dict.setdefault publishes an exact owner in one operation,
     # even when a collector cannot safely take the handle lock first.
     _delivery_claim: dict[None, object] = field(default_factory=dict, init=False, repr=False, compare=False)

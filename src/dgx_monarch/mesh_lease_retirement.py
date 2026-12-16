@@ -26,7 +26,6 @@ class _RetirementPlan:
     finalizers: list[Any]
     abandoned: bool = False
     retired: bool = False
-    cancel_stamp: Any = None
     deferred: BaseException | None = None
     deferred_deliberate: bool = False
     detached: bool = False
@@ -108,7 +107,6 @@ def _account_locked(self, plan: _RetirementPlan) -> None:
     plan.deferred = getattr(handle, "deferred_supervision_error", None) if last else None
     plan.deferred_deliberate = plan.deferred is not None and bool(
         getattr(handle, "_deferred_eviction_deliberate", False))
-    plan.cancel_stamp = getattr(handle, cancel_landing.LEASES_AT, None)
     try:
         if target:
             leases[generation] = target
@@ -149,17 +147,16 @@ def apply_retirement_plan_locked(self) -> None:
     plan = self._retirement_plan
     if plan is None:
         return
-    _account_locked(self, plan)
-    if plan.cancel_stamp is not None:
-        current = getattr(self.handle, cancel_landing.LEASES_AT, None)
-        # Check whether the snapshot changed even if the store raised.
-        # A sibling that ran between attempts kept the send identity.
-        try:
-            cancel_landing.lease_retired(self.handle, self.generation, plan.cancel_stamp)
-            plan.cancel_stamp = None
-        finally:
-            if getattr(self.handle, cancel_landing.LEASES_AT, None) is not current:
-                plan.cancel_stamp = None
+    try:
+        _account_locked(self, plan)
+    finally:
+        if plan.retired:
+            request = getattr(self, "_cancel_request", None)
+            if request is not None:
+                # A later request can reuse this ID even if removal of
+                # the old entry is interrupted after its lease retired.
+                request.retired = True
+            cancel_landing.retire_locked(self)
     _detach_locked(self.handle, plan)
     self.state = plan.state
     self.retire_to = None

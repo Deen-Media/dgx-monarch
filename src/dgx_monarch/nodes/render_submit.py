@@ -21,7 +21,7 @@ from contextvars import ContextVar
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
-from .. import mesh_setup, reconcile_running, restart_reattach, runtime_observer, vae_decode_relief
+from .. import cancel_landing, mesh_setup, reconcile_running, restart_reattach, runtime_observer, vae_decode_relief
 from ..adoption_evidence import (
     CONTEXT_REQUEST_KEY as _ADOPTION_CONTEXT_REQUEST_KEY,
 )
@@ -413,9 +413,10 @@ def _submit_render_guarded(
     guard.telemetry_started = True
     render_progress.start(
         steps_hint, progress_meta, token=guard.telemetry_token)
+    monitor = cancel_landing.Monitor(handle, render_id)
     progress = ProgressReceiver(
         steps_hint, on_step=progress_on_step, step_token=guard.telemetry_token,
-        on_cancel=lambda: handle.cancel_sample(render_id, wait=False))
+        on_cancel=monitor)
     guard.progress = progress
     progress.__enter__()
 
@@ -424,6 +425,7 @@ def _submit_render_guarded(
         future = mesh_setup.prepare_sample(handle, setup_token)
         guard.future = future
         if future is not None:
+            monitor.bind(future)
             session.track(future)
         guard.dispatch_started = True
         submitted = mesh_setup.submit_sample(

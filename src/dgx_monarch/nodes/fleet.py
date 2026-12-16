@@ -9,7 +9,7 @@ from __future__ import annotations
 import copy
 import uuid
 
-from .. import mesh_setup, native_return_latch, runtime_observer, sampling_contract, telemetry_fleet
+from .. import cancel_landing, mesh_setup, native_return_latch, runtime_observer, sampling_contract, telemetry_fleet
 from ..constants import MODEL_TYPE, NODE_CATEGORY
 from ..log import get_logger
 from ..mesh import ensure_live, mark_defunct_on_supervision_failure
@@ -404,13 +404,15 @@ class DGXMonarchFleetKSampler:
                 render_id = request["_dgxm_render_id"]
                 consent_waiver.stamp_request(request, spec, Topology(world=1), 1, render_id)
                 # A world-one job has one result leader, so its done ends the stream.
+                monitor = cancel_landing.Monitor(handle, render_id)
                 progress = ProgressReceiver(
                     steps_n, on_step=on_step(i), track_render=True, leaders=1,
-                    on_cancel=lambda rid=render_id: handle.cancel_sample(rid, wait=False))
+                    on_cancel=monitor)
                 progress.__enter__()
                 future = mesh_setup.prepare_sample(handle, setup_token)
                 submit_kwargs = mesh_setup.token_kwargs(setup_token)
                 if future is not None:
+                    monitor.bind(future)
                     session.track(future)
                     submit_kwargs["authority"] = future
                 execution_scope = runtime_observer.prepare(request, i)
@@ -447,8 +449,9 @@ class DGXMonarchFleetKSampler:
                 interrupted_progress = locals().get("progress")
                 interrupted_render_id = locals().get("render_id")
                 for callback, label in (
-                    (lambda rid=interrupted_render_id:
-                     _cancel_fleet_pending(handle, pending, extra_render_id=rid),
+                    (lambda rid=interrupted_render_id, future=interrupted_future:
+                     _cancel_fleet_pending(handle, pending, extra_render_id=rid,
+                                           extra_future=future),
                      "fleet cancellation before abort drain failed"),
                     (lambda future=interrupted_future, published=was_published:
                      _retire_fleet_future(future, consumed=False)
