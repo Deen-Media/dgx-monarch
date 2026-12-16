@@ -2177,17 +2177,18 @@ honours; an OFF that lands late stands, the safe direction, and the driver log
 says so once. The memo write after that check is not bounded, so an ON can
 still land late, when another writer holds the memo's lock or when its own
 memo write (its fsyncs on a slow disk) outlasts the margin. An OFF posted
-while that ON still waits is refused as another change under way, and the ON
-then lands, so the user turns rescue off again; an OFF posted after it has
-landed does so. A 200 from `POST /dgxm/consent` whose user must know something
-(a revoke row not durable or not written, a setting that may not survive a
-power cut) carries that text in `notice`, a new field present only in those
-two cases. `detail` carries what it carried before: the words of a refusal
-and, on a 200 from a clear-and-retry accept, what the clear did
-(`nodes/old_model_clear.py`). The panel shows a notice where it shows a
-failure, under the toggle or in place of the revoked row, without "Could not",
-until the next action on that control or until a card or grant comes back
-under that key.
+meanwhile waits its turn for the toggle's lock: if the ON still waits on the
+memo when that wait ends, the OFF is refused as another change under way, the
+ON then lands, and the user turns rescue off again; if the ON has landed by
+then, the OFF takes its turn and turns rescue off. A 200 from `POST
+/dgxm/consent` whose user must know something (a revoke row not durable or not
+written, a setting that may not survive a power cut) carries that text in
+`notice`, a new field present only in those two cases. `detail` carries what
+it carried before: the words of a refusal and, on a 200 from a clear-and-retry
+accept, what the clear did (`nodes/old_model_clear.py`). The panel shows a
+notice where it shows a failure, under the toggle or in place of the revoked
+row, without "Could not", until the next action on that control or until a
+card or grant comes back under that key.
 
 **What an aborted ceremony may take, and from whom.** If a Gate run ends
 without a verdict, first-use handling normally disables both residency

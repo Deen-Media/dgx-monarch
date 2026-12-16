@@ -38,8 +38,9 @@ STANDING_REASON = ("Capacity rescue is allowed without asking: when stock reside
 # An ON checks the deadline again between its row and its memo, with the same
 # margin. The memo write after it (consent_store) is not bounded, so an ON can
 # still land late, when another writer holds the memo's lock or when its own
-# fsyncs on a slow disk outlast the margin; an OFF posted while it waits is
-# refused as a change under way, and the user turns rescue off again.
+# fsyncs on a slow disk outlast the margin. An OFF posted meanwhile waits its
+# turn: if the ON still waits when that wait ends, the OFF is refused and the
+# user turns rescue off again; otherwise the OFF turns rescue off.
 _LOCK = threading.Lock()
 _LOCK_WAIT_S = 5.0
 _DEADLINE_MARGIN_S = 1.0

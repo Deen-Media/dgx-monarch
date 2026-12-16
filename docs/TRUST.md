@@ -908,11 +908,13 @@ copied from historical evidence.
     that lands late stands and is logged once. The memo write after that check
     is not bounded, so an ON can still land late, when another writer holds
     the memo's lock or when its own memo write (its fsyncs on a slow disk)
-    outlasts the margin; an OFF posted while it waits is refused as another
-    change under way, and the user turns rescue off again once it lands
-    ([`consent_standing.py:61-72`](../src/dgx_monarch/nodes/consent_standing.py#L61-L72 "anchor:_save"),
-    [`consent_standing.py:79-109`](../src/dgx_monarch/nodes/consent_standing.py#L79-L109 "anchor:_change"),
-    [`consent_standing.py:112-132`](../src/dgx_monarch/nodes/consent_standing.py#L112-L132 "anchor:toggle"),
+    outlasts the check's 1 s margin. An OFF posted meanwhile waits its turn
+    for the toggle's lock: it is refused as another change under way only if
+    the ON still waits when that wait ends, and the user then turns rescue off
+    again once the ON lands; otherwise the OFF turns rescue off
+    ([`consent_standing.py:62-73`](../src/dgx_monarch/nodes/consent_standing.py#L62-L73 "anchor:_save"),
+    [`consent_standing.py:80-110`](../src/dgx_monarch/nodes/consent_standing.py#L80-L110 "anchor:_change"),
+    [`consent_standing.py:113-133`](../src/dgx_monarch/nodes/consent_standing.py#L113-L133 "anchor:toggle"),
     covered by
     [`test_consent_endpoints.py:1488-1502`](../tests/test_consent_endpoints.py#L1488-L1502 "anchor:test_a_toggle_whose_memo_is_not_replaced_does_not_change_and_writes_no_revoke_row"),
     [`test_consent_endpoints.py:1505-1543`](../tests/test_consent_endpoints.py#L1505-L1543 "anchor:test_the_toggle_follows_its_memo_when_only_the_memos_directory_did_not_sync"),
