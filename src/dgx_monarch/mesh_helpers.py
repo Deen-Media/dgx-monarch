@@ -232,9 +232,9 @@ def publish_supervision_failure_state(
                 and not getattr(handle, "replacement_blocked", None))
         )
         if not deliberate_route and not deliberate:
-            # The only writer, and only where nothing owns this teardown: a
-            # fault carrying a Reset's own stop reason is a teardown someone
-            # pressed, not a death, so no liveness proof may release its stop timeout.
+            # Only where nothing owns this teardown: a Reset's own stop reason is
+            # a teardown someone pressed, not a death. The other writer reads every
+            # loop on a new id instead (restart_evidence), never a fault's text.
             handle._supervision_death_report = text[:200]
         completed = bool(getattr(handle, "teardown_complete", False))
         deferred = False
@@ -321,7 +321,8 @@ def mark_defunct_on_supervision_failure(handle, exc: BaseException, *,
     if not supervision_chain and not _absorb.hits(
             "string-fallback", text, ("Supervision", "peer closed")):
         return
-    _publish_defunct(handle, exc, text, holding_lock=holding_lock)
+    if not mesh_teardown.stop_owns_quote_refusal(handle):  # that stop holds the lock this publishes under
+        _publish_defunct(handle, exc, text, holding_lock=holding_lock)
 
 
 def mark_defunct_deliberate(handle, exc: BaseException, *,
