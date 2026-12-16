@@ -386,7 +386,8 @@ def test_a_dual_model_render_keeps_its_route_at_four_sparks(monkeypatch, tmp_pat
     """A dual-model guider runs a second file on every rank (actor/dual_model_cfg.py),
     whose heads the fold does not read, and the fold's proof is one model's forward,
     so such a render keeps the route it had: uly2+ring2 at four Sparks, with a
-    negative wired and with none (its image-only call), where its single-model twin,
+    negative wired, with none (its image-only call) and with an empty list, where
+    its single-model twin,
     the same call on a CFG or a basic guider, folds to uly4."""
     latent = torch.randn(1, 16, 128, 128)  # 4096 image tokens; 77 text rows pad
 
@@ -399,8 +400,8 @@ def test_a_dual_model_render_keeps_its_route_at_four_sparks(monkeypatch, tmp_pat
         return topo.describe(), reason
 
     duals = [route({"kind": "dual_model", "positive": [_entry(77)], "negative": negative,
-                    "cfg": 4.0})[0] for negative in ([_entry(77)], None)]
-    assert duals == ["uly2+ring2", "uly2+ring2"], duals
+                    "cfg": 4.0})[0] for negative in ([_entry(77)], None, [])]
+    assert duals == ["uly2+ring2", "uly2+ring2", "uly2+ring2"], duals
     for twin in ({"kind": "cfg", "positive": [_entry(77)], "negative": [_entry(77)], "cfg": 4.0},
                  {"kind": "basic", "positive": [_entry(77)], "cfg": 1.0}):
         topo, reason = route(twin)

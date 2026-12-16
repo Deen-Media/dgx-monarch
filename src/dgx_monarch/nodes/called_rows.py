@@ -40,7 +40,9 @@ MASK_ALL_ONES = "attention_mask.all_ones"
 # pads a KSampler's pair or a CFG guider's), and with no negative wired it runs an
 # image-only call there (actor/dual_model_cfg.build_dual_model_guider). The tag
 # always holds one, so auto knows the render loads a second file
-# (nodes/auto_streams.py keeps such a render's route).
+# (nodes/auto_streams.py keeps such a render's route). For an empty list the
+# Worker runs the empty list, not an image-only call, and the entry is only a
+# marker that the render loads two files: nothing reads its rows.
 UNCOND_MODEL = "uncond_model"
 
 Shapes = tuple[tuple[int, ...], ...] | None
