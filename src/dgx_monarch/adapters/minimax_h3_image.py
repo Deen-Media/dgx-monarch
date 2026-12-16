@@ -36,7 +36,7 @@ from .base import (
     sp_world,
     usp_options,
 )
-from .minimax_h3 import H3_SCALE_ROLES
+from .minimax_h3 import H3_SCALE_ROLES, h3_ways_out
 from .minimax_h3_packing import (
     assert_image_grid,
     h3_image_modulation_plan,
@@ -101,8 +101,13 @@ def _reject_unsupported_image_features(x: Any, transformer_options: dict[str, An
         ))
 
 
-def _reject_padded_ring(n_pad_rows: int) -> None:
-    """Refuse, class P, a padded Ring or hybrid render: the exact pad exclusion is Ulysses-only."""
+def _reject_padded_ring(n_pad_rows: int, model: Any = None) -> None:
+    """Refuse, class P, a padded Ring or hybrid render: the exact pad exclusion is Ulysses-only.
+
+    The ways out are MiniMax H3's (minimax_h3.h3_ways_out): the Ulysses presets
+    that run ``model``'s heads at this world, or that none does, and the two
+    others, never 'single'.
+    """
     from xfuser.core.distributed import get_ring_parallel_world_size
 
     if get_ring_parallel_world_size() > 1:
@@ -111,9 +116,8 @@ def _reject_padded_ring(n_pad_rows: int) -> None:
             f"minimax_h3_image: this packed sequence needs {n_pad_rows} divisibility pad "
             "row(s), and the exact pad exclusion is Ulysses-only. The model's attention is "
             "maskless and fully bidirectional, so ring or hybrid attention would attend the "
-            "synthetic rows. Run this workflow on a uly* topology, or pick a canvas and prompt "
-            "whose packed token total divides the sequence-parallel degree, or take a true "
-            "single-GPU reference (mode=local, gpus_per_host=1) (docs/MODELS.md).",
+            f"synthetic rows. {h3_ways_out(model)}, or take a true single-GPU reference "
+            "(mode=local, gpus_per_host=1) (docs/MODELS.md).",
         ))
 
 
@@ -198,7 +202,7 @@ class MiniMaxH3ImageAdapter(Adapter):
             rope_freqs = rope_rotation_table(self.rope_freqs(pos_local, device), h.dtype)
             drop_rows = padded_row_indices([(seq_orig, h.shape[0])])
             if drop_rows:
-                _reject_padded_ring(len(drop_rows))
+                _reject_padded_ring(len(drop_rows), self)
             usp_opts = usp_options(transformer_options, attn, drop_rows=drop_rows)
 
             prefetch_queue = comfy.model_prefetch.make_prefetch_queue(

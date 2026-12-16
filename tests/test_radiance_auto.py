@@ -1,9 +1,9 @@
 """Radiance on ``auto``: a pair of different text rows the driver reads skips the cfg rows.
 
-A pair the driver cannot read (more than one entry, a ControlNet, a timestep
-range or an area) still keeps cfg2 on a Radiance file cast to FP8 at load, or
-an MXFP8 or NVFP4 one, below 1.64 MP, and on any FP8-kind file from 1.2 to
-1.64 MP, and the Worker refuses it there where its rows differ.
+The sampler's tag (nodes/called_rows.py) gives the driver every entry's rows,
+so a pair of two entries, a ControlNet, a timestep range or an area is read as
+the Worker reads it (tests/test_uly4_padded_fold.py). Only a conditioning the
+tag cannot read at all still keeps cfg2 where the rows keep an equal pair.
 
 Radiance reads as Chroma, and Chroma's cfg2 rows take only a prompt and a
 negative of different text rows. cfg2 makes them one batch by padding the

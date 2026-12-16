@@ -199,7 +199,7 @@ class MOSSImageAdapter(Adapter):
             hw = H * W
             rows = hw + context.shape[1]
             vetted = vet_block_replacements(transformer_options, len(self.layers))
-            refuse_padded_ring(0, joint_pad_count(rows))
+            refuse_padded_ring(0, joint_pad_count(rows), self)
             # B. The replicated prelude: stock's calls on stock's rows.
             dtype, device = x.dtype, x.device
             opts0 = transformer_options.copy()

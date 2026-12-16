@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from .log import get_logger
 from .refusal import RefusalClass, refusal
 from .topology_cfg_evidence import cfg_evidence_for, cfg_row_is_eligible
+from .topology_fold import padded_ulysses_fold, refuse_stranded_cfg
 from .topology_table import _FALLBACK_RULE, AUTO_TABLE, AutoRule
 
 log = get_logger(__name__)
@@ -160,22 +161,6 @@ VALIDATED_ULYSSES_FOLD_NOTES: dict[tuple[str, int], str] = {
 }
 
 
-def _presets_tiling(world: int) -> list[str]:
-    """Preset names whose degrees multiply to ``world``, so dp stays at one.
-
-    The operator's escape from an auto refusal: every one of these runs the
-    whole world on model parallelism, whatever the batch size is.
-    """
-    names = []
-    for name, degrees in PRESETS.items():
-        product = 1
-        for key in ("ulysses", "ring", "cfg"):
-            product *= int(degrees.get(key, 1))
-        if product == world:
-            names.append(name)
-    return names
-
-
 def _strands_ranks(topo: Topology, batch_size: int) -> bool:
     """Whether ``topo`` leaves data-parallel ranks that this batch cannot split."""
     return topo.dp > 1 and batch_size % topo.dp != 0
@@ -250,6 +235,8 @@ def choose_auto_topology(
     pair_kind: str | None = None,
     sequence_refused: bool = False,
     cfg_refused: bool = False,
+    stream_rows: tuple[int, ...] = (),
+    header_heads: tuple[int, ...] = (),
 ) -> AutoDecision:
     """Resolve ``auto`` and log the selected row and rationale.
 
@@ -275,7 +262,10 @@ def choose_auto_topology(
     ``sequence_refused`` too and has no route to fall to. ``fits_resident=False``
     adds FSDP for capacity. Spare ranks use data parallel only when the batch
     divides evenly; otherwise a pure sequence-parallel row folds them in, and
-    a cfg row raises UnsupportedModelError. ``views`` says the conditioning
+    a cfg row raises UnsupportedModelError. At four Sparks a fold whose ring
+    would refuse a padded stream takes pure Ulysses where ``stream_rows`` (the
+    rows each sharded stream holds) pad and ``header_heads`` (the file's head
+    counts) tile four ranks (topology_fold.padded_ulysses_fold). ``views`` says the conditioning
     carries UltraTex view inputs (adapters/flux_views.py): for the Flux
     families that read them auto skips every cfg row, whose split would cut a
     sample's views apart, and refuses where data parallelism or ring would
@@ -438,40 +428,13 @@ def choose_auto_topology(
             if standing:
                 note = f"{note}; {standing}"
         elif topo.cfg > 1:
-            # A ring fold fails the same way a Ulysses fold does: either builds
-            # a cfg-plus-sequence composite no row names, so auto refuses rather
-            # than resolve a shape nothing measured. World 2 never reaches
-            # this: a cfg2 row leaves no spare rank there.
-            from .adapters.base import UnsupportedModelError
-
-            choices = "" if sequence_refused else ", ".join(_presets_tiling(world))
-            if sequence_refused:  # every preset that tiles the world splits the sequence
-                clause = (f"render at world 2 or on one GPU: every preset that tiles world "
-                          f"{world} splits the sequence, and {family}'s sharded forward "
-                          "refuses what this pair carries")
-            elif choices:
-                clause = f"pick an explicit preset that tiles world {world}: {choices}"
-            else:
-                clause = (f"no shipped preset tiles world {world} exactly, so render this "
-                          "at a world size one of them tiles")
-            # DESIGN 5.9: a waiver is an expert choice about a typed topology,
-            # so this auto refusal is class K with no guard.
-            owned = (
-                "That list names what tiles the world, not what auto would "
-                "grant: a typed preset is the operator's choice, and one of "
-                "them can be the composite auto just declined to derive. "
-                if choices else "")
-            raise UnsupportedModelError(refusal(
-                RefusalClass.KNOWN_WRONG,
-                f"auto matched table row {chosen.row} for {family}, which is "
-                f"cfg{topo.cfg}, and batch {batch_size} cannot split the "
-                f"{topo.dp} data-parallel rank(s) world {world} leaves over. "
-                "Folding them into ulysses or ring would build a "
-                "cfg-plus-sequence topology no auto table row names and no "
-                f"fidelity matrix has measured. Either {clause}, or send a "
-                f"batch size that is a multiple of {topo.dp}. {owned}There is "
-                "no waiver for this refusal: auto resolves measured rows only.",
-            ))
+            refuse_stranded_cfg(chosen.row, family, topo, batch_size, world,
+                                sequence_refused)
+        elif (padded := padded_ulysses_fold(  # a views or refused pair keeps today's answer
+                topo, world, () if views or sequence_refused else stream_rows,
+                header_heads)) is not None:
+            topo, clause = padded
+            note = f"{note}; batch {batch_size} cannot split dp; {clause}"
         else:
             topo = replace(topo, ring=topo.ring * topo.dp, dp=1)
             note = f"{note}; batch {batch_size} cannot split dp; folded into ring{topo.ring}"

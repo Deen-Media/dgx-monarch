@@ -314,8 +314,11 @@ def _make_usp_attention_callable(
 
             ring_world = get_ring_parallel_world_size()
         if padded:
+            from .ring_refusals import heads_remedy_here
+
             assert_ulysses_only_padding(
-                ring_world, len(drop_rows or ()) + len(kv_drop_rows or ()))
+                ring_world, len(drop_rows or ()) + len(kv_drop_rows or ()),
+                remedy=heads_remedy_here(h, kv_heads) if ring_world > 1 else None)
         if query_bias_groups:
             assert_ulysses_only_query_bias(ring_world)
         if sequence_order is not None and ring_world != 1:

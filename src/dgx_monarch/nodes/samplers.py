@@ -118,7 +118,8 @@ class DGXMonarchKSampler:
         out = run_render(model, request, sampler_latent(
             latent_image, sampler_name, text_rows_differ(positive, negative),
             conditioning_carries_views(positive, negative),
-            sequence_split_refused(model, positive, negative)),
+            sequence_split_refused(model, positive, negative),
+            calls={"positive": positive, "negative": negative}, cfg_value=float(cfg)),
             cfg_value=float(cfg), steps_hint=int(steps))
         out.pop("_dgxm_denoised", None)
         return _sampler_result(out)
@@ -198,7 +199,8 @@ class DGXMonarchKSamplerPipeline:
         latent_image = sampler_latent(
             latent_image, sampler_name, text_rows_differ(positive, negative),
             conditioning_carries_views(positive, negative),
-            sequence_split_refused(model, positive, negative))
+            sequence_split_refused(model, positive, negative),
+            calls={"positive": positive, "negative": negative}, cfg_value=float(cfg))
         from .. import adoption_evidence
 
         adoption_evidence.require_inactive_context("DGXMonarchKSamplerPipeline")
@@ -335,7 +337,8 @@ class DGXMonarchKSamplerAdvanced:
         out = run_render(model, request, sampler_latent(
             latent_image, sampler_name, text_rows_differ(positive, negative),
             conditioning_carries_views(positive, negative),
-            sequence_split_refused(model, positive, negative)),
+            sequence_split_refused(model, positive, negative),
+            calls={"positive": positive, "negative": negative}, cfg_value=float(cfg)),
             cfg_value=float(cfg), steps_hint=int(steps))
         out.pop("_dgxm_denoised", None)
         return _sampler_result(out)
@@ -433,7 +436,8 @@ class DGXMonarchSamplerCustom:
         # keeps the CFG-1 skip; the pair and views tags come from the guider's own pair.
         latent = sampler_latent(latent_image, None, bool(guider.get(CFG_PAIR_DIFFERS_METADATA_KEY)),
                                 request_carries_views({"guider": guider["spec"]}),
-                                bool(guider.get(CFG_PAIR_SEQUENCE_REFUSED_METADATA_KEY)))
+                                bool(guider.get(CFG_PAIR_SEQUENCE_REFUSED_METADATA_KEY)),
+                                calls=guider["spec"], cfg_value=guider.get("cfg"))
         wire_noise = _canonical_noise_for_wire(noise)
         schedule_steps = custom_schedule_steps(sigmas)
 

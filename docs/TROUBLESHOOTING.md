@@ -1655,11 +1655,31 @@ family's text stream can need padding on its own; cfg_pp samplers evaluate the
 negative prompt even at cfg 1.0 (an empty negative is 5 tokens).
 `auto` picks from the rule table, whose rows carry different evidence
 levels; [MODELS.md](MODELS.md) states which are hardware-tested.
-At world 4 with batch 1, `auto` folds a uly2 row's spare ranks into ring
-(uly2+ring2) until uly4 passes a 4-rank acceptance gate; the explicit `uly4`
-preset is available as an operator choice there. MiniMax H3 is the one
-exception: since 1.5.0 its fold at world 4 takes uly4, on community runs this
-project has not reproduced ([#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)).
+At world 4 with an odd batch, `auto` folds a uly2 row's spare ranks into ring
+(uly2+ring2). Since 1.5.0 it folds them into uly4 instead where it can count
+the streams from the sampler's prompts and one pads, on the families whose
+heads split four ways, for a render of one model (proved on CPU, not yet run
+on four machines;
+[MODELS.md](MODELS.md#checking-the-four-spark-uly4-fold)), so from that fold
+this refusal then comes only on a render the driver could not count, whose
+heads do not split four ways, or that runs a dual-model guider. Such a guider
+keeps uly2+ring2, since, where the route has no cfg split, it runs a second
+file on every rank, whose heads the driver does not read, and the proof
+covers one model's forward. The Identity Gate reads a verdict only in the
+context it was proved in, and that context holds the resolved topology, so a
+PASS a model earned on uly2+ring2 does not cover a render `auto` now folds
+into uly4: the first such render runs the first-use check once, as in any new
+context, and a render whose streams divide keeps that PASS. The refusal still comes on any padded render on an
+explicit `ring2` or `ring4`, and on `auto`'s `ring3` at world 3. MiniMax H3
+takes uly4 at world 4 whatever its length, on community runs this project has
+not reproduced
+([#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)).
+Where the model's heads do not split the ring's world, or no preset runs that
+many ranks on pure Ulysses (worlds 3, 5 and 6), the refusal says no
+pure-Ulysses route runs there and names the smaller Ulysses presets whose
+degree the heads split, and one GPU. Every family's refusal does so where it
+can read its heads; MiniMax H3's and MiniMax-H3-Image's name their one-GPU
+reference (mode=local, gpus_per_host=1) in place of `single`.
 Fixes, any one of: use a `uly*` or `single` topology at this resolution; pick
 a resolution whose token grid divides the SP degree; adjust prompt/negative
 lengths to divisible counts. On MiniMax H3 the `single` preset is not one of
@@ -3455,9 +3475,24 @@ variable and restart the driver. Prefer the panel for narrowly scoped grants.
 **Panel scope:** a memo covers the checkpoint, its options and LoRA names,
 resolved topology, and world size, bound to file identity. A different degree
 asks again. An explicit pad waiver also covers `auto` if it resolves to that
-same topology: world 3 can resolve `ring3`; a world-4 batch-1 `uly2` row can
-resolve `uly2+ring2` (MiniMax H3's resolves `uly4` since 1.5.0). The panel and
-ledger name the resolved topology. The driver's MiniMax H3 ring-pad count
+same topology: world 3 can resolve `ring3`, and at world 4 a `uly2` row with
+an odd batch resolves `uly2+ring2` where its streams divide, where the driver
+cannot count them, where the model's heads do not split four ways, or where
+a dual-model guider runs the render, since, where the route has no cfg split,
+it runs a second file on every rank, whose heads the driver does not read,
+and the proof covers one model's forward. Since 1.5.0, where a stream pads
+and the heads split four ways in a render of one model, that row resolves
+`uly4` instead (MiniMax H3's does whatever its length). `auto` reads no waiver
+when it chooses: `uly4` leaves the pad rows out exactly, so such a render
+needs no waiver, spends none, writes no use row and shows no card, and its
+output changes from the pad-attended result to the exact one for the same
+seed. A `uly2+ring2` waiver, such as one granted for that render before
+1.5.0, covers nothing it now needs. It still covers a padded render `auto`
+keeps on `uly2+ring2` (one the driver cannot count, whose heads do not split
+four ways, or that runs a dual-model guider), and it stays listed in "Consents and waivers" until you
+revoke it there. No preset names `uly2+ring2`, so only `auto` reaches it; an
+explicit `ring4` or `uly4` is taken as written. The panel and ledger name the
+resolved topology. The driver's MiniMax H3 ring-pad count
 ([#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)) reads the
 same memo: a render it covers goes on to the Workers, whose guard spends it.
 

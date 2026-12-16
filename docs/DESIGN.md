@@ -828,12 +828,58 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   cannot read, and an entry ComfyUI may skip at some steps or call on part of
   the latent (a step window, a default entry, an area, or a mask set to its
   bounds). The auto decision
-  itself never reads the conditioning, because several sites resolve a
-  render's topology and must agree. The same check refuses at once Wan
+  reads the conditioning only through the tag the sampler nodes write on the
+  latent (next bullet), because several sites resolve a render's topology
+  and must agree. The same check refuses at once Wan
   SCAIL's ring layouts above a sequence-parallel world of two, which its
   adapter refuses whatever the sequence: at four Sparks `auto` folds SCAIL's
   uly2 row into one of them, and SCAIL gets no uly4 grant, because no report
   shows its uly4 latent identical to a validated layout's;
+- at four Sparks a uly2 row whose spare ranks would fold into ring folds into
+  uly4 instead where a stream the family's forward shards would pad, which
+  ring refuses (class K, the ring_pad waiver) and Ulysses leaves out exactly,
+  and where every head count of the model the file's header builds splits
+  four ways (`topology_fold.padded_ulysses_fold`), for a render of one model
+  only: a dual-model guider keeps its route at every world, since, where the
+  route has no cfg split, it runs a second file on every rank
+  (`actor/dual_model_cfg.py`), whose heads the driver does not read, and the bit-equality proof is one model's
+  forward, so where the tag holds the guider's second-model entry the driver
+  reads no streams (`nodes/auto_streams.call_tags`). The sampler nodes tag the
+  latent with each conditioning entry's text rows, extra shapes and whether
+  ComfyUI calls the model on it whole (`nodes/called_rows.py`); the driver
+  counts each family's sharded streams from that tag and the grid the sampler
+  runs, in the form the family's latent format gives it
+  (`adapters/stream_rows.py`), and reads the heads from the stock class
+  built on the meta device from the header and its metadata, as ComfyUI's
+  loader hands them over (`nodes/auto_streams.py`); the readers take that
+  class's unet_config too (`render_memory_price.loader_config`). A legacy
+  scaled-fp8 file's input scales, which the loader reads by value, are left
+  out of that read, so such a file folds as any other does. The keep
+  mask most text encoders ship counts as no row where the family's base never
+  reads it, its forward never does, or it keeps every row. A render the driver
+  cannot count (no tag, an extra it does not model, a family with no reader)
+  keeps the ring fold, and so does every render whose streams divide, which
+  ring runs today; so does a render with UltraTex views or a pair the
+  sequence forward refuses, whatever auto answers for it today. The readers cover Flux, Flux 2, LongCat,
+  Chroma (not Radiance, whose NeRF head they do not model), Qwen-Image, Lens,
+  Mage Flow, Krea2, Ernie-Image, FLUX.3, MOSS-Image, MiniMax-H3-Image,
+  CogVideoX, Wan text and image to video, Kandinsky 5 and Anima; each is held on CPU against the lengths its real forward shards at
+  four ranks, with four-rank Ulysses against stock at every residue
+  (tests/test_stream_rows.py). No render of this fold on four machines is on
+  record. Qwen-Image 2.1 and PixelDiT gather their whole sequence for their
+  own attention, so their ring runs a padded stream and they keep it. Where a
+  stream pads and the heads do not split, no new refusal comes from auto:
+  each ring_pad refusal that can read the model's heads (the attention's, and
+  LTX's, Wan's, FLUX.3's, MOSS-Image's, MiniMax H3's and MiniMax-H3-Image's
+  own, `adapters/ring_refusals.counts_remedy`; the two H3 refusals take its
+  Ulysses half, `ulysses_routes`, and name their one-GPU reference in place
+  of `single`) says no pure-Ulysses route runs at that world and names
+  the smaller Ulysses presets whose degree the heads split, one GPU, and
+  sizes that pad nothing, beside its waiver; it names only presets
+  topology's table holds (`topology_fold.ulysses_presets`). The fold reads no waiver: a ring_pad waiver is
+  consent to the pad-attended result, not a claim on the ring, so a render
+  that ran on the ring under one takes uly4 and spends none, while a padded
+  render auto keeps on the ring still spends it;
 - ideogram4: auto takes Ulysses2, never cfg2; explicit Ring2 stays for
   diagnosis, and explicit cfg2 runs the dual-model split (MODELS.md);
 - flux3 earns no cfg2 row. Measured by Campaign K's method on 2026-10-15 and
@@ -950,6 +996,13 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   which reads as Chroma) skips every cfg row that would run cfg: cfg2 makes
   the pair one batch by padding the shorter side under a joint attention
   mask, which has no latent grid to map onto, so the Worker would refuse it.
+  A pair in which an entry ships its own keep-mask the Worker leaves
+  unpadded, so where the single-entry pair tag cannot read the pair, auto
+  reads every entry's rows and masks from the sampler's tag and skips the
+  cfg rows only for a pair the Worker would pad
+  (`auto_streams.cfg_pair_refused`; one test runs it and the Worker's
+  equalizer over one grid of pairs). Where the pair tag reads one plain
+  entry a side, its answer stands, a masked pair of different rows included.
   One predicate (`cfg_parallel.pixel_space_pad_refused`) decides both, the
   Worker before it pads and auto before it picks a row, each on the grid
   after stock's empty-latent fix on the model's latent format (so a stock

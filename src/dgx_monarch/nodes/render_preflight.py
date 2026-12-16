@@ -55,7 +55,8 @@ def validate_latent_downscale(value: object) -> int:
 
 
 def sampler_latent(latent: dict, sampler_name: object, pair_differs: bool = False,
-                   views: bool = False, sequence_refused: bool = False) -> dict:
+                   views: bool = False, sequence_refused: bool = False, *,
+                   calls: object = None, cfg_value: object = None) -> dict:
     """A copy of a sampler node's input latent, tagged for its sampler and pair.
 
     One tag marks a sampler that keeps the uncond pass at CFG 1.0
@@ -65,9 +66,12 @@ def sampler_latent(latent: dict, sampler_name: object, pair_differs: bool = Fals
     forward refuses (reference_preflight.sequence_split_refused). Every site that resolves this render's
     topology reads them off the latent, so the Gate token and the render
     agree; inherited tags are dropped first, so a plain sampler never keeps
-    one. latent_without_topology_metadata strips them before the wire.
+    one. ``calls`` (the pair, or a guider's spec) and ``cfg_value`` add the
+    rows of every entry the model is called on (nodes/called_rows.py).
+    latent_without_topology_metadata strips them before the wire.
     """
     from ..topology import sampler_keeps_uncond_at_cfg1
+    from .called_rows import CALLED_ROWS_METADATA_KEY, called_rows
 
     tagged = dict(latent)
     for (key, _name), on in zip(TOPOLOGY_TAGS, (
@@ -76,6 +80,10 @@ def sampler_latent(latent: dict, sampler_name: object, pair_differs: bool = Fals
         tagged.pop(key, None)
         if on:
             tagged[key] = True
+    tagged.pop(CALLED_ROWS_METADATA_KEY, None)
+    entries = called_rows(calls, tagged, cfg_value) if calls is not None else None
+    if entries is not None:
+        tagged[CALLED_ROWS_METADATA_KEY] = entries
     return tagged
 
 
@@ -90,6 +98,7 @@ def latent_without_topology_metadata(latent: dict) -> dict:
     clean.pop(LATENT_DOWNSCALE_METADATA_KEY, None)
     for key, _name in TOPOLOGY_TAGS:
         clean.pop(key, None)
+    clean.pop("_dgxm_called_text_rows", None)  # called_rows.CALLED_ROWS_METADATA_KEY
     clean.pop(RESIDENT_ADOPTION_EVIDENCE_KEY, None)
     clean.pop(accuracy_waiver.STAMPED_RESULT_KEY, None)
     return clean

@@ -212,7 +212,7 @@ class Flux3Adapter(Adapter):
             assert_joint_layout(parts, ids, spans, B, ref_shapes)
             # B. The five image blocks on a contiguous window of the image rows.
             image = shard_stream(img, parts[0][2], [(0, hw, early)], self.rope, "flux3 image")
-            refuse_padded_ring(len(image.drop_rows), joint_pad_count(start))
+            refuse_padded_ring(len(image.drop_rows), joint_pad_count(start), self)
             queue = comfy.model_prefetch.make_prefetch_queue(
                 list(self.content_mode_blocks["image"]) + list(self.single_blocks),
                 device, transformer_options)

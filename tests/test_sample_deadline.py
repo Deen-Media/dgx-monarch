@@ -336,7 +336,7 @@ def _submit(monkeypatch, counted, topology: Topology | None = None):
 
     spec = _stub_direct_submit(monkeypatch, _real_handle(), lambda *_a, **_k: object())
     if topology is not None:
-        monkeypatch.setattr(common, "resolve_topology", lambda *_a: (topology, False, "test"))
+        monkeypatch.setattr(common, "resolve_topology", lambda *_a, **_k: (topology, False, "test"))
     seen = []
 
     def count(model, request, latent):

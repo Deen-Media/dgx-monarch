@@ -22,6 +22,7 @@ from .base import (
     _make_usp_attention_callable,
     assert_ulysses_only_padding,
 )
+from .ring_refusals import heads_remedy_here
 from .wan_ring_full_context import (
     _FLASH_QKV_DTYPES,
     _make_full_context_ring_attention,
@@ -303,8 +304,11 @@ class _CallPreflight:
             # waiver. Do not reject them again as an unsupported surface below,
             # which would bypass that waiver with an untagged error. Key-side pads
             # follow the same rule.
+            # The remedy names what runs by the call's heads (ring_refusals.heads_remedy).
+            known = isinstance(heads, int) and not isinstance(heads, bool) and heads > 0
             assert_ulysses_only_padding(
-                self.ring, len(drop_rows or ()) + len(kv_drop_rows or ()))
+                self.ring, len(drop_rows or ()) + len(kv_drop_rows or ()),
+                remedy=heads_remedy_here(heads, heads) if known and self.ring > 1 else None)
         if mask is not None:
             raise UnsupportedModelError("Wan ring TORCH_FLASH does not support a mask")
         if attn_precision is not None:

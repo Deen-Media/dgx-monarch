@@ -126,14 +126,35 @@ def _sampler_step_position(transformer_options) -> tuple[int, int] | None:
     return int(where[0]), len(table) - 1
 
 
-def _reject_padded_ring(n_pad_rows: int) -> None:
+# The canvas way out of a padded ring call. With the one-GPU reference each
+# refusal spells at its site (so the class rules read it there), it is all an
+# H3 refusal offers besides Ulysses. Neither is the single preset, which
+# derives data parallelism above world 1 and is invalid for both H3 families
+# (tests/test_minimax_h3.py holds this module to that).
+H3_CANVAS_WAY = ("pick a canvas and prompt whose packed token total divides the "
+                 "sequence-parallel degree")
+
+
+def h3_ways_out(model: torch.nn.Module | None) -> str:
+    """The Ulysses presets that exist for ``model``'s heads at this world
+    (ring_refusals.ulysses_routes, through ulysses_way_here), or that none does,
+    then ``H3_CANVAS_WAY``; "a uly* topology" where no head count or world reads.
+    The caller ends the clause with its one-GPU reference."""
+    from .ring_refusals import head_counts, ulysses_way_here
+
+    return (ulysses_way_here(head_counts(model), H3_CANVAS_WAY)
+            or f"Run this workflow on a uly* topology, or {H3_CANVAS_WAY}")
+
+
+def _reject_padded_ring(n_pad_rows: int, model: torch.nn.Module | None = None) -> None:
     """Refuse padded Ring or hybrid execution with an H3-valid remedy.
 
     The generic remedy names ``single``, which derives data parallelism above
     world 1 and is invalid for H3. This seam therefore points to Ulysses before
-    the first block. It shares the generic ``ring_pad`` guard's waiver card,
-    since both cover the same measured wrongness
-    (docs/TROUBLESHOOTING.md #49 and #55).
+    the first block: the Ulysses presets that run ``model``'s heads at this
+    world, or that none does, and the two other ways out (``h3_ways_out``),
+    never ``single``. It shares the generic ``ring_pad`` guard's waiver card, since both
+    cover the same measured wrongness (docs/TROUBLESHOOTING.md #49 and #55).
     """
     from xfuser.core.distributed import get_ring_parallel_world_size
 
@@ -145,10 +166,8 @@ def _reject_padded_ring(n_pad_rows: int) -> None:
             f"minimax_h3: this packed sequence needs {n_pad_rows} divisibility pad row(s), and "
             "the exact pad exclusion is Ulysses-only. H3's attention is maskless and fully "
             "bidirectional, so ring or hybrid attention would attend the synthetic rows (the "
-            "left-edge corruption measured on 2026-07-10). Run this workflow on a uly* "
-            "topology, or pick a canvas and prompt whose packed token total divides the "
-            "sequence-parallel degree, or take a true single-GPU reference (mode=local, "
-            "gpus_per_host=1).",
+            f"left-edge corruption measured on 2026-07-10). {h3_ways_out(model)}, or take a "
+            "true single-GPU reference (mode=local, gpus_per_host=1).",
             guard=H3_RING_PAD_GUARD,
             waivable=True,
             panel_action=accuracy_waiver.panel_action(H3_RING_PAD_GUARD),
@@ -299,7 +318,7 @@ class MiniMaxH3Adapter(Adapter):
             # before any block runs.
             drop_rows = padded_row_indices([(seq_orig, h.shape[0])])
             if drop_rows:
-                _reject_padded_ring(len(drop_rows))
+                _reject_padded_ring(len(drop_rows), self)
             usp_opts = usp_options(transformer_options, attn, drop_rows=drop_rows)
             packed = scale_rows.stream((seq_orig, h.shape[0]), world=world)
 

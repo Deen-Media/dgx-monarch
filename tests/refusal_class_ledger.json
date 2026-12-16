@@ -1619,7 +1619,7 @@
       "waivable": false
     },
     {
-      "site": "topology.py::choose_auto_topology::UnsupportedModelError#0",
+      "site": "topology_fold.py::refuse_stranded_cfg::UnsupportedModelError#0",
       "class": "K",
       "guard": null,
       "waivable": false
