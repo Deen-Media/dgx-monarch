@@ -459,6 +459,41 @@ def test_a_pass_on_the_ring_route_does_not_cover_the_folded_render(monkeypatch, 
     assert lookup(gate_identity.freeze_transaction(padded)) == (state, folded)
 
 
+def test_the_identity_gate_node_proves_the_folded_route(monkeypatch, tmp_path):
+    """The Identity Gate node tags its proof's latent with the prompt's calls, as
+    the samplers do (nodes/gate_node.py), so at four Sparks its check resolves
+    uly4 for a padded prompt, the context the folded render reads. Untagged, it
+    would prove uly2+ring2, whose PASS that render never reads."""
+    from dgx_monarch.nodes import gate as gate_mod
+    from dgx_monarch.nodes.gate_node import DGXMonarchIdentityGate
+
+    samples = torch.randn(1, 16, 128, 128)  # 4096 image tokens divide four ways
+    # Installs the driver's stand-ins: a Flux file whose 24 heads split four ways.
+    assert _resolve(monkeypatch, tmp_path, {"samples": samples}, "flux")[0].describe() \
+        == "uly2+ring2"
+    model = ModelSpec(
+        mesh=MeshSpec(handle=SimpleNamespace(world=4), topology_preset="auto",
+                      attention="TORCH_FLASH", sync_ulysses=True,
+                      worker_args={family_select.WORKER_ARG_KEY: "flux"}),
+        unet_name="model.safetensors")
+    proved: list = []
+
+    def ceremony(subject, _request, latent, cfg_value, *_args, **_kwargs):
+        # As the check resolves its topology (nodes/gate_ceremony.py).
+        proved.append(common._resolve_topology_for_latent(subject, latent, cfg_value, 4))
+        return {"latent": latent, "verdict": "PASS"}
+
+    monkeypatch.setattr(gate_mod, "run_identity_ceremony", ceremony)
+    monkeypatch.setattr(gate_mod, "conditioning_for_wire", lambda value: value)
+    routes = []
+    for rows in (77, 512):  # 77 text rows pad at four ranks; 512 divide
+        DGXMonarchIdentityGate().gate(model, [_entry(rows)], [_entry(rows)],
+                                      {"samples": samples}, 0, 8, 4.0, "euler", "simple")
+        topo, _sage, reason = proved.pop()
+        routes.append((topo.describe(), "folded into ulysses4, not ring" in reason))
+    assert routes == [("uly4", True), ("uly2+ring2", False)], routes
+
+
 def test_a_cross_attention_pair_of_different_rows_is_not_counted(monkeypatch):
     """CogVideoX's text is a CONDCrossAttn, which comfy repeats to a common length
     when it batches a pair of different rows; whether it batches depends on free
