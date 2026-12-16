@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
-from .operator_receipt import OperatorReceiptBuilder, write_receipt
+from .operator_receipt import OperatorReceiptBuilder, uncertain_receipt_note, write_receipt
 from .setup_config_lock import SetupConfigLock, SetupConfigLockUnavailable
 
 _PRIVATE_FILE_MODE = 0o600
@@ -190,6 +190,17 @@ def manual_only_effects() -> tuple[str, ...]:
     return ("network", "ssh", "package", "service", "process", "mesh", "power")
 
 
+def _receipt_trouble(exc: BaseException) -> str:
+    """Why the receipt is missing: a write that failed after publishing may have left it on disk."""
+    return uncertain_receipt_note(exc) or f"writing the repair receipt failed: {exc}"
+
+
+def _note_uncertain_receipt(exc: BaseException, output: TextIO) -> None:
+    note = uncertain_receipt_note(exc)
+    if note is not None:
+        print(note, file=output)
+
+
 def run_config_permission_repair(
     path: str | os.PathLike[str],
     *,
@@ -220,7 +231,7 @@ def run_config_permission_repair(
         try:
             destination = write_receipt(final, receipt_path)
         except (OSError, ValueError) as exc:
-            print(f"config is already private, but writing the repair receipt failed: {exc}", file=output)
+            print(f"config is already private, but {_receipt_trouble(exc)}", file=output)
             return False, None
         print("config permissions are already owner-only", file=output)
         return True, destination
@@ -247,8 +258,9 @@ def run_config_permission_repair(
         final = receipt.finish("failed", notes=("The safe repair was not applied.",))
         try:
             destination = write_receipt(final, receipt_path)
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
             destination = None
+            _note_uncertain_receipt(exc, output)
         print(f"safe repair stopped: {error}", file=output)
         return False, destination
     except RepairError as exc:
@@ -269,8 +281,9 @@ def run_config_permission_repair(
             message = f"safe repair stopped: {exc}"
         try:
             destination = write_receipt(final, receipt_path)
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
             destination = None
+            _note_uncertain_receipt(exc, output)
         print(message, file=output)
         return False, destination
 
@@ -284,10 +297,7 @@ def run_config_permission_repair(
     try:
         destination = write_receipt(final, receipt_path)
     except (OSError, ValueError) as exc:
-        print(
-            f"config permissions tightened to 0600, but writing the repair receipt failed: {exc}",
-            file=output,
-        )
+        print(f"config permissions tightened to 0600, but {_receipt_trouble(exc)}", file=output)
         return False, None
     print("config permissions tightened to 0600", file=output)
     return True, destination

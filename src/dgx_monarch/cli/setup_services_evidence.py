@@ -117,10 +117,13 @@ def ownership_from_reply(stdout: str, ordinal: int, host_name: str, marker: str)
     if (
         not isinstance(payload, dict)
         or set(payload) != {"ordinal", "override_paths", "override_not_owned", *_OWNERSHIP_NAMES}
+        or type(payload.get("ordinal")) is not int
         or payload.get("ordinal") != ordinal
         or any(value is not None and not isinstance(value, bool) for value in map(payload.get, _OWNERSHIP_NAMES))
         or not isinstance(paths, list) or not all(isinstance(path, str) for path in paths)
-        or not isinstance(not_owned, list) or not set(not_owned) <= set(paths)
+        or not isinstance(not_owned, list) or not all(isinstance(path, str) for path in not_owned)
+        or not set(not_owned) <= set(paths)
+        or (bool(paths) and payload.get("overrides_absent") is True)
     ):
         return unknown_ownership(ordinal)
     if paths:

@@ -71,7 +71,7 @@ export function consentZones() {
 
 function localState(key) {
     if (!Object.hasOwn(busyState, key)) {
-        busyState[key] = { busy: false, label: null, error: null };
+        busyState[key] = { busy: false, label: null, error: null, notice: null };
     }
     return busyState[key];
 }
@@ -104,12 +104,21 @@ async function answer(key, body, onDone, verbsKey) {
     state.busy = true;
     state.label = verbs[0];
     state.error = null;
+    state.notice = null;
     consentBusy += 1;
     renderZones(true);
     try {
         const payload = await postConsent(
             body, verbsKey === "runs" ? ACTION_POST_TIMEOUT_MS : POST_TIMEOUT_MS);
         state.label = null;
+        // The action happened, and the server says what the user must know of it
+        // (an audit row not durable, say): shown where a failure is, without
+        // "Could not", and tied to this card's id as a failure is. Its remedies
+        // come last and the longest notice, with the memo's path, passes 400.
+        if (payload && typeof payload.notice === "string" && payload.notice) {
+            state.notice = payload.notice.slice(0, 800);
+            state.labelId = body.id || null;
+        }
         if (onDone) onDone(payload);
     } catch (error) {
         state.label = null;
@@ -154,9 +163,15 @@ function cardNode(row) {
     if (card.runs && card.always) {
         always = document.createElement("input");
         always.type = "checkbox";
-        always.checked = Boolean(alwaysChecked[card.key]);
+        always.checked = Boolean(
+            alwaysChecked[card.key]
+            && alwaysChecked[card.key].id === card.id
+            && alwaysChecked[card.key].checked
+        );
         always.disabled = row.busy;
-        always.onchange = () => { alwaysChecked[card.key] = always.checked; };
+        always.onchange = () => {
+            alwaysChecked[card.key] = { id: card.id, checked: always.checked };
+        };
     }
     const primary = button(row.label || card.primary.label, accent);
     primary.disabled = row.busy;
@@ -186,7 +201,9 @@ function cardNode(row) {
         dismiss.disabled = row.busy;
         dismiss.title = "Hide this card. Dismissing is not consent: nothing is saved and the "
             + "card returns the next time the render fails.";
-        dismiss.onclick = () => answer(card.key, { action: "dismiss", key: card.key, id: card.id });
+        dismiss.onclick = () => answer(card.key, { action: "dismiss", key: card.key, id: card.id }, () => {
+            delete alwaysChecked[card.key];
+        });
         controls.appendChild(dismiss);
     }
     if (card.occurrences > 1) {
@@ -279,7 +296,7 @@ function standingToggle(key, action, toggle) {
         wrap.appendChild(el("div", "font-size:11px;opacity:.6;", toggle.envNote));
     }
     const state = busyState[key];
-    const note = state && !state.busy && (state.error || state.label);
+    const note = state && !state.busy && (state.error || state.notice || state.label);
     if (note) {
         wrap.appendChild(el("div", `font-size:11px;color:${ACCURACY};`, note));
     }
@@ -347,6 +364,9 @@ function renderZones(force) {
     activeSummary.style.color = model.accuracyActive ? ACCURACY : "";
     const body = document.createDocumentFragment();
     for (const row of model.active) body.appendChild(activeRowNode(row));
+    for (const note of model.notices) {
+        body.appendChild(el("div", `font-size:11px;color:${ACCURACY};`, note.text));
+    }
     if (!model.activeCount) {
         body.appendChild(el("div", "font-size:11px;opacity:.6;", "no active consents"));
     }
@@ -387,15 +407,26 @@ function forgetStaleLabels(payload) {
     // gone or has a new id (the driver raised it again after the old one was
     // answered, expired or dropped), so the button says what it does, not what
     // went wrong with the old card.
+    // A notice may outlive its row (a revoke removes the row it answers), so
+    // only a card or a grant served again under that key with another id
+    // clears it: a stale notice never sits under a new card.
     const served = Object.create(null);
+    const again = Object.create(null);
     for (const card of (payload && payload.pending) || []) served[card.key] = card.id;
+    for (const row of [...((payload && payload.pending) || []), ...((payload && payload.active) || [])]) {
+        if (row && row.key) again[row.key] = row.id;
+    }
     for (const [key, state] of Object.entries(busyState)) {
-        if (!state || state.busy || !(state.label || state.error)) continue;
-        if (state.labelId && served[key] !== state.labelId) {
+        if (!state || state.busy || !state.labelId) continue;
+        if ((state.label || state.error) && served[key] !== state.labelId) {
             state.label = null;
             state.error = null;
-            state.labelId = null;
         }
+        if (state.notice && Object.hasOwn(again, key) && again[key] !== state.labelId) state.notice = null;
+        if (!(state.label || state.error || state.notice)) state.labelId = null;
+    }
+    for (const [key, entry] of Object.entries(alwaysChecked)) {
+        if (!entry || served[key] !== entry.id) delete alwaysChecked[key];
     }
 }
 

@@ -22,6 +22,10 @@ class StoredModel:
     artifact_identity: dict
     lora_sig: tuple = ()
     loaded_at: float = field(default_factory=time.time)
+    # The stat key of the checkpoint and each LoRA (gate_artifacts.opened_stat_keys),
+    # in artifact_identity's order, read as the load or the last swap was about to
+    # read them; resident-adoption evidence refuses a file whose key differs.
+    artifact_stat_keys: tuple = ()
     unbake: Any = None
     slab: Any = None
     slab_auto_retry: bool = False

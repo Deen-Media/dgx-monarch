@@ -41,6 +41,7 @@ from .fleet_policy import (
 from .fleet_policy import (
     _FleetAuthorization as _FleetAuthorization,
 )
+from .gate_quarantine_scope import restore_requested_levers
 from .refusal_lead import lead_with_refusal
 from .render_preflight import (
     latent_without_topology_metadata as _latent_without_topology_metadata,
@@ -279,6 +280,9 @@ class DGXMonarchFleetKSampler:
                 tokens = clip0.tokenize(job["text"])
                 job["positive"] = clip0.encode_from_tokens_scheduled(tokens)
 
+        # Another combination's aborted ceremony proved nothing about this one,
+        # so it starts from the levers the graph asked for, as a sampler does.
+        restore_requested_levers(spec)
         mesh = spec.mesh
         handle = ensure_live(mesh.handle)
         # Abandoned leases alone would refuse the first dispatch, so heal them

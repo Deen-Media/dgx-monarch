@@ -142,6 +142,11 @@ class DGXMonarchIdentityGate:
         h3_ring_pad.preflight_for_render(model, request, tagged, float(cfg))
         # The proof renders this sampler: an adaptive one under dp with FSDP refuses first.
         adaptive_steps.preflight_for_render(model, request, tagged, float(cfg))
+        # Another combination's aborted ceremony proved nothing about this one,
+        # so this proof runs on the levers the graph asked for, as a sampler's does.
+        from .gate_quarantine_scope import restore_requested_levers
+
+        restore_requested_levers(model)
         result = runtime.run_identity_ceremony(
             model,
             request,

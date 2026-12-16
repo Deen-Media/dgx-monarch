@@ -10,7 +10,8 @@ reads; and ``h3_sigma_shift.is_image_latent`` names the latent stock
 ``PH3ImageConditioning`` makes and no H3 video latent.
 
 The fixture forces ``--cpu`` because comfy.cli_args parses argv on import, and
-skips where ComfyUI is not importable or predates p-h3-image.
+skips where ComfyUI is not importable or its version predates p-h3-image; a
+ComfyUI of 0.44.0 or newer that lacks it fails (comfy_version_helpers).
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from comfy_version_helpers import skip_or_fail
 from dgx_monarch import h3_sigma_shift
 from dgx_monarch.actor import model_sampling_render, sampling
 from dgx_monarch.nodes.model_sampling import DGXMonarchModelSamplingMiniMaxH3
@@ -54,11 +56,13 @@ def comfy():
             try:
                 # Gated on comfy.* above: tests/test_release_surfaces.py
                 # admits only comfy.* import gates outside the dev extra.
-                from comfy_extras import nodes_minimax_h3
-            except ImportError:
-                pytest.skip("this ComfyUI has no MiniMax H3 nodes")
+                import comfy_extras.nodes_minimax_h3 as nodes_minimax_h3
+            except ModuleNotFoundError as exc:
+                if exc.name in {"comfy_extras", "comfy_extras.nodes_minimax_h3"}:
+                    skip_or_fail(options, f"the MiniMax H3 nodes ({exc.name})")
+                raise
             if not hasattr(nodes_minimax_h3, "PH3ImageConditioning"):
-                pytest.skip("this ComfyUI predates p-h3-image (ComfyUI 0.44.0 added it)")
+                skip_or_fail(options, "nodes_minimax_h3.PH3ImageConditioning (p-h3-image)")
             import comfy.ldm.minimax.model
             import comfy.model_sampling
         finally:

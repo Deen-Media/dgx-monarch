@@ -1730,15 +1730,32 @@ def test_the_no_render_path_and_a_real_pass_clear_as_they_did(checkpoint, _rig):
 
 def test_a_ceremony_opens_its_retest_with_its_own_contexts_first():
     """The reader tells a context a ceremony ran in from a sibling it guards by the order the
-    ceremony gives them (consent_quarantine._copied_here): exercised, Fleet, then siblings."""
+    ceremony gives them (consent_quarantine._copied_here): exercised, Fleet, then siblings.
+    On a topology that shards the weights, LoRA or not, only the exercised one (since 1.5:
+    the shards are neither Fleet's world-1 path nor an explicit-on sibling), and a dual
+    check names no Fleet context (Fleet never reads a dual key), so the reader takes a
+    sibling as any later place that is not Fleet's."""
     source = (Path(__file__).resolve().parents[1] / "src/dgx_monarch/nodes/gate_ceremony.py").read_text()
     tree = ast.parse(source)
     (assign,) = [node for node in ast.walk(tree) if isinstance(node, ast.Assign)
                  and any(getattr(target, "id", None) == "retest_contexts" for target in node.targets)]
     text = ast.unparse(assign.value)
     assert text.replace(" ", "").replace("\n", "") == (
-        "[capability_context]iffsdp_proof_scopeelse[capability_context,fleet_capability_context,"
-        "*potential_sibling_contexts]"), text
+        "[capability_context]ifresolved_fsdpelse[capability_context,*([]iffrozen_request.get("
+        "'uncond_model')isnotNoneelse[fleet_capability_context]),*potential_sibling_contexts]"), text
+
+
+def test_a_retest_row_says_where_its_siblings_start():
+    """A dual check names no Fleet context, so its siblings start second, and its
+    RETESTING row says so; a row written before the field had Fleet second."""
+    from dgx_monarch.nodes import consent_quarantine
+
+    dual = {"verdict": "RETESTING", "blocked_contexts": ["own", "sibling"], "siblings_from": 1}
+    older = {"verdict": "RETESTING", "blocked_contexts": ["own", "fleet", "sibling"]}
+    assert consent_quarantine._copied_here(dual, "sibling", {}) is True
+    assert consent_quarantine._copied_here(dual, "own", {}) is False
+    assert consent_quarantine._copied_here(older, "fleet", {}) is False
+    assert consent_quarantine._copied_here(older, "sibling", {}) is True
 
 
 def test_an_older_builds_explicit_on_row_under_a_no_material_check_reads_as_that_row_does(

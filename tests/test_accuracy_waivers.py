@@ -444,6 +444,40 @@ def test_a_dispatch_the_driver_cannot_join_writes_no_row_but_still_stamps(rig):
     assert [row for row in rig.ledger.entries() if row.get("action") == "use"] == []
 
 
+def test_a_use_row_with_no_guard_names_none_not_the_word(monkeypatch):
+    """An empty guard is no guard: the row says None, never the text "None"."""
+    recorded = []
+    monkeypatch.setattr(consent_routes, "record_waiver",
+                        lambda **kwargs: recorded.append(kwargs) or "audit:x")
+    monkeypatch.setattr(consent_waiver, "_PENDING_AUDIT", {"r": {
+        "combo_key": "c" * 24, "artifacts": "a" * 64, "unet_name": "m.safetensors",
+        "file_identity": "1:2:3", "loras": 0, "memo_context": {}, "capability_context": {}}})
+    consent_waiver._record_use_row({"run_id": "r", "kind": RING_KIND, "guard": ""})
+    assert recorded and recorded[0]["target_guard"] is None
+
+
+def test_the_bounded_tables_hold_their_bound_under_concurrent_writers(monkeypatch):
+    """The check and the insert are one step, so racing writers never pass the bound."""
+    import threading
+
+    monkeypatch.setattr(consent_waiver, "_CEREMONY_BLOCKERS", {})
+    barrier = threading.Barrier(8)
+
+    def write(worker: int) -> None:
+        barrier.wait()
+        for index in range(200):
+            consent_waiver.remember_ceremony_blocker(f"combo-{worker}-{index}", RING_PAD)
+            assert len(consent_waiver._CEREMONY_BLOCKERS) <= consent_waiver._CEREMONY_BLOCKER_LIMIT
+
+    threads = [threading.Thread(target=write, args=(worker,)) for worker in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(consent_waiver._CEREMONY_BLOCKERS) == consent_waiver._CEREMONY_BLOCKER_LIMIT
+    assert isinstance(consent_waiver._LOCK, type(threading.Lock()))
+
+
 def test_every_rank_reporting_one_guard_is_one_waiver(rig):
     spent = {"guard": RING_PAD, "kind": RING_KIND, "consent_id": "d" * 32,
              "consent_source": "panel", "run_id": "r", "stamp": "s"}
@@ -1367,3 +1401,30 @@ def test_a_checkpoint_pin_grant_and_its_use_row_carry_the_pin_guard(rig):
     assert grant["target_guard"] == PIN_SOL_ATTN and grant["waiver_kind"] == SOL_KIND
     assert use["target_guard"] == PIN_SOL_ATTN and use["verdict"] == "WAIVER"
     assert use["run_id"] == "r-pin" and use["stamp"].startswith("rendered-under-waiver")
+
+
+def test_a_use_row_whose_directory_will_not_sync_says_it_is_in_the_ledger(rig, monkeypatch, caplog):
+    """The use row is in the ledger and readers read it, though its name may not
+    survive a power cut: the log says so, never that the render was not written."""
+    import logging
+
+    from dgx_monarch import gate_ledger_io
+
+    monkeypatch.setenv("DGXM_WAIVE_KNOWN_WRONG", "ring_pad")
+    accuracy_waiver.activate(_worker_request(rig, _model(), render_id="r-unsynced"))
+    _bind_worker()
+    base.assert_ulysses_only_padding(2, 1)
+
+    def failing_sync(_directory):
+        raise OSError(5, "directory sync failed")
+
+    monkeypatch.setattr(gate_ledger_io, "fsync_directory", failing_sync)
+    with caplog.at_level(logging.ERROR):
+        consent_waiver.stamp_result({}, [{"waived": accuracy_waiver.stamps()}])
+    said = " ".join(record.getMessage() for record in caplog.records)
+    assert "its use row is in the identity-gate ledger and readers read it" in said
+    assert "may not survive a power cut" in said
+    assert "check the disk that holds the ComfyUI output directory" in said
+    assert "was not written" not in said
+    use = [row for row in GateLedger(rig.output).entries() if row.get("action") == "use"]
+    assert [row["run_id"] for row in use] == ["r-unsynced"]

@@ -126,6 +126,50 @@ def test_two_empty_files_read_too_short_and_never_raise(tmp_path):
     assert result["candidate"][0]["frames"] == 0
 
 
+def _entry(path: Path) -> dict:
+    """The entry a leg's record keeps for one file it saved."""
+    import hashlib
+
+    raw = path.read_bytes()
+    return {"file": path.name, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+@pytest.mark.parametrize("side", ["candidate", "reference"])
+@pytest.mark.parametrize("suffix, container", [("wav", "WAV"), ("flac", "FLAC")])
+def test_audio_named_by_a_record_is_decoded_from_the_bytes_the_check_read(
+        tmp_path, monkeypatch, suffix, container, side):
+    candidate = tmp_path / f"cand.{suffix}"
+    reference = tmp_path / f"ref.{suffix}"
+    for path in (candidate, reference):
+        soundfile.write(str(path), _tone(1.0), RATE, format=container, subtype="PCM_16")
+    entries = [_entry(candidate), _entry(reference)]
+    replaced = candidate if side == "candidate" else reference
+    real = compare._checked
+
+    def checked_then_replaced(path, recorded, checked_side):
+        raw = real(path, recorded, checked_side)
+        if path == replaced:
+            soundfile.write(str(replaced), _tone(1.0, rising=False), RATE, format=container,
+                            subtype="PCM_16")
+        return raw
+
+    monkeypatch.setattr(compare, "_checked", checked_then_replaced)
+    result = compare.compare_audio([candidate], [reference], candidate_digests=entries,
+                                   reference_digests=entries)
+    assert result["identical"] is True, result
+
+
+def test_audio_that_is_not_the_file_its_record_names_is_an_error(tmp_path):
+    candidate = _write(tmp_path / "cand.wav", _tone(1.0))
+    reference = _write(tmp_path / "ref.wav", _tone(1.0))
+    entries = [_entry(candidate), _entry(reference)]
+    _write(reference, _tone(1.0, rising=False))
+    result = compare.compare_audio([candidate], [reference], reference_digests=entries)
+    assert result == {"error": "reference file ref.wav changed between check and decode"}
+    unnamed = compare.compare_audio([candidate], [reference], candidate_digests=entries[1:])
+    assert unnamed == {"error": "candidate file cand.wav is not one its leg's record names"}
+
+
 def _audio_pair(tmp_path: Path, candidate, reference) -> None:
     """One frame each side, equal, and one audio file each side."""
     from PIL import Image

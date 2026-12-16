@@ -11197,7 +11197,7 @@
       }
     },
     {
-      "digest": "b67511970cd63f0c14e94111e5004d85a0e6bc0afe334176608aa3afd9422419",
+      "digest": "a34dd850c2ac22c2aba2c4e6ff902eae6f02b7a9e65602ac5e54d2cd6242c3b9",
       "id": "workflow.dgx-monarch-ideogram4-t2i",
       "name": "dgx-monarch-ideogram4-t2i",
       "source": "example_workflows/dgx-monarch-ideogram4-t2i.json",
@@ -11711,6 +11711,14 @@
             ]
           },
           {
+            "dgxm_widgets": {
+              "alpha": 0.5,
+              "height": 1024,
+              "mu": 0.0,
+              "std": 1.75,
+              "steps": 20,
+              "width": 1024
+            },
             "flags": {},
             "id": 9,
             "inputs": [],
@@ -11735,7 +11743,7 @@
             },
             "size": [
               315,
-              162
+              184
             ],
             "type": "Ideogram4Scheduler",
             "widgets_values": [
@@ -11743,7 +11751,8 @@
               1024,
               1024,
               0.0,
-              1.75
+              1.75,
+              0.5
             ]
           },
           {
@@ -11796,7 +11805,7 @@
             ],
             "pos": [
               1020,
-              1520
+              1542
             ],
             "properties": {
               "Node name for S&R": "RandomNoise"

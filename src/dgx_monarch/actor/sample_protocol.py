@@ -235,6 +235,7 @@ def run_sample(
         expected_artifacts = worker_env.verify_sample_artifact_authorization(
             worker, request, request_artifact_identity)
         worker_env.activate_accuracy_waivers(request)  # before any load or injection
+        context_windows_render.assert_sequential_supported(request, getattr(worker, "topology", {}) or {})
         raise_if_sample_cancelled(cancel_event)
         if request.get("sage_kernel"):
             # Resolve the per-render kernel (sage or sol; the request field is
@@ -424,6 +425,7 @@ def run_sample(
                     adapter, guider_spec["positive"], guider_spec["negative"], latent_samples)
 
     from .comfy_bridge import gpu_load_seconds_reset
+    from .comfy_ephemeral import ephemeral_models_released
 
     render_patcher = model_sampling_render_clone(patcher, primary_sampling)
     render_patcher = guidance_render.apply_skip_layer_guidance(render_patcher, request, worker)
@@ -447,16 +449,15 @@ def run_sample(
     if alone:
         raise_if_sample_cancelled(cancel_event)
     cancel_agreement.bind(cancel_event, worker)  # a step-locked fleet crosses the flag at every step
-    if request["kind"] in ("ksampler", "ksampler_advanced"):
-        samples, out = run_ksampler(
-            render_patcher, request, progress_port, cancel_event=cancel_event,
-            dp_cond_exempt_keys=dp_cond_exempt_keys)
-    elif request["kind"] == "custom":
-        samples, out = run_custom(
-            render_patcher, request, render_uncond_patcher, progress_port,
-            cancel_event=cancel_event, dp_cond_exempt_keys=dp_cond_exempt_keys)
-    else:
-        raise ValueError(f"unknown sample kind {request['kind']!r}")
+    with ephemeral_models_released():  # as ComfyUI's executor does after each node
+        if request["kind"] in ("ksampler", "ksampler_advanced"):
+            samples, out = run_ksampler(render_patcher, request, progress_port, cancel_event=cancel_event,
+                                        dp_cond_exempt_keys=dp_cond_exempt_keys)
+        elif request["kind"] == "custom":
+            samples, out = run_custom(render_patcher, request, render_uncond_patcher, progress_port,
+                                      cancel_event=cancel_event, dp_cond_exempt_keys=dp_cond_exempt_keys)
+        else:
+            raise ValueError(f"unknown sample kind {request['kind']!r}")
     elapsed = time.perf_counter() - t0
     gpu_load_s = gpu_load_seconds_reset()
     from ..transfer import is_nested_tensor

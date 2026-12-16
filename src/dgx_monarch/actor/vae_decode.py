@@ -8,7 +8,10 @@ decline with its reason, and the driver decodes it instead.
 
 What the actor may hold: one VAE, the last one a decode asked for, built from
 this host's own copy of the file the driver's VAE came from (same name, same
-artifact signature) with the driver's dtype. It is placed on the GPU directly,
+artifact signature, a file that did not change during the load) with the
+driver's dtype, whose weights at that dtype hash to the digest the driver sent
+(vae_decode_env.weight_fingerprint); a request without one is declined, and a
+held VAE whose digest differs is loaded again. It is placed on the GPU directly,
 outside ComfyUI's model manager, so loading it can never evict the resident
 DiT. Its load is priced against MemAvailable before any byte is read, and each
 unit's working set before it runs, both with the absolute host floor; a price
@@ -54,6 +57,7 @@ class ResidentVae:
     dtype: str
     env: dict
     load_s: float
+    weight_fingerprint: str = ""
 
 
 @dataclass(frozen=True)
@@ -70,6 +74,7 @@ class UnitRequest:
     dtype: Any
     output_dtype: Any
     env: dict
+    weight_fingerprint: str = ""
 
 
 class VaeDecodeMixin:
@@ -111,13 +116,17 @@ def _validated(request: object) -> UnitRequest:
     folder, name = vae.get("folder"), vae.get("name")
     if folder not in _FOLDERS or not isinstance(name, str) or not name or os.path.isabs(name) or ".." in name.split("/"):
         raise Decline("the request's VAE name is not a plain name under the vae folders")
+    digest = vae.get("weight_fingerprint")
+    if not isinstance(digest, str) or not digest:
+        raise Decline("the request carries no digest of the driver's VAE weights, so this rank cannot prove it "
+                      "holds the same VAE; update the driver and the Workers together")
     metadata = vae.get("metadata")
     output_dtype = request.get("output_dtype")
     return UnitRequest(
         kind=str(kind), unit=int(request.get("unit", -1)), input=tensor, folder=str(folder), name=name,
         signature=str(vae.get("signature", "")), metadata=metadata if isinstance(metadata, dict) else None,
         dtype=_dtype(vae.get("dtype")), output_dtype=None if output_dtype is None else _dtype(output_dtype),
-        env=env)
+        env=env, weight_fingerprint=digest)
 
 
 def _available_bytes() -> int:
@@ -154,27 +163,51 @@ def _load(worker: Any, spec: UnitRequest) -> ResidentVae:
     """Build this host's copy of the driver's VAE and place it on the GPU."""
     from ..capacity_fit import STOCK_LOAD_TRANSIENT_FACTOR
     from ..gate_artifacts import artifact_signature
+    from ..safetensors_header import SafetensorsFileIdentity
+    from ..vae_decode_env import weight_fingerprint
     from .comfy_bridge import resolve_model_path
 
     try:
         path = resolve_model_path(spec.folder, spec.name)
     except FileNotFoundError as exc:
         raise Decline(str(exc)) from exc
+    try:
+        before = os.stat(path)
+    except OSError as exc:
+        raise Decline(f"this host could not stat {spec.folder}/{spec.name}: {exc}") from exc
     if artifact_signature(path) != spec.signature:
         raise Decline(f"this host's {spec.folder}/{spec.name} is not the driver's file (artifact signature differs)")
     # A stock load holds the file and its host copy together before placement.
-    _require_room(worker, int(os.path.getsize(path) * STOCK_LOAD_TRANSIENT_FACTOR), "load the VAE")
+    _require_room(worker, int(before.st_size * STOCK_LOAD_TRANSIENT_FACTOR), "load the VAE")
     started = time.perf_counter()
     import comfy.sd
     import comfy.utils
 
     state = comfy.utils.load_torch_file(path)
+    try:
+        after = os.stat(path)
+    except OSError as exc:
+        raise Decline(f"this host's {spec.folder}/{spec.name} changed during load: {exc}") from exc
+    if ((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+            != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+        raise Decline(f"this host's {spec.folder}/{spec.name} changed between signature check and load")
     vae = comfy.sd.VAE(sd=state, metadata=spec.metadata, dtype=spec.dtype)
     del state
     vae.throw_exception_if_invalid()
     built = qualified(type(vae.first_stage_model))
     if built != spec.env.get("vae_class"):
         raise Decline(f"this host built {built} where the driver has {spec.env.get('vae_class')}")
+    try:
+        weights = weight_fingerprint(vae, path, f"{spec.folder}/{spec.name}")
+    except Decline as decline:
+        raise Decline(f"this host cannot prove its {spec.folder}/{spec.name} holds the driver's weights: "
+                      f"{decline}") from decline
+    if weights.identity != SafetensorsFileIdentity.from_stat(before):
+        raise Decline(f"this host's {spec.folder}/{spec.name} changed between load and digest")
+    loaded_fp = weights.digest
+    if loaded_fp != spec.weight_fingerprint:
+        raise Decline(f"this host's {spec.folder}/{spec.name} loaded weights that differ from the driver's VAE "
+                      f"({weights.compared()})")
     size = int(vae.model_size())
     _require_room(worker, size, "place the VAE")
     # Placed directly rather than through load_models_gpu: ComfyUI's manager
@@ -183,13 +216,13 @@ def _load(worker: Any, spec: UnitRequest) -> ResidentVae:
     return ResidentVae(
         key=(spec.folder, spec.name, spec.signature, str(spec.dtype), _metadata_digest(spec.metadata)),
         vae=vae, label=f"{spec.folder}/{spec.name}", bytes=size, dtype=str(spec.dtype),
-        env=describe(vae), load_s=time.perf_counter() - started)
+        env=describe(vae), load_s=time.perf_counter() - started, weight_fingerprint=loaded_fp)
 
 
 def _resident(worker: Any, spec: UnitRequest) -> tuple[ResidentVae, bool]:
     key = (spec.folder, spec.name, spec.signature, str(spec.dtype), _metadata_digest(spec.metadata))
     held: ResidentVae | None = getattr(worker, "_vae_resident", None)
-    if held is not None and held.key == key:
+    if held is not None and held.key == key and held.weight_fingerprint == spec.weight_fingerprint:
         return held, False
     drop_resident(worker)
     worker._vae_resident = _load(worker, spec)
@@ -250,6 +283,9 @@ def run(worker: Any, request: object) -> dict:
         reply.update(ok=True, output=_decode(worker, held, spec), loaded=loaded,
                      load_s=round(held.load_s, 3) if loaded else None)
     except Decline as decline:
+        # A digest error arrives here as a Decline and skips the poison check below. Safe while the
+        # Worker digests only a VAE _load built a moment earlier, whose weights ComfyUI's VAE() leaves
+        # in host memory, and a reuse compares the stored digest without hashing: no CUDA work runs.
         reply.update(ok=False, reason=str(decline))
     except Exception as exc:
         _empty_cache()

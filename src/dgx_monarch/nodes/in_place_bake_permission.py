@@ -4,9 +4,15 @@ With ``lora_low_rss`` off a Worker bakes a LoRA stack ComfyUI's classic way.
 Where that bake's price does not fit and baking in place on the loaded model
 would, the store may bake in place (``actor/in_place_fallback.py``). That is
 another bake path, and a memory rule must not move a combination onto a path
-the identity gate has not passed. A graph that turns the switch off runs no
-ceremony at all (``nodes/auto_gate.py``), so "the pack did not force the
-switch off" proves nothing.
+the identity gate has not passed. A graph that turns the switch off still runs
+a ceremony when it leaves slab_weights at auto (``nodes/auto_gate.py``: an
+omitted slab_weights is risky), but that ceremony renders without this
+permission, so where the classic bake does not fit its proof cannot finish and
+no lora-off PASS is written; "the pack did not force the switch off" proves
+nothing either way. Authorization then falls back to stock and forces
+slab_weights off, so ``render_submit`` stamps from the policy the graph asked
+for (after any FAIL quarantine), never from that fallback, which is the very
+case this permission exists for.
 
 ``stamp`` therefore sends a permission and never a prohibition. It sets the
 request's ``capacity_classic_bake.IN_PLACE_BAKE_PROVEN`` to ``True`` only

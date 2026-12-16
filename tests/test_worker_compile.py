@@ -132,7 +132,7 @@ def test_the_ranks_agree_to_run_eager_when_any_rank_could_not_compile(monkeypatc
     assert crossed == [True]
     assert _compiled(model) == [not peer_failed] * 2
     assert _overridden(model) == [not peer_failed] * 2
-    assert any("a peer rank could not compile" in line for line in log.warnings) is peer_failed
+    assert any("a rank could not compile" in line for line in log.warnings) is peer_failed
 
 
 def test_the_compile_agreement_crosses_nothing_off_the_lever_or_on_one_rank(monkeypatch):

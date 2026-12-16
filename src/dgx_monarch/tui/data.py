@@ -192,8 +192,15 @@ class RingStore:
                     except json.JSONDecodeError as exc:
                         raise ValueError(f"{path}:{line_no}: invalid recording JSON: {exc}") from exc
                     stamp = tick.get("t") if isinstance(tick, dict) else None
-                    if (isinstance(stamp, bool) or not isinstance(stamp, (int, float))
-                            or not math.isfinite(stamp)):
+                    try:
+                        finite = (
+                            not isinstance(stamp, bool)
+                            and isinstance(stamp, (int, float))
+                            and math.isfinite(stamp)
+                        )
+                    except OverflowError:
+                        finite = False
+                    if not finite:
                         raise ValueError(
                             f"{path}:{line_no}: recording row must be an object with a numeric `t`")
                     ring.push(tick)

@@ -177,6 +177,29 @@ def test_waiver_builder_refuses_malformed_input(overrides):
         gate_audit.build_waiver_row(action="grant", **_waiver_fields(**overrides))
 
 
+@pytest.mark.parametrize("guard", ["ring_pad:", "ring_pad:minimax_h3\n"])
+def test_a_scoped_guard_with_an_empty_or_newline_scope_is_refused(guard):
+    from dgx_monarch.gate_audit_vocab import check_guard
+
+    assert check_guard("waive-known-wrong:ring-pad", "ring_pad:minimax_h3") == "ring_pad:minimax_h3"
+    with pytest.raises(ValueError):
+        check_guard("waive-known-wrong:ring-pad", guard)
+    with pytest.raises(ValueError):  # the stamp is there, so only the guard can refuse
+        gate_audit.build_waiver_row(action="grant", **_waiver_fields(
+            waiver_kind="waive-known-wrong:ring-pad", target_guard=guard,
+            stamp="rendered-under-waiver"))
+
+
+def test_a_digest_one_short_with_a_trailing_newline_is_refused():
+    from dgx_monarch.gate_audit_vocab import check_hex
+
+    assert check_hex(CONSENT, "consent_id", 32) == CONSENT
+    with pytest.raises(ValueError):
+        check_hex(CONSENT[:31] + "\n", "consent_id", 32)
+    with pytest.raises(ValueError):
+        gate_audit.build_waiver_row(action="grant", **_waiver_fields(consent_id=CONSENT[:31] + "\n"))
+
+
 def test_waiver_builder_refuses_a_missing_conditional_field():
     with pytest.raises(ValueError):  # action="use" needs the run id
         gate_audit.build_waiver_row(action="use", **_waiver_fields())
@@ -474,6 +497,80 @@ def test_grant_refuses_when_the_row_cannot_be_written(tmp_path, failure):
     with pytest.raises(gate_audit.WaiverNotAuditedError, match="not granted"):
         gate_audit.record_waiver_grant(led, _artifacts(), COMMIT, **_waiver_fields())
     assert led.entries() == []
+
+
+def test_a_grant_whose_directory_will_not_sync_is_refused_though_its_row_is_written(
+        tmp_path, monkeypatch):
+    """The audit row is in the file, but its name may not survive a power cut,
+    and no consent is saved without a durable audit row: the grant is refused,
+    and its words say the row is in the ledger, never that it was not written.
+    A row truly not written keeps the words it had."""
+    from dgx_monarch import gate_ledger_io
+
+    led = GateLedger(str(tmp_path))
+
+    def failing_sync(_directory):
+        raise OSError(5, "directory sync failed")
+
+    monkeypatch.setattr(gate_ledger_io, "fsync_directory", failing_sync)
+    with pytest.raises(gate_audit.WaiverNotAuditedError, match="not granted") as refused:
+        gate_audit.record_waiver_grant(led, _artifacts(), COMMIT, **_waiver_fields())
+    assert [row["action"] for row in led.entries()] == ["grant"]
+    said = str(refused.value)
+    assert "is in the identity-gate ledger and readers read it" in said and "power cut" in said
+    assert "a standing or environment bypass still applies without a durable audit row" in said
+    assert "could not be written" not in said
+    assert refused.value.row_in_ledger is True
+    # A revoke or use row answers that it is written but not durable, since
+    # revoking is the safe direction and a use row records what already ran; a
+    # grant row answers as before, True or False.
+    unsynced = ledger_mod.gate_ledger_withdrawal.NAME_NOT_DURABLE
+    assert gate_audit.record_waiver(led, _artifacts(), COMMIT, action="revoke", revoked_by="gate_fail",
+                                    **_waiver_fields()) == unsynced
+    assert gate_audit.record_waiver(led, _artifacts(), COMMIT, action="grant", **_waiver_fields()) is False
+    assert gate_audit.record_waiver(led, _artifacts(), COMMIT, action="use", run_id="run-7",
+                                    **_waiver_fields(stamp="rendered-under-waiver")) == unsynced
+    assert [row["action"] for row in led.entries()] == ["grant", "revoke", "grant", "use"]
+    led.record = lambda *args, **kwargs: False
+    with pytest.raises(gate_audit.WaiverNotAuditedError) as unwritten:
+        gate_audit.record_waiver_grant(led, _artifacts(), COMMIT, **_waiver_fields())
+    assert "this consent could not be written to the identity-gate ledger" in str(unwritten.value)
+    assert unwritten.value.row_in_ledger is False
+
+
+def test_a_certificate_whose_directory_will_not_sync_says_its_row_is_in_the_ledger(
+        tmp_path, monkeypatch, caplog):
+    """The certificate's row is in the file and readers read it, but its name may
+    not survive a power cut: the answer stays False and the log line says so,
+    never that the row did not persist. A row truly not written keeps that line."""
+    import logging
+
+    from dgx_monarch import gate_ledger_io
+
+    led = GateLedger(str(tmp_path))
+
+    def failing_sync(_directory):
+        raise OSError(5, "directory sync failed")
+
+    def certify():
+        caplog.clear()
+        with caplog.at_level(logging.ERROR):
+            answer = gate_audit.record_rescue_certificate(
+                led, COMBO, _artifacts(), COMMIT, capability_context=TRUST_CONTEXT,
+                certificate=_certificate(), measured=_measured(), consent_id=CONSENT,
+                unet_name="big_model.safetensors", file_identity=FILE_IDENTITY)
+        return answer, " ".join(record.getMessage() for record in caplog.records)
+
+    monkeypatch.setattr(gate_ledger_io, "fsync_directory", failing_sync)
+    answer, said = certify()
+    assert answer is False
+    assert [row["verdict"] for row in GateLedger(str(tmp_path)).entries()] == [
+        "CAPACITY_CERTIFIED"]
+    assert "audit row is in the ledger, where readers read it" in said and "power cut" in said
+    assert "did not persist" not in said
+    led.record = lambda *args, **kwargs: False
+    answer, said = certify()
+    assert answer is False and "its v9 audit row did not persist" in said
 
 
 def test_a_written_grant_returns_the_detail_the_memo_is_built_from(tmp_path):

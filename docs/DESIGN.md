@@ -335,7 +335,11 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   after a bounded grace (300 s by default), an actor no client ever spoke to
   (a failed bring-up's spawn that a frozen loop ran on resuming) exits itself
   at a first-lease deadline the driver sets in its start environment (the
-  readiness budget, two renewal passes and two minutes), armed by the start
+  readiness budget, two renewal passes and two minutes; that frees the actor,
+  but a fleet may attach again only once the Worker loop that held the
+  unsettled spawn is replaced, by the driver's own restart where
+  `auto_heal` allows it, once for a bring-up, or else by `dgxm restart`),
+  armed by the start
   command itself before Monarch's own bootstrap (`actor_lifetime.EARLY_ENTRY`),
   since Monarch runs the pack's setup only once a whole proc mesh resolves
   (the command comes from the driver and the setup from the host's package,
@@ -479,13 +483,15 @@ Fleet grant whose build is not its own (`worker_runtime.py`). The context still
 names one build, so a pair that matches keeps its PASS rows. A dual-model
 render is proven as one unit. Its ceremony renders the dual request itself,
 runs a swap cycle on each slot that carries a LoRA stack, and writes its
-verdict under a combination key and an artifact digest that name both slots (`gate_dual_identity.py`). A single-model
+verdict under a combination key and an artifact digest that name both slots (`gate_dual_identity.py`). Every rank
+reports each slot's family and residency, and two slots that report another
+family or another residency earn no dual proof. A single-model
 PASS therefore never grants a dual render, and a dual PASS never grants a render
 of either model alone; the dual grant binds both artifact sets, and the Worker
-recomputes both before it accepts one. At dispatch a dual render reads two FAIL
-keys, the pair's own and its conditional model's single key, and either FAIL
-turns its levers off: a FAIL on that model alone is the same model on the same
-residency path (`nodes/render_quarantine.py`). Where that proof cannot run, a dual render
+recomputes both before it accepts one. At dispatch a dual render reads three FAIL
+keys, the pair's own and each slot's single key, and any FAIL turns its levers
+off: a FAIL on either model alone is that model on the same residency path
+(`nodes/render_quarantine.py`). Where that proof cannot run, a dual render
 keeps complete stock residency (`nodes/gate_dual.py`). On a cfg-parallel
 topology each rank holds one of the two models and cannot cycle the other. Under
 FSDP the clean-reload proof reloads one slot, so automatic FSDP refuses a dual
@@ -1645,6 +1651,12 @@ sampling-spec drift fails closed.
   RDMA in that actor and requires an Attached mesh reset rather than a silent
   message retry.
 
+  Before any read the driver checks the descriptor: every part names an
+  integer `offset` and `nbytes`, the parts tile the tensor in order with no gap
+  or overlap, and each part's buffer reports exactly its `nbytes`
+  (`transfer_utils.validate_rdma_descriptor`). A descriptor that fails reads
+  nothing and settles its buffers as any refusal before a read does.
+
   The driver publishes a generation read lease before handing an on-loop job to
   its bounded scratch thread. If process-root publication is interrupted before
   any token, preparation, or runner start, the driver proves those absences and
@@ -1739,7 +1751,52 @@ it for the mesh it attaches (`vae_decode_route.py`). Six rules hold it:
   the VAE dtype (`vae_decode_families.classify`), and every decode on a driver
   whose ComfyUI decodes the VAE on the CPU, since a Worker decodes on its GPU
   (`vae_decode_route._open`). The Worker resolves the file by the name Load VAE
-  lists, not by where a symlink under the vae folder points.
+  lists, not by where a symlink under the vae folder points. It also refuses a
+  file whose stat changed between its signature check and its load, and a load
+  whose weights do not hash to the digest the driver sent
+  (`vae_decode_env.weight_fingerprint`). Each side reads its own file's
+  safetensors header, never key names written in Monarch, and maps it onto
+  the model ComfyUI built: a file entry the model holds under its name and
+  shape is hashed by value at the VAE's compute dtype, a file entry the model
+  does not hold is hashed by its bytes in the file (LTX 2.5's VAE file has
+  one, `decoder.type_emb`, which ComfyUI neither builds nor reads), and a
+  model entry the file does not supply is framed by name, shape and dtype
+  (HunyuanVideo 1.5's VAE has eight `temb_proj` tensors that ComfyUI builds
+  and leaves holding whatever memory they were given). So every byte the file
+  supplies counts, and a driver whose ComfyUI runs DynamicVRAM, which keeps an
+  F16 file's weights in F16 and casts them at each call, matches a Worker that
+  built the same file in bf16. What is not proven: the value of a framed
+  entry, which neither side compares; a model whose code reads one stays on
+  the driver only if a framed name, shape or dtype differs. A side declines,
+  naming the cause and at most one key of each kind, on a file that is not
+  safetensors, a header it cannot read, an entry held with another shape or
+  as no tensor, a file entry the model does not hold beside a model entry
+  the file does not supply, which is what a loader that renamed or converted
+  a weight looks like (FLUX.2's diffusers-layout VAE, Mage's and the LTX audio
+  VAEs, none of them a split family), a model that holds none of the file's
+  entries or no weights, a state that is not a mapping, and a file that ends
+  inside an entry or changes while it is read. A digest that cannot be taken
+  for any other reason (an error reading or hashing the model's weights, an
+  I/O error reading the file) is a decline as well, naming the error's kind
+  and the file by its folder and name, never its full path; only such a
+  decline logs a WARNING, once per file and error kind until a digest of
+  that file is taken. On the driver the decode
+  then runs here alone, where an unguarded error failed the user's decode;
+  on a Worker the rank refuses the split with that cause, where an unguarded
+  error came back as a refusal that named only the failure. A cancel or an
+  exit still passes through. A held decode VAE whose digest differs
+  is loaded again, a request without a digest is declined, a driver that
+  cannot prove its weights keeps the decode, and so does a VAE whose patcher
+  carries weight patches, which a Worker loading the file would not apply.
+  The digest reads every byte of the VAE, uncached, on ComfyUI's prompt
+  thread, once per routed decode and only where the split builds its first
+  unit request (`vae_decode_route._Route._weighed`), so a decode that stays
+  here (a busy mesh, a plan that cannot be read, one tile or one chunk) never
+  pays it. Measured on a GB10's CPU under load until hardware times it: about
+  0.1 s for Wan 2.1's VAE, up to about 1.1 s for Wan 2.2's, up to about 2.8 s
+  for HunyuanVideo 1.5's and up to about 4.5 s for MiniMax H3 video's. No
+  cache: a key that ComfyUI's in-place weight copy leaves unchanged would
+  serve a stale digest.
 - **What an actor may hold.** One decode VAE beside its DiT, placed on the GPU
   directly rather than through ComfyUI's model manager, so loading it never
   evicts the DiT. Its load is priced against MemAvailable before any byte is
@@ -1831,6 +1888,17 @@ Category **"DGX Monarch"**. The node surface is small by design:
   a ComfyUI without the stock node. The sample deadline counts every window's
   rows; the activation preflight still prices the whole clip
   ([TROUBLESHOOTING #142](TROUBLESHOOTING.md#142-a-render-with-minimax-h3-context-windows-dgx-monarch-refuses)).
+  It also takes, as optional inputs, the two that ComfyUI master added on
+  2026-12-06, `sequential_steps` and `carry_frames`. The request carries them
+  only above 0 steps, since at 0 stock never reads the carry, so one spelling
+  per request and a default graph's bytes stay as they were. Above 0, stock
+  holds each later window's carried frames with a latent noise mask, which
+  the sharded H3 forward refuses, so the driver refuses a sharded render
+  (`ulysses * ring` above 1, the condition that installs that forward) class P
+  before dispatch, and each Worker repeats that check, and checks that its
+  stock node's `execute` takes the input, inside its load guard before any
+  load. Teaching the sharded forward masked rows would lift both this and the
+  latent-mask refusal; it is not built.
 - `DGXMonarchQwenImage21Cache`: sets Qwen Image 2.1's replicated prefix KV
   cache on every worker, off by default. `default` storage is lossless; `int8`
   and `int4` use ComfyUI's compressed K/V cache and are approximate. The policy
@@ -1838,6 +1906,19 @@ Category **"DGX Monarch"**. The node surface is small by design:
   503d785f0 or later, `auto` under dynamic VRAM refuses on Ulysses, because
   stock then uses its writable K/V cache instead
   ([TROUBLESHOOTING #134](TROUBLESHOOTING.md#134-a-qwen-image-21-ulysses-render-with-the-cache-device-auto-refuses-on-comfyui-503d785f0-or-later)).
+  On ComfyUI after 0.47, stock's sampler loads that writable cache for one run
+  and registers it as ephemeral, and ComfyUI's executor releases it when the
+  node ends. A Worker samples outside that executor, so it calls the same
+  release (`cleanup_ephemeral_models`) after each sample, refused or not. The
+  release drops each registered state's hold on its own cache model and loads,
+  unloads or moves no other model, which the comfy canary's ephemeral model
+  release seam pins; on 0.47 and earlier nothing is registered and the call
+  does nothing. A failed release fails the render, even after a good sample,
+  as it fails the node in stock: the state it could not release may still
+  hold memory on that Worker, so the error says the sample's result was
+  dropped and that `dgxm restart` clears the state, with the release's own
+  error as its cause. A sample's own error, a refusal or a cancel stays what
+  it was.
 - `DGXMonarchKSampler` + `DGXMonarchKSamplerAdvanced`: stock sampler semantics,
   with the same widget names in the same order as the stock nodes.
 - `DGXMonarchKSamplerPipeline`: a seed sweep that takes a seeds string (one
@@ -2063,7 +2144,7 @@ whether a bypass is allowed.
 | **P** physics | the model, ComfyUI, or the machine cannot do it: batch caps a family's DiT at 1, no kernel carries the mask, the checkpoint bytes on disk do not match themselves. | **None.** No consent, no waiver, no env var. The message must name the working alternative, because that is all the user can act on. |
 | **C** capacity-protective | a preflight: this will not fit here. | **Never a bare refusal.** Offer the fitting strategy first (slab residency through one click), refuse outright only once the ladder is spent, and then say what would fit. Consent-clearable where a rescue exists and the identity-gate ledger reads clear for those bytes. |
 | **U** unproven correctness | family validation, first-load-stock, Gate results, and untested fold degrees. Correctness is unproven; no error has been measured. | **Always consent-bypassable.** Log the bypass, write a permanent waiver row, then proceed. Neither U guard has a card this release (`waivable_now` is False for both) and no site raises class U: a rescue grant covers first-load-stock for its load, and an explicit slab request loads a family without slab validation. |
-| **K** known-wrong math | measured or by-construction wrongness: attended pad rows on ring, an approximate attention kernel the operator selected, an approximate kernel a checkpoint or LoRA pins on an attention module where nothing drops the pin (except a checkpoint's own header pins in a world of one GPU, which run as stock ComfyUI runs them and ask nothing; a `single` preset on a two-rank mesh resolves to dp2 on the Worker and keeps the guard), and a sharded nvfp4 render of a family measured past the fidelity floor. | **Refuse by default.** The ring divisibility-pad guard carries an expert waiver: one card in the accuracy style carrying the measured wrongness in its own text, `DGXM_WAIVE_KNOWN_WRONG=ring_pad` headless, never auto-eligible, and every render under it stamped. The Sol-Attn kernel carries the same shape under `DGXM_WAIVE_KNOWN_WRONG=sol_attn`, and a sharded nvfp4 render of a measured family carries it under `DGXM_WAIVE_KNOWN_WRONG=shard_quant_scale`. The card and the headless value use the unscoped name. Sol-Attn raises family-scoped at the kernel and under `sol_attn:checkpoint_pin` where a pinned approximate kernel would run outside a world of one GPU, or in one where a LoRA sets the pin or a live attention module differs from the checkpoint's (docs/ADAPTERS.md); shard-quant raises family-scoped at every site; ring pad raises scoped for MiniMax H3 and unscoped at the adapter-base backstop. Historical PixelDiT waiver rows remain readable, but that guard was retired after the exact-gather fix passed hardware parity. |
+| **K** known-wrong math | measured or by-construction wrongness: attended pad rows on ring, an approximate attention kernel the operator selected, an approximate kernel a checkpoint or LoRA pins on an attention module where nothing drops the pin (except a checkpoint's own header pins in a world of one GPU, which run as stock ComfyUI runs them and ask nothing; a `single` preset on a two-rank mesh resolves to dp2 on the Worker and keeps the guard), and a sharded nvfp4 render of a family measured past the fidelity floor. | **Refuse by default.** The ring divisibility-pad guard carries an expert waiver: one card in the accuracy style carrying the measured wrongness in its own text, `DGXM_WAIVE_KNOWN_WRONG=ring_pad` headless, never auto-eligible, and every render under it stamped. The Sol-Attn kernel carries the same shape under `DGXM_WAIVE_KNOWN_WRONG=sol_attn`, and a sharded nvfp4 render of a measured family carries it under `DGXM_WAIVE_KNOWN_WRONG=shard_quant_scale`. The card and the headless value use the unscoped name. Sol-Attn raises family-scoped at the kernel and under `sol_attn:checkpoint_pin` where a pinned approximate kernel would run outside a world of one GPU, or in one where a LoRA sets the pin or a live attention module differs from the checkpoint's (docs/ADAPTERS.md). A pinned `comfy_kitchen_spark` refuses at the same place with no guard and no card: a waiver is keyed by checkpoint, topology and world, so a grant for another kernel would cover it, and none is offered until the key carries the kernel and its parameter. Shard-quant raises family-scoped at every site; ring pad raises scoped for MiniMax H3 and unscoped at the adapter-base backstop. Historical PixelDiT waiver rows remain readable, but that guard was retired after the exact-gather fix passed hardware parity. |
 
 Two related boundaries:
 
@@ -2151,7 +2232,17 @@ Consent is explicit this release: a render that reaches a consent point fails
 immediately with its typed refusal, the driver registers a pending consent, and
 the DGX Monarch sidebar shows one card with one button. The standing
 auto-rescue toggle exists and defaults off. Env vars are the headless fallback,
-never the primary route.
+never the primary route. A pending card names the prompt that raised it last,
+where the driver can tell which one that was. A client that acts unattended
+(the sweep runner) grants or dismisses only a card its own prompt raised: it
+names that prompt in its accept or dismiss, and the driver refuses the click
+(409, the card stays) when another prompt has taken the card over since. The
+panel and Studio act on a person's click and name no prompt. The memo file
+itself fails safe: one the driver cannot read refuses every grant, revoke and
+toggle with the file named and changes nothing, and one whose bytes are not a
+memo is set aside as
+`consent_memo.json.corrupt-<n>` on the next write, which drops every grant in
+it ([TROUBLESHOOTING #157](TROUBLESHOOTING.md#157-a-consent-click-says-the-consent-memo-could-not-be-read-or-every-consent-is-gone)).
 
 Four invariants that no consent can change:
 
@@ -2166,7 +2257,11 @@ Four invariants that no consent can change:
    explicit `slab_weights=off` as terminal regardless of any consent, so a
    stale or buggy driver push cannot rescue into a quarantined lever. A gate
    FAIL also revokes the class C memos it disproved, so the panel never shows a
-   live residency consent for a path the gate has proven unsafe. A class K
+   live residency consent for a path the gate has proven unsafe. The revoke
+   reads the memo under the same locks as its write: a memo that cannot be read
+   at that moment is an ERROR naming the checkpoint and the memo, never a read
+   of no grant, since the disproved grant would be live again once a later PASS
+   or a protocol change lifts the quarantine. A class K
    accuracy waiver clears a math guard rather than a lever, so a FAIL neither
    disproves it nor revokes it; it stays live and stays stamped. A gate that
    had nothing to compare quarantines nothing: its INCONCLUSIVE denies no
@@ -2185,6 +2280,49 @@ Four invariants that no consent can change:
    earn the sibling-context stamp, so a later `auto` render of the same file
    uses a different capability context and requires a separate proof.
 
+**Revokes go first.** A grant writes its row before its memo (invariant 1); a
+revoke runs the other way round. Revoking one consent, or turning the standing
+auto-rescue toggle off (`nodes/consent_standing.py`), changes the memo first
+and then writes the revoke row as best it can, since revoking is the safe
+direction: after a failure the ledger can show a grant that nothing honours,
+never a bypass in force that it calls revoked. Two cases remain, both for the
+toggle: a memo whose directory does not sync, and two ComfyUI processes that
+share one cache directory. In the first, when the toggle's memo is replaced
+but its directory does not sync, the store raises, yet the memo already reads
+the new value, so the toggle reads it back, in either direction, and the memo
+as read decides: off is off and writes its revoke row, on is on and clears the
+eligible cards, each with a 200 that says the setting may not survive a power
+cut, and a power cut can then bring the toggle back on while the ledger holds
+a revoke row. A memo that still reads the old value answers 503, and an OFF
+writes no revoke row. A memo whose bytes are not a memo reads as off, as it
+does for every reader, and the next write sets it aside; one the OS will not
+let the driver read may hold either value, so the toggle answers that 503 too
+and an OFF writes no revoke row. For the second: within one ComfyUI process,
+changes to the toggle take turns under one lock, so an ON and an OFF that
+overlap cannot leave the bypass on behind a revoke row; a post that cannot
+take the lock within its bound answers 503 and changes nothing. Two processes
+that share one cache directory are not serialized, so an ON in one and an OFF
+in the other can still overlap that way. A change past the lock can still wait
+on the ledger's lock or the memo's lock after its route has answered that it
+timed out. An ON checks the route's deadline again after its grant row, with a
+1 s margin, and does not save past it, leaving a grant row that nothing
+honours; an OFF that lands late stands, the safe direction, and the driver log
+says so once. The memo write after that check is not bounded, so an ON can
+still land late, when another writer holds the memo's lock or when its own
+memo write (its fsyncs on a slow disk) outlasts the margin. An OFF posted
+meanwhile waits its turn for the toggle's lock: if the ON still waits on the
+memo when that wait ends, the OFF is refused as another change under way, the
+ON then lands, and the user turns rescue off again; if the ON has landed by
+then, the OFF takes its turn and turns rescue off. A 200 from `POST
+/dgxm/consent` whose user must know something (a revoke row not durable or not
+written, a setting that may not survive a power cut) carries that text in
+`notice`, a new field present only in those two cases. `detail` carries what
+it carried before: the words of a refusal and, on a 200 from a clear-and-retry
+accept, what the clear did (`nodes/old_model_clear.py`). The panel shows a
+notice where it shows a failure, under the toggle or in place of the revoked
+row, without "Could not", until the next action on that control or until a
+card or grant comes back under that key.
+
 **What an aborted ceremony may take, and from whom.** If a Gate run ends
 without a verdict, first-use handling normally disables both residency
 optimizations before dispatching the requested render.
@@ -2199,15 +2337,138 @@ optimizations before dispatching the requested render.
   dispatch stock when none exists.
 - An ordinary abort affects only the combination tested. The next combination
   through the graph starts with the graph's requested settings. The aborted
-  combination remains denied until its next Gate run resolves it.
-- An abort on an undeliverable Worker actor (`WorkerDeliveryError`: a Worker
-  loop restarted under the mesh, issue #47) disables the combination's levers
-  like any ordinary abort but sends no worker-policy update. The actors that
-  would take it are gone, and the stale mesh refuses every price until it is
-  replaced.
+  combination remains denied until its next Gate run resolves it. The session
+  keeps one record per graph and at most 16; past that, the oldest record gives
+  its graph the settings it asked for before it drops, and its own combination
+  reads its denial again at its next render.
+- A fault of the Worker fleet is no verdict about the model (since 1.5, a
+  reversal on purpose: on the pair one killed actor cost a model its PASS and
+  the session its levers). A lost or restarted Worker, a call the actors never
+  received, a mesh torn down or replaced under the ceremony, or a Worker whose
+  I/O thread is stalled on a stuck read, read by type
+  from a closed list in `nodes/gate_retest.py`, ends the ceremony with one
+  appended row that withdraws its `RETESTING` row, every process verdict back
+  as it was, and no lever taken: the render follows the gate ledger as it
+  stood, a PASS standing there included. The Identity Gate node answers with
+  the error, after `dgxm restart` with "The Worker loops restarted; queue
+  again". This holds only while no comparison has counted against the model
+  (inconclusive swap evidence, proof renders that differ, a failed
+  cross-residency leg); after one, the abort is an ordinary one. Every proof
+  render and swap cycle counts from the moment it returns, so a fault in a
+  later call (the stock reference's worker-policy restore, a slab retry's
+  cycle, the second slot's cycle) is decided on all of them. Because a
+  fault inside a proof leg can come from the fast path itself, the automatic
+  path stops checking a combination for the session after two such faults in a
+  row once its proof renders began, and renders it on stock residency by
+  authorization alone (under FSDP or comfy-managed residency, which have no
+  stock, the driver's own class P refusal, naming the Identity Gate node and,
+  for comfy-managed, the widget), with one line that says what the render gets;
+  a completed ceremony clears the count, and a fault before any proof render (a
+  render refused at attach) counts for nothing. Under FSDP the render after one
+  such fault gets the fault in its own type, its text carrying one Gate
+  sentence (the model, the preset, no verdict recorded, no setting changed, a
+  check again next render), except that a typed class C refusal (a refused
+  price, a failed delivery) keeps its own words. A render that waited for such a ceremony follows
+  the ledger the same way. `dgxm gate --repair` and the consent quarantine read
+  the withdrawn pair as absent, through the same `entries_with_integrity`.
+  The driver's fault hook marks a lost fleet defunct at once, so the
+  ceremony's next call usually meets the driver's own guard, not the fault:
+  dispatch, a policy apply and a setup-token read on a defunct handle refuse
+  typed (`mesh_setup_state.DefunctFleetError`, raised from the loss the handle
+  recorded, `fault_cleanup.FleetLostError`), and both types are on the closed
+  list. The whole list: `WorkerDeliveryError`, `WorkerLostError`,
+  `MeshAttachError`, `TopologyTransitionError`, `LifecycleBusyError`,
+  `StaleSetupGenerationError`, `RetiredRenderHandleError`,
+  `PriorTeardownUnknownError`, `DefunctFleetError`, `FleetLostError`,
+  Monarch's `SupervisionError`,
+  `capacity_quote_errors.FleetQuoteStalledError`, and the Worker's own
+  `actor.worker_io.IoThreadStalled`. That last one is a Worker's answer about a
+  read stuck on its I/O thread. It reaches the driver inside Monarch's endpoint
+  error (`ActorError`), from the file identity every proof render checks on
+  each rank, and it is the only type the ceremony reads through that wrapper:
+  the thread it names reads bounded sample windows and headers of the model
+  files, capacity and status, and never loads the weights or runs the path
+  under test, so a read stuck on slow or dead storage is a fault of that host.
+  Every other endpoint error is the Worker's answer about the call and stays
+  an ordinary abort. Every dispatch on two or more ranks asks the load's price
+  before that file identity, so a fault of the fleet can also stop a proof
+  render at its price: a held I/O thread answers "stalled" there at once, and
+  a lost Worker's wait raises there as anywhere. The price keeps each rank's
+  error and refuses class C with the words it always used. That refusal is the
+  typed `FleetQuoteStalledError`, a fault of the fleet, when every rank
+  answered once, the ranks that priced agree on the bytes, and every rank that
+  gave no price either reported the stall itself or failed with an error this
+  list places (read by the same `gate_retest.fleet_fault` as every other call
+  of the ceremony). A rank that did not answer in time, or failed with any
+  other error, does not count, and one such rank keeps the whole price the
+  plain refusal and today's rule: a Worker made deaf or broken by the path
+  under test must still be read against that path (the reason a plain
+  `TimeoutError` and `SampleStallError` are not on the list). The withdrawal
+  row and the log name what each Worker met (`IoThreadStalled`,
+  `WorkerLostError`), never the wrapper or the refusal, and one render counts
+  once toward the two-in-a-row rest, whichever call it stopped. Outside a
+  ceremony the price's refusal is the class C refusal it always was.
+  Every other type the guards on the ceremony's calls raise is named in
+  `gate_retest.NOT_FLEET_FAULTS` with its reason, and a test scans those guards
+  so a new type, or a plain error that names a lost fleet, fails it.
+- A ceremony on a topology that shards the weights (FSDP), LoRA or not, revokes
+  and writes only its own context. A PASS vouches for exactly the storage path
+  its check exercised, and the shards are neither Fleet's world-1 path (whole
+  model, slab residency, lazy swaps) nor an explicit-on slab sibling. A rank
+  that reports slab residency under FSDP is a policy mismatch. A dual-model
+  ceremony writes its dual key only in the contexts a dual render reads: its
+  own normal-render context and its normal explicit-on slab sibling
+  (`gate_dual.authorize_dual` looks the dual key up in the render's own
+  context). Fleet renders one model per rank and never reads a dual key, so a
+  dual ceremony neither revokes nor writes Fleet's context or Fleet's
+  explicit-on sibling. The RETESTING row says in `siblings_from` where its
+  explicit-on siblings start, which the consent reader needs now that the
+  Fleet context is not always second (`consent_quarantine._copied_here`; a row
+  without the field had Fleet second).
+- The gate ledger's readers take its shared lock for at most 1.5 s
+  (`gate_ledger_io.READ_LOCK_DEADLINE_S`), then read without it, so a stopped
+  or stalled writer never holds a render; a torn row then reads as damage once.
+  Every append syncs the ledger's directory inside the lock, after its row,
+  and fails when the sync fails. The process remembers nothing about a ledger
+  between appends and holds no descriptor of one, so no case needs telling
+  apart: a ledger deleted and made again, or moved or hard-linked away and
+  back, by this process or another, has its name synced like any other, and a
+  failed sync leaves nothing for the retry to trust. The cost is one directory
+  sync a row, measured under 1 ms on the development machine's ext4 and one
+  more journal commit on a slower disk; rows are written per ceremony, per
+  consent and per waived render, never per plain render. A sync that fails
+  after the row is written leaves the row in the file
+  (`gate_ledger_io.NameNotDurable`), and later readers read it. A PASS or
+  FAIL so read is a real verdict, a RETESTING row denies, an audit row grants
+  nothing, and a WITHDRAWN row is honoured, so `record()` and the withdrawal
+  answer `NAME_NOT_DURABLE`, neither True nor False, and every message about
+  such a row (the ledger's log lines, the capacity stop's sentence, `dgxm
+  gate --repair`, the panel's or Studio's answer to a refused consent, the
+  auto-rescue toggle's answer either way, a standing or environment bypass's
+  audit, a waived render's use row, a rescue load's certificate) says it is
+  in the ledger and may not survive a power cut, never that it was not
+  written or that the denial stands. A consent whose grant row answered so
+  is refused all the same, since no consent may outlive its audit row; a
+  standing or environment bypass still applies, as it does when its row is
+  not written, and the next bypass writes its row again. A revoke whose row
+  answered so, or was not written at all, revokes all the same ("Revokes go
+  first", above), with a 200 whose `notice` says which. The
+  two capacity certificates answer False as before, and the repair stops
+  there with exit 2. A failed fsync of the row itself is a plain write
+  failure (False, and the words of a row not written), though a new reader
+  may still read the row. A writer that holds the lock reads the path again:
+  if it names another file than the one locked (the ledger deleted, moved
+  aside or replaced while the writer waited) the writer opens the path again,
+  and after 3 such tries (`gate_ledger_io._OPEN_TRIES`) fails with no row
+  written. A tool that takes no lock can still replace the ledger between that
+  check and the write; a ledger path that is a symlink, and a parent directory
+  the append itself just made, have their own names left unsynced.
+- An ordinary abort on an undeliverable Worker actor (`WorkerDeliveryError`,
+  issue #47) sends no worker-policy update: the actors that would take it are
+  gone, and the stale mesh refuses every price until it is replaced.
 
 A capacity stop before the proof render is no abort and takes nothing
-("Where the ceremony cannot help" below). An abort leaves the earlier
+("Where the ceremony cannot help" below). An ordinary abort leaves the earlier
 `RETESTING` row in place. These limits do not clear a measured FAIL:
 invariant 2 preserves that quarantine across sessions until the Gate protocol
 or package version changes. A legacy unscoped FAIL remains.
@@ -2609,7 +2870,8 @@ they came from, so a held encoder stands in for this graph's, never for its
 upsampler too. A held text encoder, whose patcher ComfyUI marks `is_clip`,
 counts at the 1.144 resident ratio measured on 2026-08-05, which the charge
 rounds up to 1.15, and any other held model at its own size, against the
-graph's encoders first. The stack counts against MemAvailable even when no
+graph's encoders first. Where the size of what ComfyUI holds cannot be read,
+held models earn no credit (`loader_graph.credited_terms`). The stack counts against MemAvailable even when no
 DiT is left to place. The refusal leads with one plain sentence, the figures inside its
 first 200 characters, and then names what would fit, each tried in both
 windows: same-stem files on disk here in place of the DiT or a driver model, a
@@ -2634,8 +2896,10 @@ first DGX Monarch node that renders such a queue, a sampler or Identity Gate
 (DGX Monarch), which ComfyUI runs on every queue, runs the same price before
 any session or Worker call and at every world, for a checkpoint the loader did
 not price in this queue (each price records the ComfyUI prompt id it ran for
-and the running queue item's number, since a client may send its own id
-twice), under `auto` only, and only for what is not yet held. The DiT is
+and the task id ComfyUI's queue gave that run, since a client may send its own
+id and priority twice; where the task id cannot be read the record matches
+nothing, so the sampler prices again), under `auto` only, and only for what is
+not yet held. The DiT is
 charged while its deferred load is pending, as the loader memo reads it: Reset
 attached mesh, Clear and retry and a Clear VRAM node set to `recycle` drain
 that memo, a Worker restart drains it only when a Worker call fails, after this
@@ -2695,9 +2959,12 @@ driver prices the spend at the node that makes it (`driver_spend_price.py`):
   spend was charged at a figure at least its own, and logs that once per node.
   A spend the loader charged at 0, such as a guide on a checkpoint whose family
   it could not read, another family's loader in a mixed graph, or a load the
-  held-model credit took, is priced live. A mark is keyed by the running queue
-  item's number as well as the prompt id: ComfyUI takes a client's own prompt
-  id, checking only its form, so an id sent again finds no earlier marks.
+  held-model credit took, is priced live. A mark is keyed by the task id
+  ComfyUI's queue gave the run (`PromptQueue.get`'s counter, the key of
+  `currently_running`) as well as the prompt id: ComfyUI takes a client's own
+  prompt id and priority, checking only their form, so a run sent again finds
+  no earlier marks. Where the task id cannot be read no mark matches, and every
+  spend is priced live; the comfy seam canary pins the task id.
 - **When it prices nothing.** Without the running prompt's graph in hand: the
   executing context gives the prompt and node id, and the prompt queue's
   running item with that id carries the graph. And in a graph none of whose
@@ -2965,7 +3232,7 @@ bound or its floor.
 | rung | what it charges | file and function |
 |---|---|---|
 | `comfy_managed` | one resident copy, or 2.3 times the file where ComfyUI stages through a pinned host buffer (measured on the tested Spark pair), plus the floor | `actor/capacity_quote._managed`, then `capacity_fit.managed_required_bytes` at `actor/store_residency.preload_capacity_check` |
-| `explicit`, `vouched_auto` | the file plus a capped floor, plus the LoRA bake's stray transient where `lora_low_rss` and a stack are both set; a target the header estimate cannot map prices the whole file; `explicit` refuses a loader dtype cast, which this price cannot measure | `actor/capacity_quote._slab_rung` over `capacity_fit.slab_load_fit`, itself over `capacity_lora_bake.lora_bake_bytes`, taken again by `actor/store_slab_admit.admit`, then by the exact backstop `actor/store_slab_admit.admit_bake` once the real patch set is built |
+| `explicit`, `vouched_auto` | the file plus a capped floor, plus the LoRA bake's stray transient where `lora_low_rss` and a stack are both set; a target the header estimate cannot map, or a key in a form it does not know, prices the whole file; `explicit` refuses a loader dtype cast, which this price cannot measure | `actor/capacity_quote._slab_rung` over `capacity_fit.slab_load_fit`, itself over `capacity_lora_bake.lora_bake_bytes`, taken again by `actor/store_slab_admit.admit`, then by the exact backstop `actor/store_slab_admit.admit_bake` once the real patch set is built |
 | `consented_rescue` | the same, after both probes ran | the consent branch of `actor/capacity_quote.price`, over the same `capacity_fit.slab_load_fit`, taken again by `actor/store_slab_admit.admit` |
 | `explicit_stock`, `stock_fits` | the file plus the host copy it is placed from (2.1 times the file in all), plus the floor; the store places every weight at load time, so this is the whole peak. Under a loader dtype cast the copy the cast builds replaces the file, and the host copy stays the file's. A swap over the slot's own stock resident is charged that price less the resident's GPU copy at the fleet agreement, because the store drops it before the load; a LoRA change on a stock copy of the same file is the same credit, 1.1 times the file plus the floor, whether the store re-applies the stack in place or, when that would first copy the model off the GPU, drops the copy and loads fresh, and a change to a stack of the held stack's own files is also credited ComfyUI's backup of its weights, up to that host copy and net of the new stack's own LoRA files, while that backup is held (a backup given up for the sampler credits nothing, and the change loads base and stack fresh); the Worker's own ladder prices after its drop, with no store snapshot, and never applies a credit | `capacity_fit.stock_load_fit` over `stock_required_bytes` and, for a cast, `capacity_fit.cast_resident_bytes`, re-taken by `actor/store_residency.preload_capacity_check`; the credits are `capacity_lora_bake.credit_stock_swap` over `actor/worker_capacity._resident_bytes` and `capacity_lora_bake.credit_hot_swap` over `actor/store_bake.swaps_in_place`, whose in-place or fresh choice is `actor/store_bake.copies_off_the_gpu`, and `capacity_lora_bake.held_backup_credit` over `actor/worker_capacity._backup_bytes`, net of `capacity_lora_bake.stack_file_bytes` |
 | an FSDP launch | bf16/fp16: this rank's shards plus one block; fp8/int8 or an unreadable kind: the conservative full-file bound; every case includes the floor | `actor/capacity_quote_fsdp.fsdp_rung`, `adapters/fsdp.fsdp_load_capacity_check`, and `actor/store_residency.preload_capacity_check`, all over `capacity_fit.fsdp_required_bytes` |
@@ -3693,7 +3960,33 @@ covers the whole load by itself. Three rules follow.
   own `extra_reserved_memory`); a price that is not told it charges the
   share. A LoRA in a form the mapping does not know (LoHa, LoKr, GLoRA, OFT,
   BOFT) reads as unmapped and is charged for every weight of its
-  checkpoint, the dearer side.
+  checkpoint, the dearer side, and so does a file that mixes such keys with
+  ordinary LoRA pairs. ComfyUI's `comfy.lora_convert.convert_lora` rewrites
+  a LoRA whose keys match one of four sets, and the price follows what each
+  converter does. The Flux BFL and MOSS-Image control forms are charged
+  whole: their converters turn bare keys into applied patches (the MOSS
+  control `video_embedder` pair becomes a set_weight, a BFL `.lora_B.bias` a
+  bias diff). So is USO, whose converter names `linear1_qkv`, a slice of the
+  fused `linear1` the mapping cannot place. Wan Fun's converter only renames
+  the prefix `lora_unet__` to `lora_unet_`, which the mapping ignores, so a
+  Wan Fun file is charged for the weights it patches. The comfy seam canary
+  pins the sets, their order and each one's treatment against the
+  converters' code (`capacity_lora_bake._CONVERT_LORA_TRIGGERS`). It reads a
+  converter as a rename in one exact form only: a plain one-parameter def,
+  the very code its module holds under that name in its namespace and as
+  its attribute alike, whose whole body returns
+  `comfy.utils.state_dict_prefix_replace` of that parameter and the one
+  table `{"lora_unet__": "lora_unet_"}`, called by a `convert_lora` branch
+  on `convert_lora`'s own argument alone, in a `convert_lora` that holds
+  nothing but its key tests and a last `return sd`. Any other form of the
+  Wan Fun converter, its table or its branch fails the canary, and a person
+  then reads the change. Of the helper, the canary checks only that it runs
+  the def in `comfy/utils.py` as that file spells it and that, on one
+  sample, it moves a prefixed key and keeps another. In any other file, a bare
+  `.weight` or `.bias` whose module carries no other key, and whose name is
+  no adapter part ComfyUI reads, is one `load_lora` reports as "lora key not
+  loaded", so it adds nothing; LoCon's `.lora_mid.weight` prices with its
+  pair.
   The mapping from a
   LoRA's keys to the weights it patches knows ComfyUI's spellings of a LoRA
   pair (`.lora.down.weight` and four more were missing, so one Qwen Image
@@ -3997,6 +4290,13 @@ Each request has a deadline. This avoids leaving ranks waiting inside an
 all-reduce, allows the refusal to identify the affected rank, and handles a
 future that never returns. Silence beyond the 30 s fleet budget, missing or
 duplicate rank responses, and inconsistent checkpoint byte counts all refuse.
+So does a reply set that leaves a requested slot unpriced on a rank that will
+hold it (`capacity_reply.fleet_slot_problem`): outside the split two-machine
+CFG preset every rank holds both slots, so every rank's reply must price both;
+under it each slot must come from its own rank (`capacity_reply.slot_owners`,
+the Worker's `dm_cfg2_residency.priced_specs` read from the driver's
+published topology). That check comes before any rank's verdict is read, since
+a verdict covers only the rows a rank sent.
 These are protocol or liveness failures, not capacity verdicts.
 
 If at least one rank needs rescue and none refuses, the driver offers the
@@ -4035,13 +4335,18 @@ cast was priced, `dgx-monarch-wan22-t2v`, whose two stages swap in the cond
 slot, refused its stage 2 at 58.7 GiB available against 60.9 GiB, where the
 hardware had rendered it with 39.9 GiB left at its lowest. Credited, stage 2
 needs 34.3 GiB. The Worker's own ladder prices after its drop, so it never
-needs the credit. The identity gate's stock reference leg leaves such a
-resident: after a slab PASS under `slab_weights` auto, the policy returns
-from off to `auto` over the stock copy that leg loaded, the store keeps it
-(`actor/store_residency.policy_keeps_resident`), and the user's render
-reuses it, so slab residency engages at the next fresh load of that file,
-through the family memo; the PASS proved the two residencies bit-identical,
-and on 2026-11-13 (40af2d7) the head Worker held about 23 GiB in either one.
+needs the credit. The identity gate's stock reference leg can leave such a
+resident. Since 1.5 a slab PASS, once its rows are written, drops the stock
+copy that leg loaded with the Workers' own unload when every rank's status reports that one model held
+whole (`nodes/gate_cross_mode.return_to_proved_residency`), so the user's
+render loads the slab residency the gate proved. A copy a rank holds only in
+part, or beside a second model, stays, because the store-wide unload would
+offload its device part to the host: the policy returns from off to `auto`
+over it, the store keeps it (`actor/store_residency.policy_keeps_resident`),
+and the user's render reuses it, so slab residency engages at the next fresh
+load of that file, through the family memo; the PASS proved the two
+residencies bit-identical, and on 2026-11-13 (40af2d7) the head Worker held
+about 23 GiB in either one.
 
 **The driver host's own prices count the same drop.** The loader preflight and
 the render-site checks that charge a pending DiT load (the driver footprint,
@@ -4345,9 +4650,12 @@ Seven seams are held outside the behavioral suite:
      and state-machine leaves; its operational contract is canonical in
      [INSTALL.md](INSTALL.md#updating).
    - `dgxm top`: live TUI; `dgxm gate`: identity-gate the last prompt;
-     `dgxm install-service`: refuses a unit it does not own, syncs the package,
-     then installs and starts each host's Worker service as a systemd user
-     unit, and fails a host whose user lingering is off.
+     `dgxm install-service`: refuses a unit it does not own and runs a start's
+     checks (the loop lookup, another account's loop, the user manager's view
+     after a checked daemon-reload) before it syncs the package, then installs
+     and starts each host's Worker service as a systemd user unit, and fails a
+     host whose user lingering is off. When the manager refuses after the new
+     unit is written, it says the unit is in place but not started.
    - `dgxm diagnostics`: read-only capture of the driver's existing
      `/dgxm/telemetry` endpoint into a new private JSON file named by
      `--output`, bounded by duration, event count and bytes. It never attaches,
@@ -4453,14 +4761,22 @@ Skills call `dgxm` rather than reimplementing operations.
   change, and a red release on an unchanged tag indicates a change in this
   repository.
 - Templates follow master's widget order. A stock widget that ComfyUI
-  inserts mid-node, and that a ComfyUI release this project supports still
-  lacks, is a row in `stock_widget_drift.py`: the widget, the widget it
+  inserts mid-node or appends, and that a ComfyUI release this project
+  supports still lacks, is a row in `stock_widget_drift.py`: the widget, the widget it
   follows, and the value every template holds, its default. The row leaves
   when the support floor passes the release that added the widget. A reader
   that maps `widgets_values` by a running ComfyUI's order re-reads with the
   row only when the values outrun that order, and drops the widget only at
   that value; the frontend extension restores the node by name. The canary
   requires that value on every ComfyUI it runs against.
+- A model-family forward that ComfyUI rebuilt between releases this project
+  supports keeps one stock form per construction
+  (`comfy_forward_contracts.STOCK_FORMS`). A module constant that only that
+  construction defines names the form, and the adapter builds the form the
+  installed ComfyUI has; with neither, it refuses class P at the first
+  forward. The canary requires exactly one form on a tree, whole, and each
+  form's stock-equivalence tests on the trees that have it. A form leaves
+  when the support floor passes the release that dropped it.
 - The upstream gate replays master's checkpoint prefix rule. A part of that
   rule a supported release still has and master dropped lives in
   `stock_prefix_drift.py` and applies where the ComfyUI an answer is for has
@@ -4533,6 +4849,8 @@ dgx-monarch/
 │   │   ├── rank_readiness.py  # the post-load readiness flag every whole-model
 │   │   │                      #   topology crosses before the first collective
 │   │   ├── sample_protocol.py # the GPUWorker sample body `_sample_impl` runs
+│   │   ├── comfy_ephemeral.py # releases the model states ComfyUI loads for
+│   │   │                      #   one sampling run, after each sample
 │   │   ├── slab_wrap.py       # minimal DLPack view of slab-owned byte ranges
 │   │   ├── resident_ledger.py # tells comfy what a slab or a shard already
 │   │   │                      #   holds, so its sample-time load stops asking;
@@ -4657,7 +4975,9 @@ dgx-monarch/
 │   │                          #   the vocabulary, the timer, and the parser
 │   │                          #   the TROUBLESHOOTING #101 grep depends on
 │   ├── attention_pins.py      # per-module kernel pins: one walk per load, the
-│   │                          #   render record fields, the class-K waiver
+│   │                          #   render record's counts, the class-K waiver
+│   ├── attention_pins_record.py # the record fields folded across ranks, and
+│   │                          #   their one line
 │   ├── capacity_agreement.py  # driver-mediated pre-load fan out: every rank
 │   │                          #   prices before any rank allocates
 │   ├── capacity_memory.py     # one /proc/meminfo parser and what it may claim
@@ -4944,7 +5264,7 @@ an enforced requirement. The current exceptions are:
 | `mesh.py` | 690 | driver mesh lifecycle, actor dispatch, teardown, and recovery orchestration; deliberate-recycle outcomes live in `mesh_recycle.py`, creation publication in `mesh_creation.py`, worker-policy broadcast and process-group setup in `mesh_setup_transition.py`, behavior probes in `monarch_semantics.py`, and diagnostic composition in `error_utils.py` |
 | `cli/doctor.py` | 765 | user-facing preflight plus the hardware failure catalogue |
 | `cli/actor_reaper.py` | 603 | procfs actor identity, orphan provenance, the termination sequence and the doctor report; the read-only liveness answer the driver asks after a stop times out lives in `actor_liveness.py`, and a candidate's parent is settled in `actor_parent.py` |
-| `adoption_evidence.py` | 732 | opt-in, request-bound resident-adoption authority, full-file identity/cache, and strict worker/result validation; the render path retains only narrow integration hooks |
+| `adoption_evidence.py` | 726 | opt-in, request-bound resident-adoption authority, full-file identity/cache, and strict worker/result validation; the render path retains only narrow integration hooks; the stat record and the load's stat keys live in `gate_artifacts.py` |
 | `actor/unbake.py` | 692 | byte-verified checkpoint capture/restore engine |
 | `config.py` | 638 | typed cluster schema, fabric profiles, validation, and TOML rendering; strict table-key vocabulary lives in `config_schema.py` |
 | `actor/sampling.py` | 620 | worker sampler protocol and distributed execution paths; per-adapter data-parallel exemptions keep raw token/weight sequences intact across ranks |
@@ -4953,10 +5273,9 @@ an enforced requirement. The current exceptions are:
 | `capacity_agreement.py` | 567 | the driver's collection, its one pure decision function and the fleet card it composes |
 | `actor/worker.py` | 509 | ordered checks and adapter installation for each freshly loaded base in `_inject_for_topology` |
 | `actor/model_store.py` | 511 | the store's one `ensure`: reuse, the two swaps, the in-place fallback's single call before any drop, and the fresh load, in the order they must be tried |
-| `gate_ledger.py` | 527 | the ledger's protocol number and its burn history live together, so the record of why a version was retired cannot drift from the number itself |
 | `comfy_surface.py` | 533 | one executable inventory of every stock ComfyUI touchpoint, deliberately flat so a failing canary identifies the changed API |
 | `adapters/fsdp.py` | 589 | the FSDP launch contract in one place: admitted kinds and profiles, the live precision rescan, the wrap with ignored islands and quantized shards, the streaming shard build hand-off, and the shard-build price |
-| `nodes/gate_identity.py` | 583 | canonical normal/Fleet capability construction, proof-scope binding, authorization, and typed denial |
+| `nodes/gate_identity.py` | 524 | canonical normal/Fleet capability construction, proof-scope binding, authorization, and typed denial; the explicit-slab sibling contexts live in `nodes/gate_slab_siblings.py` |
 | `nodes/loader_preflight.py` | 593 | the loader-site capacity answer in one place: the two windows, the residency ladder they are priced against and the slab rescue offer |
 | `runtime_provenance.py` | 596 | stdlib-only exact Git/source inventory, loaded-origin validation, and runtime snapshot boundary |
 | `adapters/flux_family.py` | 560 | the flux-family adapters and the sharded forwards they install |

@@ -31,7 +31,7 @@ function cardIsRenderable(card) {
 }
 
 // state: { payload: <GET /dgxm/consents body>|null, error: string|null }
-// ui:    { justAccepted: {key: {card, at, message}}, busy: {key: {busy, label, error}},
+// ui:    { justAccepted: {key: {card, at, message}}, busy: {key: {busy, label, error, notice}},
 //          now: epoch ms, acceptedTtlMs }
 export function consentPanelModel(state = {}, ui = {}) {
     const payload = plainObject(state.payload);
@@ -117,12 +117,21 @@ export function consentPanelModel(state = {}, ui = {}) {
             busy: Boolean(plainObject(own(busy, row.key)).busy),
         }));
     active.sort((a, b) => Number(a.stale) - Number(b.stale));
+    // A revoke's notice outlives the row the revoke removed, so it is listed on
+    // its own while no card or grant under that key is served. Toggle keys start
+    // with "#" and show their notices under their own boxes.
+    const listed = new Set([...cards.map((row) => row.key), ...active.map((row) => row.key)]);
+    const notices = Object.entries(busy)
+        .map(([key, local]) => ({ key, text: plainObject(local).notice }))
+        .filter((note) => !note.key.startsWith("#") && !listed.has(note.key)
+            && typeof note.text === "string" && note.text);
 
     return {
         rows,
         badge: cards.length,
         active,
         activeCount: active.length,
+        notices,
         // Live accuracy waivers; renderZones in dgx_monarch_consent.js says why
         // they open the section.
         accuracyActive: active.filter((row) => row.style === "accuracy" && !row.stale).length,
@@ -142,7 +151,8 @@ export function consentPanelModel(state = {}, ui = {}) {
 function localText(busy, key) {
     const state = plainObject(own(busy, key));
     return [typeof state.label === "string" ? state.label : "",
-        typeof state.error === "string" ? state.error : ""];
+        typeof state.error === "string" ? state.error : "",
+        typeof state.notice === "string" ? state.notice : ""];
 }
 
 // What the panel draws for a model, as one string. Each row's click handlers
@@ -160,6 +170,7 @@ export function consentSignature(model, busy = {}) {
         rows.map((row) => [row.type, row.key || "", row.detail || "", row.label || "",
             row.error || "", row.busy ? 1 : 0, row.message || "", row.card || null]),
         active.map((row) => [row, ...localText(local, row.key)]),
+        Array.isArray(state.notices) ? state.notices : [],
         state.autoRescue, state.autoRescueBusy, state.autoRescueEnv,
         ...localText(local, "#auto_rescue"),
         state.autoClear, state.autoClearBusy, state.autoClearEnv,

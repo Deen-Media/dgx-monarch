@@ -276,3 +276,22 @@ def test_the_render_signature_follows_server_ids_and_holds_still_when_nothing_ch
     ])
     assert again == base
     assert len({base, new_card, new_grant, new_text}) == 4
+
+
+def test_a_notice_whose_row_is_gone_is_listed_apart_and_redraws_the_panel():
+    """A revoke's notice is listed on its own once its row is gone, never while a
+    card or grant under that key is served, and never for a toggle key."""
+    grant = {"key": "k-1", "id": "c-2", "kind": "rescue-slab", "artifact": "a.safetensors", "stale": False}
+    busy = {"k-1": {"notice": "The consent is revoked."}, "#auto_rescue": {"notice": "The toggle is off."}}
+
+    def state(active, notes):
+        return {"state": {"payload": {"pending": [], "active": active}}, "ui": {"now": 1000, "busy": notes}}
+    gone, served, card = _run_model([
+        state([], busy), state([grant], busy),
+        {"state": {"payload": {"pending": [{**CARD, "key": "k-1"}], "active": []}}, "ui": {"now": 1000, "busy": busy}},
+    ])
+    assert gone["notices"] == [{"key": "k-1", "text": "The consent is revoked."}]
+    assert served["notices"] == [] and card["notices"] == []
+    quiet, noted, toggled = _signatures([state([], {}), state([], {"k-1": busy["k-1"]}),
+                                         state([], {"#auto_rescue": busy["#auto_rescue"]})])
+    assert len({quiet, noted, toggled}) == 3

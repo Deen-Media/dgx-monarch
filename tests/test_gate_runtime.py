@@ -193,4 +193,5 @@ def test_first_use_passes_the_torch_change_to_the_panel_notice(monkeypatch, stat
     assert common._maybe_auto_gate(
         SimpleNamespace(), {"kind": "ksampler", "steps": 2}, {}, 1.0, 2) == "PASS"
     assert asked == ([("/ledger", token)] if consulted else [])
-    assert started == [(state, "torch moved" if consulted else None)]
+    # The third argument names the topology preset; this model carries no mesh.
+    assert started == [(state, "torch moved" if consulted else None, None)]

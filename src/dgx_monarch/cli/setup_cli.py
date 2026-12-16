@@ -318,7 +318,7 @@ def _result_payload(request: SetupRequest, outcome: SetupOutcome) -> dict[str, o
     if request.receipt_path is not None and not outcome.receipt_written:
         payload["status"] = "failed" if outcome.status == "planned" else "partial"
         if not payload.get("failure"):
-            payload["failure"] = "receipt_write_failed"
+            payload["failure"] = "receipt_write_unknown" if outcome.receipt_written is None else "receipt_write_failed"
     return payload
 
 
@@ -401,7 +401,10 @@ def run(args: Namespace) -> int:
         if outcome.failure:
             print(f"  result: {outcome.failure}")
         _print_existing_tables(outcome.plan)
-        if request.receipt_path is not None and not outcome.receipt_written:
+        if outcome.receipt_written is None:
+            where = f"at {request.receipt_path}" if request.receipt_path is not None else "in your receipts folder"
+            print(f"  receipt: UNKNOWN (it may be on disk {where}; check it before you run setup again)")
+        elif request.receipt_path is not None and not outcome.receipt_written:
             print("  receipt: FAILED (requested receipt was not written)")
         elif outcome.receipt_written:
             print("  receipt: written")

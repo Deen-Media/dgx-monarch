@@ -90,6 +90,34 @@ class SampleResultBusyError(LifecycleBusyError):
     """Live sample/result ownership blocks destructive lifecycle work."""
 
 
+class DefunctFleetError(RuntimeError):
+    """A call refused because its fleet is defunct: lost, retired or replaced under it.
+
+    A fault of the fleet, never a verdict about a model (nodes/gate_retest.py).
+    """
+
+
+def refuse_defunct(handle: Any, operation: str) -> None:
+    """Refuse ``operation`` on a defunct handle, from the fault it recorded where it has one.
+
+    The fault hook (fault_cleanup) and the supervision path record a lost
+    fleet's report on the handle; the refusal is raised from it, so the chain
+    names the loss, not only the refusal.
+    """
+    if not getattr(handle, "defunct", False):
+        return
+    refused = DefunctFleetError(f"cannot {operation}: worker fleet is defunct")
+    cause = getattr(handle, "deferred_supervision_error", None)
+    report = getattr(handle, "_supervision_death_report", None)
+    if not isinstance(cause, BaseException) and isinstance(report, str) and report:
+        from .fault_cleanup import FleetLostError
+
+        cause = FleetLostError(report)
+    if isinstance(cause, BaseException):
+        raise refused from cause
+    raise refused
+
+
 @dataclass(frozen=True)
 class SetupTransitionBudget:
     """Independent phase caps; no caller-controlled teardown authority."""

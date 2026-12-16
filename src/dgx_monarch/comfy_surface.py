@@ -9,7 +9,9 @@ This covers importable functions, classes, constants, generic ModelPatcher
 state, and adapter-selection class names. For model-family forwards it checks
 signatures only (comfy_forward_contracts.py); their behavior is covered by the
 per-family adapter tests, the stock-equivalence tests the canary runs on tiny
-real comfy models, and the hardware identity gates. Checkpoint family detection
+real comfy models, and the hardware identity gates. A forward ComfyUI rebuilt
+between supported releases has one stock form per construction (``STOCK_FORMS``):
+a tree must hold one, whole. Checkpoint family detection
 reads safetensors headers in ``adapters.detect`` and imports nothing from comfy.
 
 Comfy names that only the canary scripts and benchmark/ use are not listed
@@ -30,12 +32,13 @@ from .comfy_forward_contracts import (
     BROAD_ADAPTER_SUBCLASS_CONTRACTS,
     FAMILY_FORWARD_TOUCHPOINTS,
     REBOUND_METHOD_CONTRACTS,
+    stock_form_touchpoints,
 )
 from .comfy_rebound_validation import (
     broad_adapter_subclass_incompatibility,
     rebound_signature_incompatibility,
 )
-from .comfy_touchpoint import Touchpoint, _attr, _call
+from .comfy_touchpoint import Touchpoint, _attr, _call, _incompatible, _missing
 
 __all__ = ["TOUCHPOINTS", "Touchpoint", "assert_comfy_surface"]
 
@@ -212,8 +215,7 @@ OPTIONAL_TOUCHPOINTS: tuple[str, ...] = (
     "comfy.model_management.current_loaded_models", "comfy.model_management.LoadedModel.model",
     "comfy.memory_management.aimdo_enabled", "comfy.utils.DISABLE_MMAP",
     "comfy.model_patcher.ModelPatcher.model.model_loaded_weight_memory",
-    "comfy.model_patcher.ModelPatcher.model.model_lowvram",
-    "comfy.model_patcher.ModelPatcher.load_device",
+    "comfy.model_patcher.ModelPatcher.model.model_lowvram", "comfy.model_patcher.ModelPatcher.load_device",
     # The per-module activation scale comfy's quantized Linear reads with a
     # default of None. No shipped nvfp4 artifact carries one; the shared-scale
     # hook writes it for one forward at a time (adapters/quant_activation_scale.py),
@@ -221,20 +223,13 @@ OPTIONAL_TOUCHPOINTS: tuple[str, ...] = (
     "comfy.ops.mixed_precision_ops.Linear.input_scale",
     # ModelSamplingMiniMaxH3 (DGX Monarch): absent, an H3 shift render refuses class P.
     "comfy_extras.nodes_minimax_h3.MiniMaxH3SigmaShift.execute",
+    "comfy.model_management.cleanup_ephemeral_models",  # absent (0.47), a sample registers nothing to release
 )
 
 
 _REBOUND_CONTRACTS_BY_PATH = {
     contract.path: contract for contract in REBOUND_METHOD_CONTRACTS
 }
-
-def _missing(path: str) -> RuntimeError:
-    return RuntimeError(f"Comfy touchpoint missing: {path}")
-
-
-def _incompatible(path: str, detail: str) -> RuntimeError:
-    return RuntimeError(f"Comfy touchpoint incompatible: {path} ({detail})")
-
 
 def _resolve(root: object, attribute: str, full_path: str) -> object:
     value = root
@@ -442,6 +437,10 @@ def assert_comfy_surface(
                 raise _incompatible(touchpoint.path, "module import failed") from exc
             modules[touchpoint.module] = module
         value = _resolve(module, touchpoint.attribute, touchpoint.path)
+        _assert_touchpoint(value, touchpoint)
+        checked += 1
+    for touchpoint in stock_form_touchpoints(modules):  # each family's one form, whole
+        value = _resolve(modules[touchpoint.module], touchpoint.attribute, touchpoint.path)
         _assert_touchpoint(value, touchpoint)
         checked += 1
 

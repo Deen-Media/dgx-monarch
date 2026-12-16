@@ -72,7 +72,8 @@ def test_snapshot_refuses_unsafe_root(tmp_path, kind):
     if kind == "symlink":
         root.symlink_to(tmp_path, target_is_directory=True)
     else:
-        root.mkdir(mode=0o755)
+        root.mkdir()
+        root.chmod(0o755)  # mkdir's mode is cut by the umask; chmod's is not
     with pytest.raises(ValueError):
         bootstrap._snapshot(source, root, {})
 

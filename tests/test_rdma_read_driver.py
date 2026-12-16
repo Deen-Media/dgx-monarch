@@ -40,7 +40,7 @@ def test_read_latent_result_rdma_works_from_a_running_event_loop():
         "kind": "rdma",
         "dtype": "uint8",
         "shape": [64],
-        "parts": [{"buffer": buffer, "offset": 0, "length": 64}],
+        "parts": [{"buffer": buffer, "offset": 0, "nbytes": 64}],
     }
 
     async def _on_loop():
@@ -94,7 +94,7 @@ def test_an_on_loop_read_runner_is_a_daemon_under_a_non_daemon_caller(monkeypatc
         "kind": "rdma",
         "dtype": "uint8",
         "shape": [16],
-        "parts": [{"buffer": buffer, "offset": 0, "length": 16}],
+        "parts": [{"buffer": buffer, "offset": 0, "nbytes": 16}],
     }
 
     async def _on_loop():

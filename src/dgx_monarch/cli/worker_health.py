@@ -32,6 +32,8 @@ class FleetHealth(NamedTuple):
 
 
 FOREIGN_LOOP_MODE = "another account runs a loop on this address, which is not supported"
+# The start paths refuse this case; a health read says it in words and changes no verdict.
+FOREIGN_LOOP_UNKNOWN_MODE = "whether another account runs a loop on this address could not be read"
 FOREIGN_LISTENER_MODE = "the port is held by a process that is not this Worker loop"
 
 
@@ -130,6 +132,8 @@ else
 fi
 if dgxm_foreign_loop {pattern} >/dev/null; then
   echo FOREIGN_LOOP=1
+elif [ $? -eq 2 ]; then
+  echo FOREIGN_LOOP=unknown
 fi
 LISTEN_STATE=unknown
 if [ -r {shlex.quote(proc_path)} ]; then
@@ -189,6 +193,8 @@ fi
         mode += f"; {FOREIGN_LOOP_MODE}"
     elif running is True and listening is True and owner is False:
         mode += f"; {FOREIGN_LISTENER_MODE}"
+    if fields.get("FOREIGN_LOOP") == "unknown":
+        mode += f"; {FOREIGN_LOOP_UNKNOWN_MODE}"
     return {
         "running": running,
         "listening": listening,

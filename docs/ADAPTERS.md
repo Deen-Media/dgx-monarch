@@ -566,9 +566,17 @@ than stacks on a repeat call.
      "pinned: cond model: comfy_kitchen_sol tau=0.7 x 20 modules, kept; uncond
      model: comfy_kitchen_sol tau=0.7 x 10 modules, dropped (kernel
      unavailable on this host)".
-   * **Waiver.** Both kernels ComfyUI binds are approximate by construction.
+   * **Waiver.** Every kernel ComfyUI binds is approximate by construction.
      `comfy_kitchen_sol` attends a routed subset of key blocks exactly and
-     pools the rest, so it is not identity preserving. `comfy_kitchen_int8`
+     pools the rest, so it is not identity preserving. `comfy_kitchen_spark`
+     (ComfyUI 0.48.0 and later) is bound through Sol's function with
+     `spark_topk_ratio`, attends only that share of key blocks and skips the
+     rest; the record reads the share at the pin ("comfy_kitchen_spark
+     keep=20%"), and an older ComfyUI ignores the method, as the pack does
+     there. No waiver covers spark yet: the Sol-Attn waiver's key is the
+     checkpoint, topology and world, not the kernel and its share, so where a
+     spark pin would run the render refuses class K with no card.
+     `comfy_kitchen_int8`
      rounds q, k and v to signed 8-bit integers and the softmax weights to
      unsigned ones (comfy-kitchen's `int8_attention`; the rotation it applies
      first keeps q.k exact, and the rounding that follows does not). A SAGE
@@ -586,7 +594,7 @@ than stacks on a repeat call.
      "Its own" is read strictly (`attention_pins_source.py`): any LoRA object
      patch on a `comfy_attention` path counts as a LoRA pin, one that restates
      the header pin unchanged included, and so does a module the forward would
-     run that differs from the load scan in kernel or tau, such as a LoRA's
+     run that differs from the load scan in kernel, tau or kept share, such as a LoRA's
      module left live. Everywhere else, when a pinned approximate kernel would
      run, the render refuses with class K under the guard
      `sol_attn:checkpoint_pin` before any sampling, and runs, stamped, once
@@ -828,7 +836,10 @@ than stacks on a repeat call.
    shards it in contiguous chunks, so Ulysses' head all-to-all already hands
    the kernel stock's key order and the family needs no order descriptor. Its
    text projection runs on every text row before the shard, so it needs no
-   full-row projection either. An odd packed total, which the shipped template
+   full-row projection either. From ComfyUI 0.48.0 the stream is `[text,
+   reference images, image]`: Ideogram 4.6's reference tokens sit between, are
+   projected before the shard as the text is, and everything below holds for
+   them. An odd packed total, which the shipped template
    makes (283 text rows plus 4096 image rows), adds one zero pad row at the
    tail. The family's modulation only scales and RMSNorm keeps a zero row at
    zero, so the row reaches the first block's attention as zeros. It is still

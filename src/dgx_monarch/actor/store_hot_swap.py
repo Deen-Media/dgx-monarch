@@ -181,6 +181,7 @@ def hot_swap_transition(
     from .model_store import _is_quantized_kind, lora_signature
 
     t0 = time.perf_counter()
+    opened_keys = store_identity.swapped_stat_keys(stored, unet_name, lora_stack)  # before the build reads them
     active = store._build_active(stored.base_patcher, lora_stack)
     t_build = time.perf_counter() - t0
     uncovered, patched = copies_off_the_gpu(store, stored, slot, active)
@@ -225,6 +226,7 @@ def hot_swap_transition(
     stored.lora_sig = lora_signature(lora_stack)
     stored.request_key = (*base_key, stored.lora_sig, effective_quant)
     stored.artifact_identity = requested_identity
+    stored.artifact_stat_keys = opened_keys
     logger.info(
         "model store [%s]: %s -- %s loras=%s in %.1fs%s",
         slot, TRANSITION_HOT_SWAP, unet_name, stored.lora_sig,

@@ -564,6 +564,20 @@ def test_recycle_request_requires_matching_host_and_origin():
     assert "does not match" in detail
 
 
+@pytest.mark.parametrize(("host", "origin", "allowed"), [
+    ("box:80", "http://box.:0", False),       # port 0 is no port, and the dot is another name
+    ("box.:80", "http://box.", True),         # the same spelling on both sides still matches
+    ("box:0", "http://box:0", False),
+    ("box", "http://box.", False),
+])
+def test_an_origin_matches_its_host_as_written_and_names_a_real_port(host, origin, allowed):
+    from dgx_monarch.nodes.routes import _recycle_request_allowed
+
+    headers = {"Host": host, "Origin": origin, "Sec-Fetch-Site": "same-origin",
+               "X-DGXM-Action": "recycle"}
+    assert _recycle_request_allowed(headers, "http")[0] is allowed
+
+
 def test_recycle_request_rejects_cross_site_and_missing_csrf_headers():
     from dgx_monarch.nodes.routes import _recycle_request_allowed
 

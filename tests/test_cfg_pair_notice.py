@@ -67,7 +67,8 @@ def test_a_hand_chosen_cfg2_on_an_equal_pair_tells_the_user(recorded):
     assert phase == "cfg2-equal-pair" and kwargs["severity"] == "warn"
     assert "equal stock ComfyUI's own separate calls" in message
     assert "0.0104 to 0.040" in message
-    assert "uly2 on the Torch Flash kernel renders this file bytes equal" in message
+    assert ("uly2 on the Torch Flash kernel rendered the tested Krea2 Turbo FP8 checkpoint at 1536 square "
+            "bytes equal") in message
 
 
 def test_a_cfg2_auto_kept_logs_at_info_only(recorded, caplog):
@@ -112,10 +113,10 @@ def test_every_bytes_equal_claim_cites_a_dated_reading_against_one_gpu():
                           ("chroma", "bf16"), ("chroma", "fp8"), ("chroma", "int8"),
                           ("boogu", "fp8")}
     assert cfg_pair_notice.DP2_ROW_0 == "row 0 of a same-build dp2 render, the one-GPU reference"
-    for date, reference in table.values():
+    for date, reference, _tested in table.values():
         assert re.fullmatch(r"20\d\d-\d\d-\d\d( and 20\d\d-\d\d-\d\d)?", date)
         assert reference in (cfg_pair_notice.ONE_GPU, cfg_pair_notice.DP2_ROW_0)
-    assert {key for key, (_date, reference) in table.items()
+    assert {key for key, (_date, reference, _tested) in table.items()
             if reference == cfg_pair_notice.DP2_ROW_0} == {
         ("boogu", "fp8"), ("chroma", "fp8"), ("chroma", "int8")}
     assert "(read 2026-11-24 against one GPU)" in cfg_pair_notice.text("qwen_image21", "bf16")

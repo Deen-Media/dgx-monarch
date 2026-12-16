@@ -29,7 +29,7 @@ from .comfy_rebound_sites import (
 from .comfy_rebound_sites import (
     AdapterBindSite as AdapterBindSite,
 )
-from .comfy_touchpoint import Touchpoint, _attr, _call
+from .comfy_touchpoint import StockForm, Touchpoint, _attr, _call, _incompatible
 
 # Concrete subclasses accepted through broad roots need independent canary
 # coverage because each may select a distinct diffusion-model class.
@@ -75,8 +75,7 @@ HELPER_LEAF_TOUCHPOINTS: tuple[Touchpoint, ...] = (
           positional=("x", "context", "refs", "slots")),
     _call("comfy.ldm.qwen_image21.model", "block_causal_attention",
           positional=("segments",)),
-    _attr("comfy.ldm.ideogram4.model", "LLM_TOKEN_INDICATOR"),
-    _attr("comfy.ldm.ideogram4.model", "OUTPUT_IMAGE_INDICATOR"),
+    # Ideogram 4 reads these in both stock forms; STOCK_FORMS below holds the rest.
     _call("comfy.ldm.ideogram4.model", "_split_half_rope_matrix", positional=("freqs_cis",)),
     # FSDP imports this class directly; derived model-base and scan channels
     # cover its module-object imports member by member.
@@ -294,3 +293,57 @@ FAMILY_FORWARD_TOUCHPOINTS: tuple[Touchpoint, ...] = (
     + REWRITTEN_FORWARD_CALLEE_TOUCHPOINTS
     + MODEL_PATCH_TOUCHPOINTS
 )
+
+_IDEOGRAM4 = "comfy.ldm.ideogram4.model"
+
+# Forwards ComfyUI rebuilt between releases this project supports. The adapter
+# reads the form a tree has with select_stock_form and runs that construction.
+STOCK_FORMS: tuple[StockForm, ...] = (
+    # Ideogram 4 before ComfyUI 7f20a415 (0.45.0 to 0.47): one packed stream with a
+    # per-token role indicator; input_proj and the final layer run on every row.
+    StockForm("ideogram4", "indicator", _attr(_IDEOGRAM4, "LLM_TOKEN_INDICATOR"), (
+        _attr(_IDEOGRAM4, "OUTPUT_IMAGE_INDICATOR"),
+        _call(_IDEOGRAM4, "Ideogram4Transformer2DModel._image_position_ids",
+              positional=("self", "gh", "gw", "device")),
+    )),
+    # From 7f20a415 (0.48.0): text, Ideogram 4.6's reference latents and the image are
+    # projected on their own rows and joined; the final layer runs on the image rows.
+    StockForm("ideogram4", "parts", _attr(_IDEOGRAM4, "ASSISTANT_PROMPT_TOKENS"), (
+        _attr(_IDEOGRAM4, "IMAGE_POSITION_OFFSET"),
+        _call(_IDEOGRAM4, "Ideogram4Transformer2DModel._grid_position_ids",
+              positional=("self", "gh", "gw", "offset", "device")),
+        _call(_IDEOGRAM4, "Ideogram4Transformer2DModel._ref_to_tokens",
+              positional=("self", "ref")),
+    )),
+)
+
+
+def select_stock_form(family: str, module: object) -> str | None:
+    """The one form of ``family`` whose marker ``module`` defines, or None.
+
+    None when no form's marker is there or more than one is: a construction
+    this build does not know.
+    """
+    named = [form.form for form in STOCK_FORMS
+             if form.family == family and hasattr(module, form.marker.attribute)]
+    return named[0] if len(named) == 1 else None
+
+
+def stock_form_touchpoints(modules: dict[str, object]) -> tuple[Touchpoint, ...]:
+    """The marker and touchpoints of the form each family's tree has, to assert whole.
+
+    ``modules`` holds every TOUCHPOINTS module, already imported; a form's names
+    live in modules TOUCHPOINTS reaches (tests/test_comfy_surface.py). The
+    selector is the one the adapter reads, so the canary checks the form that
+    runs. A tree with no form's marker, or two, is incompatible.
+    """
+    chosen: list[Touchpoint] = []
+    for family in dict.fromkeys(form.family for form in STOCK_FORMS):
+        forms = [form for form in STOCK_FORMS if form.family == family]
+        name = select_stock_form(family, modules[forms[0].marker.module])
+        if name is None:
+            markers = ", ".join(form.marker.path for form in forms)
+            raise _incompatible(f"{family} stock form", f"exactly one of {markers} must exist")
+        form = next(form for form in forms if form.form == name)
+        chosen += (form.marker, *form.touchpoints)
+    return tuple(chosen)

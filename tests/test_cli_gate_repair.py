@@ -155,6 +155,30 @@ def test_a_failed_append_names_the_row_and_exits_two(
     assert "flux2-dev.safetensors" in capsys.readouterr().err
 
 
+def test_a_terminal_row_whose_directory_will_not_sync_is_named_as_written(
+    tmp_path, capsys, monkeypatch,
+):
+    """The row is written and only the directory sync after it failed, so every
+    reader reads it: the repair still stops there with exit 2, and says the row
+    is in the ledger, never that it could not append it."""
+    from dgx_monarch import gate_ledger_io
+
+    _open_retest(tmp_path)
+
+    def failing_sync(_directory):
+        raise OSError(5, "directory sync failed")
+
+    monkeypatch.setattr(gate_ledger_io, "fsync_directory", failing_sync)
+    code = _run(tmp_path, "--apply")
+
+    err = capsys.readouterr().err
+    assert code == 2
+    assert [row["verdict"] for row in _rows(tmp_path)] == ["RETESTING", "INCONCLUSIVE"]
+    assert "could not append" not in err and "flux2-dev.safetensors" in err
+    assert "is in the ledger and readers read it" in err and "power cut" in err
+    assert _run(tmp_path) == 0  # a reader finds the transaction closed
+
+
 def test_apply_without_repair_is_refused(tmp_path, capsys):
     code = main(["gate", "--apply", "--report-dir", str(tmp_path)])
 

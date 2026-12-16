@@ -25,7 +25,7 @@ def _request(**overrides):
     request = {
         "schema": 1, "kind": "multidim", "unit": 3, "input": torch.zeros(1, 4, 2, 5, 5, dtype=torch.bfloat16),
         "vae": {"folder": "vae", "name": "wan_2.1_vae.safetensors", "signature": "sig", "metadata": None,
-                "dtype": "torch.bfloat16"},
+                "dtype": "torch.bfloat16", "weight_fingerprint": "digest"},
         "output_dtype": "torch.float32", "env": {"vae_class": "Fake"},
     }
     request.update(overrides)
@@ -69,7 +69,7 @@ def _held(env=None):
                           memory_used_decode=lambda shape, dtype: 1 << 20)
     return vae_decode.ResidentVae(key=("vae", "wan_2.1_vae.safetensors", "sig", "torch.bfloat16", "m"), vae=vae,
                                   label="vae/wan_2.1_vae.safetensors", bytes=254 << 20, dtype="torch.bfloat16",
-                                  env=env or {"vae_class": "Fake"}, load_s=2.5)
+                                  env=env or {"vae_class": "Fake"}, load_s=2.5, weight_fingerprint="digest")
 
 
 @pytest.fixture

@@ -275,8 +275,9 @@ def _copied_here(entry: dict[str, Any], scope: str | None,
     Such a row is a verdict stamped by slab-mode equivalence, the RETESTING row
     of a ceremony that names this context among its siblings, or the row
     ``dgxm gate --repair`` closed that RETESTING row with. A ceremony opens its
-    retest with its own context first, its Fleet context second and its
-    siblings after (``gate_ceremony``), so a sibling is any later place.
+    retest with its own context first, then its Fleet context where it has one,
+    then its siblings (``gate_ceremony``), and names in ``siblings_from`` where
+    they start; a row written before that field had a Fleet context second.
     """
     if entry.get("stamped") == _SLAB_EQUIVALENCE_STAMP:
         return True
@@ -284,7 +285,9 @@ def _copied_here(entry: dict[str, Any], scope: str | None,
     guard = (entry if entry.get("verdict") == "RETESTING"
              else retests.get(repaired) if type(repaired) is int else None)
     blocked = (guard or {}).get("blocked_contexts")
-    return isinstance(blocked, list) and scope in blocked and blocked.index(scope) >= 2
+    start = (guard or {}).get("siblings_from")
+    start = start if type(start) is int and start >= 1 else 2
+    return isinstance(blocked, list) and scope in blocked and blocked.index(scope) >= start
 
 
 def _scope_decision(rows: Sequence[tuple[int, dict[str, Any]]], damage: int,
