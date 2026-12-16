@@ -1888,6 +1888,17 @@ Category **"DGX Monarch"**. The node surface is small by design:
   a ComfyUI without the stock node. The sample deadline counts every window's
   rows; the activation preflight still prices the whole clip
   ([TROUBLESHOOTING #142](TROUBLESHOOTING.md#142-a-render-with-minimax-h3-context-windows-dgx-monarch-refuses)).
+  It also takes, as optional inputs, the two that ComfyUI master added on
+  2026-12-06, `sequential_steps` and `carry_frames`. The request carries them
+  only above 0 steps, since at 0 stock never reads the carry, so one spelling
+  per request and a default graph's bytes stay as they were. Above 0, stock
+  holds each later window's carried frames with a latent noise mask, which
+  the sharded H3 forward refuses, so the driver refuses a sharded render
+  (`ulysses * ring` above 1, the condition that installs that forward) class P
+  before dispatch, and each Worker repeats that check, and checks that its
+  stock node's `execute` takes the input, inside its load guard before any
+  load. Teaching the sharded forward masked rows would lift both this and the
+  latent-mask refusal; it is not built.
 - `DGXMonarchQwenImage21Cache`: sets Qwen Image 2.1's replicated prefix KV
   cache on every worker, off by default. `default` storage is lossless; `int8`
   and `int4` use ComfyUI's compressed K/V cache and are approximate. The policy
@@ -1895,6 +1906,19 @@ Category **"DGX Monarch"**. The node surface is small by design:
   503d785f0 or later, `auto` under dynamic VRAM refuses on Ulysses, because
   stock then uses its writable K/V cache instead
   ([TROUBLESHOOTING #134](TROUBLESHOOTING.md#134-a-qwen-image-21-ulysses-render-with-the-cache-device-auto-refuses-on-comfyui-503d785f0-or-later)).
+  On ComfyUI after 0.47, stock's sampler loads that writable cache for one run
+  and registers it as ephemeral, and ComfyUI's executor releases it when the
+  node ends. A Worker samples outside that executor, so it calls the same
+  release (`cleanup_ephemeral_models`) after each sample, refused or not. The
+  release drops each registered state's hold on its own cache model and loads,
+  unloads or moves no other model, which the comfy canary's ephemeral model
+  release seam pins; on 0.47 and earlier nothing is registered and the call
+  does nothing. A failed release fails the render, even after a good sample,
+  as it fails the node in stock: the state it could not release may still
+  hold memory on that Worker, so the error says the sample's result was
+  dropped and that `dgxm restart` clears the state, with the release's own
+  error as its cause. A sample's own error, a refusal or a cancel stays what
+  it was.
 - `DGXMonarchKSampler` + `DGXMonarchKSamplerAdvanced`: stock sampler semantics,
   with the same widget names in the same order as the stock nodes.
 - `DGXMonarchKSamplerPipeline`: a seed sweep that takes a seeds string (one
@@ -2120,7 +2144,7 @@ whether a bypass is allowed.
 | **P** physics | the model, ComfyUI, or the machine cannot do it: batch caps a family's DiT at 1, no kernel carries the mask, the checkpoint bytes on disk do not match themselves. | **None.** No consent, no waiver, no env var. The message must name the working alternative, because that is all the user can act on. |
 | **C** capacity-protective | a preflight: this will not fit here. | **Never a bare refusal.** Offer the fitting strategy first (slab residency through one click), refuse outright only once the ladder is spent, and then say what would fit. Consent-clearable where a rescue exists and the identity-gate ledger reads clear for those bytes. |
 | **U** unproven correctness | family validation, first-load-stock, Gate results, and untested fold degrees. Correctness is unproven; no error has been measured. | **Always consent-bypassable.** Log the bypass, write a permanent waiver row, then proceed. Neither U guard has a card this release (`waivable_now` is False for both) and no site raises class U: a rescue grant covers first-load-stock for its load, and an explicit slab request loads a family without slab validation. |
-| **K** known-wrong math | measured or by-construction wrongness: attended pad rows on ring, an approximate attention kernel the operator selected, an approximate kernel a checkpoint or LoRA pins on an attention module where nothing drops the pin (except a checkpoint's own header pins in a world of one GPU, which run as stock ComfyUI runs them and ask nothing; a `single` preset on a two-rank mesh resolves to dp2 on the Worker and keeps the guard), and a sharded nvfp4 render of a family measured past the fidelity floor. | **Refuse by default.** The ring divisibility-pad guard carries an expert waiver: one card in the accuracy style carrying the measured wrongness in its own text, `DGXM_WAIVE_KNOWN_WRONG=ring_pad` headless, never auto-eligible, and every render under it stamped. The Sol-Attn kernel carries the same shape under `DGXM_WAIVE_KNOWN_WRONG=sol_attn`, and a sharded nvfp4 render of a measured family carries it under `DGXM_WAIVE_KNOWN_WRONG=shard_quant_scale`. The card and the headless value use the unscoped name. Sol-Attn raises family-scoped at the kernel and under `sol_attn:checkpoint_pin` where a pinned approximate kernel would run outside a world of one GPU, or in one where a LoRA sets the pin or a live attention module differs from the checkpoint's (docs/ADAPTERS.md); shard-quant raises family-scoped at every site; ring pad raises scoped for MiniMax H3 and unscoped at the adapter-base backstop. Historical PixelDiT waiver rows remain readable, but that guard was retired after the exact-gather fix passed hardware parity. |
+| **K** known-wrong math | measured or by-construction wrongness: attended pad rows on ring, an approximate attention kernel the operator selected, an approximate kernel a checkpoint or LoRA pins on an attention module where nothing drops the pin (except a checkpoint's own header pins in a world of one GPU, which run as stock ComfyUI runs them and ask nothing; a `single` preset on a two-rank mesh resolves to dp2 on the Worker and keeps the guard), and a sharded nvfp4 render of a family measured past the fidelity floor. | **Refuse by default.** The ring divisibility-pad guard carries an expert waiver: one card in the accuracy style carrying the measured wrongness in its own text, `DGXM_WAIVE_KNOWN_WRONG=ring_pad` headless, never auto-eligible, and every render under it stamped. The Sol-Attn kernel carries the same shape under `DGXM_WAIVE_KNOWN_WRONG=sol_attn`, and a sharded nvfp4 render of a measured family carries it under `DGXM_WAIVE_KNOWN_WRONG=shard_quant_scale`. The card and the headless value use the unscoped name. Sol-Attn raises family-scoped at the kernel and under `sol_attn:checkpoint_pin` where a pinned approximate kernel would run outside a world of one GPU, or in one where a LoRA sets the pin or a live attention module differs from the checkpoint's (docs/ADAPTERS.md). A pinned `comfy_kitchen_spark` refuses at the same place with no guard and no card: a waiver is keyed by checkpoint, topology and world, so a grant for another kernel would cover it, and none is offered until the key carries the kernel and its parameter. Shard-quant raises family-scoped at every site; ring pad raises scoped for MiniMax H3 and unscoped at the adapter-base backstop. Historical PixelDiT waiver rows remain readable, but that guard was retired after the exact-gather fix passed hardware parity. |
 
 Two related boundaries:
 
@@ -4737,14 +4761,22 @@ Skills call `dgxm` rather than reimplementing operations.
   change, and a red release on an unchanged tag indicates a change in this
   repository.
 - Templates follow master's widget order. A stock widget that ComfyUI
-  inserts mid-node, and that a ComfyUI release this project supports still
-  lacks, is a row in `stock_widget_drift.py`: the widget, the widget it
+  inserts mid-node or appends, and that a ComfyUI release this project
+  supports still lacks, is a row in `stock_widget_drift.py`: the widget, the widget it
   follows, and the value every template holds, its default. The row leaves
   when the support floor passes the release that added the widget. A reader
   that maps `widgets_values` by a running ComfyUI's order re-reads with the
   row only when the values outrun that order, and drops the widget only at
   that value; the frontend extension restores the node by name. The canary
   requires that value on every ComfyUI it runs against.
+- A model-family forward that ComfyUI rebuilt between releases this project
+  supports keeps one stock form per construction
+  (`comfy_forward_contracts.STOCK_FORMS`). A module constant that only that
+  construction defines names the form, and the adapter builds the form the
+  installed ComfyUI has; with neither, it refuses class P at the first
+  forward. The canary requires exactly one form on a tree, whole, and each
+  form's stock-equivalence tests on the trees that have it. A form leaves
+  when the support floor passes the release that dropped it.
 - The upstream gate replays master's checkpoint prefix rule. A part of that
   rule a supported release still has and master dropped lives in
   `stock_prefix_drift.py` and applies where the ComfyUI an answer is for has
@@ -4817,6 +4849,8 @@ dgx-monarch/
 │   │   ├── rank_readiness.py  # the post-load readiness flag every whole-model
 │   │   │                      #   topology crosses before the first collective
 │   │   ├── sample_protocol.py # the GPUWorker sample body `_sample_impl` runs
+│   │   ├── comfy_ephemeral.py # releases the model states ComfyUI loads for
+│   │   │                      #   one sampling run, after each sample
 │   │   ├── slab_wrap.py       # minimal DLPack view of slab-owned byte ranges
 │   │   ├── resident_ledger.py # tells comfy what a slab or a shard already
 │   │   │                      #   holds, so its sample-time load stops asking;
@@ -4941,7 +4975,9 @@ dgx-monarch/
 │   │                          #   the vocabulary, the timer, and the parser
 │   │                          #   the TROUBLESHOOTING #101 grep depends on
 │   ├── attention_pins.py      # per-module kernel pins: one walk per load, the
-│   │                          #   render record fields, the class-K waiver
+│   │                          #   render record's counts, the class-K waiver
+│   ├── attention_pins_record.py # the record fields folded across ranks, and
+│   │                          #   their one line
 │   ├── capacity_agreement.py  # driver-mediated pre-load fan out: every rank
 │   │                          #   prices before any rank allocates
 │   ├── capacity_memory.py     # one /proc/meminfo parser and what it may claim

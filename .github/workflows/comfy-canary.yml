@@ -110,6 +110,7 @@ on:
       - "tests/test_load_renames.py"
       - "tests/test_minimax_h3_image_comfy_detection.py"
       - "tests/test_attention_pin_slab_comfy.py"
+      - "tests/test_worker_ephemeral_release.py"
       - "tests/test_cond_batch_agreement.py"
       - "tests/test_fp8_paths_tool.py"
       - "tests/test_fsdp_block_order.py"
@@ -646,6 +647,15 @@ jobs:
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_attention_pin_slab_comfy.py
+      # ComfyUI after 0.47 registers a writable model's state for one sampling
+      # run and releases it when the node ends; a Worker samples outside that
+      # executor and releases the same states after each sample. The file loads
+      # a real state beside a held model and checks the held one stays in place.
+      - name: Worker release of ComfyUI's ephemeral model states vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          COMFYUI_DIR: ../ComfyUI
+        run: pytest -q tests/test_worker_ephemeral_release.py
       # Each rank picks its cond batch from its own box's free memory in
       # ComfyUI's calc_cond_batch; two Gloo ranks with the agreement must take
       # the leanest rank's batch. The regular CI job has no ComfyUI, so it skips.
@@ -786,3 +796,4 @@ jobs:
           tests/test_scale_rows_nested_families.py
           tests/test_shard_local_hook_forwards.py
           tests/test_custom_node_comfy_order.py
+          tests/test_worker_ephemeral_release.py

@@ -147,6 +147,53 @@ def test_studio_lays_out_master_shaped_values_against_the_recorded_older_schema(
         layout_values({**node, "widgets_values": [24.0, 8, "sRGB", "auto", "none", "x"]}, OLDER_INFO)
 
 
+# Ideogram 4 Scheduler as the recorded driver schema (ComfyUI 0.45.0) declares it,
+# before ComfyUI 0.48.0 appended alpha.
+IDEOGRAM_INFO = json.loads(
+    (REPO / "tests/fixtures/studio/object_info_bundled.json").read_text())["Ideogram4Scheduler"]
+IDEOGRAM_TEMPLATE = REPO / "example_workflows/dgx-monarch-ideogram4-t2i.json"
+IDEOGRAM_OLDER = ["steps", "width", "height", "mu", "std"]
+
+
+def _ideogram_master_info() -> dict:
+    info = copy.deepcopy(IDEOGRAM_INFO)
+    info["input"]["optional"] = {"alpha": ["FLOAT", {"default": 0.5, "min": 0.0, "max": 2.0, "step": 0.05}]}
+    info["input_order"]["optional"] = ["alpha"]
+    return info
+
+
+def test_the_ideogram4_scheduler_alpha_holds_its_default_and_older_readers_skip_it():
+    """The templates hold alpha at 0.5, the constant it replaced, so the schedule
+    is the same on both lines; 0.45.0, which lacks the widget, reads the other
+    five values in their slots, and a value only 0.48 and later can honor is named."""
+    master = [*IDEOGRAM_OLDER, "alpha"]
+    assert object_info_widget_names(IDEOGRAM_INFO["input"]) == IDEOGRAM_OLDER
+    assert object_info_widget_names(_ideogram_master_info()["input"]) == master
+    assert repo_widget_names()("Ideogram4Scheduler") == master
+    assert stock_widget_drift.missing("Ideogram4Scheduler", IDEOGRAM_OLDER) == {"alpha": 0.5}
+    assert stock_widget_drift.with_newer("Ideogram4Scheduler", IDEOGRAM_OLDER) == master
+    ui = json.loads(IDEOGRAM_TEMPLATE.read_text())
+    node = next(node for node in ui["nodes"] if node["type"] == "Ideogram4Scheduler")
+    assert node["widgets_values"] == [20, 1024, 1024, 0.0, 1.75, 0.5]
+    assert node["dgxm_widgets"] == dict(zip(master, node["widgets_values"], strict=True))
+    settings = {"steps": 20, "width": 1024, "height": 1024, "mu": 0.0, "std": 1.75}
+    assert layout_values(node, IDEOGRAM_INFO) == settings
+    assert layout_values(node, _ideogram_master_info()) == {**settings, "alpha": 0.5}
+    with pytest.raises(WorkflowError, match=r"alpha holds 0\.25"):
+        layout_values({**node, "widgets_values": [12, 1024, 1024, 1.25, 2.25, 0.25]}, IDEOGRAM_INFO)
+
+    def names(order):
+        return lambda node_class: (order if node_class == "Ideogram4Scheduler"
+                                   else repo_widget_names()(node_class))
+
+    def scheduler(graph):
+        return next(node["inputs"] for node in graph.values()
+                    if node["class_type"] == "Ideogram4Scheduler")
+
+    assert scheduler(convert(ui, names(IDEOGRAM_OLDER))) == settings
+    assert scheduler(convert(ui, names(master))) == {**settings, "alpha": 0.5}
+
+
 def test_the_frontend_heal_lists_the_table_and_restores_create_video_by_name(tmp_path):
     source = (REPO / "web/js/dgx_monarch_widgets.js").read_text()
     listed = re.search(r"const NAMED_STOCK = \[([^\]]*)\];", source)

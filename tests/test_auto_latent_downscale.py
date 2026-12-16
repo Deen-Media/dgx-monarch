@@ -385,8 +385,10 @@ def test_the_campaign_disagreement_is_the_legacy_reading(monkeypatch):
 
 
 # Real comfy, CPU only. Keep it last in the file (see the module docstring).
+# Since ComfyUI 7ab6aa1b, comfy.supported_models reaches comfy.hooks, which imports
+# the checkout's top-level node_helpers, so the fixture hands that back as well.
 def _is_comfy_module(name: str) -> bool:
-    return name in ("folder_paths", "comfy") or name.startswith(("comfy.", "comfy_"))
+    return name in ("folder_paths", "comfy", "node_helpers") or name.startswith(("comfy.", "comfy_"))
 
 
 def _comfy_checkout() -> tuple[str, bool]:

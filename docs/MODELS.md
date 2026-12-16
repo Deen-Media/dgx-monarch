@@ -384,6 +384,32 @@ Detail status (`Ideogram4`): **HW**.
 
 **Known limitations.** NVFP4 is over the fidelity limit. Ring is not automatic. Under the default `auto_gate=first_use`, FSDP refuses a dual-model request, because the clean-reload proof reloads one model; `auto_gate=off` runs it under FSDP with slab and low-RSS residency off. The first-use gate cannot run on cfg2, where each rank holds one of the two models, so a cfg2 render uses stock residency. `cfg2+fsdp` refuses for this family on every setting. A Ulysses degree that does not divide the 18 attention heads, such as `uly4`, refuses after the load and before any forward binds ([docs/TROUBLESHOOTING.md #137](TROUBLESHOOTING.md#137-an-ideogram4-render-on-a-ulysses-degree-that-does-not-divide-18-heads-refuses-after-the-load-and-before-any-forward-binds)). No claim extends to other artifacts or kernels.
 
+**ComfyUI 0.48.0 and Ideogram 4.6.** ComfyUI 0.48.0 rebuilt how Ideogram
+4's forward packs its rows (ComfyUI commit `7f20a415`): it projects the
+prompt, Ideogram 4.6's reference images and the image apart and joins them,
+and runs the final layer on the image rows alone. Older releases projected
+one packed stream. The sharded forward reads which of the two the installed
+ComfyUI has and builds it the same way; on a ComfyUI with neither, it refuses
+at the first forward, before any collective
+(class P, [DESIGN 5.9](DESIGN.md#59-refusal-taxonomy-what-a-typed-refusal-is-allowed-to-do)). Ideogram 4.6, the
+same model with reference images, runs sharded: the sharded forward follows
+stock's construction and is bit-identical to it on CPU at two ranks, with and
+without references (`tests/test_ideogram4_stock_equivalence.py`, on ComfyUI
+v0.49.1 and master). No hardware row exists for 4.6 yet; the Identity Gate
+checks it against stock at first use, as for every model. A one-GPU topology
+runs stock's own forward.
+
+The same commit changed one of the 13 text encoder layers Ideogram 4 reads:
+the last one now comes before the encoder's final norm. So an Ideogram 4
+render on ComfyUI 0.48.0 or later does not match one made on an older
+ComfyUI, stock or sharded, and a stock render kept from an older ComfyUI is
+no longer the one to compare against. It also gave Ideogram4Scheduler an `alpha` widget,
+the schedule's resolution shift. Its default, 0.5, is the value older
+releases used, and the template holds it. ComfyUI 0.45 to 0.47 lack the
+widget: Studio, the sweep converter and this pack's frontend extension skip
+it there, as for Create Video's `chroma_subsampling` below
+(`src/dgx_monarch/stock_widget_drift.py`).
+
 **Test results.** [Comparisons and limits](VALIDATION.md#evidence-ideogram4).
 
 **Workflow guidance.**
@@ -2147,6 +2173,14 @@ refuses on padded ring, as a whole clip does. The node needs ComfyUI 0.44.0
 or newer on every host, and it refuses on any other family and on a
 two-checkpoint guider's negative model
 ([TROUBLESHOOTING #142](TROUBLESHOOTING.md#142-a-render-with-minimax-h3-context-windows-dgx-monarch-refuses)).
+It also takes the two optional inputs ComfyUI master added on 2026-12-06,
+`sequential_steps` and `carry_frames`, with stock's defaults. At 0 steps the
+request is the same as without them. Above 0, stock samples the first steps
+window by window and holds each window's carried frames with a latent noise
+mask, which the sharded H3 forward cannot run, so only a single-GPU render
+(`mode=local`, `gpus_per_host=1`) takes them; a sharded render, or a Worker
+whose ComfyUI node lacks the input, refuses class P before it loads. No
+sequential render has run on hardware.
 The sample deadline counts every window's rows. The activation preflight
 still prices the whole clip, which charges a windowed render more than it
 uses, so windows do not yet let through a clip that the preflight refuses
