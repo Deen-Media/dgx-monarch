@@ -2903,6 +2903,20 @@ sections after them list every change.
   and reads the limit, so a Worker on any package is unaffected. `HYPERACTOR_MESH_GET_PROC_STATE_MAX_IDLE` where ComfyUI starts
   still raises it, up to a minute
   ([TROUBLESHOOTING #4](docs/TROUBLESHOOTING.md#4-supervisionerror--process-exited-with-non-zero-code)).
+  With the shorter limit, Monarch could end a Reset's stop with its timeout
+  when the Reset was pressed seconds after `dgxm restart`, and the session
+  stayed locked until ComfyUI restarted. Reset attached mesh now reads every
+  Worker loop's id first. When every loop serves a new id, it records the old
+  fleet's death, its stop ends once every host shows the old processes gone,
+  and a stop that still times out is released by that same proof
+  ([TROUBLESHOOTING #2](docs/TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)).
+  A stop that timed out with no worker death behind it, a Reset pressed while
+  `dgxm restart` still ran among them, no longer needs a ComfyUI restart once
+  `dgxm restart` has run on every host: the next render or Reset finds every
+  loop on a new id and releases the latch when every host shows the old
+  processes gone. Its refusal now says so, and so does doctor's FAIL row,
+  which said "Every attach fails until this clears" even after `dgxm restart`
+  had run.
 - Fix: a Worker lost while nothing runs is stopped as soon as Monarch reports
   its fleet lost, about 30 s after the loss, where nothing happened until a
   status call or the next render asked. A render queued while the driver
@@ -2913,8 +2927,20 @@ sections after them list every change.
 - Fix: a capacity quote against a frozen Worker refuses within its deadline,
   where its refusal said "(deadline 30 s)" after 94 s on the pair: the quote
   no longer waits for the stop of the fleet it found broken, and a slow poll
-  step counts the time it took. Ctrl+C during a quote ends it instead of
-  reading as a rank that did not answer.
+  step counts the time it took. Neither does the render the quote refused,
+  which still waited for that stop (on the pair the quote decided at 12.6 s
+  and the refusal arrived at 58.7 s): the quote's own wait had already
+  started the stop, and the render's error handling then waited 46 s for the
+  fleet that stop held. Its cleanup, which gives back the render's prepared
+  sample and its claim on the fleet, waited on the same lock. The stop now
+  runs on while the refusal reaches you, gives those two back itself when it
+  ends, and the next render waits for it at its start. One limit stays: a
+  refused quote in the KSampler Pipeline node at pipeline_depth 2 or more,
+  while earlier seeds are still in flight, still waits for those seeds (up to
+  DGXM_PIPELINE_ABORT_TIMEOUT, 30 s by default) and then for the fleet's
+  stop; depth 1, the default, and every other sampler return within the
+  quote's deadline. Ctrl+C during a quote ends it instead of reading as a
+  rank that did not answer.
 - Fix: stopping ComfyUI with Ctrl+C during a render prints the exit notice
   and nothing after it, where the render's raw "Endpoint call ... failed"
   error and a traceback followed, and, after a Worker restart, a "proc stop
@@ -2922,7 +2948,12 @@ sections after them list every change.
 - Fix: after a Worker was lost mid-render, `dgxm doctor` printed FAIL "Every
   attach fails until this clears" and `dgxm status` exited 1, while the next
   render replaced the fleet by itself. Both now say that the next render
-  checks every host and replaces it, doctor warns and status exits 0. Doctor
+  checks every host and replaces it, doctor warns and status exits 0. The
+  same holds once a render's check has read a host alive or unreadable and
+  that answer is older than the 2 s the next render reuses it: the row prints
+  the answer with its age and says that the next render checks every host
+  again and replaces the fleet once the old processes are gone. A newer answer
+  still fails. Doctor
   no longer fails a Worker loop that restarted less than a minute ago and has
   not yet published its id; it warns and says to run it again.
 - Fix: a Reset sent while a render's interrupt is still landing waits for it,
@@ -2956,6 +2987,15 @@ sections after them list every change.
   run on the driver's box, lists such a process on every host once its
   driver is gone. Each actor now carries the boot id of its driver's box
   (`DGXM_DRIVER_BOOT`), so a doctor on another box says nothing of it.
+  With `auto_heal` on, the next render or Reset attached mesh no longer
+  refuses while the frozen loop that may hold the spawn still runs: it
+  restarts every Worker service itself, once for that bring-up, and builds a
+  fresh fleet when every host then shows the loop gone. It does so only when
+  every host answered gone and every host it holds on still runs the loop the
+  bring-up dialed; anything less, or a restart that does not finish, leaves
+  the refusal and its remedy as they were. None starts once ComfyUI is
+  exiting. While it runs, a render or Reset refuses with words that name it,
+  so no fleet is built between its stop and its start.
 - Fix: an older Worker beside one that could not read its own source digest
   is refused as two builds; a capacity reply that answers a slot more often
   than the request asked it, a slot the request did not ask for, or another

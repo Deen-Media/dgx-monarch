@@ -248,7 +248,25 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   every loop moved and no earlier result is in flight, they retire the stale
   mesh the same way and refuse, so the next render attaches. The Fleet node, a
   one-host fleet and a render whose setup changed meet the old actors as
-  before and take the supervision path. Mechanism and evidence:
+  before and take the supervision path. Reset attached mesh reads the same
+  ids first, holding no lock (`mesh_recycle`): its deliberate-teardown token
+  absorbs every supervision event, so without that reading the old fleet's
+  death went unrecorded, its stop asked no liveness proof, and the timeout
+  Monarch can end that stop with latched until ComfyUI restarted. When every
+  loop serves a new id it records the death before its stop, so the stop ends
+  once every host shows the old processes gone, and a timeout is the
+  after-death one the liveness proof releases (the Reset asks once more, and
+  the next render's door after it). Any other reading, an unread id among
+  them, changes nothing. A stop timeout with no death behind it (a Reset
+  pressed while `dgxm restart` still ran, or after one host's restart, a
+  detach, a stall-guard eviction) is read again by each door that asks the
+  liveness proof, before any lock and at most once per probe interval
+  (`restart_evidence.retag`): once every loop this driver dialed serves a new
+  id, the actors that stop could not reach died with their loops, so the cause
+  becomes the after-death one and the same fleet-wide proof may release it.
+  `dgxm restart` on every host therefore clears that latch without a ComfyUI
+  restart; a fleet whose loops did not all move stays latched. Mechanism and
+  evidence:
   [TROUBLESHOOTING.md #2](TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach).
 - The ComfyUI process is the single Monarch client: when it dies its procs die,
   so no orphaned process holds a model. A supervision-class failure on a
@@ -273,14 +291,34 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   ranks (`fault_cleanup`), so an idle loss needs no one to ask. A render that
   meets a running cleanup waits for it, within that cleanup's own limit and
   holding no lock, and then decides as after any ended stop
-  (`cleanup_wait`); a capacity quote never waits for it, so its deadline is
-  the wait it states. A cluster bring-up that
+  (`cleanup_wait`); a capacity quote never waits for it, and neither does the
+  render it refused, decided by the error's type
+  (`reconcile_running.unless_quote_refused`): that render starts the cleanup
+  detached, or, when the quote's own wait already started it, leaves the
+  failure to that running cleanup and never waits on the fleet it holds
+  (`stop_owns_quote_refusal`). Its own cleanup, which abandons its prepared
+  sample and closes its render session, takes that fleet's lock too, so while
+  the cleanup runs the render leaves both to the cleanup's thread, which
+  releases them once, whatever its outcome, after its shutdown has let the lock
+  go (`reconcile_running.hand_to_stop`). So the refused render's deadline is
+  the wait it states, with one exception: a refused quote in the KSampler
+  Pipeline node, with the Init node's `pipeline_depth` at 2 or more while
+  earlier seeds are still in flight, still waits for those seeds (up to
+  `DGXM_PIPELINE_ABORT_TIMEOUT`, 30 s by default) and then for the fleet's
+  stop; depth 1, the default, and every other sampler return within the
+  quote's deadline. A cluster bring-up that
   failed with a Worker's loss poisons the session only until every host shows
   the processes it spawned gone (`failed_bring_up`): the next render and the
   Reset ask. One that failed before every rank's process started may still
   have a spawn queued in a stalled Worker loop, so it also needs the loop it
   attached to gone on every host, and the refusal names a host where it still
-  runs. One whose rollback stop completed without error, or that started no
+  runs. With `auto_heal` on, the driver restarts every Worker service itself
+  for that hold and asks every host again: once for that bring-up, and only
+  when every host answered gone and every host it holds on still runs the
+  dialed loop. Anything less, or a restart that does not finish, keeps the
+  refusal and its remedy as they were. While that restart runs, no door asks
+  the hosts or lifts the poison, and the refusal names the restart, so no
+  fleet is built between its stop and its start. One whose rollback stop completed without error, or that started no
   process, poisons nothing (`mesh_factory.left_nothing_running`). A mutation RPC that times out
   or is interrupted after its send latches the mesh DIRTY until a recycle
   (`mesh_rpc.call_all_bound`). `dgxm up` restarts wedged Worker services
