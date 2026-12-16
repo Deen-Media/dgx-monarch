@@ -125,12 +125,14 @@ class _Heads(torch.nn.Module):
 def _refuse_at(site, counts, world):
     """Each site that refuses a padded ring call itself, on a ring of two inside a
     sequence-parallel world of ``world``; returns its refusal's words."""
-    from dgx_monarch.adapters import base, wan_family
+    from dgx_monarch.adapters import base, minimax_h3, minimax_h3_image, wan_family
     from dgx_monarch.adapters.flux3_packing import refuse_padded_ring
     from dgx_monarch.adapters.ltx import _reject_ring_padding
     from dgx_monarch.adapters.wan_ring_attention import _CallPreflight
 
     calls = {
+        "h3": lambda: minimax_h3._reject_padded_ring(1, _Heads(*counts)),
+        "h3 image": lambda: minimax_h3_image._reject_padded_ring(1, _Heads(*counts)),
         "ltx": lambda: _reject_ring_padding({"video": [5], "audio": [3]}, _Heads(*counts)),
         "flux3": lambda: refuse_padded_ring(1, 3, _Heads(*counts)),  # MOSS-Image too
         "wan ring": lambda: _CallPreflight(2).surface(
@@ -142,7 +144,7 @@ def _refuse_at(site, counts, world):
     return str(caught.value)
 
 
-@pytest.mark.parametrize("site", ["ltx", "flux3", "wan ring", "wan"])
+@pytest.mark.parametrize("site", ["ltx", "flux3", "wan ring", "wan", "h3", "h3 image"])
 @pytest.mark.parametrize("world,counts,words", [
     (4, (18,), "This model's 18 attention heads do not split 4 ways"),
     (4, (30, 32), "do not split 4 ways"),
@@ -152,9 +154,11 @@ def _refuse_at(site, counts, world):
 ])
 def test_every_ring_pad_site_names_what_runs_by_the_heads(monkeypatch, site, world, counts,
                                                           words):
-    """LTX, FLUX.3 and MOSS-Image, Wan's ring attention and Wan's block-loop check each
-    refuse a padded ring call themselves: each names the way out by the model's heads,
-    and only presets that resolve (the attention site in adapters/base.py is held above)."""
+    """LTX, FLUX.3 and MOSS-Image, Wan's ring attention and Wan's block-loop check, and
+    MiniMax H3 and MiniMax-H3-Image each refuse a padded ring call themselves: each names
+    the way out by the model's heads, and only presets that resolve (the attention site
+    in adapters/base.py is held above). The two H3 families name no 'single', which
+    derives data parallelism H3 cannot take, and keep their one-GPU reference."""
     import re
 
     from dgx_monarch.adapters import base, wan_family
@@ -175,13 +179,60 @@ def test_every_ring_pad_site_names_what_runs_by_the_heads(monkeypatch, site, wor
     assert "uly* or single" not in message  # never the generic words where heads are read
     for name in re.findall(r"\b(uly\d+)\b", message):
         assert name in PRESETS, (name, message)
+    one_gpu = "mode=local, gpus_per_host=1" if site.startswith("h3") else "topology 'single'"
+    assert one_gpu in message and "uly*" not in message
+    if site.startswith("h3"):
+        assert "'single'" not in message
     if "Use uly4" not in words:
-        assert "render on 2 machines with uly2" in message and "topology 'single'" in message
+        assert "render on 2 machines with uly2" in message
+
+
+@pytest.mark.parametrize("heads,world,words", [
+    (56, 3, "This model's 56 attention heads do not split 3 ways, so no pure-Ulysses route "
+            "runs at this world: render on 2 machines with uly2, or pick a canvas"),
+    (56, 4, "Use uly4, which leaves the pad rows out exactly at this world, or pick a canvas"),
+    (56, 6, "This model's 56 attention heads do not split 6 ways, so no pure-Ulysses route "
+            "runs at this world: render on 2 machines with uly2, or render on 4 machines with "
+            "uly4, or pick a canvas"),
+    # No Ulysses preset at all: it says so, and the two other ways are all it names.
+    (7, 4, "This model's 7 attention heads do not split 4 ways, so no pure-Ulysses route "
+           "runs at this world: pick a canvas and prompt whose packed token total divides the "
+           "sequence-parallel degree, or take a true single-GPU reference (mode=local, "
+           "gpus_per_host=1)"),
+])
+@pytest.mark.parametrize("site", ["h3", "h3 image"])
+def test_the_h3_refusals_name_the_presets_its_heads_run(monkeypatch, site, heads, world, words):
+    """MiniMax H3's and MiniMax-H3-Image's 56 heads: uly4 at world 4, and at worlds 3
+    and 6, where no Ulysses preset runs them, the smaller ones that do. No remedy of
+    either names topology 'single', which derives data parallelism H3 cannot take, or
+    a preset that does not exist; their own words, guard and card stay (the waiver card
+    on H3, none on the image model, class P)."""
+    import re
+
+    from dgx_monarch.adapters import base
+    from dgx_monarch.topology import PRESETS
+
+    distributed = types.ModuleType("xfuser.core.distributed")
+    distributed.get_ring_parallel_world_size = lambda: 2
+    for name, module in (("xfuser", types.ModuleType("xfuser")),
+                         ("xfuser.core", types.ModuleType("xfuser.core")),
+                         ("xfuser.core.distributed", distributed)):
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(base, "sp_world", lambda: world)
+    message = _refuse_at(site, (heads,), world)
+    assert words in message, message
+    assert "maskless and fully bidirectional" in message
+    assert "mode=local, gpus_per_host=1" in message and "uly*" not in message
+    assert not re.search(r"'single'|`single`|topology single|single topology", message)
+    for name in re.findall(r"\b(uly\d+)\b", message):
+        assert name in PRESETS, (name, message)
+    assert ("ring_pad:minimax_h3" in message) is (site == "h3"), message
 
 
 @pytest.mark.parametrize("module,check", [
     ("ltx", "_reject_ring_padding"), ("flux3", "refuse_padded_ring"),
-    ("moss_image", "refuse_padded_ring")])
+    ("moss_image", "refuse_padded_ring"), ("minimax_h3", "_reject_padded_ring"),
+    ("minimax_h3_image", "_reject_padded_ring")])
 def test_each_forward_hands_its_ring_pad_check_the_model(module, check):
     """The forwards that call a ring_pad check of their own pass ``self``, the
     diffusion model, so the remedy reads its heads; without it the words fall back

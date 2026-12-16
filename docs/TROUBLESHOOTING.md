@@ -1615,7 +1615,8 @@ Where the model's heads do not split the ring's world, or no preset runs that
 many ranks on pure Ulysses (worlds 3, 5 and 6), the refusal says no
 pure-Ulysses route runs there and names the smaller Ulysses presets whose
 degree the heads split, and one GPU. Every family's refusal does so where it
-can read its heads (MiniMax H3 words its own).
+can read its heads; MiniMax H3's and MiniMax-H3-Image's name their one-GPU
+reference (mode=local, gpus_per_host=1) in place of `single`.
 Fixes, any one of: use a `uly*` or `single` topology at this resolution; pick
 a resolution whose token grid divides the SP degree; adjust prompt/negative
 lengths to divisible counts. On MiniMax H3 the `single` preset is not one of

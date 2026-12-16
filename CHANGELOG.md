@@ -2571,14 +2571,17 @@ sections after them list every change.
   rows are proved on CPU against stock at four ranks and have not run on four
   machines; no speed or memory figure is claimed for them. Where the heads do
   not split four ways, every ring_pad refusal that can read the model's heads
-  (the attention, LTX, Wan, FLUX.3 and MOSS-Image checks; MiniMax H3's own
-  refusal keeps its words) now says so and names
+  (the attention, LTX, Wan, FLUX.3, MOSS-Image, MiniMax H3 and
+  MiniMax-H3-Image checks) now says so and names
   two Sparks, one GPU, or a size and prompt length that divide, beside its
   waiver. A render that ran there under a ring_pad waiver now runs `uly4`
   with no waiver, so its output changes from the pad-attended result to the
   exact one: the same seed gives different pixels. That waiver stays listed
   in the panel until revoked, and it still covers a padded render `auto`
-  keeps on `uly2+ring2`.
+  keeps on `uly2+ring2`. The two MiniMax H3 refusals, which said "a uly*
+  topology", now name the Ulysses presets their heads run at that world, or
+  say none does, and as before name no `single` (H3 cannot take it) but a
+  canvas that divides and the one-GPU reference.
 - Radiance on `auto` now also skips cfg2 for a pair of different rows the old
   check could not read (two entries, a ControlNet, a timestep range or an
   area): the driver reads every entry's rows from the sampler's tag, as the

@@ -803,8 +803,10 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   own attention, so their ring runs a padded stream and they keep it. Where a
   stream pads and the heads do not split, no new refusal comes from auto:
   each ring_pad refusal that can read the model's heads (the attention's, and
-  LTX's, Wan's, FLUX.3's and MOSS-Image's own; MiniMax H3's keeps its words,
-  `adapters/ring_refusals.counts_remedy`) says no pure-Ulysses route runs at that world and names
+  LTX's, Wan's, FLUX.3's, MOSS-Image's, MiniMax H3's and MiniMax-H3-Image's
+  own, `adapters/ring_refusals.counts_remedy`; the two H3 refusals take its
+  Ulysses half, `ulysses_routes`, and name their one-GPU reference in place
+  of `single`) says no pure-Ulysses route runs at that world and names
   the smaller Ulysses presets whose degree the heads split, one GPU, and
   sizes that pad nothing, beside its waiver; it names only presets
   topology's table holds (`topology_fold.ulysses_presets`). The fold reads no waiver: a ring_pad waiver is

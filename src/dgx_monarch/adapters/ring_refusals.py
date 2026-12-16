@@ -92,6 +92,21 @@ def counts_remedy(counts: tuple[int, ...], degree: int, words: str | None = None
     waiver card follows either way. Every preset named is one topology's
     table holds (topology_fold.ulysses_presets), never a name spelled here.
     """
+    why, routes = ulysses_routes(counts, degree, words)
+    sizes = f"a resolution and prompt lengths whose token counts divide {degree}"
+    if not why:
+        return f"{routes[0]}, or topology 'single', or {sizes}"
+    machines = "".join(f"{route}, or " for route in routes)
+    return f"{why}: {machines}render on one GPU (topology 'single'), or pick {sizes}"
+
+
+def ulysses_routes(counts: tuple[int, ...], degree: int,
+                   words: str | None = None) -> tuple[str, list[str]]:
+    """The pure-Ulysses half of ``counts_remedy``: ("", [the preset at this world])
+    where every count splits ``degree`` ways and one exists, else (why none runs
+    here, [each smaller preset every count splits, as a render on that many
+    machines]). A family whose way out may not name 'single' (MiniMax H3's)
+    builds its own words around these."""
     import math
 
     from ..topology_fold import ulysses_presets
@@ -99,18 +114,35 @@ def counts_remedy(counts: tuple[int, ...], degree: int, words: str | None = None
     presets = ulysses_presets()
     shared = math.gcd(*counts)
     split = shared > 0 and degree > 1 and shared % degree == 0
-    sizes = f"a resolution and prompt lengths whose token counts divide {degree}"
     if split and degree in presets:
-        return (f"Use {presets[degree]}, which leaves the pad rows out exactly at this world, "
-                f"or topology 'single', or {sizes}")
+        return "", [f"Use {presets[degree]}, which leaves the pad rows out exactly at this world"]
     words = words or " and ".join(str(count) for count in sorted(set(counts)))
     lead = (f"No preset runs {degree} ranks on pure Ulysses" if split
             else f"This model's {words} attention heads do not split {degree} ways")
-    fewer = [(d, name) for d, name in sorted(presets.items())
-             if d < degree and shared > 0 and shared % d == 0]
-    machines = "".join(f"render on {d} machines with {name}, or " for d, name in fewer)
-    return (f"{lead}, so no pure-Ulysses route runs at this world: {machines}render on one "
-            f"GPU (topology 'single'), or pick {sizes}")
+    return (f"{lead}, so no pure-Ulysses route runs at this world",
+            [f"render on {d} machines with {name}" for d, name in sorted(presets.items())
+             if d < degree and shared > 0 and shared % d == 0])
+
+
+def ulysses_way_here(counts: tuple[int, ...], *others: str) -> str | None:
+    """``ulysses_routes`` at this process's sequence-parallel world, then the
+    family's ``others`` ways out, as one clause with no full stop; None where
+    unread (no head count, no world). Where no Ulysses preset runs the heads
+    here, the clause says so and the ``others`` are all it offers."""
+    if not counts:
+        return None
+    try:
+        from .base import sp_world
+
+        degree = int(sp_world())
+    except Exception:
+        return None
+    if degree <= 1:
+        return None
+    why, routes = ulysses_routes(tuple(counts), degree)
+    if not why:
+        return ", or ".join([*routes, *others])
+    return f"{why}: " + ", or ".join([*routes, *others])
 
 
 def counts_remedy_here(counts: tuple[int, ...]) -> str | None:
