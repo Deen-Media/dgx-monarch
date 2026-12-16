@@ -148,13 +148,16 @@ def attributed(seen: list, batch: int, models: dict, called: Counter) -> dict:
 def a_gemm_per_batch_item_rounds_apart(linear):
     """torch's Linear GEMM as on a host whose BLAS rounds a batch item's few
     rows apart from all the rows at once: every output of an input that torch
-    cannot fold into one GEMM, at a batch above 1, moves by one unit in the
-    last place. Some x86 runners are such hosts; this is one on any CPU."""
+    cannot fold into one GEMM, at a batch above 1, moves by two units in the
+    last place. Some x86 runners are such hosts; this is one on any CPU. Two
+    units, so that a harness which moves the rows stock ran by one unit cannot
+    bring the two sides back to the same bits."""
     def drifting(input, weight, bias=None):
         out = linear(input, weight, bias)
         layout = Layout.of(input)
         if layout.batch > 1 and not layout.folds:
-            out = torch.nextafter(out, torch.full_like(out, float("inf")))
+            up = torch.full_like(out, float("inf"))
+            out = torch.nextafter(torch.nextafter(out, up), up)
         return out
     return drifting
 

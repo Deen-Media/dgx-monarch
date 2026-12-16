@@ -239,6 +239,10 @@ def test_the_two_made_hosts_round_a_view_apart_and_keep_every_rows_bits():
         assert torch.equal(drifting(kept, weight), linear(kept, weight))
     moved = drifting(view, weight)
     assert not torch.equal(moved, linear(view, weight)) and within_rounding(moved, linear(view, weight))
+    # Two units in the last place: one unit on stock's side does not meet it.
+    up = torch.full_like(moved, float("inf"))
+    once = torch.nextafter(linear(view, weight), up)
+    assert not torch.equal(moved, once) and torch.equal(moved, torch.nextafter(once, up))
 
     alone = a_gemm_of_one_row_at_a_time(linear)
     rows = torch.stack([alone(row, weight) for row in dense.reshape(6, 4)]).reshape(2, 3, 5)
