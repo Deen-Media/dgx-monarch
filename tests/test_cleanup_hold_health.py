@@ -15,13 +15,20 @@ import threading
 
 import pytest
 
+from dgx_monarch import capacity_agreement, mesh_health, mesh_recycle, mesh_teardown, reconcile_running
 from dgx_monarch import mesh as mesh_mod
-from dgx_monarch import mesh_health, mesh_recycle, mesh_teardown, reconcile_running
 from dgx_monarch.cli import json_report, mesh_health_row
 from dgx_monarch.nodes import pipeline as pipeline_mod
 from dgx_monarch.nodes import routes
 from dgx_monarch.nodes.pending import PendingRender
-from test_quote_refusal_pipeline import _abort_record, _owner_cleared, _Pause, _Run, _told
+from test_quote_refusal_pipeline import (
+    _abort_record,
+    _owner_cleared,
+    _Pause,
+    _refused_for_a_lost_worker,
+    _Run,
+    _told,
+)
 from test_restart_reattach import SOURCE, driver  # noqa: F401
 
 REMEDY = "restart ComfyUI only after confirming the old Workers are gone"
@@ -35,10 +42,10 @@ def _past_its_bound(run) -> None:
 
 
 @contextlib.contextmanager
-def _held(monkeypatch, case: str):
+def _held(monkeypatch, case: str, refusal=None):
     """Leave the fleet held by an unfinished cleanup; on exit let it run to its end."""
     if case == "b1":  # its session close failed after the stop proved the Workers gone
-        run = _Run(monkeypatch, depth=2, order="hook_starts", fate="stuck", refuse_at=2)
+        run = _Run(monkeypatch, depth=2, order="hook_starts", fate="stuck", refuse_at=2, refusal=refusal)
 
         def broken(_session, _primary):
             raise RuntimeError("close broke")
@@ -51,10 +58,10 @@ def _held(monkeypatch, case: str):
         yield run
         return
     if case == "b2":  # past its bound in its session close, after the stop
-        run = _Run(monkeypatch, depth=2, order="hook_starts", fate="stuck", refuse_at=2)
+        run = _Run(monkeypatch, depth=2, order="hook_starts", fate="stuck", refuse_at=2, refusal=refusal)
         pause = _Pause(monkeypatch, pipeline_mod, "_close_pipeline_session")
     else:  # b3: past its bound while a lease still lives, before the stop
-        run = _Run(monkeypatch, depth=2, order="quote_evicts", fate="stuck", refuse_at=2)
+        run = _Run(monkeypatch, depth=2, order="quote_evicts", fate="stuck", refuse_at=2, refusal=refusal)
         pause = _Pause(monkeypatch, PendingRender, "abandon")
     run.release.set()
     run.start()
@@ -141,6 +148,20 @@ def test_a_fleet_an_unfinished_cleanup_holds_reads_as_the_doors_refuse_it(
             assert "1 sample lease(s) still hold this fleet" in seen["snap"]["reason"]
         else:
             assert "cannot confirm that the cleanup let go of this fleet" in seen["snap"]["reason"]
+
+
+@pytest.mark.parametrize(("case", "how"), [
+    ("b1", "failed (RuntimeError("),
+    ("b2", "has not ended within about"),
+    ("b3", "has not ended within about"),
+])
+def test_a_price_refused_as_a_fault_of_the_fleet_holds_the_fleet_as_any_refused_quote(
+        driver, monkeypatch, case, how):  # noqa: F811
+    """The typed stall refusal leaves the same hold, read the same on every surface, as the plain one."""
+    with _held(monkeypatch, case, refusal=_refused_for_a_lost_worker) as run:
+        assert run.ended.wait(5.0) and type(run.error) is capacity_agreement.FleetQuoteStalledError
+        _says_what_the_doors_say(_surfaces(run, monkeypatch), how, "the cached mesh cannot be used or replaced"
+                                 if case == "b3" else "the previous fleet cannot be replaced")
 
 
 @pytest.mark.parametrize("case", ["b2", "b3"])

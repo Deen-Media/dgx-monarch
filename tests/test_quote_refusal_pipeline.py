@@ -343,18 +343,85 @@ def test_a_refused_quote_with_renders_in_flight_returns_while_the_fleets_stop_is
                                "render(s) abandoned and its session closed")
 
 
+def _price_refused(rank_1) -> capacity_agreement.FleetQuoteUnavailableError:
+    """The refusal ``capacity_agreement.decide`` raises when rank 0 priced the load and rank 1 gave no price."""
+    from dgx_monarch.actor.capacity_quote import RankPrice
+    from dgx_monarch.capacity_fit import StockFit
+
+    row = RankPrice(verdict="fits", rung="stock_fits", priced=True,
+                    measured=dict(StockFit(True, True, 19 << 30, 200 << 30).measured()),
+                    would_load="fresh", checkpoint_bytes=0, slot="cond", reason="fits")
+    with pytest.raises(capacity_agreement.FleetQuoteUnavailableError) as raised:
+        capacity_agreement.decide([capacity_agreement.RankAnswer(0, "box-a", (row,)), rank_1], 2)
+    return raised.value
+
+
+def _refused_for_a_lost_worker() -> capacity_agreement.FleetQuoteUnavailableError:
+    """Rank 1's wait failed with its Worker's loss: a fault of the fleet alone, so the typed stall refusal."""
+    return _price_refused(capacity_agreement.RankAnswer(
+        1, silent="failed to answer (SupervisionError)", failure=_supervision_error()))
+
+
+def _refused_for_a_stalled_io_thread() -> capacity_agreement.FleetQuoteUnavailableError:
+    """Rank 1 reported a stuck read holding its I/O thread; its Worker lives."""
+    return _price_refused(capacity_agreement._answer_from(1, {
+        "host": "box-b", "rank": 1, "stalled": {"held_by": "the artifact identity", "held_s": 31.0}}, 0.01))
+
+
+@pytest.mark.parametrize("order", ["quote_evicts", "hook_starts"])
+def test_a_price_refused_as_a_fault_of_the_fleet_returns_at_once_like_any_refused_quote(
+        driver, monkeypatch, order):  # noqa: F811
+    """The typed stall refusal is a FleetQuoteUnavailableError: on a lost fleet with seeds in flight it is
+    handed over and returns while the fleet's stop is held, as any refused quote does."""
+    run = _Run(monkeypatch, depth=2, order=order, fate="stuck", refuse_at=2, refusal=_refused_for_a_lost_worker)
+    run.start()
+    try:
+        waited = run.returned_while_held()
+    finally:
+        run.finish()
+    assert type(run.error) is capacity_agreement.FleetQuoteStalledError
+    assert run.error.faults == ("SupervisionError",)
+    assert waited is not None and waited < 2.0
+    assert run.steps == ["handoff abort", "handed over"]
+    assert [x.thread for x in run.launches if x.wait] == [pipeline_abort.THREAD_NAME]
+    assert _abort_record(run.handle).outcome == "done" and run.drains == 0
+    assert _lease_total(run.handle, "sample_leases") == 0 and _owner_cleared(run.handle)
+
+
+def test_a_price_refused_for_a_stalled_io_thread_on_a_live_fleet_keeps_the_drain(
+        driver, monkeypatch):  # noqa: F811
+    """A stuck read loses no Worker, so no failure waits on the seeds' leases: the abort drains inline,
+    as for any refused quote on a fleet not marked lost."""
+    run = _Run(monkeypatch, depth=2, order="hook_starts", fate="done", refuse_at=2,
+               refusal=_refused_for_a_stalled_io_thread)
+    run.release.set()
+    run.start()
+    run.finish()
+    assert type(run.error) is capacity_agreement.FleetQuoteStalledError
+    assert run.error.faults == ("IoThreadStalled",)
+    assert run.handle.defunct is False and run.handle.deferred_supervision_error is None
+    assert run.steps == ["handoff abort", "kept"]
+    assert run.drains == 2 and _abort_record(run.handle) is None
+    assert _lease_total(run.handle, "sample_leases") == 0 and _owner_cleared(run.handle)
+
+
+@pytest.mark.parametrize("refusal", [None, _refused_for_a_lost_worker], ids=["plain", "typed_stall"])
 @pytest.mark.parametrize("order", ["quote_evicts", "hook_starts"])
 @pytest.mark.parametrize(("depth", "refuse_at"), [(2, 1), (1, 2)], ids=["first_push", "depth1"])
 def test_a_refused_quote_with_nothing_in_flight_keeps_its_own_path(
-        driver, monkeypatch, order, depth, refuse_at):  # noqa: F811
-    """A refused first push, and depth 1 (each seed collected first), hand nothing to a thread."""
-    run = _Run(monkeypatch, depth=depth, order=order, fate="done", refuse_at=refuse_at).start()
+        driver, monkeypatch, order, depth, refuse_at, refusal):  # noqa: F811
+    """A refused first push, and depth 1 (each seed collected first), hand nothing to a thread.
+
+    The typed stall refusal returns the same way: ``unless_quote_refused`` reads it as the subclass it is.
+    """
+    run = _Run(monkeypatch, depth=depth, order=order, fate="done", refuse_at=refuse_at, refusal=refusal).start()
     try:
         waited = run.returned_while_held()
     finally:
         run.finish()
     assert waited is not None and waited < 2.0
-    assert isinstance(run.error, capacity_agreement.FleetQuoteUnavailableError)
+    assert type(run.error) is (capacity_agreement.FleetQuoteUnavailableError if refusal is None
+                               else capacity_agreement.FleetQuoteStalledError)
     assert _abort_record(run.handle) is None
     assert not any(x.thread == "dgxm-pipeline-abort" for x in run.launches)
     assert _lease_total(run.handle, "sample_leases") == 0 and _owner_cleared(run.handle)
