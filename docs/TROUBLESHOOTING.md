@@ -7879,9 +7879,10 @@ stated reason. No consent or waiver bypasses this refusal.
 The refusal reads "this model pins an approximate kernel on its attention
 modules" and carries the Sol-Attn waiver card. ComfyUI lets a checkpoint, or a
 LoRA with `.comfy_attention.config` keys, pin an attention kernel on each
-attention module. It ships two such kernels, `comfy_kitchen_sol` (sparse
-attention, with a tau) and `comfy_kitchen_int8` (q, k, v and the attention
-weights rounded to 8 bits), and both are approximate by construction. On a
+attention module. It ships `comfy_kitchen_sol` (sparse attention, with a
+tau), `comfy_kitchen_int8` (q, k, v and the attention weights rounded to 8
+bits) and, from ComfyUI 0.48.0, `comfy_kitchen_spark` (the top share of key
+blocks only), and all are approximate by construction. On a
 topology without sequence parallelism ComfyUI runs the pinned kernel as it
 does on one GPU. In a world of one GPU (one rank: `mode=local` with one GPU,
 or one Spark by itself) the checkpoint's own pins run as stock ComfyUI runs
@@ -7917,6 +7918,16 @@ for the waiver on cfg2 and dp2, and render without it on uly2, which drops the
 pins and runs exact attention, so a uly2 render differs from stock INT8 on one
 GPU by construction. The BF16 files pin nothing, and the shipped MOSS-Image
 templates use BF16.
+
+**A spark pin gets no card.** `comfy_kitchen_spark` attends only its kept
+share of key blocks (the config's `keep_percent`, 20 when the config leaves it
+out) and skips the rest; the record names that share, for example
+"comfy_kitchen_spark keep=20%". Where its pin would run it refuses with no
+waiver card, because the Sol-Attn waiver is keyed by the checkpoint, topology
+and world, not by the kernel and its share, so a waiver granted for another
+kernel would let spark run. Render it on uly2, where dgx-monarch drops the
+pin, or on one GPU with the checkpoint's own pins, which run as stock runs
+them. ComfyUI 0.47 and older ignore the method, and so does dgx-monarch there.
 
 **Which to pick.** On one GPU a pinned file renders with its publisher's INT8
 attention, as stock ComfyUI does. On uly2 it renders with exact attention,
@@ -9362,6 +9373,17 @@ on one GPU with stock's forward, so it is not refused. The refusal stays
 until a hardware test compares a sharded `auto` render on such a ComfyUI with
 stock; as of 2026-10-22 none has run.
 
+**A render fails with "The sample finished, but its result was dropped":**
+on ComfyUI after 0.47, stock's sampler loads a model state for one sampling
+run (the writable cache above, when it admits one) and registers it with
+`register_ephemeral_model`. After each sample the Worker calls stock's
+`cleanup_ephemeral_models`, as ComfyUI's executor does when a node ends. When
+that release fails, the render fails, as the node fails in stock, and the
+error names the release's own error. The Worker may still hold the state and
+the memory behind it. Run `dgxm restart` to clear it, then queue the render
+again. A render that never loads such a state, which is every render on
+ComfyUI 0.47 and earlier, cannot meet this error.
+
 ## 135. A MOSS-Image edit with an image strength other than 1.0 refuses under sequence parallelism
 
 **Symptom:** a `moss_image` render (MOSS-Image SFT, Base or Kromoss) on a
@@ -9829,6 +9851,8 @@ after the load:
 [dgxm:P] MiniMax H3 Context Windows (DGX Monarch) needs ComfyUI's MiniMaxH3ContextWindows node, in ComfyUI 0.44.0 or newer, ...
 [dgxm:P] MiniMax H3 Context Windows (DGX Monarch) runs ComfyUI's MiniMax H3 context windows, ... this checkpoint reads as wan. ...
 [dgxm:P] MiniMax H3 Context Windows (DGX Monarch) feeds a two-checkpoint guider's negative model here, ...
+[dgxm:P] MiniMax H3 Context Windows (DGX Monarch) asks for 8 sequential steps, and this render splits each model call 2 ways. ...
+[dgxm:P] MiniMax H3 Context Windows (DGX Monarch) asks for 8 sequential steps, and this Worker's ComfyUI MiniMaxH3ContextWindows node has no sequential_steps input ...
 ```
 
 **Cause:** the node carries ComfyUI's MiniMax H3 Context Windows (#17425) to
@@ -9845,6 +9869,16 @@ parallelism splits as it splits a whole clip. Three things stop it:
   forward here is shown to rebuild its packed sequence for each window.
 - The node feeds the negative model of a two-checkpoint guider. The Workers
   carry windows on the primary model only.
+- `sequential_steps` is above 0 on a sharded render. ComfyUI master added the
+  input on 2026-12-06: the first steps sample window by window, and from the
+  second window on, each holds the frames carried from the previous one with
+  a latent noise mask. The MiniMax H3 forward that splits a model call cannot
+  run masked rows at their own timestep, so the render would stop at the
+  second window. The driver refuses before any Worker call, and each Worker
+  before it loads.
+- `sequential_steps` is above 0 and a Worker's ComfyUI node has no such
+  input, as on 0.47. Rendering on would sample every step jointly. The Worker
+  refuses before it loads.
 
 **Fix:**
 
@@ -9853,6 +9887,10 @@ parallelism splits as it splits a whole clip. Three things stop it:
 - Use the node with a MiniMax H3 checkpoint only; for another family, remove
   it.
 - Wire the node on the model the sampler or the guider's positive input takes.
+- For sequential steps, take a true single-GPU render (`mode=local`,
+  `gpus_per_host=1`), where the Worker runs ComfyUI's own forward, on a
+  ComfyUI whose node takes the input on every host. Or set `sequential_steps`
+  to 0, and every step samples the windows jointly.
 - A padded window on ring refuses class K, as a padded whole clip does
   ([#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)); run Ulysses.
 - The activation preflight still prices the whole clip, so a clip the

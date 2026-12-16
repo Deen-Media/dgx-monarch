@@ -30,6 +30,11 @@ NEWER: dict[str, tuple[tuple[str, str, Any], ...]] = {
     # again (docs/MODELS.md). web/js/dgx_monarch_widgets.js restores Create
     # Video by name, so codec stays "none".
     "CreateVideo": (("chroma_subsampling", "color_space", "auto"),),
+    # ComfyUI 7f20a415, first released in 0.48.0, appended alpha, the schedule's
+    # resolution shift, whose default 0.5 is the constant it replaced. ComfyUI
+    # 0.45.0 to 0.47 lack it; the slot is the last, so their positional restore
+    # reads the other values in place, and the readers skip it.
+    "Ideogram4Scheduler": (("alpha", "std", 0.5),),
 }
 
 

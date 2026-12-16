@@ -15,12 +15,21 @@ stream, and any text token a prompt's attention mask pads, on every topology:
 pure Ulysses leaves them out of the real rows' attention, because stock
 attends no such key, runs the masked tokens as a segment of their own, as
 stock does, and ring or hybrid refuses.
+
+ComfyUI 7f20a415 (0.48.0) rebuilt the stream and added Ideogram 4.6, whose
+reference latents sit between the text and the image. The forward builds the
+stream as the installed ComfyUI does (comfy_forward_contracts.STOCK_FORMS):
+before it, ``input_proj`` and the final layer run on every packed row; from
+it, each part is projected on its own rows, 4.6 adds its reference indicator
+to every row, and the final layer runs on the image rows. Each GEMM outside the
+blocks so runs on stock's rows.
 """
 from __future__ import annotations
 
 import torch
 import torch.nn.functional as F
 
+from ..comfy_forward_contracts import select_stock_form
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from . import scale_rows
@@ -46,7 +55,8 @@ _SCALE_ROLES = scale_rows.by_pattern([
 
 
 def masked_text_rows(indicator, attention_mask, l_text: int, *, pure_ulysses: bool) -> list[int]:
-    """Zero the masked text tokens' indicators and return their positions.
+    """Zero the masked text tokens' indicators, where the stream has them, and
+    return their positions.
 
     Stock gives masked text tokens a segment of their own: real rows never
     attend them, they attend only each other, and only image rows reach the
@@ -62,7 +72,8 @@ def masked_text_rows(indicator, attention_mask, l_text: int, *, pure_ulysses: bo
     if attention_mask is None:
         return []
     pad = attention_mask == 0
-    indicator[:, :l_text][pad] = 0
+    if indicator is not None:
+        indicator[:, :l_text][pad] = 0
     if not bool(pad.any()):
         return []
     if not pure_ulysses:
@@ -108,6 +119,126 @@ def ideogram4_heads(diffusion_model) -> int | None:
         return None
 
 
+def ideogram4_form(module) -> str:
+    """The installed ComfyUI's Ideogram 4 construction, or a class P refusal.
+
+    Read on every rank at the first forward, before any collective; a sharded
+    render's artifact_identity preflight holds every rank to the driver's
+    ComfyUI commit, so every rank reads the same form.
+    """
+    form = select_stock_form("ideogram4", module)
+    if form is not None:
+        return form
+    raise UnsupportedModelError(refusal(
+        RefusalClass.PHYSICS,
+        "ideogram4: this Worker's ComfyUI builds Ideogram 4's packed stream in a "
+        "form this build does not know, so the sharded forward cannot follow it. "
+        "Update ComfyUI and dgx-monarch on every host to releases that support "
+        "each other, then reset the Attached mesh. Use topology 'single' "
+        "(mode=local with gpus_per_host=1) until then.",
+    ))
+
+
+def _parts_forward(model, attn, pure_ulysses, x, timesteps, context, attention_mask,
+                   transformer_options, ref_latents):
+    """The sharded forward of the construction ComfyUI 7f20a415 (0.48.0) brought in.
+
+    Stock's ``_forward`` and ``_backbone`` up to the layers, call for call on
+    stock's rows: text, Ideogram 4.6's references and the image projected
+    each on its own rows, then the indicators on every row. The blocks run on
+    this rank's shard, and the final layer on the gathered image rows.
+    """
+    import comfy.model_prefetch
+    from comfy.ldm.ideogram4.model import (
+        ASSISTANT_PROMPT_TOKENS,
+        IMAGE_POSITION_OFFSET,
+        _split_half_rope_matrix,
+    )
+    from comfy.text_encoders.llama import precompute_freqs_cis
+
+    gh, gw = x.shape[-2:]
+    device = x.device
+    timesteps = 1.0 - timesteps
+    if not ref_latents or model.ref_latent_proj is None:  # only Ideogram 4.6 reads references
+        ref_latents = None
+    positions = []
+    l_text = 0
+    if context is not None:
+        if ref_latents is not None:
+            # 4.6 references continue the user turn: stock drops the prompt's
+            # trailing assistant tokens, and the mask's.
+            context = context[:, :-ASSISTANT_PROMPT_TOKENS]
+            if attention_mask is not None:
+                attention_mask = attention_mask[:, :-ASSISTANT_PROMPT_TOKENS]
+        l_text = context.shape[1]
+        positions.append(torch.arange(l_text, device=device).view(-1, 1).expand(l_text, 3))
+    ref_tokens = None
+    if ref_latents is not None:
+        each, start = [], l_text
+        for ref in ref_latents:
+            tokens, rh, rw = model._ref_to_tokens(ref)
+            each.append(tokens)
+            positions.append(model._grid_position_ids(rh, rw, start, device))
+            start += max(rh, rw) + 1
+        ref_tokens = torch.cat(each, dim=1)
+    positions.append(model._grid_position_ids(gh, gw, IMAGE_POSITION_OFFSET, device))
+    position_ids = torch.cat(positions)
+    img_tokens = model._img_to_tokens(x)
+    l_img = img_tokens.shape[1]
+
+    t_cond = model.t_embedding(timesteps, dtype=img_tokens.dtype)
+    if timesteps.dim() == 1:
+        t_cond = t_cond.unsqueeze(1)
+    adaln_input = F.silu(model.adaln_proj(t_cond))
+
+    parts = []
+    masked: list[int] = []
+    if context is not None:
+        masked = masked_text_rows(None, attention_mask, l_text, pure_ulysses=pure_ulysses)
+        if attention_mask is None:
+            parts.append(model.llm_cond_proj(model.llm_cond_norm(context)))
+        else:
+            text_mask = attention_mask.to(context.dtype).unsqueeze(-1)
+            parts.append(model.llm_cond_proj(model.llm_cond_norm(context * text_mask)) * text_mask)
+    if ref_tokens is not None:
+        parts.append(model.ref_latent_proj(ref_tokens))
+    parts.append(model.input_proj(img_tokens))
+    h = torch.cat(parts, dim=1)
+    del parts
+    l_cond = h.shape[1] - l_img
+    is_image = torch.zeros(h.shape[1], dtype=torch.long, device=device)
+    is_image[l_cond:] = 1
+    h = h + model.embed_image_indicator(is_image, out_dtype=h.dtype)
+    if model.reference_latent_indicator is not None:  # 4.6: every row, index 0 off the references
+        is_ref = torch.zeros(h.shape[1], dtype=torch.long, device=device)
+        is_ref[l_text:l_cond] = 1
+        h = h + model.reference_latent_indicator(is_ref, out_dtype=h.dtype)
+
+    # One packed stream chunked in order, as the indicator form shards it (see
+    # usp_forward): the tail pad and any masked text rows are named on every
+    # topology, and the reference rows are real rows like the rest.
+    h, orig_len = shard_seq(h, dim=1)
+    position_ids, _ = shard_seq(position_ids.unsqueeze(0), dim=1)
+    freqs_cis = _split_half_rope_matrix(precompute_freqs_cis(
+        model.head_dim, position_ids[0].transpose(0, 1), model.rope_theta,
+        rope_dims=model.mrope_section, interleaved_mrope=True, device=device,
+    ))
+    drop_rows = sorted(masked + padded_row_indices([(orig_len, h.shape[1])]))
+    usp_opts = usp_options(transformer_options, attn, drop_rows=drop_rows,
+                           segment_rows=masked if _scale_wraps_a_linear(model) else None)
+    packed = scale_rows.stream((orig_len, h.shape[1]))
+    queue = comfy.model_prefetch.make_prefetch_queue(list(model.layers), device, usp_opts)
+    with scale_rows.real_rows(_SCALE_ROLES, {"packed": packed}):
+        for index, layer in enumerate(model.layers):
+            comfy.model_prefetch.prefetch_queue_pop(queue, device, layer, h.dtype)
+            usp_opts["block_index"] = index
+            h = layer(h, None, freqs_cis, adaln_input, transformer_options=usp_opts)
+    comfy.model_prefetch.prefetch_queue_pop(queue, device, None)
+
+    h = sp_gather(h, orig_len, dim=1)
+    return -model._tokens_to_img(model.final_layer(h[:, l_cond:], adaln_input), gh, gw)
+
+
 class Ideogram4Adapter(Adapter):
     family = "ideogram4"
     model_base_classes = ("Ideogram4",)
@@ -128,10 +259,16 @@ class Ideogram4Adapter(Adapter):
         attn = ctx.usp_attention
 
         def usp_forward(self, x, timesteps, context=None, attention_mask=None,
-                        transformer_options={}, **kwargs):
+                        transformer_options={}, ref_latents=None, **kwargs):
             # Distributed Ideogram4 forward with shard/gather around the
             # conditional and image-only layer loop. Interleaved MRoPE uses
             # the local position-id shard, which is exactly per-token.
+            import comfy.ldm.ideogram4.model as ideogram
+
+            if ideogram4_form(ideogram) == "parts":
+                return _parts_forward(self, attn, ctx.pure_ulysses, x, timesteps, context,
+                                      attention_mask, transformer_options, ref_latents)
+            # The indicator form (ComfyUI 0.45.0 to 0.47), whose model takes no references.
             from comfy.ldm.ideogram4.model import LLM_TOKEN_INDICATOR, OUTPUT_IMAGE_INDICATOR, _split_half_rope_matrix
             from comfy.text_encoders.llama import precompute_freqs_cis
 

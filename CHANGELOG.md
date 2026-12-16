@@ -1437,6 +1437,62 @@ sections after them list every change.
   that release, and until then the canary's comfy-kitchen check is red
   against the release as well as master (2026-12-01,
   [Models](docs/MODELS.md#int8-gemm-kernel)).
+- The comfy canary passes again on ComfyUI master of 2026-12-08 for the cond
+  dispatch, MiniMax H3 image layout, inference mode and driver spend wraps
+  seams. Master now gives a cond with no output its zeros at the end of
+  `_calc_cond_batch` rather than up front, renames H3's mask cond builder to
+  `denoise_mask_conds`, and enters inference mode around the whole prompt loop
+  in `main.prompt_worker` rather than in `PromptExecutor.execute_async`, so
+  that several workflows can share one loop; that loop awaits `execute_async`
+  for each prompt where 0.47 called `execute`. The pack's behaviour holds on
+  both: a masked cond still comes back as exact zeros, every node still runs in
+  inference mode, and the driver still reads the running prompt's id and task
+  id on the same thread, after the queue files the prompt as running. Each seam
+  now accepts the release's form or master's, and no third.
+- On ComfyUI after 0.47 a Worker releases, after each sample, the model state
+  stock's sampler loaded for that one run, as ComfyUI's own executor does when
+  a node ends. Without it, each Qwen Image 2.1 render with the cache device
+  `auto` under dynamic VRAM kept its writable K/V cache loaded, one more per
+  render. The release touches no other model; on 0.47 it does nothing. When
+  the release fails, the render fails, as the node does in stock: the error
+  says the sample finished, that its result was dropped, that the Worker may
+  still hold the state, and that `dgxm restart` clears it
+  ([TROUBLESHOOTING #134](docs/TROUBLESHOOTING.md#134-a-qwen-image-21-ulysses-render-with-the-cache-device-auto-refuses-on-comfyui-503d785f0-or-later)).
+  No render has measured it on hardware yet.
+- Ideogram 4 renders sharded again on ComfyUI 0.48.0 and later, and Ideogram
+  4.6 renders sharded too. ComfyUI 0.48.0 (commit `7f20a415`) rebuilt how the
+  model packs its rows, and the sharded forward failed at import there. It now
+  reads which of the two constructions the installed ComfyUI has and builds
+  that one; on a ComfyUI with neither it refuses at its first forward, class
+  P. On CPU at two ranks it is bit-identical to stock: Ideogram 4 on ComfyUI
+  0.45.0, v0.49.1 and master, and Ideogram 4.6, with and without reference
+  images, on v0.49.1 and master. No hardware row exists for 4.6 yet; the
+  Identity Gate checks it against stock at first use. The comfy canary
+  requires exactly one construction on a tree, whole
+  ([Models](docs/MODELS.md#model-ideogram4)).
+- The same ComfyUI commit changed one of the 13 text encoder layers Ideogram 4
+  reads: the last now comes before the encoder's final norm. An Ideogram 4
+  render on ComfyUI 0.48.0 or later does not match one made on an older
+  ComfyUI, stock or sharded.
+- The Ideogram 4 template holds Ideogram4Scheduler's new `alpha` widget
+  (ComfyUI 0.48.0), the schedule's resolution shift, at its default 0.5, the
+  value older releases used. On ComfyUI 0.45 to 0.47, which lack the widget,
+  Studio, the sweep converter and the frontend extension skip it, as they
+  skip Create Video's `chroma_subsampling` on 0.43.
+- A checkpoint or LoRA that pins ComfyUI 0.48.0's third attention kernel,
+  comfy-kitchen's spark, which attends only a share of key blocks, is now
+  named for what it is. The render record read it as `comfy_kitchen_sol` with
+  no tau, because ComfyUI binds it through Sol's function; it now reads
+  `comfy_kitchen_spark keep=20%`, the share read at the pin. Where the pin
+  would run it refuses class K with no waiver card: the Sol-Attn waiver is
+  keyed by checkpoint, topology and world, not by kernel and share, so a
+  grant made for another kernel would have let spark run. Sequence-parallel
+  topologies drop the pin as before, and on one GPU the checkpoint's own pin
+  runs as stock runs it; the refusal names both. The sweep matrix reads a
+  spark pin as ComfyUI 0.48.0 and later bind it, so on 0.45 to 0.47, which
+  skip spark, it predicts a pin, and for a kept share not between 0 and 100 a load
+  failure, that the load does not give
+  ([TROUBLESHOOTING #117](docs/TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
 - A Worker now reads the right kind off a loaded file of four formats it took
   for another. A file of ComfyUI's 3, 5 or 6 bit grouped formats
   (`w3a8_int8`, `w5a8_int8`, `w6a8_int8`) reads `w4a8` once loaded, as its
@@ -2513,6 +2569,17 @@ sections after them list every change.
   ([MODELS](docs/MODELS.md#model-minimax-h3-t2va-fl2va-ref2va-av),
   [VALIDATION](docs/VALIDATION.md#minimax-h3-context-windows),
   [TROUBLESHOOTING #142](docs/TROUBLESHOOTING.md#142-a-render-with-minimax-h3-context-windows-dgx-monarch-refuses)).
+- MiniMax H3 Context Windows (DGX Monarch) takes the two inputs ComfyUI master
+  added on 2026-12-06, `sequential_steps` and `carry_frames`, with stock's
+  defaults, so a master graph that sets them is carried, not silently
+  rendered without them. At 0 steps, the default, the request stays byte for
+  byte what it was. Above 0 a single-GPU render runs stock's sequential
+  steps. A sharded render refuses class P before any load, at the driver and
+  on every Worker: from the second window on, stock holds the carried frames
+  with a latent mask, which the sharded H3 forward cannot run. A Worker whose
+  ComfyUI node lacks the input, such as 0.47, refuses as well. No sequential
+  render has run on hardware
+  ([TROUBLESHOOTING #142](docs/TROUBLESHOOTING.md#142-a-render-with-minimax-h3-context-windows-dgx-monarch-refuses)).
 - A capacity-rescue consent now keeps slab residency when stock residency
   cannot load the checkpoint. The identity gate records INCONCLUSIVE with
   `cross_mode=CAPACITY`, takes no lever, and the render proceeds under slab.
@@ -3874,6 +3941,10 @@ sections after them list every change.
   config lock folder on every run.
 - Tests whose ranks bind a port picked earlier start them again on a new port
   when another process took it first, instead of failing on EADDRINUSE.
+- Two real-ComfyUI test files, the auto latent ratio and MOSS-Image support,
+  now also remove ComfyUI's top-level `node_helpers` module when they hand
+  ComfyUI's modules back. Since ComfyUI `7ab6aa1b`, `comfy.supported_models`
+  reaches it through `comfy.hooks`, and their teardown check failed on it.
 - CONTRIBUTING.md says what a report from a cluster larger than two Sparks
   must carry (the versions, the graph's shape, the driver's topology line and
   refusal, the latent's sha256 on that layout and on a validated one for the

@@ -13,8 +13,11 @@ import types
 import torch
 
 
-def attention_comfy_kitchen_sol(q, k, v, heads, *, tau=1.0, **kwargs):
-    """Named as ComfyUI's Sol binding is; never called here."""
+def attention_comfy_kitchen_sol(q, k, v, heads, *, tau=1.0, spark_topk_ratio=0.0, **kwargs):
+    """Named, with the keywords, as ComfyUI's Sol binding is; never called here.
+
+    The spark keyword makes these stand-ins a ComfyUI that knows spark (834c9a9f).
+    """
     raise AssertionError("not run")
 
 
@@ -35,6 +38,13 @@ class Attention(torch.nn.Module):
 def sol(tau=0.7, bound=True):
     return Attention({"attention": "comfy_kitchen_sol", "tau": tau},
                      functools.partial(attention_comfy_kitchen_sol, tau=tau) if bound else None)
+
+
+def spark(keep=30, bound=True):
+    """ComfyUI's spark binding: Sol's function with the kept share as a ratio."""
+    return Attention({"attention": "comfy_kitchen_spark", "keep_percent": keep},
+                     functools.partial(attention_comfy_kitchen_sol, spark_topk_ratio=keep / 100.0)
+                     if bound else None)
 
 
 def int8(bound=True):

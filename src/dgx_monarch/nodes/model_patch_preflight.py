@@ -1,9 +1,9 @@
 """Driver preflights for the per-render model patches (Skip Layer Guidance, MiniMax H3
-context windows, the SD3 and MiniMax H3 shifts, LoRA), for a quantization kind a
-family has not measured on a sharded layout, for MOSS-Image reference
+context windows and their sequential steps, the SD3 and MiniMax H3 shifts, LoRA), for a
+quantization kind a family has not measured on a sharded layout, for MOSS-Image reference
 images and text attention bias, and for UltraTex view conditioning on the Flux family.
 
-All nine run once per render in nodes/render_submit.py, after the topology
+All ten run once per render in nodes/render_submit.py, after the topology
 resolves and before any Worker call, so a refusal costs no dispatch. Each fails
 open where it cannot read its facts: the Worker belts (actor/guidance_render.py,
 actor/context_windows_render.py, actor/model_sampling_render.py) still guard
@@ -36,6 +36,7 @@ def preflight_model_patches(model: Any, topo: Any, request: Mapping[str, Any]) -
     """The one driver entry: the skip check, then the shift, LoRA and sharded-kind checks on every model."""
     preflight_skip_layer_guidance(model, topo, request)
     preflight_context_windows(model, request)
+    preflight_sequential_windows(model, topo)
     preflight_shift_node(model)
     uncond = request.get("uncond_model")
     if uncond is not None:
@@ -331,6 +332,28 @@ def preflight_context_windows(model: Any, request: Mapping[str, Any]) -> None:
     raise UnsupportedModelError(refusal(
         RefusalClass.PHYSICS, f"{reason} Without the node, the graph samples the clip whole instead.",
         troubleshooting=142))
+
+
+def preflight_sequential_windows(model: Any, topo: Any) -> None:
+    """Refuse MiniMax H3 sequential window steps on a sharded render, before any load (#142).
+
+    Stock's sequential steps hold the carried frames with a latent noise mask
+    from the second window on, which the sharded H3 forward refuses, so the
+    render would stop mid-way. Whether a Worker's ComfyUI takes the input is
+    its own fact: the Worker belt checks that before it loads.
+    """
+    from ..h3_context_windows import normalize_context_windows, sequential_refusal_reason
+
+    wire = normalize_context_windows(getattr(model, "context_windows", None))
+    sp = int(getattr(topo, "ulysses", 1)) * int(getattr(topo, "ring", 1))
+    reason = sequential_refusal_reason(wire, sp=sp, stock_takes_input=None)
+    if reason is None:
+        return
+    from ..adapters.base import UnsupportedModelError
+
+    raise UnsupportedModelError(refusal(
+        RefusalClass.PHYSICS, f"{reason} Or set sequential_steps to 0 to keep this layout; every "
+        "step then samples the windows jointly instead.", troubleshooting=142))
 
 
 def refuse_shift_after_skip(model: Any, node: str = "Model Sampling SD3 (DGX Monarch)") -> None:

@@ -16,7 +16,7 @@
 import { app } from "../../scripts/app.js";
 
 // tests/test_stock_widget_drift.py keeps this list equal to stock_widget_drift.NEWER.
-const NAMED_STOCK = ["CreateVideo"];
+const NAMED_STOCK = ["CreateVideo", "Ideogram4Scheduler"];
 
 // Saved Init widget orders. Append new layouts by
 // copying the last row and appending the new widget; keep arrays literal for

@@ -1235,6 +1235,21 @@ Read this before the first update from 1.4.0, in this order. An install on
    a MiniMax H3 file with a stacked output head refuses under sequence
    parallelism
    ([TROUBLESHOOTING #147](TROUBLESHOOTING.md#147-a-minimax-h3-render-refuses-or-fails-in-its-output-head-after-a-comfyui-update)).
+   A Gate PASS names the ComfyUI commit, so after any ComfyUI update each
+   combination runs its first-use Gate again
+   ([TROUBLESHOOTING #114](TROUBLESHOOTING.md#114-every-combination-runs-its-first-use-gate-again-after-an-update)),
+   and a sweep reference rendered on the old commit reads as rendered on
+   another build ([SWEEP](SWEEP.md#5-reading-results)). Fleet KSampler takes
+   its residency grant from that PASS and cannot run the Gate itself, so
+   until one single-model DGX Monarch KSampler render on a topology without
+   `+fsdp` passes the Gate on the new commit, a Fleet job runs with
+   `slab_weights` and `lora_low_rss` off, or refuses under comfy-managed
+   residency. A capacity-rescue consent does not ask again: its key holds no
+   ComfyUI commit, and each render stamps the commit it runs on, which a
+   Worker refuses only when its own commit differs from the driver's.
+   Keep ComfyUI's `--max-concurrent-workflows` at its default of 1: above 1
+   two prompts can be in flight at once and the driver's readings can mix
+   them, and the pack does not check the flag yet.
 5. INT8 ConvRot linears now run a Triton GEMM kernel by default, in the
    ComfyUI process and in every actor, with the same output as
    comfy-kitchen's CUTLASS kernel. Triton builds a launcher against the
