@@ -123,6 +123,7 @@ on:
       - "tests/attention_pin_helpers.py"
       - "tests/comfy_managed_helpers.py"
       - "tests/fake_model_base_helpers.py"
+      - "tests/gemm_layout_helpers.py"
       - "tests/minimax_h3_image_headers.py"
       - "tests/module_location_helpers.py"
       - "tests/rank_exit_helpers.py"

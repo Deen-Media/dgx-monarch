@@ -16,14 +16,19 @@ flash kernel equals an expanded one is a hardware question this file does not
 answer. It does show that every attention call receives stock's q, k and v, in
 stock's order, with no pad row, and the output equals stock's with a largest
 absolute difference of 0.0. That bit equality holds only where this CPU's GEMM
-gives a row the same bits at a rank's row count as at stock's; a precondition
-checks it per case and per Linear, at the rows each Linear runs at on a rank,
-and where it fails (an x86 BLAS, or oneDNN off) the comparisons behind that
-Linear's part still hold the structure and every value within float rounding.
-Each case logs the row count of every GEMM both forwards run, holds that log to
-every Linear call both forwards make (path and count, from a call counter apart
-from the GEMM patch), and holds the precondition to exactly those rows, Linear
-by Linear. Boogu takes no guidance input, and
+gives a row the same bits on a rank as in stock, and a rank does not run a
+Linear as stock does: it runs fewer rows, and it can hand the Linear a view
+that torch cannot fold into one GEMM where stock's input folds (at batch 2 a
+rank's attention output is such a view; tests/gemm_layout_helpers.py). A
+precondition checks it per case and per Linear, on tensors laid out exactly as
+each forward handed them to that Linear, and where it fails (an x86 BLAS, or
+oneDNN off) the comparisons behind that Linear's part still hold the structure
+and every value within float rounding, and their failure text names the Linear
+and the two layouts. Each case logs the layout of every GEMM both forwards run
+(shape and strides, so the row count, the batch and whether the input folds),
+holds that log to every Linear call both forwards make (path and count, from a
+call counter apart from the GEMM patch), and holds the precondition to exactly
+those layouts, Linear by Linear. Boogu takes no guidance input, and
 ComfyUI publishes no text mask when every token is real; a partial mask fails
 the ``num_tokens`` guard before any shard, so neither is a case here.
 
@@ -50,12 +55,27 @@ from dgx_monarch.adapters.base import (
     make_usp_attention,
 )
 from dgx_monarch.adapters.boogu import BooguAdapter
+from gemm_layout_helpers import (
+    Comparisons,
+    Layout,
+    attributed,
+    bits_differ,
+    calling,
+    counting,
+    differing,
+    forward_pairs,
+    shard,
+)
 from pad_rows_comfy_helpers import assert_ring_pad_refusal, grant_ring_pad_waiver
 from test_boogu_ulysses_order import SHAPES
 from test_flux_pad_exclusion import _LOCAL, _Harness, _install_stubs, _rank
 
 WORLD = 2
 HEADS, KV_HEADS, HIDDEN, FEATURES, CHANNELS = 4, 2, 32, 16, 4
+# Every comparison against stock that the cases below made with the real probe,
+# by how it was held, and what the probe measured on this host (the last test
+# of the file reads it).
+_HELD = Comparisons()
 
 
 def _is_comfy_module(name: str) -> bool:
@@ -187,47 +207,10 @@ def _inputs(text_rows, grid, refs, batch):
     return x, timesteps, context, ref_latents
 
 
-def _counting(linear, seen: list):
-    """torch's Linear GEMM, logging each call's weight and row count (batch included)."""
-    def counting(input, weight, bias=None):
-        seen.append((id(weight), input.numel() // input.shape[-1]))
-        return linear(input, weight, bias)
-    return counting
-
-
-def _calling(call, called: Counter, lock: threading.Lock):
-    """A Linear module's call, counting each call by the module (both forwards'
-    threads included)."""
-    def calling(self, *args, **kwargs):
-        with lock:
-            called[id(self)] += 1
-        return call(self, *args, **kwargs)
-    return calling
-
-
-def _attribute(seen: list, gemm_rows: dict, batch: int, models: dict, called: Counter) -> None:
-    """File each logged GEMM under its model and Linear path, as rows per batch
-    item, and hold the log complete: every call of a Linear module of the case
-    is in it, under that Linear's path, as many times as the module was called."""
-    linears = [(where, path, module) for where, model in models.items()
-               for path, module in model.named_modules() if isinstance(module, torch.nn.Linear)]
-    owners = {id(module.weight): (where, path) for where, path, module in linears}
-    for ident, rows in seen:
-        assert ident in owners, "a GEMM ran on a weight no Linear of the case holds"
-        assert rows % batch == 0, (owners[ident], rows, batch)
-        gemm_rows.setdefault(owners[ident], []).append(rows // batch)
-    made = Counter({(where, path): called[id(module)] for where, path, module in linears
-                    if called[id(module)]})
-    logged = Counter({key: len(rows) for key, rows in gemm_rows.items()})
-    assert made == logged, (
-        "the GEMM log does not hold every Linear call of the two forwards",
-        sorted((made - logged).items(), key=str)[:5], sorted((logged - made).items(), key=str)[:5])
-
-
 def _run(monkeypatch, comfy, text_rows, grid, refs, batch, *, pure_ulysses=True, prepare=None,
-         ring_world=1, gemm_rows=None):
-    """Stock's forward, then the two-rank sharded one. ``gemm_rows``, when given, is
-    filled with the row count of every Linear GEMM each forward ran, by model
+         ring_world=1, gemm_log=None):
+    """Stock's forward, then the two-rank sharded one. ``gemm_log``, when given, is
+    filled with the input layout of every Linear GEMM each forward ran, by model
     ("stock" or the rank) and path, in call order, and the log is held to every
     Linear module call both forwards made."""
     sdpa = _sdpa(comfy)
@@ -237,12 +220,12 @@ def _run(monkeypatch, comfy, text_rows, grid, refs, batch, *, pure_ulysses=True,
     seen: list = []
     called: Counter = Counter()
     linear, call = torch.nn.functional.linear, torch.nn.Linear.__call__
-    if gemm_rows is not None:
+    if gemm_log is not None:
         # Every Linear reaches torch's GEMM through this name, comfy's and the
-        # full-row helper's calls included, so the log holds the rows each GEMM
-        # really ran at, not the rows its caller was handed.
-        monkeypatch.setattr(torch.nn.functional, "linear", _counting(linear, seen))
-        monkeypatch.setattr(torch.nn.Linear, "__call__", _calling(call, called, threading.Lock()))
+        # full-row helper's calls included, so the log holds the tensor each
+        # GEMM really ran on, not the one its caller was handed.
+        monkeypatch.setattr(torch.nn.functional, "linear", counting(linear, seen))
+        monkeypatch.setattr(torch.nn.Linear, "__call__", calling(call, called, threading.Lock()))
     expected = stock.forward(x, timesteps, context, text_rows, ref_latents=ref_latents,
                              transformer_options={"optimized_attention_override":
                                                   _recorder(sdpa, stock_calls)})
@@ -279,21 +262,22 @@ def _run(monkeypatch, comfy, text_rows, grid, refs, batch, *, pure_ulysses=True,
         thread.start()
     for thread in threads:
         thread.join(timeout=120)
-    if gemm_rows is not None:
+    if gemm_log is not None:
         monkeypatch.setattr(torch.nn.functional, "linear", linear)
         monkeypatch.setattr(torch.nn.Linear, "__call__", call)
     for error in errors:
         if error is not None:
             raise error
-    if gemm_rows is not None:
-        _attribute(seen, gemm_rows, batch, {"stock": stock, **dict(enumerate(models))}, called)
+    if gemm_log is not None:
+        gemm_log.update(attributed(seen, batch, {"stock": stock, **dict(enumerate(models))},
+                                   called))
     calls = {rank: replicated[rank] + harness.operands[rank] for rank in range(WORLD)}
     return expected, outputs, stock_calls[0], calls, stock
 
 
 def _shard(rows: int) -> int:
     """A rank's share of one stream: ``shard_seq``'s ceil(rows / WORLD), tail padded."""
-    return -(-rows // WORLD)
+    return shard(rows, WORLD)
 
 
 def _pair(segments: tuple[int, ...]) -> tuple[int, int]:
@@ -310,7 +294,9 @@ def _part_streams(text_rows, image, refs) -> dict[str, tuple[tuple[int, ...], ..
     two shards, not the shard of the sum. Their other Linears run on the image
     shard, or, under pure Ulysses, on every instruct row as stock does. The
     embedders, the caption refiner and ``norm_out`` run whole on every rank, at
-    stock's own row count, so nothing they compute can round with the split.
+    stock's own row count and layout, so nothing they compute can round with
+    the split; the check of what the probe tried fails if the log ever shows
+    one of them at another layout on a rank.
     """
     ref = sum(refs)
     streams = {"noise_refiner": ((image,),),
@@ -333,58 +319,53 @@ def _path(part: str, name: str) -> str:
     return f"{part}.{name}" if name else part
 
 
-def _path_streams(model, text_rows, image, refs, ran) -> dict[str, dict[str, tuple]]:
-    """For each part, each token-row Linear the probe runs, with the part's
-    streams it runs that Linear on: those at whose (stock rows, rank rows) pair
-    the forward ran that very Linear (``ran``, from the GEMM log). A Linear that
-    ran at stock's own row count on every call is not probed at all."""
+def _path_streams(model, text_rows, image, refs, ran, batch) -> dict[str, dict[str, tuple]]:
+    """For each part, each token-row Linear the probe runs, with what it runs
+    that Linear at: every (stock layout, rank layout) pair at which the forward
+    ran that very Linear (``ran``, from the GEMM log), beside the part's stream
+    whose rows the pair holds, or None where the rank ran every row stock ran
+    and only the layout differs. A Linear that ran at stock's own layout on
+    every call is not probed at all, and a pair that no stream of its part
+    explains is left out, so the check of what the probe tried names it."""
     found: dict[str, dict[str, tuple]] = {}
     for part, streams in _part_streams(text_rows, image, refs).items():
         found[part] = {}
         for name, _module in _probed_linears(getattr(model, part)):
-            pairs = ran.get(_path(part, name), set())
-            chosen = tuple(segments for segments in streams if _pair(segments) in pairs)
+            chosen: list = []
+            for pair in sorted(ran.get(_path(part, name), ())):
+                rows = (pair[0].rows // batch, pair[1].rows // batch)
+                if rows[0] == rows[1]:
+                    chosen.append((pair, None))
+                else:
+                    chosen.extend((pair, segments) for segments in streams
+                                  if _pair(segments) == rows)
             if chosen:
-                found[part][name] = chosen
+                found[part][name] = tuple(chosen)
     return found
 
 
-def _gemm_bits_follow_row_count(stage, batch, streams, tried=None) -> bool:
-    """Whether this CPU's GEMM gives a row of ``stage`` other bits on a rank than in stock.
+def _gemm_bits_follow_row_count(stage, batch, streams, tried=None) -> list[str]:
+    """The Linears of ``stage`` whose rows this CPU's GEMM gives other bits on a
+    rank than in stock, each with the two layouts; empty where there is none.
 
-    Runs each token-row Linear of the stage on the streams ``streams`` names
-    for it, laid out as the forward lays them out: stock's rows whole, and each
-    rank's rows as every segment's shard side by side, tail pads included.
-    ``tried``, when given, gets each Linear's (stock rows, rank rows) pairs as
-    the probe built them. Where a Linear's bits follow the row count (an x86
-    BLAS, or oneDNN off), the part departs from stock by float rounding
-    whatever the pack does.
+    Runs each token-row Linear of the stage at every pair of layouts ``streams``
+    names for it, on tensors laid out as the forward laid them out: stock's rows
+    whole in stock's layout, and each rank's rows (every segment's shard side by
+    side, tail pads included) in the rank's layout. ``tried``, when given, gets
+    each Linear's pairs of layouts as the probe built them. Where a Linear's
+    bits follow the row count or the layout (an x86 BLAS, or oneDNN off), the
+    part departs from stock by float rounding whatever the pack does.
     """
-    seed = sum(sum(segments) for chosen in streams.values() for segments in chosen)
+    seed = sum(layout.rows for chosen in streams.values() for pair, _ in chosen for layout in pair)
     generator = torch.Generator().manual_seed(seed)
-    rounds = False
+    found = []
     with torch.no_grad():
         for name, module in _probed_linears(stage):
-            for segments in streams.get(name, ()):
-                shards = [_shard(rows) for rows in segments]
-                padded = [torch.randn(batch, shard * WORLD, module.in_features, generator=generator)
-                          for shard in shards]
-                whole = torch.cat([values[:, :rows] for values, rows
-                                   in zip(padded, segments, strict=True)], dim=1)
-                local = [torch.cat([values[:, rank * shard:(rank + 1) * shard]
-                                    for values, shard in zip(padded, shards, strict=True)], dim=1)
-                         for rank in range(WORLD)]
-                if tried is not None:
-                    tried.setdefault(name, set()).add((whole.shape[1], local[0].shape[1]))
-                full = module(whole)
-                ranks = [module(rows) for rows in local]
-                gathered, start = [], 0
-                for rows, shard in zip(segments, shards, strict=True):
-                    gathered.append(torch.cat([out[:, start:start + shard] for out in ranks],
-                                              dim=1)[:, :rows])
-                    start += shard
-                rounds |= not torch.equal(full, torch.cat(gathered, dim=1))
-    return rounds
+            for pair, segments in streams.get(name, ()):
+                built = None if tried is None else tried.setdefault(name, set())
+                if bits_differ(module, pair, segments, batch, WORLD, generator, tried=built):
+                    found.append(differing(name, pair))
+    return found
 
 
 # What each kind of attention call has behind it, in the order stock makes the
@@ -413,46 +394,43 @@ def _call_kinds(model, refs) -> list[str]:
 
 
 def _bit_exact(model, batch, text_rows, image, refs, ran,
-               probe=_gemm_bits_follow_row_count, tried=None) -> dict[str, bool]:
+               probe=_gemm_bits_follow_row_count, tried=None, found=None) -> dict[str, bool]:
     """For each kind of call and for the output: whether stock's bits must hold.
 
     Bit equality is dropped for a comparison only when a Linear of a part
-    behind it rounds with the row count on this CPU, at a pair of rows that
+    behind it gives a row other bits on this CPU at a pair of layouts that
     Linear ran at (``ran``, each Linear path's pairs from the GEMM log); then
     the values hold within that rounding and no more. A part that rounds leaves
-    every comparison ahead of it exact, a part that runs whole on every rank
-    cannot round with the split, and the caption refiner's calls are exact on
-    any CPU. ``tried`` collects, by part, the pairs the probe ran each Linear at.
+    every comparison ahead of it exact, a part that runs whole on every rank at
+    stock's own layout cannot round with the split, and the caption refiner's
+    calls are exact on any CPU. ``tried`` collects, by part, the pairs the
+    probe ran each Linear at. ``found``, when given, gets for each kind the
+    Linears and layouts that cost it its bit equality, for the failure text.
     """
-    rounds = {}
-    for part, streams in _path_streams(model, text_rows, image, refs, ran).items():
+    rounds: dict[str, tuple[str, ...]] = {}
+    for part, streams in _path_streams(model, text_rows, image, refs, ran, batch).items():
         args = (getattr(model, part), batch, streams)
-        rounds[part] = probe(*args) if tried is None else probe(
-            *args, tried=tried.setdefault(part, {}))
-    return {kind: not any(rounds.get(part, False) for part in parts)
-            for kind, parts in _BEHIND.items()}
-
-
-def _forward_pairs(gemm_rows: dict) -> dict[str, set[tuple[int, int]]]:
-    """Each Linear path's (stock rows, rank rows) pairs, i-th call against i-th
-    call, where the two differ."""
-    stock = {path: rows for (where, path), rows in gemm_rows.items() if where == "stock"}
-    pairs: dict[str, set[tuple[int, int]]] = {}
-    for rank in range(WORLD):
-        ranked = {path: rows for (where, path), rows in gemm_rows.items() if where == rank}
-        assert ranked.keys() == stock.keys(), rank
-        for path, rows in ranked.items():
-            for full, local in zip(stock[path], rows, strict=True):
-                if full != local:
-                    pairs.setdefault(path, set()).add((full, local))
-    return pairs
+        answer = probe(*args) if tried is None else probe(*args, tried=tried.setdefault(part, {}))
+        if not answer:
+            rounds[part] = ()
+        elif isinstance(answer, list):
+            rounds[part] = tuple(_path(part, text) for text in answer)
+        else:   # a probe a test supplied, which answers yes or no
+            rounds[part] = (f"{part}: taken to round by the test",)
+    behind = {kind: tuple(text for part in parts for text in rounds.get(part, ()))
+              for kind, parts in _BEHIND.items()}
+    if found is not None:
+        found.update(behind)
+    return {kind: not texts for kind, texts in behind.items()}
 
 
 def _assert_the_probe_tries_what_the_forward_runs(ran, tried):
-    """Linear by Linear, the probe ran each one at exactly the (stock rows, rank
-    rows) pairs the forward ran it at where the two differ (``ran``): every such
-    Linear and pair is probed, and no Linear is probed at a pair it never ran,
-    so no comparison loosens for a Linear's rounding at rows it never runs."""
+    """Linear by Linear, the probe ran each one at exactly the (stock layout,
+    rank layout) pairs the forward ran it at where the two differ (``ran``):
+    every such Linear and pair is probed on tensors of those very layouts, and
+    no Linear is probed at a pair it never ran, so no comparison loosens for a
+    Linear's rounding at a layout it never runs at, and none stays exact on a
+    probe of a layout the rank never used."""
     probed = {_path(part, name): pairs for part, names in tried.items()
               for name, pairs in names.items()}
     missing = {path: sorted(pairs - probed.get(path, set()))
@@ -460,13 +438,8 @@ def _assert_the_probe_tries_what_the_forward_runs(ran, tried):
     extra = {path: sorted(pairs - ran.get(path, set()))
              for path, pairs in sorted(probed.items()) if pairs - ran.get(path, set())}
     assert not missing, (
-        "the probe never tries these Linears at the rows the forward ran them at", missing)
-    assert not extra, ("the probe tries these Linears at rows they never ran at", extra)
-
-
-def _same(value, reference, exact: bool) -> bool:
-    return torch.equal(value, reference) if exact else torch.allclose(
-        value, reference, rtol=1e-4, atol=1e-5)
+        "the probe never tries these Linears at the layouts the forward ran them at", missing)
+    assert not extra, ("the probe tries these Linears at layouts they never ran at", extra)
 
 
 # Streams of two rows leave each rank one row, the smallest shard there is,
@@ -481,13 +454,24 @@ ONE_ROW_SHAPES = [(2, (1, 2), ()), (3, (1, 2), (1,)), (2, (2, 2), (2,)), (5, (1,
 def test_two_rank_pure_ulysses_is_stock_bit_for_bit(
     monkeypatch, comfy, text_rows, grid, refs, batch
 ):
-    gemm_rows: dict = {}
+    gemm_log: dict = {}
     expected, outputs, stock_calls, calls, stock = _run(
-        monkeypatch, comfy, text_rows, grid, refs, batch, gemm_rows=gemm_rows)
-    ran, tried = _forward_pairs(gemm_rows), {}
-    exact = _bit_exact(stock, batch, text_rows, grid[0] * grid[1], refs, ran, tried=tried)
+        monkeypatch, comfy, text_rows, grid, refs, batch, gemm_log=gemm_log)
+    exact, found = _probed(stock, batch, text_rows, grid, refs, gemm_log)
+    _assert_matches_stock(expected, outputs, stock_calls, calls, stock, refs, exact, found, _HELD)
+
+
+def _probed(stock, batch, text_rows, grid, refs, gemm_log) -> tuple[dict, dict]:
+    """What the real probe says of one case: for each kind of comparison whether
+    stock's bits must hold, and the Linears and layouts behind each one that
+    need not. The probe is held to exactly the layouts the forwards ran, and
+    what it measured on this host goes to the file's record."""
+    ran, tried, found = forward_pairs(gemm_log, WORLD), {}, {}
+    exact = _bit_exact(stock, batch, text_rows, grid[0] * grid[1], refs, ran, tried=tried,
+                       found=found)
     _assert_the_probe_tries_what_the_forward_runs(ran, tried)
-    _assert_matches_stock(expected, outputs, stock_calls, calls, stock, refs, exact)
+    _HELD.measured.update(text for texts in found.values() for text in texts)
+    return exact, found
 
 
 @pytest.mark.usefixtures("one_thread")
@@ -496,18 +480,27 @@ def test_two_rank_pure_ulysses_is_stock_bit_for_bit(
 def test_every_comparison_holds_to_rounding_where_every_part_rounds(
     monkeypatch, comfy, text_rows, grid, refs, batch
 ):
-    """The loosened comparisons a CPU that rounds with the row count takes run
-    here on any CPU: every part is taken to round, so all but the caption
-    refiner's calls are held to float rounding, and those stay exact."""
+    """The loosened comparisons a CPU that rounds with the row count or the
+    layout takes run here on any CPU: every part is taken to round, so all but
+    the caption refiner's calls are held to float rounding, and those stay
+    exact."""
     expected, outputs, stock_calls, calls, stock = _run(
         monkeypatch, comfy, text_rows, grid, refs, batch)
+    found: dict = {}
     exact = _bit_exact(stock, batch, text_rows, grid[0] * grid[1], refs, {},
-                       probe=lambda *_args: True)
+                       probe=lambda *_args: True, found=found)
     assert [kind for kind, holds in exact.items() if holds] == ["caption"]
-    _assert_matches_stock(expected, outputs, stock_calls, calls, stock, refs, exact)
+    held = Comparisons()
+    _assert_matches_stock(expected, outputs, stock_calls, calls, stock, refs, exact, found, held)
+    assert held.rounded and held.exact == WORLD * 3 * len(stock.context_refiner)
 
 
-def _assert_matches_stock(expected, outputs, stock_calls, calls, stock, refs, exact) -> None:
+def _assert_matches_stock(expected, outputs, stock_calls, calls, stock, refs, exact, found,
+                          held) -> None:
+    """Every attention operand and the output against stock's: stock's bits
+    where ``exact`` says so, and otherwise every value within float rounding,
+    with the Linears and layouts that loosened it (``found``) in the failure
+    text. ``held`` counts the comparisons of each kind."""
     # One caption-refiner call per layer stays on comfy's own path; every
     # sharded stage reaches the full-axis kernel or xfuser's own call.
     refiner = len(stock.context_refiner)
@@ -519,11 +512,12 @@ def _assert_matches_stock(expected, outputs, stock_calls, calls, stock, refs, ex
         assert [entry for entry, *_ in calls[rank][:refiner]] == ["comfy"] * refiner
         for index, ((_entry, *got), (_stock, *want)) in enumerate(
                 zip(calls[rank], stock_calls, strict=True)):
+            kind = kinds[index]
             for name, value, reference in zip("qkv", got, want, strict=True):
                 assert value.shape == reference.shape, (rank, index, name)
-                assert _same(value, reference, exact[kinds[index]]), (rank, index, name)
+                assert held.same(value, reference, exact[kind]), (rank, index, name, found[kind])
         assert outputs[rank].shape == expected.shape
-        assert _same(outputs[rank], expected, exact["output"]), rank
+        assert held.same(outputs[rank], expected, exact["output"]), (rank, found["output"])
         if exact["output"]:
             assert (outputs[rank] - expected).abs().max().item() == 0.0, rank
 
@@ -560,26 +554,31 @@ def test_a_part_that_rounds_with_the_row_count_loosens_only_what_follows_it(
 
 
 class _RoundsAt(torch.nn.Linear):
-    """A toy Linear whose bits follow the row count only where the test says so.
+    """A toy Linear whose bits follow the row count or the layout only where
+    the test says so.
 
-    Its product is exact on any CPU at any row count: each output is one input
-    times one and every other term a zero, so no BLAS rounds it, and it takes
-    torch's matmul rather than ``F.linear``, which a GEMM drift harness wraps.
-    Given ``rows``, it gives every row other bits at exactly that row count,
-    as an x86 BLAS may at one row count and not at another.
+    Its product is exact on any CPU at any row count and in any layout: each
+    output is one input times one and every other term a zero, so no BLAS
+    rounds it, and it takes torch's matmul rather than ``F.linear``, which a
+    GEMM drift harness wraps. Given ``rows``, it gives every row other bits at
+    exactly that row count, as an x86 BLAS may at one row count and not at
+    another. With ``unfolded``, it gives every row other bits where torch
+    cannot fold its input into one GEMM, as a BLAS may whose kernel for a
+    batch item's few rows rounds apart from its kernel for all the rows.
     """
 
-    def __init__(self, rows: int | None = None) -> None:
+    def __init__(self, rows: int | None = None, unfolded: bool = False) -> None:
         super().__init__(4, 4, bias=False)
         with torch.no_grad():
             self.weight.copy_(torch.eye(4).roll(1, dims=0))
         self.rows = rows
+        self.unfolded = unfolded
 
     def forward(self, input):
         out = torch.matmul(input, self.weight.t())
         # Exact: float64 gives the same values, so no CPU's GEMM can round them.
         assert torch.equal(out.double(), torch.matmul(input.double(), self.weight.double().t()))
-        if input.shape[-2] == self.rows:
+        if input.shape[-2] == self.rows or (self.unfolded and not Layout.of(input).folds):
             out = torch.nextafter(out, torch.full_like(out, float("inf")))
         return out
 
@@ -616,11 +615,11 @@ def test_the_probe_runs_the_joint_at_the_rows_a_rank_runs_it_at(text_rows, image
     whole = _shard(text_rows + image)
     alone = _shard(image)
     assert len({local, whole, alone, text_rows + image, image}) == 5
-    image_pair = _pair((image,))
+    image_pair = _dense_pair((image,))
     ran = {"noise_refiner": {image_pair},
-           "double_stream_layers.joint": {_pair((text_rows, image))},
+           "double_stream_layers.joint": {_dense_pair((text_rows, image))},
            "double_stream_layers.image": {image_pair},
-           "single_stream_layers": {_pair((text_rows + image,))}}
+           "single_stream_layers": {_dense_pair((text_rows + image,))}}
     behind_double = ["double", "output", "single"]
     for joint_rows, image_rows, loose in [(local, None, behind_double), (whole, None, []),
                                           (None, local, []), (None, alone, behind_double)]:
@@ -631,6 +630,57 @@ def test_the_probe_runs_the_joint_at_the_rows_a_rank_runs_it_at(text_rows, image
         _assert_the_probe_tries_what_the_forward_runs(ran, tried)
         assert sorted(kind for kind, holds in exact.items() if not holds) == loose, (
             joint_rows, image_rows, exact)
+
+
+def _dense_pair(segments: tuple[int, ...], batch: int = 1) -> tuple[Layout, Layout]:
+    """The layouts of a toy Linear's call where both forwards hand it dense
+    rows: stock's on the whole stream, a rank's on each segment's shard."""
+    stock_rows, rank_rows = _pair(segments)
+    return Layout.dense(batch, stock_rows, 4), Layout.dense(batch, rank_rows, 4)
+
+
+@pytest.mark.parametrize("text_rows,image", _ODD_PAIRS)
+def test_the_probe_hands_each_linear_the_layout_a_rank_handed_it(text_rows, image):
+    """At batch 2 a rank can hand a Linear a view that torch cannot fold into
+    one GEMM where stock's input folds: the same values through another kernel.
+    A GEMM that rounds such a view apart loosens the comparisons behind a
+    Linear the forward ran on one, whether the rank ran fewer rows than stock or
+    the very rows stock ran; it loosens nothing where both forwards handed that
+    Linear dense rows, at whatever row counts. A Linear whose GEMM keeps its
+    bits costs nothing on a view either. Every toy part but the forced drift is
+    exact, so the answer is the same on any CPU."""
+    batch = 2
+    joint_stock, joint_rank = _dense_pair((text_rows, image), batch)
+    image_stock, image_rank = _dense_pair((image,), batch)
+    joint_view = Layout.sliced(batch, joint_rank.shape[1], 4)
+    image_view = Layout.sliced(batch, image_rank.shape[1], 4)
+    same_rows_view = Layout.sliced(batch, image, 4)
+    assert not joint_view.folds and joint_rank.folds and joint_view.rows == joint_rank.rows
+    behind_double = ["double", "output", "single"]
+    for joint_pair, image_pair, loose in [
+            ((joint_stock, joint_view), (image_stock, image_rank), behind_double),
+            ((joint_stock, joint_rank), (image_stock, image_view), behind_double),
+            ((joint_stock, joint_rank), (image_stock, same_rows_view), behind_double),
+            ((joint_stock, joint_rank), (image_stock, image_rank), [])]:
+        # The noise refiner's toy keeps its bits, so its view costs nothing.
+        ran = {"noise_refiner": {(image_stock, image_view)},
+               "double_stream_layers.joint": {joint_pair},
+               "double_stream_layers.image": {image_pair},
+               "single_stream_layers": {_dense_pair((text_rows + image,), batch)}}
+        tried: dict = {}
+        found: dict = {}
+        with torch.no_grad():
+            exact = _bit_exact(_toy_model(_RoundsAt(unfolded=True), _RoundsAt(unfolded=True)),
+                               batch, text_rows, image, (), ran, tried=tried, found=found)
+        _assert_the_probe_tries_what_the_forward_runs(ran, tried)
+        assert sorted(kind for kind, holds in exact.items() if not holds) == loose, (
+            joint_pair, image_pair, exact)
+        # A loosened comparison says which Linear and which layouts.
+        for kind in loose:
+            (text,) = found[kind]
+            view = next(pair[1] for pair in (joint_pair, image_pair) if not pair[1].folds)
+            assert text.startswith("double_stream_layers.") and str(view) in text, text
+            assert f"strides {view.stride}" in text and "for each of 2 batch items" in text
 
 
 def _spy_instruct_linears(model, sink):
@@ -658,21 +708,69 @@ def test_real_instruct_linears_see_every_instruct_row(
     is held to stock's bits where the probe finds no part that rounds with the
     split, and to float rounding where it does."""
     seen: dict[int, list] = {rank: [] for rank in range(WORLD)}
-    gemm_rows: dict = {}
+    gemm_log: dict = {}
     expected, outputs, _stock_calls, _calls, stock = _run(
-        monkeypatch, comfy, text_rows, grid, refs, batch, gemm_rows=gemm_rows,
+        monkeypatch, comfy, text_rows, grid, refs, batch, gemm_log=gemm_log,
         prepare=lambda model, rank: _spy_instruct_linears(model, seen[rank]))
     image = grid[0] * grid[1] + sum(refs)
-    ran, tried = _forward_pairs(gemm_rows), {}
-    exact = _bit_exact(stock, batch, text_rows, grid[0] * grid[1], refs, ran, tried=tried)
-    _assert_the_probe_tries_what_the_forward_runs(ran, tried)
+    exact, found = _probed(stock, batch, text_rows, grid, refs, gemm_log)
     for rank in range(WORLD):
         assert len(seen[rank]) == 7 * 2, rank
         for _index, joint, rows, stride in seen[rank]:
             assert rows == text_rows
             if joint:
                 assert stride == ((text_rows + image) * HIDDEN, HIDDEN, 1)
-        assert _same(outputs[rank], expected, exact["output"]), rank
+        assert _HELD.same(outputs[rank], expected, exact["output"]), (rank, found["output"])
+
+
+def _a_gemm_per_batch_item_rounds_apart(linear):
+    """torch's Linear GEMM on a host whose BLAS rounds a batch item's few rows
+    apart from all the rows at once: every output of an input that torch
+    cannot fold into one GEMM, at a batch above 1, moves by one unit in the
+    last place. Some x86 runners are such hosts; this is one on any CPU."""
+    def drifting(input, weight, bias=None):
+        out = linear(input, weight, bias)
+        layout = Layout.of(input)
+        if layout.batch > 1 and not layout.folds:
+            out = torch.nextafter(out, torch.full_like(out, float("inf")))
+        return out
+    return drifting
+
+
+@pytest.mark.usefixtures("one_thread")
+@pytest.mark.parametrize("text_rows,grid,refs", [(4, (2, 3), ()), (5, (3, 3), (2,)),
+                                                 (2, (1, 2), ())])
+def test_a_host_that_rounds_a_gemm_per_batch_item_apart_holds_to_rounding(
+    monkeypatch, comfy, text_rows, grid, refs
+):
+    """At batch 2 a rank hands some Linears a view torch cannot fold into one
+    GEMM (its attention outputs are slices of the whole axis) where stock's
+    input folds, so a host whose two kernels round a row apart moves a rank's
+    values by float rounding whatever the pack does. The probe replays those
+    Linears on the rank's own layouts, so it finds them, and the comparisons
+    behind them hold within rounding and name them; the caption refiner's
+    calls, which no view stands behind, still hold stock's bits. A probe of
+    dense rows of the right count found nothing here and the case failed on
+    such a host."""
+    monkeypatch.setattr(torch.nn.functional, "linear",
+                        _a_gemm_per_batch_item_rounds_apart(torch.nn.functional.linear))
+    gemm_log: dict = {}
+    expected, outputs, stock_calls, calls, stock = _run(
+        monkeypatch, comfy, text_rows, grid, refs, 2, gemm_log=gemm_log)
+    ran, tried, found = forward_pairs(gemm_log, WORLD), {}, {}
+    exact = _bit_exact(stock, 2, text_rows, grid[0] * grid[1], refs, ran, tried=tried, found=found)
+    _assert_the_probe_tries_what_the_forward_runs(ran, tried)
+    held = Comparisons()
+    _assert_matches_stock(expected, outputs, stock_calls, calls, stock, refs, exact, found, held)
+    assert exact["caption"] and not exact["output"] and held.rounded
+    views = [pair for pairs in ran.values() for pair in pairs
+             if pair[0].folds and not pair[1].folds and pair[1].batch == 2]
+    assert views, "no Linear of this case ran on a view on a rank where stock's input folds"
+    # The failure text of a loosened comparison names the Linear and the view.
+    assert any("for each of 2 batch items" in text for text in found["output"]), found
+    if grid[0] * grid[1] >= 4:   # a rank's share of the image stream is more than one row
+        assert any(text.startswith("noise_refiner.") and "to_out" in text
+                   and text.endswith("for each of 2 batch items)") for text in found["double"]), found
 
 
 @pytest.mark.usefixtures("one_thread")
@@ -712,3 +810,20 @@ def test_real_comfy_block_selects_seven_instruct_linears(comfy):
     mixed = block(ops.mixed_precision_ops({}, torch.float32))
     assert not isinstance(mixed.img_instruct_attn.processor.instruct_to_q, torch.nn.Linear)
     assert boogu_ulysses.instruct_projections(mixed) == ()
+
+
+def test_a_host_whose_gemm_keeps_its_bits_held_every_comparison_to_stocks_bits():
+    """The loosening is for a host whose GEMM gives a row other bits at a rank's
+    layout, and for nothing else. Where the probe measured no such Linear in
+    any case that ran before this test (it is the last of the file), every
+    comparison those cases made held stock's bits and none was held to
+    rounding. Where the probe did measure one, the test skips and says which,
+    so a run's summary shows that the host took the loosened comparisons."""
+    if _HELD.measured:
+        pytest.skip(f"this host's GEMM gives a row other bits at a rank's layout, so "
+                    f"{_HELD.rounded} comparisons held to float rounding and {_HELD.exact} to "
+                    f"stock's bits; first of {len(_HELD.measured)}: {min(_HELD.measured)}")
+    if not _HELD.exact:
+        pytest.skip("no real-ComfyUI case of this file ran before this test")
+    assert _HELD.rounded == 0, (
+        "comparisons were held to float rounding though the probe measured nothing", _HELD.rounded)
