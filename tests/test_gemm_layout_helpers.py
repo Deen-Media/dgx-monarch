@@ -28,6 +28,7 @@ import pytest
 import torch
 
 import test_boogu_comfy_exactness as boogu_file
+import test_chroma_pad_exclusion as chroma_file
 import test_flux_pad_exclusion as flux_harness
 from gemm_layout_helpers import (
     Comparisons,
@@ -300,6 +301,10 @@ def test_the_made_hosts_round_a_view_or_a_row_count_apart_or_keep_every_rows_bit
 # (batch, the rows a rank holds, heads, head dimension): shapes like those the
 # exactness files exchange, a one-row share among them.
 _EXCHANGED = [(1, 7, 2, 16), (2, 7, 2, 16), (2, 3, 4, 8), (2, 1, 4, 8)]
+# The test files that install an all-to-all stand-in of their own, each through
+# its ``_install_stubs`` and for its ``_Harness``; the Boogu file's whole-axis
+# call is the third stand-in.
+_ALL_TO_ALL_STAND_INS = (flux_harness, chroma_file)
 
 
 def _attended(batch: int, local: int, heads: int, dim: int, transposed: bool) -> torch.Tensor:
@@ -322,8 +327,9 @@ def _as_the_pack_reshapes(back: torch.Tensor) -> Layout:
 def test_the_stand_ins_hand_a_rank_its_rows_back_in_a_tensor_of_their_own(
     monkeypatch, batch, local, heads, dim, transposed
 ):
-    """Both stand-ins for the head gather (the all-to-all of
-    tests/test_flux_pad_exclusion.py and the whole-axis call of the Boogu
+    """The three stand-ins for the head gather (the all-to-all of
+    tests/test_flux_pad_exclusion.py, the all-to-all of
+    tests/test_chroma_pad_exclusion.py and the whole-axis call of the Boogu
     file) hand a rank its rows of the whole axis as a contiguous tensor, which
     the pack's reshape turns into dense rows for the next Linear. A stand-in
     that hands a slice of the whole axis instead gives a rank a view no real
@@ -331,14 +337,16 @@ def test_the_stand_ins_hand_a_rank_its_rows_back_in_a_tensor_of_their_own(
     a test built on it fails on a host that rounds the two apart."""
     whole = _attended(batch, local, heads, dim, transposed)
     wanted = Layout.dense(batch, local, heads, dim)
-    flux_harness._install_stubs(monkeypatch, flux_harness._Harness(WORLD))
-    all_to_all = sys.modules["yunchang.comm.all_to_all"].SeqAllToAll4D
-    for rank in range(WORLD):
-        monkeypatch.setattr(flux_harness._LOCAL, "rank", rank, raising=False)
-        back = all_to_all.apply(None, whole, 1, 2)
-        assert Layout.of(back) == wanted and back.is_contiguous(), (rank, Layout.of(back))
-        assert torch.equal(back, whole[:, rank * local:(rank + 1) * local])
-        assert _as_the_pack_reshapes(back) == Layout.dense(batch, local, heads * dim)
+    for harness_file in _ALL_TO_ALL_STAND_INS:
+        harness_file._install_stubs(monkeypatch, harness_file._Harness(WORLD))
+        all_to_all = sys.modules["yunchang.comm.all_to_all"].SeqAllToAll4D
+        for rank in range(WORLD):
+            monkeypatch.setattr(harness_file._LOCAL, "rank", rank, raising=False)
+            back = all_to_all.apply(None, whole, 1, 2)
+            where = (harness_file.__name__, rank, Layout.of(back))
+            assert Layout.of(back) == wanted and back.is_contiguous(), where
+            assert torch.equal(back, whole[:, rank * local:(rank + 1) * local]), where
+            assert _as_the_pack_reshapes(back) == Layout.dense(batch, local, heads * dim), where
     # The Boogu file's stand-in for xfuser's own call, on two rank threads.
     for rank, back in enumerate(_whole_axis_call(monkeypatch, batch, local, dim)):
         assert Layout.of(back) == Layout.dense(batch, local, boogu_file.HEADS, dim), (
@@ -428,12 +436,12 @@ def test_yunchangs_own_all_to_all_returns_the_layout_the_stand_ins_return(
 ):
     """The real head gather, ``SeqAllToAll4D.apply(group, out, 1, 2)`` as the
     pack calls it, returns a rank's rows in a contiguous tensor, whatever the
-    layout of what it was handed, and the stand-in returns a tensor of that
-    very shape and those very strides. So the Linear after a sharded attention
-    gets the same layout in these tests as in a render. This runs the
-    library's own code on one rank, with only ``torch.distributed`` stood in
-    for: it turns red if yunchang starts to return a view, or if the stand-in
-    stops matching what yunchang returns."""
+    layout of what it was handed, and each of the three stand-ins returns a
+    tensor of that very shape and those very strides. So the Linear after a
+    sharded attention gets the same layout in these tests as in a render. This
+    runs the library's own code on one rank, with only ``torch.distributed``
+    stood in for: it turns red if yunchang starts to return a view, or if a
+    stand-in stops matching what yunchang returns."""
     library = _yunchangs_all_to_all()
     if library is None:
         pytest.skip("yunchang is not installed here; the test above still holds the stand-ins")
@@ -445,9 +453,15 @@ def test_yunchangs_own_all_to_all_returns_the_layout_the_stand_ins_return(
     assert real.is_contiguous()
     assert Layout.of(real) == Layout.dense(batch, local, heads, dim)
     assert _as_the_pack_reshapes(real) == Layout.dense(batch, local, heads * dim)
-    flux_harness._install_stubs(monkeypatch, flux_harness._Harness(WORLD))
-    stand_in = sys.modules["yunchang.comm.all_to_all"].SeqAllToAll4D.apply(None, whole, 1, 2)
-    assert Layout.of(stand_in) == Layout.of(real)
-    assert _as_the_pack_reshapes(stand_in) == _as_the_pack_reshapes(real)
+    for harness_file in _ALL_TO_ALL_STAND_INS:
+        harness_file._install_stubs(monkeypatch, harness_file._Harness(WORLD))
+        stand_in = sys.modules["yunchang.comm.all_to_all"].SeqAllToAll4D.apply(None, whole, 1, 2)
+        assert Layout.of(stand_in) == Layout.of(real), harness_file.__name__
+        assert _as_the_pack_reshapes(stand_in) == _as_the_pack_reshapes(real), harness_file.__name__
+    # The Boogu file's whole-axis call, at the head count that file runs.
+    like = library.SeqAllToAll4D.apply(
+        None, torch.zeros(batch, WORLD * local, boogu_file.HEADS // WORLD, dim), 1, 2)
+    for back in _whole_axis_call(monkeypatch, batch, local, dim):
+        assert Layout.of(back) == Layout.of(like)
     # The other direction, the head scatter, returns contiguous rows too.
     assert library.SeqAllToAll4D.apply(None, whole[:, :local], 2, 1).is_contiguous()
