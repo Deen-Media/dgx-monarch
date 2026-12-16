@@ -16,6 +16,39 @@ class GateProvenanceError(RuntimeError):
     """
 
 
+def _refuse_if_restarted(handle: Any, exc: Exception) -> None:
+    """Answer a Gate call a fault of the fleet stopped as a pinned session's restart.
+
+    The Gate's first call after `dgxm restart` is undeliverable. Its render
+    session is pinned to the mesh it opened on, so ``refuse_pinned`` reads every
+    loop's id: when all restarted it retires the stale fleet and refuses with
+    "The Worker loops restarted; queue again", and otherwise it raises the
+    refusal built here. A fleet with no hosts to read (a local one) keeps the
+    error as raised. Either way the ceremony takes no lever (gate_retest).
+    """
+    from . import gate_retest
+
+    if not gate_retest.fleet_fault(exc) or not getattr(getattr(handle, "config", None), "hosts", None):
+        return
+    from .. import restart_reattach
+    from ..delivery_faults import WorkerDeliveryError
+    from ..refusal import RefusalClass, refusal
+
+    refused = exc if isinstance(exc, WorkerDeliveryError) else WorkerDeliveryError(refusal(
+        RefusalClass.CAPACITY,
+        f"the identity gate's call to the Worker fleet failed ({type(exc).__name__}) before "
+        "it could compare anything, and the Worker loops did not all report a restart, so "
+        "this render did not attach again. Nothing was loaded, no verdict was recorded and "
+        "no residency setting changed. Queue again; if it fails the same way, click Reset "
+        "attached mesh in the DGX Monarch panel, and if that cannot stop the fleet, run "
+        "`dgxm restart`.",
+        guard=restart_reattach.GUARD, waivable=False,
+        troubleshooting=restart_reattach.TROUBLESHOOTING))
+    if refused is not exc:
+        refused.__cause__ = exc
+    restart_reattach.refuse_pinned(handle, refused)
+
+
 class ProofCohortAttestor:
     """Bracket one ceremony with exact all-rank package-source and torch-build evidence."""
 
@@ -57,12 +90,16 @@ class ProofCohortAttestor:
         elif identity != expected:
             raise GateProvenanceError("Gate provenance setup or driver source changed during proof")
 
-        rows = handle.call_all(
-            "provenance_baseline",
-            token.generation,
-            timeout_s=600,
-            **mesh_setup.token_kwargs(token),
-        )
+        try:
+            rows = handle.call_all(
+                "provenance_baseline",
+                token.generation,
+                timeout_s=600,
+                **mesh_setup.token_kwargs(token),
+            )
+        except Exception as exc:
+            _refuse_if_restarted(handle, exc)
+            raise
         self._validate_rows(rows, world, token.generation, source, boundary)
         # Source alone is not the runtime: a Worker can change its torch on its own.
         mismatch = worker_runtime.mismatch(handle, cast(list, rows))

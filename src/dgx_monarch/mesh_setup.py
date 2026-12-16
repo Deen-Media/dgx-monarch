@@ -28,6 +28,7 @@ _positive_timeout = _state._positive_timeout
 cleanup_failure = _state.cleanup_failure
 cleanup_in_progress = _state.cleanup_in_progress
 validate_cleanup_result = _state.validate_cleanup_result
+refuse_defunct = _state.refuse_defunct
 
 
 def nccl_setup_key(topology: Any, attention: str, sync_ulysses: bool) -> tuple:
@@ -143,9 +144,7 @@ def require_endpoint(handle: Any, endpoint_name: str) -> None:
         )
     if endpoint_name in _SETUP_INDEPENDENT_ENDPOINTS:
         return
-    if getattr(handle, "defunct", False):
-        raise RuntimeError(
-            f"cannot dispatch {endpoint_name}: worker fleet is defunct")
+    _state.refuse_defunct(handle, f"dispatch {endpoint_name}")  # typed: a fault of the fleet
     require_not_dirty(handle, f"dispatch {endpoint_name}")
     if getattr(handle, "setup_key", None) is None:
         raise RuntimeError(
@@ -216,6 +215,7 @@ def lifecycle_lock(handle: Any, operation: str, timeout_s: float = 10.0):
 
 def current_setup_token(handle: Any) -> SetupToken:
     """Capture READY identity while the caller holds ``handle.lock``."""
+    _state.refuse_defunct(handle, "capture distributed setup")  # a retired fleet holds no setup
     require_not_dirty(handle, "capture distributed setup")
     key = getattr(handle, "setup_key", None)
     if key is None:

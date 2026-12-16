@@ -22,6 +22,7 @@ re-exports ``_apply_persisted_quarantine`` for tests and older callers.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from .. import residency_mode
@@ -87,10 +88,11 @@ def _enforce_persisted_quarantine(
     keeps its model. The graph's own lora_low_rss and slab_weights stay as
     the graph asked, so other checkpoints on the same Init node keep them.
 
-    A dual-model render (``uncond``) reads two keys: the pair's own, with its
-    digest over both artifact sets, and the conditional model's single key.
-    Either FAIL turns the levers off, because a single-model FAIL on that model
-    is the same model on the same residency path; the line names which failed.
+    A dual-model render (``uncond``) reads three keys: the pair's own, with its
+    digest over both artifact sets, and each slot's single key, the model with
+    its own stack. Any FAIL turns the levers off, because a single-model FAIL on
+    either model is that model on the same residency path; the line names
+    which failed.
     """
     from .common import _AUTO_GATE_ACTIVE
 
@@ -124,12 +126,18 @@ def _enforce_persisted_quarantine(
         slab_risk = effective.get("slab_weights") is not False or residency_mode.requested(effective)
         if not lora_risk and not slab_risk:
             return None
-        # The pair's own key first, then the conditional model's single key.
-        # Both resolve before the ledger opens: an artifact with no stable
-        # identity refuses here, so it never reaches the ledger.
-        keys: list[tuple[Any, dict | None]] = (
-            [(_dual_combo_of(model, uncond), uncond)] if uncond is not None else [])
-        keys.append((_combo_of(model), None))
+        # The pair's own key first, then each slot's single key. All resolve
+        # before the ledger opens: an artifact with no stable identity refuses
+        # here, so it never reaches the ledger.
+        keys: list[tuple[Any, str]] = (
+            [(_dual_combo_of(model, uncond), combination_label(model, uncond))]
+            if uncond is not None else [])
+        keys.append((_combo_of(model), combination_label(model)))
+        if uncond is not None:
+            slot: Any = SimpleNamespace(unet_name=uncond["unet_name"],
+                                   options=dict(uncond.get("options") or {}),
+                                   loras=tuple(uncond.get("loras") or ()))
+            keys.append((_combo_of(slot), combination_label(slot)))
         ledger = GateLedger(_ledger_dir())
         commit = comfy_commit()
         context = (gate_capability_context(
@@ -139,9 +147,9 @@ def _enforce_persisted_quarantine(
             resolved_attention=resolved_attention,
         ) if handle is not None else
                    {"worker_args": dict(model.mesh.worker_args)})
-        failed_peer: dict | None = None
-        for (key, artifacts), peer in keys:
-            failed_peer = peer  # the key this lookup reads, named if it failed
+        failed_label = ""
+        for (key, artifacts), label in keys:
+            failed_label = label  # the key this lookup reads, named if it failed
             # One ledger read keeps the verdict and its diagnostic cause coherent;
             # a concurrent writer between separate reads could otherwise pair this
             # FAIL with a different outcome's metadata.
@@ -184,7 +192,7 @@ def _enforce_persisted_quarantine(
         "combination in this capability context, and other checkpoints on "
         "this Init node keep theirs%s",
         "FAILED earlier this session" if session_fail else "previously FAILED",
-        combination_label(model, failed_peer), "+".join(pair),
+        failed_label, "+".join(pair),
         ". comfy_managed is now off for the whole Init node, because a live "
         "worker cannot change it for one dispatch"
         if residency_mode.WORKER_ARG in levers else "",

@@ -10,7 +10,9 @@ separate boundary. GET exposes only basenames and opaque keys and performs no
 mesh RPC or durable writes. It rechecks quarantine before projecting live rows.
 
 Acceptance writes the permanent audit row before the memo. If either required
-write fails, no bypass is authorized.
+write fails, no bypass is authorized. A revoke, of one consent or of the
+standing toggle (``consent_standing``), changes the memo first and writes its
+row as best it can; a 200 whose user must know something carries ``notice``.
 """
 from __future__ import annotations
 
@@ -20,9 +22,12 @@ import time
 from typing import Any
 
 from .. import consent_pending, consent_store
+from ..gate_audit_vocab import revoke_row_words, unsynced_words
+from ..gate_ledger_withdrawal import NAME_NOT_DURABLE
 from ..log import get_logger
-from . import old_model_clear, routes
+from . import consent_standing, old_model_clear, routes
 from .consent_ledger_row import record_waiver as record_waiver
+from .consent_standing import STANDING_KIND as STANDING_KIND  # re-exported for callers of this module
 
 log = get_logger(__name__)
 
@@ -218,6 +223,9 @@ def _accept(key: str, pending_id: str, source: str = "panel",
         loras=desc.loras,
         stamp=_stamp_for(spec),
     )
+    if ledger_key == NAME_NOT_DURABLE:  # refused all the same: no consent outlives its row
+        return 503, {"ok": False, "detail": unsynced_words(
+            "the waiver's row", " and the consent was not saved") + ", then click again"}
     if ledger_key is None:
         return 503, {"ok": False,
                      "detail": ("the waiver could not be recorded in the identity-gate ledger, "
@@ -259,10 +267,10 @@ def _accept(key: str, pending_id: str, source: str = "panel",
                  "ledger": {"recorded": True, "key": ledger_key}}
 
 
-def _audit_revoke(record: consent_store.ConsentRecord, revoked_by: str) -> None:
-    """The permanent row for a revoke whose memo removal already landed."""
+def _audit_revoke(record: consent_store.ConsentRecord, revoked_by: str) -> str | None:
+    """The permanent row for a revoke whose memo removal already landed; ``record_waiver``'s answer."""
     spec = consent_pending.KIND_SPECS.get(record.kind)
-    record_waiver(
+    return record_waiver(
         action="revoke",
         kind=record.kind,
         target_guard=record.target_guard or None,
@@ -289,8 +297,11 @@ def _revoke(key: str, revoked_by: str = "user") -> tuple[int, dict[str, Any]]:
     except consent_store.ConsentStoreError as exc:
         return 503, {"ok": False, "detail": f"consent could not be revoked: {exc}"}
     # Revoke the memo first. Audit failure must not leave consent active.
-    for _key, record in removed:
-        _audit_revoke(record, revoked_by)
+    for _key, record in removed:  # one at most: a key names one row
+        row = _audit_revoke(record, revoked_by)
+        if row is None or row == NAME_NOT_DURABLE:  # revoked all the same; the user is told of the row
+            return 200, {"ok": True, "already": False, "notice": "The consent is revoked. " + revoke_row_words(
+                "it", in_ledger=row == NAME_NOT_DURABLE)}
     return 200, {"ok": True, "already": not (removed or stray)}
 
 
@@ -323,55 +334,15 @@ def revoke_for_gate_fail(unet_name: object) -> int:
     return len(removed)
 
 
-STANDING_KIND = "auto-rescue-standing"
-STANDING_COMBO = "standing"
-STANDING_REASON = ("Capacity rescue is allowed without asking: when stock residency cannot fit a "
-                   "checkpoint, it is loaded slab-resident instead. Every rescue is still byte-verified "
-                   "against the checkpoint, and the gate ledger records each combination it rescues.")
+def handle_action(body: dict[str, Any], deadline: float | None = None) -> tuple[int, dict[str, Any]]:
+    """One POST, resolved synchronously off the event loop; ``source`` names the caller's interface.
 
-
-def _auto_rescue(value: object, source: str = "panel") -> tuple[int, dict[str, Any]]:
-    if not isinstance(value, bool):
-        return 400, {"ok": False, "detail": "auto_rescue needs a boolean value"}
-    # Audit the standing decision separately from each later rescue event.
-    standing = record_waiver(
-        action="grant" if value else "revoke",
-        kind=STANDING_KIND,
-        target_guard=None,
-        consent_id=consent_pending.new_consent_id(),
-        consent_source=source,
-        reason=STANDING_REASON,
-        combo_key=STANDING_COMBO,
-        artifacts="0" * 64,
-        memo_context={"scope": "standing"},
-        capability_context=None,
-        unet_name="(every checkpoint)",
-        file_identity="(standing authorization, no checkpoint)",
-        loras=0,
-        revoked_by="user" if not value else None,
-    )
-    if standing is None:
-        return 503, {"ok": False,
-                     "detail": ("the standing authorization could not be recorded in the identity-gate ledger, so "
-                                "the toggle did not change; check that the ComfyUI output directory is writable")}
-    try:
-        consent_store.set_auto_rescue(value)
-    except consent_store.ConsentStoreError as exc:
-        return 503, {"ok": False, "detail": f"the toggle could not be saved: {exc}"}
-    # Enabling clears open eligible cards; later rescues still write per-load
-    # rows. Class K is never eligible. Disabling revokes nothing.
-    cleared = consent_pending.clear_auto_eligible() if value else 0
-    log.info("auto-rescue on capacity set to %s from the %s (%d card(s) cleared)", value, source, cleared)
-    return 200, {"ok": True, "auto_rescue": value, "cleared": cleared}
-
-
-def handle_action(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    """One POST, resolved synchronously off the event loop; ``source`` names the caller's interface."""
+    ``deadline`` (``time.monotonic``) is when the route stops waiting for the answer."""
     action, source = body.get("action"), body.get("source", "panel")
     if source not in BODY_SOURCES:
         return 400, {"ok": False, "detail": "consent source must be panel or studio"}
     if action == "auto_rescue":
-        return _auto_rescue(body.get("value"), source)
+        return consent_standing.toggle(body.get("value"), source, deadline)
     if action == "auto_clear":
         return old_model_clear.set_always(body.get("value"), source)
     key, pending_id = body.get("key"), body.get("id")
@@ -420,7 +391,7 @@ def register(app: Any, web: Any) -> None:
                 {"t": time.time(), "pending": [], "active": [],
                  "consent_error": "TimeoutError"},
                 status=503)
-        return web.json_response(json.loads(json.dumps(payload, default=str)))
+        return web.json_response(routes._json_payload(payload))  # strict JSON, as every route
 
     @app.routes.post("/dgxm/consent")
     async def dgxm_consent(request):
@@ -451,14 +422,14 @@ def register(app: Any, web: Any) -> None:
         # Clear and retry runs the recycle route's teardown, so it gets its deadline.
         clears = body.get("action") == "accept" and old_model_clear.is_clear_card(
             body.get("key"), body.get("id"))
+        bound = routes._RECYCLE_TIMEOUT_S if clears else _ACTION_TIMEOUT_S
+        deadline = time.monotonic() + bound
         try:
-            status, payload = await routes._await_bounded(
-                lambda: handle_action(body),
-                routes._RECYCLE_TIMEOUT_S if clears else _ACTION_TIMEOUT_S)
+            status, payload = await routes._await_bounded(lambda: handle_action(body, deadline), bound)
         except TimeoutError:
             return web.json_response(
                 {"ok": False, "detail": "consent action timed out server-side; see driver log"},
                 status=503)
-        return web.json_response(payload, status=status)
+        return web.json_response(routes._json_payload(payload), status=status)
 
     log.info("consent routes registered: /dgxm/consents /dgxm/consent")

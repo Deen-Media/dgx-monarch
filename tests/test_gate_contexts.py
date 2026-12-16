@@ -1,0 +1,117 @@
+"""A gate verdict holds in the capability context it was read in, and every view says which.
+
+On the pair a uly2 ceremony's RETESTING row read as "the combination's row"
+while an auto render rightly took the auto context's own PASS: two contexts,
+one row in every view (the ledger keeps the newest row per combination). The
+views now keep the newest row per combination and context, and name it.
+"""
+from __future__ import annotations
+
+import json
+
+from dgx_monarch.gate_contexts import context_label, contexts_of, latest_by_context
+
+
+def _context(**fields) -> str:
+    return json.dumps({"worker_args": {}, **fields}, sort_keys=True)
+
+
+AUTO = _context(topology_preset="auto")
+ULY2 = _context(topology_preset="uly2")
+FLEET = _context(capability="fleet_per_rank_residency")
+ULY2_ON = _context(topology_preset="uly2", worker_args={"slab_weights": True})
+
+
+def test_a_retest_on_one_preset_does_not_read_as_the_other_presets_row():
+    rows = [
+        {"key": "k", "verdict": "PASS", "capability_context": AUTO, "time": "1"},
+        {"key": "k", "verdict": "PASS", "capability_context": FLEET, "time": "1"},
+        {"key": "k", "verdict": "RETESTING", "blocked_contexts": [ULY2, FLEET, ULY2_ON],
+         "time": "2"},
+    ]
+    latest = latest_by_context(rows)
+    assert {context: row["verdict"] for (_key, context), row in latest.items()} == {
+        AUTO: "PASS", FLEET: "RETESTING", ULY2: "RETESTING", ULY2_ON: "RETESTING"}
+    assert contexts_of(rows[2]) == [ULY2, FLEET, ULY2_ON]
+
+
+def test_a_context_is_named_by_its_preset_or_fleet_and_its_residency():
+    assert context_label(AUTO) == "topology auto, slab auto, low-RSS auto"
+    assert context_label(ULY2_ON) == "topology uly2, slab on, low-RSS auto"
+    assert context_label(FLEET).startswith("Fleet, ")
+    assert context_label(_context(topology_preset="uly2+fsdp", proof_scope="fsdp")) == (
+        "topology uly2+fsdp (FSDP clean reload), slab auto, low-RSS auto")
+    assert context_label(None) == "no context (an older row)"
+    assert context_label("{not json") == "an unreadable context"
+
+
+def test_the_gate_list_command_prints_one_line_per_combination_and_context(tmp_path, capsys):
+    from types import SimpleNamespace
+
+    from dgx_monarch.cli import main as cli_main
+    from dgx_monarch.gate_ledger import GateLedger
+
+    ledger = GateLedger(str(tmp_path))
+    ledger.record("k", "a", "c", "PASS", {"model": "m.safetensors"}, json.loads(AUTO))
+    ledger.record("k", "a", "c", "INCONCLUSIVE", {"model": "m.safetensors"}, json.loads(ULY2))
+    args = SimpleNamespace(gate_action="list", report_dir=str(tmp_path), timeout=60, host=None)
+    assert cli_main.cmd_gate(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 2
+    assert "PASS" in lines[0] and "[topology auto," in lines[0]
+    assert "INCONCLUSIVE" in lines[1] and "[topology uly2," in lines[1]
+
+
+def test_a_context_as_built_reads_as_its_stored_form():
+    assert context_label(json.loads(ULY2_ON)) == context_label(ULY2_ON)
+    assert context_label(_context(topology_preset="auto", worker_args={"slab_weights": [1]})) == (
+        "topology auto, slab auto, low-RSS auto")  # an odd value never breaks a view
+
+
+def test_the_stock_refusal_names_the_context_its_state_was_read_in(monkeypatch):
+    from dgx_monarch.nodes import refusal_lead
+    from test_graph_load_price import _worker_stock_refusal
+
+    worker = _worker_stock_refusal(monkeypatch)
+    seen = []
+
+    @refusal_lead.lead_with_refusal
+    def render():
+        refusal_lead.note_forced_stock("stale", context_label(ULY2_ON))
+        seen.append(refusal_lead.forced_stock_text(worker, "stale"))
+
+    render()
+    assert "(stale, read in the context topology uly2, slab on, low-RSS auto)" in seen[0]
+    assert "read in the context" not in refusal_lead.forced_stock_text(worker, "stale")
+
+
+def test_the_fleet_fallback_names_its_context(monkeypatch, caplog):
+    import logging
+    from types import SimpleNamespace
+
+    from dgx_monarch.nodes import fleet_policy, gate
+
+    def unreadable(*_a, **_k):
+        raise RuntimeError("ledger unreadable")
+
+    monkeypatch.setattr(gate, "_effective_worker_args", unreadable)
+    spec = SimpleNamespace(mesh=SimpleNamespace(worker_args={"slab_weights": True}),
+                           request_dict=lambda: {"unet_name": "m.safetensors"})
+    handle = SimpleNamespace(config=SimpleNamespace(worker_args={}))
+    with caplog.at_level(logging.WARNING):
+        fleet_policy._fleet_worker_policy(spec, handle)
+    assert any("read in a context the lookup could not build" in record.getMessage()
+               for record in caplog.records)
+
+
+def test_the_finished_notice_names_the_preset_the_verdict_holds_for(monkeypatch):
+    from dgx_monarch import first_render
+
+    sent = []
+    monkeypatch.setattr(first_render, "notice", lambda *args, **kwargs: sent.append(args))
+    monkeypatch.setattr(first_render, "_tell_tracker", lambda *_args: None)
+    first_render.gate_started("unknown", None, "uly2")
+    first_render.gate_finished({"verdict": "PASS", "wall_s": 3.0})
+    assert sent[-1][1].startswith("auto-gate: identity gate PASS on topology uly2 in 3.0s")
+    first_render.gate_finished({"verdict": "PASS"})  # the window closed; no preset lingers
+    assert sent[-1][1].startswith("auto-gate: identity gate PASS. ")

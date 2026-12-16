@@ -404,6 +404,25 @@ def test_fsdp_reload_proof_rejects_profile_evidence_mismatch(overrides):
     assert any("precision" in reason or "BF16" in reason for reason in proof.reasons)
 
 
+def test_fsdp_reload_proof_rejects_a_baseline_kind_that_contradicts_the_reload():
+    """A driver's own check: a baseline read as fp8 cannot stand beside a bf16 reload."""
+    fp8_baseline = {"baseline_quant": "fp8", "baseline_checkpoint_precision": "fp8"}
+    proof = establish([_row(0, **fp8_baseline), _row(1, **fp8_baseline)], _handle())
+
+    assert proof.conclusive is False
+    assert "FSDP baseline and reload name different checkpoint kinds" in proof.reasons
+    assert establish([_row(0), _row(1)], _handle()).conclusive is True  # the control
+
+
+def test_fsdp_reload_proof_rejects_ranks_that_name_different_checkpoint_kinds():
+    fp16 = {"baseline_quant": "fp16", "baseline_checkpoint_precision": "fp16",
+            "quant": "fp16", "checkpoint_precision": "fp16"}
+    proof = establish([_row(0), _row(1, **fp16)], _handle())
+
+    assert proof.conclusive is False
+    assert "FSDP reload cycle checkpoint kind is missing or drifted across ranks" in proof.reasons
+
+
 def test_fsdp_reload_proof_rejects_baseline_to_reload_precision_drift():
     proof = establish(
         [_row(0), _row(1, baseline_auxiliary_parameter_count=2)],

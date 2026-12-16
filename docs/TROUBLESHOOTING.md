@@ -304,14 +304,18 @@ refusal that names the remedy, when the reading finds:
   not clear the stale mesh: run one render through KSampler (DGX Monarch) with
   the loader and Init inputs unchanged, which attaches again by the new ids,
   then queue the workflow again.
-- An automatic first-use identity gate stops at the same refusal too. Its
-  abort turns that combination's residency levers off, as for any abort, but
-  sends no stock policy to the gone actors, and the combination's next Gate
-  run can restore the levers. The render it was proving then runs under stock
-  residency. After a retire it attaches a fresh fleet; otherwise it attaches
-  again by itself only when that leaves its worker settings as the last
-  render's were (the next item). Under FSDP the gate's refusal ends the render
-  instead.
+- An automatic first-use identity gate stops at the same refusal too, and since
+  1.5 that costs nothing: a fault of the Worker fleet is no verdict about the
+  model, so the check withdraws its `RETESTING` row, keeps every verdict and
+  residency setting as it was, and logs `stopped on a fault of the Worker fleet
+  ... not on the model`. The render it was proving follows the gate ledger as it
+  stood: a PASS there grants its residency, and with none it runs on stock
+  residency for that render only, and the next render checks again. After a
+  retire it attaches a fresh fleet; otherwise it attaches again by itself only
+  when that leaves its worker settings as the last render's were (the next
+  item). Under FSDP the fault ends the render instead. The Identity Gate node
+  answers its first call after `dgxm restart` with "The Worker loops restarted;
+  queue again" and takes no lever either.
 - Fleet KSampler (DGX Monarch) dispatches without a cross-rank price, a
   one-host fleet prices nothing, and a render whose topology, attention or
   worker settings differ from the last render's sends that setup to the old
@@ -2105,7 +2109,12 @@ Gate writes one durable `RETESTING` transaction, a revocation that survives a
 crash. An ordinary residency check revokes its normal, Fleet, and eligible
 explicit-slab contexts; a no-LoRA FSDP check revokes only its separately
 scoped normal-render context. A killed check or failed final append leaves
-that denial in force. Likewise, an invalid-schema or unreadable row newer than
+that denial in force. A check that a fault of the Worker fleet stopped before
+any comparison counted against the model (a lost or restarted Worker, an
+undeliverable call) withdraws its `RETESTING` row with a `WITHDRAWN` row, so the
+earlier PASS reads as before; after two such faults in a row the automatic
+check of that combination rests for the session and its renders run on stock
+residency until the Identity Gate node passes it. Likewise, an invalid-schema or unreadable row newer than
 an older PASS may have been a revocation, so the older PASS is not resurrected.
 A valid exact row written after earlier damage heals only that context;
 parseable FAIL quarantine remains an availability block until a complete
@@ -2299,7 +2308,13 @@ Ordinary renders that do not opt into this private proof scope are unaffected.
 
 **Cause:** the proof contract authorizes exactly one render submission and
 requires every rank to report the same request-bound resident model and
-full-content artifact identities. A reused or malformed context, missing rank,
+full-content artifact identities. A full hash is of the file as it is now, so
+it binds the resident only while the file is the one the resident's load
+opened: the load keeps each file's stat key (device, inode, size, mtime and
+ctime, read as it opened the file), and a file whose key differs in any field
+("changed after the resident loaded it") is refused, even where the change
+missed the bounded identity's sample windows, came during the load, or carries
+a time from a clock that runs behind the Worker's. A reused or malformed context, missing rank,
 changed artifact, stale setup generation, request drift, or disagreeing worker
 evidence is damaged proof rather than permission to continue. Multi-render
 pipeline surfaces cannot preserve this one-shot authority.
@@ -3629,7 +3644,8 @@ preset's loader node placed it or left it to the ceremony and no operator's
 drop (a Clear VRAM node at `hard`, a configuration change, the capacity
 rescue's slot drop) came since the loader node last ran for it or a load of
 it last completed. A request that cannot fit gets no proof render. The ceremony records one
-INCONCLUSIVE capacity row and takes no lever, the driver log carries one
+INCONCLUSIVE capacity row (or says it could not, when the gate ledger is not
+writable) and takes no lever, the driver log carries one
 `identity gate skipped` line with this refusal, the render runs on stock
 residency, and the next request of the combination checks again. Each proof
 render then meets the guard once more, after the one before it filled the
@@ -3807,7 +3823,22 @@ the render refuses class C ("could not price the load: ... has held its I/O
 thread"), as it refuses a rank that does not answer in time. The message names
 the read that holds the thread. Check the storage that Worker reads models
 from; it answers again once the read returns, and stopping the Worker never
-waits on that read.
+waits on that read. An identity check that the stalled thread cuts short costs
+the model nothing: it is a fault of that host, so the check records no verdict,
+keeps every residency setting, and runs again on the next render. The stall
+reaches a check at two calls and both end this way: the class C price
+refusal above, which a render asks before the file identity, when every rank
+that gave no price reported the stall itself or was a lost Worker (`failed to
+answer (SupervisionError)`, for example), and the stalled thread's own error
+from the file identity (`this Worker's I/O thread did not answer ...`). The
+gate ledger's withdrawal row names what each Worker met: `IoThreadStalled`, or the lost
+Worker's error. A price refused because a rank did not answer in time, or
+failed in any other way, is not that case: the check keeps its denial, as it
+does for any timeout. After two such faults in a row once a check's proof
+renders began, the automatic check of that
+combination rests for the session and its renders run on stock residency (FSDP
+and comfy-managed residency refuse class P instead); run the Identity Gate
+node once the storage answers.
 
 ## 59. `board hotspots` says the box has no temperature sensors, or names a hot one
 
@@ -3976,11 +4007,11 @@ included, reaches the DGX Monarch sidebar's event tail as a `notice` row,
 and the driver log. The closing line names the verdict, the seconds the gate
 cost and the number of test renders it took:
 
-    auto-gate: identity gate PASS in 61.4s over 3 proof renders. Your render
+    auto-gate: identity gate PASS on topology auto in 61.4s over 3 proof renders. Your render
     starts now and is the only cost left; the next render of this combination
     skips the gate and the cold load
 
-On a family that takes slab residency under `slab_weights` auto (Krea 2, Flux 2), the render right after a PASS runs on the stock copy the gate's last test render loaded, and each Worker logs `adopt resident ... (stock residency held across slab policy False -> auto)` then `reuse`. Slab residency engages at the next fresh load of that file. Both residencies render the same latent; the PASS proved it.
+On a family that takes slab residency (Krea 2, Flux 2), the gate's last test render loads the model on stock residency to compare. After a PASS, when every rank holds that one model whole, the Workers drop that copy with their own unload, which copies nothing to the host, and the driver logs `identity gate PASS for <model>: its last proof render loaded the model on stock residency to compare; that copy is dropped, so the next render loads the slab residency the gate proved`. Nothing loads until your render asks, so the render after a PASS pays one fresh slab load and then runs on the residency the gate proved. A copy a rank holds only in part, or beside a second model, stays (the log says `that copy stays`), because its drop would copy weights to the host; each Worker then logs `adopt resident ... (stock residency held across slab policy False -> auto)` and slab residency engages at the next fresh load of that file. After INCONCLUSIVE or FAIL the stock copy stays, since stock is what those renders get.
 
 On a graph with nothing to compare the gate's toast closes after the load with:
 
@@ -4596,8 +4627,9 @@ combination, in this driver or a later one, reuses the ledger verdict. The
 render runs on stock residency and logs at INFO:
 
     INFO normal render: the identity gate found nothing to gate for this
-    combination, so it keeps that verdict; this dispatch runs on stock
-    residency and the session's levers stay as configured
+    combination in topology auto, slab auto, low-RSS auto, so it keeps that
+    verdict; this dispatch runs on stock residency and the session's levers
+    stay as configured
 
 **Scope and invalidation.** The skip binds the same identity as a PASS: model
 bytes, LoRA set, ComfyUI commit, residency/topology policy, gate protocol,
@@ -6445,6 +6477,17 @@ FSDP shards render bit-identically`, and the same render ran. That graph
 samples through Sampler Custom (DGX Monarch), which then ran no automatic
 check. Since 1.5 its first render on the preset runs the clean-reload proof
 itself, as a KSampler render does, so the node is no longer needed first.
+
+Since 1.5 every refusal of an FSDP render that no exact PASS authorizes is
+tagged class P (`[dgxm:P] automatic FSDP execution ...`). It names the model,
+the topology preset, the ledger state and this session's verdict, and what to
+do next: a topology without `+fsdp`, where a render the gate has not proven
+runs on stock residency; `auto_gate=off` on the Init node, to render under
+FSDP without the proof; or the Identity Gate node, to try the proof again. A
+LoRA graph on a `+fsdp` preset used to end its automatic check INCONCLUSIVE in
+every session ("slab residency was requested but not exercised"), because the
+check expected the slab path FSDP never takes; it now expects none there, so
+the check passes on the graph's own settings and later sessions keep that PASS.
 
 A capacity stop taken during the proof, and the reprice the check runs between
 the baseline render and the reload cycle, both happen after the check unloaded
@@ -10452,12 +10495,13 @@ at the sampler and the Identity Gate node, and `dp2+fsdp`, `uly2+fsdp` and
 
 - A consent click (accept, revoke, or either standing toggle) fails with HTTP
   503, and the text after "consent could not be saved:" (or "could not be
-  revoked:", or "the toggle could not be saved:") reads "consent memo
-  '<path>' could not be read (<error>), so nothing was changed. Make it
-  readable by the account ComfyUI runs as, or move it aside (every consent in
-  it is then gone), then try again". The driver log holds the same text at
-  ERROR, followed by "it holds no grant until it is fixed, and the next grant,
-  revoke or toggle is refused".
+  revoked:", or "the toggle could not be saved:", which Auto-allow capacity
+  rescue words "the toggle could not be saved and did not change:") reads
+  "consent memo '<path>' could not be read (<error>), so nothing was changed.
+  Make it readable by the account ComfyUI runs as, or move it aside (every
+  consent in it is then gone), then try again". The driver log holds the same
+  text at ERROR, followed by "it holds no grant until it is fixed, and the
+  next grant, revoke or toggle is refused".
 - The driver log holds an ERROR line "consent memo '<path>' does not decode
   (<error>)" or "consent memo '<path>' is not a memo object", followed by "it
   holds no grant until it is fixed, and the next grant, revoke or toggle sets

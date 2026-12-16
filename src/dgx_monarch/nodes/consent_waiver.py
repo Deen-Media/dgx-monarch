@@ -7,6 +7,7 @@ waiver; dispatch facts join to the result by render id.
 """
 from __future__ import annotations
 
+import threading
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -18,7 +19,9 @@ from ..transfer_utils import safe_call
 log = get_logger(__name__)
 
 # Render lifetime: facts needed to join a dispatch to its WAIVER use row.
+# _LOCK makes each bounded table's check and insert one step.
 _PENDING_AUDIT: dict[str, dict[str, Any]] = {}
+_LOCK = threading.Lock()
 # Entries retire on every render close and on every abandoned submit. Nothing
 # evicts a live one: that would lose a stamped result's mandatory use row.
 _PENDING_AUDIT_LIMIT = 512
@@ -162,10 +165,11 @@ def remember_ceremony_blocker(combo_key: str, guard: str) -> None:
     """Record which class-K guard blocks this combination's ceremony."""
     if not combo_key or not guard:
         return
-    if (combo_key not in _CEREMONY_BLOCKERS
-            and len(_CEREMONY_BLOCKERS) >= _CEREMONY_BLOCKER_LIMIT):
-        _CEREMONY_BLOCKERS.pop(next(iter(_CEREMONY_BLOCKERS)), None)
-    _CEREMONY_BLOCKERS[combo_key] = guard
+    with _LOCK:
+        if (combo_key not in _CEREMONY_BLOCKERS
+                and len(_CEREMONY_BLOCKERS) >= _CEREMONY_BLOCKER_LIMIT):
+            _CEREMONY_BLOCKERS.pop(next(iter(_CEREMONY_BLOCKERS)), None)
+        _CEREMONY_BLOCKERS[combo_key] = guard
 
 
 def ceremony_blocker(combo_key: object) -> str | None:
@@ -325,10 +329,7 @@ def _remember_audit(render_id: str, model: Any, unet_name: str, path: str,
     from .. import consent_store
     from .consent_rescue import artifacts_digest
 
-    key = str(render_id)
-    if key not in _PENDING_AUDIT and len(_PENDING_AUDIT) >= _PENDING_AUDIT_LIMIT:
-        return False
-    _PENDING_AUDIT[key] = {
+    key, facts = str(render_id), {
         "combo_key": combo,
         "artifacts": artifacts_digest(artifacts),
         "unet_name": unet_name,
@@ -341,6 +342,10 @@ def _remember_audit(render_id: str, model: Any, unet_name: str, path: str,
                                "attention": str(
                                    getattr(getattr(model, "mesh", None), "attention", ""))},
     }
+    with _LOCK:
+        if key not in _PENDING_AUDIT and len(_PENDING_AUDIT) >= _PENDING_AUDIT_LIMIT:
+            return False
+        _PENDING_AUDIT[key] = facts
     return True
 
 
@@ -452,6 +457,8 @@ def stamp_result(out: dict, results: object, source: object = None) -> dict:
 def _record_use_row(entry: Mapping[str, Any]) -> None:
     """Write one permanent row for a waiver this render used."""
     from ..consent_kinds import KIND_SPECS
+    from ..gate_audit_vocab import unsynced_words
+    from ..gate_ledger_withdrawal import NAME_NOT_DURABLE
     from .consent_routes import _reason_for, record_waiver
 
     run_id = str(entry.get("run_id", "") or "")
@@ -465,21 +472,19 @@ def _record_use_row(entry: Mapping[str, Any]) -> None:
                   "the stamp", run_id or "no run id", entry.get("guard"))
         return
     recorded = record_waiver(
-        action="use", kind=kind, target_guard=str(entry.get("guard", "") or None),
+        action="use", kind=kind, target_guard=str(entry.get("guard", "") or "") or None,
         consent_id=str(entry.get("consent_id", "") or ""),
         consent_source=str(entry.get("consent_source", "") or "panel"),
         # Grant and use rows share the exact card-reason builder.
-        reason=_reason_for(spec, None),
-        combo_key=str(facts["combo_key"]), artifacts=str(facts["artifacts"]),
-        memo_context=dict(facts["memo_context"]),
-        capability_context=dict(facts["capability_context"]),
+        reason=_reason_for(spec, None), combo_key=str(facts["combo_key"]), artifacts=str(facts["artifacts"]),
+        memo_context=dict(facts["memo_context"]), capability_context=dict(facts["capability_context"]),
         unet_name=str(facts["unet_name"]), file_identity=str(facts["file_identity"]),
-        loras=int(facts["loras"]), stamp=str(entry.get("stamp", "") or ""),
-        run_id=run_id)
-    if recorded is None:
-        log.error("a render under waiver %s was not written to the identity-gate "
-                  "ledger; check that the ComfyUI output directory is writable",
-                  entry.get("consent_id"))
+        loras=int(facts["loras"]), stamp=str(entry.get("stamp", "") or ""), run_id=run_id)
+    if recorded == NAME_NOT_DURABLE:
+        log.error("a render under waiver %s: %s", entry.get("consent_id"), unsynced_words("its use row"))
+    elif recorded is None:
+        log.error("a render under waiver %s was not written to the identity-gate ledger; check that "
+                  "the ComfyUI output directory is writable", entry.get("consent_id"))
 
 
 def retire_audit(render_id: object) -> None:

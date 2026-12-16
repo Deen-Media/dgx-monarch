@@ -45,7 +45,7 @@ def _fleet_worker_policy(spec: ModelSpec, handle) -> _FleetAuthorization:
     # initial value of policy is merged too, so a raise before the reassignment still fails closed.
     policy = {**dict(getattr(getattr(handle, "config", None), "worker_args", None) or {}), **requested}
     state, entry, process_verdict = "unknown", None, None
-    session_pass_safe = False
+    session_pass_safe, context = False, None
     try:
         from ..actor.model_store import request_artifact_identity
         from ..gate_ledger import (
@@ -121,6 +121,10 @@ def _fleet_worker_policy(spec: ModelSpec, handle) -> _FleetAuthorization:
             },
         )
 
+    from ..gate_contexts import context_label
+
+    # The ledger keeps one verdict per context, so every text names the one it read.
+    where = context_label(context) if context is not None else "a context the lookup could not build"
     if residency_mode.requested(policy):
         # Fleet cannot run the ceremony and cannot turn this rung off for one
         # call, so the fail-closed branch has no residency to fall back to.
@@ -129,7 +133,8 @@ def _fleet_worker_policy(spec: ModelSpec, handle) -> _FleetAuthorization:
         raise ComfyManagedResidencyError(refusal(
             RefusalClass.PHYSICS,
             "Fleet cannot run the identity ceremony itself, and this model and LoRA combination "
-            f"has no usable PASS for the comfy-managed residency capability context (ledger state: {state}). "
+            f"has no usable PASS for the comfy-managed residency capability context (ledger state: {state}, "
+            f"read in {where}). "
             "Fleet can turn slab_weights and lora_low_rss off for one call, but comfy-managed residency "
             "is a bootstrap policy that one call cannot turn off, so no safe residency is left to fall "
             "back to. Nothing was loaded and nothing was quarantined. What works instead: render this "
@@ -141,15 +146,15 @@ def _fleet_worker_policy(spec: ModelSpec, handle) -> _FleetAuthorization:
 
     log.warning(
         "fleet: this model+LoRA combination has no usable identity-gate PASS for the "
-        "current capability context (ledger state: %s); forcing slab_weights=off and "
+        "current capability context (ledger state: %s, read in %s); forcing slab_weights=off and "
         "lora_low_rss=off until an exact PASS exists",
-        state,
+        state, where,
     )
     if requested.get("slab_weights") is True:
         # A stock refusal then names this, not the setting the user made.
         from .refusal_lead import note_forced_stock
 
-        note_forced_stock(state)
+        note_forced_stock(state, where)
     return _FleetAuthorization(
         {**requested, "slab_weights": False, "lora_low_rss": False},
         model_request,

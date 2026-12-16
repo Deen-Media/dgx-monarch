@@ -167,9 +167,9 @@ def _refuse_defunct(handle: Any, operation: str) -> None:
     Its cleanup stops it from a thread of its own and needs the handle lock. A
     send to a fleet with a dead rank can hold that lock for its whole timeout,
     and a Gate's policy restore would send one right after the apply failed.
+    The refusal is typed (``DefunctFleetError``): a fault of the fleet.
     """
-    if getattr(handle, "defunct", False):
-        raise RuntimeError(f"cannot {operation}: worker fleet is defunct")
+    mesh_setup.refuse_defunct(handle, operation)
 
 
 def apply_worker_args(handle: Any, worker_args: dict, timeout_s: float = 120.0,

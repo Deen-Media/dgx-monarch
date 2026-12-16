@@ -186,16 +186,18 @@ def _cmd_gate_impl(args) -> int:
     )
     if action == "list":  # disk-only: no driver, no probe
         from ..gate_audit import trust_rows
+        from ..gate_contexts import context_label, latest_by_context
         from ..gate_ledger import GateLedger
 
-        entries = trust_rows(GateLedger(args.report_dir).entries())
-        latest = {e.get("key"): e for e in entries}
+        # One line per combination and context: a verdict holds in the context it was read in.
+        latest = latest_by_context(trust_rows(GateLedger(args.report_dir).entries()))
         if not latest:
             print(f"no gate verdicts recorded yet ({args.report_dir})")
             return 0
-        for e in latest.values():
+        for (_key, context), e in latest.items():
             print(f"{e.get('verdict', '?'):12s} {e.get('model', '?'):45s} "
-                  f"loras={e.get('loras', '?')} comfy={e.get('comfy', '?')} {e.get('time', '')}")
+                  f"loras={e.get('loras', '?')} comfy={e.get('comfy', '?')} {e.get('time', '')} "
+                  f"[{context_label(context)}]")
         return 0
 
     if getattr(args, "apply", False) and action != "repair":

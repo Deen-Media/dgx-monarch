@@ -483,13 +483,15 @@ Fleet grant whose build is not its own (`worker_runtime.py`). The context still
 names one build, so a pair that matches keeps its PASS rows. A dual-model
 render is proven as one unit. Its ceremony renders the dual request itself,
 runs a swap cycle on each slot that carries a LoRA stack, and writes its
-verdict under a combination key and an artifact digest that name both slots (`gate_dual_identity.py`). A single-model
+verdict under a combination key and an artifact digest that name both slots (`gate_dual_identity.py`). Every rank
+reports each slot's family and residency, and two slots that report another
+family or another residency earn no dual proof. A single-model
 PASS therefore never grants a dual render, and a dual PASS never grants a render
 of either model alone; the dual grant binds both artifact sets, and the Worker
-recomputes both before it accepts one. At dispatch a dual render reads two FAIL
-keys, the pair's own and its conditional model's single key, and either FAIL
-turns its levers off: a FAIL on that model alone is the same model on the same
-residency path (`nodes/render_quarantine.py`). Where that proof cannot run, a dual render
+recomputes both before it accepts one. At dispatch a dual render reads three FAIL
+keys, the pair's own and each slot's single key, and any FAIL turns its levers
+off: a FAIL on either model alone is that model on the same residency path
+(`nodes/render_quarantine.py`). Where that proof cannot run, a dual render
 keeps complete stock residency (`nodes/gate_dual.py`). On a cfg-parallel
 topology each rank holds one of the two models and cannot cycle the other. Under
 FSDP the clean-reload proof reloads one slot, so automatic FSDP refuses a dual
@@ -2254,6 +2256,49 @@ Four invariants that no consent can change:
    earn the sibling-context stamp, so a later `auto` render of the same file
    uses a different capability context and requires a separate proof.
 
+**Revokes go first.** A grant writes its row before its memo (invariant 1); a
+revoke runs the other way round. Revoking one consent, or turning the standing
+auto-rescue toggle off (`nodes/consent_standing.py`), changes the memo first
+and then writes the revoke row as best it can, since revoking is the safe
+direction: after a failure the ledger can show a grant that nothing honours,
+never a bypass in force that it calls revoked. Two cases remain, both for the
+toggle: a memo whose directory does not sync, and two ComfyUI processes that
+share one cache directory. In the first, when the toggle's memo is replaced
+but its directory does not sync, the store raises, yet the memo already reads
+the new value, so the toggle reads it back, in either direction, and the memo
+as read decides: off is off and writes its revoke row, on is on and clears the
+eligible cards, each with a 200 that says the setting may not survive a power
+cut, and a power cut can then bring the toggle back on while the ledger holds
+a revoke row. A memo that still reads the old value answers 503, and an OFF
+writes no revoke row. A memo whose bytes are not a memo reads as off, as it
+does for every reader, and the next write sets it aside; one the OS will not
+let the driver read may hold either value, so the toggle answers that 503 too
+and an OFF writes no revoke row. For the second: within one ComfyUI process,
+changes to the toggle take turns under one lock, so an ON and an OFF that
+overlap cannot leave the bypass on behind a revoke row; a post that cannot
+take the lock within its bound answers 503 and changes nothing. Two processes
+that share one cache directory are not serialized, so an ON in one and an OFF
+in the other can still overlap that way. A change past the lock can still wait
+on the ledger's lock or the memo's lock after its route has answered that it
+timed out. An ON checks the route's deadline again after its grant row, with a
+1 s margin, and does not save past it, leaving a grant row that nothing
+honours; an OFF that lands late stands, the safe direction, and the driver log
+says so once. The memo write after that check is not bounded, so an ON can
+still land late, when another writer holds the memo's lock or when its own
+memo write (its fsyncs on a slow disk) outlasts the margin. An OFF posted
+meanwhile waits its turn for the toggle's lock: if the ON still waits on the
+memo when that wait ends, the OFF is refused as another change under way, the
+ON then lands, and the user turns rescue off again; if the ON has landed by
+then, the OFF takes its turn and turns rescue off. A 200 from `POST
+/dgxm/consent` whose user must know something (a revoke row not durable or not
+written, a setting that may not survive a power cut) carries that text in
+`notice`, a new field present only in those two cases. `detail` carries what
+it carried before: the words of a refusal and, on a 200 from a clear-and-retry
+accept, what the clear did (`nodes/old_model_clear.py`). The panel shows a
+notice where it shows a failure, under the toggle or in place of the revoked
+row, without "Could not", until the next action on that control or until a
+card or grant comes back under that key.
+
 **What an aborted ceremony may take, and from whom.** If a Gate run ends
 without a verdict, first-use handling normally disables both residency
 optimizations before dispatching the requested render.
@@ -2268,15 +2313,138 @@ optimizations before dispatching the requested render.
   dispatch stock when none exists.
 - An ordinary abort affects only the combination tested. The next combination
   through the graph starts with the graph's requested settings. The aborted
-  combination remains denied until its next Gate run resolves it.
-- An abort on an undeliverable Worker actor (`WorkerDeliveryError`: a Worker
-  loop restarted under the mesh, issue #47) disables the combination's levers
-  like any ordinary abort but sends no worker-policy update. The actors that
-  would take it are gone, and the stale mesh refuses every price until it is
-  replaced.
+  combination remains denied until its next Gate run resolves it. The session
+  keeps one record per graph and at most 16; past that, the oldest record gives
+  its graph the settings it asked for before it drops, and its own combination
+  reads its denial again at its next render.
+- A fault of the Worker fleet is no verdict about the model (since 1.5, a
+  reversal on purpose: on the pair one killed actor cost a model its PASS and
+  the session its levers). A lost or restarted Worker, a call the actors never
+  received, a mesh torn down or replaced under the ceremony, or a Worker whose
+  I/O thread is stalled on a stuck read, read by type
+  from a closed list in `nodes/gate_retest.py`, ends the ceremony with one
+  appended row that withdraws its `RETESTING` row, every process verdict back
+  as it was, and no lever taken: the render follows the gate ledger as it
+  stood, a PASS standing there included. The Identity Gate node answers with
+  the error, after `dgxm restart` with "The Worker loops restarted; queue
+  again". This holds only while no comparison has counted against the model
+  (inconclusive swap evidence, proof renders that differ, a failed
+  cross-residency leg); after one, the abort is an ordinary one. Every proof
+  render and swap cycle counts from the moment it returns, so a fault in a
+  later call (the stock reference's worker-policy restore, a slab retry's
+  cycle, the second slot's cycle) is decided on all of them. Because a
+  fault inside a proof leg can come from the fast path itself, the automatic
+  path stops checking a combination for the session after two such faults in a
+  row once its proof renders began, and renders it on stock residency by
+  authorization alone (under FSDP or comfy-managed residency, which have no
+  stock, the driver's own class P refusal, naming the Identity Gate node and,
+  for comfy-managed, the widget), with one line that says what the render gets;
+  a completed ceremony clears the count, and a fault before any proof render (a
+  render refused at attach) counts for nothing. Under FSDP the render after one
+  such fault gets the fault in its own type, its text carrying one Gate
+  sentence (the model, the preset, no verdict recorded, no setting changed, a
+  check again next render), except that a typed class C refusal (a refused
+  price, a failed delivery) keeps its own words. A render that waited for such a ceremony follows
+  the ledger the same way. `dgxm gate --repair` and the consent quarantine read
+  the withdrawn pair as absent, through the same `entries_with_integrity`.
+  The driver's fault hook marks a lost fleet defunct at once, so the
+  ceremony's next call usually meets the driver's own guard, not the fault:
+  dispatch, a policy apply and a setup-token read on a defunct handle refuse
+  typed (`mesh_setup_state.DefunctFleetError`, raised from the loss the handle
+  recorded, `fault_cleanup.FleetLostError`), and both types are on the closed
+  list. The whole list: `WorkerDeliveryError`, `WorkerLostError`,
+  `MeshAttachError`, `TopologyTransitionError`, `LifecycleBusyError`,
+  `StaleSetupGenerationError`, `RetiredRenderHandleError`,
+  `PriorTeardownUnknownError`, `DefunctFleetError`, `FleetLostError`,
+  Monarch's `SupervisionError`,
+  `capacity_quote_errors.FleetQuoteStalledError`, and the Worker's own
+  `actor.worker_io.IoThreadStalled`. That last one is a Worker's answer about a
+  read stuck on its I/O thread. It reaches the driver inside Monarch's endpoint
+  error (`ActorError`), from the file identity every proof render checks on
+  each rank, and it is the only type the ceremony reads through that wrapper:
+  the thread it names reads bounded sample windows and headers of the model
+  files, capacity and status, and never loads the weights or runs the path
+  under test, so a read stuck on slow or dead storage is a fault of that host.
+  Every other endpoint error is the Worker's answer about the call and stays
+  an ordinary abort. Every dispatch on two or more ranks asks the load's price
+  before that file identity, so a fault of the fleet can also stop a proof
+  render at its price: a held I/O thread answers "stalled" there at once, and
+  a lost Worker's wait raises there as anywhere. The price keeps each rank's
+  error and refuses class C with the words it always used. That refusal is the
+  typed `FleetQuoteStalledError`, a fault of the fleet, when every rank
+  answered once, the ranks that priced agree on the bytes, and every rank that
+  gave no price either reported the stall itself or failed with an error this
+  list places (read by the same `gate_retest.fleet_fault` as every other call
+  of the ceremony). A rank that did not answer in time, or failed with any
+  other error, does not count, and one such rank keeps the whole price the
+  plain refusal and today's rule: a Worker made deaf or broken by the path
+  under test must still be read against that path (the reason a plain
+  `TimeoutError` and `SampleStallError` are not on the list). The withdrawal
+  row and the log name what each Worker met (`IoThreadStalled`,
+  `WorkerLostError`), never the wrapper or the refusal, and one render counts
+  once toward the two-in-a-row rest, whichever call it stopped. Outside a
+  ceremony the price's refusal is the class C refusal it always was.
+  Every other type the guards on the ceremony's calls raise is named in
+  `gate_retest.NOT_FLEET_FAULTS` with its reason, and a test scans those guards
+  so a new type, or a plain error that names a lost fleet, fails it.
+- A ceremony on a topology that shards the weights (FSDP), LoRA or not, revokes
+  and writes only its own context. A PASS vouches for exactly the storage path
+  its check exercised, and the shards are neither Fleet's world-1 path (whole
+  model, slab residency, lazy swaps) nor an explicit-on slab sibling. A rank
+  that reports slab residency under FSDP is a policy mismatch. A dual-model
+  ceremony writes its dual key only in the contexts a dual render reads: its
+  own normal-render context and its normal explicit-on slab sibling
+  (`gate_dual.authorize_dual` looks the dual key up in the render's own
+  context). Fleet renders one model per rank and never reads a dual key, so a
+  dual ceremony neither revokes nor writes Fleet's context or Fleet's
+  explicit-on sibling. The RETESTING row says in `siblings_from` where its
+  explicit-on siblings start, which the consent reader needs now that the
+  Fleet context is not always second (`consent_quarantine._copied_here`; a row
+  without the field had Fleet second).
+- The gate ledger's readers take its shared lock for at most 1.5 s
+  (`gate_ledger_io.READ_LOCK_DEADLINE_S`), then read without it, so a stopped
+  or stalled writer never holds a render; a torn row then reads as damage once.
+  Every append syncs the ledger's directory inside the lock, after its row,
+  and fails when the sync fails. The process remembers nothing about a ledger
+  between appends and holds no descriptor of one, so no case needs telling
+  apart: a ledger deleted and made again, or moved or hard-linked away and
+  back, by this process or another, has its name synced like any other, and a
+  failed sync leaves nothing for the retry to trust. The cost is one directory
+  sync a row, measured under 1 ms on the development machine's ext4 and one
+  more journal commit on a slower disk; rows are written per ceremony, per
+  consent and per waived render, never per plain render. A sync that fails
+  after the row is written leaves the row in the file
+  (`gate_ledger_io.NameNotDurable`), and later readers read it. A PASS or
+  FAIL so read is a real verdict, a RETESTING row denies, an audit row grants
+  nothing, and a WITHDRAWN row is honoured, so `record()` and the withdrawal
+  answer `NAME_NOT_DURABLE`, neither True nor False, and every message about
+  such a row (the ledger's log lines, the capacity stop's sentence, `dgxm
+  gate --repair`, the panel's or Studio's answer to a refused consent, the
+  auto-rescue toggle's answer either way, a standing or environment bypass's
+  audit, a waived render's use row, a rescue load's certificate) says it is
+  in the ledger and may not survive a power cut, never that it was not
+  written or that the denial stands. A consent whose grant row answered so
+  is refused all the same, since no consent may outlive its audit row; a
+  standing or environment bypass still applies, as it does when its row is
+  not written, and the next bypass writes its row again. A revoke whose row
+  answered so, or was not written at all, revokes all the same ("Revokes go
+  first", above), with a 200 whose `notice` says which. The
+  two capacity certificates answer False as before, and the repair stops
+  there with exit 2. A failed fsync of the row itself is a plain write
+  failure (False, and the words of a row not written), though a new reader
+  may still read the row. A writer that holds the lock reads the path again:
+  if it names another file than the one locked (the ledger deleted, moved
+  aside or replaced while the writer waited) the writer opens the path again,
+  and after 3 such tries (`gate_ledger_io._OPEN_TRIES`) fails with no row
+  written. A tool that takes no lock can still replace the ledger between that
+  check and the write; a ledger path that is a symlink, and a parent directory
+  the append itself just made, have their own names left unsynced.
+- An ordinary abort on an undeliverable Worker actor (`WorkerDeliveryError`,
+  issue #47) sends no worker-policy update: the actors that would take it are
+  gone, and the stale mesh refuses every price until it is replaced.
 
 A capacity stop before the proof render is no abort and takes nothing
-("Where the ceremony cannot help" below). An abort leaves the earlier
+("Where the ceremony cannot help" below). An ordinary abort leaves the earlier
 `RETESTING` row in place. These limits do not clear a measured FAIL:
 invariant 2 preserves that quarantine across sessions until the Gate protocol
 or package version changes. A legacy unscoped FAIL remains.
@@ -4143,13 +4311,18 @@ cast was priced, `dgx-monarch-wan22-t2v`, whose two stages swap in the cond
 slot, refused its stage 2 at 58.7 GiB available against 60.9 GiB, where the
 hardware had rendered it with 39.9 GiB left at its lowest. Credited, stage 2
 needs 34.3 GiB. The Worker's own ladder prices after its drop, so it never
-needs the credit. The identity gate's stock reference leg leaves such a
-resident: after a slab PASS under `slab_weights` auto, the policy returns
-from off to `auto` over the stock copy that leg loaded, the store keeps it
-(`actor/store_residency.policy_keeps_resident`), and the user's render
-reuses it, so slab residency engages at the next fresh load of that file,
-through the family memo; the PASS proved the two residencies bit-identical,
-and on 2026-11-13 (40af2d7) the head Worker held about 23 GiB in either one.
+needs the credit. The identity gate's stock reference leg can leave such a
+resident. Since 1.5 a slab PASS, once its rows are written, drops the stock
+copy that leg loaded with the Workers' own unload when every rank's status reports that one model held
+whole (`nodes/gate_cross_mode.return_to_proved_residency`), so the user's
+render loads the slab residency the gate proved. A copy a rank holds only in
+part, or beside a second model, stays, because the store-wide unload would
+offload its device part to the host: the policy returns from off to `auto`
+over it, the store keeps it (`actor/store_residency.policy_keeps_resident`),
+and the user's render reuses it, so slab residency engages at the next fresh
+load of that file, through the family memo; the PASS proved the two
+residencies bit-identical, and on 2026-11-13 (40af2d7) the head Worker held
+about 23 GiB in either one.
 
 **The driver host's own prices count the same drop.** The loader preflight and
 the render-site checks that charge a pending DiT load (the driver footprint,
@@ -5055,7 +5228,7 @@ an enforced requirement. The current exceptions are:
 | `mesh.py` | 690 | driver mesh lifecycle, actor dispatch, teardown, and recovery orchestration; deliberate-recycle outcomes live in `mesh_recycle.py`, creation publication in `mesh_creation.py`, worker-policy broadcast and process-group setup in `mesh_setup_transition.py`, behavior probes in `monarch_semantics.py`, and diagnostic composition in `error_utils.py` |
 | `cli/doctor.py` | 765 | user-facing preflight plus the hardware failure catalogue |
 | `cli/actor_reaper.py` | 603 | procfs actor identity, orphan provenance, the termination sequence and the doctor report; the read-only liveness answer the driver asks after a stop times out lives in `actor_liveness.py`, and a candidate's parent is settled in `actor_parent.py` |
-| `adoption_evidence.py` | 732 | opt-in, request-bound resident-adoption authority, full-file identity/cache, and strict worker/result validation; the render path retains only narrow integration hooks |
+| `adoption_evidence.py` | 726 | opt-in, request-bound resident-adoption authority, full-file identity/cache, and strict worker/result validation; the render path retains only narrow integration hooks; the stat record and the load's stat keys live in `gate_artifacts.py` |
 | `actor/unbake.py` | 692 | byte-verified checkpoint capture/restore engine |
 | `config.py` | 638 | typed cluster schema, fabric profiles, validation, and TOML rendering; strict table-key vocabulary lives in `config_schema.py` |
 | `actor/sampling.py` | 620 | worker sampler protocol and distributed execution paths; per-adapter data-parallel exemptions keep raw token/weight sequences intact across ranks |
@@ -5064,10 +5237,9 @@ an enforced requirement. The current exceptions are:
 | `capacity_agreement.py` | 567 | the driver's collection, its one pure decision function and the fleet card it composes |
 | `actor/worker.py` | 509 | ordered checks and adapter installation for each freshly loaded base in `_inject_for_topology` |
 | `actor/model_store.py` | 511 | the store's one `ensure`: reuse, the two swaps, the in-place fallback's single call before any drop, and the fresh load, in the order they must be tried |
-| `gate_ledger.py` | 527 | the ledger's protocol number and its burn history live together, so the record of why a version was retired cannot drift from the number itself |
 | `comfy_surface.py` | 533 | one executable inventory of every stock ComfyUI touchpoint, deliberately flat so a failing canary identifies the changed API |
 | `adapters/fsdp.py` | 589 | the FSDP launch contract in one place: admitted kinds and profiles, the live precision rescan, the wrap with ignored islands and quantized shards, the streaming shard build hand-off, and the shard-build price |
-| `nodes/gate_identity.py` | 583 | canonical normal/Fleet capability construction, proof-scope binding, authorization, and typed denial |
+| `nodes/gate_identity.py` | 524 | canonical normal/Fleet capability construction, proof-scope binding, authorization, and typed denial; the explicit-slab sibling contexts live in `nodes/gate_slab_siblings.py` |
 | `nodes/loader_preflight.py` | 593 | the loader-site capacity answer in one place: the two windows, the residency ladder they are priced against and the slab rescue offer |
 | `runtime_provenance.py` | 596 | stdlib-only exact Git/source inventory, loaded-origin validation, and runtime snapshot boundary |
 | `adapters/flux_family.py` | 560 | the flux-family adapters and the sharded forwards they install |

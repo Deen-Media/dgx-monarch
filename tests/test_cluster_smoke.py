@@ -798,7 +798,7 @@ def test_a_new_verdict_on_either_surface_cannot_arrive_as_a_bare_runtime_error()
     """
     assert _bare_runtime_error_raises("nodes/gate_provenance.py") == {}
     assert _bare_runtime_error_raises("mesh_setup.py") == {
-        "require_endpoint": 3,
+        "require_endpoint": 2,  # the defunct refusal is typed (DefunctFleetError) since 1.5
         "dispatch_endpoint": 2,
         "_dispatch_sample_bound": 3,
     }

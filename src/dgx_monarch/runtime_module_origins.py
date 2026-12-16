@@ -64,6 +64,28 @@ def _path_scope(path: Path, dgx_root: Path, comfy_root: Path) -> str | None:
     return None
 
 
+def _unnamed_scope(module: ModuleType, dgx_root: Path, comfy_root: Path) -> str | None:
+    """The tree a module outside both name lists came from, or None.
+
+    Read from its file, or, for a namespace package (which has none), from the
+    first entry of its package path; ``_module_row`` then holds that path to
+    one exact, attested entry, as it holds a named namespace package.
+    """
+    origin = getattr(module, "__file__", None)
+    if origin is None:
+        try:
+            entries = list(getattr(module, "__path__", None) or ())
+        except TypeError:
+            return None
+        origin = next((entry for entry in entries if isinstance(entry, str)), None)
+    if not isinstance(origin, str):
+        return None
+    try:
+        return _path_scope(_lexical_absolute(origin), dgx_root, comfy_root)
+    except RuntimeError:
+        return None
+
+
 def _canonical_owned_path(
     value: str,
     *,
@@ -136,9 +158,10 @@ def _module_row(
                 raise RuntimeError(f"{scope} loaded module spec origin drifted")
         if resolved.name.endswith(".py"):
             cached = getattr(module, "__cached__", None)
-            if (
+            if (  # the prefix check is lexical, so a ".." is refused outright
                 not isinstance(cached, str)
                 or not PurePosixPath(cached).is_absolute()
+                or ".." in PurePosixPath(cached).parts
                 or not PurePosixPath(cached).is_relative_to(source_cache_prefix)
             ):
                 raise RuntimeError(
@@ -197,14 +220,8 @@ def loaded_module_origins(
             if scope is not None:
                 raise RuntimeError(f"{scope} loaded module map is incomplete")
             continue
-        origin = getattr(module, "__file__", None)
-        if scope is None and isinstance(origin, str):
-            try:
-                scope = _path_scope(
-                    _lexical_absolute(origin), dgx_root, comfy_root
-                )
-            except RuntimeError:
-                scope = None
+        if scope is None:
+            scope = _unnamed_scope(module, dgx_root, comfy_root)
         if scope is None:
             continue
         root = dgx_root if scope == "dgx_monarch" else comfy_root

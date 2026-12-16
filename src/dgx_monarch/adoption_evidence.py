@@ -23,6 +23,9 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
+from .gate_artifacts import _artifact_stat_key
+from .gate_artifacts import stable_stat_record as _stable_stat_record
+
 CONTEXT_REQUEST_KEY = "_dgxm_resident_adoption_context"
 RESULT_KEY = "_dgxm_adoption_evidence"
 CONTEXT_SCHEMA = "dgx-monarch-resident-adoption-context-v1"
@@ -340,19 +343,6 @@ def suspend_active_context() -> Iterator[None]:
         _ACTIVE_CONTEXT.reset(token)
 
 
-def _stable_stat_record(value: os.stat_result) -> dict[str, int]:
-    return {
-        "dev": int(value.st_dev),
-        "ino": int(value.st_ino),
-        "mode": int(value.st_mode),
-        "nlink": int(value.st_nlink),
-        "uid": int(value.st_uid),
-        "size": int(value.st_size),
-        "mtime_ns": int(value.st_mtime_ns),
-        "ctime_ns": int(value.st_ctime_ns),
-    }
-
-
 def _advise_full_read_dontneed(fd: int, offset: int = 0, length: int = 0) -> None:
     advise = getattr(os, "posix_fadvise", None)
     dontneed = getattr(os, "POSIX_FADV_DONTNEED", None)
@@ -364,9 +354,14 @@ def _advise_full_read_dontneed(fd: int, offset: int = 0, length: int = 0) -> Non
         pass
 
 
-def stable_file_identity(path: str, *, label: str) -> dict[str, str]:
+def stable_file_identity(path: str, *, label: str, opened_key: Any = False) -> dict[str, str]:
     """Hash one exact regular file and return path-free identity evidence.
 
+    With ``opened_key`` (the stat key the resident's load read as it opened the
+    file, ``gate_artifacts.opened_stat_keys``; None when it kept none) a file
+    whose key differs in any field refuses: its hash would not be of the bytes
+    that resident loaded. Identity, not a clock, so neither a change during the
+    load nor storage whose clock runs behind the Worker's slips through.
     Error text names only the bounded caller-provided role label, never
     ``path`` or an ``OSError`` representation, which could disclose model paths.
     """
@@ -379,7 +374,7 @@ def stable_file_identity(path: str, *, label: str) -> dict[str, str]:
             f"resident artifact {label} path was not direct and absolute")
     fd: int | None = None
     try:
-        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+        flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)  # a FIFO opens, then fails S_ISREG
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
         before_path = os.lstat(path)
@@ -394,6 +389,8 @@ def stable_file_identity(path: str, *, label: str) -> dict[str, str]:
         ):
             raise ResidentAdoptionEvidenceError(
                 f"resident artifact {label} was not one owner-held regular file")
+        if opened_key is not False and _artifact_stat_key(path, before_fd) != opened_key:
+            raise ResidentAdoptionEvidenceError(f"resident artifact {label} changed after the resident loaded it")
 
         path_digest = hashlib.sha256(path.encode("utf-8")).hexdigest()
         stat_digest = hashlib.sha256(
@@ -512,8 +509,9 @@ def build_worker_evidence(
             artifact_rows.append({
                 "kind": kind,
                 "ordinal": ordinal,
-                **stable_file_identity(
-                    path, label=f"model-{model_index}-artifact-{ordinal}"),
+                **stable_file_identity(path, label=f"model-{model_index}-artifact-{ordinal}",
+                                       opened_key=dict(enumerate(getattr(
+                                           resident, "artifact_stat_keys", ()) or ())).get(ordinal)),
             })
         # Bracket the full reads with the same worker-local bounded identity
         # check that authorized the resident.  This catches request/file drift

@@ -19,7 +19,7 @@ pytest.importorskip("aiohttp")
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from dgx_monarch import consent_pending, consent_store
+from dgx_monarch import consent_memo_file, consent_pending, consent_store
 from dgx_monarch.nodes import consent_routes
 
 CONTEXT = {"combo_key": "9a3f2c81d4e6f0a1b2c3d4e5", "weight_dtype": "default"}
@@ -413,6 +413,28 @@ def _headers(client, action="consent"):
 def _post(client, body, action="consent"):
     return client.post("/dgxm/consent", headers=_headers(client, action),
                        data=json.dumps(body))
+
+
+def test_both_consent_routes_answer_strict_json(monkeypatch):
+    """A non-finite number reads as null, as on every other driver route, never as NaN."""
+    monkeypatch.setattr(consent_routes, "consent_state",
+                        lambda: {"t": float("nan"), "pending": [], "active": []})
+    monkeypatch.setattr(consent_routes, "handle_action",
+                        lambda _body, _deadline=None: (200, {"ok": True, "t": float("inf")}))
+
+    async def scenario():
+        client = await _build_client(monkeypatch)
+        try:
+            for resp in (await client.get("/dgxm/consents"),
+                         await _post(client, {"action": "dismiss", "key": "k"})):
+                text = await resp.text()
+                assert resp.status == 200, text
+                assert "NaN" not in text and "Infinity" not in text
+                assert json.loads(text)["t"] is None
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
 
 
 def test_get_serves_cards_active_rows_and_the_toggle(tmp_path, monkeypatch):
@@ -1466,3 +1488,547 @@ def test_the_ledger_seam_fails_closed(tmp_path, monkeypatch):
     # and a driver that cannot import a module the ledger write needs (folder_paths here) refuses too
     monkeypatch.setitem(sys.modules, "folder_paths", None)
     assert consent_routes.record_waiver(**_seam_fields()) is None
+
+
+def _failing_directory_sync(_directory):
+    raise OSError(5, "directory sync failed")
+
+
+def _toggle(monkeypatch, value):
+    """Set the standing toggle through the real route and the real ledger."""
+    seen = {}
+
+    async def scenario():
+        client = await _build_client(monkeypatch)
+        try:
+            resp = await _post(client, {"action": "auto_rescue", "value": value})
+            seen["status"], seen["body"] = resp.status, await resp.json()
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+    return seen["status"], seen["body"]
+
+
+def _standing_rows(tmp_path):
+    from dgx_monarch.gate_ledger import GateLedger
+
+    return [(row["waiver_kind"], row["action"]) for row in GateLedger(str(tmp_path)).entries()]
+
+
+def test_the_toggle_turns_off_when_its_revoke_row_is_read_but_its_directory_did_not_sync(
+        tmp_path, monkeypatch):
+    """Revoking is the safe direction: the revoke row is in the ledger and every
+    reader reads it, so the bypass goes off, and the answer says the row may not
+    survive a power cut."""
+    from dgx_monarch import gate_ledger_io
+
+    assert _toggle(monkeypatch, True)[0] == 200
+    monkeypatch.setattr(gate_ledger_io, "fsync_directory", _failing_directory_sync)
+    status, body = _toggle(monkeypatch, False)
+    assert status == 200, body
+    assert (body["ok"], body["auto_rescue"]) == (True, False) and "detail" not in body
+    assert body["notice"].startswith(
+        "The toggle is off. Its revoke row is in the identity-gate ledger and readers read it")
+    assert "may not survive a power cut" in body["notice"]
+    assert consent_store.auto_rescue() is False
+    kind = consent_routes.STANDING_KIND
+    assert _standing_rows(tmp_path) == [(kind, "grant"), (kind, "revoke")]
+
+
+def test_the_toggle_holds_when_its_grant_is_not_durable_or_not_written(tmp_path, monkeypatch):
+    """A grant whose row is not durable is refused, as every consent is, and the
+    answer says its row is in the ledger; a grant whose row was not written at
+    all is refused with the words it had. Turning the toggle off is the
+    revoke's case (the tests below)."""
+    from dgx_monarch import gate_ledger_io
+
+    kind = consent_routes.STANDING_KIND
+    with monkeypatch.context() as unsynced:
+        unsynced.setattr(gate_ledger_io, "fsync_directory", _failing_directory_sync)
+        status, body = _toggle(monkeypatch, True)
+    assert status == 503 and "the toggle did not change" in body["detail"]
+    assert body["detail"].startswith(
+        "the standing authorization's row is in the identity-gate ledger and readers read it")
+    assert "check the disk that holds the ComfyUI output directory" in body["detail"]
+    assert consent_store.auto_rescue() is False
+    assert _standing_rows(tmp_path) == [(kind, "grant")]
+
+    def no_space(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as full:
+        full.setattr(gate_ledger_io, "_open_locked", no_space)
+        status, body = _toggle(monkeypatch, True)
+    assert status == 503 and body["detail"].startswith("the standing authorization could not be recorded")
+    assert "the toggle did not change" in body["detail"]
+    assert consent_store.auto_rescue() is False
+    assert _standing_rows(tmp_path) == [(kind, "grant")]
+    status, body = _toggle(monkeypatch, True)
+    assert (status, body) == (200, {"ok": True, "auto_rescue": True, "cleared": 0})
+    assert consent_store.auto_rescue() is True
+
+
+NOT_RECORDED = ("The toggle is off. Its revoke could not be recorded in the identity-gate ledger, so the "
+                "ledger may still show the standing authorization as granted; check that the ComfyUI output "
+                "directory is writable.")
+
+
+def _ledger_fsync_fails(tmp_path, monkeypatch):
+    """The ledger file's own fsync fails once; every other fsync (the memo's) runs."""
+    real_fsync = os.fsync
+    ledger = tmp_path / "dgxm_gate_ledger.jsonl"
+
+    def fsync(fd):
+        if ledger.exists() and os.fstat(fd).st_ino == ledger.stat().st_ino:
+            raise OSError(5, "row fsync failed")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+
+
+@pytest.mark.parametrize("fault", ["no_space", "row_fsync"])
+def test_the_toggle_turns_off_when_its_revoke_row_is_not_written(tmp_path, monkeypatch, fault):
+    """Revoking is the safe direction: the setting goes off first, and a revoke
+    row not written (no space, or its own fsync failed, which may leave it read)
+    leaves the toggle off, with a 200 that says the ledger may still show the
+    standing authorization as granted."""
+    from dgx_monarch import gate_ledger_io
+
+    kind = consent_routes.STANDING_KIND
+    assert _toggle(monkeypatch, True)[0] == 200
+
+    def no_space(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as broken:
+        if fault == "no_space":
+            broken.setattr(gate_ledger_io, "_open_locked", no_space)
+        else:
+            _ledger_fsync_fails(tmp_path, broken)
+        status, body = _toggle(monkeypatch, False)
+    assert status == 200, body
+    assert body == {"ok": True, "auto_rescue": False, "cleared": 0, "notice": NOT_RECORDED}
+    assert consent_store.auto_rescue() is False
+    written = [(kind, "grant")] + ([(kind, "revoke")] if fault == "row_fsync" else [])
+    assert _standing_rows(tmp_path) == written
+    status, body = _toggle(monkeypatch, False)
+    assert (status, body) == (200, {"ok": True, "auto_rescue": False, "cleared": 0})
+
+
+def test_the_toggle_turns_off_before_its_revoke_row_and_on_after_its_grant_row(monkeypatch):
+    """A revoke changes the memo first, a grant writes its row first."""
+    order: list = []
+
+    def recorder(**kwargs):
+        order.append(("row", kwargs["action"]))
+        return f"audit:waiver:{kwargs['kind']}:{kwargs['combo_key']}"
+
+    real_set = consent_store.set_auto_rescue
+    monkeypatch.setattr(consent_routes, "record_waiver", recorder)
+    monkeypatch.setattr(consent_store, "set_auto_rescue",
+                        lambda value: (order.append(("memo", value)), real_set(value))[1])
+    assert _toggle(monkeypatch, True)[0] == 200
+    assert _toggle(monkeypatch, False)[0] == 200
+    assert order == [("row", "grant"), ("memo", True), ("memo", False), ("row", "revoke")]
+
+
+def _memo_not_replaced(_path, _memo):
+    raise OSError(28, "No space left on device")
+
+
+def _memo_directory_unsynced(_path):
+    raise OSError(5, "memo directory sync failed")
+
+
+def test_a_toggle_whose_memo_is_not_replaced_does_not_change_and_writes_no_revoke_row(tmp_path, monkeypatch):
+    """The store failed before its replace, so the memo still reads as it was: a
+    503 that says the toggle did not change, in either direction, and no revoke
+    row for a toggle that did not change (an ON's grant row comes first, as ever)."""
+    kind = consent_routes.STANDING_KIND
+    for value, before in ((True, False), (False, True)):
+        with monkeypatch.context() as full:
+            full.setattr(consent_memo_file, "write_atomic", _memo_not_replaced)
+            status, body = _toggle(monkeypatch, value)
+        assert status == 503 and "notice" not in body
+        assert body["detail"].startswith("the toggle could not be saved and did not change: consent memo")
+        assert "No space left on device" in body["detail"]
+        assert consent_store.auto_rescue() is before
+        assert _toggle(monkeypatch, True)[0] == 200
+    assert _standing_rows(tmp_path) == [(kind, "grant")] * 3
+
+
+def test_the_toggle_follows_its_memo_when_only_the_memos_directory_did_not_sync(tmp_path, monkeypatch):
+    """The memo is replaced and reads the new value, only its directory sync
+    failed: the store's error alone would say "not saved", so the toggle reads
+    the memo back. OFF is off, its revoke row follows, and the 200 says the
+    setting may not survive a power cut (both rows' words when the ledger's
+    directory fails too); ON is on and clears the cards a plain ON clears."""
+    from dgx_monarch import gate_ledger_io
+
+    kind = consent_routes.STANDING_KIND
+    unsaved = "now, but its saved setting may not survive a power cut (consent memo"
+    tail = "memo directory sync failed); check the disk that holds the consent memo."
+    assert _toggle(monkeypatch, True)[0] == 200
+    with monkeypatch.context() as broken:
+        broken.setattr(consent_memo_file, "fsync_parent", _memo_directory_unsynced)
+        status, body = _toggle(monkeypatch, False)
+    assert status == 200, body
+    assert (body["ok"], body["auto_rescue"], body["cleared"]) == (True, False, 0) and "detail" not in body
+    assert body["notice"].startswith("The toggle is off " + unsaved) and body["notice"].endswith(tail)
+    assert consent_store.auto_rescue() is False
+    assert _standing_rows(tmp_path) == [(kind, "grant"), (kind, "revoke")]
+
+    consent_pending.register_pending(_descriptor(_checkpoint(tmp_path)))
+    with monkeypatch.context() as broken:
+        broken.setattr(consent_memo_file, "fsync_parent", _memo_directory_unsynced)
+        status, body = _toggle(monkeypatch, True)
+    assert status == 200, body
+    assert (body["auto_rescue"], body["cleared"]) == (True, 1) and consent_pending.pending_count() == 0
+    assert body["notice"].startswith("The toggle is on " + unsaved) and body["notice"].endswith(tail)
+    assert consent_store.auto_rescue() is True
+
+    with monkeypatch.context() as broken:
+        broken.setattr(consent_memo_file, "fsync_parent", _memo_directory_unsynced)
+        broken.setattr(gate_ledger_io, "fsync_directory", _failing_directory_sync)
+        status, body = _toggle(monkeypatch, False)
+    assert status == 200 and body["notice"].startswith("The toggle is off " + unsaved)
+    assert "check the disk that holds the consent memo. Its revoke row is in the identity-gate ledger" in (
+        body["notice"])
+    assert consent_store.auto_rescue() is False
+    assert _standing_rows(tmp_path)[-1] == (kind, "revoke")
+
+
+def test_a_memo_that_does_not_decode_after_a_store_error_reads_as_off(tmp_path, monkeypatch):
+    """A memo whose bytes are not a memo holds no grant, and the next write sets
+    it aside, so every reader holds the toggle off: OFF after a store error is
+    off, with its revoke row and a 200; ON after a store error did not take, a 503."""
+    kind = consent_routes.STANDING_KIND
+
+    def torn(_path):
+        with open(consent_store.MEMO_PATH, "w", encoding="utf-8") as handle:
+            handle.write('{"schema": 2, "auto_res')
+        raise OSError(5, "I/O error")
+
+    path = _checkpoint(tmp_path)
+    assert _toggle(monkeypatch, True)[0] == 200
+    assert consent_pending.resolve(kind="rescue-slab", path=path, context=CONTEXT) is not None
+    with monkeypatch.context() as broken:
+        broken.setattr(consent_memo_file, "fsync_parent", torn)
+        off = _toggle(monkeypatch, False)
+        on = _toggle(monkeypatch, True)
+    assert off[0] == 200 and off[1]["notice"].startswith("The toggle is off now, but its saved setting")
+    assert on[0] == 503 and on[1]["detail"].startswith("the toggle could not be saved and did not change")
+    assert consent_store.auto_rescue() is False
+    # The render's own reader holds the same bytes off: no standing rescue is granted.
+    assert consent_pending.resolve(kind="rescue-slab", path=path, context=CONTEXT) is None
+    assert _standing_rows(tmp_path) == [(kind, "grant"), (kind, "revoke"), (kind, "grant")]
+
+
+def test_an_off_on_a_memo_the_os_will_not_read_changes_nothing_and_writes_no_revoke_row(tmp_path, monkeypatch):
+    """A memo the OS will not let the store read may still hold the toggle on, and
+    it is on again once the file reads: the OFF is the store's 503, naming the file
+    and the step, and writes no revoke row, so the ledger never calls it revoked."""
+    kind = consent_routes.STANDING_KIND
+    assert _toggle(monkeypatch, True)[0] == 200
+    with monkeypatch.context() as patched:
+        _unreadable_memo(patched)
+        status, body = _toggle(monkeypatch, False)
+    assert status == 503 and "notice" not in body, body
+    assert body["detail"].startswith("the toggle could not be saved and did not change: consent memo")
+    assert consent_store.MEMO_PATH in body["detail"] and "move it aside" in body["detail"]
+    assert consent_store.auto_rescue() is True
+    assert _standing_rows(tmp_path) == [(kind, "grant")]
+
+
+def test_an_on_and_an_off_at_once_take_turns(tmp_path, monkeypatch):
+    """Each post runs on its own executor thread. An OFF that arrives while an ON
+    is between its row and its memo waits for it, here past its bound, and
+    changes nothing: the bypass and the ledger's last standing row agree."""
+    from dgx_monarch.nodes import consent_standing
+
+    in_store, release = threading.Event(), threading.Event()
+    real = consent_store.set_auto_rescue
+
+    def held(value):
+        if value:
+            in_store.set()
+            release.wait(10)
+        real(value)
+
+    monkeypatch.setattr(consent_store, "set_auto_rescue", held)
+    monkeypatch.setattr(consent_standing, "_LOCK_WAIT_S", 0.2)
+    answers = {}
+    on = threading.Thread(target=lambda: answers.update(
+        on=consent_routes.handle_action({"action": "auto_rescue", "value": True})))
+    on.start()
+    assert in_store.wait(10)
+    answers["off"] = consent_routes.handle_action({"action": "auto_rescue", "value": False})
+    release.set()
+    on.join(10)
+    assert answers["on"][0] == 200
+    assert answers["off"] == (503, {"ok": False, "detail": (
+        "another change to this setting is under way, so nothing was changed; try again in a moment")})
+    assert consent_store.auto_rescue() is True
+    assert _standing_rows(tmp_path) == [(consent_routes.STANDING_KIND, "grant")]
+
+
+def test_a_change_whose_route_gave_up_does_nothing(tmp_path, monkeypatch):
+    """A post that waits for the toggle's lock while another change holds it
+    stops waiting inside its route's bound and answers that nothing changed, so
+    its wait never outlives its route; and a change that would start too late
+    does nothing. A change already past the lock when its route gives up is the
+    case of the two tests below."""
+    in_store, release = threading.Event(), threading.Event()
+    real = consent_store.set_auto_rescue
+
+    def held(value):
+        if value:
+            in_store.set()
+            release.wait(10)
+        real(value)
+
+    monkeypatch.setattr(consent_store, "set_auto_rescue", held)
+    monkeypatch.setattr(consent_routes, "_ACTION_TIMEOUT_S", 1.5)
+    seen = {}
+
+    async def scenario():
+        client = await _build_client(monkeypatch)
+        try:
+            on = asyncio.ensure_future(_post(client, {"action": "auto_rescue", "value": True}))
+            assert await asyncio.get_running_loop().run_in_executor(None, in_store.wait, 10)
+            off = await _post(client, {"action": "auto_rescue", "value": False})
+            seen["off"] = off.status, await off.json()
+            release.set()
+            seen["on"] = (await on).status
+        finally:
+            release.set()
+            await client.close()
+
+    asyncio.run(scenario())  # joins every executor thread, the waiting OFF's included
+    assert seen["on"] == 200
+    assert seen["off"] == (503, {"ok": False, "detail": (
+        "another change to this setting is under way, so nothing was changed; try again in a moment")})
+    assert consent_store.auto_rescue() is True
+    assert _standing_rows(tmp_path) == [(consent_routes.STANDING_KIND, "grant")]
+
+    monkeypatch.setattr(consent_routes, "_ACTION_TIMEOUT_S", 0.5)
+    status, body = _toggle(monkeypatch, False)
+    assert (status, body["detail"]) == (503, "the request ran out of time before it started, so nothing was changed")
+    assert consent_store.auto_rescue() is True and len(_standing_rows(tmp_path)) == 1
+
+
+def _held_flock(path):
+    """Hold ``path``'s exclusive flock, as another writer would; returns its release."""
+    import fcntl
+
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def release():
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+    return release
+
+
+class _Said:
+    """The toggle module's log, kept as lines."""
+
+    def __init__(self):
+        self.lines = []
+
+    def _add(self, message, *args):
+        self.lines.append(message % args)
+
+    info = warning = error = _add
+
+
+@pytest.mark.parametrize("later_off", [False, True], ids=["alone", "then_off"])
+def test_an_on_whose_route_gave_up_does_not_turn_rescue_on_later(tmp_path, monkeypatch, later_off):
+    """Another writer holds the ledger's lock past the route's bound, so the ON's
+    grant row waits and its route answers that it timed out. The row lands once
+    the ledger is free, but the ON is then past its deadline and does not save;
+    an OFF posted meanwhile finds the change under way and is refused. Rescue
+    stays off, as the user was told, behind a grant row nothing honours."""
+    from dgx_monarch.gate_ledger import LEDGER_NAME
+    from dgx_monarch.nodes import consent_standing
+
+    said = _Said()
+    monkeypatch.setattr(consent_standing, "log", said)
+    monkeypatch.setattr(consent_routes, "_ACTION_TIMEOUT_S", 1.5)
+    release = _held_flock(os.path.join(str(tmp_path), LEDGER_NAME))
+    seen = {}
+
+    async def scenario():
+        client = await _build_client(monkeypatch)
+        try:
+            on = await _post(client, {"action": "auto_rescue", "value": True})
+            seen["on"] = on.status, await on.json()
+            if later_off:
+                off = await _post(client, {"action": "auto_rescue", "value": False})
+                seen["off"] = off.status, await off.json()
+        finally:
+            release()
+            await client.close()
+
+    asyncio.run(scenario())  # joins the stale ON's thread once the ledger is free
+    assert seen["on"] == (503, {"ok": False, "detail": "consent action timed out server-side; see driver log"})
+    if later_off:
+        assert seen["off"] == (503, {"ok": False, "detail": (
+            "another change to this setting is under way, so nothing was changed; try again in a moment")})
+    assert consent_store.auto_rescue() is False
+    assert _standing_rows(tmp_path) == [(consent_routes.STANDING_KIND, "grant")]
+    assert said.lines == [  # one line, and none that says a change stands
+        "auto-rescue on capacity was not turned on from the panel: its request ran out of time by the time its "
+        "grant row was written, so the toggle did not change, and the ledger shows a standing grant that nothing "
+        "honours, the safe direction"]
+
+
+def test_an_off_whose_route_gave_up_still_turns_rescue_off_and_logs_it_once(tmp_path, monkeypatch):
+    """Another writer holds the memo's lock past the route's bound, so the OFF's
+    route answers that it timed out. Turning rescue off is the safe direction:
+    once the memo is free the OFF stands, its revoke row follows, and the log
+    says once that it landed after its request timed out."""
+    from dgx_monarch.nodes import consent_standing
+
+    assert _toggle(monkeypatch, True)[0] == 200
+    said = _Said()
+    monkeypatch.setattr(consent_standing, "log", said)
+    monkeypatch.setattr(consent_routes, "_ACTION_TIMEOUT_S", 1.5)
+    release = _held_flock(consent_store.MEMO_PATH + ".lock")
+    seen = {}
+
+    async def scenario():
+        client = await _build_client(monkeypatch)
+        try:
+            off = await _post(client, {"action": "auto_rescue", "value": False})
+            seen["off"] = off.status, await off.json()
+        finally:
+            release()
+            await client.close()
+
+    asyncio.run(scenario())  # joins the OFF's thread once the memo is free
+    assert seen["off"] == (503, {"ok": False, "detail": "consent action timed out server-side; see driver log"})
+    assert consent_store.auto_rescue() is False
+    assert _standing_rows(tmp_path) == [(consent_routes.STANDING_KIND, "grant"), (consent_routes.STANDING_KIND,
+                                                                                  "revoke")]
+    assert [line for line in said.lines if "timed out" in line] == [
+        "auto-rescue on capacity set to False from the panel after its request timed out; the change stands"]
+
+
+def test_an_on_whose_grant_row_lands_inside_the_margin_does_not_save(tmp_path, monkeypatch):
+    """The second check keeps the lock's 1 s margin, on the toggle's own clock:
+    an ON that takes the lock with 1.2 s left and finishes its grant row with
+    0.5 s left could not land its memo before the route gives up, so it answers
+    503 and saves nothing."""
+    from dgx_monarch.nodes import consent_standing
+
+    deadline = 1000.0
+    readings = iter([deadline - 1.2, deadline - 0.5])
+    monkeypatch.setattr(consent_standing, "time", types.SimpleNamespace(monotonic=lambda: next(readings)))
+    status, body = consent_standing.toggle(True, "panel", deadline)
+    assert (status, body) == (503, {"ok": False, "detail": "the request ran out of time, so the toggle did not change"})
+    assert consent_store.auto_rescue() is False
+    assert _standing_rows(tmp_path) == [(consent_routes.STANDING_KIND, "grant")]
+
+
+def test_a_toggle_answered_in_time_logs_no_late_line(tmp_path, monkeypatch):
+    """Only a change that lands after its route gave up says so in the log: an
+    ON and an OFF answered in time log their plain line and nothing else."""
+    from dgx_monarch.nodes import consent_standing
+
+    said = _Said()
+    monkeypatch.setattr(consent_standing, "log", said)
+    assert _toggle(monkeypatch, True)[0] == 200
+    assert _toggle(monkeypatch, False)[0] == 200
+    assert said.lines == [
+        "auto-rescue on capacity set to True from the panel (0 card(s) cleared)",
+        "auto-rescue on capacity set to False from the panel (0 card(s) cleared)"]
+
+
+def _accept_then_revoke(tmp_path, monkeypatch, broken):
+    """Accept one card through the real ledger, then revoke it with ``broken`` applied."""
+    path = _checkpoint(tmp_path)
+    card = consent_pending.register_pending(_descriptor(path))
+    seen = {}
+
+    async def scenario():
+        client = await _build_client(monkeypatch)
+        try:
+            assert (await _post(client, {"action": "accept", "key": card["key"], "id": card["id"]})).status == 200
+            with monkeypatch.context() as context:
+                broken(context)
+                resp = await _post(client, {"action": "revoke", "key": card["key"], "id": "c-x"})
+            seen["status"], seen["body"] = resp.status, await resp.json()
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+    assert consent_store.read()["consents"] == {}
+    return seen["status"], seen["body"]
+
+
+def test_a_revoke_whose_row_is_not_durable_or_not_written_is_revoked_and_says_so(tmp_path, monkeypatch):
+    """The memo goes first and the revoke stands; the 200 carries a notice only
+    when the user must know of its row."""
+    from dgx_monarch import gate_ledger_io
+
+    status, body = _accept_then_revoke(tmp_path, monkeypatch, lambda context: context.setattr(
+        gate_ledger_io, "fsync_directory", _failing_directory_sync))
+    assert status == 200 and (body["ok"], body["already"]) == (True, False) and "detail" not in body
+    assert body["notice"].startswith(
+        "The consent is revoked. Its revoke row is in the identity-gate ledger and readers read it")
+    assert body["notice"].endswith("check the disk that holds the ComfyUI output directory.")
+    assert _standing_rows(tmp_path) == [("rescue-slab", "grant"), ("rescue-slab", "revoke")]
+
+    def no_space(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    status, body = _accept_then_revoke(tmp_path, monkeypatch, lambda context: context.setattr(
+        gate_ledger_io, "_open_locked", no_space))
+    assert (status, body) == (200, {"ok": True, "already": False, "notice": (
+        "The consent is revoked. Its revoke could not be recorded in the identity-gate ledger, so the "
+        "ledger may still show it as granted; check that the ComfyUI output directory is writable.")})
+    assert _standing_rows(tmp_path)[2:] == [("rescue-slab", "grant")]
+
+
+def test_an_accept_whose_row_is_read_but_not_durable_is_refused_and_says_so(tmp_path, monkeypatch):
+    """No consent outlives its audit row, so the grant is refused; the answer says
+    the row is in the ledger and may not survive a power cut, never that it was
+    not recorded. A row not written at all keeps the words it had."""
+    from dgx_monarch import gate_ledger_io
+
+    path = _checkpoint(tmp_path)
+    card = consent_pending.register_pending(_descriptor(path))
+    seen = []
+
+    async def accept():
+        client = await _build_client(monkeypatch)
+        try:
+            resp = await _post(client, {"action": "accept", "key": card["key"], "id": card["id"]})
+            seen.append((resp.status, (await resp.json())["detail"]))
+        finally:
+            await client.close()
+
+    with monkeypatch.context() as unsynced:
+        unsynced.setattr(gate_ledger_io, "fsync_directory", _failing_directory_sync)
+        asyncio.run(accept())
+    status, said = seen[0]
+    assert status == 503
+    assert said.startswith("the waiver's row is in the identity-gate ledger and readers read it")
+    assert "may not survive a power cut and the consent was not saved" in said
+    assert said.endswith("check the disk that holds the ComfyUI output directory, then click again")
+    assert consent_store.read()["consents"] == {}
+    assert _standing_rows(tmp_path) == [("rescue-slab", "grant")]
+
+    def no_space(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as full:
+        full.setattr(gate_ledger_io, "_open_locked", no_space)
+        asyncio.run(accept())
+    assert seen[1][0] == 503 and seen[1][1].startswith("the waiver could not be recorded")
+    assert consent_store.read()["consents"] == {}
+    assert consent_pending.pending_count() == 1
