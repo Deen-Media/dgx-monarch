@@ -34,7 +34,7 @@ def fsdp_rung(path: str, unet_name: str, model_options: dict, world: int | None,
     the whole box, so the bytes an earlier slot took are subtracted here rather
     than passed into a guard both walls share.
     """
-    common = dict(context, rung=RUNG_STOCK_FITS, checkpoint_bytes=size)
+    common: dict[str, Any] = dict(context, rung=RUNG_STOCK_FITS, checkpoint_bytes=size)
     try:
         from ..adapters import fsdp as adapter
     except Exception as exc:

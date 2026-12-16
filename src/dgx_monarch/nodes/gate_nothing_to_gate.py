@@ -375,9 +375,10 @@ def record_if_provable(*, runtime: Mapping[str, Any], model: Any, request: dict,
     try:
         from .gate_verdict import append_report_row, record_verdict_rows
 
-        detail = {"model": result["model"], "loras": 0, "origin": origin, "run_id": run_id,
-                  "max_abs_latent_diff": None, "quarantine_levers": [],
-                  gate_inconclusive.BASIS_KEY: gate_inconclusive.BASIS_NO_RENDER}
+        detail: dict[str, Any] = {
+            "model": result["model"], "loras": 0, "origin": origin, "run_id": run_id,
+            "max_abs_latent_diff": None, "quarantine_levers": [],
+            gate_inconclusive.BASIS_KEY: gate_inconclusive.BASIS_NO_RENDER}
         record_verdict_rows(runtime, ledger, key, artifacts, commit, "INCONCLUSIVE", detail,
                             result, capability_context, None, [])
         append_report_row(runtime, result)

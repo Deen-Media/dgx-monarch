@@ -303,8 +303,9 @@ def _managed(path: str, model_options: dict, pinned_staging: bool | None,
     # One sentence for the rung, whatever the verdict: the ladder returns this
     # decision unchanged, so the word it logs must not move. ``no_claim`` beside
     # it is what says the price was not taken.
-    common = dict(context, rung=RUNG_COMFY_MANAGED, checkpoint_bytes=size,
-                  reason="this worker runs comfy-managed residency (ComfyUI's DynamicVRAM)")
+    common: dict[str, Any] = dict(
+        context, rung=RUNG_COMFY_MANAGED, checkpoint_bytes=size,
+        reason="this worker runs comfy-managed residency (ComfyUI's DynamicVRAM)")
     if (pinned_staging is None or model_options.get("dtype") is not None
             or not mesh_safety.gpu_is_integrated()):
         return RankPrice(VERDICT_NO_CLAIM, **common)
