@@ -3100,7 +3100,9 @@ sections after them list every change.
   not end that process either. An actor that no client ever leases now exits
   by itself at its first-lease deadline (360 s at the defaults), which frees
   its memory; for a spawn the driver never saw settle, the next render lifts
-  the poison only once `dgxm restart` has replaced that host's Worker loop
+  the poison only once that host's Worker loop has been replaced, by the
+  driver's own restart with `auto_heal` on, as below, which it makes once
+  for a bring-up, or else by `dgxm restart`
   (an actor whose Worker runs an older package keeps
   that package's own lease, so a driver updated first loses no fleet); the refusal, the Reset answer, `dgxm status` and
   `dgxm doctor` name the hosts that still hold it and `dgxm restart`, which

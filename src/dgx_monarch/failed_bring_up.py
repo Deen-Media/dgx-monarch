@@ -344,13 +344,38 @@ def held_hosts() -> tuple[tuple[str, str], ...]:
     return last[2]
 
 
+def _spawn_tail(claims: list[tuple[object, mesh_factory.FleetHandoff]]) -> str:
+    """What still replaces an unsettled spawn's Worker loop once the unleased actors are gone.
+
+    With ``auto_heal`` off: only dgxm restart. With it on and no restart made
+    for these claims yet: the next check makes one itself (_heal), but only
+    when a loop that still runs is all that holds, so the words name that
+    condition. Once that one restart was made (``_HEALED_FOR``), whatever its
+    outcome, the driver makes no other: a restart that failed, raised or
+    has no known outcome is never read as one that ended the loop.
+    """
+    config = claims[0][1].config if claims else None
+    if getattr(config, "auto_heal", False) is not True:
+        return ("though an unsettled spawn still needs dgxm restart to replace its Worker loop before "
+                "the next check can lift this")
+    if not frozenset(claim for claim, _handoff in claims).isdisjoint(_HEALED_FOR):
+        return ("but the driver has already made its one Worker restart for this bring-up (auto_heal) "
+                "and makes no other, so an unsettled spawn whose Worker loop still runs needs dgxm "
+                "restart to replace that loop before the next check can lift this")
+    return ("and once they are gone, if all that still holds this is a Worker loop the bring-up "
+            "attached to that still runs, the next check restarts every Worker service itself, once "
+            "for this bring-up (auto_heal), so dgxm restart is not needed for it, though it ends them "
+            "sooner")
+
+
 def keeps_them_remedy() -> str:
     """What ends the failed bring-up's processes on the hosts the last check read alive.
 
     On the pair a spawn that landed after its loop resumed ran on under that
     live loop; `dgxm restart` ended both in 9.6 s, and a ComfyUI restart ended
     neither. Such a process gets no client lease, so it also exits by
-    itself at its first-lease deadline (actor_lifetime.NO_FIRST_LEASE).
+    itself at its first-lease deadline (actor_lifetime.NO_FIRST_LEASE); the
+    tail then says what still replaces an unsettled spawn's loop (_spawn_tail).
     """
     from . import client_lease
     from .monarch_policy import MonarchPolicy
@@ -362,8 +387,7 @@ def keeps_them_remedy() -> str:
     policy = getattr(claims[0][1].config, "monarch", None) if claims else None
     bound = client_lease.first_lease_s(getattr(policy, "startup_timeout_s", MonarchPolicy().startup_timeout_s))
     tail = (f"; already-started unleased actors also exit by themselves within about {bound:.0f} s "
-            "of their start, though an unsettled spawn still needs dgxm restart to replace its Worker "
-            "loop before the next check can lift this") if bound else ""
+            f"of their start, {_spawn_tail(claims)}") if bound else ""
     return (f"if a host keeps them{where}, run dgxm restart, which ends them with that host's "
             "Worker service; a ComfyUI restart does not, since they are children of the Worker "
             f"loop{tail}")

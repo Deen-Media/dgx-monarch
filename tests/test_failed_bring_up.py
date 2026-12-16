@@ -131,7 +131,8 @@ def test_a_host_that_still_shows_them_keeps_the_poison_and_the_refusal_says_so(a
     assert "a ComfyUI restart does not" in text
     assert (f"keeps them ({ADDRESS_B})" in text) is (answer == _line(actors=1))
     # The first-lease deadline frees an unleased actor, but for a spawn that never settled the
-    # loop check still refuses after that actor exits, until dgxm restart replaces the loop.
+    # loop check still refuses after that actor exits, until dgxm restart replaces the loop: this
+    # config sets no auto_heal, so the driver makes no restart of its own (test_failed_bring_up_heal).
     assert "exit by themselves within about" in text
     assert "an unsettled spawn still needs dgxm restart to replace its Worker loop" in text
 

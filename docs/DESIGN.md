@@ -336,8 +336,10 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   (a failed bring-up's spawn that a frozen loop ran on resuming) exits itself
   at a first-lease deadline the driver sets in its start environment (the
   readiness budget, two renewal passes and two minutes; that frees the actor,
-  but a fleet may attach again only once `dgxm restart` replaces the Worker
-  loop that held the unsettled spawn), armed by the start
+  but a fleet may attach again only once the Worker loop that held the
+  unsettled spawn is replaced, by the driver's own restart where
+  `auto_heal` allows it, once for a bring-up, or else by `dgxm restart`),
+  armed by the start
   command itself before Monarch's own bootstrap (`actor_lifetime.EARLY_ENTRY`),
   since Monarch runs the pack's setup only once a whole proc mesh resolves
   (the command comes from the driver and the setup from the host's package,

@@ -4905,8 +4905,13 @@ such a process, which no client ever leases, exits by itself at its
 first-lease deadline (the readiness budget, two renewal passes and two
 minutes: 360 s at the defaults), which frees its memory. The poison stays:
 the loop check alone decides when a fleet may attach again, and for a spawn
-the driver never saw settle it refuses until `dgxm restart` replaces that
-host's loop. `dgxm restart` also ends the process at once with its loop
+the driver never saw settle it refuses until that host's loop is replaced:
+by the driver's own restart with `auto_heal` on, as above, which it makes
+once for a failed bring-up, or else by `dgxm restart`. With `auto_heal`
+on, until the driver has made that restart, the refusal says on what
+condition the next check makes it; once it has, whatever the outcome, and
+with `auto_heal = false`, the refusal names `dgxm restart`. `dgxm restart`
+also ends the process at once with its loop
 (9.6 s on the pair), where a ComfyUI restart does not. The refusal, the Reset answer and the mesh row name
 the hosts the last check read alive, and `dgxm doctor`, run on the driver's
 box, lists such a process on any host as a stray actor once its driver is
