@@ -9,9 +9,8 @@ text k/v. Both keep stock attention, which runs with no per-block kernel pin
 (adapters/stock_attention.py).
 
 Self-attention is bound directly because decoder blocks share one options dict
-between self- and cross-attention. The replacement also removes the exact
-`>8192`-token chunk-project-concatenate q/k path because each rank already holds
-fewer tokens.
+between self- and cross-attention. Each rank calls stock's query and key
+helper on its own rows, without the older full-grid chunking step.
 For the 4096-dim video model, full-grid `h*w >= 14080` controls RoPE scaling, so
 USP leaves `_forward` stock: it computes the frequencies from the full grid
 before `forward_orig` shards them.
@@ -23,6 +22,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..log import get_logger
+from ..refusal import RefusalClass, refusal
 from . import cfg_pad_rows, scale_rows
 from .attention_patches import assert_usp_scope
 from .base import (
@@ -81,11 +81,23 @@ class Kandinsky5Adapter(Adapter):
     cfg_cond_padding = "pad"
     cfg_pad_restores_stock_call = True
 
+    @staticmethod
+    def require_plain_network(base_model) -> None:
+        """A derivative can expose a text-free network under a plain base class."""
+        diffusion = getattr(base_model, "diffusion_model", None)
+        if getattr(diffusion, "baked_timesteps", None) is not None:
+            raise UnsupportedModelError(refusal(
+                RefusalClass.PHYSICS,
+                "Kandinsky 5 with baked timesteps has no text conditioning. "
+                "Use stock ComfyUI on one GPU instead.",
+            ))
+
     def matches(self, base_model) -> bool:
         import comfy.model_base as model_base
 
         if not super().matches(base_model):
             return False
+        self.require_plain_network(base_model)
         for name in self.exact_model_base_classes:
             cls = getattr(model_base, name, None)
             if cls is not None and type(base_model) is cls:
@@ -104,13 +116,12 @@ class Kandinsky5Adapter(Adapter):
         pads: list[list[int] | None] = [None]
 
         def usp_self_attention(self, x, freqs, transformer_options={}):
-            # q/k use already-sharded per-token RoPE frequencies.
-            from comfy.ldm.flux.math import apply_rope1
-
+            # Use stock's projection, norm weight handling and rotation on
+            # the local rows. The last parameter changed name between releases.
             b, s = x.shape[:2]
             n, d = self.num_heads, self.head_dim
-            q = apply_rope1(self.query_norm(self.to_query(x).view(b, s, n, d)), freqs)
-            k = apply_rope1(self.key_norm(self.to_key(x).view(b, s, n, d)), freqs)
+            q = self._compute_qk(x, freqs, self.to_query, self.query_norm)
+            k = self._compute_qk(x, freqs, self.to_key, self.key_norm)
             v = self.to_value(x).view(b, s, n * d)
             out = attn(q.view(b, s, n * d), k.view(b, s, n * d), v, heads=n,
                        drop_rows=pads[0])
@@ -192,33 +203,15 @@ class Kandinsky5Adapter(Adapter):
         """
 
         @cfg_pad_rows.reads_rows
-        def cfg_pad_forward(self, x, timestep, context, y, time_dim_replace=None,
+        def cfg_pad_forward(self, x, timestep, context=None, y=None, time_dim_replace=None,
                             transformer_options={}, **kwargs):
-            # Trim before building text RoPE so it uses the real text length.
-            import comfy.ldm.common_dit
-
             context = _trim_context_or_raise(context, kwargs.pop(cfg_pad_rows.TEXT_ROWS, None))
-
-            original_dims = x.ndim
-            if original_dims == 4:
-                x = x.unsqueeze(2)
-            _b, _c, t_len, h, w = x.shape
-            x = comfy.ldm.common_dit.pad_to_patch_size(x, self.patch_size)
-
-            if time_dim_replace is not None:
-                time_dim_replace = comfy.ldm.common_dit.pad_to_patch_size(time_dim_replace, self.patch_size)
-                x[:, :time_dim_replace.shape[1], :time_dim_replace.shape[2]] = time_dim_replace
-
-            freqs = self.rope_encode_3d(t_len, h, w, device=x.device, dtype=x.dtype,
-                                        transformer_options=transformer_options)
-            freqs_text = self.rope_encode_1d(context.shape[1], device=x.device, dtype=x.dtype,
-                                             transformer_options=transformer_options)
-
-            out = self.forward_orig(x, timestep, context, y, freqs, freqs_text,
-                                    transformer_options=transformer_options, **kwargs)
-            if original_dims == 4:
-                out = out.squeeze(2)
-            return out
+            # The class method builds text RoPE after the cut and applies
+            # this release's output crop. Bypass only our instance binding,
+            # so a replica uses its own weights and wrappers run just once.
+            return type(self)._forward(
+                self, x, timestep, context, y, time_dim_replace=time_dim_replace,
+                transformer_options=transformer_options, **kwargs)
 
         self.bind(diffusion_model, "_forward", cfg_pad_forward)
         log.info("kandinsky5 cfg-pad forward installed")

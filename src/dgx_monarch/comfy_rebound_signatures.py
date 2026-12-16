@@ -86,6 +86,15 @@ def _rebound(
     )
 
 
+# The new text-free variant made context and y optional together on this
+# shared method. Only its two complete default lists are compatible.
+KANDINSKY_CFG = _rebound(
+    "comfy.ldm.kandinsky5.model", "Kandinsky5._forward", ("kandinsky5",),
+    ("cfg-pad",), "self x timestep context y time_dim_replace transformer_options", 5,
+    variadic_keyword="kwargs",
+)
+
+
 # Two paths share another path's implementation today: ChromaRadiance inherits
 # Chroma's forward_orig and SCAIL2 inherits SCAIL's. ChromaRadiance's `_forward`
 # is its own override. Every path stays explicit so a future subclass override
@@ -188,11 +197,7 @@ REBOUND_METHOD_CONTRACTS: tuple[ReboundMethodContract, ...] = (
         ("usp",), "self x timestep context y freqs freqs_text transformer_options", 7,
         variadic_keyword="kwargs",
     ),
-    _rebound(
-        "comfy.ldm.kandinsky5.model", "Kandinsky5._forward", ("kandinsky5",),
-        ("cfg-pad",), "self x timestep context y time_dim_replace transformer_options", 5,
-        variadic_keyword="kwargs",
-    ),
+    KANDINSKY_CFG,
     _rebound(
         "comfy.ldm.kandinsky5.model", "SelfAttention.forward", ("kandinsky5",),
         ("usp-self-attention",), "self x freqs transformer_options", 3,
