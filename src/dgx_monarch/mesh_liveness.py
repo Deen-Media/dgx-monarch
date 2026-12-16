@@ -34,7 +34,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from . import driver_exit, mesh_safety, mesh_teardown
+from . import driver_exit, mesh_safety, mesh_teardown, restart_evidence
 from .log import get_logger
 
 log = get_logger(__name__)
@@ -411,6 +411,7 @@ def try_release(handle: Any, *, runner: Callable[..., Any] | None = None,
         return False
     if verdict != "blocked":
         return False
+    restart_evidence.retag(handle)  # a timeout with no death: did every loop move since?
     if mesh_teardown.block_cause(handle) != mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH:
         return False
     evidence = _still_answers(getattr(handle, "_liveness_evidence", None))
