@@ -26,6 +26,15 @@ class _ReadToken:
 
     def __del__(self) -> None:
         try:
+            # Shutdown can hold the handle lock while waiting for the thread
+            # collecting this token. Only skip work that has already finished.
+            # The key set is copy-on-write and a caller rearming this token
+            # must still hold a reference to it. Check for interrupted handoff
+            # too, since the key disappears before retirement finishes.
+            lease = self.lease
+            if (self.key not in lease._reader_tokens and lease.retire_to is None
+                    and lease._retirement_plan is None and lease._pending_completion is None):
+                return
             self.lease.end_read(self.key)
         except BaseException as exc:
             try:

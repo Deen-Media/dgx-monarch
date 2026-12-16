@@ -1741,6 +1741,12 @@ sampling-spec drift fails closed.
   still touch stay process-owned. A confirmed local drop releases the driver's
   registration, not the worker's registry backing.
 
+  Shutdown can hold the mesh lock while it waits for a helper thread.
+  If that thread collects a read token after its key has retired and the
+  lease has no unfinished handoff, the finalizer skips the lock. A lost
+  live token, including one published again, still retires its own key.
+  The finalizer also retries unfinished retirement and pending callbacks.
+
   If both prebuilt scratch threads fail to start before either claim is applied
   while the caller is on an active event loop, there is no safe off-loop
   contender. The caller performs zero native reads, drops, or ACKs; the bounded

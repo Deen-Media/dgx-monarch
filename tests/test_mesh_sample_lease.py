@@ -428,6 +428,86 @@ def test_begin_read_call_handoff_cannot_orphan_a_reader_token():
     assert handle.abandoned_sample_leases == {setup_token.generation: 1}
 
 
+@pytest.mark.parametrize("terminal", [False, True])
+def test_a_settled_read_token_can_die_on_the_thread_shutdown_waits_for(terminal):
+    handle, _old, _new = _handle(_Workers([]))
+    lease = _dispatch_sample(handle, lambda: _Future(_ValueMesh([])),
+                             setup_token=mesh_setup.current_setup_token(handle))
+    owner = [lease.begin_read()]
+    if terminal:
+        lease.abandon()
+    lease.end_read(owner[0])
+    assert lease.readers == 0
+    lock = handle.lock
+    contention = []
+
+    # Drop the last reference on the helper. Record a lock cycle without
+    # ever making the helper wait for the thread joining it.
+    class Observed:
+        def __enter__(self):
+            if not lock.acquire(blocking=False):
+                contention.append(threading.get_ident())
+                raise RuntimeError("the stop helper would wait on shutdown")
+
+        def __exit__(self, *args):
+            lock.release()
+
+    helper = threading.Thread(target=owner.clear)
+    with lock:
+        handle.lock = Observed()
+        try:
+            helper.start()
+            helper.join(5)
+        finally:
+            handle.lock = lock
+    assert not helper.is_alive() and not owner
+    assert not contention
+
+
+def test_a_republished_read_token_still_retires_only_its_own_read():
+    handle, _old, _new = _handle(_Workers([]))
+    lease = _dispatch_sample(handle, lambda: _Future(_ValueMesh([])),
+                             setup_token=mesh_setup.current_setup_token(handle))
+    other = lease.begin_read()
+    token = lease.begin_read()
+    lease.end_read(token)
+    lease.ensure_read_token(token)
+    assert lease.readers == 2
+    del token
+    assert lease.readers == 1 and lease.has_read_token(other)
+    lease.end_read(other)
+
+
+@pytest.mark.parametrize("interrupted", ["_finalize_locked", "_apply_retirement_plan_locked",
+                                         "_complete_finalization"])
+def test_a_lost_read_token_finishes_an_interrupted_retirement(monkeypatch, interrupted):
+    handle, _old, _new = _handle(_Workers([]))
+    lease = _dispatch_sample(handle, lambda: _Future(_ValueMesh([])),
+                             setup_token=mesh_setup.current_setup_token(handle))
+    completed = []
+    lease.add_finalizer(lambda: completed.append(lease.state))
+    token = lease.begin_read()
+
+    def interrupt(*args):
+        raise RuntimeError("retirement interrupted")
+
+    if interrupted == "_finalize_locked":
+        lease.abandon()
+    else:
+        lease.end_read(token)
+    with monkeypatch.context() as patch:
+        patch.setattr(lease, interrupted, interrupt)
+        with pytest.raises(RuntimeError, match="retirement interrupted"):
+            if interrupted == "_finalize_locked":
+                lease.end_read(token.key)
+            else:
+                lease.abandon()
+    assert lease.readers == 0 and not completed
+    del token
+    assert completed == ["abandoned"]
+    assert not handle.sample_leases
+
+
 def test_lost_read_token_retries_cleanup_helper_entry(monkeypatch):
     class CleanupStop(BaseException):
         pass

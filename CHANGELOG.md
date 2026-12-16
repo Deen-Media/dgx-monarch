@@ -2927,6 +2927,8 @@ sections after them list every change.
 
 ### Operations
 
+- Fleet shutdown no longer stalls when its helper thread collects a read
+  token whose cleanup has already finished.
 - The Worker's actor ledger tracker keeps the ledger path of the home it
   started with, instead of reading `HOME` again on every tick. A Worker loop
   no longer overwrites the record of another live loop of the same account:
