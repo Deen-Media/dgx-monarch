@@ -64,12 +64,19 @@ def _save(value: bool) -> tuple[bool, str | None]:
 
     The store raises when the memo's directory did not sync after its replace,
     and the memo then already reads the new value, so the memo as read decides,
-    not the error. An unreadable memo reads as off (``consent_store.read``
-    takes it for an empty one), and off is what every reader holds in force."""
+    not the error. A memo whose bytes are not a memo reads as off: it holds no
+    grant, and the next write sets it aside. One the OS will not let the store
+    read may hold either value, so the toggle did not change."""
     try:
         consent_store.set_auto_rescue(value)
     except consent_store.ConsentStoreError as exc:
-        return consent_store.auto_rescue() is value, str(exc)
+        try:
+            now = consent_store.read_strict()["auto_rescue"] is True
+        except consent_store.MemoUndecodableError:
+            now = False
+        except consent_store.ConsentStoreError:
+            return False, str(exc)
+        return now is value, str(exc)
     return True, None
 
 

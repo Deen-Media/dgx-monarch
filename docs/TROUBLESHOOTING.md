@@ -10495,12 +10495,13 @@ at the sampler and the Identity Gate node, and `dp2+fsdp`, `uly2+fsdp` and
 
 - A consent click (accept, revoke, or either standing toggle) fails with HTTP
   503, and the text after "consent could not be saved:" (or "could not be
-  revoked:", or "the toggle could not be saved:") reads "consent memo
-  '<path>' could not be read (<error>), so nothing was changed. Make it
-  readable by the account ComfyUI runs as, or move it aside (every consent in
-  it is then gone), then try again". The driver log holds the same text at
-  ERROR, followed by "it holds no grant until it is fixed, and the next grant,
-  revoke or toggle is refused".
+  revoked:", or "the toggle could not be saved:", which Auto-allow capacity
+  rescue words "the toggle could not be saved and did not change:") reads
+  "consent memo '<path>' could not be read (<error>), so nothing was changed.
+  Make it readable by the account ComfyUI runs as, or move it aside (every
+  consent in it is then gone), then try again". The driver log holds the same
+  text at ERROR, followed by "it holds no grant until it is fixed, and the
+  next grant, revoke or toggle is refused".
 - The driver log holds an ERROR line "consent memo '<path>' does not decode
   (<error>)" or "consent memo '<path>' is not a memo object", followed by "it
   holds no grant until it is fixed, and the next grant, revoke or toggle sets

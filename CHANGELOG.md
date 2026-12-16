@@ -2227,8 +2227,10 @@ sections after them list every change.
   clears the eligible cards as before, and the panel says the setting may not
   survive a power cut; if it reads the old value, the answer is the 503 it
   was, and an off writes no revoke row. Turning it on used to answer 503 here
-  while rescue ran without asking. An unreadable setting reads as off, as it
-  does everywhere. Within one ComfyUI process, two toggle changes now take
+  while rescue ran without asking. A setting whose file does not decode reads
+  as off, as it does everywhere; one the OS will not let the driver read
+  answers that 503, so an off writes no revoke row while the file may still
+  hold on. Within one ComfyUI process, two toggle changes now take
   turns, so an on and an off at once can no longer leave rescue on behind a
   revoke row; one that cannot take its turn within its bound answers 503 and
   changes nothing. Two processes that share one cache directory still do not

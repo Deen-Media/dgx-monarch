@@ -1,4 +1,4 @@
-"""The permanent WAIVER row a consent grant, revoke or standing toggle writes first.
+"""The permanent WAIVER row of a consent grant, revoke or standing toggle: a grant writes it first, a revoke last.
 
 ``consent_routes`` re-exports :func:`record_waiver` and calls it by that name, so
 a caller (and a test) that replaces ``consent_routes.record_waiver`` reaches

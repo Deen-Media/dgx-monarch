@@ -19,7 +19,7 @@ pytest.importorskip("aiohttp")
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from dgx_monarch import consent_pending, consent_store
+from dgx_monarch import consent_memo_file, consent_pending, consent_store
 from dgx_monarch.nodes import consent_routes
 
 CONTEXT = {"combo_key": "9a3f2c81d4e6f0a1b2c3d4e5", "weight_dtype": "default"}
@@ -1633,11 +1633,11 @@ def test_the_toggle_turns_off_before_its_revoke_row_and_on_after_its_grant_row(m
     assert order == [("row", "grant"), ("memo", True), ("memo", False), ("row", "revoke")]
 
 
-def _memo_not_replaced(_memo):
+def _memo_not_replaced(_path, _memo):
     raise OSError(28, "No space left on device")
 
 
-def _memo_directory_unsynced():
+def _memo_directory_unsynced(_path):
     raise OSError(5, "memo directory sync failed")
 
 
@@ -1648,7 +1648,7 @@ def test_a_toggle_whose_memo_is_not_replaced_does_not_change_and_writes_no_revok
     kind = consent_routes.STANDING_KIND
     for value, before in ((True, False), (False, True)):
         with monkeypatch.context() as full:
-            full.setattr(consent_store, "_write_atomic", _memo_not_replaced)
+            full.setattr(consent_memo_file, "write_atomic", _memo_not_replaced)
             status, body = _toggle(monkeypatch, value)
         assert status == 503 and "notice" not in body
         assert body["detail"].startswith("the toggle could not be saved and did not change: consent memo")
@@ -1671,7 +1671,7 @@ def test_the_toggle_follows_its_memo_when_only_the_memos_directory_did_not_sync(
     tail = "memo directory sync failed); check the disk that holds the consent memo."
     assert _toggle(monkeypatch, True)[0] == 200
     with monkeypatch.context() as broken:
-        broken.setattr(consent_store, "_fsync_parent_directory", _memo_directory_unsynced)
+        broken.setattr(consent_memo_file, "fsync_parent", _memo_directory_unsynced)
         status, body = _toggle(monkeypatch, False)
     assert status == 200, body
     assert (body["ok"], body["auto_rescue"], body["cleared"]) == (True, False, 0) and "detail" not in body
@@ -1681,7 +1681,7 @@ def test_the_toggle_follows_its_memo_when_only_the_memos_directory_did_not_sync(
 
     consent_pending.register_pending(_descriptor(_checkpoint(tmp_path)))
     with monkeypatch.context() as broken:
-        broken.setattr(consent_store, "_fsync_parent_directory", _memo_directory_unsynced)
+        broken.setattr(consent_memo_file, "fsync_parent", _memo_directory_unsynced)
         status, body = _toggle(monkeypatch, True)
     assert status == 200, body
     assert (body["auto_rescue"], body["cleared"]) == (True, 1) and consent_pending.pending_count() == 0
@@ -1689,7 +1689,7 @@ def test_the_toggle_follows_its_memo_when_only_the_memos_directory_did_not_sync(
     assert consent_store.auto_rescue() is True
 
     with monkeypatch.context() as broken:
-        broken.setattr(consent_store, "_fsync_parent_directory", _memo_directory_unsynced)
+        broken.setattr(consent_memo_file, "fsync_parent", _memo_directory_unsynced)
         broken.setattr(gate_ledger_io, "fsync_directory", _failing_directory_sync)
         status, body = _toggle(monkeypatch, False)
     assert status == 200 and body["notice"].startswith("The toggle is off " + unsaved)
@@ -1699,26 +1699,46 @@ def test_the_toggle_follows_its_memo_when_only_the_memos_directory_did_not_sync(
     assert _standing_rows(tmp_path)[-1] == (kind, "revoke")
 
 
-def test_an_unreadable_memo_after_a_store_error_reads_as_off(tmp_path, monkeypatch):
-    """consent_store.read takes an unreadable memo for an empty one, so every
-    reader holds the toggle off: OFF after a store error is off, with its revoke
-    row and a 200; ON after a store error did not take, a 503."""
+def test_a_memo_that_does_not_decode_after_a_store_error_reads_as_off(tmp_path, monkeypatch):
+    """A memo whose bytes are not a memo holds no grant, and the next write sets
+    it aside, so every reader holds the toggle off: OFF after a store error is
+    off, with its revoke row and a 200; ON after a store error did not take, a 503."""
     kind = consent_routes.STANDING_KIND
 
-    def torn():
+    def torn(_path):
         with open(consent_store.MEMO_PATH, "w", encoding="utf-8") as handle:
             handle.write('{"schema": 2, "auto_res')
         raise OSError(5, "I/O error")
 
+    path = _checkpoint(tmp_path)
     assert _toggle(monkeypatch, True)[0] == 200
+    assert consent_pending.resolve(kind="rescue-slab", path=path, context=CONTEXT) is not None
     with monkeypatch.context() as broken:
-        broken.setattr(consent_store, "_fsync_parent_directory", torn)
+        broken.setattr(consent_memo_file, "fsync_parent", torn)
         off = _toggle(monkeypatch, False)
         on = _toggle(monkeypatch, True)
     assert off[0] == 200 and off[1]["notice"].startswith("The toggle is off now, but its saved setting")
     assert on[0] == 503 and on[1]["detail"].startswith("the toggle could not be saved and did not change")
     assert consent_store.auto_rescue() is False
+    # The render's own reader holds the same bytes off: no standing rescue is granted.
+    assert consent_pending.resolve(kind="rescue-slab", path=path, context=CONTEXT) is None
     assert _standing_rows(tmp_path) == [(kind, "grant"), (kind, "revoke"), (kind, "grant")]
+
+
+def test_an_off_on_a_memo_the_os_will_not_read_changes_nothing_and_writes_no_revoke_row(tmp_path, monkeypatch):
+    """A memo the OS will not let the store read may still hold the toggle on, and
+    it is on again once the file reads: the OFF is the store's 503, naming the file
+    and the step, and writes no revoke row, so the ledger never calls it revoked."""
+    kind = consent_routes.STANDING_KIND
+    assert _toggle(monkeypatch, True)[0] == 200
+    with monkeypatch.context() as patched:
+        _unreadable_memo(patched)
+        status, body = _toggle(monkeypatch, False)
+    assert status == 503 and "notice" not in body, body
+    assert body["detail"].startswith("the toggle could not be saved and did not change: consent memo")
+    assert consent_store.MEMO_PATH in body["detail"] and "move it aside" in body["detail"]
+    assert consent_store.auto_rescue() is True
+    assert _standing_rows(tmp_path) == [(kind, "grant")]
 
 
 def test_an_on_and_an_off_at_once_take_turns(tmp_path, monkeypatch):

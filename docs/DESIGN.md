@@ -2270,8 +2270,10 @@ as read decides: off is off and writes its revoke row, on is on and clears the
 eligible cards, each with a 200 that says the setting may not survive a power
 cut, and a power cut can then bring the toggle back on while the ledger holds
 a revoke row. A memo that still reads the old value answers 503, and an OFF
-writes no revoke row. An unreadable memo reads as off, as it does for every
-reader (`consent_store.read`). For the second: within one ComfyUI process,
+writes no revoke row. A memo whose bytes are not a memo reads as off, as it
+does for every reader, and the next write sets it aside; one the OS will not
+let the driver read may hold either value, so the toggle answers that 503 too
+and an OFF writes no revoke row. For the second: within one ComfyUI process,
 changes to the toggle take turns under one lock, so an ON and an OFF that
 overlap cannot leave the bypass on behind a revoke row; a post that cannot
 take the lock within its bound answers 503 and changes nothing. Two processes
