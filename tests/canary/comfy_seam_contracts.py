@@ -8293,7 +8293,8 @@ def _assert_driver_spend_wraps_seam() -> None:
         its start and never reloads a node module in place;
      4. the executing context carries the prompt and node id; the server keeps
         its queue as ``PromptServer.instance.prompt_queue``; the prompt worker
-        runs ``item[2]`` under the id ``item[1]``; a running queue item is
+        runs ``item[2]`` under the id ``item[1]``, through ``e.execute`` before
+        0.48.0 or ``await e.execute_async`` from it; a running queue item is
         (number, prompt id, prompt, ...), read with ``get_current_queue_volatile``;
         and the task id ``PromptQueue.get`` returns keys that item in
         ``currently_running`` (``_assert_running_task_counter``).
@@ -8424,8 +8425,14 @@ def _assert_driver_spend_wraps_seam() -> None:
         server_source = (root / "server.py").read_text(encoding="utf-8")
         assert "PromptServer.instance = self" in server_source and "self.prompt_queue = " in server_source, (
             "driver spend wraps seam: the server no longer keeps its queue as PromptServer.instance.prompt_queue")
+        # Before 0.48.0 the prompt worker calls e.execute(item[2], prompt_id, ...); from 0.48.0
+        # (17fc6fe5) it awaits e.execute_async(item[2], prompt_id, ...) on its own event loop, on
+        # the same thread and after PromptQueue.get files the item as running. Each runs the graph
+        # under that id; any other spelling fails here.
         main_source = (root / "main.py").read_text(encoding="utf-8")
-        assert "prompt_id = item[1]" in main_source and "e.execute(item[2], prompt_id" in main_source, (
+        assert "prompt_id = item[1]" in main_source and (
+            "e.execute(item[2], prompt_id" in main_source
+            or "e.execute_async(item[2], prompt_id" in main_source), (
             "driver spend wraps seam: the prompt worker no longer runs item[2] under the id item[1]")
 
         class StandInServer:

@@ -1438,14 +1438,17 @@ sections after them list every change.
   against the release as well as master (2026-12-01,
   [Models](docs/MODELS.md#int8-gemm-kernel)).
 - The comfy canary passes again on ComfyUI master of 2026-12-08 for the cond
-  dispatch, MiniMax H3 image layout and inference mode seams. Master now gives
-  a cond with no output its zeros at the end of `_calc_cond_batch` rather than
-  up front, renames H3's mask cond builder to `denoise_mask_conds`, and enters
-  inference mode around the whole prompt loop in `main.prompt_worker` rather
-  than in `PromptExecutor.execute_async`, so that several workflows can share
-  one loop. The pack's behaviour holds on both: a masked cond still comes back
-  as exact zeros, and every node still runs in inference mode. Each seam now
-  accepts the release's form or master's, and no third.
+  dispatch, MiniMax H3 image layout, inference mode and driver spend wraps
+  seams. Master now gives a cond with no output its zeros at the end of
+  `_calc_cond_batch` rather than up front, renames H3's mask cond builder to
+  `denoise_mask_conds`, and enters inference mode around the whole prompt loop
+  in `main.prompt_worker` rather than in `PromptExecutor.execute_async`, so
+  that several workflows can share one loop; that loop awaits `execute_async`
+  for each prompt where 0.47 called `execute`. The pack's behaviour holds on
+  both: a masked cond still comes back as exact zeros, every node still runs in
+  inference mode, and the driver still reads the running prompt's id and task
+  id on the same thread, after the queue files the prompt as running. Each seam
+  now accepts the release's form or master's, and no third.
 - On ComfyUI after 0.47 a Worker releases, after each sample, the model state
   stock's sampler loaded for that one run, as ComfyUI's own executor does when
   a node ends. Without it, each Qwen Image 2.1 render with the cache device
