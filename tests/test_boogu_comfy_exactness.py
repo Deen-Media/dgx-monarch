@@ -17,9 +17,14 @@ answer. It does show that every attention call receives stock's q, k and v, in
 stock's order, with no pad row, and the output equals stock's with a largest
 absolute difference of 0.0. That bit equality holds only where this CPU's GEMM
 gives a row the same bits on a rank as in stock, and a rank does not run a
-Linear as stock does: it runs fewer rows, and it can hand the Linear a view
-that torch cannot fold into one GEMM where stock's input folds (at batch 2 a
-rank's attention output is such a view; tests/gemm_layout_helpers.py). A
+Linear as stock does: it runs fewer rows. The exchange hands a rank dense
+rows, as the real one does (tests/test_flux_pad_exclusion.py,
+``_a_ranks_rows_back``), so no rank runs a view where stock runs dense rows.
+The model's own code makes views on both sides: its double block slices the
+joint attention output into instruct and image rows and runs a Linear on each
+slice, so stock and a rank run that Linear on views of different row counts,
+and where a rank's share is one row its view folds into one GEMM while
+stock's does not (tests/gemm_layout_helpers.py). A
 precondition checks it per case and per Linear, on tensors laid out exactly as
 each forward handed them to that Linear, and where it fails (an x86 BLAS, or
 oneDNN off) the comparisons behind that Linear's part still hold the structure
@@ -67,11 +72,13 @@ from gemm_layout_helpers import (
     counting,
     differing,
     forward_pairs,
+    hand_back,
+    in_a_view_torch_cannot_fold,
     shard,
 )
 from pad_rows_comfy_helpers import assert_ring_pad_refusal, grant_ring_pad_waiver
 from test_boogu_ulysses_order import SHAPES
-from test_flux_pad_exclusion import _LOCAL, _Harness, _install_stubs, _rank
+from test_flux_pad_exclusion import _LOCAL, _a_ranks_rows_back, _Harness, _install_stubs, _rank
 
 WORLD = 2
 HEADS, KV_HEADS, HIDDEN, FEATURES, CHANNELS = 4, 2, 32, 16, 4
@@ -138,11 +145,15 @@ def _model(comfy, state=None):
     else:
         model.load_state_dict(state)
     # ComfyUI freezes every diffusion model's weights (comfy/model_base.py,
-    # BaseModel.__init__: self.diffusion_model.requires_grad_(False)), so the
-    # product runs a view torch cannot fold as one GEMM per batch item. With a
-    # weight that requires grad torch folds every input into one GEMM, and the
-    # ranks here would never run the GEMM they run in a render. It also keeps
-    # autograd off every rank's thread, which a no_grad on this one cannot.
+    # BaseModel.__init__: self.diffusion_model.requires_grad_(False)), and the
+    # toy is frozen so that it is in the state the real model is in. torch
+    # picks a Linear's GEMM by the weight too: a frozen one runs a view it
+    # cannot fold as one GEMM per batch item, and one that requires grad folds
+    # every input into one GEMM, in a copy. This model's double block hands
+    # its own Linears such views (slices of the joint attention output), in
+    # stock and on a rank alike, so only a frozen toy runs the GEMMs the real
+    # model runs there. It also keeps autograd off every rank's thread, which
+    # a no_grad on this one cannot.
     model.requires_grad_(False)
     return model
 
@@ -159,6 +170,7 @@ class _ComfyHarness(_Harness):
         super().__init__(world, strict=False)
         self.sdpa = sdpa
         self.operands: dict[int, list] = {rank: [] for rank in range(world)}
+        self.rows_back = None   # only a made-host test sets it (see _run)
 
     def attend(self, entry, q, k, v):
         """(B, L, H, D) over the whole axis, K and V expanded to the query heads."""
@@ -186,7 +198,12 @@ class _WholeAxisUSP:
     def __call__(self, attn, q_l, k_l, v_l, **kwargs):
         harness = flux_harness._ACTIVE
         q, k, v = (torch.cat(harness.fabric.exchange(t), dim=1) for t in (q_l, k_l, v_l))
-        return harness.attend("xfuser", q, k, v).chunk(harness.world, dim=1)[_rank()]
+        # This rank's rows in a tensor of their own, as the real head gather
+        # returns them (yunchang/comm/all_to_all.py, lines 65 and 99 in 0.6.4;
+        # the pack reshapes what it gets, adapters/base.py: ``out.reshape(b,
+        # -1, h * d)``), never a slice of the whole axis: see _a_ranks_rows_back.
+        back = _a_ranks_rows_back(harness.attend("xfuser", q, k, v), harness.world, _rank())
+        return back if harness.rows_back is None else harness.rows_back(back)
 
     @staticmethod
     def ring_attn_fn(q, k, v, **kwargs):
@@ -216,11 +233,12 @@ def _inputs(text_rows, grid, refs, batch):
 
 
 def _run(monkeypatch, comfy, text_rows, grid, refs, batch, *, pure_ulysses=True, prepare=None,
-         ring_world=1, gemm_log=None):
+         ring_world=1, gemm_log=None, rows_back=None):
     """Stock's forward, then the two-rank sharded one. ``gemm_log``, when given, is
     filled with the input layout of every Linear GEMM each forward ran, by model
     ("stock" or the rank) and path, in call order, and the log is held to every
-    Linear module call both forwards made."""
+    Linear module call both forwards made. ``rows_back``, which only a made-host
+    test gives, is put on the rows each stand-in hands a rank back."""
     sdpa = _sdpa(comfy)
     stock = _model(comfy)
     x, timesteps, context, ref_latents = _inputs(text_rows, grid, refs, batch)
@@ -242,6 +260,9 @@ def _run(monkeypatch, comfy, text_rows, grid, refs, batch, *, pure_ulysses=True,
     _install_stubs(monkeypatch, harness, ring_world=ring_world)
     monkeypatch.setattr(sys.modules["xfuser.core.long_ctx_attention"],
                         "xFuserLongContextAttention", _WholeAxisUSP)
+    if rows_back is not None:
+        harness.rows_back = rows_back
+        hand_back(monkeypatch, sys.modules, rows_back)
     monkeypatch.setattr(chroma_text, "sp_rank", _rank)
     monkeypatch.setattr(chroma_text, "sp_world", lambda: WORLD)
     kernel = make_usp_attention("TORCH_FLASH")
@@ -464,8 +485,14 @@ def _probed(stock, batch, text_rows, grid, refs, gemm_log) -> tuple[dict, dict]:
     """What the real probe says of one case: for each kind of comparison whether
     stock's bits must hold, and the Linears and layouts behind each one that
     need not. The probe is held to exactly the layouts the forwards ran, and
-    what it measured on this host goes to the file's record."""
+    what it measured on this host goes to the file's record. The log must show
+    no Linear that a rank ran on a view where stock's rows fold: the exchange
+    hands a rank dense rows, and the views this model makes are on both sides."""
     ran, tried, found = forward_pairs(gemm_log, WORLD), {}, {}
+    views = sorted(path for path, pairs in ran.items() for stock, rank in pairs
+                   if stock.folds and not rank.folds)
+    assert not views, (
+        "a rank ran a Linear on a view torch cannot fold where stock's rows fold", views)
     exact = _bit_exact(stock, batch, text_rows, grid[0] * grid[1], refs, ran, tried=tried,
                        found=found)
     _assert_the_probe_tries_what_the_forward_runs(ran, tried)
@@ -641,9 +668,10 @@ def _dense_pair(segments: tuple[int, ...], batch: int = 1) -> tuple[Layout, Layo
 
 @pytest.mark.parametrize("text_rows,image", _ODD_PAIRS)
 def test_the_probe_hands_each_linear_the_layout_a_rank_handed_it(text_rows, image):
-    """At batch 2 a rank can hand a Linear a view that torch cannot fold into
-    one GEMM where stock's input folds: the same values through another kernel.
-    A GEMM that rounds such a view apart loosens the comparisons behind a
+    """On made layouts, with no forward: at batch 2 one side can hand a Linear
+    a view that torch cannot fold into one GEMM where the other side's input
+    folds, the same values through another kernel (here the view is the
+    rank's). A GEMM that rounds such a view apart loosens the comparisons behind a
     Linear the forward ran on one, whether the rank ran fewer rows than stock or
     the very rows stock ran; it loosens nothing where both forwards handed that
     Linear dense rows, at whatever row counts. A Linear whose GEMM keeps its
@@ -729,20 +757,22 @@ def test_real_instruct_linears_see_every_instruct_row(
 def test_a_host_that_rounds_a_gemm_per_batch_item_apart_holds_to_rounding(
     monkeypatch, comfy, text_rows, grid, refs
 ):
-    """At batch 2 a rank hands some Linears a view torch cannot fold into one
-    GEMM (its attention outputs are slices of the whole axis) where stock's
-    input folds, so a host whose two kernels round a row apart moves a rank's
-    values by float rounding whatever the pack does. The probe replays those
-    Linears on the rank's own layouts, so it finds them, and the comparisons
-    behind them hold within rounding and name them; the caption refiner's
-    calls, which no view stands behind, still hold stock's bits. A probe of
-    dense rows of the right count found nothing here and the case failed on
-    such a host."""
+    """The log and the probe see a view wherever one comes from. No exchange
+    hands a rank a view, so this test hands one over itself: at batch 2 each
+    rank gets its attention rows back as the first rows of a longer axis,
+    which torch cannot fold into one GEMM, where stock's input folds. A host
+    whose two kernels round a row apart then moves a rank's values by float
+    rounding whatever the pack does. The probe replays those Linears on the
+    rank's own layouts, so it finds them, and the comparisons behind them hold
+    within rounding and name them; the caption refiner's calls, which no view
+    stands behind, still hold stock's bits. A probe of dense rows of the right
+    count finds nothing here."""
     monkeypatch.setattr(torch.nn.functional, "linear",
                         a_gemm_per_batch_item_rounds_apart(torch.nn.functional.linear))
     gemm_log: dict = {}
     expected, outputs, stock_calls, calls, stock = _run(
-        monkeypatch, comfy, text_rows, grid, refs, 2, gemm_log=gemm_log)
+        monkeypatch, comfy, text_rows, grid, refs, 2, gemm_log=gemm_log,
+        rows_back=in_a_view_torch_cannot_fold)
     ran, tried, found = forward_pairs(gemm_log, WORLD), {}, {}
     exact = _bit_exact(stock, 2, text_rows, grid[0] * grid[1], refs, ran, tried=tried, found=found)
     _assert_the_probe_tries_what_the_forward_runs(ran, tried)
@@ -760,20 +790,73 @@ def test_a_host_that_rounds_a_gemm_per_batch_item_apart_holds_to_rounding(
 
 
 @pytest.mark.usefixtures("one_thread")
+def test_the_models_own_slices_round_apart_where_a_ranks_share_is_one_row(monkeypatch, comfy):
+    """What the layout probe is for on the real forward, with nothing handed
+    over by the test. ComfyUI's double block slices the joint attention output
+    into instruct and image rows and runs a Linear on each slice, in stock and
+    on a rank. With two image rows a rank's share is one row: at batch 2
+    stock's slice is a view torch runs as one GEMM per batch item, and the
+    rank's one-row slice folds into one GEMM. On a host whose two kernels round
+    a row apart the probe finds that Linear at exactly those layouts, and the
+    comparisons behind the double blocks hold within rounding and name it,
+    while the caption calls ahead of them still hold stock's bits. A probe
+    keyed on the row count alone tries dense rows there, and learns of this
+    host only what the CPU's own GEMM does at those counts."""
+    text_rows, grid, refs = 2, (1, 2), ()
+    this_cpus = torch.nn.functional.linear
+    monkeypatch.setattr(torch.nn.functional, "linear",
+                        a_gemm_per_batch_item_rounds_apart(this_cpus))
+    gemm_log: dict = {}
+    expected, outputs, stock_calls, calls, stock = _run(
+        monkeypatch, comfy, text_rows, grid, refs, 2, gemm_log=gemm_log)
+    ran, tried, found = forward_pairs(gemm_log, WORLD), {}, {}
+    mixed = {path: pairs for path, pairs in ran.items()
+             if any(whole.folds != local.folds for whole, local in pairs)}
+    if not mixed:
+        pytest.skip("this ComfyUI's double block hands no Linear a slice of the joint")
+    assert all(path.startswith("double_stream_layers.") for path in mixed), sorted(mixed)
+    for pairs in mixed.values():   # stock's view of two rows against a rank's one row
+        assert all(not whole.folds and local.folds and local.shape[-2] == 1
+                   for whole, local in pairs), pairs
+    exact = _bit_exact(stock, 2, text_rows, grid[0] * grid[1], refs, ran, tried=tried, found=found)
+    _assert_the_probe_tries_what_the_forward_runs(ran, tried)
+    assert exact["caption"] and not exact["double"] and not exact["output"]
+    for path in mixed:
+        assert any(text.startswith(f"{path}: ") and "for each of 2 batch items" in text
+                   for text in found["double"]), (path, found["double"])
+    held = Comparisons()
+    _assert_matches_stock(expected, outputs, stock_calls, calls, stock, refs, exact, found, held)
+    assert held.rounded and held.exact
+    # Dense rows of the same counts cannot say what the layouts say: on them
+    # the probe answers on this made host what it answers on the CPU's own
+    # GEMM, which rounds no view apart by itself and may round a row count. The
+    # noise refiner runs dense rows on both sides, so the made host leaves its
+    # answer alone as well.
+    dense = {path: {(Layout.dense(*whole.shape), Layout.dense(*local.shape))
+                    for whole, local in pairs} for path, pairs in ran.items()}
+    of_dense = _bit_exact(stock, 2, text_rows, grid[0] * grid[1], refs, dense)
+    monkeypatch.setattr(torch.nn.functional, "linear", this_cpus)
+    assert of_dense == _bit_exact(stock, 2, text_rows, grid[0] * grid[1], refs, dense)
+    assert exact["noise"] is _bit_exact(stock, 2, text_rows, grid[0] * grid[1], refs, ran)["noise"]
+
+
+@pytest.mark.usefixtures("one_thread")
 @pytest.mark.parametrize("text_rows,grid,refs", [(4, (2, 3), ()), (5, (3, 3), (2,))])
 def test_a_gemm_of_one_row_at_a_time_loosens_no_comparison(
     monkeypatch, comfy, text_rows, grid, refs
 ):
     """The other way round, on any CPU: with every Linear's rows run as GEMMs
     of one row each, no row count and no layout reaches a row's bits. At batch
-    2, where a rank's views stand against stock's folded rows, the probe then
-    finds no Linear, and no comparison is loosened for a difference that is
-    not there: each one is held to stock's bits."""
+    2, with the same view handed to each rank by the test, so that views stand
+    against stock's folded rows, the probe finds no Linear, and no comparison
+    is loosened for a difference that is not there: each one is held to
+    stock's bits."""
     monkeypatch.setattr(torch.nn.functional, "linear",
                         a_gemm_of_one_row_at_a_time(torch.nn.functional.linear))
     gemm_log: dict = {}
     expected, outputs, stock_calls, calls, stock = _run(
-        monkeypatch, comfy, text_rows, grid, refs, 2, gemm_log=gemm_log)
+        monkeypatch, comfy, text_rows, grid, refs, 2, gemm_log=gemm_log,
+        rows_back=in_a_view_torch_cannot_fold)
     ran, tried, found = forward_pairs(gemm_log, WORLD), {}, {}
     exact = _bit_exact(stock, 2, text_rows, grid[0] * grid[1], refs, ran, tried=tried, found=found)
     _assert_the_probe_tries_what_the_forward_runs(ran, tried)

@@ -379,8 +379,9 @@ jobs:
         run: pytest -q tests/test_fsdp_quant.py tests/test_fsdp_quant_bounds.py
       # Compare Ideogram4's sharded forward with ComfyUI operand by operand.
       # Ordinary CI lacks ComfyUI and skips this file. Equality also requires
-      # row-count-independent CPU GEMM results; otherwise that check skips
-      # with a reason while the negative control still runs.
+      # a CPU GEMM that gives a row the same bits at a rank's row count as at
+      # stock's; where it does not, the comparisons hold float rounding
+      # instead and say which Linear, and the negative control still runs.
       - name: Ideogram4 sharded forward vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
@@ -424,8 +425,9 @@ jobs:
         run: pytest -q tests/test_ernie_stock_equivalence.py
       # Boogu's two-rank pure-Ulysses forward against stock, every attention
       # operand and the output. A comparison keeps stock's bits only where the
-      # runner's GEMM gives the same bits at each row count the ranks run each
-      # part at, and float rounding where it does not.
+      # runner's GEMM gives the same bits at each layout (shape and strides)
+      # the two forwards run each Linear behind it at, and float rounding
+      # where it does not.
       - name: Boogu two-rank pure-Ulysses forward vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:

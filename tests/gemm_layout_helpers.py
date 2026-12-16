@@ -10,7 +10,17 @@ differently between two such kernels. So two calls on the same rows are held
 to the same bits only where their layouts are the same, and a probe that asks
 whether a rank's rows keep stock's bits has to hand the Linear tensors laid
 out as each forward handed them over: a probe that builds contiguous inputs of
-the right row count measures a kernel the rank may never have run.
+the right row count measures a kernel the forwards may never have run.
+
+Where the views come from. The ranks' exchange hands a rank dense rows (the
+real all-to-all returns a tensor of its own, and so do the stand-ins:
+tests/test_flux_pad_exclusion.py, ``_a_ranks_rows_back``), so the Linear after
+a sharded attention runs dense rows on a rank as in stock. The views are the
+model's own: ComfyUI's Boogu double block slices the joint attention output
+into its instruct rows and its image rows, in stock and on a rank alike, and
+runs a Linear on each slice. The two sides then run that Linear on views of
+different row counts, and where a rank's share is a single row its view folds
+while stock's does not. The log and the probe are for those.
 
 This is the shared part of the real-ComfyUI exactness tests:
 
@@ -102,11 +112,12 @@ def refuse_weights_that_require_grad(module: torch.nn.Module, what: str) -> None
 
     ComfyUI freezes every diffusion model's weights when it builds the model
     (comfy/model_base.py, ``BaseModel.__init__``:
-    ``self.diffusion_model.requires_grad_(False)``), so in the product a view
-    torch cannot fold runs as one GEMM per batch item. With a weight that
+    ``self.diffusion_model.requires_grad_(False)``), so a ComfyUI model runs
+    a view torch cannot fold as one GEMM per batch item. With a weight that
     requires grad torch folds every input into one GEMM, in a copy. A toy model
-    left that way never runs the rank's GEMM, and a test on it cannot see a
-    host that rounds that GEMM apart, so the probe refuses it.
+    left that way is not in the state a ComfyUI model is in: where the model
+    itself hands a Linear a view, it runs another GEMM than the real one does,
+    and its logged layouts do not say which. So the probe refuses it.
     """
     grad = sorted(name for name, parameter in module.named_parameters() if parameter.requires_grad)
     if grad:   # raised whole: a rewritten assert would cut the middle of these words
@@ -149,9 +160,10 @@ def a_gemm_per_batch_item_rounds_apart(linear):
     """torch's Linear GEMM as on a host whose BLAS rounds a batch item's few
     rows apart from all the rows at once: every output of an input that torch
     cannot fold into one GEMM, at a batch above 1, moves by two units in the
-    last place. Some x86 runners are such hosts; this is one on any CPU. Two
-    units, so that a harness which moves the rows stock ran by one unit cannot
-    bring the two sides back to the same bits."""
+    last place. The x86 runners these tests once failed on behaved as such a
+    host would; this is one on any CPU. Two units, so that a harness which
+    moves the rows stock ran by one unit cannot bring the two sides back to
+    the same bits."""
     def drifting(input, weight, bias=None):
         out = linear(input, weight, bias)
         layout = Layout.of(input)
@@ -160,6 +172,43 @@ def a_gemm_per_batch_item_rounds_apart(linear):
             out = torch.nextafter(torch.nextafter(out, up), up)
         return out
     return drifting
+
+
+def a_gemm_of_these_rows_rounds_apart(linear, rows):
+    """torch's Linear GEMM as on a host whose BLAS rounds with the row count:
+    every output of a call that multiplies one of ``rows`` rows in all, the
+    batch included, moves by two units in the last place. An x86 BLAS may do
+    so at one row count and not at another; this is such a host on any CPU."""
+    def drifting(input, weight, bias=None):
+        out = linear(input, weight, bias)
+        if Layout.of(input).rows in rows:
+            up = torch.full_like(out, float("inf"))
+            out = torch.nextafter(torch.nextafter(out, up), up)
+        return out
+    return drifting
+
+
+def in_a_view_torch_cannot_fold(rows: torch.Tensor) -> torch.Tensor:
+    """The same rows as the first rows of a longer axis: a view that, at a
+    batch above 1, torch cannot fold into one GEMM. No exchange hands a rank
+    such a view (tests/test_flux_pad_exclusion.py, ``_a_ranks_rows_back``); a
+    made-host test hands one over itself, to show that the log and the probe
+    see a view wherever one comes from."""
+    return torch.cat([rows, rows[:, :1]], dim=1)[:, :rows.shape[1]]
+
+
+def hand_back(monkeypatch, modules, rows_back) -> None:
+    """Puts what the installed all-to-all stand-in hands a rank back from the
+    head gather through ``rows_back``. ``modules`` is sys.modules, where the
+    stand-in is installed (tests/test_flux_pad_exclusion.py)."""
+    all_to_all = modules["yunchang.comm.all_to_all"].SeqAllToAll4D
+    handed = all_to_all.apply
+
+    def apply(group, tensor, scatter_idx, gather_idx):
+        back = handed(group, tensor, scatter_idx, gather_idx)
+        return rows_back(back) if (scatter_idx, gather_idx) == (1, 2) else back
+
+    monkeypatch.setattr(all_to_all, "apply", staticmethod(apply))
 
 
 def a_gemm_of_one_row_at_a_time(linear):
@@ -300,18 +349,28 @@ class Comparisons:
         self.measured: set[str] = set()
 
     def same(self, value: torch.Tensor, reference: torch.Tensor, exact: bool,
-             bound: float = 0.0) -> bool:
+             bound: float = 0.0, loosened: float | None = None) -> bool:
         """Stock's bits where ``exact``, or, for a comparison whose own claim is
         a largest difference of ``bound``, that bound; otherwise every value
-        within float rounding."""
+        within float rounding, or, where the comparison names a largest
+        difference of its own for a host that rounds (``loosened``), that."""
         if not exact:
             self.rounded += 1
+            if loosened is not None:
+                return largest_difference(value, reference) <= loosened
             return within_rounding(value, reference)
         self.exact += 1
         if bound:
-            return value.shape == reference.shape and bool(
-                (value - reference).abs().max() <= bound)
+            return largest_difference(value, reference) <= bound
         return torch.equal(value, reference)
+
+
+def largest_difference(value: torch.Tensor, reference: torch.Tensor) -> float:
+    """The largest absolute difference of two tensors; infinite where their
+    shapes differ."""
+    if value.shape != reference.shape:
+        return math.inf
+    return (value - reference).abs().max().item()
 
 
 def within_rounding(value: torch.Tensor, reference: torch.Tensor) -> bool:

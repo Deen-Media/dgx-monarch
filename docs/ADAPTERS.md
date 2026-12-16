@@ -863,13 +863,15 @@ than stacks on a repeat call.
    pad row against stock's with stub kernels, and one runs comfy's own model
    at toy size in float32 against the sharded forward, at batch 1 and 2: every
    kernel call gets stock's q, k and v and the latent equals stock's exactly,
-   on a CPU whose GEMM gives a row the same bits however a rank lays its rows
-   out. A rank runs each block Linear on half the rows, and at batch 2 it
-   hands each block's attention output projection a view of its rows, which
-   torch runs as one GEMM per batch item where stock's input runs as one GEMM
-   over every row. The test logs the layout of every Linear GEMM both
-   forwards run and replays each block Linear at both; on a CPU where the
-   bits differ it holds the operands and the latent within float rounding
+   on a CPU whose GEMM gives a row the same bits at either row count. A rank
+   runs each block Linear on half the rows, and on dense rows as stock does:
+   the head gather returns a rank its rows in a tensor of their own, and the
+   tests' stand-in for it does the same and is held to the library's layout
+   (tests/test_gemm_layout_helpers.py). The test logs the layout of every
+   Linear GEMM both forwards run and replays each block Linear at both; on a
+   CPU where the bits differ it holds the operands and the latent within
+   float rounding, and a masked prompt's latent within 1e-5 where it holds
+   1e-6 on any other CPU
    (tests/test_ideogram4_stock_equivalence.py). On GB10 the block
    Linears still run on half the rows (2190 of 4379 at the template) and the
    head-split flash call runs at head dimension 256, and the measured latents
@@ -1050,19 +1052,22 @@ than stacks on a repeat call.
    its stock forward, over odd and even row counts in every
    sharded stream, with and without reference latents, at batch 1 and 2
    (tests/test_boogu_comfy_exactness.py): exactly on a CPU whose GEMM gives a
-   row the same bits however a rank lays its rows out, and within float
-   rounding on one that does not, which some x86 hosts are. The test logs the
-   layout of every Linear GEMM both forwards run, replays each Linear at
-   stock's layout and at the rank's, and loosens only the comparisons behind
-   a Linear whose bits differ on that host. The kernel there is comfy's SDPA on
-   both sides, so the test proves operands and order, not a GPU kernel. Three
+   row the same bits at each layout the two forwards run a Linear at, and
+   within float rounding on one that does not. The test logs the layout
+   (shape and strides) of every Linear GEMM both forwards run, replays each
+   Linear at stock's layout and at the rank's, and loosens only the
+   comparisons behind a Linear whose bits differ on that host. The layouts
+   matter because ComfyUI's double block slices the joint attention output
+   into its instruct and image rows and runs a Linear on each slice, in stock
+   and on a rank alike, so the two run that Linear on views of different row
+   counts; the ranks' exchange itself hands a rank dense rows, in the library
+   and in the tests' stand-ins (tests/test_gemm_layout_helpers.py). The kernel
+   there is comfy's SDPA on
+   both sides, so the test proves operands and order, not a GPU kernel. Two
    things stay untreated: the image-stream, `to_out.0` and single-block
-   Linears run on half the rows; at batch 2 a rank hands the `to_out.0` of
-   each sharded self-attention a view of its rows, which torch runs as one
-   GEMM per batch item where stock's input runs as one GEMM over every row;
-   and the sharded kernel attends K and V
+   Linears run on half the rows, and the sharded kernel attends K and V
    expanded to 28 heads where stock passes 7 with `enable_gqa`. The latents
-   show none of them changes a bit at the measured shapes.
+   show neither changes a bit at the measured shapes.
 
    Performance cost (not timed), pure Ulysses only. The template renders 25 steps at cfg
    4.0 as two model calls a step, because the 109-row cond and the 66-row

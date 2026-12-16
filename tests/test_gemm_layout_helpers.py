@@ -8,25 +8,42 @@ that key, the tensors it replays on have exactly the logged layout, and a
 Linear that rounds a layout apart is found at that layout and at no other.
 Every Linear here is exact by construction (each output is one input times
 one), so no BLAS can change an answer.
+
+They also hold the stand-ins for the ranks' exchange to the real library: a
+rank gets its rows back from the head gather in a tensor of their own, never
+as a view of the whole axis, from yunchang's own function and from each
+stand-in alike.
 """
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
+import math
+import os
+import sys
+import threading
 from collections import Counter
 
 import pytest
 import torch
 
+import test_boogu_comfy_exactness as boogu_file
+import test_flux_pad_exclusion as flux_harness
 from gemm_layout_helpers import (
     Comparisons,
     Layout,
     a_gemm_of_one_row_at_a_time,
+    a_gemm_of_these_rows_rounds_apart,
     a_gemm_per_batch_item_rounds_apart,
     attributed,
     bits_differ,
     counting,
     differing,
     forward_pairs,
+    hand_back,
+    in_a_view_torch_cannot_fold,
     laid_out,
+    largest_difference,
     within_rounding,
 )
 
@@ -38,7 +55,7 @@ def test_the_gemm_log_tells_a_view_torch_cannot_fold_from_dense_rows():
     rows as a dense tensor and as a slice of a longer axis are two entries, and
     the log says which of them folds into one GEMM and how many batch items the
     other runs. A log of row counts alone could not tell them apart, and a
-    probe built on it measured dense rows where a rank had run a view."""
+    probe built on it measured dense rows where a forward had run a view."""
     weight = torch.eye(4)
     dense = torch.arange(24.0).reshape(2, 3, 4)
     view = torch.zeros(2, 5, 4)[:, :3]
@@ -192,15 +209,27 @@ def test_a_comparison_holds_bits_or_rounding_and_is_counted_as_which():
     assert held.same(reference + 5e-6, reference, False, bound=1e-6)
     assert not held.same(reference[:, :2], reference, True, bound=1e-6)
     assert (held.exact, held.rounded) == (5, 4)
+    # One that names a largest difference of its own for a host that rounds
+    # keeps that where it is loosened, not the wider rounding bound.
+    assert within_rounding(reference + 2e-5, reference)
+    assert held.same(reference + 5e-6, reference, False, bound=1e-6, loosened=1e-5)
+    assert not held.same(reference + 2e-5, reference, False, bound=1e-6, loosened=1e-5)
+    assert not held.same(reference + 5e-6, reference, True, bound=1e-6, loosened=1e-5)
+    assert not held.same(reference[:, :2], reference, False, bound=1e-6, loosened=1e-5)
+    assert (held.exact, held.rounded) == (6, 7)
+    assert largest_difference(torch.full((2, 3), 0.5), torch.zeros(2, 3)) == 0.5
+    assert largest_difference(reference[:, :2], reference) == math.inf
 
 
 def test_the_probe_refuses_a_model_whose_weights_require_grad():
     """ComfyUI freezes every diffusion model's weights, and torch folds every
     input of a Linear whose weight requires grad into one GEMM, whatever its
     strides. A toy model left with such a weight never runs the GEMM for each
-    batch item that the product runs on a view, so its forwards and a replay on
-    it are blind to a host that rounds that GEMM apart. The log's reader and
-    the replay both refuse it, and say why; frozen, the same model passes."""
+    batch item that a ComfyUI model runs on a view (its own code makes such
+    views: the Boogu double block's slices of the joint), so its forwards and
+    a replay on it are blind to a host that rounds that GEMM apart. The log's
+    reader and the replay both refuse it, and say why; frozen, the same model
+    passes."""
     model = torch.nn.Sequential(torch.nn.Linear(4, 4, bias=False), torch.nn.LayerNorm(4))
     pair = (Layout.dense(2, 3, 4), Layout.sliced(2, 3, 4))
     words = "torch folds every input of a Linear whose weight requires grad into one GEMM"
@@ -221,18 +250,33 @@ def test_the_probe_refuses_a_model_whose_weights_require_grad():
     assert bits_differ(model[0], pair, None, 2, WORLD, _generator()) in (True, False)
 
 
-def test_the_two_made_hosts_round_a_view_apart_and_keep_every_rows_bits():
-    """The exactness files try both kinds of host on any CPU. The one that
+def test_the_made_hosts_round_a_view_or_a_row_count_apart_or_keep_every_rows_bits():
+    """The exactness files try three kinds of host on any CPU. The one that
     rounds a GEMM per batch item apart moves the outputs of a view torch cannot
-    fold, at a batch above 1, and of nothing else. The one that runs each row
-    as a GEMM of its own gives a row the same bits dense, in a view and alone,
-    because each is the same call on the same row."""
+    fold, at a batch above 1, and of nothing else. The one that rounds with the
+    row count moves the outputs of a call on the named number of rows, in any
+    layout, and of no other. The one that runs each row as a GEMM of its own
+    gives a row the same bits dense, in a view and alone, because each is the
+    same call on the same row. The view the made-host tests hand over holds
+    the same rows and does not fold at a batch above 1."""
     linear = torch.nn.functional.linear
     weight = torch.randn(5, 4, generator=_generator())
     dense = torch.randn(2, 3, 4, generator=_generator())
-    view = torch.zeros(2, 5, 4)[:, :3]
-    view.copy_(dense)
+    view = in_a_view_torch_cannot_fold(dense)
+    assert torch.equal(view, dense) and Layout.of(view) == Layout.sliced(2, 3, 4)
     assert not Layout.of(view).folds and Layout.of(dense).folds
+    assert Layout.of(in_a_view_torch_cannot_fold(dense[:1])).folds   # one batch item folds
+    # Through the reshape the pack gives an attention's rows, it is still a view.
+    heads = in_a_view_torch_cannot_fold(torch.randn(2, 3, 2, 4, generator=_generator()))
+    assert Layout.of(heads.reshape(2, -1, 8)) == Layout.sliced(2, 3, 8)
+
+    by_count = a_gemm_of_these_rows_rounds_apart(linear, {6})
+    for kept in (dense[0], dense[:, :2], view[:1]):   # three, four and three rows
+        assert torch.equal(by_count(kept, weight), linear(kept, weight))
+    for six in (dense, view, dense.reshape(6, 4)):
+        up = torch.full_like(linear(six, weight), float("inf"))
+        assert torch.equal(by_count(six, weight),
+                           torch.nextafter(torch.nextafter(linear(six, weight), up), up))
 
     drifting = a_gemm_per_batch_item_rounds_apart(linear)
     for kept in (dense, dense[0], view[:1], view[0]):   # folded, or one batch item
@@ -251,3 +295,159 @@ def test_the_two_made_hosts_round_a_view_apart_and_keep_every_rows_bits():
     bias = torch.randn(5, generator=_generator())
     assert alone(view, weight, bias).shape == (2, 3, 5)
     assert within_rounding(alone(view, weight, bias), linear(dense, weight, bias))
+
+
+# (batch, the rows a rank holds, heads, head dimension): shapes like those the
+# exactness files exchange, a one-row share among them.
+_EXCHANGED = [(1, 7, 2, 16), (2, 7, 2, 16), (2, 3, 4, 8), (2, 1, 4, 8)]
+
+
+def _attended(batch: int, local: int, heads: int, dim: int, transposed: bool) -> torch.Tensor:
+    """An attention output over the whole axis, (B, L, H, D): dense, or as a
+    kernel that works on (B, H, L, D) hands it back, which is not contiguous."""
+    shape = (batch, WORLD * local, heads, dim)
+    values = torch.arange(float(math.prod(shape))).reshape(shape)
+    return values.transpose(1, 2).contiguous().transpose(1, 2) if transposed else values
+
+
+def _as_the_pack_reshapes(back: torch.Tensor) -> Layout:
+    """The layout of what the pack hands the Linear after an attention
+    (adapters/base.py: ``out.reshape(b, -1, h * d)``)."""
+    batch, _rows, heads, dim = back.shape
+    return Layout.of(back.reshape(batch, -1, heads * dim))
+
+
+@pytest.mark.parametrize("transposed", [False, True])
+@pytest.mark.parametrize("batch,local,heads,dim", _EXCHANGED)
+def test_the_stand_ins_hand_a_rank_its_rows_back_in_a_tensor_of_their_own(
+    monkeypatch, batch, local, heads, dim, transposed
+):
+    """Both stand-ins for the head gather (the all-to-all of
+    tests/test_flux_pad_exclusion.py and the whole-axis call of the Boogu
+    file) hand a rank its rows of the whole axis as a contiguous tensor, which
+    the pack's reshape turns into dense rows for the next Linear. A stand-in
+    that hands a slice of the whole axis instead gives a rank a view no real
+    rank holds: at batch 2 its Linear then runs another GEMM than stock's, and
+    a test built on it fails on a host that rounds the two apart."""
+    whole = _attended(batch, local, heads, dim, transposed)
+    wanted = Layout.dense(batch, local, heads, dim)
+    flux_harness._install_stubs(monkeypatch, flux_harness._Harness(WORLD))
+    all_to_all = sys.modules["yunchang.comm.all_to_all"].SeqAllToAll4D
+    for rank in range(WORLD):
+        monkeypatch.setattr(flux_harness._LOCAL, "rank", rank, raising=False)
+        back = all_to_all.apply(None, whole, 1, 2)
+        assert Layout.of(back) == wanted and back.is_contiguous(), (rank, Layout.of(back))
+        assert torch.equal(back, whole[:, rank * local:(rank + 1) * local])
+        assert _as_the_pack_reshapes(back) == Layout.dense(batch, local, heads * dim)
+    # The Boogu file's stand-in for xfuser's own call, on two rank threads.
+    for rank, back in enumerate(_whole_axis_call(monkeypatch, batch, local, dim)):
+        assert Layout.of(back) == Layout.dense(batch, local, boogu_file.HEADS, dim), (
+            rank, Layout.of(back))
+        assert back.is_contiguous()
+    # A made-host test puts a view on those rows itself, and only then is one
+    # there (one batch item, or a share of one row, folds all the same).
+    hand_back(monkeypatch, sys.modules, in_a_view_torch_cannot_fold)
+    made = sys.modules["yunchang.comm.all_to_all"].SeqAllToAll4D.apply(None, whole, 1, 2)
+    assert torch.equal(made, whole[:, (WORLD - 1) * local:])
+    assert _as_the_pack_reshapes(made).folds is (batch == 1 or local == 1)
+
+
+def _whole_axis_call(monkeypatch, batch: int, local: int, dim: int) -> list:
+    """What the Boogu file's ``_WholeAxisUSP`` hands each of two ranks back,
+    with a stand-in for comfy's kernel that works on (B, H, L, D) as it does."""
+    def kernel(q, _k, _v, _heads, _mask, **_kwargs):
+        return q * 2.0
+    harness = boogu_file._ComfyHarness(WORLD, kernel)
+    flux_harness._install_stubs(monkeypatch, harness)
+    repeats = boogu_file.HEADS // boogu_file.KV_HEADS
+    generator = _generator()
+    backs: list = [None] * WORLD
+    errors: list = []
+
+    def body(rank):
+        try:
+            flux_harness._LOCAL.rank = rank
+            backs[rank] = boogu_file._WholeAxisUSP()(None, *operands[rank])
+        except BaseException as exc:  # re-raised below
+            errors.append(exc)
+            harness.fabric.barrier.abort()
+
+    operands = []
+    for _rank in range(WORLD):
+        q = torch.randn(batch, local, boogu_file.HEADS, dim, generator=generator)
+        k, v = (torch.randn(batch, local, boogu_file.KV_HEADS, dim, generator=generator)
+                .repeat_interleave(repeats, dim=2) for _ in range(2))
+        operands.append((q, k, v))
+    threads = [threading.Thread(target=body, args=(rank,)) for rank in range(WORLD)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    if errors:
+        raise errors[0]
+    return backs
+
+
+def _yunchangs_all_to_all():
+    """yunchang's own all-to-all module, loaded from its file, so that neither
+    the package's other imports nor a stand-in in sys.modules is in the way.
+    None where yunchang is not installed."""
+    spec = importlib.machinery.PathFinder.find_spec("yunchang")
+    if spec is None or not spec.submodule_search_locations:
+        return None
+    path = os.path.join(next(iter(spec.submodule_search_locations)), "comm", "all_to_all.py")
+    if not os.path.isfile(path):
+        return None
+    module_spec = importlib.util.spec_from_file_location("yunchangs_own_all_to_all", path)
+    assert module_spec is not None and module_spec.loader is not None
+    module = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(module)
+    return module
+
+
+class _TwoRanksOnOne:
+    """Stands in for ``torch.distributed`` inside the library's function, on
+    one rank with no process group: a world of two, and an all-to-all that
+    copies this rank's send buffer into the receive buffer the library made.
+    The values that come back are then not an exchange's. The tensor that
+    comes back, its shape and its strides, is the library's own work."""
+
+    @staticmethod
+    def get_world_size(group=None) -> int:
+        return WORLD
+
+    @staticmethod
+    def all_to_all_single(output, input, group=None) -> None:
+        output.copy_(input)
+
+
+@pytest.mark.parametrize("transposed", [False, True])
+@pytest.mark.parametrize("batch,local,heads,dim", _EXCHANGED)
+def test_yunchangs_own_all_to_all_returns_the_layout_the_stand_ins_return(
+    monkeypatch, batch, local, heads, dim, transposed
+):
+    """The real head gather, ``SeqAllToAll4D.apply(group, out, 1, 2)`` as the
+    pack calls it, returns a rank's rows in a contiguous tensor, whatever the
+    layout of what it was handed, and the stand-in returns a tensor of that
+    very shape and those very strides. So the Linear after a sharded attention
+    gets the same layout in these tests as in a render. This runs the
+    library's own code on one rank, with only ``torch.distributed`` stood in
+    for: it turns red if yunchang starts to return a view, or if the stand-in
+    stops matching what yunchang returns."""
+    library = _yunchangs_all_to_all()
+    if library is None:
+        pytest.skip("yunchang is not installed here; the test above still holds the stand-ins")
+    monkeypatch.setattr(library, "dist", _TwoRanksOnOne)
+    whole = _attended(batch, local, heads, dim, transposed)
+    # The library gathers the heads the stand-in never scattered: handed this
+    # rank's share of the heads, it returns every head of this rank's rows.
+    real = library.SeqAllToAll4D.apply(None, whole[:, :, :heads // WORLD], 1, 2)
+    assert real.is_contiguous()
+    assert Layout.of(real) == Layout.dense(batch, local, heads, dim)
+    assert _as_the_pack_reshapes(real) == Layout.dense(batch, local, heads * dim)
+    flux_harness._install_stubs(monkeypatch, flux_harness._Harness(WORLD))
+    stand_in = sys.modules["yunchang.comm.all_to_all"].SeqAllToAll4D.apply(None, whole, 1, 2)
+    assert Layout.of(stand_in) == Layout.of(real)
+    assert _as_the_pack_reshapes(stand_in) == _as_the_pack_reshapes(real)
+    # The other direction, the head scatter, returns contiguous rows too.
+    assert library.SeqAllToAll4D.apply(None, whole[:, :local], 2, 1).is_contiguous()
