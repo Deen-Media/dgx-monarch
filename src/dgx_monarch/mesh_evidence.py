@@ -51,6 +51,16 @@ def mesh_block_dirty(block: Mapping) -> bool:
     )
 
 
+def mesh_block_hold(block: Mapping) -> str:
+    """The doors' refusal while an unfinished pipeline cleanup holds the fleet, or "".
+
+    mesh_health sets it only on a dirty or poisoned block; readers that show
+    one line for a dirty mesh show it in place of their generic words.
+    """
+    hold = block.get("cleanup_hold")
+    return " ".join(hold.split()) if isinstance(hold, str) else ""
+
+
 def mesh_block_unobserved(block: Mapping | None) -> bool:
     """Whether this view proves nothing about the attached mesh.
 

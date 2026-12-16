@@ -369,14 +369,24 @@ def cleanup_running_sentence(handle: Any = None) -> str:
             f"{cleanup_limit_s(handle):.0f} s; try again when it ends")
 
 
+UNFINISHED_ABORT_REMEDY = "restart ComfyUI only after confirming the old Workers are gone"
+
+
 def unfinished_abort(handle: Any) -> str:
+    """The doors' and the Reset's refusal while such a cleanup holds this fleet, or "": why, then the remedy."""
+    why = unfinished_abort_reason(handle)
+    return f"{why}; {UNFINISHED_ABORT_REMEDY}" if why else ""
+
+
+def unfinished_abort_reason(handle: Any) -> str:
     """Why a pipeline's cleanup that is not done keeps this fleet from use or replacement, or "".
 
     Only "done" says such a cleanup let the fleet go. One that failed, ended
     without a word or outlived its bound holds it while any sample lease
     lives, since the stop waits for them; then, while the stop has no
     outcome, the stop's own words speak; after it, until the cleanup's thread
-    has ended and its render session no longer holds the fleet.
+    has ended and its render session no longer holds the fleet. The doors
+    refuse with it (unfinished_abort) and mesh_health reports it: one reading.
     """
     for record in pipeline_aborts(handle):
         if record.outcome == "done" or _abort_runs(record):
@@ -392,13 +402,11 @@ def unfinished_abort(handle: Any) -> str:
                if ended else f"has not ended within about {_abort_bound_s(record):.0f} s")
         if leases != "0":
             return (f"a KSampler Pipeline's cleanup after a refused quote {how}, and {leases} sample lease(s) "
-                    "still hold this fleet, so its stop waits for them and replacement is unsafe; "
-                    "restart ComfyUI only after confirming the old Workers are gone")
+                    "still hold this fleet, so its stop waits for them and replacement is unsafe")
         if not stopped or (ended and let_go):
             continue
         return (f"a KSampler Pipeline's cleanup after a refused quote {how}, and the driver cannot confirm that "
-                "the cleanup let go of this fleet, so replacement is unsafe; restart ComfyUI only after "
-                "confirming the old Workers are gone")
+                "the cleanup let go of this fleet, so replacement is unsafe")
     return ""
 
 

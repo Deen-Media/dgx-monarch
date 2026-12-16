@@ -14,7 +14,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
-from . import client_lease, failed_bring_up, mesh_liveness, mesh_safety, mesh_teardown
+from . import client_lease, failed_bring_up, mesh_liveness, mesh_safety, mesh_teardown, reconcile_running
 from .log import get_logger
 
 log = get_logger(__name__)
@@ -97,10 +97,21 @@ class MeshHealth:
     last_check: str = ""
     # How long ago that check ran, in seconds.
     last_check_age_s: float = 0.0
+    # Why a KSampler Pipeline's cleanup that is not done holds this fleet, and the remedy: the
+    # doors' and the Reset's own refusal (reconcile_running.unfinished_abort), read the same way.
+    held: str = ""
+    held_remedy: str = ""
 
     @property
     def poisoned(self) -> bool:
         return bool(self.poison)
+
+    @property
+    def cleanup_holds(self) -> bool:
+        """Whether every door refuses this fleet for such a cleanup. The doors read a running stop
+        first (mesh_teardown.blocked_refusal) and an unreadable verdict raises its own error, so
+        both outrank the hold here too; a confirmed stop under it is not idle."""
+        return bool(self.held) and self.verdict != "unknown" and self.busy_phase != CLEANUP_STOP_PHASE
 
     @property
     def last_check_current(self) -> bool:
@@ -117,7 +128,7 @@ class MeshHealth:
         it, as the render was told; an older one is asked again."""
         return (not self.poison and not self.pending and self.verdict == "blocked"
                 and self.block_cause == mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
-                and not self.last_check_current)
+                and not self.last_check_current and not self.cleanup_holds)
 
     @property
     def attach_fails_until(self) -> str:
@@ -133,7 +144,7 @@ class MeshHealth:
 
     @property
     def dirty(self) -> bool:
-        if self.poison:
+        if self.poison or self.cleanup_holds:
             return True
         if self.verdict in ("completed", "unknown", "none"):
             return False
@@ -149,15 +160,19 @@ class MeshHealth:
     def state(self) -> str:
         """`ok`, `busy`, `dirty`, `poisoned`, `idle` or `unknown`.
 
-        Confirmed stop is idle because `get_mesh` replaces it. Unreadable or
-        actively mutating handles are not reported as dirty. A poisoned
-        transport outranks every other reading, including an empty registry:
-        there is nothing cached and no attach can make one either.
+        Confirmed stop is idle because `get_mesh` replaces it, unless an
+        unfinished pipeline cleanup still holds it (cleanup_holds): then every
+        door refuses it, and it is dirty. Unreadable or actively mutating
+        handles are not reported as dirty. A poisoned transport outranks every
+        other reading, including an empty registry: there is nothing cached
+        and no attach can make one either.
         """
         if self.poison:
             return "poisoned"
         if self.verdict == "unknown":
             return "unknown"
+        if self.cleanup_holds:
+            return "dirty"
         if not self.cached or self.verdict == "completed":
             return "idle"
         if self.dirty:
@@ -183,6 +198,8 @@ class MeshHealth:
             parts.append(
                 "the driver's Monarch transport cannot be reused "
                 f"({self.poison})")
+        if self.cleanup_holds:  # the doors' words alone, as they give them
+            return "; ".join((*parts, self.held))
         if self.abandoned_samples:
             # A sample whose rank raised an error has stopped: a Monarch 0.7.0
             # collective call returns an actor error only after every rank has
@@ -235,6 +252,8 @@ class MeshHealth:
         if self.poison:
             # The poison lives in the driver process, so only a new one attaches.
             return "restart ComfyUI; no attached-mesh reset clears a poisoned transport"
+        if self.cleanup_holds:  # the Reset refuses it too, so the remedy is the doors' own
+            return self.held_remedy
         if self.pending and not self.abandoned_samples:
             # The reset route reads only the published cache, so it answers
             # "no attached mesh to reset" for a handle that never reached it.
@@ -285,6 +304,8 @@ class MeshHealth:
             # dgxm status and doctor read this: the next render clears the state itself.
             "heals_on_next_render": self.dirty and self.heals_on_next_render,
             "attach_fails_until": self.attach_fails_until,
+            # The doors' whole refusal while such a cleanup holds the fleet, for readers that show one line.
+            "cleanup_hold": f"{self.held}; {self.held_remedy}" if self.cleanup_holds else "",
         }
 
 
@@ -305,6 +326,7 @@ def _handle_health(handle: Any) -> MeshHealth:
         age = 0.0
     if not math.isfinite(age):
         age = 0.0  # an age that cannot be read keeps the check current, so it still blocks
+    held = reconcile_running.unfinished_abort_reason(handle)  # what the doors refuse it for
     return MeshHealth(
         cached=True,
         verdict=verdict,
@@ -316,6 +338,8 @@ def _handle_health(handle: Any) -> MeshHealth:
         block_cause=str(mesh_teardown.block_cause(handle) or ""),
         last_check=last_check,
         last_check_age_s=age,
+        held=held,
+        held_remedy=reconcile_running.UNFINISHED_ABORT_REMEDY if held else "",
     )
 
 

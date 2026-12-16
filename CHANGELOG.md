@@ -2940,7 +2940,9 @@ sections after them list every change.
   DGXM_PIPELINE_ABORT_TIMEOUT, 30 s by default) and then for the fleet's
   stop: those seeds are now let go on a thread of their own, which lets the
   stop run, and the next render waits for both at its start, whichever prompt
-  it belongs to. Ctrl+C during a quote ends it instead of reading as a rank
+  it belongs to. Should that thread fail or hang, the next render, Init and
+  Reset refuse the fleet with the restart, and `dgxm status`, the doctor and
+  Studio say the same rather than reading it idle. Ctrl+C during a quote ends it instead of reading as a rank
   that did not answer.
 - Fix: stopping ComfyUI with Ctrl+C during a render prints the exit notice
   and nothing after it, where the render's raw "Endpoint call ... failed"

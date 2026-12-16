@@ -317,7 +317,9 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   other. A cleanup that failed, ended without an outcome or outlived its bound
   is never read as done (`reconcile_running.unfinished_abort`): no fleet is
   attached over it until its leases, its thread and its render session have
-  all let the fleet go. Any other pipeline error, a refused first push and
+  all let the fleet go, and the mesh health block reads the same function, so
+  status, the doctor and Studio report the doors' refusal and remedy and never
+  read that fleet as idle. Any other pipeline error, a refused first push and
   depth 1 abort on the prompt thread as before. A cluster bring-up that
   failed with a Worker's loss poisons the session only until every host shows
   the processes it spawned gone (`failed_bring_up`): the next render and the
