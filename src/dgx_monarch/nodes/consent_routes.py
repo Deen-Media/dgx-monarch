@@ -3,6 +3,8 @@
 ``GET /dgxm/consents`` returns pending and active consent state.
 ``POST /dgxm/consent`` accepts, dismisses, revokes, or changes auto-rescue or
 auto-clear; accepting an Old model in the way card clears the attached mesh.
+An accept or dismiss may name the ``prompt_id`` its client queued; it is then
+refused (409, the card stays) unless the card still belongs to that prompt.
 POST uses the same CSRF controls as recycle; ComfyUI authentication remains a
 separate boundary. GET exposes only basenames and opaque keys and performs no
 mesh RPC or durable writes. It rechecks quarantine before projecting live rows.
@@ -24,6 +26,7 @@ from ..gate_audit_vocab import revoke_row_words, unsynced_words
 from ..gate_ledger_withdrawal import NAME_NOT_DURABLE
 from ..log import get_logger
 from . import consent_standing, old_model_clear, routes
+from .consent_ledger_row import record_waiver as record_waiver
 from .consent_standing import STANDING_KIND as STANDING_KIND  # re-exported for callers of this module
 
 log = get_logger(__name__)
@@ -43,71 +46,6 @@ BODY_SOURCES = ("panel", "studio")  # a body's "source"; absent means the panel.
 # Process lifetime: one token bucket limits writes to the shared ledger.
 _RATE: dict[str, float] = {"tokens": float(RATE_LIMIT_N), "t": 0.0}
 _RATE_LOCK = threading.Lock()
-
-
-def record_waiver(
-    *,
-    action: str,
-    kind: str,
-    target_guard: str | None,
-    consent_id: str,
-    consent_source: str,
-    reason: str,
-    combo_key: str,
-    artifacts: str,
-    memo_context: dict[str, Any],
-    capability_context: dict[str, Any] | None,
-    unet_name: str,
-    file_identity: str,
-    loras: int,
-    revoked_by: str | None = None,
-    stamp: str | None = None,
-    run_id: str | None = None,
-) -> str | None:
-    """Append a permanent WAIVER row and return its key on success, else None.
-
-    ``NAME_NOT_DURABLE`` when the row is in the ledger but its directory did not
-    sync. A grant so answered is refused, as on None: only a key grants.
-
-    The ledger's builder validates row structure and derives the waiver class.
-    Audit namespaces and discriminated contexts keep waiver rows from granting
-    or displacing gate authority.
-    """
-    try:
-        import folder_paths
-
-        from .. import gate_audit
-        from ..gate_audit_vocab import WaiverNotAuditedError, waiver_key
-        from ..gate_ledger import GateLedger, comfy_commit
-    except ImportError as exc:
-        log.error("consent waiver not recorded (%r); the consent was not saved", exc)
-        return None
-    fields: dict[str, Any] = {
-        "combo_key": combo_key, "waiver_kind": kind, "target_guard": target_guard,
-        "consent_id": consent_id, "consent_source": consent_source, "memo_context": memo_context,
-        "capability_context": capability_context, "file_identity": file_identity,
-        "unet_name": unet_name, "loras": loras, "reason": reason,
-    }
-    if revoked_by is not None:
-        fields["revoked_by"] = revoked_by
-    if stamp is not None:
-        fields["stamp"] = stamp
-    if run_id is not None:
-        # A use row binds the waiver stamp to the render that produced it.
-        fields["run_id"] = run_id
-    try:
-        ledger = GateLedger(folder_paths.get_output_directory())
-        commit = comfy_commit()
-        if action == "grant":
-            # A grant is refused unless its audit row is durable.
-            gate_audit.record_waiver_grant(ledger, artifacts, commit, **fields)
-        elif (took := gate_audit.record_waiver(ledger, artifacts, commit, action=action, **fields)) is not True:
-            return NAME_NOT_DURABLE if took == NAME_NOT_DURABLE else None
-    except (OSError, TypeError, ValueError, WaiverNotAuditedError) as exc:
-        # A persistence or schema error refuses a grant; so does a row not durable.
-        log.error("consent waiver row rejected (%r)", exc)
-        return NAME_NOT_DURABLE if getattr(exc, "row_in_ledger", False) else None
-    return waiver_key(kind, combo_key)
 
 
 def _rate_limit_ok(now: float | None = None) -> bool:
@@ -186,6 +124,8 @@ def consent_state() -> dict[str, Any]:
         "auto_clear": memo["auto_clear"] is True, "auto_clear_env": old_model_clear.always_env(),
         "pending": pending,
         "active": active,
+        # Why the memo read as holding no grant (unreadable or undecodable), or None.
+        "memo_problem": consent_store.memo_problem(),
         "kinds": {
             spec.kind: {
                 "class": spec.refusal_class,
@@ -226,8 +166,9 @@ def _consent_payload(record: consent_store.ConsentRecord, key: str) -> dict[str,
     }
 
 
-def _accept(key: str, pending_id: str, source: str = "panel") -> tuple[int, dict[str, Any]]:
-    entry = consent_pending.peek_pending(key, pending_id)
+def _accept(key: str, pending_id: str, source: str = "panel",
+            prompt_id: str | None = None) -> tuple[int, dict[str, Any]]:
+    entry = consent_pending.peek_pending(key, pending_id, prompt_id)
     if entry is None:
         # Require a live server-issued question to prevent preauthorization.
         return 409, {"ok": False,
@@ -241,12 +182,16 @@ def _accept(key: str, pending_id: str, source: str = "panel") -> tuple[int, dict
         decision = offer_decisions([asks])[0]
         if decision.state != "clear":
             if decision.state == "fail":
-                consent_pending.take_pending(key, pending_id)
-                revoke_memo_key(key)
+                consent_pending.take_pending(key, pending_id, prompt_id)
+                try:
+                    revoke_memo_key(key)
+                except consent_store.ConsentStoreError as exc:
+                    log.error("an identity-gate FAIL for %s could not revoke its consent: %s",
+                              desc.artifact, exc)
             return 409, {"ok": False, "detail": decision.reason}
     existing = consent_store.lookup(desc.kind, desc.path, desc.memo_context)
     if existing is not None:
-        consent_pending.take_pending(key, pending_id)
+        consent_pending.take_pending(key, pending_id, prompt_id)
         return 200, {"ok": True, "already": True, "consent": _consent_payload(existing, key)}
 
     consent_id = entry.consent_id
@@ -256,7 +201,7 @@ def _accept(key: str, pending_id: str, source: str = "panel") -> tuple[int, dict
         # Refuse if artifact identity changed after the card was minted. A new
         # file requires a new authorization and matching audit identity.
         if consent_store.memo_key(desc.kind, desc.path, dict(desc.memo_context)) != key:
-            consent_pending.take_pending(key, pending_id)
+            consent_pending.take_pending(key, pending_id, prompt_id)
             return 409, {"ok": False,
                          "detail": ("the checkpoint changed since this question was asked, "
                                     "so the consent was not saved; queue the render again")}
@@ -315,71 +260,78 @@ def _accept(key: str, pending_id: str, source: str = "panel") -> tuple[int, dict
         # The durable row records an attempted grant. Either the memo write
         # failed or the memo holds it unsynced, so keep the card open for retry.
         return 503, {"ok": False, "detail": f"consent could not be saved: {exc}"}
-    consent_pending.take_pending(key, pending_id)
+    # A card another prompt took over since the peek stays for that prompt. The memo
+    # answers the question for every prompt that asks it, as it would a moment later.
+    consent_pending.take_pending(key, pending_id, prompt_id)
     return 200, {"ok": True, "consent": _consent_payload(record, key),
                  "ledger": {"recorded": True, "key": ledger_key}}
 
 
+def _audit_revoke(record: consent_store.ConsentRecord, revoked_by: str) -> str | None:
+    """The permanent row for a revoke whose memo removal already landed; ``record_waiver``'s answer."""
+    spec = consent_pending.KIND_SPECS.get(record.kind)
+    return record_waiver(
+        action="revoke",
+        kind=record.kind,
+        target_guard=record.target_guard or None,
+        consent_id=record.id,
+        consent_source=record.consent_source,
+        reason=record.reason,
+        combo_key=record.combo_key or "",
+        artifacts=record.artifacts or "",
+        memo_context=dict(record.memo_context),
+        capability_context=record.capability_context,
+        unet_name=record.unet_name or record.artifact,
+        file_identity=record.file_identity,
+        loras=record.loras,
+        revoked_by=revoked_by,
+        stamp=_stamp_for(spec) if spec is not None else None,
+    )
+
+
 def _revoke(key: str, revoked_by: str = "user") -> tuple[int, dict[str, Any]]:
-    memo = consent_store.read()["consents"].get(key)
-    record = consent_store.ConsentRecord.from_json(memo)
     try:
-        removed = consent_store.revoke(key)
+        removed = consent_store.revoke_where(lambda found, _record: found == key)
+        # A row too malformed to rebuild is no grant, but the click still removes it.
+        stray = not removed and consent_store.revoke(key)
     except consent_store.ConsentStoreError as exc:
         return 503, {"ok": False, "detail": f"consent could not be revoked: {exc}"}
-    if removed and record is not None:
-        # Revoke the memo first. Audit failure must not leave consent active.
-        spec = consent_pending.KIND_SPECS.get(record.kind)
-        row = record_waiver(
-            action="revoke",
-            kind=record.kind,
-            target_guard=record.target_guard or None,
-            consent_id=record.id,
-            consent_source=record.consent_source,
-            reason=record.reason,
-            combo_key=record.combo_key or "",
-            artifacts=record.artifacts or "",
-            memo_context=dict(record.memo_context),
-            capability_context=record.capability_context,
-            unet_name=record.unet_name or record.artifact,
-            file_identity=record.file_identity,
-            loras=record.loras,
-            revoked_by=revoked_by,
-            stamp=_stamp_for(spec) if spec is not None else None,
-        )
+    # Revoke the memo first. Audit failure must not leave consent active.
+    for _key, record in removed:  # one at most: a key names one row
+        row = _audit_revoke(record, revoked_by)
         if row is None or row == NAME_NOT_DURABLE:  # revoked all the same; the user is told of the row
             return 200, {"ok": True, "already": False, "notice": "The consent is revoked. " + revoke_row_words(
                 "it", in_ledger=row == NAME_NOT_DURABLE)}
-    return 200, {"ok": True, "already": not removed}
+    return 200, {"ok": True, "already": not (removed or stray)}
 
 
 def revoke_memo_key(key: str) -> bool:
-    """Revoke one memo by key with a gate_fail audit row. False when absent."""
-    if not consent_store.read()["consents"].get(key):
-        return False
-    status, _payload = _revoke(key, revoked_by="gate_fail")
-    return status == 200
+    """Revoke one memo by key with a gate_fail audit row. False when absent.
+
+    Raises ``ConsentStoreError`` when the memo cannot be read, rather than reading
+    it as holding nothing: the grant would come back live once the quarantine lifts.
+    """
+    removed = consent_store.revoke_where(lambda found, _record: found == key)
+    for _key, record in removed:
+        _audit_revoke(record, "gate_fail")
+    return bool(removed)
 
 
 def revoke_for_gate_fail(unet_name: object) -> int:
     """Revoke every rescue consent invalidated by an identity-gate FAIL.
 
-    Match checkpoint name across narrow memo contexts. Store failure does not
-    weaken the quarantine already applied by the caller.
+    Match checkpoint name across narrow memo contexts, in one locked read and write
+    of the memo. A memo that cannot be read raises ``ConsentStoreError`` to the
+    caller, which logs it at ERROR; one whose bytes do not decode is set aside, which
+    drops every grant in it. Neither weakens the quarantine the caller applied.
     """
     if not isinstance(unet_name, str) or not unet_name:
         return 0
-    revoked = 0
-    for row in consent_store.list_active():
-        record = consent_store.ConsentRecord.from_json(
-            consent_store.read()["consents"].get(row["key"]))
-        if record is None or record.waiver_class != "C":
-            continue
-        if record.unet_name != unet_name and record.artifact != unet_name:
-            continue
-        status, _payload = _revoke(row["key"], revoked_by="gate_fail")
-        revoked += 1 if status == 200 else 0
-    return revoked
+    removed = consent_store.revoke_where(
+        lambda _key, record: record.waiver_class == "C" and unet_name in (record.unet_name, record.artifact))
+    for _key, record in removed:
+        _audit_revoke(record, "gate_fail")
+    return len(removed)
 
 
 def handle_action(body: dict[str, Any], deadline: float | None = None) -> tuple[int, dict[str, Any]]:
@@ -400,13 +352,29 @@ def handle_action(body: dict[str, Any], deadline: float | None = None) -> tuple[
         return _revoke(key)
     if not isinstance(pending_id, str) or not pending_id:
         return 400, {"ok": False, "detail": "consent action needs the pending id"}
+    # An automatic client names the prompt it queued; the panel and Studio act on a
+    # person's click and name none. A named prompt must be the one the card holds.
+    prompt_id = body.get("prompt_id")
+    if prompt_id is not None and (not isinstance(prompt_id, str) or not prompt_id):
+        return 400, {"ok": False, "detail": "a consent prompt_id must be a non-empty string"}
+    if action in ("accept", "dismiss") and prompt_id is not None:
+        card = consent_pending.peek_pending(key, pending_id)
+        if card is not None and card.prompt_id is None:
+            return 409, {"ok": False, "detail": (
+                "this consent card names no prompt (it was raised where the driver could not tell "
+                "which prompt asked), so a request that names one cannot answer it; nothing was "
+                "changed, and the card stays for the panel")}
+        if card is not None and card.prompt_id != prompt_id:
+            return 409, {"ok": False, "detail": (
+                "this consent card now belongs to another prompt that asked the same question, "
+                "so nothing was changed; the card stays for that prompt")}
     if action == "accept" and old_model_clear.is_clear_card(key, pending_id):
         return old_model_clear.accept(key, pending_id, body, source)
     if action == "accept":
-        return _accept(key, pending_id, source)
+        return _accept(key, pending_id, source, prompt_id)
     if action == "dismiss":
         # Dismissal removes only the invitation and writes no consent.
-        dismissed = consent_pending.take_pending(key, pending_id) is not None
+        dismissed = consent_pending.take_pending(key, pending_id, prompt_id) is not None
         return 200, {"ok": True, "dismissed": dismissed}
     return 400, {"ok": False, "detail": f"unknown consent action {action!r}"}
 

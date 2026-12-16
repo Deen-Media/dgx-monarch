@@ -21,7 +21,7 @@ from contextvars import ContextVar
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
-from .. import mesh_setup, restart_reattach, runtime_observer, vae_decode_relief
+from .. import mesh_setup, reconcile_running, restart_reattach, runtime_observer, vae_decode_relief
 from ..adoption_evidence import (
     CONTEXT_REQUEST_KEY as _ADOPTION_CONTEXT_REQUEST_KEY,
 )
@@ -178,7 +178,8 @@ def submit_render(model: ModelSpec, request: dict, latent: dict, cfg_value: floa
             # A first attempt's full restart goes unevicted to heal or refuse_pinned below.
             if (guard.dispatch_started and guard.handle is not None and isinstance(exc, Exception)
                     and not (restart_reattach.heals_unevicted(exc) and len(guards) == 1)):
-                mark_defunct_on_supervision_failure(guard.handle, exc)
+                with reconcile_running.unless_quote_refused(exc):  # a refused quote never waits
+                    mark_defunct_on_supervision_failure(guard.handle, exc)
 
         return run_guarded_submit(guard, body, on_failure)
 

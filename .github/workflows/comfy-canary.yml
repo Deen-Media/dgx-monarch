@@ -82,6 +82,8 @@ on:
       - "tests/test_skip_layer_guidance_comfy.py"
       - "tests/test_h3_context_windows_comfy.py"
       - "tests/test_h3_sigma_shift_comfy.py"
+      # Both H3 files above read the ComfyUI version through it.
+      - "tests/comfy_version_helpers.py"
       - "tests/test_p_h3_image_comfy_exactness.py"
       - "tests/test_h3_head_form_comfy.py"
       - "tests/test_minimax_h3_image_comfy.py"
@@ -102,6 +104,8 @@ on:
       - "tests/test_int8_gemm_kitchen_version.py"
       - "tests/test_vae_decode_split_comfy.py"
       - "tests/test_vae_decode_driver_side.py"
+      - "tests/test_vae_weight_fingerprint.py"
+      - "tests/test_vae_decode_route.py"
       - "tests/test_driver_uma_memory.py"
       - "tests/test_load_renames.py"
       - "tests/test_minimax_h3_image_comfy_detection.py"
@@ -602,12 +606,17 @@ jobs:
       # second loads a small real Wan VAE through Load VAE and holds what the
       # driver decides before a split: the file name a Worker loads, a keyword
       # latent, a CPU decode, an unreadable environment and quantized layers.
+      # The third builds ComfyUI's own VAEs, under DynamicVRAM on the driver and
+      # stock on a Worker, and checks the weight digest maps each file's entries
+      # onto the model, an entry ComfyUI builds that the file lacks included.
       # The regular CI job has no ComfyUI, so they skip there.
       - name: Worker-assisted VAE decode split vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
-        run: pytest -q tests/test_vae_decode_split_comfy.py tests/test_vae_decode_driver_side.py
+        run: >-
+          pytest -q tests/test_vae_decode_split_comfy.py tests/test_vae_decode_driver_side.py
+          tests/test_vae_weight_fingerprint.py
       # The driver's unified-memory reading (driver_uma_memory.py) adds stock's
       # cached-free term to MemAvailable: on a device that answers as a GB10,
       # stock's term must still be reserved less active bytes. The load-rename
@@ -749,6 +758,7 @@ jobs:
           tests/test_moss_image_skip_end_to_end.py
           tests/test_vae_decode_split_comfy.py
           tests/test_vae_decode_driver_side.py
+          tests/test_vae_weight_fingerprint.py
           tests/test_driver_uma_memory.py
           tests/test_load_renames.py
           tests/test_minimax_h3_image_comfy_detection.py

@@ -281,7 +281,16 @@ class Operations:
             value, created = reserve_review(self.store, request.get("idempotency_key"),
                                             {**request, "operation_id": operation_id}, value)
             if created:
-                task = asyncio.create_task(self.execute(value))
+                try:
+                    task = asyncio.create_task(self.execute(value))
+                except BaseException as exc:
+                    self.store.update("operations", value["id"], {
+                        "state": "failed",
+                        "receipt": {"error": "dispatch_failed", "reason": type(exc).__name__,
+                                    "message": "Operation task could not be scheduled before execution started."},
+                        "completed_at": timestamp(),
+                    })
+                    raise
                 self.tasks.add(task)
                 task.add_done_callback(self.tasks.discard)
                 task.add_done_callback(lambda _task: operations_lock.release(hold))

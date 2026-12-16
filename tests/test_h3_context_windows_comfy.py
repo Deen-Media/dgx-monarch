@@ -13,7 +13,8 @@ clip, so the sharded forward rebuilds the packed sequence per window
 (adapters/minimax_h3.py), the contract the hardware compare then checks.
 
 The fixture forces ``--cpu`` because comfy.cli_args parses argv on import, and
-skips where ComfyUI is not importable or predates the node.
+skips where ComfyUI is not importable or its version predates the node; a
+ComfyUI of 0.44.0 or newer that lacks it fails (comfy_version_helpers).
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from comfy_version_helpers import skip_or_fail
 from dgx_monarch import h3_context_windows as windows
 from dgx_monarch import h3_rows
 from dgx_monarch.actor import context_windows_render
@@ -64,10 +66,22 @@ def comfy():
             try:
                 # Gated on comfy.* above: tests/test_release_surfaces.py
                 # admits only comfy.* import gates outside the dev extra.
-                from comfy_extras.nodes_context_windows import MiniMaxH3ContextWindowsNode
-                from comfy_extras.nodes_minimax_h3 import video_latent_t
-            except ImportError:
-                pytest.skip("this ComfyUI has no MiniMax H3 context windows (ComfyUI 0.44.0 added them)")
+                import comfy_extras.nodes_context_windows as nodes_context_windows
+                import comfy_extras.nodes_minimax_h3 as nodes_minimax_h3
+            except ModuleNotFoundError as exc:
+                if exc.name in {
+                    "comfy_extras",
+                    "comfy_extras.nodes_context_windows",
+                    "comfy_extras.nodes_minimax_h3",
+                }:
+                    skip_or_fail(options, f"MiniMax H3 context windows ({exc.name})")
+                raise
+            if not hasattr(nodes_context_windows, "MiniMaxH3ContextWindowsNode") or not hasattr(
+                nodes_minimax_h3, "video_latent_t"
+            ):
+                skip_or_fail(options, "MiniMaxH3ContextWindowsNode or nodes_minimax_h3.video_latent_t")
+            MiniMaxH3ContextWindowsNode = nodes_context_windows.MiniMaxH3ContextWindowsNode
+            video_latent_t = nodes_minimax_h3.video_latent_t
             import comfy.conds
             import comfy.context_windows
             import comfy.ldm.minimax.model

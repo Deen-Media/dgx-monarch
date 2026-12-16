@@ -132,6 +132,12 @@ NOT_REFUSAL_CLASSES = frozenset({
     # Studio validates HTTP records and graph serialization. These errors do
     # not grant or override model, topology, capacity, or consent authority.
     "StudioError",
+    # The entry at a token file path is not the file Studio read
+    # (studio/private_file.py): the writer turns it into a StudioError; the
+    # exit cleanup, `dgxm studio down` and a start's removal of a killed
+    # start's file into one line naming where another program's file went
+    # (sign_in.say_kept). It answers no request.
+    "EntryChanged",
     "WorkflowError",
     "DraftError",
     "CaptureAborted",
@@ -171,6 +177,12 @@ NOT_REFUSAL_CLASSES = frozenset({
     # the process is ending, so nothing about the request is refused.
     "DriverExitingError",
     "ConsentStoreError",
+    # A consent memo whose bytes are not a memo (consent_memo_file.py): the next
+    # write sets it aside, and a reader holds no grant, so nothing is refused.
+    "MemoUndecodableError",
+    # A cgroup memory file the Worker cannot read (actor/cgroup_room.py): caught
+    # inside cgroup_headroom, which answers 0 room, so it never leaves the module.
+    "_UnknownLimit",
     "DriverPinError",
     "PayloadOwnershipError",
     # Optional package installation and idle-maintenance faults are operator

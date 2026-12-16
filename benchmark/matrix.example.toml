@@ -17,7 +17,8 @@ negative = ""
 # Sampling defaults to the DGXMonarchKSampler route. A Flux2-dev case needs its
 # official custom-sampler route, guidance, sampler, and latent. That route does
 # not read cfg, scheduler or the negative, and the ksampler route does not read
-# guidance; a row lists such keys it carried under settings_not_applied:
+# guidance; a row lists such keys it carried under settings_not_applied. A
+# flux2 case may leave negative out; a ksampler case may not:
 # sampling_path = "flux2"
 # guidance = 4.0
 # sampler = "euler"
@@ -34,7 +35,8 @@ negative = ""
 # name, checked against the widget's choices or range before the first case
 # renders: attention, compile_dit, comfy_managed, family_adapter,
 # reserve_vram_gb, uma_reserve_gb and the rest. The runner sets topology, mode
-# (--mode) and config_path (--config) itself. A key that is neither a widget
+# (--mode) and config_path (--config) itself, so mode or config in this file,
+# under [defaults] or on a case, stops the matrix. A key that is neither a widget
 # nor one this file names stops the matrix before any case runs, so a typo
 # never rides into a row as if it had rendered.
 # attention = "TORCH_FLASH"

@@ -1099,6 +1099,162 @@ def test_revoke_removes_the_authorization_and_audits_it(tmp_path, monkeypatch):
     assert consent_pending.resolve(kind="rescue-slab", path=path, context=CONTEXT) is None
 
 
+def _unreadable_memo(patched):
+    """Make the memo file raise an OS error on open, as an I/O fault or a lost permission does."""
+    real_open = open
+
+    def unreadable(file, *args, **kwargs):
+        if str(file) == consent_store.MEMO_PATH:
+            raise PermissionError(13, "Permission denied")
+        return real_open(file, *args, **kwargs)
+
+    patched.setattr("builtins.open", unreadable)
+
+
+def _granted(tmp_path, name, waiver_class="C"):
+    path = _checkpoint(tmp_path, name)
+    descriptor = _descriptor(path)
+    key = consent_store.memo_key(descriptor.kind, path, dict(descriptor.memo_context))
+    consent_store.grant(consent_store.ConsentRecord(
+        id=f"{len(consent_store.read()['consents']):032x}", kind="rescue-slab",
+        target_guard="stock_load_preflight", waiver_class=waiver_class, artifact=name, path=path,
+        file_identity=consent_store.file_identity(path), memo_context=dict(CONTEXT),
+        granted_at="2026-12-01 00:00:00", granted_epoch=1.0e9 + 1.0e8, consent_source="panel",
+        reason="needs slab", ledger_key="waiver:rescue-slab:" + COMBO, combo_key=COMBO,
+        artifacts=ARTIFACTS, artifacts_legacy=LEGACY_ARTIFACTS, artifacts_legacy_complete=True,
+        unet_name=name), key)
+    return key
+
+
+def test_a_gate_fail_revokes_every_class_c_consent_for_the_checkpoint_and_audits_each(
+        tmp_path, monkeypatch):
+    recorded: list = []
+    monkeypatch.setattr(consent_routes, "record_waiver", _fake_recorder(recorded))
+    first = _granted(tmp_path, "failed.safetensors")
+    other = _granted(tmp_path, "other.safetensors")
+
+    assert consent_routes.revoke_for_gate_fail("failed.safetensors") == 1
+    assert list(consent_store.read()["consents"]) == [other]
+    assert [(row["action"], row["revoked_by"]) for row in recorded] == [("revoke", "gate_fail")]
+    assert consent_routes.revoke_memo_key(first) is False
+
+
+def test_a_gate_fail_on_an_unreadable_memo_raises_and_its_caller_logs_at_error(tmp_path, monkeypatch):
+    """A memo that cannot be read at the FAIL must not read as holding nothing: the
+    disproved grant would come back live once the quarantine lifts."""
+    from dgx_monarch.nodes import consent_rescue
+
+    monkeypatch.setattr(consent_routes, "record_waiver", _fake_recorder([]))
+    _granted(tmp_path, "failed.safetensors")
+    errors: list[str] = []
+    monkeypatch.setattr(consent_rescue.log, "error", lambda message, *args: errors.append(message % args))
+    model = types.SimpleNamespace(unet_name="failed.safetensors")
+    with monkeypatch.context() as patched:
+        _unreadable_memo(patched)
+        with pytest.raises(consent_store.ConsentStoreError):
+            consent_routes.revoke_for_gate_fail("failed.safetensors")
+        with pytest.raises(consent_store.ConsentStoreError):
+            consent_routes.revoke_memo_key("k" * 32)
+        consent_rescue.revoke_consents_after_gate_fail(model, [consent_rescue.QUARANTINE_LEVER])
+    assert len(errors) == 1, errors
+    assert "failed.safetensors" in errors[0] and consent_store.MEMO_PATH in errors[0]
+    assert [row["artifact"] for row in consent_store.list_active()] == ["failed.safetensors"]
+
+
+def test_a_gate_fail_on_an_undecodable_memo_sets_it_aside_so_no_grant_survives(tmp_path, monkeypatch):
+    monkeypatch.setattr(consent_routes, "record_waiver", _fake_recorder([]))
+    _granted(tmp_path, "failed.safetensors")
+    with open(consent_store.MEMO_PATH, "w") as handle:
+        handle.write("{corrupt json")
+    assert consent_routes.revoke_for_gate_fail("failed.safetensors") == 0
+    assert not os.path.exists(consent_store.MEMO_PATH)
+    assert os.path.exists(consent_store.MEMO_PATH + ".corrupt-1")
+    assert consent_store.read()["consents"] == {}
+
+
+def test_a_grant_on_an_unreadable_memo_is_a_503_naming_the_file_and_the_step(tmp_path, monkeypatch):
+    monkeypatch.setattr(consent_routes, "record_waiver", _fake_recorder([]))
+    card = consent_pending.register_pending(_descriptor(_checkpoint(tmp_path)))
+    with monkeypatch.context() as patched:
+        _unreadable_memo(patched)
+        status, payload = consent_routes.handle_action(
+            {"action": "accept", "key": card["key"], "id": card["id"]})
+    assert status == 503 and payload["ok"] is False
+    assert consent_store.MEMO_PATH in payload["detail"] and "move it aside" in payload["detail"]
+    assert consent_pending.pending_count() == 1  # the card stays for a retry
+
+
+def test_a_grant_on_an_undecodable_memo_lands_and_keeps_the_old_bytes(tmp_path, monkeypatch):
+    monkeypatch.setattr(consent_routes, "record_waiver", _fake_recorder([]))
+    path = _checkpoint(tmp_path)
+    card = consent_pending.register_pending(_descriptor(path))
+    os.makedirs(os.path.dirname(consent_store.MEMO_PATH), exist_ok=True)
+    with open(consent_store.MEMO_PATH, "w") as handle:
+        handle.write("{corrupt json")
+    # The panel's read reports the memo and lists no grant from it.
+    state = consent_routes.consent_state()
+    assert consent_store.MEMO_PATH in state["memo_problem"] and state["active"] == []
+    status, payload = consent_routes.handle_action({"action": "accept", "key": card["key"], "id": card["id"]})
+    assert status == 200 and payload["ok"] is True
+    assert consent_pending.resolve(kind="rescue-slab", path=path, context=CONTEXT) is not None
+    with open(consent_store.MEMO_PATH + ".corrupt-1") as handle:
+        assert handle.read() == "{corrupt json"
+    assert consent_routes.consent_state()["memo_problem"] is None
+
+
+def _card_for_prompt(tmp_path, prompt_id):
+    """A live card held by ``prompt_id`` (None: raised outside any prompt), however the
+    driver reads the prompt that raised it."""
+    card = consent_pending.register_pending(_descriptor(_checkpoint(tmp_path)))
+    assert card is not None
+    with consent_pending._PENDING_LOCK:
+        consent_pending._PENDING[card["key"]].prompt_id = prompt_id
+    return card
+
+
+@pytest.mark.parametrize("action", ["accept", "dismiss"])
+def test_a_request_naming_another_prompt_is_refused_and_the_card_stays(tmp_path, monkeypatch, action):
+    """An automatic client names the prompt it queued; a card another prompt has since
+    taken over (same question, same key and id) is not its to answer."""
+    recorded: list = []
+    monkeypatch.setattr(consent_routes, "record_waiver", _fake_recorder(recorded))
+    card = _card_for_prompt(tmp_path, "prompt-b")
+    assert [listed.get("prompt_id") for listed in consent_pending.pending_cards()] == ["prompt-b"]
+
+    async def scenario():
+        client = await _build_client(monkeypatch)
+        try:
+            resp = await _post(client, {"action": action, "key": card["key"], "id": card["id"],
+                                        "prompt_id": "prompt-a"})
+            assert resp.status == 409
+            body = await resp.json()
+            assert body["ok"] is False and "another prompt" in body["detail"]
+            assert consent_pending.pending_count() == 1
+            resp = await _post(client, {"action": action, "key": card["key"], "id": card["id"],
+                                        "prompt_id": "prompt-b"})
+            assert resp.status == 200 and (await resp.json())["ok"] is True
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+    assert consent_pending.pending_count() == 0
+    assert [row["action"] for row in recorded] == (["grant"] if action == "accept" else [])
+
+
+def test_a_card_raised_outside_any_prompt_refuses_a_request_that_names_one(tmp_path, monkeypatch):
+    card = _card_for_prompt(tmp_path, None)
+    status, payload = consent_routes.handle_action(
+        {"action": "dismiss", "key": card["key"], "id": card["id"], "prompt_id": "prompt-a"})
+    assert status == 409 and consent_pending.pending_count() == 1
+    assert "this consent card names no prompt" in payload["detail"]
+    assert "the card stays for the panel" in payload["detail"] and "another prompt" not in payload["detail"]
+    status, _payload = consent_routes.handle_action(
+        {"action": "dismiss", "key": card["key"], "id": card["id"], "prompt_id": 7})
+    assert status == 400 and consent_pending.pending_count() == 1
+    status, payload = consent_routes.handle_action({"action": "dismiss", "key": card["key"], "id": card["id"]})
+    assert status == 200 and payload["dismissed"] is True
+
+
 def test_the_auto_rescue_toggle_clears_only_auto_eligible_cards(tmp_path, monkeypatch):
     recorded: list = []
     monkeypatch.setattr(consent_routes, "record_waiver", _fake_recorder(recorded))

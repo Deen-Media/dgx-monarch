@@ -76,7 +76,6 @@ def _run(monkeypatch, tmp_path: Path, answers: list, reference: dict = TWIN,
     monkeypatch.setattr(run, "queue_and_wait", lambda *args, **kwargs: next(queue))
     monkeypatch.setattr(run, "drain", lambda driver, prompt_id: "drained")
     monkeypatch.setattr(run, "frames_for", lambda output_dir, prefix: [tmp_path / "f.png"])
-    monkeypatch.setattr(run, "frame_digests", lambda output_dir, prefix: [])
     monkeypatch.setattr(run, "wait_for_memory", lambda *args, **kwargs: {"cleared": True})
     monkeypatch.setattr(run, "journal_lines", lambda host, since: [])
     monkeypatch.setattr(run, "free_cache", lambda driver: cache)
@@ -150,7 +149,7 @@ def test_a_waived_leg_with_no_answer_reruns_once_then_settles(monkeypatch, tmp_p
         monkeypatch.setattr(run, "Sampler", _Sampler)
         monkeypatch.setattr(run, "queue_and_wait", lambda *args, **kwargs: next(queue))
         monkeypatch.setattr(run, "drain", lambda driver, prompt_id: "drained")
-        monkeypatch.setattr(run, "grant_pending_consent", lambda driver, cell: {
+        monkeypatch.setattr(run, "grant_pending_consent", lambda driver, cell, *, prompt_id: {
             "granted": True, "key": GUARDS[guard].consent_kind})
         monkeypatch.setattr(run, "frames_for", lambda output_dir, prefix: [])
         monkeypatch.setattr(run, "wait_for_memory", lambda *args, **kwargs: {"cleared": True})

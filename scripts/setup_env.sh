@@ -160,22 +160,27 @@ for a in "$@"; do
   esac
 done
 
+if [ "$WANT_WORKER" = 1 ]; then
+  if [ -z "$SIB" ]; then
+    echo "FAIL: --worker needs DGXM_SIBLING=<other box's fabric IP>" >&2
+    exit 1
+  fi
+  PY_CHECK="${HOME}/monarch-env/bin/python"
+  [ -x "$PY_CHECK" ] || PY_CHECK=python3
+  if ! "$PY_CHECK" -c \
+    'import ipaddress,sys; ip=ipaddress.ip_address(sys.argv[1]); sys.exit(ip.is_unspecified or ip.is_multicast)' \
+    "$SIB"; then
+    echo "FAIL: DGXM_SIBLING must be the other box's fabric IP address, not a hostname; unspecified and multicast addresses are refused" >&2
+    exit 1
+  fi
+fi
+
 setup_base
 if [ "$WANT_COMFY" = 1 ]; then
   setup_comfy_layer
 fi
 
 if [ "$WANT_WORKER" = 1 ]; then
-  if [ -z "$SIB" ]; then
-    echo "FAIL: --worker needs DGXM_SIBLING=<other box's fabric IP>" >&2
-    exit 1
-  fi
-  if ! "$HOME/monarch-env/bin/python" -c \
-    'import ipaddress,sys; ip=ipaddress.ip_address(sys.argv[1]); sys.exit(ip.is_unspecified or ip.is_multicast)' \
-    "$SIB"; then
-    echo "FAIL: DGXM_SIBLING must be the other box's fabric IP address, not a hostname; unspecified and multicast addresses are refused" >&2
-    exit 1
-  fi
   SSH_ARGS=(-o BatchMode=yes)
   [ -n "$KEY" ] && SSH_ARGS+=(-i "$KEY")
   # Send the program over stdin and quote each value with bash's %q, so no

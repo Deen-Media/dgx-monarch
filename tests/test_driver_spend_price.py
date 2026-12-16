@@ -20,6 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import prompt_queue_helpers
 from dgx_monarch import (
     config,
     driver_footprint,
@@ -150,6 +151,8 @@ def rig(monkeypatch):
     monkeypatch.setattr(driver_spend_price, "_pool_free_bytes", lambda: 0)
     context = {"prompt": PROMPT, "node": "7"}
     monkeypatch.setattr(driver_spend_price, "_context", lambda: (context["prompt"], context["node"]))
+    # ComfyUI's queue runs the prompt, so a mark is keyed by a task id the price finds again.
+    queue = prompt_queue_helpers.install(monkeypatch, prompt_queue_helpers.RunningQueue(lambda: context["prompt"]))
     graphs = {"graph": GRAPH}
     monkeypatch.setattr(driver_spend_price, "running_graph", lambda prompt_id: graphs["graph"])
     family = {"name": "minimax_h3"}
@@ -166,7 +169,7 @@ def rig(monkeypatch):
     monkeypatch.setitem(sys.modules, "comfy.memory_management", SimpleNamespace(aimdo_enabled=True))
     assert sorted(driver_spend_price.install()) == sorted(MAPPING)
     return SimpleNamespace(box=box, context=context, graphs=graphs, family=family, activations=activations,
-                           floor=driver_footprint.reserve_bytes(None))
+                           floor=driver_footprint.reserve_bytes(None), queue=queue)
 
 
 def _guide(frames: int, width: int = 1344, height: int = 768, vae=None):
@@ -244,6 +247,7 @@ def test_what_the_loader_charged_is_recorded_per_term():
     store: dict = {}
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(driver_spend_marks, "_CHARGED", store)
+        prompt_queue_helpers.install(patch, prompt_queue_helpers.RunningQueue(lambda: PROMPT))
         patch.setattr(loader_graph, "_artifact_bytes", lambda folders, name: SIZES.get(name, 0))
         patch.setattr("dgx_monarch.nodes.graph_live.live_nodes", lambda graph: frozenset(graph))
         driver_spend_marks.note_charged(PROMPT, terms, prompt)
@@ -724,13 +728,12 @@ def test_a_class_another_pack_registered_over_a_wrapped_name_is_named_once(rig, 
 
 
 def test_a_reused_prompt_id_does_not_carry_an_earlier_queues_marks(rig, monkeypatch):
-    """ComfyUI takes a client's own prompt id: a mark is keyed by the running item's queue number too."""
-    item = {"number": 1}
-    monkeypatch.setattr(driver_spend_marks, "running_item", lambda prompt_id: (item["number"], prompt_id, GRAPH))
+    """ComfyUI takes a client's own prompt id and priority: a mark is keyed by the running task id too."""
+    rig.queue.run(PROMPT, GRAPH, number=1)
     _mark(driver_spend_price.GUIDE_TERM, 100 * GIB)
     rig.box.value = 1 * GIB
     _guide(1)  # the same queue: marked, steps aside
-    item["number"] = 2  # the same id sent again, a new queue whose loader ComfyUI kept
+    rig.queue.run(PROMPT, GRAPH, number=1)  # the same id and priority sent again: a new task, the loader kept
     with pytest.raises(driver_spend_price.DriverSpendCapacityError):
         _guide(1)
     assert len(_Guide.calls) == 1

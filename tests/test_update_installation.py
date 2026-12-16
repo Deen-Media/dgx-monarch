@@ -8,6 +8,7 @@ import io
 import json
 import mmap
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -685,6 +686,175 @@ def test_retire_holds_back_a_slot_with_an_open_or_mapped_file(layout, capsys):
         if view is not None:
             view.close()
     assert _retire(request, capsys)[-1] == "RETIRED 2 0 0"
+
+
+def _gated_thread(process: Path, tid: int, argv: bytes = b"") -> Path:
+    """One thread of a process that blocks inspection, as ``task/<tid>`` shows it.
+
+    The kernel refuses its fd, maps and environ reads with EACCES, which modes
+    of 0 give here. No folder mode can make a cwd link refuse, so the thread
+    has none (a read that says its thread ended, which holds nothing). Its
+    argument list, which the kernel does not gate, reads.
+    """
+    if os.geteuid() == 0:
+        pytest.skip("root ignores file modes, so no read here refuses as the kernel's inspection check does")
+    thread = process / "task" / str(tid)
+    thread.mkdir(parents=True)
+    (thread / "cmdline").write_bytes(argv)
+    for name in ("maps", "environ"):
+        (thread / name).write_bytes(b"")
+        (thread / name).chmod(0)
+    (thread / "fd").mkdir(mode=0)
+    return thread
+
+
+def _guarded(pid: int, argv: list[bytes] | None, *, cwd: Path | None = None) -> Path:
+    """A process of this account, in the scan's proc root, whose cwd, fd, maps and environ reads fail.
+
+    The kernel gates those four reads behind one check that this account's own
+    service manager, its helper and an agent that blocks inspection of itself
+    refuse, on the process and on each of its threads. The process's own
+    entries are of the wrong type, so each of its reads fails, and its one
+    thread refuses as the kernel does (``_gated_thread``). ``argv`` is the
+    argument list, which the kernel does not gate; None makes that read fail
+    too. ``cwd`` makes the process's cwd read answer, to show that what one
+    source shows is kept when another fails.
+    """
+    process = retire_remote.RETIRE_PROC / str(pid)
+    process.mkdir()
+    if cwd is None:
+        (process / "cwd").write_bytes(b"")
+    else:
+        (process / "cwd").symlink_to(cwd)
+    (process / "fd").write_bytes(b"")
+    (process / "maps").mkdir()
+    (process / "environ").mkdir()
+    if argv is None:
+        (process / "cmdline").mkdir()
+    else:
+        (process / "cmdline").write_bytes(b"".join(arg + b"\0" for arg in argv))
+    _gated_thread(process, pid, b"".join(arg + b"\0" for arg in argv or []))
+    return process
+
+
+def _exited_leader(pid: int, tid: int, *, cwd: Path, pythonpath: Path | None = None) -> Path:
+    """A process whose leader thread has exited while thread ``tid`` runs on, as the kernel shows it.
+
+    The process's own reads and its leader's ``task/<pid>`` entry answer: cwd
+    absent (ENOENT), environ refused, maps, fd and argument list empty. The live
+    thread shows its working folder, its environment and an actor's arguments,
+    which name no slot.
+    """
+    process = retire_remote.RETIRE_PROC / str(pid)
+    for leader in (process, process / "task" / str(pid)):
+        leader.mkdir(parents=True)
+        (leader / "fd").mkdir()
+        (leader / "maps").write_bytes(b"")
+        (leader / "cmdline").write_bytes(b"")
+        (leader / "environ").write_bytes(b"")
+        (leader / "environ").chmod(0)
+    live = process / "task" / str(tid)
+    live.mkdir()
+    (live / "cwd").symlink_to(cwd)
+    (live / "fd").mkdir()
+    (live / "maps").write_bytes(b"")
+    (live / "environ").write_bytes(b"PATH=/usr/bin\0" + (b"PYTHONPATH=%s\0" % str(pythonpath).encode() if pythonpath else b""))
+    (live / "cmdline").write_bytes(b"python3\0-m\0monarch._src.actor.bootstrap_main\0")
+    return process
+
+
+def test_retire_removes_a_dead_slot_beside_a_process_that_blocks_inspection(layout, capsys):
+    """A user manager names no slot in its arguments, so it holds none, and the dead slot goes."""
+    base, request = _releases_with_a_prior_slot(layout)
+    dead = _old_slot(base, "u-cccccccccccc-dddddddddddddddd", journal="finalized")
+    _finalized(request, capsys)
+    _guarded(4242, [b"/usr/lib/systemd/systemd", b"--user"])
+    _guarded(4243, [b"(sd-pam)"])
+    assert _retire(request, capsys) == [f"REMOVED {dead.name} 100", "RETIRED 1 0 0"]
+    assert not dead.exists()
+
+
+def test_a_process_that_blocks_inspection_holds_the_slots_its_arguments_name(layout, capsys):
+    base, request = _releases_with_a_prior_slot(layout)
+    named = _old_slot(base, "u-cccccccccccc-dddddddddddddddd", journal="finalized")
+    embedded = _old_slot(base, "u-dddddddddddd-eeeeeeeeeeeeeeee", journal="finalized")
+    other = _old_slot(base, "u-eeeeeeeeeeee-ffffffffffffffff", journal="finalized")
+    _finalized(request, capsys)
+    _guarded(4242, [b"python3", b"--source=" + str(named / "site" / "run.py").encode()])
+    # A zombie leader shows no arguments; a live thread of it still does.
+    zombie = _guarded(4243, [])
+    _gated_thread(zombie, 4244, b"python3\0-c\0import sys; sys.path.insert(0, '" + str(embedded / "site").encode() + b"')\0")
+    assert _retire(request, capsys) == [f"REMOVED {other.name} 100", "RETIRED 1 0 2"]
+    assert named.is_dir() and embedded.is_dir() and not other.exists()
+
+
+def test_a_process_that_blocks_inspection_holds_a_slot_its_arguments_name_through_a_symlink(layout, capsys, tmp_path):
+    base, request = _releases_with_a_prior_slot(layout)
+    named = _old_slot(base, "u-cccccccccccc-dddddddddddddddd", journal="finalized")
+    other = _old_slot(base, "u-dddddddddddd-eeeeeeeeeeeeeeee", journal="finalized")
+    _finalized(request, capsys)
+    alias = tmp_path / "alias"
+    alias.symlink_to(named / "site")
+    _guarded(4242, [b"python3", str(alias / "run.py").encode()])
+    assert _retire(request, capsys) == [f"REMOVED {other.name} 100", "RETIRED 1 0 1"]
+    assert named.is_dir()
+
+
+def test_a_live_thread_of_a_process_whose_leader_exited_holds_its_slot(layout, capsys):
+    """A dying actor's leader thread exits first: the process's own reads show nothing and its
+    arguments name no slot, while a live thread still works in one slot or imports from another."""
+    base, request = _releases_with_a_prior_slot(layout)
+    working = _old_slot(base, "u-cccccccccccc-dddddddddddddddd", journal="finalized")
+    importing = _old_slot(base, "u-dddddddddddd-eeeeeeeeeeeeeeee", journal="finalized")
+    dead = _old_slot(base, "u-eeeeeeeeeeee-ffffffffffffffff", journal="finalized")
+    _finalized(request, capsys)
+    _exited_leader(4242, 4243, cwd=working / "site")
+    _exited_leader(4250, 4251, cwd=base, pythonpath=importing / "site")
+    assert _retire(request, capsys) == [f"REMOVED {dead.name} 100", "RETIRED 1 0 2"]
+    assert working.is_dir() and importing.is_dir()
+
+
+@pytest.mark.parametrize("fault", ["thread-read", "thread-list", "no-thread-list", "process-stat"])
+def test_a_process_its_threads_cannot_place_holds_every_slot(layout, capsys, fault):
+    """A read that fails other than by the kernel's inspection check, a thread list that cannot be
+    read while the process lives, and a process entry whose own stat fails leave it unplaced."""
+    base, request = _releases_with_a_prior_slot(layout)
+    slots = [_old_slot(base, f"u-cccccccccccc-{index:016x}", journal="finalized") for index in range(2)]
+    _finalized(request, capsys)
+    process = retire_remote.RETIRE_PROC / "4242"
+    if fault == "process-stat":
+        process.symlink_to(process)  # its stat fails with ELOOP, and so does every read through it
+    elif fault == "thread-read":
+        live = _exited_leader(4242, 4243, cwd=base) / "task" / "4243"
+        (live / "maps").unlink()
+        (live / "maps").mkdir()  # a read that fails with neither ENOENT nor the inspection check's EACCES
+    else:
+        _exited_leader(4242, 4243, cwd=base)
+        shutil.rmtree(process / "task")
+        if fault == "thread-list":
+            (process / "task").write_bytes(b"")
+    assert _retire(request, capsys) == ["RETIRED 0 0 2"]
+    assert all(slot.is_dir() for slot in slots)
+
+
+def test_a_process_whose_arguments_cannot_be_read_either_holds_every_slot(layout, capsys):
+    base, request = _releases_with_a_prior_slot(layout)
+    slots = [_old_slot(base, f"u-cccccccccccc-{index:016x}", journal="finalized") for index in range(2)]
+    _finalized(request, capsys)
+    _guarded(4242, None)
+    assert _retire(request, capsys) == ["RETIRED 0 0 2"]
+    assert all(slot.is_dir() for slot in slots)
+
+
+def test_a_refused_read_keeps_what_another_source_of_the_same_process_showed(layout, capsys):
+    """The working folder still holds its slot when the environment, maps and open files cannot be read."""
+    base, request = _releases_with_a_prior_slot(layout)
+    working = _old_slot(base, "u-cccccccccccc-dddddddddddddddd", journal="finalized")
+    other = _old_slot(base, "u-dddddddddddd-eeeeeeeeeeeeeeee", journal="finalized")
+    _finalized(request, capsys)
+    _guarded(4242, [b"sleep", b"60"], cwd=working / "site")
+    assert _retire(request, capsys) == [f"REMOVED {other.name} 100", "RETIRED 1 0 1"]
+    assert working.is_dir()
 
 
 def test_retire_reads_the_running_workers_own_source_path(layout, monkeypatch, capsys):

@@ -149,15 +149,15 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
    and a later reader reads it: `record()` answers `NAME_NOT_DURABLE`, neither
    True nor False, its callers say the row is in the ledger and may not survive
    a power cut, a grant row so written refuses its grant
-   ([`test_consent_endpoints.py:1821-1858`](../tests/test_consent_endpoints.py#L1821-L1858 "anchor:test_an_accept_whose_row_is_read_but_not_durable_is_refused_and_says_so")),
+   ([`test_consent_endpoints.py:1977-2014`](../tests/test_consent_endpoints.py#L1977-L2014 "anchor:test_an_accept_whose_row_is_read_but_not_durable_is_refused_and_says_so")),
    and a revoke so answered still takes effect, since a revoke changes the memo
    first and writes its row as best it can: the standing auto-rescue toggle goes
    off whether its revoke row is not durable or not written at all, and one
    consent's revoke stands, each with a 200 whose `notice` says which
-   ([`test_consent_endpoints.py:1363-1380`](../tests/test_consent_endpoints.py#L1363-L1380 "anchor:test_the_toggle_turns_off_when_its_revoke_row_is_read_but_its_directory_did_not_sync"),
-   [`test_consent_endpoints.py:1434-1460`](../tests/test_consent_endpoints.py#L1434-L1460 "anchor:test_the_toggle_turns_off_when_its_revoke_row_is_not_written"),
-   [`test_consent_endpoints.py:1463-1477`](../tests/test_consent_endpoints.py#L1463-L1477 "anchor:test_the_toggle_turns_off_before_its_revoke_row_and_on_after_its_grant_row"),
-   [`test_consent_endpoints.py:1797-1818`](../tests/test_consent_endpoints.py#L1797-L1818 "anchor:test_a_revoke_whose_row_is_not_durable_or_not_written_is_revoked_and_says_so"));
+   ([`test_consent_endpoints.py:1519-1536`](../tests/test_consent_endpoints.py#L1519-L1536 "anchor:test_the_toggle_turns_off_when_its_revoke_row_is_read_but_its_directory_did_not_sync"),
+   [`test_consent_endpoints.py:1590-1616`](../tests/test_consent_endpoints.py#L1590-L1616 "anchor:test_the_toggle_turns_off_when_its_revoke_row_is_not_written"),
+   [`test_consent_endpoints.py:1619-1633`](../tests/test_consent_endpoints.py#L1619-L1633 "anchor:test_the_toggle_turns_off_before_its_revoke_row_and_on_after_its_grant_row"),
+   [`test_consent_endpoints.py:1953-1974`](../tests/test_consent_endpoints.py#L1953-L1974 "anchor:test_a_revoke_whose_row_is_not_durable_or_not_written_is_revoked_and_says_so"));
    readers take the shared lock when a writer lets go of it within
    1.5 s (`gate_ledger_io.READ_LOCK_DEADLINE_S`), so a live writer's row is never
    read half written, and read without it past that bound, so a stopped writer
@@ -545,8 +545,8 @@ copied from historical evidence.
    views cannot hide behind distinct storage objects; zero-length
    shared-storage detection uses public storage-object identity. The boundary is
    [`latent_outputs.py:115-135`](../src/dgx_monarch/nodes/latent_outputs.py#L115-L135 "anchor:_shares_storage"), covered for flat and packed outputs by
-   [`test_adapter_remediation.py:889-918`](../tests/test_adapter_remediation.py#L889-L918 "anchor:test_shifted_distinct_storages_are_detected_as_aliases"),
-   [`test_adapter_remediation.py:921-958`](../tests/test_adapter_remediation.py#L921-L958 "anchor:test_packed_empty_views_detect_shared_storage_without_false_positive"),
+   [`test_adapter_remediation.py:890-919`](../tests/test_adapter_remediation.py#L890-L919 "anchor:test_shifted_distinct_storages_are_detected_as_aliases"),
+   [`test_adapter_remediation.py:922-959`](../tests/test_adapter_remediation.py#L922-L959 "anchor:test_packed_empty_views_detect_shared_storage_without_false_positive"),
    [`test_sampling_dp.py:554-580`](../tests/test_sampling_dp.py#L554-L580 "anchor:test_sampler_leader_paths_reject_tensor_subclass_outputs"), and
    [`test_pipeline.py:975-985`](../tests/test_pipeline.py#L975-L985 "anchor:test_pipeline_rejects_tensor_subclass_outputs").
    Auto-active, policy-mismatch, failed-flip, fresh-load-ordering, and divergence
@@ -688,7 +688,7 @@ copied from historical evidence.
     Authorization, setup binding, driver validation, and
     worker revalidation are
     [`gate_identity.py:346-486`](../src/dgx_monarch/nodes/gate_identity.py#L346-L486 "anchor:authorize_normal_render"),
-    [`render_submit.py:228-473`](../src/dgx_monarch/nodes/render_submit.py#L228-L473 "anchor:_submit_render_guarded"),
+    [`render_submit.py:229-474`](../src/dgx_monarch/nodes/render_submit.py#L229-L474 "anchor:_submit_render_guarded"),
     [`mesh_residency.py:96-161`](../src/dgx_monarch/mesh_residency.py#L96-L161 "anchor:assert_normal_render_residency_mode"),
     [`mesh_residency.py:253-397`](../src/dgx_monarch/mesh_residency.py#L253-L397 "anchor:assert_normal_render_residency_grant"),
     [`mesh_rpc.py:276-399`](../src/dgx_monarch/mesh_rpc.py#L276-L399 "anchor:verify_request_artifacts"), and
@@ -868,7 +868,7 @@ copied from historical evidence.
     A later current-source PASS permits a fresh consent, and the older FAIL
     then stays in the ledger only as audit history. These rules are implemented in
     [`consent_quarantine.py:349-422`](../src/dgx_monarch/nodes/consent_quarantine.py#L349-L422 "anchor:quarantine_decisions") and
-    [`consent_routes.py:145-173`](../src/dgx_monarch/nodes/consent_routes.py#L145-L173 "anchor:_live_rows"), and covered by
+    [`consent_routes.py:83-111`](../src/dgx_monarch/nodes/consent_routes.py#L83-L111 "anchor:_live_rows"), and covered by
     [`test_consent_endpoints.py:501-519`](../tests/test_consent_endpoints.py#L501-L519 "anchor:test_accept_refuses_a_card_after_persisted_gate_fail"),
     [`test_consent_endpoints.py:522-543`](../tests/test_consent_endpoints.py#L522-L543 "anchor:test_consent_state_omits_quarantined_rows_without_mutating_them"),
     [`test_consent_endpoints.py:546-570`](../tests/test_consent_endpoints.py#L546-L570 "anchor:test_consent_state_uses_one_memo_snapshot_for_rows_and_quarantine"),
@@ -916,21 +916,31 @@ copied from historical evidence.
     [`consent_standing.py:80-110`](../src/dgx_monarch/nodes/consent_standing.py#L80-L110 "anchor:_change"),
     [`consent_standing.py:113-133`](../src/dgx_monarch/nodes/consent_standing.py#L113-L133 "anchor:toggle"),
     covered by
-    [`test_consent_endpoints.py:1488-1502`](../tests/test_consent_endpoints.py#L1488-L1502 "anchor:test_a_toggle_whose_memo_is_not_replaced_does_not_change_and_writes_no_revoke_row"),
-    [`test_consent_endpoints.py:1505-1543`](../tests/test_consent_endpoints.py#L1505-L1543 "anchor:test_the_toggle_follows_its_memo_when_only_the_memos_directory_did_not_sync"),
-    [`test_consent_endpoints.py:1546-1565`](../tests/test_consent_endpoints.py#L1546-L1565 "anchor:test_an_unreadable_memo_after_a_store_error_reads_as_off"),
-    [`test_consent_endpoints.py:1568-1597`](../tests/test_consent_endpoints.py#L1568-L1597 "anchor:test_an_on_and_an_off_at_once_take_turns"),
-    [`test_consent_endpoints.py:1600-1642`](../tests/test_consent_endpoints.py#L1600-L1642 "anchor:test_a_change_whose_route_gave_up_does_nothing"),
-    [`test_consent_endpoints.py:1672-1710`](../tests/test_consent_endpoints.py#L1672-L1710 "anchor:test_an_on_whose_route_gave_up_does_not_turn_rescue_on_later"),
-    [`test_consent_endpoints.py:1713-1742`](../tests/test_consent_endpoints.py#L1713-L1742 "anchor:test_an_off_whose_route_gave_up_still_turns_rescue_off_and_logs_it_once") and
-    [`test_consent_endpoints.py:1745-1758`](../tests/test_consent_endpoints.py#L1745-L1758 "anchor:test_an_on_whose_grant_row_lands_inside_the_margin_does_not_save")).
-    The publication boundary is
-    [`consent_store.py:273-294`](../src/dgx_monarch/consent_store.py#L273-L294 "anchor:_write_atomic") and
-    [`consent_store.py:297-311`](../src/dgx_monarch/consent_store.py#L297-L311 "anchor:_fsync_parent_directory"), covered by
+    [`test_consent_endpoints.py:1644-1658`](../tests/test_consent_endpoints.py#L1644-L1658 "anchor:test_a_toggle_whose_memo_is_not_replaced_does_not_change_and_writes_no_revoke_row"),
+    [`test_consent_endpoints.py:1661-1699`](../tests/test_consent_endpoints.py#L1661-L1699 "anchor:test_the_toggle_follows_its_memo_when_only_the_memos_directory_did_not_sync"),
+    [`test_consent_endpoints.py:1702-1721`](../tests/test_consent_endpoints.py#L1702-L1721 "anchor:test_an_unreadable_memo_after_a_store_error_reads_as_off"),
+    [`test_consent_endpoints.py:1724-1753`](../tests/test_consent_endpoints.py#L1724-L1753 "anchor:test_an_on_and_an_off_at_once_take_turns"),
+    [`test_consent_endpoints.py:1756-1798`](../tests/test_consent_endpoints.py#L1756-L1798 "anchor:test_a_change_whose_route_gave_up_does_nothing"),
+    [`test_consent_endpoints.py:1828-1866`](../tests/test_consent_endpoints.py#L1828-L1866 "anchor:test_an_on_whose_route_gave_up_does_not_turn_rescue_on_later"),
+    [`test_consent_endpoints.py:1869-1898`](../tests/test_consent_endpoints.py#L1869-L1898 "anchor:test_an_off_whose_route_gave_up_still_turns_rescue_off_and_logs_it_once") and
+    [`test_consent_endpoints.py:1901-1914`](../tests/test_consent_endpoints.py#L1901-L1914 "anchor:test_an_on_whose_grant_row_lands_inside_the_margin_does_not_save")).
+    A memo the OS will not let the store read refuses every grant, revoke and
+    toggle with `ConsentStoreError`, naming the file and the step that clears
+    it, and changes nothing. A memo read whole whose bytes are not a memo
+    holds no grant anyone can honor: the next grant, revoke or toggle keeps
+    those bytes as `consent_memo.json.corrupt-<n>` (never replacing an earlier
+    one), logs at ERROR that every earlier grant is gone, and starts an empty
+    memo, which fails safe. A reader treats either as holding no grant and
+    logs it once. The publication boundary is
+    [`consent_memo_file.py:98-120`](../src/dgx_monarch/consent_memo_file.py#L98-L120 "anchor:write_atomic") and
+    [`consent_memo_file.py:123-137`](../src/dgx_monarch/consent_memo_file.py#L123-L137 "anchor:fsync_parent"), covered by
     [`test_consent_store.py:122-140`](../tests/test_consent_store.py#L122-L140 "anchor:test_directory_fsync_failure_after_replace_is_loud") and
     [`test_consent_store.py:143-165`](../tests/test_consent_store.py#L143-L165 "anchor:test_directory_fsync_cancellation_is_not_recast_as_success").
     A ceremony FAIL that quarantines a lever also revokes the class C memo that
-    covered it; a class K accuracy waiver clears a math guard rather than a
+    covered it, reading the memo under the same locks as the write: a memo that
+    cannot be read is an ERROR naming the checkpoint and the memo, never a read
+    of no grant, since the disproved grant would be live again once the
+    quarantine lifts. A class K accuracy waiver clears a math guard rather than a
     lever and is not revoked. Both rows remain on disk: the waiver records what
     was allowed; the FAIL
     records what was later proven unsafe and governs trust lookup. Quarantine
@@ -966,7 +976,7 @@ copied from historical evidence.
   boundaries are
   [`gate_identity.py:288-301`](../src/dgx_monarch/nodes/gate_identity.py#L288-L301 "anchor:model_for_request"),
   [`gate_identity.py:346-486`](../src/dgx_monarch/nodes/gate_identity.py#L346-L486 "anchor:authorize_normal_render"),
-  [`render_submit.py:228-473`](../src/dgx_monarch/nodes/render_submit.py#L228-L473 "anchor:_submit_render_guarded"),
+  [`render_submit.py:229-474`](../src/dgx_monarch/nodes/render_submit.py#L229-L474 "anchor:_submit_render_guarded"),
   [`mesh_rpc.py:276-399`](../src/dgx_monarch/mesh_rpc.py#L276-L399 "anchor:verify_request_artifacts"),
   [`worker_authorization.py:9-65`](../src/dgx_monarch/actor/worker_authorization.py#L9-L65 "anchor:verify_sample_artifact_authorization"), and
   [`worker_authorization.py:145-155`](../src/dgx_monarch/actor/worker_authorization.py#L145-L155 "anchor:assert_resident_artifact_identity"), with source-skew coverage in

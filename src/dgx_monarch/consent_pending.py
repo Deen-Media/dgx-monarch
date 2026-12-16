@@ -27,6 +27,7 @@ from . import accuracy_waiver, consent_store
 from .consent_kinds import KIND_SPECS, KindSpec, consent_context, numbers_from_measured
 from .gate_audit_vocab import check_guard, new_consent_id
 from .log import get_logger
+from .raising_prompt import raising_prompt_id
 
 # Re-export these names so refusal sites use one import. ``refusal.refusal`` is
 # the sole source of the user-facing action sentence.
@@ -121,6 +122,7 @@ class PendingConsent:
     # What an action kind's card acts on (nodes/old_model_clear.py). It lives on
     # the entry, so dismissal, expiry and the card limit drop it with the card.
     binding: Any = None
+    prompt_id: str | None = None
 
 
 _PENDING: OrderedDict[str, PendingConsent] = OrderedDict()
@@ -276,6 +278,7 @@ def _card(entry: PendingConsent) -> dict[str, Any]:
         "id": entry.id,
         "key": entry.key,
         "consent_id": entry.consent_id,
+        **({"prompt_id": entry.prompt_id} if entry.prompt_id else {}),
         "kind": spec.kind,
         "class": spec.refusal_class,
         "style": spec.style,
@@ -311,6 +314,7 @@ def register_pending(descriptor: object) -> dict[str, object] | None:
             return None
         key = consent_store.memo_key(desc.kind, desc.path, desc.memo_context)
         now = time.time()
+        prompt_id = raising_prompt_id()
         with _PENDING_LOCK:
             _expire(now)
             existing = _PENDING.get(key)
@@ -320,8 +324,12 @@ def register_pending(descriptor: object) -> dict[str, object] | None:
                 existing.occurrences += 1
                 existing.seen_at = now
                 existing.descriptor = desc
+                if prompt_id:  # the card passes to the prompt that asked last
+                    existing.prompt_id = prompt_id
                 return _card(existing)
-            entry = PendingConsent(id="p-" + secrets.token_hex(6), key=key, descriptor=desc)
+            entry = PendingConsent(
+                id="p-" + secrets.token_hex(6), key=key, descriptor=desc, prompt_id=prompt_id,
+            )
             if _usable_consent_id(desc.consent_id):
                 # Preserve the refusal's valid identifier across all records.
                 # Invalid identifiers are replaced before click-time validation.
@@ -349,24 +357,25 @@ def pending_count() -> int:
         return len(_PENDING)
 
 
-def peek_pending(key: str, pending_id: str) -> PendingConsent | None:
+def peek_pending(key: str, pending_id: str, prompt_id: str | None = None) -> PendingConsent | None:
     """Return the matching invitation without removing it.
 
     Validation and persistence occur before removal so a failed grant remains
-    retryable.
+    retryable. A ``prompt_id`` matches only a card the same prompt raised last.
     """
     with _PENDING_LOCK:
         _expire(time.time())
         entry = _PENDING.get(key)
-        return entry if entry is not None and entry.id == pending_id else None
+        return entry if entry is not None and entry.id == pending_id and prompt_id in (
+            None, entry.prompt_id) else None
 
 
-def take_pending(key: str, pending_id: str) -> PendingConsent | None:
-    """Remove and return the invitation matching both key and identifier."""
+def take_pending(key: str, pending_id: str, prompt_id: str | None = None) -> PendingConsent | None:
+    """Remove and return the invitation matching key, identifier and, when named, prompt."""
     with _PENDING_LOCK:
         _expire(time.time())
         entry = _PENDING.get(key)
-        if entry is None or entry.id != pending_id:
+        if entry is None or entry.id != pending_id or prompt_id not in (None, entry.prompt_id):
             return None
         _PENDING.pop(key, None)
         return entry

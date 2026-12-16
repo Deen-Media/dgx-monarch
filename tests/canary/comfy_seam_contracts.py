@@ -150,8 +150,11 @@ The seams, in run order:
  44. skip layer guidance simple  the stock node's widgets, and the two
                               single-cond calls with an identity skip it makes
                               inside its window, one call outside or at CFG 1
- 45. lora shape-changing set  the shape test the LoRA shape guard runs, and the
-                              control LoRA that widens video_embedder
+ 45. lora shape-changing set  the shape test the LoRA shape guard runs, the
+                              control LoRA that widens video_embedder, and
+                              convert_lora's trigger key sets in order, each
+                              with the bake price's treatment: whole, or by
+                              its mapped weights for a prefix rename only
  46. dynamic prompt asymmetry  CLIP Text Encode's text declares dynamicPrompts and
                               Text (Multiline)'s value does not, which the JSON
                               prompts of the MOSS-Image layout and Ideogram 4
@@ -230,9 +233,10 @@ before ComfyUI 0.45.0 the MiniMax-H3-Image seams say the model is absent
                               check counts to refuse before the load
  64. driver spend wraps       the executor's run of Add Guide reaching the
                               driver's spend price, Load CLIP reaching the
-                              wrapped load, and the running prompt's id and
+                              wrapped load, the running prompt's id and
                               graph, which price a re-queue's encode or load
-                              the loader did not see
+                              the loader did not see, and the running task
+                              id that keys what the loader charged
  65. adaptive-step samplers   the samplers whose model call count follows the
                               latent, which the driver refuses under data
                               parallelism with FSDP, by name, as the SAMPLER
@@ -6339,6 +6343,163 @@ def _assert_lora_shape_changing_set_seam() -> None:
         "lora shape-changing set seam: a plain LoRA patch now changes the weight's shape")
     assert comfy.lora.calculate_shape(plain.patches[key], weight, key) == weight.shape, (
         "lora shape-changing set seam: a same-shape diff patch now changes the weight's shape")
+    _assert_convert_lora_triggers()
+
+
+def _module_def(module: object, name: str) -> object | None:
+    """The ``ast.FunctionDef`` of ``module``'s one top-level ``def name``, when the
+    function the module holds under ``name``, in its namespace (what its own code
+    calls) and as its attribute (what a caller outside reads) alike, runs exactly
+    that def's code, compiled again from the module's file, with the module's own
+    globals: no wrapper, other def, swapped code or rebinding. None for anything
+    else."""
+    import ast
+    import types
+
+    function = vars(module).get(name)
+    if not (isinstance(function, types.FunctionType) and getattr(module, name, None) is function
+            and function.__globals__ is vars(module)):
+        return None
+    source = inspect.getsource(module)  # type: ignore[arg-type]
+    defs = [node for node in ast.parse(source).body if getattr(node, "name", None) == name]
+    compiled = [const for const in compile(source, "<module>", "exec", dont_inherit=True).co_consts
+                if isinstance(const, types.CodeType) and const.co_name == name]
+    return defs[0] if defs and isinstance(defs[0], ast.FunctionDef) and compiled == [function.__code__] else None
+
+
+def _plain_function(module: object, name: str) -> object | None:
+    """``_module_def`` for a def of one plain parameter: no decorator, default,
+    annotation, star, keyword-only or positional-only parameter."""
+    node = _module_def(module, name)
+    if node is None:
+        return None
+    arguments = node.args  # type: ignore[attr-defined]
+    if (node.decorator_list or node.returns is not None or arguments.posonlyargs or arguments.vararg
+            or arguments.kwonlyargs or arguments.kwarg or arguments.defaults or len(arguments.args) != 1
+            or arguments.args[0].annotation is not None):
+        return None
+    return node
+
+
+def _without_docstring(body: list) -> list:
+    import ast
+
+    leading = body[:1] and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+        and isinstance(body[0].value.value, str)
+    return body[1:] if leading else body
+
+
+def _is_name(node: object, name: str) -> bool:
+    import ast
+
+    return isinstance(node, ast.Name) and node.id == name
+
+
+def _comfy_prefix_replace(module: object, func: object) -> bool:
+    """``func`` spells ``comfy.utils.state_dict_prefix_replace``, ``module``'s
+    ``comfy`` is the comfy package, that function runs the def in comfy/utils.py
+    as that file spells it (``_module_def``), and on one sample it moves a key
+    with the prefix to the new prefix and keeps another key, each value the same
+    object. One sample shows no more than that: the check does not pin the def's
+    own text, so a helper that also rewrote a key the sample lacks would pass."""
+    import ast
+
+    if not (isinstance(func, ast.Attribute) and func.attr == "state_dict_prefix_replace"
+            and isinstance(func.value, ast.Attribute) and func.value.attr == "utils"
+            and _is_name(func.value.value, "comfy")):
+        return False
+    package, utils = sys.modules.get("comfy"), sys.modules.get("comfy.utils")
+    if vars(module).get("comfy") is not package or getattr(package, "utils", None) is not utils:
+        return False
+    if _module_def(utils, "state_dict_prefix_replace") is None:
+        return False
+    replace = utils.state_dict_prefix_replace  # type: ignore[union-attr]
+    kept, moved = object(), object()
+    out = replace({"lora_unet__a.weight": moved, "b.weight": kept}, {"lora_unet__": "lora_unet_"})
+    return (isinstance(out, dict) and sorted(out) == ["b.weight", "lora_unet_a.weight"]
+            and out["lora_unet_a.weight"] is moved and out["b.weight"] is kept)
+
+
+def _convert_lora_treatment(module: object, name: str) -> str:
+    """"rename" ONLY for a converter of exactly one form: a plain one-parameter
+    def (``_plain_function``) whose body, past a docstring, is the lone
+    ``return comfy.utils.state_dict_prefix_replace(<that parameter>,
+    {"lora_unet__": "lora_unet_"})`` with no other argument: the one table the
+    Wan Fun converter was validated with, whose rename the ordinary mapping
+    ignores. "whole" for anything else, any other table included, which may
+    turn keys into new patches, so a person reads the new converter."""
+    import ast
+
+    node = _plain_function(module, name)
+    if node is None:
+        return "whole"
+    body = _without_docstring(node.body)
+    call = body[0].value if len(body) == 1 and isinstance(body[0], ast.Return) else None
+    if not (isinstance(call, ast.Call) and len(call.args) == 2 and not call.keywords
+            and _is_name(call.args[0], node.args.args[0].arg) and isinstance(call.args[1], ast.Dict)
+            and _comfy_prefix_replace(module, call.func)):
+        return "whole"
+    table = call.args[1]
+    # A ``**`` entry has no key node and a computed side is no Constant: either reads None.
+    pairs = [(old.value, new.value) if isinstance(old, ast.Constant) and isinstance(new, ast.Constant) else None
+             for old, new in zip(table.keys, table.values, strict=True)]
+    return "rename" if pairs == [("lora_unet__", "lora_unet_")] else "whole"
+
+
+def _assert_convert_lora_triggers() -> None:
+    """convert_lora's trigger key sets, in its order, and how capacity_lora_bake prices each.
+
+    capacity_lora_bake reads a LoRA's keys as load_lora would and skips a bare
+    ``.weight`` or ``.bias`` no adapter reads. A file convert_lora rewrites first
+    can turn such a key into an applied patch, so a set whose converter does more
+    than rename prices whole; one whose converter only renames a prefix the
+    mapping ignores (Wan Fun's) prices by its mapped weights
+    (``_CONVERT_LORA_TRIGGERS``). Each ``if`` of convert_lora must test only
+    ``"<key>" in sd`` terms joined by ``and`` and return one converter called on
+    exactly convert_lora's own ``sd``; its body holds nothing else, past a
+    docstring, but a last ``return sd``, so nothing rebinds ``sd`` before a
+    branch. The sets, their order and each converter's treatment
+    (``_convert_lora_treatment``, which reads "rename" for one exact form and
+    one table only) must equal the repo's, so a new converter or table, or a
+    branch that does anything more, fails here.
+    """
+    import ast
+    import importlib
+
+    from dgx_monarch.capacity_lora_bake import _CONVERT_LORA_TRIGGERS
+
+    module = importlib.import_module("comfy.lora_convert")
+    function = _plain_function(module, "convert_lora")
+    assert function is not None, (
+        "lora convert trigger seam: comfy.lora_convert.convert_lora is no plain one-parameter def of its module")
+    parameter = function.args.args[0].arg  # type: ignore[attr-defined]
+    body = _without_docstring(function.body)  # type: ignore[attr-defined]
+    assert body and isinstance(body[-1], ast.Return) and _is_name(body[-1].value, parameter), (
+        f"lora convert trigger seam: convert_lora does not end by returning {parameter} unchanged")
+    found: list[tuple[frozenset[str], str]] = []
+    for node in body[:-1]:
+        assert isinstance(node, ast.If) and not node.orelse, (
+            f"lora convert trigger seam: convert_lora runs {ast.unparse(node)[:120]!r} beside its key-in-sd branches")
+        terms = node.test.values if isinstance(node.test, ast.BoolOp) and isinstance(node.test.op, ast.And) \
+            else [node.test]
+        keys = []
+        for term in terms:
+            assert (isinstance(term, ast.Compare) and len(term.ops) == 1 and isinstance(term.ops[0], ast.In)
+                    and isinstance(term.left, ast.Constant) and isinstance(term.left.value, str)
+                    and _is_name(term.comparators[0], parameter)), (
+                f"lora convert trigger seam: convert_lora tests {ast.unparse(node.test)!r}, "
+                f"which is no set of key-in-{parameter} terms")
+            keys.append(term.left.value)
+        returned = node.body[0].value if len(node.body) == 1 and isinstance(node.body[0], ast.Return) else None
+        assert (isinstance(returned, ast.Call) and isinstance(returned.func, ast.Name) and not returned.keywords
+                and len(returned.args) == 1 and _is_name(returned.args[0], parameter)), (
+            f"lora convert trigger seam: convert_lora's branch on {sorted(keys)} returns no converter called "
+            f"on {parameter} alone")
+        found.append((frozenset(keys), _convert_lora_treatment(module, returned.func.id)))
+    pinned = [(frozenset(trigger), how) for trigger, how in _CONVERT_LORA_TRIGGERS]
+    assert found == pinned, (
+        f"lora convert trigger seam: convert_lora triggers on {[(sorted(k), how) for k, how in found]}, "
+        f"capacity_lora_bake on {[(sorted(k), how) for k, how in pinned]}")
 
 
 def _assert_dynamic_prompt_asymmetry_seam() -> None:
@@ -7686,8 +7847,10 @@ def _assert_driver_spend_wraps_seam() -> None:
         its start and never reloads a node module in place;
      4. the executing context carries the prompt and node id; the server keeps
         its queue as ``PromptServer.instance.prompt_queue``; the prompt worker
-        runs ``item[2]`` under the id ``item[1]``; and a running queue item is
-        (number, prompt id, prompt, ...), read with ``get_current_queue_volatile``.
+        runs ``item[2]`` under the id ``item[1]``; a running queue item is
+        (number, prompt id, prompt, ...), read with ``get_current_queue_volatile``;
+        and the task id ``PromptQueue.get`` returns keys that item in
+        ``currently_running`` (``_assert_running_task_counter``).
     """
     import asyncio
     import importlib
@@ -7826,10 +7989,11 @@ def _assert_driver_spend_wraps_seam() -> None:
         queue = execution.PromptQueue(StandInServer())
         graph = {"1": {"class_type": "X", "inputs": {}}}
         queue.put((0, "seam-prompt", graph, {}, [], {}))
-        queue.get(timeout=1)
+        _item, task_id = queue.get(timeout=1)
         running, _queued = queue.get_current_queue_volatile()
         assert running and running[0][1] == "seam-prompt" and running[0][2] == graph, (
             "driver spend wraps seam: a running queue item is no longer (number, prompt id, prompt, ...)")
+        _assert_running_task_counter(queue, "seam-prompt", task_id)
     finally:
         for owner, attr, value in kept:
             setattr(owner, attr, value)
@@ -7839,6 +8003,26 @@ def _assert_driver_spend_wraps_seam() -> None:
             setattr(nodes.NODE_CLASS_MAPPINGS[name], attribute, method)
         for name in added:
             nodes.NODE_CLASS_MAPPINGS.pop(name, None)
+
+
+def _assert_running_task_counter(queue: object, prompt_id: str, task_id: object) -> None:
+    """The counter the driver keys a prompt's spend marks by (driver_spend_marks.queue_key).
+
+    ``PromptQueue.get`` hands the executor a task id, from a counter it never
+    reuses, that keys ``currently_running`` with the prompt id at index 1, and
+    the driver reads that id for the prompt. Without it the driver cannot tell
+    two runs of one client prompt id and priority apart, so it prices every
+    spend live: safe, but each guided render is priced twice.
+    """
+    from dgx_monarch import driver_spend_marks
+
+    running = getattr(queue, "currently_running", None)
+    item = running.get(task_id) if isinstance(running, dict) else None
+    assert isinstance(item, (list, tuple)) and len(item) > 2 and item[1] == prompt_id, (
+        "driver spend wraps seam: PromptQueue.get's task id no longer keys currently_running with the "
+        "prompt id at index 1, so the driver prices every spend live (driver_spend_marks.queue_key)")
+    assert driver_spend_marks._running_task_id(queue, prompt_id) == f"task:{task_id}", (
+        "driver spend wraps seam: the driver no longer reads the running task id ComfyUI assigned")
 
 
 def _assert_adaptive_step_samplers_seam() -> None:
