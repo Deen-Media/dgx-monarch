@@ -20,6 +20,7 @@ from typing import Any
 
 from .. import __version__
 from ..gate_ledger import GATE_PROTOCOL_VERSION, GateLedger
+from ..gate_ledger_withdrawal import NAME_NOT_DURABLE
 
 TERMINAL_VERDICTS = ("PASS", "FAIL", "INCONCLUSIVE")
 REPAIR_REASON = "repaired: ceremony ended without a terminal row"
@@ -119,8 +120,16 @@ def repair(report_dir: str, *, apply: bool) -> int:
         for line, row, contexts in orphans:
             detail = _repair_detail(line, row)
             for context in contexts:
-                if not ledger.record(row["key"], row["artifacts"], row["comfy"],
-                                     "INCONCLUSIVE", detail, context):
+                took = ledger.record(row["key"], row["artifacts"], row["comfy"],
+                                     "INCONCLUSIVE", detail, context)
+                if took == NAME_NOT_DURABLE:
+                    # Stops all the same: every later append meets the same disk.
+                    print(f"error: the terminal row for {_describe(line, row, contexts)} "
+                          "is in the ledger and readers read it, though a power cut could "
+                          "lose it: the ledger's directory did not sync, so the repair "
+                          "stopped there", file=sys.stderr)
+                    return 2
+                if not took:
                     print(f"error: could not append the terminal row for "
                           f"{_describe(line, row, contexts)}", file=sys.stderr)
                     return 2

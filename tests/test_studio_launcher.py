@@ -280,19 +280,19 @@ def test_a_failed_replacement_keeps_the_record_of_the_earlier_file(tmp_path, lau
     state = private(tmp_path / "state")
     target = private(tmp_path / "secrets") / "studio-token"
     killed_start_leftovers(state, target, "A" * 43 + "\n")
-    replace = sign_in.replace_private
+    swap = sign_in.swap_private
 
-    def full_disk(path, data):
+    def full_disk(path, data, read, content):
         if path == target:
             raise OSError(errno.ENOSPC, "No space left on device")
-        return replace(path, data)
+        return swap(path, data, read, content)
 
-    monkeypatch.setattr(sign_in, "replace_private", full_disk)
+    monkeypatch.setattr(sign_in, "swap_private", full_disk)
     with pytest.raises(SystemExit) as stopped:
         launcher.main(["--state-dir", str(state), "--token-file", str(target)])
     assert stopped.value.code == f"Cannot write the owner token file {target}: No space left on device."
     assert target.read_text() == "A" * 43 + "\n" and (state / token_record.RECORD_FILE).exists()
-    monkeypatch.setattr(sign_in, "replace_private", replace)
+    monkeypatch.setattr(sign_in, "swap_private", swap)
     seen = {}
     launch.during = lambda: seen.update(text=target.read_text())
     assert launcher.main(["--state-dir", str(state), "--token-file", str(target)]) == 0

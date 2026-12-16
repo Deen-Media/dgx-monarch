@@ -131,6 +131,14 @@ runtime's own pin guard (`attention_pins.py`), so these labels read basis
   must match: the same file name in another folder is another checkpoint,
   and a card that names only the file name of a checkpoint the cell loads
   from a folder is not taken, since any folder's copy could have raised it.
+  A card also carries the id of the prompt that raised it. The grant takes
+  only a card the cell's cold leg raised and the dismissal only a card the
+  refused leg raised, and each sends that id with its request. A card that
+  names another prompt, or none, is left where it is, and the grant's detail
+  counts the cards it left. A dismissal counts as done only where the driver
+  answers that it dismissed the card; an answer that dismissed nothing (the
+  card was gone, or another prompt had taken it) is recorded as a failure
+  with what the driver said.
 - **A pinned bf16 or fp16 file under FSDP asks nothing at the pin guard.** The
   FSDP launch check does not count its uint8 config tensors, so it proves the
   file's precision, and the shard build clears the pins; the record says
@@ -405,7 +413,9 @@ stays. If that work is still on the queue when the drain's ten minutes end,
 the session ends and says so; let the work finish, then resume. If
 submission loses its response, the runner stops the session: the driver may
 have queued the prompt, but no ID is available to settle it. Check the
-driver's queue and settle that work before restarting the sweep.
+driver's queue and settle that work before restarting the sweep. A wait on
+the queue keeps its bound too: each queue request, and each pause between
+two, takes no more than the time left in it.
 
 **Launch it detached with a log.** A wave runs longer than a login shell:
 
@@ -499,7 +509,19 @@ palette frame through its palette, a 16-bit gray frame at full range. A
 16-bit colour PNG (RGB, RGBA, or gray with alpha) is not scored, since Pillow
 reads it at 8 bits and two frames that differ in the low byte would read
 identical; such a compare reads CHECK, as does a frame against one of another
-bit depth.
+bit depth. A PNG's transparent colour (its tRNS chunk) is scored as alpha in
+a gray or RGB frame of 8 bits or fewer, and a 16-bit frame that carries one
+is not scored. The files a leg saved are the ones its own prompt's history
+names as plain files at the top of the output folder, frames and audio
+alike, which may be none: a name in a subfolder, of type temp or missing from
+disk is not one, and does not let the leg take other files. Only where the
+history names no file of a kind under the leg's prefix does the leg take the
+files of that kind under its prefix. Each side of a
+compare is read by the names its leg's record holds. Each file is read once,
+checked against the recorded size and SHA-256, and decoded from those same
+bytes, so a file replaced after the check is never scored: the compare reads
+CHECK with `changed between check and decode`, or with `is not one its leg's
+record names` for a file the record does not hold.
 
 An FSDP cell whose resident twin meets a capacity wall (class C, or a
 capacity wall's own refusal) keeps its verdict, with the reason in its notes
@@ -614,6 +636,12 @@ cut leaves the old record or the new one. A record that does not read, cut
 short before writes were whole or edited by hand, is unsettled: the next
 resume keeps it as `<id>.json.unreadable<N>` and runs the cell again, a
 dependent's compare names it, and the report lists it under its own heading.
+The hidden sibling has a new name on every write and is made exclusively, so
+two writers of one record never share it, and a record takes the mode a plain
+open gives under your umask. A record also reads as unreadable when `cell`,
+`pin`, `fidelity` or `legs` is not a table, a leg is not a table, or
+`findings` or `notes` is not a list. A file kept aside takes the number after
+the highest in use, so removing one never makes a later one replace another.
 The eighteen /proc/meminfo fields, sampled
 at 1 Hz on both boxes across every leg, live under `mem/<id>_<leg>.jsonl`.
 
@@ -637,7 +665,11 @@ any case, so one inside a longer name, such as a template's, stays. Both are che
 either is written, and neither is written if a private value remains in
 either. The counts table `cells_counts.md` passes the same redaction. The
 per-cell records are not redacted: they carry the driver address and are
-keyed by host name, so they stay rig-local.
+keyed by host name, so they stay rig-local. Each row of the JSON carries its
+own record's `pin`. When the records share one pin the JSON's top `pin` is
+that pin; when they do not, it is `mixed: true` with a `count`, the keys that
+differ under `differs` and every pin under `pins`, and the Markdown gains a
+"mixed build pins" heading that names those keys.
 
 **Comparing two output directories.** Cell ids are a digest of the cell's own
 definition, so the same cell has the same id in every output directory, and

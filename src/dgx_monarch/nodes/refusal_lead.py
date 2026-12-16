@@ -99,11 +99,13 @@ _ENTRY = threading.local()
 _Method = TypeVar("_Method", bound=Callable[..., Any])
 
 
-def note_forced_stock(state: object) -> None:
+def note_forced_stock(state: object, context: str | None = None) -> None:
     """This node call's render runs stock although slab_weights=on: no Gate PASS
-    for ``state``, or ``DUAL_MODEL``. The first note of a node call stands."""
+    for ``state``, or ``DUAL_MODEL``. ``context`` names the capability context
+    that state was read in (gate_contexts.context_label), since the ledger keeps
+    one verdict per context. The first note of a node call stands."""
     if forced_stock_state() is None:
-        _NOTE.state = str(state or "unknown")
+        _NOTE.state, _NOTE.context = str(state or "unknown"), context
 
 
 def note_if_slab_dropped(requested: Any, dispatched: Any, *, state: str = "unknown") -> None:
@@ -124,7 +126,7 @@ def forced_stock_state() -> str | None:
 
 
 def _clear() -> None:
-    _NOTE.state = None
+    _NOTE.state = _NOTE.context = None
 
 
 def forced_stock_text(text: str, state: str) -> str:
@@ -140,8 +142,10 @@ def forced_stock_text(text: str, state: str) -> str:
                  "state, so the driver ran this render on stock residency.")
         remedy = DUAL_GATE_REMEDY
     else:
+        context = getattr(_NOTE, "context", None)
         cause = (f"{lead}this combination has no Identity Gate PASS for its current state "
-                 f"({state}), so the driver ran this render on stock residency.")
+                 f"({state}{f', read in the context {context}' if context else ''}), "
+                 "so the driver ran this render on stock residency.")
         remedy = GATE_REMEDY
     return text.replace(SLAB_OFF_BLOCKER, cause, 1).replace(EXPLICIT_STOCK_OPTIONS, remedy, 1)
 

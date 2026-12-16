@@ -124,6 +124,8 @@ def fresh_load(
         "diffusion_models",
         unet_name,
     )
+    # Before anything reads them: the evidence binds the resident to these files.
+    opened_keys = store_identity.opened_stat_keys(unet_name, lora_stack, resolve_model_path)
     # The family memo files this load's family under this identity only (store_family.loaded_as).
     loaded_identity = store_family.identity_or_none(path, _file_identity)
     # [worker_args] fp8_matrix_mult decides whether this build passes comfy's
@@ -354,6 +356,7 @@ def fresh_load(
             precision_evidence=precision_evidence,
             family=family,
             artifact_identity=requested_identity,
+            artifact_stat_keys=opened_keys,
             lora_sig=lora_signature(lora_stack),
             unbake=unbake_record,
             slab=slab,

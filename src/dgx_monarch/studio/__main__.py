@@ -108,12 +108,13 @@ def _write(path: Path, text: str, state: Path, cleanup: ExitStack, *, earlier: A
 
 def _remove_private_file(path: Path, identity: tuple[int, int], text: str) -> None:
     # A token is valid for one launch. Remove the file this launch wrote while it still holds what this
-    # launch wrote: never a replacement, and never a file another program rewrote in place.
-    with suppress(OSError, ValueError):
-        found = sign_in.read_private_file(path, len(text) + 1)
-        info = os.lstat(path)
-        if found is not None and found[0] == text.encode("ascii") and (info.st_dev, info.st_ino) == identity:
-            os.unlink(path)
+    # launch wrote: it moves aside and is checked there before it goes, so a replacement, or a file
+    # another program rewrote in place, stays.
+    with suppress(OSError):
+        try:
+            os.unlink(sign_in.take_aside(path, identity, text.encode("ascii")))
+        except sign_in.EntryChanged as exc:
+            sign_in.say_kept(exc)
 
 
 def _mismatch(exc: StudioError, store: Any, state: Path, asked: str) -> str:

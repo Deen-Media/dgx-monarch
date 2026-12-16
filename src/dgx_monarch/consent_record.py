@@ -1,0 +1,129 @@
+"""One persisted consent authorization and its JSON form.
+
+``consent_store`` keeps these in the memo file and re-exports the class as
+``consent_store.ConsentRecord``. A row that is not structurally sound rebuilds
+as None, so a malformed row reads as absent: missing evidence never grants.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True, slots=True)
+class ConsentRecord:
+    """One persisted authorization; ``list_active`` derives the panel's row."""
+
+    id: str
+    kind: str
+    target_guard: str
+    waiver_class: str
+    artifact: str
+    path: str
+    file_identity: str
+    memo_context: dict[str, Any]
+    granted_at: str
+    granted_epoch: float
+    consent_source: str
+    reason: str
+    ledger_key: str
+    combo_key: str | None = None
+    artifacts: str | None = None
+    artifacts_legacy: str | None = None
+    artifacts_legacy_complete: bool = False
+    capability_context: dict[str, Any] | None = None
+    unet_name: str | None = None
+    loras: int = 0
+    scope: dict[str, Any] | None = None
+
+    def as_json(self) -> dict[str, Any]:
+        epoch = _as_finite_float(self.granted_epoch)
+        if epoch is None:
+            raise ValueError("consent grant epoch must be finite")
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "target_guard": self.target_guard,
+            "waiver_class": self.waiver_class,
+            "artifact": self.artifact,
+            "path": self.path,
+            "file_identity": self.file_identity,
+            "memo_context": dict(self.memo_context),
+            "granted_at": self.granted_at,
+            "granted_epoch": epoch,
+            "consent_source": self.consent_source,
+            "reason": self.reason,
+            "ledger_key": self.ledger_key,
+            "combo_key": self.combo_key,
+            "artifacts": self.artifacts,
+            "artifacts_legacy": self.artifacts_legacy,
+            "artifacts_legacy_complete": self.artifacts_legacy_complete,
+            "capability_context": self.capability_context,
+            "unet_name": self.unet_name,
+            "loras": int(self.loras),
+            "scope": self.scope,
+        }
+
+    @classmethod
+    def from_json(cls, raw: object) -> ConsentRecord | None:
+        """Rebuild a record, or None when the row is not structurally sound.
+
+        A malformed row is treated as absent. Missing evidence never grants.
+        """
+        if not isinstance(raw, dict):
+            return None
+        required = ("id", "kind", "target_guard", "waiver_class", "artifact",
+                    "path", "file_identity", "granted_at", "consent_source",
+                    "reason", "ledger_key")
+        if not all(isinstance(raw.get(name), str) for name in required):
+            return None
+        if (raw.get("waiver_class") == "C"
+                and (not all(isinstance(raw.get(name), str) and raw[name]
+                             for name in ("combo_key", "artifacts", "artifacts_legacy"))
+                     or not isinstance(raw.get("artifacts_legacy_complete"), bool))):
+            return None
+        context = raw.get("memo_context")
+        capability = raw.get("capability_context")
+        scope = raw.get("scope")
+        loras = raw.get("loras", 0)
+        epoch = _as_finite_float(raw.get("granted_epoch"))
+        if epoch is None:
+            return None
+        return cls(
+            id=str(raw["id"]),
+            kind=str(raw["kind"]),
+            target_guard=str(raw["target_guard"]),
+            waiver_class=str(raw["waiver_class"]),
+            artifact=str(raw["artifact"]),
+            path=str(raw["path"]),
+            file_identity=str(raw["file_identity"]),
+            memo_context=dict(context) if isinstance(context, dict) else {},
+            granted_at=str(raw["granted_at"]),
+            granted_epoch=epoch,
+            consent_source=str(raw["consent_source"]),
+            reason=str(raw["reason"]),
+            ledger_key=str(raw["ledger_key"]),
+            combo_key=_as_optional_str(raw.get("combo_key")),
+            artifacts=_as_optional_str(raw.get("artifacts")),
+            artifacts_legacy=_as_optional_str(raw.get("artifacts_legacy")),
+            artifacts_legacy_complete=raw.get("artifacts_legacy_complete") is True,
+            capability_context=dict(capability) if isinstance(capability, dict) else None,
+            unet_name=_as_optional_str(raw.get("unet_name")),
+            loras=int(loras) if isinstance(loras, int) and not isinstance(loras, bool) else 0,
+            scope=dict(scope) if isinstance(scope, dict) else None,
+        )
+
+
+def _as_finite_float(value: object) -> float | None:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        parsed = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return parsed if math.isfinite(parsed) else None
+
+
+def _as_optional_str(value: object) -> str | None:
+    return value if isinstance(value, str) else None

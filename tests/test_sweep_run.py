@@ -382,7 +382,8 @@ def test_a_cold_leg_that_passed_never_survives_a_waived_leg_that_crashed(
     monkeypatch.setattr(run, "wait_for_memory", lambda *args, **kwargs: {"cleared": True})
     monkeypatch.setattr(run, "journal_lines", lambda host, since: [])
     monkeypatch.setattr(run, "free_cache", lambda driver: "idle")
-    monkeypatch.setattr(run, "grant_pending_consent", lambda driver, cell: {"granted": True})
+    monkeypatch.setattr(run, "grant_pending_consent",
+                        lambda driver, cell, *, prompt_id: {"granted": True})
     config = {"driver": "http://fake", "out_dir": out, "comfy_dir": tmp_path,
               "sibling": "", "mem_floor_gib": 0.0, "reference": {"nrms_floor": 0.10}}
     args = type("Args", (), {"timeout_s": 0.0})()
@@ -390,6 +391,50 @@ def test_a_cold_leg_that_passed_never_survives_a_waived_leg_that_crashed(
     assert record["observed"] == "refuse:K" and record["legs"]["waived"]["outcome"] == "crash"
     assert record["verdict"] == "FINDING"
     assert any("the render still crash" in line for line in record["findings"])
+
+
+def test_the_grant_names_the_cold_legs_prompt_and_the_dismissal_the_waived_legs(
+        monkeypatch, tmp_path):
+    # The cold leg refuses class K and its card is granted; the waived leg
+    # refuses class K again and that card is dismissed. Each call is handed the
+    # prompt id of the leg whose refusal raised the card, never the other's.
+    out = tmp_path / "out"
+    (out / "graphs").mkdir(parents=True)
+    (out / "graphs" / "t.json").write_text(json.dumps({}))
+    cell = {"id": "abc123", "template": "t", "session": "cluster", "preset": "ring2",
+            "mode": "cluster", "attention": "TORCH_FLASH", "label": "refuse:K",
+            "waiver": True, "waiver_guards": ["ring_pad"], "levers": {}, "loras": [],
+            "unets": {}, "auto_gate": "first_use", "gpus_per_host": 0, "batch": 1,
+            "batch_toggled": False, "batch_node": "", "capacity_risk": False,
+            "probe": False, "audio": False, "timeout_s": 10,
+            "reference": {"kind": "none", "bar": "reference"}}
+    refused = {"status": {"status_str": "error", "messages": [
+        ["execution_error", {"exception_message": "[dgxm:K] ring pad rows"}]]}}
+    answers = iter([(2.0, refused, "", "cold-prompt"), (3.0, refused, "", "waived-prompt")])
+    calls: list[tuple[str, str]] = []
+
+    def grant(driver, cell, *, prompt_id):
+        calls.append(("grant", prompt_id))
+        return {"granted": True}
+
+    def dismiss(driver, cell, *, prompt_id):
+        calls.append(("dismiss", prompt_id))
+        return {"dismissed": []}
+
+    monkeypatch.setattr(run, "Sampler", _FakeSampler)
+    monkeypatch.setattr(run, "queue_and_wait", lambda *args, **kwargs: next(answers))
+    monkeypatch.setattr(run, "frames_for", lambda output_dir, prefix: [])
+    monkeypatch.setattr(run, "wait_for_memory", lambda *args, **kwargs: {"cleared": True})
+    monkeypatch.setattr(run, "journal_lines", lambda host, since: [])
+    monkeypatch.setattr(run, "free_cache", lambda driver: "idle")
+    monkeypatch.setattr(run, "grant_pending_consent", grant)
+    monkeypatch.setattr(run, "dismiss_pending_consent", dismiss)
+    config = {"driver": "http://fake", "out_dir": out, "comfy_dir": tmp_path,
+              "sibling": "", "mem_floor_gib": 0.0, "reference": {"nrms_floor": 0.10}}
+    record = run.run_cell(cell, config, {}, "client", type("Args", (), {"timeout_s": 0.0})())
+    assert [record["legs"][leg]["prompt_id"] for leg in ("cold", "waived")] == [
+        "cold-prompt", "waived-prompt"]
+    assert calls == [("grant", "cold-prompt"), ("dismiss", "waived-prompt")]
 
 
 def test_the_cache_flag_reads_the_resident_leg_before_the_cold_one():
@@ -581,7 +626,8 @@ def test_a_waived_retry_whose_queue_would_not_clear_ends_the_session(
     monkeypatch.setattr(run, "recycle", lambda driver: "ok")
     monkeypatch.setattr(run, "queue_and_wait", queue)
     monkeypatch.setattr(run, "drain", lambda driver, prompt_id: drained)
-    monkeypatch.setattr(run, "grant_pending_consent", lambda driver, cell: {"granted": True})
+    monkeypatch.setattr(run, "grant_pending_consent",
+                        lambda driver, cell, *, prompt_id: {"granted": True})
     monkeypatch.setattr(run, "reset_fleet", lambda *args, **kwargs: pytest.fail(
         "a reset queued a clear graph behind a queue that would not clear"))
     assert run.main(["--config", str(config), "--session", "cluster"]) == 1
@@ -648,7 +694,8 @@ def test_a_cache_reset_that_leaves_the_queue_busy_ends_the_session(
     monkeypatch.setattr(run, "wait_for_memory", lambda *args, **kwargs: {"cleared": True})
     monkeypatch.setattr(run, "journal_lines", lambda host, since: [])
     monkeypatch.setattr(run, "free_cache", lambda driver: busted)
-    monkeypatch.setattr(run, "grant_pending_consent", lambda driver, cell: {"granted": True})
+    monkeypatch.setattr(run, "grant_pending_consent",
+                        lambda driver, cell, *, prompt_id: {"granted": True})
     config = {"driver": "http://fake", "out_dir": out, "comfy_dir": tmp_path,
               "sibling": "", "mem_floor_gib": 0.0, "reference": {"nrms_floor": 0.10}}
     args = type("Args", (), {"timeout_s": 0.0})()
@@ -1955,26 +2002,34 @@ def test_a_card_no_cell_grants_is_dismissed_so_the_next_grant_finds_one(monkeypa
     waived = {**base, "id": "waive2", "preset": "dp2", "waiver": True,
               "waiver_guards": ["sol_attn:checkpoint_pin"]}
     kind = GUARDS["sol_attn:checkpoint_pin"].consent_kind
+    # Another client's class K card for the same checkpoint, raised by a prompt
+    # of its own, and one that names no prompt: the sweep leaves both.
     pending: list[dict] = [{"kind": "capacity", "class": "C", "key": "c0", "id": "pc",
+                            "artifact": "pinned.safetensors", "prompt_id": "queue-k-held"},
+                           {"kind": kind, "class": "K", "key": "k-tab", "id": "p-k-tab",
+                            "artifact": "pinned.safetensors", "prompt_id": "another-tab"},
+                           {"kind": kind, "class": "K", "key": "k-old", "id": "p-k-old",
                             "artifact": "pinned.safetensors"}]
     posted: list[dict] = []
 
     def refused(card: str):
         # Each cold leg raises its own card, under a memo key of its own, for
-        # the checkpoint the cell loads.
+        # the checkpoint the cell loads, and the card names the leg's prompt.
         pending.append({"kind": kind, "class": "K", "key": card, "id": f"p-{card}",
-                        "artifact": "pinned.safetensors"})
+                        "artifact": "pinned.safetensors", "prompt_id": f"queue-{card}"})
         return 2.0, {"status": {"status_str": "error", "messages": [
-            ["execution_error", {"exception_message": "[dgxm:K] pinned kernel"}]]}}, "", "p"
+            ["execution_error", {"exception_message": "[dgxm:K] pinned kernel"}]]}}, "", f"queue-{card}"
 
     crashed = (1.0, {"status": {"status_str": "error", "messages": [
-        ["execution_error", {"exception_message": "CUDA error: misaligned"}]]}}, "", "p")
+        ["execution_error", {"exception_message": "CUDA error: misaligned"}]]}}, "", "queue-crash")
     answers = iter([lambda: refused("k-held"), lambda: refused("k-waive"), lambda: crashed])
 
     def post(_url, body, *_args, **_kwargs):
         posted.append(body)
+        held = len(pending)
         pending[:] = [row for row in pending if row["key"] != body["key"]]
-        return {"ok": True}
+        # What consent_routes.handle_action answers a dismissal.
+        return {"ok": True, **({"dismissed": len(pending) < held} if body["action"] == "dismiss" else {})}
 
     monkeypatch.setattr(driver, "get", lambda *_args, **_kwargs: {"pending": list(pending)})
     monkeypatch.setattr(driver, "post", post)
@@ -1992,10 +2047,14 @@ def test_a_card_no_cell_grants_is_dismissed_so_the_next_grant_finds_one(monkeypa
     assert (first["observed"], first["verdict"]) == ("refuse:K", "PASS")
     assert "consent" not in first and first["consent_dismissed"] == {"dismissed": [kind]}
     # Only the class K card goes; a dismissal writes no consent.
-    assert posted == [{"action": "dismiss", "key": "k-held", "id": "p-k-held"}]
-    assert [row["key"] for row in pending] == ["c0"]
+    # The dismissal names the cold leg's own prompt, and only that prompt's card goes.
+    assert posted == [{"action": "dismiss", "key": "k-held", "id": "p-k-held",
+                       "prompt_id": "queue-k-held"}]
+    assert [row["key"] for row in pending] == ["c0", "k-tab", "k-old"]
 
     second = run.run_cell(waived, config, {}, "client", args)
     assert second["consent"]["granted"] is True and second["consent"]["key"] == "k-waive"
-    assert posted[1:] == [{"action": "accept", "key": "k-waive", "id": "p-k-waive"}]
+    assert posted[1:] == [{"action": "accept", "key": "k-waive", "id": "p-k-waive",
+                           "prompt_id": "queue-k-waive"}]
+    assert [row["key"] for row in pending] == ["c0", "k-tab", "k-old"]
     assert "consent_dismissed" not in second

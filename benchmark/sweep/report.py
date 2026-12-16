@@ -19,11 +19,14 @@ COLUMNS = ("cell", "template", "label", "observed", "legs", "cold", "warm", "nrm
 
 
 def _row(record: dict) -> dict:
+    # read_record has checked the shapes read here: tables, and a table per leg.
+    # A cell key a hand edit removed leaves a blank, not a traceback.
     cell, legs = record["cell"], record.get("legs") or {}
     fidelity = record.get("fidelity") or {}
     return {
-        "cell": cell["id"], "label": cell["label"], "verdict": record.get("verdict", ""),
-        "template": f"{cell['template']} {cell['preset']} {cell['attention']}",
+        "cell": cell.get("id", ""), "label": cell.get("label", ""),
+        "verdict": record.get("verdict", ""),
+        "template": " ".join(str(cell.get(key, "")) for key in ("template", "preset", "attention")),
         "observed": record.get("observed", "not-run"),
         # The verdict scores the cold leg; a later leg that crashed would
         # otherwise leave no mark on the table.
@@ -32,6 +35,7 @@ def _row(record: dict) -> dict:
         "warm": legs.get("warm", {}).get("wall_s", ""),
         "nrms": fidelity.get("nrms", ""), "max_abs": fidelity.get("max_abs", ""),
         "frames": legs.get("warm", {}).get("frames", legs.get("cold", {}).get("frames", "")),
+        "pin": record.get("pin") or {},
     }
 
 
@@ -52,7 +56,8 @@ def records_for(out: Path, session: str) -> list[dict]:
     records = []
     for path in _current_paths(out):
         record = read_record(path)
-        if record and (record.get("cell") or {}).get("session") == session:
+        cell = record.get("cell") if isinstance(record, dict) else None
+        if record and isinstance(cell, dict) and cell.get("session") == session:
             records.append(record)
     return records
 
@@ -95,21 +100,42 @@ def build(records: list[dict], session: str, unreadable: list[str] | None = None
     for record, row in zip(records, rows, strict=True):
         measured = record.get("full_render")
         for detail in record.get("findings") or []:
-            line = f"- `{record['cell']['id']}` {row['template']}: {detail}"
+            line = f"- `{row['cell']}` {row['template']}: {detail}"
             (full_render if measured and detail == measured else findings).append(line)
-    waived = [f"- `{record['cell']['id']}` {row['template']}: {record['waived_render']}"
+    waived = [f"- `{row['cell']}` {row['template']}: {record['waived_render']}"
               for record, row in zip(records, rows, strict=True)
               if record.get("waived_render")]
     # The nrms and max_abs columns are pixels only. An audio leg's compare is
     # listed on its own, because no threshold scores it.
-    audio = [f"- `{record['cell']['id']}` {row['template']}: "
+    audio = [f"- `{row['cell']}` {row['template']}: "
              f"{audio_line((record.get('fidelity') or {})['audio'])}"
              for record, row in zip(records, rows, strict=True)
              if isinstance((record.get("fidelity") or {}).get("audio"), dict)]
+    unique_pins: list[dict] = []
+    seen_pins: set[str] = set()
+    for record in records:
+        pin = record.get("pin") or {}
+        key = json.dumps(pin, sort_keys=True, default=str)
+        if key not in seen_pins:
+            seen_pins.add(key)
+            unique_pins.append(pin)
+    # The pin holds more than the keys a resume compares (the pack's commit, the
+    # driver's address), so the keys that differ are named: the reader can then
+    # tell two builds from one build recorded twice.
+    differs = sorted({key for pin in unique_pins for key in pin}
+                     - {key for key in (unique_pins[0] if unique_pins else {})
+                        if all(key in pin and pin[key] == unique_pins[0][key]
+                               for pin in unique_pins)})
+    summary_pin: dict = (
+        {} if not unique_pins
+        else unique_pins[0] if len(unique_pins) == 1
+        else {"mixed": True, "count": len(unique_pins), "differs": differs,
+              "pins": unique_pins}
+    )
     return {"session": session, "rows": rows, "findings": findings,
             "full_render": full_render, "waived": waived, "audio": audio,
             "unreadable": list(unreadable or []),
-            "pin": records[0].get("pin") if records else {}}
+            "pin": summary_pin}
 
 
 def render(payload: dict) -> str:
@@ -147,6 +173,12 @@ def render(payload: dict) -> str:
                   "writes were whole, or edited by hand. The next resume keeps each aside and "
                   "runs its cell again.", ""]
         lines += [f"- `{name}`" for name in payload["unreadable"]]
+    if payload.get("pin", {}).get("mixed"):
+        lines += ["", "## mixed build pins", "",
+                  f"Records in this summary come from {payload['pin'].get('count')} distinct "
+                  "build pins, which differ in "
+                  f"{', '.join(f'`{key}`' for key in payload['pin'].get('differs') or []) or 'no named key'}"
+                  ". Each row's own pin is in the JSON summary.", ""]
     return "\n".join(lines) + "\n"
 
 

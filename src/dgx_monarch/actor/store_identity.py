@@ -42,6 +42,31 @@ def build_request_artifact_identity(
     return {"digest": digest, "comfy": comfy_commit(), "artifacts": artifacts}
 
 
+def opened_stat_keys(unet_name: str, lora_stack: list[dict] | None,
+                     resolver: Callable[[str, str], str]) -> tuple:
+    """The stat keys of the checkpoint and each LoRA, in the identity's order, as a
+    load or swap is about to read them (resident-adoption evidence binds to these)."""
+    from ..gate_artifacts import opened_stat_keys as keys
+
+    def resolved(kind: str, name: str) -> str | None:
+        try:
+            return resolver(kind, name)
+        except Exception:  # no key binds nothing: the evidence then refuses that file
+            return None
+
+    return keys([resolved("diffusion_models", unet_name),
+                 *(resolved("loras", str(entry.get("name"))) for entry in lora_stack or [])])
+
+
+def swapped_stat_keys(stored: Any, unet_name: str, lora_stack: list[dict] | None) -> tuple:
+    """A swap re-reads only the new stack: the checkpoint keeps the key its load read."""
+    from .model_store import resolve_model_path
+
+    kept = tuple(getattr(stored, "artifact_stat_keys", ()) or ())
+    return (kept[0] if kept else None,
+            *opened_stat_keys(unet_name, lora_stack, resolve_model_path)[1:])
+
+
 def base_artifact_identity(identity: dict) -> tuple | None:
     """Checkpoint/Comfy portion of a request identity (LoRAs excluded)."""
     artifacts = identity.get("artifacts")

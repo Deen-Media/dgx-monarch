@@ -39,18 +39,6 @@ def confirm_setup(prompt: str) -> bool:
     return input(prompt).strip().lower() == "y"
 
 
-def publish_receipt(
-    writer: Callable[..., Path], receipt: Mapping[str, object], path: Path | None, *, required: bool
-) -> bool:
-    if path is None and not required:
-        return False
-    try:
-        writer(receipt, path)
-        return True
-    except Exception:
-        return False
-
-
 def request_binding(payload: Mapping[str, object]) -> str:
     """Hash the non-consent request fields a reviewed plan must match, without disclosing them."""
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)

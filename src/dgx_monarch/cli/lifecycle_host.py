@@ -264,27 +264,54 @@ dgxm_owned_listener_ready() {{
       [ -d "$DGXM_PROC_ROOT/$DGXM_LOOP_PID" ] && DGXM_READY_UNKNOWN=1
       continue
     fi
-    DGXM_LOOP_STAT=$(cat "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/stat" 2>/dev/null || true)
+    if ! DGXM_LOOP_STAT=$(cat "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/stat" 2>/dev/null); then
+      [ -d "$DGXM_PROC_ROOT/$DGXM_LOOP_PID" ] && DGXM_READY_UNKNOWN=1
+      continue
+    fi
     DGXM_LOOP_TAIL=${{DGXM_LOOP_STAT##*) }}
     set -- $DGXM_LOOP_TAIL
-    [ "$#" -ge 20 ] || continue
+    if [ "$#" -lt 20 ]; then
+      [ -d "$DGXM_PROC_ROOT/$DGXM_LOOP_PID" ] && DGXM_READY_UNKNOWN=1
+      continue
+    fi
     DGXM_LOOP_START=${{20}}
     # One readlink for every descriptor of the loop, not one per descriptor: a
     # loop holds many, and this runs inside the short budget before an attach.
-    DGXM_SOCKETS=$(readlink -- "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/fd/"* 2>/dev/null || true)
+    DGXM_READLINK_OK=1
+    DGXM_SOCKETS=$(readlink -- "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/fd/"* 2>/dev/null) || DGXM_READLINK_OK=0
     for DGXM_LISTENER_INODE in $DGXM_LISTENER_INODES; do
-      case "$DGXM_SOCKETS" in
-        *"socket:[$DGXM_LISTENER_INODE]"*)
-          DGXM_LOOP_STAT=$(cat "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/stat" 2>/dev/null || true)
+      case "
+$DGXM_SOCKETS
+" in
+        *"
+socket:[$DGXM_LISTENER_INODE]
+"*)
+          if ! DGXM_LOOP_STAT=$(cat "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/stat" 2>/dev/null); then
+            [ -d "$DGXM_PROC_ROOT/$DGXM_LOOP_PID" ] && DGXM_READY_UNKNOWN=1
+            continue
+          fi
           DGXM_LOOP_TAIL=${{DGXM_LOOP_STAT##*) }}
           set -- $DGXM_LOOP_TAIL
-          [ "$#" -ge 20 ] && [ "${{20}}" = "$DGXM_LOOP_START" ] || continue
+          if [ "$#" -lt 20 ]; then
+            [ -d "$DGXM_PROC_ROOT/$DGXM_LOOP_PID" ] && DGXM_READY_UNKNOWN=1
+            continue
+          fi
+          [ "${{20}}" = "$DGXM_LOOP_START" ] || continue
           DGXM_OWNED_LISTENER_PID=$DGXM_LOOP_PID
           DGXM_OWNED_LISTENER_START=$DGXM_LOOP_START
           return 0
           ;;
       esac
     done
+    if [ "$DGXM_READLINK_OK" -eq 0 ] && [ -d "$DGXM_PROC_ROOT/$DGXM_LOOP_PID" ]; then
+      for DGXM_FD_LINK in "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/fd/"*; do
+        [ -L "$DGXM_FD_LINK" ] || continue
+        if ! readlink -- "$DGXM_FD_LINK" >/dev/null 2>&1 && [ -L "$DGXM_FD_LINK" ]; then
+          DGXM_READY_UNKNOWN=1
+          break
+        fi
+      done
+    fi
   done
   [ -z "$DGXM_READY_UNKNOWN" ] || return 2
   return 1

@@ -187,11 +187,11 @@ def doctor_verdict(block: Mapping | None) -> tuple[str, str]:
     # Checked before the state names: a block can be dirty by fields `state`
     # does not carry, and mesh_evidence decides which.
     if mesh_block_dirty(block) and block.get("heals_on_next_render") is True:
-        # The next render releases it on the liveness proof and attaches: no failure to fix.
+        # The next render asks every host and releases it on a fleet-wide gone: no failure yet.
         return "warn", f"{_reason(block)}; {_remedy(block)}. See {_ENTRY}"
     if mesh_block_dirty(block):
-        return "fail", (f"{_reason(block)}. Every attach fails until this "
-                        f"clears, whatever the Worker service rows say. "
+        return "fail", (f"{_reason(block)}. Every attach fails until "
+                        f"{block.get('attach_fails_until') or 'this clears'}, whatever the Worker service rows say. "
                         f"{_remedy(block)}. See {_ENTRY}")
     state = _state(block)
     if state == "ok":

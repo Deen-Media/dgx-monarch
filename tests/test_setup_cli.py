@@ -440,6 +440,20 @@ def test_requested_receipt_failure_is_failed_in_json(monkeypatch, tmp_path, caps
     assert payload["failure"] == "receipt_write_failed"
 
 
+def test_a_receipt_that_may_be_on_disk_is_named_with_its_path(monkeypatch, tmp_path, capsys):
+    plan = FakePlan()
+    receipt = tmp_path / "receipt.json"
+    _wire(monkeypatch, plan=plan, outcome=FakeOutcome(plan, status="succeeded", receipt_written=None))
+    assert setup_cli.run(_args(receipt=receipt)) == 1
+    output = capsys.readouterr().out
+    assert f"receipt: UNKNOWN (it may be on disk at {receipt}; check it before you run setup again)" in output
+    assert "receipt: FAILED" not in output
+    assert setup_cli.run(_args(json=True, receipt=receipt)) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "partial" and payload["receipt_written"] is None
+    assert payload["failure"] == "receipt_write_unknown"
+
+
 class TablePlan(FakePlan):
     """A plan that keeps or refuses tables of the existing config."""
 

@@ -8,7 +8,12 @@ from typing import Any
 import torch
 
 from . import driver_exit, rdma_ownership
-from .transfer_utils import prefer_error, raise_with_distinct_cause, reconcile_error
+from .transfer_utils import (
+    prefer_error,
+    raise_with_distinct_cause,
+    reconcile_error,
+    validate_rdma_descriptor,
+)
 
 
 class _AuthorityExitWitness:
@@ -320,8 +325,8 @@ def _read_and_release_owned(
             raise entry_primary
 
         try:
-            dtype = getattr(torch, desc["dtype"])
-            out = torch.empty(desc["shape"], dtype=dtype)
+            dtype, shape, _total_bytes = validate_rdma_descriptor(desc, parts)
+            out = torch.empty(shape, dtype=dtype)
             out_bytes = out.flatten().view(torch.uint8)
             state["prepared"] = True
         except BaseException as primary:

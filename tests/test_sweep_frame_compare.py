@@ -129,3 +129,76 @@ def test_eight_bit_rgb_scores_as_before(tmp_path):
     result = compare.compare_frames([first], [second])
     assert result["max_abs"] == 3 and result["identical"] is False
     assert result["nrms"] == round(3 / 13, 6)
+
+
+# A gray or RGB PNG can mark one colour transparent (a tRNS chunk) with no alpha
+# plane. Two frames with equal samples and different keys show different pictures.
+
+
+def _keyed(path: Path, bits: int, colour_type: int, sample: int, key: tuple[int, ...] | None,
+           size: int = 8) -> Path:
+    """A PNG of one flat sample value, built byte by byte, with an optional tRNS colour key."""
+    import struct
+    import zlib
+
+    channels = {0: 1, 2: 3}[colour_type]  # gray or RGB
+    if bits == 16:
+        row = struct.pack(">H", sample) * (channels * size)
+    elif bits == 8:
+        row = bytes([sample]) * (channels * size)
+    else:  # packed gray samples, most significant bits first; size * bits is a whole byte count
+        packed = 0
+        for _ in range(8 // bits):
+            packed = (packed << bits) | sample
+        row = bytes([packed]) * (size * bits // 8)
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+
+    trns = chunk(b"tRNS", struct.pack(f">{len(key)}H", *key)) if key is not None else b""
+    path.write_bytes(b"\x89PNG\r\n\x1a\n"
+                     + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, bits, colour_type, 0, 0, 0))
+                     + trns + chunk(b"IDAT", zlib.compress((b"\x00" + row) * size))
+                     + chunk(b"IEND", b""))
+    return path
+
+
+@pytest.mark.parametrize("bits, colour_type, sample, key, other_key", [
+    (8, 2, 100, (100, 100, 100), (200, 200, 200)),  # RGB
+    (8, 0, 100, (100,), (200,)),                    # gray
+    (4, 0, 9, (9,), (3,)),                          # gray, 4 bits: the key is in the file's units
+    (2, 0, 2, (2,), (1,)),
+    (1, 0, 1, (1,), (0,)),
+    (1, 0, 0, (0,), (1,)),
+])
+def test_equal_samples_under_different_transparent_colours_are_not_identical(
+        tmp_path, bits, colour_type, sample, key, other_key):
+    shown = _keyed(tmp_path / "a_00001_.png", bits, colour_type, sample, other_key)
+    hidden = _keyed(tmp_path / "b_00001_.png", bits, colour_type, sample, key)
+    result = compare.compare_frames([shown], [hidden])
+    assert result.get("identical") is False and result["max_abs"] == 255, result
+    plain = _keyed(tmp_path / "c_00001_.png", bits, colour_type, sample, None)
+    against_plain = compare.compare_frames([plain], [hidden])
+    assert against_plain.get("error") or against_plain.get("identical") is False, against_plain
+
+
+@pytest.mark.parametrize("bits, colour_type, sample, key", [
+    (8, 2, 100, (100, 100, 100)), (8, 0, 100, (100,)), (4, 0, 9, (9,)), (1, 0, 1, (1,)),
+    (8, 0, 100, (7,)),
+])
+def test_the_same_frame_with_the_same_transparent_colour_is_identical(
+        tmp_path, bits, colour_type, sample, key):
+    first = _keyed(tmp_path / "a_00001_.png", bits, colour_type, sample, key)
+    second = _keyed(tmp_path / "b_00001_.png", bits, colour_type, sample, key)
+    assert compare.compare_frames([first], [second])["identical"] is True
+
+
+def test_a_sixteen_bit_gray_frame_with_a_transparent_colour_is_not_scored(tmp_path):
+    first = _keyed(tmp_path / "a_00001_.png", 16, 0, 1000, (1000,))
+    second = _keyed(tmp_path / "b_00001_.png", 16, 0, 1000, (2000,))
+    result = compare.compare_frames([first], [second])
+    assert "identical" not in result and "transparent colour" in result["error"], result
+    # Without a key the same two frames score as before.
+    plain = [_keyed(tmp_path / f"{name}_00001_.png", 16, 0, 1000, None) for name in "cd"]
+    assert compare.compare_frames(plain[:1], plain[1:])["identical"] is True

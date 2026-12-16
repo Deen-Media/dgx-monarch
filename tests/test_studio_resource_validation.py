@@ -119,6 +119,28 @@ def test_packaged_check_refuses_every_drift_by_name(package, kind, message):
         check_packaged_studio_resources(package)
 
 
+def test_a_resource_that_grows_while_it_is_read_is_refused_at_once(package, monkeypatch):
+    """The read stops at the size fstat gave, not after reading whatever comes."""
+    real_read, calls = os.read, []
+
+    def growing(descriptor, size):
+        calls.append(size)
+        return b"x" * size if len(calls) <= 40 else real_read(descriptor, size)
+
+    monkeypatch.setattr(os, "read", growing)
+    with pytest.raises(RuntimeError, match="changed during validation"):
+        validate_studio_resources(str(package))
+    assert len(calls) <= 2
+
+
+def test_packaged_check_reads_no_resource_past_its_cap(package, monkeypatch):
+    import dgx_monarch.studio_resource_validation as validation
+
+    monkeypatch.setattr(validation, "_RESOURCE_BYTES", 16)
+    with pytest.raises(RuntimeError, match="larger than 16 bytes"):
+        check_packaged_studio_resources(package)
+
+
 def test_packaged_check_never_executes_the_manifest(package, tmp_path):
     sentinel = tmp_path / "executed"
     (package / "studio/resource_hashes.py").write_text(f"RESOURCE_SHA256 = __import__('pathlib').Path({str(sentinel)!r}).touch()\n")

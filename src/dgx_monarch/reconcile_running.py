@@ -6,20 +6,25 @@ fleet on a thread of its own (mesh_helpers._launch_reconcile_thread), holding
 the handle's lock across its proc stop. A render queued or a Reset pressed in
 that window is refused, and a Reset or a ComfyUI restart cannot help before the
 stop ends. mesh_teardown's refusals and the Reset's use these words then; the
-verdicts and the locks are the stop code's own. Kept out of mesh_teardown for
-its line limit; mesh_teardown re-exports them.
+verdicts and the locks are the stop code's own. A render whose capacity quote
+was refused never waits for that stop; the rules for it live here too, the
+hand-off of its cleanup to the stop's thread among them. Kept out of
+mesh_teardown for its line limit; mesh_teardown re-exports them.
 """
 from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Iterator
+import weakref
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from .log import get_logger
 from .mesh_stop import ACTOR_STOP_S, RECONCILE_GROUP_S, proc_stop_bound_s, reconcile_join_s, shutdown_phases
 
 RECONCILE_STARTED = "_supervision_reconcile_started"
+log = get_logger("dgx_monarch.mesh")
 
 
 def lost_fleet_stop_s() -> float:
@@ -84,6 +89,122 @@ def caller_does_not_wait() -> Iterator[None]:
 def caller_waits() -> bool:
     """Whether this thread's caller waits for a cleanup its call set off."""
     return not getattr(_CALLER, "no_wait", False)
+
+
+@contextmanager
+def unless_quote_refused(exc: BaseException) -> Iterator[None]:
+    """A refused capacity quote never waits for the stop its failure sets off.
+
+    Decided by the error's type, never its words: the quote's refusal names each
+    silent rank's error type, a SupervisionError among them, so the render's
+    failure hook evicts that fleet. The quote's deadline is the wait it states
+    (docs/DESIGN.md), so that stop runs detached, as it does for a caller that
+    holds the lifecycle lock, and the next render meets it at its door
+    (cleanup_wait). On the pair the refusal came 58.7 s into a render whose
+    quote had decided at 12.6 s. When that fleet is already stopping, the hook
+    leaves it to that stop (stop_owns_quote_refusal). Any other error waits, as
+    before.
+    """
+    from .capacity_agreement import FleetQuoteUnavailableError
+
+    if not isinstance(exc, FleetQuoteUnavailableError):
+        yield
+        return
+    previous = getattr(_CALLER, "quote_refused", False)
+    _CALLER.quote_refused = True
+    try:
+        with caller_does_not_wait():
+            yield
+    finally:
+        _CALLER.quote_refused = previous
+
+
+def stop_owns_quote_refusal(handle: Any) -> bool:
+    """Whether a refused quote's failure hook leaves this fleet to the stop already running.
+
+    On the pair the quote's own price wait evicted the fleet first
+    (capacity_agreement.collect: a silent rank's wait falls through to
+    handle._await_or_evict without waiting), so the stop was running, with the
+    Worker's own error, when the refusal reached the render's failure hook. The
+    stop takes the fleet's lock before it marks its teardown, and a hook that
+    came in that gap waited on the lock for the whole stop (46 s). So inside
+    unless_quote_refused, and only there, the hook publishes nothing while that
+    stop runs: the eviction that started it published the failure once, and the
+    stop publishes its outcome. The stop is this fleet's: the eviction stores
+    its thread on the fleet's own handle (mesh_helpers._launch_reconcile_thread),
+    the hook asks the handle its render dispatched on, a new fleet is a new
+    handle with none, and no render dispatches on a handle marked defunct. With
+    no stop running, or for any other error, the hook publishes as before.
+    """
+    thread = getattr(handle, "_supervision_reconcile_thread", None)
+    try:
+        running = bool(getattr(_CALLER, "quote_refused", False) and thread is not None and thread.is_alive())
+    except Exception:
+        return False
+    if running:
+        log.info("the refused quote's fleet is already stopping; that stop publishes its outcome, "
+                 "and the refusal goes back now")
+    return running
+
+
+# Each reconcile thread's list of releases a refused render left to it; None once
+# it took them. Process lifetime: an entry goes with its thread.
+_HANDED: weakref.WeakKeyDictionary[threading.Thread, list[Callable[[], None]] | None] = (
+    weakref.WeakKeyDictionary())
+_HANDOFF = threading.Lock()  # held to read, add or take an entry, never across a release
+
+
+def hand_to_stop(handle: Any, exc: BaseException | None, release: Callable[[], None]) -> bool:
+    """Leave a refused quote's owner release to its fleet's running stop; whether that stop took it.
+
+    The render's cleanup abandons its prepared sample and closes its render
+    session, and both take the fleet's lock, which the stop holds for its whole
+    teardown: with the stop held 32 s the refusal came back 32 s late, past the
+    quote's 30 s deadline. So for a refused quote, while the stop of the
+    fleet the render dispatched on runs (started by the quote's own wait or by
+    the render's failure hook), the stop's thread takes the release and runs it
+    once, after its shutdown has let the lock go (release_handed), as the render
+    would have. A stop that has ended or already took its releases takes none,
+    and the render releases inline, as it does for every other error. A
+    reconcile thread that interpreter exit skips (driver_exit.skipped_at_exit)
+    runs nothing, and what was left to it goes with the process.
+    """
+    from .capacity_agreement import FleetQuoteUnavailableError
+
+    if not isinstance(exc, FleetQuoteUnavailableError):
+        return False
+    stop = getattr(handle, "_supervision_reconcile_thread", None)
+    with _HANDOFF:
+        if not isinstance(stop, threading.Thread) or not stop.is_alive():
+            return False
+        handed = _HANDED.setdefault(stop, [])
+        if handed is None:
+            return False
+        handed.append(release)
+    return True
+
+
+def release_handed() -> None:
+    """Run, once, every release left to this reconcile thread, and take no more after.
+
+    The thread's end runs this whatever the stop's outcome. The render has
+    already returned its refusal, so a release that fails is logged here and the
+    next one still runs. When any was left, one line then counts those run and
+    those failed, so the log shows that the stop ran them.
+    """
+    with _HANDOFF:
+        handed = _HANDED.get(threading.current_thread()) or []
+        _HANDED[threading.current_thread()] = None
+    failed = 0
+    for release in handed:
+        try:
+            release()
+        except BaseException as exc:
+            failed += 1
+            log.error("an owner release a refused render left to the fleet's stop failed: %r", exc)
+    if handed:
+        log.info("the fleet's stop, after letting go of the fleet's lock, ran %d owner release(s) "
+                 "a refused render left to it; %d failed", len(handed), failed)
 
 
 def note_started(handle: Any) -> None:

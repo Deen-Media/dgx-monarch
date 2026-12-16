@@ -508,7 +508,9 @@ def test_a_guide_encode_survives_the_residency_credits(monkeypatch):
     that evidence would drop the charge from every guide graph whose text
     encoder has loaded."""
     mm = types.ModuleType("comfy.model_management")
-    mm.current_loaded_models = [object()]  # type: ignore[attr-defined]
+    mm.current_loaded_models = [  # type: ignore[attr-defined]
+        types.SimpleNamespace(model=object(), model_memory=lambda: 64 * _GIB),
+    ]
     comfy = types.ModuleType("comfy")
     comfy.model_management = mm  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "comfy", comfy)
@@ -989,7 +991,9 @@ def test_a_stack_comfy_already_holds_is_credited_not_charged(monkeypatch):
     both VAE loaders in the repo's own H3 graph run before this node. Charging
     a resident artifact again is the false refusal class C forbids."""
     mm = types.ModuleType("comfy.model_management")
-    mm.current_loaded_models = [object()]  # type: ignore[attr-defined]
+    mm.current_loaded_models = [  # type: ignore[attr-defined]
+        types.SimpleNamespace(model=object(), model_memory=lambda: 64 * _GIB),
+    ]
     comfy = types.ModuleType("comfy")
     comfy.model_management = mm  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "comfy", comfy)

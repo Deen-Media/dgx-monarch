@@ -107,7 +107,7 @@ def _read_private_config(path: Path) -> bytes:
         raise ClusterConfigError(f"{path}: cannot read the file: {exc.strerror or exc}") from exc
     try:
         info = os.fstat(descriptor)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or _others_can_write(info):
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or _others_can_write(info, descriptor):
             raise ClusterConfigError(f"{path}: {CONFIG_NOT_PRIVATE}")
         chunks = []
         while chunk := os.read(descriptor, 1 << 16):

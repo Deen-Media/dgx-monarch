@@ -21,7 +21,7 @@ from contextvars import ContextVar
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
-from .. import mesh_setup, restart_reattach, runtime_observer, vae_decode_relief
+from .. import mesh_setup, reconcile_running, restart_reattach, runtime_observer, vae_decode_relief
 from ..adoption_evidence import (
     CONTEXT_REQUEST_KEY as _ADOPTION_CONTEXT_REQUEST_KEY,
 )
@@ -89,6 +89,7 @@ log = get_logger(__name__)
 
 _latent_without_topology_metadata = render_preflight.latent_without_topology_metadata
 _UNCLAIMED_ADOPTION_CONTEXT = object()
+_REF_PREFLIGHT = "_dgxm_krea2_ref_preflight"  # the driver's reference-image reading
 # Render lifetime: set only while a RenderPipeline submit runs, and reset when
 # that submit returns. It collects the pipeline's earlier results, whose sample
 # leases would otherwise refuse this dispatch's setup change.
@@ -155,16 +156,16 @@ def submit_render(model: ModelSpec, request: dict, latent: dict, cfg_value: floa
     # A Pipeline or Gate session is pinned to the mesh it opened on, so only a
     # submit that owns its session may replace that mesh mid-render.
     inherited = active_render_session() is not None
-    # The sampler's equal-pair reading, which each attempt's body pops off the
-    # request so no Worker sees it; held here so a healed retry still has it
-    # (nodes/cfg_pair_notice.py).
-    equal_pair = request.pop(cfg_pair_notice.REQUEST_KEY, None)
+    # The sampler's equal-pair and reference-image readings, which each attempt's
+    # body pops off the request so no Worker sees them; held here so a healed
+    # retry still has them (nodes/cfg_pair_notice.py, render_preflight.py).
+    held = {key: request.pop(key) for key in (cfg_pair_notice.REQUEST_KEY, _REF_PREFLIGHT)
+            if request.get(key) is not None}
 
     def attempt() -> PendingRender:
         guard = _SubmitRenderGuard()
         guards.append(guard)
-        if equal_pair is not None:
-            request[cfg_pair_notice.REQUEST_KEY] = equal_pair
+        request.update(held)
 
         def body() -> PendingRender:
             return _submit_render_guarded(
@@ -177,7 +178,8 @@ def submit_render(model: ModelSpec, request: dict, latent: dict, cfg_value: floa
             # A first attempt's full restart goes unevicted to heal or refuse_pinned below.
             if (guard.dispatch_started and guard.handle is not None and isinstance(exc, Exception)
                     and not (restart_reattach.heals_unevicted(exc) and len(guards) == 1)):
-                mark_defunct_on_supervision_failure(guard.handle, exc)
+                with reconcile_running.unless_quote_refused(exc):  # a refused quote never waits
+                    mark_defunct_on_supervision_failure(guard.handle, exc)
 
         return run_guarded_submit(guard, body, on_failure)
 
@@ -334,10 +336,12 @@ def _submit_render_guarded(
         if request.get("uncond_model") is None:
             consent_waiver.assert_ceremony_not_blocked(
                 model, handle, authorization)
-        model = model_with_worker_overrides(
+        # The permission reads the graph's own policy (after any FAIL quarantine), never the
+        # stock fallback authorization takes when no lora-off PASS exists: that is its case.
+        requested_model, model = model, model_with_worker_overrides(
             model, authorization.worker_args, handle=handle)
         stamp_in_place_bake_permission(  # only an exact gate PASS lets a Worker bake a classic stack in place
-            request, model, handle, resolved_topology=topo, resolved_attention=sample_attention)
+            request, requested_model, handle, resolved_topology=topo, resolved_attention=sample_attention)
         spec = model.mesh
         validate_render_topology(model, topo, latent["samples"], request)
         topology_label = topo.describe()

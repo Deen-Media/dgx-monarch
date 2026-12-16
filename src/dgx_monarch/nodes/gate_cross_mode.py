@@ -26,8 +26,51 @@ from ..gate_audit import fold_rank_certificates, parse_measured
 # certificate recorder from that namespace.
 from ..gate_audit import record_ceremony_certificate as record_ceremony_certificate
 from ..transfer_utils import failure_summary, safe_call
-from . import pending_load_relief
+from . import gate_retest, pending_load_relief
 from .latent_identity import compare_latents
+
+
+def return_to_proved_residency(handle: Any, slab_proof: Any, cross_mode: dict | None,
+                               model: str, log: Any) -> None:
+    """After a PASS whose last proof render loaded stock, drop that copy.
+
+    The cross-residency leg renders last, on stock residency, so without this the
+    session kept the model on stock (more memory; with the levers off, a slow
+    LoRA change) though the gate had proved slab. The drop is the Workers' own
+    unload, which on unified memory pins a model held whole to its device so
+    nothing is copied to the host, and nothing loads again until a render asks.
+    It runs only when every rank reports one model, held whole: the unload would
+    copy the device part of a partly loaded model (or of a second model the
+    status does not describe) to the host, so then the copy stays, as before.
+    After an INCONCLUSIVE or a FAIL the stock copy stays: stock is what those
+    renders get.
+    """
+    if not (cross_mode and cross_mode.get("verdict") == "PASS"
+            and getattr(slab_proof, "active", False) is True):
+        return
+    try:
+        rows = list(handle.call_all("status", timeout_s=30) or ())
+        whole = bool(rows) and all(
+            isinstance(row, dict) and (row.get("memory") or {}).get("full_load") is True
+            and (row.get("models") or {}).get("uncond") is None for row in rows)
+    except Exception:
+        whole = False
+    if not whole:
+        safe_call(log.info, "identity gate PASS for %s: its last proof render loaded the model "
+                  "on stock residency, and that copy stays, because a rank holds it only in "
+                  "part or holds a second model, and dropping it would copy weights to the "
+                  "host; the slab residency the gate proved loads at the next fresh load", model)
+        return
+    try:
+        handle.call_all("unload", timeout_s=600)
+        pending_load_relief.note_unloaded()
+    except Exception as exc:  # the PASS stands; the next render keeps the stock copy
+        safe_call(log.warning, "identity gate: the stock copy its cross-residency check "
+                  "loaded was not dropped (%r); the next render keeps it", exc)
+        return
+    safe_call(log.info, "identity gate PASS for %s: its last proof render loaded the model on "
+              "stock residency to compare; that copy is dropped, so the next render loads "
+              "the slab residency the gate proved", model)
 
 
 def run_cross_residency_reference(
@@ -102,7 +145,9 @@ def run_cross_residency_reference(
     except Exception as exc:
         # Once the driver is exiting, a leg its exit cut proves nothing either way:
         # the ceremony aborts on that error, with no verdict and no line (driver_exit).
-        if runtime["is_artifact_binding_error"](exc) or driver_exit.exiting():
+        # A fault of the fleet is no failed leg either: the ceremony withdraws on it (gate_retest).
+        if (runtime["is_artifact_binding_error"](exc) or driver_exit.exiting()
+                or gate_retest.fleet_fault(exc)):
             raise
         if runtime["is_stock_load_capacity_error"](exc):
             detail = failure_summary(exc)[:200]
