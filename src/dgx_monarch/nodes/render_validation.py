@@ -337,7 +337,7 @@ def _valid_signature(stats: dict) -> bool:
 
 def _finite(stats: dict, projection: list) -> bool:
     try:
-        return all(math.isfinite(value) for value in (
+        return all(value is not None and math.isfinite(value) for value in (
             stats.get("mean"), stats.get("std"), *projection))
     except TypeError:
         return False
