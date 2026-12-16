@@ -4010,6 +4010,27 @@ sections after them list every change.
   seam and ends naming each broken one. Until now the first failure stopped
   the run, so a broken seam on the release entry left about fifty checks
   unrun against ComfyUI 0.47.0 (2026-12-01).
+- Fix: the Boogu two-rank exactness test and the Ideogram 4 stock equivalence
+  tests no longer fail on a healthy tree on a runner whose GEMM for each batch
+  item rounds apart from its GEMM over every row. Two of the tests' stand-ins
+  for the ranks' exchange handed a rank its attention rows as a slice of the
+  whole axis, a view the real exchange never hands: yunchang returns a tensor
+  of its own. At batch 2 torch ran that view through another GEMM than
+  stock's dense rows, and the Boogu test went red on some x86 runners. Those
+  two now hand back dense rows, as does a third in the Chroma pad test that
+  made the same slice and failed no test, and a test holds all three to the
+  layout yunchang's own function returns. The tests also log the layout of
+  every Linear GEMM both forwards run and replay each Linear at stock's
+  layout and at the rank's, which the views ComfyUI's own Boogu block makes
+  on both sides call for, and hold the comparisons behind a Linear to float
+  rounding only on a host where those bits differ, naming the Linear and both
+  layouts; on any other host every comparison still holds its own bound. The
+  Ideogram 4 tests skipped on a host that rounds with the row count and now
+  run there, a masked prompt's latent within 1e-5. Their toy model's weights
+  are now frozen, as ComfyUI freezes every diffusion model's, and the probe
+  refuses a model left unfrozen, because torch picks a Linear's GEMM by
+  whether its weight requires grad as well as by its input's layout
+  ([ADAPTERS](docs/ADAPTERS.md)).
 - Fix: the sweep runner reads a driver answer that urllib cannot parse, such
   as a body cut short or a malformed status line, as a transport error at
   every call, so it ends the session with its summary instead of a traceback

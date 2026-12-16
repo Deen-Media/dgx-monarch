@@ -2073,16 +2073,21 @@
       "test_the_head_count_is_read_from_the_first_layer": "59abac56fe705548"
     },
     "tests/test_ideogram4_stock_equivalence.py": {
-      "test_a_padded_text_mask_is_applied_exactly_under_pure_ulysses": "deedb47bd12bf643",
-      "test_a_padded_text_mask_refuses_on_ring_and_for_mixed_prompts": "2ac39b2e4f8b76c3",
-      "test_a_waived_ring_render_still_attends_the_pad_row": "a7dbe7bb26531df7",
-      "test_every_kernel_sees_stock_operands_and_the_latent_is_stock": "9adcd166c809b0df",
-      "test_every_linear_outside_the_blocks_runs_on_stocks_rows": "fb4bc6cbd6dc0ff7",
-      "test_ideogram46_a_padded_ring_render_refuses": "3ffed7d818dbb66c",
-      "test_ideogram46_a_padded_text_mask_is_trimmed_and_applied_under_pure_ulysses": "d17415eab95baa08",
-      "test_ideogram46_every_kernel_sees_stock_operands_and_the_latent_is_stock": "f0b6473c70f992de",
-      "test_ideogram4_on_the_new_tree_ignores_references_as_stock_does": "a16fbdfb16e5c4c1",
-      "test_the_layer_loop_pops_stocks_prefetch_queue_and_names_each_block": "2aaa3fe5b6fed54a"
+      "test_a_gemm_of_one_row_at_a_time_loosens_no_comparison": "faa36ae58dbe7363",
+      "test_a_gemm_that_rounds_a_view_apart_holds_the_latent_to_rounding": "3486df93ae39120d",
+      "test_a_host_whose_gemm_keeps_its_bits_held_every_comparison_to_its_own_bound": "8adf9a1ef5cafa48",
+      "test_a_made_host_holds_the_masked_ideogram46_latent_to_its_own_bound": "262758aa49f1ab8b",
+      "test_a_made_host_holds_the_masked_latent_to_its_own_bound": "39c34b2443457b26",
+      "test_a_padded_text_mask_is_applied_exactly_under_pure_ulysses": "b760a3328b43700d",
+      "test_a_padded_text_mask_refuses_on_ring_and_for_mixed_prompts": "66917d89a9499a25",
+      "test_a_waived_ring_render_still_attends_the_pad_row": "03943de48e1311e3",
+      "test_every_kernel_sees_stock_operands_and_the_latent_is_stock": "7f4735bfcfdfe9ce",
+      "test_every_linear_outside_the_blocks_runs_on_stocks_rows": "d50618077723aebc",
+      "test_ideogram46_a_padded_ring_render_refuses": "4e54c993b33c62e7",
+      "test_ideogram46_a_padded_text_mask_is_trimmed_and_applied_under_pure_ulysses": "27c5b12b63f3b232",
+      "test_ideogram46_every_kernel_sees_stock_operands_and_the_latent_is_stock": "2da02824a0d36c8c",
+      "test_ideogram4_on_the_new_tree_ignores_references_as_stock_does": "458d8fd2eeb34957",
+      "test_the_layer_loop_pops_stocks_prefetch_queue_and_names_each_block": "65907839169bff1e"
     },
     "tests/test_ideogram4_stock_forms.py": {
       "test_an_unknown_form_refuses_class_p": "f14a9ec6b2d63da1",

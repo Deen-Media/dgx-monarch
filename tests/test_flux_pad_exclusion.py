@@ -68,6 +68,25 @@ def _rank() -> int:
     return getattr(_LOCAL, "rank", 0)
 
 
+def _a_ranks_rows_back(tensor: torch.Tensor, world: int, rank: int) -> torch.Tensor:
+    """What the head gather hands a rank: its rows of the whole axis, in a
+    tensor of their own.
+
+    The real exchange never hands a view of the whole axis. yunchang's
+    ``all_to_all_4D`` ends each direction with ``.contiguous().reshape(...)``
+    (yunchang/comm/all_to_all.py, lines 65 and 100 in 0.6.4), the pack returns
+    that tensor as it is (adapters/usp_full_axis.py:
+    ``return SeqAllToAll4D.apply(usp_attn.ulysses_pg, out, 1, 2)``) and reshapes
+    it (adapters/base.py: ``return out.reshape(b, -1, h * d)``), so the Linear
+    after an attention gets dense rows on a rank as it does in stock. A bare
+    ``chunk`` here would hand that Linear a slice of the whole axis, which at
+    a batch above 1 torch cannot fold into one GEMM and runs through another
+    kernel: a difference from stock that only the stand-in makes.
+    tests/test_gemm_layout_helpers.py holds this layout to the library's.
+    """
+    return tensor.chunk(world, dim=1)[rank].clone(memory_format=torch.contiguous_format)
+
+
 def test_a_zero_row_after_norm_and_modulation_is_not_a_zero_key():
     """Why pad rows must leave attention, on this family's own block.
 
@@ -188,7 +207,7 @@ def _install_stubs(monkeypatch, harness: _Harness, *, ring_world: int = 1) -> No
                 # runs the same kernel, which is what makes every rank
                 # deterministic and identical.
                 return torch.cat(_ACTIVE.fabric.exchange(tensor), dim=1)
-            return tensor.chunk(_ACTIVE.world, dim=1)[_rank()]
+            return _a_ranks_rows_back(tensor, _ACTIVE.world, _rank())
 
     class _StubSpGroup:
         @staticmethod

@@ -30,6 +30,7 @@ from hypothesis import strategies as st
 from dgx_monarch.adapters import base, flux_family
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.flux_family import ChromaAdapter
+from test_flux_pad_exclusion import _a_ranks_rows_back
 
 
 def _matches(candidate: torch.Tensor, reference: torch.Tensor) -> bool:
@@ -278,7 +279,10 @@ def _install_stubs(monkeypatch, harness: _Harness) -> None:
                 # runs the same kernel, which is what makes every rank
                 # deterministic and identical.
                 return torch.cat(_ACTIVE.fabric.exchange(tensor), dim=1)
-            return tensor.chunk(_ACTIVE.world, dim=1)[_rank()]
+            # A rank's rows of the whole axis in a tensor of their own, as
+            # yunchang's all-to-all returns them, never a slice of the whole
+            # axis (_a_ranks_rows_back says where the library does so).
+            return _a_ranks_rows_back(tensor, _ACTIVE.world, _rank())
 
     class _StubSpGroup:
         @staticmethod

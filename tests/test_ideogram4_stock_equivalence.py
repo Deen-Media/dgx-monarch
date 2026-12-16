@@ -20,11 +20,19 @@ whose reference latents sit between the text and the image. The tests above
 run on every tree, each against that tree's own `_forward`; the Ideogram 4.6
 tests at the end run where the tree has it and skip on an older one.
 
-The zero bound holds only where this CPU's GEMM gives a row the same bits at
-the shard's row count as at stock's. The per-block Linears are not treated for
-row count, so a CPU that breaks that would fail this test on the untreated
-departure rather than on the one under test; a precondition checks it and
-skips the equality with that reason, and the negative control still runs.
+The zero bound holds only where this CPU's GEMM gives a row the same bits on a
+rank as in stock. A rank runs each block Linear on its shard's row count,
+which the per-block Linears are not treated for, so a CPU that rounds with the
+row count would fail these tests on the untreated departure rather than on the
+one under test. Both sides hand every block Linear dense rows: the head gather
+returns a rank its rows in a tensor of their own, and so does the stand-in
+(tests/test_flux_pad_exclusion.py, ``_a_ranks_rows_back``), and each case
+checks that no rank ran a Linear on a view. Each case logs the layout of every Linear
+GEMM both forwards run and replays each block Linear on tensors laid out as
+stock and as the rank handed them to it; where the bits differ on this host
+the comparisons still hold the structure and every value within float
+rounding, and their failure text names the Linear and the two layouts. The
+masked cases keep a largest difference of their own on every host.
 It skips where ComfyUI is not importable; the comfy-canary job runs it against
 comfy master. comfy.cli_args parses argv on import, so the fixture forces
 ``--cpu``.
@@ -35,6 +43,7 @@ import copy
 import os
 import sys
 import threading
+from collections import Counter
 
 import pytest
 import torch
@@ -42,6 +51,24 @@ import torch
 from dgx_monarch.adapters import base
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.pixeldit import Ideogram4Adapter
+from gemm_layout_helpers import (
+    Comparisons,
+    Layout,
+    a_gemm_of_one_row_at_a_time,
+    a_gemm_of_these_rows_rounds_apart,
+    a_gemm_per_batch_item_rounds_apart,
+    assert_the_probe_tried_what_the_forward_ran,
+    attributed,
+    bits_differ,
+    calling,
+    counting,
+    differing,
+    forward_pairs,
+    hand_back,
+    in_a_view_torch_cannot_fold,
+    largest_difference,
+    shard,
+)
 from module_location_helpers import from_checkout
 from pad_rows_comfy_helpers import assert_ring_pad_refusal, grant_ring_pad_waiver
 from test_flux_pad_exclusion import _LOCAL, _Fabric, _install_stubs, _rank
@@ -54,6 +81,9 @@ CASES = [
     (4, (2, 4)), (5, (2, 4)), (4, (3, 3)), (5, (3, 3)),
     (None, (2, 4)), (None, (3, 3)),
 ]
+# Every comparison against stock that the cases below made, by how it was held,
+# and what the probe measured on this host (the last test of the file reads it).
+_HELD = Comparisons()
 
 
 def _comfy_dir() -> str:
@@ -116,6 +146,16 @@ def _model(ops, ideogram):
         for name, parameter in model.named_parameters():
             centre = 1.0 if "norm" in name else 0.0
             parameter.copy_(torch.randn_like(parameter) * 0.2 + centre)
+    # ComfyUI freezes every diffusion model's weights (comfy/model_base.py,
+    # BaseModel.__init__: self.diffusion_model.requires_grad_(False)), and the
+    # toy is frozen so that it is in the state the real model is in. torch
+    # picks a Linear's GEMM by the weight too: with a weight that requires
+    # grad it folds every input into one GEMM, in a copy, where a frozen one
+    # runs a view it cannot fold as one GEMM per batch item. Both sides of
+    # this model hand every Linear dense rows, so the freeze changes no GEMM
+    # here; it keeps the logged layouts true of the kernel torch ran, which
+    # the probe requires of any model it is handed.
+    model.requires_grad_(False)
     return model.eval()
 
 
@@ -192,10 +232,14 @@ def _stock_masked(model, x, timesteps, context, attention_mask):
 
 
 def _sharded(monkeypatch, model, x, timesteps, context, *, pure_ulysses=True, ring_world=1,
-             attention_mask=None):
-    """The adapter's bound forward, one thread and one model copy per rank."""
+             attention_mask=None, gemm=None, rows_back=None):
+    """The adapter's bound forward, one thread and one model copy per rank.
+    ``gemm``, a GEMM log, is told each rank's model. ``rows_back``, which only
+    a made-host test gives, is put on what the head gather hands a rank."""
     kernel = _Kernel(WORLD)
     _install_stubs(monkeypatch, kernel, ring_world=ring_world)
+    if rows_back is not None:
+        hand_back(monkeypatch, sys.modules, rows_back)
     dispatch = base.make_usp_attention("TORCH_FLASH")
     drops: list = []
 
@@ -204,6 +248,8 @@ def _sharded(monkeypatch, model, x, timesteps, context, *, pure_ulysses=True, ri
         return dispatch(*args, **kwargs)
 
     models = [copy.deepcopy(model) for _ in range(WORLD)]
+    if gemm is not None:
+        gemm.models.update(enumerate(models))
     for copied in models:
         Ideogram4Adapter().inject_usp(copied, InjectionContext(
             topology_sp=WORLD, usp_attention=attn, pure_ulysses=pure_ulysses))
@@ -230,27 +276,96 @@ def _sharded(monkeypatch, model, x, timesteps, context, *, pure_ulysses=True, ri
     return outputs, kernel, drops
 
 
-def _gemm_bits_follow_row_count(model, batch, rows) -> bool:
-    """Whether this CPU's GEMM gives a row other bits at the shard's row count.
+class _GemmLog:
+    """The layout of every Linear GEMM the forwards run while it is open, by
+    model ("stock" or the rank) and Linear path, in call order, held to every
+    Linear module call they make. Open it before stock's forward, hand it to
+    ``_sharded``, and read ``pairs`` once both forwards are done."""
 
-    Checks every Linear the blocks run on a shard, on the same padded split the
-    forward makes, so a skip names the untreated departure and nothing else. The
-    adaLN modulation reads the per-batch time conditioning, never a shard, so it
-    is left out: its bits at another row count say nothing about this forward.
+    def __init__(self, monkeypatch, stock) -> None:
+        self.models: dict = {"stock": stock}
+        self._monkeypatch = monkeypatch
+        self._seen: list = []
+        self._called: Counter = Counter()
+        self._originals = torch.nn.functional.linear, torch.nn.Linear.__call__
+        # Every Linear reaches torch's GEMM through this name, so the log holds
+        # the tensor each GEMM really ran on.
+        monkeypatch.setattr(torch.nn.functional, "linear", counting(self._originals[0], self._seen))
+        monkeypatch.setattr(torch.nn.Linear, "__call__",
+                            calling(self._originals[1], self._called, threading.Lock()))
+
+    def pairs(self, batch: int) -> dict[str, set[tuple[Layout, Layout]]]:
+        """Closes the log. Each Linear path's (stock layout, rank layout) pairs,
+        i-th call against i-th call, where the two differ."""
+        self._monkeypatch.setattr(torch.nn.functional, "linear", self._originals[0])
+        self._monkeypatch.setattr(torch.nn.Linear, "__call__", self._originals[1])
+        assert len(self.models) == 1 + WORLD, "the sharded forward was not given this log"
+        return forward_pairs(attributed(self._seen, batch, self.models, self._called), WORLD)
+
+
+def _dense_pairs(model, batch, rows) -> dict[str, set[tuple[Layout, Layout]]]:
+    """What the log shows of a case whose every block Linear gets dense rows on
+    both sides: stock's on every row, a rank's on its padded shard."""
+    local = shard(rows, WORLD)
+    return {f"layers.{name}": {(Layout.dense(batch, rows, module.in_features),
+                                Layout.dense(batch, local, module.in_features))}
+            for name, module in _block_linears(model)}
+
+
+def _block_linears(model) -> list:
+    """The Linears the blocks run on a shard. The adaLN modulation reads the
+    per-batch time conditioning, never a shard, so it is left out."""
+    return [(name, module) for name, module in model.layers.named_modules()
+            if isinstance(module, torch.nn.Linear) and "adaln_modulation" not in name]
+
+
+def _gemm_bits_follow_row_count(model, batch, rows, ran=None) -> list[str]:
+    """The block Linears whose rows this CPU's GEMM gives other bits on a rank
+    than in stock, each with the two layouts; empty where there is none.
+
+    Replays every Linear the blocks run on a shard at each (stock layout, rank
+    layout) pair the forwards ran it at (``ran``, from the GEMM log), on the
+    same padded split of the one packed stream the forward makes and on tensors
+    laid out as each forward handed them over, in the grad mode the forwards ran
+    in. It is held to those pairs: a pair it cannot try (a Linear outside the
+    blocks at another layout on a rank, or rows that are no shard of the
+    stream) fails by name. With no ``ran`` it tries dense rows at the stream's
+    row count against the shard's, which is all a row count can say.
     """
-    local = -(-rows // WORLD)
+    ran = _dense_pairs(model, batch, rows) if ran is None else ran
     generator = torch.Generator().manual_seed(rows)
-    with torch.no_grad():
-        for name, module in model.layers.named_modules():
-            if not isinstance(module, torch.nn.Linear) or "adaln_modulation" in name:
+    found: list[str] = []
+    tried: dict[str, set] = {}
+    for name, module in _block_linears(model):
+        path = f"layers.{name}"
+        for pair in sorted(ran.get(path, ())):
+            stream = (pair[0].rows // batch, pair[1].rows // batch)
+            if stream[0] == stream[1]:
+                segments = None        # every row, in another layout
+            elif stream == (rows, shard(rows, WORLD)):
+                segments = (rows,)
+            else:
                 continue
-            padded = torch.randn(batch, local * WORLD, module.in_features, generator=generator)
-            full = module(padded[:, :rows].contiguous())
-            parts = torch.cat([module(part.contiguous()) for part in padded.chunk(WORLD, dim=1)],
-                              dim=1)[:, :rows]
-            if not torch.equal(full, parts):
-                return True
-    return False
+            built = tried.setdefault(path, set())
+            if bits_differ(module, pair, segments, batch, WORLD, generator, tried=built):
+                found.append(differing(path, pair))
+    assert_the_probe_tried_what_the_forward_ran(ran, tried)
+    return found
+
+
+def _measured(model, batch, rows, gemm) -> list[str]:
+    """What the probe finds of a case on this host, from the case's own GEMM
+    log, kept for the file's record. The log must show no Linear that a rank
+    ran on a view where stock's input folds: the head gather hands a rank
+    dense rows, in the library and in the stand-in, and the pack makes no
+    view of its own ahead of a Linear."""
+    ran = gemm.pairs(batch)
+    assert not _views(ran), (
+        "a rank ran a Linear on a view torch cannot fold where stock's rows fold",
+        sorted(_views(ran)))
+    found = _gemm_bits_follow_row_count(model, batch, rows, ran)
+    _HELD.measured.update(found)
+    return found
 
 
 @pytest.mark.parametrize("batch", [1, 2])
@@ -261,13 +376,24 @@ def test_every_kernel_sees_stock_operands_and_the_latent_is_stock(
     ops, ideogram = comfy_ideogram4
     model = _model(ops, ideogram)
     rows = grid[0] * grid[1] + (text_rows or 0)
-    if _gemm_bits_follow_row_count(model, batch, rows):
-        pytest.skip("this CPU's GEMM changes a row's bits with the row count, which is the "
-                    "untreated block-Linear departure, not the pad exclusion under test")
     x, timesteps, context = _inputs(text_rows, grid, batch)
+    gemm = _GemmLog(monkeypatch, model)
     expected, stock_calls = _stock(model, x, timesteps, context)
-    outputs, kernel, drops = _sharded(monkeypatch, model, x, timesteps, context)
+    outputs, kernel, drops = _sharded(monkeypatch, model, x, timesteps, context, gemm=gemm)
+    found = _measured(model, batch, rows, gemm)
+    _assert_matches_stock(model, rows, expected, stock_calls, outputs, kernel, found, _HELD)
+    # The pad is the tail of the one packed stream, and an even stream names none.
+    assert all(drop == list(range(rows, -(-rows // WORLD) * WORLD)) for drop in drops)
 
+
+def _assert_matches_stock(model, rows, expected, stock_calls, outputs, kernel, found,
+                          held) -> None:
+    """Every kernel call's q, k and v and the latent against stock's. Stock's
+    bits hold unless a block Linear rounds a rank's rows apart on this CPU
+    (``found``, from the probe); then every value holds within float rounding
+    and the failure text says which Linear and layouts. ``held`` counts the
+    comparisons of each kind."""
+    exact = not found
     padded = rows % WORLD != 0
     local = -(-rows // WORLD)
     assert len(stock_calls) == len(model.layers)
@@ -276,17 +402,17 @@ def test_every_kernel_sees_stock_operands_and_the_latent_is_stock(
         assert len(calls) == len(stock_calls)
         for (entry, q, k, v), (stock_q, stock_k, stock_v) in zip(calls, stock_calls, strict=True):
             assert tuple(k.shape) == tuple(stock_k.shape), "the kernel saw a key stock does not have"
-            assert torch.equal(k, stock_k) and torch.equal(v, stock_v)
+            assert held.same(k, stock_k, exact) and held.same(v, stock_v, exact), found
             # A padded stream reaches the kernel on the full axis past its pad;
             # an even one keeps xfuser's own call with this rank's queries.
             if entry == "xfuser":
                 stock_q = stock_q[:, rank * local:(rank + 1) * local]
-            assert torch.equal(q, stock_q)
+            assert held.same(q, stock_q, exact), found
             assert entry == ("exact" if padded else "xfuser")
         assert outputs[rank].shape == expected.shape
-        assert (outputs[rank] - expected).abs().max().item() == 0.0
-    # The pad is the tail of the one packed stream, and an even stream names none.
-    assert all(drop == list(range(rows, local * WORLD)) for drop in drops)
+        assert held.same(outputs[rank], expected, exact), found
+        if exact:
+            assert (outputs[rank] - expected).abs().max().item() == 0.0
 
 
 @pytest.mark.parametrize("text_rows,grid", [(5, (2, 4)), (None, (3, 3))])
@@ -328,6 +454,21 @@ def test_a_waived_ring_render_still_attends_the_pad_row(
 # (text mask, image grid): masked tail and a masked token mid-prompt, on a
 # packed total that also pads (5 + 8) and one that does not (5 + 9).
 MASKS = [([1, 1, 1, 0, 0], (2, 4)), ([1, 0, 1, 1, 0], (3, 3)), ([1, 0, 1, 1, 1], (2, 4))]
+# The largest difference a masked latent may show from stock's. 1e-6 on every
+# CPU whose GEMM gives a row the same bits on a rank as in stock. Where the
+# probe finds a block Linear that does not, 1e-6 cannot hold: a GEMM that
+# moves a rank's rows by two units in the last place moves these latents by
+# up to 3e-6 (the made hosts below). There the bound is 1e-5, which that
+# rounding stays inside and a latent scaled by 3e-5 does not.
+_MASKED_BOUND = 1e-6
+_MASKED_BOUND_WHERE_A_LINEAR_ROUNDS = 1e-5
+
+
+def _masked_latent_is_stocks(held, latent, expected, found) -> bool:
+    """A masked latent against stock's, to the bound this host calls for:
+    ``found`` is what the probe found of the case. ``held`` counts it."""
+    return held.same(latent, expected, not found, bound=_MASKED_BOUND,
+                     loosened=_MASKED_BOUND_WHERE_A_LINEAR_ROUNDS)
 
 
 @pytest.mark.parametrize("batch", [1, 2])
@@ -347,10 +488,12 @@ def test_a_padded_text_mask_is_applied_exactly_under_pure_ulysses(
     model = _model(ops, ideogram)
     x, timesteps, context = _inputs(len(mask), grid, batch)
     attention_mask = torch.tensor([mask] * batch)
+    gemm = _GemmLog(monkeypatch, model)
     expected = _stock_masked(model, x, timesteps, context, attention_mask)
     outputs, kernel, drops = _sharded(monkeypatch, model, x, timesteps, context,
-                                      attention_mask=attention_mask)
+                                      attention_mask=attention_mask, gemm=gemm)
     rows = grid[0] * grid[1] + len(mask)
+    found = _measured(model, batch, rows, gemm)
     masked = [index for index, keep in enumerate(mask) if not keep]
     tail = list(range(rows, -(-rows // WORLD) * WORLD))
     assert all(drop == masked + tail for drop in drops)
@@ -358,10 +501,15 @@ def test_a_padded_text_mask_is_applied_exactly_under_pure_ulysses(
         keys = [call[3].shape[1] for call in kernel.calls if call[0] == rank]
         assert keys == [rows - len(masked)] * len(model.layers), rank
     assert torch.equal(outputs[0], outputs[1])
-    assert (outputs[0] - expected).abs().max().item() <= 1e-6
-    # Dropping the mask instead (the behaviour this replaced) moves the latent.
+    # Within 1e-6 of stock; within 1e-5 only where a block Linear rounds a
+    # rank's rows apart on this CPU (``found`` says which). Neither bound
+    # takes a latent that is off by 3e-5 of itself.
+    assert _masked_latent_is_stocks(_HELD, outputs[0], expected, found), found
+    assert not _masked_latent_is_stocks(Comparisons(), outputs[0] * (1.0 + 3e-5), expected, found)
+    # Dropping the mask instead (the behaviour this replaced) moves the latent,
+    # by far more than either bound takes.
     unmasked = _stock_masked(model, x, timesteps, context, None)
-    assert (unmasked - expected).abs().max().item() > 1e-3
+    assert largest_difference(unmasked, expected) > 1e-3
 
 
 def test_a_padded_text_mask_refuses_on_ring_and_for_mixed_prompts(monkeypatch, comfy_ideogram4):
@@ -409,6 +557,11 @@ def _model46(ops, ideogram):
             centre = 1.0 if "norm" in name else 0.0
             parameter.copy_(torch.randn_like(parameter) * 0.2 + centre)
     assert model.ref_latent_proj is not None and model.reference_latent_indicator is not None
+    # Frozen as ComfyUI freezes every diffusion model's weights
+    # (comfy/model_base.py, BaseModel.__init__), for the reason `_model` gives:
+    # the toy is in the state the real model is in, and the probe refuses one
+    # that is not.
+    model.requires_grad_(False)
     return model.eval()
 
 
@@ -456,10 +609,12 @@ def _stock46(model, x, timesteps, context, refs, attention_mask=None):
 
 
 def _sharded46(monkeypatch, model, x, timesteps, context, refs, *, pure_ulysses=True,
-               ring_world=1, attention_mask=None):
+               ring_world=1, attention_mask=None, gemm=None, rows_back=None):
     """`_sharded` with the references stock's model_base hands the forward."""
     kernel = _Kernel(WORLD)
     _install_stubs(monkeypatch, kernel, ring_world=ring_world)
+    if rows_back is not None:
+        hand_back(monkeypatch, sys.modules, rows_back)
     dispatch = base.make_usp_attention("TORCH_FLASH")
     drops: list = []
 
@@ -468,6 +623,8 @@ def _sharded46(monkeypatch, model, x, timesteps, context, refs, *, pure_ulysses=
         return dispatch(*args, **kwargs)
 
     models = [copy.deepcopy(model) for _ in range(WORLD)]
+    if gemm is not None:
+        gemm.models.update(enumerate(models))
     for copied in models:
         Ideogram4Adapter().inject_usp(copied, InjectionContext(
             topology_sp=WORLD, usp_attention=attn, pure_ulysses=pure_ulysses))
@@ -507,34 +664,21 @@ def test_ideogram46_every_kernel_sees_stock_operands_and_the_latent_is_stock(
     _require_46(ideogram)
     model = _model46(ops, ideogram)
     rows = _packed_rows(text_rows, grid, refs)
-    if _gemm_bits_follow_row_count(model, batch, rows):
-        pytest.skip("this CPU's GEMM changes a row's bits with the row count, which is the "
-                    "untreated block-Linear departure, not the construction under test")
     x, timesteps, context, latents = _inputs46(text_rows, grid, refs, batch)
+    gemm = _GemmLog(monkeypatch, model)
     expected, stock_calls = _stock46(model, x, timesteps, context, latents)
-    outputs, kernel, drops = _sharded46(monkeypatch, model, x, timesteps, context, latents)
-
-    padded = rows % WORLD != 0
-    local = -(-rows // WORLD)
-    assert len(stock_calls) == len(model.layers)
+    outputs, kernel, drops = _sharded46(monkeypatch, model, x, timesteps, context, latents,
+                                        gemm=gemm)
+    found = _measured(model, batch, rows, gemm)
     assert all(call[1].shape[1] == rows for call in stock_calls)
-    for rank in range(WORLD):
-        calls = [call[1:] for call in kernel.calls if call[0] == rank]
-        assert len(calls) == len(stock_calls)
-        for (entry, q, k, v), (stock_q, stock_k, stock_v) in zip(calls, stock_calls, strict=True):
-            assert torch.equal(k, stock_k) and torch.equal(v, stock_v)
-            if entry == "xfuser":
-                stock_q = stock_q[:, rank * local:(rank + 1) * local]
-            assert torch.equal(q, stock_q)
-            assert entry == ("exact" if padded else "xfuser")
-        assert outputs[rank].shape == expected.shape
-        assert (outputs[rank] - expected).abs().max().item() == 0.0
-    assert all(drop == list(range(rows, local * WORLD)) for drop in drops)
+    _assert_matches_stock(model, rows, expected, stock_calls, outputs, kernel, found, _HELD)
+    assert all(drop == list(range(rows, -(-rows // WORLD) * WORLD)) for drop in drops)
     if refs:
         # The negative control: the references move stock's latent, so the
         # equality above holds only because the forward carries them.
         without, _calls = _stock46(model, x, timesteps, context, None)
         assert (without - expected).abs().max().item() > 1e-3
+        assert not Comparisons().same(without, expected, False)
 
 
 # The Linears outside the blocks run replicated, before the shard and after the
@@ -655,12 +799,13 @@ def test_ideogram4_on_the_new_tree_ignores_references_as_stock_does(monkeypatch,
     model = _model(ops, ideogram)
     assert model.ref_latent_proj is None
     x, timesteps, context, latents = _inputs46(5, (2, 4), [(2, 2)], 1)
+    gemm = _GemmLog(monkeypatch, model)
     expected, stock_calls = _stock46(model, x, timesteps, context, latents)
     assert stock_calls[0][1].shape[1] == 5 + 8
-    if _gemm_bits_follow_row_count(model, 1, 5 + 8):
-        pytest.skip("this CPU's GEMM changes a row's bits with the row count")
-    outputs, _kernel, _drops = _sharded46(monkeypatch, model, x, timesteps, context, latents)
-    assert all((out - expected).abs().max().item() == 0.0 for out in outputs)
+    outputs, _kernel, _drops = _sharded46(monkeypatch, model, x, timesteps, context, latents,
+                                          gemm=gemm)
+    found = _measured(model, 1, 5 + 8, gemm)
+    assert all(_HELD.same(out, expected, not found) for out in outputs), found
 
 
 # (prompt mask before the trim, image grid, references): a masked token kept by
@@ -684,10 +829,12 @@ def test_ideogram46_a_padded_text_mask_is_trimmed_and_applied_under_pure_ulysses
     model = _model46(ops, ideogram)
     x, timesteps, context, latents = _inputs46(len(mask), grid, refs, batch)
     attention_mask = torch.tensor([mask] * batch)
+    gemm = _GemmLog(monkeypatch, model)
     expected, _calls = _stock46(model, x, timesteps, context, latents, attention_mask)
     outputs, kernel, drops = _sharded46(monkeypatch, model, x, timesteps, context, latents,
-                                        attention_mask=attention_mask)
+                                        attention_mask=attention_mask, gemm=gemm)
     rows = _packed_rows(len(mask), grid, refs)
+    found = _measured(model, batch, rows, gemm)
     kept = mask[:-3]
     masked = [index for index, keep in enumerate(kept) if not keep]
     tail = list(range(rows, -(-rows // WORLD) * WORLD))
@@ -696,7 +843,11 @@ def test_ideogram46_a_padded_text_mask_is_trimmed_and_applied_under_pure_ulysses
         keys = [call[3].shape[1] for call in kernel.calls if call[0] == rank]
         assert keys == [rows - len(masked)] * len(model.layers), rank
     assert torch.equal(outputs[0], outputs[1])
-    assert (outputs[0] - expected).abs().max().item() <= 1e-6
+    # Within 1e-6 of stock; within 1e-5 only where a block Linear rounds a
+    # rank's rows apart on this CPU (``found`` says which). Neither bound
+    # takes a latent that is off by 3e-5 of itself.
+    assert _masked_latent_is_stocks(_HELD, outputs[0], expected, found), found
+    assert not _masked_latent_is_stocks(Comparisons(), outputs[0] * (1.0 + 3e-5), expected, found)
     if masked:
         unmasked, _calls = _stock46(model, x, timesteps, context, latents, None)
         assert (unmasked - expected).abs().max().item() > 1e-3
@@ -713,3 +864,183 @@ def test_ideogram46_a_padded_ring_render_refuses(monkeypatch, comfy_ideogram4):
         _sharded46(monkeypatch, model, x, timesteps, context, latents, pure_ulysses=False,
                    ring_world=2)
     assert_ring_pad_refusal(caught.value)
+
+
+@pytest.mark.parametrize("text_rows,grid", [(5, (2, 4)), (None, (3, 3))])
+def test_a_gemm_that_rounds_a_view_apart_holds_the_latent_to_rounding(
+    monkeypatch, comfy_ideogram4, text_rows, grid
+):
+    """The log and the probe see a view wherever one comes from. No exchange
+    hands a rank a view, so this test hands one over itself: at batch 2 each
+    rank gets its attention rows back as the first rows of a longer axis,
+    which torch cannot fold into one GEMM, where stock's input folds. A GEMM
+    that rounds such a view apart then moves a rank's values by float rounding
+    whatever the pack does. The log shows the view, the probe replays that
+    Linear on it and finds the difference, and the latent holds within
+    rounding and the reason names the Linear and the view. A probe of dense
+    rows of the shard's count learns nothing of this host: it finds what the
+    CPU's own GEMM gives it, and no more."""
+    ops, ideogram = comfy_ideogram4
+    model = _model(ops, ideogram)
+    rows = grid[0] * grid[1] + (text_rows or 0)
+    x, timesteps, context = _inputs(text_rows, grid, 2)
+    of_dense_rows_on_this_cpu = _gemm_bits_follow_row_count(model, 2, rows)
+    monkeypatch.setattr(torch.nn.functional, "linear",
+                        a_gemm_per_batch_item_rounds_apart(torch.nn.functional.linear))
+    assert _gemm_bits_follow_row_count(model, 2, rows) == of_dense_rows_on_this_cpu
+    gemm = _GemmLog(monkeypatch, model)
+    expected, stock_calls = _stock(model, x, timesteps, context)
+    outputs, kernel, _drops = _sharded(monkeypatch, model, x, timesteps, context, gemm=gemm,
+                                       rows_back=in_a_view_torch_cannot_fold)
+    ran = gemm.pairs(2)
+    found = _gemm_bits_follow_row_count(model, 2, rows, ran)
+    assert _views(ran) == {f"layers.{index}.attention.o" for index in range(len(model.layers))}
+    for path in _views(ran):
+        assert any(text.startswith(f"{path}: ") and text.endswith("for each of 2 batch items)")
+                   for text in found), found
+    held = Comparisons()
+    _assert_matches_stock(model, rows, expected, stock_calls, outputs, kernel, found, held)
+    assert held.rounded and not held.exact
+
+
+def _views(ran: dict) -> set[str]:
+    """The Linears a rank ran on a view torch cannot fold where stock's input folds."""
+    return {path for path, pairs in ran.items() for stock, rank in pairs
+            if stock.folds and not rank.folds}
+
+
+@pytest.mark.parametrize("text_rows,grid", [(5, (2, 4)), (None, (3, 3))])
+def test_a_gemm_of_one_row_at_a_time_loosens_no_comparison(
+    monkeypatch, comfy_ideogram4, text_rows, grid
+):
+    """The other way round, on any CPU: with every Linear's rows run as GEMMs
+    of one row each, no row count and no layout reaches a row's bits. On the
+    same padded batch 2 cases, with the same view handed to each rank by the
+    test, so that views stand against stock's folded rows, the probe finds no
+    Linear, and no comparison is loosened for a difference that is not there:
+    each one is held to stock's bits."""
+    ops, ideogram = comfy_ideogram4
+    model = _model(ops, ideogram)
+    rows = grid[0] * grid[1] + (text_rows or 0)
+    x, timesteps, context = _inputs(text_rows, grid, 2)
+    monkeypatch.setattr(torch.nn.functional, "linear",
+                        a_gemm_of_one_row_at_a_time(torch.nn.functional.linear))
+    gemm = _GemmLog(monkeypatch, model)
+    expected, stock_calls = _stock(model, x, timesteps, context)
+    outputs, kernel, _drops = _sharded(monkeypatch, model, x, timesteps, context, gemm=gemm,
+                                       rows_back=in_a_view_torch_cannot_fold)
+    ran = gemm.pairs(2)
+    assert _views(ran) == {f"layers.{index}.attention.o" for index in range(len(model.layers))}
+    found = _gemm_bits_follow_row_count(model, 2, rows, ran)
+    assert not found
+    held = Comparisons()
+    _assert_matches_stock(model, rows, expected, stock_calls, outputs, kernel, found, held)
+    assert held.exact and not held.rounded
+
+
+def _a_view_rounds_apart(linear, _rows):
+    return a_gemm_per_batch_item_rounds_apart(linear)
+
+
+def _a_ranks_row_count_rounds_apart(linear, rows):
+    return a_gemm_of_these_rows_rounds_apart(linear, {rows})
+
+
+def _one_row_at_a_time(linear, _rows):
+    return a_gemm_of_one_row_at_a_time(linear)
+
+
+# (the host's GEMM, what the test puts on a rank's rows back from the head
+# gather, whether the probe must find a Linear on that host, the batches the
+# host is one at). A view of one batch item folds into one GEMM, so at batch 1
+# the first host would round nothing and leave the CPU's own GEMM to answer.
+_MADE_HOSTS = {
+    "a view rounds apart": (_a_view_rounds_apart, in_a_view_torch_cannot_fold, True, (2,)),
+    "a rank's row count rounds apart": (_a_ranks_row_count_rounds_apart, None, True, (1, 2)),
+    "one row at a time": (_one_row_at_a_time, in_a_view_torch_cannot_fold, False, (1, 2)),
+}
+_MADE_HOST_CASES = [(host, batch) for host, made in _MADE_HOSTS.items() for batch in made[3]]
+
+
+@pytest.mark.parametrize("host,batch", _MADE_HOST_CASES)
+@pytest.mark.parametrize("mask,grid", MASKS)
+def test_a_made_host_holds_the_masked_latent_to_its_own_bound(
+    monkeypatch, comfy_ideogram4, mask, grid, host, batch
+):
+    """The masked cases at batch 1 and 2 on each made host, on any CPU. A host
+    that rounds a rank's rows apart, in a view the test hands over or at the
+    rank's row count, moves the latent past 1e-6 whatever the pack does; the
+    probe finds the Linear, and the latent is then held to 1e-5 and to no
+    more. A host that runs each row alone loosens nothing, at either batch,
+    and the latent keeps 1e-6. So a departure of the masked path that is
+    larger than 1e-6 fails here on any CPU, whatever bound the CPU's own GEMM
+    gives the plain masked test."""
+    gemm_of, rows_back, rounds, _batches = _MADE_HOSTS[host]
+    ops, ideogram = comfy_ideogram4
+    model = _model(ops, ideogram)
+    rows = grid[0] * grid[1] + len(mask)
+    x, timesteps, context = _inputs(len(mask), grid, batch)
+    attention_mask = torch.tensor([mask] * batch)
+    monkeypatch.setattr(torch.nn.functional, "linear",
+                        gemm_of(torch.nn.functional.linear, batch * shard(rows, WORLD)))
+    gemm = _GemmLog(monkeypatch, model)
+    expected = _stock_masked(model, x, timesteps, context, attention_mask)
+    outputs, _kernel, _drops = _sharded(monkeypatch, model, x, timesteps, context,
+                                        attention_mask=attention_mask, gemm=gemm,
+                                        rows_back=rows_back)
+    found = _gemm_bits_follow_row_count(model, batch, rows, gemm.pairs(batch))
+    assert bool(found) is rounds, found
+    held = Comparisons()
+    assert _masked_latent_is_stocks(held, outputs[0], expected, found), (
+        found, largest_difference(outputs[0], expected))
+    assert (held.rounded, held.exact) == ((1, 0) if rounds else (0, 1))
+    # The bound in force on this host still refuses a latent off by 3e-5 of itself.
+    assert not _masked_latent_is_stocks(Comparisons(), outputs[0] * (1.0 + 3e-5), expected, found)
+
+
+@pytest.mark.parametrize("host,batch", _MADE_HOST_CASES)
+@pytest.mark.parametrize("mask,grid,refs", MASKS46)
+def test_a_made_host_holds_the_masked_ideogram46_latent_to_its_own_bound(
+    monkeypatch, comfy_ideogram4, mask, grid, refs, host, batch
+):
+    """`test_a_made_host_holds_the_masked_latent_to_its_own_bound` for
+    Ideogram 4.6, whose reference rows sit between the text and the image."""
+    gemm_of, rows_back, rounds, _batches = _MADE_HOSTS[host]
+    ops, ideogram = comfy_ideogram4
+    _require_46(ideogram)
+    model = _model46(ops, ideogram)
+    rows = _packed_rows(len(mask), grid, refs)
+    x, timesteps, context, latents = _inputs46(len(mask), grid, refs, batch)
+    attention_mask = torch.tensor([mask] * batch)
+    monkeypatch.setattr(torch.nn.functional, "linear",
+                        gemm_of(torch.nn.functional.linear, batch * shard(rows, WORLD)))
+    gemm = _GemmLog(monkeypatch, model)
+    expected, _calls = _stock46(model, x, timesteps, context, latents, attention_mask)
+    outputs, _kernel, _drops = _sharded46(monkeypatch, model, x, timesteps, context, latents,
+                                          attention_mask=attention_mask, gemm=gemm,
+                                          rows_back=rows_back)
+    found = _gemm_bits_follow_row_count(model, batch, rows, gemm.pairs(batch))
+    assert bool(found) is rounds, found
+    held = Comparisons()
+    assert _masked_latent_is_stocks(held, outputs[0], expected, found), (
+        found, largest_difference(outputs[0], expected))
+    assert (held.rounded, held.exact) == ((1, 0) if rounds else (0, 1))
+    assert not _masked_latent_is_stocks(Comparisons(), outputs[0] * (1.0 + 3e-5), expected, found)
+
+
+def test_a_host_whose_gemm_keeps_its_bits_held_every_comparison_to_its_own_bound():
+    """The loosening is for a host whose GEMM gives a row other bits at a rank's
+    layout, and for nothing else. Where the probe measured no such Linear in
+    any case that ran before this test (it is the last of the file), every
+    comparison those cases made held its own bound, stock's bits or the masked
+    cases' 1e-6, and none was held to the wider rounding bound. Where the probe
+    did measure one, the test skips and says which, so a run's summary shows
+    that the host took the loosened comparisons."""
+    if _HELD.measured:
+        pytest.skip(f"this host's GEMM gives a row other bits at a rank's layout, so "
+                    f"{_HELD.rounded} comparisons held to float rounding and {_HELD.exact} to "
+                    f"their own bound; first of {len(_HELD.measured)}: {min(_HELD.measured)}")
+    if not _HELD.exact and not _HELD.rounded:
+        pytest.skip("no real-ComfyUI case of this file ran before this test")
+    assert _HELD.rounded == 0, (
+        "comparisons were held to float rounding though the probe measured nothing", _HELD.rounded)
