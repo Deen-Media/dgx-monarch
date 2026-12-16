@@ -75,7 +75,9 @@ def block_cause_sentence(handle: Any) -> str:
 def blocked_refusal(handle: Any, door: str) -> str:
     """Format a lifecycle refusal with the recovery action for its cause."""
     if cleanup_running(handle):
-        return f"the cached mesh cannot be used yet: {cleanup_running_sentence()}"
+        return f"the cached mesh cannot be used yet: {cleanup_running_sentence(handle)}"
+    if held := reconcile_running.unfinished_abort(handle):  # its leases hold the stop back
+        return f"the cached mesh cannot be used or replaced: {held}"
     sentence = block_cause_sentence(handle) + last_check_text(handle)
     if door == GET_MESH_DOOR:
         blocked = getattr(handle, "replacement_blocked", None)

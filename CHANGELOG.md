@@ -2934,13 +2934,14 @@ sections after them list every change.
   fleet that stop held. Its cleanup, which gives back the render's prepared
   sample and its claim on the fleet, waited on the same lock. The stop now
   runs on while the refusal reaches you, gives those two back itself when it
-  ends, and the next render waits for it at its start. One limit stays: a
-  refused quote in the KSampler Pipeline node at pipeline_depth 2 or more,
-  while earlier seeds are still in flight, still waits for those seeds (up to
+  ends, and the next render waits for it at its start. The same holds in the
+  KSampler Pipeline node at pipeline_depth 2 or more, where the refusal also
+  waited for the earlier seeds still in flight (up to
   DGXM_PIPELINE_ABORT_TIMEOUT, 30 s by default) and then for the fleet's
-  stop; depth 1, the default, and every other sampler return within the
-  quote's deadline. Ctrl+C during a quote ends it instead of reading as a
-  rank that did not answer.
+  stop: those seeds are now let go on a thread of their own, which lets the
+  stop run, and the next render waits for both at its start, whichever prompt
+  it belongs to. Ctrl+C during a quote ends it instead of reading as a rank
+  that did not answer.
 - Fix: stopping ComfyUI with Ctrl+C during a render prints the exit notice
   and nothing after it, where the render's raw "Endpoint call ... failed"
   error and a traceback followed, and, after a Worker restart, a "proc stop

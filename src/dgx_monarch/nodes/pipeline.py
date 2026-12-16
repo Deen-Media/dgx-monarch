@@ -14,6 +14,7 @@ from ..transfer_utils import (
     reconcile_error,
     safe_call,
 )
+from . import pipeline_abort
 from .pending import PendingRender, PendingRenderHandoff
 from .render_session import RenderSession
 
@@ -185,8 +186,14 @@ class RenderPipeline:
         self._out: list = []
         self._seq = 0
         self._session = RenderSession()
+        self._abort_handed = False  # a cleanup thread owns the abort (pipeline_abort)
 
-    def _abort(self) -> None:
+    def _abort(self, refusal: BaseException | None = None) -> None:
+        # After a refused quote on a lost fleet, a thread of its own takes the
+        # renders in flight and the session (pipeline_abort); every later call
+        # then has nothing to do. Anything else aborts here, as below.
+        if self._abort_handed or (refusal is not None and pipeline_abort.hand_off(self, refusal)):
+            return
         primary: BaseException | None = None
         error_cause: BaseException | None = None
         try:
@@ -361,7 +368,7 @@ class RenderPipeline:
             cleanup_error: BaseException | None = None
             for label, callback in (
                 ("pipeline submission handoff cleanup", handoff.abort),
-                ("pipeline abort", self._abort),
+                ("pipeline abort", lambda refusal=primary: self._abort(refusal)),
             ):
                 try:
                     _retry_cleanup_preserving_primary(primary, label, callback)

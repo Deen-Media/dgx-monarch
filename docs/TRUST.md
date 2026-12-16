@@ -561,7 +561,7 @@ copied from historical evidence.
    [`auto_gate.py:71-200`](../src/dgx_monarch/nodes/auto_gate.py#L71-L200 "anchor:auto_gate_context"),
    [`gate_proof_request.py:25-50`](../src/dgx_monarch/nodes/gate_proof_request.py#L25-L50 "anchor:proof_request"),
    [`auto_gate.py:281-491`](../src/dgx_monarch/nodes/auto_gate.py#L281-L491 "anchor:maybe_auto_gate"), and
-   [`pipeline.py:283-376`](../src/dgx_monarch/nodes/pipeline.py#L283-L376 "anchor:_push_bound").
+   [`pipeline.py:290-383`](../src/dgx_monarch/nodes/pipeline.py#L290-L383 "anchor:_push_bound").
    LoRA-less slab gating and submit ordering are covered by
    [`test_gate_orchestration.py:1083-1130`](../tests/test_gate_orchestration.py#L1083-L1130 "anchor:test_low_rss_off_does_not_suppress_slab_gate"),
    [`test_first_use_custom_gate.py:54-96`](../tests/test_first_use_custom_gate.py#L54-L96 "anchor:test_each_custom_graph_gates_on_first_use_then_renders_and_skips_after"),
@@ -983,7 +983,7 @@ copied from historical evidence.
   [`common.py:290-368`](../src/dgx_monarch/nodes/common.py#L290-L368 "anchor:run_render"),
   [`auto_gate.py:210-278`](../src/dgx_monarch/nodes/auto_gate.py#L210-L278 "anchor:auto_gate_required"),
   [`auto_gate.py:281-491`](../src/dgx_monarch/nodes/auto_gate.py#L281-L491 "anchor:maybe_auto_gate"), and
-  [`pipeline.py:283-376`](../src/dgx_monarch/nodes/pipeline.py#L283-L376 "anchor:_push_bound"), with
+  [`pipeline.py:290-383`](../src/dgx_monarch/nodes/pipeline.py#L290-L383 "anchor:_push_bound"), with
   coverage in
   [`test_gate_orchestration.py:754-778`](../tests/test_gate_orchestration.py#L754-L778 "anchor:test_inconclusive_auto_gate_retries_only_after_context_changes"),
   [`test_gate_orchestration.py:956-980`](../tests/test_gate_orchestration.py#L956-L980 "anchor:test_full_render_is_submitted_only_after_unproven_paths_are_quarantined"),

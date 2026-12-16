@@ -8,8 +8,10 @@ that window is refused, and a Reset or a ComfyUI restart cannot help before the
 stop ends. mesh_teardown's refusals and the Reset's use these words then; the
 verdicts and the locks are the stop code's own. A render whose capacity quote
 was refused never waits for that stop; the rules for it live here too, the
-hand-off of its cleanup to the stop's thread among them. Kept out of
-mesh_teardown for its line limit; mesh_teardown re-exports them.
+hand-off of its cleanup to the stop's thread among them, and the record of a
+KSampler Pipeline's cleanup after such a refusal, which runs on a thread of
+its own and before that stop, and counts as part of it (PipelineAbort). Kept
+out of mesh_teardown for its line limit; mesh_teardown re-exports them.
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ import time
 import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from typing import Any
 
 from .log import get_logger
@@ -215,13 +218,102 @@ def note_started(handle: Any) -> None:
         pass
 
 
-def cleanup_running(handle: Any) -> bool:
-    """Whether the reconcile is still stopping this handle's fleet; read without a lock.
+ABORTS = "_pipeline_aborts"  # the handle's PipelineAbort records, from before each prompt thread lets go
+_ABORTS_LOCK = threading.Lock()  # a leaf: held only to replace that tuple
+# Per render a pipeline's cleanup abandons: its progress receivers' two 2 s joins (progress.py) and a margin.
+ABORT_STEP_S = 5.0
 
-    True only while its thread is alive and within reconcile_join_s of its
-    start. A reconcile alive past that is stuck, and the refusals' own words,
-    which say so, stand.
+
+@dataclass(eq=False)
+class PipelineAbort:
+    """A KSampler Pipeline's cleanup after a refused quote, on a thread of its own (nodes.pipeline_abort).
+
+    It abandons the renders in flight, whose last lease starts the fleet's
+    stop, waits for that stop and closes the pipeline's session. ``outcome``
+    is "done" once all of that ended, the error's summary when it failed, and
+    None while it runs, when it outlived its bound, or when its thread ended
+    without a word: only "done" says the cleanup is done. ``owner_state`` and
+    ``owner`` are the fleet's render-session owner and this session's token,
+    so a reader can see whether the session still holds the fleet.
     """
+
+    renders: int
+    thread: threading.Thread | None = None
+    started: float = field(default_factory=time.monotonic)
+    outcome: str | None = None
+    owner_state: Any = None
+    owner: Any = None
+
+
+def pipeline_aborts(handle: Any) -> tuple[PipelineAbort, ...]:
+    records = getattr(handle, ABORTS, None)
+    return records if isinstance(records, tuple) else ()
+
+
+def publish_abort(handle: Any, record: PipelineAbort) -> None:
+    """Add ``record`` to the handle's, keeping every one not yet done: two never overwrite each other."""
+    with _ABORTS_LOCK:
+        kept = tuple(other for other in pipeline_aborts(handle) if other.outcome != "done")
+        setattr(handle, ABORTS, (*kept, record))
+
+
+def withdraw_abort(handle: Any, record: PipelineAbort) -> None:
+    """Take back the record of a cleanup whose thread never started."""
+    with _ABORTS_LOCK:
+        setattr(handle, ABORTS, tuple(other for other in pipeline_aborts(handle) if other is not record))
+
+
+def _abort_ended(record: PipelineAbort) -> bool:
+    thread = record.thread
+    return thread is not None and thread.ident is not None and not thread.is_alive()
+
+
+def _abort_bound_s(record: PipelineAbort) -> float:
+    return reconcile_join_s() + ABORT_STEP_S * record.renders
+
+
+def _abort_runs(record: PipelineAbort) -> bool:
+    try:
+        return bool(record.outcome is None and not _abort_ended(record)
+                    and time.monotonic() - record.started <= _abort_bound_s(record))
+    except Exception:
+        return False
+
+
+def abort_running(handle: Any) -> bool:
+    """Whether a pipeline's cleanup still runs on this fleet: no outcome, its thread not ended, within its bound.
+
+    The bound is the stop's join (reconcile_join_s) and ABORT_STEP_S for each
+    render. Published before its thread starts, so it reads as running from
+    the hand-over on.
+    """
+    return any(_abort_runs(record) for record in pipeline_aborts(handle))
+
+
+def on_cleanup_thread(handle: Any) -> bool:
+    """Whether this thread is one of this fleet's cleanups: its stop's, or a pipeline's cleanup.
+
+    Neither waits at a door for the other: the pipeline's cleanup joins the
+    stop, so each would wait for the other until its bound.
+    """
+    current = threading.current_thread()
+    return (getattr(handle, "_supervision_reconcile_thread", None) is current
+            or any(record.thread is current for record in pipeline_aborts(handle)))
+
+
+def abort_stopping(handle: Any) -> bool:
+    """Whether a pipeline's cleanup runs while the fleet's stop has no outcome yet.
+
+    Until then it is the start of that stop: its renders' leases hold the stop
+    back, and the stop runs once it abandoned them. After the stop's outcome
+    only its session's close is left, and every reading of the fleet's state
+    reads the outcome, as after any stop; the door still waits it out.
+    """
+    return (abort_running(handle) and not getattr(handle, "teardown_complete", False)
+            and not getattr(handle, "replacement_blocked", None))
+
+
+def _stop_running(handle: Any) -> bool:
     thread = getattr(handle, "_supervision_reconcile_thread", None)
     started = getattr(handle, RECONCILE_STARTED, None)
     try:
@@ -231,15 +323,83 @@ def cleanup_running(handle: Any) -> bool:
         return False
 
 
-def cleanup_running_sentence() -> str:
+def cleanup_running(handle: Any) -> bool:
+    """Whether the driver is still stopping this handle's fleet; read without a lock.
+
+    True while a KSampler Pipeline's cleanup after a refused quote runs on it
+    and the stop has no outcome yet (abort_stopping): its renders' leases hold
+    the stop back until it abandons them. True also while the reconcile's
+    thread is alive and within reconcile_join_s of its start. A cleanup or
+    reconcile alive past its bound is stuck, and the refusals' own words,
+    which say so, stand.
+    """
+    return abort_stopping(handle) or _stop_running(handle)
+
+
+def running_thread(handle: Any) -> threading.Thread | None:
+    """The thread a render at its door waits on now: a pipeline's cleanup while one runs, then the stop.
+
+    Read again for each wait: the stop's thread is published only once a
+    pipeline's cleanup let its leases go.
+    """
+    for record in pipeline_aborts(handle):
+        if _abort_runs(record):
+            return record.thread
+    if _stop_running(handle):
+        return getattr(handle, "_supervision_reconcile_thread", None)
+    return None
+
+
+def cleanup_limit_s(handle: Any = None) -> float:
+    """The refusals' figure: the stop's own, plus ABORT_STEP_S a render while pipeline cleanups run first."""
+    renders = (sum(record.renders for record in pipeline_aborts(handle) if _abort_runs(record))
+               if abort_stopping(handle) else 0)
+    return reconcile_stop_limit_s() + ABORT_STEP_S * renders
+
+
+def cleanup_running_sentence(handle: Any = None) -> str:
     """The words while that stop runs. They name no cause: all three causes above start it.
 
     So the figure is the one that holds for all three, reconcile_stop_limit_s,
-    the group teardown's wait included; a lost Worker's own WARNING keeps its
-    shorter figure (lost_fleet_stop_s).
+    the group teardown's wait included, and while a pipeline's cleanup still
+    abandons its renders before that stop, its own steps too (cleanup_limit_s);
+    a lost Worker's own WARNING keeps its shorter figure (lost_fleet_stop_s).
     """
     return ("the driver is still stopping the previous Worker fleet; that stop ends within about "
-            f"{reconcile_stop_limit_s():.0f} s; try again when it ends")
+            f"{cleanup_limit_s(handle):.0f} s; try again when it ends")
+
+
+def unfinished_abort(handle: Any) -> str:
+    """Why a pipeline's cleanup that is not done keeps this fleet from use or replacement, or "".
+
+    Only "done" says such a cleanup let the fleet go. One that failed, ended
+    without a word or outlived its bound holds it while any sample lease
+    lives, since the stop waits for them; then, while the stop has no
+    outcome, the stop's own words speak; after it, until the cleanup's thread
+    has ended and its render session no longer holds the fleet.
+    """
+    for record in pipeline_aborts(handle):
+        if record.outcome == "done" or _abort_runs(record):
+            continue
+        try:
+            leases = str(sum(int(count) for count in dict(getattr(handle, "sample_leases", None) or {}).values()))
+            ended = _abort_ended(record)
+            let_go = record.owner_state is None or getattr(record.owner_state, "owner", None) is not record.owner
+            stopped = bool(getattr(handle, "teardown_complete", False) or getattr(handle, "replacement_blocked", None))
+        except Exception:  # unreadable: never read as let go
+            leases, ended, let_go, stopped = "an unknown number of", True, False, True
+        how = (f"failed ({record.outcome})" if record.outcome is not None else "ended without an outcome"
+               if ended else f"has not ended within about {_abort_bound_s(record):.0f} s")
+        if leases != "0":
+            return (f"a KSampler Pipeline's cleanup after a refused quote {how}, and {leases} sample lease(s) "
+                    "still hold this fleet, so its stop waits for them and replacement is unsafe; "
+                    "restart ComfyUI only after confirming the old Workers are gone")
+        if not stopped or (ended and let_go):
+            continue
+        return (f"a KSampler Pipeline's cleanup after a refused quote {how}, and the driver cannot confirm that "
+                "the cleanup let go of this fleet, so replacement is unsafe; restart ComfyUI only after "
+                "confirming the old Workers are gone")
+    return ""
 
 
 READ_DRAIN_S = 10.0  # how long a cleanup waits for a finished read's job root to retire
@@ -270,7 +430,9 @@ def reads_drained(handle: Any) -> bool:
 def unresolved_refusal(handle: Any) -> str:
     """get_mesh's refusal of a predecessor whose teardown has no known outcome yet."""
     if cleanup_running(handle):
-        return f"the previous fleet cannot be replaced yet: {cleanup_running_sentence()}"
+        return f"the previous fleet cannot be replaced yet: {cleanup_running_sentence(handle)}"
+    if held := unfinished_abort(handle):
+        return f"the previous fleet cannot be replaced: {held}"
     return ("the previous fleet's group or process teardown is unconfirmed "
             "(dirty, in flight, or its outcome was lost); replacement is unsafe. "
             "Reset the Attached mesh; if that reset cannot confirm the stop, restart "
