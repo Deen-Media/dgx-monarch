@@ -662,6 +662,301 @@ def test_a_lost_read_token_finishes_an_interrupted_retirement(monkeypatch, inter
     assert not handle.sample_leases
 
 
+@pytest.mark.parametrize("phase", ["before", "state", "completion"])
+def test_a_callback_registered_during_an_interrupted_plan_survives_recovery(monkeypatch, phase):
+    handle, _old, _new = _handle(_Workers([]))
+    lease = _dispatch_sample(handle, lambda: _Future(_ValueMesh([])),
+                             setup_token=mesh_setup.current_setup_token(handle))
+    token = lease.begin_read()
+    lease.end_read(token)
+    calls = []
+
+    def first():
+        calls.append("first")
+
+    def late():
+        calls.append("late")
+
+    lease.add_finalizer(first)
+    original = type(lease).__setattr__
+    field = {"before": "state", "state": "retire_to", "completion": "_pending_deliberate"}[phase]
+
+    def interrupt(self, name, value):
+        if self is lease and name == field:
+            raise KeyboardInterrupt("plan interrupted")
+        original(self, name, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(lease), "__setattr__", interrupt)
+        with pytest.raises(KeyboardInterrupt, match="plan interrupted"):
+            lease.release()
+    assert lease._retirement_plan is not None and not calls
+    lease.add_finalizer(late)
+    lease.add_finalizer(late)
+    assert lease.has_finalizer(first) and lease.has_finalizer(late)
+    del token
+    assert calls == ["first", "late"]
+    assert not lease.has_finalizer(first) and not lease.has_finalizer(late)
+    assert lease._pending_completion is None and lease._retirement_plan is None
+
+
+@pytest.mark.parametrize("after", [False, True])
+@pytest.mark.parametrize("abandon", [False, True])
+def test_retirement_recovery_preserves_other_samples(monkeypatch, after, abandon):
+    handle, _old, _new = _handle(_Workers([]))
+    setup = mesh_setup.current_setup_token(handle)
+    session = RenderSession(timeout_s=0)
+    session.bind(handle)
+
+    def submit():
+        with session.activate():
+            return _dispatch_sample(handle, lambda: _Future(_ValueMesh([])), setup_token=setup)
+
+    first, second = submit(), submit()
+    old = first.begin_read()
+    first.end_read(old)
+    hits = []
+
+    class Counter(dict):
+        def __setitem__(self, key, value):
+            hits.append(value)
+            if after:
+                super().__setitem__(key, value)
+            raise KeyboardInterrupt("retirement interrupted")
+
+    field = "abandoned_sample_leases" if abandon else "sample_leases"
+    setattr(handle, field, Counter(getattr(handle, field)))
+    original = type(first).__setattr__
+
+    def pause(self, name, value):
+        if self is first and name == "state":
+            raise KeyboardInterrupt("retirement interrupted")
+        original(self, name, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(first), "__setattr__", pause)
+        with pytest.raises(KeyboardInterrupt, match="retirement interrupted"):
+            first.abandon() if abandon else first.release()
+    assert hits and first._retirement_plan is not None
+    setattr(handle, field, dict(getattr(handle, field)))
+    rejected = []
+    with pytest.raises(RuntimeError):
+        first.begin_read(rejected)
+    with pytest.raises(RuntimeError):
+        first.get()
+    assert first._retirement_plan is not None
+    if abandon:
+        second.abandon()
+    else:
+        second.release()
+        third = submit()
+        fourth = submit()
+    del old
+    if abandon:
+        assert handle.abandoned_sample_leases == {setup.generation: 2}
+    else:
+        assert handle.sample_leases == {setup.generation: 2}
+        third.release()
+        fourth.release()
+    assert not handle.sample_leases
+    session.close()
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_supervision_retirement_preserves_a_later_error(monkeypatch, after):
+    handle, _old, _new = _handle(_Workers([]))
+    lease = _dispatch_sample(handle, lambda: _Future(_ValueMesh([])),
+                             setup_token=mesh_setup.current_setup_token(handle))
+    old = lease.begin_read()
+    lease.end_read(old)
+    initial, later = RuntimeError("initial"), RuntimeError("later")
+    handle.deferred_supervision_error = initial
+    resumed = []
+    monkeypatch.setattr(lease, "_resume_deferred_supervision", resumed.append)
+    original = type(handle).__setattr__
+
+    def interrupt(self, name, value):
+        if self is handle and name == "deferred_supervision_error":
+            if after:
+                original(self, name, value)
+            raise KeyboardInterrupt("supervision interrupted")
+        original(self, name, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(handle), "__setattr__", interrupt)
+        with pytest.raises(KeyboardInterrupt, match="supervision interrupted"):
+            lease.release()
+    handle.deferred_supervision_error = later
+    handle._deferred_eviction_deliberate = True
+    del old
+    assert resumed == [initial]
+    assert handle.deferred_supervision_error is later
+    assert handle._deferred_eviction_deliberate
+
+
+def test_a_lost_token_during_the_last_failed_delivery_preserves_recovery(monkeypatch):
+    handle, _old, _new = _handle(_Workers([]))
+    lease = _dispatch_sample(handle, lambda: _Future(_ValueMesh([])),
+                             setup_token=mesh_setup.current_setup_token(handle))
+    owner = [lease.begin_read()]
+    lease.end_read(owner[0])
+    original = lease._complete_finalization
+    calls = []
+
+    def fail(*args):
+        calls.append(handle.lock._is_owned())
+        if len(calls) == 4:
+            owner.clear()
+        if len(calls) <= 4:
+            raise RuntimeError("delivery interrupted")
+        original(*args)
+
+    monkeypatch.setattr(lease, "_complete_finalization", fail)
+    with pytest.raises(RuntimeError, match="delivery interrupted"):
+        lease.release()
+    assert calls == [False] * 5 and lease._pending_completion is None
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_a_setup_helper_hands_cleanup_to_the_outermost_transition(monkeypatch, live):
+    handle, _old, _new = _handle(_Workers([]))
+    lease = _dispatch_sample(handle, lambda: _Future(_ValueMesh([])),
+                             setup_token=mesh_setup.current_setup_token(handle))
+    owner = [lease.begin_read()]
+    calls = []
+    lease.add_finalizer(lambda: calls.append(handle.lock._is_owned()))
+    if live:
+        lease.abandon()
+    else:
+        lease.end_read(owner[0])
+
+        def interrupt():
+            raise RuntimeError("retirement interrupted")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(lease, "_drain_finalization", interrupt)
+            with pytest.raises(RuntimeError, match="retirement interrupted"):
+                lease.release()
+    with mesh_setup.lifecycle_lock(handle, "outer"):
+        with mesh_setup.lifecycle_lock(handle, "inner"):
+            _collect_on_helper(handle, owner)
+        assert not calls
+    assert calls == [False]
+    assert not lease.readers and not handle.sample_leases
+
+
+def test_a_callback_interrupt_at_window_exit_survives_the_original_error():
+    handle, _old, _new = _handle(_Workers([]))
+    lease = _dispatch_sample(handle, lambda: _Future(_ValueMesh([])),
+                             setup_token=mesh_setup.current_setup_token(handle))
+    owner = [lease.begin_read()]
+    calls = []
+
+    def interrupt():
+        calls.append(lease.state)
+        if len(calls) == 1:
+            raise KeyboardInterrupt("callback interrupted")
+
+    lease.add_finalizer(interrupt)
+    lease.abandon()
+    with pytest.raises(KeyboardInterrupt, match="callback interrupted") as caught:
+        with mesh_setup.lifecycle_lock(handle, "transition"):
+            owner.clear()
+            assert not calls
+            raise RuntimeError("transition failed")
+    assert any("transition failed" in note for note in caught.value.__notes__)
+    assert calls and not lease.readers and lease._pending_completion is None
+
+
+def test_a_timed_out_lifecycle_wait_cannot_claim_or_release_the_holders_work():
+    handle, _old, _new = _handle(_Workers([]))
+    observed = []
+
+    class TimedOut:
+        def acquire(self, timeout):
+            observed.append(bool(getattr(handle, "_read_recovery", ((),))[0]))
+            return False
+
+        def _is_owned(self):
+            return True  # the caller already held an outer level
+
+        def release(self):
+            observed.append("outer lock released")
+
+    handle.lock = TimedOut()
+    with pytest.raises(mesh_setup.LifecycleBusyError):
+        with mesh_setup.lifecycle_lock(handle, "shutdown"):
+            pytest.fail("the timed acquisition failed")
+    assert observed == [False]
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_an_interrupted_nested_release_preserves_the_outer_lock(after):
+    handle, _old, _new = _handle(_Workers([]))
+    lease = _dispatch_sample(handle, lambda: _Future(_ValueMesh([])),
+                             setup_token=mesh_setup.current_setup_token(handle))
+    token = lease.begin_read()
+    lock = handle.lock
+    calls = []
+    lease.add_finalizer(lambda: calls.append(lock._is_owned()))
+    lease.abandon()
+
+    class Interrupted:
+        hit = False
+
+        def __getattr__(self, name):
+            return getattr(lock, name)
+
+        def release(self):
+            if not self.hit:
+                self.hit = True
+                if after:
+                    lock.release()
+                raise KeyboardInterrupt("release interrupted")
+            lock.release()
+
+    try:
+        with mesh_setup.lifecycle_lock(handle, "outer"):
+            handle.lock = Interrupted()
+            try:
+                with pytest.raises(KeyboardInterrupt, match="release interrupted"):
+                    with mesh_setup.lifecycle_lock(handle, "inner"):
+                        del token
+            finally:
+                handle.lock = lock
+            assert lock._recursion_count() == 1 and not calls
+        assert calls == [False]
+    finally:
+        while lock._is_owned():
+            lock.release()
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_an_interrupted_nested_acquire_preserves_the_outer_lock(after):
+    handle, _old, _new = _handle(_Workers([]))
+    lock = handle.lock
+
+    class Interrupted:
+        def __getattr__(self, name):
+            return getattr(lock, name)
+
+        def acquire(self, timeout):
+            if after:
+                assert lock.acquire(timeout=timeout)
+            raise KeyboardInterrupt("acquire interrupted")
+
+    handle.lock = Interrupted()
+    lock.acquire()
+    try:
+        with pytest.raises(KeyboardInterrupt, match="acquire interrupted"):
+            with mesh_setup.lifecycle_lock(handle, "shutdown"):
+                pytest.fail("acquisition was interrupted")
+        assert lock._recursion_count() == 1
+    finally:
+        while lock._is_owned():
+            lock.release()
+
+
 def test_lost_read_token_retries_cleanup_helper_entry(monkeypatch):
     class CleanupStop(BaseException):
         pass

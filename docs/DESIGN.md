@@ -1756,6 +1756,25 @@ sampling-spec drift fails closed.
   competing release or abandonment that still sees a pending delivery
   raises so its caller can retry the close.
 
+  A read token can disappear on a helper while the caller waiting for
+  that helper holds the mesh lock. Setup, worker policy changes, shutdown,
+  recycle and the launch of supervision cleanup accept this work before
+  starting helpers. A timed lifecycle wait only accepts work after it
+  acquires the lock. Nested transitions leave recovery to the last caller
+  out, after it releases the lock. The lease also accepts work during
+  read and sample retirement so collection cannot take over a handoff
+  between publication and delivery. A registration during an interrupted
+  retirement joins the plan's callback list.
+
+  A pending retirement rejects new reads. While holding the mesh lock
+  each attempt checks whether its lease and abandonment counts changed,
+  even if the store raised. Recovery applies only outstanding changes to
+  the current counts. The last lease takes the deferred error, leaving a
+  newer error in place. Recovery retries an interrupted handoff once.
+  Further failures can leave cleanup pending for a later close. This
+  covers the helper waits above and assumes the lock can be released
+  and the effects of each interrupted store can be checked.
+
   If both prebuilt scratch threads fail to start before either claim is applied
   while the caller is on an active event loop, there is no safe off-loop
   contender. The caller performs zero native reads, drops, or ACKs; the bounded

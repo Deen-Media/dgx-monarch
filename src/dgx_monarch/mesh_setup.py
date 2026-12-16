@@ -5,7 +5,7 @@ import time
 from contextlib import contextmanager
 from typing import Any
 
-from . import driver_exit
+from . import driver_exit, mesh_lease_retirement
 from . import mesh_setup_state as _state
 from .mesh_lease import (  # noqa: F401  # Public mesh_setup compatibility API.
     SetupBoundFuture,
@@ -199,18 +199,12 @@ def require_no_abandoned_samples(handle: Any, operation: str) -> None:
 def lifecycle_lock(handle: Any, operation: str, timeout_s: float = 10.0):
     """Bound lock acquisition so a timed-out caller leaves no late waiter."""
     timeout = _positive_timeout(timeout_s, f"{operation} lock timeout")
-    acquired = False
-    try:
-        acquired = handle.lock.acquire(timeout=timeout)
+    with mesh_lease_retirement.timed_window(handle, timeout) as acquired:
         if not acquired:
             raise LifecycleBusyError(
                 f"cannot {operation}: another lifecycle transition still owns the mesh"
             )
         yield
-    finally:
-        owned = getattr(handle.lock, "_is_owned", lambda: False)
-        if acquired or owned():
-            handle.lock.release()
 
 
 def current_setup_token(handle: Any) -> SetupToken:
@@ -229,7 +223,7 @@ def current_setup_token(handle: Any) -> SetupToken:
 
 def ensure_setup_token(handle: Any, *args: Any, **kwargs: Any) -> SetupToken:
     """Ensure one setup and capture its token without a transition gap."""
-    with handle.lock:
+    with mesh_lease_retirement.recovery_window(handle), handle.lock:
         handle.ensure_setup(*args, **kwargs)
         return current_setup_token(handle)
 

@@ -1,6 +1,7 @@
 """Retirement, finalization, and the durable owner handoff of one sample lease."""
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,15 +20,16 @@ def _safe_error(primary: BaseException, *args: Any) -> None:
         _safe_note(primary, "cleanup logging also failed", exc)
 
 
-@dataclass(frozen=True)
+@dataclass
 class _RetirementPlan:
     state: str
-    lease_target: int | None
-    abandoned_target: int | None
-    deferred: BaseException | None
-    deferred_deliberate: bool
-    clear_deferred: bool
     finalizers: list[Any]
+    abandoned: bool = False
+    retired: bool = False
+    cancel_stamp: Any = None
+    deferred: BaseException | None = None
+    deferred_deliberate: bool = False
+    detached: bool = False
 
 
 def retire(self, state: str) -> None:
@@ -81,66 +83,191 @@ def finalize_locked(self, state: str) -> None:
 
 
 def build_retirement_plan_locked(self, state: str) -> _RetirementPlan:
-    leases = self.handle.sample_leases
-    lease_target = None
-    if self._registered:
-        count = int(leases.get(self.generation, 0))
-        lease_target = max(0, count - 1)
-    remaining = any(
-        (
-            lease_target
-            if generation == self.generation and lease_target is not None
-            else int(count)
-        ) > 0
-        for generation, count in leases.items()
-    )
-    abandoned_target = None
-    if state == "abandoned" and self._enqueue_started:
-        abandoned = self.handle.abandoned_sample_leases
-        abandoned_target = int(abandoned.get(self.generation, 0)) + 1
-    deferred = (
-        getattr(self.handle, "deferred_supervision_error", None)
-        if not remaining else None
-    )
-    return _RetirementPlan(
-        state=state,
-        lease_target=lease_target,
-        abandoned_target=abandoned_target,
-        deferred=deferred,
-        deferred_deliberate=deferred is not None and bool(
-            getattr(self.handle, "_deferred_eviction_deliberate", False)),
-        clear_deferred=not remaining,
-        finalizers=list(self.finalizers),
-    )
+    return _RetirementPlan(state, list(self.finalizers))
+
+
+def _account_locked(self, plan: _RetirementPlan) -> None:
+    # Another sample can arrive or retire between attempts. Recompute
+    # each outstanding change under the lock. On interruption, inspect
+    # the store before giving that lock back to any other sample.
+    handle, generation = self.handle, self.generation
+    if plan.state == "abandoned" and self._enqueue_started and not plan.abandoned:
+        abandoned = handle.abandoned_sample_leases
+        target = int(abandoned.get(generation, 0)) + 1
+        try:
+            abandoned[generation] = target
+            plan.abandoned = True
+        finally:
+            if abandoned.get(generation) == target:
+                plan.abandoned = True
+    if plan.retired or not self._registered:
+        return
+    leases = handle.sample_leases
+    target = max(0, int(leases.get(generation, 0)) - 1)
+    last = not target and not any(int(v) for g, v in leases.items() if g != generation)
+    plan.deferred = getattr(handle, "deferred_supervision_error", None) if last else None
+    plan.deferred_deliberate = plan.deferred is not None and bool(
+        getattr(handle, "_deferred_eviction_deliberate", False))
+    plan.cancel_stamp = getattr(handle, cancel_landing.LEASES_AT, None)
+    try:
+        if target:
+            leases[generation] = target
+        else:
+            leases.pop(generation, None)
+        plan.retired = True
+    finally:
+        if leases.get(generation, 0) == target:
+            plan.retired = True
+
+
+def _detach_locked(handle, plan: _RetirementPlan) -> None:
+    if plan.deferred is None:
+        return
+    if not plan.detached:
+        if handle.deferred_supervision_error is None or (
+                handle.deferred_supervision_error is plan.deferred
+                and any(handle.sample_leases.values())):
+            # Another last owner already took this error, or a new lease
+            # now holds it. We were interrupted before detaching it.
+            plan.deferred = None
+            plan.deferred_deliberate = False
+            return
+        if handle.deferred_supervision_error is not plan.deferred:
+            return
+        try:
+            handle.deferred_supervision_error = None
+            plan.detached = True
+        finally:
+            if handle.deferred_supervision_error is None:
+                plan.detached = True
+    if (plan.deferred_deliberate and handle.deferred_supervision_error is None
+            and getattr(handle, "_deferred_eviction_deliberate", False)):
+        handle._deferred_eviction_deliberate = False
 
 
 def apply_retirement_plan_locked(self) -> None:
     plan = self._retirement_plan
     if plan is None:
         return
-    if plan.lease_target is not None:
-        if plan.lease_target == 0:
-            self.handle.sample_leases.pop(self.generation, None)
-        else:
-            self.handle.sample_leases[self.generation] = plan.lease_target
-    if plan.abandoned_target is not None:
-        self.handle.abandoned_sample_leases[self.generation] = plan.abandoned_target
+    _account_locked(self, plan)
+    # The cancellation ledger replaces the whole stamp on each change.
+    # Never replay this decrement against a different interrupt or lease.
+    if (plan.cancel_stamp is not None
+            and getattr(self.handle, cancel_landing.LEASES_AT, None) is plan.cancel_stamp):
+        cancel_landing.lease_retired(self.handle, self.generation)
+        plan.cancel_stamp = None
+    _detach_locked(self.handle, plan)
     self.state = plan.state
     self.retire_to = None
     self._pending_completion = (plan.deferred, plan.finalizers)
     self._pending_deliberate = plan.deferred_deliberate
     self.finalizers = []
-    if plan.clear_deferred:
-        self.handle.deferred_supervision_error = None
-        # Cleared only when it was set. The route flag is a dynamic attribute
-        # (mesh_helpers), so an unconditional write would raise on a slotted
-        # handle double while this holds the lock.
-        if getattr(self.handle, "_deferred_eviction_deliberate", False):
-            self.handle._deferred_eviction_deliberate = False
-    if plan.lease_target is not None:
-        cancel_landing.lease_retired(self.handle, self.generation)
     self._registered = False
     self._retirement_plan = None
+
+
+@contextmanager
+def timed_window(handle: Any, timeout: float):
+    """Only a caller that got the lifecycle lock can take recovery work."""
+    lock = handle.lock
+    depth = getattr(lock, "_recursion_count", getattr(lock, "_is_owned", lambda: 0))
+    before = depth()
+    acquired = None
+    with ExitStack() as after_unlock:
+        try:
+            acquired = lock.acquire(timeout=timeout)
+            if acquired:
+                after_unlock.enter_context(recovery_window(handle))
+            yield acquired
+        finally:
+            # An interruption may fall before or after a nested acquire.
+            if acquired or (acquired is None and depth() > before):
+                try:
+                    lock.release()
+                except BaseException:
+                    if depth() > before:
+                        lock.release()
+                    raise
+
+
+@contextmanager
+def recovery_window(owner: Any):
+    """Let publication and helper waits finish before collecting old reads.
+
+    A timed lifecycle wait publishes after acquisition, before any helper
+    starts. Setup and publication enter before their lock. Nested scopes
+    share the inbox and withdraw after release. Whichever removes a request
+    owns its delivery.
+    """
+    state = getattr(owner, "__dict__", None)
+    if state is None:
+        yield
+        return
+    active, inbox = state.setdefault("_read_recovery", (set(), {}))
+    ticket = object()
+    primary: BaseException | None = None
+    try:
+        active.add(ticket)
+        yield
+    except BaseException as exc:
+        primary = exc
+    finally:
+        for _attempt in range(2):
+            try:
+                active.discard(ticket)
+                if not active and inbox:
+                    _drain_inbox(inbox)
+                break
+            except BaseException as exc:
+                primary = prefer_error(primary, exc, "read cleanup handoff failed")
+    if primary is not None:
+        raise primary
+
+
+def _drain_inbox(inbox) -> None:
+    from . import reconcile_running
+
+    error: BaseException | None = None
+    with reconcile_running.caller_does_not_wait():
+        for key, lease in tuple(inbox.items()):
+            try:
+                if inbox.pop(key, None) is not None:
+                    recover(lease, key)
+            except BaseException as exc:
+                error = prefer_error(error, exc, "deferred read cleanup failed")
+                # The pop may have taken effect. Retry from the snapshot,
+                # checking the key and any new owner all over again.
+                try:
+                    inbox.pop(key, None)
+                    recover(lease, key)
+                except BaseException as retry:
+                    error = prefer_error(error, retry, "deferred read cleanup retry failed")
+    if error is not None:
+        raise error
+
+
+def _hand_over(owner, lease, retired_key) -> bool:
+    window = getattr(owner, "_read_recovery", None)
+    if window is None:
+        return False
+    active, inbox = window
+    # Publish before checking. If the last scope has already left, take
+    # this request back unless the departing scope already took it.
+    inbox[retired_key] = lease
+    return bool(active) or inbox.pop(retired_key, None) is None
+
+
+def recover(lease, key: object) -> None:
+    live = key in lease._reader_tokens
+    if not live and not needs_recovery(lease):
+        return
+    if _hand_over(lease, lease, key) or _hand_over(lease.handle, lease, key):
+        return
+    if live:
+        lease.end_read(key)
+    else:
+        with recovery_window(lease):
+            drain_finalization(lease, retired_key=key)
 
 
 def needs_recovery(self) -> bool:
