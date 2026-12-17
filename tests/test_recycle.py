@@ -1,5 +1,7 @@
 """Attached-mesh reset: shutdown + eviction semantics, no monarch needed."""
 
+from topology_transition_helpers import _named_lease
+
 
 def _idle_handle(mesh_mod, *, stop):
     import threading
@@ -110,7 +112,6 @@ def test_a_reset_sent_while_an_interrupt_lands_waits_for_it(monkeypatch):
     waits for the interrupt, holding no lock, and then resets."""
     import threading
     import time
-    import types
 
     from dgx_monarch import cancel_landing, mesh_rpc
     from dgx_monarch import mesh as mesh_mod
@@ -120,12 +121,10 @@ def test_a_reset_sent_while_an_interrupt_lands_waits_for_it(monkeypatch):
             return None
 
     handle = _idle_handle(mesh_mod, stop=lambda reason: _Stop())
-    handle.workers = types.SimpleNamespace(
-        cancel_sample=types.SimpleNamespace(broadcast=lambda render_id: None))
-    handle.sample_leases = {7: 1}
+    interrupted = _named_lease(handle, 7, "render-1")
     monkeypatch.setattr(mesh_mod, "_MESHES", {("k",): handle})
     mesh_rpc.cancel_sample(handle, "render-1", 10.0, False, mesh_rpc.log)  # the user's interrupt
-    threading.Timer(0.4, lambda: handle.sample_leases.clear()).start()  # the interrupt lands
+    threading.Timer(0.4, interrupted.release).start()
 
     started = time.monotonic()
     outcome = handle._recycle_detailed_impl()
@@ -134,9 +133,9 @@ def test_a_reset_sent_while_an_interrupt_lands_waits_for_it(monkeypatch):
     assert outcome.status is mesh_mod.RecycleStatus.RECYCLED and handle.defunct is True
     # Not landed within its window: the refusal says the interrupt is on its way.
     stuck = _idle_handle(mesh_mod, stop=lambda reason: _Stop())
-    stuck.sample_leases = {8: 1}
+    _named_lease(stuck, 8, "render-2")
     monkeypatch.setattr(cancel_landing, "LANDING_S", 0.3)
-    cancel_landing.note_sent(stuck)
+    stuck.cancel_sample("render-2", wait=False)
     outcome = stuck._recycle_detailed_impl()
     assert outcome.status is mesh_mod.RecycleStatus.ACTIVE_WORK
     assert "the interrupt this driver sent 0 s ago has not landed yet" in outcome.detail
@@ -159,15 +158,19 @@ def test_a_lease_taken_after_the_interrupt_is_never_laid_on_it(monkeypatch):
             return None
 
     handle = _idle_handle(mesh_mod, stop=lambda reason: _Stop())
-    handle.sample_leases = {7: 1}
-    cancel_landing.note_sent(handle)  # the interrupt, while generation 7 held one lease
-    handle.sample_leases = {8: 1}  # that render landed; a new one holds the fleet now
+    old = _named_lease(handle, 7, "first")
+    handle.cancel_sample("first", wait=False)
+    assert cancel_landing.landing(handle)
+    old.release()
+    other = _named_lease(handle, 8, "second")
     started = time.monotonic()
     outcome = handle._recycle_detailed_impl()
     assert time.monotonic() - started < 0.5
     assert outcome.status is mesh_mod.RecycleStatus.ACTIVE_WORK
     assert "sample/result ownership" in outcome.detail and "interrupt" not in outcome.detail
-    handle.sample_leases = {7: 2}  # a second render on the same generation: not the interrupt's either
+    other.release()
+    _named_lease(handle, 7, "third")
+    _named_lease(handle, 7, "fourth")
     assert "interrupt" not in handle._recycle_detailed_impl().detail
 
 
@@ -177,7 +180,7 @@ def test_a_lease_on_the_same_setup_after_the_interrupted_render_retired_is_never
     render's, so the Reset neither waits up to 15 s nor blames the interrupt."""
     import time
 
-    from dgx_monarch import cancel_landing, mesh_setup
+    from dgx_monarch import cancel_landing
     from dgx_monarch import mesh as mesh_mod
 
     class _Stop:
@@ -185,12 +188,12 @@ def test_a_lease_on_the_same_setup_after_the_interrupted_render_retired_is_never
             return None
 
     handle = _idle_handle(mesh_mod, stop=lambda reason: _Stop())
-    handle.sample_leases = {7: 1}
-    interrupted = mesh_setup.SetupBoundFuture("wire", handle, 7)
-    cancel_landing.note_sent(handle)  # the interrupt, while that render held generation 7's lease
+    interrupted = _named_lease(handle, 7, "first")
+    handle.cancel_sample("first", wait=False)
+    assert cancel_landing.landing(handle)
     interrupted.release()  # it landed; its lease retires through the real retirement
     assert handle.sample_leases == {}
-    handle.sample_leases[7] = 1  # the next render on the same setup generation
+    _named_lease(handle, 7, "second")
     started = time.monotonic()
     outcome = handle._recycle_detailed_impl()
     assert time.monotonic() - started < 0.5

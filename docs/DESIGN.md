@@ -1741,6 +1741,58 @@ sampling-spec drift fails closed.
   still touch stay process-owned. A confirmed local drop releases the driver's
   registration, not the worker's registry backing.
 
+  Shutdown can hold the mesh lock while it waits for a helper thread.
+  A lost live token, including one published again, still retires its own
+  key. Once the key is gone, its finalizer skips the lock if another reader
+  remains, a caller owns delivery or cleanup is complete. It can still
+  recover an interrupted retirement or undelivered callbacks.
+
+  One caller owns delivery and runs supervision and callbacks outside
+  the mesh lock. A collector claiming unfinished work reserves it before
+  taking the lock and checks again that work remains. A callback registered
+  during delivery joins that caller's work. The caller checks for additions
+  under the lock before clearing the pending delivery. If delivery exhausts
+  its retries, the full callback list remains pending for recovery. A
+  competing release or abandonment that still sees a pending delivery
+  raises so its caller can retry the close.
+
+  A read token can disappear on a helper while the caller waiting for
+  that helper holds the mesh lock. Setup, worker policy changes, shutdown,
+  recycle and the launch of supervision cleanup accept this work before
+  starting helpers. A timed lifecycle wait only accepts work after it
+  acquires the lock. Nested transitions leave recovery to the last caller
+  out, after it releases the lock. The lease also accepts work during
+  read and sample retirement so collection cannot take over a handoff
+  between publication and delivery. A registration during an interrupted
+  retirement joins the plan's callback list.
+
+  A pending retirement rejects new reads. While holding the mesh lock
+  each attempt checks whether its lease and abandonment counts changed,
+  even if the store raised. Recovery applies only outstanding changes to
+  the current counts. The last lease takes the deferred error, leaving a
+  newer error in place. Recovery retries an interrupted handoff once.
+  Further failures can leave cleanup pending for a later close. This
+  covers the helper waits above and assumes the lock can be released
+  and the effects of each interrupted store can be checked.
+
+  A cancellation addresses one render ID. Before sending, the driver
+  identifies the exact request and records the start time of this
+  attempt. Only a successful return from dispatch or the requested
+  reply wait counts. A delayed return cannot mark a different request
+  or a later attempt. A progress monitor can cancel a queued request
+  before submission. Its identity becomes live only when that request
+  registers its lease. Retirement removes that identity independently
+  of other samples on the same setup.
+
+  Reset checks that every live sample lease belongs to a distinct
+  identified request with a recent cancellation. This includes sends
+  from cleanup. The oldest qualifying send limits the wait to 15 seconds
+  and the refusal message to 120 seconds. Repeated cancellation cannot
+  extend one Reset's wait beyond 15 seconds. A busy lock, duplicate ID
+  or missing evidence skips the advice. Reset still checks active work
+  under the mesh lock. The driver observes sends and lease ownership.
+  Neither proves that a Worker has stopped.
+
   If both prebuilt scratch threads fail to start before either claim is applied
   while the caller is on an active event loop, there is no safe off-loop
   contender. The caller performs zero native reads, drops, or ACKs; the bounded

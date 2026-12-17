@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import cancel_landing
 from . import mesh_lease_retirement as _retirement
 from .mesh_lease_retirement import (
     _RetirementPlan,
@@ -24,12 +25,17 @@ class _ReadToken:
         self.lease = lease
         self.key = object()
 
+    def _recover(self) -> None:
+        # The key set is copy-on-write. A caller rearming this token must
+        # still hold a reference to it. Retry only work that remains.
+        _retirement.recover(self.lease, self.key)
+
     def __del__(self) -> None:
         try:
-            self.lease.end_read(self.key)
+            self._recover()
         except BaseException as exc:
             try:
-                self.lease.end_read(self.key)
+                self._recover()
             except BaseException as retry_exc:
                 strongest = prefer_error(
                     exc, retry_exc, "lost read-token cleanup retry failed")
@@ -54,6 +60,10 @@ class SetupBoundFuture:
     _pending_completion: tuple[BaseException | None, list[Any]] | None = field(
         default=None, repr=False)
     _pending_deliberate: bool = field(default=False, repr=False)
+    _cancel_request: cancel_landing._Admission | None = field(default=None, init=False, repr=False, compare=False)
+    # One slot. dict.setdefault publishes an exact owner in one operation,
+    # even when a collector cannot safely take the handle lock first.
+    _delivery_claim: dict[None, object] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     @classmethod
     def prepared(cls, handle: Any, generation: int) -> SetupBoundFuture:
@@ -67,15 +77,18 @@ class SetupBoundFuture:
 
     def get(self, timeout: float | None = None) -> Any:
         with self.handle.lock:
-            if self.state != "active" or self.retire_to is not None:
-                terminal = self.retire_to or self.state
+            if terminal := self._terminal_state():
                 raise RuntimeError(f"sample result was already {terminal}")
         result = self.future.get(timeout=timeout)
         with self.handle.lock:
-            if self.state != "active" or self.retire_to is not None:
-                terminal = self.retire_to or self.state
+            if terminal := self._terminal_state():
                 raise RuntimeError(f"sample result became {terminal} while collecting")
         return result
+
+    def _terminal_state(self) -> str | None:
+        if self._retirement_plan is not None:
+            return self._retirement_plan.state
+        return self.retire_to or (self.state if self.state != "active" else None)
 
     def ack_latent(self, setup_generation: int, token: str) -> None:
         """Confirm local drops and read-authority exit for worker retirement."""
@@ -109,8 +122,7 @@ class SetupBoundFuture:
     def _begin_read_token(self, token: object) -> None:
         """Publish one idempotent read token under the lease lock."""
         with self.handle.lock:
-            if self.state != "active" or self.retire_to is not None:
-                terminal = self.retire_to or self.state
+            if terminal := self._terminal_state():
                 raise RuntimeError(f"cannot read a sample result already {terminal}")
             # Copy-on-write in one atomic store. Owner paths put the _ReadToken in the
             # owner list first; read_authority enters both cleanup scopes first.
@@ -162,7 +174,13 @@ class SetupBoundFuture:
         """Run ``callback`` after terminal state, outside the handle lock."""
         run_now = drain_pending = False
         with self.handle.lock:
-            if self.state != "active" and self.retire_to is None:
+            plan = self._retirement_plan
+            if plan is not None:
+                # The plan owns the callbacks even if only part of the
+                # terminal state is visible. Recovery publishes this list.
+                if not any(existing is callback for existing in plan.finalizers):
+                    plan.finalizers.append(callback)
+            elif self.state != "active" and self.retire_to is None:
                 pending = self._pending_completion
                 if pending is None:
                     run_now = True
@@ -174,11 +192,14 @@ class SetupBoundFuture:
         if run_now:
             self._run_finalizers([callback])
         elif drain_pending:
-            self._drain_finalization()
+            with _retirement.recovery_window(self):
+                self._drain_finalization()
 
     def has_finalizer(self, callback: Any) -> bool:
         """Whether this exact callback is installed or awaiting completion."""
         with self.handle.lock:
+            if self._retirement_plan is not None:
+                return any(existing is callback for existing in self._retirement_plan.finalizers)
             if any(existing is callback for existing in self.finalizers):
                 return True
             pending = self._pending_completion
@@ -189,6 +210,10 @@ class SetupBoundFuture:
 
     def end_read(self, token: object | None = None) -> None:
         """Retire one read token; explicit-token calls are idempotent."""
+        with _retirement.recovery_window(self):
+            self._finish_read(token)
+
+    def _finish_read(self, token: object | None) -> None:
         token_to_end = token.key if isinstance(token, _ReadToken) else token
         first_error: BaseException | None = None
         error_cause: BaseException | None = None
@@ -237,7 +262,8 @@ class SetupBoundFuture:
         self._retire("abandoned")
 
     def _retire(self, state: str) -> None:
-        return _retirement.retire(self, state)
+        with _retirement.recovery_window(self):
+            _retirement.retire(self, state)
 
     def _retire_and_drain_once(self, state: str) -> None:
         """Commit retirement and complete its durable owner handoff."""
@@ -245,6 +271,8 @@ class SetupBoundFuture:
             self._retire_once(state)
         finally:
             self._drain_finalization()
+        if self._pending_completion is not None:
+            raise RuntimeError("sample lease callback delivery is still pending")
 
     def _retire_once(self, state: str) -> None:
         return _retirement.retire_once(self, state)
@@ -260,7 +288,7 @@ class SetupBoundFuture:
 
     def _register_locked(self) -> None:
         """Count prepared authority before the first enqueue instruction."""
-        if self.state != "active" or self.retire_to is not None:
+        if self._terminal_state() is not None:
             raise RuntimeError("sample authority is already terminal")
         if self._registered:
             raise RuntimeError("sample authority is already registered")

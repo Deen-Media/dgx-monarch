@@ -9,6 +9,7 @@ from . import absorb_fire as _absorb
 from . import client_lease as _client_lease
 from . import (
     driver_exit,
+    mesh_lease_retirement,
     mesh_safety,
     mesh_teardown,
     native_return_latch,
@@ -272,10 +273,10 @@ def _finish_supervision_failure_publication(
             "mesh teardown is deliberate (done or in progress); stray in-flight call absorbed")
         return
     if deferred:
-        _mesh_log.info(
-            "deferring failed-fleet reconciliation until sample/read leases retire")
+        _mesh_log.info("deferring failed-fleet reconciliation until sample/read leases retire")
         return
-    _launch_reconcile_thread(handle, exc, token, wait=not holding_lock)
+    with mesh_lease_retirement.recovery_window(handle):
+        _launch_reconcile_thread(handle, exc, token, wait=not holding_lock)
 
 
 def mark_defunct_on_supervision_failure(handle, exc: BaseException, *,
@@ -428,8 +429,7 @@ def _launch_reconcile_thread(
         for _attempt in range(2):
             try:
                 with lock if lock is not None else nullcontext():
-                    current = getattr(
-                        handle, "_supervision_reconcile_thread", None)
+                    current = getattr(handle, "_supervision_reconcile_thread", None)
                     if current is None:
                         if thread is None:
                             creator = True

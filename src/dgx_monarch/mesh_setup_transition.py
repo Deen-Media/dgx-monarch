@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from . import driver_exit, mesh_helpers, mesh_safety, mesh_setup, residency_doors
+from . import driver_exit, mesh_helpers, mesh_lease_retirement, mesh_safety, mesh_setup, residency_doors
 from .constants import DEFAULT_NCCL_MASTER_PORT
 from .log import get_logger
 from .topology import Topology
@@ -186,7 +186,7 @@ def apply_worker_args(handle: Any, worker_args: dict, timeout_s: float = 120.0,
     driver_exit.refuse_new_call()  # before the policy marker is retired
     effective = (handle.effective_worker_args(worker_args) if merge_config
                  else dict(worker_args))
-    with handle.lock:
+    with mesh_lease_retirement.recovery_window(handle), handle.lock:
         from .mesh_session import require_mutation_authority
 
         driver_exit.refuse_new_call()  # a caller that waited for the lock: nothing cleared, nothing sent
@@ -299,7 +299,7 @@ def ensure_setup(handle: Any, topology: Topology, attention: str, sync_ulysses: 
     if fleet:
         key = (*key, "fleet")
     wa_key = handle._worker_args_key(worker_args)
-    with handle.lock:
+    with mesh_lease_retirement.recovery_window(handle), handle.lock:
         from .mesh_session import require_mutation_authority
 
         mesh_setup.require_not_dirty(handle, "begin distributed setup")

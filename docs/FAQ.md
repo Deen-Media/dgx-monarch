@@ -280,6 +280,12 @@ It retires the actor processes and the models they were holding, and the next
 render spawns fresh ones. Worker services stay up. Use it when you want that
 memory back for an LLM. It refuses while a render or a sample-result lease is
 still active, and the panel asks you to retry after the work finishes.
+If the driver recently sent a cancellation for every active sample,
+Reset can wait up to 15 seconds for their leases to retire. It can
+mention the cancellation for up to two minutes. A new render without
+its own cancellation gets the ordinary active-work refusal. A message
+about cancellation describes what the driver sent. It cannot tell you
+whether a Worker has finished stopping.
 
 ## Install and first hour
 
