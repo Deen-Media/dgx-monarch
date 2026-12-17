@@ -311,16 +311,24 @@ const applyNode = ast.statements.find(
   (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'apply',
 );
 assert.ok(applyNode);
-const applyCode = ts.transpile(applyNode.getText(ast), { target: ts.ScriptTarget.ESNext });
+const offNode = ast.statements.find(
+  (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'applyOff',
+);
+assert.ok(offNode);
+const applyCode = ts.transpile(offNode.getText(ast) + '\n' + applyNode.getText(ast), {
+  target: ts.ScriptTarget.ESNext,
+});
 const runApply = new Function(
   'reviewed',
   'checked',
   `'use strict';
   return (async () => {
+    const departed = false;
     let recoveryBlocked = false, preview = reviewed, busy = false, confirmed = checked,
       error = '', pending = false, requestKey = 'kept-key';
-    const sent = [], reviewStorageKey = 'review', sessionStorage = { removeItem() {} };
+    const sent = [], reviewStorageKey = 'review', settleAttempt = () => '';
     const rememberReview = () => {}, onrefresh = () => {}, requireRecordIdentity = (value) => value;
+    const planShown = () => true, offered = () => true;
     class ApiError extends Error {}
     const client = { request: async (path, body) => { sent.push({ path, body }); return { id: 'applied' }; } };
     ${applyCode}

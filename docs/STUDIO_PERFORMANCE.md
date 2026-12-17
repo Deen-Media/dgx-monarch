@@ -1,6 +1,6 @@
 # Studio measurement record
 
-Asset sizes updated: 2026-12-01 (UTC). Observer timings updated: 2026-10-21
+Asset sizes updated: 2026-12-16 (UTC). Observer timings updated: 2026-10-21
 (UTC). Status: partial engineering measurements; performance acceptance remains
 **NOT RUN**.
 
@@ -13,7 +13,7 @@ overhead.
 
 | Asset | Bytes | Gzip bytes |
 |---|---:|---:|
-| `index-CtkGiVr7.js` | 353,828 | 124,856 |
+| `index-DZ4fiMNR.js` | 370,549 | 131,203 |
 | `index-DZRUgSeS.css` | 42,709 | 9,864 |
 
 ## CPU observer microbenchmark

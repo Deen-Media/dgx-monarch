@@ -1,3 +1,5 @@
+import { onLeave } from './sessionScope';
+
 /** What the companion returned for an uploaded asset. */
 export interface AssetReceipt {
   id: string;
@@ -106,3 +108,6 @@ export function maskCanvas(node: CanvasLike, state: AssetEditorState) {
 
 /** One editor state per browser tab. */
 export const assetEditor = new AssetEditorState();
+// The receipt names an asset of the session that uploaded it; the chosen image and the paint
+// are the user's own work and stay.
+onLeave(() => (assetEditor.receipt = null));

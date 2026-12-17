@@ -1,4 +1,5 @@
 import { restoreDraft } from './model.ts';
+import { readAttempt } from './attemptStorage.ts';
 import type { Draft } from './model.ts';
 
 const LAYOUT_KEY = 'dgxm.studio.layout.v1';
@@ -46,7 +47,9 @@ export function initialWorkspace() {
   let pendingError = '';
   const errors: string[] = [];
   try {
-    const value = JSON.parse(sessionStorage.getItem('dgxm.studio.pending') ?? 'null');
+    const { raw, warning } = readAttempt('dgxm.studio.pending');
+    if (warning) errors.push(warning);
+    const value = JSON.parse(raw ?? 'null');
     if (value !== null) {
       if (
         !value ||

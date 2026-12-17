@@ -686,7 +686,8 @@ page disables Generate and Review settings.
 
 ## Workspace controls and media
 
-Use the navigation rail or Ctrl/Cmd+K to open a view. The rail lists Create,
+Use the navigation rail or Ctrl/Cmd+K to open a view; the key does nothing on
+the Connect screen, before a token is accepted. The rail lists Create,
 Gallery, Queue, Utilities, Library and Settings. Utilities holds Grids, Fleet
 and Operations as tabs, each with one line on what it is for, and opens on the
 tab you used last, Grids at first. The palette lists each tab by name under
@@ -815,7 +816,9 @@ extreme aspect ratios. The mask canvas follows the displayed source bounds, so
 painted positions map to the uploaded mask. An uploaded input or mask can be bound to
 image upload widgets that read the input store. It joins that widget's choices
 for the request that names it, at inspection and review; any other value outside
-the driver's list is still refused. Studio refuses an empty mask before upload. Video frame controls wait for valid
+the driver's list is still refused. An upload attaches only if the input still
+holds what it held when the upload began, so Clear bound input, or an edit of
+that input, during the upload is not undone when the upload finishes. Studio refuses an empty mask before upload. Video frame controls wait for valid
 metadata; native playback, mute and loop controls remain available. The viewer
 reports a decode failure only for the output on screen, so an image chosen
 after a video shows at once. The
@@ -857,7 +860,9 @@ mode of SaveVideo, inspects the workflow again with the draft's values: the
 controls for the new choice's inputs appear, those of the old choice leave the
 draft, and review accepts edits to the new inputs. Inside a subgraph, Studio
 lists only the inputs of the saved choice. Multiline fields retain line breaks, and import controls
-allow selecting the same file again after a success or error.
+allow selecting the same file again after a success or error. Undo on Create
+restores the draft as it was before the last change, and stays available after
+a render: it is off only while there is no earlier draft to restore.
 
 The prompt boxes read Prompt and Negative prompt. The inputs chosen under
 Ordered prompt styles take those roles; otherwise the graph decides: the text
@@ -1029,7 +1034,15 @@ Generate checks the draft and starts the job in one action. Studio first checks
 each field against the inputs the driver reports. While a field fails, Generate
 stays off, and the line under it names the first such field, by the name the
 field shows, and the problem, for example "Fix unet_name: Choose an available
-value." It adds the field's node, such as "seed on node 10", only when another
+value." A dropdown whose saved value the driver no longer offers, such as a
+model file that is gone, shows Choose an available value in the box.
+If choices have the same spelling, Studio shows their types, for example
+`1 (number)` and `1 (string)`, and sends the type you choose. If a name
+already includes that hint, Studio numbers the conflicting labels. An empty
+string is a choice of its own. Losing the selection keeps the previous value.
+A number box you empty stays empty, with "Enter a finite number." under it, through the
+next inspection and a change of a dynamic choice; the workflow's own number
+does not come back on its own. The line adds the field's node, such as "seed on node 10", only when another
 field shows the same name. Show field opens the tab that lists the field, Inputs or All inputs, scrolls to it and
 focuses it. With more than one issue, a list of them all opens under the line,
 each with its own Show field, and these controls stay on while Generate and
@@ -1135,7 +1148,11 @@ prompt, the frozen seed list and the workflow's widget values. A grid cell's
 Inspect full submission and Export cell, a grid's export and the parameter
 differences under a comparison read the same way, so two seeds one apart
 still differ there. The differences table compares a field nested deeper than
-12 levels as one value and says so under the table.
+12 levels as one value and says so under the table. It names each field by its
+path: a map's key joins with a dot and a list's item reads `[0]`, so
+`prompt.3.inputs.seed` and `loras[0]`; a dot, bracket or backslash inside a key
+has a backslash before it. An empty key appears as `\0`. An empty list or map is a value of its own, so it
+differs from a missing field and from the other kind.
 
 Submitted jobs keep requested and effective settings, the workflow and its
 digest, adapter version and lineage. Missing fingerprints and execution facts
@@ -1147,7 +1164,19 @@ not applied twice; original workflow metadata is retained separately. A
 recorded prompt or workflow that holds a whole number above 9007199254740991
 does not load, since a draft field cannot hold it exactly: Reuse settings,
 Upscale and Load workflow name each such input with its digits and leave the
-draft unchanged.
+draft unchanged. Import JSON on Create, Import draft in Settings and the
+workflow text editor on Layout refuse the same way: a file whose whole number
+the browser would hold as another number does not load, and the message names
+up to five such numbers by place and digits, with a count of any others.
+A number written with a fraction or
+an exponent is a float by its own text and loads as before, unless it is too
+large for the browser to hold at all, such as 1e400: that file is refused too,
+and so is a library file that holds one. Reuse settings goes by the same rule:
+a recorded float of 1e21 or more, such as 1e22, loads, because the draft holds
+it as the record does and sends it in exponent form. Studio checks nested
+numbers without relying on the browser's call stack. An integer literal
+longer than 4,300 digits is refused. A tiny fraction can still become zero
+when a draft loads it.
 
 Send to edit, in the viewer footer and on a gallery card, puts an image output
 into the image input of a workflow that edits images. When the workflow in
@@ -1192,8 +1221,35 @@ each chosen axis holds a JSON array with at least one value; the line beside the
 button names what is missing. It also stays disabled while an axis value is a
 whole number outside -9007199254740991 to 9007199254740991, or the base seed of
 an incrementing grid is above 9007199254740991. The browser would send such a
-number rounded, so the grid would run other seeds than the ones typed. The line
-names each such axis value by its digits.
+number rounded, so the grid would run other seeds than the ones typed. The
+line names the offending integers up to 4,300 digits and reports the limit
+for longer ones. Studio also checks numbers inside nested values on both
+axes. It refuses overflow such as `1e400` and decimals whose value would
+change when sent, including `1e-400`, which would become zero. Quoted text
+stays text. A finite float such as `1e22` can be sent unchanged in exponent
+form. An incrementing grid also needs its
+seed input chosen and a base seed that is a whole number from 0 up; the base
+seed box keeps the seed it showed when it is emptied. The box takes each whole
+number as it is typed, so 1.5 typed over a seed leaves the seed 1. Pasting
+1.5 in one step keeps the previous seed. Studio checks the decimal digits
+before conversion, even when the browser would round a fraction to a whole
+number. For example, `1.5e1` means 15 and `4.9999999999999999` cannot set
+the seed to 5. While the
+box has the cursor and shows text that is not the grid's base seed, the line
+beside the button names the box and the seed in use, and the button stays
+disabled; once the cursor leaves the box, the box shows that seed again and a
+line says which text the box did not take. Typing in the box again, or a
+change of the base seed, takes that line away. The companion adds each cell's
+number to the base seed as a whole number of any size, so a cell's seed can
+pass 9007199254740991; the cell list and each cell's detail show every digit
+of it. An excluded cell number must be a positive whole number that the
+browser holds exactly. Studio checks these decimal digits too. A fractional
+entry stops the entire preview request.
+
+The retry button counts the selected cells. A selected lost cell gets a note
+beside the button: the driver holds its prompt in neither its queue nor its
+history, so Studio cannot tell whether it ran, and Retry runs it again as a new
+job.
 
 Grids opens on what a grid does, a worked example and a first comparison to
 try. In the example, steps [20, 30, 40] on Axis A and cfg [3.5, 5] on Axis B
@@ -1202,7 +1258,8 @@ make six cells with the same prompt and seed. Axis B changes first: cell 1 is
 5. The first comparison puts steps [20, 40] on Axis A alone with the Fixed
 draft seeds policy, so its two cells differ only in steps. View cell 1's output
 and Compare cell 2's, and the viewer shows them side by side above their
-recorded parameter differences.
+recorded parameter differences. Even identical settings can produce different
+pictures. The comparison alone cannot tell you what caused a difference.
 
 Parameter grids use typed workflow inputs or named style stacks as axes. A
 style-axis value is an ordered list of saved style IDs; an empty list selects
@@ -1245,6 +1302,22 @@ with an optional configuration object. `extra.linearData.outputs` lists save
 node ids. Each input must name an editable widget that no wire feeds;
 otherwise Generate's check refuses the draft until you repair it on Layout. A
 graph without App Mode opens on All inputs.
+
+The companion checks the stored workflow first. More than 10,000 nodes,
+including nodes in unused definitions, gives "Workflow exceeds 10000 nodes".
+The companion then counts the root and every instance it opens. A workflow
+that fits in storage can still give "Expanded workflow exceeds 10000 nodes".
+Neither workflow can run.
+
+Create leaves an instance unopened if it would take the expanded count past
+10,000. A note under the Workflow list explains that field names and prompt
+roles may be incomplete. A flat workflow has no instances to omit, so it
+can appear in full even when the companion refuses it.
+Create also stops at 200,000 wired inputs across the opened instances of
+reused subgraphs; it says so the same way, and that workflow is still sent
+whole. A workflow past both bounds gets the note about nodes, because the
+companion refuses it: the nodes under an instance left unopened for its wires
+are counted as the companion counts them.
 
 An update replaces the bundled templates and the catalog with the new
 release's copies. Studio never writes to either, and your edits live in copies
@@ -1452,7 +1525,25 @@ new record IDs and remaps project/style references. Applying the reviewed
 digest checks revisions again and commits atomically with an idempotency key.
 Missing media or job references remain on a repair list. Import does not copy
 media, dispatch jobs or recreate missing source provenance. Library documents
-are limited to 4 MiB. Exports leave out each artifact's search text, which the companion
+are limited to 4 MiB in the companion's compact JSON, which escapes non-ASCII
+text. Studio reads files up to 64 MiB so that indentation can be removed.
+The entire review request must also fit in 4 MiB of UTF-8. Before saving an
+export, Studio checks that it fits with the initial review details. Each
+conflict choice takes more space. Studio checks the request again before
+sending it. If it is too large, export smaller projects separately. Applying
+an approved plan sends its identity and confirmation without the library.
+Studio preserves the spelling of floating-point values such as `1e+20` in
+the library so they stay compact and keep their type.
+Export and import keep every digit of a whole number above 9007199254740991,
+such as a seed a script recorded: the page reads those numbers exactly and
+sends them exactly. Choosing a new file drops the earlier plan and its
+confirmation before the file is read, so a file that cannot be read leaves
+nothing to import, and the same file can be chosen again after a correction.
+Starting another review clears the old approval, even if the review fails.
+Unresolved choices stay editable if the request is too large to send.
+Check the new list of repairs and confirm the new plan.
+An import the companion refuses takes its plan with it. Review the library
+again before another try. Exports leave out each artifact's search text, which the companion
 derives from the job that made it. One export holds at most 2,000 rows per
 collection, the most one import accepts, and refuses beyond that or beyond
 4 MiB, naming the collection to split. Import keeps a reference only when it
@@ -1535,7 +1626,19 @@ adapter never falls back to a global interrupt. Each job retains one durable
 cancellation intent, including after a lost acknowledgement or companion
 restart. Repeating that intent cannot dispatch it again. A reviewed management
 operation is single-use; its original request key reconciles the receipt. Fresh
-execution requires a fresh review.
+execution requires a fresh review. Apply sends only the plan reviewed for the
+action and values on screen: choosing another action, or a review that answers
+after it, never leaves an earlier plan to apply. When the companion answers an
+apply with a definite refusal (the plan is gone, was already used, needs a new
+review, or its key belongs to another request), the panel frees itself for a
+new review. For a first attempt it says the request was not applied. An answer
+that leaves the outcome unknown keeps the request, and the button reads
+"Reconcile retained operation". When that retry is refused, the panel does not
+say the request was not applied: the earlier attempt may have run, and a
+companion that started on a new state folder holds no record of it, so the
+panel says to check the host itself. "Use its key and id" is off while an
+apply is in flight or its outcome is unknown. A full operation receipt
+shows and exports every digit of a whole number above 9007199254740991.
 
 The capabilities response publishes the companion's request, event, console,
 chart, thumbnail, page, preview, grid and `/object_info` limits in its `limits`
@@ -1618,7 +1721,33 @@ requiring a saved recovery identity remain blocked. Malformed imported draft
 controls are rejected before replacing the working draft.
 A 401 while polling returns to the token form, because a restarted companion
 issues a new token. A sign-in link from before a restart stops working the
-same way; `dgxm studio open` prints a new one. A workflow inspection or job review is discarded, with a
+same way; `dgxm studio open` prints a new one. Disconnect and forget token, in
+Settings, also
+lets go of what the page held about the session: the job the viewer followed,
+the chosen result and comparison, the asset editor's upload receipt and the
+drawn video posters. An image chosen in the asset editor and a painted mask
+stay. Another token accepted in the token form, after the companion refused the
+one the tab held, lets go of the same things. Reconnecting to the same running
+companion with its still valid token keeps them all. An asset upload still on its
+way when the session is let go attaches nothing and reports nothing when it
+answers.
+
+Leaving Operations, Library or Grids keeps any saved pending request.
+Responses to the closed panel leave the new panel's recovery details alone
+and cannot start an export. Reconnecting while a job request is in flight
+keeps Generate, Queue actions and reconciliation disabled until it finishes.
+If the outcome remains unknown, use the retained request to check what ran.
+
+When Operations, Library, Queue or Generate receives a receipt or a
+definite refusal, Studio clears the saved request. If the browser refuses
+removal, Studio tries to replace the matching entry with an empty marker.
+If storage also blocks that change, Studio ignores the completed request
+while this page stays open. Reloading may bring the old request back.
+Check the companion's records before sending another request. If Queue
+pauses after repeated cleanup failures, restore browser storage access.
+
+A job the companion accepted is followed even when the status read just
+after it fails; the next poll reads the status again. A workflow inspection or job review is discarded, with a
 notice, when the workflow, its values or the connection change while it runs;
 edits to other draft controls do not discard an inspection. The inspection Create
 runs again after a value edit is dropped without a notice in the same cases, and

@@ -1,4 +1,5 @@
 import type { StudioClient } from './api';
+import { onLeave } from './sessionScope.ts';
 
 /** What a video tile shows in place of the image thumbnail the companion makes for images. */
 export interface VideoPoster {
@@ -135,12 +136,16 @@ export function drawPoster(
 }
 
 const kept = new Map<string, VideoPoster>();
+// Posters belong to the session that drew them.
+onLeave(() => kept.clear());
 let running = 0;
 const waiting: (() => void)[] = [];
 
 /** Wait for one of the AT_ONCE places; the function it gives back frees the place. */
 function place(signal: AbortSignal): Promise<() => void> {
   return new Promise((resolve, reject) => {
+    // A signal that has already aborted fires no event, so it would hold a place it never frees.
+    if (signal.aborted) return reject(signal.reason);
     const take = () => {
       running++;
       let freed = false;
@@ -169,7 +174,8 @@ function place(signal: AbortSignal): Promise<() => void> {
 /**
  * The poster of one video output: kept from an earlier look, or downloaded through the
  * companion and drawn now. A failed download leaves the thumbnail missing and is tried again
- * next time. It rejects only when `signal` aborts while the video waits for its turn.
+ * next time. It rejects only when `signal` aborts before the download starts: before the call,
+ * while the video waits for its turn, or as it gets it.
  */
 export async function videoPoster(
   client: Pick<StudioClient, 'media'>,
@@ -187,6 +193,12 @@ export async function videoPoster(
     return known;
   }
   const free = await place(signal);
+  // The tile may have gone between the turn being given and this line running; its abort event
+  // has then already fired, so nothing later would stop the download.
+  if (signal.aborted) {
+    free();
+    throw signal.reason;
+  }
   // The download holds one of the turns, so it carries its own deadline: a response that stops
   // making progress is abandoned, the turn passes on, and the thumbnail stays missing for now.
   const download = new AbortController();

@@ -1,3 +1,5 @@
+import { writeBody } from './exactJson.ts';
+
 export const API_VERSION = '1';
 /** The companion's request ceiling when its capabilities do not publish one. */
 export const DEFAULT_REQUEST_BYTES = 4 * 1024 * 1024;
@@ -46,7 +48,8 @@ export class StudioClient {
           'X-DGXM-Schema': `${API_VERSION}.0`,
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        // A record read exactly holds BigInts, which writeBody sends with every digit.
+        body: body === undefined ? undefined : writeBody(body),
         signal: controller.signal,
         credentials: 'same-origin',
         cache: 'no-store',
@@ -99,10 +102,23 @@ export class StudioClient {
       }
       chunks.push(value as Uint8Array<ArrayBuffer>);
     }
-    return new Blob(chunks, {
-      type: response.headers.get('Content-Type') ?? 'application/octet-stream',
-    });
+    return new Blob(chunks, { type: mediaType(response.headers.get('Content-Type')) });
   }
+}
+
+/** The types the page shows: named raster images, and the video and audio families. */
+const MEDIA =
+  /^(image\/(png|jpeg|webp|gif|avif|bmp|tiff|apng)|(video|audio)\/[a-z0-9][a-z0-9.+-]*)$/;
+
+/**
+ * The type a media Blob is given. The companion names it from the file's name; anything outside
+ * the closed list above, such as HTML or SVG, which a browser would open as a document that can
+ * run script, becomes plain bytes: a raster picture or a video is still shown by an image or
+ * video element, and the file is still downloadable.
+ */
+export function mediaType(header: string | null | undefined): string {
+  const type = (header ?? '').split(';')[0].trim().toLowerCase();
+  return MEDIA.test(type) ? type : 'application/octet-stream';
 }
 
 /** Say what an HTTP status means when the refusal carries no readable message. */
@@ -160,7 +176,7 @@ export function checkImportFile(size: number, limit: number, label: string) {
 
 /** Refuse a request body the companion would refuse with HTTP 413. */
 export function checkRequestBody(body: unknown, limit: number, label: string) {
-  const size = new TextEncoder().encode(JSON.stringify(body)).length;
+  const size = new TextEncoder().encode(writeBody(body)).length;
   if (size > limit)
     throw new Error(
       `${label} needs a ${mib(size)} request; the companion accepts requests up to ${mib(limit)}.`,

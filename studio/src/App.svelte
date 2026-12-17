@@ -46,7 +46,7 @@
     guard = new InspectionGuard(),
     opener = new OperationOpener(navigate);
   let draft = $state<Draft>(emptyDraft()),
-    undoDraft: Draft | null = null;
+    undoDraft = $state.raw<Draft | null>(null);
   let bindings = $state<Binding[]>([]),
     bindingErrors = $state<string[]>([]),
     rawWorkflow = $state(''),
@@ -78,25 +78,24 @@
     palettePanel.open();
   }
   function onKey(event: KeyboardEvent) {
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    const palette = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k';
+    if (palette && connection.connected) {
       event.preventDefault();
       openPalette();
     }
     if (event.key === 'Escape') presentation = false;
   }
   async function connect() {
-    busy = true;
-    error = '';
-    try {
-      await connection.connect();
+    // Reconnecting can overlap a send. Only the last action to finish unlocks the controls.
+    await withBusy(async () => {
+      const connecting = connection.connect();
+      const client = connection.client;
+      await connecting;
+      if (client !== connection.client) return;
       const degraded = connection.degradedNotice();
       if (degraded) setNotice(degraded);
       if (draft.workflow) await inspect(draft.workflow, draft.workflowName, true);
-    } catch (e) {
-      fail(e);
-    } finally {
-      busy = false;
-    }
+    });
   }
   async function importDraft(value: Draft, templateId = '') {
     const previous = structuredClone($state.snapshot(draft));
@@ -116,7 +115,6 @@
   function fail(e: unknown) {
     error = errorText(e, connection.fromLink);
   }
-
   function changeDraft(change: Partial<Draft>) {
     guard.edit(change);
     if (change.workflow !== undefined) workflowId = '';
@@ -176,7 +174,8 @@
   async function jobAction(job: Job, action: 'cancel' | 'retry') {
     await withBusy(async () => {
       const record = await requestJobAction(connection.client, job, action, setNotice);
-      if (action === 'retry' && record) tracker.own(record.id);
+      if (!record) return;
+      if (action === 'retry') tracker.own(record.id);
       await refresh();
     });
   }
@@ -303,13 +302,16 @@
   }
   async function submitPreview() {
     await withBusy(async () => {
-      tracker.own((await submission.submit()).id);
+      const job = await submission.submit();
+      if (!job) return;
+      tracker.own(job.id);
       dirty = false;
     });
   }
   async function reconcilePending() {
     await withBusy(async () => {
       const found = await submission.reconcile();
+      if (found === undefined) return;
       setNotice(
         found
           ? 'Submission reconciled.'
@@ -398,7 +400,7 @@
           {changeDraft}
           {inspect}
           {fail}
-          {undo}
+          undo={undoDraft ? undo : undefined}
           {prepareJob}
           {rebind}
           issueRefresh={{ guard, apply: (next) => ({ errors: bindingErrors, connections } = next) }}

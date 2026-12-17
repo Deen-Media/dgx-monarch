@@ -50,7 +50,17 @@ only visible rows, requests bounded 320-pixel thumbnails, and caps each thumbnai
 response at 512 KiB. A thumbnail downloads only once it comes within 200 pixels
 of the visible area, so a long Queue page or outputs strip does not start every
 preview at once. Full media loads only for selection or explicit download and
-has a 64 MiB byte limit. Object URLs are revoked after use. Polling pauses in hidden
+has a 64 MiB byte limit. A media reply keeps its type only when it is a named
+raster image type (PNG, JPEG, WebP, GIF, AVIF, BMP, TIFF, APNG) or in the video
+or audio family; any other type, SVG and HTML included, reaches the page as
+plain bytes, which an image or video element still shows when the bytes are a
+raster picture or a video and which never opens as a document. A video tile that has
+left the page before its turn starts no download. Object URLs are revoked after use.
+A library file, a plan and a receipt keep every digit of a whole number above
+9007199254740991. A float of 1e21 or more is written in exponent form, as a
+browser writes it; a whole float below that is written as its digits; and a
+negative zero is written as 0. A chosen library, draft or workflow file that
+holds a number too large for a double, such as 1e400, is refused by name. Polling pauses in hidden
 tabs and backs off to 30 seconds after failures. Metric history retains 240 points
 per series and at most 256 series, preserving source timestamps and missing-value
 gaps. These are implementation limits, not measured long-session acceptance.

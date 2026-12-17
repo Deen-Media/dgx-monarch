@@ -52,14 +52,22 @@
   const projectRevision = $derived(
     (allRecords.projects ?? []).map((row) => `${row.id}:${row.revision}`).join(','),
   );
+  let projectTicket = 0;
+  /** Read the project list; a read that a newer one overtook changes and reports nothing. */
+  async function loadProjects() {
+    const ticket = ++projectTicket;
+    try {
+      const rows = await loadRecordCatalog(client, 'projects');
+      if (ticket === projectTicket) projectOptions = rows;
+    } catch (cause) {
+      if (ticket !== projectTicket) return;
+      projectOptions = [];
+      fail(cause);
+    }
+  }
   $effect(() => {
     projectRevision;
-    void loadRecordCatalog(client, 'projects')
-      .then((rows) => (projectOptions = rows))
-      .catch((cause) => {
-        projectOptions = [];
-        fail(cause);
-      });
+    void loadProjects();
   });
   const kinds: RecordKind[] = [
     'projects',

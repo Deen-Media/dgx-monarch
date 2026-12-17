@@ -8,13 +8,14 @@
   import Viewer from '../components/Viewer.svelte';
   import GridDefinition from '../components/GridDefinition.svelte';
   import GridGuide from '../components/GridGuide.svelte';
+  import GridRetry from '../components/GridRetry.svelte';
   import { GridReviewGuard, staleReview } from '../gridReview';
   import ExperimentLibrary from '../components/ExperimentLibrary.svelte';
   import { experimentDefinition } from '../experimentRecords';
   import { submissionRefused } from '../submissionRefusal';
   import type { Artifact, RecordData, ReuseArtifact } from '../contracts';
   import { exportText } from '../files';
-  import { readExactJSON, writeExactJSON } from '../exactJson';
+  import { readExactJSON, showExactJSON, writeExactJSON } from '../exactJson';
   import { dispatchAbsent, GridPassivePoll } from '../gridPassivePoll';
   import * as gridState from '../gridState';
   import type { Grid, GridFields } from '../gridState';
@@ -70,8 +71,10 @@
       persist();
     }
   });
+  // Pending replies from a previous visit must leave the current visit's receipt alone.
+  let departed = false;
   function remember() {
-    if (recoveryBlocked) return;
+    if (departed || recoveryBlocked) return;
     const session = { preview, grid, requestKey, retryKey, retryIndices, dispatchPending };
     sessionStorage.setItem(
       storage,
@@ -123,22 +126,14 @@
       requested = $state.snapshot(fields),
       requestedKey = gridState.reviewIdentity($state.snapshot(draft), requested);
     try {
-      const refused = gridState.validateBlocker(true, requested);
-      if (refused) throw new Error(refused);
-      const { axisA, axisB, valuesA, valuesB, seedPolicy, seedBinding, baseSeed } = requested;
-      const axes = [{ name: axisA, values: JSON.parse(valuesA) }];
-      if (axisB) axes.push({ name: axisB, values: JSON.parse(valuesB) });
-      const exclusions = requested.excluded.trim()
-        ? requested.excluded.split(',').map((value) => Number(value.trim()) - 1)
-        : [];
-      if (exclusions.some((value) => !Number.isInteger(value) || value < 0))
-        throw new Error('Excluded cell numbers must be positive integers.');
-      const reviewed = await client.request<Grid>('/grids/preview?summary=true', {
+      const axes = gridState.checkedAxes(requested);
+      const { seedPolicy, seedBinding, baseSeed } = requested;
+      const reviewed = await gridState.readGrid(client, '/grids/preview?summary=true', {
         draft: { ...$state.snapshot(draft), seed_policy: 'fixed' },
         axes,
         seed_policy: seedPolicy,
         ...(seedPolicy !== 'fixed' ? { base_seed: baseSeed, seed_binding: seedBinding } : {}),
-        excluded: exclusions,
+        excluded: gridState.excludedCells(requested.excluded),
       });
       reviewGuard.accept(requestedDefinition, definition);
       [reviewedFields, reviewedKey] = [requested, requestedKey];
@@ -166,7 +161,7 @@
         throw cause;
       }
       grid = requireRecordIdentity(
-        await client.request<Grid>('/grids?summary=true', {
+        await gridState.readGrid(client, '/grids?summary=true', {
           preview_id: preview.id,
           idempotency_key: requestKey,
         }),
@@ -179,7 +174,8 @@
         dispatchPending = false;
         preview = null;
         confirmed = false;
-        remember();
+        // A store that cannot be written must not hide the refusal's own reason.
+        persist();
       }
       fail(absent ?? cause);
     } finally {
@@ -187,7 +183,7 @@
     }
   }
   const readGrid = (id: string) =>
-    client.request<Grid>(`/grids/${encodeURIComponent(id)}?summary=true`);
+    gridState.readGrid(client, `/grids/${encodeURIComponent(id)}?summary=true`);
   async function refresh(id = grid?.id) {
     if (!id) return;
     if (dispatchPending || retryPending) {
@@ -245,8 +241,9 @@
         retryPending = prior;
         throw cause;
       }
+      const path = `/grids/${encodeURIComponent(grid.id)}/retry?summary=true`;
       grid = requireRecordIdentity(
-        await client.request<Grid>(`/grids/${grid.id}/retry?summary=true`, {
+        await gridState.readGrid(client, path, {
           indices: retryIndices,
           idempotency_key: retryKey,
           confirmed: true,
@@ -261,7 +258,7 @@
         retryPending = false;
         retryKey = '';
         retryIndices = [];
-        remember();
+        persist();
       }
       fail(cause);
     } finally {
@@ -271,8 +268,10 @@
   /** The full record, read and written with every digit of each whole number, such as a seed. */
   async function exportGrid(value: Grid, isPreview = false) {
     try {
-      const path = isPreview ? `/grids/previews/${value.id}` : `/grids/${value.id}`;
+      const id = encodeURIComponent(value.id),
+        path = isPreview ? `/grids/previews/${id}` : `/grids/${id}`;
       const text = writeExactJSON(await client.request(path, undefined, 'GET', readExactJSON));
+      if (departed) return;
       exportText(text, isPreview ? 'grid-preview.json' : 'grid-results.json');
     } catch (cause) {
       fail(cause);
@@ -321,15 +320,18 @@
     if (preview) {
       const id = preview.id,
         ticket = loadGeneration;
-      void client
-        .request<Grid>(`/grids/previews/${encodeURIComponent(id)}?summary=true`)
+      void gridState
+        .readGrid(client, `/grids/previews/${encodeURIComponent(id)}?summary=true`)
         .then((value) => {
           if (ticket === loadGeneration && preview?.id === id) preview = value;
         })
         .catch(fail);
     }
     poll.start();
-    return () => poll.stop();
+    return () => {
+      departed = true;
+      poll.stop();
+    };
   });
 </script>
 
@@ -436,20 +438,20 @@
       <h2>Grid {grid.id} · {grid.state}</h2>
       <button onclick={() => void refresh()}>Refresh status</button><button
         onclick={() => void exportGrid(grid!)}>Export manifest and outcomes</button
-      ><button
+      ><GridRetry
+        {grid}
+        {selected}
+        {retryPending}
         disabled={recoveryBlocked || busy || (!retryPending && !selected.length)}
-        onclick={retry}
-        >{retryPending
-          ? 'Reconcile retained retry'
-          : `Retry ${selected.length} selected failed/cancelled cells`}</button
-      >
+        onretry={retry}
+      />
     </div>{/if}
   <div class="grid-cells">
     {#each ((grid ?? preview)?.cells ?? []).slice(cellPage * 40, (cellPage + 1) * 40) as cell (cell.job_id ?? cell.preview_id ?? `${(grid ?? preview)?.id}:${cell.index}`)}<article
         class="surface"
       >
         <h3>Cell {cell.index + 1} · {cell.excluded ? 'Excluded' : (cell.state ?? 'Preview')}</h3>
-        <pre>{JSON.stringify(cell.coordinates, null, 2)}</pre>
+        <pre>{showExactJSON(cell.coordinates)}</pre>
         {#if cell.errors?.length}<p class="error">{cell.errors.join('; ')}</p>{/if}
         {#if grid && ['failed', 'cancelled', 'lost'].includes(cell.state ?? '')}<label
             ><input
@@ -474,7 +476,7 @@
         />
         <details>
           <summary>Inspect attempts and output IDs</summary>
-          <pre>{JSON.stringify(cell, null, 2)}</pre>
+          <pre>{showExactJSON(cell)}</pre>
         </details>
       </article>{/each}
   </div>

@@ -7,6 +7,28 @@ run. In it a Queue row offers no Retry for a job another ComfyUI client queued,
 and a job whose cancel was a queue deletion reads unknown, with a note, and then
 lost, with Retry offered.
 
+Added 2026-12-08: the bundle `index-DhEEb5uh.js` has no browser run either. Its
+changes to the Operations panel, library transfer, grids, late replies, Undo,
+dropdowns, the media type list and the reconnect with another owner token are covered by the frontend tests only.
+
+Added 2026-12-16: the bundle `index-CxpVWZ6O.js`, which replaces it, ran the
+nineteen checks of
+[Operations and views checks, 2026-12-16](#operations-and-views-checks-2026-12-16)
+headless in Firefox and passed. The 26 rows of the browser procedure are
+**NOT RUN** on it.
+
+The replacement bundle `index-OSCD-vDN.js` passed the same nineteen checks
+with additional grid and library cases. The 26 rows of the separate browser
+procedure remain **NOT RUN** on this bundle.
+
+The bundle `index-DUxjudvi.js` passed the nineteen checks and
+[additional checks for dropdowns and grid values](#dropdowns-and-grid-values-2026-12-16).
+The separate 26 rows remain **NOT RUN** on it.
+
+The current bundle `index-CNVU-JJp.js` passed the nineteen checks and
+[75 additional assertions](#literal-dropdown-names-and-empty-choices-2026-12-16).
+The separate 26 rows remain **NOT RUN** on this bundle.
+
 This pass inventoried every authored interactive control in `studio/src` and
 traced its handler, conditional visibility, disabled state and recovery path.
 The browser checks below used a disposable synthetic CPU fixture. Source
@@ -720,6 +742,165 @@ Create, which now brings back the old workflow with its own Job category, and
 a refused Fleet load, after which Undo restores what it did before; and Send to
 edit on a driver slow enough that the browser stops waiting, then pressed
 again, which binds the one copy the companion made.
+
+## Operations and views checks, 2026-12-16
+
+Nineteen browser checks covered Operations, library transfer, grids, the output
+library and Create on 2026-12-16 on the bundle `index-CxpVWZ6O.js`
+(`3bad1f6960b33e9107719e48852a7a3349f47f239b023c25977d54d2c1eed02a`), in
+Mozilla Firefox 162.0, headless on Ubuntu 24.04.5 LTS for arm64, driven through
+WebDriver BiDi with real pointer and key input at 1440×900. Selects took their
+value through a change event, since headless Firefox draws no native pop-up.
+No screenshot was taken and no output picture or video was opened: each
+reading is the page's state, the tab's session store, a request the page made
+or a file it wrote. For row 9 the page's own `fetch` was wrapped, to read the
+body of each grid preview request. The run made 132 readings and all passed.
+The results file is kept in the maintainer's private evidence store, outside
+the repository and the packages; its SHA-256 is
+`7bcec24621209c7df0cff2570e2554328b0b897549639298f371d0acb6648ed4`.
+
+This is the second run of the day. The first ran the same rows on
+`index-BE3k6c6b.js` and passed with 121 readings. For 1.5, the first run
+checked the box only after focus left it and found the seed 1. A
+frontend test then showed that the box showed 1.5 while it had the cursor and
+the grid held 1, with nothing on the page to say so. That was fixed, the fix
+changed the bundle, and the whole run was made again. A rehearsal of the whole
+run came before the first run, and rehearsals of row 9 alone came before the
+second.
+
+Two companions served the bundle. One ran on `studio/tests/mock_driver.py`
+without management. The other ran with `--allow-management` on
+`studio/tests/event_driver.py` with the recorded schema and, for this run,
+stand-ins for the driver's two consent routes. The consent and gate rows cannot
+run without management. The only operations applied there were `consent.apply`
+and `gate.last`, and both reach the fixture alone; on the first companion only
+`diagnostics` and `diagnostics.capabilities` were applied. Where a row needs a
+slow or cut connection, a network intercept held or failed the request, or
+held the companion's answer. Chrome, Safari and physical devices are
+**NOT RUN**.
+
+| Check | Result |
+|---|---|
+| 1. A review in flight, then another operation chosen from the command palette | PASS. The second operation's fields showed at once with no plan and no Apply, and stayed so after the first review answered. |
+| 2. A reviewed plan through a reload, a changed field and a companion restart | PASS. The plan came back after a reload with Apply on. A changed field took the plan and Apply away. An Apply with the companion stopped left "Reconcile retained operation"; the plan and that button came back after the restart and the new owner token, and the reconcile was accepted on the same state folder. |
+| 3. A gated plan and its receipt that hold seed 18446744073709551615 | PASS. The `gate.last` plan, the receipt on screen and the exported file held every digit. The fixture writes no gate report, so the gate settled as unknown. |
+| 4. Export of a library and of a receipt | PASS in Firefox. A library of about 3 MB and a receipt arrived whole, with the size and SHA-256 of the page's own data, though the link was released about one second after it was made. Chrome **NOT RUN**. |
+| 5. Library import after a confirmed file | PASS. A broken file, and a file over the 4 MiB limit, left no Import, named no library and sent no request. The same file chosen twice in a row was read twice. |
+| 6. The output library after Reconnect | PASS. The list was read again after Reconnect from the status bar, and not before it. |
+| 7. A dropdown whose saved value is gone | PASS. It showed "Choose an available value", not a blank box, and Generate stayed off until a value was chosen. |
+| 8. Ctrl+K | PASS. Nothing opened on the Connect screen. A second Ctrl+K on the open palette emptied the search box and logged no error. |
+| 9. The grid's base seed box | PASS. `1.5` typed key by key left the box showing 1.5 and the grid holding 1, the whole number the typing passed through. The line beside Validate every cell named the box, the text and that seed, the button was off, and neither a click that left the cursor in the box nor Enter sent a request. Once the box was left it showed 1, a line said that it did not take 1.5, and Validate every cell sent base seed 1. A pointer press on the button while the box showed 1.5 took the cursor out of the box and then validated with base seed 1, with that line beside it. `-1`, an emptied box, and `-1` and `1.5` put in whole were each named the same way and left seed 123; a made input event stood in for the paste. |
+| 10. A video tile scrolled away before its turn | PASS. With the first media requests held, no request went out for a tile scrolled away while it waited; the tiles then in view got theirs, and so did the first tiles once scrolled back. |
+| 11. A workflow nested past the node bound | PASS. The note and the list of what stops the draft carried "Expanded workflow exceeds 10000 nodes". Generate and Review settings answered with the same words and started no job. |
+| 12. A refused retry on a new state folder | PASS. The panel freed itself and said the retry was refused, that whether the earlier attempt was applied cannot be told from here, and to check the host itself. It did not say the request was not applied. |
+| 13. A refused first attempt on a new state folder | PASS. The panel freed itself and said "This request was not applied and cannot be retried." |
+| 14. "Use its key and id" | PASS. Pressed on a listing, it filled the key and id of the request the job asked for; the plan reviewed from them was reconciled after a companion restart, and exactly one accept reached the fixture. The companion never offers the button beside a plan that can be applied, so its off state was read against a stand-in review answer, the companion's own listing marked available: the button was off while the apply was in flight and after it failed, and on again after a new review. |
+| 15. An upload that answers after Disconnect | PASS. With the companion's answer held back through a Disconnect and a new sign-in, the asset editor showed no receipt and no error, and the input kept its value. The same upload without a Disconnect bound the input. |
+| 16. A workflow past the wire budget | PASS. The wire note showed, and did not say that the companion refuses the workflow. |
+| 17. A number too large for a double | PASS at all three doors. Import draft, Import JSON and the library import each named 1e400 and loaded nothing, and the library import sent no request. |
+| 18. The guide's button names | PASS. The guide names "Reconcile retained operation" and "Use its key and id", and rows 2 and 14 read both on the page. |
+| 19. A library import whose outcome is unknown, through a reload | PASS. The page still held the import with its plan and offered no new file choice. The plan showed every digit of seed 18446744073709551615, and the retry under the same identity settled the import. |
+
+### Decimal seeds and fresh library confirmation, 2026-12-16
+
+All nineteen rows ran again in headless Firefox 162.0.1 at 1440×900 with
+software rendering and isolated CPU fixtures. All 144 assertions passed.
+The JavaScript bundle `index-OSCD-vDN.js` has SHA-256
+`703875005c3267d0b698530ec32ee044ef972a3fdffcde9ced86f78bf60ee969`.
+The results JSON has SHA-256
+`18020212d94063bd7a0d7090fecbf54430f305d28162b5b8b936ca147e1bcee9`.
+
+- Row 5 held a simulated second review open. The old plan and checkbox
+  disappeared. A replacement plan with a different repair list needed a
+  new confirmation before the page sent its ID and digest to the stand-in.
+- Row 9 typed `4.9999999999999999` and `4503599627370497.5` one key at a
+  time. The focused box named the discrepancy and held validation back.
+  Leaving it restored 4 and 4503599627370497, respectively. Each fraction
+  and `1e-400` entered as a single synthetic paste event kept seed 7.
+  A pointer press with `1.5` visible restored 1 before sending 1, as above.
+  Exclusions `1.0000000000000001` and `1, 1.9999999999999999` each showed
+  an error and sent nothing. Excluding `2.0` sent index 1 with seed 7.
+- Row 10 measured requests for video tiles with placeholder bytes. It
+  provides no evidence of video playback.
+
+### Dropdowns and grid values, 2026-12-16
+
+The nineteen rows above passed again, including all 144 assertions, on
+`index-DUxjudvi.js` (SHA-256
+`a7308cc04f0cc5a19489a260082f4907e11d93f86ce2fab6541eb02aa2a7c0a2`).
+The results JSON has SHA-256
+`21fed7fce777c349dbb6132f0ae6c6c68a2e3d9925cc7779dcf064318024d100`.
+The same isolated setup with software rendering in headless Firefox 162.0.1
+at 1440×900 passed another 29 assertions. Their results JSON has SHA-256
+`950351effe527d5e080eacbeb530a1ad795af5d8fdc5eccfc0e94267d43d8903`.
+
+- A synthetic workflow offered the number 1 and the string "1", the
+  boolean true and the string "true", an empty string, an ordinary name
+  and the old placeholder text. Each pair appeared in both orders with
+  its types visible. The fixture expanded the select to seven visible
+  rows for pointer clicks. Each click selected the intended row and
+  Review settings sent the expected type and value.
+- On each axis, simulated input of `1e400`, `-1e400`, nested overflow,
+  `1e-400` and integers of 4,300 and 4,301 digits left validation off.
+  The page identified the axis and reason and sent no request. The
+  arrays `[1e22,-2]` and `["1e400",1.25]` reached the preview request
+  with both numbers and text intact.
+
+The additional checks captured request bodies in the browser and used
+simulated replies. They do not establish whether a driver would accept
+those values or how a native dropdown popup behaves.
+
+### Literal dropdown names and empty choices, 2026-12-16
+
+The JavaScript bundle `index-CNVU-JJp.js` has SHA-256
+`0835baf4efa37daeb1d91c4712d730692023cb2122b7f92ed5de8bfd0726478f`.
+In headless Firefox 162.0.1 at 1440×900 with isolated CPU fixtures and
+software rendering, all 144 assertions across the nineteen rows passed.
+Their results JSON has SHA-256
+`472cdb2f4843f34e80da2a8acf7cf84ce6f9f1a03114f3a8b79718e443ee9448`.
+All 75 additional assertions passed in the same setup. Their results JSON
+has SHA-256
+`fb845af6587978530c70dab5d407090dff7903c9253e36587cd818085ec2fe3e`.
+
+- The 29 dropdown and grid assertions above ran again. Two more dropdowns
+  offered the same 19 choices in opposite orders. These included repeated
+  values, spaces and tabs, and literal names such as "1 (number)" and
+  "1 (number) (2)". Different values had different displayed names and each
+  row had a distinct key. All 38 pointer clicks selected the expected value
+  and Review settings sent its original type and value.
+- A missing saved choice had a disabled placeholder distinct from a real
+  choice with the same text. The fixture cleared the selected index and
+  dispatched a change event. The placeholder stayed selected and review
+  stayed disabled. With an ordinary value selected, the same event restored
+  that value and the request kept it. Clicking the old marker or an empty
+  string sent the literal choice.
+
+The dropdown checks used expanded rows and captured requests with simulated
+replies. The artificial change event checks a guard. It does not establish
+that ordinary mouse or keyboard input can leave the control with no selection.
+
+### Pending requests and restored drafts (2026-12-16)
+
+The focused checks use headless Firefox and synthetic responses. They
+hold a request while the user leaves Operations, Library or Grids and
+opens the panel again. They compare the saved request, the visible
+controls and the identity sent for reconciliation. They also check that
+an export cannot start a download after the user leaves Library.
+
+For Queue and Generate the fixture interrupts event polling, reconnects
+while a request is outstanding and checks both acceptance and refusal.
+For Create it restores two drafts. Both expand beyond 10,000 nodes.
+One also exceeds 10,000 stored nodes because of an unused definition.
+The earlier stored-node check can refuse that draft before expansion.
+The warning explains both checks while the companion supplies the
+specific reason.
+
+The storage checks hold replies in Operations, Library, Queue and Generate.
+After the send they deny access to session storage, deny reads, deny
+removal or deny both removal and replacement. They check that receipts
+still trigger a refresh and refusal messages retain the companion's reason.
+After access returns, a refused import must require a new review. A lost
+reply must still allow recovery with the original identity.
 
 ## Remaining acceptance
 

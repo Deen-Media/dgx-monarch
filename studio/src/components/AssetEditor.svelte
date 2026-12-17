@@ -2,6 +2,7 @@
   import { encodeMaskAlpha, maskGeometry, maskIsEmpty, maskPoint } from '../mask';
   import { assetEditor as editor, maskCanvas, type AssetReceipt } from '../assetEditorState.svelte';
   import type { StudioClient } from '../api';
+  import { sessionMark } from '../sessionScope';
   import type { Binding, Draft } from '../model';
   import { bindingType, fieldLabel } from '../model';
   import type { ChangeDraft } from '../contracts';
@@ -63,7 +64,8 @@
       wipe();
     } catch (cause) {
       URL.revokeObjectURL(nextUrl);
-      editor.error = String(cause);
+      // An image that a newer choice replaced reports nothing over the newer one.
+      if (ticket === editor.generation) editor.error = String(cause);
     }
   }
   let previous: { x: number; y: number } | null = null;
@@ -121,6 +123,12 @@
       originalName = editor.name,
       originalWidth = editor.width,
       originalHeight = editor.height;
+    // What the input held when the upload began: Clear, or an edit of the field, during the
+    // upload is the user's later word, and the finished upload must not set the input again.
+    const originalValue = draft.values[originalTarget];
+    // Disconnect, or another owner token, ends the session this upload belongs to: its
+    // answer or failure then names nothing the page holds, and writes nothing.
+    const session = sessionMark();
     try {
       if (!geometry.valid) throw new Error('Enter whole dimensions between 1 and 4096 pixels.');
       if (!originalTarget || !targetAvailable)
@@ -140,8 +148,10 @@
         data_base64: data,
         kind: originalMode,
       });
+      if (sessionMark() !== session) return;
       if (
         draft.workflow !== originalWorkflow ||
+        draft.values[originalTarget] !== originalValue ||
         editor.target !== originalTarget ||
         editor.mode !== originalMode ||
         editor.generation !== originalSource ||
@@ -173,7 +183,8 @@
         parent_artifact_ids: [...new Set([...draft.parent_artifact_ids, result.id])],
       });
     } catch (cause) {
-      editor.error = cause instanceof Error ? cause.message : String(cause);
+      if (sessionMark() === session)
+        editor.error = cause instanceof Error ? cause.message : String(cause);
     } finally {
       editor.busy = false;
     }

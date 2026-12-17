@@ -23,14 +23,33 @@ export interface GalleryEntry {
 }
 /** Nesting deeper than this is compared, and shown, as one value. */
 export const COMPARE_DEPTH = 12;
+/** A value with fields or items of its own. */
+const filled = (value: unknown) =>
+  value !== null && typeof value === 'object' && Object.keys(value).length > 0;
+/**
+ * Every value in `value` under its own path. A map's key joins with a dot and a list's index reads
+ * `[0]`, and a dot, bracket or backslash inside a key is escaped, so two different shapes never
+ * share a path: a key that holds a dot is not a nested key, and a list is not a map keyed by its
+ * indices. An empty list or map below the top is a value of its own, so it differs from a missing
+ * key and from the other kind.
+ */
 export function scalarLeaves(value: unknown, prefix = '', depth = 0): Record<string, unknown> {
   // Past the bound the rest of the field is one leaf, so a difference inside it still shows.
-  if (depth > COMPARE_DEPTH || value === null || typeof value !== 'object')
+  if (
+    depth > COMPARE_DEPTH ||
+    value === null ||
+    typeof value !== 'object' ||
+    (depth && !filled(value))
+  )
     return { [prefix]: value };
+  const list = Array.isArray(value);
   return Object.fromEntries(
-    Object.entries(value).flatMap(([key, item]) =>
-      Object.entries(scalarLeaves(item, prefix ? `${prefix}.${key}` : key, depth + 1)),
-    ),
+    Object.entries(value).flatMap(([key, item]) => {
+      // A literal backslash is already escaped, so this cannot name an ordinary key.
+      const name = key === '' ? '\\0' : key.replace(/[\\.[]/g, '\\$&');
+      const path = list ? `${prefix}[${key}]` : prefix ? `${prefix}.${name}` : name;
+      return Object.entries(scalarLeaves(item, path, depth + 1));
+    }),
   );
 }
 export function galleryEntries(artifacts: Artifact[], jobs: Job[]): GalleryEntry[] {
@@ -160,7 +179,8 @@ export interface ParameterDifference {
 export function parameterDifferences(left: unknown, right: unknown): ParameterDifference[] {
   const a = scalarLeaves(left),
     b = scalarLeaves(right);
-  const deep = (value: unknown) => value !== null && typeof value === 'object';
+  // Only a value with content of its own was cut off at the bound; an empty one is complete.
+  const deep = filled;
   return [...new Set([...Object.keys(a), ...Object.keys(b)])]
     .sort()
     .filter((key) => {
