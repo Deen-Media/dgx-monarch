@@ -755,6 +755,12 @@
       "waivable": false
     },
     {
+      "site": "adapters/kandinsky5.py::Kandinsky5Adapter.require_plain_network::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/krea2.py::_krea2_reject_global_span_features::UnsupportedModelError#0",
       "class": "P",
       "guard": null,

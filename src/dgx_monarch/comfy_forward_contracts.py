@@ -14,6 +14,8 @@ and fail the canary on incompatible upstream signature drift.
 
 from __future__ import annotations
 
+import inspect
+
 from .comfy_rebound_signatures import (
     BROAD_ADAPTER_SUBCLASS_CONTRACTS,
     REBOUND_METHOD_CONTRACTS,
@@ -145,6 +147,9 @@ REBOUND_FORWARD_TOUCHPOINTS: tuple[Touchpoint, ...] = tuple(
 
 # Stock callers are call seams, not bind targets, so prefix checks are valid.
 REBOUND_CALLER_TOUCHPOINTS: tuple[Touchpoint, ...] = (
+    _call("comfy.ldm.kandinsky5.model", "Kandinsky5.forward",
+          positional=("self", "x", "timestep", "context", "y", "time_dim_replace",
+                      "transformer_options")),
     _call(
         "comfy.ldm.krea2.model",
         "SingleStreamDiT.forward",
@@ -170,8 +175,34 @@ REBOUND_CALLER_TOUCHPOINTS: tuple[Touchpoint, ...] = (
 )
 
 
+# Stock renamed the last parameter from norm_fn to norm. The adapter always
+# supplies the norm positionally. Admit only the two known names.
+KANDINSKY_QK = _call("comfy.ldm.kandinsky5.model", "SelfAttention._compute_qk",
+                     positional=("self", "x", "freqs", "proj_fn", "norm"))
+
+
+def positional_call_matches(touchpoint: Touchpoint, signature: inspect.Signature) -> bool:
+    """Check positional names up to the last argument the adapter passes."""
+    names = tuple(
+        parameter.name
+        for parameter in signature.parameters.values()
+        if parameter.kind
+        in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    )
+    expected = touchpoint.positional
+    if touchpoint == KANDINSKY_QK:
+        return (
+            names in (expected, (*expected[:-1], "norm_fn"))
+            and all(parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+                    and parameter.default is inspect.Parameter.empty
+                    for parameter in signature.parameters.values())
+        )
+    return names[:len(expected)] == expected
+
+
 # Stock blocks and helpers invoked by adapter-owned forwards.
 REWRITTEN_FORWARD_CALLEE_TOUCHPOINTS: tuple[Touchpoint, ...] = (
+    KANDINSKY_QK,
     _call(
         "comfy.ldm.krea2.model",
         "SingleStreamBlock.forward",

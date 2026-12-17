@@ -18,8 +18,8 @@ from __future__ import annotations
 import pytest
 import torch
 
-from dgx_monarch.adapters import base
-from dgx_monarch.adapters.base import InjectionContext
+from dgx_monarch.adapters import adapter_for, base, cfg_pad_rows
+from dgx_monarch.adapters.base import InjectionContext, UnsupportedModelError
 from dgx_monarch.adapters.kandinsky5 import Kandinsky5Adapter
 from pad_rows_comfy_helpers import (
     WORLD,
@@ -47,17 +47,18 @@ LATENTS = [(2, 6, 6), (3, 6, 10), (1, 6, 6), (1, 6, 10)]
 
 @pytest.fixture(scope="module")
 def comfy_kandinsky5():
-    with real_comfy("kandinsky5-pad-exclusion", "comfy.ldm.kandinsky5.model") as modules:
-        yield modules
+    with real_comfy("kandinsky5-pad-exclusion", "comfy.ldm.kandinsky5.model",
+                    "comfy.patcher_extension") as modules:
+        yield modules[:2]
 
 
-def _toy(comfy_kandinsky5):
+def _toy(comfy_kandinsky5, **options):
     ops, k5 = comfy_kandinsky5
     model = k5.Kandinsky5(
         in_visual_dim=CHANNELS, out_visual_dim=CHANNELS, in_text_dim=TEXT_DIM,
         in_text_dim2=POOLED_DIM, time_dim=16, model_dim=32, ff_dim=64, visual_embed_dim=16,
         patch_size=(1, 2, 2), num_text_blocks=1, num_visual_blocks=2, axes_dims=(4, 6, 6),
-        dtype=torch.float32, device="cpu", operations=ops.disable_weight_init)
+        dtype=torch.float32, device="cpu", operations=ops.disable_weight_init, **options)
     fill_parameters(model, seed=5)
     return model
 
@@ -109,6 +110,117 @@ def _sharded(monkeypatch, model, inputs, kernel, *, pure_ulysses=True, ring_worl
             topology_sp=WORLD, usp_attention=dispatch, pure_ulysses=pure_ulysses))
     outputs = run_ranks(harness, models, lambda m: m._forward(*inputs, transformer_options={}))
     return outputs, harness
+
+
+@pytest.mark.parametrize("force", ["auto", "kandinsky5"])
+def test_only_plain_text_conditioned_models_bind(comfy_kandinsky5, force):
+    import comfy.model_base as mb
+
+    model = _toy(comfy_kandinsky5)
+    for cls in (mb.Kandinsky5, mb.Kandinsky5Image):
+        for candidate in (cls, type("Derived", (cls,), {})):
+            base_model = object.__new__(candidate)
+            object.__setattr__(base_model, "diffusion_model", model)
+            model.baked_timesteps = None
+            if candidate is cls or force != "auto":
+                assert adapter_for(base_model, force).family == "kandinsky5"
+            model.baked_timesteps = (0.1, 0.2)
+            with pytest.raises(UnsupportedModelError, match="baked timesteps"):
+                adapter_for(base_model, force)
+    if hasattr(mb, "KandinskyImageSR"):
+        for cls in (mb.KandinskyImageSR, type("Derived", (mb.KandinskyImageSR,), {})):
+            with pytest.raises(UnsupportedModelError):
+                adapter_for(object.__new__(cls), force)
+
+
+@pytest.mark.parametrize("use_property", [True, False])
+def test_force_checks_the_network_on_the_actual_image_derivative(comfy_kandinsky5, use_property):
+    import comfy.model_base as mb
+
+    from dgx_monarch.refusal import RefusalClass, parse_refusal_tag
+
+    class PropertyImage(mb.Kandinsky5Image):
+        @property
+        def diffusion_model(self):
+            return self.network
+
+    class SlotImage(mb.Kandinsky5Image):
+        __slots__ = ("diffusion_model",)
+
+    wrapped = object.__new__(PropertyImage if use_property else SlotImage)
+    torch.nn.Module.__init__(wrapped)
+
+    def expose(model):
+        if use_property:
+            wrapped.network = model
+        else:
+            object.__setattr__(wrapped, "diffusion_model", model)
+        assert wrapped.diffusion_model is model
+
+    expose(_toy(comfy_kandinsky5))
+    assert adapter_for(wrapped, "kandinsky5").family == "kandinsky5"
+    with pytest.raises(UnsupportedModelError):
+        adapter_for(wrapped, "auto")
+    steps = (0.1, 0.2)
+    if hasattr(mb, "KandinskyImageSR"):
+        baked = _toy(comfy_kandinsky5, baked_timesteps=steps)
+    else:
+        baked = _toy(comfy_kandinsky5)
+        baked.baked_timesteps = steps
+    expose(baked)
+    for family in ("kandinsky5", "auto"):
+        with pytest.raises(UnsupportedModelError, match="baked timesteps") as error:
+            adapter_for(wrapped, family)
+        tag = parse_refusal_tag(str(error.value))
+        assert tag is not None and tag.refusal_class is RefusalClass.PHYSICS
+        assert "Use stock ComfyUI on one GPU instead." in str(error.value)
+
+
+@pytest.mark.parametrize("image", [True, False])
+@pytest.mark.parametrize("side", [5, 6])
+@pytest.mark.parametrize("mode", ["cfg", "usp", "composition"])
+@torch.no_grad()
+def test_public_forward_tracks_stock_shape_and_values(
+    monkeypatch, comfy_kandinsky5, image, side, mode
+):
+    _, k5 = comfy_kandinsky5
+    model = _toy(comfy_kandinsky5)
+    x, t, text, y = _inputs((1 if image else 3, side, side + 2), 1)
+    extra = {}
+    if image:
+        x = x.squeeze(2)
+        text.zero_()
+    else:
+        extra["time_dim_replace"] = x[:, :, :1].clone() * 0.5
+
+    def invoke(m, context, **kwargs):
+        return m(x.clone(), t, context=context, y=y, transformer_options={}, **extra, **kwargs)
+
+    expected = invoke(model, text)
+
+    def call(m):
+        if mode == "usp":
+            return invoke(m, text)
+        padded = torch.nn.functional.pad(text, (0, 0, 0, 3))
+        return invoke(m, padded, **{cfg_pad_rows.TEXT_ROWS: torch.tensor([text.shape[1]])})
+
+    if mode == "cfg":
+        Kandinsky5Adapter().inject_cfg_pad_forward(model)
+        assert torch.equal(call(model), expected)
+        assert torch.equal(invoke(model, text), expected)
+        return
+
+    harness = install(monkeypatch, k5.optimized_attention, ring_world=1)
+    models = replicas(model)
+    dispatch = base.make_usp_attention("TORCH_FLASH")
+    for rank_model in models:
+        adapter = Kandinsky5Adapter()
+        adapter.inject_usp(rank_model, InjectionContext(
+            topology_sp=WORLD, usp_attention=dispatch, pure_ulysses=True))
+        if mode == "composition":  # A separate control. The Worker selects USP alone.
+            adapter.inject_cfg_pad_forward(rank_model)
+    for output in run_ranks(harness, models, call):
+        assert same(output, expected)
 
 
 @pytest.mark.parametrize("nest", [True, False])

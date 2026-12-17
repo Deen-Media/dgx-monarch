@@ -300,9 +300,8 @@ def _managed(path: str, model_options: dict, pinned_staging: bool | None,
     flag it needs is read by the endpoint and passed in; without it this rank
     makes no claim rather than guessing which staging path comfy will take.
     """
-    # One sentence for the rung, whatever the verdict: the ladder returns this
-    # decision unchanged, so the word it logs must not move. ``no_claim`` beside
-    # it is what says the price was not taken.
+    # The ladder logs this sentence unchanged for every verdict.
+    # Only the adjacent no_claim tells the reader the price was not taken.
     common: dict[str, Any] = dict(
         context, rung=RUNG_COMFY_MANAGED, checkpoint_bytes=size,
         reason="this worker runs comfy-managed residency (ComfyUI's DynamicVRAM)")

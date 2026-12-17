@@ -225,6 +225,9 @@ def _forced_adapter(base_model, family: str) -> Adapter:
     own_answer = ""
     try:
         vetted = upstream is not None and owner.matches(_seen_as(base_model, upstream))
+        if vetted and isinstance(owner, Kandinsky5Adapter) and upstream is not type(base_model):
+            # The upstream view cannot see a derivative's slots or properties.
+            owner.require_plain_network(base_model)
     except UnsupportedModelError as exc:
         vetted, own_answer = False, f" The adapter's own answer: {str(exc)[:600]}"
     if not vetted:

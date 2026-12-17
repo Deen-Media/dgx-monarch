@@ -1259,6 +1259,8 @@ sections after them list every change.
 
 ### Compatibility and verification
 
+- Kandinsky 5 image and video now follow ComfyUI's output size after CFG padding and use its query and key helper under sequence parallelism. Models with baked timesteps remain unsupported.
+
 - torchmonarch moves from 0.7.0 to 0.8.0, and keeps its default of spawning
   actors directly. A GPUWorker that fails as it starts now fails the start-up
   wait itself, and the bring-up error opens with the Worker's own exception

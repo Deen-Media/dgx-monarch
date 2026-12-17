@@ -32,6 +32,7 @@ from .comfy_forward_contracts import (
     BROAD_ADAPTER_SUBCLASS_CONTRACTS,
     FAMILY_FORWARD_TOUCHPOINTS,
     REBOUND_METHOD_CONTRACTS,
+    positional_call_matches,
     stock_form_touchpoints,
 )
 from .comfy_rebound_validation import (
@@ -266,13 +267,7 @@ def _assert_touchpoint(value: object, touchpoint: Touchpoint) -> None:
             raise _incompatible(touchpoint.path, f"signature missing parameter {parameter!r}")
         if declared.kind is inspect.Parameter.POSITIONAL_ONLY:
             raise _incompatible(touchpoint.path, f"parameter {parameter!r} is positional-only")
-    positional_names = tuple(
-        parameter.name
-        for parameter in signature.parameters.values()
-        if parameter.kind
-        in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-    )[: len(touchpoint.positional)]
-    if positional_names != touchpoint.positional:
+    if not positional_call_matches(touchpoint, signature):
         raise _incompatible(touchpoint.path, "positional parameter order changed")
     args = [object()] * len(touchpoint.positional)
     kwargs = {parameter: object() for parameter in touchpoint.parameters}

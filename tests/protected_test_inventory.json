@@ -616,7 +616,7 @@
       "test_an_unstamped_call_is_stock_even_when_it_ends_in_zero_rows": "3a2de8ef7c50c291",
       "test_every_render_starts_with_no_stamp_noted": "bd678fe0eaaf5942",
       "test_every_stamped_family_binds_a_forward_that_reads_the_stamp": "11f98d907dd49668",
-      "test_kandinsky5_trims_by_the_stamp": "d05b2865d1386c39",
+      "test_kandinsky5_trims_by_the_stamp": "3ba8b57e6ae4628a",
       "test_krea2_runs_a_padded_zeroed_negative_as_stock_runs_it": "663473459a7d7d53",
       "test_lens_runs_a_padded_negative_as_stock_runs_it": "9f7f1e186ea55f91",
       "test_the_cut_is_a_dense_tensor_as_stocks_own_text_is": "f7e4dadda9dc6ec8",
@@ -2136,6 +2136,17 @@
       "test_the_wrapper_hands_on_a_keyword_comfy_kitchen_adds_later": "51b1d7293024382e",
       "test_triton_failing_to_load_keeps_stock_cutlass_with_one_warning": "8b73fbea0100dd3f",
       "test_triton_launches_on_the_current_stream_of_the_current_device_only": "81daf639aff06c4f"
+    },
+    "tests/test_kandinsky5_pad_exclusion.py": {
+      "test_a_forward_reentered_from_a_block_keeps_the_outer_pads": "99d32e848970e92c",
+      "test_a_padded_ring_render_refuses_class_k_by_default": "d9066720e70243b7",
+      "test_a_waived_ring_render_attends_the_pad_and_differs_from_stock": "60cdc2be4f390b5c",
+      "test_an_unpadded_ring_render_needs_no_waiver": "54696bfff60ea62e",
+      "test_force_checks_the_network_on_the_actual_image_derivative": "a5b517063df510d6",
+      "test_only_plain_text_conditioned_models_bind": "7797729a063222ce",
+      "test_public_forward_tracks_stock_shape_and_values": "3b65b54649cab7e8",
+      "test_pure_ulysses_attends_stock_keys_and_returns_stock_output": "1976f21c68bc5f7b",
+      "test_the_shared_nvfp4_scale_counts_only_real_rows": "b6269e1b9e6ab3ac"
     },
     "tests/test_ledger_v9.py": {
       "test_a_ceremony_certificate_never_invents_a_consent": "f773d3b495b83987",

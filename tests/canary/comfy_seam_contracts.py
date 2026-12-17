@@ -259,6 +259,10 @@ before ComfyUI 0.45.0 the MiniMax-H3-Image seams say the model is absent
                               diffusion model's forward as a keyword through
                               calc_cond_batch and BaseModel.apply_model, the
                               path each entry's pre-pad row count rides on cfg2
+ 69. kandinsky cfg crop       stamped text through the public image and video
+                              forward retains the installed output grid
+ 70. kandinsky projections    sharded attention consumes stock query and key
+                              projections on the local visual rows
 
 Runs in the comfy-canary workflow against comfy master and the newest
 release, and as a pytest wherever comfy is importable (COMFY_DIR overrides
@@ -8582,6 +8586,83 @@ def _assert_adaptive_step_samplers_seam() -> None:
         "adaptive-step seam: a KSAMPLER of sample_dpm_adaptive no longer reads as the adaptive solver")
 
 
+def _tiny_kandinsky():
+    import comfy.ops
+    import comfy.patcher_extension  # Stock's public forward expects this module on comfy.
+    import torch
+    from comfy.ldm.kandinsky5.model import Kandinsky5
+
+    model = Kandinsky5(
+        in_visual_dim=4, out_visual_dim=4, in_text_dim=12, in_text_dim2=10, time_dim=16,
+        model_dim=32, ff_dim=64, visual_embed_dim=16, patch_size=(1, 2, 2),
+        num_text_blocks=1, num_visual_blocks=1, axes_dims=(4, 6, 6),
+        dtype=torch.float32, device="cpu", operations=comfy.ops.disable_weight_init)
+    generator = torch.Generator().manual_seed(5)
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.normal_(std=0.2, generator=generator)
+    return model
+
+
+def _assert_kandinsky_cfg_crop_seam() -> None:
+    """A stamped call returns stock's grid, including on releases that keep patch padding."""
+    import torch
+
+    from dgx_monarch.adapters import cfg_pad_rows
+    from dgx_monarch.adapters.kandinsky5 import Kandinsky5Adapter
+
+    generator = torch.Generator().manual_seed(11)
+    with torch.no_grad():
+        for shape in ((1, 4, 5, 7), (1, 4, 3, 5, 7)):
+            model = _tiny_kandinsky()
+            x = torch.randn(shape, generator=generator)
+            t, text, y = torch.ones(1), torch.zeros(1, 5, 12), torch.ones(1, 10)
+            stock = model(x.clone(), t, text, y, transformer_options={})
+            Kandinsky5Adapter().inject_cfg_pad_forward(model)
+            padded = torch.nn.functional.pad(text, (0, 0, 0, 3))
+            actual = model(x.clone(), t, padded, y, transformer_options={},
+                           **{cfg_pad_rows.TEXT_ROWS: torch.tensor([5])})
+            assert stock.ndim == x.ndim, "kandinsky cfg crop: stock rank changed"
+            assert actual.shape == stock.shape, (
+                f"kandinsky cfg crop: got {actual.shape}, expected {stock.shape}")
+            assert torch.equal(actual, stock), "kandinsky cfg crop: trimmed output differs"
+
+
+def _assert_kandinsky_projections_seam() -> None:
+    """The visual attention path uses both stock projection results in order."""
+    import torch
+
+    from dgx_monarch.adapters.base import InjectionContext
+    from dgx_monarch.adapters.kandinsky5 import Kandinsky5Adapter
+
+    model = _tiny_kandinsky()
+    attention = model.visual_transformer_blocks[0].self_attention
+    compute = attention._compute_qk
+    calls = []
+    operands = []
+
+    def project(x, freqs, projection, norm, /):
+        result = compute(x, freqs, projection, norm)
+        calls.append((projection, norm, result.flatten(2).clone()))
+        return result
+
+    def attend(q, k, v, **kwargs):
+        operands.extend((q, k))
+        return v
+
+    attention._compute_qk = project
+    Kandinsky5Adapter().inject_usp(model, InjectionContext(topology_sp=2, usp_attention=attend))
+    with torch.no_grad():
+        freqs = model.rope_encode_3d(1, 4, 4, device="cpu", dtype=torch.float32)
+        attention(torch.ones(1, 4, 32), freqs, transformer_options={})
+    assert len(calls) == 2, f"kandinsky projections: stock helper ran {len(calls)} times"
+    assert calls[0][:2] == (attention.to_query, attention.query_norm), "kandinsky query changed"
+    assert calls[1][:2] == (attention.to_key, attention.key_norm), "kandinsky key changed"
+    assert len(operands) == 2, "kandinsky projections: expected one attention call"
+    for operand, (_, _, expected) in zip(operands, calls, strict=True):
+        assert torch.equal(operand, expected), "kandinsky projections: stock result changed"
+
+
 SEAMS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("sampler callback", _assert_sampler_callback_seam),
     ("packed latent layout", _assert_packed_latent_layout_seam),
@@ -8651,6 +8732,8 @@ SEAMS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("adaptive-step samplers", _assert_adaptive_step_samplers_seam),
     ("held encoder mark", _assert_held_encoder_mark_seam),
     ("cfg pad row stamp", _assert_cfg_pad_row_stamp_seam),
+    ("kandinsky cfg crop", _assert_kandinsky_cfg_crop_seam),
+    ("kandinsky projections", _assert_kandinsky_projections_seam),
 )
 
 

@@ -4716,6 +4716,16 @@ stock call shapes. The canary imports every declared target and rejects added,
 removed, reordered, kind-changed, or requiredness-changed parameters even when
 a replacement's `**kwargs` could otherwise accept the changed signature.
 
+Kandinsky 5 accepts two stock `_forward` signatures. Both require the input
+and timestep. Context and pooled text are either both required or both
+default to `None`. Both forms default the frame replacement to `None` and
+the transformer options to an empty dict. Only plain text-conditioned
+image and video models qualify, including under a forced family choice.
+Pure CFG trims stamped text rows before calling the stock class method,
+so odd grids keep the installed version's output size. Sequence parallelism
+with or without CFG keeps stock's outer forward and calls its query and
+key helper on each shard. The Worker does not stamp text rows in that path.
+
 Seven seams are held outside the behavioral suite:
 
 | seam | where the pack rides it | held by |
