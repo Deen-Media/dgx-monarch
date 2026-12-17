@@ -44,15 +44,15 @@ jobs:
           # build environment because --no-build-isolation uses it directly.
           python -m pip install --upgrade pip "setuptools>=77,<82" wheel build
           # CPU-only torch lacks CUDA device guards needed by FakeTensorMode tests.
-          # Use the validated production build; hosted runners still do no GPU work.
-          pip install --no-cache-dir torch==2.12.0 --index-url https://download.pytorch.org/whl/cu132
+          # Use the CUDA build the release ships on; hosted runners still do no GPU work.
+          pip install --no-cache-dir torch==2.15.0 --index-url https://download.pytorch.org/whl/cu132
           # pip takes stock xfuser 0.8.0 from the index; the constraint holds torch to the build above.
           torch_dist_version="$(python -c 'from importlib.metadata import version; print(version("torch"))')"
           printf 'torch==%s\n' "$torch_dist_version" > "$RUNNER_TEMP/torch-constraint.txt"
           pip install --constraint "$RUNNER_TEMP/torch-constraint.txt" \
             -e .[dev] --no-build-isolation
           python tools/check_dependencies.py
-          python -c 'import torch; actual = (torch.__version__, torch.version.cuda, torch.cuda.is_available()); assert actual == ("2.12.0+cu132", "13.2", False), actual'
+          python -c 'import torch; actual = (torch.__version__, torch.version.cuda, torch.cuda.is_available()); assert actual == ("2.15.0+cu132", "13.2", False), actual'
           python -c 'from importlib.metadata import version; actual = version("xfuser"); assert actual == "0.8.0", actual'
       - name: ruff
         run: ruff check __init__.py src tests benchmark tools studio/tests
@@ -365,15 +365,15 @@ jobs:
           # build environment because --no-build-isolation uses it directly.
           python -m pip install --upgrade pip "setuptools>=77,<82" wheel build
           # CPU-only torch lacks CUDA device guards needed by FakeTensorMode tests.
-          # Use the validated production build; hosted runners still do no GPU work.
-          pip install --no-cache-dir torch==2.12.0 --index-url https://download.pytorch.org/whl/cu132
+          # Use the CUDA build the release ships on; hosted runners still do no GPU work.
+          pip install --no-cache-dir torch==2.15.0 --index-url https://download.pytorch.org/whl/cu132
           # pip takes stock xfuser 0.8.0 from the index; the constraint holds torch to the build above.
           torch_dist_version="$(python -c 'from importlib.metadata import version; print(version("torch"))')"
           printf 'torch==%s\n' "$torch_dist_version" > "$RUNNER_TEMP/torch-constraint.txt"
           pip install --constraint "$RUNNER_TEMP/torch-constraint.txt" \
             -e .[dev] --no-build-isolation
           python tools/check_dependencies.py
-          python -c 'import torch; actual = (torch.__version__, torch.version.cuda, torch.cuda.is_available()); assert actual == ("2.12.0+cu132", "13.2", False), actual'
+          python -c 'import torch; actual = (torch.__version__, torch.version.cuda, torch.cuda.is_available()); assert actual == ("2.15.0+cu132", "13.2", False), actual'
           python -c 'from importlib.metadata import version; actual = version("xfuser"); assert actual == "0.8.0", actual'
       - name: pytest (no-GPU unit suite)
         run: bash scripts/test_cpu.sh

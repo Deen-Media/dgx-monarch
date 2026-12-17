@@ -77,9 +77,29 @@ def _checkpoint_block(path: str, device):
     return model, patcher.model.get_dtype_inference()
 
 
+def _world(text: str) -> int:
+    """The ``--world`` value: a rank count, so 1 or more."""
+    try:
+        world = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number") from None
+    if world < 1:
+        raise argparse.ArgumentTypeError(f"a world is 1 rank or more, not {world}")
+    return world
+
+
+def all_equal(calls: list[dict]) -> bool:
+    """Whether every compared call matched. Nothing compared is not a match: a
+    verdict over no rows would vouch for a run that looked at nothing."""
+    compared = [row["equal"] for row in calls if row["call"] != "self_check_row_dependent"]
+    return bool(compared) and all(compared)
+
+
 def _shards(rows: int, world: int) -> list[tuple[int, int]]:
+    if world < 1:
+        raise ValueError(f"a world needs at least 1 rank, got {world}")
     local = -(-rows // world)
-    return [(rank * local, min((rank + 1) * local, rows)) for rank in range(world)]
+    return [(min(rank * local, rows), min((rank + 1) * local, rows)) for rank in range(world)]
 
 
 def _local(x, start: int, stop: int, local: int):
@@ -146,8 +166,7 @@ def run(h3, model, dtype, latent: tuple[int, int], text_rows: int, world: int,
                 record["calls"].append({"call": name, "rank": rank, "real_rows": real,
                                         "equal": bool(torch.equal(ours, stock)),
                                         "max_abs_diff": diff})
-    record["all_equal"] = all(row["equal"] for row in record["calls"]
-                              if row["call"] != "self_check_row_dependent")
+    record["all_equal"] = all_equal(record["calls"])
     if self_check:
         record["self_check_seen"] = not all(
             row["equal"] for row in record["calls"] if row["call"] == "self_check_row_dependent")
@@ -163,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--latent", type=int, nargs=2, default=(64, 64), metavar=("H", "W"),
                         help="the latent size, even (1024 square is 64 64)")
     parser.add_argument("--text-rows", type=int, default=300)
-    parser.add_argument("--world", type=int, default=2)
+    parser.add_argument("--world", type=_world, default=2, help="the rank count, 1 or more")
     parser.add_argument("--self-check", action="store_true",
                         help="add a row-dependent call the comparison must report unequal")
     parser.add_argument("--out", required=True, help="the JSON record to write")

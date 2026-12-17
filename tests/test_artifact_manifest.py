@@ -281,6 +281,66 @@ def test_a_placeholder_row_may_not_carry_a_source(tmp_path, capsys):
     assert "no url, size or sha256" in capsys.readouterr().err
 
 
+def _first_list_of(text: str, at_least: int) -> tuple[str, list[str]]:
+    """The first [templates] list of the committed manifest with ``at_least`` entries, as its
+    own text and its entry lines."""
+    lists = text.split("\n[templates]\n", 1)[1]
+    for block in lists.split("]\n"):
+        entries = [line for line in block.splitlines() if line.startswith("    ")]
+        if len(entries) >= at_least:
+            return block, entries
+    raise AssertionError(f"no [templates] list with {at_least} entries")
+
+
+def test_a_template_list_in_another_order_is_not_generated_form(tmp_path, capsys):
+    """The check and the sync must agree on generated form: what the check passes, the sync
+    leaves alone."""
+    text = MANIFEST.read_text(encoding="utf-8")
+    block, entries = _first_list_of(text, 2)
+    swapped = block.replace(entries[0], "\0").replace(entries[1], entries[0]).replace("\0", entries[1])
+    assert swapped != block and text.count(block) == 1
+    assert _run(tmp_path, text.replace(block, swapped)) == 1
+    assert "not in generated form" in capsys.readouterr().err
+    copy = tmp_path / "artifacts.toml"
+    assert check_artifacts.main(["--manifest", str(copy), "--sync"]) == 0
+    assert copy.read_text(encoding="utf-8") == text
+
+
+def test_a_template_list_that_repeats_an_entry_is_not_generated_form(tmp_path, capsys):
+    text = MANIFEST.read_text(encoding="utf-8")
+    block, entries = _first_list_of(text, 1)
+    repeated = block.replace(entries[0], entries[0] + "\n" + entries[0], 1)
+    assert text.count(block) == 1
+    assert _run(tmp_path, text.replace(block, repeated)) == 1
+    assert "not in generated form" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("old", "new", "says"), [
+    # An array where a folder name belongs.
+    ('dest = "clip_vision"', 'dest = ["clip_vision"]', "is not one of"),
+    ('dest = "clip_vision"', 'dest = {a = 1}', "is not one of"),
+])
+def test_a_destination_that_is_not_text_is_a_problem_not_a_traceback(tmp_path, old, new, says, capsys):
+    text = MANIFEST.read_text(encoding="utf-8")
+    assert text.count(old) >= 1
+    assert _run(tmp_path, text.replace(old, new, 1)) == 1
+    assert says in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("known_template", [True, False])
+def test_a_template_entry_that_is_not_text_is_a_problem_not_a_traceback(tmp_path, known_template, capsys):
+    text = MANIFEST.read_text(encoding="utf-8")
+    if known_template:
+        _block, entries = _first_list_of(text, 1)
+        bad = text.replace(entries[0], '    ["nested"],', 1)
+        says = "is not a list of references"
+    else:
+        bad = text + '"no-such-template" = [\n    ["nested"],\n]\n'
+        says = "which is not a template"
+    assert _run(tmp_path, bad) == 1
+    assert says in capsys.readouterr().err
+
+
 def test_rows_out_of_order_fail(tmp_path, capsys):
     # Sorted rows keep the file reviewable and the diff of a new artifact one
     # block long, so an out-of-place row is drift like any other.

@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from dgx_monarch.cli.arguments import build_parser
+from dgx_monarch.studio import inventory
 from dgx_monarch.studio.contracts import TERMINAL_STATES
 from dgx_monarch.studio.inventory import (
     DISCOVERY_HOME,
@@ -76,9 +77,36 @@ def test_checked_in_inventory_matches_live_checkout():
     # only the generated data, never this test.
     nodes = len(json.loads((ROOT / "tests/node_input_contract.json").read_text()))
     workflows = len(list((ROOT / "example_workflows").glob("*.json")))
-    assert actual["counts"]["node"] == actual["baseline_counts"]["nodes"] == nodes
-    assert actual["counts"]["workflow"] == actual["baseline_counts"]["workflows"] == workflows
+    assert actual["counts"]["node"] == nodes
+    assert actual["counts"]["workflow"] == workflows
     validate_inventory(actual)
+
+
+def test_the_baseline_counts_are_the_pinned_baselines_own():
+    """The catalogue names a fixed baseline commit, so the counts it gives for that commit
+    are that commit's, whatever this checkout holds today."""
+    actual = build_inventory(ROOT)
+    assert actual["pinned_baseline"] == inventory.PINNED_BASELINE
+    assert actual["baseline_counts"] == inventory.PINNED_BASELINE_COUNTS == {"nodes": 18, "workflows": 66}
+    assert actual["baseline_counts"] is not inventory.PINNED_BASELINE_COUNTS
+
+
+def test_the_pinned_baseline_counts_match_that_commit_where_git_holds_it():
+    """A shallow clone lacks the commit; a full one can count it."""
+    def git(*args):
+        return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, timeout=60,
+                              check=False)
+
+    baseline = inventory.PINNED_BASELINE
+    if git("cat-file", "-e", f"{baseline}^{{commit}}").returncode != 0:
+        pytest.skip("this clone does not hold the pinned baseline commit")
+    graphs = [name for name in git("ls-tree", "-r", "--name-only", baseline, "--",
+                                   "example_workflows").stdout.splitlines()
+              if name.count("/") == 1 and name.endswith(".json")]
+    registered = git("show", f"{baseline}:src/dgx_monarch/nodes/__init__.py").stdout
+    table = registered.split("NODE_CLASS_MAPPINGS = {", 1)[1].split("}", 1)[0]
+    nodes = [line for line in table.splitlines() if line.strip().startswith('"')]
+    assert {"nodes": len(nodes), "workflows": len(graphs)} == inventory.PINNED_BASELINE_COUNTS
 
 
 def test_home_relative_defaults_normalize_the_same_under_any_home(tmp_path):

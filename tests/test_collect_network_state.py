@@ -224,6 +224,280 @@ def _exercise_interactive_pty():
         os.waitpid(pid, 0)
 
 
+def _refusing_popen(spawned):
+    """A child this user may not signal, as kill(2) answers for a root-owned one."""
+    import subprocess
+
+    class Refusing(subprocess.Popen):
+        def send_signal(self, sig):
+            spawned.append(self)
+            raise PermissionError(1, 'Operation not permitted')
+
+    return Refusing
+
+
+def _reap(spawned):
+    """End the test's own children, which the fake refused to signal."""
+    import os
+    import signal
+
+    for process in {id(process): process for process in spawned}.values():
+        # The collector may already have waited after the simulated refusal.
+        # Once reaped, this numeric ID can belong to a different process.
+        if process.returncode is None:
+            try:
+                os.kill(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        process.wait(timeout=10)
+
+
+def test_refused_read_cleanup_signals_each_unreaped_child_only_once(monkeypatch):
+    import os
+    import signal
+
+    # Objects cannot designate actual processes, even if a stub is removed.
+    children = [Mock(pid=object(), returncode=code) for code in (0, 7, -signal.SIGTERM, None, None)]
+    missing, running = children[-2:]
+    attempts = []
+
+    def record(pid, sig):
+        attempts.append((pid, sig))
+        if pid is missing.pid:
+            raise ProcessLookupError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "kill", record)
+        _reap([*children, *children])
+
+    assert attempts == [(missing.pid, signal.SIGKILL), (running.pid, signal.SIGKILL)]
+    for child in children:
+        child.poll.assert_not_called()
+    for child in (running, missing):
+        child.wait.assert_called_once()
+        assert 0 < child.wait.call_args.kwargs["timeout"] <= 20
+
+
+@pytest.mark.parametrize("outcome", ["normal", "terminated", "killed", "refused"])
+def test_interactive_escalation_reports_the_observed_exit(monkeypatch, outcome):
+    """send_signal can silently find the child gone after the grace wait."""
+    import signal
+    import subprocess
+    from contextlib import nullcontext
+    from unittest.mock import call
+
+    final = {"normal": 0, "terminated": -signal.SIGTERM, "killed": -signal.SIGKILL,
+             "refused": None}[outcome]
+    child = Mock(pid=object(), returncode=None)
+    signals = []
+
+    def send(sig):
+        signals.append(sig)
+        if sig == signal.SIGKILL:
+            if outcome == "refused":
+                raise PermissionError
+            if outcome != "killed":
+                child.returncode = final
+
+    def wait(timeout=None):
+        if timeout is not None and child.returncode is None and (
+                outcome == "refused" or signal.SIGKILL not in signals):
+            raise subprocess.TimeoutExpired("synthetic", timeout)
+        assert final is not None
+        child.returncode = final
+        return final
+
+    child.send_signal.side_effect = send
+    child.wait.side_effect = wait
+    child.poll.side_effect = lambda: child.returncode
+    fake = Mock(TimeoutExpired=subprocess.TimeoutExpired)
+    fake.Popen.return_value = child
+    monkeypatch.setattr(collector, "subprocess", fake)
+    read = object()
+    selector = Mock(spec=["register", "get_map", "select"])
+    selector.get_map.return_value = {child.stdout: "stdout", child.stderr: "stderr"}
+    selector.select.side_effect = AssertionError("a zero timeout must not poll")
+    selectors = Mock(EVENT_READ=read)
+    selectors.DefaultSelector.return_value = nullcontext(selector)
+    monkeypatch.setattr(collector, "selectors", selectors)
+    clock = Mock()
+    clock.monotonic.return_value = 1.0
+    monkeypatch.setattr(collector, "time", clock)
+    monkeypatch.setattr(collector, "os", Mock())
+    terminal = (object(), object())
+    monkeypatch.setattr(collector, "_terminal_settings", lambda: terminal)
+    restore = Mock()
+    monkeypatch.setattr(collector, "_restore_terminal", restore)
+    result = collector.run_read(["synthetic"], timeout=0, interactive=True)
+    assert selector.register.call_args_list == [
+        call(child.stdout, read, "stdout"), call(child.stderr, read, "stderr")]
+    selector.get_map.assert_called_once_with()
+    selector.select.assert_not_called()
+    child.stdout.close.assert_called_once_with()
+    child.stderr.close.assert_called_once_with()
+    assert result["status"] == "timeout" and result["returncode"] == final
+    assert signals == [signal.SIGTERM, signal.SIGKILL]
+    assert result["stop"] == (outcome if outcome in ("killed", "refused") else "ended")
+    collector.os.killpg.assert_not_called()
+    if outcome == "refused":
+        restore.assert_not_called()
+        collector.os.close.assert_called_once_with(terminal[0])
+    else:
+        restore.assert_called_once_with(terminal)
+
+
+def test_a_stop_the_kernel_refuses_still_reads_as_a_timeout(monkeypatch):
+    import time
+
+    monkeypatch.setattr(collector, '_terminal_settings', lambda: None)
+    spawned = []
+    monkeypatch.setattr(collector.subprocess, 'Popen', _refusing_popen(spawned))
+    monkeypatch.setattr(collector, 'STOP_GRACE', 0.2)
+    started = time.monotonic()
+    try:
+        result = collector.run_read([sys.executable, '-c', 'import time; time.sleep(30)'],
+                                    timeout=0.2, interactive=True)
+    finally:
+        _reap(spawned)
+    assert result['status'] == 'timeout', result
+    assert result['stop'] == 'refused' and result['returncode'] is None
+    # The read gives up on a child it may not stop; it never waits it out.
+    assert time.monotonic() - started < 10
+
+
+def test_the_sudo_read_reports_a_timeout_when_the_stop_is_refused(monkeypatch):
+    monkeypatch.setattr(collector, '_terminal_settings', lambda: None)
+    spawned = []
+    real_run_read = collector.run_read
+    monkeypatch.setattr(collector.subprocess, 'Popen', _refusing_popen(spawned))
+    monkeypatch.setattr(collector, 'STOP_GRACE', 0.2)
+    monkeypatch.setattr(collector, 'trusted_tool', lambda tool: '/usr/bin/' + tool)
+    # Stands in for `sudo -- nft ...` that outlives its limit.
+    monkeypatch.setattr(collector, 'run_read', lambda argv, timeout, interactive: real_run_read(
+        [sys.executable, '-c', 'import time; time.sleep(30)'], timeout=0.2, interactive=interactive))
+    try:
+        result = collector.command_read('nft', ['--json', 'list', 'ruleset'], use_sudo=True)
+    finally:
+        _reap(spawned)
+    assert result['status'] == 'timeout', result
+
+
+def test_an_interactive_read_is_asked_to_end_before_it_is_killed(tmp_path, monkeypatch):
+    """A prompt cut off by SIGKILL cannot put the terminal back; SIGTERM lets it."""
+    monkeypatch.setattr(collector, '_terminal_settings', lambda: None)
+    marker = tmp_path / 'ended-cleanly'
+    child = ('import signal, sys, time, pathlib\n'
+             'def end(*_):\n'
+             '    pathlib.Path(sys.argv[1]).write_text("restored")\n'
+             '    sys.exit(0)\n'
+             'signal.signal(signal.SIGTERM, end)\n'
+             'print("ready", flush=True)\n'
+             'time.sleep(30)\n')
+    result = collector.run_read([sys.executable, '-c', child, str(marker)], timeout=1.5, interactive=True)
+    assert result['status'] == 'timeout', result
+    assert marker.read_text() == 'restored'
+    assert result['stop'] == 'ended'
+
+
+def _exercise_cut_off_prompt():
+    """A prompt that turned echo off and ignores SIGTERM is killed; echo comes back."""
+    import os
+    import pty
+    import select
+    import signal
+    import termios
+    import time
+
+    pid, master = pty.fork()
+    if pid == 0:
+        try:
+            fake = (
+                'import os, signal, termios, time\n'
+                'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+                'f = os.open("/dev/tty", os.O_RDWR)\n'
+                'state = termios.tcgetattr(f)\n'
+                'state[3] &= ~termios.ECHO\n'
+                'termios.tcsetattr(f, termios.TCSANOW, state)\n'
+                'os.write(f, b"Password:")\n'
+                'time.sleep(30)\n'
+            )
+            collector.STOP_GRACE = 0.3
+            result = collector.run_read([sys.executable, '-c', fake], timeout=1.5, interactive=True)
+            tty = os.open('/dev/tty', os.O_RDWR)
+            echo = bool(termios.tcgetattr(tty)[3] & termios.ECHO)
+            os.write(1, ('RESULT=' + json.dumps({'status': result['status'], 'stop': result.get('stop'),
+                                                 'echo': echo}) + '\n').encode())
+            os._exit(0)
+        except BaseException:
+            os._exit(1)
+    received = bytearray()
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([master], [], [], 0.1)
+            if not ready:
+                continue
+            try:
+                chunk = os.read(master, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            received.extend(chunk)
+            if b'RESULT=' in received and b'\n' in received.split(b'RESULT=', 1)[1]:
+                break
+        assert b'Password:' in received, received.decode(errors='replace')
+        result = json.loads(received.split(b'RESULT=', 1)[1].splitlines()[0])
+        assert result == {'status': 'timeout', 'stop': 'killed', 'echo': True}, result
+    finally:
+        os.close(master)
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        os.waitpid(pid, 0)
+
+
+@pytest.mark.parametrize("case", ["no terminal", "no snapshot", "echo off", "restore fails"])
+def test_only_saved_terminal_settings_are_ever_requested(monkeypatch, case):
+    terminal = Mock(O_RDWR=collector.os.O_RDWR, O_NOCTTY=collector.os.O_NOCTTY)
+    monkeypatch.setattr(collector, "os", terminal)
+    terminal.open.return_value = 19
+    settings = [0, 0, 0, 0, 0, 0, []]  # ECHO was already clear.
+    read = Mock(return_value=settings)
+    write = Mock()
+    monkeypatch.setattr(collector.termios, "tcgetattr", read)
+    monkeypatch.setattr(collector.termios, "tcsetattr", write)
+    if case == "no terminal":
+        terminal.open.side_effect = OSError()
+    elif case == "no snapshot":
+        read.side_effect = collector.termios.error()
+    elif case == "restore fails":
+        write.side_effect = OSError()
+    collector._restore_terminal(collector._terminal_settings())
+    if case in ("no terminal", "no snapshot"):
+        write.assert_not_called()
+    else:
+        write.assert_called_once_with(19, collector.termios.TCSANOW, settings)
+        assert not settings[3] & collector.termios.ECHO
+    if case == "no terminal":
+        terminal.close.assert_not_called()
+    else:
+        terminal.close.assert_called_once_with(19)
+
+
+def test_a_killed_prompt_leaves_the_terminal_echoing():
+    import subprocess
+
+    done = subprocess.run(
+        [sys.executable, '-c',
+         'import runpy, sys; runpy.run_path(sys.argv[1])["_exercise_cut_off_prompt"]()',
+         str(Path(__file__).resolve())],
+        timeout=30, capture_output=True, text=True,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+
+
 def test_interactive_read_uses_controlling_terminal():
     import subprocess
 

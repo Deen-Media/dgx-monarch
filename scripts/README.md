@@ -39,9 +39,13 @@ bash scripts/comfy-driver.sh \
 The launcher owns `--listen`, `--port`, `--auto-launch`, and
 `--disable-auto-launch`. Supply its `--listen`, `--port`, `--no-browser`, and
 `--log` options instead; `--log` appends the visible output to an absolute path
-while leaving the terminal attached. The launcher refuses ComfyUI's TLS flags,
+while leaving the terminal attached. The log path may not be a symlink, even
+one that points at nothing. After Ctrl-C the log writer can keep copying
+shutdown output while both the log and the original stdout remain writable.
+The launcher refuses ComfyUI's TLS flags,
 because its confirmation probe speaks plain HTTP. `EXTRA_ARGS` accepts a list
-split on whitespace; pass real arguments when a value contains spaces.
+split on whitespace, newlines included; pass real arguments when a value
+contains spaces. A carriage return in it is refused.
 
 ## FP8 compute flag
 
@@ -136,13 +140,69 @@ interface for Worker-service lifecycle and setup.
 ## Developer environment helper
 
 `scripts/setup_env.sh` is a developer-lab helper, not the portable installer.
-It creates or changes `~/monarch-env`, assumes `~/ComfyUI`, selects a fixed
-Torch/CUDA build, and for a ComfyUI before v0.38.0, which still needs
-torchaudio, can copy it from a donor environment. A torchaudio that is
-installed but does not import stops it with the repair, whatever the ComfyUI
-version, because Transformers imports an installed torchaudio. Its rerun can
-change packages already installed there. Do not run it against a user's
-working environment as part of agent onboarding.
+It creates or changes `~/monarch-env`, assumes `~/ComfyUI` and requests
+`torch==2.15.0` from the cu132 index. An installed 2.15.0 with a different
+local build can already satisfy pip. The helper does not verify the CUDA
+build. Both CI unit jobs separately assert `2.15.0+cu132` and CUDA 13.2.
+
+When the helper replaces torch, the torch step itself upgrades no companion of
+torch (pip does install the versions of triton and the CUDA libraries that
+the new torch names). The helper reports conflicting torchvision and
+torchaudio requirements and any sageattention module it finds. These checks
+cannot identify the torch used at build time. With `--comfy`, the ComfyUI
+requirements step that follows may replace a torchvision pinned to the old
+torch, and the donor step may replace torchaudio. So the helper reads the
+environment again when it ends and prints the note as it then stands as the
+last lines on stderr: act on that one. Only one line can follow it, naming a
+temporary folder the helper could not remove and the box it is on. A folder
+it cannot remove, or a stderr that takes no note, does not change the exit
+status: a step that failed keeps its own, and a run that went well goes on.
+The torch replacement and constraint cleanup notes name their box, since
+`--worker` shows both boxes' output. The helper reads torch requirements from package records
+and checks the installed torch distribution version, including its
+local build, with `packaging` or the copy in pip. It skips direct references,
+marked requirements and malformed lines while checking the other lines in
+the record. If neither parser supports modern version rules, or if the
+installed version is missing, invalid or disagrees with the target release,
+the note says the check did not run. It installs nothing for this check.
+A companion whose record accepts both torches is not named, so an
+import check after the run is still worth it. For a torchvision conflict,
+choose a build compatible with the installed torch and its CUDA build.
+Moving to an older torch can require an older torchvision.
+
+With `--comfy`, a ComfyUI version that no longer needs torchaudio can
+run without it. An installed torchaudio that fails to import still stops
+setup in that case because Transformers can try to load it. A namespace
+package alone also fails the check. Repair the installation or remove it
+if optional. Use pip to uninstall only if it manages that installation
+and has a complete `RECORD`.
+
+When ComfyUI needs torchaudio and the local import fails, the helper can
+copy it from `DGXM_TORCHAUDIO_DONOR`. Use separate, trusted environments
+and keep them idle during the copy. The helper asks each interpreter for
+its package directory. An alias for a separate environment works. The
+fallback requires readable, disjoint package directories and refuses links
+inside the package and metadata trees. The donor must have a regular
+`torchaudio/__init__.py` file. The helper checks the distribution name and
+version in each matching `dist-info` directory against its directory name.
+
+This workaround stages and replaces only `torchaudio` and its matching
+`dist-info` directories. Other wheel contents such as `torio` stay in
+place. If the donor's `RECORD` lists files outside the copy, the helper
+omits those entries from the copied record and prints a notice. A donor
+without a `dist-info` directory gets a separate notice. Check compatibility
+before use. The helper checks that the copy imports, which does not test
+every resource. If this run replaced torch and the final check reads a
+conflicting requirement for a copy that imported, it reports both facts.
+If a directory move fails or is interrupted, the helper tries to restore
+the old package and metadata together. If it cannot confirm restoration,
+it leaves the staging directory and prints its location for recovery.
+Check both that location and the package directory before retrying. Once
+the replacement is complete, a cleanup interruption or failed import
+leaves the new copy installed. A failed import stops setup. Recovery covers
+only these moves in an idle environment. It cannot protect against a
+process killed without cleanup or undo earlier installation steps.
+Do not use this helper for agent onboarding.
 
 Use [INSTALL.md](../docs/INSTALL.md) for dependency installation and
 [the setup skill](../skills/dgx-monarch/SKILL.md) for discovery, approved

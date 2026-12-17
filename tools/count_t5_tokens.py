@@ -9,7 +9,9 @@ ComfyUI's PixArtTokenizer uses no start token, no maximum-length padding,
 and a minimum length of one. For plain text, its count is the tokenizer's
 length including one end token. Weighted text and embeddings are tokenized
 in separate segments; this script refuses them rather than reporting an
-incorrect count.
+incorrect count. A text input that takes its prompt from a link is read from
+the end of its string primitive chain. An unreadable source or a workflow
+with no prompt at all gives exit 2.
 
 Requires ``tokenizers`` and ComfyUI's ``comfy/text_encoders/t5_tokenizer/
 tokenizer.json``. Set --tokenizer or COMFYUI_DIR (default ~/ComfyUI).
@@ -100,17 +102,82 @@ def calibrate(tokenizer) -> None:
         )
 
 
+# Nodes whose one widget is the text they send down a link.
+_TEXT_SOURCES = frozenset({"PrimitiveNode", "PrimitiveString", "PrimitiveStringMultiline"})
+
+
+def _index(records: list, kind: str) -> dict:
+    """Keep ambiguous ids distinct from usable nodes and links."""
+    if not isinstance(records, list):
+        raise ValueError(f"invalid {kind} list in workflow")
+    result = {}
+    for record in records:
+        if kind == "link" and isinstance(record, list):
+            fields = ("id", "origin_id", "origin_slot", "target_id", "target_slot", "type")
+            record = dict(zip(fields, record, strict=False))
+        if not isinstance(record, dict) or type(record.get("id")) not in (str, int):
+            raise ValueError(f"invalid {kind} id in workflow")
+        key = record["id"]
+        result[key] = record if key not in result else None
+    return result
+
+
+def _prompt(node: dict, nodes: dict, links: dict) -> str:
+    """Follow text, then value inputs. Only the final unlinked widget supplies text."""
+    here = node["id"]
+    seen = set()
+    while True:
+        current = node["id"]
+        if current in seen:
+            raise ValueError(f"node {here}: cycle in prompt links at node {current}")
+        seen.add(current)
+        if nodes[current] is None:
+            raise ValueError(f"node {here}: duplicate node {current}")
+        direct = current == here
+        field = "text" if direct else "value"
+        inputs = node.get("inputs", [])
+        if not isinstance(inputs, list) or any(not isinstance(slot, dict) for slot in inputs):
+            raise ValueError(f"node {here}: unreadable inputs on node {current}")
+        slots = [i for i, slot in enumerate(inputs) if slot.get("name") == field]
+        if len(slots) > 1 or (not direct and any(
+                slot.get("link") is not None and slot.get("name") != field for slot in inputs)):
+            raise ValueError(f"node {here}: ambiguous {field} input on node {current}")
+        link_id = inputs[slots[0]].get("link") if slots else None
+        if link_id is None:
+            values = node.get("widgets_values")
+            if isinstance(values, list) and values and isinstance(values[0], str):
+                return values[0]
+            if direct:
+                raise ValueError(f"node {here}: no prompt found in this CLIPTextEncode node")
+            raise ValueError(f"node {here}: node {current} has no text widget")
+        link = links.get(link_id) if type(link_id) in (str, int) else None
+        if (not link or type(link.get("target_id")) is not type(current) or link["target_id"] != current
+                or type(link.get("target_slot")) is not int or link["target_slot"] != slots[0]
+                or type(link.get("origin_slot")) is not int or link["origin_slot"] != 0
+                or link.get("type") != "STRING"):
+            raise ValueError(f"node {here}: missing, duplicate or invalid prompt link {link_id}")
+        origin = link.get("origin_id")
+        source = nodes.get(origin) if type(origin) in (str, int) else None
+        if not source or not isinstance(source.get("type"), str) or source["type"] not in _TEXT_SOURCES:
+            raise ValueError(f"node {here}: cannot read prompt from node {origin} via link {link_id}; "
+                             "count that text with --text")
+        node = source
+
+
 def prompts_in(path: Path) -> list[tuple[str, str]]:
-    """Every text a CLIPTextEncode carries in a UI-format workflow."""
+    """Every text a CLIPTextEncode sends in a UI-format workflow: the one a
+    link supplies where its text input is linked, else the one typed in it."""
     with open(path, encoding="utf-8") as fh:
         document = json.load(fh)
+    if not isinstance(document, dict) or "nodes" not in document:
+        raise ValueError(f"{path.name}: missing workflow nodes")
+    nodes = _index(document["nodes"], "node")
+    links = _index(document.get("links") or [], "link")
     found = []
     for node in document["nodes"]:
         if node.get("type") != "CLIPTextEncode":
             continue
-        values = node.get("widgets_values") or []
-        if values and isinstance(values[0], str):
-            found.append((str(node.get("id")), values[0]))
+        found.append((str(node["id"]), _prompt(node, nodes, links)))
     return found
 
 
@@ -153,7 +220,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{count:>5}  {'even' if count % 2 == 0 else 'ODD '}  {text[:60]!r}")
         for workflow in files:
             print(workflow.name)
-            for node_id, text in prompts_in(workflow):
+            prompts = prompts_in(workflow)
+            if not prompts:
+                # Counting nothing is not "every prompt is even".
+                raise ValueError(f"{workflow.name}: no prompt found in a CLIPTextEncode node")
+            for node_id, text in prompts:
                 count = count_tokens(text, tokenizer)
                 odd += count % 2
                 print(f"  node {node_id:>3}  {count:>5}  "

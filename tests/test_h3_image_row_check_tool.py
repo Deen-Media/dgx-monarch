@@ -11,6 +11,7 @@ another kernel for the shorter call, so the comfy canary's x86 runner compares w
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import platform
@@ -70,6 +71,57 @@ def test_the_negative_control_and_only_it_differs(tmp_path):
     assert "self_check_row_dependent" in differs
     if EXACT:
         assert differs == {"self_check_row_dependent"} and record["all_equal"]
+
+
+def _tool():
+    spec = importlib.util.spec_from_file_location(
+        "h3_image_row_check_under_test", ROOT / "tools" / "h3_image_row_check.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("world", ["-1", "0", "-2"])
+def test_a_world_below_one_is_refused_before_anything_is_compared(tmp_path, world, capsys):
+    """A negative world gave no shard and so no comparison, and "all calls equal" with exit 0."""
+    tool = _tool()
+    out = tmp_path / "record.json"
+    with pytest.raises(SystemExit) as stop:
+        tool.main(["--comfy", str(tmp_path / "no-comfy"), "--tiny", "--world", world,
+                   "--out", str(out)])
+    assert stop.value.code == 2 and not out.exists()
+    assert "--world" in capsys.readouterr().err
+
+
+def test_a_verdict_needs_a_comparison():
+    """The verdict helper itself: no compared call is never "all equal"."""
+    tool = _tool()
+    assert tool.all_equal([]) is False
+    assert tool.all_equal([{"call": "self_check_row_dependent", "equal": False}]) is False
+    assert tool.all_equal([{"call": "mlp", "equal": True},
+                           {"call": "self_check_row_dependent", "equal": False}]) is True
+    assert tool.all_equal([{"call": "mlp", "equal": True}, {"call": "mlp", "equal": False}]) is False
+    with pytest.raises(ValueError, match="at least 1"):
+        tool._shards(23, 0)
+    with pytest.raises(ValueError, match="at least 1"):
+        tool._shards(23, -1)
+    assert tool._shards(23, 2) == [(0, 12), (12, 23)]
+
+
+@pytest.mark.parametrize(("rows", "world"), [(23, 13), (3, 7), (23, 2), (8, 4), (7, 3), (1, 1)])
+def test_shards_cover_real_rows_exactly_once_even_with_fully_padded_ranks(rows, world):
+    shards = _tool()._shards(rows, world)
+    width = (rows + world - 1) // world
+    assert len(shards) == world
+    assert [row for start, stop in shards for row in range(start, stop)] == list(range(rows))
+    for rank, (start, stop) in enumerate(shards):
+        assert 0 <= start <= stop <= rows
+        assert 0 <= stop - start <= width
+        if rank * width >= rows:
+            assert (start, stop) == (rows, rows)
+        else:
+            assert start == rank * width
+            assert stop == min(start + width, rows)
 
 
 def _record(diff, equal):

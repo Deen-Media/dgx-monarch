@@ -33,8 +33,9 @@ import json
 import re
 import sys
 import tomllib
+import zlib
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 REPO = Path(__file__).resolve().parents[1]
 REPORTS = Path("benchmark/reports")
@@ -376,9 +377,41 @@ def gzip_bytes(data: bytes) -> bytes:
     raise CampaignStatsError("every gzip level writes bytes that match a leak-check rule; change the export")
 
 
+def _read_csv(fh: TextIO, name: str) -> tuple[list[str], list[dict[str, str]]]:
+    """Validate the original fields before mapping rows can hide a repeated name."""
+    reader = csv.reader(fh, strict=True)
+    try:
+        header = next(reader, [])
+        if not header or any(not column.strip() for column in header):
+            raise CampaignStatsError(f"{name}: missing header or empty column name")
+        seen = set()
+        for column in header:
+            if column in seen:
+                raise CampaignStatsError(f"{name}: duplicate header column {column!r}")
+            seen.add(column)
+        rows = []
+        for fields in reader:
+            if not fields:
+                continue
+            if len(fields) != len(header):
+                raise CampaignStatsError(
+                    f"{name}: line {reader.line_num} has {len(fields)} fields, expected {len(header)}")
+            rows.append(dict(zip(header, fields, strict=True)))
+        return header, rows
+    except (csv.Error, UnicodeError) as exc:
+        raise CampaignStatsError(f"{name}: invalid CSV near line {reader.line_num}: {exc}") from None
+
+
+def _read_export(path: Path) -> tuple[list[str], list[dict[str, str]]]:
+    try:
+        with gzip.open(path, "rt", encoding="utf-8", newline="") as fh:
+            return _read_csv(fh, path.name)
+    except (OSError, EOFError, zlib.error) as exc:
+        raise CampaignStatsError(f"{path.name}: cannot read gzip export: {exc}") from None
+
+
 def read_export(path: Path) -> list[dict[str, str]]:
-    with gzip.open(path, "rt", encoding="utf-8", newline="") as fh:
-        return list(csv.DictReader(fh))
+    return _read_export(path)[1]
 
 
 def build_exports(sources: dict[str, Path], repo: Path = REPO) -> tuple[dict[str, bytes], dict[str, list[dict[str, str]]]]:
@@ -414,21 +447,25 @@ def _parse_sources(values: list[str]) -> dict[str, Path]:
     return sources
 
 
-def committed_rows(root: Path) -> dict[str, list[dict[str, str]]]:
-    rows = {}
-    for path in sorted((root / REPORTS).glob(f"*{EXPORT_SUFFIX}")):
-        rows[path.name.removesuffix(EXPORT_SUFFIX)] = read_export(path)
-    if not rows:
+def _committed_exports(root: Path) -> dict[str, tuple[list[str], list[dict[str, str]]]]:
+    exports = {path.name.removesuffix(EXPORT_SUFFIX): _read_export(path)
+               for path in sorted((root / REPORTS).glob(f"*{EXPORT_SUFFIX}"))}
+    if not exports:
         raise CampaignStatsError(f"no {EXPORT_SUFFIX} exports under {REPORTS}")
-    return rows
+    return exports
 
 
-def render_documents(rows: dict[str, list[dict[str, str]]]) -> dict[Path, bytes]:
+def render_documents(rows: dict[str, list[dict[str, str]]],
+                     headers: dict[str, list[str]] | None = None) -> dict[Path, bytes]:
     report = _load_sibling("campaign_stats_report")
     index = _load_sibling("campaign_stats_index")
     rows = {name: rows[name] for name in report.ordered(rows)}
+    try:
+        columns = index.render_columns(rows, headers)
+    except index.HeaderMismatch as differ:
+        raise CampaignStatsError(str(differ)) from None
     docs = {Path(path): text.encode("utf-8") for path, text in index.render(rows).items()}
-    docs[COLUMNS_DOC] = index.render_columns(rows).encode("utf-8")
+    docs[COLUMNS_DOC] = columns.encode("utf-8")
     for path, data in docs.items():
         assert_clean(path.as_posix(), data)
     return docs
@@ -453,10 +490,12 @@ def run(sources: dict[str, Path], root: Path, check: bool, summary: Path | None)
         exports, _rows = build_exports(sources)
         for name, data in exports.items():
             outputs[REPORTS / f"{name}{EXPORT_SUFFIX}"] = gzip_bytes(data)
-        rows = {name: list(csv.DictReader(io.StringIO(data.decode("utf-8")))) for name, data in exports.items()}
+        parsed = {name: _read_csv(io.StringIO(data.decode("utf-8")), name) for name, data in exports.items()}
     else:
-        rows = committed_rows(root)
-    outputs.update(render_documents(rows))
+        parsed = _committed_exports(root)
+    rows = {name: records for name, (_, records) in parsed.items()}
+    headers = {name: header for name, (header, _) in parsed.items()}
+    outputs.update(render_documents(rows, headers))
     drift = []
     for relative, data in sorted(outputs.items()):
         target = root / relative

@@ -26,6 +26,10 @@ from .presentation import presentation_contract
 
 SCHEMA_VERSION = 1
 PINNED_BASELINE = "5604ac77799f1f3e1a077a2f841dfce59fbcb892"
+# What that commit holds: its registered nodes and its bundled example graphs.
+# They change only when PINNED_BASELINE does; this checkout's own totals are
+# the inventory's `counts`.
+PINNED_BASELINE_COUNTS = {"nodes": 18, "workflows": 66}
 INTERFACES = ("studio", "cli", "tui", "panel", "nodes")
 REQUIRED_FIELDS = frozenset({"id", "kind", "name", "source", "datatype", "choices", "default", "units",
                              "applicability", "validation", "guard", "preview", "apply", "recovery", "interfaces"})
@@ -439,9 +443,9 @@ def build_inventory(root: Path) -> dict[str, Any]:
     apply_studio_views(rows, root)
     counts = Counter(row["kind"] for row in rows)
     result = {"schema_version": SCHEMA_VERSION, "pinned_baseline": PINNED_BASELINE,
+              "baseline_counts": dict(PINNED_BASELINE_COUNTS),
               # Counted from this checkout's node contract and bundled
               # templates, so a regenerated template set needs no code change.
-              "baseline_counts": {"nodes": counts["node"], "workflows": counts["workflow"]},
               "counts": dict(sorted(counts.items())),
               "coverage_meaning": ("Discovered surfaces with a reviewed Studio view: an operation, a route, an equivalent, "
                                    "a waiver with its reason, or source coverage only. Not a claim of accepted parity."),

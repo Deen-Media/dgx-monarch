@@ -183,16 +183,39 @@ def test_the_cli_prints_names_not_paths_and_survives_a_bad_file(tmp_path, capsys
     _write(models / "nested" / "a_fp8.safetensors", {"w.weight": ("F8_E4M3", [8, 8])})
     (models / "broken.safetensors").write_bytes(b"not a header")
     (models / "notes.txt").write_text("skip me")
-    assert fp8_paths.main(["--json", str(models)]) == 0
+    # The table goes on past the file nobody could read, and the exit code says one was unread.
+    assert fp8_paths.main(["--json", str(models)]) == 1
     out = capsys.readouterr().out
     assert str(tmp_path) not in out
     files = {row["name"]: row for row in json.loads(out)["files"]}
     assert set(files) == {"a_fp8.safetensors", "broken.safetensors"}
     assert files["broken.safetensors"]["error"]
     assert files["a_fp8.safetensors"]["picks"][FAST]["operations"] == "fp8_ops"
-    assert fp8_paths.main([str(models)]) == 0
+    assert fp8_paths.main([str(models)]) == 1
     table = capsys.readouterr().out
     assert "| a_fp8.safetensors |" in table and str(tmp_path) not in table
+
+
+def test_a_file_nobody_could_read_gets_no_prediction(tmp_path, capsys):
+    """A pick for a header that was never read is a guess: a reader of ``picks`` alone
+    must not get one, in the JSON or in the notes under the table."""
+    broken = tmp_path / "broken.safetensors"
+    broken.write_bytes(b"not a header")
+    assert fp8_paths.main(["--json", str(broken)]) == 1
+    row = json.loads(capsys.readouterr().out)["files"][0]
+    assert row["error"] and row["picks"] is None and row["kitchen_label"] is None
+    assert fp8_paths.main([str(broken)]) == 1
+    captured = capsys.readouterr()
+    assert "unreadable" in captured.out and "the load casts" not in captured.out
+    assert "broken.safetensors" in captured.err and str(tmp_path) not in captured.err
+
+    readable = _write(tmp_path / "a_fp8.safetensors", {"w.weight": ("F8_E4M3", [8, 8])})
+    assert fp8_paths.main(["--json", str(readable)]) == 0
+    assert json.loads(capsys.readouterr().out)["files"][0]["picks"]
+    assert fp8_paths.main([str(readable)]) == 0
+    table = capsys.readouterr()
+    assert "| a_fp8.safetensors |" in table.out and "FP8 scaled_mm" in table.out
+    assert str(tmp_path) not in table.out and not table.err
 
 
 def _fake_comfy(root: Path, *, drop: str = "") -> Path:

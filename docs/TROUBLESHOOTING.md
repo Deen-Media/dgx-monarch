@@ -1823,6 +1823,11 @@ allowances only for the fictional `GPU-deadbeef` / `examplebox-*` fixture
 namespaces, each pinned to an exact file and match count. Write example
 addresses from `192.0.2.0/24`, which the address rule does not match.
 
+A location marked `(uncompressed)` counts its line and column in the text
+inside a gzip file, which the check reads as well as the bytes on disk. A gzip
+file it cannot read whole stops the check with exit code 2: repair or remove
+the file.
+
 ## 26. Comfy canary reports `Comfy touchpoint missing` or `incompatible`
 
 **Symptom:** the scheduled/PR comfy-canary job, or a local run of

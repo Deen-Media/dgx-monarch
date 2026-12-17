@@ -47,7 +47,7 @@ CI_ONLY = {
     "Install shellcheck": "installs a tool on the runner; the wrapper skips shellcheck where it is absent",
     "Install graphic export dependencies": "installs system packages on the runner",
     "Install (pinned CUDA-linked torch + pinned monarch)": (
-        "builds CI's own environment: torch 2.12.0+cu132 with no CUDA device, and "
+        "builds CI's own environment: torch 2.15.0+cu132 with no CUDA device, and "
         "tools/check_dependencies.py, which downloads a wheel to check one install defect"),
     "pytest (no-GPU unit suite)": "is this wrapper",
     SDIST_STEP: (

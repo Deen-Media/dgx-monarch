@@ -1,7 +1,7 @@
 {
   "baseline_counts": {
-    "nodes": 21,
-    "workflows": 75
+    "nodes": 18,
+    "workflows": 66
   },
   "counts": {
     "cli_command": 24,

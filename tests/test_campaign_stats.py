@@ -14,6 +14,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 
 
@@ -265,3 +267,120 @@ def test_the_corrected_pages_say_when_and_what_moved():
              "fidelity.skipped": "resident reference refuse:C"}] * 3
     text = "\n".join(report.family_overview(rows, "Fixture", report.CORRECTIONS["followon_2026-09"]))
     assert "**Correction (2026-12-01).**" in text and "3 primary records" in text
+
+
+def test_a_recycle_the_driver_refused_is_not_counted_as_a_recycle():
+    """The reset column holds the recycle's answer: ``ok``, or the failure as text."""
+    rows = [{"cell.family": "flux2", "verdict": "PASS", "observed": "render", "attempt": "0",
+             "cell_id": f"c{index}", "reset.recycle": answer}
+            for index, answer in enumerate(["ok", "ok", "http 503", "TimeoutError: timed out", ""])]
+    summary = json.loads(_load("campaign_stats_index").summary_json({"fixture": rows}))
+    reset = summary["fixture"]["groups"][0]["reset"]
+    assert reset["recycled"] == 2 and reset["recycle_failed"] == 2
+
+
+def test_exports_with_different_headers_are_refused_by_name(tmp_path):
+    """The column page takes one header for every export, so it checks that they share one."""
+    index = _load("campaign_stats_index")
+    same = {"one": [{"cell_id": "a", "verdict": "PASS"}], "two": [{"cell_id": "b", "verdict": "PASS"}],
+            "empty": []}
+    assert index.shared_header(same) == ["cell_id", "verdict"]
+    assert index.shared_header({}) == [] and index.shared_header({"empty": []}) == []
+    assert "Every export has the same header." in index.render_columns(same)
+    for other in ([{"cell_id": "b", "verdict": "PASS", "extra.column": "1"}],
+                  [{"cell_id": "b"}],
+                  [{"verdict": "PASS", "cell_id": "b"}]):
+        differing = {"one": same["one"], "two": other}
+        try:
+            index.render_columns(differing)
+        except index.HeaderMismatch as refusal:
+            assert "one" in str(refusal) and "two" in str(refusal)
+        else:
+            raise AssertionError(f"a second export with header {list(other[0])} was accepted")
+    assert "extra.column" in str(_raised(index, {"one": same["one"], "two": [dict(same["two"][0], **{"extra.column": "1"})]}))
+
+    root, _ = _run(tmp_path, "out")
+    rows = campaign_stats.read_export(_export(root))
+    try:
+        campaign_stats.render_documents({"fixture_2026-09": rows, "later_2026-10": [dict(rows[0], new_field="1")]})
+    except campaign_stats.CampaignStatsError as refusal:
+        assert "new_field" in str(refusal)
+    else:
+        raise AssertionError("the documents were rendered over two different headers")
+
+
+def _write_export(root, name, content):
+    path = root / campaign_stats.REPORTS / f"{name}{campaign_stats.EXPORT_SUFFIX}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(gzip.compress(content.encode("utf-8"), mtime=0))
+    return path
+
+
+@pytest.mark.parametrize("content", [
+    "",
+    "\n",
+    "cell_id,,verdict\na,1,PASS\n",
+    'cell_id,verdict,"verdict"\na,FAIL,PASS\n',
+    "cell_id,verdict,verdict\n",
+    "cell_id,verdict\na,PASS\nb\n",
+    "cell_id,verdict\na,PASS\nb,FAIL,extra\n",
+    'cell_id,verdict\na,"PASS\n',
+])
+def test_a_malformed_export_stops_the_report_before_any_write(tmp_path, capsys, content):
+    _write_export(tmp_path, "broken", content)
+    summary = tmp_path / "summary.json"
+    summary.write_bytes(b"previous")
+    for options in (["--summary-json", str(summary)], ["--check"]):
+        assert campaign_stats.main(["--root", str(tmp_path), *options]) == 2
+        assert "broken" in capsys.readouterr().err
+        assert not (tmp_path / "docs").exists()
+        assert summary.read_bytes() == b"previous"
+
+
+@pytest.mark.parametrize("damage", ["not gzip", "truncated", "invalid block"])
+def test_a_damaged_compressed_export_stops_the_report_before_any_write(tmp_path, capsys, damage):
+    path = _write_export(tmp_path, "damaged", "cell_id,verdict\na,PASS\n")
+    original = path.read_bytes()
+    if damage == "not gzip":
+        path.write_bytes(b"cell_id,verdict\na,PASS\n")
+    elif damage == "truncated":
+        path.write_bytes(original[:-1])
+    else:
+        # The gzip header is ten bytes. Deflate reserves block type 3.
+        path.write_bytes(original[:10] + b"\x07" + original[11:])
+    summary = tmp_path / "summary.json"
+    assert campaign_stats.main(["--root", str(tmp_path), "--summary-json", str(summary)]) == 2
+    error = capsys.readouterr().err
+    assert path.name in error and "Traceback" not in error
+    assert not (tmp_path / "docs").exists() and not summary.exists()
+
+
+@pytest.mark.parametrize("first", ["cell_id,verdict\n", "cell_id,verdict\na,PASS\n"])
+@pytest.mark.parametrize("second", ["verdict,cell_id\n", "cell_id,verdict,new\n", "verdict,cell_id\nFAIL,b\n"])
+def test_export_headers_must_match_even_without_rows(tmp_path, capsys, first, second):
+    _write_export(tmp_path, "early", first)
+    _write_export(tmp_path, "late", second)
+    assert campaign_stats.main(["--root", str(tmp_path)]) == 2
+    error = capsys.readouterr().err
+    assert "early" in error and "late" in error and "header" in error
+    assert not (tmp_path / "docs").exists()
+
+
+@pytest.mark.parametrize("body", ["", 'a,PASS,"first, second\r\nthird ""quoted"""\r\nb,FAIL,\r\n'])
+def test_matching_export_headers_keep_their_columns_and_quoted_values(tmp_path, body):
+    _write_export(tmp_path, "early", "cell_id,verdict,details\n")
+    path = _write_export(tmp_path, "late", '"cell_id",verdict,details\r\n' + body)
+    rows = campaign_stats.read_export(path)
+    assert [row["details"] for row in rows] == (['first, second\r\nthird "quoted"', ""] if body else [])
+    assert campaign_stats.main(["--root", str(tmp_path)]) == 0
+    columns = (tmp_path / campaign_stats.COLUMNS_DOC).read_text()
+    assert "| `details` |" in columns
+    assert campaign_stats.main(["--root", str(tmp_path), "--check"]) == 0
+
+
+def _raised(index, campaigns):
+    try:
+        index.shared_header(campaigns)
+    except index.HeaderMismatch as refusal:
+        return refusal
+    raise AssertionError("no refusal")
