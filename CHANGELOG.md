@@ -1245,11 +1245,11 @@ sections after them list every change.
 - Studio's Validate every cell stays off, and the line beside it says why,
   while a grid axis value is a whole number outside -9007199254740991 to
   9007199254740991, or the base seed of an incrementing grid is above
-  9007199254740991. The browser would have sent it rounded, so the grid ran
-  other seeds than the ones typed
-  ([Studio](docs/STUDIO.md#working-with-workflows)). A float of 1e21 or more,
-  such as 1e22, is sent in exponent form as the same float, so the grid and
-  Reuse settings accept it; before, both refused it as a whole number.
+  9007199254740991. Beyond that safe range two different seeds can become
+  the same number in the browser
+  ([Studio](docs/STUDIO.md#working-with-workflows)). Reuse settings accepts
+  a recorded float such as `1e22`. A grid axis accepts it when the browser's
+  exponent form preserves the decimal value.
 - Both grid axes now refuse overflowing exponents and decimals that would
   change during transfer, even inside a list or object. The preview sends
   the checked values. An overflow could previously become null.
@@ -1309,7 +1309,7 @@ sections after them list every change.
   five examples and count any others. Before, the number loaded rounded with
   no word, and the draft sent and exported the rounded one
   ([Studio](docs/STUDIO.md#working-with-workflows)). A draft, workflow or
-  library file that holds a number too large for a double, such as 1e400, is
+  library file that holds a float too large for a double, such as 1e400, is
   refused. Library transfers keep integer literals of up to 4,300 digits
   even when a double would overflow. Deep nesting no longer switches the
   reader to rounded numbers.
@@ -1341,8 +1341,9 @@ sections after them list every change.
   receipt and the drawn video posters. Another owner token accepted in the
   token form, after the companion refused the held one, does the same; a
   reconnect to the same running companion with its valid token keeps them.
-  Every companion restart issues a new token. An asset upload that answers
-  after either attaches nothing.
+  Every companion restart issues a new token. When a session ends, Studio
+  drops an asset still being prepared and ignores replies to uploads it
+  already sent.
 - Studio drops a reply, and a failure, that a newer request overtook in the
   Records project list, the Queue history search, the Queue row request and
   the asset editor's image decode. Before, the older one could write over the
@@ -1361,6 +1362,11 @@ sections after them list every change.
   lifted the "Enter a finite number." block.
 - Studio's asset upload no longer sets an input again that was cleared, or
   edited, while the upload ran.
+- If Studio refuses a replacement image, an earlier file still decoding
+  can no longer replace the painted source or hide the refusal.
+- Studio clears the previous mask when a replacement source image loads,
+  even if you reopen Assets while it loads. When both images had the same
+  dimensions, uploading a mask could previously send the old paint.
 - Studio's Create bounds how far it opens nested reused subgraphs, at 10,000
   nodes in one workflow, and says when it stopped. Before, a workflow file
   under 3 KB whose definitions each held two instances of the next could ask
@@ -1368,7 +1374,8 @@ sections after them list every change.
   and the note distinguishes the earlier check of stored nodes, which
   includes unused definitions, from the check after expansion.
   Create also reads a reused subgraph's links once, not once for each
-  instance, and stops at 200,000 wired inputs across the opened instances.
+  instance. It skips an instance that would take the root and open instances
+  past 200,000 wired inputs. A smaller instance can still open later.
   Before, a file of about 400 KB with 1,000 instances of a definition that
   held 20,000 links kept the page busy for seconds, and a 1 MB one could
   exhaust the tab's memory. A wire's source is found once, however many

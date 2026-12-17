@@ -370,24 +370,29 @@ test('the preview sends validated values once and never reinterprets the axis te
   assert.ok([...reads.values()].every((count) => count <= 1));
 });
 
-test('Validate every cell refuses, by its digits, a value this browser would send rounded', async () => {
+test('Validate every cell explains the safe integer range even for exact powers of two', async () => {
   const ready = { axisA: '8.seed', axisB: '', valuesA: '[20, 30]', valuesB: '' };
   const blocker = (change: Record<string, unknown>) =>
     gridState.validateBlocker(true, { ...ready, ...change });
   assert.equal(blocker({ valuesA: '[9007199254740991, -9007199254740991, 1]' }), '');
+  // 2**53 is exactly representable, but its next integer would become the same number.
+  assert.equal(
+    blocker({ valuesA: '[9007199254740992]' }),
+    'Axis A holds 9007199254740992, a whole number outside the safe integer range of -9007199254740991 to 9007199254740991. Use a value inside that range.',
+  );
   assert.match(
     blocker({ valuesA: '[-9007199254740993]' }),
-    /^Axis A holds -9007199254740993, a whole number outside -9007199254740991 to 9007199254740991,/,
+    /^Axis A holds -9007199254740993, a whole number outside the safe integer range of -9007199254740991 to 9007199254740991\./,
   );
   assert.equal(
     blocker({ valuesA: '[9007199254740993]' }),
-    'Axis A holds 9007199254740993, a whole number outside -9007199254740991 to 9007199254740991, which this browser cannot send exactly. Use a value inside that range.',
+    'Axis A holds 9007199254740993, a whole number outside the safe integer range of -9007199254740991 to 9007199254740991. Use a value inside that range.',
   );
   assert.equal(
     blocker({ axisB: '8.cfg', valuesB: `[9007199254740992, 9007199254740993, ${UINT64_MAX}]` }),
-    `Axis B holds 9007199254740992, 9007199254740993 and ${UINT64_MAX}, whole numbers outside -9007199254740991 to 9007199254740991, which this browser cannot send exactly. Use values inside that range.`,
+    `Axis B holds 9007199254740992, 9007199254740993 and ${UINT64_MAX}, whole numbers outside the safe integer range of -9007199254740991 to 9007199254740991. Use values inside that range.`,
   );
-  // A float of 1e21 or more is sent in exponent form, as the same float, so it is not refused.
+  // These exponent forms keep their decimal values when written.
   assert.equal(blocker({ valuesA: '[1e22]' }), '');
   assert.equal(blocker({ valuesA: '[1e21, -2.5e30, 1.5]' }), '');
   // The same size written as digits is a whole number, and a whole float below 1e21 would be
@@ -397,12 +402,12 @@ test('Validate every cell refuses, by its digits, a value this browser would sen
     /^Axis A holds 10000000000000000000000, a whole number outside /,
   );
   assert.match(blocker({ valuesA: '[1e20]' }), /^Axis A holds 100000000000000000000, a whole /);
-  // The Base seed box holds a plain number, so a typed seed above 2**53 - 1 is already rounded.
+  // A caller may pass an already rounded seed even though the box rejects it.
   const typed = Number('9007199254740993');
   assert.equal(blocker({ seedPolicy: 'increment', baseSeed: Number(MAX_SAFE) }), '');
   assert.equal(
     blocker({ seedPolicy: 'increment', baseSeed: typed }),
-    'The base seed is above 9007199254740991, the largest whole number this browser sends exactly. Use a smaller base seed.',
+    'The base seed is above 9007199254740991, the largest safe integer. Use a smaller base seed.',
   );
   assert.equal(blocker({ seedPolicy: 'fixed', baseSeed: typed }), '', 'Fixed sends no base seed');
   // The definition shows the line and keeps Validate off.
@@ -436,7 +441,7 @@ test('Validate every cell refuses, by its digits, a value this browser would sen
     const { error, preview } = await prepareGrid(client, change)();
     assert.deepEqual(sent, []);
     assert.equal(preview, null);
-    assert.match(error, /this browser (cannot send|sends) exactly/);
+    assert.match(error, /safe integer/);
   }
 });
 

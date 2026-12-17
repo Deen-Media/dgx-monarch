@@ -16,7 +16,6 @@
     Workflow,
     StoredRecord,
     RecordKind,
-    RecordData,
     GraphConnection,
   } from './contracts';
   import { isActiveJob, requestJobAction } from './jobActions';
@@ -207,10 +206,6 @@
     setNotice(reuseNotice(operation));
   }
 
-  async function saveRecord(kind: RecordKind, data: RecordData, id?: string, revision = 0) {
-    return persistRecord(connection.client, refresh, setNotice, kind, data, id, revision);
-  }
-
   async function applyRecord(record: StoredRecord, kind: RecordKind) {
     try {
       if (kind === 'experiments') {
@@ -319,9 +314,6 @@
       );
     });
   }
-  async function retryPending() {
-    await withBusy(() => submission.retryRetained());
-  }
 </script>
 
 <svelte:window onkeydown={onKey} />
@@ -348,7 +340,7 @@
     {busy}
     {connect}
     {reconcilePending}
-    {retryPending}
+    retryPending={() => withBusy(() => submission.retryRetained())}
     ondismiss={(kind) => {
       if (kind === 'notice') notice = '';
       else error = '';
@@ -472,7 +464,8 @@
         selected={tracker.selected}
         {activeJobs}
         layout={{ width, showTelemetry, showConsole, view }}
-        {saveRecord}
+        saveRecord={async (kind, data, id, revision) =>
+          persistRecord(connection.client, refresh, setNotice, kind, data, id, revision)}
         {applyRecord}
         {fail}
       />

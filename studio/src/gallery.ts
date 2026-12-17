@@ -28,7 +28,7 @@ const filled = (value: unknown) =>
   value !== null && typeof value === 'object' && Object.keys(value).length > 0;
 /**
  * Every value in `value` under its own path. A map's key joins with a dot and a list's index reads
- * `[0]`, and a dot, bracket or backslash inside a key is escaped, so two different shapes never
+ * `[0]`. A dot, opening square bracket or backslash inside a key is escaped so two shapes never
  * share a path: a key that holds a dot is not a nested key, and a list is not a map keyed by its
  * indices. An empty list or map below the top is a value of its own, so it differs from a missing
  * key and from the other kind.

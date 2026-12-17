@@ -26,46 +26,37 @@
     bindings.filter((b) => b.resolved !== false && ['STRING', 'COMBO'].includes(bindingType(b))),
   );
   const targetAvailable = $derived(choices.some((binding) => binding.id === editor.target));
-  function wipe() {
-    canvas?.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
-  }
-  function clear() {
-    wipe();
-    editor.clearMask();
-  }
-  function reset() {
-    editor.reset();
-    wipe();
-  }
   function dimensionsChanged() {
     editor.clearMask();
     previous = null;
   }
   async function replace(next: File | undefined) {
     if (!next) return;
+    const selection = Symbol();
+    editor.selection = selection;
     editor.error = '';
     if (next.size > limit || !['image/png', 'image/jpeg', 'image/webp'].includes(next.type)) {
       editor.error = 'Choose a PNG, JPEG or WebP image no larger than 2 MiB.';
       return;
     }
     const ticket = ++editor.generation;
+    const current = () => editor.selection === selection && editor.generation === ticket;
     const nextUrl = URL.createObjectURL(next);
     const image = new Image();
     image.src = nextUrl;
     try {
       await image.decode();
-      if (ticket !== editor.generation) {
+      if (!current()) {
         URL.revokeObjectURL(nextUrl);
         return;
       }
       if (image.naturalWidth > 4096 || image.naturalHeight > 4096)
         throw new Error('Editor dimensions are limited to 4096 pixels per side.');
       editor.useSource(nextUrl, next, image.naturalWidth, image.naturalHeight);
-      wipe();
     } catch (cause) {
       URL.revokeObjectURL(nextUrl);
       // An image that a newer choice replaced reports nothing over the newer one.
-      if (ticket === editor.generation) editor.error = String(cause);
+      if (current()) editor.error = String(cause);
     }
   }
   let previous: { x: number; y: number } | null = null;
@@ -134,6 +125,7 @@
       if (!originalTarget || !targetAvailable)
         throw new Error('Choose the actual workflow input binding.');
       const blob = originalMode === 'mask' ? await maskBlob() : editor.file;
+      if (sessionMark() !== session) return;
       if (!blob) throw new Error('Choose an input image first.');
       if (blob.size > limit) throw new Error('Encoded asset exceeds the 2 MiB upload limit.');
       const data = await new Promise<string>((resolve, reject) => {
@@ -142,6 +134,7 @@
         reader.onerror = () => reject(reader.error);
         reader.readAsDataURL(blob);
       });
+      if (sessionMark() !== session) return;
       const result = await client.request<AssetReceipt>('/assets', {
         filename: originalMode === 'mask' ? 'studio-mask.png' : originalName,
         media_type: blob.type,
@@ -216,7 +209,7 @@
       }}
     /></label
   >
-  <button onclick={reset}>Clear editor</button>
+  <button onclick={() => editor.reset()}>Clear editor</button>
   <p class="muted">
     Choose a PNG, JPEG or WebP file of at most 2 MiB and 4096 pixels a side. The companion
     accepts any image within these limits; it refuses images above 16 megapixels.
@@ -262,7 +255,7 @@
       /></label
     >
     <label><input type="checkbox" bind:checked={editor.erase} /> Erase paint</label>
-    <button onclick={clear}>Clear mask</button><button
+    <button onclick={() => editor.clearMask()}>Clear mask</button><button
       onclick={() => {
         editor.changed();
         const c = canvas.getContext('2d');

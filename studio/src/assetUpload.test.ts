@@ -5,14 +5,18 @@ import { leaveSession, sessionMark } from './sessionScope.ts';
 import { componentFunctions } from './renderHarness.js';
 
 // Run the shipped upload handler against a companion that answers when the test says so.
-const uploadCode = await componentFunctions('./components/AssetEditor.svelte', ['upload']);
-function editorView(bound: unknown) {
+const uploadCode = await componentFunctions('./components/AssetEditor.svelte', ['upload', 'replace']);
+function editorView(bound: unknown, hold?: 'reader' | 'mask') {
+  const gate = Promise.withResolvers<void>();
+  const requests: unknown[] = [];
+  const stages: string[] = [];
   let answer!: (receipt: unknown) => void, refuse!: (cause: unknown) => void;
   const view = new Function(
     'bindingType',
     'sessionMark',
     'bound',
     'reply',
+    'io',
     `'use strict';
     const TARGET = 'root:5:image';
     const editor = { busy: false, error: '', target: TARGET, mode: 'input', generation: 3,
@@ -22,14 +26,26 @@ function editorView(bound: unknown) {
     let bindings = [{ id: TARGET, schema: { type: 'COMBO', choices: ['old.png'] } }];
     const geometry = { valid: true }, targetAvailable = true, limit = 2 * 1024 * 1024;
     const changeDraft = (change) => { draft = { ...draft, ...change }; };
-    const maskBlob = async () => { throw new Error('no mask in this test'); };
+    if (io.hold === 'mask') editor.mode = 'mask';
+    const maskBlob = async () => {
+      io.stages.push('mask');
+      if (io.hold !== 'mask') throw new Error('no mask in this test');
+      await io.gate.promise;
+      return { size: 10, type: 'image/png' };
+    };
     class FileReader {
-      readAsDataURL() { this.result = 'data:image/png;base64,AAAA'; queueMicrotask(() => this.onload()); }
+      readAsDataURL() {
+        io.stages.push('reader');
+        this.result = 'data:image/png;base64,AAAA';
+        if (io.hold === 'reader') io.gate.promise.then(() => this.onload());
+        else queueMicrotask(() => this.onload());
+      }
     }
-    const client = { request: () => reply };
+    const client = { request: (path, body) => { io.requests.push({ path, body }); return reply; } };
     ${uploadCode}
     return {
       upload,
+      replace,
       clear: () => changeDraft({ values: { ...draft.values, [TARGET]: '' } }),
       type: (value) => changeDraft({ values: { ...draft.values, [TARGET]: value } }),
       edit: () => changeDraft({ values: { ...draft.values, other: 2 } }),
@@ -42,11 +58,73 @@ function editorView(bound: unknown) {
     sessionMark,
     bound,
     new Promise((resolve, reject) => ((answer = resolve), (refuse = reject))),
+    { hold, gate, requests, stages },
   );
-  return { view, answer, refuse };
+  return { view, answer, refuse, gate, requests, stages };
 }
 const receipt = { id: 'asset-1', binding_value: 'studio/input.png', width: 8, height: 8 };
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+for (const stage of ['reader', 'mask'] as const) {
+  test(`leaving the session during ${stage} preparation sends no asset`, async () => {
+    const { view, answer, gate, requests, stages } = editorView('old.png', stage);
+    const uploading = view.upload();
+    await settle();
+    assert.deepEqual(stages, [stage]);
+    assert.deepEqual(requests, []);
+    assert.equal(view.state().busy, true);
+    leaveSession();
+    view.type('new-session.png');
+    const expected = { ...view.state(), busy: false };
+    // Let a stray request finish too, so the assertion identifies the unwanted send.
+    answer(receipt);
+    gate.resolve();
+    await uploading;
+    assert.deepEqual(view.state(), expected);
+    assert.deepEqual(requests, []);
+  });
+
+  test(`finishing ${stage} preparation in the same session sends the asset once`, async () => {
+    const { view, answer, gate, requests, stages } = editorView('old.png', stage);
+    const uploading = view.upload();
+    await settle();
+    assert.deepEqual(stages, [stage]);
+    assert.deepEqual(requests, []);
+    gate.resolve();
+    await settle();
+    assert.deepEqual(requests, [
+      {
+        path: '/assets',
+        body: {
+          filename: stage === 'mask' ? 'studio-mask.png' : 'input.png',
+          media_type: 'image/png',
+          data_base64: 'AAAA',
+          kind: stage === 'mask' ? 'mask' : 'input',
+        },
+      },
+    ]);
+    answer(receipt);
+    await uploading;
+    assert.equal(view.state().bound, receipt.binding_value);
+    assert.equal(view.state().receipt, receipt);
+    assert.equal(view.state().busy, false);
+  });
+}
+
+test('rejecting a file leaves an upload of the unchanged source valid', async () => {
+  const { view, answer, requests } = editorView('old.png');
+  const uploading = view.upload();
+  await settle();
+  assert.equal(requests.length, 1);
+  await view.replace({ name: 'notes.txt', size: 10, type: 'text/plain' });
+  const refusal = 'Choose a PNG, JPEG or WebP image no larger than 2 MiB.';
+  assert.equal(view.state().error, refusal);
+  answer(receipt);
+  await uploading;
+  assert.equal(view.state().receipt, receipt);
+  assert.equal(view.state().bound, receipt.binding_value);
+  assert.equal(view.state().error, refusal);
+});
 
 test('an upload that finishes binds its asset to the input it was sent for', async () => {
   const { view, answer } = editorView('old.png');
@@ -103,6 +181,7 @@ test('an upload that answers, or fails, after its session was let go writes noth
   const answered = editorView('old.png');
   const uploading = answered.view.upload();
   await settle();
+  assert.equal(answered.requests.length, 1);
   leaveSession();
   answered.answer(receipt);
   await uploading;
@@ -110,6 +189,7 @@ test('an upload that answers, or fails, after its session was let go writes noth
   const failed = editorView('old.png');
   const failing = failed.view.upload();
   await settle();
+  assert.equal(failed.requests.length, 1);
   leaveSession();
   failed.refuse(new Error('The companion refused the owner token (HTTP 401).'));
   await failing;

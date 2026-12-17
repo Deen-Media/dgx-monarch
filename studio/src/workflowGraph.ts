@@ -57,7 +57,8 @@ export interface WorkflowGraph {
  */
 export const GRAPH_NODE_BUDGET = 10_000;
 /**
- * How many wired inputs the opened subgraph instances may hold together. Each one is followed
+ * When opening a subgraph, count the wired inputs at the root and in each open instance.
+ * The root itself is always read. Each wired input is followed
  * to its source for every instance, so a definition with many wired inputs and many instances
  * multiplies the work without passing the node bound. Twenty wires a node at the node bound.
  */
@@ -67,7 +68,7 @@ export const GRAPH_LIMITED =
   'This workflow nests its subgraphs into more than 10,000 nodes, so field names and prompt roles may be incomplete. The companion does not run a workflow that expands past 10,000 nodes. It checks stored nodes first, including unused definitions ("Workflow exceeds 10000 nodes"), then expanded nodes ("Expanded workflow exceeds 10000 nodes").';
 /** What Create says when the wire budget stopped the expansion. */
 export const GRAPH_WIRES_LIMITED =
-  'The reused subgraphs of this workflow hold more than 200,000 wired inputs between them. Studio read the first of them only, so the field names and prompt roles on this page may be incomplete. The workflow itself is sent whole.';
+  'Studio skips subgraphs that would take the total past 200,000 wired inputs, counting the root and each open instance. Smaller subgraphs may still fit. Some field names and prompt roles may be incomplete. The workflow itself is sent whole.';
 
 /** How many slots a wire may pass on its way to its source. */
 const WIRE_HOPS = 257;

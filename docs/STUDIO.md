@@ -818,7 +818,13 @@ image upload widgets that read the input store. It joins that widget's choices
 for the request that names it, at inspection and review; any other value outside
 the driver's list is still refused. An upload attaches only if the input still
 holds what it held when the upload began, so Clear bound input, or an edit of
-that input, during the upload is not undone when the upload finishes. Studio refuses an empty mask before upload. Video frame controls wait for valid
+that input, during the upload is not undone when the upload finishes.
+Studio refuses an empty mask before upload. Switching tabs keeps your paint.
+When a replacement image loads, Studio clears the previous mask even if you
+reopened Assets while the image was loading. Paint the new mask or choose
+**Mask all** before uploading it.
+
+Video frame controls wait for valid
 metadata; native playback, mute and loop controls remain available. The viewer
 reports a decode failure only for the output on screen, so an image chosen
 after a video shows at once. The
@@ -1112,8 +1118,11 @@ off: close it and press Generate for a fresh record. The dialog keeps the
 companion's clock, starting from the time the companion made the review, and
 reads it every minute and at the expiry moment. The companion's own check at
 submit decides, so a submit in the last second or two can still be refused as
-expired. The dialog closes after every submit attempt, so a refusal or an
-unknown outcome shows its banner and the Reconcile request button.
+expired. The dialog closes after every submit attempt. A definite refusal
+lets you review the draft again. For an unknown outcome, use
+**Reconcile request** to look up the original job. Only when the companion confirms
+it has no accepted request does **Retry retained request** appear. It sends
+the same preview ID and request key.
 
 New drafts use the Random seed policy. For each job the companion picks a new
 value for each integer `seed` and `noise_seed` input and freezes it in the
@@ -1132,16 +1141,16 @@ without the full record. A job imported from another interface has no frozen
 seed list, so its summary lists the integer `seed` and `noise_seed` inputs of
 the prompt the driver ran. An output whose job the snapshot leaves out reads
 that job's summary once, with the `job_id` filter of the job history. ComfyUI
-seeds reach 18446744073709551615, but a browser holds whole numbers exactly only
-up to 9007199254740991, so a summary sends a larger seed as a string of its
+seeds reach 18446744073709551615. The largest safe integer in the browser is
+9007199254740991, so a summary sends a larger seed as a string of its
 digits. Queue, the viewer, the review and Copy seed show every digit, and the
 companion keeps the frozen number exact. Use this seed, in the viewer footer,
 puts the output's seed into the matching seed field of the current draft and
 sets the policy to Fixed. Undo reverts both. It matches a seed field by node and
 input, and a single seed also fits a draft with a single seed field. When no
 field matches, it changes nothing and says why; Reuse settings loads the
-recorded workflow instead. It also refuses a seed above 9007199254740991, which
-a draft field cannot hold exactly, rather than round it. Copy named inputs, Copy
+recorded workflow instead. **Use this seed** refuses seeds above 9007199254740991
+because adjacent seeds can become the same number. Copy named inputs, Copy
 API prompt and Export provenance read the job's full record with every digit of
 each whole number, so a seed above 9007199254740991 comes out exact in the
 prompt, the frozen seed list and the workflow's widget values. A grid cell's
@@ -1149,9 +1158,10 @@ Inspect full submission and Export cell, a grid's export and the parameter
 differences under a comparison read the same way, so two seeds one apart
 still differ there. The differences table compares a field nested deeper than
 12 levels as one value and says so under the table. It names each field by its
-path: a map's key joins with a dot and a list's item reads `[0]`, so
-`prompt.3.inputs.seed` and `loras[0]`; a dot, bracket or backslash inside a key
-has a backslash before it. An empty key appears as `\0`. An empty list or map is a value of its own, so it
+path. A map's key joins with a dot as in `prompt.3.inputs.seed`, and a list
+uses indices as in `loras[0]`. A dot, opening square bracket or backslash
+inside a key has a backslash before it. An empty key appears as `\0`.
+An empty list or map is a value of its own, so it
 differs from a missing field and from the other kind.
 
 Submitted jobs keep requested and effective settings, the workflow and its
@@ -1161,18 +1171,18 @@ promise deterministic pixels across hardware and software versions.
 Reuse loads the recorded executable prompt with its resolved seeds as a fixed
 draft. Already expanded styles and inserted LoRAs remain in that prompt and are
 not applied twice; original workflow metadata is retained separately. A
-recorded prompt or workflow that holds a whole number above 9007199254740991
-does not load, since a draft field cannot hold it exactly: Reuse settings,
+recorded prompt or workflow with integers outside the safe range of
+-9007199254740991 to 9007199254740991 does not load. Reuse settings,
 Upscale and Load workflow name each such input with its digits and leave the
 draft unchanged. Import JSON on Create, Import draft in Settings and the
-workflow text editor on Layout refuse the same way: a file whose whole number
-the browser would hold as another number does not load, and the message names
+workflow text editor on Layout check whether writing an integer back would
+change its value. If so, the file does not load and the message names
 up to five such numbers by place and digits, with a count of any others.
 A number written with a fraction or
 an exponent is a float by its own text and loads as before, unless it is too
 large for the browser to hold at all, such as 1e400: that file is refused too,
-and so is a library file that holds one. Reuse settings goes by the same rule:
-a recorded float of 1e21 or more, such as 1e22, loads, because the draft holds
+and so is a library file that holds one. Reuse settings accepts a recorded
+float of magnitude 1e21 or greater, such as 1e22, because the draft holds
 it as the record does and sends it in exponent form. Studio checks nested
 numbers without relying on the browser's call stack. An integer literal
 longer than 4,300 digits is refused. A tiny fraction can still become zero
@@ -1218,16 +1228,17 @@ submission lists its outputs; View shows one, and Compare sets it as the
 comparison for the output in view. The value fields start empty. Validate every
 cell stays disabled until the draft has a workflow, Axis A names an input and
 each chosen axis holds a JSON array with at least one value; the line beside the
-button names what is missing. It also stays disabled while an axis value is a
-whole number outside -9007199254740991 to 9007199254740991, or the base seed of
-an incrementing grid is above 9007199254740991. The browser would send such a
-number rounded, so the grid would run other seeds than the ones typed. The
+button names what is missing. It also stays disabled while an integer on
+either axis is outside the safe range of -9007199254740991 to 9007199254740991
+or the base seed of an incrementing grid is above 9007199254740991. Outside
+that range, two adjacent seeds can become the same number. The
 line names the offending integers up to 4,300 digits and reports the limit
 for longer ones. Studio also checks numbers inside nested values on both
 axes. It refuses overflow such as `1e400` and decimals whose value would
 change when sent, including `1e-400`, which would become zero. Quoted text
-stays text. A finite float such as `1e22` can be sent unchanged in exponent
-form. An incrementing grid also needs its
+stays text. A float such as `1e22` can be sent unchanged in exponent form.
+A value such as `1e20` would be sent as an integer, so the safe integer
+range applies. An incrementing grid also needs its
 seed input chosen and a base seed that is a whole number from 0 up; the base
 seed box keeps the seed it showed when it is emptied. The box takes each whole
 number as it is typed, so 1.5 typed over a seed leaves the seed 1. Pasting
@@ -1313,11 +1324,12 @@ Create leaves an instance unopened if it would take the expanded count past
 10,000. A note under the Workflow list explains that field names and prompt
 roles may be incomplete. A flat workflow has no instances to omit, so it
 can appear in full even when the companion refuses it.
-Create also stops at 200,000 wired inputs across the opened instances of
-reused subgraphs; it says so the same way, and that workflow is still sent
-whole. A workflow past both bounds gets the note about nodes, because the
-companion refuses it: the nodes under an instance left unopened for its wires
-are counted as the companion counts them.
+Create reads the root and counts its wired inputs. It skips a subgraph
+instance if opening it would take the root and open instances past 200,000
+wired inputs. A smaller instance may still fit later. The page warns you
+and sends the whole workflow. A workflow past both bounds gets the note
+about nodes because the companion refuses it. Studio still counts the nodes
+under an instance it skips for its wires.
 
 An update replaces the bundled templates and the catalog with the new
 release's copies. Studio never writes to either, and your edits live in copies
@@ -1637,8 +1649,10 @@ that leaves the outcome unknown keeps the request, and the button reads
 say the request was not applied: the earlier attempt may have run, and a
 companion that started on a new state folder holds no record of it, so the
 panel says to check the host itself. "Use its key and id" is off while an
-apply is in flight or its outcome is unknown. A full operation receipt
-shows and exports every digit of a whole number above 9007199254740991.
+apply is in flight or its outcome is unknown. The plan and full operation
+receipt preserve every digit of integer literals. They can change how
+floats are written. For example, `1e+20` appears as `100000000000000000000`
+and `1e+21` stays in exponent form.
 
 The capabilities response publishes the companion's request, event, console,
 chart, thumbnail, page, preview, grid and `/object_info` limits in its `limits`
@@ -1728,9 +1742,13 @@ the chosen result and comparison, the asset editor's upload receipt and the
 drawn video posters. An image chosen in the asset editor and a painted mask
 stay. Another token accepted in the token form, after the companion refused the
 one the tab held, lets go of the same things. Reconnecting to the same running
-companion with its still valid token keeps them all. An asset upload still on its
-way when the session is let go attaches nothing and reports nothing when it
-answers.
+companion with its still valid token keeps them all. If the session ends
+while Studio reads an image or encodes a mask, it sends no upload. If it
+already sent the upload, the reply attaches nothing and reports nothing.
+Choosing a replacement image cancels any earlier pending choice, even if
+Studio refuses the new file. The existing source and paint stay until a
+replacement loads. Closing the picker without choosing a file leaves any
+pending choice alone.
 
 Leaving Operations, Library or Grids keeps any saved pending request.
 Responses to the closed panel leave the new panel's recovery details alone

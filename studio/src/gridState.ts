@@ -164,9 +164,8 @@ export function axisExample(axis: string): string {
 }
 
 /**
- * The whole numbers outside -(2**53 - 1) to 2**53 - 1 in a value list, as their digits. A float
- * of 1e21 or more, written with a fraction or an exponent, is not one of them: it is sent in
- * exponent form, as the same float.
+ * Whole numbers outside the safe integer range, as digits. The axis reader keeps a float
+ * of magnitude 1e21 or greater only if its exponent form preserves the decimal value.
  */
 function largeNumbers(value: unknown): string[] {
   if (typeof value === 'bigint') return [value.toString()];
@@ -209,12 +208,11 @@ export function checkedAxes(fields: AxisFields): Axis[] {
 }
 
 /**
- * Why Validate every cell cannot run yet, or '' when it can. A browser holds whole numbers
- * exactly only from -(2**53 - 1) to 2**53 - 1, so an axis value outside that range, or a base
- * seed above it, would be sent rounded and run other seeds than the ones typed: it is refused by
- * name, as a draft field refuses one. A float of 1e21 or more is sent as written and is not
- * refused. An incrementing grid also needs its seed input and a base
- * seed that is a whole number from 0 up.
+ * Why Validate every cell cannot run yet, or '' when it can. Outside the safe integer range,
+ * adjacent integers can become the same number. Check the integers on both axes, including
+ * floats the browser would write as integers. An exponent form such as 1e22 is allowed only
+ * if writing it preserves its decimal value. An incrementing grid also needs a seed input
+ * and a nonnegative safe integer for its base seed.
  */
 export function validateBlocker(
   hasWorkflow: boolean,
@@ -249,9 +247,9 @@ export function validateBlocker(
       return `Axis ${label} values must be a list in square brackets, such as ${example}.`;
     if (!values.length) return `List at least one value for Axis ${label}.`;
     if (large.length === 1)
-      return `Axis ${label} holds ${large[0]}, a whole number outside -${Number.MAX_SAFE_INTEGER} to ${Number.MAX_SAFE_INTEGER}, which this browser cannot send exactly. Use a value inside that range.`;
+      return `Axis ${label} holds ${large[0]}, a whole number outside the safe integer range of -${Number.MAX_SAFE_INTEGER} to ${Number.MAX_SAFE_INTEGER}. Use a value inside that range.`;
     if (large.length)
-      return `Axis ${label} holds ${large.slice(0, -1).join(', ')} and ${large.at(-1)}, whole numbers outside -${Number.MAX_SAFE_INTEGER} to ${Number.MAX_SAFE_INTEGER}, which this browser cannot send exactly. Use values inside that range.`;
+      return `Axis ${label} holds ${large.slice(0, -1).join(', ')} and ${large.at(-1)}, whole numbers outside the safe integer range of -${Number.MAX_SAFE_INTEGER} to ${Number.MAX_SAFE_INTEGER}. Use values inside that range.`;
     checked?.push({ name: axis, values });
   }
   const { seedPolicy, baseSeed, seedBinding } = fields;
@@ -259,7 +257,7 @@ export function validateBlocker(
   if (!seedPolicy || seedPolicy === 'fixed') return '';
   if (seedBinding === '') return 'Choose the seed input that the grid increments.';
   if (typeof baseSeed === 'number' && baseSeed > Number.MAX_SAFE_INTEGER)
-    return `The base seed is above ${Number.MAX_SAFE_INTEGER}, the largest whole number this browser sends exactly. Use a smaller base seed.`;
+    return `The base seed is above ${Number.MAX_SAFE_INTEGER}, the largest safe integer. Use a smaller base seed.`;
   // The companion refuses the same seeds; the reason belongs beside the button, before a request.
   if (baseSeed !== undefined && (!Number.isInteger(baseSeed) || baseSeed < 0))
     return 'The base seed must be a whole number, 0 or above.';
@@ -279,8 +277,8 @@ export function excludedCells(text: string): number[] {
 
 /**
  * Read a grid or a grid preview with every digit of each whole number, so a cell's seed shows as
- * the seed that runs: the companion adds the cell index to the base seed as a whole number of
- * any size, which a double holds exactly only up to 2**53 - 1.
+ * the seed that runs. The companion adds the cell index to the base seed, so even a safe base
+ * seed can produce a cell seed outside the safe integer range.
  */
 export function readGrid(
   client: Pick<StudioClient, 'request'>,

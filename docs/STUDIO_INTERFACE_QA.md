@@ -25,8 +25,14 @@ The bundle `index-DUxjudvi.js` passed the nineteen checks and
 [additional checks for dropdowns and grid values](#dropdowns-and-grid-values-2026-12-16).
 The separate 26 rows remain **NOT RUN** on it.
 
-The current bundle `index-CNVU-JJp.js` passed the nineteen checks and
+The earlier bundle `index-CNVU-JJp.js` passed the nineteen checks and
 [75 additional assertions](#literal-dropdown-names-and-empty-choices-2026-12-16).
+The separate 26 rows remain **NOT RUN** on this bundle.
+
+The bundle `index-BatyBEbV.js` replaced `index-DZ4fiMNR.js`. Six checks
+failed when Assets reopened during image replacement. The current bundle
+`index-FSDPTsIv.js` passed all 486 focused
+[mask and session checks](#masks-and-session-recovery-2026-12-17).
 The separate 26 rows remain **NOT RUN** on this bundle.
 
 This pass inventoried every authored interactive control in `studio/src` and
@@ -901,6 +907,47 @@ removal or deny both removal and replacement. They check that receipts
 still trigger a refresh and refusal messages retain the companion's reason.
 After access returns, a refused import must require a new review. A lost
 reply must still allow recovery with the original identity.
+
+## Masks and session recovery, 2026-12-17
+
+The browser checks used Firefox 162.0.1 at 1440×900, software rendering
+and an isolated local fixture with simulated replies. The fixture counted
+painted pixels on the canvas and intercepted requests. It used a dummy
+encoder, so a request shows an upload attempt. The browser checks did
+not inspect an encoded mask or send it to a real service.
+
+On `index-BatyBEbV.js`, 29 of 35 assertions passed. The fixture painted
+a mask, held the decode of a replacement source image of the same size,
+then left Assets and reopened it before the image loaded. It tried this
+both with and without cancelling a subsequent file choice. In each case,
+the old paint remained when the source changed and after another tab switch.
+Pressing the upload button then started a mask request.
+Replacing the source without leaving Assets cleared the paint.
+
+Separate Node tests used a three-pixel canvas and passed synthetic alpha
+bytes through a stand-in encoder and reader. Before the fix, 8 of 15
+tests failed. The intercepted mask contained `[0, 255, 255]` when the
+empty mask should have blocked the upload. After a
+new stroke, it contained `[0, 0, 255]` instead of `[255, 0, 255]`. A late
+teardown could also save old paint again. All 15 tests passed after the fix.
+These tests cover mask conversion and request handling. They omit PNG encoding.
+
+On `index-FSDPTsIv.js` (SHA-256
+`86de13b3b70ac4b9914f920a5eb329793e9188eb6da5eba5f9ad8f37ad543024`),
+all 35 browser assertions passed. Both replacement cases left zero painted
+pixels on the current canvas and after reopening Assets. Neither empty mask
+started an upload. The same run checked invalid choices, session changes
+during file reading, mask preparation and reply handling, grid numbers
+and the warning for wired inputs. Its results JSON has SHA-256
+`db0daa5140793a8a640fbb8fa0f97b53216c65600d720b37639a33773d4f8658`.
+
+Seven more runs repeated 451 earlier browser assertions on this bundle.
+All passed. They covered reopening panels with pending requests (110),
+receipts, refusals and storage failures (39 and 264), observed jobs and
+blocked writes (13), changing owners (16), a delayed reconnect (5) and
+cancellation (4). These checks observed controls and requests. They do
+not establish what appeared in every painted frame. The separate 26-row
+browser procedure remains **NOT RUN** on this bundle.
 
 ## Remaining acceptance
 
