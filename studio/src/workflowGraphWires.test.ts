@@ -151,7 +151,8 @@ test('root inputs count toward the wire limit and a smaller later instance can s
 });
 
 test('the wire warning includes the root and explains what Studio skips', () => {
-  assert.match(GRAPH_WIRES_LIMITED, /root/i);
+  assert.match(GRAPH_WIRES_LIMITED, /counting the root and each open instance/i);
+  assert.match(GRAPH_WIRES_LIMITED, /(?:^|\. )Smaller subgraphs may still fit\./);
   assert.match(GRAPH_WIRES_LIMITED, /200,000 wired inputs/);
   assert.match(GRAPH_WIRES_LIMITED, /skip.*subgraph/i);
   assert.match(GRAPH_WIRES_LIMITED, /field names and prompt roles.*incomplete/);
