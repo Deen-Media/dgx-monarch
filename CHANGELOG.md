@@ -1245,9 +1245,14 @@ sections after them list every change.
 - Studio's Validate every cell stays off, and the line beside it says why,
   while a grid axis value is a whole number outside -9007199254740991 to
   9007199254740991, or the base seed of an incrementing grid is above
-  9007199254740991. The browser would have sent it rounded, so the grid ran
-  other seeds than the ones typed
-  ([Studio](docs/STUDIO.md#working-with-workflows)).
+  9007199254740991. Beyond that safe range two different seeds can become
+  the same number in the browser
+  ([Studio](docs/STUDIO.md#working-with-workflows)). Reuse settings accepts
+  a recorded float such as `1e22`. A grid axis accepts it when the browser's
+  exponent form preserves the decimal value.
+- Both grid axes now refuse overflowing exponents and decimals that would
+  change during transfer, even inside a list or object. The preview sends
+  the checked values. An overflow could previously become null.
 - In `dgxm top`, a paused or scrubbed view shows the run story of its own tick
   once the one-hour history is full. Before, pausing again at the same place
   could show the story from the earlier pause ([TUI](docs/TUI.md#record-and-replay)).
@@ -1256,6 +1261,147 @@ sections after them list every change.
   Before, one Worker clock ahead of the driver put a future point in that
   host's chart and hid every corrected point until real time caught up
   ([Studio](docs/STUDIO.md#workspace-controls-and-media)).
+- Returning to Operations, Library or Grids keeps the latest pending request.
+  Late replies to a closed panel can no longer replace or erase its recovery
+  details or start a download. Reconnect keeps Queue and Generate locked
+  until the active request finishes.
+- Studio keeps the companion's result visible when browser storage cannot
+  clear a saved request. Before, a refused library import could still be
+  sent again without a fresh review. Studio warns if reloading the page
+  could bring back an old request.
+- Studio's Operations panel applies only the plan reviewed for the action and
+  values on screen. Studio checks the fields again when restoring a saved plan
+  and blocks requests for actions no longer offered.
+  Before, choosing a second action while the first review
+  was still loading left the form on the second action and Apply on the first
+  one's plan, so Apply could run an action other than the one shown
+  ([Studio](docs/STUDIO.md#state-reconciliation-and-limits)).
+- Studio's Operations panel frees itself after a definite refusal of an apply:
+  a plan that is gone, already used, in need of a new review, or whose key
+  belongs to another request. Before, those four answers left the panel locked
+  until the tab closed. For a first attempt it says the request was not
+  applied and points to the receipts. For a retry of a request whose outcome
+  never arrived it says that the earlier attempt may have run and to check
+  the host itself, since a companion on a new state folder holds no record of
+  it. "Use its key and id" is off while an apply is in flight or pending. The
+  panel no longer adds a second period to "Record not found." It preserves
+  punctuation inside closing quotes and brackets and says when a failed
+  request returned no error details.
+- Studio keeps every digit of a whole number above 9007199254740991 in a
+  library export and import, in a management plan and in a full operation
+  receipt, on screen and in the file. Before, the browser read those numbers
+  as doubles, so a seed a script recorded came back as another seed.
+- Studio writes compact library exports and preserves floating-point values
+  such as `1e+20` in their original form. The page checks that the initial
+  import review fits in 4 MiB before writing a file and checks the complete
+  request again with conflict choices. Expanding numbers or adding indentation
+  used to make some exports too large to import
+  ([Studio](docs/STUDIO.md#state-reconciliation-and-limits)).
+- Studio's library import drops the earlier plan and its confirmation as soon
+  as another file is chosen or another review starts. Each new plan needs a
+  fresh confirmation, even when only the repair list changes. A refused
+  import takes its plan with it.
+  Before, confirming one library and then choosing a file that could not be
+  read left Import on and sent the first library. The same file can now be
+  chosen again after a correction.
+- Studio's Import JSON, Import draft and workflow text editor refuse a file
+  whose whole number the browser would hold as another number. They name up to
+  five examples and count any others. Before, the number loaded rounded with
+  no word, and the draft sent and exported the rounded one
+  ([Studio](docs/STUDIO.md#working-with-workflows)). A draft, workflow or
+  library file that holds a float too large for a double, such as 1e400, is
+  refused. Library transfers keep integer literals of up to 4,300 digits
+  even when a double would overflow. Deep nesting no longer switches the
+  reader to rounded numbers.
+- Studio's grid cell list and cell detail show every digit of a cell's seed.
+  Before, an incrementing grid whose seeds passed 9007199254740991 showed two
+  cells with one seed.
+- Studio's Validate every cell also stays off, and says why, while an
+  incrementing grid has no seed input chosen or its base seed is not a whole
+  number from 0 up, and the base seed box keeps its seed when it is emptied.
+  Before, the companion refused such a grid only after the request. An
+  excluded cell number the browser cannot hold exactly is refused, and a
+  refused grid submission or retry reports its reason even when the browser's
+  session store cannot be written. While the base seed box shows text that is
+  not the grid's base seed, such as 1.5 typed over a seed, the line beside
+  the button names the box and the seed in use, and the button stays off
+  until the box is corrected or left. A box left that way shows the seed
+  again, and a line says which text it did not take. Before, the box could
+  show 1.5 while the grid held 1, and nothing said so. Studio checks the
+  decimal digits of both seeds and exclusions before rounding can turn a
+  fraction into a whole number.
+- Studio's grid retry button reads "Retry N selected cells", and a selected
+  lost cell gets a note that Studio cannot tell whether it ran. Before, the
+  button called every selected cell failed or cancelled.
+- Studio starts no download for a video tile that left the page before its
+  turn, or as it got it. Before, such a tile still downloaded the whole video,
+  up to 64 MiB.
+- Studio's Disconnect and forget token also lets go of the job the viewer
+  followed, the chosen result and comparison, the asset editor's upload
+  receipt and the drawn video posters. Another owner token accepted in the
+  token form, after the companion refused the held one, does the same; a
+  reconnect to the same running companion with its valid token keeps them.
+  Every companion restart issues a new token. When a session ends, Studio
+  drops an asset still being prepared and ignores replies to uploads it
+  already sent.
+- Studio drops a reply, and a failure, that a newer request overtook in the
+  Records project list, the Queue history search, the Queue row request and
+  the asset editor's image decode. Before, the older one could write over the
+  newer list or report an error that was not about it. The output library
+  reads its list again after Reconnect.
+- Studio follows a job the companion accepted even when the status read just
+  after it fails. Before, that failure showed as an error, left the draft
+  dirty and did not follow the job, so a second Generate rendered it twice.
+- Studio's parameter differences no longer read two submissions of different
+  shape as the same: an empty list against a missing field, a key that holds
+  a dot against a nested key, or a list against a map keyed by its indices.
+  A list item's path now reads `loras[0]` where it read `loras.0`
+  ([Studio](docs/STUDIO.md#working-with-workflows)).
+- A number box emptied in Studio's Create stays empty through the next
+  inspection. Before, the workflow's own number came back on its own and
+  lifted the "Enter a finite number." block.
+- Studio's asset upload no longer sets an input again that was cleared, or
+  edited, while the upload ran.
+- If Studio refuses a replacement image, an earlier file still decoding
+  can no longer replace the painted source or hide the refusal.
+- Studio clears the previous mask when a replacement source image loads,
+  even if you reopen Assets while it loads. When both images had the same
+  dimensions, uploading a mask could previously send the old paint.
+- Studio's Create bounds how far it opens nested reused subgraphs, at 10,000
+  nodes in one workflow, and says when it stopped. Before, a workflow file
+  under 3 KB whose definitions each held two instances of the next could ask
+  for millions of nodes and hang the tab. The bound is the companion's own,
+  and the note distinguishes the earlier check of stored nodes, which
+  includes unused definitions, from the check after expansion.
+  Create also reads a reused subgraph's links once, not once for each
+  instance. It skips an instance that would take the root and open instances
+  past 200,000 wired inputs. A smaller instance can still open later.
+  Before, a file of about 400 KB with 1,000 instances of a definition that
+  held 20,000 links kept the page busy for seconds, and a 1 MB one could
+  exhaust the tab's memory. A wire's source is found once, however many
+  inputs read it. Before, a 156 KB file under both bounds, with thousands of
+  inputs at the end of a row of 250 reroutes, kept the page busy for about
+  ten seconds. A workflow past both bounds now gets the note about nodes,
+  which is the bound the companion refuses at.
+- Studio's Undo on Create stays available after a render. Before, a render
+  turned it off although the earlier draft was still held.
+- A Studio dropdown whose saved value the driver no longer offers shows
+  Choose an available value. Before, the box was blank. Choices with the
+  same spelling now show their types so that selecting text such as "1"
+  cannot select the number 1 instead. Studio distinguishes a literal label
+  such as "1 (number)" from a generated one. Clearing the selection no longer
+  substitutes an empty string when that string is an option.
+- Studio distinguishes a leading empty key in a comparison from a missing key.
+  Reused workflow definitions share socket lists. Studio indexes host inputs
+  by name and bypass inputs by type to avoid scanning every input for each wire.
+- Ctrl/Cmd+K no longer opens Studio's command palette on the Connect screen.
+- Studio hands the page a media file's type only when it is a named raster
+  image type or in the video or audio family; any other type, SVG included,
+  arrives as plain bytes. No path opened such a file as a document before;
+  the list is closed on purpose ([Studio README](studio/README.md)).
+- Studio's grid tutorial no longer says that every difference between the two
+  pictures comes from the steps: two runs of the same settings are not
+  guaranteed to match pixel for pixel.
 
 ### Compatibility and verification
 

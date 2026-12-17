@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { fieldLabel, bindingType, bindingOptions, bindingError } from '../model';
+  import { fieldLabel, bindingType, bindingOptions, bindingError, fieldChoices } from '../model';
   import type { Binding } from '../model';
   import { numberField } from '../numberField';
   import type { InputMeta } from '../frameCounts';
@@ -33,6 +33,15 @@
   let type = $derived(bindingType(binding));
   let options = $derived(bindingOptions(binding));
   let error = $derived(bindingError(binding, value));
+  // A value the list no longer offers, such as a model file that is gone, selects the placeholder:
+  // a select whose value matches no option shows a blank box. The placeholder's own value is one
+  // no option carries, so an empty-text option is never doubled.
+  const choices = $derived(fieldChoices(options));
+  const offered = $derived(choices.rows.find((row) => row.option === value));
+  function choose(key: string) {
+    const row = choices.rows.find((item) => item.key === key);
+    if (row) onchange(row.option);
+  }
   let fieldId = $derived(`field-${binding.id}`);
   let label = $derived(presentation?.label ?? fieldLabel(binding));
   let tag = $derived(
@@ -76,12 +85,18 @@
   {:else if options.length}
     <select
       id={fieldId}
-      value={String(value ?? '')}
-      onchange={(e) => onchange(options.find((o) => String(o) === e.currentTarget.value))}
+      value={offered?.key ?? choices.placeholder}
+      onchange={(e) => {
+        const select = e.currentTarget;
+        // With no selected row, value is also the empty string.
+        if (select.selectedIndex < 0) select.value = offered?.key ?? choices.placeholder;
+        else choose(select.value);
+      }}
       aria-invalid={!!error}
     >
-      {#if !options.includes(value)}<option value="">Choose an available value</option>{/if}
-      {#each options as option}<option value={String(option)}>{String(option)}</option>{/each}
+      {#if !offered}<option value={choices.placeholder} disabled>Choose an available value</option
+        >{/if}
+      {#each choices.rows as row}<option value={row.key}>{row.label}</option>{/each}
     </select>
   {:else if ['INT', 'INTEGER', 'FLOAT', 'NUMBER'].includes(type)}
     <input

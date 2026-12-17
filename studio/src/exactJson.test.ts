@@ -2,12 +2,44 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { Artifact, Job } from './contracts.ts';
-import { parseExactJSON, readExactJSON, roundedNumber, writeExactJSON } from './exactJson.ts';
+import {
+  parseExactJSON,
+  readExactFile,
+  readExactJSON,
+  roundedNumber,
+  writeBody,
+  writeExactJSON,
+} from './exactJson.ts';
+import { parseLibrary } from './libraryImport.ts';
 import { artifactDraft } from './artifactDraft.ts';
 import { recordedSeeds, recordedSettings } from './recordedSettings.ts';
 import { componentFunctions } from './renderHarness.js';
 
 const MAX_SEED = '18446744073709551615';
+
+for (const sign of ['', '-']) {
+  test(`integer literals keep their digits across the double range, sign ${sign || '+'}`, () => {
+    for (const digits of [
+      '9007199254740991',
+      '9007199254740992',
+      '9007199254740993',
+      String(10n ** 20n + 1n),
+      String(10n ** 21n - 1n),
+      '1' + '0'.repeat(309),
+      '9'.repeat(4300),
+    ]) {
+      const value = sign + digits;
+      const text = `{"receipt":{"__proto__":[{"n":42,"n":${value}}],"constructor":${value}}}`;
+      for (const read of [readExactJSON, readExactFile, parseExactJSON]) {
+        const result = read(text) as { receipt: Record<string, unknown> };
+        assert.equal(Object.getPrototypeOf(result.receipt), Object.prototype);
+        assert.ok(Object.hasOwn(result.receipt, '__proto__'));
+        assert.equal(writeBody(result), text.replace('"n":42,', ''));
+        assert.equal(writeExactJSON(result).split(value).length, 3);
+      }
+    }
+  });
+}
 // A record as the companion writes it: Python's json keeps every digit of each whole number.
 const RECORD =
   '{"id":"job-1","state":"succeeded","created_at":1,"submission":{' +
@@ -31,8 +63,49 @@ test('the exact parser reads JSON as JSON.parse does, with large whole numbers a
   assert.equal(exact.submission.prompt['10'].inputs.big, -18446744073709551615n);
   assert.equal(exact.submission.prompt['10'].inputs.text, `a "quoted" ${MAX_SEED}`);
   assert.equal(parseExactJSON('9007199254740992'), 9007199254740992n);
-  // A whole float this large keeps the exact value of its double, so none reads rounded.
-  assert.equal(parseExactJSON('1e21'), 1000000000000000000000n);
+  // A whole float below 1e21 keeps the exact value of its double: a browser writes it as digits.
+  assert.equal(parseExactJSON('1e20'), 100000000000000000000n);
+  // From 1e21 up a browser writes exponent form, so the float stays a float and is written so.
+  assert.equal(parseExactJSON('1e21'), 1e21);
+  for (const [text, written] of [
+    ['1e21', '1e+21'],
+    ['1e+22', '1e+22'],
+    ['1.5e300', '1.5e+300'],
+    ['-1E21', '-1e+21'],
+  ]) {
+    const read = parseExactJSON(`{"a":${text},"seed":18446744073709551615}`);
+    assert.equal(writeBody(read), `{"a":${written},"seed":18446744073709551615}`);
+    assert.equal(writeExactJSON(read), `{\n  "a": ${written},\n  "seed": 18446744073709551615\n}`);
+    assert.equal(
+      writeBody(read).replace(/,"seed.*/, '}'),
+      JSON.stringify(JSON.parse(`{"a":${text}}`)),
+    );
+  }
+  // An integer literal that long is not a float: every digit stays.
+  assert.equal(parseExactJSON('1000000000000000000000'), 10n ** 21n);
+  // A chosen file with a number too large for a double is refused by name: it would read as
+  // Infinity and be sent as null. A record from the companion reads as JSON.parse reads it.
+  for (const text of ['1e400', '-1e400']) {
+    const file = `{"records":[{"cfg":${text},"seed":18446744073709551615}]}`;
+    assert.throws(
+      () => readExactFile(file),
+      new RegExp(
+        `^Error: records\\.0\\.cfg is ${text}, a number too large for this browser to hold`,
+      ),
+    );
+    assert.throws(() => parseLibrary(file), /records\.0\.cfg is -?1e400, a number too large/);
+    assert.deepEqual(parseExactJSON(`[${text}]`), JSON.parse(`[${text}]`));
+  }
+  assert.deepEqual(readExactFile('{"seed":18446744073709551615,"cfg":1e22,"z":-0.0}'), {
+    seed: 18446744073709551615n,
+    cfg: 1e22,
+    z: -0,
+  });
+  // A negative zero is written as 0, as a browser writes it.
+  assert.equal(
+    writeBody(readExactFile('{"z":-0.0,"seed":18446744073709551615}')).slice(0, 7),
+    '{"z":0,',
+  );
   assert.equal(parseExactJSON('-1.8446744073709552e19'), -18446744073709551616n);
   assert.equal(parseExactJSON(' 42 '), 42);
   assert.throws(() => parseExactJSON('{"a":1,}'), SyntaxError);
@@ -77,9 +150,24 @@ const LARGE: [string, bigint, string][] = [
     123456789012345678901234567890n,
     '123456789012345678901234567890',
   ],
-  ['1e21', 10n ** 21n, '1000000000000000000000'],
+  ['1e20', 10n ** 20n, '100000000000000000000'],
   ['-1.8446744073709552E+19', -(2n ** 64n), '-18446744073709551616'],
 ];
+
+test('nested exponent floats stay distinct from equal integer literals through both writers', () => {
+  const pair = '[1e21,1000000000000000000000]';
+  const text = `{"a":[1.5,{"b":${pair}},[${pair}]],"c":${pair}}`;
+  const values = [1e21, 10n ** 21n];
+  const expected = { a: [1.5, { b: values }, [values]], c: values };
+  const tree = parseExactJSON(text);
+  assert.deepEqual(tree, expected);
+  for (const write of [writeBody, writeExactJSON]) {
+    const output = write(tree);
+    assert.equal(output.split('1e+21').length, 4);
+    assert.equal(output.split('1000000000000000000000').length, 4);
+    assert.deepEqual(parseExactJSON(output), expected);
+  }
+});
 
 test('large whole numbers read as BigInt and write back as their digits, at any depth', () => {
   for (const [text, value, digits] of LARGE) {
@@ -103,16 +191,32 @@ function leafOf(tree: unknown) {
   return { depth, leaf: tree };
 }
 
+test('an exact read never substitutes rounded digits or infinity at the recursion limit', () => {
+  for (const read of [readExactJSON, readExactFile]) {
+    for (const digits of [MAX_SEED, '1' + '0'.repeat(309)]) {
+      let result: unknown;
+      try {
+        result = read(nest(30000, digits));
+      } catch (error) {
+        assert.match(String(error), /deep|nesting/i);
+        continue;
+      }
+      assert.deepEqual(leafOf(result), { depth: 30000, leaf: BigInt(digits) });
+    }
+  }
+  assert.throws(() => readExactFile(nest(30000, '1e400')), /deep|nesting|too large/i);
+});
+
 test('readExactJSON reads whatever JSON.parse reads, however deep, and refuses the same text', () => {
   for (const depth of [1, 1000, 3000, 12000, 30000]) {
     const { depth: found, leaf } = leafOf(readExactJSON(nest(depth, MAX_SEED)));
     assert.equal(found, depth);
-    // The exact walk keeps the digits; past its call stack, which shrinks while code runs
-    // unoptimized, the read is JSON.parse's.
-    if (depth <= 1000) assert.equal(leaf, 18446744073709551615n, `depth ${depth}`);
-    else assert.ok(leaf === 18446744073709551615n || leaf === Number(MAX_SEED), `depth ${depth}`);
+    assert.equal(leaf, 18446744073709551615n, `depth ${depth}`);
   }
-  assert.throws(() => parseExactJSON(nest(30000, '7')), RangeError, 'deeper than the walk');
+  assert.deepEqual(leafOf(parseExactJSON(nest(30000, '7'))), { depth: 30000, leaf: 7 });
+  for (const sign of ['', '-']) {
+    assert.throws(() => readExactFile(sign + '9'.repeat(200000)), /4,300 digits/);
+  }
   for (const bad of ['{"a":1,}', '', '[1 2]', '{"a"}', "{'a':1}", '01', 'NaN', '"\\x"'])
     assert.throws(() => readExactJSON(bad), SyntaxError, bad);
 });
@@ -294,4 +398,33 @@ test('Reuse refuses a job with a large whole number, naming each input and its d
   const app = readFileSync(new URL('./App.svelte', import.meta.url), 'utf8');
   assert.match(app, /const job = await exactJob\(api, artifact\.job_id\);/);
   assert.doesNotMatch(app, /fullJob/);
+});
+
+test('Reuse loads a float of 1e21 or more, which the draft holds and sends as the record does', () => {
+  const record = (cfg: string) =>
+    parseExactJSON(
+      `{"id":"job-1","state":"succeeded","created_at":1,"submission":{"prompt":{"3":{"class_type":"KSampler","inputs":{"cfg":${cfg},"seed":7}}}}}`,
+    ) as Job;
+  for (const [cfg, sent] of [
+    ['1e22', '1e+22'],
+    ['1e21', '1e+21'],
+    ['-1.5e300', '-1.5e+300'],
+  ]) {
+    const draft = artifactDraft(artifact, record(cfg));
+    const inputs = (draft.workflow as Record<string, { inputs: Record<string, unknown> }>)['3']
+      .inputs;
+    assert.equal(inputs.cfg, Number(cfg));
+    assert.equal(writeBody(inputs), `{"cfg":${sent},"seed":7}`);
+  }
+  // A whole number written as digits is refused at any size, and so is a whole float below
+  // 1e21, which a browser would send as digits.
+  for (const [cfg, digits] of [
+    ['10000000000000000000000', '10000000000000000000000'],
+    ['9007199254740993', '9007199254740993'],
+    ['1e20', '100000000000000000000'],
+  ])
+    assert.throws(
+      () => artifactDraft(artifact, record(cfg)),
+      new Error(`Settings not loaded: 3.cfg is ${digits}. ${NOTE}`),
+    );
 });

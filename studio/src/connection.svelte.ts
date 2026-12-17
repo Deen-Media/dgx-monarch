@@ -1,5 +1,6 @@
 import { ApiError, StudioClient } from './api';
 import { savedToken } from './sessionRecovery';
+import { leaveSession } from './sessionScope';
 import { launchToken, tokenFromInput } from './launchToken';
 import { driverWaiting, unreachableText } from './firstRun';
 import { consumeEvents, boundedLog, formatTime, driverStatus } from './model';
@@ -175,6 +176,10 @@ export class Connection {
       } catch {
         // Authentication works in memory; mutation owners separately require durable identities.
       }
+      // The companion holds one owner token, so another token accepted in place of the held
+      // one means the held one is refused now: another session, as after Disconnect. The
+      // held token passing again, after a restart or a refusal, keeps everything.
+      if (this.accepted && token !== this.accepted) leaveSession();
       [this.accepted, this.link, this.fromLink] = [token, '', false];
       await this.refresh();
       if (generation !== this.generation) return;
@@ -306,5 +311,7 @@ export class Connection {
       telemetry: {},
       driver: {},
     };
+    // The viewer's choice, an upload receipt and drawn posters name this session's records.
+    leaveSession();
   }
 }

@@ -132,7 +132,8 @@ const dispatchHarness = new Function(
   let recoveryBlocked = false, preview = { id: 'review' }, confirmed = true, loadGeneration = 0;
   let busy = false, error = '', dispatchPending = true, grid = null, requestKey = 'kept-key', saved = 0;
   const remember = () => { saved++; };
-  const requireRecordIdentity = (value) => value;
+  const requireRecordIdentity = (value) => value, persist = remember;
+  const gridState = { readGrid: (client, path, body) => client.request(path, body) };
   ${dispatchCode}
   return { dispatch, state: () => ({ dispatchPending, preview, confirmed, error, saved }) };`,
 );
@@ -175,7 +176,8 @@ const retryHarness = new Function(
   let recoveryBlocked = false, grid = { id: 'grid-1' }, retryPending = true, selected = [];
   let loadGeneration = 0, busy = false, error = '', retryKey = 'kept-key', retryIndices = [2], saved = 0;
   const remember = () => { saved++; };
-  const requireRecordIdentity = (value) => value;
+  const requireRecordIdentity = (value) => value, persist = remember;
+  const gridState = { readGrid: (client, path, body) => client.request(path, body) };
   ${retryCode}
   return { retry, state: () => ({ retryPending, retryKey, retryIndices, error, saved }) };`,
 );

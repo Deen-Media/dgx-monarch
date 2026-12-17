@@ -38,7 +38,9 @@ tab's draft write pauses automatic saves until the user explicitly chooses a
 version. Shared record writes carry revision numbers. Export a draft to retain a
 copy independently of browser storage. Changing a draft never edits a job's frozen
 submission. A timed-out submission retains its idempotency key and disables fresh
-submission until the companion can reconcile its outcome.
+submission. Use **Reconcile request** to look up the job. If the companion
+finds no accepted request, **Retry retained request** sends the same preview
+and key again.
 
 The client keeps at most 400 event lines / 128 KiB. Gallery and queue history use
 pages of up to 100 records. Saved record windows and selector catalogs are
@@ -50,7 +52,18 @@ only visible rows, requests bounded 320-pixel thumbnails, and caps each thumbnai
 response at 512 KiB. A thumbnail downloads only once it comes within 200 pixels
 of the visible area, so a long Queue page or outputs strip does not start every
 preview at once. Full media loads only for selection or explicit download and
-has a 64 MiB byte limit. Object URLs are revoked after use. Polling pauses in hidden
+has a 64 MiB byte limit. A media reply keeps its type only when it is a named
+raster image type (PNG, JPEG, WebP, GIF, AVIF, BMP, TIFF, APNG) or in the video
+or audio family; any other type, SVG and HTML included, reaches the page as
+plain bytes, which an image or video element still shows when the bytes are a
+raster picture or a video and which never opens as a document. A video tile that has
+left the page before its turn starts no download. Object URLs are revoked after use.
+A library file, a plan and a receipt keep integer literals of up to 4,300
+digits. Library exports and import review requests preserve floating-point
+spellings such as `1.0` and `1e+20`. Plans and receipts use browser number
+formatting for floats. For example, `1e+20` becomes digits, `1e+21` stays in
+exponent form and negative zero becomes 0. A chosen library, draft or workflow
+file with an overflowing float such as `1e400` is refused by name. Polling pauses in hidden
 tabs and backs off to 30 seconds after failures. Metric history retains 240 points
 per series and at most 256 series, preserving source timestamps and missing-value
 gaps. These are implementation limits, not measured long-session acceptance.
@@ -60,6 +73,9 @@ companion's 2 MiB upload contract. Binding selection is explicit; the returned
 server filename is the actual workflow value. Painted mask pixels export with
 transparent alpha, matching Comfy LoadImage's inverse-alpha mask output. Clear
 editor, replace source, clear mask, and clear bound input are separate actions.
+Paint follows the current source across tab changes. When a replacement
+loads, Studio clears both the visible canvas and the saved mask, even if
+the images have the same dimensions.
 
 Gallery filters cover provenance, operation, model, date, status, project,
 media kind and dimensions. Dimension filters match only records that carry a

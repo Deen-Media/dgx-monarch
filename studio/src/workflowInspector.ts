@@ -3,7 +3,7 @@ import type { Inspection, Workflow } from './contracts';
 import { droppedInspection, type InspectionGuard } from './inspectionGuard.ts';
 import { stampIssues } from './issueRefresh.ts';
 import type { Binding, Draft } from './model';
-import { freshGraphFields } from './model.ts';
+import { bindingType, freshGraphFields } from './model.ts';
 import { graphNodes, type ObjectInfo } from './workflowGraph.ts';
 import { fittedOperation, workflowTraits } from './workflowTraits.ts';
 
@@ -49,6 +49,9 @@ export function freshGraphNotice(
   return lines.join(' ');
 }
 
+/** The input types a number box edits (Field.svelte), which a cleared box leaves null. */
+const NUMBER_TYPES = ['INT', 'INTEGER', 'FLOAT', 'NUMBER'];
+
 /**
  * Each resolved binding's value: the draft's edit first (by ID, then by a legacy alias), then the
  * graph's own value or default. Values for inputs the bindings no longer list are dropped.
@@ -57,16 +60,18 @@ export function bindingValues(bindings: Binding[], priorValues?: Draft['values']
   return Object.fromEntries(
     bindings
       .filter((binding) => binding.resolved !== false)
-      .map((binding) => [
-        binding.id,
-        priorValues?.[binding.id] ??
-          binding.aliases
-            ?.map((alias) => priorValues?.[alias])
-            .find((value) => value !== undefined) ??
-          binding.value ??
-          binding.schema?.default ??
-          binding.default,
-      ]),
+      .map((binding) => {
+        const own = priorValues?.[binding.id],
+          alias = binding.aliases
+            ?.map((key) => priorValues?.[key])
+            .find((value) => value !== undefined);
+        // A number box the user emptied holds null, and stays empty: the graph's number coming
+        // back unasked would lift the "Enter a finite number." block and render with it.
+        const cleared = own === null || (own === undefined && alias === null);
+        if (cleared && NUMBER_TYPES.includes(bindingType(binding))) return [binding.id, null];
+        const edit = own ?? alias;
+        return [binding.id, edit ?? binding.value ?? binding.schema?.default ?? binding.default];
+      }),
   );
 }
 

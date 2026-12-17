@@ -12,7 +12,7 @@ import {
 import { componentFunctions } from './renderHarness.js';
 import { graph, recorded } from './workflowFixtures.js';
 import { droppedInspection, InspectionGuard } from './inspectionGuard.ts';
-import { emptyDraft } from './model.ts';
+import { bindingError, emptyDraft } from './model.ts';
 import { loadWorkflow } from './workflowChoice.ts';
 
 test('inspection keeps graph-owned sockets out of draft values and preserves editable overrides', async () => {
@@ -75,6 +75,45 @@ test('inspection sends the draft values so edited dynamic choices list their chi
   await inspectDraft(client, workflow, 'Video', { 'main:2:format.codec': 'h264' });
   await inspectDraft(client, workflow, 'Video');
   assert.deepEqual(sent, [{ workflow, values: { 'main:2:format.codec': 'h264' } }, { workflow }]);
+});
+
+test('a number box the user emptied stays empty through the next inspection', () => {
+  const number = (id: string, type: string, change: Record<string, unknown> = {}) => ({
+    id,
+    resolved: true,
+    value: 20,
+    schema: { type, default: 8 },
+    ...change,
+  });
+  const bindings = [
+    number('main:3:steps', 'INT'),
+    number('main:3:cfg', 'FLOAT'),
+    number('main:3:width', 'INT'),
+    number('main:3:denoise', 'FLOAT', { aliases: ['3.denoise'] }),
+    { id: 'main:4:sampler', resolved: true, value: 'euler', schema: { type: 'COMBO' } },
+  ];
+  // A cleared box commits null (numberField, nullable); the field then reads "Enter a finite
+  // number." until the user types one. The graph's number must not come back on its own.
+  const values = bindingValues(bindings, {
+    'main:3:steps': null,
+    'main:3:cfg': 0,
+    '3.denoise': null,
+    'main:4:sampler': null,
+  });
+  assert.deepEqual(values, {
+    'main:3:steps': null,
+    'main:3:cfg': 0,
+    // An input the draft never held takes the graph's value, as before.
+    'main:3:width': 20,
+    'main:3:denoise': null,
+    // Only a number box can be emptied; any other field without a value takes the graph's.
+    'main:4:sampler': 'euler',
+  });
+  assert.equal(
+    bindingError(bindings[0] as never, values['main:3:steps']),
+    'Enter a finite number.',
+  );
+  assert.equal(bindingValues(bindings, { 'main:3:steps': undefined })['main:3:steps'], 20);
 });
 
 test('rebuilt bindings keep edits, give revealed inputs their value and drop vanished ones', () => {

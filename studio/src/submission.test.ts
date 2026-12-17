@@ -1,68 +1,9 @@
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import ts from 'typescript';
-import { compileModule } from 'svelte/compiler';
 import { ApiError } from './api.ts';
 import { submissionRefused } from './submissionRefusal.ts';
+import { setup, Submission, SUBMITTED, CONFIRMATION_MS } from './submissionFixture.js';
 
-async function submissionModule() {
-  const source = await readFile(new URL('./submission.svelte.ts', import.meta.url), 'utf8');
-  const plain = ts.transpile(source, {
-    target: ts.ScriptTarget.ESNext,
-    module: ts.ModuleKind.ESNext,
-  });
-  const compiled = compileModule(plain, { filename: 'submission.svelte.js', generate: 'client' }).js
-    .code;
-  const resolved = compiled.replace(/from ['"]([^'"]+)['"]/g, (_match, specifier) => {
-    const url = specifier.startsWith('.')
-      ? new URL(`${specifier}.ts`, import.meta.url).href
-      : import.meta.resolve(specifier);
-    return `from ${JSON.stringify(url)}`;
-  });
-  return await import(`data:text/javascript;base64,${Buffer.from(resolved).toString('base64')}`);
-}
-const { Submission, SUBMITTED, CONFIRMATION_MS } = await submissionModule();
-function setup() {
-  const store = new Map<string, string>();
-  globalThis.sessionStorage = {
-    getItem: (key: string) => store.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      store.set(key, value);
-    },
-    removeItem: (key: string) => {
-      store.delete(key);
-    },
-  } as Storage;
-  const connection = {
-    error: '',
-    refresh: async () => {},
-    client: {
-      request: async (_path: string, _body?: unknown): Promise<unknown> => ({ id: 'job' }),
-    },
-  };
-  const submission = new Submission(connection);
-  submission.review({ id: 'preview' });
-  return { submission, connection, store };
-}
-test('clearing unreadable request remains visibly blocked when storage removal fails', () => {
-  const { submission, store } = setup();
-  store.set('dgxm.studio.pending', '{');
-  submission.recoveryError = 'Unreadable request';
-  sessionStorage.removeItem = () => {
-    throw new Error('Storage denied');
-  };
-  assert.doesNotThrow(() => submission.clearUnreadableRequest());
-  assert.match(submission.recoveryError, /remain blocked/);
-  assert.equal(store.get('dgxm.studio.pending'), '{');
-  assert.throws(() => submission.review({ id: 'next' }), /remain blocked/);
-  sessionStorage.removeItem = (key) => {
-    store.delete(key);
-  };
-  submission.clearUnreadableRequest();
-  assert.equal(submission.recoveryError, '');
-  assert.equal(store.has('dgxm.studio.pending'), false);
-});
 for (const code of ['preview_expired', 'schema_changed', 'choice_unavailable']) {
   test(`a definitive ${code} refusal allows a fresh reviewed submission`, async () => {
     const { submission, connection, store } = setup();
@@ -387,4 +328,42 @@ test('an accepted submit says so briefly, and a later line is never cleared earl
   };
   await assert.rejects(submission.submit());
   assert.equal(submission.confirmation, '');
+});
+
+test('an accepted job is returned even when the status read after it fails', async () => {
+  const { submission, connection, store } = setup();
+  let refreshed = 0;
+  connection.refresh = async () => {
+    refreshed++;
+    throw new ApiError(502, 'The companion did not answer.');
+  };
+  // The caller gets the job, so it follows it and the draft is no longer dirty.
+  assert.deepEqual(await submission.submit(), { id: 'job' });
+  assert.equal(refreshed, 1);
+  assert.equal(submission.pending, null);
+  assert.equal(submission.outcome, '');
+  assert.equal(submission.confirmation, SUBMITTED);
+  assert.equal(store.has('dgxm.studio.pending'), false);
+});
+
+test('a reconciled request stays found when the status read after it fails', async () => {
+  for (const failure of [
+    new ApiError(404, 'The companion has no such record or route (HTTP 404).'),
+    new ApiError(502, 'The companion did not answer.'),
+    new Error('The operation was aborted.'),
+  ]) {
+    const { submission, connection } = setup();
+    connection.client.request = async () => {
+      throw new Error('timeout');
+    };
+    await assert.rejects(submission.submit(), /timeout/);
+    connection.client.request = async () => ({ id: 'job' });
+    connection.refresh = async () => {
+      throw failure;
+    };
+    assert.equal(await submission.reconcile(), true, failure.message);
+    assert.equal(submission.confirmedMissing, false, 'a found request is never read as missing');
+    assert.equal(submission.pending, null);
+    await assert.rejects(submission.retryRetained(), /Reconcile the request before retrying/);
+  }
 });

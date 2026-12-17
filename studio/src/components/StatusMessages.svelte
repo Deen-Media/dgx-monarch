@@ -76,6 +76,9 @@
     Recent driver history is unavailable. Queue observations and saved records remain visible;
     completion and new output discovery may be delayed.
   </div>{/if}
+{#if submission.storageWarning}<div class="notice warning" role="alert">
+    {submission.storageWarning}
+  </div>{/if}
 {#if submission.pending}<div class="notice warning" role="alert">
     <span
       >{submission.outcome || 'A submission has an unresolved outcome.'} Its request identity is retained.</span

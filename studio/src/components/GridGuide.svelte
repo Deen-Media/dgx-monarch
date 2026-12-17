@@ -6,16 +6,14 @@
   <div>
     <h2>What a grid does</h2>
     <p>
-      A grid runs the workflow in Create several times and changes only the inputs you pick, so you
-      can see what each one does to the result. Each run is a cell, and each cell is its own job in
-      Queue.
+      A grid runs the workflow in Create several times with different values for the inputs you
+      pick. You can compare the results. Each run is a cell, and each cell is its own job in Queue.
     </p>
     <p>
       For example, steps [20, 30, 40] on Axis A and cfg [3.5, 5] on Axis B make 3 × 2 = 6 cells with
       the same prompt and seed. Cell 1 is 20 steps at CFG 3.5, cell 2 is 20 steps at CFG 5, cell 3
       is 30 steps at CFG 3.5, and so on to cell 6, 40 steps at CFG 5. The result is six images, any
-      two of which open side by side: if 30 and 40 steps look alike, 30 steps is enough for this
-      prompt.
+      two of which open side by side. Compare 30 and 40 steps at the same CFG.
     </p>
     <h2>How to run a grid</h2>
     <ol>
@@ -59,8 +57,9 @@
       </li>
       <li>
         The viewer below the cells shows the two images side by side, and Parameter differences
-        lists what the two jobs recorded differently. Only the steps changed, so any difference in
-        the pictures comes from the steps.
+        lists what the two jobs recorded differently. Only the step count changed in the recorded
+        settings. Two runs with identical settings can produce different pictures, so this
+        comparison alone cannot tell you what caused a difference.
       </li>
     </ol>
   </div>

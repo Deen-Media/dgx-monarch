@@ -19,6 +19,7 @@ import {
 import { jobSummary } from './jobProvenance';
 import { companionTime, jobColor, jobLine, steadyClock, type JobLine } from './jobStatus';
 import { consentAction, type ConsentAction } from './jobFailure';
+import { onLeave } from './sessionScope';
 
 export interface FollowedJob extends JobLine {
   /** The job's identity; the status line's Queue link opens its row. */
@@ -62,6 +63,17 @@ export class JobTracker {
   constructor(connection: Connection, submission: Submission) {
     this.connection = connection;
     this.submission = submission;
+    onLeave(() => this.reset());
+  }
+
+  /** Forget the followed job and both choices: they name records of the session that ended. */
+  reset() {
+    this.follow = NO_FOLLOW;
+    this.#selected = null;
+    this.#comparison = null;
+    this.#record = null;
+    this.#request = '';
+    this.#lookedFor = this.#readFor = undefined;
   }
 
   get selected() {

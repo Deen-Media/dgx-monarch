@@ -151,15 +151,19 @@ test('the Grids guide works one example through and walks a first comparison', a
     'For example, steps [20, 30, 40] on Axis A and cfg [3.5, 5] on Axis B make 3 × 2 = 6 cells with the same prompt and seed.',
     // Axis A is the outer loop of the backend's itertools.product, so Axis B changes first.
     'Cell 1 is 20 steps at CFG 3.5, cell 2 is 20 steps at CFG 5, cell 3 is 30 steps at CFG 3.5, and so on to cell 6, 40 steps at CFG 5.',
-    'if 30 and 40 steps look alike, 30 steps is enough for this prompt.',
+    'Compare 30 and 40 steps at the same CFG.',
     'Your first comparison: 20 steps against 40',
     'Here, choose steps for Axis A and write [20, 40].',
     'Leave Axis B on No second axis and Seed policy on Fixed draft seeds, so both cells use the seed shown in Create.',
     'Press Validate every cell. The preview reads 2 cells · 2 jobs.',
     'press Inspect full submission on cell 1 and View its output. Then press Inspect full submission on cell 2 and Compare on its output.',
-    'Only the steps changed, so any difference in the pictures comes from the steps.',
+    'Only the step count changed in the recorded settings.',
+    // The contract's reproduction note: hardware and kernel determinism are not guaranteed.
+    'Two runs with identical settings can produce different pictures, so this comparison alone cannot tell you what caused a difference.',
   ])
     assert.ok(text.includes(line), line);
+  assert.equal(text.includes('any difference in the pictures comes from the steps'), false);
+  assert.doesNotMatch(text, /that is what a clear difference in the pictures shows/);
   const ordered = ['What a grid does', 'How to run a grid', 'Your first comparison'];
   const places = ordered.map((heading) => text.indexOf(heading));
   assert.deepEqual(

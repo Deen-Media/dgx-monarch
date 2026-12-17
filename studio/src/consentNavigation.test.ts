@@ -103,7 +103,7 @@ const operations = () =>
     'options',
     `'use strict';
     let action = '', parameters = {}, preview = { id: 'old-plan' }, confirmed = true,
-      consent = null, appliedId = '';
+      consent = null, appliedId = '', reviewTicket = 0, busy = false, pending = false;
     ${operationsCode}
     return { open, useCard, state: () => ({ action, parameters, preview, confirmed, consent, appliedId }) };`,
   )(OPTIONS);

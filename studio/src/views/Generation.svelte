@@ -10,6 +10,7 @@
     GraphConnection,
   } from '../contracts';
   import { exportJSON } from '../files';
+  import { readDraftJSON } from '../exactJson';
   import { checkImportFile, checkRequestBody, type StudioClient } from '../api';
   import { filterKeyAction, loadWorkflow, workflowChoices, workflowTitle } from '../workflowChoice';
   import { operationChoices, outputSummary, workflowTraits } from '../workflowTraits';
@@ -18,6 +19,7 @@
   import { fieldIssues, inspectionIssues, summaryIssues } from '../fieldIssues';
   import { followIssues, type IssueRefresh } from '../issueRefresh';
   import { presentFields } from '../fieldPresentation';
+  import { workflowGraph } from '../workflowGraph';
   import { footerRoom } from '../footerRoom';
   import AssetEditor from '../components/AssetEditor.svelte';
   import DurationControl from '../components/DurationControl.svelte';
@@ -76,7 +78,8 @@
     changeDraft: ChangeDraft;
     inspect: InspectWorkflow;
     fail: ReportError;
-    undo: () => void;
+    /** Restores the draft as it was before the last change; absent while there is none to restore. */
+    undo?: () => void;
     /** Generate starts a valid job at once; with `review` true it opens Review settings first. */
     prepareJob: (review?: boolean) => Promise<void>;
     /** Apply values that change a dynamic choice and rebuild the bindings from them. */
@@ -90,6 +93,8 @@
   } = $props();
   // Prompt and Negative prompt where the roles are known; other text boxes name their node.
   let names = $derived(presentFields(draft, bindings, catalog.object_info));
+  // A workflow too deeply nested to read whole is read in part; the page says so.
+  let graphNote = $derived(workflowGraph(draft.workflow, catalog.object_info).note);
   // A field the draft cannot submit keeps Generate off; the summary names it, by the name the
   // field shows, its node when another field shows that name too, and why.
   let invalid = $derived(fieldIssues(bindings, draft.values, draft.workflow, names));
@@ -180,7 +185,10 @@
     if (!file) return;
     try {
       checkImportFile(file.size, requestLimit, 'Workflow file');
-      const workflow = JSON.parse(await file.text());
+      const workflow = readDraftJSON(
+        await file.text(),
+        'Workflow file',
+      ) as WorkflowEntry['workflow'];
       checkRequestBody({ workflow }, requestLimit, 'This workflow');
       await inspect(workflow, file.name);
     } catch (e) {
@@ -227,6 +235,7 @@
   >{#if chosen}<small class="workflow-file mono">{chosen.name}</small>{/if}{#if traits}<small
       class="workflow-output">Output: {outputSummary(traits)}</small
     >{/if}
+  {#if graphNote}<p class="warning" role="status">{graphNote}</p>{/if}
   <div class="workflow-actions">
     <label class="button import-label"
       >Import JSON<input
@@ -245,7 +254,7 @@
       disabled={!draft.workflow}
       onclick={() => exportJSON(draft.workflow, `${draft.workflowName || 'workflow'}.json`)}
       >Export</button
-    ><button onclick={undo} disabled={!dirty}>Undo</button>
+    ><button onclick={undo} disabled={!undo}>Undo</button>
   </div>
   <div class="input-row">
     <div>

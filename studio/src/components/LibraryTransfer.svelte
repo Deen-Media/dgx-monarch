@@ -1,17 +1,30 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { submissionRefused } from '../submissionRefusal';
+  import {
+    checkLibraryFile,
+    checkLibraryRequest,
+    libraryText,
+    parseLibrary,
+  } from '../libraryImport';
   import { requireLibraryReceipt } from '../libraryImport';
   import type { StudioClient } from '../api';
-  import { exportJSON } from '../files';
-  import { restoreSession, validLibrary, type LibraryPlan as Plan } from '../sessionRecovery';
+  import { exportText } from '../files';
+  import { readExactJSON, readLibraryJSON, showExactJSON, writeBody } from '../exactJson';
+  import {
+    restoreSession,
+    settleAttempt,
+    validLibrary,
+    type LibraryPlan as Plan,
+  } from '../sessionRecovery';
   import RecoveryNotice from './RecoveryNotice.svelte';
   let {
     client,
     projectId = '',
     onrefresh,
   }: { client: StudioClient; projectId?: string; onrefresh: () => Promise<void> } = $props();
-  let document = $state<unknown>(null),
+  // Immutable after reading. A snapshot would lose the original float literals.
+  let document = $state.raw<unknown>(null),
     name = $state(''),
     mode = $state('merge'),
     plan = $state<Plan | null>(null);
@@ -26,61 +39,102 @@
   let uncertain = $state(false),
     recoveryBlocked = $state(false);
   const storage = 'dgxm.studio.library.pending.v1';
-  onMount(() => {
-    const restored = restoreSession(storage, validLibrary);
+  /** Bring back an import whose outcome this tab never saw, with every digit of its plan. */
+  function restorePending() {
+    const restored = restoreSession(storage, validLibrary, readExactJSON);
     recoveryBlocked = restored.blocked;
+    if (restored.warning) error = restored.warning;
     if (restored.value) {
       ({ plan, key, name } = restored.value);
       uncertain = true;
     }
+  }
+  onMount(restorePending);
+  let departed = false;
+  onDestroy(() => {
+    departed = true;
+    sourceGeneration++;
   });
+  /** Read the chosen file, then clear the choice, so choosing the same file again reads it again. */
+  async function choose(input: { files: ArrayLike<File> | null; value: string }) {
+    try {
+      await read(input.files?.[0]);
+    } finally {
+      input.value = '';
+    }
+  }
   async function read(file?: File) {
     if (recoveryBlocked || !file || uncertain) return;
     const ticket = ++sourceGeneration;
     reading = true;
+    // A new choice replaces the earlier library whatever becomes of it: a file that cannot be
+    // read leaves nothing reviewed and nothing to import.
+    document = null;
+    name = '';
+    plan = null;
+    choices = {};
+    confirmed = false;
+    error = '';
     try {
-      if (file.size > 4 * 1024 * 1024) throw new Error('Library imports are limited to 4 MiB.');
-      const incoming = JSON.parse(await file.text());
+      checkLibraryFile(file.size);
+      const incoming = parseLibrary(await file.text());
       if (ticket !== sourceGeneration) return;
       document = incoming;
       name = file.name;
-      plan = null;
-      choices = {};
-      confirmed = false;
-      error = '';
     } catch (cause) {
-      error = String(cause);
+      if (ticket === sourceGeneration) error = String(cause);
     } finally {
       if (ticket === sourceGeneration) reading = false;
     }
   }
   async function review() {
-    if (recoveryBlocked || uncertain || busy || reading) return;
+    if (recoveryBlocked || uncertain || busy || reading || !document) return;
     const ticket = sourceGeneration;
     busy = true;
     error = '';
+    // Keep unresolved choices editable if the request is too large to send.
+    if (plan?.ready) plan = null;
     confirmed = false;
     try {
-      const reviewed = await client.request<Plan>('/library/import/preview', {
-        library: $state.snapshot(document),
-        mode,
-        choices: $state.snapshot(choices),
-      });
+      const body = { library: document, mode, choices: $state.snapshot(choices) };
+      checkLibraryRequest(body);
+      plan = null;
+      // Read exactly, as the library was: the plan shows each record with every digit.
+      const reviewed = await client.request<Plan>(
+        '/library/import/preview',
+        body,
+        'POST',
+        readExactJSON,
+      );
       if (ticket !== sourceGeneration) return;
-      plan = reviewed;
       key = crypto.randomUUID();
+      confirmed = false;
+      plan = reviewed;
     } catch (cause) {
-      error = String(cause);
+      if (ticket === sourceGeneration) error = String(cause);
     } finally {
       busy = false;
     }
   }
   async function apply() {
-    if (recoveryBlocked || reading || !plan || !confirmed || !plan.ready) return;
+    if (departed || recoveryBlocked || busy || reading || !plan || !confirmed || !plan.ready)
+      return;
+    const body = {
+      preview_id: plan.id,
+      digest: plan.digest,
+      confirmed: true,
+      idempotency_key: key,
+    };
+    try {
+      checkLibraryRequest(body);
+    } catch (cause) {
+      error = String(cause);
+      return;
+    }
     busy = true;
     error = '';
     try {
-      sessionStorage.setItem(storage, JSON.stringify({ plan: $state.snapshot(plan), key, name }));
+      sessionStorage.setItem(storage, writeBody({ plan: $state.snapshot(plan), key, name }));
     } catch {
       busy = false;
       error = 'The import was not sent because its retry identity could not be saved locally.';
@@ -90,34 +144,51 @@
     try {
       const result = await client.request<{ imported: number; repair_list: unknown[] }>(
         '/library/import',
-        { preview_id: plan.id, digest: plan.digest, confirmed: true, idempotency_key: key },
+        body,
       );
+      if (departed) return;
       requireLibraryReceipt(result);
       notice = `${result.imported} records imported; ${result.repair_list.length} unresolved source references. No jobs were dispatched.`;
-      sessionStorage.removeItem(storage);
       uncertain = false;
       plan = null;
+      confirmed = false;
       document = null;
       name = '';
-      await onrefresh();
+      const warning = settleAttempt(storage, key, () => sessionStorage);
+      if (warning) error = 'The companion returned an import receipt. ' + warning;
+      try {
+        await onrefresh();
+      } catch (cause) {
+        if (!departed) error = `Library refresh failed. ${String(cause)} ${error}`.trim();
+      }
     } catch (cause) {
+      if (departed) return;
       if (submissionRefused(cause, 'library')) {
         uncertain = false;
-        sessionStorage.removeItem(storage);
+        // The refused plan can never be imported, so it goes, and Import with it.
+        plan = null;
+        confirmed = false;
       }
       error = `${String(cause)} ${uncertain ? 'Retry uses the same import identity.' : 'Review the import again before retrying.'}`;
+      if (!uncertain) {
+        const warning = settleAttempt(storage, key, () => sessionStorage);
+        if (warning) error += ' ' + warning;
+      }
     } finally {
       busy = false;
     }
   }
   async function download(scoped: boolean) {
     try {
-      exportJSON(
-        await client.request(
-          `/library/export${scoped && projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`,
-        ),
-        scoped ? 'monarch-project.json' : 'monarch-library.json',
+      const query = scoped && projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
+      const library = await client.request(
+        `/library/export${query}`,
+        undefined,
+        'GET',
+        readLibraryJSON,
       );
+      if (departed) return;
+      exportText(libraryText(library), scoped ? 'monarch-project.json' : 'monarch-library.json');
     } catch (cause) {
       error = String(cause);
     }
@@ -139,7 +210,7 @@
         type="file"
         accept=".json,application/json"
         disabled={recoveryBlocked || uncertain || busy || reading}
-        onchange={(event) => void read(event.currentTarget.files?.[0])}
+        onchange={(event) => void choose(event.currentTarget)}
       /></label
     >
   </div>
@@ -191,11 +262,7 @@
         >
         <details>
           <summary>Compare record data</summary>
-          <pre>{JSON.stringify(
-              { current: conflict.current, incoming: conflict.incoming },
-              null,
-              2,
-            )}</pre>
+          <pre>{showExactJSON({ current: conflict.current, incoming: conflict.incoming })}</pre>
         </details>
       </div>
     {/each}
@@ -205,7 +272,7 @@
       >{/if}
     {#if plan.repair_list.length}<details open>
         <summary>Source references requiring repair</summary>
-        <pre>{JSON.stringify(plan.repair_list, null, 2)}</pre>
+        <pre>{showExactJSON(plan.repair_list)}</pre>
       </details>{/if}
     <label class="check-line"
       ><input type="checkbox" bind:checked={confirmed} disabled={!plan.ready} />I reviewed all

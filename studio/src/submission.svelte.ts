@@ -1,7 +1,9 @@
 import { ApiError, requireRecordIdentity } from './api';
+import { settleAttempt } from './attemptStorage';
 import { draftRefusal, type DraftRefusal } from './draftRefusal';
 import { reviewDecided } from './reviewSummary';
 import { submissionRefused } from './submissionRefusal';
+import { sessionMark } from './sessionScope';
 import type { Connection } from './connection.svelte';
 import type { Binding, Draft } from './model';
 import type { Job, JobPreview } from './contracts';
@@ -36,6 +38,7 @@ export class Submission {
   recoveryError = $state('');
   /** Why the pending submission is unresolved; the pending banner shows it. */
   outcome = $state('');
+  storageWarning = $state('');
   /**
    * The request identity this page sent, by a submit or a retry of the retained request. An
    * identity restored after a reload is not it, so a job that had already ended then is old.
@@ -115,11 +118,29 @@ export class Submission {
     this.confirmation = '';
   }
 
-  private clearPending() {
+  private clearPending(accepted = true) {
+    const key = this.pending?.key;
     this.pending = null;
     this.confirmedMissing = false;
     this.outcome = '';
-    sessionStorage.removeItem(PENDING_KEY);
+    const warning = key && settleAttempt(PENDING_KEY, key);
+    this.storageWarning = warning
+      ? (accepted
+          ? 'The companion recorded the job. '
+          : 'The companion refused this submission. ') + warning
+      : '';
+  }
+
+  // A snapshot can find a job before the send returns. Allow that same job to be
+  // followed, but never let its reply settle a later review, request or session.
+  private pendingGuard() {
+    const session = sessionMark(),
+      pending = this.pending,
+      review = this.key;
+    return () =>
+      session === sessionMark() &&
+      review === this.key &&
+      (this.pending === pending || !this.pending);
   }
 
   async submit() {
@@ -131,52 +152,65 @@ export class Submission {
     this.pending = { key: this.key, preview_id: this.preview.id };
     try {
       sessionStorage.setItem(PENDING_KEY, JSON.stringify(this.pending));
+      this.storageWarning = '';
     } catch (error) {
       this.pending = null;
       throw error;
     }
+    const current = this.pendingGuard();
+    let job: Job;
     try {
-      const job = await this.connection.client.request<Job>('/jobs', {
+      job = await this.connection.client.request<Job>('/jobs', {
         preview_id: this.preview.id,
         idempotency_key: this.key,
       });
+      if (!current()) return;
       requireRecordIdentity(job);
-      this.clearPending();
-      this.confirm();
-      await this.connection.refresh();
-      return job;
     } catch (error) {
+      if (!current() || !this.pending) return;
       if (submissionRefused(error, 'job')) {
-        this.clearPending();
+        this.clearPending(false);
         this.preview = null;
         this.acknowledged = [];
-      } else if (this.pending) {
+      } else {
         this.outcome =
           'Submission outcome unknown until reconciled. Do not create a new submission.';
       }
       await this.connection.refresh().catch(() => {});
+      if (!current()) return;
       throw error;
     }
+    if (this.pending) this.clearPending();
+    this.confirm();
+    // The job is accepted whatever the status read after it does: the caller follows the job,
+    // and the poll reads the status again and reports a connection that stays down.
+    await this.connection.refresh().catch(() => {});
+    if (current()) return job;
   }
 
   async reconcile() {
     if (!this.pending) return true;
+    const current = this.pendingGuard();
     try {
       requireRecordIdentity(
         await this.connection.client.request(
           `/jobs/request/${encodeURIComponent(this.pending.key)}`,
         ),
       );
-      this.clearPending();
-      await this.connection.refresh();
-      return true;
     } catch (error) {
+      if (!current()) return;
+      if (!this.pending) return true;
       if (error instanceof ApiError && error.status === 404) {
         this.confirmedMissing = true;
         return false;
       }
       throw error;
     }
+    // Found: a status read that fails after it says nothing about the request.
+    if (!current()) return;
+    if (this.pending) this.clearPending();
+    await this.connection.refresh().catch(() => {});
+    if (current()) return true;
   }
 
   async retryRetained() {
@@ -184,6 +218,7 @@ export class Submission {
       throw new Error('Reconcile the request before retrying.');
     this.confirmedMissing = false;
     this.createdKey = this.pending.key;
+    const current = this.pendingGuard();
     try {
       requireRecordIdentity(
         await this.connection.client.request('/jobs', {
@@ -192,15 +227,21 @@ export class Submission {
         }),
       );
     } catch (error) {
+      if (!current() || !this.pending) return;
       if (submissionRefused(error, 'job')) {
-        this.clearPending();
+        this.clearPending(false);
         this.preview = null;
         this.acknowledged = [];
       }
       throw error;
     }
+    if (!current() || !this.pending) return;
     this.clearPending();
-    await this.connection.refresh();
+    try {
+      await this.connection.refresh();
+    } catch (error) {
+      if (current()) throw error;
+    }
   }
 
   observe(jobs: Job[]) {

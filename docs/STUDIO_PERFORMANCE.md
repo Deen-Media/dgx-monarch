@@ -1,6 +1,6 @@
 # Studio measurement record
 
-Asset sizes updated: 2026-12-01 (UTC). Observer timings updated: 2026-10-21
+Asset sizes updated: 2026-12-17 (UTC). Observer timings updated: 2026-10-21
 (UTC). Status: partial engineering measurements; performance acceptance remains
 **NOT RUN**.
 
@@ -13,8 +13,13 @@ overhead.
 
 | Asset | Bytes | Gzip bytes |
 |---|---:|---:|
-| `index-CtkGiVr7.js` | 353,828 | 124,856 |
+| `index.html` | 450 | 309 |
+| `index-FSDPTsIv.js` | 370,674 | 131,279 |
 | `index-DZRUgSeS.css` | 42,709 | 9,864 |
+
+The preceding bundle used `index-BatyBEbV.js` (370,614 bytes, 131,239
+gzip bytes) and the same stylesheet. Its `index.html` measured 450 bytes
+and 308 gzip bytes.
 
 ## CPU observer microbenchmark
 
@@ -100,8 +105,8 @@ checks against the synthetic fixture for workflow import, generation
 review/submission, a two-cell grid, durable results, thumbnail gallery and image
 viewer. Those checks ran on an earlier build of the bundle and recorded no
 browser name, browser version or bundle hash. The
-[browser procedure](../studio/tests/README.md#browser-checks) repeats them on
-the shipped bundle. These checks do not establish video, accessibility or
+[browser procedure](../studio/tests/README.md#browser-checks) describes how
+to repeat them on the shipped bundle. These checks do not establish video, accessibility or
 long-session performance acceptance.
 
 The [interface QA record](STUDIO_INTERFACE_QA.md) adds scoped responsive,

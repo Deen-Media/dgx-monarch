@@ -40,6 +40,11 @@ const appGenerate = new Function(
   return prepareJob(review).then(() => ({ busy, error, dirty, owned, calls }));`,
 );
 
+test('a reply discarded by the submission does not follow a job or settle the draft', async () => {
+  const done = await appGenerate('ready', () => undefined, undefined);
+  assert.deepEqual([done.busy, done.error, done.dirty, done.owned], [false, '', true, []]);
+});
+
 test('Generate starts a job that needs no decision at once, with no dialog', async () => {
   const draft = { values: { seed: 1 } };
   const bindings = [{ id: 'root:6:text' }];

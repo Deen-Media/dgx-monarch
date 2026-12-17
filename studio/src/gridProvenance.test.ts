@@ -6,6 +6,7 @@ import { parseExactJSON, readExactJSON, writeExactJSON } from './exactJson.ts';
 import { COMPARE_DEPTH, differenceText, parameterDifferences } from './gallery.ts';
 import * as gridState from './gridState.ts';
 import { GridReviewGuard } from './gridReview.ts';
+import { StudioClient } from './api.ts';
 
 // Review F12: grid cell inspection, grid export and the comparison keep every digit of a whole
 // number above 2**53 - 1, as the gallery and queue exports already do.
@@ -59,7 +60,7 @@ function gridExport(client: unknown) {
     'readExactJSON',
     'writeExactJSON',
     `'use strict';
-    const downloads = [];
+    const departed = false, downloads = [];
     let error = '';
     const exportText = (text, name) => downloads.push([name, text]);
     const fail = (cause) => { error = cause instanceof Error ? cause.message : String(cause); };
@@ -137,7 +138,7 @@ function prepareGrid(client: unknown, change: Record<string, unknown> = {}) {
     'GridReviewGuard',
     'change',
     `'use strict';
-    let recoveryBlocked = false, dispatchPending = false, retryPending = false, loadGeneration = 0;
+    let departed = false, recoveryBlocked = false, dispatchPending = false, retryPending = false, loadGeneration = 0;
     let busy = false, error = '', confirmed = false, preview = null, grid = null, selected = [];
     let cellPage = 0, requestKey = '', retryKey = '', retryIndices = [], reviewedFields = null;
     let reviewedKey = null;
@@ -249,29 +250,164 @@ test('the comparison reads exact records and says when it compared a field whole
   assert.doesNotMatch(grids, /exportJSON/);
 });
 
-test('Validate every cell refuses, by its digits, a value this browser would send rounded', async () => {
+const twoAxes = { axisA: '8.steps', axisB: '8.cfg', valuesA: '[20]', valuesB: '[4]' };
+
+async function checkAxis(axis: 'A' | 'B', text: string, pattern: RegExp) {
+  const fields = { ...twoAxes, ['values' + axis]: text };
+  const sent: string[] = [];
+  const originalFetch = globalThis.fetch;
+  let result;
+  try {
+    globalThis.fetch = async (url, init) => {
+      sent.push(String(url) + ' ' + String(init?.body));
+      return new Response('{"id":"plan","digest":"d","cells":[]}');
+    };
+    result = await prepareGrid(new StudioClient('fixture'), fields)();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const { error, preview } = result;
+  const body = await renderComponent('./components/GridDefinition.svelte', {
+    client: { request: async () => ({ records: [], next_offset: null }) },
+    editable: ['steps', 'cfg'].map((name) => ({
+      id: '8.' + name,
+      type: 'FLOAT',
+      node_id: '8',
+      input_name: name,
+      label: name,
+      resolved: true,
+    })),
+    ...gridState.defaultGridFields(),
+    ...fields,
+    hasWorkflow: true,
+    busy: false,
+    blocked: false,
+    onvalidate() {},
+  });
+  const end = body.indexOf('Validate every cell');
+  const button = body.slice(body.lastIndexOf('<button', end), end);
+  assert.equal(sent.length, 0, 'unexpected preview: ' + sent[0]?.slice(0, 250));
+  assert.equal(preview, null);
+  assert.match(error, new RegExp('^Axis ' + axis + ' '));
+  assert.match(error, pattern);
+  assert.match(button, /disabled/);
+  assert.match(button, /aria-describedby="grid-validate-reason"/);
+  const reason = body.match(/<small id="grid-validate-reason"[^>]*>([^<]*)<\/small>/);
+  assert.equal(reason?.[1], error, 'the page and request give the same reason');
+}
+
+for (const axis of ['A', 'B'] as const) {
+  for (const literal of ['1e400', '-1e400']) {
+    test(`Axis ${axis} blocks ${literal} on the page and in the preview request`, async () => {
+      await checkAxis(axis, '[' + literal + ']', new RegExp(literal + ', a number too large'));
+    });
+  }
+  test(`Axis ${axis} names the nested overflow in a value list`, async () => {
+    await checkAxis(
+      axis,
+      '[2,{"settings":[-1E999]}]',
+      /1\.settings\.0 is -1E999, a number too large/,
+    );
+  });
+  for (const sign of ['', '-']) {
+    for (const digits of [4300, 4301]) {
+      test(`Axis ${axis} refuses a ${sign || '+'} integer of ${digits} digits by the right rule`, async () => {
+        const literal = sign + '9'.repeat(digits);
+        const pattern =
+          digits > 4300 ? /4,300 digits/ : new RegExp(literal + ', a whole number outside');
+        await checkAxis(axis, '[' + literal + ']', pattern);
+      });
+    }
+  }
+  for (const literal of ['1e-400', '-4.9999999999999999', '0.1234567890123456789']) {
+    test(`Axis ${axis} cannot send ${literal} as a different value`, async () => {
+      await checkAxis(axis, '[' + literal + ']', /change|round/i);
+    });
+  }
+  test(`Axis ${axis} refuses excessive nesting before serialization`, async () => {
+    await checkAxis(axis, '['.repeat(30000) + '5' + ']'.repeat(30000), /deep|nesting/i);
+  });
+}
+
+test('the preview sends validated values once and never reinterprets the axis text', async () => {
+  const valuesA = '["1e400", 1.25, 5e-324, -1.5e+22, 9007199254740991]';
+  const valuesB = '[{"cfg": 1.20e-2}, ["-1e400"], 2e2]';
+  const parse = JSON.parse;
+  const sent: string[] = [];
+  const reads = new Map([
+    [valuesA, 0],
+    [valuesB, 0],
+  ]);
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url, init) => {
+      assert.equal(String(url), '/api/v1/grids/preview?summary=true');
+      sent.push(String(init?.body));
+      return new Response('{"id":"review","digest":"d","cells":[]}');
+    };
+    JSON.parse = ((text: string) => {
+      if (reads.has(text)) {
+        reads.set(text, reads.get(text)! + 1);
+        if (reads.get(text)! > 1) return [null];
+      }
+      return parse(text);
+    }) as typeof JSON.parse;
+    const { error } = await prepareGrid(new StudioClient('fixture'), {
+      ...twoAxes,
+      valuesA,
+      valuesB,
+    })();
+    assert.equal(error, '');
+  } finally {
+    JSON.parse = parse;
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(sent.length, 1);
+  assert.deepEqual(parse(sent[0]).axes, [
+    { name: twoAxes.axisA, values: parse(valuesA) },
+    { name: twoAxes.axisB, values: parse(valuesB) },
+  ]);
+  assert.ok([...reads.values()].every((count) => count <= 1));
+});
+
+test('Validate every cell explains the safe integer range even for exact powers of two', async () => {
   const ready = { axisA: '8.seed', axisB: '', valuesA: '[20, 30]', valuesB: '' };
   const blocker = (change: Record<string, unknown>) =>
     gridState.validateBlocker(true, { ...ready, ...change });
   assert.equal(blocker({ valuesA: '[9007199254740991, -9007199254740991, 1]' }), '');
+  // 2**53 is exactly representable, but its next integer would become the same number.
+  assert.equal(
+    blocker({ valuesA: '[9007199254740992]' }),
+    'Axis A holds 9007199254740992, a whole number outside the safe integer range of -9007199254740991 to 9007199254740991. Use a value inside that range.',
+  );
   assert.match(
     blocker({ valuesA: '[-9007199254740993]' }),
-    /^Axis A holds -9007199254740993, a whole number outside -9007199254740991 to 9007199254740991,/,
+    /^Axis A holds -9007199254740993, a whole number outside the safe integer range of -9007199254740991 to 9007199254740991\./,
   );
   assert.equal(
     blocker({ valuesA: '[9007199254740993]' }),
-    'Axis A holds 9007199254740993, a whole number outside -9007199254740991 to 9007199254740991, which this browser cannot send exactly. Use a value inside that range.',
+    'Axis A holds 9007199254740993, a whole number outside the safe integer range of -9007199254740991 to 9007199254740991. Use a value inside that range.',
   );
   assert.equal(
     blocker({ axisB: '8.cfg', valuesB: `[9007199254740992, 9007199254740993, ${UINT64_MAX}]` }),
-    `Axis B holds 9007199254740992, 9007199254740993 and ${UINT64_MAX}, whole numbers outside -9007199254740991 to 9007199254740991, which this browser cannot send exactly. Use values inside that range.`,
+    `Axis B holds 9007199254740992, 9007199254740993 and ${UINT64_MAX}, whole numbers outside the safe integer range of -9007199254740991 to 9007199254740991. Use values inside that range.`,
   );
-  // The Base seed box holds a plain number, so a typed seed above 2**53 - 1 is already rounded.
+  // These exponent forms keep their decimal values when written.
+  assert.equal(blocker({ valuesA: '[1e22]' }), '');
+  assert.equal(blocker({ valuesA: '[1e21, -2.5e30, 1.5]' }), '');
+  // The same size written as digits is a whole number, and a whole float below 1e21 would be
+  // sent as digits: both are refused, as before.
+  assert.match(
+    blocker({ valuesA: '[10000000000000000000000]' }),
+    /^Axis A holds 10000000000000000000000, a whole number outside /,
+  );
+  assert.match(blocker({ valuesA: '[1e20]' }), /^Axis A holds 100000000000000000000, a whole /);
+  // A caller may pass an already rounded seed even though the box rejects it.
   const typed = Number('9007199254740993');
   assert.equal(blocker({ seedPolicy: 'increment', baseSeed: Number(MAX_SAFE) }), '');
   assert.equal(
     blocker({ seedPolicy: 'increment', baseSeed: typed }),
-    'The base seed is above 9007199254740991, the largest whole number this browser sends exactly. Use a smaller base seed.',
+    'The base seed is above 9007199254740991, the largest safe integer. Use a smaller base seed.',
   );
   assert.equal(blocker({ seedPolicy: 'fixed', baseSeed: typed }), '', 'Fixed sends no base seed');
   // The definition shows the line and keeps Validate off.
@@ -305,6 +441,42 @@ test('Validate every cell refuses, by its digits, a value this browser would sen
     const { error, preview } = await prepareGrid(client, change)();
     assert.deepEqual(sent, []);
     assert.equal(preview, null);
-    assert.match(error, /this browser (cannot send|sends) exactly/);
+    assert.match(error, /safe integer/);
   }
+});
+
+test('an axis cannot bypass the integer digit limit by falling back to a rounded number', () => {
+  for (const sign of ['', '-']) {
+    const refusal = gridState.validateBlocker(true, {
+      axisA: '8.seed',
+      axisB: '',
+      valuesA: `[${sign}${'9'.repeat(4301)},20]`,
+      valuesB: '',
+    });
+    assert.match(refusal, /4,300 digits/);
+  }
+});
+
+test('a failed axis read never falls back to a second, rounded parse', () => {
+  // Simulate a parser that cannot complete the first read.
+  const parse = JSON.parse;
+  let calls = 0;
+  JSON.parse = ((text: string) => {
+    calls += 1;
+    if (calls === 1) throw new RangeError('Maximum call stack size exceeded');
+    return parse(text);
+  }) as typeof JSON.parse;
+  let refusal: string;
+  try {
+    refusal = gridState.validateBlocker(true, {
+      axisA: '8.seed',
+      axisB: '',
+      valuesA: '[9007199254740993, 20]',
+      valuesB: '',
+    });
+  } finally {
+    JSON.parse = parse;
+  }
+  assert.equal(calls, 1);
+  assert.match(refusal, /^Axis A values are nested too deeply to send/);
 });

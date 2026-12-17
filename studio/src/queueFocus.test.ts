@@ -62,7 +62,8 @@ function queue(options: {
     'queueRowId',
     `'use strict';
     const asked = [], failures = [], scrolled = [];
-    let focus = options.focus, pinned = null, selectedJob = null, revision = 0, history = [],
+    let focus = options.focus, pinned = null, selectedJob = null, revision = 0, revealing = 0,
+      history = [],
       cursor = null, loading = true, query = '', status = '', page = 0, terminal = [];
     const active = options.active ?? [], jobs = [...active, ...(options.snapshot ?? [])];
     const keptPage = (value) => value;

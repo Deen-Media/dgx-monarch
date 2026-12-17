@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   GALLERY_KINDS,
   GALLERY_STATES,
+  differenceText,
   galleryEntries,
   galleryQuery,
   hasDimensions,
@@ -152,7 +153,63 @@ test('virtual gallery bounds mounted items independently of total library size',
 });
 test('comparison reports changed and missing values without guessing semantics', () => {
   assert.deepEqual(parameterDifferences({ seed: 1, lora: ['x'] }, { seed: 2 }), [
-    { key: 'lora.0', left: 'x', right: undefined },
+    { key: 'lora[0]', left: 'x', right: undefined },
     { key: 'seed', left: 1, right: 2 },
   ]);
+});
+test('a leading empty key stays distinct from the root and its other children', () => {
+  for (const child of [{ a: 1 }, [1]]) {
+    const rows = parameterDifferences({ '': child }, child);
+    assert.equal(rows.length, 2);
+    assert.notEqual(rows[0].key, rows[1].key);
+    assert.ok(rows.some((row) => row.left === 1 && row.right === undefined));
+    assert.ok(rows.some((row) => row.right === 1 && row.left === undefined));
+  }
+  const [change] = parameterDifferences({ '': { a: 1 }, a: 2 }, { '': { a: 3 }, a: 2 });
+  assert.deepEqual([change?.left, change?.right], [1, 3]);
+  assert.notEqual(change.key, 'a');
+});
+
+test('two submissions of different shape never compare as the same', () => {
+  const rows = (left: unknown, right: unknown) =>
+    parameterDifferences(left, right).map((row) => [row.key, row.left, row.right]);
+  // An empty list or map is a value of its own: not a missing key, and not each other.
+  assert.deepEqual(rows({ loras: [] }, {}), [['loras', [], undefined]]);
+  assert.deepEqual(rows({ loras: {} }, {}), [['loras', {}, undefined]]);
+  assert.deepEqual(rows({ loras: [] }, { loras: {} }), [['loras', [], {}]]);
+  assert.deepEqual(rows({ a: { b: [] } }, { a: { b: ['x'] } }), [
+    ['a.b', [], undefined],
+    ['a.b[0]', undefined, 'x'],
+  ]);
+  assert.deepEqual(rows({ loras: [] }, { loras: [] }), []);
+  assert.equal(parameterDifferences({ loras: [] }, {})[0].whole, undefined);
+  assert.equal(differenceText([]), '[]');
+  // A key that holds a dot is not the nested key of the same spelling.
+  assert.deepEqual(rows({ 'a.b': 1 }, { a: { b: 1 } }), [
+    ['a.b', undefined, 1],
+    ['a\\.b', 1, undefined],
+  ]);
+  // A list is not a map keyed by its indices.
+  assert.deepEqual(rows({ link: ['4', 0] }, { link: { 0: '4', 1: 0 } }), [
+    ['link.0', undefined, '4'],
+    ['link.1', undefined, 0],
+    ['link[0]', '4', undefined],
+    ['link[1]', 0, undefined],
+  ]);
+  assert.deepEqual(rows({ 'x[0]': 1 }, { x: [1] }), [
+    ['x[0]', undefined, 1],
+    ['x\\[0]', 1, undefined],
+  ]);
+  assert.deepEqual(rows({ 'a\\': { b: 1 } }, { 'a\\.b': 1 }), [
+    ['a\\\\.b', 1, undefined],
+    ['a\\\\\\.b', undefined, 1],
+  ]);
+  // The ordinary paths read as before: node ids and input names joined by dots.
+  assert.deepEqual(rows({ prompt: { 3: { inputs: { seed: 1 } } } }, { prompt: {} }), [
+    ['prompt', undefined, {}],
+    ['prompt.3.inputs.seed', 1, undefined],
+  ]);
+  // Two empty submissions have nothing to compare.
+  assert.deepEqual(rows({}, {}), []);
+  assert.deepEqual(rows({}, { seed: 1 }), [['seed', undefined, 1]]);
 });

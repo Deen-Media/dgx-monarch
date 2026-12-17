@@ -79,14 +79,14 @@
   );
   // Only uploads carry dimensions; keep the controls while a size filter is set so it can be cleared.
   const sizeFilters = $derived(!!widthFilter || !!heightFilter || hasDimensions(loaded));
-  async function loadPage(parameters = query, reset = false) {
+  async function loadPage(parameters = query, reset = false, api = client) {
     const ticket = reset ? ++generation : generation;
     loading = true;
     loadError = '';
     // Keep the current page on screen until the new one arrives, as Queue does.
     const cursor = reset ? null : nextCursor;
     try {
-      const page = await client.request<{ items: Artifact[]; next_cursor: string | null }>(
+      const page = await api.request<{ items: Artifact[]; next_cursor: string | null }>(
         `/artifacts?${parameters}${cursor ? '&cursor=' + encodeURIComponent(cursor) : ''}`,
       );
       if (ticket !== generation) return;
@@ -105,9 +105,12 @@
       if (ticket === generation) loading = false;
     }
   }
+  // The effect reads the client as well as the query: a Reconnect hands the view a new client,
+  // and the list on screen was read before the connection went stale.
   $effect(() => {
-    const parameters = query;
-    const timer = setTimeout(() => void loadPage(parameters, true), 200);
+    const parameters = query,
+      api = client;
+    const timer = setTimeout(() => void loadPage(parameters, true, api), 200);
     return () => clearTimeout(timer);
   });
   async function download(artifact: Artifact) {

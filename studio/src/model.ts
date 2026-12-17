@@ -114,6 +114,59 @@ export function bindingType(b: Binding) {
 export function bindingOptions(b: Binding): unknown[] {
   return b.schema?.choices ?? b.options ?? b.enum ?? b.validation?.options ?? [];
 }
+// The text a browser shows in an option collapses ASCII whitespace.
+const optionName = (text: string) => text.replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, '');
+
+/** Keep ordinary choices unchanged. DOM keys distinguish the rows. Display
+ * names distinguish their values, even when a literal looks like a type hint.
+ */
+export function fieldChoices(options: unknown[]) {
+  const used = new Set<string>();
+  const repeated = new Set<string>();
+  const names = new Set(['Choose an available value']);
+  const ambiguous = new Set<string>();
+  for (const option of options) {
+    const text = String(option);
+    if (used.has(text)) repeated.add(text);
+    used.add(text);
+    const name = optionName(text);
+    if (names.has(name)) ambiguous.add(name);
+    names.add(name);
+  }
+  let index = 0;
+  function unused() {
+    let key: string;
+    do {
+      key = '__unavailable__' + (index || '');
+      index++;
+    } while (used.has(key));
+    return key;
+  }
+  const placeholder = unused();
+  // Reserve all literal names first. Each stem visits each suffix at most
+  // once, even if the list already contains a long run of numbered names.
+  const labels = new Map<unknown, string>();
+  const next = new Map<string, number>();
+  function labelFor(option: unknown, text: string) {
+    const name = optionName(text);
+    if (!ambiguous.has(name)) return text;
+    const known = labels.get(option);
+    if (known !== undefined) return known;
+    const stem = (name ? name + ' ' : '') + '(' + typeof option + ')';
+    let label = stem;
+    let suffix = next.get(stem) ?? 2;
+    while (names.has(label)) label = stem + ' (' + suffix++ + ')';
+    next.set(stem, suffix);
+    names.add(label);
+    labels.set(option, label);
+    return label;
+  }
+  const rows = options.map((option) => {
+    const text = String(option);
+    return { key: repeated.has(text) ? unused() : text, option, label: labelFor(option, text) };
+  });
+  return { placeholder, rows };
+}
 export function bindingError(b: Binding, value: unknown): string | null {
   if (b.resolved === false)
     return b.reason ?? 'Unresolved input; repair workflow before submission.';
