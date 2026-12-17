@@ -25,6 +25,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
+from .lora_file_sizes import complete_file_bytes
 from .safetensors_header import DTYPE_BITS, TensorDescriptor, read_safetensors_header
 
 _NARROW_DTYPE_BITS = 8      # a quantized stray never gets upcast: stored width
@@ -380,7 +381,7 @@ def stack_file_bytes(stack: object) -> int | None:
         entries: Any
         resolve: Any
         entries, resolve = stack  # type: ignore[misc]
-        return sum(int(os.path.getsize(resolve(str(entry["name"])))) for entry in entries or ())
+        return complete_file_bytes(entries, resolve)
     except Exception:
         return None
 

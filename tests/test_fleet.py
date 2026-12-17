@@ -982,6 +982,8 @@ def _run_fleet_result(
 
     class Handle:
         world = 2
+        setup_key = (1, 1, 1, 1, False, 1, "auto", True, "fleet")
+        worker_capabilities = [{"rank": 0, "world": 1, "host": h.name} for h in _Config.hosts]
         # One GPU per box: rank equals box index, and with the driver on the
         # first box the labels it publishes read the head and the sibling.
         gpus_per_host = 1
@@ -998,7 +1000,7 @@ def _run_fleet_result(
             assert timeout_s >= 900
             return {
                 "latent": future,
-                "host": "test",
+                "host": self.config.hosts[future % self.world].name,
                 "sample_s": 0.1,
                 **({} if worker_rows is None else worker_rows[future]),
             }
@@ -1619,6 +1621,26 @@ def test_a_job_answered_by_another_boxs_host_is_marked(monkeypatch):
     first, second = ledger.snapshot()["jobs"]
     assert "host_reported" not in first
     assert (second["box"], second["host_reported"]) == ("the sibling", "worker-a")
+
+
+@pytest.mark.parametrize("failed_rank", [0, 1])
+def test_only_the_local_job_can_settle_fleet_residency(monkeypatch, failed_rank):
+    from dgx_monarch.nodes import residency_record
+
+    _fresh_fleet_ledger(monkeypatch)
+    residency_record.reset()
+    rows = [{"rank": 0}, {"rank": 1}]
+    rows[failed_rank]["latent"] = None
+    try:
+        with pytest.raises(RuntimeError, match="returned no latent"):
+            _run_fleet_result(monkeypatch, [torch.zeros(1, 1), torch.zeros(1, 1)],
+                              worker_rows=rows)
+        assert residency_record.held("model.safetensors") == (failed_rank == 1)
+        if failed_rank == 0:
+            assert residency_record.credit("model.safetensors", lambda: None) == (
+                False, residency_record.DOUBT_NOTE)
+    finally:
+        residency_record.reset()
 
 
 def test_a_reply_the_driver_rejected_leaves_its_row_open(monkeypatch):

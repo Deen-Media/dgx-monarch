@@ -1,10 +1,7 @@
 """Driver-side UMA footprint estimation and capacity refusal.
 
-At render time the driver stack is already reflected in ``MemAvailable``, so this
-module charges only a pending DiT load. Explicit-topology eager loads are checked
-earlier by ``nodes.loader_preflight``. The estimator is pure, reports its terms and
-options, and refuses only a complete over-budget result (docs/VALIDATION.md and
-docs/TROUBLESHOOTING.md #52).
+The render price charges a pending DiT load. The driver stack is reflected in
+``MemAvailable`` by then (docs/TROUBLESHOOTING.md #52).
 """
 from __future__ import annotations
 
@@ -15,23 +12,25 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import capacity_fit, mesh_safety, residency_mode
+from . import box_names, capacity_fit, mesh_safety, residency_mode
+from .box_names import driver_has_worker as driver_has_worker
 from .capacity_floor import ABSOLUTE_HOST_FLOOR_BYTES
 from .h3_rows import positive_entries
 from .loader_options import weight_dtype_from_options
 from .log import get_logger
+from .memory_amounts import ceiling_gib, max_fitting_bytes
+from .memory_amounts import reported_shortfall_gib as reported_shortfall_gib
+from .memory_amounts import shortfall_gib as shortfall_gib
 from .refusal import RefusalClass, refusal
 
 log = get_logger(__name__)
 
 _GIB = 2 ** 30
 
-# Separate escape hatch: disabling the activation estimator must not disable
-# this driver-side check (docs/TROUBLESHOOTING.md #52).
+# The activation estimator has a separate bypass.
 DRIVER_PREFLIGHT_DISABLE_ENV = "DGXM_DISABLE_DRIVER_PREFLIGHT"
 
-# Shared worker host floor; a larger operator ``uma_reserve_gb`` wins.
-# A separate driver floor could admit a load that its local worker refuses.
+# A larger operator reserve takes precedence over the shared host floor.
 _DEFAULT_RESERVE_BYTES = ABSOLUTE_HOST_FLOOR_BYTES
 
 # What a stock load holds above the file while it places the weights (the host copy beside
@@ -175,12 +174,11 @@ class DriverFootprintEstimate:
     mem_available: int = 0
     reserve: int = 0
     co_resident: bool = False
-    # The multiple of the file this host commits: 1.0 for a whole-file placement, one rank's
-    # share times the build factor for an FSDP shard build. dit_ceiling divides by the same
-    # number, or it would offer an artifact size that does not clear the budget.
+    # Whole-file placement uses 1.0. A shard build uses one rank's share times its build factor.
     weight_share: float = 1.0
     fsdp_world: int = 0
     notes: Mapping[str, str] = field(default_factory=dict)
+    cast_bytes: int = 0
 
     @property
     def projected(self) -> int:
@@ -212,9 +210,8 @@ class DriverFootprintEstimate:
             # The bounce buffer does not scale with the artifact, so it comes
             # off the budget before the share divides what is left.
             head = max(head - FSDP_BOUNCE_BUFFER_BYTES, 0)
-        if self.weight_bytes and self.arena_bytes:
-            return int(head / (share * (1.0 + _STOCK_PLACEMENT_RATIO)))
-        return int(head / share)
+        ratio = _STOCK_PLACEMENT_RATIO if self.weight_bytes and self.arena_bytes else 0.0
+        return max_fitting_bytes(head, share, ratio)
 
 
 def _gib(value: float) -> str:
@@ -303,10 +300,12 @@ def estimate_driver_footprint(
 def what_would_fit(estimate: DriverFootprintEstimate,
                    profile: DriverStackProfile) -> str:
     """Describe a reachable artifact or memory adjustment for this budget."""
+    if estimate.cast_bytes:
+        return f"What would fit here: {shortfall_gib(estimate.shortfall)} GiB more free memory. "
     if estimate.dit_ceiling < _GIB // 10:   # anything that prints as 0.0 GiB
         return (f"What would fit here: no DiT artifact of any size clears a "
                 f"{_gib(estimate.usable)} GiB budget, so this load needs "
-                f"{_gib(estimate.shortfall)} GiB more free memory. ")
+                f"{shortfall_gib(estimate.shortfall)} GiB more free memory. ")
     dit_note = f" ({profile.dit_note})" if profile.dit_note else ""
     # A ceiling from a shard price holds only for a shard build: staged as a whole-file load,
     # an artifact that size refuses. The text names the charged share (fraction times build
@@ -315,8 +314,8 @@ def what_would_fit(estimate: DriverFootprintEstimate,
                f"world {estimate.fsdp_world}"
                if estimate.fsdp_world >= 2 else "")
     return (f"What would fit here: a DiT artifact of at most "
-            f"{_gib(estimate.dit_ceiling)} GiB{sharded}{dit_note}, or "
-            f"{_gib(estimate.shortfall)} GiB more free memory. ")
+            f"{ceiling_gib(estimate.dit_ceiling)} GiB{sharded}{dit_note}, or "
+            f"{shortfall_gib(estimate.shortfall)} GiB more free memory. ")
 
 
 def render_refusal(estimate: DriverFootprintEstimate, unet_name: str,
@@ -429,7 +428,7 @@ def rank0_co_resident(mesh: Any) -> bool:
     (owns_hosts False) puts every rank in a child of the driver process, so
     co-residency is certain; a cluster puts rank 0 on config.hosts[0];
     anything unresolvable charges nothing."""
-    handle = getattr(mesh, "handle", None)
+    handle = box_names.pricing_handle(mesh)
     if handle is None:
         return False
     if getattr(handle, "owns_hosts", True) is False:
@@ -442,11 +441,10 @@ def rank0_co_resident(mesh: Any) -> bool:
 
 def reserve_bytes(worker_args: Mapping[str, Any] | None) -> int:
     """Apply the larger of the driver floor and operator ``uma_reserve_gb``."""
-    try:
-        requested = float((worker_args or {}).get("uma_reserve_gb") or 0.0)
-    except (TypeError, ValueError, AttributeError):
-        requested = 0.0
-    return max(_DEFAULT_RESERVE_BYTES, int(requested * _GIB))
+    try:  # an unreadable or infinite figure reads as none asked
+        return max(_DEFAULT_RESERVE_BYTES, int(float((worker_args or {}).get("uma_reserve_gb") or 0.0) * _GIB))
+    except (TypeError, ValueError, AttributeError, OverflowError):
+        return _DEFAULT_RESERVE_BYTES
 
 
 def file_size_bytes(path: object) -> int:

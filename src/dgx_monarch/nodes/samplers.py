@@ -6,13 +6,16 @@ cluster is a node swap, not a rebuild.
 """
 from __future__ import annotations
 
+import math
+
 from ..accuracy_waiver import STAMPED_RESULT_KEY
 from ..adapters.flux_views import conditioning_carries_views, request_carries_views
 from ..cfg_pair import text_rows_differ, text_rows_equal
 from ..constants import GUIDER_TYPE, MODEL_TYPE, NODE_CATEGORY
+from ..custom_guidance import check_dual_schedule, forces_negative
 from ..mesh import ensure_live
 from ..sampling_contract import custom_schedule_steps
-from ..topology import topology_from_preset
+from ..topology import PRESETS, topology_from_preset
 from . import cfg_pair_notice, expander_prompt, requeue_price
 from .common import (
     ModelSpec,
@@ -36,6 +39,7 @@ from .sampler_wire import (  # noqa: F401  # Public samplers API.
     _aggregate_render_outputs,
     _canonical_noise_for_wire,
     _module_source_path,
+    custom_sampler_for_wire,
 )
 
 
@@ -365,6 +369,7 @@ class DGXMonarchBasicScheduler:
     FUNCTION = "get_sigmas"
     CATEGORY = NODE_CATEGORY
 
+    @lead_with_refusal
     def get_sigmas(self, model: ModelSpec, scheduler, steps, denoise):
         mesh = model.mesh
         if mesh.topology_preset == "auto":
@@ -373,27 +378,17 @@ class DGXMonarchBasicScheduler:
                 "auto picks one at the first render, after the sigmas are needed. "
                 "Set topology to a preset such as ring2, uly2 or cfg2."
             )
+        from . import sigma_load
         from .abandoned_heal import heal_before_eager_setup
+        from .render_session import mutation_render_session
 
+        sigma_load.validate_inputs(scheduler, steps, denoise)
         handle = heal_before_eager_setup(
             ensure_live(mesh.handle), site="the BasicScheduler", respawn=ensure_live)
         topo = topology_from_preset(mesh.topology_preset, handle.world)
-        from .. import mesh_setup
-        from .render_session import mutation_render_session
 
         with mutation_render_session(handle):
-            setup_token = mesh_setup.ensure_request_setup(
-                handle, topo, mesh.attention, mesh.sync_ulysses,
-                mesh.worker_args)
-            results = handle.call_all(
-                "compute_sigmas", model.request_dict(), scheduler, int(steps),
-                float(denoise), timeout_s=1800,
-                **mesh_setup.token_kwargs(setup_token))
-        # Under dm-cfg2 the non-leader rank returns an empty schedule (it holds
-        # no conditional checkpoint), and call_all results are not guaranteed
-        # rank-ordered, so take the first populated schedule rather than [0].
-        populated = [r for r in results if r is not None and r.numel() > 0]
-        return (populated[0] if populated else results[0],)
+            return (sigma_load.compute(handle, model, topo, scheduler, steps, denoise),)
 
 
 class DGXMonarchSamplerCustom:
@@ -431,20 +426,28 @@ class DGXMonarchSamplerCustom:
     def sample(self, noise, guider, sampler, sigmas, latent_image, unique_id=None, prompt=None):
         model: ModelSpec = guider["model"]
         expander_prompt.refuse_dead_expander(prompt)
+        request = {
+            "kind": "custom",
+            "guider": guider.get("spec"),
+            "uncond_model": guider.get("uncond_model"),
+            "sampler_object": sampler,
+            "sigmas": sigmas,
+        }
+        preset = getattr(getattr(model, "mesh", None), "topology_preset", "auto")
+        check_dual_schedule(request, int(PRESETS.get(preset, {}).get("cfg", 1)))
         requeue_price.price_cached_loader(model, prompt, guider.get("uncond_model"))
-        # A SAMPLER object carries no name, so the cfg++ tag stays off and auto
-        # keeps the CFG-1 skip; the pair and views tags come from the guider's own pair.
+        spec = guider["spec"]
+        schedule_steps = custom_schedule_steps(sigmas)
+        sampler = custom_sampler_for_wire(sampler)
+        custom_pass = (schedule_steps > 0 and spec.get("kind") == "cfg"
+                       and math.isclose(float(spec.get("cfg", 0.)), 1.) and forces_negative(sampler))
         latent = sampler_latent(latent_image, None, bool(guider.get(CFG_PAIR_DIFFERS_METADATA_KEY)),
                                 request_carries_views({"guider": guider["spec"]}),
                                 bool(guider.get(CFG_PAIR_SEQUENCE_REFUSED_METADATA_KEY)),
-                                calls=guider["spec"], cfg_value=guider.get("cfg"))
+                                calls=spec, cfg_value=guider.get("cfg"), custom_pass=custom_pass)
         wire_noise = _canonical_noise_for_wire(noise)
-        schedule_steps = custom_schedule_steps(sigmas)
 
-        request = {
-            "kind": "custom",
-            "guider": guider["spec"],
-            "uncond_model": guider.get("uncond_model"),
+        request.update({
             "sampler_object": sampler,
             "sigmas": sigmas.detach().cpu(),
             "noise_seed": int(getattr(noise, "seed", 0) or 0),
@@ -453,7 +456,7 @@ class DGXMonarchSamplerCustom:
             # Read by the CFG guiders from their own pair; a dual-model guider
             # runs two models, which one GPU never folds into one call.
             cfg_pair_notice.REQUEST_KEY: bool(guider.get(cfg_pair_notice.REQUEST_KEY)),
-        }
+        })
         steps_hint = max(schedule_steps, 1)
         out = run_render(model, request, latent, cfg_value=guider.get("cfg"), steps_hint=steps_hint)
 

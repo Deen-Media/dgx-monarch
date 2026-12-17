@@ -260,10 +260,10 @@ def gather_ceremony_evidence(
         provenance_attestor("pre", handle, cycle_token)
         # B must come from a clean disk load: else auto-gating after the user's first render could take
         # a corrupted lazy-swap resident as its "reference" and pass identically wrong B/A renders.
+        # The record empties at the answer: B's own render site then frees the driver for it.
         runtime["require_confirmed_fsdp_unload"](
-            handle.call_all("unload", timeout_s=600), handle, fsdp_proof_scope,
+            pending_load_relief.all_ranks_unload(handle), handle, fsdp_proof_scope,
             phase="baseline")
-        pending_load_relief.note_unloaded()  # B's own render site then frees the driver for it
         retest.dispatched = True  # from here a fleet fault can come from the fast path
         b = transaction_render(
             ceremony_model,

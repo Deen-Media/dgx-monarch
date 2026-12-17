@@ -8,9 +8,7 @@ from a 31.7 GiB artifact that completed with 0.7 GiB free.
 
 Only a completed over-budget estimate refuses. Refusals name the charged terms,
 budget, fitting options, bypass, and a slab rescue when that policy would fit.
-No ComfyUI import at module scope: ``folder_paths`` and
-``comfy.model_management`` are imported inside the functions that need them, so
-a headless caller can import this leaf.
+Import ComfyUI inside functions so a headless caller can import this leaf.
 """
 from __future__ import annotations
 
@@ -21,7 +19,9 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from .. import (
+    box_names,
     capacity_fit,
+    compile_policy,
     consent_pending,
     driver_footprint,
     family_select,
@@ -33,7 +33,7 @@ from .. import (
 from ..adapters.base import UnsupportedModelError
 from ..log import get_logger
 from ..refusal import PanelAction, RefusalClass, refusal
-from . import consent_projection, consent_rescue, graph_load_price, loader_relief, old_model_clear
+from . import consent_projection, consent_rescue, graph_load_price, loader_relief
 from .graph_load_price import WINDOW_SETTLED, WINDOW_TRANSIENT, fits_box, loader_refusal
 from .loader_graph import (
     DriverStackTerms,
@@ -160,28 +160,27 @@ def preflight_comfy_managed_topology(mesh: Any) -> None:
         troubleshooting=residency_mode.TROUBLESHOOTING))
 
 
-def _effective_slab(worker_args: Mapping[str, Any] | None, family: str) -> bool | str:
-    """Resolve the residency mode the load will use.
-
-    ``auto`` follows the worker's vouched-family set. An unvouched family pays
-    the stock host copy, charged at 1.1x weights. Comfy-managed residency has
-    neither that host copy nor slab ownership and is resolved from full policy.
-    """
+def _effective_slab(worker_args: Mapping[str, Any] | None, family: str, *, cast: bool = False) -> bool | str:
+    """Price a cast as stock if compile blocks slab with a cold or matching warm memo."""
     if residency_mode.requested(worker_args):
         return residency_mode.MODE_COMFY_MANAGED
-    requested = (worker_args or {}).get("slab_weights")
-    if isinstance(requested, bool):
-        return requested
-    return family in capacity_fit.SLAB_VOUCHED_FAMILIES
+    if cast and worker_args:
+        # A forced family bypasses the memo. Otherwise an eager family can
+        # keep slab with a warm memo, even though a cold Worker uses stock.
+        memo = None if family_select.override_from_worker_args(worker_args) else family
+        if compile_policy.compile_dit_blocks_slab(memo, bool(worker_args.get("compile_dit"))):
+            return False
+    requested = residency_mode.slab_request(worker_args)
+    return requested if isinstance(requested, bool) else family in capacity_fit.SLAB_VOUCHED_FAMILIES
 
 
-def _fsdp_shard_world(mesh: Any, worker_args: Mapping[str, Any] | None,
-                      quant_kind: str) -> int:
+def fsdp_shard_world(mesh: Any, worker_args: Mapping[str, Any] | None,
+                     quant_kind: str) -> int:
     """The world of the streaming shard build this load will run, or 0.
 
     0 is the whole-file price, so every unknown keeps the refusing number. Only
     the price moves: a refusal still reaches the same rescue, quarantine and
-    consent arms.
+    consent arms. The render site's checks ask this same rule for the same load.
     """
     try:
         from ..topology import declares_fsdp
@@ -204,17 +203,16 @@ def _fsdp_shard_world(mesh: Any, worker_args: Mapping[str, Any] | None,
 
         if quant_kind not in FSDP_ADMITTED_CHECKPOINT_KINDS - FSDP_ADMITTED_QUANT_KINDS:
             return 0
-        # bool is an int, so True must not read as a world; world 1 shards
-        # nothing and pays the whole file.
         world = getattr(mesh, "world", None)
         if isinstance(world, bool) or not isinstance(world, int) or world < 2:
             return 0
-        # And this host must hold exactly one of those shards, or the file is
-        # the price again: rank 0's host runs `gpus_per_host` of them, and a
-        # this_host() mesh runs the whole world in children of this process,
-        # where the head holds every shard and the whole file is what it costs.
-        per_host = getattr(getattr(mesh, "handle", None), "gpus_per_host", None)
-        if isinstance(per_host, bool) or per_host != 1:
+        # The documented streaming discount requires exactly one local shard
+        # on the first host. A later local Worker still incurs the full price.
+        handle = box_names.pricing_handle(mesh)
+        per_host = getattr(handle, "gpus_per_host", None)
+        if type(per_host) is not int or per_host != 1 or not driver_footprint.rank0_co_resident(mesh):
+            return 0
+        if hasattr(handle, "world") and (handle.world != world or box_names.local_actor_indices(handle) != (0,)):
             return 0
         return world
     except Exception:  # every unknown keeps the whole-file price
@@ -243,21 +241,22 @@ def memo_context(unet_name: str, options: Mapping[str, Any] | None) -> dict[str,
     return consent_rescue.memo_context(unet_name, options)
 
 
-def _estimate(
+def placement_estimate(
     profile: driver_footprint.DriverStackProfile, *, mem_available: int,
     weight_bytes: int, weights_resident: bool, co_resident: bool,
     slab_weights: bool | str | None, reserve: int, fsdp_world: int = 0, cast_bytes: int = 0,
+    ref_pixels: int = 0, ref_blocks: int = 0, ref_frames: int = 0,
 ) -> driver_footprint.DriverFootprintEstimate:
     """Estimate with the pending driver stack folded into the reserve.
 
-    This keeps ``usable``, ``shortfall``, and ``dit_ceiling`` in one budget. A
-    loader cast's copy takes the file's place and its host copy keeps the file's
-    width, as ``capacity_fit.stock_required_bytes`` prices it on the Worker.
+    A cast changes the device copy. Host staging keeps the original width,
+    as in the Worker's ``capacity_fit.stock_required_bytes``.
     """
     estimate = driver_footprint.estimate_driver_footprint(
         profile=profile, mem_available=mem_available, weight_bytes=cast_bytes or weight_bytes,
         weights_resident=weights_resident, co_resident=co_resident,
-        slab_weights=slab_weights, reserve=reserve, fsdp_world=fsdp_world)
+        slab_weights=slab_weights, reserve=reserve, fsdp_world=fsdp_world,
+        ref_pixels=ref_pixels, ref_blocks=ref_blocks, ref_frames=ref_frames)
     if not cast_bytes or not estimate.weight_bytes:
         return estimate
     notes = {**estimate.notes, "weights": f"{estimate.notes.get('weights')}, cast to a "
@@ -265,7 +264,7 @@ def _estimate(
     if estimate.arena_bytes:
         notes["arena"] = "the host copy at the file's own width, read before the cast"
     arena = int(capacity_fit.STOCK_PLACEMENT_RATIO * weight_bytes) if estimate.arena_bytes else 0
-    return replace(estimate, arena_bytes=arena, notes=notes)
+    return replace(estimate, arena_bytes=arena, cast_bytes=cast_bytes, notes=notes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -302,12 +301,12 @@ def _windows(shape: _Shape, *, slab: bool | str) -> tuple[
     conservative by that much rather than printing two numbers for one
     placement. Slab is not a lever there and the world governs both windows.
     """
-    transient = _estimate(
+    transient = placement_estimate(
         shape.profile, mem_available=shape.mem_available, weight_bytes=shape.weight_bytes,
         weights_resident=shape.weights_resident, co_resident=shape.co_resident,
         slab_weights=slab, reserve=shape.floor_reserve + shape.load_stack_bytes,
         fsdp_world=shape.fsdp_world, cast_bytes=shape.cast_bytes)
-    settled = _estimate(
+    settled = placement_estimate(
         shape.profile, mem_available=shape.mem_available, weight_bytes=shape.weight_bytes,
         weights_resident=shape.weights_resident, co_resident=shape.co_resident,
         slab_weights=True, reserve=shape.floor_reserve + shape.stack_bytes,
@@ -407,11 +406,11 @@ def preflight_loader_footprint(
         floor_reserve = driver_footprint.reserve_bytes(worker_args)
         stack_bytes = terms.total
         weight_bytes = driver_footprint.file_size_bytes(path)
-        co_resident = driver_footprint.rank0_co_resident(mesh)
+        co_resident = box_names.driver_has_worker(mesh)
         # A declared FSDP topology shards the checkpoint, so the whole file is
         # the price of a stock load this build never makes.
-        fsdp_world = _fsdp_shard_world(mesh, worker_args, quant_kind)
-        effective_slab = _effective_slab(worker_args, family)
+        fsdp_world = fsdp_shard_world(mesh, worker_args, quant_kind)
+        effective_slab = _effective_slab(worker_args, family, cast=driver_footprint.dtype_cast_requested(options))
         # A cast is priced at its copy where the load runs stock, as the
         # Worker's stock rung prices it; elsewhere no price claims it.
         cast_bytes = graph_load_price.cast_copy_bytes(path, options, mesh=mesh,
@@ -469,7 +468,10 @@ def preflight_loader_footprint(
             **_lead(binding, window, shape, unet_name=unet_name, family=family,
                     quant_kind=quant_kind, terms=terms, deferred=deferred, prompt=prompt,
                     slab=effective_slab, mesh=mesh, worker_args=worker_args, site=site)}
-        words["lead"] += relief.sentence(unet_name, unloaded)
+
+        def current_words() -> dict[str, Any]:
+            return {**words, "lead": words["lead"] + relief.checked().sentence(unet_name, unloaded)}
+
         blocked = consent_projection.projection_blocker(worker_args)
         rescue_transient, rescue_settled = _windows(shape, slab=True)
         # A slab under a cast keeps the cast copy beside the file and saves nothing.
@@ -483,7 +485,7 @@ def preflight_loader_footprint(
             raise driver_footprint.DriverFootprintCapacityError(refusal(
                 RefusalClass.CAPACITY,
                 graph_load_price.bounded(
-                    loader_refusal(binding, terms, unet_name=unet_name, rescue=None, **words)
+                    loader_refusal(binding, terms, unet_name=unet_name, rescue=None, **current_words())
                     + " " + graph_load_price.unstable_identity_clause(exc.names)),
                 guard=LOADER_GUARD, waivable=False)) from exc
         scope = consent_rescue.load_capability_context(worker_args)
@@ -492,7 +494,7 @@ def preflight_loader_footprint(
         if quarantine.state != "clear":
             quarantine_message = (
                 loader_refusal(binding, terms, unet_name=unet_name, rescue=None, bypass=False,
-                               **words)
+                               **current_words())
                 + f" Slab residency cannot be offered here either: {quarantine.reason}. ")
             if quarantine.state == "fail":
                 raise driver_footprint.DriverFootprintCapacityError(refusal(
@@ -522,7 +524,7 @@ def preflight_loader_footprint(
                      "loading slab-resident", RESCUE_KIND, unet_name)
             return consent_rescue.RescueLoad(
                 combo_key=combo, artifacts=consent_rescue.artifacts_digest(artifacts),
-                unet_name=unet_name,
+                unet_name=unet_name, grant=grant,
                 path=path, consent_id=str(getattr(grant, "id", "")),
                 worker_args={**worker_args, "slab_weights": True},
                 measured={
@@ -534,15 +536,11 @@ def preflight_loader_footprint(
                 })
 
         # The head's Worker shares this box: an old model it holds may be in the way.
-        clear = old_model_clear.loader_offer(mesh, unet_name, options, windows=(transient, settled),
-                                             keep=unet_names(prompt), window=window,
-                                             asked=relief.asked, credit=relief.credit)
-        if clear is not None and clear.helps:
-            old_model_clear.refuse_at_loader(clear, graph_load_price.bounded(loader_refusal(
-                binding, terms, unet_name=unet_name, rescue=None, **words), limit=3200))
-        message = loader_refusal(binding, terms, unet_name=unet_name, rescue=rescue, **words)
-        if clear is not None:
-            message = f"{message} {old_model_clear.held_text(clear)}"
+        held = loader_relief.held_after_refusal(
+            relief, mesh, unet_name, options, slot, windows=(transient, settled),
+            keep=unet_names(prompt), window=window, message=lambda: graph_load_price.bounded(
+                loader_refusal(binding, terms, unet_name=unet_name, rescue=None, **current_words()), limit=3200))
+        message = loader_refusal(binding, terms, unet_name=unet_name, rescue=rescue, **current_words()) + held
         if blocked:
             # Report the existing residency constraint without offering override.
             # The merged copy above cannot name a session quarantine; the graph's

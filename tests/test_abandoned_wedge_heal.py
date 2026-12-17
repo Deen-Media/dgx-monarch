@@ -468,7 +468,7 @@ def test_an_explicit_loader_heals_the_wedge_before_its_eager_load(
     fresh = _eager_handle("fresh", events)
     monkeypatch.setattr(loaders, "ensure_live", _cache(wedged, fresh))
     monkeypatch.setattr(loader_preflight, "preflight_loader_footprint",
-                        lambda *_args, **_kwargs: object())
+                        lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader_preflight, "record_rescue_row", lambda *_a, **_k: None)
     monkeypatch.setattr(capacity_agreement, "agree_load", lambda *_a, **_k: None)
     mesh = MeshSpec(handle=wedged, topology_preset="uly2", attention="TORCH_FLASH",
@@ -481,9 +481,100 @@ def test_an_explicit_loader_heals_the_wedge_before_its_eager_load(
     assert log.lines == [_eager_line(1, "the UNET Loader")]
 
 
-def test_the_basic_scheduler_heals_the_wedge_before_its_setup(eager_seams, monkeypatch):
-    import types
+def _scheduler_peers(monkeypatch, handle, model, *, prior=None):
+    """Keep the caller's setup and dispatch observations on a synthetic two-owner mesh."""
+    from types import SimpleNamespace
 
+    import torch
+
+    from dgx_monarch import box_names, capacity_agreement, capacity_reply
+    from dgx_monarch.nodes import gate_identity, model_patch_preflight, render_quarantine, residency_record
+
+    if prior is None:
+        monkeypatch.setattr(residency_record, "_SLOTS", {})
+        monkeypatch.setattr(residency_record, "_UNLOADED", False)
+    phases = []
+    original_setup = mesh_setup.ensure_request_setup
+    actor_matches = capacity_reply.actor_matches
+    actors = tuple(SimpleNamespace(host=f"worker-{i}", rank=i, cfg_rank=None, family=None)
+                   for i in range(2))
+    operation = "d" * 32
+
+    def authorize(candidate, target, *, gate_active, resolved_topology, resolved_attention, **kwargs):
+        assert target is handle and candidate.mesh.handle is handle and not gate_active
+        assert resolved_topology.describe() == model.mesh.topology_preset
+        assert resolved_attention == "TORCH_FLASH" and candidate.request_dict() == model.request_dict()
+        phases.append("authorize")
+        return gate_identity.NormalRenderAuthorization(
+            dict(model.mesh.worker_args), candidate.request_dict(), None, "stock")
+
+    def setup(target, topo, attention, sync, policy):
+        assert target is handle and target.world == 2 and policy == model.mesh.worker_args
+        assert attention == "TORCH_FLASH" and sync is True
+        original_setup(target, topo, attention, sync, policy)
+        target.setup_key = mesh_setup.nccl_setup_key(topo, attention, sync)
+        target.setup_generation = 7
+        target.worker_args_key = tuple(sorted(policy.items()))
+        target.owns_hosts = False
+        target.worker_capabilities = [{"host": a.host, "rank": a.rank, "world": 2} for a in actors]
+        phases.append("setup")
+        return mesh_setup.current_setup_token(target)
+
+    def agree(target, spec, *, setup_token):
+        assert target is handle and spec == model.request_dict()
+        assert setup_token == mesh_setup.current_setup_token(handle)
+        if prior is not None:
+            assert residency_record.held(prior)
+        phases.append("price")
+
+        def current(owner, request, *, setup_token):
+            assert owner is handle and setup_token == mesh_setup.current_setup_token(handle)
+            assert request == model.request_dict()
+            assert not residency_record.held(model.unet_name)
+            phases.append("current")
+
+        return SimpleNamespace(world=2, actors=actors, skipped=(), require_current=current,
+                               wire=lambda: {"operation": operation})
+
+    def verify(request):
+        assert request["model"] == model.request_dict()
+        assert request["sage_kernel"] == "TORCH_FLASH" and request["sync_ulysses"] is True
+        assert request["_dgxm_normal_residency_mode"] == "stock"
+        phases.append("parity")
+
+    def replies(endpoint, spec, scheduler, steps, denoise, *, timeout_s, setup_token, sigma_request):
+        assert endpoint == "compute_sigmas" and spec == sigma_request["model"] == model.request_dict()
+        assert (scheduler, steps, denoise, timeout_s) == ("normal", 2, 1.0, 1800)
+        assert setup_token == mesh_setup.current_setup_token(handle)
+        assert sigma_request["_dgxm_sigma_price"]["operation"] == operation
+        phases.append("dispatch")
+        return [dict(row, generation=7, operation=operation, skipped=False,
+                     sigmas=torch.tensor([1.0, 0.0], device="cpu"))
+                for row in handle.worker_capabilities]
+
+    def observed(target, index, host, rank, world):
+        assert target is handle and not residency_record.held(model.unet_name)
+        matched = actor_matches(target, index, host, rank, world)
+        if matched:
+            phases.append(rank)
+        return matched
+
+    def checked():
+        assert phases == ["authorize", "setup", "price", "parity", "current", "dispatch", 0, 1, "current"]
+
+    monkeypatch.setattr(model_patch_preflight, "_sniffed_checkpoint", lambda *_a: None)
+    monkeypatch.setattr(render_quarantine, "_enforce_persisted_quarantine", lambda *_a, **_kw: None)
+    monkeypatch.setattr(gate_identity, "authorize_normal_render", authorize)
+    monkeypatch.setattr(consent_waiver, "assert_ceremony_not_blocked", lambda *_a: None)
+    monkeypatch.setattr(mesh_setup, "ensure_request_setup", setup)
+    monkeypatch.setattr(capacity_agreement, "agree_sigma_load", agree)
+    monkeypatch.setattr(handle, "_verify_request_artifacts", verify, raising=False)
+    monkeypatch.setattr(box_names, "local_actor_indices", lambda _handle: (0,))
+    monkeypatch.setattr(capacity_reply, "actor_matches", observed)
+    return replies, checked
+
+
+def test_the_basic_scheduler_heals_the_wedge_before_its_setup(eager_seams, monkeypatch):
     import torch
 
     from dgx_monarch.nodes import samplers
@@ -491,13 +582,12 @@ def test_the_basic_scheduler_heals_the_wedge_before_its_setup(eager_seams, monke
     events, log, _setup_on_handle = eager_seams
     wedged = _eager_handle("wedged", events, abandoned=2)
     fresh = _eager_handle("fresh", events)
-    fresh.call_all = lambda endpoint, *_a, **_k: (
-        events.append((endpoint, "fresh")) or [torch.tensor([1.0, 0.0])])
     monkeypatch.setattr(samplers, "ensure_live", _cache(wedged, fresh))
-    mesh = types.SimpleNamespace(handle=wedged, topology_preset="uly2",
-                                 attention="TORCH_FLASH", sync_ulysses=True,
-                                 worker_args={})
-    model = types.SimpleNamespace(mesh=mesh, request_dict=lambda: {})
+    mesh = common.MeshSpec(wedged, "uly2", "TORCH_FLASH", True)
+    model = common.ModelSpec(mesh, "synthetic.safetensors")
+    replies, checked = _scheduler_peers(monkeypatch, fresh, model)
+    fresh.call_all = lambda endpoint, *args, **kwargs: (
+        events.append((endpoint, "fresh")) or replies(endpoint, *args, **kwargs))
 
     (sigmas,) = samplers.DGXMonarchBasicScheduler().get_sigmas(model, "normal", 2, 1.0)
 
@@ -505,6 +595,7 @@ def test_the_basic_scheduler_heals_the_wedge_before_its_setup(eager_seams, monke
     assert events == [("recycle", "wedged"), ("drop_memos",), ("setup", "fresh"),
                       ("compute_sigmas", "fresh")]
     assert log.lines == [_eager_line(2, "the BasicScheduler")]
+    checked()
 
 
 def test_a_failed_recycle_before_eager_setup_raises_the_abandoned_refusal(

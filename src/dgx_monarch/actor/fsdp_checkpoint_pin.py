@@ -281,7 +281,20 @@ def close_store_pins(store: Any) -> None:
     A worker stopped with its models loaded never runs the unload that
     removes the alias, and a killed process leaves the alias on disk.
     """
-    for stored in (getattr(store, "current", None), getattr(store, "uncond", None)):
-        pin = getattr(stored, "fsdp_checkpoint_pin", None)
-        if pin is not None:
-            pin.close()
+    failure: BaseException | None = None
+    cause: BaseException | None = None
+    residents = (getattr(store, "current", None), getattr(store, "uncond", None))
+    for stored in residents:
+        stock = getattr(stored, "stock_pin", None)
+        if stock is not None:
+            stock.revoked = True
+    for stored in residents:
+        for field in ("stock_pin", "fsdp_checkpoint_pin"):
+            pin = getattr(stored, field, None)
+            if pin is not None:
+                try:
+                    pin.close()
+                except BaseException as exc:
+                    failure, cause = reconcile_error(failure, exc, "another resident pin close also failed")
+    if failure is not None:
+        raise_with_distinct_cause(failure, cause)

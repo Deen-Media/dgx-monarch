@@ -19,7 +19,7 @@ request's ``capacity_classic_bake.IN_PLACE_BAKE_PROVEN`` to ``True`` only
 when the gate ledger holds an exact PASS under the key the gate's own grant
 reads (the pair's key for a dual-model render, the model's own otherwise), and
 no FAIL in the ledger or in this session under that key or, for a dual-model
-render, the conditional model's own. The capability context it reads is this
+render, either slot's own key. The capability context it reads is this
 render's own with ``lora_low_rss`` on (or auto, or unset: the three ways a
 graph asks for the in-place bake), which is where a default render of the
 same combination records its PASS and is the context the in-place bake runs
@@ -41,7 +41,9 @@ from __future__ import annotations
 from typing import Any
 
 from ..capacity_classic_bake import IN_PLACE_BAKE_PROVEN
+from ..dual_bake_binding import BINDING
 from ..log import get_logger
+from . import dual_bake_candidate
 
 log = get_logger(__name__)
 
@@ -49,6 +51,12 @@ log = get_logger(__name__)
 def proven(model: Any, handle: Any, *, resolved_topology: Any = None, resolved_attention: str | None = None,
            uncond: dict | None = None) -> bool:
     """Whether the gate ledger holds an exact PASS for this render's in-place bake, and no FAIL."""
+    return bool(_decision(model, handle, resolved_topology, resolved_attention, uncond, None))
+
+
+def _decision(model: Any, handle: Any, resolved_topology: Any, resolved_attention: str | None,
+              uncond: dict | None, request: dict | None) -> bool | str | None:
+    """Return single-slot eligibility or the exact dual candidate from this scan."""
     from .common import _AUTO_GATE_ACTIVE
 
     if getattr(_AUTO_GATE_ACTIVE, "on", False) or handle is None:
@@ -58,12 +66,16 @@ def proven(model: Any, handle: Any, *, resolved_topology: Any = None, resolved_a
     try:
         from ..gate_ledger import GateLedger, comfy_commit, gate_verdict_token
         from .common import _process_gate_verdict
-        from .gate import _combo_of, _dual_combo_of, _effective_worker_args, _ledger_dir, gate_capability_context
+        from .gate import _combo_of, _effective_worker_args, _ledger_dir, gate_capability_context
 
         effective = dict(_effective_worker_args(model, handle))
         if effective.get("lora_low_rss") is not False:
             return False  # the default already bakes in place; there is nothing to permit
-        keys = ([_dual_combo_of(model, uncond)] if uncond is not None else []) + [_combo_of(model)]
+        if uncond is not None:
+            return dual_bake_candidate.select(
+                model, uncond, handle, effective, resolved_topology, resolved_attention, request)
+        key, artifacts = _combo_of(model)
+        digest = artifacts if isinstance(artifacts, str) else artifacts.current
         ledger, commit = GateLedger(_ledger_dir()), comfy_commit()
         rest = {name: value for name, value in effective.items() if name != "lora_low_rss"}
         passed = False
@@ -72,17 +84,13 @@ def proven(model: Any, handle: Any, *, resolved_topology: Any = None, resolved_a
             context = gate_capability_context(
                 model, handle, effective_worker_args=worker_args,
                 resolved_topology=resolved_topology, resolved_attention=resolved_attention)
-            states = []
-            for key, artifacts in keys:
-                digest = artifacts if isinstance(artifacts, str) else artifacts.current
-                if _process_gate_verdict(gate_verdict_token(key, digest, commit, context)) == "FAIL":
-                    return False
-                states.append(ledger.lookup(key, artifacts, commit, context))
-            if "fail" in states:
+            if _process_gate_verdict(gate_verdict_token(key, digest, commit, context)) == "FAIL":
                 return False
-            # The PASS is the one the gate's own grant reads: the pair's key for a dual-model
-            # render (nodes/gate_dual.py), the model's own otherwise. It is first in ``keys``.
-            passed = passed or states[0] == "pass"
+            state = ledger.lookup(key, artifacts, commit, context)
+            if state == "fail":
+                return False
+            if state == "pass":
+                passed = True
         return passed
     except Exception as exc:
         # No permission is always safe: the classic bake keeps its own price and its own refusal.
@@ -94,8 +102,16 @@ def stamp(request: dict, model: Any, handle: Any, *, resolved_topology: Any = No
           resolved_attention: str | None = None) -> None:
     """Set the request's permission field when ``proven``; leave it absent otherwise."""
     request.pop(IN_PLACE_BAKE_PROVEN, None)
-    if proven(model, handle, resolved_topology=resolved_topology, resolved_attention=resolved_attention,
-              uncond=request.get("uncond_model")):
+    request.pop(dual_bake_candidate.CANDIDATE, None)
+    request.pop(BINDING, None)
+    uncond = request.get("uncond_model")
+    if uncond is not None:
+        candidate = _decision(model, handle, resolved_topology, resolved_attention, uncond, request)
+        if isinstance(candidate, str):
+            request[dual_bake_candidate.CANDIDATE] = candidate
+            request[IN_PLACE_BAKE_PROVEN] = True
+        return
+    if proven(model, handle, resolved_topology=resolved_topology, resolved_attention=resolved_attention):
         request[IN_PLACE_BAKE_PROVEN] = True
         log.info("in-place bake permission: the identity gate has passed this combination's in-place "
                  "bake, so a Worker may bake its stack in place where the classic bake does not fit")

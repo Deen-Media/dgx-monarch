@@ -268,7 +268,10 @@ function activeRowNode(row) {
     revoke.disabled = row.busy;
     // Forget a local "Allowed" row for this key: the grant is gone, and a card
     // the driver raises again for it must show at once.
-    revoke.onclick = () => answer(row.key, { action: "revoke", key: row.key, id: row.id }, () => {
+    revoke.onclick = () => answer(row.key, {
+        action: "revoke", key: row.key, id: row.id,
+        ...(row.grantRevision ? { grant_revision: row.grantRevision } : {}),
+    }, () => {
         delete justAccepted[row.key];
     });
     line.appendChild(revoke);

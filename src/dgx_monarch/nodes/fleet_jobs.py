@@ -1,7 +1,51 @@
 """Fleet job assembly: one job dict per conditioning entry or prompt line."""
 from __future__ import annotations
 
+from typing import Any
+
+from .. import capacity_reply
+from . import residency_record
+
 MAX_FLEET_JOBS = 1024
+
+
+class WaveResidency:
+    """Publish a conditional base only once every local actor holds it.
+
+    Fleet always loads the request model in cond, whatever slot its loader
+    used. A short wave leaves other local actors untouched. They count only
+    if the whole box was already known to hold this same base.
+    """
+
+    def __init__(self, local: tuple[int, ...], width: int, model: dict, handle: Any):
+        self.model = model
+        self.handle = handle
+        self.stamp = capacity_reply.setup_stamp(handle)
+        self.targets = {i for i in local if i < width}
+        self.complete = len(local) == len(self.targets)
+        self.confirmed: set[int] = set()
+        self.token: residency_record.Dispatch | None = None
+
+    def dispatch(self, index: int) -> None:
+        if index in self.targets and self.token is None:
+            self.complete = self.complete or residency_record.held(
+                self.model.get("unet_name"), options=self.model.get("options"))
+            with residency_record.publication() as owner:
+                self.token = residency_record.dispatched({"cond": self.model}, independent=True, owner=owner)
+
+    def confirm(self, index: int, result: dict) -> None:
+        # The sample result carries no world. This path always sets up
+        # independent world-one groups and verifies that setup at settlement.
+        if index in self.targets and capacity_reply.actor_matches(
+                self.handle, index, result.get("host"), result.get("rank"), 1):
+            self.confirmed.add(index)
+
+    def finish(self) -> None:
+        if (self.complete and self.confirmed == self.targets
+                and self.stamp == capacity_reply.setup_stamp(self.handle)):
+            residency_record.settled(self.token)
+        else:
+            residency_record.failed(self.token)
 
 
 def build_jobs(prompts_text: str, positive_list, negative_list, base_seed: int):

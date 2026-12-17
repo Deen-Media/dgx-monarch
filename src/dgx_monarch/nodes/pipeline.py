@@ -71,11 +71,16 @@ def _cancel_and_drain_inflight(inflight: deque) -> None:
     deadline = time.monotonic() + env_seconds.seconds(PIPELINE_ABORT_ENV, _PIPELINE_ABORT_TIMEOUT_S)
     index = 0
     while index < len(inflight):
+        if time.monotonic() >= deadline:
+            safe_call(log.error,
+                "pipeline abort deadline reached; stopped waiting, and cleanup abandons "
+                "the cancelled renders still in flight")
+            break
         pending = inflight[index]
         terminal = False
         try:
             if isinstance(pending, PendingRender):
-                pending.result(timeout_s=max(0.05, deadline - time.monotonic()))
+                pending.result(drain_deadline=deadline)
             else:
                 pending.result()
         except BaseException as exc:
@@ -89,11 +94,6 @@ def _cancel_and_drain_inflight(inflight: deque) -> None:
             del inflight[index]
         else:
             index += 1
-        if time.monotonic() >= deadline:
-            safe_call(log.error,
-                "pipeline abort deadline reached; stopped waiting, and cleanup abandons "
-                "the cancelled renders still in flight")
-            break
     if cancellation is not None:
         raise cancellation
 
@@ -223,12 +223,6 @@ class RenderPipeline:
             pending = self._inflight[0]
             self._out.append(pending.result())
             self._inflight.popleft()
-            # Mirror run_render's residency memo so pipelined warm re-submits
-            # are not charged again for resident weights. Import lazily like
-            # _push_bound; an entry without the attribute clears the memo.
-            from . import render_preflight
-            render_preflight.note_successful_render(
-                getattr(pending, "_dgxm_unet_name", None))
         except BaseException as primary:
             cleanup_error: BaseException | None = None
             if pending is not None:
@@ -308,7 +302,7 @@ class RenderPipeline:
         # Family-scoped capacity refusal (docs/TROUBLESHOOTING.md #47), placed
         # as in run_render: before any mesh/gate/session side effect. Without
         # it a pipelined SCAIL submission skips the activation preflight.
-        render_preflight.activation_footprint_preflight_for_request(
+        credited_at = render_preflight.activation_footprint_preflight_for_request(
             model, request, latent)
 
         model, _bound_handle = common._bind_packed_render_model(
@@ -346,22 +340,15 @@ class RenderPipeline:
             # collects the renders still in flight first: their result leases
             # would refuse the change.
             with (self._session.activate(),
-                  render_submit.collect_before_setup_change(self._collect_inflight)):
+                  render_submit.collect_before_setup_change(self._collect_inflight),
+                  render_preflight.residency_record.credited_at(credited_at)):  # as in run_render
                 pending = common.submit_render(
                     common.model_for_request(model, request), request, latent,
                     cfg_value, steps_hint, seq=seq, depth=self.depth,
                     progress_on_step=self._on_step, handoff=handoff)
-            # Carried to _collect_oldest for the residency memo: the memo
-            # records only completed renders, so it is stamped at result
-            # publication, not at submission.
-            try:
-                pending._dgxm_unet_name = getattr(model, "unet_name", None)
-            except (AttributeError, TypeError):
-                pass  # slotted/frozen test doubles: the memo stays unset
-            # The in-flight memo, stamped now: a follow-up push of the same
-            # checkpoint must not be charged its weight bytes again while this
-            # submission is still loading or uncollected.
-            render_preflight.note_submitted_render(getattr(model, "unet_name", None))
+            # The dispatch wrote the residency record (render_submit), so a
+            # follow-up push of the same checkpoint is not charged again while
+            # this one is still loading or uncollected.
             self._inflight.append(pending)
             handoff.clear(pending)
         except BaseException as primary:

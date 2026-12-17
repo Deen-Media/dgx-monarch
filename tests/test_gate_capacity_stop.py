@@ -33,6 +33,7 @@ from dgx_monarch.nodes import (
     gate_inconclusive,
     gate_process_state,
     render_preflight,
+    residency_record,
 )
 from dgx_monarch.nodes import gate as gate_mod
 from dgx_monarch.nodes.gate_capacity_stop import (
@@ -435,7 +436,6 @@ def _h3_rig(monkeypatch, tmp_path, *, preset, avail):
         h3_activation,
         render_memory_price,
     )
-    from dgx_monarch.nodes import recycle_drain
 
     checkpoint = tmp_path / H3_UNET
     checkpoint.write_bytes(b"x")
@@ -454,15 +454,14 @@ def _h3_rig(monkeypatch, tmp_path, *, preset, avail):
                  driver_footprint.DRIVER_PREFLIGHT_DISABLE_ENV,
                  driver_unload.DRIVER_UNLOAD_DISABLE_ENV):
         monkeypatch.delenv(name, raising=False)
-    for memo in ("_LAST_RENDERED_UNET", "_LAST_SUBMITTED_UNET", "_LAST_DRIVER_CHARGED_UNET"):
-        monkeypatch.setattr(render_preflight, memo, None)
+    residency_record.reset()
     handle = SimpleNamespace(
         owns_hosts=False, world=2, sample_leases={}, abandoned_sample_leases={},
         effective_worker_args=lambda requested=None: dict(requested or {}))
     mesh = SimpleNamespace(topology_preset=preset, worker_args=dict(SLAB),
                            world=2, handle=handle)
     if preset != "auto":
-        recycle_drain.note_loader_ran(H3_UNET)  # an explicit preset's loader node ran for it
+        residency_record.placed({"cond": H3_UNET})  # an explicit preset's loader node loaded it
     estimates: list = []
     real = h3_activation.estimate_h3_activation
 
@@ -475,50 +474,51 @@ def _h3_rig(monkeypatch, tmp_path, *, preset, avail):
 
 
 def test_the_ceremony_charges_a_load_the_render_site_only_cleared(monkeypatch, tmp_path):
-    """Under ``auto`` the render site's own check stamps the cleared pending
-    load a moment before the ceremony runs. The render site may credit that
-    memo; the ceremony may not, because its load has not happened."""
+    """Under ``auto`` the render site's own check clears the pending load a
+    moment before the ceremony runs, and writes nothing: the ceremony charges
+    it as the render site did, because its load has not happened."""
     model, estimates = _h3_rig(monkeypatch, tmp_path, preset="auto", avail=2 ** 40)
-    monkeypatch.setattr(render_preflight, "_LAST_DRIVER_CHARGED_UNET", H3_UNET)
     request, latent = _h3_inputs()
     render_preflight.activation_footprint_preflight_for_request(model, request, latent)
     gate_capacity_stop.ceremony_activation_preflight(model, request, latent)
-    assert [estimate.weight_bytes for estimate in estimates] == [0, H3_DIT_BYTES]
+    assert [estimate.weight_bytes for estimate in estimates] == [H3_DIT_BYTES, H3_DIT_BYTES]
 
 
-@pytest.mark.parametrize(("preset", "memo", "charged"), [
+@pytest.mark.parametrize(("preset", "word", "charged"), [
     ("auto", None, H3_DIT_BYTES),
-    ("auto", "_LAST_RENDERED_UNET", 0),
-    ("auto", "_LAST_SUBMITTED_UNET", 0),
+    ("auto", "rendered", 0),
+    ("auto", "in flight", 0),
     ("uly2", None, 0),
+    ("uly2", "deferred", H3_DIT_BYTES),
 ])
 def test_the_ceremony_credits_the_dit_only_when_it_is_loaded(
-        monkeypatch, tmp_path, preset, memo, charged):
-    """A finished render or a pipelined submission left the DiT loaded, and an
-    explicit preset loaded it at the loader node; anything else is a pending
-    load the ceremony charges."""
+        monkeypatch, tmp_path, preset, word, charged):
+    """A render that returned or one still in flight left the DiT loaded, and
+    an explicit preset's loader node loaded it; anything else, a deferral
+    included, is a pending load the ceremony charges."""
     model, estimates = _h3_rig(monkeypatch, tmp_path, preset=preset, avail=2 ** 40)
-    if memo is not None:
-        monkeypatch.setattr(render_preflight, memo, H3_UNET)
+    if word == "rendered":
+        residency_record.settled(residency_record.dispatched({"cond": H3_UNET}))
+    elif word == "in flight":
+        residency_record.dispatched({"cond": H3_UNET})
+    elif word == "deferred":
+        residency_record.reset()
     gate_capacity_stop.ceremony_activation_preflight(model, *_h3_inputs())
     assert [estimate.weight_bytes for estimate in estimates] == [charged]
 
 
 def test_a_request_the_slab_path_cannot_hold_stops_the_ceremony(monkeypatch, tmp_path):
-    """MemAvailable between the credited and the charged need: the render
-    site's check passes on its cleared memo, and the ceremony's check refuses,
-    class C, before any worker call, so the ceremony stops. Sized from the live
-    estimator, so the case holds whatever the H3 fit says; under a low enough
-    fit the driver footprint check, which charges the same pending DiT,
-    answers first."""
+    """MemAvailable between the credited and the charged need: the ceremony's
+    check refuses, class C, before any worker call, so the ceremony stops.
+    Sized from the live estimator, so the case holds whatever the H3 fit says;
+    under a low enough fit the driver footprint check, which charges the same
+    pending DiT, answers first."""
     model, estimates = _h3_rig(monkeypatch, tmp_path, preset="auto", avail=2 ** 40)
     request, latent = _h3_inputs()
     gate_capacity_stop.ceremony_activation_preflight(model, request, latent)
     charged = estimates[0]
     need = charged.projected + charged.reserve - H3_DIT_BYTES + 2 ** 30
     model, estimates = _h3_rig(monkeypatch, tmp_path, preset="auto", avail=need)
-    monkeypatch.setattr(render_preflight, "_LAST_DRIVER_CHARGED_UNET", H3_UNET)
-    render_preflight.activation_footprint_preflight_for_request(model, request, latent)
 
     class Ledger:
         def __init__(self):

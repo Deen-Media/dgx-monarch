@@ -43,7 +43,7 @@ if mine.get("own_memory"):
 
 dist.init_process_group("gloo", rank=rank, world_size=2)
 
-from dgx_monarch.actor import backup_agreement, lora_partial_load, partial_load_guard
+from dgx_monarch.actor import backup_agreement, held_rows_price, lora_partial_load, partial_load_guard
 
 GIB = 2 ** 30
 made = {"collectives": 0, "freed": 0, "gathers": 0}
@@ -96,8 +96,8 @@ def free(freed_patcher, stored):
 
 lora_partial_load._host_room = host_room
 lora_partial_load._idle_pool = lambda patcher: int(mine.get("pool", 0.0) * GIB)
-lora_partial_load._sampling_ask = lambda patcher, shape, conds: int(18.6 * GIB)
-backup_agreement._single_estimate = lambda patcher, shape, conds: int(6.2 * GIB)
+single = mine.get("single", 6.2)
+held_rows_price.estimates = lambda patcher, shape, conds: (int(2 * single * GIB), int(single * GIB))
 lora_partial_load._free_backup = free
 lora_partial_load._what_is_wrong_after_the_route = lambda patcher, was: mine.get("wrong")
 
@@ -114,6 +114,10 @@ dist.destroy_process_group()
 # Each scenario: what rank 0 and rank 1 read of their own box, then what BOTH ranks must report.
 SCENARIOS = {
     "nobody short": ({"0": {"room": 40.0}, "1": {"room": 40.0}}, 1, 0, "ran"),
+    "one rank meets the batching ask but needs more room": (
+        {"0": {"room": 40.0}, "1": {"room": 0.8, "single": 0.2}}, 2, 1, "PairBackupRoomError"),
+    "a free covers the minimum on the short rank": (
+        {"0": {"room": 0.8, "single": 0.2, "room_after": 1.5}, "1": {"room": 40.0}}, 2, 1, "ran"),
     "the switch on one rank": ({"0": {"room": 9.0}, "1": {"room": 40.0, "switch": True}}, 1, 0, "ran"),
     "a weighing that raises on one rank": (
         {"0": {"room": 10.0}, "1": {"room": 40.0, "weighing_raises": True}}, 1, 0, "ran"),

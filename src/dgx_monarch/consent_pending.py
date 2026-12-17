@@ -19,31 +19,26 @@ import secrets
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any
 
-from . import accuracy_waiver, consent_store
+from . import accuracy_waiver, consent_publication, consent_store
+from .consent_descriptor import KIND_CLEAR_RETRY
 from .consent_kinds import KIND_SPECS, KindSpec, consent_context, numbers_from_measured
-from .gate_audit_vocab import check_guard, new_consent_id
+from .consent_publication import PromptChanged as PromptChanged
+from .consent_publication import card as _card
+from .consent_record import CONSENT_ID_HEX as CONSENT_ID_HEX
+from .consent_record import usable_consent_id as _usable_consent_id
+from .gate_audit_vocab import CONSENT_SOURCES, check_guard, new_consent_id
 from .log import get_logger
 from .raising_prompt import raising_prompt_id
 
-# Re-export these names so refusal sites use one import. ``refusal.refusal`` is
-# the sole source of the user-facing action sentence.
+# Refusal sites use one import. Only refusal.refusal writes the user-facing action sentence.
 __all__ = [
-    "KIND_SPECS",
-    "ConsentDescriptor",
-    "ConsentGrant",
-    "KindSpec",
-    "PendingConsent",
-    "consent_context",
-    "describe",
-    "grant_from_wire",
-    "grant_wire",
-    "pending_cards",
-    "register_pending",
-    "resolve",
+    "KIND_SPECS", "ConsentDescriptor", "ConsentGrant", "KindSpec", "PendingConsent",
+    "consent_context", "describe", "grant_from_wire", "grant_wire",
+    "pending_cards", "register_pending", "resolve",
 ]
 
 log = get_logger(__name__)
@@ -51,8 +46,6 @@ log = get_logger(__name__)
 PENDING_LIMIT = 32
 PENDING_TTL_S = 30 * 60.0
 AUTO_RESCUE_ENV = "DGXM_AUTO_RESCUE"
-# Hex width required by the permanent audit-row schema.
-CONSENT_ID_HEX = 32
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 
@@ -102,6 +95,8 @@ class ConsentGrant:
     key: str
     reason: str
     capability_context: dict[str, Any] | None = None
+    grant_revision: str | None = None
+    file_identity: str | None = None
 
 
 @dataclass(slots=True)
@@ -126,19 +121,13 @@ class PendingConsent:
 
 
 _PENDING: OrderedDict[str, PendingConsent] = OrderedDict()
+_CHECKING: dict[str, consent_publication.Candidate] = {}
 _PENDING_LOCK = threading.Lock()
 _DESCRIPTOR_FIELDS: tuple[str, ...] = tuple(f.name for f in fields(ConsentDescriptor))
 
 
 def _truthy(value: str | None) -> bool:
     return str(value or "").strip().lower() in _TRUTHY
-
-
-def _usable_consent_id(value: str) -> bool:
-    """Whether an id from elsewhere is the shape the permanent row validates."""
-    if len(value) != CONSENT_ID_HEX:
-        return False
-    return all(character in "0123456789abcdef" for character in value)
 
 
 def describe(source: object) -> ConsentDescriptor:
@@ -165,7 +154,7 @@ def describe(source: object) -> ConsentDescriptor:
             unet_name=get("unet_name", None),
             loras=int(get("loras", 0) or 0),
             numbers=get("numbers", None),
-            consent_id=str(get("consent_id", "") or ""),
+            consent_id=_optional_str(get("consent_id", "")) or "",
             scope=get("scope", None), detail=_optional_str(get("detail", None)),
         )
     spec = KIND_SPECS.get(descriptor.kind)
@@ -259,11 +248,13 @@ def descriptor_from_refusal(
         artifact=str(get("unet_name", "") or "") or os.path.basename(path),
         target_guard=guard,
         capability_context=capability_context,
-        file_identity=str(get("file_identity", "") or "") or None,
+        # The worker's inode belongs to another host. Registration binds
+        # the driver's file in the memo key while keeping the worker's ID.
+        file_identity=None,
         unet_name=str(get("unet_name", "") or "") or None,
         loras=loras,
         numbers=numbers_from_measured(measured if isinstance(measured, Mapping) else None),
-        consent_id=str(get("consent_id", "") or ""),
+        consent_id=_optional_str(get("consent_id", "")) or "",
         scope=scope,
     ))
 
@@ -272,39 +263,21 @@ def _optional_str(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _card(entry: PendingConsent) -> dict[str, Any]:
-    spec = KIND_SPECS[entry.descriptor.kind]
-    return {
-        "id": entry.id,
-        "key": entry.key,
-        "consent_id": entry.consent_id,
-        **({"prompt_id": entry.prompt_id} if entry.prompt_id else {}),
-        "kind": spec.kind,
-        "class": spec.refusal_class,
-        "style": spec.style,
-        "title": spec.title.format(artifact=entry.descriptor.artifact),
-        "artifact": entry.descriptor.artifact,
-        "risk": spec.risk, "detail": entry.descriptor.detail,
-        "evidence": spec.evidence,
-        # An action kind's accept runs its action; its checkbox makes that standing.
-        **({"runs": spec.action, "always": spec.always_label} if spec.action else {}),
-        "numbers": entry.descriptor.numbers,
-        "measured": spec.measured_for(entry.descriptor.target_guard),
-        "primary": {"label": spec.primary_label, "action": "accept"},
-        "dismissible": True,
-        "auto_eligible": spec.auto_eligible,
-        "occurrences": entry.occurrences,
-        "seen_at": entry.seen_at,
-    }
+def _expire(now: float, *, contest: str | None = None) -> None:
+    consent_publication.settle(_PENDING, _CHECKING, now, PENDING_TTL_S, PENDING_LIMIT, contest=contest)
 
 
-def _expire(now: float) -> None:
-    for key, entry in list(_PENDING.items()):
-        if now - entry.seen_at > PENDING_TTL_S:
-            _PENDING.pop(key, None)
+def _remove_pending(key: str) -> PendingConsent | None:
+    """Under the registry lock, remove only the version just matched."""
+    matched = _PENDING.get(key)
+    if matched is None:
+        return None
+    _expire(time.time(), contest=key)
+    return _PENDING.pop(key) if _PENDING.get(key) is matched else None
 
 
-def register_pending(descriptor: object) -> dict[str, object] | None:
+def register_pending(descriptor: object, *, clear_binding: tuple[Any, Any] | None = None,
+                     clear_current: Callable[[], bool] | None = None) -> dict[str, object] | None:
     """Publish a refusal card without allowing bookkeeping to mask the refusal."""
     try:
         desc = describe(descriptor)
@@ -313,31 +286,55 @@ def register_pending(descriptor: object) -> dict[str, object] | None:
             log.debug("consent kind %s is not wired in this release; no card raised", desc.kind)
             return None
         key = consent_store.memo_key(desc.kind, desc.path, desc.memo_context)
-        now = time.time()
         prompt_id = raising_prompt_id()
-        with _PENDING_LOCK:
-            _expire(now)
-            existing = _PENDING.get(key)
-            if existing is not None:
-                # Keep one card and identifier per question while refreshing its
-                # live capacity numbers. Rotating it could reject the displayed card.
-                existing.occurrences += 1
-                existing.seen_at = now
-                existing.descriptor = desc
-                if prompt_id:  # the card passes to the prompt that asked last
-                    existing.prompt_id = prompt_id
-                return _card(existing)
-            entry = PendingConsent(
-                id="p-" + secrets.token_hex(6), key=key, descriptor=desc, prompt_id=prompt_id,
-            )
-            if _usable_consent_id(desc.consent_id):
-                # Preserve the refusal's valid identifier across all records.
-                # Invalid identifiers are replaced before click-time validation.
-                entry.consent_id = desc.consent_id
-            _PENDING[key] = entry
-            while len(_PENDING) > PENDING_LIMIT:
-                _PENDING.popitem(last=False)
-            return _card(entry)
+        check = clear_current if desc.kind == KIND_CLEAR_RETRY else None
+        if check is not None and not check():
+            return None
+        entry = PendingConsent(
+            id="p-" + secrets.token_hex(6), key=key, descriptor=desc, prompt_id=prompt_id,
+            binding=clear_binding if desc.kind == KIND_CLEAR_RETRY else None,
+        )
+        if _usable_consent_id(desc.consent_id):
+            entry.consent_id = desc.consent_id
+        candidate = None
+        try:
+            with _PENDING_LOCK:
+                now = time.time()
+                _expire(now, contest=key)
+                entry = consent_publication.version(entry, _PENDING.get(key), now)
+                if check is None:
+                    _PENDING[key] = entry
+                    consent_publication.trim(_PENDING, _CHECKING, PENDING_LIMIT)
+                else:
+                    if len(_CHECKING) >= PENDING_LIMIT:
+                        return None
+                    candidate = consent_publication.Candidate(entry)
+                    signal = candidate.arm()
+                    _CHECKING[key] = candidate
+            receipt = _card(entry)
+            if candidate is None:
+                return receipt
+            # Readers can cross a validation. Check again outside the lock
+            # only for a missed signal on this exact reservation. Under
+            # sustained contention return no new card.
+            for remaining in (2, 1, 0):
+                if check is None or not check():
+                    return None
+                signal.append(time.time())
+                with _PENDING_LOCK:
+                    _expire(time.time())
+                    if _CHECKING.get(key) is not candidate:
+                        candidate = None
+                        receipt["seen_at"] = entry.seen_at
+                        return receipt if _PENDING.get(key) is entry else None
+                    if remaining:
+                        signal = candidate.arm()
+            return None
+        finally:
+            if candidate is not None:
+                with _PENDING_LOCK:
+                    if _CHECKING.get(key) is candidate:
+                        _expire(time.time(), contest=key)
     except Exception as exc:  # registration never masks the refusal it accompanies
         log.warning("pending consent not registered (%r)", exc)
         return None
@@ -345,10 +342,10 @@ def register_pending(descriptor: object) -> dict[str, object] | None:
 
 def pending_cards() -> list[dict[str, Any]]:
     """Every live card, oldest first."""
-    now = time.time()
     with _PENDING_LOCK:
-        _expire(now)
-        return [_card(entry) for entry in _PENDING.values()]
+        _expire(time.time())
+        entries = list(_PENDING.values())
+    return [_card(entry) for entry in entries]
 
 
 def pending_count() -> int:
@@ -370,30 +367,42 @@ def peek_pending(key: str, pending_id: str, prompt_id: str | None = None) -> Pen
             None, entry.prompt_id) else None
 
 
-def take_pending(key: str, pending_id: str, prompt_id: str | None = None) -> PendingConsent | None:
+def take_pending(key: str, pending_id: str, prompt_id: str | None = None, *,
+                 dismiss: bool = False, expected: PendingConsent | None = None) -> PendingConsent | None:
     """Remove and return the invitation matching key, identifier and, when named, prompt."""
     with _PENDING_LOCK:
         _expire(time.time())
         entry = _PENDING.get(key)
-        if entry is None or entry.id != pending_id or prompt_id not in (None, entry.prompt_id):
+        if entry is None or entry.id != pending_id or (expected is not None and entry is not expected):
             return None
-        _PENDING.pop(key, None)
-        return entry
+        removed = _remove_pending(key) if prompt_id in (None, entry.prompt_id) else None
+        if removed is None and dismiss and prompt_id is not None:
+            consent_publication.check_dismissal(_PENDING.get(key), pending_id)
+        return removed
+
+
+def clear_retry_cards() -> int:
+    """Answer all open clear questions in one registry operation."""
+    with _PENDING_LOCK:
+        _expire(time.time())
+        keys = [key for key, entry in _PENDING.items() if entry.descriptor.kind == KIND_CLEAR_RETRY]
+        removed = [_remove_pending(key) for key in keys]
+    return sum(entry is not None for entry in removed)
 
 
 def clear_auto_eligible() -> int:
     """Drop the cards a standing auto-rescue toggle just answered."""
     with _PENDING_LOCK:
+        _expire(time.time())
         cleared = [key for key, entry in _PENDING.items()
                    if KIND_SPECS[entry.descriptor.kind].auto_eligible]
-        for key in cleared:
-            _PENDING.pop(key, None)
-        return len(cleared)
+        return sum(_remove_pending(key) is not None for key in cleared)
 
 
 def clear_all() -> None:
     """Drop every live invitation (driver teardown, tests)."""
     with _PENDING_LOCK:
+        _CHECKING.clear()
         _PENDING.clear()
 
 
@@ -429,7 +438,7 @@ def resolve(*, kind: str, path: str, context: dict[str, Any]) -> ConsentGrant | 
     try:
         record = consent_store.lookup(kind, path, context)
         if record is not None:
-            return _granted(record, consent_store.memo_key(kind, path, context))
+            return _granted(record, consent_store.record_key(record))
         source = ("auto_rescue" if spec.auto_eligible
                   and (consent_store.auto_rescue() or auto_rescue_env())
                   else "env" if _env_grants(spec) else None)
@@ -447,11 +456,14 @@ def resolve(*, kind: str, path: str, context: dict[str, Any]) -> ConsentGrant | 
     return None
 
 
-def _granted(record: consent_store.ConsentRecord, key: str) -> ConsentGrant:
+def _granted(record: consent_store.ConsentRecord, key: str) -> ConsentGrant | None:
     """The live grant one memo record carries, persisted or headless."""
+    if not _usable_consent_id(record.id) or record.consent_source not in CONSENT_SOURCES:
+        return None
     return ConsentGrant(
         id=record.id, kind=record.kind, consent_source=record.consent_source, key=key,
-        reason=record.reason,
+        reason=record.reason, grant_revision=record.grant_revision,
+        file_identity=record.file_identity if record.kind == "rescue-slab" else None,
         capability_context=(dict(record.capability_context)
                             if record.capability_context is not None else None))
 
@@ -475,14 +487,13 @@ def grant_from_wire(payload: object) -> ConsentGrant | None:
     """
     if not isinstance(payload, Mapping):
         return None
-    kind = payload.get("kind")
-    consent_id = payload.get("id")
-    source = payload.get("consent_source", "unknown")
-    if not isinstance(kind, str) or kind not in KIND_SPECS:
+    kind, consent_id = payload.get("kind"), payload.get("id")
+    spec = KIND_SPECS.get(kind) if isinstance(kind, str) else None
+    if spec is None or spec.action or not _usable_consent_id(consent_id):
         return None
-    if not isinstance(consent_id, str) or not consent_id:
+    source = payload.get("consent_source", None if spec.refusal_class == "K" else "unknown")
+    if not isinstance(source, str) or ("consent_source" in payload and source not in CONSENT_SOURCES):
         return None
     return ConsentGrant(
-        id=consent_id, kind=kind,
-        consent_source=source if isinstance(source, str) else "unknown",
-        key="", reason=KIND_SPECS[kind].risk)
+        id=consent_id, kind=spec.kind, consent_source=source,
+        key="", reason=spec.risk)

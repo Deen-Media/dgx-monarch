@@ -399,7 +399,7 @@ def _sampler_request(monkeypatch, node: str, cfg: float, positive: list, *,
     import torch
 
     from dgx_monarch.nodes import guiders, samplers
-    from dgx_monarch.nodes.common import ModelSpec
+    from dgx_monarch.nodes.common import MeshSpec, ModelSpec
 
     seen: list = []
     monkeypatch.setattr(samplers, "run_render", lambda _model, request, latent, cfg_value, steps_hint:
@@ -409,11 +409,16 @@ def _sampler_request(monkeypatch, node: str, cfg: float, positive: list, *,
         samplers.DGXMonarchKSampler().sample(
             "model", 1, STEPS, cfg, "euler", "simple", positive, _cond(), latent)
     else:
-        second = ModelSpec(mesh=types.SimpleNamespace(), unet_name="second.safetensors", slot="uncond")
-        (guider,) = (guiders.DGXMonarchDualModelGuider().get_guider(
-                        "model", positive, cfg, second, _cond() if negative else None) if node == "dual"
-                     else guiders.DGXMonarchBasicGuider().get_guider("model", positive) if cfg == 1.0
-                     else guiders.DGXMonarchCFGGuider().get_guider("model", positive, _cond(), cfg))
+        if node == "dual":
+            mesh = MeshSpec(types.SimpleNamespace(world=1), "single", "TORCH_FLASH", True)
+            main = ModelSpec(mesh, "model", slot="cond")
+            second = ModelSpec(mesh, "second.safetensors", slot="uncond")
+            (guider,) = guiders.DGXMonarchDualModelGuider().get_guider(
+                main, positive, cfg, second, _cond() if negative else None)
+        elif cfg == 1.0:
+            (guider,) = guiders.DGXMonarchBasicGuider().get_guider("model", positive)
+        else:
+            (guider,) = guiders.DGXMonarchCFGGuider().get_guider("model", positive, _cond(), cfg)
         monkeypatch.setattr(samplers, "_canonical_noise_for_wire", lambda _noise: None)
         samplers.DGXMonarchSamplerCustom().sample(
             types.SimpleNamespace(seed=1), guider, object(), torch.linspace(1.0, 0.0, STEPS + 1),

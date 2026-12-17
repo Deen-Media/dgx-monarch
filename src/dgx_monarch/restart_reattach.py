@@ -7,17 +7,17 @@ render that meets the old actors used to wait the capacity guard's whole 30 s
 deadline, refuse, and leave the reset to the operator. Now:
 
 1. The capacity price wait ends within one poll of a delivery failure that
-   names a fleet host and the mesh it prices on (``delivery_faults.await_rank``,
-   ``watched_mesh``) and raises ``WorkerDeliveryError`` (``refuse_undelivered``).
+   names a fleet host and the mesh it prices on (``quote_wait.observe``)
+   and raises ``WorkerDeliveryError`` (``refuse_undelivered``).
    Monarch's supervision can give up on the old actors before any delivery
    failure is recorded (the restart runs traced its "stopped before report"
    about 2 s into the price), and the price then fails with a SupervisionError.
    The handle's own wait would evict the fleet and join its post-death stop
-   before anything else ran. ``PriceWait`` waits plainly instead, and on the
-   first SupervisionError ``refuse_if_restarted`` reads every loop's id once,
-   with a short bound. When every loop serves a new id it raises the same
-   error with that reading attached; otherwise the failure goes through the
-   handle's own wait, and its eviction and reconcile run as before.
+   before anything else ran. The quote readers instead report outcomes to
+   the caller. On the first SupervisionError ``refuse_if_restarted`` reads
+   every loop's id once within the remaining budget. When every loop serves
+   a new id it raises the same error with that reading attached. Otherwise
+   the caller publishes the failure without reading the future again.
 2. A sampler render that owns its render session, or the UNET Loader's eager
    load, calls ``heal``. It reads each loop's id with the listener-generation
    probe every attach already runs, unless the error carries that reading
@@ -133,7 +133,7 @@ class Reattached:
     teardown: str  # "stop_confirmed" or "liveness_release"
 
 
-def read_moves(config: Any, *, timeout: float | None = None) -> Moves:
+def read_moves(config: Any, *, timeout: float | None = None, cutoff: float | None = None) -> Moves:
     """Read every loop's id now and compare it with the id this driver dialed.
 
     ``timeout`` bounds each host's reading; the attach's own bound by default.
@@ -143,10 +143,22 @@ def read_moves(config: Any, *, timeout: float | None = None) -> Moves:
 
     hosts = tuple(getattr(config, "hosts", None) or ())
     words = box_names.address_words(config)
+    run: Any = lifecycle.run_on_host
+
+    def bounded(config: Any, host: Any, script: str, *, timeout: float) -> Any:
+        if cutoff is None or driver_exit.exiting():
+            raise TimeoutError
+        remaining = cutoff - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        return run(config, host, script, timeout=min(timeout, remaining))
+
     try:
         readings = listener_generation.fleet(
-            config, runner=lifecycle.run_on_host,
+            config, runner=run if cutoff is None else bounded,
             timeout=mesh_attach.GENERATION_PROBE_S if timeout is None else timeout)
+        if cutoff is not None and time.monotonic() > cutoff:
+            raise TimeoutError
     except Exception as exc:
         return Moves(unknown=tuple(
             f"{words.get(str(host.address), box_names.UNLISTED)} (the probe raised "
@@ -166,6 +178,8 @@ def read_moves(config: Any, *, timeout: float | None = None) -> Moves:
             unknown.append(f"{word} (this driver holds no dialed id for it)")
         else:
             (moved if value != dialed else kept).append(host.address)
+    if cutoff is not None and time.monotonic() > cutoff:
+        return Moves(unknown=("price deadline exceeded",))
     return Moves(tuple(moved), tuple(kept), tuple(unknown))
 
 
@@ -214,7 +228,8 @@ def _supervised(exc: BaseException) -> bool:
 
 
 def refuse_if_restarted(handle: Any, failure: BaseException, waited_s: float,
-                        deadline_s: float) -> Moves:
+                        deadline_s: float, *, cutoff: float | None = None,
+                        current: Callable[[], bool] | None = None) -> Moves:
     """End the price on a SupervisionError when every loop restarted; else return the reading.
 
     Reads every loop's id once, with ``PRECHECK_PROBE_S`` per host. When each
@@ -226,14 +241,28 @@ def refuse_if_restarted(handle: Any, failure: BaseException, waited_s: float,
     """
     started = time.monotonic()
     _stand_down_at_exit(failure)  # no id reading over ssh once the driver is exiting
-    moves = read_moves(getattr(handle, "config", None), timeout=PRECHECK_PROBE_S)
-    _stand_down_at_exit(failure)  # a reading the exit overtook: the exit's refusal, not the price's
+    config = getattr(handle, "config", None)
+    if cutoff is None:
+        moves = read_moves(config, timeout=PRECHECK_PROBE_S)
+    else:
+        left = cutoff - time.monotonic()
+        if left <= 0:
+            return Moves(unknown=("price deadline reached",))
+        moves = read_moves(config, timeout=min(PRECHECK_PROBE_S, left), cutoff=cutoff)
+    _stand_down_at_exit(failure)
+    if cutoff is not None and time.monotonic() > cutoff:
+        moves = Moves(unknown=("price deadline exceeded",))
     log.info("%s", attach_trace.line(
         CHECK_EVENT, seq=0, verdict=moves.verdict, moved=list(moves.moved),
         kept=list(moves.kept), unknown=len(moves.unknown), waited_s=waited_s,
         wall_s=time.monotonic() - started))
     if moves.verdict != ALL:
         return moves
+    _stand_down_at_exit(failure)
+    if current is not None and not current():
+        return Moves(unknown=("changed setup during pricing",))
+    if cutoff is not None and time.monotonic() > cutoff:
+        return Moves(unknown=("price deadline exceeded",))
     raise WorkerDeliveryError(refusal(
         RefusalClass.CAPACITY,
         "this render needs every rank to price the load before any rank "
@@ -269,38 +298,6 @@ def heals_unevicted(exc: BaseException) -> bool:
     moves = getattr(exc, "moves", None)
     return (isinstance(exc, WorkerDeliveryError) and isinstance(moves, Moves)
             and moves.verdict == ALL)
-
-
-class PriceWait:
-    """One wait step of a cluster fleet's capacity price, read before any eviction.
-
-    ``MeshHandle._await_or_evict`` evicts the fleet on a supervision failure
-    and joins its post-death stop before it raises, which can outlast the
-    price's deadline. This wait reads the future plainly. On the first
-    SupervisionError it asks ``refuse_if_restarted`` whether every loop
-    restarted; that raises the heal's error when they did. Every other failure,
-    and every later one, goes through the handle's own wait on the same
-    future, which reads the outcome again at once and evicts exactly as it
-    always did. A step that only times out evicts nothing there either.
-    """
-
-    def __init__(self, handle: Any, started: float, deadline_s: float) -> None:
-        self.handle, self.started, self.deadline_s = handle, started, deadline_s
-        self.checked = False
-
-    def __call__(self, future: Any, step: float) -> Any:
-        from .mesh_helpers import get_off_loop
-
-        try:
-            return get_off_loop(future, step)
-        except TimeoutError:
-            raise
-        except Exception as exc:
-            if not self.checked and _supervised(exc):
-                self.checked = True
-                refuse_if_restarted(self.handle, exc, time.monotonic() - self.started,
-                                    self.deadline_s)
-        return self.handle._await_or_evict(future, 0.0)
 
 
 def _refuse_moves(handle: Any, moves: Moves, refused: BaseException) -> NoReturn:

@@ -51,6 +51,15 @@ def _refuse_stock_node_missing() -> None:
         "node instead.", troubleshooting=TROUBLESHOOTING))
 
 
+def assert_resident_supported(request: dict, resident: Any, store: Any) -> None:
+    """Check the shift first, then the family that actually runs the negative."""
+    from ..h3_guidance import check_negative_text
+
+    assert_supported(request, getattr(resident, "family", None))
+    negative = getattr(store, "uncond", None) if request.get("uncond_model") else resident
+    check_negative_text(request, getattr(negative, "family", None))
+
+
 def assert_supported(request: dict, family: str | None) -> None:
     """Refuse, class P, an H3 shift this Worker cannot apply as stock does.
 

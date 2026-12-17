@@ -15,7 +15,7 @@ import time
 from typing import Any
 
 from ..constants import TRANSITION_HOT_SWAP
-from . import store_identity
+from . import stack_read, stock_open, store_identity
 
 
 def invalidate_gpu_weights(old_active) -> None:
@@ -56,9 +56,11 @@ def unpatch_in_place(mm, patchers: tuple) -> bool:
             clones.setdefault(id(patcher), patcher)
     saved = [(patcher, patcher.offload_device) for patcher in clones.values()]
     try:
+        stock_open.guard()
         for patcher, _device in saved:
             patcher.offload_device = patcher.load_device
         for entry in entries:
+            stock_open.guard()
             if entry.model_unload():
                 for index in range(len(loaded) - 1, -1, -1):
                     if loaded[index] is entry:
@@ -182,7 +184,11 @@ def hot_swap_transition(
 
     t0 = time.perf_counter()
     opened_keys = store_identity.swapped_stat_keys(stored, unet_name, lora_stack)  # before the build reads them
-    active = store._build_active(stored.base_patcher, lora_stack)
+    if not getattr(stored.base_patcher, "_dgxm_fsdp", False):
+        stack_read.admit(unet_name, lora_stack)
+    build = stock_open.swap(store, slot, stored, unet_name, lora_stack, requested_identity)
+    with stock_open.building(build):
+        active = store._build_active(stored.base_patcher, lora_stack)
     t_build = time.perf_counter() - t0
     uncovered, patched = copies_off_the_gpu(store, stored, slot, active)
     if uncovered:
@@ -206,6 +212,11 @@ def hot_swap_transition(
     # nothing in this model) leaves the placed weights exactly right, so the
     # global unload, which copies the whole model to the host, is skipped.
     weights_change = not (_patches_nothing(active) and _patches_nothing(stored.active_patcher))
+    pinned = getattr(stored, "stock_pin", None) is not None
+    stock_open.guard()
+    if pinned:
+        store._drop_failed.add(slot)
+        stock_open.revoke(stored)
     note = ""
     if _is_quantized_kind(effective_quant) and not weights_change:
         note = " (quant: no weight changes, GPU weights kept)"
@@ -218,15 +229,21 @@ def hot_swap_transition(
             note = (f" (quant: patched weights restored in place, no host copy; build {t_build:.1f}s, "
                     f"unpatch {time.perf_counter() - t1:.1f}s)")
         else:
+            stock_open.guard()
             store._invalidate_gpu_weights(stored.active_patcher)
             store._mark_other_slot_evicted(slot)  # the global unload hit the other slot
             note = (f" (quant: GPU weights invalidated; build {t_build:.1f}s, "
                     f"unload {time.perf_counter() - t1:.1f}s)")
+    stock_open.guard()
     stored.active_patcher = active
     stored.lora_sig = lora_signature(lora_stack)
     stored.request_key = (*base_key, stored.lora_sig, effective_quant)
     stored.artifact_identity = requested_identity
     stored.artifact_stat_keys = opened_keys
+    stock_open.publish(stored, build)
+    stock_open.adopted(slot, stored)
+    if pinned:
+        store._drop_failed.discard(slot)
     logger.info(
         "model store [%s]: %s -- %s loras=%s in %.1fs%s",
         slot, TRANSITION_HOT_SWAP, unet_name, stored.lora_sig,

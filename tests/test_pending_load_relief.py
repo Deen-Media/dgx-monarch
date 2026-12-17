@@ -9,8 +9,9 @@ own price once the render-site checks pass and before the gate, confirms a
 short reading with the Workers' own quote, runs driver_unload's rescue where
 it does not fit, and refuses nothing. This file holds:
 
-- which loads are still to come: auto, an explicit preset's deferral, the
-  gate's capacity check, and never a placed or rendered model;
+- which loads are still to come: any the residency record does not hold,
+  under auto and an explicit preset alike, as the gate's capacity check says
+  inside it, and never a loaded or rendered model;
 - a pending load that fits pays no unload and no Worker call, and one the
   Workers already hold, or would swap with their own credit, pays the quote
   alone;
@@ -38,12 +39,13 @@ import torch
 
 from dgx_monarch import driver_unload, mesh_safety, swap_credit
 from dgx_monarch.capacity_fit import SlabFit
-from dgx_monarch.nodes import pending_load_relief, render_preflight
+from dgx_monarch.nodes import pending_load_relief, render_preflight, residency_record
 from dgx_monarch.telemetry import render_progress
 from first_use_gate_helpers import _forget_classifications  # noqa: F401  # autouse fixture import.
 from gate_orchestration_helpers import (  # noqa: F401  # autouse fixture import.
     _clear_process_gate_verdicts,
 )
+from residency_status_helpers import ready_group, status_row
 
 _GIB = 2 ** 30
 UNET = "p-h3-image_bf16.safetensors"
@@ -55,8 +57,6 @@ _REAL_WORKERS_STOP = pending_load_relief.workers_stop
 @pytest.fixture(autouse=True)
 def _rig(monkeypatch):
     pending_load_relief.reset()
-    monkeypatch.setattr(render_preflight, "_LAST_RENDERED_UNET", None)
-    monkeypatch.setattr(render_preflight, "_LAST_SUBMITTED_UNET", None)
     monkeypatch.delenv(driver_unload.DRIVER_UNLOAD_DISABLE_ENV, raising=False)
     monkeypatch.setattr(mesh_safety, "gpu_is_integrated", lambda: True)
     # The render-site checks' swap credit asks a Worker; these cases replace no resident.
@@ -159,16 +159,26 @@ def _relieve(model, checkpoint, family="minimax_h3", request=None, weights_loade
 # --- which loads are still to come ----------------------------------------------------
 
 
-def test_which_loads_are_still_to_come(monkeypatch):
+def _rendered(name: str) -> None:
+    """A render of ``name`` reached the Workers and returned (nodes/render_submit, nodes/pending)."""
+    residency_record.settled(residency_record.dispatched({"cond": name}))
+
+
+def _loaded(name: str) -> None:
+    """A load of ``name`` completed: the loader's eager load or the no-render path's."""
+    residency_record.placed({"cond": name})
+
+
+def test_which_loads_are_still_to_come():
     auto = _model(None)
     explicit = _model(None, preset="uly2")
     assert pending_load_relief.load_pending(auto, None)
-    assert not pending_load_relief.load_pending(explicit, None)  # the loader placed it
-    pending_load_relief.note_deferred(UNET)
-    assert pending_load_relief.load_pending(explicit, None)      # the loader deferred it
-    pending_load_relief.note_placed(UNET)
+    assert pending_load_relief.load_pending(explicit, None)      # a deferral: nothing loaded
+    _loaded(UNET)                                                 # the loader's eager load
     assert not pending_load_relief.load_pending(explicit, None)
-    monkeypatch.setattr(render_preflight, "_LAST_RENDERED_UNET", UNET)
+    assert not pending_load_relief.load_pending(auto, None)
+    pending_load_relief.reset()
+    _rendered(UNET)
     assert not pending_load_relief.load_pending(auto, None)      # a render placed it
     # The gate's capacity check says itself whether the load happened.
     assert pending_load_relief.load_pending(auto, False)
@@ -176,71 +186,70 @@ def test_which_loads_are_still_to_come(monkeypatch):
 
 
 def test_every_unload_of_every_rank_marks_the_load_still_to_come():
-    """Each driver site that unloads every rank marks the next load as still to
-    come, so a placement it undid is never read as standing: the ceremonies, the
-    no-render path and its fall-through, the slab proof, the cross-mode
-    reference, the FSDP cleanup, a rescue's dropped slot, and a hard Clear VRAM.
-    The last two are an operator's drop, which marks through ``note_unloaded``
-    too (``recycle_drain.note_dropped``)."""
+    """Each driver site that unloads every rank does it through
+    ``all_ranks_unload``, which marks the next load as still to come on an
+    answer and doubts every slot where the call raises, so a placement it undid
+    is never read as standing: the ceremony, the no-render path and its
+    fall-through, the slab proof, the cross-mode reference and the return from
+    it, the FSDP cleanup, a rescue's dropped slot, and a hard Clear VRAM.
+    ``tests/test_residency_unanswered_unload.py`` drives the doors."""
     import re
     from pathlib import Path
 
-    marks = ("pending_load_relief.note_unloaded()", "recycle_drain.note_dropped()")
     nodes = Path(pending_load_relief.__file__).parent
-    sites = []
+    sites = {}
     for source in sorted(nodes.glob("*.py")):
-        if source.name == "pending_load_relief.py":
-            continue  # its docstring names the sites
-        lines = source.read_text().splitlines()
-        for index, line in enumerate(lines):
-            if re.search(r"call_all\(\s*\"unload\"", line):
-                sites.append(source.name)
-                after = "\n".join(lines[index:index + 5])
-                assert any(mark in after for mark in marks), f"{source.name}:{index + 1}"
-    assert len(sites) >= 7
+        text = source.read_text()
+        assert not re.search(r"call_all\(\s*\"unload\"", text), source.name
+        if text.count("pending_load_relief.all_ranks_unload("):
+            sites[source.name] = text.count("pending_load_relief.all_ranks_unload(")
+    assert sites == {
+        "consent_rescue.py": 1, "gate_ceremony.py": 1, "gate_cross_mode.py": 2, "gate_fsdp.py": 1,
+        "gate_nothing_to_gate.py": 2, "ops.py": 1, "slab_proof.py": 1}
     ops = (nodes / "ops.py").read_text()
-    workers = ops.index('handle.call_all("clear_vram", level')
-    assert "recycle_drain.note_dropped()" in ops[workers:workers + 300]
+    assert 'all_ranks_unload(\n                handle, level, endpoint="clear_vram"' in ops
 
 
 def test_a_stop_of_the_workers_makes_an_eager_placement_pending_again():
-    """Every door that stops the Workers' processes drains the memos
+    """Every door that stops the Workers' processes empties the record
     (``recycle_drain.drop_residency_memos``); an explicit preset's eager
-    placement went with them, so the next render's load is still to come."""
+    load went with them, so the next render's load is still to come."""
     from dgx_monarch.nodes import recycle_drain
 
     explicit = _model(None, preset="uly2")
-    pending_load_relief.note_placed(UNET)
+    _loaded(UNET)
     assert not pending_load_relief.load_pending(explicit, None)
     recycle_drain.drop_residency_memos()
     assert pending_load_relief.load_pending(explicit, None)
-    pending_load_relief.note_placed(UNET)  # the loader places it again
+    _loaded(UNET)  # the loader loads it again
     assert not pending_load_relief.load_pending(explicit, None)
 
 
-def test_an_unload_makes_the_load_pending_over_the_memos_until_a_load_succeeds(
+def test_an_unload_makes_the_load_pending_over_the_record_until_a_load_succeeds(
         monkeypatch, checkpoint):
-    """The memos named a model the Workers no longer hold; the unload drains
-    them. The mark stays through the next render's check, which places
-    nothing, and through a load that fails; only a load that succeeds clears
-    it: a successful render or a loader's placement. The memo drain at a reset
-    is not a load, and no word beats the mark, the capacity check's included."""
+    """The record named a model the Workers no longer hold; the unload empties
+    it. The mark stays through the next render's check, which places nothing,
+    through its dispatch and through a load that fails; only a load that
+    completes clears it: a render that returned or a loader's load. No word
+    beats the mark, the capacity check's included."""
     driver = Driver(monkeypatch, reading_gib=100.1)
-    monkeypatch.setattr(render_preflight, "_LAST_RENDERED_UNET", UNET)
+    _rendered(UNET)
     auto, explicit = _model(Handle(driver)), _model(Handle(driver), preset="uly2")
     pending_load_relief.note_unloaded()
-    assert render_preflight._LAST_RENDERED_UNET is None
+    assert not residency_record.held(UNET)
     assert pending_load_relief.load_pending(auto, None)
     assert pending_load_relief.load_pending(explicit, None)
     assert pending_load_relief.load_pending(auto, True)  # a stale word from the capacity check
     _relieve(explicit, checkpoint)                           # the next render's check
     assert pending_load_relief.load_pending(explicit, None)  # its load may still fail
-    render_preflight.note_successful_render(None)            # a memo drain places nothing
+    token = residency_record.dispatched({"cond": UNET})      # its dispatch
     assert pending_load_relief.load_pending(explicit, None)
-    render_preflight.note_successful_render(UNET)            # a render that succeeded
+    residency_record.failed(token)                           # a load that failed
+    assert pending_load_relief.load_pending(explicit, None)
+    _rendered(UNET)                                          # a render that returned
     assert not pending_load_relief.load_pending(explicit, None)
     pending_load_relief.note_unloaded()
-    pending_load_relief.note_placed(UNET)                    # a loader's placement
+    _loaded(UNET)                                            # a loader's load
     assert not pending_load_relief.load_pending(explicit, None)
     assert driver.steps == []  # it fitted: no quote, no unload
 
@@ -257,7 +266,7 @@ def test_a_failed_load_after_a_reset_leaves_the_rescue_for_the_next_queue(monkey
     handle = Handle(driver)
     handle.setup_key = ("set up",)
     explicit = _model(handle, preset="uly2")
-    pending_load_relief.note_placed(UNET)
+    _loaded(UNET)
     recycle_drain.drop_residency_memos()
     answers: list[object] = [TimeoutError("the Workers did not answer in time")]
 
@@ -287,7 +296,7 @@ def test_a_pending_load_that_fits_pays_no_unload_and_no_worker_call(monkeypatch,
 
 def test_a_placed_model_never_triggers_however_short_the_box(monkeypatch, checkpoint):
     driver = Driver(monkeypatch, reading_gib=40.0)
-    monkeypatch.setattr(render_preflight, "_LAST_RENDERED_UNET", UNET)
+    _rendered(UNET)
     _relieve(_model(Handle(driver)), checkpoint)
     _relieve(_model(Handle(driver), preset="uly2"), checkpoint)
     assert driver.steps == [] and driver.held
@@ -462,13 +471,13 @@ def test_a_model_the_workers_already_hold_pays_the_quote_alone(monkeypatch, chec
 
 
 def test_a_requeue_after_an_interrupted_render_frees_nothing_on_a_reuse(monkeypatch, checkpoint):
-    """A re-queue after an interrupted or failed render: the rendered memo is
-    set only on success, so the load reads as still to come and the local
-    price reads short with the model resident. The Worker answers the reuse of
-    the model it kept as fitting, so the driver frees nothing and the re-queue
-    pays the one quote."""
+    """A re-queue after an interrupted or failed render: the record says only
+    that the slot may hold the model, so the load reads as still to come and
+    the local price reads short with the model resident. The Worker answers the
+    reuse of the model it kept as fitting, so the driver frees nothing and the
+    re-queue pays the one quote."""
     driver = Driver(monkeypatch, reading_gib=40.0, workers_admit=True)
-    monkeypatch.setattr(render_preflight, "_LAST_DRIVER_CHARGED_UNET", UNET)
+    residency_record.failed(residency_record.dispatched({"cond": UNET}))
     _relieve(_model(Handle(driver)), checkpoint)
     assert driver.steps == ["quote"] and driver.held
 
@@ -479,7 +488,7 @@ def test_models_taking_turns_pay_the_quote_alone(monkeypatch, checkpoint):
     driver = Driver(monkeypatch, workers_admit=True)
     other = "other_bf16.safetensors"
     for name in (UNET, other, UNET):
-        monkeypatch.setattr(render_preflight, "_LAST_RENDERED_UNET", other if name == UNET else UNET)
+        _rendered(other if name == UNET else UNET)
         _relieve(_model(Handle(driver), unet=name), checkpoint)
     assert driver.steps == ["quote"] * 3 and driver.held
 
@@ -532,10 +541,12 @@ class Fleet:
     def __init__(self, *, local=False, world=2, set_up=True, status=None):
         self.owns_hosts = not local
         self.world = world
-        self.gpus_per_host = 1
+        self.gpus_per_host = world if local else 1
         hosts = () if local else tuple(types.SimpleNamespace(name=f"box-{n}.invalid") for n in range(world))
         self.config = types.SimpleNamespace(hosts=hosts, worker_args={})
-        self.setup_key = ("set up",) if set_up else None
+        self.setup_key = None
+        if set_up:
+            ready_group(self)
         self.workers = object()
         self.defunct = False
         self.teardown_complete = False
@@ -550,7 +561,7 @@ class Fleet:
 def _rank(rank, verdict):
     from dgx_monarch.capacity_agreement import RankAnswer
 
-    return RankAnswer(rank, quotes=(types.SimpleNamespace(slot="cond", verdict=verdict),))
+    return RankAnswer(rank, f"host{rank}", quotes=(types.SimpleNamespace(slot="cond", verdict=verdict),))
 
 
 @pytest.mark.parametrize(("local", "world", "verdicts", "stops"), [
@@ -564,7 +575,7 @@ def test_the_quote_reads_only_the_ranks_on_this_box(monkeypatch, local, world, v
     from dgx_monarch import capacity_agreement, driver_footprint
 
     fleet = Fleet(local=local, world=world)
-    monkeypatch.setattr(driver_footprint, "rank0_co_resident", lambda _mesh: True)
+    monkeypatch.setattr(driver_footprint, "host_is_local", lambda name: name == "box-0.invalid")
     monkeypatch.setattr(capacity_agreement, "collect", lambda handle, request, world, **_kw: [
         _rank(rank, verdict) for rank, verdict in enumerate(verdicts)])
     mesh = types.SimpleNamespace(handle=fleet)
@@ -572,6 +583,8 @@ def test_the_quote_reads_only_the_ranks_on_this_box(monkeypatch, local, world, v
 
 
 def _store(cond=None, retained=0):
+    if cond:
+        cond = {**cond, "request_key": repr((UNET, (), (), "int8"))}
     return {"cond": cond, "uncond": None, "retained_failed_load_slabs": retained}
 
 
@@ -583,9 +596,11 @@ def _store(cond=None, retained=0):
     (False, [{"rank": 0}], False),                                              # unreadable
     (False, [], False),
 ])
-def test_before_setup_a_status_read_stands_in_for_the_quote(local, status, stops):
+def test_before_setup_a_status_read_stands_in_for_the_quote(monkeypatch, local, status, stops):
     """``auto`` sets the fleet up at the first render, and before that the quote
     cannot be asked. A rank that holds no model prices as the local price does."""
+    monkeypatch.setattr("dgx_monarch.driver_footprint.host_is_local", lambda name: name == "box-0.invalid")
+    status = [status_row(None, None, **row["models"]) if "models" in row else row for row in status]
     fleet = Fleet(local=local, set_up=False, status=status)
     mesh = types.SimpleNamespace(handle=fleet)
     assert pending_load_relief.workers_stop(mesh, {"kind": "custom"}, UNET, {}) is stops
@@ -616,7 +631,8 @@ def _no_quote(monkeypatch, driver, where):
     fleet with none attached in its place."""
     monkeypatch.setattr(pending_load_relief, "workers_stop", _REAL_WORKERS_STOP)
     handle = Handle(driver)
-    empty = [{"rank": rank, "models": _store()} for rank in range(2)]
+    handle.setup_key = None
+    empty = [status_row(None, None) for _ in range(2)]
 
     def call_all(method, *_args, **_kwargs):
         driver.steps.append(method)
@@ -745,8 +761,7 @@ def test_a_rescue_that_falls_short_refuses_nothing(monkeypatch, checkpoint, capl
 
 
 def test_an_explicit_presets_deferred_load_is_rescued(monkeypatch, checkpoint):
-    driver = Driver(monkeypatch)
-    pending_load_relief.note_deferred(UNET)
+    driver = Driver(monkeypatch)  # the loader deferred: no load reached the Workers
     _relieve(_model(Handle(driver), preset="uly2"), checkpoint)
     assert driver.steps == ["quote", "comfy-unload"]
 
@@ -762,6 +777,7 @@ def test_a_one_box_fleet_is_covered(monkeypatch, checkpoint):
 
 
 def test_a_driver_on_a_box_with_no_worker_frees_nothing(monkeypatch, checkpoint):
+    monkeypatch.setattr("dgx_monarch.driver_footprint.host_is_local", lambda name: False)
     driver = Driver(monkeypatch)
     handle = Handle(driver, owns_hosts=True)
     handle.config = types.SimpleNamespace(hosts=(types.SimpleNamespace(name="sparks-far-away.invalid"),),
@@ -784,7 +800,6 @@ def test_cases_priced_elsewhere_are_left_alone(monkeypatch, checkpoint, case):
         model.mesh.worker_args = {"comfy_managed": True}
     else:
         model.mesh.topology_preset = "uly2+fsdp"
-        pending_load_relief.note_deferred(UNET)
     _relieve(model, checkpoint, request=request)
     assert driver.steps == [] and driver.held
 
@@ -1008,7 +1023,7 @@ def test_a_lora_ceremony_on_a_warm_model_frees_the_driver_before_its_clean_reloa
 
     _handle, _dispatched, driver, graph, model = _first_use(
         monkeypatch, tmp_path, checkpoint, lora=True)
-    monkeypatch.setattr(render_preflight, "_LAST_RENDERED_UNET", UNET)
+    _rendered(UNET)
     queue(graph, model)
     steps = driver.steps
     assert steps.count("comfy-unload") == 1
@@ -1024,7 +1039,7 @@ def test_the_no_render_path_on_a_warm_model_frees_the_driver_before_its_load(
 
     _handle, dispatched, driver, graph, model = _first_use(monkeypatch, tmp_path, checkpoint)
     monkeypatch.setattr(gate_nothing_to_gate, "_checkpoint_path", lambda _model: checkpoint)
-    monkeypatch.setattr(render_preflight, "_LAST_RENDERED_UNET", UNET)
+    _rendered(UNET)
     queue(graph, model)
     steps = driver.steps
     assert steps.count("comfy-unload") == 1
@@ -1108,7 +1123,7 @@ def test_an_explicit_presets_eager_placement_frees_nothing(monkeypatch, tmp_path
 
     _handle, _dispatched, driver, graph, model = _first_use(
         monkeypatch, tmp_path, checkpoint, widgets={"topology": "uly2", "auto_gate": "off"})
-    pending_load_relief.note_placed(UNET)
+    _loaded(UNET)
     driver.reading = 40.0 * _GIB  # the placed DiT is inside this reading
     try:
         queue(graph, model)
@@ -1123,7 +1138,6 @@ def test_an_explicit_presets_deferred_placement_is_freed_before_the_gate(
 
     _handle, dispatched, driver, graph, model = _first_use(
         monkeypatch, tmp_path, checkpoint, widgets={"topology": "uly2"})
-    pending_load_relief.note_deferred(UNET)
     queue(graph, model)
     assert driver.steps.count("comfy-unload") == 1
     assert driver.steps.index("comfy-unload") < driver.steps.index("load_model")
@@ -1134,16 +1148,13 @@ def test_an_explicit_preset_requeued_after_the_no_render_paths_load_asks_nothing
         monkeypatch, tmp_path, checkpoint):
     """Under an explicit preset the loader deferred the placement, and the
     no-render path then loaded the model. A re-queue after a render that failed
-    before its rendered memo was set must read the model as placed (the
-    no-render path marks it), not as a deferral still to come."""
+    before its dispatch must read the model as loaded (the no-render path's
+    load wrote the record), not as a deferral still to come."""
     from first_use_gate_helpers import queue
 
     _handle, _dispatched, driver, graph, model = _first_use(
         monkeypatch, tmp_path, checkpoint, widgets={"topology": "uly2"})
-    pending_load_relief.note_deferred(UNET)
     queue(graph, model)
-    monkeypatch.setattr(render_preflight, "_LAST_RENDERED_UNET", None)  # the render failed
-    monkeypatch.setattr(render_preflight, "_LAST_SUBMITTED_UNET", None)
     assert not pending_load_relief.load_pending(model, None)
     before = list(driver.steps)
     driver.held = ["Qwen35TEModel_", "MiniMaxH3TEModel_"]

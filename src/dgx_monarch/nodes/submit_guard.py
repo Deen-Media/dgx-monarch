@@ -40,6 +40,7 @@ class SubmitRenderGuard:
         self.telemetry_token = object()
         self.telemetry_started = False
         self.dispatch_started = False
+        self.residency: Any = None  # the dispatch's token in the residency record
         self.transferred = False
         self._pending_cleaned = False
         self._audit_cleaned = False

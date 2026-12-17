@@ -31,7 +31,7 @@ from ..adapters.cfg_parallel import pixel_space_pad_refused
 from ..adapters.ring_refusals import head_counts
 from ..log import get_logger
 from ..topology_fold import PADDED_FOLD_WORLD
-from .called_rows import MASK, UNCOND_MODEL, Entry, extras_of, runs_whole
+from .called_rows import CUSTOM_NEGATIVE, MASK, UNCOND_MODEL, Entry, extras_of, runs_whole
 
 log = get_logger(__name__)
 
@@ -78,7 +78,11 @@ def call_tags(path: str, family: str, shape: tuple[int, ...], world: int, pair_d
         return tags
     from ..adapters.stream_rows import sharded_stream_rows
 
-    rows = sharded_stream_rows(family, path, shape, runs_whole(entries))
+    whole = runs_whole(entries)
+    if family != "minimax_h3_image":
+        # Only the H3 image fold uses a Custom negative forced at CFG one.
+        whole = [entry for entry in whole if entry[0] != CUSTOM_NEGATIVE]
+    rows = sharded_stream_rows(family, path, shape, whole)
     if not rows:
         return tags
     tags["stream_rows"] = rows

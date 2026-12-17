@@ -289,7 +289,8 @@ def ltx(monkeypatch):
     term = price.term_from_weights(_weights(1660, price.FP8_QUANTIZED))
     charge = term + LTX_OWN_STACK
 
-    def classic_charge(_path, stack, _resolve, *, stack_on_host=False, comfy_reserve_bytes=None):
+    def classic_charge(_path, stack, _resolve, *, stack_on_host=False, comfy_reserve_bytes=None, stack_files=None):
+        assert stack_files == LTX_OWN_STACK
         return 0 if not stack else term if stack_on_host else charge
 
     monkeypatch.setattr(price, "classic_charge", classic_charge)
@@ -676,13 +677,15 @@ def test_the_quote_does_not_read_a_slot_the_store_will_reload_as_a_reuse():
 
 
 @pytest.fixture
-def worker_side(monkeypatch, ltx):
+def worker_side(monkeypatch, ltx, tmp_path):
     """``take``'s seams: the model path, the stock probe's reading and the store's in-place bake."""
     from dgx_monarch.actor import capacity_quote, comfy_bridge, store_bake
 
     state = types.SimpleNamespace(avail_gib=30.0, baked=[], fail=False)
     monkeypatch.setattr(comfy_bridge, "resolve_model_path", lambda _kind, name: f"/models/{name}")
-    monkeypatch.setattr(capacity_quote, "default_resolve_lora_path", lambda name: f"/loras/{name}")
+    with (tmp_path / STACK[0]["name"]).open("wb") as handle:
+        handle.truncate(LTX_OWN_STACK)
+    monkeypatch.setattr(capacity_quote, "default_resolve_lora_path", lambda name: str(tmp_path / name))
     monkeypatch.setattr(capacity_fit, "stock_load_fit", lambda _path, _options: _fit(state.avail_gib))
 
     def lazy_swap_transition(store, slot, unet_name, lora_stack, base_key, identity, *,

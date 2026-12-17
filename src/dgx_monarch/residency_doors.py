@@ -1,9 +1,8 @@
-"""What the mesh layer tells the driver's residency memos when the Workers' models go.
+"""What the mesh layer tells the driver's residency record when the Workers' models go.
 
-The render-site checks credit a model as already in MemAvailable from memos
-the driver keeps (``nodes/pending_load_relief``, ``nodes/render_preflight``),
-and every path that drops every rank's models must make those memos true
-again. Some of those paths live in the mesh layer, which may not import
+The render-site checks credit a model as already in MemAvailable from the
+record the driver keeps (``nodes/residency_record``), and every path that
+drops every rank's models must empty it. Some of those paths live in the mesh layer, which may not import
 ``nodes/`` (``tests/test_mesh_layer_imports.py``): a fleet a configuration
 change replaces, a fleet marked defunct and the new fleet in place of a
 retired one, a process-group teardown and a worker-policy change on which a
@@ -21,9 +20,9 @@ from .log import get_logger
 
 log = get_logger(__name__)
 
-# Every rank's models went: the render memos and the unload mark.
+# Every rank's models went: the record and the unload mark.
 UNLOADED = "unloaded"
-# A configuration change replaced the fleet: an operator's drop and the full drain.
+# A configuration change replaced the fleet: the full drain.
 REPLACED = "replaced"
 
 # The key of a Worker's apply_worker_args reply that names the model slots that

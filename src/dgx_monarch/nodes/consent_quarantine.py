@@ -357,13 +357,12 @@ def quarantine_decisions(
     try:
         import folder_paths
 
-        from .. import __version__, runtime_provenance
-        from ..gate_ledger import GATE_PROTOCOL_VERSION, GateLedger
+        from ..gate_ledger import GateLedger, GateLedgerView
 
-        entries, damage = GateLedger(
-            folder_paths.get_output_directory()).entries_with_integrity()
+        view = GateLedgerView.from_ledger(GateLedger(folder_paths.get_output_directory()))
+        entries, damage = view.entries, view.last_damage_line
         try:
-            source = runtime_provenance.cached_dgx_source_manifest_sha256()
+            source: str | None = view.source
         except Exception as exc:
             source = None
             log.warning("identity-gate source identity could not be read (%r)", exc)
@@ -391,16 +390,16 @@ def quarantine_decisions(
         if query.context is not None:
             exact = _scope_decision(
                 scopes.get(query.context, ()), damage, query.context, source,
-                GATE_PROTOCOL_VERSION, __version__)
+                view.protocol, view.version)
             global_rows = scopes.get(None, ())
             global_decision = _scope_decision(
-                global_rows, damage, None, source, GATE_PROTOCOL_VERSION, __version__)
+                global_rows, damage, None, source, view.protocol, view.version)
             decisions[query] = (global_decision
                                 if global_rows and global_decision.state == "fail" else exact)
             continue
         scope_decisions = [
             _scope_decision(
-                scope_rows, damage, scope, source, GATE_PROTOCOL_VERSION, __version__)
+                scope_rows, damage, scope, source, view.protocol, view.version)
             for scope, scope_rows in scopes.items()
         ]
         # One cause has to be surfaced when several scopes read unknown at once.
@@ -450,14 +449,12 @@ def offer_decisions(asks: Sequence[tuple[QuarantineQuery, QuarantineQuery | None
 
     The order ``quarantine_decision_for_load`` reads in, so the panel lists and
     accepts a card on the evidence the refusal that raised it was offered on.
-    At most two ledger scans for the whole batch.
+    Resolve both scopes from the same ledger snapshot, even across cards.
     """
-    first = quarantine_decisions(tuple({query for query, _fallback in asks}))
-    retry = {fallback for query, fallback in asks
-             if fallback is not None and first[query].state == "unknown"}
-    second = quarantine_decisions(tuple(retry)) if retry else {}
-    return [second[fallback] if fallback in second and first[query].state == "unknown"
-            else first[query] for query, fallback in asks]
+    queries = tuple(query for pair in asks for query in pair if query is not None)
+    decisions = quarantine_decisions(queries)
+    return [decisions[fallback] if fallback is not None and decisions[query].state == "unknown"
+            else decisions[query] for query, fallback in asks]
 
 
 def quarantine_decision(combo_key_value: object, artifacts: Any,
@@ -471,19 +468,18 @@ def quarantine_decision_for_load(
 ) -> QuarantineDecision:
     """Return the fail-closed decision for one prospective slab-resident load.
 
-    Two reads, in this order. The first is contextless, and every answer but
+    Two queries share a snapshot. The first is contextless, and every answer but
     ``unknown`` settles there: a current FAIL quarantines those bytes
     whatever scope it ran in, which keeps a quarantine outranking every consent
     (``docs/DESIGN.md`` section 5.9, invariant 2). Only an ``unknown`` is asked
     again under the load's own capability context, because it may describe a
-    capability this load does not use; the second ledger scan runs on that path
-    alone. The caller gets the typed decision: unreadable ledger evidence
+    capability this load does not use. Unreadable ledger evidence
     blocks admission, but it is not measured wrongness.
     """
-    decision = quarantine_decision(combo_key_value, artifacts)
-    if decision.state != "unknown" or capability_context is None:
-        return decision
-    return quarantine_decision(combo_key_value, artifacts, capability_context)
+    base = quarantine_query(combo_key_value, artifacts)
+    fallback = (quarantine_query(combo_key_value, artifacts, capability_context)
+                if capability_context is not None else None)
+    return offer_decisions([(base, fallback)])[0]
 
 
 def quarantine_reason(combo_key_value: str, artifacts: Any,

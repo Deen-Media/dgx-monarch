@@ -1288,6 +1288,8 @@ def test_cfg_parallel_localizes_transformer_metadata(
 
 
 def test_basic_scheduler_heals_and_sets_up_fresh_handle(monkeypatch):
+    from test_abandoned_wedge_heal import _scheduler_peers
+
     calls = []
 
     class FreshHandle:
@@ -1298,25 +1300,29 @@ def test_basic_scheduler_heals_and_sets_up_fresh_handle(monkeypatch):
 
         def call_all(self, *args, **kwargs):
             calls.append(("call", args, kwargs))
-            return [torch.tensor([1.0, 0.0])]
+            return replies(*args, **kwargs)
 
     old_handle = object()
     fresh = FreshHandle()
     monkeypatch.setattr(samplers, "ensure_live", lambda handle: fresh)
-    mesh = types.SimpleNamespace(
+    mesh = common.MeshSpec(
         handle=old_handle,
         topology_preset="ring2",
         attention="TORCH_FLASH",
         sync_ulysses=True,
         worker_args={"mmap_fallback": False},
     )
-    model = types.SimpleNamespace(mesh=mesh, request_dict=lambda: {"unet_name": "model.sft"})
+    model = common.ModelSpec(mesh, "model.sft")
+    replies, checked = _scheduler_peers(monkeypatch, fresh, model)
 
     sigmas, = samplers.DGXMonarchBasicScheduler().get_sigmas(model, "normal", 2, 1.0)
     assert torch.equal(sigmas, torch.tensor([1.0, 0.0]))
     assert calls[0][:3] == ("setup", "ring2", "TORCH_FLASH")
     assert calls[1][0] == "call"
     assert calls[1][1][0] == "compute_sigmas"
+    assert calls[0][3:] == (True, {"mmap_fallback": False})
+    assert len(calls) == 2
+    checked()
 
 
 def test_packed_cfg_parallel_refuses_before_dispatch(direct_nested_tensor_surface):

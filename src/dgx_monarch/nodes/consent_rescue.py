@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 
-from .. import consent_pending, consent_store
+from .. import capacity_reply, consent_pending, consent_store
 from ..log import get_logger
 from .consent_quarantine import (  # noqa: F401  # Public consent_rescue API.
     QuarantineDecision,
@@ -40,6 +40,7 @@ class RescueLoad:
     consent_id: str
     measured: dict[str, Any]
     worker_args: dict[str, Any] = field(default_factory=dict)
+    grant: consent_pending.ConsentGrant | None = None
 
 
 def _folded_certificate(load: RescueLoad, results: Sequence[Any], world: object,
@@ -69,6 +70,24 @@ def _complete_rank_cohort(results: Sequence[Any], world: object) -> bool:
     return ranks == set(range(world))
 
 
+def _placed(load: RescueLoad, rows: Sequence[Any], world: int, slot: str, handle: Any) -> bool:
+    """Bind a real eager cohort to the requested model, actors and local file."""
+    from ..gate_ledger import combo_key
+    from .residency_record import resident_base
+
+    if (world != handle.world or load.grant is None or not load.grant.file_identity
+            or load.grant.file_identity != consent_store.file_identity(load.path)):
+        return False
+    for row in rows:
+        rank = row.get("rank")
+        base = resident_base(row, slot, base_only=True)
+        if (not capacity_reply.actor_matches(handle, rank, row.get("host"), rank, world)
+                or base is None or base[0] != load.unet_name
+                or combo_key(base[0], dict(base[1]), []) != load.combo_key):
+            return False
+    return True
+
+
 def record_rescue_row(load: RescueLoad | None, results: object, world: object = None,
                       slot: str = "cond", handle: Any = None) -> bool:
     """Write one driver-side certificate row for the loaded model slot.
@@ -78,36 +97,50 @@ def record_rescue_row(load: RescueLoad | None, results: object, world: object = 
     drop the slot and raise a typed refusal. Confirmed stock fallback passed its
     own capacity check and owes no certificate: no slab bytes became resident.
     """
-    if load is None or not isinstance(results, (list, tuple)) or not results:
+    if load is None:
         return False
-    certificate: dict[str, Any] | None = None
-    failure: Exception | None = None
+    try:
+        from ..gate_ledger import artifact_set_signature
+
+        rows = results if isinstance(results, (list, tuple)) else []
+        if (not _complete_rank_cohort(rows, world)
+                or (handle is not None and not _placed(load, rows, cast(int, world), slot, handle))):
+            raise ValueError("missing or mismatched rescue placement")
+        if _every_rank_took_stock(rows, world, slot):
+            log.warning("the consented load of %s fell back to stock residency", load.unet_name)
+            return False
+        if not all(row[slot]["residency"] == "slab" for row in rows):
+            raise ValueError("inconsistent residency reports")
+        certificate = _folded_certificate(load, sorted(rows, key=lambda row: row["rank"]), world, slot)
+        identity = load.grant.file_identity if load.grant is not None else None
+        if certificate is None:
+            raise ValueError("missing slab certificate")
+        if load.grant is not None and (
+                not identity or artifact_set_signature([certificate["artifact_signature"]]).current != load.artifacts
+                or certificate["checkpoint_bytes"] != int(identity.split(":")[2])):
+            raise ValueError("slab certificate names a different checkpoint")
+    except Exception as exc:
+        raise _uncertified_slab_load(load, slot, handle) from exc
+    except BaseException:
+        _drop_uncertified_slot(load, handle)
+        raise
+    if not load.measured or not identity:
+        return False
     try:
         import folder_paths
 
-        from .. import consent_store
         from ..gate_audit import record_rescue_certificate
         from ..gate_ledger import GateLedger, comfy_commit
 
-        certificate = _folded_certificate(load, results, world, slot)
-        if certificate is not None:
-            return record_rescue_certificate(
-                GateLedger(folder_paths.get_output_directory()), load.combo_key,
-                load.artifacts, comfy_commit(),
-                capability_context={"worker_args": dict(load.worker_args)},
-                certificate=certificate, measured=dict(load.measured),
-                consent_id=load.consent_id, unet_name=load.unet_name,
-                file_identity=consent_store.file_identity(load.path))
+        return record_rescue_certificate(
+            GateLedger(folder_paths.get_output_directory()), load.combo_key,
+            load.artifacts, comfy_commit(),
+            capability_context={"worker_args": dict(load.worker_args)},
+            certificate=certificate, measured=dict(load.measured),
+            consent_id=load.consent_id, unet_name=load.unet_name,
+            file_identity=identity)
     except Exception as exc:  # The load exists independently of its audit row.
-        failure = exc
-    if certificate is None:
-        if _every_rank_took_stock(results, world, slot):
-            log.warning("the consented load of %s fell back to stock residency, so no "
-                        "capacity certificate exists and no CAPACITY_CERTIFIED row was written",
-                        load.unet_name)
-            return False
-        raise _uncertified_slab_load(load, slot, handle)
-    log.error("CAPACITY_CERTIFIED row not written for %s (%r)", load.unet_name, failure)
+        log.error("CAPACITY_CERTIFIED row not written for %s (%r)", load.unet_name, exc)
     return False
 
 
@@ -123,7 +156,8 @@ def _every_rank_took_stock(results: Sequence[Any], world: object, slot: str) -> 
     for row in results:
         slot_state = row.get(slot)
         if (not isinstance(slot_state, Mapping)
-                or slot_state.get("residency") != "stock"):
+                or slot_state.get("residency") != "stock"
+                or slot_state.get("slab_certificate", False) is not None):
             return False
     return True
 
@@ -152,16 +186,53 @@ def _uncertified_slab_load(load: RescueLoad, slot: str, handle: Any) -> Exceptio
         troubleshooting=54))
 
 
+def _unconfirmed(handle: Any, exc: BaseException) -> None:
+    from contextlib import nullcontext
+
+    from .. import mesh_setup
+
+    with getattr(handle, "lock", nullcontext()):
+        if getattr(handle, "setup_cleanup_state", None) is None:
+            handle.setup_cleanup_state = mesh_setup.cleanup_failure(
+                getattr(handle, "setup_generation", 0), "rescue unload", 600, exc)
+
+
+def abort_placement(load: RescueLoad, handle: Any, stamp: tuple | None, world: int) -> None:
+    """A lost result may leave bytes. Never unload a replacement generation."""
+    from .. import mesh_setup
+    from . import residency_record
+
+    if stamp != capacity_reply.setup_stamp(handle) or world != handle.world:
+        residency_record.unload_unanswered()
+        _unconfirmed(handle, mesh_setup.InvalidCleanupResult("rescue fleet changed"))
+    else:
+        _drop_uncertified_slot(load, handle)
+
+
 def _drop_uncertified_slot(load: RescueLoad, handle: Any) -> None:
     """Best-effort removal of an uncertified resident slot."""
     if handle is None:
         return
-    from . import recycle_drain
+    from .. import mesh_setup
+    from . import pending_load_relief
+
+    stamp = capacity_reply.setup_stamp(handle)
+    world = getattr(handle, "world", None)
+
+    def validate(rows: Any) -> None:
+        if (not isinstance(rows, (list, tuple)) or not _complete_rank_cohort(rows, world)
+                or stamp != capacity_reply.setup_stamp(handle) or world != handle.world
+                or any(row.get("unloaded") is not True or row["rank"] != index
+                       or not capacity_reply.actor_matches(handle, index, row.get("host"), row["rank"], world)
+                       for index, row in enumerate(rows))):
+            raise mesh_setup.InvalidCleanupResult("unconfirmed rescue unload")
 
     try:
-        handle.call_all("unload", timeout_s=600)
-        recycle_drain.note_dropped()  # an operator's drop: the next render's load is still to come
-    except Exception as exc:  # The typed refusal remains the primary protection.
+        pending_load_relief.all_ranks_unload(handle, validate=validate)
+    except BaseException as exc:
+        _unconfirmed(handle, exc)
+        if not isinstance(exc, Exception):
+            raise
         log.error("uncertified slab load of %s could not be unloaded (%r); recycle the "
                   "fleet before the next render", load.unet_name, exc)
 
@@ -245,12 +316,15 @@ def mesh_worker_args(mesh: Any) -> dict[str, Any]:
     loader checks and every consent read below use this one merge, because a
     quarantine can turn a residency lever off between two separate merges.
     """
+    from .gate_identity import resolve_effective_worker_args
+    from .recycle_drain import attached_fleet
+
     worker_args = dict(getattr(mesh, "worker_args", None) or {})
-    handle = getattr(mesh, "handle", None)
-    if handle is None:
-        return worker_args
     try:
-        return dict(handle.effective_worker_args(worker_args))
+        handle = attached_fleet(getattr(mesh, "handle", None))
+        if handle is None:
+            return worker_args
+        return dict(resolve_effective_worker_args(None, handle, requested_worker_args=worker_args))
     except Exception:  # advisory merge only
         return worker_args
 
@@ -286,14 +360,12 @@ def live_grant(*, path: str, unet_name: str, options: Mapping[str, Any] | None,
         grant = consent_pending.resolve(kind=RESCUE_KIND, path=path, context=context)
         if grant is None:
             return None
-        granted_scope = getattr(grant, "capability_context", None)
-        decision = quarantine_decision(combo_key_value, artifacts, granted_scope)
-        grant_key = getattr(grant, "key", None)
-        if decision.state == "fail" and isinstance(grant_key, str) and grant_key:
-            # A gate-proven unsafe path cannot retain a live consent memo.
-            _revoke_quarantined(path, context)
-        if decision.state == "unknown" and granted_scope is None and scope is not None:
-            decision = quarantine_decision(combo_key_value, artifacts, scope)
+        granted_scope = grant.capability_context
+        decision = (quarantine_decision(combo_key_value, artifacts, granted_scope)
+                    if granted_scope is not None
+                    else quarantine_decision_for_load(combo_key_value, artifacts, scope))
+        if decision.state == "fail" and grant.key:
+            _revoke_quarantined(path, grant)
         if decision.state != "clear":
             return None
         return grant
@@ -302,13 +374,12 @@ def live_grant(*, path: str, unet_name: str, options: Mapping[str, Any] | None,
         return None
 
 
-def _revoke_quarantined(path: str, context: dict[str, str]) -> None:
+def _revoke_quarantined(path: str, grant: consent_pending.ConsentGrant) -> None:
     """Best-effort removal of a memo disproved by identity-gate FAIL."""
     try:
         from .consent_routes import revoke_memo_key
 
-        key = consent_store.memo_key(RESCUE_KIND, path, dict(context))
-        if revoke_memo_key(key):
+        if revoke_memo_key(grant.key, expected=grant):
             log.error("a persisted identity-gate FAIL revoked the slab-residency consent "
                       "for %s", path)
     except consent_store.ConsentStoreError as exc:

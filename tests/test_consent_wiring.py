@@ -652,6 +652,186 @@ def test_a_dual_model_graph_keeps_the_first_loaders_projection(checkpoint, tmp_p
     assert mesh.worker_args["slab_weights"] is True
 
 
+@pytest.mark.parametrize("original", [{}, {"slab_weights": "auto"}, {"slab_weights": True}])
+def test_revoked_grant_cannot_supply_the_next_load_or_render(checkpoint, monkeypatch, original):
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 2**30)
+    mesh = _Mesh(original)
+    model = _Model(mesh)
+    other = checkpoint.with_name("next.safetensors")
+    _write_safetensors(other, {"w": torch.ones(8, dtype=torch.bfloat16)})
+    key = _grant(checkpoint)
+    evidence = consent_projection.project_for_loader(mesh, checkpoint.name, {})
+    assert evidence is not None and evidence.consent_id == "c" * 32
+    assert consent_rescue.render_consent_wire(model) is not None
+    assert consent_store.revoke(key)
+    assert consent_rescue.render_consent_wire(model) is None
+    assert consent_projection.project_for_loader(mesh, checkpoint.name, {}) is None
+    # The same load keeps its policy, even though it has no new grant to spend.
+    assert mesh.worker_args["slab_weights"] is True
+    consent_projection.project_for_render(_Model(mesh, unet_name=other.name))
+    assert mesh.worker_args == original
+    assert _grant(checkpoint) == key
+    consent_projection.project_for_render(model)
+    assert mesh.worker_args["slab_weights"] is True
+    assert consent_projection.project_for_loader(mesh, other.name, {}) is None
+    assert mesh.worker_args == original
+
+
+@pytest.mark.parametrize("policy", [{"comfy_managed": True}, {"slab_weights": True}, {"slab_weights": False},
+                                   {"slab_weights": "auto", "lora_low_rss": False}])
+def test_no_change_claims_no_policy(checkpoint, policy):
+    _grant(checkpoint)
+    mesh = _Mesh(policy)
+    assert consent_projection.project_for_render(_Model(mesh)) is False
+    assert mesh.worker_args == policy
+    assert getattr(mesh, "_dgxm_rescue_projection", None) is None
+    assert not mesh._projection_state.checkpoint
+
+
+@pytest.mark.parametrize("original", [{}, {"slab_weights": "auto"}, {"slab_weights": True}])
+def test_quarantine_release_returns_the_graph_policy_after_revocation(checkpoint, original, monkeypatch):
+    from dgx_monarch.nodes import gate_quarantine_scope as scope
+
+    monkeypatch.setattr(scope, "_RECORDS", [])
+    mesh = _Mesh(original)
+    first = _Model(mesh)
+    other = checkpoint.with_name("later.safetensors")
+    _write_safetensors(other, {"w": torch.ones(8, dtype=torch.bfloat16)})
+    second = _Model(mesh, unet_name=other.name)
+    assert scope.combination(first) != scope.combination(second)
+    key = _grant(checkpoint)
+    consent_projection.project_for_render(first)
+    assert mesh.worker_args["slab_weights"] is True
+    assert scope.write_scoped_quarantine(first, {"slab_weights": False}) == ["slab_weights"]
+    assert consent_store.revoke(key)
+    assert scope.restore_requested_levers(first) == []
+    assert mesh.worker_args["slab_weights"] is False
+    # The render preflight runs before the other combination gets its levers back.
+    consent_projection.project_for_render(second)
+    assert mesh.worker_args["slab_weights"] is False
+    scope.restore_requested_levers(second)
+    assert not scope.session_blocker(mesh.worker_args)
+    assert mesh.worker_args == original
+
+
+@pytest.mark.parametrize("original", [{}, {"slab_weights": "auto"}])
+def test_adjacent_grants_and_covered_load_keep_the_original_policy(checkpoint, monkeypatch, original):
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 2**30)
+    paths = [checkpoint.with_name(name + ".safetensors") for name in ("other", "third", "last")]
+    for path in paths:
+        _write_safetensors(path, {"w": torch.ones(8, dtype=torch.bfloat16)})
+    other, third, last = paths
+    mesh = _Mesh(original)
+    _grant(checkpoint)
+    _grant(third, third.name)
+    assert consent_projection.project_for_render(_Model(mesh))
+    covered = frozenset({checkpoint.name, other.name})
+    assert consent_projection.project_for_loader(mesh, other.name, {}, covered=covered) is None
+    assert mesh.worker_args["slab_weights"] is True
+    assert consent_projection.project_for_loader(mesh, third.name, {}) is not None
+    assert mesh.worker_args["slab_weights"] is True
+    consent_projection.project_for_render(_Model(mesh, last.name))
+    assert mesh.worker_args == original
+    assert getattr(mesh, "_dgxm_rescue_projection", None) is None
+    assert not mesh._projection_state.checkpoint
+
+
+def test_a_later_off_outranks_both_grants(checkpoint, monkeypatch):
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 2**30)
+    mesh = _Mesh({})
+    _grant(checkpoint)
+    assert consent_projection.project_for_render(_Model(mesh))
+    mesh.worker_args["slab_weights"] = False
+    other = checkpoint.with_name("other.safetensors")
+    _write_safetensors(other, {"w": torch.ones(8, dtype=torch.bfloat16)})
+    assert consent_projection.project_for_loader(mesh, other.name, {}) is None
+    assert mesh.worker_args == {"slab_weights": False}
+    _grant(other, other.name)
+    assert not consent_projection.project_for_render(_Model(mesh, other.name))
+    assert mesh.worker_args == {"slab_weights": False}
+
+
+@pytest.mark.parametrize("through_alias", [False, True])
+def test_a_bound_handle_shares_projection_only_with_the_same_policy(checkpoint, through_alias):
+    import inspect
+    from dataclasses import asdict
+
+    from dgx_monarch.nodes import render_preflight
+    from dgx_monarch.nodes.common import MeshSpec, ModelSpec
+
+    _grant(checkpoint)
+    other = checkpoint.with_name("next.safetensors")
+    _write_safetensors(other, {"w": torch.ones(8, dtype=torch.bfloat16)})
+    mesh = MeshSpec(None, "auto", "TORCH_FLASH", True, {}, 1, "first_use")
+    model = ModelSpec(mesh, checkpoint.name)
+    request = model.request_dict()
+    alias = render_preflight._model_with_bound_handle(model, object())
+    assert alias.mesh.worker_args is mesh.worker_args
+    assert alias.mesh._projection_state is mesh._projection_state
+    first, second = (alias, model) if through_alias else (model, alias)
+    assert consent_projection.project_for_render(first)
+    assert model.request_dict() == request
+    assert mesh.worker_args == {"slab_weights": True}
+    explicit = MeshSpec(None, "auto", "TORCH_FLASH", True, {"slab_weights": True})
+    assert mesh == explicit and repr(mesh) == repr(explicit)
+    assert asdict(mesh) == asdict(explicit)
+    positional = [p.name for p in inspect.signature(MeshSpec).parameters.values()
+                  if p.kind == p.POSITIONAL_OR_KEYWORD]
+    assert positional == ["handle", "topology_preset", "attention", "sync_ulysses",
+                          "worker_args", "pipeline_depth", "auto_gate"]
+    detached = gate_identity.model_with_worker_overrides(model, {})
+    assert detached.mesh.worker_args is not mesh.worker_args
+    assert detached.mesh._projection_state is not mesh._projection_state
+    detached.mesh.worker_args.pop("slab_weights")
+    assert consent_projection.project_for_render(detached)
+    assert mesh.worker_args == {"slab_weights": True}
+    consent_projection.project_for_render(ModelSpec(detached.mesh, other.name))
+    assert detached.mesh.worker_args == {}
+    assert mesh.worker_args == {"slab_weights": True}
+    detached = gate_identity.model_with_worker_overrides(model, {})
+    consent_projection.project_for_render(ModelSpec(detached.mesh, other.name))
+    assert detached.mesh.worker_args == {"slab_weights": True}
+    consent_projection.project_for_render(ModelSpec(second.mesh, other.name))
+    assert mesh.worker_args == {}
+    assert detached.mesh.worker_args == {"slab_weights": True}
+    # Neither alias may roll back an independent later setting.
+    mesh.worker_args["slab_weights"] = True
+    consent_projection.project_for_render(ModelSpec(first.mesh, other.name))
+    assert mesh.worker_args == {"slab_weights": True}
+
+
+def test_a_handle_bound_during_rescue_returns_only_the_original_graph_request(checkpoint):
+    from dgx_monarch.nodes import gate_quarantine_scope, render_preflight
+    from dgx_monarch.nodes.common import MeshSpec, ModelSpec
+
+    key = _grant(checkpoint)
+    mesh = MeshSpec(None, "auto", "TORCH_FLASH", True, {"slab_weights": "auto"})
+    model = ModelSpec(mesh, checkpoint.name)
+    assert consent_projection.project_for_render(model)
+    rebound = render_preflight._model_with_bound_handle(model, object())
+    assert consent_store.revoke(key)
+    assert consent_rescue.render_consent_wire(rebound) is None
+    gate_quarantine_scope.write_scoped_quarantine(rebound, {"slab_weights": False})
+    assert mesh.worker_args == {"slab_weights": False}
+    gate_quarantine_scope.restore_requested_levers(ModelSpec(mesh, "other.safetensors"))
+    assert mesh.worker_args == {"slab_weights": "auto"}
+    assert not mesh._projection_state.checkpoint
+
+
+@pytest.mark.parametrize("replacement", [False, "auto", None])
+def test_a_policy_edit_becomes_the_next_projection_baseline(checkpoint, replacement):
+    _grant(checkpoint)
+    mesh = _Mesh({})
+    model = _Model(mesh)
+    assert consent_projection.project_for_render(model)
+    mesh.worker_args["slab_weights"] = replacement
+    consent_projection.project_for_render(model)
+    other = checkpoint.with_name("edited.safetensors")
+    _write_safetensors(other, {"w": torch.ones(8, dtype=torch.bfloat16)})
+    consent_projection.project_for_render(_Model(mesh, other.name))
+    assert mesh.worker_args == {"slab_weights": replacement}
+
+
 def test_an_environment_grant_writes_its_own_permanent_waiver_row(checkpoint, monkeypatch, _rig):
     """Every bypass writes a permanent row (docs/DESIGN.md section 5.9,
     invariant 1). The click path audits at click time; the headless variable

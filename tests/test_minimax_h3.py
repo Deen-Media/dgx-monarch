@@ -774,40 +774,49 @@ def test_forward_refuses_an_attention_mask(name):
                        **{name: torch.ones(1, 4)})
 
 
-@pytest.mark.parametrize("name", ["denoise_mask", "audio_denoise_mask"])
-def test_forward_refuses_a_latent_noise_mask(name):
-    # Comfy ff6c8a8 answers a mask by giving masked rows their own timestep,
-    # which makes the modulation row a per-token index tensor. This forward
-    # carries one row per packed segment, so a dropped mask would renoise the
-    # rows the operator preserved.
+@pytest.fixture
+def reach_stock_import(monkeypatch):
+    """Stop at the first ComfyUI import after the real feature checks."""
+    import builtins
+
+    class ChecksPassed(Exception):
+        pass
+
+    original = builtins.__import__
+
+    def stop(name, *args, **kwargs):
+        if name == "comfy.ldm.common_dit":
+            raise ChecksPassed
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", stop)
+    return ChecksPassed
+
+
+@pytest.mark.parametrize(("name", "stream"), [("denoise_mask", 0), ("audio_denoise_mask", 1)])
+@pytest.mark.parametrize("value", [0.5, 1.0])
+def test_forward_refuses_a_latent_noise_mask(name, stream, value, reach_stock_import):
     model = _bound_forward()
-    with pytest.raises(UnsupportedModelError, match=name) as caught:
-        model._forward(_av_latents(), torch.zeros(1), torch.zeros(1, 4, 8), {},
-                       minimax_payload={"seed": 0, "audio_scale": 4.0},
-                       **{name: torch.ones(1, 1, 1, 4, 4)})
-    # Request-decided and rank-symmetric: every rank refuses before the first
-    # collective, so the tag retires the sample lease CONSUMED and the operator
-    # re-queues on the same fleet.
+    latents = _av_latents()
+    mask = torch.full_like(latents[stream][:, :1], value)
+    with pytest.raises(UnsupportedModelError, match=f"'{name}'") as caught:
+        model._forward(latents, torch.zeros(1), torch.zeros(1, 4, 8), {},
+                       minimax_payload={"seed": 0, "audio_scale": 4.0}, **{name: mask})
     tag = parse_refusal_tag(str(caught.value))
     assert tag is not None and tag.refusal_class is RefusalClass.PHYSICS
     assert tag.guard is None and tag.waivable is False
-    assert "mode=local" in str(caught.value)
+    assert "mode=local, gpus_per_host=1" in str(caught.value)
 
 
 @pytest.mark.parametrize("name", ["denoise_mask", "audio_denoise_mask"])
-def test_forward_accepts_an_unset_latent_noise_mask(name):
+def test_forward_accepts_an_unset_latent_noise_mask(name, reach_stock_import):
     # Comfy before ff6c8a8 never sends these; from it on, every unmasked
     # render sends None, and that is nearly every render.
     model = _bound_forward()
-    try:
+    with pytest.raises(reach_stock_import):
         model._forward(_av_latents(), torch.zeros(1), torch.zeros(1, 4, 8), {},
                        minimax_payload={"seed": 0, "audio_scale": 4.0},
                        **{name: None})
-    except UnsupportedModelError as exc:
-        pytest.fail(f"an unset {name} must not trip a refusal: {exc}")
-    except Exception:
-        # Anything else is the comfy runtime this CPU-only test does not have.
-        pass
 
 
 def test_the_mask_parameters_are_named_rather_than_absorbed():

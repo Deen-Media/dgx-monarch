@@ -57,9 +57,9 @@ sections after them list every change.
   ComfyUI holds on its host and asks the actors to release their allocator
   caches; `DGXM_DISABLE_DRIVER_UNLOAD=1` turns both off
   ([TROUBLESHOOTING #56](docs/TROUBLESHOOTING.md#56-minimax-h3-render-refused-activation-footprint-preflight)).
-- A first use whose text models were staged before the model's load no
-  longer fails for room the driver itself held, as p-h3-image did on a pair
-  under an explicit `uly2`; under `auto`, the template's own setting, the
+- The driver can free staged text models before the first-use check
+  loads a deferred model, as it did for p-h3-image under an explicit
+  `uly2` on 2026-11-14. Under `auto`, the template's own setting, the
   loader already charges those models and it still refuses there with its
   slab card. Once the render-site checks pass, the driver now
   prices a model load still to come at the Workers' own price, and where that
@@ -377,6 +377,8 @@ sections after them list every change.
   ring layouts above world 2 refuse at the same point and name `uly4` at four
   Sparks
   ([TROUBLESHOOTING #49](docs/TROUBLESHOOTING.md#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)).
+- The driver now stops a load if a Worker's price contradicts its verdict or the request. It checks that a proposed clear pays for the requested LoRA bake.
+- Paired Workers now check room for a small sampling call even when the batch estimate fits beside a LoRA backup.
 - On a pair, where a rank would still be short of what the sampler needs
   after the ranks freed their weight backups, the render refuses before its
   first step with `pair_backup_room`, in the words of the short rank and
@@ -418,6 +420,10 @@ sections after them list every change.
 
 ### Everyday use
 
+- The loader withdraws a clear and retry offer if the Workers or the
+  models they hold change while it prices the load or waits to post the
+  card. A late refresh can no longer overwrite a newer offer or restore
+  a dismissed card while it checks the figures.
 - A ComfyUI that stays up reaches a Worker again after it was down for up to
   a day, a reboot included. torchmonarch stops reconnecting a quiet channel
   after 60 s and then never dials that address again, so a Worker down longer
@@ -555,14 +561,15 @@ sections after them list every change.
   ([VALIDATION](docs/VALIDATION.md#proof-block-40af2d7),
   [TROUBLESHOOTING #66](docs/TROUBLESHOOTING.md#66-the-gate-says-inconclusive-on-a-graph-with-no-lora)).
 
-- Fix: a first use whose text models were staged before the model's load no
-  longer fails for room the driver itself held. On a pair with the Init
-  node's topology set to `uly2`, p-h3-image loaded its text encoder and prompt
+- The driver can now free memory it holds before a deferred first load.
+  On a pair with the Init node's topology set to `uly2`, p-h3-image
+  loaded its text encoder and prompt
   upsampler (about 25 GiB) on the head before its 37.7 GiB file, because the
   first-use check defers an explicit preset's placement, and the head's Worker
   priced the stock load at 84.1 GiB against 74.0 available, so the ranks' load
-  agreement offered the slab card and the check could not complete (release
-  test, 2026-11-13). The same graph rendered when the model loaded first,
+  agreement offered the slab card. The check could not complete and the
+  render was refused on dev `40af2d7` (2026-11-13). The same graph
+  rendered when the model loaded first,
   before Sampler Custom graphs ran the first-use check. One Spark under
   `single` can meet the same kind of shortfall at the Worker's own load
   check, with no agreement to catch it (for p-h3-image, which has about
@@ -571,9 +578,12 @@ sections after them list every change.
   the model again. Under `auto`, the template's own setting, the loader
   already charges the text models beside the load, so p-h3-image as shipped
   still refuses there with its slab card, on one Spark and on the pair, as
-  before. The driver's own render-site checks had passed: they charge a
-  pending load as already placed under an explicit preset, so nothing refused
-  and nothing was unloaded. Once those checks pass, the render site now
+  before. On `40af2d7` the driver treated a deferred load under an explicit
+  preset as placed. The driver checks now charge the missing weights.
+  In a synthetic BF16 case at 74.0 GiB, both estimates fit under automatic
+  slab policy before relief. The stock load still needs 84.1 GiB. CPU
+  tests check the slab offer, explicit stock refusal and simulated relief
+  separately, stopping before dispatch. Once the checks pass, the render site
   prices a load still to come at the Workers' own price, with their inputs:
   a loader cast as the Worker maps it, a slab load's LoRA bake under
   `lora_low_rss`, and the stock price under `auto`, where the Worker prices a
@@ -591,8 +601,8 @@ sections after them list every change.
   Workers then decide the load as before. This adds no refusal and changes
   no refusal's words. It covers one Spark, a local mesh and a pair, and runs
   again when the first-use check unloads every rank and loads the model
-  back. A render whose model a finished render or the loader placed asks
-  nothing. A retry after a failed or interrupted render, or a swap, where the
+  back. A render whose model a load or an earlier render's dispatch put in
+  its slot asks nothing. A retry after a failed or interrupted render, or a swap, where the
   load reads short, costs one quote or status read and frees nothing unless
   the Workers would stop the load; a read that
   fails or times out frees nothing. A short sibling gets no driver unload,
@@ -1077,8 +1087,8 @@ sections after them list every change.
   node's topology set to `uly2+fsdp`, which `auto` never picks, whose first
   render runs the gate's clean-reload proof. It never names a file the graph would then refuse:
   no INT8 MOSS-Image file beside a LoRA, no W4A8 file on a `*+fsdp` preset, no
-  file that pins an attention kernel off Ulysses and ring, and no DiT file no
-  graph here names. It also offers the Load with slab residency card, whose
+  file that pins an attention kernel off Ulysses and ring, no file at all
+  there beside a LoRA that pins one, and no DiT file no graph here names. It also offers the Load with slab residency card, whose
   render of this graph has no hardware record yet. Models ComfyUI already
   holds are credited up to what they take, a text encoder at its measured
   resident size, where any one held model used to credit
@@ -1187,6 +1197,11 @@ sections after them list every change.
   in its own slot
   ([TROUBLESHOOTING #18](docs/TROUBLESHOOTING.md#18-first-lora-change-on-a-quant-model-is-one-time-slow-historical),
   [#93](docs/TROUBLESHOOTING.md#93-a-multi-rank-render-refuses-before-any-rank-loads-and-names-a-box)).
+- A classic LoRA change checks room for every known file read while the old model is still loaded, even on one rank. The fleet names the affected slot.
+- A missing LoRA file size no longer hides the other reads when a Worker prices a fresh bake, an in-place bake or a reload after a clear.
+- A Worker keeps known LoRA sizes through each slot's quote and checks them again before a swap.
+- A fleet refusal identifies the unconditional slot when its placement needs more room.
+- Clear and retry checks the fresh LoRA bake and the other slot's cost in load order. A managed refusal no longer reports a classic bake price.
 - A new strength, a new order or a LoRA removed on a BF16 model the Workers
   hold with its LoRA, with `lora_low_rss` off, is admitted without a click
   where it fits. The change reuses ComfyUI's host copy of the patched weights,
@@ -2130,12 +2145,14 @@ sections after them list every change.
   are added, each as often as the stack lists it, when the price is read
   before the Worker has read them (a load into a Worker that holds no model,
   and every fleet quote), and not when it is read after (a LoRA change on a
-  held model). A test holds the price against every recorded load, on the
-  reading it was priced at: it must admit each one and cover what the load
-  took plus the 5 GiB floor (for the Wan-Animate 2 INT8 stack's whole load
-  at the default reserve, one GPU and 81 frames as on record, it shows
-  instead that ComfyUI's rule leaves the floor, and that the price covers it
-  at a lowered reserve). On a pair that rule did not leave the floor with
+  held model). CPU tests compare the price with the readings for each
+  recorded load. One BF16 Wan-Animate 2 load on the pair took about
+  1.35 GiB more than the price allows above the 5 GiB floor. The cause
+  remains open. The full BF16 template on the pair at 81 frames and six
+  steps near 82 GiB available still needs measurement. For Wan-Animate 2
+  INT8 on one GPU at 81 frames, ComfyUI's whole-load rule leaves the floor
+  at the default reserve and the price covers it at a lowered reserve.
+  On a pair that rule did not leave the floor with
   ComfyUI's backup held: the first Spark read 4.29 GiB on dev `48e0509`
   (under its stability clock cap, max 2100 MHz, highest reading 2093 MHz).
   On one GPU at 241 frames the same edge projects under it, a projection and
@@ -2359,6 +2376,8 @@ sections after them list every change.
   two slots that report another family or another residency earn no dual
   PASS; a Worker reply that does not cover every rank once, or that says
   "true" or "false" in words, proves nothing ([TROUBLESHOOTING #61](docs/TROUBLESHOOTING.md#61-the-first-render-took-minutes-and-the-next-one-took-seconds)).
+- A dual render keeps the classic LoRA bake when either model has failed
+  its own identity check for the in-place bake, even if the pair passed.
 - The identity gate compares its proof latents byte for byte, as its PASS
   says. It compared values, so two latents that differed only in the sign of
   a zero passed; they now end FAIL, with a difference of 0.0.
@@ -2663,19 +2682,117 @@ sections after them list every change.
   fleet in place of a retired one, a configuration change, a topology change or a failed setup's rollback, a
   worker-policy change on which a Worker drops a model, which its
   `apply_worker_args` reply now names), and every check, the
-  gate's capacity check included, reads one rule. Under an explicit preset the
-  driver footprint and MiniMax H3 checks credited the DiT after a hard clear
-  too, since ComfyUI's cached loader node does not place it again; an
-  operator's drop (a hard clear, a configuration change, the capacity rescue's
-  slot drop) now ends that credit until the loader node runs again or a load
-  of the checkpoint completes. A recycle leaves it, as before. CPU tests; not run on hardware
+  gate's capacity check included, reads one record of what this box's
+  Workers hold in each model slot, tracked at load and dispatch.
+  The credit is the same under `auto` and an explicit preset: ComfyUI's
+  cached loader node does not load the DiT again after a hard clear or a
+  recycle, so either one ends the credit until a load or a render's dispatch
+  records the checkpoint again. CPU tests; not run on hardware
   ([TROUBLESHOOTING #56](docs/TROUBLESHOOTING.md#56-minimax-h3-render-refused-activation-footprint-preflight)).
+- Fleet KSampler now checks the combined memory demand of the jobs
+  assigned to the driver's host before the first lease of each wave.
+  Each independent group loads a full copy even when an ordinary render
+  could shard the model. Each local Worker must confirm its own placement
+  before the driver can credit the wave. A contradictory reply still
+  returns the result and leaves residency uncertain. These checks have
+  CPU coverage only
+  ([TROUBLESHOOTING #52](docs/TROUBLESHOOTING.md#52-driver-side-footprint-preflight-refused-a-render)).
+- Fix: the render-site capacity checks credit a DiT only for what the
+  Workers on the driver's box hold in the slot the model loads into. Five
+  cases credited a load the Workers did not have, so a render whose DiT and
+  activations do not fit together could be admitted: a check that cleared a
+  pending load credited the retry of a render stopped before its dispatch;
+  a pipelined submission kept its credit after a plain render of another
+  file replaced it; a failed render of another file left the first file
+  credited; a second loader into the same slot left the first file credited;
+  and a file the unconditional slot held was credited for the main model,
+  which loads it again. An explicit preset whose loader left its load to the
+  identity gate's ceremony was also credited, although nothing had loaded.
+  After a failed or abandoned render the checks now ask the driver box's
+  Workers once what they hold. Each must confirm the file, slot and loader
+  options. With no answer, the refusal says the weights were charged in full
+  and why. An unload that raises is treated the same way: a Clear VRAM node
+  at `hard`, the capacity rescue's slot drop or one of the identity gate's
+  unloads whose call failed after the Workers had dropped their models left
+  the DiT credited, so the next render of it passed the driver's checks with
+  no charge for its reload. A render whose own setup dropped the model after
+  it was priced (a route change under `auto`, a policy change, the reset of a
+  wedged fleet) went out on the price that credited it; it is now priced
+  again after the setup and before its dispatch. CPU tests; not run on hardware
+  ([TROUBLESHOOTING #56](docs/TROUBLESHOOTING.md#56-minimax-h3-render-refused-activation-footprint-preflight)).
+- Fix: under a `*+fsdp` preset the render-site driver footprint and MiniMax
+  H3 checks charge a DiT load still to come at one rank's shard, the price the
+  loader node already charges for the same load, wherever the loader's rule
+  proves a shard build on the driver's box. They charged the whole file, so a
+  first render the loader admitted could be refused one node later. Both
+  sites call the one rule; where it proves no shard build both charge the
+  whole file. CPU tests; not run on hardware
+  ([TROUBLESHOOTING #52](docs/TROUBLESHOOTING.md#52-driver-side-footprint-preflight-refused-a-render)).
+- Fix: with `lora_low_rss` off the loader node and the render-site footprint
+  check charge the stock host copy, as they do for `slab_weights=off`. The
+  Worker turns slab off without `lora_low_rss` and loads stock, but the
+  driver priced the slab load it never makes where `slab_weights` was on or
+  `auto` met a vouched family; the Worker's own price still refused a load
+  that could not fit. Every driver price now reads the Worker's rule from
+  one place. CPU tests; not run on hardware.
+- Fix: where ComfyUI keeps every model through the driver's unload but the
+  cached blocks it returns free enough for the render, the check runs again
+  on the reading after the release and lets the render through. It refused
+  on the first reading, and the same render passed when queued again. CPU
+  tests; not run on hardware.
+- Fix: the loader node stops asking the Workers about the models a graph
+  loads into the other slot at the first question that goes unanswered. One
+  such question already means no credit, and each one after it waited the
+  whole 10 s quote deadline on a rank gone silent. CPU tests.
+- Fix: memory figures out of range no longer end a check with a raw error or
+  show a figure that cannot be. A reserve, a Worker's MemAvailable reading or
+  the Init node's reserve widget that is not finite reads as unset. A MiniMax
+  H3 clip of no frames under context windows counts no audio rows, where the
+  count divided by zero. A read that fails on an opened checkpoint refuses
+  class P as the header check, naming the file, where a raw system error
+  passed through. A stock price whose credit exceeds the load shows 0 GiB
+  needed, not a negative figure, and a LoRA stack baked in place lists no
+  credit or dropped model on the card. CPU tests.
+- Fix: two LTX Add Guide nodes that each take one canvas and feed two
+  samplers are no longer added together. Each render carries one chain of
+  guides, so the LTX activation check charges the canvas its largest chain,
+  and a guide chained behind another still adds to it. CPU tests.
+- Fix: the loader compares MiniMax H3 canvases after applying each sampler's
+  context window. A wider clip can have the largest window even when a
+  longer clip has more rows in total. CPU estimates only.
+- Fix: the driver can estimate render memory and latent dimensions from a
+  legacy scaled FP8 header without reading tensor values. CPU tests.
+- At CFG 1 the MiniMax H3 dispatch estimate includes Sampler Custom's
+  negative when it may run, including when the sampler is unknown.
+  The deadline counts whole negative calls known to run at every step.
+  The old estimate counted the positive alone and under-charged wherever the
+  negative was the larger call. On the t2va template's canvas (1344x768, 124
+  frames) a negative that alone carries one keyframe adds 0.19 GiB on one
+  rank and 0.13 GiB per rank under uly2. The shipped templates do not move:
+  the video ones use the KSampler, which names its sampler. CPU tests.
+- Fix: the loader node reads only the nodes ComfyUI will run in three more
+  places. The explicit dp batch check no longer refuses a load for a sampler
+  that never runs; the checkpoints a consent covers and the Old-Model card
+  spares no longer take a stock loader's file or a loader that never runs;
+  and the MiniMax H3 and LTX activation prices no longer take a canvas that
+  never runs, which charged a longer clip than the graph renders or, for a
+  dead LTX canvas with its size on a link, charged nothing. CPU tests.
+- Fix: the loader's memo of driver models it charged keys each file by the
+  name its loader widget shows, not its base name, so a larger file of the
+  same name in another folder no longer takes the smaller one's credit and
+  goes uncharged. CPU tests.
 - Fix: the Wan SCAIL, SCAIL-2 and Animate 2 activation check credits an
   explicit preset's eager load, as the driver footprint and MiniMax H3 checks
   do. It charged the file a second time against a reading that already held
   it, so a long clip or a busy box whose activations fit was refused. CPU
   tests; not run on hardware
   ([TROUBLESHOOTING #47](docs/TROUBLESHOOTING.md#47-wan-scailscail-2-render-refused-activation-footprint-preflight)).
+- Fix: a checkpoint whose header length field is damaged no longer makes the
+  render-memory price, or the latent shape read from the same header, read the
+  file's weights into the driver's memory. The declared length is now held to
+  the bound the strict header parser uses and to the file's size before any
+  header byte is read; a length outside them makes no claim, and the render
+  goes on to the Workers' own checks. CPU tests.
 - Fix: the MiniMax H3 activation check, the reference and pose check and the
   driver footprint's reference report read a Sampler Custom render's
   conditioning from its guider. They read only a KSampler request's own, so a
@@ -2711,22 +2828,43 @@ sections after them list every change.
   each window is one model call on a shorter clip, which Ulysses splits as it
   splits a whole clip. The sample deadline counts every window's rows. It
   refuses class P on a Worker whose ComfyUI predates 0.44.0, on another
-  family and on a two-checkpoint guider's negative model. The activation
-  preflight still prices the whole clip. A comfy canary seam holds the stock
-  contract, and no windowed render has run on hardware
+  family and on a two-checkpoint guider's negative model. For joint windows,
+  the render check prices the largest window of the dispatched model.
+  The loader compares each canvas at its own window size only when it can
+  establish the canvas and joint windows for every sampler.
+  At the node's defaults the t2va template at 15 seconds (1344x768, 362
+  frames) is charged 15.9 GiB per rank under uly2 where the whole clip was
+  25.0. With `sequential_steps` above 0 both checks still charge the whole
+  clip because the sequential peak remains unmeasured. A canary seam
+  checks the stock contract. The recorded one-GPU and uly2 runs used
+  joint windows and produced identical latents
   ([MODELS](docs/MODELS.md#model-minimax-h3-t2va-fl2va-ref2va-av),
   [VALIDATION](docs/VALIDATION.md#minimax-h3-context-windows),
   [TROUBLESHOOTING #142](docs/TROUBLESHOOTING.md#142-a-render-with-minimax-h3-context-windows-dgx-monarch-refuses)).
+- Sampler Custom explains before dispatch when a two-model guider at CFG one
+  would skip a prediction the selected sampler needs.
+- Sampler Custom recognizes stock operations that force a negative pass
+  at CFG one for MiniMax H3 and MiniMax-H3-Image, without enabling
+  automatic cfg2. Workers can import the stock alternative Euler sampler
+  when ComfyUI loaded it under a path on the driver.
+- MiniMax H3 checks the actual model call when a sampler overrides its
+  sampling method. A schedule that skips every call can finish without
+  a missing-text or window-shape refusal.
+- MiniMax H3 and MiniMax-H3-Image explain how to wire negative text on Dual
+  Model Guider when the negative model needs it. An encoded empty prompt
+  works. A skipped negative pass needs no text.
 - MiniMax H3 Context Windows (DGX Monarch) takes the two inputs ComfyUI master
   added on 2026-12-06, `sequential_steps` and `carry_frames`, with stock's
   defaults, so a master graph that sets them is carried, not silently
   rendered without them. At 0 steps, the default, the request stays byte for
-  byte what it was. Above 0 a single-GPU render runs stock's sequential
-  steps. A sharded render refuses class P before any load, at the driver and
-  on every Worker: from the second window on, stock holds the carried frames
-  with a latent mask, which the sharded H3 forward cannot run. A Worker whose
-  ComfyUI node lacks the input, such as 0.47, refuses as well. No sequential
-  render has run on hardware
+  byte what it was. Above 0 use one GPU with ComfyUI's sequential input.
+  The driver refuses split calls with class P because later windows use a
+  latent mask. Set `sequential_steps` to 0 for joint windows on multiple
+  ranks. A Worker whose node lacks the input refuses class P inside the
+  sample load guard. An explicit topology can load models earlier.
+  A second model that receives a short window with the shapes of the whole
+  clip also refuses class P. Use joint windows or ordinary CFG with negative text. No
+  sequential render has run on hardware
   ([TROUBLESHOOTING #142](docs/TROUBLESHOOTING.md#142-a-render-with-minimax-h3-context-windows-dgx-monarch-refuses)).
 - A capacity-rescue consent now keeps slab residency when stock residency
   cannot load the checkpoint. The identity gate records INCONCLUSIVE with
@@ -4103,6 +4241,9 @@ sections after them list every change.
   and settles its buffers as any other refusal before a read, where a lone
   part without a byte count, or a buffer shorter than its part, could leave
   the end of the latent unwritten.
+- Changing checkpoints after capacity rescue restores the original slab
+  setting, including a setting inherited from the cluster. An aborted Gate
+  check no longer saves the temporary override as the graph's request.
 - A consent memo whose bytes are not a memo no longer blocks every grant,
   revoke and toggle until someone deletes it by hand. The next one keeps the
   old bytes as `consent_memo.json.corrupt-<n>`, logs at ERROR that every
@@ -4115,6 +4256,10 @@ sections after them list every change.
   naming the checkpoint, where it revoked nothing without a word, and its
   revoke of every class C consent for the checkpoint is one memo write. The
   quarantine refuses the checkpoint either way.
+- A repeated consent request with no identifiable prompt now stays for a
+  person to answer. A stale automatic dismissal reports a conflict if the
+  prompt changed before removal.
+- Clear and retry checks the current prompt and fleet again before acting.
 - A pending consent card carries the id of the prompt that raised it, as
   `prompt_id` on each row of `GET /dgxm/consents`, where the driver can tell
   which prompt that was: ComfyUI's execution context names it, and without

@@ -42,6 +42,7 @@ from dgx_monarch.capacity_agreement import (
 from dgx_monarch.capacity_fit import SlabFit, StockFit
 from dgx_monarch.nodes import render_validation
 from dgx_monarch.refusal import parse_leading_refusal_tag
+from quote_slot_helpers import quote_slots
 
 _GIB = 2 ** 30
 CHECKPOINT_BYTES = 60 * _GIB
@@ -464,7 +465,10 @@ class _FakeHandle:
         self.events.append(("send", rank))
         self.requests = getattr(self, "requests", [])
         self.requests.append(request)
-        return rank
+        # Borrowed endpoints still receive on the original transport. Look up
+        # its hook at read time so a setup transition can occur after send.
+        return types.SimpleNamespace(
+            rank=rank, get=lambda *, timeout: self._await_or_evict(rank, timeout))
 
     def _await_or_evict(self, future, timeout_s):
         self.events.append(("await", future))
@@ -480,32 +484,48 @@ def _reply(rank, *rows, host=None):
             "quotes": [row.to_row() for row in rows]}
 
 
-def test_collect_checks_require_endpoint_before_any_future_is_sent():
+def test_collect_checks_require_endpoint_before_any_future_is_sent(monkeypatch):
+    clock = quote_slots(monkeypatch)
     handle = _FakeHandle(2, {})
     handle.defunct = True
     with pytest.raises(RuntimeError, match="worker fleet is defunct"):
         capacity_agreement.collect(handle, {}, 2)
     assert handle.events == []
+    assert not clock.slots
 
 
-def test_collect_sends_every_future_before_it_awaits_any():
+def test_collect_sends_every_future_before_it_awaits_any(monkeypatch):
+    clock = quote_slots(monkeypatch)
+    clock.steps.append(lambda: clock.run(1))
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")), 1: _reply(1, _price("fits"))})
     answers = capacity_agreement.collect(handle, {}, 2)
     assert [kind for kind, _rank in handle.events] == ["send", "send", "await", "await"]
+    assert handle.events == [("send", 0), ("send", 1), ("await", 1), ("await", 0)]
+    assert all(answer.quotes and not answer.silent for answer in answers)
     assert [answer.rank for answer in answers] == [0, 1]
     assert [answer.host for answer in answers] == ["box0", "box1"]
 
 
-def test_the_whole_fleet_shares_one_deadline():
+def test_the_whole_fleet_shares_one_deadline(monkeypatch):
+    clock = quote_slots(monkeypatch, cutoff=5.0)
+
+    def first():
+        clock.run(0)
+        clock.now += 0.125
+
+    clock.steps.append(first)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")), 1: _reply(1, _price("fits"))})
     capacity_agreement.collect(handle, {}, 2, deadline_s=5.0)
     assert handle.timeouts[0] <= 5.0
     assert handle.timeouts[1] <= handle.timeouts[0]
     assert sum(handle.timeouts) < 2 * 5.0
+    assert clock.reads == [(0, 0.0, 5.0), (1, 0.125, 4.875)]
+    assert handle.timeouts == [5.0, 4.875]
 
 
 @pytest.mark.parametrize("failure", [TimeoutError("no answer"), RuntimeError("boom")])
-def test_a_rank_that_cannot_answer_refuses_without_evicting_the_fleet(failure):
+def test_a_rank_that_cannot_answer_refuses_without_evicting_the_fleet(failure, monkeypatch):
+    quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")), 1: failure})
     answers = capacity_agreement.collect(handle, {}, 2)
     with pytest.raises(FleetQuoteUnavailableError) as raised:
@@ -514,27 +534,35 @@ def test_a_rank_that_cannot_answer_refuses_without_evicting_the_fleet(failure):
     assert "GPU 1 on this box" in str(raised.value)
     assert handle.defunct is False
     assert handle.setup_cleanup_state is None
+    assert handle.events == [("send", 0), ("send", 1), ("await", 0), ("await", 1)]
+    assert answers[0].quotes and not answers[0].silent
+    if isinstance(failure, TimeoutError):
+        assert answers[1].silent == "did not answer in time"
+    else:
+        assert answers[1].failure is failure
 
 
-def test_an_answer_with_no_rows_reads_as_silence():
+def test_an_answer_with_no_rows_reads_as_silence(monkeypatch):
     """``decide`` counts answers, not rows.
 
     A rank that replied with an empty inventory priced nothing, so reading it
     as live admits the whole fleet on the other rank's word.
     """
+    quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")), 1: _reply(1)})
     answers = capacity_agreement.collect(handle, {}, 2)
-    assert answers[1].silent
+    assert answers[1].silent == "returned no quote rows"
     with pytest.raises(FleetQuoteUnavailableError):
         decide(answers, 2)
 
 
-def test_a_reply_cannot_answer_for_a_rank_the_driver_did_not_ask():
+def test_a_reply_cannot_answer_for_a_rank_the_driver_did_not_ask(monkeypatch):
     """The driver knows which rank it sent to; the reply does not get to say.
 
     A row that renames itself makes one rank's answer stand for another's, and
     the short-inventory rule that would catch it never fires.
     """
+    quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")),
                              1: _reply(0, _price("fits"), host="box1")})
     answers = capacity_agreement.collect(handle, {}, 2)
@@ -546,37 +574,53 @@ def test_a_reply_cannot_answer_for_a_rank_the_driver_did_not_ask():
 
 
 def test_each_rank_reports_the_wait_it_cost_and_not_the_fleet_total(monkeypatch):
-    """The futures are all sent at once but read in order, so a prompt rank
-    read after a slow one would be reported as the slow one."""
-    ticks = iter([0.0, 0.0, 5.0, 5.0, 5.1])
-    monkeypatch.setattr(capacity_agreement.time, "monotonic", lambda: next(ticks))
+    """Start a prompt reader after the slow rank has finished."""
+    clock = quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")), 1: _reply(1, _price("fits"))})
+    receive = handle._await_or_evict
+
+    def timed(index, timeout):
+        clock.now += (5.0, 0.1)[index]
+        return receive(index, timeout)
+
+    def after_send():
+        assert handle.events == [("send", 0), ("send", 1)]
+        handle._await_or_evict = timed
+        clock.run(0)
+
+    clock.steps.append(after_send)
     answers = capacity_agreement.collect(handle, {}, 2)
     assert answers[0].elapsed_s == pytest.approx(5.0)
     assert answers[1].elapsed_s == pytest.approx(0.1)
 
 
-def test_an_unreadable_quote_row_reads_as_silence():
+def test_an_unreadable_quote_row_reads_as_silence(monkeypatch):
+    quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")),
                              1: {"host": "box1", "rank": 1, "quotes": [{"verdict": "fits"}]}})
     answers = capacity_agreement.collect(handle, {}, 2)
-    assert answers[1].silent
+    assert answers[1].silent == "returned a quote row this driver cannot read"
     with pytest.raises(FleetQuoteUnavailableError):
         decide(answers, 2)
 
 
-def test_the_remote_failure_text_never_reaches_the_card():
+def test_the_remote_failure_text_never_reaches_the_card(monkeypatch):
+    quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")),
                              1: RuntimeError("a whole remote traceback here")})
+    answers = capacity_agreement.collect(handle, {}, 2)
+    assert answers[1].failure is handle.replies[1]
     with pytest.raises(FleetQuoteUnavailableError) as raised:
-        decide(capacity_agreement.collect(handle, {}, 2), 2)
+        decide(answers, 2)
     assert "remote traceback" not in str(raised.value)
 
 
-def test_a_world_one_fleet_is_never_asked():
+def test_a_world_one_fleet_is_never_asked(monkeypatch):
+    clock = quote_slots(monkeypatch, width=1)
     handle = _FakeHandle(1, {})
     capacity_agreement.agree_or_refuse(handle, {})
     assert handle.events == []
+    assert not clock.slots
 
 
 def _cluster(*names):
@@ -593,10 +637,11 @@ def head_is_first(monkeypatch):
     monkeypatch.setattr(driver_footprint, "host_is_local", lambda name: name == "head")
 
 
-def test_a_silent_rank_is_named_from_the_driver_host_list(head_is_first):
+def test_a_silent_rank_is_named_from_the_driver_host_list(head_is_first, monkeypatch):
     """On the 2026-09-03 silent-rank leg a frozen rank refused as "rank 1 (host
     unnamed)" while the driver held the host list. The driver names every box,
     so a rank that said nothing is named as plainly as one that answered."""
+    quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")), 1: TimeoutError("frozen")},
                          config=_cluster("head", "second"))
     answers = capacity_agreement.collect(handle, {}, 2)
@@ -609,16 +654,18 @@ def test_a_silent_rank_is_named_from_the_driver_host_list(head_is_first):
     assert "second" not in text and "rank 1" not in text
 
 
-def test_a_local_fleet_names_the_driver_box_for_a_silent_rank():
+def test_a_local_fleet_names_the_driver_box_for_a_silent_rank(monkeypatch):
     """Every rank of a local fleet runs in the driver's own process tree."""
+    quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")), 1: TimeoutError("frozen")})
     with pytest.raises(FleetQuoteUnavailableError) as raised:
         decide(capacity_agreement.collect(handle, {}, 2), 2)
     assert "GPU 1 on this box did not answer in time" in str(raised.value)
 
 
-def test_the_driver_names_every_box_whatever_the_rank_reports(head_is_first):
+def test_the_driver_names_every_box_whatever_the_rank_reports(head_is_first, monkeypatch):
     """A box's own host name stays a machine field; the user reads its plain name."""
+    quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits"), host="head.local"),
                              1: _reply(1, _price("refuse"), host="second.local")},
                          config=_cluster("head", "second"))
@@ -627,8 +674,9 @@ def test_the_driver_names_every_box_whatever_the_rank_reports(head_is_first):
     assert [answer.host for answer in answers] == ["head.local", "second.local"]
 
 
-def test_ranks_map_to_hosts_in_blocks_of_gpus_per_host(head_is_first):
+def test_ranks_map_to_hosts_in_blocks_of_gpus_per_host(head_is_first, monkeypatch):
     """Rank i sits on host i // gpus, the order collect slices the mesh in."""
+    quote_slots(monkeypatch, width=4)
     handle = _FakeHandle(4, dict.fromkeys(range(4), TimeoutError("frozen")),
                          gpus_per_host=2, config=_cluster("head", "second"))
     answers = capacity_agreement.collect(handle, {}, 4)
@@ -637,7 +685,8 @@ def test_ranks_map_to_hosts_in_blocks_of_gpus_per_host(head_is_first):
         "GPU 1 on the sibling"]
 
 
-def test_a_host_list_shorter_than_the_world_names_no_box_it_cannot(head_is_first):
+def test_a_host_list_shorter_than_the_world_names_no_box_it_cannot(head_is_first, monkeypatch):
+    quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: TimeoutError("x"), 1: TimeoutError("x")},
                          config=_cluster("head"))
     answers = capacity_agreement.collect(handle, {}, 2)
@@ -1081,6 +1130,7 @@ def test_seam_b_admits_a_resident_checkpoint_no_load_would_replace(
         assert row["holds_resident"]["cond"] == residency
         assert row["verdict"] == "fits", (rank, row["reason"])
 
+    quote_slots(monkeypatch)
     capacity_agreement.agree_sample(_FakeHandle(2, replies), {
         "model": {"unet_name": checkpoint.name, "options": {}, "loras": []}})
 
@@ -1238,7 +1288,7 @@ def test_the_batch_answer_lands_above_the_footprint_card(loader_rig, monkeypatch
 
 
 def _reply_rows(*slots: str) -> list[dict]:
-    return [RankPrice(verdict="fits", rung="stock_fits", reason="fits", slot=slot).to_row()
+    return [RankPrice(verdict="no_claim", rung="", reason="probe unavailable", slot=slot).to_row()
             for slot in slots]
 
 

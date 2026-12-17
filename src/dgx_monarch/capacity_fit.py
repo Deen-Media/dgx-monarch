@@ -130,8 +130,8 @@ class StockFit:
             return int(self.size_bytes)
         if self.in_place_bytes > 0:  # nothing is loaded or dropped, so no file term and no credit
             return int(self.in_place_bytes) + ABSOLUTE_HOST_FLOOR_BYTES
-        return (stock_required_bytes(self.size_bytes, self.cast_bytes) + max(int(self.bake_bytes), 0)
-                - max(int(self.credit_bytes), 0))
+        return max(stock_required_bytes(self.size_bytes, self.cast_bytes) + max(int(self.bake_bytes), 0)
+                   - max(int(self.credit_bytes), 0), 0)  # a credit past the price needs nothing, not less
 
     @property
     def required_gib(self) -> float:
@@ -150,11 +150,11 @@ class StockFit:
         on a cast, so every other block keeps the keys the ledger and the cards
         already read.
         """
-        credit: dict[str, object] = (
-            {"credit_bytes": int(self.credit_bytes)} if self.credit_bytes > 0 else {})
+        credited = self.credit_bytes > 0 and self.in_place_bytes <= 0  # an in-place price takes no credit
+        credit: dict[str, object] = {"credit_bytes": int(self.credit_bytes)} if credited else {}
         if self.cast_bytes > 0:
             credit.update(cast_bytes=int(self.cast_bytes), cast_gib=gib(self.cast_bytes))
-        if self.dropped and self.credit_bytes > 0:
+        if self.dropped and credited:
             credit["dropped"] = self.dropped
         if self.backup_bytes > 0:
             credit.update(backup_bytes=int(self.backup_bytes), stack_bytes=int(self.stack_bytes))

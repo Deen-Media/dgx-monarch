@@ -10,6 +10,7 @@ Endpoint surface; Monarch preserves every typed exception for the driver.
   compute_sigmas: stock BasicScheduler against the resident sampling object
   artifact_identity: file/Comfy identity for the driver's pipelined preflight
   capacity_quote: this rank's price for a load, as rows the driver decides
+  dual_bake_prequote: capture this rank's two stock load identities
   ack_latent_handoff: retire one generation-bound RDMA descriptor owner
   status / renew_client_lease: snapshot and lease heartbeat, both lock-free
   provenance_baseline: setup-bound GPU-queue/source/event watermark
@@ -47,6 +48,7 @@ from ..runtime_timing import MeasuredAsyncLock, run_gpu_phase
 from ..transfer import LatentReturn
 from . import sample_protocol, store_fsdp, store_identity, worker_env, worker_io, worker_status, worker_switches
 from .cancellation import CancellableSampleMixin
+from .dual_bake_use import Pending, release
 from .failure import cleanup_on_failure
 from .gate_fsdp_cycle import FsdpGateCycleMixin
 from .model_store import ModelStore, request_artifact_identity
@@ -61,6 +63,7 @@ from .sampling import (
 from .vae_decode import VaeDecodeMixin, drop_resident
 from .worker_compile import compile_dit_allowed
 from .worker_env import _AttentionDispatch, _maybe_compile_dit
+from .worker_lifecycle import changes_state, clear_cache
 from .worker_status import _latent_signature
 
 log = get_logger(__name__)
@@ -69,6 +72,7 @@ log = get_logger(__name__)
 class GPUWorker(RDMAHandoffMixin, FsdpGateCycleMixin, CancellableSampleMixin, VaeDecodeMixin, Actor):
     def __init__(self) -> None:
         self.store = ModelStore()
+        self._dual_bake = Pending()
         self.rank: int | None = None
         self.world: int | None = None
         self.topology: dict[str, Any] = {}  # instance lifetime: replaced whole by each setup
@@ -142,6 +146,16 @@ class GPUWorker(RDMAHandoffMixin, FsdpGateCycleMixin, CancellableSampleMixin, Va
         """
         return await worker_io.off_loop(
             self, store_identity.identity_reply, self, model_specs, request_artifact_identity, limit=worker_io.IDENTITY)
+
+    @concurrent_endpoint
+    async def dual_bake_prequote(self, core: str) -> dict | None:
+        from . import dual_bake_use
+
+        return await dual_bake_use.prequote_off_loop(self, core)
+
+    @concurrent_endpoint
+    async def dual_bake_release(self, core: str, receipt: dict) -> bool:
+        return release(self, core, receipt)
 
     @concurrent_endpoint
     async def capacity_quote(self, request: dict) -> dict:
@@ -340,6 +354,7 @@ class GPUWorker(RDMAHandoffMixin, FsdpGateCycleMixin, CancellableSampleMixin, Va
         async with self._gpu_lock:
             return await self._on_gpu(self._unload_impl)
 
+    @changes_state
     def _unload_impl(self) -> dict:
         drop_resident(self)
         self.store.unload_all()
@@ -347,7 +362,7 @@ class GPUWorker(RDMAHandoffMixin, FsdpGateCycleMixin, CancellableSampleMixin, Va
         # entries retain backing until exact generation/token ACK or actor
         # recycle. Only legacy no-handoff LatentReturn retention is bounded to
         # pipeline depth. A generation lease blocks replacement through reads.
-        return {"host": socket.gethostname(), "unloaded": True}
+        return {"host": socket.gethostname(), "unloaded": True, **({} if self._setup_key is None else {"rank": self.rank})}
 
     @cleanup_on_failure
     def _sample_impl(self, request: dict, progress_port=None, cancel_event=None) -> dict:
@@ -364,22 +379,18 @@ class GPUWorker(RDMAHandoffMixin, FsdpGateCycleMixin, CancellableSampleMixin, Va
         )
 
     @concurrent_endpoint
-    async def compute_sigmas(self, model_spec: dict, scheduler: str, steps: int, denoise: float = 1.0):
-        """Stock BasicScheduler semantics against the resident model's sampling
-        object (the driver holds no model, so SIGMAS come from the workers)."""
+    async def compute_sigmas(self, model_spec: dict, scheduler: str, steps: int, denoise: float = 1.0,
+                             *, sigma_request: dict | None = None):
+        from . import sigma_load
+
         validate_model_spec_weight_dtype(model_spec)
+        sigma_load.validate(model_spec, sigma_request, scheduler, steps, denoise)
         async with self._gpu_lock:
-            return await self._on_gpu(self._compute_sigmas_impl, model_spec, scheduler, steps, denoise)
+            return await self._on_gpu(sigma_load.compute, self, model_spec, sigma_request,
+                                      scheduler, steps, denoise, request_artifact_identity)
 
     def _dual_model_cfg2_nonleader(self, model_spec: dict) -> bool:
-        """Whether this rank is a non-leader cfg rank under dm-cfg2.
-
-        Under dm-cfg2 only cfg rank 0 holds the conditional checkpoint. A
-        non-leader returns an empty schedule instead of loading it, and the
-        driver keeps the first non-empty one (nodes/samplers.py). The topology
-        test is the sample path's own, FSDP clause included, so the two never
-        diverge.
-        """
+        """Only the split guider's nonleader can omit the conditional load."""
         if not sample_protocol._dual_model_cfg2_topology(self):
             return False
         from ..adapters import family_supports_dual_model_cfg
@@ -391,12 +402,14 @@ class GPUWorker(RDMAHandoffMixin, FsdpGateCycleMixin, CancellableSampleMixin, Va
         return family is not None and family_supports_dual_model_cfg(family)
 
     @cleanup_on_failure
-    def _compute_sigmas_impl(self, model_spec: dict, scheduler: str, steps: int, denoise: float = 1.0):
+    def _compute_sigmas_impl(self, model_spec: dict, scheduler: str, steps: int, denoise: float = 1.0,
+                             *, checked: tuple[bool, dict] | None = None):
         if self._setup_key is None:
             raise RuntimeError("compute_sigmas before setup(): the Init node must run first")
         import comfy.samplers
 
-        if self._dual_model_cfg2_nonleader(model_spec):
+        skip = checked[0] if checked is not None else self._dual_model_cfg2_nonleader(model_spec)
+        if skip:
             import torch
 
             return torch.FloatTensor([])
@@ -405,6 +418,8 @@ class GPUWorker(RDMAHandoffMixin, FsdpGateCycleMixin, CancellableSampleMixin, Va
         patcher, _ = store_fsdp.ensure(
             self, model_spec["unet_name"], model_spec.get("options"),
             model_spec.get("loras"), slot="cond", on_base_loaded=self._inject_for_topology)
+        if checked is not None:
+            worker_env.assert_resident_artifact_identity(self, "cond", checked[1])
 
         total_steps = int(steps)
         if denoise < 1.0:
@@ -474,22 +489,7 @@ class GPUWorker(RDMAHandoffMixin, FsdpGateCycleMixin, CancellableSampleMixin, Va
             return await self._on_gpu(self._clear_vram_impl, level)
 
     def _clear_vram_impl(self, level: str = "soft") -> dict:
-        if level != "pool":  # the decode relief's ask: the device pool alone, the decode VAE kept
-            drop_resident(self)  # a decode VAE is reloadable cache at soft and hard
-        if self._setup_key is None:
-            # Before setup there is no allocator to clear, and touching CUDA here
-            # would bind the wrong device (worker_status.status_impl).
-            return self.status_snapshot()
-        import comfy.model_management as mm
-
-        if level == "hard":
-            self.store.unload_all()
-            # RDMA ownership is left alone, as in _unload_impl.
-        mm.soft_empty_cache()
-        import gc
-
-        gc.collect()
-        return self.status_snapshot()
+        return clear_cache(self, level, drop_resident)
 
     def status_snapshot(self) -> dict:
         """The host and model-store summary clear_vram returns; it touches no CUDA."""

@@ -1184,13 +1184,15 @@ _UNCOND = {"unet_name": "u.safetensors", "options": {}, "loras": []}
 
 
 def _dual_rig(monkeypatch, tmp_path):
-    from dgx_monarch.nodes import gate as gate_mod
+    from dgx_monarch.actor import model_store
 
     handle, a, b, artifacts = _two_checkpoints(monkeypatch, tmp_path)
+    monkeypatch.setattr(model_store, "resolve_model_path", lambda kind, name: name)
+    monkeypatch.setattr(gate_ledger, "artifact_signature", lambda name: f"{name}-sig")
+    first = ["a.safetensors-sig", "style.safetensors-sig"]
+    artifacts["a.safetensors"] = gate_ledger.artifact_set_signature(first)
     artifacts["u.safetensors"] = gate_ledger.artifact_set_signature(["u.safetensors-sig"])
-    pair = gate_ledger.artifact_set_signature(["a.safetensors-sig", "u.safetensors-sig"])
-    monkeypatch.setattr(gate_mod, "_dual_combo_of", lambda model, uncond: (
-        gate_quarantine_scope.combination(model, uncond), pair))
+    pair = gate_ledger.artifact_set_signature([*first, "u.safetensors-sig"])
     return handle, a, b, artifacts, pair
 
 
@@ -1262,6 +1264,9 @@ def test_a_proven_pair_does_not_outlive_a_fail_of_its_unconditional_model_alone(
     topology = Topology(world=1)
     stack = [{"name": "other.safetensors", "strength": 0.5}]
     uncond = {"unet_name": "u.safetensors", "options": {}, "loras": stack}
+    second = ["u.safetensors-sig", "other.safetensors-sig"]
+    artifacts["u.safetensors"] = gate_ledger.artifact_set_signature(second)
+    pair = gate_ledger.artifact_set_signature(["a.safetensors-sig", "style.safetensors-sig", *second])
     alone = ModelSpec(mesh=a.mesh, unet_name="u.safetensors", loras=tuple(stack))
     assert gate_quarantine_scope.combination(alone) != gate_quarantine_scope.combination(a)
     ledger = gate_ledger.GateLedger(str(tmp_path))

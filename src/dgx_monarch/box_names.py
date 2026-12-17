@@ -23,6 +23,7 @@ the rank number for operators and parsers.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 HEAD = "the head"
@@ -99,6 +100,69 @@ def fleet_boxes(handle: Any, world: int) -> list[tuple[str, int | None]]:
         hosts = _hosts(getattr(handle, "config", None))
     gpus = int(getattr(handle, "gpus_per_host", 1) or 1)
     return rank_boxes([_name(host) for host in hosts], int(world), gpus, _is_head)
+
+
+def pricing_handle(mesh: Any) -> Any:
+    """Use the live replacement, or the planned layout before reattachment."""
+    from .nodes.recycle_drain import attached_fleet
+
+    original = getattr(mesh, "handle", None)
+    current = attached_fleet(original)
+    return original if current is None else current
+
+
+def _host_names(handle: Any) -> tuple[str, ...]:
+    if getattr(handle, "owns_hosts", True) is False:
+        return ()
+    return tuple(_name(host) for host in _hosts(getattr(handle, "config", None)))
+
+
+def driver_has_worker(mesh: Any) -> bool:
+    """A known local host incurs demand even if its actor count is uncertain."""
+    handle = pricing_handle(mesh)
+    if getattr(handle, "owns_hosts", True) is False:
+        return True
+    return any(name and _is_head(name) for name in _host_names(handle))
+
+
+@dataclass(frozen=True)
+class ActorLayout:
+    """The physical positions and setup that must stay fixed across a read."""
+
+    world: int
+    gpus: int
+    hosts: tuple[str, ...]
+    local: tuple[int, ...]
+    generation: int
+    setup: tuple | None
+
+
+def actor_layout(handle: Any) -> ActorLayout:
+    """Require one ordered position per actor before using status or a quote."""
+    names = _host_names(handle)
+    if getattr(handle, "owns_hosts", False) is not False and not names:
+        raise ValueError("a cluster Worker layout needs named hosts")
+    world = handle.world
+    count = len(names) or 1
+    configured = getattr(handle, "n_hosts", count)
+    gpus = getattr(handle, "gpus_per_host", None if names else world)
+    generation = getattr(handle, "setup_generation", 0)
+    setup = getattr(handle, "setup_key", ())
+    if (type(world) is not int or world < 1 or type(gpus) is not int or gpus < 1
+            or type(configured) is not int or configured != count or world != gpus * count
+            or type(generation) is not int or generation < 0
+            or (setup is not None and not isinstance(setup, tuple))
+            or getattr(handle, "setup_cleanup_state", None) is not None
+            or getattr(handle, "defunct", False) or getattr(handle, "teardown_complete", False)):
+        raise ValueError("inconsistent Worker layout or setup")
+    local = tuple(index for index, (box, _) in enumerate(fleet_boxes(handle, world))
+                  if box in (LOCAL, HEAD))
+    return ActorLayout(world, gpus, names, local, generation, setup)
+
+
+def local_actor_indices(handle: Any) -> tuple[int, ...]:
+    """Actor positions on the driver's box in host and GPU order."""
+    return actor_layout(handle).local
 
 
 def address_words(config: Any) -> dict[str, str]:

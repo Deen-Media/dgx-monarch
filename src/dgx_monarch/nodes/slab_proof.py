@@ -156,8 +156,7 @@ def establish(model, model_request: dict, request: dict, artifact_binding: dict,
     family_changed = False
     if not policy_mismatch and expected and not (active and family is not None):
         initial_family = family
-        handle.call_all("unload", timeout_s=600)
-        pending_load_relief.note_unloaded()  # this leg's load is still to come
+        pending_load_relief.all_ranks_unload(handle)  # this leg's load is still to come
         b = render_fn(
             model,
             bind_request(copy_transaction(frozen_request), artifact_binding),

@@ -20,8 +20,10 @@ from ..constants import TRANSITION_LOAD
 from ..transfer_utils import raise_with_distinct_cause, reconcile_error
 from . import (
     actor_footprint,
+    dual_open,
     in_place_fallback,
     load_fault,
+    stock_open,
     store_detect,
     store_family,
     store_identity,
@@ -118,7 +120,7 @@ def fresh_load(
     actor_footprint.note_first_load()
     # A classic stack's bake is priced beside the stock load at both walls below.
     bake_probe = in_place_fallback.fresh_load_probe(store, slot, lora_stack)
-    store._drop(slot)
+    stock_open.drop(store, slot)
     t0 = time.perf_counter()
     path = fsdp_preflight_path or resolve_model_path(
         "diffusion_models",
@@ -157,6 +159,7 @@ def fresh_load(
     pin_handoff = load_ownership.pin_handoff
     slab_handoff = load_ownership.slab_handoff
     base = active = None
+    build = None
     stored = None
     slot_attr = "uncond" if slot == "uncond" else "current"
     store._drop_failed.add(slot)
@@ -179,6 +182,10 @@ def fresh_load(
         # The debug fault knob fires here and nowhere else: the fleet has
         # agreed, every local price is paid, and no weight has been read yet.
         load_fault.check()
+        stock_open.guard()
+        if dual_open.current() is not None:
+            dual_open._require(not decision.use_slab and not fsdp_launch
+                               and decision.residency == residency_mode.MODE_STOCK)
         if decision.use_slab:
             from . import comfy_bridge
 
@@ -189,7 +196,16 @@ def fresh_load(
             load_window: contextlib.AbstractContextManager[object] = (
                 fsdp_load_window() if fsdp_checkpoint_proof is not None else contextlib.nullcontext())
             with load_window:
-                base = comfy_sd.load_diffusion_model(load_path, model_options=model_options)
+                checked = stock_open.fresh_pin(
+                    store, slot, unet_name, options, lora_stack, requested_identity, load_path,
+                    not fsdp_launch and decision.residency == residency_mode.MODE_STOCK,
+                    pin_handoff)
+                if checked is not None:
+                    pin, spec, sources = checked
+                    base = pin.load_base(comfy_sd.load_diffusion_model, model_options)
+                    build = dual_open.Build(slot, spec, sources, pin)
+                else:
+                    base = comfy_sd.load_diffusion_model(load_path, model_options=model_options)
         if fsdp_checkpoint_proof is not None:
             store_detect.assert_fsdp_checkpoint_identity(
                 path,
@@ -265,6 +281,7 @@ def fresh_load(
         # The checkpoint's per-block attention pins, read once per load before
         # injection and before any LoRA stages its own (attention_pins.py).
         attention_pins.scan_loaded(base)
+        stock_open.guard()
         if on_base_loaded is not None:
             on_base_loaded(
                 base,
@@ -284,7 +301,8 @@ def fresh_load(
         # Both walls have read. A stack a declined hot swap left held goes now, before its files
         # are read again, so the two copies never stand together (in_place_fallback.note_stack_read).
         in_place_fallback.forget_stack_read(store)
-        active = store._build_active(base, lora_stack)
+        with stock_open.building(build):
+            active = store._build_active(base, lora_stack)
         unbake_record = None
         base_baked = bool(store.lora_low_rss and lora_stack)
         if store.lora_low_rss and lora_stack:
@@ -342,6 +360,7 @@ def fresh_load(
             # comfy's sample-time load: declare skips it.
             from . import resident_ledger
 
+            stock_open.guard()
             resident_ledger.declare(
                 active, "slab" if slab is not None else "fsdp shard" if fsdp else "stock")
         store_identity.assert_stable_identity(
@@ -366,11 +385,16 @@ def fresh_load(
             base_baked=base_baked,
             resident_bytes=_copy_bytes(path, unet_name, options, loaded_identity, _file_identity),
         )
+        stock_open.guard()
+        stock_open.publish(stored, build)
         load_ownership.prepare_adoption(store, slot_attr, stored)
+        stock_open.guard()
         setattr(store, slot_attr, stored)
         load_ownership.disarm_and_confirm()
+        stock_open.adopted(slot, stored)
     except BaseException as load_exc:
         if stored is not None and getattr(store, slot_attr) is stored:
+            stock_open.revoke(stored)
             try:
                 load_ownership.disarm_and_confirm()
             except BaseException as confirm_exc:
@@ -380,7 +404,8 @@ def fresh_load(
                     "published fresh-load adoption confirmation also failed",
                 )
                 raise_with_distinct_cause(strongest, cause)
-            store._drop_failed.discard(slot)
+            if getattr(stored, "stock_pin", None) is None:
+                store._drop_failed.discard(slot)
             raise
         cleaned = False
         fresh_cleanup_error: BaseException | None = None

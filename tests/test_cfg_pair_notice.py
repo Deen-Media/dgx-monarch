@@ -257,6 +257,7 @@ def test_the_dual_guider_tells_only_its_one_model_form(recorded, custom_render):
     """With no second model it builds the plain cfg spec, whose equal pair one
     GPU folds; with two models one GPU makes two calls too, so it says nothing."""
     from dgx_monarch.nodes import guiders
+    from dgx_monarch.nodes.common import MeshSpec, ModelSpec
 
     positive, negative = _pair(7, 7)
     model = _model("cfg2")
@@ -264,8 +265,10 @@ def test_the_dual_guider_tells_only_its_one_model_form(recorded, custom_render):
                                                             negative=negative)
     custom_render["sample"](one)
     assert len(recorded) == 1
-    uncond = types.SimpleNamespace(slot="uncond", request_dict=lambda: {"unet_name": "u"})
-    (two,) = guiders.DGXMonarchDualModelGuider().get_guider(model, positive, 4.0,
+    mesh = MeshSpec(types.SimpleNamespace(world=2), model.mesh.topology_preset, "TORCH_FLASH", True)
+    cond = ModelSpec(mesh, model.unet_name, slot="cond")
+    uncond = ModelSpec(mesh, "u", slot="uncond")
+    (two,) = guiders.DGXMonarchDualModelGuider().get_guider(cond, positive, 4.0,
                                                             model_negative=uncond,
                                                             negative=negative)
     custom_render["sample"](two)

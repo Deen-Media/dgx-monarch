@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from .. import family_select, h3_sigma_shift, lora_quant_guard
+from .. import family_select, h3_guidance, h3_sigma_shift, lora_quant_guard
 from ..log import get_logger
 from ..model_sampling import normalize_model_sampling, sampling_kind
 from ..refusal import RefusalClass, refusal
@@ -35,14 +35,17 @@ log = get_logger(__name__)
 def preflight_model_patches(model: Any, topo: Any, request: Mapping[str, Any]) -> None:
     """The one driver entry: the skip check, then the shift, LoRA and sharded-kind checks on every model."""
     preflight_skip_layer_guidance(model, topo, request)
-    preflight_context_windows(model, request)
-    preflight_sequential_windows(model, topo)
+    preflight_context_windows(model, request, topo)
     preflight_shift_node(model)
     uncond = request.get("uncond_model")
     if uncond is not None:
         preflight_shift_node(uncond)
     preflight_lora_quant(model, uncond)
     preflight_sharded_quant(model, topo, uncond)
+    if h3_guidance.missing_text(request.get("guider") or {}, unconditional=True):
+        family = (_sniffed_family(model) if uncond is None else
+                  _sniffed_family_of_request(uncond, family_select.override_for_model(model)))
+        h3_guidance.check_negative_text(request, family)
 
 
 def honouring_families() -> frozenset[str]:
@@ -311,13 +314,13 @@ def preflight_skip_layer_guidance(model: Any, topo: Any, request: Mapping[str, A
         troubleshooting=126))
 
 
-def preflight_context_windows(model: Any, request: Mapping[str, Any]) -> None:
+def preflight_context_windows(model: Any, request: Mapping[str, Any], topo: Any = None) -> None:
     """Refuse MiniMax H3 context windows on another family or a guider's negative (#142).
 
     The guider arm needs no header. The family arm reads it, and an unreadable
     header passes: every Worker reads the loaded model's family instead.
     """
-    from ..h3_context_windows import DUAL_MODEL_REASON, FIELD, family_refusal_reason
+    from ..h3_context_windows import DUAL_MODEL_REASON, FIELD, family_refusal_reason, normalize_context_windows
 
     uncond = request.get("uncond_model")
     reason = None
@@ -326,6 +329,11 @@ def preflight_context_windows(model: Any, request: Mapping[str, Any]) -> None:
     elif getattr(model, FIELD, None) is not None:
         reason = family_refusal_reason(_sniffed_family(model))
     if reason is None:
+        preflight_sequential_windows(model, topo)
+        if getattr(model, FIELD, None) is not None:
+            from ..h3_guidance import check_window_guidance
+
+            check_window_guidance(normalize_context_windows(model.context_windows), request)
         return
     from ..adapters.base import UnsupportedModelError
 
@@ -335,12 +343,12 @@ def preflight_context_windows(model: Any, request: Mapping[str, Any]) -> None:
 
 
 def preflight_sequential_windows(model: Any, topo: Any) -> None:
-    """Refuse MiniMax H3 sequential window steps on a sharded render, before any load (#142).
+    """Refuse MiniMax H3 sequential window steps on a sharded render before dispatch (#142).
 
     Stock's sequential steps hold the carried frames with a latent noise mask
     from the second window on, which the sharded H3 forward refuses, so the
     render would stop mid-way. Whether a Worker's ComfyUI takes the input is
-    its own fact: the Worker belt checks that before it loads.
+    its own fact. The Worker checks it before loading for this sample.
     """
     from ..h3_context_windows import normalize_context_windows, sequential_refusal_reason
 

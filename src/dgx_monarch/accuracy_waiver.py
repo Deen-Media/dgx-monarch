@@ -17,7 +17,7 @@ from typing import Any
 
 from . import consent_descriptor
 from .consent_kinds import KIND_SPECS
-from .gate_audit_vocab import CONSENT_SOURCES, KIND_GUARD_PREFIXES, check_guard
+from .gate_audit_vocab import KIND_GUARD_PREFIXES, check_guard
 from .log import get_logger
 from .refusal import GUARDS, PanelAction, RefusalClass
 
@@ -300,8 +300,7 @@ def activate(request: Mapping[str, Any] | None) -> int:
 
     for kind, wire in payload.items():
         grant = consent_pending.grant_from_wire(wire)
-        if (grant is None or grant.kind != kind or kind not in KNOWN_WRONG_KINDS
-                or grant.consent_source not in CONSENT_SOURCES):
+        if grant is None or grant.kind != kind or kind not in KNOWN_WRONG_KINDS:
             # Unknown, malformed, non-accuracy, or unsupported-channel stamps
             # grant nothing, preventing an unaudited render.
             log.warning("an accuracy-waiver stamp for %r was not readable and was "

@@ -188,20 +188,15 @@ def _resolved(runtime: Mapping[str, Any], ceremony_model: Any, latent: dict,
 def _fall_through_unloaded(handle: Any, term: str) -> None:
     """Leave the Workers empty before the full ceremony runs.
 
-    That ceremony's first step after its capacity stop is the same unload, so
-    this costs nothing, and the stop then reads what the ceremony's first leg
-    meets: this unload drains the residency memos the stop reads
-    (``gate_capacity_stop.dit_already_loaded``), so it prices the load as still
-    to come (under an explicit preset the driver footprint and MiniMax H3
-    checks still credit it) against a reading that no longer holds the model
-    this path loaded.
+    This unload empties the residency record. The driver footprint and
+    MiniMax H3 checks then price the load again under every preset, against
+    the memory available after the Workers dropped the model.
     """
     from . import pending_load_relief
 
     _declined(term)
     try:
-        handle.call_all("unload", timeout_s=600)
-        pending_load_relief.note_unloaded()  # the load this path placed is gone again
+        pending_load_relief.all_ranks_unload(handle)  # the load this path placed is gone again
     except Exception as exc:
         safe_call(log.warning, "identity gate: the unload before the full ceremony "
                   "failed (%r); the ceremony unloads again before its first render", exc)
@@ -243,7 +238,7 @@ def _worker_evidence(runtime: Mapping[str, Any], ceremony_model: Any, model_requ
     turns true once the load is asked for, so a fall-through after it unloads.
     """
     from .. import capacity_agreement
-    from . import pending_load_relief
+    from . import pending_load_relief, residency_record
     from .gate_provenance import ProofCohortAttestor
     from .slab_proof import establish
 
@@ -254,13 +249,12 @@ def _worker_evidence(runtime: Mapping[str, Any], ceremony_model: Any, model_requ
     attest = ProofCohortAttestor()
     token = runtime["render_setup_token"](ceremony_model, frozen_latent, cfg_value, handle)
     attest("pre", handle, token)
-    handle.call_all("unload", timeout_s=600)
-    pending_load_relief.note_unloaded()  # until load_model below succeeds
+    pending_load_relief.all_ranks_unload(handle)  # until load_model below succeeds
     _free_driver_for_load(ceremony_model, frozen_request)
     capacity_agreement.agree_load(handle, unet_name, options, [], "cond")
     placed["load"] = True
-    handle.call_all("load_model", unet_name, options, [], timeout_s=1800, **token_kwargs(token))
-    pending_load_relief.note_placed(unet_name)
+    with residency_record.loading({"cond": {"unet_name": unet_name, "options": options}}):
+        handle.call_all("load_model", unet_name, options, [], timeout_s=1800, **token_kwargs(token))
     raw_cycle = handle.call_all("gate_swap_cycle", unet_name, options, [], identity,
                                 timeout_s=1800, **token_kwargs(token))
     proof = establish(ceremony_model, model_request, frozen_request, binding, identity,

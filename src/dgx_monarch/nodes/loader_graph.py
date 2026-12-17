@@ -17,13 +17,12 @@ read, keeps the sum.
 """
 from __future__ import annotations
 
-import os
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from .. import driver_footprint, h3_activation, ltx25_activation
-from . import driver_model_charge, guide_order
+from . import driver_model_charge, guide_canvas, guide_order, h3_context_windows
 from .graph_live import is_link as _is_link
 from .graph_live import live_nodes
 
@@ -34,7 +33,7 @@ _GIB = 2 ** 30
 # is total and re-checks its own family, so a graph that names two families
 # cannot inherit the other one's rows. An unregistered family charges nothing.
 _ACTIVATION_FAMILIES = {
-    h3_activation.H3_FAMILY: (h3_activation.graph_activation_bytes,
+    h3_activation.H3_FAMILY: (h3_context_windows.graph_activation_bytes,  # at its largest window
                               h3_activation.sp_degree_for_mesh),
     h3_activation.H3_IMAGE_FAMILY: (h3_activation.graph_activation_bytes,
                                     h3_activation.sp_degree_for_mesh),
@@ -140,7 +139,8 @@ _MEMO_LIMIT = 64
 # preflight's fail-open handler then drops the memo entry.
 # Reads are single membership tests and take no lock.
 _MEMO_LOCK = threading.Lock()
-# Session lifetime, keyed by artifact names already charged, so a dual-model graph's second loader does
+# Session lifetime, keyed by the folder-relative names already charged (a base name would let one folder's
+# file take another's credit), so a dual-model graph's second loader does
 # not charge the stack again. A lost entry only over-charges. The driver's unloads and a recycle empty it;
 # ComfyUI's /free and its own evictions do not, so an entry can go stale and omit a charge (#52).
 _CHARGED_STACK_ARTIFACTS: dict[str, None] = {}
@@ -307,8 +307,9 @@ def driver_stack_terms(prompt: object, *, family: str = "",
     """
     if not isinstance(prompt, Mapping) or not prompt:
         return DriverStackTerms()
-    activation_bytes, activation_note = graph_activation_bytes(
-        prompt, sp_degree, family=family)
+    live = live_nodes(prompt)    # a canvas ComfyUI never runs renders nothing
+    active = {key: node for key, node in prompt.items() if str(key) in live}
+    activation_bytes, activation_note = graph_activation_bytes(active, sp_degree, family=family)
     te_bytes = vae_bytes = model_bytes = 0
     te_names: list[str] = []
     vae_names: list[str] = []
@@ -316,10 +317,9 @@ def driver_stack_terms(prompt: object, *, family: str = "",
     video_refs = image_refs = 0
     guide_latents: list[tuple[object, int]] = []
     guide_nodes: list[str] = []
-    live = live_nodes(prompt)
-    for key, node in prompt.items():
+    for key, node in active.items():
         inputs = node.get("inputs") if isinstance(node, Mapping) else None
-        if not isinstance(inputs, Mapping) or str(key) not in live:
+        if not isinstance(inputs, Mapping):
             continue
         node_key = str(key)
         on_driver = not str(node.get("class_type", "")).startswith(_WORKER_LOADER_PREFIX)
@@ -328,7 +328,8 @@ def driver_stack_terms(prompt: object, *, family: str = "",
         if guide_node:
             anchor = next((inputs[key] for key in _GUIDE_LATENT_KEYS
                            if _is_link(inputs.get(key))), None)
-            canvas = anchor[0] if isinstance(anchor, (list, tuple)) else None
+            # Distinct prompt keys can collide when the live walk converts IDs to strings.
+            canvas = guide_canvas.anchor(active, anchor) if len(active) == len(live) else None
             for key, value in inputs.items():
                 if not isinstance(key, str) or not key.startswith(_GUIDE_IMAGE_KEYS):
                     continue
@@ -347,17 +348,17 @@ def driver_stack_terms(prompt: object, *, family: str = "",
                     size = _artifact_bytes(_TE_FOLDERS, value)
                     if size:
                         te_bytes += size
-                        te_names.append(os.path.basename(value))
+                        te_names.append(value)   # as the widget shows it: two folders' files differ
                 elif key.startswith(_VAE_NAME_KEYS):
                     size = _artifact_bytes(_VAE_FOLDERS, value)
                     if size:
                         vae_bytes += size
-                        vae_names.append(os.path.basename(value))
+                        vae_names.append(value)
                 elif key in _DRIVER_MODEL_KEYS and on_driver:
                     size = driver_model_charge.driver_model_bytes(str(node.get("class_type", "")), key, value)
                     if size:
                         model_bytes += size
-                        model_names.append(os.path.basename(value))
+                        model_names.append(value)
                 continue
             if guide_node and key.startswith(_GUIDE_IMAGE_KEYS):
                 continue                 # counted with its canvas above
@@ -366,7 +367,7 @@ def driver_stack_terms(prompt: object, *, family: str = "",
             elif key.startswith(_IMAGE_REF_PREFIXES):
                 image_refs += _links_under(value)
     guide_bytes, guide_note = graph_guide_encode_bytes(
-        prompt, tuple(guide_latents), family=family)
+        active, tuple(guide_latents), family=family)
     guide_first, order_note = False, ""
     if guide_bytes and activation_bytes:
         # A still as the price proves one: a file of fewer frames than a clip, which Add Guide
@@ -391,22 +392,21 @@ def driver_stack_terms(prompt: object, *, family: str = "",
 
 
 def unet_names(prompt: object) -> frozenset[str]:
-    """Return all checkpoints named by this graph's loader nodes.
+    """Return the checkpoints the graph's DGX Monarch loaders that run name.
 
     The full set keeps checkpoint-scoped consent stable across dual-model eager
-    loads in one prompt.
+    loads in one prompt. A stock loader's file loads on the driver, and a loader
+    ComfyUI never runs loads nothing, so neither widens it.
     """
     if not isinstance(prompt, Mapping):
         return frozenset()
-    found: set[str] = set()
-    for node in prompt.values():
-        inputs = node.get("inputs") if isinstance(node, Mapping) else None
-        if not isinstance(inputs, Mapping):
-            continue
-        value = inputs.get("unet_name")
-        if isinstance(value, str) and value:
-            found.add(value)
-    return frozenset(found)
+    live = live_nodes(prompt)
+    return frozenset(
+        node["inputs"]["unet_name"] for key, node in prompt.items()
+        if str(key) in live and isinstance(node, Mapping)
+        and str(node.get("class_type", "")).startswith(_WORKER_LOADER_PREFIX)
+        and isinstance(node.get("inputs"), Mapping)
+        and isinstance(node["inputs"].get("unet_name"), str) and node["inputs"]["unet_name"])
 
 
 def _comfy_has_loaded_models() -> bool:

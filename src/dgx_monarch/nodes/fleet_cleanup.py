@@ -8,8 +8,32 @@ from dataclasses import dataclass
 from typing import Any
 
 from .. import cancel_landing, mesh_setup, worker_box
-from ..transfer_utils import prefer_error
+from ..transfer_utils import prefer_error, raise_with_distinct_cause, reconcile_error
 from . import consent_waiver
+from .render_session import RenderSession
+
+
+def _close_session_preserving_primary(
+    session: RenderSession, primary: BaseException | None
+) -> None:
+    """Close Fleet ownership; cancellation outranks an ordinary render failure."""
+    cleanup_error: BaseException | None = None
+    for _attempt in range(2):
+        try:
+            session.close()
+        except BaseException as cleanup_exc:
+            cleanup_error = prefer_error(
+                cleanup_error, cleanup_exc, "fleet session close retry failed")
+        else:
+            break
+    if cleanup_error is None:
+        return
+    if primary is None:
+        raise cleanup_error
+    winner, cause = reconcile_error(
+        primary, cleanup_error, "fleet session close failed")
+    if winner is not primary:
+        raise_with_distinct_cause(winner, cause)
 
 
 @dataclass
@@ -31,6 +55,8 @@ class _FleetPending:
     audit_retired: bool = False
     progress_closed: bool = False
     cancel_requested: bool = False
+    # One shared claim for all local jobs in this wave.
+    residency: Any = None
     _execution_scope: Any = None
     _execution_output_validated: bool = False
     _execution_completed: bool = False

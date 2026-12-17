@@ -11,9 +11,11 @@ from __future__ import annotations
 import copy
 import threading
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
-from .. import residency_mode
+from .. import refusal, residency_mode
 from ..gate_audit_vocab import unsynced_words
 from ..gate_ledger import GateLedgerLookup
 from ..gate_ledger_withdrawal import NAME_NOT_DURABLE
@@ -29,13 +31,26 @@ from .consent_rescue import (
     live_grant,
     memo_context,
     mesh_load_scope,
+    mesh_worker_args,
 )
 
 log = get_logger(__name__)
 
-# Record the projected checkpoint on the cached MeshSpec so unrelated loads can
-# restore the previous policy.
-_PROJECTION_ATTR = "_dgxm_rescue_projection"
+
+@dataclass
+class ProjectionState:
+    """One shared graph policy, including any temporary change it owns."""
+
+    policy: dict
+    checkpoint: str = ""
+    present: bool = False
+    previous: Any = None
+
+    def release(self) -> None:
+        self.checkpoint = ""
+        self.present = False
+        self.previous = None
+
 
 # Session lifetime: record one non-memo WAIVER per kind, combination, channel
 # and consent id per fleet generation. Recycle clears the map for the next
@@ -88,16 +103,23 @@ def project(worker_args: dict, grant: Any, unet_name: str) -> bool:
     return True
 
 
-def _remember_projection(mesh: Any, unet_name: str, previous: Any) -> None:
-    try:
-        object.__setattr__(mesh, _PROJECTION_ATTR, (unet_name, previous))
-    except Exception as exc:  # a mesh double that refuses attributes
-        log.debug("rescue projection not recorded (%r)", exc)
+def _state(mesh: Any, worker_args: dict) -> ProjectionState:
+    state = getattr(mesh, "_projection_state", None)
+    if not isinstance(state, ProjectionState) or state.policy is not worker_args:
+        state = ProjectionState(worker_args)
+        object.__setattr__(mesh, "_projection_state", state)
+    if state.checkpoint and worker_args.get(QUARANTINE_LEVER) is not True:
+        state.release()
+    return state
 
 
-def _recorded_projection(mesh: Any) -> tuple[str, Any] | None:
-    record = getattr(mesh, _PROJECTION_ATTR, None)
-    return record if isinstance(record, tuple) and len(record) == 2 else None
+def quarantine_request(mesh: Any, requested: dict[str, Any], absent: object) -> None:
+    """Pass the original graph request to a quarantine that takes over slab."""
+    state = getattr(mesh, "_projection_state", None)
+    if (requested.get(QUARANTINE_LEVER) is True and isinstance(state, ProjectionState)
+            and state.policy is mesh.worker_args and state.checkpoint):
+        requested[QUARANTINE_LEVER] = state.previous if state.present else absent
+        state.release()
 
 
 def project_scoped(mesh: Any, worker_args: dict, grant: Any, unet_name: str, *,
@@ -108,24 +130,40 @@ def project_scoped(mesh: Any, worker_args: dict, grant: Any, unet_name: str, *,
     second loader runs. Without restoration, the cached MeshSpec could apply one
     checkpoint's consent to later unrelated loads.
     """
-    record = _recorded_projection(mesh)
+    state = _state(mesh, worker_args)
     if grant is not None:
-        previous = record[1] if record is not None else worker_args.get(QUARANTINE_LEVER, "auto")
+        present = QUARANTINE_LEVER in worker_args
+        previous = worker_args.get(QUARANTINE_LEVER)
         changed = project(worker_args, grant, unet_name)
-        if changed or worker_args.get(QUARANTINE_LEVER) is True:
-            _remember_projection(mesh, unet_name, previous)
+        if changed:
+            state.present = present
+            state.previous = previous
+        if changed or state.checkpoint:
+            state.checkpoint = unet_name
         return changed
-    if record is None:
+    name = state.checkpoint
+    if not name or name == unet_name or name in covered:
         return False
-    name, previous = record
-    if name == unet_name or name in covered:
-        return False
-    if worker_args.get(QUARANTINE_LEVER) is True:
-        worker_args[QUARANTINE_LEVER] = previous
-        log.info("the slab-residency consent for %s does not cover %s; residency is back "
-                 "to %r for this load", name, unet_name, previous)
-    _remember_projection(mesh, "", None)
+    _restore(state)
+    log.info("the slab-residency consent for %s does not cover %s. "
+             "Restored the graph policy for this load", name, unet_name)
     return False
+
+
+def _restore(state: ProjectionState) -> None:
+    if state.present:
+        state.policy[QUARANTINE_LEVER] = state.previous
+    else:
+        state.policy.pop(QUARANTINE_LEVER, None)
+    state.release()
+
+
+def restore_before_price(mesh: Any, unet_name: str, covered: frozenset[str]) -> None:
+    """Undo an unrelated projection without looking up or spending a new grant."""
+    state = getattr(mesh, "_projection_state", None)
+    if (isinstance(state, ProjectionState) and state.checkpoint
+            and state.policy is getattr(mesh, "worker_args", None)):
+        project_scoped(mesh, state.policy, None, unet_name, covered=covered)
 
 
 def _projection_grant(model_or_mesh: Any, unet_name: str, options: Any,
@@ -183,46 +221,79 @@ def project_for_loader(mesh: Any, unet_name: str, options: Any,
         if not isinstance(worker_args, dict) or not isinstance(unet_name, str):
             return None
         resolved = _projection_grant(mesh, unet_name, options)
-        if resolved is None:
-            return None
-        grant, combo, artifacts, path = resolved
-        project_scoped(mesh, worker_args, grant, unet_name, covered=covered)
-        if grant is None or worker_args.get(QUARANTINE_LEVER) is not True:
-            return None
-        context = memo_context(unet_name, options)
-        audit_non_memo_grant(grant, combo_key=combo, artifacts=artifacts,
-                             unet_name=unet_name, path=path, context=context)
-        return standing_rescue_load(
-            mesh, grant, combo=combo, artifacts=artifacts, unet_name=unet_name, path=path)
     except Exception as exc:  # a consent-store fault never blocks a load
         log.warning("rescue consent not projected at the loader node (%r)", exc)
         return None
+    if resolved is None:
+        return None
+    grant, combo, artifacts, path = resolved
+    project_scoped(mesh, worker_args, grant, unet_name, covered=covered)
+    if grant is None or worker_args.get(QUARANTINE_LEVER) is not True:
+        return None
+    context = memo_context(unet_name, options)
+    audit_non_memo_grant(grant, combo_key=combo, artifacts=artifacts,
+                         unet_name=unet_name, path=path, context=context)
+    return standing_rescue_load(
+        mesh, grant, combo=combo, artifacts=artifacts, unet_name=unet_name, path=path)
+
+
+def require_current_rescue(load: RescueLoad, mesh: Any, handle: Any, name: str, options: dict) -> None:
+    """Recheck the original approval on the fleet about to receive the request."""
+    from .. import consent_store, mesh_safety
+    from .gate_identity import resolve_effective_worker_args
+
+    message = f"The capacity rescue for {name} changed before placement. Check the checkpoint and grant again."
+    try:
+        bound = SimpleNamespace(handle=handle, worker_args=mesh.worker_args)
+        policy = resolve_effective_worker_args(None, handle, requested_worker_args=mesh.worker_args)
+        resolved = _projection_grant(bound, name, options)
+        if resolved is not None:
+            grant, combo, artifacts, path = resolved
+            if (grant is not None and grant == load.grant and grant.id == load.consent_id
+                    and grant.file_identity and grant.file_identity == consent_store.file_identity(path)
+                    and int(grant.file_identity.split(":")[2]) > 0
+                    and (name, path, combo, artifacts_digest(artifacts))
+                    == (load.unet_name, load.path, load.combo_key, load.artifacts)
+                    and policy == load.worker_args and policy.get(QUARANTINE_LEVER) is True
+                    and not projection_blocker(policy)):
+                return
+    except Exception as exc:
+        raise mesh_safety.ArtifactBindingError(refusal.refusal(refusal.RefusalClass.PHYSICS, message + refusal.BINDING_ALTERNATIVE)) from exc
+    raise mesh_safety.ArtifactBindingError(refusal.refusal(refusal.RefusalClass.PHYSICS, message + refusal.BINDING_ALTERNATIVE))
+
+
+def release_projection(mesh: Any, name: str) -> bool:
+    """Withdraw only this checkpoint's projection, never a graph setting or a sibling's grant."""
+    state = getattr(mesh, "_projection_state", None)
+    if (isinstance(state, ProjectionState) and state.policy is mesh.worker_args
+            and state.checkpoint == name and state.policy.get(QUARANTINE_LEVER) is True):
+        _restore(state)
+        return True
+    return False
 
 
 def standing_rescue_load(mesh: Any, grant: Any, *, combo: str, artifacts: Any,
-                         unet_name: str, path: str) -> RescueLoad | None:
-    """Build measurable evidence for a consented eager load."""
+                         unet_name: str, path: str) -> RescueLoad:
+    """The grant requires proof even if the host cannot supply a measurement."""
     from .. import driver_footprint, mesh_safety
 
+    measured: dict[str, Any] = {}
     try:
         avail = mesh_safety.mem_available_bytes()
         checkpoint_bytes = int(driver_footprint.file_size_bytes(path))
-        if avail is None or not checkpoint_bytes:
-            return None  # off Linux, or an unreadable file: no numbers, no row
-        worker_args = dict(getattr(mesh, "worker_args", None) or {})
-        return RescueLoad(
-            combo_key=combo, artifacts=artifacts_digest(artifacts), unet_name=unet_name,
-            path=path, consent_id=str(getattr(grant, "id", "")),
-            worker_args={**worker_args, QUARANTINE_LEVER: True},
-            measured={
+        if avail is not None and checkpoint_bytes > 0:
+            measured = {
                 "probe": "loader_footprint_preflight",
                 "checkpoint_bytes": checkpoint_bytes,
                 "mem_available_bytes": int(avail),
                 "headroom_bytes": int(avail) - checkpoint_bytes,
-            })
+            }
     except Exception as exc:  # the load still happens; the row is evidence
         log.warning("standing rescue row not prepared for %s (%r)", unet_name, exc)
-        return None
+    return RescueLoad(
+        combo_key=combo, artifacts=artifacts_digest(artifacts), unet_name=unet_name,
+        path=path, consent_id=str(getattr(grant, "id", "")), grant=grant, measured=measured,
+        worker_args={**mesh_worker_args(mesh), QUARANTINE_LEVER: True})
 
 
 def audit_non_memo_grant(grant: Any, *, combo_key: str, artifacts: Any, unet_name: str,
@@ -268,7 +339,8 @@ def audit_non_memo_grant(grant: Any, *, combo_key: str, artifacts: Any, unet_nam
             reason=str(getattr(grant, "reason", "") or spec.risk),
             combo_key=combo_key, artifacts=artifacts_digest(artifacts),
             memo_context=dict(context), capability_context=None,
-            unet_name=unet_name, file_identity=consent_store.file_identity(path),
+            unet_name=unet_name, file_identity=(grant.file_identity if hasattr(grant, "file_identity")
+                                                else consent_store.file_identity(path)),
             loras=loras)
     except Exception as exc:
         log.error("a capacity bypass from %s for %s could not be audited (%r)", source, unet_name, exc)

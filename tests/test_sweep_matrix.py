@@ -998,7 +998,7 @@ def test_a_kroma_auto_cell_resolves_the_ulysses_row_the_runtime_takes(tmp_path, 
 
 
 def test_a_sampler_custom_cfg_pp_graph_keeps_the_cfg_one_skip_under_auto(tmp_path):
-    # Sampler Custom (DGX Monarch) takes a SAMPLER object with no name, so its
+    # The driver does not read Sampler Custom's sampling function, so its
     # latent stays untagged and auto keeps the CFG-1 skip, even when the stock
     # KSamplerSelect feeding it names a cfg++ sampler. The sweep reads the name
     # off KSamplerSelect, so its auto label must not take that name as the tag.

@@ -98,8 +98,9 @@ def _arm_preflight(monkeypatch, config, latent_format, family):
     monkeypatch.setattr(render_preflight, "sniff_checkpoint", lambda _path: (family, "bf16"))
     monkeypatch.setattr(render_preflight, "_driver_footprint_preflight_for_request",
                         lambda *_a, **_k: None)
-    for memo in ("_LAST_RENDERED_UNET", "_LAST_SUBMITTED_UNET", "_LAST_DRIVER_CHARGED_UNET"):
-        monkeypatch.setattr(render_preflight, memo, None)
+    from dgx_monarch.nodes import residency_record
+
+    residency_record.reset()
     monkeypatch.setattr(render_memory_price, "gpu_is_integrated", lambda: True)
     monkeypatch.setattr(render_memory_price, "mem_available_bytes", lambda: 2**50)
     monkeypatch.setattr(mesh_safety, "gpu_is_integrated", lambda: True)

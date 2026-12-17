@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
-from .. import cancel_landing, mesh_setup, runtime_observer
+from .. import cancel_landing, mesh_setup, runtime_observer, sample_drain
 from ..log import get_logger
 from ..refusal import parse_leading_refusal_tag
 from ..retry_policy import retry_twice
@@ -15,7 +15,7 @@ from ..transfer_utils import (
     safe_call,
     safe_note,
 )
-from . import consent_observe
+from . import consent_observe, residency_record
 from .recycle_drain import evict_render_fleet
 
 log = get_logger(__name__)
@@ -108,9 +108,8 @@ def _throw_if_comfy_interrupted() -> None:
 class PendingRender:
     """An eagerly submitted render that owns one setup-generation lease."""
 
-    # RenderPipeline's activation-preflight residency memo stamp
-    # (docs/TROUBLESHOOTING.md #47); None outside pipelined submissions.
-    _dgxm_unet_name: str | None = None
+    # The dispatch's token in the residency record (render_submit sets it).
+    residency: Any = None
 
     def __init__(self, handle: Any, future: Any, progress: Any, topo: Any,
                  latent: dict, timeout: float, render_id: str, finish: Any,
@@ -372,6 +371,7 @@ class PendingRender:
                     claim_error, exc, "pending abandon claim retry failed")
         cancel_error = claim_error
         if owns_cleanup:
+            residency_record.failed(self.residency)  # the slots may hold its models or not
             for _attempt in range(2):
                 try:
                     candidate = self._cancel_best_effort("during abandon")
@@ -408,23 +408,27 @@ class PendingRender:
         ):
             raise_with_distinct_cause(cancel_error, cancel_cause)
 
-    def result(self, timeout_s: float | None = None) -> dict:
+    def result(self, timeout_s: float | None = None, *, drain_deadline: float | None = None) -> dict:
         phase = "start"
         try:
             self._start("collecting")
             phase = "collect"
-            results = self._handle.collect_sample(
-                self._future, activity_fn=getattr(self._progress, "activity", None),
-                timeout_s=self._timeout if timeout_s is None else timeout_s)
+            activity = getattr(self._progress, "activity", None)
+            limit = self._timeout if timeout_s is None else timeout_s
+            effective = limit if drain_deadline is None else min(limit, self._timeout)
+            results = sample_drain.collect(self._handle, self._future, effective, activity, drain_deadline)
             phase = "finish"
             _throw_if_comfy_interrupted()
             finished = self._finish(
                 results, self._topo, self._latent, self._future)
             phase = "release"
             self._close(abandoned=False)
+            residency_record.settled(self.residency)
             runtime_observer.completed(self._execution_scope)
             return finished
         except BaseException as exc:
+            if phase != "start":  # this call owned the collection
+                residency_record.failed(self.residency)
             surfaced = exc
             surfaced_cause: BaseException | None = None
             try:

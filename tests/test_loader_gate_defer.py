@@ -237,11 +237,71 @@ def test_an_identity_gate_node_always_defers_its_loader(pro_loader, tmp_path):
     assert seen["placed"] == []
 
 
-def test_a_projected_consent_keeps_its_eager_load(pro_loader, monkeypatch):
+@pytest.mark.parametrize("case", ["current", "missing", "forged", "superseded", "withdrawn"])
+def test_a_projected_consent_keeps_its_eager_load(pro_loader, monkeypatch, case):
+    from dataclasses import replace
+
+    from dgx_monarch import consent_pending, consent_store, mesh_safety
+    from dgx_monarch.nodes import consent_rescue
+
     model, seen = pro_loader
-    monkeypatch.setattr(consent_projection, "project_for_loader", lambda *_a, **_k: object())
+    mesh = model.mesh
+    live = mesh.handle
+    grant = consent_pending.ConsentGrant(
+        id="c" * 32, kind="rescue-slab", consent_source="panel", key="memo",
+        reason="synthetic approval", grant_revision="new", file_identity="1:2:8:4:5")
+    # A new revision ends the old approval even if the audit ID was reused.
+    presented = {"missing": None, "forged": replace(grant, id="d" * 32),
+                 "superseded": replace(grant, grant_revision="old")}.get(case, grant)
+    combo = ledger_mod.combo_key(UNET, {}, [])
+    artifacts = ledger_mod.artifact_set_signature(["a" * 24])
+    rescue = consent_rescue.RescueLoad(
+        combo, artifacts.current, UNET, UNET, presented.id if presented else grant.id,
+        {}, {**mesh.worker_args, "slab_weights": True}, grant=presented)
+    events = []
+    revalidate = consent_projection.require_current_rescue
+
+    def project(spec, name, options, *, covered):
+        assert spec is mesh and name == UNET and options == {}
+        consent_projection.project_scoped(mesh, mesh.worker_args, grant, name, covered=covered)
+        events.append("project")
+        return rescue
+
+    def current(bound, name, options):
+        assert bound.handle is live and name == UNET and options == {}
+        events.append("resolve")
+        active = None if case == "withdrawn" else grant
+        return active, combo, artifacts, UNET
+
+    def authorize(load, spec, handle, name, options):
+        assert load is rescue and load.grant is presented and spec is mesh and handle is live
+        assert name == UNET and options == {} and seen["placed"] == []
+        events.append("authorize")
+        revalidate(load, spec, handle, name, options)
+        assert seen["placed"] == []
+
+    def record(load, replies, world, *, slot, handle):
+        assert load is rescue and load.grant is grant and handle is live
+        assert slot == "cond" and world == len(replies) == 2
+        assert seen["placed"] == [("load_model", UNET)]
+        events.append("record")
+
+    monkeypatch.setattr(consent_store, "file_identity", lambda path: grant.file_identity)
+    monkeypatch.setattr(consent_projection, "project_for_loader", project)
+    monkeypatch.setattr(consent_projection, "_projection_grant", current)
+    monkeypatch.setattr(consent_projection, "require_current_rescue", authorize)
+    monkeypatch.setattr(loader_preflight, "record_rescue_row", record)
+    if case != "current":
+        with pytest.raises(mesh_safety.ArtifactBindingError):
+            _load(model, _api(PRO))
+        assert events == ["project", "authorize", "resolve"]
+        assert seen["placed"] == seen["deferred"] == []
+        assert seen["loads"] == 0 and not seen["resident"]
+        return
     _load(model, _api(PRO))
     assert seen["placed"] == [("load_model", UNET)]
+    assert events == ["project", "authorize", "resolve", "record"]
+    assert seen["deferred"] == [] and seen["loads"] == 1
 
 
 def test_both_ideogram_loaders_defer_on_first_use_and_load_once_vouched(

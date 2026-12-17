@@ -203,6 +203,9 @@ def build_guider(model_patcher, spec: dict, uncond_patcher=None):
     """
     import comfy.samplers
 
+    from ..h3_guidance import install_context_check
+
+    install_context_check(model_patcher, spec, uncond_patcher)
     kind = spec.get("kind")
     if kind == "basic":
         class _BasicGuider(comfy.samplers.CFGGuider):

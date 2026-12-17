@@ -14,13 +14,15 @@ MiniMax H3 and a two-checkpoint guider read the same request and header on
 every rank, while a Worker whose ComfyUI lacks the stock node is a host fact,
 so a one-sided refusal there takes the readiness exchange and the healthy peer
 refuses too rather than waiting at the first collective.
-``assert_sequential_supported`` runs in the same guard before any load: stock's
-sequential steps hold the carried frames with a latent mask the sharded forward
-refuses, and an older stock node has no such input.
+``assert_sequential_supported`` runs before this sample loads models. An
+explicit topology can load them earlier. An older stock node has no
+sequential input. The sharded forward refuses the latent mask that
+sequential steps use to hold the carried frames.
 """
 from __future__ import annotations
 
 import inspect
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -31,9 +33,11 @@ from ..h3_context_windows import (
     STOCK_NODE_MISSING,
     ContextWindowsWire,
     family_refusal_reason,
+    is_sequential,
     normalize_context_windows,
     sequential_refusal_reason,
 )
+from ..h3_guidance import check_window_guidance, refuse_whole_clip_negative, separate_negative
 from ..refusal import RefusalClass, refusal
 
 TROUBLESHOOTING = 142
@@ -62,7 +66,7 @@ def stock_takes_sequential(node: Any) -> bool:
 
 
 def assert_sequential_supported(request: dict, topology: Mapping[str, Any]) -> None:
-    """Refuse, class P and before any load, sequential steps this Worker cannot run as stock does."""
+    """Refuse unsupported sequential steps inside the sample load guard."""
     wire = spec_of(request)
     sp = int(topology.get("ulysses", 1)) * int(topology.get("ring", 1))
     reason = sequential_refusal_reason(
@@ -73,6 +77,20 @@ def assert_sequential_supported(request: dict, topology: Mapping[str, Any]) -> N
         raise UnsupportedModelError(refusal(
             RefusalClass.PHYSICS, f"{reason} Or set sequential_steps to 0 to sample every step of "
             "the windows jointly instead.", troubleshooting=TROUBLESHOOTING))
+    check_window_guidance(wire, request)
+
+
+def _check_window_shapes(executor, x, *args, **kwargs):
+    """Stock can skip a negative entirely, so check the call it actually makes.
+
+    Every sequence rank has the same packed input and shapes. Stock has
+    already grouped the conditions after the free-memory exchange. This
+    runs before unpacking and before the forward splits rows or gathers weights.
+    """
+    shapes = kwargs.get("latent_shapes")
+    if shapes and sum(math.prod(s[1:]) for s in shapes) > math.prod(x.shape[1:]):
+        refuse_whole_clip_negative()
+    return executor(x, *args, **kwargs)
 
 
 def assert_supported(request: dict, family: str | None) -> None:
@@ -114,6 +132,11 @@ def apply(render_patcher: Any, request: dict) -> Any:
             "the windows jointly instead.", troubleshooting=TROUBLESHOOTING))
     sequential =({"sequential_steps": wire["sequential_steps"], "carry_frames": wire["carry_frames"]}
                   if "sequential_steps" in wire else {})
-    return node.execute(
+    clone = node.execute(
         render_patcher, wire["context_length"], wire["context_overlap"], wire["fuse_method"],
         wire["freenoise"], split_conds_to_windows=wire["split_conds_to_windows"], **sequential)[0]
+    if is_sequential(wire) and separate_negative(request):
+        from comfy.patcher_extension import WrappersMP
+
+        clone.add_wrapper_with_key(WrappersMP.APPLY_MODEL, "dgxm_h3_window_shapes", _check_window_shapes)
+    return clone

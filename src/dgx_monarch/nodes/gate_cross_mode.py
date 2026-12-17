@@ -62,8 +62,7 @@ def return_to_proved_residency(handle: Any, slab_proof: Any, cross_mode: dict | 
                   "host; the slab residency the gate proved loads at the next fresh load", model)
         return
     try:
-        handle.call_all("unload", timeout_s=600)
-        pending_load_relief.note_unloaded()
+        pending_load_relief.all_ranks_unload(handle)
     except Exception as exc:  # the PASS stands; the next render keeps the stock copy
         safe_call(log.warning, "identity gate: the stock copy its cross-residency check "
                   "loaded was not dropped (%r); the next render keeps it", exc)
@@ -111,8 +110,7 @@ def run_cross_residency_reference(
                 raise RuntimeError(
                     f"{len(still_slab)} worker(s) did not leave slab residency "
                     "for the cross-mode reference")
-            handle.call_all("unload", timeout_s=600)
-            pending_load_relief.note_unloaded()  # the stock reference's load is still to come
+            pending_load_relief.all_ranks_unload(handle)  # the stock reference's load is still to come
             stock_model = runtime["_model_with_worker_overrides"](
                 ceremony_model, {"slab_weights": False}, handle=handle)
             rendered: list[dict] = []

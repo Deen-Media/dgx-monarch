@@ -99,6 +99,7 @@ export function consentPanelModel(state = {}, ui = {}) {
         .map((row) => ({
             key: String(row.key),
             id: typeof row.id === "string" ? row.id : "",
+            grantRevision: typeof row.grant_revision === "string" ? row.grant_revision : "",
             kind: typeof row.kind === "string" ? row.kind : "consent",
             // The consent route adds `style` to active rows but falls back to
             // capacity for a kind it does not know, so a class K row is an

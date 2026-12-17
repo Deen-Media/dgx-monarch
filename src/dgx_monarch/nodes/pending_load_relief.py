@@ -9,65 +9,25 @@ ranks' load agreement offered the slab card and the check could not complete
 before those text models. Under ``auto`` the loader already charges those
 models beside the load and refuses p-h3-image there, as before.
 
-The render-site checks (``render_preflight.activation_footprint_preflight_for_request``)
-run before the gate and before any dispatch, with ``driver_unload``'s rescue
-behind them, but they price a pending model load as the driver footprint sees
-it: under an explicit preset as placed by the loader, and under ``auto`` at the
-file alone. So they found nothing to free. This step runs in the same place,
-once those checks have passed, and asks what the Workers will ask. The load is
-short when, first, this box's MemAvailable is below the Workers' own price with
-the Workers' own inputs (``_local_fit``: ``capacity_fit.stock_load_fit``, the
-file or the copy a loader cast builds, the host copy and the host floor; or
-``capacity_fit.slab_load_fit`` where slab_weights is on outright, with the LoRA
-stack's bake under ``lora_low_rss``), or where the local price cannot read an
-input the Worker prices (an option it cannot map, or a stock load's LoRA stack
-with ``lora_low_rss`` off, whose classic bake the Worker prices from its own
-store); and then a Worker on
-this box would stop the load at its own price (``workers_stop``: the
-agreement's own read-only quote, or, where no quote can be asked, a status read
-showing the ranks here hold no model, taken only where the local price is
-complete and a floor of a fresh Worker's). Only then does it run the same rescue
-(unload the models ComfyUI holds, then the actors' trim where the fleet is set
-up) and let the render go on whatever the rescue freed.
+After the render checks pass, relief compares MemAvailable with the
+Worker's stock or slab price. Stock includes the original host copy,
+the settled weights at the requested dtype and the host floor. A short
+price or an unread input, such as a classic bake, calls for one Worker
+quote. A local Worker must confirm the shortfall before the driver frees
+ComfyUI models and asks the actors to trim. Before setup, a complete
+status reply proving all local stores empty can replace the quote only
+when the local price is a known lower bound.
 
-It refuses nothing: the ranks' load agreement and each Worker's own ladder stay
-the judges of the load, with the slab card or the refusal they raise today. It
-runs after the checks that refuse, so a render they refuse is refused as today,
-in the same words, and never reaches it.
+The render and the gate ask the same residency question. A matching
+placement or dispatch skips relief. A failed attempt needs confirmation
+from all local Workers. An unload or process stop leaves the load pending
+until placement, even if a caller claims otherwise. The no-render path
+passes ``weights_loaded=False`` for its pending load.
 
-The load is still to come (``load_pending``):
-
-- under ``auto``, unless a finished render, a pipelined submission or a load
-  that succeeded placed this checkpoint (``dit_resident``, the residency rule
-  every render-site check reads);
-- under an explicit preset, only where the loader deferred its placement
-  (``note_deferred``, at the identity gate's or the dual-model deferral), since
-  otherwise the loader placed it at its node;
-- after every rank unloaded (each ``call_all("unload")`` site, a hard Clear VRAM
-  and the mesh's doors, ``residency_doors``) or the Workers' processes stopped,
-  which ``note_unloaded`` marks, whatever the memos, an explicit preset's
-  eager placement and a caller's ``weights_loaded`` say, until a load succeeds
-  (``note_placed``: the loader's eager placement, the no-render path's load,
-  or a successful render). The mark also drains the memos. A check
-  that reads the mark leaves it, since a load it lets through may still fail.
-  The no-render path, which loads with no render, passes
-  ``weights_loaded=False`` itself (``gate_nothing_to_gate``);
-- inside the gate's capacity check, as that check's own ``weights_loaded`` says.
-
-A render whose model a finished render, a pipelined submission or a load
-placed prices nothing here. Where the memos do not know what the Workers hold
-(a retry after a failed or interrupted render, a swap for a model they hold;
-a driver restart is not one, since the Workers' processes die with it), the
-render pays at most the one quote,
-or before setup the one status read, and only where the local price reads
-short: the Worker answers a reuse, or a swap its own credit covers, as
-fitting, and a rank holding a model is never read as empty. That read is
-logged at DEBUG with its milliseconds, and one that fails or times out frees
-nothing. A driver with a render, a result lease or a Worker call live keeps
-its models (``driver_unload.busy_reason``), so it asks nothing, and so does
-one with ``DGXM_DISABLE_DRIVER_UNLOAD`` set. A dual-model request,
-comfy-managed residency, an FSDP preset and a driver on a box with no Worker
-are left to the checks that price them today.
+An unreadable or timed-out reply frees nothing. A busy driver, a disabled
+rescue, a dual-model request, an FSDP preset, Comfy-managed residency or
+a driver with no local Worker skips relief. The load agreement and each
+Worker still decide whether to admit the load.
 
 With no quote to ask, the step frees only where the price, read whole, is
 short at the smallest price a fresh Worker could choose (``no_quote_floor``).
@@ -105,26 +65,16 @@ the checkpoint header here is the family the Worker detects on the live model.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from typing import Any
 
+from .. import box_names, capacity_reply
 from ..log import get_logger
 from ..transfer_utils import safe_call
-from . import recycle_drain
+from . import recycle_drain, residency_record
 
 log = get_logger(__name__)
 
-# Session lifetime, like the render-site memos: the checkpoints an explicit
-# preset's loader left unplaced for a deferral, until it places one. A recycle
-# leaves them, which errs towards a load still to come, and after a recycle
-# that is true.
-_DEFERRED: set[str] = set()
-# Session lifetime: every rank unloaded or stopped since the last load that
-# succeeded (note_placed).
-_UNLOADED = False
-# Session lifetime: the checkpoint the last load that succeeded placed in each
-# model slot, until every rank unloads or stops (note_unloaded), like the
-# render-site memos.
-_PLACED: dict[str, str] = {}
 # A status read before setup, on the short path only (nodes/routes.py reads it at 10 s too).
 _STATUS_TIMEOUT_S = 10.0
 
@@ -133,65 +83,37 @@ class PendingLoadShort(Exception):
     """The pending load does not fit this box now. A rescue trigger, never a refusal."""
 
 
-def note_deferred(unet_name: object) -> None:
-    """The loader left this checkpoint's placement to a later load (nodes/loaders.py)."""
-    if isinstance(unet_name, str):
-        _DEFERRED.add(unet_name)
-        recycle_drain.note_loader_ran(unet_name)
-
-
-def note_placed(unet_name: object, slot: str = "cond") -> None:
-    """A load of this checkpoint into ``slot`` succeeded: the loader's eager
-    placement, the no-render path's load, or a successful render (render_preflight)."""
-    global _UNLOADED
-    if isinstance(unet_name, str):
-        _UNLOADED = False
-        _PLACED[slot] = unet_name
-        _DEFERRED.discard(unet_name)
-        recycle_drain.note_loader_ran(unet_name)
-
-
 def note_unloaded() -> None:
-    """Every rank unloaded its models or stopped; the load waits for ``note_placed``.
+    """Every rank unloaded its models or stopped: the record empties and the load
+    waits for one that completes (``residency_record.note_unloaded``)."""
+    residency_record.note_unloaded()
 
-    The render-site memos named what the ranks held, so they go too: a memo
-    stamped after this (a pipelined submission, a cleared pending load, a load
-    that succeeded) counts again (``dit_resident``).
+
+def all_ranks_unload(handle: Any, *args: Any, endpoint: str = "unload",
+                     timeout_s: float = 600, validate: Callable[[Any], None] | None = None) -> Any:
+    """Send every rank an unload (or a hard Clear VRAM) and keep the record true
+    whatever comes back. Every all-rank unload goes through here.
+
+    A validated answer empties the record. A call that raises proves nothing either way:
+    a Worker drops both slots before its own cleanup can raise, one rank can
+    drop while another refuses, and a call refused before it was sent dropped
+    nothing. So the record then doubts every slot, and the render site credits
+    only a name this box's Workers confirm (``residency_record.credit``).
     """
-    from . import render_preflight
-
-    global _UNLOADED
-    _UNLOADED = True
-    _PLACED.clear()
-    render_preflight.note_successful_render(None)
-    render_preflight.note_submitted_render(None)
-    render_preflight.note_driver_charged_render(None)
+    try:
+        replies = handle.call_all(endpoint, *args, timeout_s=timeout_s)
+        if validate is not None:
+            validate(replies)
+    except BaseException:
+        residency_record.unload_unanswered()
+        raise
+    note_unloaded()
+    return replies
 
 
 def reset() -> None:
-    """Forget every deferral, unload, placement and loader run (tests only)."""
-    global _UNLOADED
-    _UNLOADED = False
-    _PLACED.clear()
-    _DEFERRED.clear()
-    recycle_drain.reset_drops()
-
-
-def dit_resident(unet_name: object, *, charged: bool = False) -> bool:
-    """Whether this driver knows the Workers hold this checkpoint now: the one
-    residency rule the render-site checks and ``load_pending`` read. A finished
-    render, a pipelined submission or a load that succeeded in either slot
-    placed it, and no drop of every rank's models came since (each drains these
-    memos through ``note_unloaded``). ``charged`` also counts a pending load the
-    driver footprint cleared (``render_preflight._LAST_DRIVER_CHARGED_UNET``),
-    which the gate's capacity stop and the reference and pose check never count."""
-    from . import render_preflight
-
-    memos: tuple[str | None, ...] = (
-        render_preflight._LAST_RENDERED_UNET, render_preflight._LAST_SUBMITTED_UNET, *_PLACED.values())
-    if charged:
-        memos += (render_preflight._LAST_DRIVER_CHARGED_UNET,)
-    return isinstance(unet_name, str) and unet_name in memos
+    """Forget the record and the unload mark (tests only)."""
+    residency_record.reset()
 
 
 def model_spec(model: Any) -> dict:
@@ -206,21 +128,26 @@ def model_spec(model: Any) -> dict:
             "loras": list(getattr(model, "loras", None) or ())}
 
 
+def credit(model: Any) -> tuple[bool, str]:
+    """Ask the local ranks only if a failed load or unload left the slot in doubt."""
+    return residency_record.credit(
+        getattr(model, "unet_name", None),
+        lambda: status_rows_here(getattr(model, "mesh", None)),
+        options=getattr(model, "options", None))
+
+
 def load_pending(model: Any, weights_loaded: bool | None) -> bool:
     """Whether the render's model load is still to come, as described above.
 
     The unload mark comes first: no word, the capacity check's included, can
     say a load placed what every rank has since dropped.
     """
-    if _UNLOADED:
+    if residency_record.unloaded():
         return True
     if weights_loaded is not None:
         return not weights_loaded
-    unet_name = getattr(model, "unet_name", None)
-    if dit_resident(unet_name):
-        return False
-    preset = str(getattr(getattr(model, "mesh", None), "topology_preset", "auto") or "auto")
-    return preset == "auto" or unet_name in _DEFERRED
+    return not residency_record.held(getattr(model, "unet_name", None),
+                                     options=getattr(model, "options", None))
 
 
 def workers_stop(mesh: Any, spec: dict, unet_name: str, options: Any, *,
@@ -272,7 +199,8 @@ def _workers_stop(mesh: Any, spec: dict, unet_name: str, options: Any,
     if getattr(fleet, "setup_key", None) is None:
         if not sure:
             return False, "before setup" + unsure
-        return _holds_nothing(fleet), "the status read before setup"
+        empty = _holds_nothing(fleet) and recycle_drain.attached_fleet(handle) is fleet
+        return empty, "the status read before setup"
     spec = spec if isinstance(spec, dict) else {}
     asked = old_model_clear.driver_host_answers(
         mesh, unet_name, spec.get("options", options), "cond", loras=spec.get("loras"))
@@ -291,16 +219,87 @@ def _holds_nothing(fleet: Any) -> bool:
     slab, or a row that cannot be read says no.
     """
     try:
-        rows = list(fleet.call_all("status", timeout_s=_STATUS_TIMEOUT_S) or ())
-        hosts = tuple(getattr(getattr(fleet, "config", None), "hosts", None) or ())
-        local = getattr(fleet, "owns_hosts", True) is False or not hosts
-        gpus = int(getattr(fleet, "gpus_per_host", 1) or 1)
-        mine = [row for row in rows if local or int(row["rank"]) // gpus == 0]
+        mine = _rows_here(fleet, allow_unconfigured=True)
         return bool(mine) and all(
             row["models"]["cond"] is None and row["models"]["uncond"] is None
             and not row["models"].get("retained_failed_load_slabs") for row in mine)
     except Exception:
         return False
+
+
+def _matches_actor(row: dict, index: int, world: int, independent: bool, ready: bool) -> bool:
+    """The group rank identifies the setup, not which host answered."""
+    if row.get("setup_in_progress") is not False or row.get("setup_cleanup_failed") is not False:
+        return False
+    if not _complete_store(row.get("models")):
+        return False
+    if not ready:
+        return row["rank"] is None and row["world"] is None
+    rank, size = row["rank"], row["world"]
+    expected = (0, 1) if independent else (index, world)
+    return type(rank) is int and type(size) is int and (rank, size) == expected
+
+
+def _complete_store(models: Any) -> bool:
+    """Validate the shape of ModelStore.snapshot even for a remote actor."""
+    if not isinstance(models, dict) or type(models.get("failed_load_cleanup_pending")) is not bool:
+        return False
+    for slot in ("cond", "uncond"):
+        if slot not in models:
+            return False
+        held = models[slot]
+        if held is not None and residency_record.request_base(held) is None:
+            return False
+    for key in ("gpu_evicted", "cleanup_failed_slots"):
+        slots = models.get(key)
+        if not isinstance(slots, list) or any(item not in ("cond", "uncond") for item in slots):
+            return False
+    return all(type(models.get(key)) is int and models[key] >= 0
+               for key in ("retained_failed_load_slabs", "retained_failed_load_resources"))
+
+
+def _clean_store(models: dict) -> bool:
+    return not any(models.get(key) for key in (
+        "cleanup_failed_slots", "failed_load_cleanup_pending", "retained_failed_load_slabs",
+        "retained_failed_load_resources"))
+
+
+def _rows_here(fleet: Any, *, allow_unconfigured: bool = False) -> list:
+    """Validate the whole ordered reply before selecting this box's actor positions.
+
+    Fleet gives each actor a separate rank-zero group. Before setup a Worker
+    has no group at all and can confirm only that its store is empty.
+    """
+    layout = box_names.actor_layout(fleet)
+    stamp = capacity_reply.setup_stamp(fleet)
+    rows = fleet.call_all("status", timeout_s=_STATUS_TIMEOUT_S)
+    if (box_names.actor_layout(fleet) != layout or (layout.setup is None and not allow_unconfigured)
+            or not isinstance(rows, list) or len(rows) != layout.world):
+        return []
+    independent = bool(layout.setup and layout.setup[-1] == "fleet")
+    if not all(_matches_actor(row, i, layout.world, independent, layout.setup is not None)
+               for i, row in enumerate(rows)):
+        return []
+    mine = [rows[index] for index in layout.local]
+    if capacity_reply.setup_stamp(fleet) != stamp:
+        return []
+    if layout.setup is not None:
+        # call_all preserves the ValueMesh item order. Actors on one host
+        # share their group identity, so only that order separates its GPUs.
+        if not all(capacity_reply.status_matches(fleet, i, rows[i]) for i in layout.local):
+            return []
+    return mine if all(_clean_store(row["models"]) for row in mine) else []
+
+
+def status_rows_here(mesh: Any) -> list | None:
+    """Only a complete status read with local Workers can settle a doubtful slot."""
+    fleet = recycle_drain.attached_fleet(getattr(mesh, "handle", None))
+    if fleet is None:
+        return None
+    rows = _rows_here(fleet)
+    if recycle_drain.attached_fleet(getattr(mesh, "handle", None)) is not fleet:
+        return None
+    return rows or None
 
 
 def _resolve_lora(name: str) -> str:
@@ -353,12 +352,10 @@ def no_quote_floor(worker_args: Any, family: object) -> str | None:
     the retry after a first stock load that found one, reaches slab; a forced
     family never does, so a known family outside the set is stock either way.
     """
+    from .. import residency_mode
     from ..capacity_fit import SLAB_VOUCHED_FAMILIES
 
-    args = worker_args if isinstance(worker_args, dict) else {}
-    if args.get("lora_low_rss") is False:
-        return FLOOR_STOCK
-    mode = args.get("slab_weights", "auto")
+    mode = residency_mode.slab_request(worker_args, "auto")  # off wherever lora_low_rss is off
     if mode is False:
         return FLOOR_STOCK
     if mode is True:
@@ -419,12 +416,12 @@ def _relieve(model: Any, request: dict, *, family: str, path: str,
     if (mesh_safety.env_enabled(driver_unload.DRIVER_UNLOAD_DISABLE_ENV)
             or request.get("uncond_model") is not None
             or declares_fsdp(str(getattr(mesh, "topology_preset", "auto") or "auto"))
-            or not driver_footprint.rank0_co_resident(mesh)
+            or not box_names.driver_has_worker(mesh)
             or not load_pending(model, weights_loaded)):
         return
-    # The unload mark stays until a load succeeds (``note_placed``): this check
+    # The unload mark stays until a load completes (``residency_record``): this check
     # does not place anything, and a load it lets through may still fail.
-    handle = getattr(mesh, "handle", None)
+    handle = box_names.pricing_handle(mesh)
     if driver_unload.busy_reason(handle):
         return  # the rescue keeps every model while work runs: nothing to ask for
     worker_args = dict(getattr(mesh, "worker_args", None) or {})

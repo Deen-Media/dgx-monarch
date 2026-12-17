@@ -31,6 +31,89 @@ class _RetirementPlan:
     detached: bool = False
 
 
+@dataclass(eq=False)
+class _Dispatch:
+    render_id: str | None
+    generation: int
+    handle: Any
+
+    def require_live(self, lease) -> None:
+        cancel_landing.require_live_locked(lease, self.render_id, self.generation)
+        if not lease._enqueue_started or lease._delivery_claim.get(None) is not self:
+            raise RuntimeError("sample lost dispatch ownership")
+
+    def confirm(self, lease, future) -> None:
+        self.require_live(lease)
+        if future is None or lease.future is not future:
+            raise RuntimeError("sample dispatch lost its bound future")
+
+
+def dispatching(lease) -> bool:
+    return isinstance(lease._delivery_claim.get(None), _Dispatch)
+
+
+def deferring(lease) -> bool:
+    return dispatching(lease) or getattr(lease._delivery_claim.get(None), "_defer_delivery", False)
+
+
+def handle_of(lease):
+    return lease._registration[0] if lease._registration is not None else lease.handle
+
+
+def bind_locked(lease, future) -> None:
+    if future is None:
+        raise RuntimeError("sample dispatch returned no future")
+    owner = lease._delivery_claim.get(None)
+    if isinstance(owner, _Dispatch):
+        owner.require_live(lease)
+    if lease._terminal_state() is not None or lease.future is not None:
+        raise RuntimeError("sample authority cannot accept a future")
+    lease.future = future
+
+
+@contextmanager
+def dispatch_window(lease, render_id, handle, setup_token):
+    """Defer reentrant callbacks to abandonment outside the dispatch lock."""
+    generation = setup_token.generation
+    if (lease.handle is not handle or lease.generation != generation or lease._registered
+            or lease._terminal_state() is not None or lease.future is not None):
+        raise RuntimeError("sample dispatch needs fresh authority on this mesh")
+    owner = _Dispatch(render_id, generation, handle)
+    prepared = lease._cancel_request
+    primary = None
+    try:
+        if lease._delivery_claim.setdefault(None, owner) is not owner:
+            raise RuntimeError("sample authority already has a delivery owner")
+        yield owner
+        owner.require_live(lease)
+    except BaseException as exc:
+        primary = exc
+        try:
+            if lease._delivery_claim.get(None) is owner:
+                # A registration can fail before the actual admission is pinned.
+                if (lease._registered and lease._cancel_admission is None
+                        and prepared is not None and prepared.generation is None):
+                    prepared.retired = True
+                if lease._terminal_state() is not None:
+                    lease.future = None
+                    if lease._enqueue_started and lease._retirement_plan is not None:
+                        lease._retirement_plan.state = "abandoned"
+        except BaseException as cleanup:
+            _safe_note(primary, "sample dispatch unwinding failed", cleanup)
+        raise
+    finally:
+        try:
+            _drop_claim(lease, owner)
+        except BaseException as cleanup:
+            try:
+                _drop_claim(lease, owner)
+            except BaseException as retry:
+                _safe_note(cleanup, "dispatch claim cleanup retry failed", retry)
+            if primary is None:
+                raise
+            _safe_note(primary, "dispatch claim cleanup failed", cleanup)
+
+
 def retire(self, state: str) -> None:
     first_error: BaseException | None = None
     error_cause: BaseException | None = None
@@ -51,9 +134,11 @@ def retire(self, state: str) -> None:
 
 
 def retire_once(self, state: str) -> None:
-    with self.handle.lock:
+    with handle_of(self).lock:
         if self.state != "active" or self.retire_to is not None:
             return
+        if self._enqueue_started and dispatching(self):
+            state = "abandoned"
         if self._reader_tokens:
             self.retire_to = state
             return
@@ -89,7 +174,9 @@ def _account_locked(self, plan: _RetirementPlan) -> None:
     # Another sample can arrive or retire between attempts. Recompute
     # each outstanding change under the lock. On interruption, inspect
     # the store before giving that lock back to any other sample.
-    handle, generation = self.handle, self.generation
+    handle, generation = self._registration or (self.handle, self.generation)
+    if self._enqueue_started and dispatching(self):
+        plan.state = "abandoned"
     if plan.state == "abandoned" and self._enqueue_started and not plan.abandoned:
         abandoned = handle.abandoned_sample_leases
         target = int(abandoned.get(generation, 0)) + 1
@@ -151,13 +238,13 @@ def apply_retirement_plan_locked(self) -> None:
         _account_locked(self, plan)
     finally:
         if plan.retired:
-            request = getattr(self, "_cancel_request", None)
+            request = self._cancel_admission
             if request is not None:
                 # A later request can reuse this ID even if removal of
                 # the old entry is interrupted after its lease retired.
                 request.retired = True
             cancel_landing.retire_locked(self)
-    _detach_locked(self.handle, plan)
+    _detach_locked(handle_of(self), plan)
     self.state = plan.state
     self.retire_to = None
     self._pending_completion = (plan.deferred, plan.finalizers)
@@ -262,7 +349,7 @@ def recover(lease, key: object) -> None:
     live = key in lease._reader_tokens
     if not live and not needs_recovery(lease):
         return
-    if _hand_over(lease, lease, key) or _hand_over(lease.handle, lease, key):
+    if _hand_over(lease, lease, key) or _hand_over(handle_of(lease), lease, key):
         return
     if live:
         lease.end_read(key)
@@ -293,7 +380,7 @@ def drain_finalization(self, *, retired_key: object | None = None) -> None:
             if self._delivery_claim.setdefault(None, owner) is not owner or not needs_recovery(self):
                 return
             self._end_read_token(retired_key)
-        with self.handle.lock:
+        with handle_of(self).lock:
             self._apply_retirement_plan_locked()
             completion = self._pending_completion
             if completion is None or self._delivery_claim.setdefault(None, owner) is not owner:
@@ -326,7 +413,7 @@ def _deliver(self, completion, owner: object) -> None:
             while True:
                 # add_finalizer can append even after the last callback
                 # returns. Observe the tail and retire under the same lock.
-                with self.handle.lock:
+                with handle_of(self).lock:
                     if self._pending_completion is not completion:
                         break
                     if delivered == len(callbacks):
@@ -408,6 +495,6 @@ def resume_deferred_supervision(self, exc: BaseException | None) -> None:
     # sending one there leaves the handle defunct with no terminal outcome:
     # every later attach and every recycle refuses until ComfyUI restarts.
     if self._pending_deliberate:
-        mark_defunct_deliberate(self.handle, exc)
+        mark_defunct_deliberate(handle_of(self), exc)
         return
-    mark_defunct_on_supervision_failure(self.handle, exc)
+    mark_defunct_on_supervision_failure(handle_of(self), exc)

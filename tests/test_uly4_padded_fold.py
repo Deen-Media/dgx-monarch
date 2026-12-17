@@ -900,6 +900,46 @@ def test_the_header_read_builds_every_readers_released_class(monkeypatch, tmp_pa
         assert stream_rows.unet_config(str(old)) == stream_rows.unet_config(str(path)) != {}
 
 
+@pytest.mark.parametrize("check", ["price", "latent", "refusal"])
+def test_legacy_scaled_fp8_keeps_the_stock_render_estimate(monkeypatch, tmp_path, check):
+    """A header has no input scale values. Stock can still name and price the model."""
+    from dgx_monarch import latent_scale
+    from dgx_monarch import render_memory_price as price
+    from real_comfy_helpers import real_comfy
+
+    with real_comfy("legacy-price", "comfy.supported_models") as (_, supported):
+        with torch.device("meta"):
+            model = supported.WAN21_T2V(dict(_WAN)).get_model({}, "", device=torch.device("meta"))
+            state = dict(model.diffusion_model.state_dict())
+            layer = next(k.removesuffix(".weight") for k, value in state.items()
+                         if k.endswith(".weight") and value.ndim == 2)
+            state["scaled_fp8"] = torch.empty(2)
+            state[f"{layer}.scale_weight"] = torch.empty(1)
+            state[f"{layer}.scale_input"] = torch.empty(1)
+        path = tmp_path / "legacy.safetensors"
+        _released_header(path, state, {"format": "pt"})
+        samples = torch.zeros(1, 4, 8, 12)
+        shape = (1, 16, 1, 16, 24)
+        if check == "latent":
+            assert latent_scale.comfy_spatial_downscale(str(path)) == 8
+            assert latent_scale.rendered_latent_shape(str(path), samples, spatial=16) == shape
+        elif check == "price":
+            found = price.comfy_render_memory_bound(str(path), shape)
+            assert found is not None
+            bound, detail = found
+            assert bound > 1
+            assert detail["config"] == "WAN21_T2V"
+            assert detail["area"] == 16 * 24
+        else:
+            monkeypatch.setattr(price, "gpu_is_integrated", lambda: True)
+            monkeypatch.setattr(price, "mem_available_bytes", lambda: 1)
+            monkeypatch.setattr(price, "_floors_bytes", lambda: 0)
+            monkeypatch.delenv(price.ACTIVATION_PREFLIGHT_DISABLE_ENV, raising=False)
+            with pytest.raises(price.RenderMemoryPriceError, match="render memory preflight"):
+                price.preflight_render_memory(str(path), path.name, shape)
+
+
+
 # The model base each family in stream_rows.MASK_NEVER_READ loads through.
 MASK_FREE_BASES = {"ernie": "ErnieImage", "flux3": "Flux3", "moss_image": "MOSSImage",
                    "minimax_h3_image": "MiniMaxH3Image", "krea2": "Krea2",

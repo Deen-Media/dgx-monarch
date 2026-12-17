@@ -565,8 +565,9 @@ def test_the_docs_cite_the_backup_the_headers_prove_and_the_price_it_gives(quote
 
 
 @pytest.mark.parametrize(("doc", "present", "absent", "why"), [
-    ("docs/DESIGN.md", "An in-place swap runs unpriced on the Worker, so for such a change the "
-     "agreement's price is the only guard", "", "(a) why the credit must hold with no wall"),
+    ("docs/DESIGN.md", "The agreement prices the whole swap. The Worker also checks room to "
+     "read the LoRA stack before building it, even on one rank.", "An in-place swap runs unpriced "
+     "on the Worker", "(a) the agreement and the local check cover different costs"),
     ("docs/TROUBLESHOOTING.md", "the price cannot tell which weights a new LoRA patches",
      "which a new LoRA cannot reuse", "(b) E3 q3 swapped a new LoRA in place"),
     ("docs/TROUBLESHOOTING.md", "which costs more than the change. A new strength",

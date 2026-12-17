@@ -52,9 +52,12 @@ def _live(rig_, **worker_args) -> ModelSpec:
     loader's model handle on it, LoRA stack included."""
     mesh = rig_.model.mesh
     handle = mesh.handle
-    handle.setup_key, handle.workers, handle.defunct = ("ready",), object(), False
+    from residency_status_helpers import ready_group
+
+    ready_group(handle)
+    handle.workers, handle.defunct = object(), False
     handle.teardown_complete = False
-    handle.gpus_per_host = 1
+    handle.gpus_per_host = handle.world
     handle.config = type("Config", (), {"hosts": (), "worker_args": {}})()
     mesh.worker_args = dict(worker_args)
     model = ModelSpec(mesh=mesh, unet_name=UNET)
@@ -108,7 +111,7 @@ def test_a_swap_the_loader_admitted_on_the_credit_passes_the_samplers_checks(
     calls = _comfy(monkeypatch, box)
     asked: list = []
     monkeypatch.setattr(capacity_agreement, "collect", lambda handle, request, world, *, deadline_s:
-                        asked.append(request) or [_answer(0, _held(OLD, 22.2), box="this box")])
+                        asked.append(request) or [_answer(rank, _held(OLD, 22.2), box="this box") for rank in range(2)])
     _queue(node, model)
     assert asked and asked[0]["specs"] == [
         {"unet_name": UNET, "options": {}, "loras": list(STACK), "slot": "cond"}]
@@ -127,7 +130,7 @@ def test_the_credit_reaches_a_pipelined_push(monkeypatch, tmp_path, box, journal
     calls = _comfy(monkeypatch, box)
     asked: list = []
     monkeypatch.setattr(capacity_agreement, "collect", lambda handle, request, world, *, deadline_s:
-                        asked.append(request) or [_answer(0, _held(OLD, 22.2), box="this box")])
+                        asked.append(request) or [_answer(rank, _held(OLD, 22.2), box="this box") for rank in range(2)])
     monkeypatch.setattr(samplers, "auto_gate_required", lambda *_a, **_k: False)
     # The push binds the packed render model right after its checks.
     monkeypatch.setattr(common, "_bind_packed_render_model",
@@ -147,7 +150,7 @@ def test_the_credit_reaches_the_identity_gates_capacity_stop(monkeypatch, tmp_pa
     box.mem = _h3_need(weights=DIT_BYTES) - 15 * _GIB
     calls = _comfy(monkeypatch, box, models=())
     monkeypatch.setattr(capacity_agreement, "collect",
-                        lambda *_a, **_k: [_answer(0, _held(OLD, 22.2), box="this box")])
+                        lambda *_a, **_k: [_answer(rank, _held(OLD, 22.2), box="this box") for rank in range(2)])
     gate_capacity_stop.ceremony_activation_preflight(model, request, _h3_latent())
     assert calls.unload == 0
 
@@ -171,8 +174,8 @@ def test_the_reliefs_quote_carries_the_stack_the_sampler_renders(monkeypatch, tm
         asked.append(request)
         (spec,) = request["specs"]
         verdict = "refuse" if spec["loras"] else "fits"
-        return [_answer(0, _stock(verdict, size_gib=19.5, avail_gib=180.0, resident=None),
-                        box="this box")]
+        return [_answer(rank, _stock(verdict, size_gib=19.5, avail_gib=180.0, resident=None),
+                        box="this box") for rank in range(2)]
 
     monkeypatch.setattr(capacity_agreement, "collect", collect)
     _queue(node, model)
@@ -201,8 +204,8 @@ def test_the_retry_after_a_worker_restart_asks_with_the_models_stack(monkeypatch
     _comfy(monkeypatch, box, models=())
     asked: list = []
     monkeypatch.setattr(capacity_agreement, "collect", lambda handle, request, world, *, deadline_s:
-                        asked.append(request) or [_answer(0, _stock(
-                            "fits", size_gib=19.5, avail_gib=180.0, resident=None), box="this box")])
+                        asked.append(request) or [_answer(rank, _stock(
+                            "fits", size_gib=19.5, avail_gib=180.0, resident=None), box="this box") for rank in range(2)])
     with pytest.raises(mesh_safety.StockLoadCapacityError):
         render_submit.submit_render(stale, request, _h3_latent(), 1.0, 8)
     assert state.calls == 1 and state.drops == 1

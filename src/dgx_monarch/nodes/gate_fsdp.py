@@ -219,10 +219,10 @@ def cleanup_aborted_fsdp_proof(
             safe_note(primary, "FSDP Gate cleanup logging failed", log_exc)
         return False
     try:
-        responses = handle.call_all("unload", timeout_s=timeout_s)
         from . import pending_load_relief
 
-        pending_load_relief.note_unloaded()  # nothing placed survives this cleanup
+        # Nothing placed survives this cleanup, and nothing is credited where it raises.
+        responses = pending_load_relief.all_ranks_unload(handle, timeout_s=timeout_s)
         world = getattr(handle, "world", None)
         if (
             type(world) is not int

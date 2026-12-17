@@ -32,7 +32,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from . import box_names
+from . import box_names, clear_replay
 from .capacity_fit import gib, hot_swap_sentence, stock_second_term
 from .driver_footprint import DriverFootprintCapacityError
 from .mesh_safety import StockLoadCapacityError
@@ -110,6 +110,7 @@ class ClearOffer:
     # The attached mesh the facts came from, which a card and an Always clear
     # reset and no other; the agreement binds its own after the raise.
     fleet: Any = field(default=None, compare=False, repr=False)
+    subject: str = field(default="", compare=False, repr=False)  # Wording only. Consent binds unet_name.
 
     @property
     def new_model(self) -> str:
@@ -224,20 +225,17 @@ def rank_gain(quote: RankPrice, kept: frozenset[str] = frozenset()) -> int:
     return held + max(int(quote.arena_bytes or 0), 0)
 
 
-def _numbers(quote: RankPrice, kept: frozenset[str] = frozenset()) -> tuple[int, int] | None:
-    """The row's price and availability, uncredited where the gain counts the credit.
-
-    A swap credit is the slot's own stock resident, which ``rank_gain`` counts unless the slot is kept, so a clear is
-    weighed against what a cleared box pays: the figure plus its credit, or the Worker's (``cleared_required_bytes``).
-    """
+def _numbers(quote: RankPrice, kept: frozenset[str]) -> tuple[int, int] | None:
+    """Weigh a clear against a fresh bake or restore the credit that a clear would spend."""
     block = (quote.slab_measured if quote.use_slab else quote.measured) or {}
     try:
         required, available = int(block["required_bytes"]), int(block["mem_available_bytes"])
     except (KeyError, TypeError, ValueError):
         return None
+    if block.get("stack_read_bytes"):
+        return None
     if _counts_credit(quote, kept):
-        stated = block.get("cleared_required_bytes")  # a cleared box's classic LoRA bake
-        required = stated if type(stated) is int and stated > 0 else required + max(int(block.get("credit_bytes") or 0), 0)
+        required += max(int(block.get("credit_bytes") or 0), 0)
     return required, available
 
 
@@ -301,24 +299,27 @@ def fleet_offer(short: Sequence[tuple[RankAnswer, RankPrice]],
                 keep: frozenset[str] = frozenset()) -> ClearOffer | None:
     """The offer for a fleet's short rows, or None when it cannot be stated.
 
-    None when no short box names an old model, or when a short row carries no
-    figures: a price that cannot be read can never show that a clear makes
-    room. One rank's rows share one snapshot, so a rank counts its gain once
-    and keeps its worst row; ranks that share a box add their gains. ``keep``
-    names the models this request and graph load (``kept_slots``).
+    Require a named old model and known figures. Count each rank's gain once,
+    keep its worst row and add the gains of ranks sharing a box.
     """
+    if any("clear_blocked" in (row.measured or {}) for answer in answers for row in answer.quotes):
+        return None
     ranks: dict[int, tuple[str, tuple[str, ...], int, int, int, tuple[str, ...], int]] = {}
     for answer, quote in short:
         kept = kept_slots(answer.quotes or (quote,), keep)
         if changes_in_place(quote, unet_name):
             kept -= {quote.slot}
-        numbers = _numbers(quote, kept)
+        rows = answer.quotes or (quote,)
+        fresh = {r.slot for r in rows if clear_replay.needs_bake(r)}
+        gain = rank_gain(quote, kept - fresh)  # Only a full fresh price repays the requested stock copy.
+        numbers = (clear_replay.classic_replay(quote, rows, gain - CLEAR_MARGIN_BYTES)
+                   if fresh else _numbers(quote, kept))
         if numbers is None:
             return None
         seen = ranks.get(answer.rank)
         if seen is None or numbers[0] - numbers[1] > seen[2] - seen[3]:
             ranks[answer.rank] = (box_name(answer), old_models(quote, kept), *numbers,
-                                  rank_gain(quote, kept), _dropped(quote, kept), _left_bytes(quote, kept))
+                                  gain, _dropped(quote, kept), _left_bytes(quote, kept))
     boxes: dict[str, ShortBox] = {}
     for _rank, (name, olds, required, available, gain, dropped, left) in sorted(ranks.items()):
         seen_box = boxes.get(name)
@@ -334,7 +335,8 @@ def fleet_offer(short: Sequence[tuple[RankAnswer, RankPrice]],
         return None
     local = bool(answers) and all(box_name(answer) == box_names.LOCAL for answer in answers)
     hosts = 1 if local else len({box_name(answer) for answer in answers}) or 1
-    return ClearOffer(unet_name, tuple(boxes.values()), hosts, local)
+    generic = any(row.slot == "uncond" or (row.measured or {}).get("stack_read_bytes") for _, row in short)
+    return ClearOffer(unet_name, tuple(boxes.values()), hosts, local, subject="this request" if generic else "")
 
 
 def box_offer(unet_name: str, box: ShortBox, *, hosts: int, local: bool,
@@ -351,35 +353,32 @@ def _join(items: Sequence[str]) -> str:
 
 
 def held_sentence(offer: ClearOffer) -> str:
-    """'The old model (<name>) is still loaded on <box> and <new> does not fit beside it.'"""
+    """Name the affected request even when a different slot holds the checkpoint used for consent."""
+    new = offer.subject or offer.new_model
     groups: dict[tuple[str, ...], list[str]] = {}
     for box in offer.boxes:
         named = tuple(name for name in box.old_models if name not in box.dropped)
         if named:
             groups.setdefault(named, []).append(box.box)
     if not groups:
-        # Every old model is one the price already dropped: what is left in the
-        # way is the memory earlier loads left behind, which a clear returns.
-        # Only the card says so (``held_clause`` leaves it out when no clear helps).
+        # The price already dropped all old models. Only the card names
+        # memory a clear can still return from earlier loads.
         if offer.same_file:
             where = _join([f"about {gib(box.left_bytes)} GiB on {box.box}"
                            for box in offer.boxes if box.old_models])
-            return (f"The model loaded earlier ({offer.new_model}) holds {where} that this "
-                    "change needs.")
+            return f"The model loaded earlier ({offer.new_model}) holds {where} that this change needs."
         held = [f"{box.box} {'still holds ' if not index else ''}about {gib(box.left_bytes)} GiB"
                 for index, box in enumerate(box for box in offer.boxes if box.old_models)]
         return (f"{box_names.opening(_join(held))} that earlier loads left behind, and "
-                f"{offer.new_model} does not fit beside it.")
+                f"{new} does not fit beside it.")
     parts = [f"({_join(names)}) is still loaded on {_join(where)}"
              if not index else f"the old model ({_join(names)}) on {_join(where)}"
              for index, (names, where) in enumerate(groups.items())]
     if len(parts) == 1:
         # A comma when the box list already has an "and" of its own.
         joint = "," if " and " in parts[0].rsplit(" on ", 1)[-1] else ""
-        return (f"The old model {parts[0]}{joint} and {offer.new_model} does not fit "
-                "beside it.")
-    return (f"The old model {', '.join(parts)}, and {offer.new_model} does not fit "
-            "beside them.")
+        return f"The old model {parts[0]}{joint} and {new} does not fit beside it."
+    return f"The old model {', '.join(parts)}, and {new} does not fit beside them."
 
 
 def scope_words(offer: ClearOffer, *, cleared: bool) -> str:
@@ -417,7 +416,8 @@ def no_room(offer: ClearOffer) -> str:
             where = f" in the {box.window} window" if box.window else ""
             whole = (" That is the whole price, because a cleared box holds no copy for "
                      "the Worker to drop." if box.dropped else "")
-            return (f"A clear would not make room{where}: {offer.new_model} needs "
+            need = f"{offer.subject} needs at least" if offer.subject else f"{offer.new_model} needs"
+            return (f"A clear would not make room{where}: {need} "
                     f"{gib(box.required_bytes)} GiB on {box.box}, and a cleared box "
                     f"would have about {gib(box.cleared_bytes)} GiB.{whole} Choose a smaller or "
                     "quantized artifact, free memory on that box, or use slab residency "
@@ -438,7 +438,7 @@ def log_line(offer: ClearOffer) -> str:
     olds = list(dict.fromkeys(name for box in offer.boxes for name in box.old_models
                               if name != offer.new_model or name not in box.dropped))
     were = "was loaded earlier" if len(olds) == 1 else "were loaded earlier"
-    return (f"cleared {scope_words(offer, cleared=True)} to make room for {offer.new_model}; "
+    return (f"cleared {scope_words(offer, cleared=True)} to make room for {offer.subject or offer.new_model}; "
             f"{_join(olds) if olds else 'the old model'} {were}")
 
 

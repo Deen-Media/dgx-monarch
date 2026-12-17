@@ -65,7 +65,7 @@ def test_a_plain_sampler_drops_an_inherited_tag(monkeypatch):
 
 
 def test_the_custom_sampler_never_carries_a_tag(monkeypatch):
-    # A SAMPLER object has no name to read, so the fail-closed answer holds.
+    # Auto does not read the sampling function, so the fail-closed answer holds.
     seen = _capture_run_render(monkeypatch)
     monkeypatch.setattr(samplers, "_canonical_noise_for_wire", lambda _noise: None)
     guider = {"model": "model", "spec": {}, "cfg": 1.0}

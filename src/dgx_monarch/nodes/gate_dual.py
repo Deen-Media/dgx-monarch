@@ -147,7 +147,9 @@ def _apart(cond: dict, uncond: dict) -> str | None:
     if uncond.get("family") != cond.get("family"):
         return (f"the two model slots report different families ({cond.get('family')}, "
                 f"{uncond.get('family')}), and one dual proof covers one family")
-    if (cond.get("slab_active") is True) != (uncond.get("slab_active") is True):
+    if type(cond.get("slab_active")) is not bool or type(uncond.get("slab_active")) is not bool:
+        return "both model slots must explicitly report their weight residency"
+    if cond["slab_active"] != uncond["slab_active"]:
         return ("the two model slots report different weight residency (slab on one, "
                 "stock on the other), and one dual proof covers one residency")
     return None

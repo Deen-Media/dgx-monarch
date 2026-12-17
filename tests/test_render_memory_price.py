@@ -205,6 +205,87 @@ def test_a_broken_estimator_fails_open(monkeypatch):
     rmp.preflight_render_memory(**kwargs)
 
 
+@pytest.mark.parametrize("declared", ["past the bound", "past the file"])
+def test_a_header_length_out_of_bounds_is_refused_before_the_read(tmp_path, declared):
+    """A damaged checkpoint's length field never turns the shapes-only read into
+    a read of its weights: the length is held to the strict parser's bound and
+    to the file before any header byte is read. The file is sparse, so the
+    bytes past the bound cost no disk; a read of them would cost the memory."""
+    import tracemalloc
+
+    from dgx_monarch.safetensors_header import MAX_HEADER_BYTES
+
+    path = tmp_path / "damaged.safetensors"
+    size = MAX_HEADER_BYTES + 2 * 2**20
+    length = MAX_HEADER_BYTES + 2**20 if declared == "past the bound" else size
+    with open(path, "wb") as handle:
+        handle.write(struct.pack("<Q", length))
+        handle.truncate(size)
+    tracemalloc.start()
+    try:
+        with pytest.raises(ValueError, match="header length"):
+            rmp._meta_state_dict(str(path))
+        _now, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 2**20, f"the refused read still took {peak} bytes"
+
+
+def test_a_damaged_header_length_fails_open_at_the_public_callers(monkeypatch, tmp_path):
+    """The error above reaches the shared detection (comfy importable, so the
+    header is what fails), and the render site's callers read it as no claim:
+    the rendered latent keeps its shape as built, and the price claims nothing."""
+    from dgx_monarch import latent_scale
+    from dgx_monarch.safetensors_header import MAX_HEADER_BYTES
+
+    comfy = ModuleType("comfy")
+    comfy.__path__ = []
+    for name in ("comfy", "comfy.model_detection", "comfy.utils"):
+        monkeypatch.setitem(sys.modules, name, comfy if name == "comfy" else ModuleType(name))
+    path = tmp_path / "damaged.safetensors"
+    with open(path, "wb") as handle:
+        handle.write(struct.pack("<Q", MAX_HEADER_BYTES + 2**20))
+        handle.truncate(MAX_HEADER_BYTES + 2 * 2**20)
+    rmp._detect_by_identity.cache_clear()
+    with pytest.raises(ValueError, match="header length"):
+        rmp.detect_comfy_model_config(str(path))
+    samples = SimpleNamespace(shape=(1, 16, 64, 64))
+    assert latent_scale.rendered_latent_shape(str(path), samples) == (1, 16, 64, 64)
+    monkeypatch.setattr(rmp, "gpu_is_integrated", lambda: True)
+    monkeypatch.setattr(rmp, "mem_available_bytes", lambda: 1)
+    rmp.preflight_render_memory(str(path), "damaged.safetensors", (1, 16, 64, 64))
+    rmp._detect_by_identity.cache_clear()
+
+
+def test_a_header_length_within_bounds_still_reads(tmp_path):
+    path = _shape_only_checkpoint(str(tmp_path / "small.safetensors"))
+    assert tuple(rmp._meta_state_dict(path)["weight"].shape) == (2, 2)
+
+
+def test_the_price_passes_metadata_and_weight_scales_to_detection(monkeypatch, tmp_path):
+    metadata = {"format": "pt", "config": '{"transformer": {}}'}
+    header = {
+        "__metadata__": metadata,
+        "scaled_fp8": {"shape": [2], "dtype": "F8_E4M3", "data_offsets": [0, 2]},
+        "layer.weight": {"shape": [2, 3], "dtype": "F8_E4M3", "data_offsets": [2, 8]},
+        "layer.scale_input": {"shape": [1], "dtype": "F32", "data_offsets": [8, 12]},
+        "layer.scale_weight": {"shape": [1], "dtype": "F32", "data_offsets": [12, 16]},
+    }
+    path = tmp_path / "scaled.safetensors"
+    raw = json.dumps(header).encode()
+    path.write_bytes(struct.pack("<Q", len(raw)) + raw)
+
+    def detect(sd, metadata):
+        assert set(sd) == {"scaled_fp8", "layer.weight", "layer.scale_weight"}
+        assert all(value.is_meta for value in sd.values())
+        assert metadata == header["__metadata__"]
+        return _DetectedConfig(_CANARY_FACTOR), sd
+
+    monkeypatch.setattr(rmp, "_detect_from", detect)
+    assert rmp.detect_comfy_model_config(str(path)).memory_usage_factor == _CANARY_FACTOR
+
+
+
 def test_the_bound_mirrors_comfys_own_formula(monkeypatch, tmp_path, isolated_comfy_modules):
     """Canary: the production bound equals comfy's flash-path formula."""
     named = os.environ.get("COMFY_DIR")

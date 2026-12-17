@@ -29,6 +29,7 @@ from comfy_version_helpers import skip_or_fail
 from dgx_monarch import h3_context_windows as windows
 from dgx_monarch import h3_rows
 from dgx_monarch.actor import context_windows_render
+from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.nodes.common import MeshSpec, ModelSpec
 from dgx_monarch.nodes.h3_context_windows import DGXMonarchMiniMaxH3ContextWindows
 from module_location_helpers import from_checkout
@@ -230,14 +231,15 @@ SEQUENTIAL = {"sequential_steps": 2, "carry_frames": 22}
 def test_a_sequential_render_gets_stocks_own_handler_or_refuses(comfy):
     """The carrier's sequential values reach stock's node whole, or the render refuses."""
     request = _request(**SEQUENTIAL)
+    with pytest.raises(UnsupportedModelError, match="sequential_steps to 0") as sharded:
+        context_windows_render.assert_sequential_supported(request, {"ulysses": 2, "ring": 1})
+    assert "splits each model call 2 ways" in str(sharded.value)
     if not _takes_sequential(comfy):
-        with pytest.raises(Exception, match="sequential_steps to 0") as caught:
+        with pytest.raises(UnsupportedModelError, match="sequential_steps to 0") as caught:
             context_windows_render.assert_sequential_supported(request, {"ulysses": 1, "ring": 1})
         assert str(caught.value).startswith("[dgxm:P] ")
         return
     context_windows_render.assert_sequential_supported(request, {"ulysses": 1, "ring": 1})
-    with pytest.raises(Exception, match="sequential_steps to 0"):
-        context_windows_render.assert_sequential_supported(request, {"ulysses": 2, "ring": 1})
     ours = context_windows_render.apply(_patcher(comfy), request)
     stock = comfy.node.execute(_patcher(comfy), 124, 39, "pyramid", True, split_conds_to_windows=False,
                                **SEQUENTIAL)[0]
@@ -259,6 +261,293 @@ def _h3_model(comfy):
     torch.nn.Module.__init__(model)
     model.latent_format = SimpleNamespace(temporal_downscale_ratio=4)
     return model
+
+
+@pytest.mark.parametrize("side", ["driver", "driver_helper", "worker"])
+@pytest.mark.parametrize("case, refuses", [
+    ("first_split", True), ("exact_fit", False), ("short", False),
+    ("zero_steps", False), ("joint", False), ("ordinary_cfg", False),
+    ("cfg_one", False), ("cfg_close", False), ("cfg_outside", True),
+    ("cfg_zero", True), ("tag_larger", True), ("tag_smaller", False),
+    ("nonempty", True), ("empty_negative", False), ("delayed", False),
+    ("adaptive", False), ("unfamiliar", False), ("negative_node", True),
+])
+def test_two_model_window_preflight(comfy, monkeypatch, side, case, refuses):
+    import comfy.samplers as samplers
+
+    from dgx_monarch.nodes import model_patch_preflight as preflight
+
+    settings = {} if case == "joint" else {"sequential_steps": 1, "carry_frames": 5}
+    request = _request(context_length=22, context_overlap=5, **settings)
+    wire = request["model"][windows.FIELD]
+    monkeypatch.setattr(preflight, "_sniffed_family", lambda _: windows.FAMILY)
+    model = SimpleNamespace(context_windows=wire)
+    t = {"exact_fit": 7, "short": 6, "tag_larger": 4}.get(case, 8)
+    video = torch.zeros(1, 24, t, 4, 4)
+    latent = {"samples": video}
+    if case in {"tag_larger", "tag_smaller", "nonempty"}:
+        latent["downscale_ratio_temporal"] = 8 if case == "tag_larger" else 2
+        if case == "nonempty":
+            video.fill_(1)
+    else:
+        from comfy.nested_tensor import NestedTensor
+
+        audio_t = h3_rows.audio_t_for_frames(h3_rows.frames_for_latent_t(t))
+        latent["samples"] = NestedTensor([video, torch.zeros(1, 32, 2, audio_t)])
+    negative = [] if case == "empty_negative" else [
+        [torch.ones(1, 5, 40), {"start_percent": 0.7} if case == "delayed" else {}]]
+    cfg = {"cfg_one": 1., "cfg_close": 1. + 5e-10, "cfg_outside": 1. + 2e-9, "cfg_zero": 0.}.get(case, 2.)
+    guider = {"kind": "dual_model", "cfg": cfg, "negative": negative}
+    sampler = samplers.sampler_object("dpm_adaptive" if case == "adaptive" else "euler")
+    request.update(kind="custom", guider=guider, latent=latent,
+                   uncond_model={"unet_name": request["model"]["unet_name"]},
+                   sampler_object=object() if case == "unfamiliar" else sampler,
+                   sigmas=torch.tensor([0.] if case == "zero_steps" else [1., 0.]))
+    if case == "ordinary_cfg":
+        guider["kind"] = "cfg"
+        request["uncond_model"] = None
+    if case == "negative_node":
+        request["uncond_model"][windows.FIELD] = wire
+
+    def check():
+        if side == "driver":
+            preflight.preflight_model_patches(model, SimpleNamespace(ulysses=1, ring=1), request)
+        elif side == "driver_helper":
+            preflight.preflight_context_windows(model, request)
+        else:
+            context_windows_render.assert_sequential_supported(request, {"ulysses": 1, "ring": 1})
+            context_windows_render.assert_supported(request, windows.FAMILY)
+
+    if side == "worker" and settings and not _takes_sequential(comfy):
+        with pytest.raises(UnsupportedModelError, match="no sequential_steps input"):
+            check()
+    elif refuses:
+        with pytest.raises(UnsupportedModelError) as caught:
+            check()
+        text = str(caught.value)
+        assert text.startswith("[dgxm:P] ") and "#142" in text
+        if case == "negative_node":
+            assert "negative model here" in text
+        else:
+            assert "whole clip" in text and "sequential_steps to 0" in text
+    else:
+        check()
+
+
+@pytest.mark.parametrize("preset, world", [("single", 1), ("uly2", 2)])
+@pytest.mark.parametrize("t,cfg,refuses", [
+    pytest.param(8, 2., True, id="first_split"),
+    pytest.param(7, 2., False, id="exact_fit"),
+    pytest.param(8, 1., False, id="cfg_one"),
+])
+def test_submit_forwards_window_request_and_latent(comfy, monkeypatch, t, cfg, refuses, preset, world):
+    """The caller holds the packed latent separately until the model preflight."""
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from comfy.nested_tensor import NestedTensor
+    from comfy.samplers import sampler_object
+
+    from dgx_monarch.nodes import common, render_submit
+    from dgx_monarch.nodes import model_patch_preflight as preflight
+    from dgx_monarch.nodes.submit_guard import SubmitRenderGuard
+    from dgx_monarch.topology import Topology
+
+    mesh = MeshSpec(handle=SimpleNamespace(world=world), topology_preset=preset,
+                    attention="TORCH_FLASH", sync_ulysses=True)
+    model, = DGXMonarchMiniMaxH3ContextWindows().patch(
+        ModelSpec(mesh=mesh, unet_name="positive.safetensors"),
+        **_wire(context_length=22, context_overlap=5, sequential_steps=1, carry_frames=5))
+    audio_t = h3_rows.audio_t_for_frames(h3_rows.frames_for_latent_t(t))
+    latent = {"samples": NestedTensor([torch.zeros(1, 24, t, 4, 4), torch.zeros(1, 32, 2, audio_t)])}
+    prompt = [[torch.ones(1, 5, 40), {}]]
+    request = {"kind": "custom", "model": model.request_dict(),
+               "uncond_model": {"unet_name": "negative.safetensors"},
+               "guider": {"kind": "dual_model", "cfg": cfg, "positive": prompt, "negative": prompt},
+               "sampler_object": sampler_object("euler"), "sigmas": torch.tensor([1., 0.])}
+
+    topo = Topology(ulysses=world, world=world)
+    assert topo.describe() == preset
+    session = SimpleNamespace(activate=nullcontext)
+    monkeypatch.setattr(common, "_bind_packed_render_model", lambda *_: (model, mesh.handle))
+    monkeypatch.setattr(common, "_resolve_topology_for_latent", lambda *_: (topo, False, preset))
+    monkeypatch.setattr(render_submit, "claim_render_session", lambda *_: (session, False))
+    monkeypatch.setattr(render_submit.vae_decode_relief, "note_serving", lambda _: None)
+    monkeypatch.setattr(preflight, "_sniffed_checkpoint", lambda *_: (windows.FAMILY, "bf16"))
+
+    class PastModelCheck(Exception):
+        pass
+
+    check = Mock(wraps=preflight.preflight_model_patches)
+    monkeypatch.setattr(preflight, "preflight_model_patches", check)
+    monkeypatch.setattr(preflight, "preflight_h3_sigma_shift", Mock(side_effect=PastModelCheck))
+    with pytest.raises(UnsupportedModelError if refuses or world > 1 else PastModelCheck) as caught:
+        render_submit._submit_render_guarded(
+            model, request, latent, cfg, steps_hint=1, seq=0, depth=1, progress_on_step=None,
+            handoff=None, guard=SubmitRenderGuard())
+    if world > 1:
+        text = str(caught.value)
+        assert text.startswith("[dgxm:P] ") and "splits each model call 2 ways" in text and "#142" in text
+        assert "sequential_steps to 0" in text and "mode=local, gpus_per_host=1" in text
+    elif refuses:
+        text = str(caught.value)
+        assert text.startswith("[dgxm:P] ") and "whole clip" in text and "#142" in text
+    check.assert_called_once()
+    checked_model, checked_topo, forwarded = check.call_args.args
+    assert checked_model is model and checked_topo == topo
+    assert forwarded.get("latent") is latent
+    for key in ("guider", "uncond_model", "sampler_object", "sigmas"):
+        assert forwarded.get(key) is request[key]
+
+
+def test_dynamic_negative_checks_actual_packed_shapes_on_each_rank(comfy, monkeypatch):
+    if not _takes_sequential(comfy):
+        return  # The preflight test pins the older node's refusal.
+    request = _request(context_length=22, context_overlap=5, sequential_steps=1, carry_frames=5)
+    request.update(kind="custom", uncond_model={"unet_name": "second.safetensors"},
+                   guider={"kind": "dual_model", "cfg": 2.,
+                           "negative": [[torch.ones(1, 5, 40), {"start_percent": 0.4}]]})
+    packed, local = comfy.utils.pack_latents([torch.zeros(1, 24, 7, 4, 4), torch.zeros(1, 32, 2, 37)])
+    full, stale = comfy.utils.pack_latents([torch.zeros(1, 24, 8, 4, 4), torch.zeros(1, 32, 2, 42)])
+    from comfy.samplers import calc_cond_batch
+
+    from dgx_monarch.actor import cond_batch_agreement as agreement
+
+    monkeypatch.setattr(agreement, "_world", lambda: 2)
+    monkeypatch.setattr(agreement, "_announced", True)
+
+    def run_rank(memory):
+        exchanges = []
+
+        def minimum(local_memory):
+            exchanges.append(local_memory)
+            return 256
+
+        monkeypatch.setattr(agreement, "leanest_free_memory", minimum)
+        original = _patcher(comfy)
+        render = context_windows_render.apply(original, request)
+        render.add_wrapper(comfy.patcher_extension.WrappersMP.CALC_COND_BATCH, agreement.make_wrapper())
+        model = _h3_model(comfy)
+        calls = []
+        model.current_patcher = SimpleNamespace(
+            prepare_state=lambda *a: None, apply_hooks=lambda **kw: {}, get_free_memory=lambda _: memory)
+        model.memory_required = lambda *a, **kw: 1
+
+        def forward(x, *args, **kwargs):
+            calls.append((x.shape, model.current_patcher.get_free_memory(x.device)))
+            return x
+
+        model._apply_model = forward
+        options = {"transformer_options": {"wrappers": render.wrappers}}
+
+        def predict(x, shapes, start):
+            entry = {"uuid": "negative", "timestep_start": start,
+                     "model_conds": {"latent_shapes": comfy.conds.CONDConstant(shapes)}}
+            calc_cond_batch(model, [[entry]], x, torch.ones(1), options)
+
+        predict(packed, stale, 0.4)  # inactive, so stock skips the negative
+        for x, shapes in ((packed, local), (full, stale)):
+            predict(x, shapes, 1.)
+        with pytest.raises(UnsupportedModelError, match="whole clip") as caught:
+            predict(packed, stale, 1.)
+        assert calls == [(packed.shape, 256), (full.shape, 256)]
+        assert exchanges == [memory] * 4
+        assert model.current_patcher.get_free_memory(packed.device) == memory
+        assert original.get_all_wrappers(comfy.patcher_extension.WrappersMP.APPLY_MODEL) == []
+        return str(caught.value)
+
+    assert run_rank(256) == run_rank(1024)
+
+
+@pytest.mark.parametrize("dual", [False, True])
+@pytest.mark.parametrize("family", ["minimax_h3", "minimax_h3_image", "ideogram4"])
+@pytest.mark.parametrize("case", ["active", "one", "text", "zero_steps", "empty", "delayed", "adaptive"])
+def test_missing_negative_text_depends_on_the_called_model(comfy, monkeypatch, dual, family, case):
+    from dataclasses import replace
+
+    from comfy.samplers import sampler_object
+
+    from dgx_monarch.nodes import model_patch_preflight as preflight
+    from dgx_monarch.nodes.guiders import DGXMonarchDualModelGuider
+
+    mesh = MeshSpec(handle=SimpleNamespace(world=1), topology_preset="auto",
+                    attention="TORCH_FLASH", sync_ulysses=True)
+    model = ModelSpec(mesh=mesh, unet_name="positive.safetensors")
+    other = replace(model, unet_name="negative.safetensors", slot="uncond") if dual else None
+    prompt = [[torch.ones(1, 5, 40), {}]]
+    cfg = 1. if case == "one" else 2.
+    packet, = DGXMonarchDualModelGuider().get_guider(
+        model, prompt, cfg, model_negative=other, negative=prompt if case == "text" else None)
+    spec = packet["spec"]
+    if case in {"empty", "delayed"}:
+        spec["negative"] = [] if case == "empty" else [[None, {"start_percent": .7}]]
+    request = {"kind": "custom", "guider": spec, "uncond_model": packet["uncond_model"],
+               "sampler_object": sampler_object("dpm_adaptive" if case == "adaptive" else "euler"),
+               "sigmas": torch.tensor([0.] if case == "zero_steps" else [1., 0.])}
+    primary = "ideogram4" if dual and family != "ideogram4" else "minimax_h3" if dual else family
+    monkeypatch.setattr(preflight, "_sniffed_family", lambda _: primary)
+    monkeypatch.setattr(preflight, "_sniffed_family_of_request", lambda *_: family)
+    if case == "active" and family != "ideogram4":
+        with pytest.raises(UnsupportedModelError, match=r"^\[dgxm:P\].*negative text"):
+            preflight.preflight_model_patches(model, SimpleNamespace(), request)
+    else:
+        preflight.preflight_model_patches(model, SimpleNamespace(), request)
+
+
+@pytest.mark.parametrize("dual", [False, True])
+def test_textless_h3_negative_votes_before_sampling(comfy, monkeypatch, dual):
+    from comfy.samplers import sampler_object
+
+    from dgx_monarch.actor import partial_load_guard
+    from test_rank_readiness import _ensure_ok, _run, _run_env, _worker
+
+    protocol = _run_env(monkeypatch)
+    monkeypatch.setattr(protocol.store_fsdp, "ensure", _ensure_ok)
+    votes = []
+    monkeypatch.setattr(partial_load_guard, "all_ranks_true", lambda flag: votes.append(flag) or flag)
+    request = {"model": {"unet_name": "positive.safetensors"}, "kind": "custom",
+               "latent": {"samples": torch.zeros(1, 24, 8, 4, 4)},
+               "guider": {"kind": "dual_model" if dual else "cfg", "cfg": 2.,
+                          "positive": [[torch.ones(1, 5, 40), {}]], "negative": None if dual else [[None, {}]]},
+               "uncond_model": {"unet_name": "negative.safetensors"} if dual else None,
+               "sampler_object": sampler_object("euler"), "sigmas": torch.tensor([1., 0.])}
+    for rank in (0, 1):
+        worker = _worker(ulysses=2, rank=rank)
+        worker.store.current = SimpleNamespace(family="minimax_h3")
+        worker.store.uncond = SimpleNamespace(family="minimax_h3")
+        with pytest.raises(UnsupportedModelError, match="negative text"):
+            _run(protocol, worker, request)
+    assert votes == [False, False]
+
+
+@pytest.mark.parametrize("family", ["MiniMaxH3", "MiniMaxH3Image"])
+def test_cfg_one_with_forced_negative_checks_the_actual_context(comfy, family):
+    from comfy.samplers import sampling_function
+
+    from dgx_monarch.actor.sampling import build_guider
+
+    cls = getattr(comfy.model_base, family)
+    model = cls.__new__(cls)
+    torch.nn.Module.__init__(model)
+    model._apply_model = lambda x, *a, **kw: x
+    cpu = torch.device("cpu")
+    patcher = comfy.model_patcher.ModelPatcher(model, load_device=cpu, offload_device=cpu)
+    text = torch.ones(1, 5, 40)
+    spec = {"kind": "cfg", "cfg": 1., "positive": [[text, {}]], "negative": [[None, {}]]}
+    build_guider(patcher, spec)
+    model.current_patcher = SimpleNamespace(
+        prepare_state=lambda *a: None, apply_hooks=lambda **kw: {}, get_free_memory=lambda _: 256)
+    model.memory_required = lambda *a, **kw: 1
+    options = {"transformer_options": {"wrappers": patcher.wrappers}}
+    positive = [{"uuid": "positive", "model_conds": {"c_crossattn": comfy.conds.CONDRegular(text)}}]
+    negative = [{"uuid": "negative", "model_conds": {}}]
+    x = torch.zeros(1, 24, 1, 4, 4)
+    sampling_function(model, x, torch.ones(1), negative, positive, 1., options)
+    options["disable_cfg1_optimization"] = True
+    sampling_function(model, x, torch.ones(1), [], positive, 1., options)
+    sampling_function(model, x, torch.ones(1), [{**negative[0], "timestep_start": .5}], positive, 1., options)
+    with pytest.raises(UnsupportedModelError, match="negative text"):
+        sampling_function(model, x, torch.ones(1), negative, positive, 1., options)
 
 
 def _run_handler(comfy, wire, latent_t, *, keyframes):
@@ -326,8 +615,7 @@ def test_stocks_sequential_steps_hold_the_carry_with_a_mask_and_keep_the_call_co
 
     Each window samples the first steps alone, as its own sampler run without
     the context handler; from the second window on, a denoise mask holds the
-    carried rows and reaches the model conds as ``denoise_mask``, which the
-    sharded H3 forward refuses, hence the up-front refusal. Then one joint run
+    carried video rows and the overlapping audio. Then one joint run
     finishes with the handler. The window calls add up to the joint count, so
     the deadline's per-step rows hold.
     """
@@ -337,8 +625,10 @@ def test_stocks_sequential_steps_hold_the_carry_with_a_mask_and_keep_the_call_co
         return
     wire, latent_t, steps, total = _wire(**SEQUENTIAL), 107, 2, 4
     audio_t = h3_rows.audio_t_for_frames(h3_rows.frames_for_latent_t(latent_t))
+    generator = torch.Generator().manual_seed(17)
     noise, shapes = comfy.utils.pack_latents(
-        [torch.randn(1, 48, latent_t, 4, 6), torch.randn(1, 64, 2, audio_t)])
+        [torch.randn(1, 48, latent_t, 4, 6, generator=generator),
+         torch.randn(1, 64, 2, audio_t, generator=generator)])
     layout = comfy.h3.PackedLayout(9, latent_t, 4, 6, audio_t)
     cond = [{"model_conds": {"latent_shapes": comfy.conds.CONDConstant(shapes),
                              "minimax_payload": comfy.conds.CONDConstant(
@@ -349,13 +639,40 @@ def test_stocks_sequential_steps_hold_the_carry_with_a_mask_and_keep_the_call_co
         noise_scaling=lambda sigma, noise, latent: sigma * noise + (1.0 - sigma) * latent,
         inverse_noise_scaling=lambda sigma, latent: latent)
     model.latent_shapes = shapes
-    windowed = context_windows_render.apply(_patcher(comfy), _request(**SEQUENTIAL))
+    request = _request(**SEQUENTIAL)
+    context_windows_render.assert_supported(request, "minimax_h3")
+    context_windows_render.assert_sequential_supported(request, {"ulysses": 1, "ring": 1})
+    windowed = context_windows_render.apply(_patcher(comfy), request)
     handler = windowed.model_options["context_handler"]
     guider = SimpleNamespace(inner_model=model, conds={"positive": cond})
     runs = []
 
+    spans = windows.latent_windows(latent_t, wire)
+
     def executor(guider, sigmas, extra_args, callback, noise, latent_image, denoise_mask, disable_pbar):
         model_conds = guider.conds["positive"][0]["model_conds"]
+        index = len(runs)
+        if index < len(spans):
+            span = spans[index]
+            width = windows.audio_span(span, latent_t, audio_t)
+            expected = {}
+            if index:
+                overlap = sorted(set(spans[index - 1]).intersection(span))
+                video = torch.ones(1, 1, len(span), 4, 6)
+                video[:, :, max(0, len(overlap) - handler.sequential_carry):len(overlap)] = 0
+                audio = torch.ones(1, 1, 2, width)
+                audio[..., :windows.audio_span(overlap, latent_t, audio_t)] = 0
+                expected = {"denoise_mask": video, "audio_denoise_mask": audio}
+            video_shape, audio_shape = model_conds["latent_shapes"].cond
+            assert video_shape[2] == len(span) and audio_shape[3] == width
+            for key in ("denoise_mask", "audio_denoise_mask"):
+                if key in expected:
+                    assert torch.equal(model_conds[key].cond, expected[key])
+                else:
+                    assert key not in model_conds
+            callback(0, torch.full_like(noise, index + 1), noise, len(sigmas) - 1)
+            if index:
+                assert torch.all(latent_image[denoise_mask == 0] == index)
         runs.append((len(sigmas) - 1, "context_handler" in extra_args["model_options"],
                      denoise_mask is not None, "denoise_mask" in model_conds))
         return latent_image.clone()
@@ -363,8 +680,132 @@ def test_stocks_sequential_steps_hold_the_carry_with_a_mask_and_keep_the_call_co
     sigmas = torch.linspace(1.0, 0.0, total + 1)
     handler.sample_sequential(executor, guider, sigmas, {"model_options": windowed.model_options, "seed": 0},
                               None, noise, torch.zeros_like(noise), None, True)
-    count = len(windows.latent_windows(latent_t, wire))
+    count = len(spans)
     assert count > 1
     assert runs[:count] == [(steps, False, index > 0, index > 0) for index in range(count)]
     assert runs[count:] == [(total - steps, True, False, False)]
     assert sum(run[0] for run in runs[:count]) + runs[count][0] * count == count * total
+
+
+# --- a two-checkpoint render: the negative model's pass runs in windows too ----------------
+#
+# The activation checks price a windowed render at its largest window
+# (h3_activation.largest_window_rows). With a two-checkpoint guider that holds
+# only if the negative model, which carries no windows node of its own (the
+# carrier refuses one there), never runs the whole clip in one call. Two stock
+# behaviours make it so, one for each way the Workers run the pair, and each is
+# held here against ComfyUI's own code with a recording model call.
+
+
+def _packed_clip(comfy, latent_t):
+    """A packed H3 latent and one processed cond for it, as the handler reads them."""
+    audio_t = h3_rows.audio_t_for_frames(h3_rows.frames_for_latent_t(latent_t))
+    x_in, shapes = comfy.utils.pack_latents(
+        [torch.randn(1, 48, latent_t, 4, 6), torch.randn(1, 64, 2, audio_t)])
+
+    def cond():
+        payload = {"keyframes": [], "layout": comfy.h3.PackedLayout(9, latent_t, 4, 6, audio_t),
+                   "audio_scale": 1.0, "seed": 0}
+        return [{"model_conds": {"latent_shapes": comfy.conds.CONDConstant(shapes),
+                                 "minimax_payload": comfy.conds.CONDConstant(payload)}}]
+
+    return x_in, cond
+
+
+def _record_model_calls(monkeypatch):
+    """Stand in for the one function below ComfyUI's window dispatch that runs
+    the model; each entry is (model, the window's latent indexes or None for a
+    call outside any window, latent frames in the call)."""
+    import importlib
+
+    samplers = importlib.import_module("comfy.samplers")
+    utils = importlib.import_module("comfy.utils")
+    calls = []
+
+    def outer(model, conds, x, timestep, model_options):
+        window = model_options.get("transformer_options", {}).get("context_window")
+        shapes = conds[0][0]["model_conds"]["latent_shapes"].cond
+        video = utils.unpack_latents(x, shapes)[0]
+        calls.append((model, None if window is None else list(window.index_list), video.shape[2]))
+        return [torch.zeros_like(x)]
+
+    monkeypatch.setattr(samplers, "_calc_cond_batch_outer", outer)
+    return calls
+
+
+def _sampler_options(comfy, guider, sigmas):
+    """The options ComfyUI's sampler hands ``predict_noise``: a clone of the
+    guider's own, which are its positive model's (CFGGuider.inner_sample)."""
+    options = comfy.model_patcher.create_model_options_clone(guider.model_options)
+    options.setdefault("transformer_options", {})["sample_sigmas"] = sigmas
+    return options
+
+
+def test_stocks_two_checkpoint_guider_runs_the_negative_model_in_the_positives_windows(
+        comfy, monkeypatch):
+    """Both checkpoints on one rank (``dual_model_guider``, a subclass of stock's
+    ``Guider_DualModel`` that leaves ``predict_noise`` alone). Stock hands the
+    negative pass the positive model's options, context handler included, so the
+    negative model is called once per window on a window-length clip and never
+    on the whole one, although its own patcher carries no handler."""
+    from dgx_monarch.actor.dual_model_guider import make_both_resident_guider
+
+    wire, latent_t = _wire(), 107
+    positive = context_windows_render.apply(_patcher(comfy), _request())   # the Worker's render clone
+    negative = _patcher(comfy)
+    guider = make_both_resident_guider(positive, negative)
+    guider.set_cfg(4.0)
+    x_in, cond = _packed_clip(comfy, latent_t)
+    guider.conds, guider._uncond_conds = {"positive": cond()}, cond()
+    guider.inner_model, guider.uncond_inner = _h3_model(comfy), _h3_model(comfy)
+    calls = _record_model_calls(monkeypatch)
+    sigmas = torch.tensor([1.0, 0.5, 0.0])
+    out = guider.predict_noise(x_in, sigmas[:1], _sampler_options(comfy, guider, sigmas))
+    assert out.shape == x_in.shape
+    expected = [list(window) for window in windows.latent_windows(latent_t, wire)]
+    assert len(expected) > 1 and max(map(len, expected)) < latent_t
+    for model in (guider.inner_model, guider.uncond_inner):
+        mine = [(window, frames) for called, window, frames in calls if called is model]
+        assert [window for window, _frames in mine] == expected
+        assert [frames for _window, frames in mine] == [len(window) for window in expected]
+    assert len(calls) == 2 * len(expected), "no call of either model outside the windows"
+    assert "context_handler" not in negative.model_options
+    assert "context_handler" in guider.model_options
+
+
+def test_the_rank_that_renders_only_the_negative_model_windows_it_by_its_own_handler(
+        comfy, monkeypatch):
+    """One checkpoint a rank (``dual_model_cfg``): the second rank renders the
+    negative model as its own model. The Worker puts the request's windows on
+    the clone of whichever model its rank renders, and the split guider hands
+    ComfyUI that clone's options, so this rank's pass is windowed as well."""
+    import importlib
+
+    from dgx_monarch.actor import dual_model_cfg
+
+    wire, latent_t = _wire(), 107
+    request = _request()
+    request["uncond_model"] = {"unet_name": "negative.safetensors"}
+    rendered = context_windows_render.apply(_patcher(comfy), request)      # this rank's clone
+    assert isinstance(rendered.model_options["context_handler"], comfy.cw.IndexListContextHandler)
+
+    class _Group:
+        @staticmethod
+        def all_gather(local, dim=0):
+            return torch.cat([local, local], dim=dim)                      # its peer's reply
+
+    distributed = SimpleNamespace(get_cfg_group=lambda: _Group)
+    for name in ("xfuser", "xfuser.core"):
+        monkeypatch.setitem(sys.modules, name, importlib.import_module("types").ModuleType(name))
+    monkeypatch.setitem(sys.modules, "xfuser.core.distributed", distributed)
+    monkeypatch.setattr(dual_model_cfg, "_SPLIT_GUIDER_CLASS", None)       # bound to this ComfyUI import
+    guider = dual_model_cfg._split_guider_class()(rendered, "negative", [[torch.zeros(1, 4, 8), {}]], 4.0)
+    x_in, cond = _packed_clip(comfy, latent_t)
+    guider.conds, guider.inner_model = {"negative": cond()}, _h3_model(comfy)
+    calls = _record_model_calls(monkeypatch)
+    sigmas = torch.tensor([1.0, 0.5, 0.0])
+    out = guider.predict_noise(x_in, sigmas[:1], _sampler_options(comfy, guider, sigmas))
+    assert out.shape == x_in.shape
+    expected = [list(window) for window in windows.latent_windows(latent_t, wire)]
+    assert [window for _model, window, _frames in calls] == expected
+    assert [frames for _model, _window, frames in calls] == [len(window) for window in expected]

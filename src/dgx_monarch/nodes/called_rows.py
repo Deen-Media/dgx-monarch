@@ -44,6 +44,8 @@ MASK_ALL_ONES = "attention_mask.all_ones"
 # Worker runs the empty list, not an image-only call, and the entry is only a
 # marker that the render loads two files: nothing reads its rows.
 UNCOND_MODEL = "uncond_model"
+# Forced by Sampler Custom at CFG one, for the H3 image fold alone.
+CUSTOM_NEGATIVE = "custom_negative"
 
 Shapes = tuple[tuple[int, ...], ...] | None
 Entry = tuple[str, int | None, tuple[tuple[str, Shapes], ...], bool]
@@ -104,6 +106,8 @@ def called_rows(source: Any, latent: Mapping[str, Any], cfg_value: Any) -> tuple
     CFG 1.0. None where an entry cannot be read at all, so auto keeps its
     present answer.
     """
+    from .render_preflight import CFG_KEEPS_UNCOND_METADATA_KEY, CUSTOM_UNCOND
+
     if not isinstance(source, Mapping):
         return None
     uncond = _uncond_runs(source, cfg_value, latent)
@@ -111,9 +115,12 @@ def called_rows(source: Any, latent: Mapping[str, Any], cfg_value: Any) -> tuple
     dual = source.get("kind") == "dual_model"
     if dual and not _entries(negative):
         negative = [[None, {}]]
+    side_name = UNCOND_MODEL if dual else "negative"
+    if latent.get(CFG_KEEPS_UNCOND_METADATA_KEY) == CUSTOM_UNCOND:
+        side_name = CUSTOM_NEGATIVE
     tagged = []
     for side, runs, conditioning in (("positive", True, source.get("positive")),
-                                     (UNCOND_MODEL if dual else "negative", uncond, negative)):
+                                     (side_name, uncond, negative)):
         for entry in _entries(conditioning):
             read = _entry(side, entry, runs)
             if read is None:

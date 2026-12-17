@@ -10,10 +10,9 @@ is this process's anonymous memory now, less what it held at its first load,
 before any weight was placed: this box's own floor for a fresh actor, which the
 fresh actor a clear brings up pays again.
 
-The three advisory quote fields live here too. They only ever decide whether a
-refusal offers the "Old model in the way" card, so a row from an older Worker
-that lacks them reads as "unknown" and offers none, where a missing required
-key still refuses like a silent rank.
+The three advisory quote fields live here too. Older Workers may omit them.
+When present, a resident name also identifies the copy a price reuses or
+credits. A malformed name cannot stand in for a missing reading.
 
 Reads ``/proc/self/status`` only: no torch, no CUDA, no lock beyond its own.
 """
@@ -101,6 +100,15 @@ def forget() -> None:
         _FRESH.clear()
 
 
+def valid_identity(row: dict, slot: str) -> bool:
+    """A legacy omission or a snapshot race (None) is a legitimate unknown."""
+    names = row.get("resident_names", {})
+    if not isinstance(names, dict):
+        return False
+    name = names.get(slot)
+    return name is None or (isinstance(name, str) and bool(name))
+
+
 def _names(value: Any) -> dict[str, str | None]:
     if not isinstance(value, dict):
         return {"cond": None, "uncond": None}
@@ -113,6 +121,17 @@ def _sizes(value: Any) -> dict[str, int]:
         return {}
     return {str(slot): size for slot, size in value.items()
             if isinstance(size, int) and not isinstance(size, bool) and size >= 0}
+
+
+def copy_measured(block: Any) -> Any:
+    """Detach a measured block and any nested read-stock copy on wire edges."""
+    if not isinstance(block, dict):
+        return block
+    copied = dict(block)
+    child = copied.get("read_stock_v1")
+    if isinstance(child, dict):
+        copied["read_stock_v1"] = dict(child)
+    return copied
 
 
 def advisory_fields(row: dict[str, Any]) -> dict[str, Any]:

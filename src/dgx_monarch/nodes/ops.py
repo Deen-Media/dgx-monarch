@@ -141,12 +141,13 @@ class DGXMonarchClearVRAM:
                     raise RuntimeError(
                         "cannot forward samples: Attached-mesh reset did not complete "
                         f"({outcome.status.value}: {outcome.detail})")
+        elif level == "hard":  # every resident model goes, whatever the call answers
+            from . import pending_load_relief
+
+            results = {"workers": pending_load_relief.all_ranks_unload(
+                handle, level, endpoint="clear_vram", timeout_s=300)}
         else:
             results = {"workers": handle.call_all("clear_vram", level, timeout_s=300)}
-            if level == "hard":  # an operator's drop: every resident model went, and the
-                from . import recycle_drain  # loader node's placement with it
-
-                recycle_drain.note_dropped()
         if include_driver and (level != "recycle" or outcome.ok):
             results["driver"] = _free_driver_models("hard" if level == "recycle" else level)
         elif include_driver:

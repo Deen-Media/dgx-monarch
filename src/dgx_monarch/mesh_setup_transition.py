@@ -13,6 +13,7 @@ import os
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from copy import deepcopy
 from typing import Any
 
 from . import driver_exit, mesh_helpers, mesh_lease_retirement, mesh_safety, mesh_setup, residency_doors
@@ -369,6 +370,7 @@ def ensure_setup(handle: Any, topology: Topology, attention: str, sync_ulysses: 
         fabric_env = handle.config.resolved_fabric_env()
         master_addr = handle.config.resolved_master_addr()
         results: list[dict] = []
+        previous_reports = getattr(handle, "worker_capabilities", None)
         # The rank whose error is raised, None once every rank has answered.
         failed: dict[str, Any] = {"rank": None, "ahead": None, "spare": 0.0}
         try:
@@ -382,6 +384,10 @@ def ensure_setup(handle: Any, topology: Topology, attention: str, sync_ulysses: 
             # A BaseException at the call boundary after every worker has
             # accepted setup must still tear those groups back down rather
             # than leave a clean key-less driver over live actors.
+            # A lock-free price can observe READY as soon as the helper clears
+            # DIRTY. Publish the reports first, under the same rollback scope.
+            # Direct callers keep the endpoint results and may modify them.
+            mesh_setup.publish_worker_capabilities(handle, deepcopy(results))
             mesh_helpers.publish_setup_ready(
                 handle, key, wa_key, worker_args, topology, attention,
                 budget.rank_setup_s)
@@ -414,6 +420,10 @@ def ensure_setup(handle: Any, topology: Topology, attention: str, sync_ulysses: 
             handle.setup_key = None
             handle.worker_args_key = None
             handle.topology = None
+            # Pre-setup kernel and build checks still need the last good
+            # hardware evidence. With no setup key it grants no residency.
+            if getattr(handle, "worker_capabilities", None) is not previous_reports:
+                handle.worker_capabilities = previous_reports
             residency_doors.announce(residency_doors.UNLOADED)  # the rollback releases them too
             try:
                 cleaned = mesh_helpers.get_off_loop(
@@ -440,5 +450,4 @@ def ensure_setup(handle: Any, topology: Topology, attention: str, sync_ulysses: 
                     )
                 )
             raise
-        mesh_setup.publish_worker_capabilities(handle, results)
         return results

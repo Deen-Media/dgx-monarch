@@ -49,7 +49,7 @@ to the render-site prices that charge a pending load.
 """
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -187,19 +187,22 @@ class Applied:
 
     bytes: int
     used: bool = False
+    current: Callable[[], bool] | None = None
 
 
 _PENDING: ContextVar[Applied | None] = ContextVar("dgxm_swap_credit", default=None)
 
 
 @contextmanager
-def applying(credit: SwapCredit) -> Iterator[Applied]:
+def applying(credit: SwapCredit, *, current: Callable[[], bool] | None = None) -> Iterator[Applied]:
     """Count ``credit`` as available in the pending-load prices inside the block."""
-    applied = Applied(max(int(credit.bytes), 0))
+    applied = Applied(max(int(credit.bytes), 0), current=current)
     token = _PENDING.set(applied)
     try:
         yield applied
     finally:
+        applied.bytes = 0
+        applied.current = None
         _PENDING.reset(token)
 
 
@@ -212,6 +215,9 @@ def credited(mem_available: int | None) -> int | None:
     credit in force is marked as taken, so its rescue says only what it counted."""
     applied = _PENDING.get()
     if mem_available is None or applied is None or not applied.bytes:
+        return mem_available
+    if applied.current is not None and not applied.current():
+        applied.bytes = 0
         return mem_available
     applied.used = True
     return mem_available + applied.bytes

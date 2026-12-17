@@ -28,9 +28,9 @@ def card(pending_id: str, **fields) -> dict:
             "dismissible": True, "occurrences": 1, "seen_at": 1754305327.4, **fields}
 
 
-def grant(grant_id: str, source: str) -> dict:
+def grant(grant_id: str, source: str, **fields) -> dict:
     return {"key": GRANT, "id": grant_id, "kind": "rescue-slab", "artifact": "b.safetensors",
-            "granted_at": "2026-08-04 13:22:07", "consent_source": source, "stale": False}
+            "granted_at": "2026-08-04 13:22:07", "consent_source": source, "stale": False, **fields}
 
 
 DRIVER = r"""
@@ -164,6 +164,18 @@ def test_a_regranted_active_row_shows_and_revokes_the_new_grant():
     ])
     assert "rescue-slab \u00b7 b.safetensors \u00b7 auto" in regranted["active"]
     assert regranted["posted"] == [{"action": "revoke", "key": GRANT, "id": "c-new"}]
+
+
+def test_a_renewed_revision_rebuilds_the_revoke_button_and_posts_it():
+    first, renewed = _run_panel([
+        {"payload": _payload(active=[grant("a" * 32, "panel", grant_revision="rev-1")])},
+        {"payload": _payload(active=[grant("a" * 32, "panel", grant_revision="rev-2")]),
+         "click": {"zone": "active", "label": "Revoke"}},
+    ])
+    assert renewed["buttons"]["active:Revoke"] != first["buttons"]["active:Revoke"]
+    assert renewed["posted"] == [
+        {"action": "revoke", "key": GRANT, "id": "a" * 32, "grant_revision": "rev-2"},
+    ]
 
 
 def test_an_unchanged_poll_keeps_the_live_nodes():

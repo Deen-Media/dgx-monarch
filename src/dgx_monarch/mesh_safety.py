@@ -386,7 +386,7 @@ def activation_footprint_preflight(
     ref_shapes: Iterable[Iterable[int]] = (),
     pose_shape: Iterable[int] | None = None,
     sp_degree: int = 1,
-    weights_resident: bool = False,
+    weights_resident: bool = False, cast_bytes: int | None = 0,
 ) -> None:
     """Refuse an oversized ref/pose activation footprint before worker RPC.
 
@@ -402,10 +402,9 @@ def activation_footprint_preflight(
     if (hidden_dim is None or not gpu_is_integrated()
             or env_enabled(ACTIVATION_PREFLIGHT_DISABLE_ENV)):
         return
-    # Resident weights already reduce MemAvailable; counting them again would
-    # double-charge every warm render.
-    weight_bytes = 0 if weights_resident else (
-        os.path.getsize(path) if os.path.exists(path) else 0)
+    # Only pending, priced weights count beside the activation rows.
+    weight_bytes = 0 if weights_resident or cast_bytes is None else (
+        cast_bytes or (os.path.getsize(path) if os.path.exists(path) else 0))
     video_tokens, pose_tokens = ref_pose_token_counts(
         video_shape, ref_shapes, pose_shape)
     total_tokens = video_tokens + pose_tokens
@@ -418,7 +417,8 @@ def activation_footprint_preflight(
     if avail is None or estimate <= avail:
         return
     max_tokens_per_rank = max((avail - weight_bytes) // max(bytes_per_token, 1), 0)
-    weights_label = "resident, credited" if weights_resident else f"{weight_bytes / 2**30:.1f} GiB"
+    weights_label = "resident, credited" if weights_resident else (
+        "unpriced cast" if cast_bytes is None else f"{weight_bytes / 2**30:.1f} GiB")
     raise StockLoadCapacityError(
         f"activation footprint preflight refuses {unet_name}: estimated "
         f"{estimate / 2**30:.1f} GiB (weights {weights_label} + "

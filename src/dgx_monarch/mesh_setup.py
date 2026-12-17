@@ -248,8 +248,7 @@ def stop_failed_setup_procs(handle: Any) -> BaseException | None:
 
 def dispatch_sample(
     handle: Any, send: Any, *, setup_token: SetupToken | None,
-    authority: SetupBoundFuture | None = None,
-    render_id: str | None = None,
+    authority: SetupBoundFuture | None = None, guard: Any = None, render_id: str | None = None,
 ) -> SetupBoundFuture:
     """Own a logical session through one sample's terminal lease."""
     from .mesh_session import RenderSession, claim_render_session
@@ -268,7 +267,7 @@ def dispatch_sample(
                 raise ValueError(
                     "real sample dispatch requires caller-prepared authority "
                     "before any render-session or enqueue side effect")
-            session, owns_session = claim_render_session(handle, candidate)
+            session, owns_session = claim_render_session(handle, candidate, guard=guard)
             if sample_authority is None:
                 generation = setup_token.generation if setup_token is not None else -1
                 sample_authority = SetupBoundFuture.prepared(handle, generation)
@@ -276,11 +275,14 @@ def dispatch_sample(
                 # Register the terminal callback before enqueue. The close below
                 # marks this one-shot session as closing; the owner stays
                 # published until the setup or read lease finalizes.
-                session.track(sample_authority)
+                if guard:
+                    session.track(sample_authority, guard=guard)
+                else:
+                    session.track(sample_authority)
             with session.activate():
                 return _dispatch_sample_bound(
                     handle, send, setup_token=setup_token,
-                    sample_authority=sample_authority, render_id=render_id)
+                    sample_authority=sample_authority, guard=guard, render_id=render_id)
         except BaseException as exc:
             primary = exc
             if sample_authority is not None:
@@ -329,16 +331,12 @@ def _close_sample_candidate(
 
 
 def _dispatch_sample_bound(
-    handle: Any,
-    send: Any,
-    *,
-    setup_token: SetupToken | None,
-    sample_authority: SetupBoundFuture,
-    render_id: str | None = None,
+    handle: Any, send: Any, *, setup_token: SetupToken | None,
+    sample_authority: SetupBoundFuture, guard: Any = None, render_id: str | None = None,
 ) -> SetupBoundFuture:
     """Authorize, lease, and enqueue under an activated logical session."""
     try:
-        with handle.lock:
+        with guard.hold(handle.lock) if guard else handle.lock:
             from .mesh_session import require_mutation_authority
 
             require_endpoint(handle, "sample")
@@ -352,11 +350,18 @@ def _dispatch_sample_bound(
             if sample_authority.generation != setup_token.generation:
                 raise RuntimeError("sample authority belongs to a different setup generation")
             driver_exit.refuse_new_call()  # waited for the lock: no lease, no abandoned mark
-            sample_authority._register_locked()
-            cancel_landing.admit_locked(sample_authority, render_id)
-            sample_authority._mark_enqueue_started_locked()
-            future = send()
-            sample_authority._bind_future_locked(future)
+            if guard:
+                guard.check()
+            with mesh_lease_retirement.dispatch_window(sample_authority, render_id, handle, setup_token) as dispatch:
+                sample_authority._register_locked()
+                cancel_landing.admit_locked(sample_authority, render_id)
+                if guard:
+                    guard.handoff_locked(sample_authority)
+                sample_authority._mark_enqueue_started_locked()
+                dispatch.require_live(sample_authority)
+                future = send()
+                sample_authority._bind_future_locked(future)
+                dispatch.confirm(sample_authority, future)
         return sample_authority
     except BaseException as exc:
         # Once enqueue_started is published the endpoint may have accepted the
@@ -395,21 +400,17 @@ def dispatch_collective_sample(
 ) -> SetupBoundFuture:
     """Preflight and lease one collective sample across the actor mesh."""
     require_not_dirty(handle, "dispatch sample")
-    # The capacity quote runs before the artifact parity proof, so the quote's
-    # refusal names a silent rank within the quote's deadline, instead of a
-    # parity timeout that names no rank. The order is safe because the quote
-    # mutates nothing, grants nothing and takes no lease, and the dirty latch
-    # above still answers first.
-    from . import capacity_agreement
+    from . import capacity_agreement, dual_bake_wait
 
+    if dual_bake_wait.applies(request):
+        return dual_bake_wait.dispatch(handle, request, progress_port, setup_token, authority)
+    # Price before parity to identify silent ranks before taking any lease.
     capacity_agreement.agree_sample(handle, request)
     handle._verify_request_artifacts(request)
     return dispatch_sample(
-        handle,
-        lambda: handle.workers.sample.call(request, progress_port=progress_port),
+        handle, lambda: handle.workers.sample.call(request, progress_port=progress_port),
         render_id=request.get("_dgxm_render_id"),
-        setup_token=setup_token,
-        authority=authority)
+        setup_token=setup_token, authority=authority)
 
 
 def release_sample(future: Any) -> None:

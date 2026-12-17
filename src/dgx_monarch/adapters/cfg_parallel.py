@@ -375,8 +375,7 @@ def make_cfg_parallel_wrapper(adapter: Adapter):
             # splits a concatenable pair on one rank only (docs/VALIDATION.md).
             #
             # A batch of one comes from a CFG 1.0 sampler that drops the
-            # unconditional pass (topology.sampler_keeps_uncond_at_cfg1 is the
-            # one home of which samplers keep it), from that memory split, or
+            # unconditional pass, from that memory split, or
             # from a pair that cfg_dispatch.conds_fold leaves on this path
             # unread (a default cond, an area, mask, gligen patch, timestep
             # window, hook group, different control objects, or conds it
@@ -385,13 +384,12 @@ def make_cfg_parallel_wrapper(adapter: Adapter):
                 RefusalClass.PHYSICS,
                 f"cfg-parallel got a model call of batch={batch}, which does not split into "
                 f"{world} equal slices. ComfyUI batches cond+uncond into one call only when it "
-                "runs both passes and the two conditionings share a cross-attention shape. It "
-                "runs both above CFG 1.0, and at CFG 1.0 only under a cfg++ sampler, whose name "
-                "carries cfg_pp and which keeps the unconditional pass; every other sampler "
-                "drops that pass at CFG 1.0 and hands this wrapper one row. A blank or much "
-                "longer negative prompt forces separate calls that cfg-parallel cannot split. "
+                "runs both passes and the two conditionings share a cross-attention shape. "
+                "At CFG 1.0 plain Euler skips the unconditional pass. A stock cfg_pp sampler "
+                "or alternative Euler can keep it. Different prompt lengths can still "
+                "lead to separate calls that cfg-parallel cannot split. "
                 "On a pure cfg topology dgx-monarch equalizes the two prompt lengths "
-                "on every family that declares a padding rule; the adapter's "
+                "on every family that declares a padding rule. The adapter's "
                 "cfg_cond_padding says which. Otherwise raise CFG above 1.0 or "
                 "pick a cfg_pp sampler, keep the prompts comparable in length, or use a "
                 "ulysses or ring topology instead.",

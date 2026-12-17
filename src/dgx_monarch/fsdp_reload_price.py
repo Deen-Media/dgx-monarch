@@ -167,9 +167,12 @@ def _rank_mem_available_bytes(row: Any) -> int | None:
     host = row.get("host")
     mem = host.get("mem_gib") if isinstance(host, Mapping) else None
     value = mem.get("MemAvailable") if isinstance(mem, Mapping) else None
-    if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
-        return None
-    return int(value * (1 << 30))
+    if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value < math.inf:
+        return None  # a negative, nan or infinite reading is no reading
+    try:
+        return int(value * (1 << 30))
+    except OverflowError:
+        return None  # A finite GiB reading can overflow when scaled to bytes.
 
 
 def _share_bytes(size: int, world: Any) -> int:

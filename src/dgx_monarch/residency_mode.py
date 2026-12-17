@@ -8,6 +8,12 @@ import os
 from collections.abc import Mapping
 from typing import Any
 
+
+def normalize_options(options: Mapping[str, Any] | None) -> tuple[tuple[str, str], ...]:
+    """The loader options in a Worker's base key, shared with driver pricing."""
+    return tuple(sorted((str(k), str(v)) for k, v in (options or {}).items()))
+
+
 MODE_STOCK = "stock"
 MODE_SLAB = "slab"
 MODE_COMFY_MANAGED = "comfy_managed"
@@ -132,13 +138,26 @@ def active() -> bool:
     return os.environ.get(ENV_ACTIVE) == "1"
 
 
+def slab_request(worker_args: object, default: object = None) -> object:
+    """The ``slab_weights`` value the Worker acts on, ``default`` where unset.
+
+    The Worker turns slab off wherever ``lora_low_rss`` is off
+    (``actor/comfy_bridge._uma_memory_defaults``): baked LoRA mode keeps a
+    whole weight backup that slab would pin. Every driver price reads this.
+    """
+    args = worker_args if isinstance(worker_args, Mapping) else {}
+    if not args.get("lora_low_rss", True):
+        return False
+    return args.get("slab_weights", default)
+
+
 def pricing_value(worker_args: Mapping[str, Any] | None) -> bool | str | None:
     """Return the residency value used by all driver footprint estimators."""
     if requested(worker_args):
         return MODE_COMFY_MANAGED
     if not worker_args:
         return None
-    value = worker_args.get("slab_weights")
+    value = slab_request(worker_args)
     return value if isinstance(value, (bool, str)) else None
 
 

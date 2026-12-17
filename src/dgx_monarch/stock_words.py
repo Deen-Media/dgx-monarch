@@ -42,6 +42,14 @@ def stock_terms(size_gib: float, credit_bytes: int = 0, backup_bytes: int = 0,
     return f"(a {size_gib} GiB file plus the host copy it is placed from)"
 
 
+def slab_second_term(measured: dict) -> str:
+    """The slab holds the checkpoint's own bytes and pays no stock arena."""
+    floor = _gib(int(measured.get("floor_bytes") or 0))
+    lora = _gib(int(measured.get("lora_bytes") or 0))
+    term = f"plus a {floor} GiB floor for the rest of the box"
+    return term + (f" and {lora} GiB for the LoRA stack's bake" if lora else "")
+
+
 def stock_second_term(measured: dict) -> str:
     """The fleet card's words after "a N GiB file": the host copy, and a cast's own copy."""
     cast = measured.get("cast_gib")

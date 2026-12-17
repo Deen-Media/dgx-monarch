@@ -211,6 +211,27 @@ def cast_copy_bytes(path: str, options: Mapping[str, Any] | None, *, mesh: Any,
     return capacity_fit.cast_resident_bytes(path, dtype)
 
 
+def render_cast_bytes(model: Any, family: str, path: str) -> int | None:
+    """Use the loader's stock price for a pending cast at the render site.
+
+    Zero means no cast. None keeps activation checks live without claiming a
+    placement price for an unsupported route.
+    """
+    from . import loader_preflight
+
+    options = getattr(model, "options", None)
+    if not driver_footprint.dtype_cast_requested(options):
+        return 0
+    try:
+        mesh = model.mesh
+        args = loader_preflight.effective_worker_args(mesh)
+        slab = loader_preflight._effective_slab(args, family, cast=True)
+        return cast_copy_bytes(path, options, mesh=mesh, slab=slab) or None
+    except Exception as exc:
+        log.debug("cast copy unavailable at the render site (%s)", type(exc).__name__)
+        return None
+
+
 def rescue_clause(estimate: driver_footprint.DriverFootprintEstimate) -> str:
     """The rescue evidence and projected footprint; ``refusal()`` adds the panel words."""
     spec = consent_pending.KIND_SPECS.get(RESCUE_KIND)
@@ -335,12 +356,12 @@ def what_would_fit(windows: tuple[driver_footprint.DriverFootprintEstimate, ...]
     """
     failing = [window for window in windows if not fits_box(window)] or list(windows)
     low = min(failing, key=lambda window: window.dit_ceiling)
-    short = _gib(max(window.shortfall for window in failing))
+    short = driver_footprint.shortfall_gib(max(window.shortfall for window in failing))
     if cast:
         # A cast's ceiling would be a copy size, not a file size: name memory only.
         return f"What would fit here: {short} GiB more free memory. "
     return driver_footprint.what_would_fit(low, profile).replace(
-        f"{_gib(low.shortfall)} GiB more free memory", f"{short} GiB more free memory", 1)
+        f"{driver_footprint.shortfall_gib(low.shortfall)} GiB more free memory", f"{short} GiB more free memory", 1)
 
 
 def plain_lead(estimate: driver_footprint.DriverFootprintEstimate, *, window: str,
@@ -368,7 +389,8 @@ def plain_lead(estimate: driver_footprint.DriverFootprintEstimate, *, window: st
               "priced this graph, and the Workers loaded nothing." if site in RENDER_SITES
               else "Nothing was loaded.")
     return (f"{subject} {_gib(estimate.projected + estimate.reserve)} GiB on {box} and "
-            f"{_gib(estimate.mem_available)} GiB is available, {_gib(estimate.shortfall)} "
+            f"{_gib(estimate.mem_available)} GiB is available, "
+            f"{driver_footprint.reported_shortfall_gib(estimate.shortfall)} "
             f"GiB short. {why} {loaded}")
 
 
