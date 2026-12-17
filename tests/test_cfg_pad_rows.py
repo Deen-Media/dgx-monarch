@@ -219,15 +219,17 @@ def test_zimage_refuses_a_ragged_batch_it_cannot_mask():
         _call(model, ZImageAdapter, torch.randn(2, 10, 16), [7, 5])
 
 
-def test_kandinsky5_trims_by_the_stamp(monkeypatch):
+def test_kandinsky5_trims_by_the_stamp():
     """Kandinsky5's cfg-pad forward rebuilds text RoPE for the trimmed rows."""
     seen = {}
 
     class _K5:
-        patch_size = (1, 1, 1)
-
-        def rope_encode_3d(self, *args, **kwargs):
-            return None
+        def _forward(self, x, timestep, context, y, *, time_dim_replace,
+                     transformer_options, **kwargs):
+            seen["stock"] = self
+            freqs_text = self.rope_encode_1d(context.shape[1])
+            return self.forward_orig(x, timestep, context, y, None, freqs_text,
+                                     transformer_options=transformer_options, **kwargs)
 
         def rope_encode_1d(self, rows, **kwargs):
             seen["text_rope_rows"] = rows
@@ -236,20 +238,13 @@ def test_kandinsky5_trims_by_the_stamp(monkeypatch):
             seen["context"], seen["kwargs"] = context, kwargs
             return x
 
-    common_dit = types.ModuleType("comfy.ldm.common_dit")
-    common_dit.pad_to_patch_size = lambda x, patch: x
-    for name, module in (("comfy", types.ModuleType("comfy")),
-                         ("comfy.ldm", types.ModuleType("comfy.ldm")),
-                         ("comfy.ldm.common_dit", common_dit)):
-        monkeypatch.setitem(sys.modules, name, module)
-    sys.modules["comfy"].ldm = sys.modules["comfy.ldm"]
-    sys.modules["comfy.ldm"].common_dit = common_dit
     model = _K5()
     Kandinsky5Adapter().inject_cfg_pad_forward(model)
     zeroed = torch.zeros(1, 6, 16)
     padded = torch.cat([zeroed, torch.zeros(1, 4, 16)], dim=1)
     model._forward(torch.zeros(1, 1, 1, 2, 2), torch.zeros(1), padded, torch.zeros(1, 4),
                    **{KEY: torch.tensor([6])})
+    assert seen["stock"] is model
     assert torch.equal(seen["context"], zeroed) and seen["text_rope_rows"] == 6
     assert KEY not in seen["kwargs"]
     with pytest.raises(UnsupportedModelError, match="maskless"):

@@ -185,6 +185,8 @@ def _rebound_callable(contract: ReboundMethodContract):
             default=(
                 inspect.Parameter.empty
                 if index < contract.required_positional
+                else {}
+                if contract.attribute == "Kandinsky5._forward" and name == "transformer_options"
                 else None
             ),
         )
@@ -222,7 +224,17 @@ def _touchpoint_callable(touchpoint: Touchpoint):
     contract = REBOUND_CONTRACTS_BY_PATH.get(touchpoint.path)
     if contract is not None:
         return _rebound_callable(contract)
+    if touchpoint.attribute == "SelfAttention._compute_qk":
+        return _projection_callable(touchpoint.positional)
     return _callable(touchpoint.parameters, touchpoint.positional)
+
+
+def _projection_callable(names):
+    result = _callable()
+    result.__signature__ = inspect.Signature([
+        inspect.Parameter(name, inspect.Parameter.POSITIONAL_OR_KEYWORD) for name in names
+    ])
+    return result
 
 
 def _resolve(root: object, attribute: str) -> object:
@@ -733,7 +745,7 @@ def test_adapter_bind_sites_and_rebound_contracts_are_a_bijection():
         touchpoint.path for touchpoint in REWRITTEN_FORWARD_CALLEE_TOUCHPOINTS
     }
     assert rebound_paths == set(contract_paths)
-    assert (len(rebound_paths), len(caller_paths), len(callee_paths)) == (48, 3, 24)
+    assert (len(rebound_paths), len(caller_paths), len(callee_paths)) == (48, 4, 25)
     assert rebound_paths.isdisjoint(caller_paths | callee_paths)
 
 
@@ -748,6 +760,67 @@ def test_adapter_bind_scan_rejects_every_undeclared_binder_form(binder: str):
     )
     with pytest.raises(AssertionError, match=r"unsupported adapter \.bind binder"):
         _bind_records_for_tree(Path("synthetic_adapter.py"), tree)
+
+
+def test_kandinsky_accepts_only_the_two_complete_default_lists():
+    contract = REBOUND_CONTRACTS_BY_PATH["comfy.ldm.kandinsky5.model.Kandinsky5._forward"]
+
+    options = {}
+
+    def older(self, x, timestep, context, y, time_dim_replace=None,
+              transformer_options=options, **kwargs):
+        pass
+
+    def newer(self, x, timestep, context=None, y=None, time_dim_replace=None,
+              transformer_options=options, **kwargs):
+        pass
+
+    for form in (older, newer):
+        signature = inspect.signature(form)
+        assert rebound_signature_incompatibility(signature, contract) is None
+        modules, patcher, detection, quantized = _fake_surface()
+        modules["comfy.ldm.kandinsky5.model"].Kandinsky5._forward = form
+        _assert_fake_surface(modules, patcher, detection, quantized)
+        params = list(signature.parameters.values())
+        for i in range(len(params)):
+            removed = signature.replace(parameters=params[:i] + params[i + 1:])
+            assert rebound_signature_incompatibility(removed, contract)
+        for i, default in ((4, False), (5, 0), (6, None), (6, []), (6, {"key": True})):
+            changed = params.copy()
+            changed[i] = params[i].replace(default=default)
+            assert rebound_signature_incompatibility(signature.replace(parameters=changed), contract)
+        swapped = params.copy()
+        swapped[3], swapped[4] = params[4], params[3]
+        assert rebound_signature_incompatibility(signature.replace(parameters=swapped), contract)
+        extra = inspect.Parameter("extra", inspect.Parameter.POSITIONAL_OR_KEYWORD, default=None)
+        assert rebound_signature_incompatibility(
+            signature.replace(parameters=[*params[:-1], extra, params[-1]]), contract)
+    for i, default in ((2, None), (3, inspect.Parameter.empty), (3, 0)):
+        params = list(inspect.signature(newer).parameters.values())
+        params[i] = params[i].replace(default=default)
+        assert rebound_signature_incompatibility(inspect.Signature(params), contract)
+
+
+def test_kandinsky_projection_takes_exactly_five_positional_arguments():
+    modules, patcher, detection, quantized = _fake_surface()
+    attention = modules["comfy.ldm.kandinsky5.model"].SelfAttention
+    prefix = ("self", "x", "freqs", "proj_fn")
+    for last in ("norm", "norm_fn"):
+        attention._compute_qk = _projection_callable((*prefix, last))
+        _assert_fake_surface(modules, patcher, detection, quantized)
+    for wrong in (prefix, (*prefix, "scale"), (*prefix, "norm", "more"),
+                  ("self", "freqs", "x", "proj_fn", "norm")):
+        attention._compute_qk = _projection_callable(wrong)
+        with pytest.raises(RuntimeError, match=r"SelfAttention\._compute_qk"):
+            _assert_fake_surface(modules, patcher, detection, quantized)
+    for wrong_kind in (_callable(positional=(*prefix, "norm")),
+                       _callable(positional=prefix, parameters=("norm",))):
+        attention._compute_qk = wrong_kind
+        with pytest.raises(RuntimeError, match=r"SelfAttention\._compute_qk"):
+            _assert_fake_surface(modules, patcher, detection, quantized)
+    attention._compute_qk = lambda self, x, freqs, proj_fn, norm=None: None
+    with pytest.raises(RuntimeError, match=r"SelfAttention\._compute_qk"):
+        _assert_fake_surface(modules, patcher, detection, quantized)
 
 
 def test_every_declared_replacement_accepts_its_target_stock_call_shapes():

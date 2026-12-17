@@ -5,10 +5,13 @@ because this adapter has no text mask. USP binds forward_orig and visual
 self-attention directly: decoder cross-attention shares transformer_options
 and must stay stock, as must the text blocks. CFG padding binds _forward.
 """
+import copy
+from types import SimpleNamespace
+
 import pytest
 import torch
 
-from dgx_monarch.adapters import base
+from dgx_monarch.adapters import base, cfg_pad_rows
 from dgx_monarch.adapters.base import InjectionContext, UnsupportedModelError
 from dgx_monarch.adapters.kandinsky5 import Kandinsky5Adapter, _trim_context_or_raise
 
@@ -138,6 +141,90 @@ def test_inject_cfg_pad_forward_binds_forward():
     Kandinsky5Adapter().inject_cfg_pad_forward(model)
     assert model._forward is not _STOCK
     assert model.forward_orig is _STOCK  # pure-cfg keeps the stock block loop
+
+
+def test_stock_cfg_reentry_uses_the_current_replica_and_consumes_only_the_stamp():
+    calls = []
+    marker = object()
+    options = {}
+
+    class Model:
+        def _forward(self, x, timestep, context, y, time_dim_replace, transformer_options, **kwargs):
+            calls.append((self, context.shape[1]))
+            assert transformer_options is options
+            assert kwargs == {"marker": marker}
+            assert x is timestep is y is time_dim_replace is marker
+            if context.shape[1] == 3:
+                return self._forward(x, timestep, context[:, :2], y, time_dim_replace,
+                                     transformer_options, **kwargs)
+            return context
+
+    model = Model()
+    for _ in range(2):
+        Kandinsky5Adapter().inject_cfg_pad_forward(model)
+    replica = copy.deepcopy(model)
+    cfg_pad_rows.assert_read(replica, "kandinsky5")
+    out = replica._forward(marker, marker, torch.zeros(1, 5, 4), marker, marker, options,
+                           marker=marker, **{cfg_pad_rows.TEXT_ROWS: torch.tensor([3])})
+    assert calls == [(replica, 3), (replica, 2)]
+    assert torch.equal(out, torch.zeros(1, 2, 4))
+
+
+def test_visual_attention_uses_both_stock_projection_results():
+    model = _FakeK5(visual=1)
+    attention = model.visual_transformer_blocks[0].self_attention
+    attention.num_heads, attention.head_dim = 2, 3
+    attention.to_query, attention.query_norm = object(), object()
+    attention.to_key, attention.key_norm = object(), object()
+    attention.to_value = attention.out_layer = lambda x: x
+    x = torch.zeros(1, 4, 6)
+    freqs = object()
+    calls = []
+
+    def compute(rows, rope, proj, norm, /):
+        assert rows is x and rope is freqs
+        calls.append((proj, norm))
+        return torch.full((1, 4, 2, 3), float(len(calls)))
+
+    def dispatch(q, k, v, heads, drop_rows):
+        assert heads == 2 and drop_rows is None
+        assert torch.equal(q, x + 1) and torch.equal(k, x + 2)
+        return v
+
+    attention._compute_qk = compute
+    Kandinsky5Adapter().inject_usp(model, InjectionContext(topology_sp=2, usp_attention=dispatch))
+    assert torch.equal(attention.forward(x, freqs), x)
+    assert calls == [(attention.to_query, attention.query_norm),
+                     (attention.to_key, attention.key_norm)]
+
+
+@pytest.mark.parametrize("sp", [1, 2])
+def test_cfg_worker_binds_only_the_selected_forward(monkeypatch, sp):
+    from dgx_monarch.actor.worker import GPUWorker
+    from dgx_monarch.adapters import quant_activation_scale
+
+    class Bound(Exception):
+        pass
+
+    def after_injection(*args, **kwargs):
+        raise Bound
+
+    model = _FakeK5()
+    patcher = SimpleNamespace(model=SimpleNamespace(diffusion_model=model), model_options={})
+    dispatch = SimpleNamespace(bind_capability=lambda *_: None, effective_kernel="TORCH_FLASH")
+    worker = SimpleNamespace(topology={"cfg": 2, "ulysses": sp}, _attn=dispatch)
+    monkeypatch.setattr("dgx_monarch.actor.worker.store_fsdp.validate_injection", lambda *_: None)
+    monkeypatch.setattr("dgx_monarch.actor.partial_load_guard.install", lambda *_: None)
+    monkeypatch.setattr("dgx_monarch.actor.held_rows_price.install", lambda *_: None)
+    monkeypatch.setattr("dgx_monarch.adapters.adapter_for", lambda *_: Kandinsky5Adapter())
+    monkeypatch.setattr("dgx_monarch.adapters.sol_attention.bind_sol_scope", lambda *_: None)
+    monkeypatch.setattr("dgx_monarch.adapters.attention_capability.assert_kernel_capability",
+                        lambda *_: None)
+    monkeypatch.setattr(quant_activation_scale, "install", after_injection)
+    with pytest.raises(Bound):
+        GPUWorker._inject_for_topology(worker, patcher, "bf16", [], None)
+    assert (model._forward is _STOCK) == (sp > 1)
+    assert (model.forward_orig is _STOCK) == (sp == 1)
 
 
 # The matches() trio (video and image exact-type accept, typed refusal of an
