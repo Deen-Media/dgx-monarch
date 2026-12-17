@@ -943,7 +943,7 @@ def test_time_bound_leaves_an_occupied_alarm_untouched(monkeypatch, occupied):
     fake.getsignal.return_value = fake.signal.return_value = handler
     fake.getitimer.return_value = timer
     monkeypatch.setattr(sys.modules[__name__], "signal", fake)
-    with pytest.raises(RuntimeError, match="SIGALRM|ITIMER_REAL"):
+    with pytest.raises(RuntimeError, match=r"SIGALRM|ITIMER_REAL"):
         with _within(3):
             pytest.fail("replaced a caller's alarm")
     fake.signal.assert_not_called()
