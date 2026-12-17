@@ -594,6 +594,15 @@ The user runs it in their terminal and supplies the saved path or confirms
 completion. The agent reads and interprets the report locally. Do not ask the
 user to paste raw firewall rules into chat or decide whether the rules are
 safe. Keep reports private. The collector makes no network or firewall changes.
+The privileged read can time out after 60 seconds, including time spent
+at the password prompt. The report then sets `status` to `timeout` and
+uses the `stop` field to say whether the command ended, was killed or
+refused the stop request. For this privileged read, `killed` means the
+child exited on `SIGKILL`. The exit status cannot identify who sent it.
+A refused request can leave the command running.
+If the command ended or was killed, the collector tries to restore any
+terminal settings it saved before the prompt.
+Echo may already have been off, and restoration can fail.
 
 A complete report is not a safety verdict. Interpret the configured rules,
 routes, selected fabric interfaces and physical topology together against

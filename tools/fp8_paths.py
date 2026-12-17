@@ -8,7 +8,9 @@
 It reads safetensors headers, plus the few bytes of each per-layer
 ``comfy_quant`` record a header points at, and imports no ComfyUI, torch or
 CUDA, so it runs on a CPU box and beside a live render. Directories are walked
-for ``.safetensors`` and ``.sft`` files; rows name files, never paths. For
+for ``.safetensors`` and ``.sft`` files; rows name files, never paths. A file
+it cannot read keeps its row, with the error and no prediction, and the exit
+code is then 1, as it is when ``--comfy-dir`` finds the rule changed. For
 each file it reports:
 
 - comfy-kitchen quantization metadata: where ComfyUI finds it (the header's
@@ -331,11 +333,11 @@ def iter_files(targets: list[Path]) -> list[Path]:
     return sorted(found.values(), key=lambda p: p.name.lower())
 
 
-def table(rows: list[tuple[Facts, list[Pick]]]) -> str:
+def table(rows: list[tuple[Facts, list[Pick] | None]]) -> str:
     out = ["| File | GiB | Kitchen metadata | Weight dtype | " + " | ".join(s[0] for s in SETTINGS) + " |",
            "|---|---:|---|---|" + "---|" * len(SETTINGS)]
     for facts, picks in rows:
-        if facts.error:
+        if picks is None:
             out.append(f"| {facts.name} | | unreadable: {facts.error} | |" + " |" * len(SETTINGS))
             continue
         meta = f"{kitchen_label(facts)} ({'; '.join(facts.sources)})" if facts.kitchen else "none"
@@ -404,11 +406,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--comfy-dir", type=Path, help="check the reproduced rule against this ComfyUI checkout")
     args = parser.parse_args(argv)
     fp8_compute = not args.no_fp8_compute
-    rows = []
+    rows: list[tuple[Facts, list[Pick] | None]] = []
     comfy_dir = args.comfy_dir.expanduser() if args.comfy_dir else None
     for path in iter_files([t.expanduser() for t in args.targets]):
         facts = read_facts(path, comfy_dir)
-        rows.append((facts, [predict(facts, fast, loader_fast, fp8_compute) for _, fast, loader_fast in SETTINGS]))
+        # A file nobody could read keeps its row and gets no prediction: a pick
+        # needs the header's facts, and a guess beside the error would read as one.
+        rows.append((facts, None if facts.error else [
+            predict(facts, fast, loader_fast, fp8_compute) for _, fast, loader_fast in SETTINGS]))
+    unread = [facts.name for facts, picks in rows if picks is None]
     drift = check_rule(args.comfy_dir.expanduser()) if args.comfy_dir else None
     if args.json:
         print(json.dumps({
@@ -416,12 +422,13 @@ def main(argv: list[str] | None = None) -> int:
             "comfy": None if args.comfy_dir is None else {"version": comfy_version(args.comfy_dir.expanduser()),
                                                           "missing_clauses": drift},
             "files": [{**asdict(facts), "kitchen_label": kitchen_label(facts) if facts.kitchen else None,
-                       "picks": {name: asdict(pick) for (name, _, _), pick in zip(SETTINGS, picks, strict=True)}}
+                       "picks": None if picks is None else {
+                           name: asdict(pick) for (name, _, _), pick in zip(SETTINGS, picks, strict=True)}}
                       for facts, picks in rows],
         }, indent=1))
     else:
         print(table(rows))
-        noted = [(facts.name, name, note) for facts, picks in rows
+        noted = [(facts.name, name, note) for facts, picks in rows if picks is not None
                  for (name, _, _), pick in zip(SETTINGS, picks, strict=True) for note in pick.notes]
         if noted:
             print("\n* " + "\n* ".join(f"{name}, {setting}: {note}" for name, setting, note in noted))
@@ -429,7 +436,10 @@ def main(argv: list[str] | None = None) -> int:
             version = comfy_version(args.comfy_dir.expanduser())
             print(f"\nComfyUI {version}: " + ("the reproduced rule holds." if not drift else
                   "these clauses are gone, so the table may be wrong: " + "; ".join(drift)))
-    return 1 if drift else 0
+    if unread:
+        print(f"could not read {len(unread)} file(s), so they have no prediction: " + ", ".join(unread),
+              file=sys.stderr)
+    return 1 if drift or unread else 0
 
 
 if __name__ == "__main__":

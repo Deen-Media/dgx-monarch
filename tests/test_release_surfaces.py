@@ -359,6 +359,37 @@ def test_ci_requires_exact_sdist_and_python_module_membership():
     assert "ignored Claude worktree content leaked into sdist" in workflow
 
 
+def _workflows() -> dict[str, str]:
+    return {path.name: path.read_text() for path in sorted((REPO / ".github" / "workflows").glob("*.yml"))}
+
+
+def test_the_studio_workflow_runs_on_every_push_the_main_workflow_runs_on():
+    """A merge to main ran the unit jobs and skipped the Studio checks."""
+    triggers = {}
+    for name in ("ci.yml", "studio.yml"):
+        # YAML 1.1 reads the bare key `on` as the boolean true.
+        loaded = yaml.safe_load(_workflows()[name])
+        triggers[name] = loaded.get("on", loaded.get(True))
+    assert triggers["studio.yml"]["push"]["branches"] == triggers["ci.yml"]["push"]["branches"]
+    assert "main" in triggers["studio.yml"]["push"]["branches"]
+    assert "pull_request" in triggers["studio.yml"]
+
+
+def test_every_action_is_pinned_to_one_commit_with_its_version_beside_it():
+    """One workflow held an older revision of an action than the rest, with no
+    version beside it to show the difference."""
+    revisions: dict[str, set[str]] = {}
+    for name, text in _workflows().items():
+        for line in text.splitlines():
+            if "uses:" not in line:
+                continue
+            match = re.fullmatch(r"\s*-?\s*uses: ([\w./-]+)@([0-9a-f]{40}) # (v\d+\.\d+\.\d+)", line)
+            assert match, f"{name}: {line.strip()}"
+            revisions.setdefault(match[1], set()).add(f"{match[2]} {match[3]}")
+    assert revisions
+    assert {action: len(pins) for action, pins in revisions.items() if len(pins) != 1} == {}
+
+
 def test_repository_tool_caches_are_ignored():
     ignored = set((REPO / ".gitignore").read_text().splitlines())
     assert {".venv/", ".mypy_cache/", ".hypothesis/"} <= ignored
@@ -367,11 +398,31 @@ def test_repository_tool_caches_are_ignored():
 def test_ci_uses_production_torch_build_for_fake_cuda_contracts():
     workflow = (REPO / ".github" / "workflows" / "ci.yml").read_text()
     setup = (REPO / "scripts" / "setup_env.sh").read_text()
-    requirement = "torch==2.12.0 --index-url https://download.pytorch.org/whl/cu132"
+    requirement = "torch==2.15.0 --index-url https://download.pytorch.org/whl/cu132"
 
-    assert f"pip install --no-cache-dir {requirement}" in workflow
-    assert requirement in setup
-    assert '("2.12.0+cu132", "13.2", False)' in workflow
+    # Setup and both unit jobs request torch 2.15.0 from the cu132 index.
+    # The unit jobs also verify the loaded torch build and CUDA version.
+    assert workflow.count(f"pip install --no-cache-dir {requirement}") == 2
+    assert 'TORCH_PIN="2.15.0"' in setup
+    assert '"torch==$TORCH_PIN" --index-url https://download.pytorch.org/whl/cu132' in setup
+    assert workflow.count('("2.15.0+cu132", "13.2", False)') == 2
+    jobs = yaml.safe_load(workflow)["jobs"]
+    for name in ("lint-and-unit", "lint-and-unit-arm64"):
+        steps = jobs[name]["steps"]
+        install, = [step for step in steps if step.get("name") == "Install (pinned CUDA-linked torch + pinned monarch)"]
+        suite, = [step for step in steps if step.get("name") == "pytest (no-GPU unit suite)"]
+        assert "if" not in install and "if" not in suite
+        assert steps.index(install) < steps.index(suite)
+        commands = install["run"].splitlines()
+        install_at = commands.index(f"pip install --no-cache-dir {requirement}")
+        verify_at = commands.index(
+            "python -c 'import torch; actual = (torch.__version__, torch.version.cuda, torch.cuda.is_available()); "
+            'assert actual == ("2.15.0+cu132", "13.2", False), actual\''
+        )
+        assert install_at < commands.index("python tools/check_dependencies.py") < verify_at
+        assert suite["run"].strip() == "bash scripts/test_cpu.sh"
+    assert not re.search(r"torch==(?!2\.15\.0\b)\d", workflow + setup)
+    assert "2.12" not in workflow
     assert "python tools/check_dependencies.py" in workflow
     assert "python -m pip check" not in workflow
     assert "Install (pinned CUDA-linked torch + pinned monarch)" in workflow

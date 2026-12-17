@@ -2405,7 +2405,8 @@ The tool reads safetensors headers only and imports neither ComfyUI nor torch.
 For each file it prints the quantization metadata it carries, its weight dtype
 and the class ComfyUI picks in four settings: plain, `--fast fp8_matrix_mult`,
 `weight_dtype=fp8_e4m3fn_fast`, and both. `--comfy-dir` checks that a ComfyUI
-checkout still holds the rule the tool reproduces. Among the FP8 files the
+checkout still holds the rule the tool reproduces. A file it cannot read gets
+no prediction, and the tool then exits 1. Among the FP8 files the
 templates name, the Qwen-Image 2512 and HunyuanImage 2.1 files are plain FP8.
 The Wan 2.1 T2V and I2V 14B fp8_scaled files and the LTX 2.3 distilled
 fp8_scaled file mark every layer full precision, so they compute in BF16 under

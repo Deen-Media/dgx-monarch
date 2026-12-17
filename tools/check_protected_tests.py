@@ -16,7 +16,12 @@ definition's decorators, argument defaults, or a class's bases and keywords.
 A skip mark (``pytest.mark.skip``, by any name) skips one test, never the
 module, and does not count. Removing a row from a table that
 a protected test is parametrized over therefore changes that test's digest, and
-so does a hook that skips every test of a module.
+so does a hook that skips every test of a module. The reached definitions
+enter the digest in the order the file holds them, each as often as it stands
+there, so swapping two statements that build a shared table, or removing one of
+two equal lines, changes the digest too. The digest includes where the test
+stands among those definitions, since a decorator or default can read an
+earlier binding. Comments and unrelated code can move line numbers freely.
 
 The import-time part is a tripwire for the common ways a module gets switched
 off, not a proof that none happened. These import-time skips are not seen: one
@@ -49,19 +54,28 @@ from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 MANIFEST = Path("tests/protected_test_inventory.json")
-MANIFEST_VERSION = 2
+# 3: ordered definitions, including repetitions, and the test position among
+# them. Version 2 held the definitions as a sorted set.
+MANIFEST_VERSION = 3
 # 64 bits: the guard detects accidental or unreviewed edits, and a reviewer
 # reads every re-baselined test, so a longer digest adds nothing.
 DIGEST_HEX_CHARS = 16
 REQUIRED_FILES = (
     "tests/refusal_class_ledger.json",
+    # Every file of tests/canary; tests/test_protected_test_inventory.py holds
+    # this list to the folder, so a new canary cannot be left out.
     "tests/canary/bake_equivalence_canary.py",
+    "tests/canary/canary_sessions.py",
     "tests/canary/comfy_entrypoint_canary.py",
     "tests/canary/comfy_seam_contracts.py",
     "tests/canary/import_canary.py",
+    "tests/canary/monarch_cpu_smoke.py",
+    "tests/canary/monarch_lost_rank_smoke.py",
     "tests/canary/monarch_surface_canary.py",
     "tests/canary/slab_hook_canary.py",
     "tests/canary/template_widget_canary.py",
+    "tests/canary/video_export_canary.py",
+    "tests/canary/xfuser_import_surface.py",
 )
 SUITE_MODULES = (
     "tests/test_capacity_quote.py",
@@ -121,6 +135,8 @@ _IMPLICIT_CLASS_NAMES = frozenset({
 # alias rendered alone, so adding an unrelated name to an import line does not
 # change every digest that uses that line.
 _Unit = ast.AST | tuple[str, ...]
+# id(unit) to (line, column, index on the line) for the units that are not syntax nodes.
+_Positions = dict[int, tuple[int, int, int]]
 
 
 def _valid_relative_path(value: object) -> bool:
@@ -269,18 +285,29 @@ def _bound_names(statement: ast.stmt) -> set[str]:
     return names
 
 
-def _definitions(statements: Iterable[ast.stmt]) -> dict[str, list[_Unit]]:
+def _position(unit: _Unit, positions: _Positions) -> tuple[int, int, int]:
+    """Where a unit stands in the file, for ordering only: it never reaches a digest."""
+    if isinstance(unit, tuple):
+        return positions[id(unit)]
+    return (getattr(unit, "lineno", 0), getattr(unit, "col_offset", 0), 0)
+
+
+def _definitions(statements: Iterable[ast.stmt], positions: _Positions) -> dict[str, list[_Unit]]:
+    """The units that bind each name. An imported name is a unit of its own with
+    no syntax node, so its place in the file is noted in ``positions``."""
     definitions: dict[str, list[_Unit]] = {}
     for statement in statements:
         if isinstance(statement, ast.ImportFrom):
-            for alias in statement.names:
-                unit = ("ImportFrom", statement.module or "", str(statement.level or 0),
-                        alias.name, alias.asname or "")
+            for index, alias in enumerate(statement.names):
+                unit: _Unit = ("ImportFrom", statement.module or "", str(statement.level or 0),
+                               alias.name, alias.asname or "")
+                positions[id(unit)] = (statement.lineno, statement.col_offset, index)
                 definitions.setdefault(alias.asname or alias.name, []).append(unit)
             continue
         if isinstance(statement, ast.Import):
-            for alias in statement.names:
+            for index, alias in enumerate(statement.names):
                 unit = ("Import", alias.name, alias.asname or "")
+                positions[id(unit)] = (statement.lineno, statement.col_offset, index)
                 definitions.setdefault(alias.asname or alias.name.split(".")[0], []).append(unit)
             continue
         for name in _bound_names(statement):
@@ -462,10 +489,10 @@ class _Scope:
     the scope's lifetime, so ``id(unit)`` is a stable memo key.
     """
 
-    def __init__(self, statements: Iterable[ast.stmt], implicit_names: frozenset[str], *,
-                 module: bool = False):
+    def __init__(self, statements: Iterable[ast.stmt], implicit_names: frozenset[str],
+                 positions: _Positions, *, module: bool = False):
         statements = list(statements)
-        self.definitions = _definitions(statements)
+        self.definitions = _definitions(statements, positions)
         self.implicit = [
             unit for name, units in self.definitions.items() for unit in units
             if name in implicit_names or _is_autouse_fixture(unit)
@@ -497,7 +524,8 @@ class _Scope:
 
 def digest_tests(tree: ast.Module) -> dict[str, str]:
     """Digest every collected test in one parsed test module."""
-    module = _Scope(tree.body, _IMPLICIT_MODULE_NAMES, module=True)
+    positions: _Positions = {}
+    module = _Scope(tree.body, _IMPLICIT_MODULE_NAMES, positions, module=True)
     classes: dict[int, _Scope] = {}
     texts: dict[int, str] = {}
     digests: dict[str, str] = {}
@@ -507,7 +535,9 @@ def digest_tests(tree: ast.Module) -> dict[str, str]:
             # A method also reaches its class's decorators, marks, hooks,
             # autouse fixtures and the members it names; all of those then
             # resolve their own names against the module.
-            scope = classes.setdefault(id(owner), _Scope(owner.body, _IMPLICIT_CLASS_NAMES))
+            if id(owner) not in classes:
+                classes[id(owner)] = _Scope(owner.body, _IMPLICIT_CLASS_NAMES, positions)
+            scope = classes[id(owner)]
             reached += scope.reach([node], node)
             reached += owner.decorator_list
             reached += module.reach([node, *reached], owner)
@@ -516,8 +546,18 @@ def digest_tests(tree: ast.Module) -> dict[str, str]:
         for unit in reached:
             if id(unit) not in texts:
                 texts[id(unit)] = _render_unit(unit)
-        rendered = sorted({texts[id(unit)] for unit in reached})
-        payload = json.dumps([_render(node, omit_name=True), rendered], separators=(",", ":"))
+        # In the order the file holds them, each as often as it stands there:
+        # two statements in the other order, or one of two equal lines removed,
+        # can give the test other inputs. The walk above follows names through
+        # sets, so its own order means nothing and is not used.
+        unique = {id(unit): unit for unit in reached}.values()
+        ordered = sorted(unique, key=lambda unit: _position(unit, positions))
+        rendered = [texts[id(unit)] for unit in ordered]
+        # Record only the relative position. Moving a binding past a decorator
+        # or argument default changes its value without reordering helpers.
+        at = _position(node, positions)
+        before = sum(_position(unit, positions) < at for unit in ordered)
+        payload = json.dumps([_render(node, omit_name=True), before, rendered], separators=(",", ":"))
         digests[name] = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:DIGEST_HEX_CHARS]
     return dict(sorted(digests.items()))
 
@@ -635,12 +675,22 @@ def _flatten(protected: object) -> dict[str, str | None]:
     return flat
 
 
-def rebaseline_report(previous: object, current: dict[str, dict[str, str]]) -> list[str]:
-    """Name each protected test a re-baseline removes, adds or changes."""
+def rebaseline_report(previous: object, current: dict[str, dict[str, str]],
+                      previous_version: object = MANIFEST_VERSION) -> list[str]:
+    """Name each protected test a re-baseline removes, adds or changes.
+
+    Across formats a recomputed digest may equal the old string or differ.
+    Neither outcome identifies which test bodies changed.
+    """
     old = _flatten(previous)
     new = _flatten(current)
     lines = [f"removed: {key}" for key in sorted(old.keys() - new.keys())]
     lines += [f"added: {key}" for key in sorted(new.keys() - old.keys())]
+    if previous_version != MANIFEST_VERSION and isinstance(previous, dict):
+        kept = len(old.keys() & new.keys())
+        return [*lines, f"digest format changed (manifest version {previous_version!r} to "
+                        f"{MANIFEST_VERSION}): digests recomputed for {kept} retained tests. "
+                        "Comparing different algorithms cannot identify body edits."]
     lines += [
         f"{'changed' if old[key] is not None else 'first digest'}: {key}"
         for key in sorted(old.keys() & new.keys())
@@ -649,12 +699,15 @@ def rebaseline_report(previous: object, current: dict[str, dict[str, str]]) -> l
     return lines
 
 
-def _previous_tests(manifest: Path) -> object:
+def _previous_tests(manifest: Path) -> tuple[object, object]:
+    """The protected tests the manifest on disk records, and its version."""
     try:
         value = json.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError):
-        return None
-    return value.get("protected_tests") if isinstance(value, dict) else None
+        return None, MANIFEST_VERSION
+    if not isinstance(value, dict):
+        return None, MANIFEST_VERSION
+    return value.get("protected_tests"), value.get("version")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -673,7 +726,8 @@ def main(argv: list[str] | None = None) -> int:
         if errors:
             print("\n".join(errors), file=sys.stderr)
             return 1
-        report = rebaseline_report(_previous_tests(manifest), protected_tests)
+        previous, previous_version = _previous_tests(manifest)
+        report = rebaseline_report(previous, protected_tests, previous_version)
         # discover() builds every mapping in sorted order, so the file is
         # byte-stable while version stays the first key a reader sees.
         manifest.write_text(json.dumps(inventory, indent=2) + "\n", encoding="utf-8")

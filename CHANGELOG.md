@@ -3902,6 +3902,47 @@ sections after them list every change.
 - Fix: Studio's Queue no longer offers Retry on a failed or cancelled job
   that another ComfyUI client queued, which the companion always refused; the
   row says to reuse and review its workflow instead.
+- Fix: `scripts/comfy-driver.sh --log` refuses a log path that is a symlink to
+  nothing, which it accepted and then created the file the link pointed at.
+  The log writer ignores INT, QUIT and HUP so it can keep copying shutdown
+  lines while the log and original stdout remain writable. An IPv6 `--listen` address
+  is printed in brackets. The launcher reads every line of the legacy
+  `EXTRA_ARGS` input where only the first counted, and a
+  carriage return in it is refused.
+- Fix: `scripts/setup_env.sh` requests torch 2.15.0 from the cu132 index
+  instead of 2.12.0. A different local build of 2.15.0 can satisfy pip.
+  The helper does not verify the CUDA build. With `--comfy`, a broken
+  installed torchaudio can still stop setup even if ComfyUI no longer
+  requires it. When the helper replaces torch, it reports torchvision
+  and torchaudio requirements that conflict with the installed version
+  and any sageattention module it finds. It offers advice after the torch
+  step, then checks the environment again at exit and prints updated
+  advice on stderr. The torch notes name their box. The torch step
+  upgrades no companion; with `--comfy`, the ComfyUI requirements step may
+  still replace a torchvision pinned to the old torch, and the last note
+  never says to remove a torchaudio the same run copied from the donor and
+  saw import. The helper recommends a compatible torchvision build even
+  after a torch downgrade. It suggests pip removal only if pip manages
+  the installation and has a complete `RECORD`. Neither an import nor a
+  requirement proves which torch was used at build time. The helper
+  checks the installed torch distribution against complete
+  version requirements, skipping markers, direct references and malformed
+  lines. If a usable parser or matching torch metadata is missing, the
+  note says the check did not run.
+  It removes its constraint folder when an install fails. Where
+  it cannot remove the folder, it goes on, names the folder and its box in
+  one line after the note, and keeps the exit status the run had. It
+  handles home paths containing `=`. The donor fallback checks for links
+  and overlapping package paths before replacing torchaudio and its
+  metadata. It leaves other wheel payloads alone and omits their entries
+  from the copied `RECORD`. It accepts a donor without a package record
+  but requires a regular `torchaudio/__init__.py`. A namespace alone
+  fails the local import check. The helper judges an IPv4-mapped
+  `DGXM_SIBLING` by the IPv4 address inside it.
+- Fix: `tools/collect_network_state.py --sudo` reports whether a timed-out
+  command ended, was killed or refused the signal. In the first two cases
+  it tries to restore the saved terminal settings. For the privileged
+  read, `killed` means the child exited on `SIGKILL`.
 - A guided render's spend marks, and the loader's record of the checkpoint it
   priced, are keyed by the task id ComfyUI's queue gives each run. Where the
   driver cannot read that id, nothing matches and every spend is priced live,
@@ -4154,6 +4195,44 @@ sections after them list every change.
   switch script could still print that it had switched. The tests that held
   the lifecycle lock around them now hold it around the real installation
   helper.
+- CI's two unit jobs request torch 2.15.0 instead of 2.12.0 and assert
+  torch 2.15.0+cu132 and CUDA 13.2. The Studio workflow runs on a push to main
+  as well as dev, and every action is pinned to one revision with its version
+  beside it.
+- `tools/leak_check.py` scans tracked bytes and gzip streams beginning at the
+  start of a file or of a member's expanded data, including after a plain
+  member. Adjacent members are scanned together. Unreadable gzip streams
+  and expansion beyond three layers or 1 GiB per layer stop it with exit code 2.
+  The limit counts expanded bytes. The scanner tracks line and column as
+  it finds matches, avoiding a separate offset for every line.
+  Its GitHub token rule covers every token prefix, the one `gh auth token`
+  prints among them, and the dotted form of an installation token: `ghs_`
+  followed by 36 or more letters, digits, dots, dashes and underscores with a
+  digit among the first 128, so a long snake_case name with no digit and no
+  word of 20 or more letters is not read as one, and one that holds either
+  can still be (`--help` names both false alarms). A gzip file of many small
+  members, and a long run full of token prefixes, are each read in time that
+  grows with their size.
+- `tools/check_protected_tests.py` fingerprints a test's reachable code in
+  file order, including repeated statements and the test's position relative to
+  them. Format 3 recomputes the digests. A comparison across formats cannot
+  distinguish test edits from algorithm changes. The check lists all twelve
+  canary files.
+- Studio's parity baseline counts (18 nodes, 66 graphs) are the release's
+  own pinned numbers, where the inventory recounted them from the working
+  tree and so could never differ from it.
+- The repository tools say what they could not do: `tools/fp8_paths.py`
+  exits 1 with no prediction for a file it cannot read,
+  `tools/h3_image_row_check.py` refuses a rank count below 1 in `--world`
+  and assigns zero real rows to fully padded ranks.
+  `tools/campaign_stats.py` counts a recycle only when it succeeded
+  (`recycle_failed` holds the rest). It checks ordered CSV headers even in
+  exports with no rows and refuses unreadable gzip files, missing or duplicate
+  names and rows with the wrong field count. `tools/check_artifacts.py`
+  holds the manifest to the table `--sync` would write from the templates'
+  own lists. `tools/count_t5_tokens.py` follows a chain of string primitives
+  to its prompt. It exits 2 on a cycle, an unreadable prompt or a workflow
+  with no prompt.
 - The H3 context-window and sigma-shift tests against a real ComfyUI skip only
   on a ComfyUI older than 0.44.0. On 0.44.0 or newer a missing H3 node or
   helper fails the test, naming the version, where it skipped green.
