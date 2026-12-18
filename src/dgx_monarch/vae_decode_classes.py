@@ -15,7 +15,7 @@ from typing import Any
 from .vae_decode_buffers import check_tensor_state
 from .vae_decode_code import _BUILTIN, _METADATA, _PLAIN, NoCensus, _outside, _Reader, canonical, qualified
 from .vae_decode_graph import TORCH_STORES, check_module_mutators, check_store_and_tensors
-from .vae_decode_reads import IMPORT, _nested, global_reads, is_plain_module, reviewed_use, top, walk_values
+from .vae_decode_reads import IMPORT, _nested, global_reads, is_plain_module, is_type, reviewed_use, top, walk_values
 from .vae_decode_state import _EXTERNAL_PACKAGES, _has_interior_target, _jump_targets, _mutable, _selection
 from .vae_decode_wrappers import loaded_locals, writes_local
 
@@ -283,7 +283,7 @@ def _collect_fn_values(fn: types.FunctionType) -> list[Any] | None:
             val = ns[read[0]]
             values.append(val)
             for attr in read[1:]:
-                if is_plain_module(val) or type(val) in (argparse.Namespace, types.SimpleNamespace):
+                if is_plain_module(val) or type(val) is argparse.Namespace or type(val) is types.SimpleNamespace:
                     val = vars(val).get(attr)
                 elif issubclass(type(val), type):
                     val = _lookup_class_attr(val, attr)
@@ -423,7 +423,7 @@ def check_class_state(
 
     class_mutables: dict[str, list[Any]] = {}
     active_inits, dead_methods, g_bufs = (settings.active_inits, settings.dead_methods, settings.buffers) if settings is not None else (frozenset(), frozenset(), frozenset())
-    class_vals: list[Any] = [v for item in extra_vals for v in extract_class_values(item) if type(v) not in (types.FunctionType, type)]
+    class_vals: list[Any] = [v for item in extra_vals for v in extract_class_values(item) if not is_type(v, (types.FunctionType, type))]
     class_attrs, all_members, exc_ctors, direct = set(), set(), set(), direct_fns or set()
     no_init_call = not any(unsafe_init_ref(fn, code, lookup_strings) for fn in all_fns for code in _nested(fn.__code__))
     for owner in classes:
@@ -435,8 +435,8 @@ def check_class_state(
                 continue
             all_members.add(name)
             if not (type(item) is types.WrapperDescriptorType and item.__objclass__ is owner and item.__name__ == name):
-                class_vals.extend(v for v in extract_class_values(item) if type(v) not in (types.FunctionType, type))
-            if type(item) in _BUILTIN or type(item) in (types.FunctionType, staticmethod, classmethod, property, type):
+                class_vals.extend(v for v in extract_class_values(item) if not is_type(v, (types.FunctionType, type)))
+            if is_type(item, (*_BUILTIN, types.FunctionType, staticmethod, classmethod, property, type)):
                 continue
             class_attrs.add(name)
             if _mutable(item):

@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
 from .vae_decode_code import NoCensus, canonical
-from .vae_decode_reads import IMPORT, _nested, global_reads, is_plain_module, reviewed_use, top
+from .vae_decode_reads import IMPORT, _nested, global_reads, is_plain_module, is_type, reviewed_use, top
 from .vae_decode_wrappers import is_direct_bound_call, loaded_locals, writes_local
 
 
@@ -24,7 +24,7 @@ def _mutable(value: Any) -> bool:
         return any(_mutable(item) for item in value)
     if type(value) is slice:
         return any(_mutable(item) for item in (value.start, value.stop, value.step))
-    return type(value) in (list, dict, OrderedDict, set, bytearray, functools.partial)
+    return is_type(value, (list, dict, OrderedDict, set, frozenset, bytearray, functools.partial))
 
 
 _SUM = builtins.sum
@@ -44,17 +44,12 @@ def _has_interior_target(entries: list[int], start_offset: int, end_offset: int)
     return next_target < len(entries) and entries[next_target] <= end_offset
 
 
-def _pure_set_sum(
-    fn: types.FunctionType | None,
-    code: types.CodeType | None,
-    instructions: list[dis.Instruction],
-    load_pos: int | None,
-    end_pos: int,
-    value: Any,
-) -> bool:
+def _pure_set_sum(fn: types.FunctionType | None, code: types.CodeType | None, instructions: list[dis.Instruction],
+                  load_pos: int | None, end_pos: int, value: Any) -> bool:
     """Permit ``sum(s)`` over a set of plain integers when ``sum`` is the real builtin."""
     if (fn is None or code is None or load_pos is None or load_pos < 1
-            or type(value) is not set or not all(type(item) in (int, bool) for item in value)):
+            or (type(value) is not set and type(value) is not frozenset)
+            or not all(type(item) is int or type(item) is bool for item in value)):
         return False
     namespace = fn.__globals__
     if (type(namespace) is not dict or "sum" in namespace or fn.__builtins__ is not vars(builtins)
@@ -76,22 +71,22 @@ def _pure_set_sum(
     return entries is not None and not _has_interior_target(entries, prev.offset, call.offset)
 
 
+def _pure_frozenset_contains(value: Any, code: types.CodeType | None, ops: list[dis.Instruction], pos: int) -> bool:
+    return (type(value) is frozenset and code is not None and 0 < pos < len(ops) and ops[pos].opname == "CONTAINS_OP"
+            and all(is_type(i, (type(None), bool, int, float, str, bytes)) for i in value)
+            and (et := _jump_targets(code)) is not None and not _has_interior_target(et, ops[pos - 1].offset, ops[pos].offset))
+
+
 def _selection(
-    value: Any,
-    instructions: list[dis.Instruction],
-    pos: int,
-    *,
-    alternatives: bool = False,
-    fn: types.FunctionType | None = None,
-    code: types.CodeType | None = None,
-    load_pos: int | None = None,
+    value: Any, instructions: list[dis.Instruction], pos: int, *, alternatives: bool = False,
+    fn: types.FunctionType | None = None, code: types.CodeType | None = None, load_pos: int | None = None,
 ) -> None:
-    """A mutable reference may only feed literal indexing to an immutable value."""
+    """A mutable or unordered reference may only feed literal indexing or order-independent checks."""
     while _mutable(value):
         if pos + 1 >= len(instructions):
             break
-        if type(value) is set:
-            if _pure_set_sum(fn, code, instructions, load_pos, pos, value):
+        if type(value) is set or type(value) is frozenset:
+            if _pure_set_sum(fn, code, instructions, load_pos, pos, value) or _pure_frozenset_contains(value, code, instructions, pos):
                 return
             break
         key, op = instructions[pos:pos + 2]
@@ -99,7 +94,7 @@ def _selection(
             break
         if op.opname == "BINARY_OP" and op.argrepr != "[]":
             break
-        if type(value) in (dict, OrderedDict):
+        if type(value) is dict or type(value) is OrderedDict:
             # No lookup could be trusted until every key is known inert.
             if any(type(k) is not str and type(k) is not int for k in value):
                 break
@@ -117,7 +112,7 @@ def _selection(
             break
         pos += 2
     if _mutable(value):
-        if _pure_set_sum(fn, code, instructions, load_pos, pos, value):
+        if _pure_set_sum(fn, code, instructions, load_pos, pos, value) or _pure_frozenset_contains(value, code, instructions, pos):
             return
         raise NoCensus("the decoder may change or share an input across calls")
 
@@ -166,7 +161,7 @@ def receiver(fn: types.FunctionType, state: dict[str, Any], owner: type) -> list
                 if access.opname not in ("LOAD_ATTR", "LOAD_METHOD"):
                     raise NoCensus("the decoder may change or pass on a bound receiver")
                 if access.argval in state:
-                    _selection(state[access.argval], ops, i + 2)
+                    _selection(state[access.argval], ops, i + 2, code=code)
                 else:
                     sibling = namespace.get(access.argval)
                     if type(sibling) is not types.FunctionType or access.argval.startswith("__"):
@@ -245,7 +240,7 @@ def captures(fn: types.FunctionType, *, entry: bool, owner: type | None) -> None
                 if slot_idx != len(loaded) - 1:
                     raise NoCensus(f"{code.co_qualname}.{var}: a mutable input may escape via fused load")
                 value = mutable[var]
-                if type(value) in (functools.partial, types.MethodType):
+                if type(value) is functools.partial or type(value) is types.MethodType:
                     entries = _jump_targets(code)
                     if entries is None or not is_direct_bound_call(ops, pos, entries, method_load=False, allow_call=True):
                         raise NoCensus(f"{code.co_qualname}.{var}: a captured callable may expose mutable state")
@@ -254,7 +249,7 @@ def captures(fn: types.FunctionType, *, entry: bool, owner: type | None) -> None
                         and type(value) is tuple and pos + 2 == len(ops) and ops[-1].opname == "RETURN_VALUE"):
                     continue
                 try:
-                    _selection(value, ops, pos + 1)
+                    _selection(value, ops, pos + 1, code=code)
                 except NoCensus as exc:
                     raise NoCensus(f"{code.co_qualname}.{var}: {exc}") from exc
 
@@ -442,8 +437,7 @@ def check_module_uses(
             val = ns[read[0]]
             for attr in (None, *read[1:]):
                 if attr is not None:
-                    if not ((is_plain_module(val) or type(val) in (argparse.Namespace, types.SimpleNamespace))
-                            and attr in vars(val)):
+                    if not ((is_plain_module(val) or is_type(val, (argparse.Namespace, types.SimpleNamespace))) and attr in vars(val)):
                         val = None
                         break
                     val = vars(val)[attr]
@@ -454,11 +448,9 @@ def check_module_uses(
                 if not (is_library(mod, vars(val)) or (top(mod) in scope and is_rev)):
                     raise NoCensus(f"the decoder references an unverified module {mod}")
         mods: list[types.ModuleType] = [
-            m for v in ns.values()
-            for m in ([v] if is_plain_module(v)
-                      else [x for x in vars(v).values() if is_plain_module(x)]
-                      if type(v) in (argparse.Namespace, types.SimpleNamespace) else ())
-        ]
+            m for v in ns.values() for m in ([v] if is_plain_module(v)
+                                             else [x for x in vars(v).values() if is_plain_module(x)]
+                                             if is_type(v, (argparse.Namespace, types.SimpleNamespace)) else ())]
         for code in _nested(fn.__code__):
             ops = list(dis.get_instructions(code))
             if not is_rev and _RESTRICTED_ATTRS.intersection(code.co_names):

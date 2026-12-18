@@ -25,7 +25,7 @@ from .vae_decode_declarations import enum_descriptor_items, safe_enum_class, saf
 from .vae_decode_graph import STORES, Graph, Settings, attributes, empty_store, memo_owner, record_external
 from .vae_decode_graph import held as held
 from .vae_decode_history import check_declarations, check_history
-from .vae_decode_reads import bound, global_reads, stock_consumer, top
+from .vae_decode_reads import bound, global_reads, is_type, stock_consumer, top
 from .vae_decode_state import _EXTERNAL_PACKAGES as _EXTERNAL
 from .vae_decode_state import check_decoder_state, global_writes, is_real_external_module, table_use, unresolved_module
 
@@ -47,7 +47,7 @@ def _defines(order: tuple[type, ...], name: str) -> type | None:
     for owner in order:
         namespace = vars(type)["__dict__"].__get__(owner)
         if name in namespace:
-            if any(b in (types.FunctionType, staticmethod, classmethod)
+            if any(b is types.FunctionType or b is staticmethod or b is classmethod
                    for b in vars(type)["__mro__"].__get__(type(namespace[name]))):
                 return owner
             return None
@@ -71,7 +71,7 @@ def _code_text(
     value = unwrapped(value)
     if type(value) is types.FunctionType:
         return "function:" + reader.function(value)
-    if type(value) in (functools.partial, types.MethodType, *_BUILTIN):
+    if is_type(value, (functools.partial, types.MethodType, *_BUILTIN)):
         return reader.value(value)
     if type(value) is getattr(functools, "_lru_cache_wrapper", None):
         inner = vars(value).get("__wrapped__")
@@ -150,7 +150,7 @@ def _tensor_methods(fn: types.FunctionType, reader: _Reader, out: dict[str, str]
         for owner in tensor.__mro__:
             if name in vars(owner):
                 method = vars(owner)[name]
-                if type(method) in (types.FunctionType, *_BUILTIN):
+                if is_type(method, (types.FunctionType, *_BUILTIN)):
                     out[key] = reader.value(method)
                 break
 
@@ -235,13 +235,13 @@ def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners:
                     raise NoCensus(f"the decoder reads an unverified attention binding in {module}")
                 continue
             where = f"{module}.{name}"
-            if type(value) in _PLAIN:
+            if is_type(value, _PLAIN):
                 if top(module) not in scope:
                     continue
                 kind, text = "data", reader.value(value)
-                if type(value) in (str, bytes):
+                if type(value) is str or type(value) is bytes:
                     text = hashlib.sha256(text.encode()).hexdigest()
-            elif type(value) in (dict, list, tuple, set, frozenset):
+            elif is_type(value, (dict, list, tuple, set, frozenset)):
                 table = _table(value, reader, out, scope, [4096], caller=fn)
                 if reader.entry is not None:
                     table_use(fn, read, value)
@@ -298,7 +298,7 @@ def _check_transforms(module: Any, where: str, attributes: dict[str, Any]) -> No
     # misses a callable module or a ModuleList stored under a transform name.
     for name in ("weight_function", "bias_function"):
         value = inspect.getattr_static(module, name, attributes.get(name, ()))
-        if type(value) not in (list, tuple) or len(value) != 0:
+        if (type(value) is not list and type(value) is not tuple) or len(value) != 0:
             raise NoCensus(f"{where}.{name} may transform a weight during the decode")
     for name in ("weight_lowvram_function", "bias_lowvram_function"):
         if inspect.getattr_static(module, name, attributes.get(name)) is not None:

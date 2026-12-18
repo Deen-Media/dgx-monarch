@@ -63,7 +63,7 @@ def require_evidence(request: dict[str, Any]) -> None:
         if (type(site) is not str or not site.startswith(("global:", "attr:optimized_attention:"))
                 or not isinstance(binding, dict) or not _hex(binding.get("code"), 32)
                 or type(binding.get("name")) is not str or not binding["name"]
-                or "registry" not in binding or type(binding["registry"]) not in (str, type(None))):
+                or "registry" not in binding or (binding["registry"] is not None and type(binding["registry"]) is not str)):
             raise Decline("the request carries an unreadable attention binding")
     vae = request.get("vae")
     if not isinstance(vae, dict) or not _hex(vae.get("weight_fingerprint"), 32):

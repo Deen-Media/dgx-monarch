@@ -18,7 +18,7 @@ from .vae_decode_classes import _top_fast_local
 from .vae_decode_code import _BUILTIN, _METADATA, _PLAIN, NoCensus, _outside, _Reader, canonical, qualified
 from .vae_decode_declarations import enum_descriptor_items, safe_enum_class, safe_enum_state
 from .vae_decode_graph import Graph, Settings, active_constructors, attributes
-from .vae_decode_reads import _nested, bound, global_reads, reviewed_use
+from .vae_decode_reads import _nested, bound, global_reads, is_type, reviewed_use
 from .vae_decode_state import _arguments, _selection
 from .vae_decode_wrappers import unsafe_init_ref, writes_local
 
@@ -102,7 +102,7 @@ def check_declarations(reader: _Reader) -> set[types.FunctionType]:
         for name in (*_INIT_NAMES, "__init__"):
             member = members.get(name)
             if name == "__init__":
-                if type(member) in (staticmethod, classmethod) and type(member.__func__) is types.FunctionType:
+                if (type(member) is staticmethod or type(member) is classmethod) and type(member.__func__) is types.FunctionType:
                     _entry_reads(member.__func__, set())
                 elif type(member) is types.FunctionType and member.__code__.co_name == "__init__":
                     constructors[member] = id(owner)
@@ -381,7 +381,7 @@ def _scan_external_value(
                         ext_ctors.setdefault(id(member), (member, id(value)))
                     if id(member) not in seen:
                         pending.append(member)
-                elif type(member) in (staticmethod, classmethod):
+                elif type(member) is staticmethod or type(member) is classmethod:
                     _scan_external_value(member.__func__, ctx, budget, depth + 1)
                 elif type(member) is property:
                     for acc in (a for a in (member.fget, member.fset, member.fdel) if a is not None):
@@ -444,12 +444,12 @@ def check_external_and_class_state(
     ctx = (pending, seen, seen_classes, direct, ext_ctors)
     for fn in followed:
         for item in _arguments(fn).values():
-            if type(item) in (types.MethodType, functools.partial):
+            if type(item) is types.MethodType or type(item) is functools.partial:
                 _scan_external_value(item, ctx, [4096])
     for fn, read, mod, value, source in external_reads:
         if is_real_state_library(mod, source):
             continue
-        if type(value) in (dict, list, tuple, set, frozenset):
+        if is_type(value, (dict, list, tuple, set, frozenset)):
             if not _reviewed_stock_table_read(fn, read):
                 table_use(fn, read, value)
         _scan_external_value(value, ctx, [4096])
@@ -481,7 +481,7 @@ def check_external_and_class_state(
             mod, _name, value, source = found
             if is_real_state_library(mod, source):
                 continue
-            if type(value) in (dict, list, tuple, set, frozenset):
+            if is_type(value, (dict, list, tuple, set, frozenset)):
                 if not _reviewed_stock_table_read(fn, read):
                     table_use(fn, read, value)
             _scan_external_value(value, ctx, [4096])

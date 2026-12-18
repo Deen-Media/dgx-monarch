@@ -198,7 +198,7 @@ def _unwrap_callable_alias(raw: Any) -> tuple[Any, int]:
     """Unwrap staticmethod/classmethod/partial/MethodType and return ``(target, pos_shift)``."""
     v, shift = raw, 0
     for _ in range(8):
-        if type(v) in (staticmethod, classmethod):
+        if type(v) is staticmethod or type(v) is classmethod:
             v = v.__func__
         elif type(v) is functools.partial:
             shift += len(v.args)
@@ -412,7 +412,7 @@ def resolve_attr(rec_refs: frozenset[int] | None, attr: str, refs: dict[int, Any
             out.add(_UNK_REF)
             continue
         obj = refs.get(rid)
-        if is_plain_module(obj) or type(obj) in (types.SimpleNamespace, argparse.Namespace):
+        if is_plain_module(obj) or type(obj) is types.SimpleNamespace or type(obj) is argparse.Namespace:
             mvars = vars(obj)
             if attr in mvars:
                 v = mvars[attr]
@@ -423,7 +423,7 @@ def resolve_attr(rec_refs: frozenset[int] | None, attr: str, refs: dict[int, Any
         elif issubclass(type(obj), type):
             v = _mro_member(obj, attr)
             if v is not None:
-                if type(v) in (staticmethod, classmethod):
+                if type(v) is staticmethod or type(v) is classmethod:
                     v = v.__func__
                 refs[id(v)] = v
                 out.add(id(v))

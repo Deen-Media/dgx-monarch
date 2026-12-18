@@ -322,7 +322,7 @@ def active_constructors(
         active = nxt
     dead = {fn for cid, (o, _) in reader._classes.items() if cid not in graph_classes and cid not in live
             for val in _members(o).values()
-            if type(fn := val.__func__ if type(val) in (staticmethod, classmethod) else val) is types.FunctionType}
+            if type(fn := val.__func__ if (type(val) is staticmethod or type(val) is classmethod) else val) is types.FunctionType}
     return active, dead
 
 
@@ -359,7 +359,7 @@ def bare_module(namespace: dict[str, Any], read: tuple[Any, ...]) -> str | None:
             return None
         val = namespace[read[0]]
         for attr in read[1:]:
-            if not ((is_plain_module(val) or type(val) in (argparse.Namespace, types.SimpleNamespace)) and attr in vars(val)):
+            if not ((is_plain_module(val) or type(val) is argparse.Namespace or type(val) is types.SimpleNamespace) and attr in vars(val)):
                 return None
             val = vars(val)[attr]
     return f"module:{vars(val).get('__name__', '')}" if is_plain_module(val) else None

@@ -248,7 +248,7 @@ _EMPTY_BUILD_OPS = frozenset({"BUILD_LIST", "BUILD_TUPLE", "BUILD_MAP", "BUILD_S
 
 def extract_class_values(item: Any) -> list[Any]:
     """Unwrap standard class descriptors and partials so class-held mutators stay visible."""
-    if type(item) in (staticmethod, classmethod):
+    if type(item) is staticmethod or type(item) is classmethod:
         return extract_class_values(item.__func__)
     if type(item) is property:
         return [v for acc in (item.fget, item.fset, item.fdel) if acc is not None for v in extract_class_values(acc)]

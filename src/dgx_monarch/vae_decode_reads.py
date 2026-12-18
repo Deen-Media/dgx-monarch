@@ -236,7 +236,12 @@ def _same_constant(actual: Any, expected: Any) -> bool:
         return actual is Ellipsis
     if type(expected) is float:
         return struct.pack(">d", actual) == struct.pack(">d", expected)
-    return type(expected) in (type(None), int, bool, str, bytes) and bool(actual == expected)
+    return is_type(expected, (type(None), int, bool, str, bytes)) and bool(actual == expected)
+
+
+def is_type(val: Any, allowed: tuple[type, ...]) -> bool:
+    t = type(val)
+    return any(t is c for c in allowed)
 
 
 def stock_consumer(fn: types.FunctionType, module: str, field: str, value: Any) -> bool:
@@ -467,7 +472,7 @@ def walk_values(roots: Sequence[Any], check: Callable[[Any], bool], *, max_items
             return True
         if id(val) in seen:
             continue
-        items: Any = (val if type(val) in (tuple, list, set, frozenset)
+        items: Any = (val if is_type(val, (tuple, list, set, frozenset))
                       else (item for pair in val.items() for item in pair) if type(val) is dict
                       else (val.func, val.args, val.keywords, vars(val)) if type(val) is functools.partial
                       else (val.start, val.stop, val.step) if type(val) is slice else None)
@@ -479,16 +484,16 @@ def walk_values(roots: Sequence[Any], check: Callable[[Any], bool], *, max_items
 
 def is_dynamic_attr_mutator(val: Any) -> bool:
     return (any(val is target for target in _ATTR_MUTATOR_BUILTINS)
-            or (type(val) in _DESCRIPTOR_TYPES
+            or (is_type(val, _DESCRIPTOR_TYPES)
                 and getattr(val, "__name__", None) in ("__setattr__", "__delattr__", "__getattribute__")))
 
 
 def is_container_mutator(val: Any) -> bool:
     return (is_dynamic_attr_mutator(val) or val is builtins.getattr
             or (is_plain_module(val) and vars(val).get("__name__", "") in ("operator", "_operator"))
-            or (type(val) in (types.BuiltinFunctionType, types.FunctionType)
+            or ((type(val) is types.BuiltinFunctionType or type(val) is types.FunctionType)
                 and getattr(val, "__module__", None) in ("operator", "_operator")
                 and getattr(val, "__name__", None) in _MUTATING_OPERATORS)
-            or (type(val) in (types.MethodDescriptorType, types.WrapperDescriptorType)
+            or ((type(val) is types.MethodDescriptorType or type(val) is types.WrapperDescriptorType)
                 and any(getattr(val, "__objclass__", None) is cls for cls in _MUTABLE_TYPES)
                 and getattr(val, "__name__", None) in _MUTATING_METHODS))

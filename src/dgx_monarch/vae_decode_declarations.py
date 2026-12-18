@@ -246,12 +246,11 @@ DECLARATIONS = {
     "throw_exception_if_processing_interrupted": {"a5df93cdbc0074a28be74f6d79f9936ab38242d2dceca51aa130117fefc6c04d"},
 }
 
-_PLAIN_ENUM = (type(None), bool, int, float, str, bytes, complex)
 _STDLIB_ENUMS = (Enum, IntEnum, StrEnum, Flag, IntFlag, ReprEnum)
 _ENUM_INTERNAL = frozenset({"_name_", "_value_", "__objclass__", "_sort_order_", "_all_values"})
 _ENUM_SKIP = frozenset({
     "__dict__", "__weakref__", "__doc__", "__module__", "__qualname__", "__firstlineno__", "__static_attributes__",
-    "_member_type_", "_use_args_", "_new_member_", "_generate_next_value_", "_missing_", "__new__", "_value_repr_",
+    "_member_type_", "_use_args_", "_new_member_", "_generate_next_value_", "_value_repr_",
 })
 
 
@@ -265,40 +264,31 @@ def _valid_enum_bookkeeping(k: str, v: Any, cls: type) -> bool:
         return type(v) is list and all(type(x) is str for x in v)
     if k == "_hashable_values_":
         return type(v) is list and all(_is_plain_enum(x) for x in v)
-    if k == "_unhashable_values_":
-        return type(v) is list and not v
-    if k == "_unhashable_values_map_":
-        return type(v) is dict and not v
+    if k in ("_unhashable_values_", "_unhashable_values_map_"):
+        return (type(v) is (list if k == "_unhashable_values_" else dict)) and not v
     if k == "_member_map_":
         return type(v) is dict and all(type(mk) is str and type(mv) is cls for mk, mv in v.items())
-    if k == "_value2member_map_":
-        return type(v) is dict and all(_is_plain_enum(mk) and type(mv) is cls for mk, mv in v.items())
-    return False
+    return k == "_value2member_map_" and type(v) is dict and all(_is_plain_enum(mk) and type(mv) is cls for mk, mv in v.items())
 
 
 _ENUM_BOOKKEEPING = frozenset({
-    "_member_names_", "_hashable_values_", "_unhashable_values_",
-    "_unhashable_values_map_", "_member_map_", "_value2member_map_",
+    "_member_names_", "_hashable_values_", "_unhashable_values_", "_unhashable_values_map_", "_member_map_", "_value2member_map_",
 })
 
 
 def enum_descriptor_items(val: Any) -> tuple[Any, ...]:
     """Extract callables or values from an Enum class attribute without invoking descriptors."""
-    if type(val) is property:
-        return tuple(a for a in (val.fget, val.fset, val.fdel) if a is not None)
-    if type(val) is functools.cached_property:
-        return (val.func,)
-    if type(val) in (staticmethod, classmethod):
-        return (val.__func__,)
-    return (val,)
+    t = type(val)
+    return (tuple(a for a in (val.fget, val.fset, val.fdel) if a is not None) if t is property
+            else (val.func,) if t is functools.cached_property
+            else (val.__func__,) if (t is staticmethod or t is classmethod) else (val,))
 
 
 def _has_mutable_container(val: Any, depth: int = 0) -> bool:
-    if depth > 8 or type(val) in (list, dict, set, bytearray):
+    t = type(val)
+    if depth > 8 or t is list or t is dict or t is set or t is frozenset or t is bytearray:
         return True
-    if type(val) in (tuple, frozenset):
-        return any(_has_mutable_container(item, depth + 1) for item in val)
-    return False
+    return t is tuple and any(_has_mutable_container(item, depth + 1) for item in val)
 
 
 def safe_enum_state(val: Any, cls: type) -> tuple[str, Any, dict[str, Any], list[tuple[str, Any]]] | None:
@@ -306,13 +296,13 @@ def safe_enum_state(val: Any, cls: type) -> tuple[str, Any, dict[str, Any], list
     if type(cls) is not EnumType or type(val) is not cls or callable(val):
         return None
     mro = vars(type)["__mro__"].__get__(cls)
-    if Enum not in mro:
+    if not any(b is Enum for b in mro):
         return None
     dict_desc: Any = None
     extras_cls: list[tuple[str, Any]] = []
     for base in mro:
         bdict = vars(type)["__dict__"].__get__(base)
-        if base in (object, int, str, float, bytes) or base in _STDLIB_ENUMS:
+        if any(base is b for b in (object, int, str, float, bytes, *_STDLIB_ENUMS)):
             if dict_desc is None and "__dict__" in bdict:
                 desc = bdict["__dict__"]
                 if type(desc) is types.GetSetDescriptorType and getattr(desc, "__objclass__", None) is base:
@@ -329,17 +319,18 @@ def safe_enum_state(val: Any, cls: type) -> tuple[str, Any, dict[str, Any], list
         if "__slots__" in bdict:
             return None
         for k, v in sorted(bdict.items()):
-            if k in _ENUM_SKIP or type(v) is cls:
+            vt = type(v)
+            if k in _ENUM_SKIP or vt is cls or (k == "__new__" and v is Enum.__new__):
                 continue
             if k in _ENUM_BOOKKEEPING:
                 if not _valid_enum_bookkeeping(k, v, cls):
                     return None
                 continue
-            if type(v) is types.WrapperDescriptorType and v.__objclass__ is base and v.__name__ == k:
+            if vt is types.WrapperDescriptorType and v.__objclass__ is base and v.__name__ == k:
                 continue
-            if type(v) is types.MemberDescriptorType:
+            if vt is types.MemberDescriptorType:
                 return None
-            if type(v) in (types.MethodDescriptorType, types.GetSetDescriptorType):
+            if vt is types.MethodDescriptorType or vt is types.GetSetDescriptorType:
                 continue
             if any(_has_mutable_container(item) for item in enum_descriptor_items(v)):
                 return None
@@ -356,15 +347,16 @@ def safe_enum_state(val: Any, cls: type) -> tuple[str, Any, dict[str, Any], list
 
 
 def safe_enum_class(cls: type) -> list[tuple[str, Any, dict[str, Any], list[tuple[str, Any]]]] | None:
-    """Inspect an Enum class and every member, declaration order, alias, and value mapping safely."""
+    """Inspect an Enum class and every member, declaration order, alias, membership, and value mapping safely."""
     if type(cls) is not EnumType:
         return None
     cdict = vars(type)["__dict__"].__get__(cls)
-    members, v2m, mnames = cdict.get("_member_map_"), cdict.get("_value2member_map_"), cdict.get("_member_names_")
+    members, v2m, mnames, hvals = (cdict.get("_member_map_"), cdict.get("_value2member_map_"),
+                                   cdict.get("_member_names_"), cdict.get("_hashable_values_"))
     if (not _valid_enum_bookkeeping("_member_map_", members, cls) or not members
             or not _valid_enum_bookkeeping("_member_names_", mnames, cls)
-            or any(k not in members for k in mnames)
-            or (v2m is not None and not _valid_enum_bookkeeping("_value2member_map_", v2m, cls))):
+            or (v2m is not None and not _valid_enum_bookkeeping("_value2member_map_", v2m, cls))
+            or ("_hashable_values_" in cdict and not _valid_enum_bookkeeping("_hashable_values_", hvals, cls))):
         return None
     cache: dict[int, tuple[str, Any, dict[str, Any], list[tuple[str, Any]]]] = {}
     for m in (*members.values(), *(v2m or {}).values(), *(v for v in cdict.values() if type(v) is cls)):
@@ -372,12 +364,23 @@ def safe_enum_class(cls: type) -> list[tuple[str, Any, dict[str, Any], list[tupl
             if (st := safe_enum_state(m, cls)) is None:
                 return None
             cache[id(m)] = st
+    if len(set(mnames)) != len(mnames) or any(k not in members or cache[id(members[k])][0] != k for k in mnames):
+        return None
+    is_flag = any(b is Flag for b in vars(type)["__mro__"].__get__(cls))
+    expected = {k for k, m in members.items() if cache[id(m)][0] == k and (
+        not is_flag or (type(cache[id(m)][1]) is int and cache[id(m)][1] > 0 and (cache[id(m)][1] & (cache[id(m)][1] - 1)) == 0))}
+    if set(mnames) != expected:
+        return None
+    h_entries: list[tuple[str, Any, dict[str, Any], list[tuple[str, Any]]]] = (
+        [("hval:absent", None, {}, [])] if "_hashable_values_" not in cdict else
+        [("hval:present", len(hvals), {}, []), *((f"hval:{i}", x, {}, []) for i, x in enumerate(hvals))])
     return [
+        *((f"member:{i}:{k}->{cache[id(m)][0]}", *cache[id(m)][1:]) for i, (k, m) in enumerate(members.items())),
         *((f"order:{i}:{k}->{cache[id(members[k])][0]}", *cache[id(members[k])][1:]) for i, k in enumerate(mnames)),
-        *((f"name:{k}->{cache[id(m)][0]}", *cache[id(m)][1:]) for k, m in sorted(members.items())),
         *((f"attr:{k}->{cache[id(v)][0]}", *cache[id(v)][1:]) for k, v in sorted(cdict.items()) if type(v) is cls and k not in members),
         *((f"val:{type(k).__name__}:{k!r}->{cache[id(m)][0]}", *cache[id(m)][1:])
           for k, m in sorted((v2m or {}).items(), key=lambda kv: (type(kv[0]).__name__, repr(kv[0])))),
+        *h_entries,
     ]
 
 
@@ -444,7 +447,7 @@ def is_native_tensor_mutator(val: Any, ro_rope_ids: frozenset[int] = frozenset()
 
     v, wrapped = val, False
     for _ in range(8):
-        if type(v) in (staticmethod, classmethod):
+        if type(v) is staticmethod or type(v) is classmethod:
             v, wrapped = v.__func__, True
         elif type(v) is functools.partial:
             v, wrapped = v.func, True
@@ -454,7 +457,7 @@ def is_native_tensor_mutator(val: Any, ro_rope_ids: frozenset[int] = frozenset()
         return True
     if type(v) is types.GetSetDescriptorType and getattr(v, "__name__", None) == "data":
         return True
-    if type(v) in _NATIVE_CALLABLES:
+    if any(type(v) is c for c in _NATIVE_CALLABLES):
         name = getattr(v, "__name__", None)
         if type(name) is not str:
             return False
@@ -473,7 +476,7 @@ def canonical_safe_callables() -> tuple[frozenset[int], frozenset[int], frozense
     b_ns = vars(builtins)
     for k in _BUILTIN_SAFE:
         v = b_ns.get(k)
-        if type(v) in (types.BuiltinFunctionType, type) and getattr(v, "__name__", None) == k:
+        if (type(v) is types.BuiltinFunctionType or type(v) is type) and getattr(v, "__name__", None) == k:
             safe_ids.add(id(v))
     for mod_name, names in (("torch", _TORCH_SAFE), ("torch.nn.functional", _TORCH_SAFE),
                             ("comfy_kitchen", _KITCHEN_SAFE), ("comfy.ops", _OPS_SAFE)):
@@ -484,7 +487,7 @@ def canonical_safe_callables() -> tuple[frozenset[int], frozenset[int], frozense
         for k in names:
             v = mvars.get(k)
             is_fn = type(v) is types.FunctionType and v.__globals__ is mvars and v.__code__.co_name == k
-            is_nat = mod_name != "comfy.ops" and type(v) in _NATIVE_CALLABLES and getattr(v, "__name__", None) == k
+            is_nat = mod_name != "comfy.ops" and any(type(v) is c for c in _NATIVE_CALLABLES) and getattr(v, "__name__", None) == k
             if is_fn or is_nat:
                 safe_ids.add(id(v))
                 if mod_name == "comfy_kitchen" and k in _KITCHEN_RO_ROPE:

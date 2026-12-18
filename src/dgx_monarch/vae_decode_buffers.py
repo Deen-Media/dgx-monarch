@@ -129,8 +129,7 @@ def _trace_taint(
     if not ops:
         return False, set(), False, False
     refs: dict[int, Any] = {}
-    tainted_locals = set(initial_locals)
-    inplace_locals: set[str] = set()
+    tainted_locals, inplace_locals, container_locals = set(initial_locals), set[str](), set[str]()
     is_code = type(code) is types.CodeType
     if self_local is not None and any(
         (op.opname in ("STORE_FAST", "STORE_FAST_MAYBE_NULL") and op.argval == self_local)
@@ -161,7 +160,7 @@ def _trace_taint(
         lrefs = None if not rraw or rraw == {_UNK_REF} else frozenset(rraw)
         is_imp = vs in inplace_locals or _has_mut(lrefs) or bool(lnames and lnames & native_mut_attrs)
         has_named = bool(lnames and lnames != {"?"})
-        lk = "inplace" if is_imp else ("other" if has_named else ("self" if vs == self_local else None))
+        lk = ("inplace" if is_imp else "container" if vs in container_locals else "other" if has_named else "self" if vs == self_local else None)
         return (vs in tainted_locals, lk, ",".join(sorted(lnames)) if has_named and lnames is not None else None, None, lrefs)
 
     off_to_idx = {op.offset: i for i, op in enumerate(ops)}
@@ -189,15 +188,11 @@ def _trace_taint(
                 work.append(target)
 
     for _ in range(max_outer):
-        before = (len(tainted_locals), len(inplace_locals),
+        before = (len(tainted_locals), len(inplace_locals), len(container_locals),
                   sum(len(v) for v in local_names.values()), sum(len(v) for v in local_refs.values()))
         in_state.clear()
-        in_state[0] = ((), ())
-        work.clear()
-        work.append(0)
-        in_work.clear()
-        in_work.add(0)
-        steps = 0
+        in_state[0], steps = ((), ()), 0
+        work, in_work = deque([0]), {0}
 
         while work:
             steps += 1
@@ -240,6 +235,8 @@ def _trace_taint(
                         slot, vs = stk.pop(), str(v)
                         if slot[0]:
                             tainted_locals.add(vs)
+                            if slot[1] == "container":
+                                container_locals.add(vs)
                         if slot[1] == "inplace":
                             inplace_locals.add(vs)
                         local_names.setdefault(vs, set()).update(slot[2].split(",") if slot[2] is not None else ("?",))
@@ -309,15 +306,16 @@ def _trace_taint(
                     stores = True
             elif nm in ("BINARY_SUBSCR", "BINARY_SLICE"):
                 del stk[max(0, len(stk) - (2 if nm == "BINARY_SLICE" else 1)):]
-                stk.append(((stk.pop() if stk else EMPTY_SLOT)[0], None, None, None, None))
+                b_slot = stk.pop() if stk else EMPTY_SLOT
+                stk.append((b_slot[0], "container" if b_slot[1] == "container" else None, None, None, None))
             elif nm == "BINARY_OP":
-                if stk:
-                    stk.pop()
-                if str(op.argrepr).endswith("=") and (stk.pop() if stk else EMPTY_SLOT)[0]:
-                    mutates = True
-                elif stk and not str(op.argrepr).endswith("="):
-                    stk.pop()
-                stk.append(EMPTY_SLOT)
+                rhs, lhs = (stk.pop() if stk else EMPTY_SLOT), (stk.pop() if stk else EMPTY_SLOT)
+                is_c = (lhs[0] and lhs[1] == "container") or (rhs[0] and rhs[1] == "container")
+                if str(op.argrepr).endswith("="):
+                    mutates = mutates or lhs[0]
+                    stk.append((lhs[0] or is_c, "container" if is_c else None, None, None, None))
+                else:
+                    stk.append((True, "container", None, None, None) if is_c else EMPTY_SLOT)
             elif nm.startswith("INPLACE_"):
                 if stk:
                     stk.pop()
@@ -349,7 +347,8 @@ def _trace_taint(
                 _push(idx + 1, stk[:-1], kw_names)
                 continue
             elif nm == "FOR_ITER":
-                _push(idx + 1, [*stk, ((stk[-1] if stk else EMPTY_SLOT)[0], None, None, None, None)], kw_names)
+                it_s = stk[-1] if stk else EMPTY_SLOT
+                _push(idx + 1, [*stk, (it_s[0], "container" if it_s[1] == "container" else None, None, None, None)], kw_names)
                 if type(av) is int and av in off_to_idx:
                     try:
                         eff_j = dis.stack_effect(op.opcode, op.arg, jump=True) if op.opcode else (1 if sys.version_info >= (3, 12) else -1)
@@ -387,7 +386,7 @@ def _trace_taint(
             else:
                 step_stack_op(nm, op, stk, EMPTY_SLOT)
             _push(idx + 1, stk, kw_names)
-        after = (len(tainted_locals), len(inplace_locals),
+        after = (len(tainted_locals), len(inplace_locals), len(container_locals),
                  sum(len(v) for v in local_names.values()), sum(len(v) for v in local_refs.values()))
         if after == before:
             break

@@ -370,13 +370,22 @@ def step_stack_op(nm: str, op: dis.Instruction, stk: list[Any], empty: Any) -> N
         pos_s = int(op.arg or 2)
         if len(stk) >= pos_s >= 2:
             stk[-1], stk[-pos_s] = stk[-pos_s], stk[-1]
-    elif nm in ("BUILD_TUPLE", "BUILD_LIST", "BUILD_SET", "BUILD_MAP"):
-        items = [(stk.pop() if stk else empty)[0] for _ in range(int(op.arg or 0) * (2 if nm == "BUILD_MAP" else 1))]
-        stk.append((any(items), None, None, None, None))
-    elif nm == "UNPACK_SEQUENCE":
-        stk.extend([((stk.pop() if stk else empty)[0], None, None, None, None)] * int(op.arg or 0))
+    elif nm in ("BUILD_TUPLE", "BUILD_LIST", "BUILD_SET", "BUILD_MAP", "BUILD_CONST_KEY_MAP"):
+        n_pop = int(op.arg or 0) * (2 if nm == "BUILD_MAP" else 1) + (1 if nm == "BUILD_CONST_KEY_MAP" else 0)
+        items = [(stk.pop() if stk else empty)[0] for _ in range(n_pop)]
+        stk.append((any(items), "container", None, None, None))
+    elif nm in ("LIST_EXTEND", "SET_UPDATE", "DICT_UPDATE", "DICT_MERGE", "LIST_APPEND", "SET_ADD", "MAP_ADD"):
+        vals = [(stk.pop() if stk else empty)[0] for _ in range(2 if nm == "MAP_ADD" else 1)]
+        pos_u = int(op.arg or 1)
+        if any(vals) and len(stk) >= pos_u:
+            stk[-pos_u] = (True, "container", None, None, None)
+    elif nm in ("UNPACK_SEQUENCE", "UNPACK_EX"):
+        src = stk.pop() if stk else empty
+        count = int(op.arg or 0) if nm == "UNPACK_SEQUENCE" else ((int(op.arg or 0) & 0xFF) + (int(op.arg or 0) >> 8) + 1)
+        stk.extend([(src[0], "container" if src[1] == "container" else None, None, None, None)] * count)
     elif nm == "GET_ITER":
-        stk.append(((stk.pop() if stk else empty)[0], None, None, None, None))
+        src = stk.pop() if stk else empty
+        stk.append((src[0], "container" if src[1] == "container" else None, None, None, None))
     elif nm in ("TO_BOOL", "UNARY_NOT"):
         if stk:
             stk.pop()

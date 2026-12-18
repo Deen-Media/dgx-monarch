@@ -3366,6 +3366,57 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "OrderEnumB.__name__ = OrderEnumA.__name__\n"
         "OrderEnumB.__qualname__ = OrderEnumA.__qualname__\n"
         "ORDER_EXPORT = OrderEnumA.ONE\n"
+        "class AliasOrderEnumA(Enum):\n"
+        "    ONE = 1\n"
+        "    Z = 1\n"
+        "    TWO = 2\n"
+        "class AliasOrderEnumB(Enum):\n"
+        "    ONE = 1\n"
+        "    TWO = 2\n"
+        "    Z = 1\n"
+        "AliasOrderEnumB.__name__ = AliasOrderEnumA.__name__\n"
+        "AliasOrderEnumB.__qualname__ = AliasOrderEnumA.__qualname__\n"
+        "ALIAS_ORDER_EXPORT = AliasOrderEnumA.ONE\n"
+        "class HashValsEnumA(Enum):\n"
+        "    ONE = 1\n"
+        "    TWO = 2\n"
+        "HashValsEnumA._hashable_values_ = [1, 2]\n"
+        "class HashValsEnumB(Enum):\n"
+        "    ONE = 1\n"
+        "    TWO = 2\n"
+        "HashValsEnumB._hashable_values_ = [1]\n"
+        "HashValsEnumB.__name__ = HashValsEnumA.__name__\n"
+        "HashValsEnumB.__qualname__ = HashValsEnumA.__qualname__\n"
+        "HASH_VALS_EXPORT = HashValsEnumA.ONE\n"
+        "class MissingEnumA(Enum):\n"
+        "    ONE = 1\n"
+        "    TWO = 2\n"
+        "    @classmethod\n"
+        "    def _missing_(cls, value):\n"
+        "        return cls.ONE\n"
+        "class MissingEnumB(Enum):\n"
+        "    ONE = 1\n"
+        "    TWO = 2\n"
+        "    @classmethod\n"
+        "    def _missing_(cls, value):\n"
+        "        return cls.TWO\n"
+        "MissingEnumB.__name__ = MissingEnumA.__name__\n"
+        "MissingEnumB.__qualname__ = MissingEnumA.__qualname__\n"
+        "MISSING_EXPORT = MissingEnumA.ONE\n"
+        "class StatefulMissingEnum(Enum):\n"
+        "    ONE = 1\n"
+        "    @classmethod\n"
+        "    def _missing_(cls, value):\n"
+        "        ENUM_CALLS[0] += 1\n"
+        "        return cls.ONE\n"
+        "class MetaTrapMemberExtraEnum(Enum):\n"
+        "    ONE = 1\n"
+        "MetaTrapMemberExtraEnum.ONE.extra = _MetaTrapKey()\n"
+        "class MetaTrapClsExtraEnum(Enum):\n"
+        "    ONE = 1\n"
+        "MetaTrapClsExtraEnum.extra = _MetaTrapKey()\n"
+        "META_TRAP_OBJ = _MetaTrapKey()\n"
+        "FROZEN_OPTIONS = frozenset({'1', '2'})\n"
         "class EvilDict(Enum):\n"
         "    ONE = 1\n"
         "    @property\n"
@@ -3416,6 +3467,15 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     dec_mod.ORDER_MODE = enum_ext.OrderEnumA.ONE
     dec_mod.REPR_TRAP = enum_ext.ReprTrapEnum.ONE
     dec_mod.META_EQ_TRAP = enum_ext.MetaEqTrapEnum.ONE
+    dec_mod.META_MEMBER_TRAP = enum_ext.MetaTrapMemberExtraEnum.ONE
+    dec_mod.META_CLS_TRAP = enum_ext.MetaTrapClsExtraEnum.ONE
+    dec_mod.META_DIRECT_GLOBAL = enum_ext.META_TRAP_OBJ
+    dec_mod.META_NESTED_TABLE = [enum_ext.META_TRAP_OBJ]
+    dec_mod.ALIAS_ORDER_MODE = enum_ext.AliasOrderEnumA.ONE
+    dec_mod.HASH_VALS_MODE = enum_ext.HashValsEnumA.ONE
+    dec_mod.MISSING_MODE = enum_ext.MissingEnumA.ONE
+    dec_mod.STATEFUL_MISSING = enum_ext.StatefulMissingEnum.ONE
+    dec_mod.FROZEN_OPTIONS = frozenset({"1", "2"})
     dec_mod.FLAG_COMBO = enum_ext.FLAG_COMBO_EXPORT
     dec_mod.BAD_HASH = enum_ext.BadHashable313.ONE
     dec_mod.EVIL_M = enum_ext.EvilDict.ONE
@@ -3493,6 +3553,57 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "class MetaEqTrapExtMod(torch.nn.Module):\n"
         "    def decode(self, x):\n"
         "        return x + enum_ext.MetaEqTrapEnum.ONE.value\n"
+        "class MetaMemberExtraDirectMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + META_MEMBER_TRAP.value\n"
+        "class MetaMemberExtraExtMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + enum_ext.MetaTrapMemberExtraEnum.ONE.value\n"
+        "class MetaClsExtraDirectMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + META_CLS_TRAP.value\n"
+        "class MetaClsExtraExtMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + enum_ext.MetaTrapClsExtraEnum.ONE.value\n"
+        "class MetaDirectGlobalMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x if META_DIRECT_GLOBAL is not None else x\n"
+        "class MetaNestedTableMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x if META_NESTED_TABLE[0] is not None else x\n"
+        "class DirectAliasOrderMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + list(type(ALIAS_ORDER_MODE).__members__.values())[1].value\n"
+        "class ExtAliasOrderMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + list(type(enum_ext.ALIAS_ORDER_EXPORT).__members__.values())[1].value\n"
+        "class DirectHashValsMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + int(2 in type(HASH_VALS_MODE))\n"
+        "class ExtHashValsMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + int(2 in type(enum_ext.HASH_VALS_EXPORT))\n"
+        "class DirectMissingMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + type(MISSING_MODE)(99).value\n"
+        "class ExtMissingMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + type(enum_ext.MISSING_EXPORT)(99).value\n"
+        "class StatefulMissingDirectMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + type(STATEFUL_MISSING)(99).value\n"
+        "class StatefulMissingExtMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + type(enum_ext.StatefulMissingEnum.ONE)(99).value\n"
+        "class FrozensetIterMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + int(next(iter(FROZEN_OPTIONS)))\n"
+        "class FrozensetExtIterMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + int(next(iter(enum_ext.FROZEN_OPTIONS)))\n"
+        "class FrozensetContainsOkMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + (1 if '1' in FROZEN_OPTIONS else 0)\n"
         "class DirectOrderEnumMod(torch.nn.Module):\n"
         "    def decode(self, x):\n"
         "        return x + next(iter(type(ORDER_MODE))).value\n"
@@ -3875,7 +3986,25 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "class RopeAliasReadOnlyTailMod(_BufBase):\n"
         "    def decode(self, x):\n"
         "        q, k = ck_rope(x, x, self.counter)\n"
-        "        return q + k\n",
+        "        return q + k\n"
+        "class BufListMulMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        aliases = [self.counter] * 2\n"
+        "        aliases[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufListAddMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        aliases = [self.counter]\n"
+        "        (aliases + [])[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufNestedMulMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        nested = [[self.counter]]\n"
+        "        (nested[0] * 2)[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufReadOnlyArithMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        return x + self.counter\n",
         vars(dec_mod),
     )
     monkeypatch.setitem(sys.modules, "comfy.ldm.wan._guard_dec_probe", dec_mod)
@@ -3916,10 +4045,48 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     or2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectOrderEnumMod())))
     oe2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtOrderEnumMod())))
     assert or1 != or2 and oe1 != oe2
+    # Alias insertion order (ONE, Z, TWO vs ONE, TWO, Z) must produce distinct digests in both paths and class-only digest.
+    ao1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectAliasOrderMod())))
+    aeo1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtAliasOrderMod())))
+    dec_mod.ALIAS_ORDER_MODE = enum_ext.AliasOrderEnumB.ONE
+    enum_ext.ALIAS_ORDER_EXPORT = enum_ext.AliasOrderEnumB.ONE
+    ao2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectAliasOrderMod())))
+    aeo2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtAliasOrderMod())))
+    assert ao1 != ao2 and aeo1 != aeo2
+    # Python 3.13 _hashable_values_ bookkeeping differences must change both digests.
+    hv1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectHashValsMod())))
+    hve1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtHashValsMod())))
+    dec_mod.HASH_VALS_MODE = enum_ext.HashValsEnumB.ONE
+    enum_ext.HASH_VALS_EXPORT = enum_ext.HashValsEnumB.ONE
+    hv2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectHashValsMod())))
+    hve2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtHashValsMod())))
+    assert hv1 != hv2 and hve1 != hve2
+    # Custom _missing_ lookup hooks returning different members must change both digests.
+    ms1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectMissingMod())))
+    mse1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtMissingMod())))
+    dec_mod.MISSING_MODE = enum_ext.MissingEnumB.ONE
+    enum_ext.MISSING_EXPORT = enum_ext.MissingEnumB.ONE
+    ms2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectMissingMod())))
+    mse2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtMissingMod())))
+    assert ms1 != ms2 and mse1 != mse2
+    # Malformed _member_names_ (empty, incomplete, duplicate, or alias) must be rejected by safe_enum_class.
+    saved_mnames = list(enum_ext.AliasOrderEnumA._member_names_)
+    try:
+        for bad_names in ([], ["ONE"], ["ONE", "ONE"], ["ONE", "Z"], ["ONE", "TWO", "Z"]):
+            enum_ext.AliasOrderEnumA._member_names_ = bad_names
+            assert vae_decode_declarations.safe_enum_class(enum_ext.AliasOrderEnumA) is None
+    finally:
+        enum_ext.AliasOrderEnumA._member_names_ = saved_mnames
     # Combined Flag pseudo-members hash their own state directly, while full census still refuses Flag's stateful __invert__.
     from dgx_monarch import vae_decode_code, vae_decode_graph
 
     flag_reader = vae_decode_code._Reader()
+    # Direct external class-only digest must distinguish alias order and reject MetaEqTrapEnum without invoking __eq__.
+    assert (vae_decode_graph._ext_digest(flag_reader, enum_ext.AliasOrderEnumA, set(), [4096])
+            != vae_decode_graph._ext_digest(flag_reader, enum_ext.AliasOrderEnumB, set(), [4096]))
+    with pytest.raises(NoCensus):
+        vae_decode_graph._ext_digest(flag_reader, enum_ext.MetaEqTrapEnum, set(), [4096])
+    assert enum_ext.SIDE_EFFECTS == []
     ft1 = vae_decode_census._table(enum_ext.FLAG_COMBO_EXPORT, flag_reader, {}, frozenset(), [4096])
     fe1 = vae_decode_graph._ext_digest(flag_reader, enum_ext.FLAG_COMBO_EXPORT, set(), [4096])
     enum_ext.FLAG_COMBO_EXPORT.factor = 2
@@ -3944,6 +4111,8 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.ShiftLoopReadOnlyMod,
         dec_mod.AuthenticLenMod,
         dec_mod.RopeAliasReadOnlyTailMod,
+        dec_mod.BufReadOnlyArithMod,
+        dec_mod.FrozensetContainsOkMod,
     ):
         assert vae_decode_census.census(dec_mod._Wrap(ok_cls()))
 
@@ -3964,6 +4133,19 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.ReprTrapExtMod,
         dec_mod.MetaEqTrapDirectMod,
         dec_mod.MetaEqTrapExtMod,
+        dec_mod.MetaMemberExtraDirectMod,
+        dec_mod.MetaMemberExtraExtMod,
+        dec_mod.MetaClsExtraDirectMod,
+        dec_mod.MetaClsExtraExtMod,
+        dec_mod.MetaDirectGlobalMod,
+        dec_mod.MetaNestedTableMod,
+        dec_mod.StatefulMissingDirectMod,
+        dec_mod.StatefulMissingExtMod,
+        dec_mod.FrozensetIterMod,
+        dec_mod.FrozensetExtIterMod,
+        dec_mod.BufListMulMod,
+        dec_mod.BufListAddMod,
+        dec_mod.BufNestedMulMod,
         dec_mod.TernaryFirstMod,
         dec_mod.TernarySecondMod,
         dec_mod.OrJoinMod,
