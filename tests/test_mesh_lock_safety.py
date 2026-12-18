@@ -1212,6 +1212,8 @@ _OFF_LOOP_BY_CONSTRUCTION = {
         "ContextVar read, not a monarch future",
     ("vae_decode_route.py", "_tiled_wrapper.tiled_scale_multidim"):
         "ContextVar read, not a monarch future",
+    ("vae_decode_stock.py", "_own_h3_shadow"):
+        "ContextVar read, not a monarch future",
 }
 
 
