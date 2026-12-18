@@ -27,6 +27,7 @@ from .vae_decode_reads import (
 from .vae_decode_state import _EXTERNAL_PACKAGES, _has_interior_target, _jump_targets, _mutable, _selection
 from .vae_decode_wrappers import (
     DYNAMIC_MUTATOR_NAMES,
+    extract_class_values,
     has_dynamic_getattr,
     is_inactive_stock_loader,
     is_reviewed_only_helper,
@@ -423,14 +424,18 @@ def check_class_state(
             if (no_init_call and name == "__init__" and type(item) is types.FunctionType
                     and issubclass(owner, BaseException) and id(item) not in direct):
                 exc_ctors.add(item)
-            if (name in _METADATA or isinstance(item, _BUILTIN)
+            if name in _METADATA:
+                continue
+            if not (isinstance(item, types.WrapperDescriptorType)
+                    and item.__objclass__ is owner and item.__name__ == name):
+                class_vals.extend(v for v in extract_class_values(item) if type(v) not in (types.FunctionType, type))
+            if (isinstance(item, _BUILTIN)
                     or type(item) in (types.FunctionType, staticmethod, classmethod, property, type)):
                 continue
             class_attrs.add(name)
-            class_vals.append(item)
             if _mutable(item):
                 class_mutables.setdefault(name, []).append(item)
-    if walk_values(class_vals, is_dynamic_attr_mutator):
+    if walk_values(class_vals, lambda v: is_dynamic_attr_mutator(v) or v is builtins.getattr):
         raise NoCensus("the decoder may mutate attributes dynamically")
     readonly: bool | None = None
     for fn in all_fns:
@@ -440,7 +445,7 @@ def check_class_state(
         is_reviewed = reviewed_use(fn, fn_mod)
         if (fn_mod, fn.__code__.co_qualname) == ("comfy.ldm.util", "get_obj_from_str"):
             is_reviewed = is_reviewed and is_inactive_stock_loader(
-                fn, all_fns, inactive, class_vals, lookup_strings, attention_only,
+                fn, all_fns, inactive, classes, class_vals, lookup_strings, attention_only,
                 reviewed_use=reviewed_use, has_mutator=_has_mutator, walk_values=walk_values, nested=_nested)
         elif (fn_mod, fn.__code__.co_qualname) == ("comfy.model_management", "cleanup_cast_module"):
             is_reviewed = is_reviewed and is_reviewed_only_helper(

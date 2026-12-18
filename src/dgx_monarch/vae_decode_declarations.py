@@ -82,6 +82,9 @@ DECLARATIONS = {
     "comfy.ldm.models.autoencoder.AbstractAutoencoder.instantiate_optimizer_from_config": {
         "f5afbc1bbb33c08572af0a60fbd532ec3212099a85958927f12dc30d63e800cc",
     },
+    "comfy.ldm.models.autoencoder.AutoencodingEngine.__init__": {
+        "8a89540d004a13097c19173c9d73665134bf9becaabf4773b3eb4b3f97de3048",
+    },
     "comfy.ldm.minimax.vae.CausalConv3d.forward": {
         "503cb98c703085e6d5ff6adbc9b032c90ffee7c7259cce6bfccae4e01bc5951c",
     },

@@ -390,17 +390,22 @@ def check_decoder_state(
         scope=scope, attention_only=attention_only)
 
 
+_RESTRICTED_MODULES = frozenset({"builtins", "operator", "_operator", "importlib", "ctypes"})
+_SYS_ESCAPE_ATTRS = frozenset({"modules", "_getframe"})
+
+
 def check_module_uses(
     all_fns: Sequence[types.FunctionType],
     scope: frozenset[str],
     is_library: Callable[[str, dict[str, Any]], bool],
     library_packages: frozenset[str],
 ) -> None:
-    """Refuse unresolved or non-library bare module aliases and local imports."""
+    """Refuse unresolved, restricted, or non-library bare module aliases and local imports."""
     lib_pkgs = library_packages | sys.stdlib_module_names
     for fn in all_fns:
         ns = fn.__globals__
         fn_mod = str(ns.get("__name__", ""))
+        is_rev = reviewed_use(fn, fn_mod)
         for read in global_reads(fn.__code__):
             if read[0] == IMPORT:
                 _mark, level, mod_name, attr_name = read
@@ -409,6 +414,8 @@ def check_module_uses(
                                 if level else mod_name)
                 except (ImportError, ValueError):
                     raise NoCensus("the decoder imports an unverified module") from None
+                if top(resolved) in _RESTRICTED_MODULES and not is_rev:
+                    raise NoCensus(f"the decoder imports an unverified symbol {resolved}.{attr_name}")
                 mod_obj = sys.modules.get(resolved)
                 if top(resolved) not in lib_pkgs:
                     if not isinstance(mod_obj, types.ModuleType) or attr_name not in vars(mod_obj):
@@ -416,7 +423,7 @@ def check_module_uses(
                 val = vars(mod_obj).get(attr_name) if isinstance(mod_obj, types.ModuleType) else None
                 if isinstance(val, types.ModuleType):
                     sub = str(getattr(val, "__name__", ""))
-                    if not is_library(sub, vars(val)):
+                    if (top(sub) in _RESTRICTED_MODULES and not is_rev) or not is_library(sub, vars(val)):
                         raise NoCensus(f"the decoder references an unverified module {sub}")
                 continue
             if read[0] not in ns:
@@ -430,11 +437,16 @@ def check_module_uses(
                     break
             if isinstance(val, types.ModuleType):
                 mod = str(getattr(val, "__name__", ""))
-                if is_library(mod, vars(val)) or (top(mod) in scope and reviewed_use(fn, fn_mod)):
+                if top(mod) in _RESTRICTED_MODULES and not is_rev:
+                    raise NoCensus(f"the decoder references an unverified module {mod}")
+                if is_library(mod, vars(val)) or (top(mod) in scope and is_rev):
                     continue
                 raise NoCensus(f"the decoder references an unverified module {mod}")
         for code in _nested(fn.__code__):
             ops = list(dis.get_instructions(code))
+            if not is_rev and _SYS_ESCAPE_ATTRS.intersection(code.co_names):
+                if any(v is sys for v in ns.values()) or any(op.opname == "IMPORT_NAME" and op.argval == "sys" for op in ops):
+                    raise NoCensus("the decoder references an unverified sys attribute")
             consts: list[Any] = []
             for op in ops:
                 if op.opname == "LOAD_CONST":
@@ -448,6 +460,8 @@ def check_module_uses(
                                     if level else str(op.argval))
                     except (ImportError, ValueError):
                         raise NoCensus("the decoder imports an unverified module") from None
+                    if top(resolved) in _RESTRICTED_MODULES and not is_rev:
+                        raise NoCensus(f"the decoder imports an unverified module {resolved}")
                     if top(resolved) not in lib_pkgs:
                         if not fromlist or not isinstance(fromlist, tuple) or "*" in fromlist:
                             raise NoCensus(f"the decoder imports an unverified module {resolved}")

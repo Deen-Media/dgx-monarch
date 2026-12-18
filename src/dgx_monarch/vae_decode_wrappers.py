@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import builtins
 import dis
+import functools
 import inspect
 import sys
 import types
@@ -232,13 +233,59 @@ def writes_local(ins: dis.Instruction, name: str) -> bool:
     return name in ins.argval if isinstance(ins.argval, tuple) else ins.argval == name
 
 
+_PURE_PUSH_OPS = frozenset({
+    "LOAD_FAST", "LOAD_FAST_BORROW", "LOAD_FAST_CHECK", "LOAD_FAST_LOAD_FAST", "LOAD_CONST",
+    "LOAD_GLOBAL", "LOAD_DEREF", "LOAD_NAME", "LOAD_SMALL_INT", "KW_NAMES", "PRECALL", "PUSH_NULL", "NOP", "RESUME",
+})
+_EMPTY_BUILD_OPS = frozenset({"BUILD_LIST", "BUILD_TUPLE", "BUILD_MAP", "BUILD_SET"})
+
+
+def extract_class_values(item: Any) -> list[Any]:
+    """Unwrap standard class descriptors and partials so class-held mutators stay visible."""
+    if type(item) in (staticmethod, classmethod):
+        return extract_class_values(item.__func__)
+    if type(item) is property:
+        return [v for acc in (item.fget, item.fset, item.fdel) if acc is not None for v in extract_class_values(acc)]
+    if type(item) is functools.cached_property:
+        return extract_class_values(item.func)
+    if type(item) is functools.partial:
+        return [*extract_class_values(item.func), *item.args, *(item.keywords or {}).values()]
+    return [item]
+
+
+def _is_direct_bound_call(ops: list[dis.Instruction], idx: int, entries: list[int], *, method_load: bool) -> bool:
+    """True only when ``ops[idx]`` is directly invoked without extraction, aliasing, or attribute lookup."""
+    depth = 0
+    for j in range(idx + 1, len(ops)):
+        cur = ops[j]
+        if (cur.offset in entries or "JUMP" in cur.opname or cur.opname.startswith(("SWAP", "COPY", "ROT_"))
+                or cur.opname in ("RETURN_VALUE", "RAISE_VARARGS")):
+            return False
+        if cur.opname == "CALL" and method_load and depth == cur.arg:
+            return True
+        if cur.opname == "CALL_KW" and method_load and depth == (cur.arg or 0) + 1:
+            return True
+        if cur.opname == "CALL_FUNCTION_EX" and not method_load and depth == (2 if (cur.arg or 0) & 1 else 1):
+            return True
+        if depth == 0 and cur.opname not in _PURE_PUSH_OPS and not (cur.opname in _EMPTY_BUILD_OPS and cur.arg == 0):
+            return False
+        depth += dis.stack_effect(cur.opcode, cur.arg, jump=False)
+        if depth <= 0:
+            return False
+    return False
+
+
 def has_dynamic_getattr(code: types.CodeType, ops: list[dis.Instruction]) -> bool:
-    """True when ``code`` aliases ``getattr`` or calls it with a non-literal or mutating name."""
+    """True when ``code`` aliases ``getattr``, reads it as an attribute, or passes a non-literal/mutating name."""
     entries = _code_jump_targets(code)
     if entries is None:
         return True
     for idx, op in enumerate(ops):
-        if op.opname != "LOAD_GLOBAL" or op.argval != "getattr":
+        if op.argval != "getattr":
+            continue
+        if op.opname in ("LOAD_ATTR", "LOAD_METHOD", "LOAD_SUPER_ATTR"):
+            return True
+        if op.opname != "LOAD_GLOBAL":
             continue
         if sys.version_info >= (3, 11) and (op.arg is None or not (op.arg & 1)):
             return True
@@ -308,7 +355,8 @@ def _is_super_init_load(fn: types.FunctionType, code: types.CodeType, ops: list[
                 and ops[idx - 3].opname == "LOAD_GLOBAL" and ops[idx - 3].argval == "super"
                 and ops[idx - 2].opname in ("LOAD_DEREF", "LOAD_GLOBAL")
                 and ops[idx - 1].opname in ("LOAD_FAST", "LOAD_FAST_BORROW") and ops[idx - 1].argval == self_name
-                and not _has_jump_inside(entries, ops[idx - 3].offset, op.offset))
+                and not _has_jump_inside(entries, ops[idx - 3].offset, op.offset)
+                and _is_direct_bound_call(ops, idx, entries, method_load=bool((op.arg or 0) & 1)))
     if op.opname not in ("LOAD_ATTR", "LOAD_METHOD"):
         return False
     # Allow direct one-argument `torch.nn.Module.__init__(self)` on un-rebound `self`.
@@ -328,49 +376,85 @@ def _is_super_init_load(fn: types.FunctionType, code: types.CodeType, ops: list[
     pos = idx - 2
     if pos >= 0 and ops[pos].opname == "PRECALL":
         pos -= 1
+    method_load = op.opname == "LOAD_METHOD" or bool((op.arg or 0) & 1)
     if call.arg == 0:
         return (pos >= 0 and ops[pos].opname == "LOAD_GLOBAL" and ops[pos].argval == "super"
-                and not _has_jump_inside(entries, ops[pos].offset, op.offset))
+                and not _has_jump_inside(entries, ops[pos].offset, op.offset)
+                and _is_direct_bound_call(ops, idx, entries, method_load=method_load))
     if pos < 2 or ops[pos].opname not in ("LOAD_FAST", "LOAD_FAST_BORROW") or ops[pos].argval != self_name:
         return False
     load_super = pos - 2
     return (load_super >= 0 and ops[load_super].opname == "LOAD_GLOBAL" and ops[load_super].argval == "super"
-            and not _has_jump_inside(entries, ops[load_super].offset, op.offset))
+            and not _has_jump_inside(entries, ops[load_super].offset, op.offset)
+            and _is_direct_bound_call(ops, idx, entries, method_load=method_load))
 
 
-_INACTIVE_LOADER_NAMES = frozenset({
-    "get_obj_from_str", "instantiate_from_config", "instantiate_optimizer_from_config",
-})
+_INACTIVE_LOADER_NAMES = frozenset({"get_obj_from_str", "instantiate_from_config", "instantiate_optimizer_from_config"})
 _INACTIVE_LOADER_BRIDGES = frozenset({
     ("comfy.ldm.util", "instantiate_from_config"),
     ("comfy.ldm.models.autoencoder", "AbstractAutoencoder.instantiate_optimizer_from_config"),
 })
+_INACTIVE_LOADER_CTORS = frozenset({("comfy.ldm.models.autoencoder", "AutoencodingEngine.__init__")})
+
+
+def _only_super_class_cell(caller: types.FunctionType, targets: list[type], walk_values: Any, nested: Any) -> bool:
+    """True when ``caller`` holds a target class solely in its ``__class__`` cell for ``super()``."""
+    co = caller.__code__
+    if not caller.__closure__ or "__class__" not in co.co_freevars or "super" in caller.__globals__:
+        return False
+    if any(sub is not co and "__class__" in sub.co_freevars for sub in nested(co)):
+        return False
+    ops = list(dis.get_instructions(co))
+    for i, op in enumerate(ops):
+        if op.opname == "LOAD_DEREF" and op.argval == "__class__":
+            if not (i >= 1 and ops[i - 1].opname == "LOAD_GLOBAL" and ops[i - 1].argval == "super"
+                    and i + 2 < len(ops) and ops[i + 2].opname == "LOAD_SUPER_ATTR"
+                    and ops[i + 1].opname in ("LOAD_FAST", "LOAD_FAST_BORROW")):
+                return False
+    roots = [
+        *(cell.cell_contents for name, cell in zip(co.co_freevars, caller.__closure__, strict=True) if name != "__class__"),
+        *(caller.__defaults__ or ()), *((caller.__kwdefaults__ or {}).values()),
+        *(caller.__globals__.get(n) for sub in nested(co) for n in sub.co_names if n in caller.__globals__),
+    ]
+    return not walk_values(roots, lambda v: any(v is t for t in targets))
 
 
 def is_inactive_stock_loader(
-    fn: types.FunctionType, all_fns: Any, inactive: set[types.FunctionType], class_vals: Any,
+    fn: types.FunctionType, all_fns: Any, inactive: set[types.FunctionType], classes: Any, class_vals: Any,
     lookup_strings: Any, attention_only: bool, *, reviewed_use: Any, has_mutator: Any, walk_values: Any, nested: Any,
 ) -> bool:
-    """Permit stock ``get_obj_from_str`` only when unreachable from active decode or attention callbacks."""
+    """Permit stock ``get_obj_from_str`` only via proven inactive reviewed stock callers."""
     if attention_only:
         return False
-    loader_objs = [fn]
-    for other in all_fns:
-        omod = str(other.__globals__.get("__name__", ""))
-        if (omod, other.__code__.co_qualname) in _INACTIVE_LOADER_BRIDGES and reviewed_use(other, omod):
-            loader_objs.append(other)
-    if walk_values(class_vals, lambda v: any(v is target for target in loader_objs)):
+    loader_objs: list[Any] = [
+        fn, *(o for o in all_fns if (m := str(o.__globals__.get("__name__", "")))
+              and (m, o.__code__.co_qualname) in _INACTIVE_LOADER_BRIDGES and reviewed_use(o, m)),
+    ]
+    ctor_classes = [
+        cls for cls in classes if any(
+            f"{vars(type)['__module__'].__get__(b)}.{vars(type)['__qualname__'].__get__(b)}"
+            == "comfy.ldm.models.autoencoder.AutoencodingEngine"
+            for b in vars(type)["__mro__"].__get__(cls))
+    ]
+    ctor_names = {vars(type)["__name__"].__get__(cls) for cls in ctor_classes}
+    if walk_values(class_vals, lambda v: any(v is target for target in (*loader_objs, *ctor_classes))):
         return False
     for caller in all_fns:
-        if caller is fn or caller in inactive:
+        if caller is fn:
             continue
         cmod = str(caller.__globals__.get("__name__", ""))
-        if (cmod, caller.__code__.co_qualname) in _INACTIVE_LOADER_BRIDGES and reviewed_use(caller, cmod):
+        ckey = (cmod, caller.__code__.co_qualname)
+        if (ckey in _INACTIVE_LOADER_BRIDGES or (ckey in _INACTIVE_LOADER_CTORS and caller in inactive)) and reviewed_use(caller, cmod):
             continue
         if has_mutator(caller, lambda v: any(v is target for target in loader_objs)):
             return False
+        if (caller not in inactive and has_mutator(caller, lambda v: any(v is target for target in ctor_classes))
+                and not _only_super_class_cell(caller, ctor_classes, walk_values, nested)):
+            return False
         for co in nested(caller.__code__):
             if _INACTIVE_LOADER_NAMES.intersection(co.co_names) or _INACTIVE_LOADER_NAMES.intersection(lookup_strings(caller, co)):
+                return False
+            if caller not in inactive and ctor_names.intersection(co.co_names):
                 return False
     return True
 
@@ -384,16 +468,11 @@ def is_reviewed_only_helper(
         return False
     name = fn.__code__.co_name
     for caller in all_fns:
-        if caller is fn:
+        if caller is fn or reviewed_use(caller, str(caller.__globals__.get("__name__", ""))):
             continue
-        cmod = str(caller.__globals__.get("__name__", ""))
-        if reviewed_use(caller, cmod):
-            continue
-        if has_mutator(caller, lambda v: v is fn):
+        if has_mutator(caller, lambda v: v is fn) or any(
+                name in co.co_names or name in lookup_strings(caller, co) for co in nested(caller.__code__)):
             return False
-        for co in nested(caller.__code__):
-            if name in co.co_names or name in lookup_strings(caller, co):
-                return False
     return True
 
 
