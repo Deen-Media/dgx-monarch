@@ -67,6 +67,24 @@ DECLARATIONS = {
     "comfy.ldm.minimax.vae.CausalConv3d.forward": {
         "503cb98c703085e6d5ff6adbc9b032c90ffee7c7259cce6bfccae4e01bc5951c",
     },
+    "comfy.ldm.minimax.vae._kitchen_ndhwc": {
+        "c5783535c1bbdbbf5eec1ccd255d9dbd3da02df19540b9b9ba6a07296d6a7fd4",
+    },
+    "comfy.ldm.modules.diffusionmodules.model.fused_norm_served": {
+        "1ea77761cbbac3f5c162118cc06d80a2bdc92cab97921af789ddf20d1c699eb7",
+    },
+    "comfy.ldm.modules.attention.AttentionTensorContainer.take": {
+        "472371f2c53f3ec1c8537a2fd7fd24351f8fb242f2552eabf6bee8ce4e2b8f28",
+    },
+    "comfy.ldm.modules.ema.LitEma.forward": {
+        "5419e39c77c747416973f399408f48a67dfc49f3d18a2eba6cc07db4db6dba66",
+    },
+    "comfy.ldm.modules.ema.LitEma.reset_num_updates": {
+        "115838a02ffc20a8cf79a8df5fc00961af49c54eb03c37320721bb5a3d49b649",
+    },
+    "comfy.ldm.modules.ema.LitEma.store": {
+        "47f24f7542f3c6be17a898b047480d8fdf31b652c2be2c6c77b5b0d4bf436daf",
+    },
     "comfy.ops.uncast_bias_weight": {
         "31fed5cc6ff1675b653f591e47d440d19888f70039e69b1db5579f6ec1de572d",
         "e9873f120bbc9f054e31c7a37b14a3757e57ab3a8d4f07dbcd9252cb02af5330",
@@ -121,6 +139,12 @@ DECLARATIONS = {
     "comfy.sd.VAE.decode_tiled_3d": {"2d1fac52902aa8caa957a7bbde834d32df57a4db2f7677e5725b5fe2f8c2d29f"},
     "comfy.ldm.modules.diffusionmodules.model.torch_cat_if_needed": {
         "4b3fd58b5704f3e2f0b75ce3d2ace9343023c62c5a21759be88506f27f7a52a5",
+    },
+    "comfy.ops.materialize_meta_param": {
+        "e566459f01caed4e839fc507dc5830ad9775af6deeb292e0f02f201885debb07",
+    },
+    "disable_weight_init._zero_init_parameter": {
+        "21e958faa956cc4a10a8e544ae755dbd4bf4fb302675a9b6b5d51669ccbc6bf2",
     },
     "disable_weight_init._lazy_load_from_state_dict": {
         "e36a36868254d665cdf3e847d9176a202268dcca8495e8ef60019dc17b693dfb",

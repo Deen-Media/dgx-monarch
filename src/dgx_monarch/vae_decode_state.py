@@ -369,6 +369,7 @@ def check_decoder_state(
     classes: Mapping[int, tuple[type, str]] | None = None,
     *,
     scope: frozenset[str] = frozenset(),
+    attention_only: bool = False,
 ) -> None:
     """Reject decoder functions with unverified global, table, external, or class-state mutations."""
     from .vae_decode_history import check_external_and_class_state
@@ -385,40 +386,8 @@ def check_decoder_state(
             continue
         table_use(fn, read, value)
     check_external_and_class_state(
-        followed, inactive, bookkeeping, external_fns, external_reads, classes or {}, scope=scope)
-
-
-def _safe_in_scope_module_read(
-    fn: types.FunctionType, read: tuple[str, ...], mod_obj: types.ModuleType,
-    is_library: Callable[[str, dict[str, Any]], bool],
-) -> bool:
-    """Allow an in-scope bare module read only inside ``getattr(mod, const, ...)`` reading None or a library."""
-    if fn.__globals__.get("getattr", builtins.getattr) is not builtins.getattr:
-        return False
-    found = False
-    for code in _nested(fn.__code__):
-        ops = list(dis.get_instructions(code))
-        for i, op in enumerate(ops):
-            if op.opname != "LOAD_GLOBAL" or op.argval != read[0]:
-                continue
-            end = i + 1
-            for attr in read[1:]:
-                if end < len(ops) and ops[end].opname == "LOAD_ATTR" and ops[end].argval == attr:
-                    end += 1
-                else:
-                    end = -1
-                    break
-            if end < 0 or (end < len(ops) and ops[end].opname == "LOAD_ATTR"):
-                continue
-            found = True
-            if (i < 1 or ops[i - 1].opname != "LOAD_GLOBAL" or ops[i - 1].argval != "getattr"
-                    or end >= len(ops) or ops[end].opname != "LOAD_CONST" or type(ops[end].argval) is not str):
-                return False
-            target = vars(mod_obj).get(ops[end].argval)
-            if target is not None and not (
-                    isinstance(target, types.ModuleType) and is_library(str(getattr(target, "__name__", "")), vars(target))):
-                return False
-    return found
+        followed, inactive, bookkeeping, external_fns, external_reads, classes or {},
+        scope=scope, attention_only=attention_only)
 
 
 def check_module_uses(
@@ -461,10 +430,7 @@ def check_module_uses(
                     break
             if isinstance(val, types.ModuleType):
                 mod = str(getattr(val, "__name__", ""))
-                if is_library(mod, vars(val)):
-                    continue
-                if top(mod) in scope and (
-                        reviewed_use(fn, fn_mod) or _safe_in_scope_module_read(fn, read, val, is_library)):
+                if is_library(mod, vars(val)) or (top(mod) in scope and reviewed_use(fn, fn_mod)):
                     continue
                 raise NoCensus(f"the decoder references an unverified module {mod}")
         for code in _nested(fn.__code__):

@@ -105,7 +105,8 @@ def attention_digest(fn: Any) -> str | None:
         _follow(reader, entries, attn_scope, frozenset())
         inactive = check_declarations(reader)
         check_decoder_state(reader.followed_fns, reader.table_reads, inactive, _bookkeeping,
-                            reader.external_fns, reader.external_reads, reader._classes, scope=attn_scope)
+                            reader.external_fns, reader.external_reads, reader._classes,
+                            scope=attn_scope, attention_only=True)
         return digest(entries)
     except Exception:
         return None

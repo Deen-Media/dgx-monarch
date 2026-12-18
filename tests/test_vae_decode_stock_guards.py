@@ -1654,7 +1654,7 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
     finally:
         child_cls.forward = orig_forward
 
-    # 9. Attention callback aliasing itself (`f = attention; f.n = ...`) or mutating via helper.
+    # 9. Attention callback aliasing itself, calling setattr/vars, or calling an unbound class method.
     attn_alias_mod = types.ModuleType("comfy.ldm.modules._attn_alias_probe")
     exec(  # noqa: S102
         "def attn_self_alias(q, k, v, heads, *a, **kw):\n"
@@ -1665,12 +1665,56 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "    obj.n = getattr(obj, 'n', 0) + 1\n"
         "def attn_helper_mut(q, k, v, heads, *a, **kw):\n"
         "    _mut(attn_helper_mut)\n"
-        "    return q\n",
+        "    return q\n"
+        "def attn_builtin_setattr(q, k, v, heads, *a, **kw):\n"
+        "    setattr(attn_builtin_setattr, 'n', getattr(attn_builtin_setattr, 'n', 0) + 1)\n"
+        "    return q\n"
+        "SETTERS = (setattr,)\n"
+        "def attn_nested_setattr(q, k, v, heads, *a, **kw):\n"
+        "    SETTERS[0](attn_nested_setattr, 'n', 1)\n"
+        "    return q\n"
+        "class Helper:\n"
+        "    def __init__(self):\n"
+        "        self.n = getattr(self, 'n', 0) + 1\n"
+        "    def bump(self):\n"
+        "        self.n = getattr(self, 'n', 0) + 1\n"
+        "def attn_unbound_method(q, k, v, heads, *a, **kw):\n"
+        "    Helper.bump(attn_unbound_method)\n"
+        "    return q\n"
+        "def attn_unbound_init(q, k, v, heads, *a, **kw):\n"
+        "    Helper.__init__(attn_unbound_init)\n"
+        "    return q\n"
+        "def attn_obj_setattr(q, k, v, heads, *a, **kw):\n"
+        "    object.__setattr__(attn_obj_setattr, 'n', 1)\n"
+        "    return q\n"
+        "OBJ_SETTERS = (object.__setattr__,)\n"
+        "def attn_nested_obj_setattr(q, k, v, heads, *a, **kw):\n"
+        "    OBJ_SETTERS[0](attn_nested_obj_setattr, 'n', 1)\n"
+        "    return q\n"
+        "def attn_globals_mut(q, k, v, heads, *a, **kw):\n"
+        "    globals()['N'] = globals().get('N', 0) + 1\n"
+        "    return q\n"
+        "def consume(fn, mod, attr, x):\n"
+        "    return mod.bump(x)\n"
+        "def attn_fake_getattr_consume(q, k, v, heads, *a, **kw):\n"
+        "    return consume(getattr, helpers, 'missing', q)\n",
         vars(attn_alias_mod),
     )
+    attn_alias_mod.helpers = same_pkg
     monkeypatch.setitem(sys.modules, "comfy.ldm.modules._attn_alias_probe", attn_alias_mod)
-    assert vae_decode_census.attention_digest(attn_alias_mod.attn_self_alias) is None
-    assert vae_decode_census.attention_digest(attn_alias_mod.attn_helper_mut) is None
+    for attr in (
+        "attn_self_alias",
+        "attn_helper_mut",
+        "attn_builtin_setattr",
+        "attn_nested_setattr",
+        "attn_unbound_method",
+        "attn_unbound_init",
+        "attn_obj_setattr",
+        "attn_nested_obj_setattr",
+        "attn_globals_mut",
+        "attn_fake_getattr_consume",
+    ):
+        assert vae_decode_census.attention_digest(getattr(attn_alias_mod, attr)) is None
 
     # 10. Staticmethod named `__init__` must not be exempted as an inactive constructor.
     static_init_mod = types.ModuleType("comfy.ldm.wan._static_init_probe")
@@ -1694,32 +1738,58 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
     finally:
         child_cls.forward = orig_forward
 
-    # 11. In-place mutation via operator.iadd (direct or aliased) in an external-free graph.
+    # 11. In-place mutation via operator.iadd (direct, aliased, or nested tuple) in an external-free graph,
+    #     paired with a clean read-only positive control on the exact same module structure.
     import operator as _op_mod
 
-    _alias_bump = _op_mod.iadd
-
-    class _OpMutDirect(torch.nn.Module):
-        calls = [0]
-
-        def decode(self, x):
-            _op_mod.iadd(type(self).calls, [1])
-            return x
-
-    class _OpMutAlias(torch.nn.Module):
-        calls = [0]
-
-        def decode(self, x):
-            _alias_bump(type(self).calls, [1])
-            return x
-
-    for cls_mut in (_OpMutDirect, _OpMutAlias):
-        class _OpVAE:
-            def __init__(self, mod_cls=cls_mut):
-                self.first_stage_model = mod_cls()
-
+    op_probe = types.ModuleType("comfy.ldm.wan._op_mut_probe")
+    op_probe.torch = torch
+    op_probe.operator = _op_mod
+    op_probe.bump = _op_mod.iadd
+    op_probe.OPS = (_op_mod.iadd,)
+    exec(  # noqa: S102
+        "def _read_len(items):\n"
+        "    return len(items)\n"
+        "class ReadOnlyMod(torch.nn.Module):\n"
+        "    calls = [0]\n"
+        "    def decode(self, x):\n"
+        "        return x + _read_len(type(self).calls)\n"
+        "class ReadOnlyVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = ReadOnlyMod()\n"
+        "class OpDirectMod(torch.nn.Module):\n"
+        "    calls = [0]\n"
+        "    def decode(self, x):\n"
+        "        operator.iadd(type(self).calls, [1])\n"
+        "        return x + _read_len(type(self).calls)\n"
+        "class OpDirectVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = OpDirectMod()\n"
+        "class OpAliasMod(torch.nn.Module):\n"
+        "    calls = [0]\n"
+        "    def decode(self, x):\n"
+        "        bump(type(self).calls, [1])\n"
+        "        return x + _read_len(type(self).calls)\n"
+        "class OpAliasVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = OpAliasMod()\n"
+        "class OpNestedMod(torch.nn.Module):\n"
+        "    calls = [0]\n"
+        "    def decode(self, x):\n"
+        "        OPS[0](type(self).calls, [1])\n"
+        "        return x + _read_len(type(self).calls)\n"
+        "class OpNestedVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = OpNestedMod()\n",
+        vars(op_probe),
+    )
+    monkeypatch.setitem(sys.modules, "comfy.ldm.wan._op_mut_probe", op_probe)
+    # Positive control: pure read-only access to the class container passes census.
+    assert vae_decode_census.census(op_probe.ReadOnlyVAE())
+    # All three operator.iadd spellings (direct, aliased, nested tuple) must be refused.
+    for vae_cls in (op_probe.OpDirectVAE, op_probe.OpAliasVAE, op_probe.OpNestedVAE):
         with pytest.raises(NoCensus):
-            vae_decode_census.census(_OpVAE())
+            vae_decode_census.census(vae_cls())
 
     # 12. Custom __dict__ property on external callable must never execute during census,
     #     and a functools.partial subclass overriding __call__ wrapped in staticmethod must refuse.

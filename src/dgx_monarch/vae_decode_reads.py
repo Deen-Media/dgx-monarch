@@ -168,7 +168,8 @@ def _reviewed(path: Path, name: str, line: int, flags: int, stamp: tuple[int, ..
         lines = lines[1:]
     if name in ("attention_sub_quad", "attention_split") and lines[0] == b"@wrap_attn":
         lines = lines[1:]
-    if name == "disable_weight_init._lazy_load_from_state_dict" and lines[0] == indent + b"@staticmethod":
+    if (name in ("disable_weight_init._lazy_load_from_state_dict", "disable_weight_init._zero_init_parameter")
+            and lines[0] == indent + b"@staticmethod"):
         lines = lines[1:]
     if not lines[0].startswith(indent + b"def " + method.encode() + b"("):
         return None
@@ -324,7 +325,8 @@ def reviewed_use(fn: types.FunctionType, module: str) -> bool:
         from .vae_decode_code import unwrapped
 
         entry = unwrapped(entry)
-    if name == "disable_weight_init._lazy_load_from_state_dict" and type(entry) is staticmethod:
+    if (name in ("disable_weight_init._lazy_load_from_state_dict", "disable_weight_init._zero_init_parameter")
+            and type(entry) is staticmethod):
         entry = entry.__func__
     if name in ("attention_split", "attention_sub_quad"):
         if type(entry) is not types.FunctionType or vars(entry).get("__wrapped__") is not fn:
