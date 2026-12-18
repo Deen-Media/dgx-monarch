@@ -294,14 +294,11 @@ class _Route:
             self._notes.append(why)
 
     def _reviewed(self, kind: str, original: Any, function: Any) -> bool:
-        marker = _ACTIVE.set(self)
         try:
             review_driver(self.vae, kind, original, function, route=self)
         except NoCensus as exc:
             self.note(str(exc))
             return False
-        finally:
-            _ACTIVE.reset(marker)
         return True
 
     def _weighed(self) -> dict[str, Any] | None:

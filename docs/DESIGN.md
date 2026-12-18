@@ -1992,11 +1992,17 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   with no active dispatch override are eligible. Unsupported or unreadable
   buffers keep a decode local. The comparison can require a device copy.
 
-  Splitting calls among ranks can change the answer from a callback that
-  counts earlier calls, even when each process starts with identical state.
-  The checks reject changes to closed-over variables and uncertain uses of
-  mutable inputs. They allow direct reads of values selected by literal
-  indices and reviewed stock uses of invocation-local inputs.
+  Splitting calls among ranks can change the answer from a callback or
+  decoder helper that counts earlier calls, even when each process starts
+  with identical state. The checks reject changes to closed-over
+  variables, unverified global rebinds, and uncertain uses of mutable
+  inputs or global tables across attention callbacks and active decoder
+  helpers. They allow direct reads of values selected by literal indices,
+  reviewed stock uses of invocation-local inputs, and verified stock
+  infrastructure helpers (`vae_decode_declarations.py`). MiniMax H3
+  checks also verify live stock definitions for `decode_temporal`,
+  `_adaptive_decode`, and `_decode_pixels` at both the driver and Worker
+  boundaries.
 
   A decoder can also count units through an option on a child module.
   The census checks stores and deletes against instance settings and

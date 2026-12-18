@@ -47,7 +47,7 @@ from .vae_decode_graph import STORES, Graph, Settings, attributes, empty_store, 
 from .vae_decode_graph import held as held
 from .vae_decode_history import check_declarations, check_history
 from .vae_decode_reads import bound, global_reads, stock_consumer, top
-from .vae_decode_state import global_writes, table_use, unresolved_module
+from .vae_decode_state import check_decoder_state, global_writes, table_use, unresolved_module
 
 # vae_decode_env compares this name and rebinds it on the Worker.
 LEFT_TO_ENVIRONMENT = ("optimized_attention",)
@@ -223,6 +223,8 @@ def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners:
             for key in global_writes(fn):
                 if not _bookkeeping(fn, namespace.get("__name__", ""), key, namespace.get(key)):
                     raise NoCensus("the attention operation may rebind a global")
+        else:
+            reader.followed_fns.append(fn)
         for read in sorted(global_reads(fn.__code__), key=repr):
             found = bound(namespace, read, scope | _EXTERNAL | {"comfy"})
             if found is None:
@@ -249,6 +251,8 @@ def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners:
                 table = _table(value, reader, out, scope, [4096])
                 if reader.entry is not None:
                     table_use(fn, read, value)
+                else:
+                    reader.table_reads.append((fn, read, value))
                 kind, text = "table", hashlib.sha256(table.encode()).hexdigest()
             else:
                 consumer(reader, fn, value, name)
@@ -396,7 +400,8 @@ def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
     scope = frozenset(top(owner) for owner in owners if not _outside_module(owner))
     _follow(reader, out, scope, frozenset(owners))
     reader.check_placement(omitted, vae, graph)
-    check_history(graph, settings)
+    inactive = check_history(graph, settings)
+    check_decoder_state(reader.followed_fns, reader.table_reads, inactive, _bookkeeping)
     out["tree"] = tree.hexdigest()
     if graph.transient:
         from .vae_decode_buffers import proof

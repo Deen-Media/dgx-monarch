@@ -206,3 +206,74 @@ def unresolved_module(namespace: dict[str, Any], read: tuple[Any, ...]) -> None:
         "comfy.system_memory", "comfy.model_management",
     ):
         raise NoCensus("the decoder has an indirect memory helper reference")
+
+
+# Stock ComfyUI infrastructure helpers verified by reviewed_use that legitimately
+# read or update process-level cast/stream/eviction tables outside decoder math.
+_STOCK_TABLE_READS: dict[tuple[str, str], frozenset[tuple[str, ...]]] = {
+    ("comfy.model_management", "get_aimdo_cast_buffer"): frozenset({
+        ("STREAM_AIMDO_CAST_BUFFERS",), ("STREAM_AIMDO_CAST_BUFFERS", "get"),
+    }),
+    ("comfy.model_management", "get_cast_buffer"): frozenset({
+        ("STREAM_CAST_BUFFERS",), ("STREAM_CAST_BUFFERS", "get"),
+    }),
+    ("comfy.model_management", "get_offload_stream"): frozenset({
+        ("STREAMS",), ("stream_counters",), ("stream_counters", "get"),
+    }),
+    ("comfy.model_management", "mark_mmap_dirty"): frozenset({("DIRTY_MMAPS", "add")}),
+    ("comfy.model_management", "pin_eviction_tiers"): frozenset({
+        ("FAST_PIN_SUBSETS",), ("LOADED_PIN_SUBSETS",), ("PIN_SUBSETS",),
+    }),
+    ("comfy.model_management", "registration_eviction_tiers"): frozenset({
+        ("FAST_PIN_SUBSETS",), ("LOADED_PIN_SUBSETS",), ("PIN_SUBSETS",),
+    }),
+    ("comfy.model_management", "sync_all_offload_streams"): frozenset({("STREAMS", "values")}),
+    ("comfy.model_management", "uncast_weights"): frozenset({("PENDING_VBAR_CASTS", "pop")}),
+    ("comfy.ops", "MixedPrecisionOp.can_use_quantized_matmul"): frozenset({("QUANT_ALGOS",)}),
+    ("comfy.ops", "_eager_input_act"): frozenset({("INPUT_ACT_EAGER",)}),
+    ("comfy.ops", "cast_bias_weight"): frozenset({("comfy", "model_management", "PENDING_VBAR_CASTS")}),
+}
+_STOCK_GLOBAL_WRITES: dict[tuple[str, str], frozenset[str]] = {
+    ("comfy.model_management", "get_cast_buffer"): frozenset({"LARGEST_CASTED_WEIGHT"}),
+    ("comfy.model_management", "throw_exception_if_processing_interrupted"): frozenset({"interrupt_processing"}),
+}
+
+
+def _reviewed_stock_table_read(fn: types.FunctionType, read: tuple[Any, ...]) -> bool:
+    module = fn.__globals__.get("__name__")
+    if type(module) is not str:
+        return False
+    allowed = _STOCK_TABLE_READS.get((module, fn.__code__.co_qualname))
+    return allowed is not None and read in allowed and reviewed_use(fn, module)
+
+
+def _reviewed_stock_global_write(fn: types.FunctionType, key: str) -> bool:
+    module = fn.__globals__.get("__name__")
+    if type(module) is not str:
+        return False
+    allowed = _STOCK_GLOBAL_WRITES.get((module, fn.__code__.co_qualname))
+    return allowed is not None and key in allowed and reviewed_use(fn, module)
+
+
+def check_decoder_state(
+    followed: list[types.FunctionType],
+    table_reads: list[tuple[types.FunctionType, tuple[Any, ...], Any]],
+    inactive: set[types.FunctionType],
+    bookkeeping: Any,
+) -> None:
+    """Reject active decoder helpers with unverified global writes or mutable table uses."""
+    for fn in followed:
+        if fn in inactive:
+            continue
+        namespace = fn.__globals__
+        module = namespace.get("__name__", "")
+        for key in global_writes(fn):
+            if bookkeeping(fn, module, key, namespace.get(key)) or _reviewed_stock_global_write(fn, key):
+                continue
+            raise NoCensus("the decoder may rebind a global")
+    for fn, read, value in table_reads:
+        if fn in inactive:
+            continue
+        if _reviewed_stock_table_read(fn, read):
+            continue
+        table_use(fn, read, value)

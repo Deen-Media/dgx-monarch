@@ -178,6 +178,8 @@ class _Reader:
         self.pending: list[types.FunctionType] = []
         self.entry: types.FunctionType | None = None
         self.references: list[types.FunctionType] = []
+        self.followed_fns: list[types.FunctionType] = []
+        self.table_reads: list[tuple[types.FunctionType, tuple[Any, ...], Any]] = []
         # Diagnostic code is hashed without following its globals. Retain
         # capture edges in case a real consumer later reaches that same object.
         self._parents: list[int] = []

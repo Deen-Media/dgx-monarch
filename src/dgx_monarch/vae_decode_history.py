@@ -212,7 +212,7 @@ def _deletions(fn: types.FunctionType, code: types.CodeType, tracked: set[str]) 
         raise NoCensus("the decoder has no direct attribute deletion")
 
 
-def check_history(graph: Graph, settings: Settings) -> None:
+def check_history(graph: Graph, settings: Settings) -> set[types.FunctionType]:
     """Inspect each use across owners, including helpers and nested functions."""
     if _CACHE in settings.names:
         _cache_owners(graph, settings)
@@ -255,3 +255,4 @@ def check_history(graph: Graph, settings: Settings) -> None:
                     if remaining < 0:
                         raise NoCensus("too many instance setting reads to verify")
                     _selection(value, ops, index + 1, alternatives=True)
+    return inactive

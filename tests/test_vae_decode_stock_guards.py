@@ -607,7 +607,8 @@ def test_dispatch_revalidates_after_planning_and_weighing(monkeypatch):
 
 @pytest.mark.parametrize("mutation", [
     "unchanged", "direct_transform", "forward_hook", "external_binding",
-    "route_rebind_and_transform", "env_changed", "env_unreadable",
+    "route_rebind_and_transform", "cleared_active_route", "foreign_active_route",
+    "env_changed", "env_unreadable",
 ])
 def test_pre_dispatch_revalidation_catches_late_wan_mutations_with_real_review_driver(
         comfy, vae_file, vae_folder, monkeypatch, mutation):
@@ -682,6 +683,13 @@ def test_pre_dispatch_revalidation_catches_late_wan_mutations_with_real_review_d
         elif mutation == "route_rebind_and_transform":
             monkeypatch.setattr(vae_decode_route, "_Route", type("_ForeignRoute", (), {}))
             driver_vae.first_stage_model.conv2.weight_function = [transform]
+        elif mutation == "cleared_active_route":
+            vae_decode_route._ACTIVE.set(None)
+        elif mutation == "foreign_active_route":
+            foreign = orig_route_cls(
+                _handle(), Family("wan21", MULTIDIM, frozenset({DECODE_TILED})), driver_vae, [1],
+                dict(source), dict(initial_env), DecodeRecord(family="wan21", entry=DECODE_TILED), dict(initial_census))
+            vae_decode_route._ACTIVE.set(foreign)
         elif mutation == "env_changed":
             monkeypatch.setattr(
                 vae_decode_env, "describe",
@@ -721,7 +729,8 @@ def test_pre_dispatch_revalidation_catches_late_wan_mutations_with_real_review_d
 
 
 @pytest.mark.parametrize("mutation", [
-    "unchanged", "forward_hook", "method_body", "missing_decode_temporal", "missing_adaptive_decode",
+    "unchanged", "forward_hook", "method_body", "cleared_active_route", "foreign_active_route",
+    "missing_decode_temporal", "missing_adaptive_decode",
 ])
 def test_pre_dispatch_revalidation_catches_late_h3_hook_with_real_review_driver(
         comfy, monkeypatch, mutation):
@@ -790,6 +799,9 @@ def test_pre_dispatch_revalidation_catches_late_h3_hook_with_real_review_driver(
         assert "__wrapped__" not in vars(replacement)
         return replacement
 
+    initial_h3_census = vae_decode_census.census(driver_vae)
+    initial_h3_env = vae_decode_env.describe(driver_vae)
+
     def mutate_h3_prep(*args, **kwargs):
         shape = real_canvas(*args, **kwargs)
         if not mutated[0]:
@@ -798,6 +810,14 @@ def test_pre_dispatch_revalidation_catches_late_h3_hook_with_real_review_driver(
                 hook_handle[0] = fsm.decoder.register_forward_hook(lambda _m, _i, output: output + 0.25)
             elif mutation == "method_body":
                 h3_cls._decode_pixels = _compile_same_meta_pixels()
+            elif mutation == "cleared_active_route":
+                vae_decode_route._ACTIVE.set(None)
+            elif mutation == "foreign_active_route":
+                foreign = vae_decode_route._Route(
+                    _handle(), Family("minimax_h3", H3_CHUNK, frozenset({DECODE, DECODE_TILED})), driver_vae, [1],
+                    dict(source), dict(initial_h3_env), DecodeRecord(family="minimax_h3", entry=DECODE),
+                    dict(initial_h3_census))
+                vae_decode_route._ACTIVE.set(foreign)
             elif mutation == "missing_decode_temporal":
                 delattr(h3_cls, "decode_temporal")
             elif mutation == "missing_adaptive_decode":
@@ -807,8 +827,8 @@ def test_pre_dispatch_revalidation_catches_late_h3_hook_with_real_review_driver(
     monkeypatch.setattr(vae_decode_plan, "h3_canvas_shape", mutate_h3_prep)
     route = vae_decode_route._Route(
         _handle(), Family("minimax_h3", H3_CHUNK, frozenset({DECODE, DECODE_TILED})), driver_vae, [1],
-        dict(source), vae_decode_env.describe(driver_vae), DecodeRecord(family="minimax_h3", entry=DECODE),
-        vae_decode_census.census(driver_vae))
+        dict(source), dict(initial_h3_env), DecodeRecord(family="minimax_h3", entry=DECODE),
+        dict(initial_h3_census))
     actual = None
     local_expected = None
     missing_adaptive_exc = None
@@ -847,3 +867,191 @@ def test_pre_dispatch_revalidation_catches_late_h3_hook_with_real_review_driver(
         assert any("unreviewed" in note for note in route._notes), route._notes
         if mutation in ("forward_hook", "method_body"):
             assert not same_bytes(actual, plain_expected)
+
+
+def test_pre_baseline_matching_h3_replacement_and_stateful_helpers_refuse_with_real_review(
+        comfy, monkeypatch):
+    """Pre-baseline matching H3 replacements (stateful or stateless) refuse on both peers, and census rejects stateful decoder helpers."""
+    import contextlib
+    import time
+
+    import comfy.ldm.minimax.vae as h3_mod
+    import comfy.ldm.wan.vae as wan_mod
+
+    from dgx_monarch import mesh_session, mesh_setup, vae_decode_env, vae_decode_stock
+    from dgx_monarch.vae_decode_code import NoCensus
+
+    driver_vae = _real_h3_vae(comfy)
+    worker_vae = _real_h3_vae(comfy)
+    fsm = driver_vae.first_stage_model
+    worker_fsm = worker_vae.first_stage_model
+    h3_cls = type(fsm)
+    orig_pixels = vars(h3_cls)["_decode_pixels"]
+    z = torch.randn(1, 24, 10, 4, 4, generator=torch.Generator().manual_seed(17))
+    source = {"folder": "vae", "name": "h3.safetensors", "signature": "s", "metadata": None,
+              "dtype": "torch.float32", "weight_fingerprint": "w"}
+
+    monkeypatch.setattr(mesh_session, "mutation_render_session", lambda *_a, **_k: contextlib.nullcontext())
+    monkeypatch.setattr(mesh_setup, "current_setup_token", lambda _h: "tok")
+    monkeypatch.setattr(vae_decode_remote, "weighed_source", lambda _vae: dict(source))
+
+    def _compile_pixels(body_line: str):
+        src = (
+            "class MiniMaxH3VideoVAE:\n"
+            "    def _decode_pixels(self, z):\n"
+            f"        {body_line}\n"
+        )
+        code = compile(src, "<h3-pre-baseline>", "exec")
+        tmp_holder: dict[str, object] = {}
+        exec(code, h3_mod.__dict__, tmp_holder)  # noqa: S102 - test compiles metadata-preserving method body
+        replacement = tmp_holder["MiniMaxH3VideoVAE"]._decode_pixels  # type: ignore[attr-defined]
+        assert replacement.__globals__ is orig_pixels.__globals__
+        assert replacement.__module__ == orig_pixels.__module__
+        assert replacement.__code__.co_qualname == orig_pixels.__code__.co_qualname
+        assert "__wrapped__" not in vars(replacement)
+        return replacement
+
+    # 1. Pre-baseline stateful H3 replacement (CALLS = [0] mutated per chunk):
+    #    census rejects the mutable global table mutation, review_driver/review_worker reject
+    #    the unreviewed H3 body, and local execution runs with exact sequential local counts.
+    monkeypatch.setitem(h3_mod.__dict__, "_TEST_STATEFUL_CALLS", [0])
+    stateful_fn = _compile_pixels(
+        "_TEST_STATEFUL_CALLS[0] += 1; return self.decoder(z) * (1.0 + _TEST_STATEFUL_CALLS[0] * 2.0 ** -8)"
+    )
+    h3_cls._decode_pixels = stateful_fn
+    try:
+        with pytest.raises(NoCensus, match="change or share"):
+            vae_decode_census.census(driver_vae)
+        with pytest.raises(NoCensus, match="unreviewed"):
+            vae_decode_stock.review_driver(driver_vae, H3_CHUNK, h3_cls.decode_temporal, h3_cls._adaptive_decode)
+        with pytest.raises(NoCensus, match="unreviewed"):
+            vae_decode_stock.review_worker(None, worker_vae, SimpleNamespace(kind=H3_CHUNK))
+
+        h3_mod.__dict__["_TEST_STATEFUL_CALLS"] = [0]
+        with torch.inference_mode():
+            expected_local = fsm.decode(z)
+        assert h3_mod.__dict__["_TEST_STATEFUL_CALLS"][0] >= 2
+
+        sent_stateful: list[int] = []
+        peer_calls = [0]
+
+        def peer_stateful_compute(window):
+            sent_stateful.append(1)
+            peer_calls[0] += 1
+            return worker_fsm.decoder(window) * (1.0 + peer_calls[0] * 2.0 ** -8)
+
+        sim_stateful = _Ranks(peer_stateful_compute, delay_s=0.0)
+        monkeypatch.setattr(vae_decode_remote, "sender", sim_stateful.sender)
+        monkeypatch.setattr(vae_decode_remote, "waiter", sim_stateful.waiter)
+        h3_mod.__dict__["_TEST_STATEFUL_CALLS"] = [0]
+        try:
+            with torch.inference_mode():
+                # open_route declines because census rejects the stateful decoder helper;
+                # run directly through a forced route as well to verify review_driver stops it.
+                route = vae_decode_route._Route(
+                    _handle(), Family("minimax_h3", H3_CHUNK, frozenset({DECODE, DECODE_TILED})), driver_vae, [1],
+                    dict(source), vae_decode_env.describe(driver_vae), DecodeRecord(family="minimax_h3", entry=DECODE),
+                    {})
+                actual_stateful = route.run(lambda: fsm.decode(z))
+        finally:
+            sim_stateful.pool.shutdown(wait=True)
+        assert same_bytes(actual_stateful, expected_local)
+        assert route.record.split is False and not sent_stateful and not sim_stateful.seen
+        assert any("unreviewed" in note for note in route._notes), route._notes
+    finally:
+        h3_cls._decode_pixels = orig_pixels
+
+    # 2. Pre-baseline stateless matching H3 replacement: census agrees on both peers, yet
+    #    both review_driver and review_worker refuse the unreviewed H3 body with zero sends.
+    stateless_fn = _compile_pixels("return self.decoder(z) * (1.0 + 2.0 ** -8)")
+    h3_cls._decode_pixels = stateless_fn
+    try:
+        driver_census = vae_decode_census.census(driver_vae)
+        worker_census = vae_decode_census.census(worker_vae)
+        assert driver_census == worker_census
+        with pytest.raises(NoCensus, match="unreviewed"):
+            vae_decode_stock.review_driver(driver_vae, H3_CHUNK, h3_cls.decode_temporal, h3_cls._adaptive_decode)
+        with pytest.raises(NoCensus, match="unreviewed"):
+            vae_decode_stock.review_worker(None, worker_vae, SimpleNamespace(kind=H3_CHUNK))
+
+        sent_stateless: list[int] = []
+        sim_stateless = _Ranks(lambda window: (sent_stateless.append(1), worker_fsm._adaptive_decode(window))[1], delay_s=0.0)
+        monkeypatch.setattr(vae_decode_remote, "sender", sim_stateless.sender)
+        monkeypatch.setattr(vae_decode_remote, "waiter", sim_stateless.waiter)
+        try:
+            with torch.inference_mode():
+                route = vae_decode_route._Route(
+                    _handle(), Family("minimax_h3", H3_CHUNK, frozenset({DECODE, DECODE_TILED})), driver_vae, [1],
+                    dict(source), vae_decode_env.describe(driver_vae), DecodeRecord(family="minimax_h3", entry=DECODE),
+                    dict(driver_census))
+                actual_stateless = route.run(lambda: fsm.decode(z))
+                expected_stateless = fsm.decode(z)
+        finally:
+            sim_stateless.pool.shutdown(wait=True)
+        assert same_bytes(actual_stateless, expected_stateless)
+        assert route.record.split is False and not sent_stateless and not sim_stateless.seen
+        assert any("unreviewed" in note for note in route._notes), route._notes
+    finally:
+        h3_cls._decode_pixels = orig_pixels
+
+    # 3. Unchanged stock H3 positive control still splits cleanly under real review_driver & review_worker.
+    vae_decode_stock.review_worker(None, worker_vae, SimpleNamespace(kind=H3_CHUNK))
+    delayed = [True]
+
+    def pause_first():
+        if delayed[0]:
+            delayed[0] = False
+            time.sleep(0.08)
+
+    monkeypatch.setattr(vae_decode_route, "_interrupt", pause_first)
+    sent_clean: list[int] = []
+    sim_clean = _Ranks(lambda window: (sent_clean.append(1), worker_fsm._adaptive_decode(window))[1], delay_s=0.0)
+    monkeypatch.setattr(vae_decode_remote, "sender", sim_clean.sender)
+    monkeypatch.setattr(vae_decode_remote, "waiter", sim_clean.waiter)
+    try:
+        with torch.inference_mode():
+            clean_route = vae_decode_route._Route(
+                _handle(), Family("minimax_h3", H3_CHUNK, frozenset({DECODE, DECODE_TILED})), driver_vae, [1],
+                dict(source), vae_decode_env.describe(driver_vae), DecodeRecord(family="minimax_h3", entry=DECODE),
+                vae_decode_census.census(driver_vae))
+            actual_clean = clean_route.run(lambda: fsm.decode(z))
+            expected_clean = worker_fsm.decode(z)
+    finally:
+        sim_clean.pool.shutdown(wait=True)
+    assert same_bytes(actual_clean, expected_clean)
+    assert clean_route.record.split is True and sent_clean and sim_clean.seen
+
+    # 4. Active non-H3 decoder helper with global rebind or mutable global table mutation fails census.
+    monkeypatch.setitem(wan_mod.__dict__, "_TEST_WAN_COUNTER", 0)
+    monkeypatch.setitem(wan_mod.__dict__, "_TEST_WAN_LIST", [0])
+    orig_wan_helper = wan_mod.torch_cat_if_needed
+    try:
+        from test_vae_decode_coverage import _generated
+
+        with torch.inference_mode():
+            wan_driver, _, _ = _generated(comfy, "wan21")
+        ns = wan_mod.__dict__
+        holder: dict[str, object] = {}
+        exec(  # noqa: S102 - test compiles stateful decoder helper
+            "def torch_cat_if_needed(xl, dim):\n"
+            "    global _TEST_WAN_COUNTER\n"
+            "    _TEST_WAN_COUNTER += 1\n"
+            "    return xl[0]\n",
+            ns, holder,
+        )
+        wan_mod.torch_cat_if_needed = holder["torch_cat_if_needed"]
+        with pytest.raises(NoCensus, match="may rebind a global"):
+            vae_decode_census.census(wan_driver)
+
+        holder2: dict[str, object] = {}
+        exec(  # noqa: S102 - test compiles mutable table decoder helper
+            "def torch_cat_if_needed(xl, dim):\n"
+            "    _TEST_WAN_LIST[0] += 1\n"
+            "    return xl[0]\n",
+            ns, holder2,
+        )
+        wan_mod.torch_cat_if_needed = holder2["torch_cat_if_needed"]
+        with pytest.raises(NoCensus, match="change or share"):
+            vae_decode_census.census(wan_driver)
+    finally:
+        wan_mod.torch_cat_if_needed = orig_wan_helper

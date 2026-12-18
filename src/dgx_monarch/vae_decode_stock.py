@@ -271,6 +271,15 @@ def _review_transfers(vae: Any, fsm: Any) -> None:
         check_transfers(node)
 
 
+def _h3_defaults(attr: str, values: tuple[Any, ...] | None) -> bool:
+    if attr == "decode_temporal":
+        return type(values) is tuple and len(values) == 1 and values[0] is None
+    if attr == "_adaptive_decode":
+        return (type(values) is tuple and len(values) == 1
+                and type(values[0]) is slice and values[0] == slice(None))
+    return values is None
+
+
 def _review_decoder(fsm: Any, kind: Any, label: str, vae: Any = None) -> None:
     if kind == "multidim":
         name = _stock_class(fsm, _MULTIDIM_CLASSES, label)
@@ -285,14 +294,10 @@ def _review_decoder(fsm: Any, kind: Any, label: str, vae: Any = None) -> None:
         return
     if kind == "h3_chunk":
         _stock_class(fsm, frozenset({_H3_CLASS}), label)
-        mod = vars(_module("comfy.ldm.minimax.vae"))
         own = vars(fsm)
         for attr in ("decode_temporal", "_adaptive_decode", "_decode_pixels"):
-            fn = vars(type(fsm)).get(attr)
-            if (type(fn) is not FunctionType or fn.__globals__ is not mod
-                    or fn.__module__ != "comfy.ldm.minimax.vae"
-                    or fn.__code__.co_qualname != f"MiniMaxH3VideoVAE.{attr}"
-                    or "__wrapped__" in vars(fn)):
+            fn = _definition("comfy.ldm.minimax.vae", f"MiniMaxH3VideoVAE.{attr}")
+            if "__wrapped__" in vars(fn) or not _h3_defaults(attr, fn.__defaults__):
                 raise NoCensus(f"the {label} MiniMax H3 decoder uses an unreviewed {attr}")
             if attr in own:
                 if not (label == "driver" and attr == "decode_temporal" and _own_h3_shadow(own[attr], vae, fsm)):

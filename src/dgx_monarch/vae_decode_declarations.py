@@ -16,6 +16,11 @@ WAN = {
     "ResidualBlock.forward": "b46abd0a1566b6b5a7bec3c332cd324ed5b90dff5175d4682d91c2163fc39e38",
     "AttentionBlock.forward": "ab463e3a7b9e59f2f303cdae71297fc55b42a301862b842f2d6a40adbf091751",
 }
+H3 = {
+    "MiniMaxH3VideoVAE.decode_temporal": "9ca4d63079a186e5a74e25fb6ae072c4ed1845b4dde29ca3f1c11c355045e2af",
+    "MiniMaxH3VideoVAE._adaptive_decode": "a0a515bb5e7c6652cfe6f385eb5e2e6cd14b658371414df1f2e13f30ab627de5",
+    "MiniMaxH3VideoVAE._decode_pixels": "743255cb590f525f7bb4d94ff5a009725e542e0ded4eed68710b8cdf84fea689",
+}
 # These are only available to the separate tiled binding check. A
 # declaration alone does not authorize a new consumer in reviewed_use.
 TILED = {
@@ -55,6 +60,14 @@ DECLARATIONS = {
     "comfy.model_management.intermediate_dtype": {"3dc29c893b30d810847d84e2b45a4bd38226237e6106a87edd12f78b8d9609f8"},
     "comfy.sd.VAE.vae_output_dtype": {"6deb476972f09b9d581e6cad19de5928c3db88ee4fd140a30f8de6c85407d812"},
     "comfy.model_management.uncast_weights": {"2d0e027103a282b8b9dec4eaa2b84ff67f8619461e32449b69c7a90123dc2eae"},
+    "comfy.model_management.get_cast_buffer": {"4dda1dcedf3bd5351515475e5f7471b094e4fb6efe066faffbd73279532aaf61"},
+    "comfy.model_management.get_aimdo_cast_buffer": {"a16abbc7403e009230c7e5c81ca340b66d2b318ea3dc54da9f0a20f651660296"},
+    "comfy.model_management.mark_mmap_dirty": {"24c46cb36cfc8cd336b4c8f0be63a85a8252727fa6f9c72dcdb9ad316e975c27"},
+    "comfy.model_management.pin_eviction_tiers": {"8dea8fcd646230af33a723b095d081442db50e07e7ca9be323f14737503ab582"},
+    "comfy.model_management.registration_eviction_tiers": {"b42746b72b7824f0235071df938def17ea985116f394e934984222afd4aadd48"},
+    "comfy.model_management.sync_all_offload_streams": {"a9058f6296ed6bb9eeafa880b05f50cc35774763e1a277d9b2acc1b68d856bf3"},
+    "comfy.ops.MixedPrecisionOp.can_use_quantized_matmul": {"2e5bf07a45552decc0317c0304268ce0309c839e9c148eac635a99087647508a"},
+    "comfy.ops._eager_input_act": {"d5d7afb2100a62d3502e7d503ea96b9b6149f3959481385303d07d657355a326"},
     # Release dependencies. Matching these does not authorize a stream or VBAR transfer.
     "comfy_aimdo.model_vbar.vbar_unpin": {"e9f73c2a374de624da14e3dce28f2d88ab779da5ee1c47600daecc2f58712384"},
     "comfy.model_management.current_stream": {"379df824c4e0f21a9191a4fecc14b07e9bd9da61b6eff0efca2f1e0bdd60778b"},
@@ -67,6 +80,7 @@ DECLARATIONS = {
     "comfy.model_management.is_device_type": {"921a55b5885ef7f61bd8d316d6f2106d8609d0189469bef89a4c5aeaa1aa62e1"},
     "comfy.model_management.is_device_mps": {"50dfbb5c5737b5ce52865c3b5be3d07a62d1997d6cbf176a4a6cb50e1d3c1d58"},
     **{"comfy.ldm.wan.vae." + name: {value} for name, value in WAN.items()},
+    **{"comfy.ldm.minimax.vae." + name: {value} for name, value in H3.items()},
     "comfy.sd.VAE.decode_tiled": {
         "2f44247ca90c79532411817e37e8a4b780155ac704e067dc92b2e3e346c4226c",
         "4b82860cff23fa3a2ca44200da6981ed086f0da0787d3a1e742ed4d261c469b0",
