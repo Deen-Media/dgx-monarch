@@ -123,18 +123,18 @@ def _table(value: Any, reader: _Reader, out: dict[str, str], scope: frozenset[st
         if type(value) in (set, frozenset):
             items.sort()
         return type(value).__name__ + ":" + repr(items)
-    text = _code_text(reader, out, value, scope)
+    text = _code_text(reader, out, value, scope, caller)
     if text is not None:
         return text
     if type(value) is getattr(sys.modules.get("torch"), "dtype", None):
         return str(value)
     cls = type(value)
-    if (es := safe_enum_state(value, cls)) is not None and safe_enum_class(cls) is not None:
+    if (es := safe_enum_state(value, cls)) is not None and (ec := safe_enum_class(cls)) is not None:
         if caller is not None:
             reader.external_reads.append((caller, (), "", cls, {}))
-        eparts = [reader.value(es[1]), [(k, entry(v)) for k, v in es[2].items()],
-                  [(k, [entry(it) for it in enum_descriptor_items(v)]) for k, v in es[3]]]
-        return f"{qualified(cls)}.{es[0]}:{hashlib.sha256(repr(eparts).encode()).hexdigest()}"
+        eparts = [(m[0], reader.value(m[1]), [(k, entry(v)) for k, v in m[2].items()]) for m in ec]
+        cparts = [(k, [entry(it) for it in enum_descriptor_items(v)]) for k, v in es[3]]
+        return f"{qualified(cls)}.{es[0]}:{hashlib.sha256(repr((eparts, cparts)).encode()).hexdigest()}"
     raise NoCensus(f"a decoder value of type {qualified(cls)} cannot be compared")
 
 

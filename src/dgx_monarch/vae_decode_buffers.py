@@ -130,6 +130,7 @@ def _trace_taint(
         return False, set(), False, False
     refs: dict[int, Any] = {}
     tainted_locals = set(initial_locals)
+    inplace_locals: set[str] = set()
     local_names: dict[str, set[str]] = {}
     local_refs: dict[str, set[int]] = {}
     freevars = set(code.co_freevars) if type(code) is types.CodeType else set()
@@ -151,18 +152,21 @@ def _trace_taint(
         return frozenset({id(obj)})
 
     def _has_mut(rset: frozenset[int] | None) -> bool:
-        return rset is not None and any(rid != _UNK_REF and is_native_tensor_mutator(refs[rid]) for rid in rset)
+        return rset is not None and any(rid != _UNK_REF and is_native_tensor_mutator(refs[rid], ro_rope_ids) for rid in rset)
 
     def _load_var(vs: str) -> Slot:
         lnames, rraw = local_names.get(vs), local_refs.get(vs)
         lrefs = None if not rraw or rraw == {_UNK_REF} else frozenset(rraw)
-        lk = "inplace" if _has_mut(lrefs) else ("other" if lnames else ("self" if vs == self_local else None))
+        is_imp = vs in inplace_locals or _has_mut(lrefs) or bool(lnames and lnames & native_mut_attrs)
+        lk = "inplace" if is_imp else ("other" if lnames else ("self" if vs == self_local else None))
         return (vs in tainted_locals, lk, ",".join(sorted(lnames)) if lnames else None, None, lrefs)
 
     off_to_idx = {op.offset: i for i, op in enumerate(ops)}
     exc_entries = getattr(dis.Bytecode(code), "exception_entries", ()) if type(code) is types.CodeType else ()
     cap = max((code.co_stacksize if type(code) is types.CodeType else 32) + 8, 64)
+    max_outer = max((len(code.co_varnames) if type(code) is types.CodeType else 8) * 2 + 8, 24)
     max_steps, b_ns = max(len(ops) * 32, 2048), (vars(builtins) if canonical_builtins else {})
+    pure_builtin_ids = frozenset({id(b_ns[k]) for k in TAINT_OPS.pure_calls if k in b_ns})
     pkg = fn_globals.get("__package__") if fn_globals is not None and type(fn_globals.get("__package__")) is str else None
     mutates = returns = stores = False
     passed_to: set[tuple[str | None, int | str]] = set()
@@ -181,8 +185,9 @@ def _trace_taint(
                 in_work.add(target)
                 work.append(target)
 
-    for _ in range(8):
-        before = (len(tainted_locals), sum(len(v) for v in local_names.values()), sum(len(v) for v in local_refs.values()))
+    for _ in range(max_outer):
+        before = (len(tainted_locals), len(inplace_locals),
+                  sum(len(v) for v in local_names.values()), sum(len(v) for v in local_refs.values()))
         in_state.clear()
         in_state[0] = ((), ())
         work.clear()
@@ -232,6 +237,8 @@ def _trace_taint(
                         slot, vs = stk.pop(), str(v)
                         if slot[0]:
                             tainted_locals.add(vs)
+                        if slot[1] == "inplace":
+                            inplace_locals.add(vs)
                         if slot[2] is not None:
                             local_names.setdefault(vs, set()).update(slot[2].split(","))
                         local_refs.setdefault(vs, set()).update(slot[4] if slot[4] is not None else (_UNK_REF,))
@@ -242,7 +249,9 @@ def _trace_taint(
                     stk.pop()
                 rset = (_reg(fn_globals[av]) if fn_globals is not None and av in fn_globals
                         else _reg(b_ns[av]) if av in b_ns else None)
-                kind = ("inplace" if _has_mut(rset) else "pure" if av in TAINT_OPS.pure_calls
+                is_pure_b = (rset is not None and all(rid in pure_builtin_ids for rid in rset)) or (
+                    fn_globals is None and av in TAINT_OPS.pure_calls)
+                kind = ("inplace" if _has_mut(rset) else "pure" if is_pure_b
                         else "other" if av in bound_globals else "global")
                 gslot: Slot = (False, kind, str(av), None, rset)
                 if nm == "LOAD_GLOBAL" and op.arg is not None and (op.arg & 1):
@@ -376,8 +385,12 @@ def _trace_taint(
             else:
                 step_stack_op(nm, op, stk, EMPTY_SLOT)
             _push(idx + 1, stk, kw_names)
-        if (len(tainted_locals), sum(len(v) for v in local_names.values()), sum(len(v) for v in local_refs.values())) == before:
+        after = (len(tainted_locals), len(inplace_locals),
+                 sum(len(v) for v in local_names.values()), sum(len(v) for v in local_refs.values()))
+        if after == before:
             break
+    else:
+        return True, passed_to, True, True
     return mutates, passed_to, returns, stores
 
 
@@ -393,9 +406,9 @@ def check_tensor_state(
     from .vae_decode_reads import is_container_mutator, is_plain_module, walk_values
     from .vae_decode_state import _arguments
 
-    (fn_aliases, fn_ext_aliases, safe_mod_names, b_methods, i_methods, m_ids,
-     prop_getters, dual_props, b_globals, native_mut_attrs) = collect_callee_aliases(classes, mod_callees, all_fns, g_bufs)
     safe_ids, ro_rope_ids, py_under_ids = canonical_safe_callables()
+    (fn_aliases, fn_ext_aliases, safe_mod_names, b_methods, i_methods, m_ids,
+     prop_getters, dual_props, b_globals, native_mut_attrs) = collect_callee_aliases(classes, mod_callees, all_fns, g_bufs, ro_rope_ids)
     ops_mod = sys.modules.get("comfy.ops")
     ops_vars = vars(ops_mod) if is_plain_module(ops_mod) else None
     t_kw: dict[str, Any] = {
@@ -403,8 +416,10 @@ def check_tensor_state(
         "bound_globals": frozenset(b_globals), "safe_output_ids": safe_ids, "ro_rope_ids": ro_rope_ids,
         "py_under_ids": py_under_ids, "native_mut_attrs": frozenset(native_mut_attrs),
     }
+    def native_mut_chk(v: Any) -> bool:
+        return is_native_tensor_mutator(v, ro_rope_ids)
     cls_has_native_mut = bool(native_mut_attrs) or any(
-        walk_values(list(vars(type)["__dict__"].__get__(c).values()), is_native_tensor_mutator) for c in classes
+        walk_values(list(vars(type)["__dict__"].__get__(c).values()), native_mut_chk) for c in classes
     )
     any_writer = anon_mutators = cls_has_native_mut
     param_mutators: set[tuple[str, int | str]] = set()
@@ -418,7 +433,7 @@ def check_tensor_state(
             continue
         if fn in inactive and fn not in active_inits and fn.__code__.co_name == "__init__":
             continue
-        fn_mut, fn_native_mut = has_mutator(fn, is_container_mutator), has_mutator(fn, is_native_tensor_mutator)
+        fn_mut, fn_native_mut = has_mutator(fn, is_container_mutator), has_mutator(fn, native_mut_chk)
         is_infra = fn_mod in _INFRA_MODULES or fn_mod.startswith("comfy_aimdo.")
         is_torch_mod = (fn_mod.startswith("torch.") and type(sys.modules.get(fn_mod)) is types.ModuleType
                         and vars(sys.modules[fn_mod]) is fn.__globals__)

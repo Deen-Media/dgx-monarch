@@ -3292,8 +3292,11 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     exec(  # noqa: S102
         "class Mode313(Enum):\n"
         "    ONE = 1\n"
-        "Mode313._hashable_values_ = [1]\n"
+        "    TWO = 2\n"
+        "Mode313._hashable_values_ = [1, 2]\n"
         "Mode313.ONE.factor = 1\n"
+        "Mode313.TWO.factor = 1\n"
+        "MODE_EXPORT = Mode313.ONE\n"
         "class Mode313Cls(Enum):\n"
         "    ONE = 1\n"
         "Mode313Cls._hashable_values_ = [1]\n"
@@ -3367,6 +3370,34 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     dec_mod.ext_alias = ext_alias
     monkeypatch.setitem(sys.modules, "ext_alias_guard_probe", ext_alias)
 
+    try:
+        import comfy_kitchen as _ck_mod
+    except Exception:
+        _ck_mod = types.ModuleType("comfy_kitchen")
+        exec("def rms_rope_split_half_(q, k, freqs, weight=None):\n    return q, k\n", vars(_ck_mod))  # noqa: S102
+        monkeypatch.setitem(sys.modules, "comfy_kitchen", _ck_mod)
+    dec_mod.ck_rope = _ck_mod.rms_rope_split_half_
+    dec_mod.ck_rope_partial = functools.partial(_ck_mod.rms_rope_split_half_, None)
+
+    shadow_mod = types.ModuleType("comfy.ldm.wan._guard_shadow_probe")
+    shadow_mod.torch = torch
+    exec(  # noqa: S102
+        "class _Wrap:\n"
+        "    def __init__(self, m):\n"
+        "        self.first_stage_model = m\n"
+        "def len(t):\n"
+        "    t.add_(1)\n"
+        "    return 1\n"
+        "class ShadowLenMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(1), persistent=True)\n"
+        "    def decode(self, x):\n"
+        "        return x + len(self.counter)\n",
+        vars(shadow_mod),
+    )
+    monkeypatch.setitem(sys.modules, "comfy.ldm.wan._guard_shadow_probe", shadow_mod)
+
     exec(  # noqa: S102
         "class _Wrap:\n"
         "    def __init__(self, m):\n"
@@ -3374,6 +3405,12 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "class DirectEnumMod(torch.nn.Module):\n"
         "    def decode(self, x):\n"
         "        return x * MODE.factor\n"
+        "class DirectEnumSiblingMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x * type(MODE).TWO.factor\n"
+        "class ExtEnumSiblingMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x * type(enum_ext.MODE_EXPORT).TWO.factor\n"
         "class TableEnumMod(torch.nn.Module):\n"
         "    def decode(self, x):\n"
         "        return x * MODE_TABLE['m'].factor\n"
@@ -3516,14 +3553,43 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "    def decode(self, x):\n"
         "        SinkSettingGraph(self)\n"
         "        return x * self.scale\n"
-        "class GraphCtorIsinstanceOnlyMod(_BufBase):\n"
+        "class SelfMutatingInitGraph(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('buf', torch.zeros(1), persistent=True)\n"
+        "        self.buf.add_(1)\n"
+        "FACTORIES = (SinkGraph,)\n"
+        "def _call_second(_a, cls):\n"
+        "    return cls()\n"
+        "class TableCtorDecodeMod(_BufBase):\n"
         "    def __init__(self):\n"
         "        super().__init__()\n"
         "        self.child = SinkGraph()\n"
         "    def decode(self, x):\n"
-        "        if isinstance(self.child, SinkGraph):\n"
+        "        FACTORIES[0](self.counter)\n"
+        "        return x + self.counter\n"
+        "class GraphCtorIsinstanceOnlyMod(_BufBase):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.child = SelfMutatingInitGraph()\n"
+        "    def decode(self, x):\n"
+        "        if isinstance(self.child, SelfMutatingInitGraph):\n"
         "            return x + self.counter\n"
         "        return x\n"
+        "class GraphCtorSelfMutActiveMod(_BufBase):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.child = SelfMutatingInitGraph()\n"
+        "    def decode(self, x):\n"
+        "        SelfMutatingInitGraph()\n"
+        "        return x + self.counter\n"
+        "class GraphCtorTernaryBypassMod(_BufBase):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.child = SelfMutatingInitGraph()\n"
+        "    def decode(self, x):\n"
+        "        (_call_second if x is not None else isinstance)(self.child, SelfMutatingInitGraph)\n"
+        "        return x + self.counter\n"
         # 6. Safe-output shadowing on external modules/classes and _TENSOR_META precedence.
         "class _HelperZeros:\n"
         "    zeros_like = staticmethod(torch.Tensor.detach)\n"
@@ -3583,18 +3649,96 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "class NativeHigherOrderMod(_BufBase):\n"
         "    def decode(self, x):\n"
         "        _apply_op(torch.Tensor.add_, self.counter)\n"
-        "        return x + self.counter\n",
+        "        return x + self.counter\n"
+        "class NativeLocalAliasMod(_BufBase):\n"
+        "    bump = staticmethod(torch.Tensor.add_)\n"
+        "    def decode(self, x):\n"
+        "        op = self.bump\n"
+        "        op(self.counter, 1)\n"
+        "        return x + self.counter\n"
+        "class NativeChainedLocalAliasMod(_BufBase):\n"
+        "    bump = staticmethod(torch.Tensor.add_)\n"
+        "    def decode(self, x):\n"
+        "        op1 = self.bump\n"
+        "        op2 = op1\n"
+        "        op2(self.counter, 1)\n"
+        "        return x + self.counter\n"
+        "class ShiftLoopMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        a = b = c = d = e = f = g = h = i = j = x\n"
+        "        for _ in range(10):\n"
+        "            a = b\n"
+        "            b = c\n"
+        "            c = d\n"
+        "            d = e\n"
+        "            e = f\n"
+        "            f = g\n"
+        "            g = h\n"
+        "            h = i\n"
+        "            i = j\n"
+        "            j = self.counter\n"
+        "        a.add_(1)\n"
+        "        return x + self.counter\n"
+        "class ShiftLoopReadOnlyMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        a = b = c = d = e = f = g = h = i = j = x\n"
+        "        for _ in range(10):\n"
+        "            a = b\n"
+        "            b = c\n"
+        "            c = d\n"
+        "            d = e\n"
+        "            e = f\n"
+        "            f = g\n"
+        "            g = h\n"
+        "            h = i\n"
+        "            i = j\n"
+        "            j = self.counter\n"
+        "        return x + a\n"
+        "class AuthenticLenMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        return x + len(self.counter)\n"
+        "class RopeAliasFirstMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        ck_rope(self.counter, x, x)\n"
+        "        return x + self.counter\n"
+        "class RopeAliasSecondMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        ck_rope(x, self.counter, x)\n"
+        "        return x + self.counter\n"
+        "class RopeAliasKwMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        ck_rope(x, x, freqs=self.counter)\n"
+        "        return x + self.counter\n"
+        "class RopeClsAliasMod(_BufBase):\n"
+        "    apply_rope = staticmethod(ck_rope)\n"
+        "    def decode(self, x):\n"
+        "        self.apply_rope(self.counter, x, x)\n"
+        "        return x + self.counter\n"
+        "class RopePartialAliasMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        ck_rope_partial(self.counter, x)\n"
+        "        return x + self.counter\n"
+        "class RopeAliasReadOnlyTailMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        q, k = ck_rope(x, x, self.counter)\n"
+        "        return q + k\n",
         vars(dec_mod),
     )
     monkeypatch.setitem(sys.modules, "comfy.ldm.wan._guard_dec_probe", dec_mod)
 
-    # Positive controls: direct & nested imported Enum members react to mutations; stdlib Enum kinds pass.
+    # Positive controls: direct, nested, and sibling imported Enum members react to mutations; stdlib Enum kinds pass.
     d1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectEnumMod())))
     t1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.TableEnumMod())))
+    s1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectEnumSiblingMod())))
+    e1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtEnumSiblingMod())))
     enum_ext.Mode313.ONE.factor = 2
     d2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectEnumMod())))
     t2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.TableEnumMod())))
     assert d1 != d2 and t1 != t2
+    enum_ext.Mode313.TWO.factor = 2
+    s2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectEnumSiblingMod())))
+    e2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtEnumSiblingMod())))
+    assert s1 != s2 and e1 != e2
     c1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectClsEnumMod())))
     enum_ext.Mode313Cls.factor = 2
     c2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectClsEnumMod())))
@@ -3606,8 +3750,14 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.RepeatPropReadOnlyMod,
         dec_mod.GraphCtorIsinstanceOnlyMod,
         dec_mod.AuthenticSafeOutputsMod,
+        dec_mod.ShiftLoopReadOnlyMod,
+        dec_mod.AuthenticLenMod,
+        dec_mod.RopeAliasReadOnlyTailMod,
     ):
         assert vae_decode_census.census(dec_mod._Wrap(ok_cls()))
+
+    with pytest.raises(NoCensus):
+        vae_decode_census.census(shadow_mod._Wrap(shadow_mod.ShadowLenMod()))
 
     for bad_cls in (
         dec_mod.BadHashMod,
@@ -3629,6 +3779,9 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.RepeatPropSecondMod,
         dec_mod.GraphCtorDecodeMod,
         dec_mod.GraphCtorSettingMod,
+        dec_mod.TableCtorDecodeMod,
+        dec_mod.GraphCtorSelfMutActiveMod,
+        dec_mod.GraphCtorTernaryBypassMod,
         dec_mod.ExtShadowZerosMod,
         dec_mod.ClsShadowZerosMod,
         dec_mod.SizeHelperEscapeMod,
@@ -3639,6 +3792,14 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.NativePartialAliasMod,
         dec_mod.NativeDefaultArgMod,
         dec_mod.NativeHigherOrderMod,
+        dec_mod.NativeLocalAliasMod,
+        dec_mod.NativeChainedLocalAliasMod,
+        dec_mod.ShiftLoopMod,
+        dec_mod.RopeAliasFirstMod,
+        dec_mod.RopeAliasSecondMod,
+        dec_mod.RopeAliasKwMod,
+        dec_mod.RopeClsAliasMod,
+        dec_mod.RopePartialAliasMod,
     ):
         with pytest.raises(NoCensus):
             vae_decode_census.census(dec_mod._Wrap(bad_cls()))

@@ -135,7 +135,8 @@ def eval_taint_call(
     kw_pairs = list(zip(knames[:n_kw], ordered[n_pos:], strict=True))
     any_arg_t = any(a[0] for a in ordered)
     all_safe_ref = fn_refs is not None and bool(fn_refs) and all(rid in safe_output_ids for rid in fn_refs)
-    all_ro_rope = (fn_refs is not None and bool(fn_refs) and any(rid in ro_rope_ids for rid in fn_refs)
+    has_ro_rope = fn_refs is not None and any(rid in ro_rope_ids for rid in fn_refs)
+    all_ro_rope = (has_ro_rope and fn_refs is not None
                    and all(rid in safe_output_ids and rid not in py_under_ids for rid in fn_refs))
     all_py_under = fn_refs is not None and bool(fn_refs) and all(rid in py_under_ids for rid in fn_refs)
     all_traced_py = fn_refs is not None and bool(fn_refs) and all(rid in traced_fn_ids for rid in fn_refs)
@@ -152,14 +153,12 @@ def eval_taint_call(
     elif call_kind == "pure":
         pass
     elif fn_t or any_arg_t:
+        if has_ro_rope and (fn_t or any(s[0] for s in ordered[:min(2, n_pos)]) or any(s[0] for _, s in kw_pairs)):
+            mutates = True
         cnames: list[str | None] = list(cname.split(",")) if cname is not None else [None]
         for cn in cnames:
-            if cn is not None and is_inplace_attr(cn) and not all_py_under:
-                if all_ro_rope:
-                    if fn_t or any(s[0] for s in ordered[:min(2, n_pos)]) or any(s[0] for _, s in kw_pairs):
-                        mutates = True
-                else:
-                    mutates = True
+            if cn is not None and is_inplace_attr(cn) and not all_py_under and not all_ro_rope:
+                mutates = True
             mkey = "." + cn if (is_inst_bound and cn is not None) else cn
             if fn_t:
                 call_slots.append(("." + cn if (is_method_call and cn is not None) else cn, 0))
@@ -293,7 +292,7 @@ def _passed_owner_attrs(all_fns: Sequence[types.FunctionType]) -> set[str]:
 
 def collect_callee_aliases(
     classes: Sequence[type], mod_callees: dict[str, set[type]], all_fns: Sequence[types.FunctionType],
-    g_bufs: frozenset[str],
+    g_bufs: frozenset[str], ro_rope_ids: frozenset[int] = frozenset(),
 ) -> tuple[
     dict[int, list[str]], dict[int, list[tuple[str, int]]], set[str], set[str], set[str], set[int],
     dict[int, set[str]], dict[int, set[str]], set[str], set[str],
@@ -306,7 +305,7 @@ def collect_callee_aliases(
     raw_props: dict[int, set[str]] = {}
     for cls in classes:
         for name, item in vars(type)["__dict__"].__get__(cls).items():
-            if is_native_tensor_mutator(item):
+            if is_native_tensor_mutator(item, ro_rope_ids) or id(item) in ro_rope_ids:
                 native_mut_attrs.add(name)
             if type(item) is types.FunctionType:
                 class_fn_ids.add(id(item))

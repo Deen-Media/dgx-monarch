@@ -381,11 +381,14 @@ def only_isinstance_ref(fn: types.FunctionType, cls: type) -> bool:
                 continue
             seen = True
             if (op.opname not in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS")
-                    or i < 2 or i + 1 >= len(ops)
-                    or ops[i + 1].opname != "CALL" or ops[i + 1].arg != 2
-                    or ops[i - 1].opname not in ("LOAD_FAST", "LOAD_FAST_BORROW", "LOAD_FAST_CHECK")
-                    or ops[i - 2].opname not in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS")
-                    or ops[i - 2].argval != "isinstance"):
+                    or i < 2 or i + 1 >= len(ops) or ops[i + 1].opname != "CALL" or ops[i + 1].arg != 2):
+                return False
+            k = i - 1
+            while k > 0 and ops[k].opname == "LOAD_ATTR" and i - k <= 4:
+                k -= 1
+            if (k < 1 or ops[k].opname not in ("LOAD_FAST", "LOAD_FAST_BORROW", "LOAD_FAST_CHECK")
+                    or ops[k - 1].opname not in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS")
+                    or ops[k - 1].argval != "isinstance" or any(o.is_jump_target for o in ops[k:i + 2])):
                 return False
     return seen
 
@@ -416,18 +419,20 @@ def is_inplace_attr(name: Any) -> bool:
                                   or name in ("data", "__setitem__", "__delitem__"))
 
 
-def is_native_tensor_mutator(val: Any) -> bool:
+def is_native_tensor_mutator(val: Any, ro_rope_ids: frozenset[int] = frozenset()) -> bool:
     """True for native descriptors, builtins, or wrapped aliases that mutate a tensor or container in place."""
     from .vae_decode_reads import _MUTATING_OPERATORS
 
-    v = val
+    v, wrapped = val, False
     for _ in range(8):
         if type(v) in (staticmethod, classmethod):
-            v = v.__func__
+            v, wrapped = v.__func__, True
         elif type(v) is functools.partial:
-            v = v.func
+            v, wrapped = v.func, True
         else:
             break
+    if wrapped and id(v) in ro_rope_ids:
+        return True
     if type(v) is types.GetSetDescriptorType and getattr(v, "__name__", None) == "data":
         return True
     if type(v) in _NATIVE_CALLABLES:

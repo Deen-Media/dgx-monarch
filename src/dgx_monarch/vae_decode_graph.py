@@ -14,7 +14,7 @@ from collections import OrderedDict
 from typing import Any
 
 from .vae_decode_code import _BUILTIN, _PLAIN, NoCensus, _owner_state, _Reader, qualified
-from .vae_decode_declarations import enum_descriptor_items, only_isinstance_ref, safe_enum_state
+from .vae_decode_declarations import enum_descriptor_items, only_isinstance_ref, safe_enum_class, safe_enum_state
 
 STORES = ("_modules", "_parameters", "_buffers")
 _HOOKS = frozenset({
@@ -474,10 +474,10 @@ def _ext_digest(reader: _Reader, val: Any, seen: set[int], budget: list[int], de
     torch_mod = sys.modules.get("torch")
     if type(torch_mod) is types.ModuleType and cls is vars(torch_mod).get("dtype"):
         return f"dtype:{val}"
-    if (es := safe_enum_state(val, cls)) is not None:
-        parts = [reader._capture(es[1]), *[(k, _ext_digest(reader, v, seen, budget, depth + 1)) for k, v in es[2].items()],
-                 *[(k, [_ext_digest(reader, it, seen, budget, depth + 1) for it in enum_descriptor_items(v)]) for k, v in es[3]]]
-        return f"enum:{qualified(cls)}.{es[0]}:{hashlib.sha256(repr(parts).encode()).hexdigest()}"
+    if (es := safe_enum_state(val, cls)) is not None and (ec := safe_enum_class(cls)) is not None:
+        eparts = [(m[0], reader._capture(m[1]), [(k, _ext_digest(reader, v, seen, budget, depth + 1)) for k, v in m[2].items()]) for m in ec]
+        cparts = [(k, [_ext_digest(reader, it, seen, budget, depth + 1) for it in enum_descriptor_items(v)]) for k, v in es[3]]
+        return f"enum:{qualified(cls)}.{es[0]}:{hashlib.sha256(repr((eparts, cparts)).encode()).hexdigest()}"
     return f"callable:{_ext_digest(reader, cls, seen, budget, depth + 1)}" if callable(val) and stateless_callable_ok(val, cls) else f"obj:{qualified(cls)}"
 
 
