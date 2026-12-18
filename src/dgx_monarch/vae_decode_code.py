@@ -226,6 +226,7 @@ class _Reader:
         self.defaults: list[type] = []
         self.settings: dict[int, str] = {}
         self.orders: dict[int, tuple[type, ...]] = {}
+        self.bound_classes: set[tuple[Any, int]] = set()
         self._owner: type | None = None
 
     def _reference(self, item: types.FunctionType | type) -> None:

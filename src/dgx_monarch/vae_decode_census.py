@@ -22,7 +22,15 @@ from typing import Any
 from .vae_decode_capacity import check_capacity, consumer
 from .vae_decode_classes import _class_binding, _record_class, _record_order
 from .vae_decode_code import _BUILTIN, _PLAIN, NoCensus, _outside, _outside_module, _Reader, qualified, unwrapped
-from .vae_decode_graph import STORES, Graph, Settings, attributes, empty_store, external_entry, memo_owner
+from .vae_decode_graph import (
+    STORES,
+    Graph,
+    Settings,
+    attributes,
+    empty_store,
+    memo_owner,
+    record_external,
+)
 from .vae_decode_graph import held as held
 from .vae_decode_history import check_declarations, check_history
 from .vae_decode_reads import bound, global_reads, stock_consumer, top
@@ -64,10 +72,12 @@ def _forward_hooks(holder: Any) -> Iterator[str]:
             yield name
 
 
-def _code_text(reader: _Reader, out: dict[str, str], value: Any, scope: frozenset[str]) -> str | None:
+def _code_text(
+    reader: _Reader, out: dict[str, str], value: Any, scope: frozenset[str], caller: Any = None,
+) -> str | None:
     """Text for the code a name is bound to, or None for anything that is not code."""
     if issubclass(type(value), type):
-        return _class_binding(reader, out, value, scope)
+        return _class_binding(reader, out, value, scope, caller)
     value = unwrapped(value)
     if type(value) is types.FunctionType:
         return "function:" + reader.function(value)
@@ -218,13 +228,7 @@ def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners:
             found = bound(namespace, read, scope | _EXTERNAL | {"comfy"})
             if found is None:
                 unresolved_module(namespace, read)
-                if (ext := bound(namespace, read, None)) is not None:
-                    reader.external_reads.append((fn, read, ext[0], ext[2], ext[3]))
-                    ekey = f"ext {namespace.get('__name__', '')}.{'.'.join(map(str, read))}"
-                    eval_s = external_entry(reader, ext)
-                    if seen.setdefault(ekey, ("ext", eval_s)) != ("ext", eval_s):
-                        raise NoCensus(f"the decoder reads conflicting external bindings for {ekey}")
-                    out[ekey] = eval_s
+                record_external(reader, fn, read, out, seen)
                 continue
             module, name, value, source = found
             if (module == namespace.get("__name__") and len(read) == 1
@@ -252,7 +256,7 @@ def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners:
                 kind, text = "table", hashlib.sha256(table.encode()).hexdigest()
             else:
                 consumer(reader, fn, value, name)
-                binding = _code_text(reader, out, value, scope)
+                binding = _code_text(reader, out, value, scope, fn)
                 if binding is not None:
                     kind, text = "global", binding
                 else:

@@ -486,7 +486,8 @@ def is_dynamic_attr_mutator(val: Any) -> bool:
 def is_container_mutator(val: Any) -> bool:
     return (is_dynamic_attr_mutator(val) or val is builtins.getattr
             or (is_plain_module(val) and vars(val).get("__name__", "") in ("operator", "_operator"))
-            or (getattr(val, "__module__", None) in ("operator", "_operator")
+            or (type(val) in (types.BuiltinFunctionType, types.FunctionType)
+                and getattr(val, "__module__", None) in ("operator", "_operator")
                 and getattr(val, "__name__", None) in _MUTATING_OPERATORS)
             or (type(val) in (types.MethodDescriptorType, types.WrapperDescriptorType)
                 and any(getattr(val, "__objclass__", None) is cls for cls in _MUTABLE_TYPES)

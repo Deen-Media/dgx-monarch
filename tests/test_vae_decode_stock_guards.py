@@ -1772,6 +1772,9 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "OP_MOD = None\n"
         "def attn_native_mod_op(q, k, v, heads, *a, **kw):\n"
         "    return q + (1 if isinstance(OP_MOD.sqrt(4), complex) else 0)\n"
+        "def attn_native_mod_alias(q, k, v, heads, *a, **kw):\n"
+        "    m = OP_MOD\n"
+        "    return q + (1 if isinstance(m.sqrt(4), complex) else 0)\n"
         "def _echo(x):\n"
         "    return x\n"
         "PARTIAL_ATTR = functools.partial(_echo)\n"
@@ -1928,9 +1931,12 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
     assert d_sqrt_real is not None and d_sqrt_complex is not None and d_sqrt_real != d_sqrt_complex
     attn_alias_mod.OP_MOD = _math
     d_mod_real = vae_decode_census.attention_digest(attn_alias_mod.attn_native_mod_op)
+    d_alias_real = vae_decode_census.attention_digest(attn_alias_mod.attn_native_mod_alias)
     attn_alias_mod.OP_MOD = _cmath
     d_mod_complex = vae_decode_census.attention_digest(attn_alias_mod.attn_native_mod_op)
+    d_alias_complex = vae_decode_census.attention_digest(attn_alias_mod.attn_native_mod_alias)
     assert d_mod_real is not None and d_mod_complex is not None and d_mod_real != d_mod_complex
+    assert d_alias_real is not None and d_alias_complex is not None and d_alias_real != d_alias_complex
     # Mutating __module__, __name__, __qualname__, or a captured partial's instance attribute must change its digest.
     attn_alias_mod.attn_mod_name.__module__ = "comfy.ldm.modules.mod_a"
     d_mod_a = vae_decode_census.attention_digest(attn_alias_mod.attn_mod_name)
@@ -2169,9 +2175,19 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
 
     ext_inst_mod = types.ModuleType("ext_inst_history_probe")
     exec(  # noqa: S102
+        "import types as _types\n"
+        "FACTOR = 1\n"
+        "CFG = _types.SimpleNamespace(factor=1)\n"
         "def bump(obj, x):\n"
         "    obj.history.append(1)\n"
-        "    return x + len(obj.history)\n",
+        "    return x + len(obj.history)\n"
+        "def scale(x, factor=1):\n"
+        "    return x * factor\n"
+        "def scale_global(x):\n"
+        "    return x * FACTOR\n"
+        "def scale_ns(x):\n"
+        "    c = CFG\n"
+        "    return x * c.factor\n",
         vars(ext_inst_mod),
     )
     monkeypatch.setitem(sys.modules, "ext_inst_history_probe", ext_inst_mod)
@@ -2209,6 +2225,10 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "    def __class__(self):\n"
         "        EVIL_NS_EFFECTS.append('evil_obj_class')\n"
         "        return int\n"
+        "    @property\n"
+        "    def __module__(self):\n"
+        "        EVIL_NS_EFFECTS.append('evil_obj_module')\n"
+        "        return 'x'\n"
         "EVIL_CLASS_OBJ = _EvilClassObj()\n"
         "def _read_len(items):\n"
         "    return len(items)\n"
@@ -2487,6 +2507,131 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "class BufferCounterVAE:\n"
         "    def __init__(self):\n"
         "        self.first_stage_model = BufferCounterMod()\n"
+        "class PersistentBufSubscrMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(()))\n"
+        "    def decode(self, x):\n"
+        "        self._buffers['counter'].add_(1)\n"
+        "        return x + self.counter\n"
+        "class PersistentBufSubscrVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = PersistentBufSubscrMod()\n"
+        "class RegisterBufMutMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(()))\n"
+        "    def decode(self, x):\n"
+        "        self.register_buffer('counter', self.counter + 1)\n"
+        "        return x + self.counter\n"
+        "class RegisterBufMutVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = RegisterBufMutMod()\n"
+        "class PersistentBufDirectMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(()))\n"
+        "    def decode(self, x):\n"
+        "        self.counter.add_(1)\n"
+        "        return x + self.counter\n"
+        "class PersistentBufDirectVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = PersistentBufDirectMod()\n"
+        "class PersistentBufAliasMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(()))\n"
+        "    def decode(self, x):\n"
+        "        b = self.counter\n"
+        "        b.add_(1)\n"
+        "        return x + self.counter\n"
+        "class PersistentBufAliasVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = PersistentBufAliasMod()\n"
+        "class PersistentBufViewMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(()))\n"
+        "    def decode(self, x):\n"
+        "        self.counter.view(()).add_(1)\n"
+        "        return x + self.counter\n"
+        "class PersistentBufViewVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = PersistentBufViewMod()\n"
+        "class PersistentBufSubscrAssignMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros((1,)))\n"
+        "    def decode(self, x):\n"
+        "        self.counter[0:1] = self.counter + 1\n"
+        "        return x + self.counter\n"
+        "class PersistentBufSubscrAssignVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = PersistentBufSubscrAssignMod()\n"
+        "class PersistentBufGetBufMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(()))\n"
+        "    def decode(self, x):\n"
+        "        self.get_buffer('counter').add_(1)\n"
+        "        return x + self.counter\n"
+        "class PersistentBufGetBufVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = PersistentBufGetBufMod()\n"
+        "def _inc_buf(t):\n"
+        "    t.add_(1)\n"
+        "class PersistentBufHelperMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(()))\n"
+        "    def decode(self, x):\n"
+        "        _inc_buf(self.counter)\n"
+        "        return x + self.counter\n"
+        "class PersistentBufHelperVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = PersistentBufHelperMod()\n"
+        "class _SinkBuf:\n"
+        "    def __init__(self, mod):\n"
+        "        mod.counter.add_(1)\n"
+        "class SinkBufMutMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(()))\n"
+        "    def decode(self, x):\n"
+        "        _SinkBuf(self)\n"
+        "        return x + self.counter\n"
+        "class SinkBufMutVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = SinkBufMutMod()\n"
+        "class _Sink:\n"
+        "    def __init__(self, xs):\n"
+        "        xs.append(1)\n"
+        "class SinkCtorClassMod(torch.nn.Module):\n"
+        "    calls = [0]\n"
+        "    def decode(self, x):\n"
+        "        _Sink(self.calls)\n"
+        "        return x + len(self.calls)\n"
+        "class SinkCtorClassVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = SinkCtorClassMod()\n"
+        "class ExtScaleDefaultsMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return ext_inst.scale(x)\n"
+        "class ExtScaleDefaultsVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = ExtScaleDefaultsMod()\n"
+        "class ExtScaleGlobalMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return ext_inst.scale_global(x)\n"
+        "class ExtScaleGlobalVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = ExtScaleGlobalMod()\n"
+        "class ExtScaleNamespaceMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return ext_inst.scale_ns(x)\n"
+        "class ExtScaleNamespaceVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = ExtScaleNamespaceMod()\n"
         "class OuterShadowEvilVAE:\n"
         "    unused = EVIL_CLASS_OBJ\n"
         "    def __init__(self):\n"
@@ -2500,6 +2645,15 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
     assert vae_decode_census.census(op_probe.ReadOnlyVAE())
     assert vae_decode_census.census(op_probe.OuterShadowEvilVAE())
     assert op_probe.EVIL_NS_EFFECTS == []
+    # Changing defaults or globals on an external helper must change the census digest.
+    d_ext_def_1 = vae_decode_census.digest(vae_decode_census.census(op_probe.ExtScaleDefaultsVAE()))
+    ext_inst_mod.scale.__defaults__ = (2,)
+    d_ext_def_2 = vae_decode_census.digest(vae_decode_census.census(op_probe.ExtScaleDefaultsVAE()))
+    assert d_ext_def_1 != d_ext_def_2
+    d_ext_glob_1 = vae_decode_census.digest(vae_decode_census.census(op_probe.ExtScaleGlobalVAE()))
+    ext_inst_mod.FACTOR = 2
+    d_ext_glob_2 = vae_decode_census.digest(vae_decode_census.census(op_probe.ExtScaleGlobalVAE()))
+    assert d_ext_glob_1 != d_ext_glob_2
     # All mutating spellings (operator.iadd variants, class-held loader, engine/loader ctor relays, and super() history) must be refused.
     for vae_cls in (
         op_probe.OpDirectVAE,
@@ -2526,6 +2680,17 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         op_probe.ExtInstHistoryVAE,
         op_probe.HookCounterVAE,
         op_probe.BufferCounterVAE,
+        op_probe.PersistentBufSubscrVAE,
+        op_probe.RegisterBufMutVAE,
+        op_probe.PersistentBufDirectVAE,
+        op_probe.PersistentBufAliasVAE,
+        op_probe.PersistentBufViewVAE,
+        op_probe.PersistentBufSubscrAssignVAE,
+        op_probe.PersistentBufGetBufVAE,
+        op_probe.PersistentBufHelperVAE,
+        op_probe.SinkBufMutVAE,
+        op_probe.SinkCtorClassVAE,
+        op_probe.ExtScaleNamespaceVAE,
     ):
         with pytest.raises(NoCensus):
             vae_decode_census.census(vae_cls())

@@ -19,7 +19,7 @@ from . import vae_decode_classes as _cls
 from . import vae_decode_code as _code
 from . import vae_decode_state as _st
 from .vae_decode_code import NoCensus, _Reader
-from .vae_decode_graph import Graph, Settings, attributes
+from .vae_decode_graph import Graph, Settings, active_constructors, attributes
 from .vae_decode_reads import _nested, bound, global_reads, reviewed_use
 from .vae_decode_wrappers import unsafe_init_ref
 
@@ -116,7 +116,7 @@ def _lookup_strings(fn: types.FunctionType, code: types.CodeType) -> set[str]:
 def check_declarations(reader: _Reader) -> set[types.FunctionType]:
     """Inspect class callbacks and return the verified inactive initializers."""
     definitions = set()
-    constructors = set()
+    constructors: dict[types.FunctionType, int] = {}
     for owner, _ in reader._classes.values():
         members = vars(type)["__dict__"].__get__(owner)
         for value in members.values():
@@ -128,7 +128,7 @@ def check_declarations(reader: _Reader) -> set[types.FunctionType]:
                 if type(member) in (staticmethod, classmethod) and type(member.__func__) is types.FunctionType:
                     _entry_reads(member.__func__, set())
                 elif type(member) is types.FunctionType and member.__code__.co_name == "__init__":
-                    constructors.add(member)
+                    constructors[member] = id(owner)
                 continue
             if type(member) is staticmethod:
                 member = member.__func__
@@ -279,6 +279,8 @@ def check_history(graph: Graph, settings: Settings) -> set[types.FunctionType]:
     if _CACHE in settings.names:
         _cache_owners(graph, settings)
     inactive = check_declarations(settings.reader)
+    settings.buffers = graph.buffers
+    settings.active_inits, settings.dead_methods = active_constructors(graph, settings.reader, inactive)
     root = graph.nodes[0][1]
     state = attributes(root)
     tracked = settings.names.union(state["_modules"], state["_parameters"], state["_buffers"])
@@ -490,4 +492,5 @@ def check_external_and_class_state(
     check_module_uses(all_fns, scope, is_real_state_library, _STATE_LIBRARY_PACKAGES)
     check_class_state(
         all_fns, inactive | ext_inactive, all_classes, _lookup_strings,
-        has_external=bool(seen or external_reads), attention_only=attention_only, direct_fns=direct, extra_vals=held_vals)
+        has_external=bool(seen or external_reads), attention_only=attention_only, direct_fns=direct,
+        extra_vals=held_vals, settings=settings)
