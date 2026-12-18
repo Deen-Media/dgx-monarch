@@ -71,10 +71,17 @@ def _pure_set_sum(fn: types.FunctionType | None, code: types.CodeType | None, in
     return entries is not None and not _has_interior_target(entries, prev.offset, call.offset)
 
 
-def _pure_frozenset_contains(value: Any, code: types.CodeType | None, ops: list[dis.Instruction], pos: int) -> bool:
-    return (type(value) is frozenset and code is not None and 0 < pos < len(ops) and ops[pos].opname == "CONTAINS_OP"
-            and all(is_type(i, (type(None), bool, int, float, str, bytes)) for i in value)
-            and (et := _jump_targets(code)) is not None and not _has_interior_target(et, ops[pos - 1].offset, ops[pos].offset))
+def _pure_frozenset_contains(
+    value: Any, code: types.CodeType | None, ops: list[dis.Instruction], load_pos: int | None, pos: int,
+) -> bool:
+    if (type(value) is not frozenset or code is None or load_pos is None or load_pos < 1 or pos >= len(ops)
+            or ops[pos].opname != "CONTAINS_OP"
+            or (ops[load_pos].opname == "LOAD_GLOBAL" and bool((ops[load_pos].arg or 0) & 1))
+            or not all(is_type(i, (type(None), bool, int, float, str, bytes)) for i in value)):
+        return False
+    lhs = ops[load_pos - 1]
+    return (lhs.opname == "LOAD_CONST" and is_type(lhs.argval, (type(None), bool, int, float, str, bytes))
+            and (et := _jump_targets(code)) is not None and not _has_interior_target(et, lhs.offset, ops[pos].offset))
 
 
 def _selection(
@@ -86,7 +93,7 @@ def _selection(
         if pos + 1 >= len(instructions):
             break
         if type(value) is set or type(value) is frozenset:
-            if _pure_set_sum(fn, code, instructions, load_pos, pos, value) or _pure_frozenset_contains(value, code, instructions, pos):
+            if _pure_set_sum(fn, code, instructions, load_pos, pos, value) or _pure_frozenset_contains(value, code, instructions, load_pos, pos):
                 return
             break
         key, op = instructions[pos:pos + 2]
@@ -112,7 +119,7 @@ def _selection(
             break
         pos += 2
     if _mutable(value):
-        if _pure_set_sum(fn, code, instructions, load_pos, pos, value) or _pure_frozenset_contains(value, code, instructions, pos):
+        if _pure_set_sum(fn, code, instructions, load_pos, pos, value) or _pure_frozenset_contains(value, code, instructions, load_pos, pos):
             return
         raise NoCensus("the decoder may change or share an input across calls")
 

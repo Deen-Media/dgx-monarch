@@ -15,7 +15,7 @@ from enum import EnumType
 from typing import Any
 
 from .vae_decode_code import _BUILTIN, _PLAIN, NoCensus, _owner_state, _Reader, qualified
-from .vae_decode_declarations import enum_descriptor_items, only_isinstance_ref, safe_enum_class, safe_enum_state
+from .vae_decode_declarations import enum_descriptor_digest, only_isinstance_ref, safe_enum_class, safe_enum_state
 
 STORES = ("_modules", "_parameters", "_buffers")
 _HOOKS = frozenset({
@@ -456,7 +456,7 @@ def _ext_digest(reader: _Reader, val: Any, seen: set[int], budget: list[int], de
                 if (ec := safe_enum_class(val)) is None:
                     raise NoCensus(f"an external enum class {qualified(val)} cannot be verified")
                 ep = [(m[0], reader._capture(m[1]), [(k, sub(v)) for k, v in m[2].items()]) for m in ec]
-                return f"enumcls:{qualified(val)}:{sha((ep, [(k, [sub(it) for it in enum_descriptor_items(v)]) for k, v in ec[0][3]]))}"
+                return f"enumcls:{qualified(val)}:{sha((ep, [(k, enum_descriptor_digest(v, sub)) for k, v in ec[0][3]]))}"
             h = hashlib.sha256(qualified(val).encode() + b"\0")
             skip = ("__dict__", "__weakref__", "__doc__", "__module__", "__qualname__", "__firstlineno__", "__static_attributes__")
             for base in (b for b in _bases(val) if b is not object):
@@ -478,7 +478,7 @@ def _ext_digest(reader: _Reader, val: Any, seen: set[int], budget: list[int], de
         if (ec := safe_enum_class(cls)) is None:
             raise NoCensus(f"an external enum value of type {qualified(cls)} cannot be verified")
         eparts = [(m[0], reader._capture(m[1]), [(k, _ext_digest(reader, v, seen, budget, depth + 1)) for k, v in m[2].items()]) for m in (es, *ec)]
-        cparts = [(k, [_ext_digest(reader, it, seen, budget, depth + 1) for it in enum_descriptor_items(v)]) for k, v in es[3]]
+        cparts = [(k, enum_descriptor_digest(v, lambda it: _ext_digest(reader, it, seen, budget, depth + 1))) for k, v in es[3]]
         return f"enum:{qualified(cls)}.{es[0]}:{hashlib.sha256(repr((eparts, cparts)).encode()).hexdigest()}"
     return f"callable:{_ext_digest(reader, cls, seen, budget, depth + 1)}" if callable(val) and stateless_callable_ok(val, cls) else f"obj:{qualified(cls)}"
 

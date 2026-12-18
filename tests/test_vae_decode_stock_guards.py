@@ -3100,7 +3100,7 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         SimpleNamespace(opname="CALL", opcode=0, arg=2, argval=2, offset=12),
         SimpleNamespace(opname="RETURN_VALUE", opcode=0, arg=None, argval=None, offset=14),
     ]
-    mut_311, _passed_311, _ret_311, _sto_311 = vae_decode_buffers._trace_taint(fake_code, ops_out_311, frozenset({"counter"}))
+    mut_311, _passed_311, _ret_311, _sto_311, _ = vae_decode_buffers._trace_taint(fake_code, ops_out_311, frozenset({"counter"}))
     assert mut_311 is True
     ops_dst_311 = [
         SimpleNamespace(opname="PUSH_NULL", opcode=0, arg=None, argval=None, offset=0),
@@ -3112,7 +3112,7 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         SimpleNamespace(opname="CALL", opcode=0, arg=2, argval=2, offset=12),
         SimpleNamespace(opname="RETURN_VALUE", opcode=0, arg=None, argval=None, offset=14),
     ]
-    _mut_d, passed_d, _ret_d, _sto_d = vae_decode_buffers._trace_taint(fake_code, ops_dst_311, frozenset({"counter"}))
+    _mut_d, passed_d, _ret_d, _sto_d, _ = vae_decode_buffers._trace_taint(fake_code, ops_dst_311, frozenset({"counter"}))
     assert ("_kw_bump", "dst") in passed_d
 
     # 14. External Enum inspection must avoid descriptor execution, hash custom attributes, and reject stateful/mutable Enums.
@@ -3409,6 +3409,66 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "    def _missing_(cls, value):\n"
         "        ENUM_CALLS[0] += 1\n"
         "        return cls.ONE\n"
+        "SELECT_ONE = True\n"
+        "class MissingGlobalEnum(Enum):\n"
+        "    ONE = 1\n"
+        "    TWO = 2\n"
+        "    @classmethod\n"
+        "    def _missing_(cls, value):\n"
+        "        return cls.ONE if SELECT_ONE else cls.TWO\n"
+        "MISSING_GLOBAL_EXPORT = MissingGlobalEnum.ONE\n"
+        "def _bind_lookup(*args):\n"
+        "    return args[-1].ONE if len(args) == 2 else args[-1].TWO\n"
+        "class BindDescEnumA(Enum):\n"
+        "    ONE = 1\n"
+        "    TWO = 2\n"
+        "BindDescEnumA._missing_ = classmethod(_bind_lookup)\n"
+        "class BindDescEnumB(Enum):\n"
+        "    ONE = 1\n"
+        "    TWO = 2\n"
+        "BindDescEnumB._missing_ = staticmethod(_bind_lookup)\n"
+        "BindDescEnumB.__name__ = BindDescEnumA.__name__\n"
+        "BindDescEnumB.__qualname__ = BindDescEnumA.__qualname__\n"
+        "BIND_DESC_EXPORT = BindDescEnumA.ONE\n"
+        "def _prop_slot_fn(*args):\n"
+        "    return 1\n"
+        "class PropSlotEnumA(Enum):\n"
+        "    ONE = 1\n"
+        "    slot = property(_prop_slot_fn, None, None)\n"
+        "class PropSlotEnumB(Enum):\n"
+        "    ONE = 1\n"
+        "    slot = property(None, _prop_slot_fn, None)\n"
+        "PropSlotEnumB.__name__ = PropSlotEnumA.__name__\n"
+        "PropSlotEnumB.__qualname__ = PropSlotEnumA.__qualname__\n"
+        "PROP_SLOT_EXPORT = PropSlotEnumA.ONE\n"
+        "class CustomNewEnumA(int, Enum):\n"
+        "    def __new__(cls, value):\n"
+        "        return int.__new__(cls, value)\n"
+        "    ONE = 1\n"
+        "class CustomNewEnumB(int, Enum):\n"
+        "    def __new__(cls, value):\n"
+        "        return int.__new__(cls, value + 10)\n"
+        "    ONE = 1\n"
+        "CustomNewEnumB.__name__ = CustomNewEnumA.__name__\n"
+        "CustomNewEnumB.__qualname__ = CustomNewEnumA.__qualname__\n"
+        "CUSTOM_NEW_EXPORT = CustomNewEnumA.ONE\n"
+        "class StatefulNewEnum(int, Enum):\n"
+        "    def __new__(cls, value):\n"
+        "        ENUM_CALLS[0] += 1\n"
+        "        return int.__new__(cls, value)\n"
+        "    ONE = 1\n"
+        "class ZeroOnlyFlag(Flag):\n"
+        "    ZERO = 0\n"
+        "class PopCanonEnum(Enum):\n"
+        "    ONE = 1\n"
+        "    Z = 1\n"
+        "PopCanonEnum._member_map_.pop('ONE')\n"
+        "PopCanonEnum._member_names_ = []\n"
+        "class _MetaEqCallable(metaclass=_MetaEqTrap):\n"
+        "    def __call__(self, x):\n"
+        "        return x\n"
+        "META_CALLABLE_OBJ = _MetaEqCallable()\n"
+        "FROZEN_COLLIDE = frozenset([-1, -2])\n"
         "class MetaTrapMemberExtraEnum(Enum):\n"
         "    ONE = 1\n"
         "MetaTrapMemberExtraEnum.ONE.extra = _MetaTrapKey()\n"
@@ -3475,7 +3535,15 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     dec_mod.HASH_VALS_MODE = enum_ext.HashValsEnumA.ONE
     dec_mod.MISSING_MODE = enum_ext.MissingEnumA.ONE
     dec_mod.STATEFUL_MISSING = enum_ext.StatefulMissingEnum.ONE
+    dec_mod.MISSING_GLOBAL_MODE = enum_ext.MissingGlobalEnum.ONE
+    dec_mod.BIND_DESC_MODE = enum_ext.BindDescEnumA.ONE
+    dec_mod.PROP_SLOT_MODE = enum_ext.PropSlotEnumA.ONE
+    dec_mod.CUSTOM_NEW_MODE = enum_ext.CustomNewEnumA.ONE
+    dec_mod.STATEFUL_NEW = enum_ext.StatefulNewEnum.ONE
+    dec_mod.POP_CANON_MODE = enum_ext.PopCanonEnum._member_map_['Z']
+    dec_mod.META_CALLABLE = enum_ext.META_CALLABLE_OBJ
     dec_mod.FROZEN_OPTIONS = frozenset({"1", "2"})
+    dec_mod.FROZEN_COLLIDE = frozenset([-1, -2])
     dec_mod.FLAG_COMBO = enum_ext.FLAG_COMBO_EXPORT
     dec_mod.BAD_HASH = enum_ext.BadHashable313.ONE
     dec_mod.EVIL_M = enum_ext.EvilDict.ONE
@@ -3595,6 +3663,61 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "class StatefulMissingExtMod(torch.nn.Module):\n"
         "    def decode(self, x):\n"
         "        return x + type(enum_ext.StatefulMissingEnum.ONE)(99).value\n"
+        "class DirectMissingGlobalMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + type(MISSING_GLOBAL_MODE)(99).value\n"
+        "class ExtMissingGlobalMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + type(enum_ext.MISSING_GLOBAL_EXPORT)(99).value\n"
+        "class DirectBindDescMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + type(BIND_DESC_MODE)(type(BIND_DESC_MODE)).value\n"
+        "class ExtBindDescMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + type(enum_ext.BIND_DESC_EXPORT)(type(enum_ext.BIND_DESC_EXPORT)).value\n"
+        "class DirectPropSlotMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + PROP_SLOT_MODE.value\n"
+        "class ExtPropSlotMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + enum_ext.PROP_SLOT_EXPORT.value\n"
+        "class DirectCustomNewMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + CUSTOM_NEW_MODE.value\n"
+        "class ExtCustomNewMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + enum_ext.CUSTOM_NEW_EXPORT.value\n"
+        "class StatefulNewDirectMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + STATEFUL_NEW.value\n"
+        "class StatefulNewExtMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + enum_ext.StatefulNewEnum.ONE.value\n"
+        "class PopCanonDirectMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + POP_CANON_MODE.value\n"
+        "class MetaCallableClsAttrMod(torch.nn.Module):\n"
+        "    hook = META_CALLABLE\n"
+        "    def decode(self, x):\n"
+        "        return x\n"
+        "class _CollideProbe:\n"
+        "    def __hash__(self):\n"
+        "        return -2\n"
+        "    def __eq__(self, other):\n"
+        "        return 1 // (other + 2)\n"
+        "class FrozensetProbeDirectMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + int(_CollideProbe() in FROZEN_COLLIDE)\n"
+        "class FrozensetProbeExtMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + int(_CollideProbe() in enum_ext.FROZEN_COLLIDE)\n"
+        "class FrozensetDynLocalMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        k = -1\n"
+        "        return x + int(k in FROZEN_COLLIDE)\n"
+        "class FrozensetTernaryConstMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + int((-1 if x is not None else -2) in FROZEN_COLLIDE)\n"
         "class FrozensetIterMod(torch.nn.Module):\n"
         "    def decode(self, x):\n"
         "        return x + int(next(iter(FROZEN_OPTIONS)))\n"
@@ -4002,9 +4125,108 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "        nested = [[self.counter]]\n"
         "        (nested[0] * 2)[0].add_(1)\n"
         "        return x + self.counter\n"
+        "class BufListCallMulMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        aliases = list([self.counter])\n"
+        "        (aliases * 2)[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufListTensorMulMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        aliases = list(self.counter)\n"
+        "        (aliases * 2)[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufChunkMulMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        aliases = self.counter.chunk(1)\n"
+        "        (aliases * 2)[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufTernaryLocalJoinMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        aliases = [self.counter] if x is not None else x\n"
+        "        (aliases * 2)[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufTernaryLocalJoinRevMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        aliases = x if x is not None else [self.counter]\n"
+        "        (aliases * 2)[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "def _wrap_buf(t):\n"
+        "    return [t]\n"
+        "def _relay_wrap(t):\n"
+        "    return _wrap_buf(t)\n"
+        "def _bump_repeated(items):\n"
+        "    (items * 2)[0].add_(1)\n"
+        "def _relay_bump(items):\n"
+        "    _bump_repeated(items)\n"
+        "def _repeat_items(items):\n"
+        "    return items * 2\n"
+        "def _relay_repeat(items):\n"
+        "    return _repeat_items(items)\n"
+        "def _plain_add_and_bump(x, b):\n"
+        "    h = x + b\n"
+        "    h.add_(1)\n"
+        "    return h\n"
+        "_alias_bump_repeated = _bump_repeated\n"
+        "class BufAliasListCallMulMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        f = list\n"
+        "        aliases = f(self.counter)\n"
+        "        (aliases * 2)[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufRelayWrapMulMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        aliases = _relay_wrap(self.counter)\n"
+        "        (aliases * 2)[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufHelperWrapMulMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        aliases = _wrap_buf(self.counter)\n"
+        "        (aliases * 2)[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufHelperParamMulMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _bump_repeated([self.counter])\n"
+        "        return x + self.counter\n"
+        "class BufHelperRelayMulMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _repeat_items([self.counter])[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufHelperRelayBumpMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _relay_bump([self.counter])\n"
+        "        return x + self.counter\n"
+        "class BufHelperRelayRepeatMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _relay_repeat([self.counter])[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufAliasHelperBumpMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _alias_bump_repeated([self.counter])\n"
+        "        return x + self.counter\n"
+        "class BufPlainTensorArithHelperMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        return _plain_add_and_bump(x, self.counter)\n"
+        "class BufPropListMulMod(_BufBase):\n"
+        "    @property\n"
+        "    def items(self):\n"
+        "        return [self.counter]\n"
+        "    def decode(self, x):\n"
+        "        (self.items * 2)[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufListAppendMutMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        a = []\n"
+        "        a.append(self.counter)\n"
+        "        (a * 2)[0].add_(1)\n"
+        "        return x + self.counter\n"
         "class BufReadOnlyArithMod(_BufBase):\n"
         "    def decode(self, x):\n"
-        "        return x + self.counter\n",
+        "        return x + self.counter\n"
+        "class BufReadOnlyViewArithMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        h = x + self.counter.to(x.dtype)\n"
+        "        h.add_(1)\n"
+        "        return h\n",
         vars(dec_mod),
     )
     monkeypatch.setitem(sys.modules, "comfy.ldm.wan._guard_dec_probe", dec_mod)
@@ -4069,14 +4291,51 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     ms2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectMissingMod())))
     mse2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtMissingMod())))
     assert ms1 != ms2 and mse1 != mse2
-    # Malformed _member_names_ (empty, incomplete, duplicate, or alias) must be rejected by safe_enum_class.
+    # Flipping a global read by an externally defined Enum's _missing_ hook must change both direct and external digests.
+    mg1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectMissingGlobalMod())))
+    mge1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtMissingGlobalMod())))
+    enum_ext.SELECT_ONE = False
+    mg2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectMissingGlobalMod())))
+    mge2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtMissingGlobalMod())))
+    assert mg1 != mg2 and mge1 != mge2
+    # Enum hook descriptor kind (classmethod vs staticmethod) and property accessor slots must differ across all digest paths.
+    bd1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectBindDescMod())))
+    bde1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtBindDescMod())))
+    dec_mod.BIND_DESC_MODE = enum_ext.BindDescEnumB.ONE
+    enum_ext.BIND_DESC_EXPORT = enum_ext.BindDescEnumB.ONE
+    bd2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectBindDescMod())))
+    bde2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtBindDescMod())))
+    assert bd1 != bd2 and bde1 != bde2
+    ps1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectPropSlotMod())))
+    pse1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtPropSlotMod())))
+    dec_mod.PROP_SLOT_MODE = enum_ext.PropSlotEnumB.ONE
+    enum_ext.PROP_SLOT_EXPORT = enum_ext.PropSlotEnumB.ONE
+    ps2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectPropSlotMod())))
+    pse2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtPropSlotMod())))
+    assert ps1 != ps2 and pse1 != pse2
+    # Custom __new__ hooks returning different member attributes must change both digests.
+    cn1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectCustomNewMod())))
+    cne1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtCustomNewMod())))
+    dec_mod.CUSTOM_NEW_MODE = enum_ext.CustomNewEnumB.ONE
+    enum_ext.CUSTOM_NEW_EXPORT = enum_ext.CustomNewEnumB.ONE
+    cn2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectCustomNewMod())))
+    cne2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtCustomNewMod())))
+    assert cn1 != cn2 and cne1 != cne2
+    # Malformed _member_names_ / popped canonical member must fail, while zero-only Flag retains empty _member_names_.
+    assert vae_decode_declarations.safe_enum_class(enum_ext.PopCanonEnum) is None
+    assert vae_decode_declarations.safe_enum_class(enum_ext.ZeroOnlyFlag) is not None
     saved_mnames = list(enum_ext.AliasOrderEnumA._member_names_)
+    saved_one = enum_ext.AliasOrderEnumA._member_map_["ONE"]
     try:
         for bad_names in ([], ["ONE"], ["ONE", "ONE"], ["ONE", "Z"], ["ONE", "TWO", "Z"]):
             enum_ext.AliasOrderEnumA._member_names_ = bad_names
             assert vae_decode_declarations.safe_enum_class(enum_ext.AliasOrderEnumA) is None
+        enum_ext.AliasOrderEnumA._member_names_ = saved_mnames
+        enum_ext.AliasOrderEnumA._member_map_["ONE"] = enum_ext.AliasOrderEnumA.TWO
+        assert vae_decode_declarations.safe_enum_class(enum_ext.AliasOrderEnumA) is None
     finally:
         enum_ext.AliasOrderEnumA._member_names_ = saved_mnames
+        enum_ext.AliasOrderEnumA._member_map_["ONE"] = saved_one
     # Combined Flag pseudo-members hash their own state directly, while full census still refuses Flag's stateful __invert__.
     from dgx_monarch import vae_decode_code, vae_decode_graph
 
@@ -4084,6 +4343,12 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     # Direct external class-only digest must distinguish alias order and reject MetaEqTrapEnum without invoking __eq__.
     assert (vae_decode_graph._ext_digest(flag_reader, enum_ext.AliasOrderEnumA, set(), [4096])
             != vae_decode_graph._ext_digest(flag_reader, enum_ext.AliasOrderEnumB, set(), [4096]))
+    assert (vae_decode_graph._ext_digest(flag_reader, enum_ext.BindDescEnumA, set(), [4096])
+            != vae_decode_graph._ext_digest(flag_reader, enum_ext.BindDescEnumB, set(), [4096]))
+    assert (vae_decode_graph._ext_digest(flag_reader, enum_ext.PropSlotEnumA, set(), [4096])
+            != vae_decode_graph._ext_digest(flag_reader, enum_ext.PropSlotEnumB, set(), [4096]))
+    assert (vae_decode_graph._ext_digest(flag_reader, enum_ext.CustomNewEnumA, set(), [4096])
+            != vae_decode_graph._ext_digest(flag_reader, enum_ext.CustomNewEnumB, set(), [4096]))
     with pytest.raises(NoCensus):
         vae_decode_graph._ext_digest(flag_reader, enum_ext.MetaEqTrapEnum, set(), [4096])
     assert enum_ext.SIDE_EFFECTS == []
@@ -4112,6 +4377,8 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.AuthenticLenMod,
         dec_mod.RopeAliasReadOnlyTailMod,
         dec_mod.BufReadOnlyArithMod,
+        dec_mod.BufReadOnlyViewArithMod,
+        dec_mod.BufPlainTensorArithHelperMod,
         dec_mod.FrozensetContainsOkMod,
     ):
         assert vae_decode_census.census(dec_mod._Wrap(ok_cls()))
@@ -4141,11 +4408,34 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.MetaNestedTableMod,
         dec_mod.StatefulMissingDirectMod,
         dec_mod.StatefulMissingExtMod,
+        dec_mod.StatefulNewDirectMod,
+        dec_mod.StatefulNewExtMod,
+        dec_mod.PopCanonDirectMod,
+        dec_mod.MetaCallableClsAttrMod,
         dec_mod.FrozensetIterMod,
         dec_mod.FrozensetExtIterMod,
+        dec_mod.FrozensetProbeDirectMod,
+        dec_mod.FrozensetProbeExtMod,
+        dec_mod.FrozensetDynLocalMod,
+        dec_mod.FrozensetTernaryConstMod,
         dec_mod.BufListMulMod,
         dec_mod.BufListAddMod,
         dec_mod.BufNestedMulMod,
+        dec_mod.BufListCallMulMod,
+        dec_mod.BufListTensorMulMod,
+        dec_mod.BufAliasListCallMulMod,
+        dec_mod.BufChunkMulMod,
+        dec_mod.BufTernaryLocalJoinMod,
+        dec_mod.BufTernaryLocalJoinRevMod,
+        dec_mod.BufHelperWrapMulMod,
+        dec_mod.BufRelayWrapMulMod,
+        dec_mod.BufHelperParamMulMod,
+        dec_mod.BufHelperRelayMulMod,
+        dec_mod.BufHelperRelayBumpMod,
+        dec_mod.BufHelperRelayRepeatMod,
+        dec_mod.BufAliasHelperBumpMod,
+        dec_mod.BufPropListMulMod,
+        dec_mod.BufListAppendMutMod,
         dec_mod.TernaryFirstMod,
         dec_mod.TernarySecondMod,
         dec_mod.OrJoinMod,
@@ -4203,7 +4493,7 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         SimpleNamespace(opname="CALL_KW", opcode=0, arg=2, argval=2, offset=12),
         SimpleNamespace(opname="RETURN_VALUE", opcode=0, arg=None, argval=None, offset=14),
     ]
-    mut_313, _, _, _ = vae_decode_buffers._trace_taint(fake_313_code, ops_out_313, frozenset({"counter"}))
+    mut_313, _, _, _, _ = vae_decode_buffers._trace_taint(fake_313_code, ops_out_313, frozenset({"counter"}))
     assert mut_313 is True
 
     ops_dst_313 = [
@@ -4216,7 +4506,7 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         SimpleNamespace(opname="CALL_KW", opcode=0, arg=2, argval=2, offset=12),
         SimpleNamespace(opname="RETURN_VALUE", opcode=0, arg=None, argval=None, offset=14),
     ]
-    _, passed_313, _, _ = vae_decode_buffers._trace_taint(fake_313_code, ops_dst_313, frozenset({"counter"}))
+    _, passed_313, _, _, _ = vae_decode_buffers._trace_taint(fake_313_code, ops_dst_313, frozenset({"counter"}))
     assert ("_kw_bump", "dst") in passed_313
     assert ("._kw_bump", "dst") not in passed_313
 
@@ -4231,7 +4521,7 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         SimpleNamespace(opname="CALL_KW", opcode=0, arg=2, argval=2, offset=10),
         SimpleNamespace(opname="RETURN_VALUE", opcode=0, arg=None, argval=None, offset=12),
     ]
-    mut_313_lg, _, _, _ = vae_decode_buffers._trace_taint(fake_313_code, ops_out_313_lg, frozenset({"counter"}))
+    mut_313_lg, _, _, _, _ = vae_decode_buffers._trace_taint(fake_313_code, ops_out_313_lg, frozenset({"counter"}))
     assert mut_313_lg is True
 
     ops_dst_313_lg = [
@@ -4243,6 +4533,6 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         SimpleNamespace(opname="CALL_KW", opcode=0, arg=2, argval=2, offset=10),
         SimpleNamespace(opname="RETURN_VALUE", opcode=0, arg=None, argval=None, offset=12),
     ]
-    _, passed_313_lg, _, _ = vae_decode_buffers._trace_taint(fake_313_code, ops_dst_313_lg, frozenset({"counter"}))
+    _, passed_313_lg, _, _, _ = vae_decode_buffers._trace_taint(fake_313_code, ops_dst_313_lg, frozenset({"counter"}))
     assert ("_kw_bump", "dst") in passed_313_lg
     assert ("._kw_bump", "dst") not in passed_313_lg

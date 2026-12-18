@@ -380,11 +380,11 @@ class _Reader:
             return "set[" + ",".join(sorted(self.value(item, depth + 1) for item in value)) + "]"
         if cls is types.FunctionType:
             return "function:" + self.function(value, depth + 1)
-        if cls in (types.MethodType, functools.partial):
+        if cls is types.MethodType or cls is functools.partial:
             return self._capture(value)
         if issubclass(cls, type):
             return "class:" + qualified(value)
-        if cls in _BUILTIN:
+        if any(cls is t for t in _BUILTIN):
             check_bound_builtin(value)
             owner, cls_owner = getattr(value, "__self__", None), getattr(value, "__objclass__", None)
             qname = getattr(value, "__qualname__", getattr(value, "__name__", ""))
@@ -397,7 +397,7 @@ class _Reader:
     def callable(self, value: Any, depth: int = 0) -> str:
         """As ``value``, but a callable that is none of the kinds above cannot be read."""
         cls = _safe_type(value)
-        if cls not in (functools.partial, types.FunctionType, types.MethodType, *_BUILTIN):
+        if not any(cls is t for t in (functools.partial, types.FunctionType, types.MethodType, *_BUILTIN)):
             raise NoCensus(f"a {qualified(cls)} object is called where a function is expected, and its code cannot be read")
         return self.value(value, depth)
 

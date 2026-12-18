@@ -315,7 +315,7 @@ def _containers_readonly(
     bad_names = _MUTATING_METHODS | _MUTATING_OPERATORS | {"getattr", "setattr", "delattr", "vars", "globals", "__dict__"}
 
     def _unsafe_callee(val: Any) -> bool:
-        if is_container_mutator(val) or is_plain_module(val) or types.ModuleType in vars(type)["__mro__"].__get__(type(val)):
+        if is_container_mutator(val) or is_plain_module(val) or any(b is types.ModuleType for b in vars(type)["__mro__"].__get__(type(val))):
             return True
         if (not callable(val) or id(val) in allowed_ids
                 or (type(val) is types.MethodDescriptorType and id(getattr(val, "__objclass__", None)) in allowed_ids)

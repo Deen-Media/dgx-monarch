@@ -266,9 +266,8 @@ def _valid_enum_bookkeeping(k: str, v: Any, cls: type) -> bool:
         return type(v) is list and all(_is_plain_enum(x) for x in v)
     if k in ("_unhashable_values_", "_unhashable_values_map_"):
         return (type(v) is (list if k == "_unhashable_values_" else dict)) and not v
-    if k == "_member_map_":
-        return type(v) is dict and all(type(mk) is str and type(mv) is cls for mk, mv in v.items())
-    return k == "_value2member_map_" and type(v) is dict and all(_is_plain_enum(mk) and type(mv) is cls for mk, mv in v.items())
+    return ((k == "_member_map_" and type(v) is dict and all(type(mk) is str and type(mv) is cls for mk, mv in v.items()))
+            or (k == "_value2member_map_" and type(v) is dict and all(_is_plain_enum(mk) and type(mv) is cls for mk, mv in v.items())))
 
 
 _ENUM_BOOKKEEPING = frozenset({
@@ -282,6 +281,16 @@ def enum_descriptor_items(val: Any) -> tuple[Any, ...]:
     return (tuple(a for a in (val.fget, val.fset, val.fdel) if a is not None) if t is property
             else (val.func,) if t is functools.cached_property
             else (val.__func__,) if (t is staticmethod or t is classmethod) else (val,))
+
+
+def enum_descriptor_digest(val: Any, fmt: Any) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """Format an Enum class attribute preserving descriptor kind and accessor positions."""
+    t = type(val)
+    if t is property:
+        return ("property", tuple((k, "-" if a is None else fmt(a)) for k, a in (("fget", val.fget), ("fset", val.fset), ("fdel", val.fdel))))
+    if t is functools.cached_property:
+        return ("cached_property", (("func", fmt(val.func)),))
+    return (t.__name__, (("func", fmt(val.__func__)),)) if (t is staticmethod or t is classmethod) else ("value", (("val", fmt(val)),))
 
 
 def _has_mutable_container(val: Any, depth: int = 0) -> bool:
@@ -303,21 +312,16 @@ def safe_enum_state(val: Any, cls: type) -> tuple[str, Any, dict[str, Any], list
     for base in mro:
         bdict = vars(type)["__dict__"].__get__(base)
         if any(base is b for b in (object, int, str, float, bytes, *_STDLIB_ENUMS)):
-            if dict_desc is None and "__dict__" in bdict:
-                desc = bdict["__dict__"]
-                if type(desc) is types.GetSetDescriptorType and getattr(desc, "__objclass__", None) is base:
-                    dict_desc = desc
+            if dict_desc is None and type(desc := bdict.get("__dict__")) is types.GetSetDescriptorType and getattr(desc, "__objclass__", None) is base:
+                dict_desc = desc
             continue
-        if any(k in bdict for k in ("__getattribute__", "__getattr__", "__setattr__", "__delattr__")):
+        if any(k in bdict for k in ("__getattribute__", "__getattr__", "__setattr__", "__delattr__", "__slots__")):
             return None
         if "__dict__" in bdict:
             desc = bdict["__dict__"]
             if type(desc) is not types.GetSetDescriptorType or getattr(desc, "__objclass__", None) is not base:
                 return None
-            if dict_desc is None:
-                dict_desc = desc
-        if "__slots__" in bdict:
-            return None
+            dict_desc = dict_desc or desc
         for k, v in sorted(bdict.items()):
             vt = type(v)
             if k in _ENUM_SKIP or vt is cls or (k == "__new__" and v is Enum.__new__):
@@ -358,18 +362,21 @@ def safe_enum_class(cls: type) -> list[tuple[str, Any, dict[str, Any], list[tupl
             or (v2m is not None and not _valid_enum_bookkeeping("_value2member_map_", v2m, cls))
             or ("_hashable_values_" in cdict and not _valid_enum_bookkeeping("_hashable_values_", hvals, cls))):
         return None
+    seen = (*members.values(), *(v2m or {}).values(), *(v for v in cdict.values() if type(v) is cls))
     cache: dict[int, tuple[str, Any, dict[str, Any], list[tuple[str, Any]]]] = {}
-    for m in (*members.values(), *(v2m or {}).values(), *(v for v in cdict.values() if type(v) is cls)):
+    for m in seen:
         if id(m) not in cache:
             if (st := safe_enum_state(m, cls)) is None:
                 return None
             cache[id(m)] = st
-    if len(set(mnames)) != len(mnames) or any(k not in members or cache[id(members[k])][0] != k for k in mnames):
-        return None
     is_flag = any(b is Flag for b in vars(type)["__mro__"].__get__(cls))
+    check_canon = (*members.values(), *(v for v in cdict.values() if type(v) is cls), *(() if is_flag else (v2m or {}).values()))
+    if (len(set(mnames)) != len(mnames) or any(k not in members or cache[id(members[k])][0] != k for k in mnames)
+            or any(members.get(cache[id(m)][0]) is not m for m in check_canon)):
+        return None
     expected = {k for k, m in members.items() if cache[id(m)][0] == k and (
         not is_flag or (type(cache[id(m)][1]) is int and cache[id(m)][1] > 0 and (cache[id(m)][1] & (cache[id(m)][1] - 1)) == 0))}
-    if set(mnames) != expected:
+    if (not is_flag and not mnames) or set(mnames) != expected:
         return None
     h_entries: list[tuple[str, Any, dict[str, Any], list[tuple[str, Any]]]] = (
         [("hval:absent", None, {}, [])] if "_hashable_values_" not in cdict else
@@ -457,14 +464,9 @@ def is_native_tensor_mutator(val: Any, ro_rope_ids: frozenset[int] = frozenset()
         return True
     if type(v) is types.GetSetDescriptorType and getattr(v, "__name__", None) == "data":
         return True
-    if any(type(v) is c for c in _NATIVE_CALLABLES):
-        name = getattr(v, "__name__", None)
-        if type(name) is not str:
-            return False
-        if is_inplace_attr(name) or name in _INPLACE_DUNDERS or name == "__set__":
-            return True
-        if getattr(v, "__module__", None) in ("operator", "_operator") and name in _MUTATING_OPERATORS:
-            return True
+    if any(type(v) is c for c in _NATIVE_CALLABLES) and type(name := getattr(v, "__name__", None)) is str:
+        return (is_inplace_attr(name) or name in _INPLACE_DUNDERS or name == "__set__"
+                or (getattr(v, "__module__", None) in ("operator", "_operator") and name in _MUTATING_OPERATORS))
     return False
 
 
@@ -480,15 +482,13 @@ def canonical_safe_callables() -> tuple[frozenset[int], frozenset[int], frozense
             safe_ids.add(id(v))
     for mod_name, names in (("torch", _TORCH_SAFE), ("torch.nn.functional", _TORCH_SAFE),
                             ("comfy_kitchen", _KITCHEN_SAFE), ("comfy.ops", _OPS_SAFE)):
-        mod = sys.modules.get(mod_name)
-        if not is_plain_module(mod):
+        if not is_plain_module(mod := sys.modules.get(mod_name)):
             continue
         mvars = vars(mod)
         for k in names:
             v = mvars.get(k)
             is_fn = type(v) is types.FunctionType and v.__globals__ is mvars and v.__code__.co_name == k
-            is_nat = mod_name != "comfy.ops" and any(type(v) is c for c in _NATIVE_CALLABLES) and getattr(v, "__name__", None) == k
-            if is_fn or is_nat:
+            if is_fn or (mod_name != "comfy.ops" and any(type(v) is c for c in _NATIVE_CALLABLES) and getattr(v, "__name__", None) == k):
                 safe_ids.add(id(v))
                 if mod_name == "comfy_kitchen" and k in _KITCHEN_RO_ROPE:
                     ro_rope_ids.add(id(v))

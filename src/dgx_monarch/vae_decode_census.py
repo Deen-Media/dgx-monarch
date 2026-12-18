@@ -21,7 +21,7 @@ from typing import Any
 from .vae_decode_capacity import check_capacity, consumer
 from .vae_decode_classes import _class_binding, _record_class, _record_order
 from .vae_decode_code import _BUILTIN, _PLAIN, NoCensus, _outside, _outside_module, _Reader, qualified, unwrapped
-from .vae_decode_declarations import enum_descriptor_items, safe_enum_class, safe_enum_state
+from .vae_decode_declarations import enum_descriptor_digest, safe_enum_class, safe_enum_state
 from .vae_decode_graph import STORES, Graph, Settings, attributes, empty_store, memo_owner, record_external
 from .vae_decode_graph import held as held
 from .vae_decode_history import check_declarations, check_history
@@ -130,10 +130,17 @@ def _table(value: Any, reader: _Reader, out: dict[str, str], scope: frozenset[st
     if cls is getattr(sys.modules.get("torch"), "dtype", None):
         return str(value)
     if (es := safe_enum_state(value, cls)) is not None and (ec := safe_enum_class(cls)) is not None:
+        from .vae_decode_graph import _ext_digest
+
         if caller is not None:
             reader.external_reads.append((caller, (), "", cls, {}))
-        eparts = [(m[0], reader.value(m[1]), [(k, entry(v)) for k, v in m[2].items()]) for m in (es, *ec)]
-        cparts = [(k, [entry(it) for it in enum_descriptor_items(v)]) for k, v in es[3]]
+
+        def _eitem(it: Any) -> str:
+            txt = entry(it)
+            return txt if is_type(it, _PLAIN) else f"{txt}|{_ext_digest(reader, it, set(), [4096])}"
+
+        eparts = [(m[0], reader.value(m[1]), [(k, _eitem(v)) for k, v in m[2].items()]) for m in (es, *ec)]
+        cparts = [(k, enum_descriptor_digest(v, _eitem)) for k, v in es[3]]
         return f"{qualified(cls)}.{es[0]}:{hashlib.sha256(repr((eparts, cparts)).encode()).hexdigest()}"
     raise NoCensus(f"a decoder value of type {qualified(cls)} cannot be compared")
 

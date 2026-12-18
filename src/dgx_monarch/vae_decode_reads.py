@@ -104,7 +104,7 @@ def is_plain_module(val: Any) -> TypeGuard[types.ModuleType]:
     return cls is types.ModuleType or (
         type(cls) is type and issubclass(cls, types.ModuleType)
         and not any(any(k in vars(type)["__dict__"].__get__(b) for k in ("__dict__", "__getattribute__", "__getattr__", "__class__"))
-                    for b in vars(type)["__mro__"].__get__(cls) if b not in (types.ModuleType, object)))
+                    for b in vars(type)["__mro__"].__get__(cls) if b is not types.ModuleType and b is not object))
 
 
 def bound(

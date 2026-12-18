@@ -44,11 +44,7 @@ _CONSUMERS = {
 
 
 def _sensitive(fn: types.FunctionType) -> tuple[str, str] | None:
-    module = fn.__globals__.get("__name__")
-    if type(module) is not str:
-        return None
-    key = module, fn.__code__.co_qualname
-    if key not in _CONSUMERS:
+    if type(module := fn.__globals__.get("__name__")) is not str or (key := (module, fn.__code__.co_qualname)) not in _CONSUMERS:
         return None
     source = sys.modules.get(module)
     if (type(source) is types.ModuleType and fn.__globals__ is vars(source)
@@ -59,13 +55,7 @@ def _sensitive(fn: types.FunctionType) -> tuple[str, str] | None:
 
 def consumer(reader: _Reader, caller: types.FunctionType, value: Any, name: str) -> None:
     """Grant one edge only for a direct reference from the reviewed declaration."""
-    if type(value) is not types.FunctionType:
-        return
-    fn = unwrapped(value)
-    if type(fn) is not types.FunctionType:
-        return
-    key = _sensitive(fn)
-    if key is None:
+    if type(value) is not types.FunctionType or type(fn := unwrapped(value)) is not types.FunctionType or (key := _sensitive(fn)) is None:
         return
     module = caller.__globals__.get("__name__")
     if (type(module) is not str or (module, caller.__code__.co_qualname) not in _CONSUMERS[key]
@@ -77,18 +67,16 @@ def consumer(reader: _Reader, caller: types.FunctionType, value: Any, name: str)
 def check_capacity(reader: _Reader) -> None:
     """A second alias, table, argument or closure cannot borrow a caller's approval."""
     for fn in reader.references:
-        key = _sensitive(fn)
-        if key is not None:
-            remaining = reader.approved.get(id(fn), 0)
-            if not remaining:
+        if (key := _sensitive(fn)) is not None:
+            if not (remaining := reader.approved.get(id(fn), 0)):
                 raise NoCensus(f"the decoder holds an unverified reference to {key[1]}")
             reader.approved[id(fn)] = remaining - 1
 
 
 _UNK_REF = -1
-Slot = tuple[bool, str | None, str | None, int | tuple[str, ...] | None, frozenset[int] | None]
-EMPTY_SLOT: Slot = (False, None, None, None, None)
-NULL_SLOT: Slot = (False, "null", None, None, None)
+Slot = tuple[bool, str | None, str | None, int | tuple[str, ...] | None, frozenset[int] | None, bool]
+EMPTY_SLOT: Slot = (False, None, None, None, None, False)
+NULL_SLOT: Slot = (False, "null", None, None, None, False)
 TAINT_OPS = types.SimpleNamespace(
     accessors=frozenset({
         "get_buffer", "buffers", "named_buffers", "get_parameter", "parameters", "named_parameters", "state_dict",
@@ -100,6 +88,12 @@ TAINT_OPS = types.SimpleNamespace(
         "type_as", "contiguous", "clone", "detach", "chunk", "split", "unbind", "permute", "transpose", "repeat",
         "flatten", "narrow", "select", "movedim", "swapaxes", "diagonal", "as_strided", "unfold", "view_as", "expand_as",
     }),
+    container_calls=frozenset({
+        "list", "tuple", "dict", "set", "frozenset", "iter", "reversed", "enumerate", "zip", "map", "filter", "sorted",
+        "chunk", "split", "unbind", "tensor_split", "hsplit", "vsplit", "dsplit", "broadcast_tensors", "meshgrid",
+        "buffers", "named_buffers", "parameters", "named_parameters", "state_dict",
+    }),
+    store_methods=frozenset({"append", "appendleft", "extend", "extendleft", "insert", "update", "setdefault"}),
     pure_calls=frozenset({"next", "iter", "list", "tuple", "dict", "len", "sum", "getattr"}),
     rhs_safe=frozenset({"add_", "sub_", "mul_", "div_"}),
     uncond_jumps=frozenset({"JUMP", "JUMP_FORWARD", "JUMP_BACKWARD", "JUMP_BACKWARD_NO_INTERRUPT", "JUMP_NO_INTERRUPT"}),
@@ -116,10 +110,11 @@ TAINT_OPS = types.SimpleNamespace(
 def eval_taint_call(
     top1: Slot, top2: Slot, ordered: list[Slot], knames: tuple[str, ...], *,
     sources: frozenset[str], known_py: frozenset[str], param_escapers: frozenset[tuple[str, int | str]],
+    param_c_escapers: frozenset[tuple[str, int | str]] = frozenset(),
     safe_output_ids: frozenset[int], ro_rope_ids: frozenset[int], py_under_ids: frozenset[int],
     traced_fn_ids: frozenset[int], allow_quant_linear: bool,
-) -> tuple[bool, list[tuple[str | None, int | str]], bool]:
-    """Evaluate one CALL/CALL_KW instruction and return ``(mutates, call_slots, res_t)``."""
+) -> tuple[bool, list[tuple[str | None, int | str]], bool, bool, bool]:
+    """Evaluate one CALL/CALL_KW instruction and return ``(mutates, call_slots, res_t, res_c, stores)``."""
     if top1[1] == "null":
         fn_slot, rec_slot, is_method_call = top2, EMPTY_SLOT, False
     elif top2[1] == "null":
@@ -128,12 +123,10 @@ def eval_taint_call(
         fn_slot, rec_slot, is_method_call = top1, top2, True
     else:
         fn_slot, rec_slot, is_method_call = top2, top1, False
-    call_kind, cname, fn_refs, fn_t = fn_slot[1], fn_slot[2], fn_slot[4], fn_slot[0] or rec_slot[0]
-    n_args = len(ordered)
-    n_kw = min(len(knames), n_args)
-    n_pos = n_args - n_kw
-    kw_pairs = list(zip(knames[:n_kw], ordered[n_pos:], strict=True))
-    any_arg_t = any(a[0] for a in ordered)
+    call_kind, cname, fn_refs, fn_t, fn_c = fn_slot[1], fn_slot[2], fn_slot[4], fn_slot[0] or rec_slot[0], fn_slot[5] or rec_slot[5]
+    n_args, n_kw = len(ordered), min(len(knames), len(ordered))
+    n_pos, kw_pairs = n_args - n_kw, list(zip(knames[:n_kw], ordered[n_args - n_kw:], strict=True))
+    any_arg_t, any_arg_c = any(a[0] for a in ordered), any(a[0] and a[5] for a in ordered)
     all_safe_ref = fn_refs is not None and bool(fn_refs) and all(rid in safe_output_ids for rid in fn_refs)
     has_ro_rope = fn_refs is not None and any(rid in ro_rope_ids for rid in fn_refs)
     all_ro_rope = (has_ro_rope and fn_refs is not None
@@ -156,42 +149,46 @@ def eval_taint_call(
         if has_ro_rope and (fn_t or any(s[0] for s in ordered[:min(2, n_pos)]) or any(s[0] for _, s in kw_pairs)):
             mutates = True
         cnames: list[str | None] = list(cname.split(",")) if cname is not None else [None]
+        def _emit(key: str | None, idx: int | str, is_c: bool) -> None:
+            call_slots.append((key, idx))
+            if is_c and key is not None:
+                call_slots.append(("c:" + key, idx))
+
         for cn in cnames:
             if cn is not None and is_inplace_attr(cn) and not all_py_under and not all_ro_rope:
                 mutates = True
             mkey = "." + cn if (is_inst_bound and cn is not None) else cn
             if fn_t:
-                call_slots.append(("." + cn if (is_method_call and cn is not None) else cn, 0))
+                _emit("." + cn if (is_method_call and cn is not None) else cn, 0, fn_c)
             for pos_i, arg_slot in enumerate(ordered[:n_pos]):
                 if arg_slot[0]:
                     if not is_self_bound and not is_inst_bound:
-                        call_slots.append((cn, pos_i))
+                        _emit(cn, pos_i, arg_slot[5])
                     if is_self_bound or is_inst_bound or is_method_call or fn_slot[1] == "other":
-                        call_slots.append((mkey, pos_i + 1))
-                    call_slots.append((mkey, "*"))
+                        _emit(mkey, pos_i + 1, arg_slot[5])
+                    _emit(mkey, "*", arg_slot[5])
             for kname, arg_slot in kw_pairs:
                 if arg_slot[0]:
-                    call_slots.append((mkey, kname))
-                    call_slots.append((mkey, "**"))
+                    _emit(mkey, kname, arg_slot[5])
+                    _emit(mkey, "**", arg_slot[5])
+    c_parts = cname.split(",") if cname is not None else ()
     slot_esc = any(s[0] is not None and (s[0], s[1]) in param_escapers for s in call_slots)
-    is_meta = (is_method_call and fn_t and not slot_esc and cname is not None
-               and all(cn in TAINT_OPS.meta and cn not in sources for cn in cname.split(",")))
+    slot_c_esc = any(s[0] is not None and (s[0], s[1]) in param_c_escapers for s in call_slots)
+    is_meta = is_method_call and fn_t and not slot_esc and bool(c_parts) and all(cn in TAINT_OPS.meta and cn not in sources for cn in c_parts)
     is_quant_lin = allow_quant_linear and is_method_call and not slot_esc and cname == "linear_input_act"
-    if slot_esc:
-        res_t = True
-    elif is_meta or is_quant_lin:
-        res_t = False
-    elif (cname is not None and any(cn in TAINT_OPS.accessors for cn in cname.split(","))) or (fn_t and not all_safe_ref):
-        res_t = True
-    elif call_kind == "bound_rhs":
-        res_t = fn_t
-    elif all_safe_ref or all_traced_py:
-        res_t = False
-    elif any_arg_t and (is_self_bound or (known_py and cname is not None and all(cn in known_py for cn in cname.split(",")))):
-        res_t = False
-    else:
-        res_t = any_arg_t
-    return mutates, call_slots, res_t
+    res_t = (
+        True if slot_esc else False if (is_meta or is_quant_lin)
+        else True if (any(cn in TAINT_OPS.accessors for cn in c_parts) or (fn_t and not all_safe_ref))
+        else fn_t if call_kind == "bound_rhs" else False if (all_safe_ref or all_traced_py)
+        else False if (any_arg_t and (is_self_bound or (known_py and bool(c_parts) and all(cn in known_py for cn in c_parts))))
+        else any_arg_t)
+    stores = any_arg_t and any(cn in TAINT_OPS.store_methods for cn in c_parts)
+    is_c_call = (any(cn in TAINT_OPS.container_calls for cn in c_parts)
+                 or (fn_refs is not None and bool(fn_refs & _CONTAINER_BUILTIN_IDS)))
+    return mutates, call_slots, res_t, res_t and (fn_c or any_arg_c or slot_c_esc or is_c_call), stores
+
+
+_CONTAINER_BUILTIN_IDS = frozenset(id(x) for x in (list, tuple, dict, set, frozenset, iter, reversed, enumerate, zip, map, filter, sorted))
 
 
 def _unwrap_callable_alias(raw: Any) -> tuple[Any, int]:
@@ -389,7 +386,7 @@ def merge_slot(a: Slot, b: Slot) -> Slot:
         name = ",".join(sorted(parts))
     const = a[3] if a[3] == b[3] else None
     refs = None if (a[4] is None and b[4] is None) else (a[4] or frozenset({_UNK_REF})) | (b[4] or frozenset({_UNK_REF}))
-    return (taint, kind, name, const, refs)
+    return (taint, kind, name, const, refs, a[5] or b[5])
 
 
 def merge_stack(s1: tuple[Slot, ...], s2: tuple[Slot, ...], cap: int) -> tuple[Slot, ...]:
@@ -460,16 +457,19 @@ def propagate_param_relays(
     param_relays: list[tuple[list[tuple[str, int | str]], set[tuple[str | None, int | str]]]],
     param_mutators: set[tuple[str, int | str]],
     param_escapers: set[tuple[str, int | str]],
+    param_c_escapers: set[tuple[str, int | str]],
     anon_mutators: bool,
 ) -> None:
     for _ in range(len(param_relays) + 1):
-        before = (len(param_mutators), len(param_escapers))
+        before = (len(param_mutators), len(param_escapers), len(param_c_escapers))
         for pkeys, targets in param_relays:
             if any((t[0] in (None, "?") and anon_mutators) or (t[0] is not None and (t[0], t[1]) in param_mutators) for t in targets):
                 param_mutators.update(pkeys)
             if any(t[0] is not None and (t[0], t[1]) in param_escapers for t in targets):
                 param_escapers.update(pkeys)
-        if (len(param_mutators), len(param_escapers)) == before:
+            if any(t[0] is not None and (t[0], t[1]) in param_c_escapers for t in targets):
+                param_c_escapers.update(pkeys)
+        if (len(param_mutators), len(param_escapers), len(param_c_escapers)) == before:
             break
 
 
@@ -482,10 +482,13 @@ def passed_calls_mutator(
             if anon_mutators:
                 return True
             continue
-        obj = ns.get(target_name)
+        if (target_name, slot_key) in param_mutators:
+            return True
+        pfx, raw = ("c:", target_name[2:]) if target_name.startswith("c:") else ("", target_name)
+        obj = ns.get(raw)
         obj = obj.func if type(obj) is functools.partial else obj
         alt = (obj.__code__.co_name if type(obj) is types.FunctionType
                else vars(type)["__name__"].__get__(obj) if issubclass(type(obj), type) else None)
-        if (target_name, slot_key) in param_mutators or (alt is not None and (alt, slot_key) in param_mutators):
+        if alt is not None and (pfx + alt, slot_key) in param_mutators:
             return True
     return False
