@@ -1710,7 +1710,21 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "    return q\n"
         "def attn_local_sys_modules(q, k, v, heads, *a, **kw):\n"
         "    import sys as s\n"
-        "    s.modules['builtins'].setattr(attn_local_sys_modules, 'n', 1)\n"
+        "    return s.modules['comfy.ldm.wan._alias_probe_helper'].bump(q)\n"
+        "def attn_local_sys_getattr_modules(q, k, v, heads, *a, **kw):\n"
+        "    import sys as s\n"
+        "    return getattr(s, 'modules')['comfy.ldm.wan._alias_probe_helper'].bump(q)\n"
+        "class DictRelay:\n"
+        "    def __init__(self, target):\n"
+        "        target.__dict__['n'] = target.__dict__.get('n', 0) + 1\n"
+        "def attn_ctor_dict_write(q, k, v, heads, *a, **kw):\n"
+        "    DictRelay(attn_ctor_dict_write)\n"
+        "    return q\n"
+        "class VarsRelay:\n"
+        "    def __init__(self, target):\n"
+        "        vars(target)['n'] = vars(target).get('n', 0) + 1\n"
+        "def attn_ctor_vars_write(q, k, v, heads, *a, **kw):\n"
+        "    VarsRelay(attn_ctor_vars_write)\n"
         "    return q\n"
         "def attn_getattr_setattr(q, k, v, heads, *a, **kw):\n"
         "    getattr(attn_getattr_setattr, '__setattr__')('n', 1)\n"
@@ -1766,6 +1780,9 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "attn_static_getattr",
         "attn_local_builtins_getattr",
         "attn_local_sys_modules",
+        "attn_local_sys_getattr_modules",
+        "attn_ctor_dict_write",
+        "attn_ctor_vars_write",
         "attn_getattr_setattr",
         "attn_dynamic_getattr",
         "attn_get_obj_from_str",
@@ -1782,15 +1799,31 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         assert vae_decode_census.attention_digest(getattr(attn_alias_mod, attr)) is None
     from dgx_monarch import vae_decode_reads, vae_decode_wrappers
 
+    class _CleanupHolder:
+        clean = staticmethod(attn_alias_mod.attn_cleanup_cast)
+
     assert not vae_decode_wrappers.is_reviewed_only_helper(
-        attn_alias_mod.attn_cleanup_cast, [attn_alias_mod.attn_cleanup_cast], [],
+        attn_alias_mod.attn_cleanup_cast, [attn_alias_mod.attn_cleanup_cast], [], [],
         lambda _f, _c: set(), True, reviewed_use=lambda _f, _m: True,
         has_mutator=lambda _f, _p: False, walk_values=vae_decode_reads.walk_values, nested=lambda c: (c,))
     assert not vae_decode_wrappers.is_reviewed_only_helper(
-        attn_alias_mod.attn_cleanup_cast, [attn_alias_mod.attn_cleanup_cast],
-        [(attn_alias_mod.attn_cleanup_cast,)], lambda _f, _c: set(), False,
+        attn_alias_mod.attn_cleanup_cast, [attn_alias_mod.attn_cleanup_cast], [_CleanupHolder],
+        [], lambda _f, _c: set(), False,
         reviewed_use=lambda _f, _m: True, has_mutator=lambda _f, _p: False,
         walk_values=vae_decode_reads.walk_values, nested=lambda c: (c,))
+    # Python 3.11 emits PRECALL 0 before CALL 0 on `super().__init__()`; verify both accept and extract-reject.
+    precall_ops = [
+        SimpleNamespace(opname="LOAD_METHOD", opcode=0, arg=0, argval="__init__", offset=0),
+        SimpleNamespace(opname="PRECALL", opcode=0, arg=0, argval=0, offset=2),
+        SimpleNamespace(opname="CALL", opcode=0, arg=0, argval=0, offset=4),
+    ]
+    assert vae_decode_wrappers._is_direct_bound_call(precall_ops, 0, [], method_load=True)
+    extract_ops = [
+        SimpleNamespace(opname="LOAD_METHOD", opcode=0, arg=0, argval="__init__", offset=0),
+        SimpleNamespace(opname="PRECALL", opcode=0, arg=0, argval=0, offset=2),
+        SimpleNamespace(opname="LOAD_ATTR", opcode=0, arg=0, argval="__func__", offset=4),
+    ]
+    assert not vae_decode_wrappers._is_direct_bound_call(extract_ops, 0, [], method_load=True)
 
     # 10. Staticmethod named `__init__` must not be exempted as an inactive constructor.
     static_init_mod = types.ModuleType("comfy.ldm.wan._static_init_probe")
@@ -1819,11 +1852,14 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
     import operator as _op_mod
 
     op_probe = types.ModuleType("comfy.ldm.wan._op_mut_probe")
+    import comfy.ldm.models.autoencoder as ae_mod
+
     op_probe.torch = torch
     op_probe.operator = _op_mod
     op_probe.bump = _op_mod.iadd
     op_probe.OPS = (_op_mod.iadd,)
     op_probe.get_obj_from_str = ldm_util.get_obj_from_str
+    op_probe.AutoencodingEngine = ae_mod.AutoencodingEngine
     exec(  # noqa: S102
         "def _read_len(items):\n"
         "    return len(items)\n"
@@ -1894,13 +1930,31 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "        return x\n"
         "class LoaderCtorVAE:\n"
         "    def __init__(self):\n"
-        "        self.first_stage_model = LoaderCtorMod()\n",
+        "        self.first_stage_model = LoaderCtorMod()\n"
+        "class StaticLoaderMod(torch.nn.Module):\n"
+        "    resolve = staticmethod(get_obj_from_str)\n"
+        "    def decode(self, x):\n"
+        "        type(self).resolve('builtins.setattr')(type(self), 'n', 1)\n"
+        "        return x\n"
+        "class StaticLoaderVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = StaticLoaderMod()\n"
+        "class _EngineRelay:\n"
+        "    def __init__(self):\n"
+        "        AutoencodingEngine(encoder_config={}, decoder_config={}, regularizer_config={})\n"
+        "class EngineRelayMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        _EngineRelay()\n"
+        "        return x\n"
+        "class EngineRelayVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = EngineRelayMod()\n",
         vars(op_probe),
     )
     monkeypatch.setitem(sys.modules, "comfy.ldm.wan._op_mut_probe", op_probe)
     # Positive control: pure read-only access to the class container passes census.
     assert vae_decode_census.census(op_probe.ReadOnlyVAE())
-    # All mutating spellings (operator.iadd variants and constructor-relayed loader) must be refused.
+    # All mutating spellings (operator.iadd variants, class-held loader, and engine/loader ctor relays) must be refused.
     for vae_cls in (
         op_probe.OpDirectVAE,
         op_probe.OpAliasVAE,
@@ -1909,6 +1963,8 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         op_probe.OpDirectClassAttrVAE,
         op_probe.OpLocalImportVAE,
         op_probe.LoaderCtorVAE,
+        op_probe.StaticLoaderVAE,
+        op_probe.EngineRelayVAE,
     ):
         with pytest.raises(NoCensus):
             vae_decode_census.census(vae_cls())

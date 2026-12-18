@@ -449,7 +449,7 @@ def check_class_state(
                 reviewed_use=reviewed_use, has_mutator=_has_mutator, walk_values=walk_values, nested=_nested)
         elif (fn_mod, fn.__code__.co_qualname) == ("comfy.model_management", "cleanup_cast_module"):
             is_reviewed = is_reviewed and is_reviewed_only_helper(
-                fn, all_fns, class_vals, lookup_strings, attention_only,
+                fn, all_fns, classes, class_vals, lookup_strings, attention_only,
                 reviewed_use=reviewed_use, has_mutator=_has_mutator, walk_values=walk_values, nested=_nested)
         if _has_mutator(fn, is_dynamic_attr_mutator) and not is_reviewed:
             raise NoCensus("the decoder may mutate attributes dynamically")
@@ -468,10 +468,9 @@ def check_class_state(
                          or has_dynamic_getattr(code, ops))):
                 raise NoCensus("the decoder may mutate attributes dynamically")
             if ({"setattr", "__setattr__", "__delattr__", "__getattribute__", "__globals__", "__builtins__",
-                 "globals", "exec", "__import__"}.intersection(code.co_names)
+                 "globals", "exec", "__import__", "vars", "__dict__"}.intersection(code.co_names)
                     or any(op.opname == "LOAD_GLOBAL" and op.argval in ("eval", "compile") for op in ops)
-                    or ((is_ctor or attention_only) and "delattr" in code.co_names)
-                    or (not is_ctor and {"vars", "__dict__"}.intersection(code.co_names))):
+                    or ((is_ctor or attention_only) and "delattr" in code.co_names)):
                 if not is_reviewed:
                     raise NoCensus("the decoder may mutate attributes dynamically")
             for idx, op in enumerate(ops):

@@ -256,16 +256,15 @@ def extract_class_values(item: Any) -> list[Any]:
 def _is_direct_bound_call(ops: list[dis.Instruction], idx: int, entries: list[int], *, method_load: bool) -> bool:
     """True only when ``ops[idx]`` is directly invoked without extraction, aliasing, or attribute lookup."""
     depth = 0
-    for j in range(idx + 1, len(ops)):
-        cur = ops[j]
+    for cur in ops[idx + 1:]:
         if (cur.offset in entries or "JUMP" in cur.opname or cur.opname.startswith(("SWAP", "COPY", "ROT_"))
                 or cur.opname in ("RETURN_VALUE", "RAISE_VARARGS")):
             return False
-        if cur.opname == "CALL" and method_load and depth == cur.arg:
-            return True
-        if cur.opname == "CALL_KW" and method_load and depth == (cur.arg or 0) + 1:
-            return True
-        if cur.opname == "CALL_FUNCTION_EX" and not method_load and depth == (2 if (cur.arg or 0) & 1 else 1):
+        if cur.opname in ("PRECALL", "KW_NAMES", "NOP"):
+            continue
+        if ((cur.opname == "CALL" and method_load and depth == cur.arg)
+                or (cur.opname == "CALL_KW" and method_load and depth == (cur.arg or 0) + 1)
+                or (cur.opname == "CALL_FUNCTION_EX" and not method_load and depth == (2 if (cur.arg or 0) & 1 else 1))):
             return True
         if depth == 0 and cur.opname not in _PURE_PUSH_OPS and not (cur.opname in _EMPTY_BUILD_OPS and cur.arg == 0):
             return False
@@ -289,20 +288,16 @@ def has_dynamic_getattr(code: types.CodeType, ops: list[dis.Instruction]) -> boo
             continue
         if sys.version_info >= (3, 11) and (op.arg is None or not (op.arg & 1)):
             return True
-        depth = 0
-        attr_idx: int | None = None
+        depth, attr_idx = 0, None
         for j in range(idx + 1, len(ops)):
             cur = ops[j]
-            if cur.offset in entries:
-                return True
             if cur.opname == "PRECALL":
                 continue
+            if cur.offset in entries:
+                return True
             if cur.opname == "CALL" and depth == cur.arg and cur.arg in (2, 3):
-                if attr_idx is None:
-                    return True
-                attr_op = ops[attr_idx]
-                if (attr_op.opname != "LOAD_CONST" or type(attr_op.argval) is not str
-                        or attr_op.argval in DYNAMIC_MUTATOR_NAMES):
+                if (attr_idx is None or ops[attr_idx].opname != "LOAD_CONST"
+                        or type(ops[attr_idx].argval) is not str or ops[attr_idx].argval in DYNAMIC_MUTATOR_NAMES):
                     return True
                 break
             if ("JUMP" in cur.opname or cur.opname.startswith(("SWAP", "COPY", "ROT_"))
@@ -368,24 +363,16 @@ def _is_super_init_load(fn: types.FunctionType, code: types.CodeType, ops: list[
         if (call_pos < len(ops) and ops[call_pos].opname == "CALL" and ops[call_pos].arg == 1
                 and not _has_jump_inside(entries, op.offset, ops[call_pos].offset)):
             return True
-    if idx < 2:
+    if idx < 2 or ops[idx - 1].opname != "CALL" or ops[idx - 1].arg not in (0, 2):
         return False
-    call = ops[idx - 1]
-    if call.opname != "CALL" or call.arg not in (0, 2):
-        return False
-    pos = idx - 2
-    if pos >= 0 and ops[pos].opname == "PRECALL":
-        pos -= 1
+    pos = idx - 2 - int(idx >= 2 and ops[idx - 2].opname == "PRECALL")
     method_load = op.opname == "LOAD_METHOD" or bool((op.arg or 0) & 1)
-    if call.arg == 0:
-        return (pos >= 0 and ops[pos].opname == "LOAD_GLOBAL" and ops[pos].argval == "super"
-                and not _has_jump_inside(entries, ops[pos].offset, op.offset)
-                and _is_direct_bound_call(ops, idx, entries, method_load=method_load))
-    if pos < 2 or ops[pos].opname not in ("LOAD_FAST", "LOAD_FAST_BORROW") or ops[pos].argval != self_name:
-        return False
-    load_super = pos - 2
-    return (load_super >= 0 and ops[load_super].opname == "LOAD_GLOBAL" and ops[load_super].argval == "super"
-            and not _has_jump_inside(entries, ops[load_super].offset, op.offset)
+    if ops[idx - 1].arg == 2:
+        if pos < 2 or ops[pos].opname not in ("LOAD_FAST", "LOAD_FAST_BORROW") or ops[pos].argval != self_name:
+            return False
+        pos -= 2
+    return (pos >= 0 and ops[pos].opname == "LOAD_GLOBAL" and ops[pos].argval == "super"
+            and not _has_jump_inside(entries, ops[pos].offset, op.offset)
             and _is_direct_bound_call(ops, idx, entries, method_load=method_load))
 
 
@@ -419,6 +406,23 @@ def _only_super_class_cell(caller: types.FunctionType, targets: list[type], walk
     return not walk_values(roots, lambda v: any(v is t for t in targets))
 
 
+_CLASS_META = frozenset({"__module__", "__doc__", "__qualname__", "__annotations__", "__dict__", "__weakref__"})
+
+
+def _class_holds_target(
+    classes: Any, targets: tuple[Any, ...], walk_values: Any, *, allowed_slots: frozenset[tuple[str, str]] = frozenset(),
+) -> bool:
+    """True when any class member or unwrapped descriptor holds any object in ``targets``."""
+    for owner in classes:
+        owner_key = f"{vars(type)['__module__'].__get__(owner)}.{vars(type)['__qualname__'].__get__(owner)}"
+        for name, item in vars(type)["__dict__"].__get__(owner).items():
+            if name in _CLASS_META or (owner_key, name) in allowed_slots:
+                continue
+            if walk_values(extract_class_values(item), lambda v: any(v is target for target in targets)):
+                return True
+    return False
+
+
 def is_inactive_stock_loader(
     fn: types.FunctionType, all_fns: Any, inactive: set[types.FunctionType], classes: Any, class_vals: Any,
     lookup_strings: Any, attention_only: bool, *, reviewed_use: Any, has_mutator: Any, walk_values: Any, nested: Any,
@@ -437,7 +441,10 @@ def is_inactive_stock_loader(
             for b in vars(type)["__mro__"].__get__(cls))
     ]
     ctor_names = {vars(type)["__name__"].__get__(cls) for cls in ctor_classes}
-    if walk_values(class_vals, lambda v: any(v is target for target in (*loader_objs, *ctor_classes))):
+    targets = (*loader_objs, *ctor_classes)
+    allowed_slots = frozenset({("comfy.ldm.models.autoencoder.AbstractAutoencoder", "instantiate_optimizer_from_config")})
+    if (walk_values(class_vals, lambda v: any(v is target for target in targets))
+            or _class_holds_target(classes, targets, walk_values, allowed_slots=allowed_slots)):
         return False
     for caller in all_fns:
         if caller is fn:
@@ -448,23 +455,23 @@ def is_inactive_stock_loader(
             continue
         if has_mutator(caller, lambda v: any(v is target for target in loader_objs)):
             return False
-        if (caller not in inactive and has_mutator(caller, lambda v: any(v is target for target in ctor_classes))
+        if (has_mutator(caller, lambda v: any(v is target for target in ctor_classes))
                 and not _only_super_class_cell(caller, ctor_classes, walk_values, nested)):
             return False
         for co in nested(caller.__code__):
-            if _INACTIVE_LOADER_NAMES.intersection(co.co_names) or _INACTIVE_LOADER_NAMES.intersection(lookup_strings(caller, co)):
-                return False
-            if caller not in inactive and ctor_names.intersection(co.co_names):
+            if (_INACTIVE_LOADER_NAMES.intersection(co.co_names)
+                    or _INACTIVE_LOADER_NAMES.intersection(lookup_strings(caller, co))
+                    or ctor_names.intersection(co.co_names)):
                 return False
     return True
 
 
 def is_reviewed_only_helper(
-    fn: types.FunctionType, all_fns: Any, class_vals: Any, lookup_strings: Any, attention_only: bool, *,
+    fn: types.FunctionType, all_fns: Any, classes: Any, class_vals: Any, lookup_strings: Any, attention_only: bool, *,
     reviewed_use: Any, has_mutator: Any, walk_values: Any, nested: Any,
 ) -> bool:
     """Permit a reviewed stock cleanup helper only when referenced solely by reviewed stock code."""
-    if attention_only or walk_values(class_vals, lambda v: v is fn):
+    if attention_only or walk_values(class_vals, lambda v: v is fn) or _class_holds_target(classes, (fn,), walk_values):
         return False
     name = fn.__code__.co_name
     for caller in all_fns:

@@ -390,7 +390,7 @@ def check_decoder_state(
         scope=scope, attention_only=attention_only)
 
 
-_RESTRICTED_MODULES = frozenset({"builtins", "operator", "_operator", "importlib", "ctypes"})
+_RESTRICTED_MODULES = frozenset({"builtins", "operator", "_operator", "importlib", "ctypes", "sys"})
 _SYS_ESCAPE_ATTRS = frozenset({"modules", "_getframe"})
 
 
