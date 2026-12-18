@@ -35,12 +35,15 @@ from monarch.actor import concurrent_endpoint
 
 from ..log import get_logger
 from ..transfer_utils import failure_summary
+from ..vae_decode_code import NoCensus
 from ..vae_decode_env import Decline, adopted, describe, mismatches, qualified
 from ..vae_decode_plan import pretouched_cpu
+from ..vae_decode_protocol import SCHEMA, require_envelope, require_evidence
+from ..vae_decode_stock import review_worker
 
 log = get_logger(__name__)
 
-SCHEMA = 1
+
 KINDS = ("multidim", "h3_chunk")
 _FOLDERS = ("vae", "vae_approx")
 _GIB = float(1 << 30)
@@ -103,8 +106,8 @@ def _dtype(text: object) -> Any:
 def _validated(request: object) -> UnitRequest:
     import torch
 
-    if not isinstance(request, dict) or request.get("schema") != SCHEMA:
-        raise Decline("the request is not a schema-1 VAE decode unit; update the driver and the Workers together")
+    if not isinstance(request, dict):
+        raise Decline("the request is not a decode unit")
     kind = request.get("kind")
     vae = request.get("vae")
     tensor = request.get("input")
@@ -116,10 +119,8 @@ def _validated(request: object) -> UnitRequest:
     folder, name = vae.get("folder"), vae.get("name")
     if folder not in _FOLDERS or not isinstance(name, str) or not name or os.path.isabs(name) or ".." in name.split("/"):
         raise Decline("the request's VAE name is not a plain name under the vae folders")
-    digest = vae.get("weight_fingerprint")
-    if not isinstance(digest, str) or not digest:
-        raise Decline("the request carries no digest of the driver's VAE weights, so this rank cannot prove it "
-                      "holds the same VAE; update the driver and the Workers together")
+    require_evidence(request)
+    digest = vae["weight_fingerprint"]
     metadata = vae.get("metadata")
     output_dtype = request.get("output_dtype")
     return UnitRequest(
@@ -241,11 +242,15 @@ def _decode(worker: Any, held: ResidentVae, spec: UnitRequest) -> Any:
         # The driver declines these (vae_decode_families.py); a driver without that check meets this.
         raise Decline("this MiniMax H3 VAE decodes the whole clip or a single frame, so it has no chunk to decode")
     _require_room(worker, int(vae.memory_used_decode(tuple(spec.input.shape), vae.vae_dtype)), "decode the unit")
-    latent = spec.input.to(vae.device)
     import comfy.model_management as mm
 
     device_context = getattr(mm, "cuda_device_context", None)
     with torch.inference_mode(), adopted(fsm, spec.env):
+        try:
+            review_worker(worker, vae, spec)
+        except NoCensus as exc:
+            raise Decline(str(exc)) from exc
+        latent = spec.input.to(vae.device)
         if device_context is not None:
             with device_context(vae.device):
                 out = _run_unit(fsm, spec, latent)
@@ -263,12 +268,47 @@ def _run_unit(fsm: Any, spec: UnitRequest, latent: Any) -> Any:
     return fsm._adaptive_decode(latent)
 
 
+def _same_code(request: Any, vae: Any, reply: dict[str, Any]) -> None:
+    """Decline unless this host's VAE decodes with the driver's code (vae_decode_census.py).
+
+    Taken at every unit, outside the adopted environment, and never kept: a
+    patch set after the load is seen at the next unit. The reply echoes the
+    census taken here, empty when none can be, so the driver knows a decline
+    made here is about code. A request without a census declines.
+    """
+    sent = request.get("census")
+    if sent is None:
+        raise Decline("the request carries no decoder census")
+    from ..vae_decode_census import NoCensus, census, differences, digest, interpreters
+
+    try:
+        here = census(vae)
+    except NoCensus as exc:
+        reply["census"] = ""
+        raise Decline(f"this host's VAE cannot be held to the driver's code: {exc}") from exc
+    reply["census"] = digest(here)
+    differing = differences(sent, here)
+    if differing:
+        more = f" and {len(differing) - 3} more" if len(differing) > 3 else ""
+        raise Decline(f"this host's VAE code differs from the driver's in {', '.join(differing[:3])}{more}"
+                      f"{interpreters(sent, here)}: a custom node changed it on one host only, or the hosts "
+                      "run different Python or ComfyUI code")
+
+
 def run(worker: Any, request: object) -> dict:
     """The endpoint body: decode one unit or say why not. Never raises."""
     started = time.perf_counter()
     reply: dict[str, Any] = {"schema": SCHEMA, "host": _host(), "rank": getattr(worker, "rank", None),
-                             "unit": request.get("unit") if isinstance(request, dict) else None}
+                             "world": getattr(worker, "world", None),
+                             "unit": request.get("unit") if type(request) is dict else None}
     try:
+        if type(request) is not dict:
+            raise Decline("the request is not a decode unit")
+        require_envelope(request)
+        for key in ("rank", "world"):
+            if type(reply[key]) is not int or request[key] != reply[key]:
+                raise Decline(f"the requested {key} differs from this actor's active setup")
+        reply["context"] = request["context"]
         if getattr(worker, "_setup_key", None) is None:
             raise Decline("this rank has not completed setup")
         if getattr(worker, "_cuda_context_poisoned", False):
@@ -280,6 +320,7 @@ def run(worker: Any, request: object) -> dict:
         problems = mismatches(spec.env, held.env)
         if problems:
             raise Decline("; ".join(problems))
+        _same_code(request, held.vae, reply)
         reply.update(ok=True, output=_decode(worker, held, spec), loaded=loaded,
                      load_s=round(held.load_s, 3) if loaded else None)
     except Decline as decline:

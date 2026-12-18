@@ -1,0 +1,602 @@
+"""Regressions for stock decoder guards, tiled binding, placement and shim ownership."""
+from __future__ import annotations
+
+import functools
+import sys
+import types
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from dgx_monarch import vae_decode_census, vae_decode_plan, vae_decode_remote, vae_decode_route
+from dgx_monarch import vae_decode_stock as stock
+from dgx_monarch import vae_decode_tiled as tiled
+from dgx_monarch.vae_decode_code import NoCensus, unwrapped
+from dgx_monarch.vae_decode_families import DECODE, DECODE_TILED, H3_CHUNK, MULTIDIM, Family, classify
+from dgx_monarch.vae_decode_placement import reviewed_placement_consumer
+from dgx_monarch.vae_decode_telemetry import DecodeRecord
+from test_vae_decode_split_comfy import _Ranks, same_bytes
+from test_vae_decode_split_comfy import comfy as comfy
+
+
+def _handle():
+    import threading
+
+    return SimpleNamespace(lock=threading.Lock(), defunct=False, teardown_complete=False, setup_cleanup_state=None,
+                           setup_key=("k",), config=SimpleNamespace(source="cluster.toml"), world=2, world_size=2)
+
+
+def test_own_shim_closure_mismatch_refuses_unwrap(monkeypatch):
+    """Mutating a shim marker attribute cannot redirect unwrapped() past the closure cell."""
+    from dgx_monarch import driver_uma_memory, vae_decode_relief, vae_encode_item
+    from dgx_monarch.actor import comfy_bridge, comfy_shard_size, lora_cast_time, pread_backend
+
+    def target(*args, **kwargs):
+        return (args, kwargs)
+
+    def spoof(*args, **kwargs):
+        return "spoof"
+
+    # Factory-produced wrappers whose attribute and closure cell must match.
+    cases: list[tuple[object, object, str]] = [
+        (vae_decode_route._entry_wrapper(target, DECODE), target, "__wrapped__"),
+        (vae_decode_route._tiled_wrapper(target), target, "__wrapped__"),
+        (vae_decode_relief.with_relief(target), target, "__wrapped__"),
+        (vae_decode_relief.with_sampler_guard(target), target, "__wrapped__"),
+        (vae_encode_item.by_item(target), target, "__wrapped__"),
+        (driver_uma_memory.corrected_reading(target, lambda _d: 1, lambda: None), target, "__wrapped__"),
+        (lora_cast_time._patch_weight_to_device(target), target, "_dgxm_stock"),
+        (lora_cast_time._then_keep_full_load_weights(target), target, "_dgxm_stock"),
+    ]
+
+    # _patch_uma_free_memory, _instrument_gpu_load, comfy_shard_size.install, pread_backend.
+    mm = SimpleNamespace(
+        get_free_memory=target,
+        get_total_memory=lambda _d=None: 1 << 30,
+        get_torch_device=lambda: torch.device("cpu"),
+        module_size=target,
+        load_models_gpu=target,
+    )
+    st_mod = SimpleNamespace(safe_open=target)
+    comfy_mod = types.ModuleType("comfy")
+    comfy_mod.model_management = mm
+    monkeypatch.setitem(sys.modules, "comfy", comfy_mod)
+    monkeypatch.setitem(sys.modules, "comfy.model_management", mm)
+    monkeypatch.setitem(sys.modules, "safetensors", st_mod)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda _dev=None: SimpleNamespace(is_integrated=True))
+    comfy_bridge._patch_uma_free_memory(1)
+    assert mm.get_free_memory is not target
+    cases.append((mm.get_free_memory, target, "__wrapped__"))
+    comfy_bridge._instrument_gpu_load()
+    assert mm.load_models_gpu is not target
+    cases.append((mm.load_models_gpu, target, "__wrapped__"))
+    assert comfy_shard_size.install() is True
+    assert mm.module_size is not target
+    cases.append((mm.module_size, target, "_dgxm_orig"))
+    pread_backend._enable_pread_backend()
+    assert st_mod.safe_open is not target
+    cases.append((st_mod.safe_open, target, "_dgxm_orig"))
+
+    for wrapper, original, attr in cases:
+        assert wrapper is not original
+        assert unwrapped(wrapper) is original
+        vars(wrapper)[attr] = spoof
+        assert unwrapped(wrapper) is wrapper
+
+
+def test_empty_tiled_closure_cell_raises_no_census():
+    def factory():
+        if False:
+            missing = 1
+
+        def inner():
+            return missing
+
+        return inner
+
+    with pytest.raises(NoCensus, match="closure"):
+        tiled._cells(factory(), ("missing",))
+
+
+def test_unreviewed_multidim_and_h3_decline_before_planning(monkeypatch):
+    monkeypatch.setattr(vae_decode_plan, "multidim_plan", lambda *a, **k: pytest.fail("multidim_plan ran unreviewed"))
+    monkeypatch.setattr(vae_decode_plan, "h3_units", lambda *a, **k: pytest.fail("h3_units ran unreviewed"))
+
+    route_m = vae_decode_route._Route(
+        _handle(), Family("wan21", MULTIDIM, frozenset({DECODE_TILED})), SimpleNamespace(),
+        [1], {}, {}, DecodeRecord(family="wan21", entry=DECODE_TILED), {"a": "b"})
+    args = {"samples": torch.zeros(1, 4, 4, 4), "function": lambda x: x, "tile": (2, 2), "overlap": 0,
+            "upscale_amount": 2, "out_channels": 3, "output_device": "cpu", "downscale": False,
+            "index_formulas": None, "pbar": None}
+    assert route_m.split_multidim(lambda **_kw: "local", args) == "local"
+    assert route_m._notes and "unreviewed" in route_m._notes[0]
+
+    class _FakeH3:
+        def decode_temporal(self, z, output_buffer=None):
+            return "local"
+
+        def _adaptive_decode(self, z):
+            return z
+
+    fsm = _FakeH3()
+    route_h = vae_decode_route._Route(
+        _handle(), Family("minimax_h3", H3_CHUNK, frozenset({DECODE, DECODE_TILED})),
+        SimpleNamespace(first_stage_model=fsm), [1], {}, {}, DecodeRecord(family="minimax_h3", entry=DECODE), {"a": "b"})
+    assert route_h.split_h3(fsm, torch.zeros(1, 24, 6, 2, 2)) == "local"
+    assert route_h._notes and "unreviewed" in route_h._notes[0]
+
+
+def test_omitted_device_and_model_dtype_reads_are_rejected_by_census():
+    """Omitted device and *_comfy_model_dtype fields cannot be read by unreviewed code or forged."""
+    class _ReadsDevice(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.device = torch.device("cpu")
+
+        def decode(self, x):
+            return x.to(self.device)
+
+    with pytest.raises(NoCensus, match="device"):
+        vae_decode_census.census(SimpleNamespace(first_stage_model=_ReadsDevice()))
+
+    class _ReadsModelDtype(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.zeros(2))
+            self.weight_comfy_model_dtype = torch.float16
+
+        def decode(self, x):
+            return x.to(self.weight_comfy_model_dtype)
+
+    with pytest.raises(NoCensus, match="weight_comfy_model_dtype"):
+        vae_decode_census.census(SimpleNamespace(first_stage_model=_ReadsModelDtype()))
+
+    class _Plain(torch.nn.Module):
+        def __init__(self, bad_attr, value):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.zeros(2))
+            setattr(self, bad_attr, value)
+
+        def decode(self, x):
+            return x
+
+    # Non-parameter or non-dtype *_comfy_model_dtype is rejected rather than silently skipped.
+    with pytest.raises(NoCensus):
+        vae_decode_census.census(SimpleNamespace(first_stage_model=_Plain("ghost_comfy_model_dtype", torch.float16)))
+    with pytest.raises(NoCensus):
+        vae_decode_census.census(SimpleNamespace(first_stage_model=_Plain("weight_comfy_model_dtype", "fp16")))
+
+
+class _TinyH3Decoder(torch.nn.Module):
+    out_channels = 3
+
+    def __init__(self, delay_first: bool = False):
+        super().__init__()
+        self._delay_first = delay_first
+
+    def forward(self, z):
+        if self._delay_first:
+            import time
+
+            self._delay_first = False
+            time.sleep(0.15)
+        mixed = torch.stack([torch.tanh(z[:, c] * 0.8 + z[:, c + 3] * 0.2) for c in range(3)], dim=1)
+        return mixed.repeat_interleave(2, dim=2).repeat_interleave(4, dim=3).repeat_interleave(4, dim=4)
+
+
+def _real_h3_vae(stock_env, *, delay_first: bool = False):
+    import comfy.model_patcher
+
+    fsm = stock_env.minimax.MiniMaxH3VideoVAE(
+        encoder=False, decoder=False, tile_size=64, tile_overlap_min=16,
+        space_down=(2, 2, 1, 1, 1, 1), time_down=(1, 2, 1, 1, 1, 1),
+        clip_length=5, token_drop=1,
+    )
+    fsm.post_quant_conv = torch.nn.Identity()
+    fsm.decoder = _TinyH3Decoder(delay_first=delay_first)
+    patcher = comfy.model_patcher.ModelPatcher(fsm, load_device=torch.device("cpu"), offload_device=torch.device("cpu"))
+    fsm.current_patcher = patcher
+    vae = object.__new__(stock_env.sd.VAE)
+    vae.first_stage_model = fsm
+    vae.patcher = patcher
+    vae.handles_tiling = True
+    vae.latent_dim = 3
+    vae.not_video = False
+    vae.device = torch.device("cpu")
+    vae.output_device = torch.device("cpu")
+    vae.vae_dtype = torch.float32
+    return vae
+
+
+def test_real_h3_splits_through_own_shadow_under_real_review_driver_and_rejects_foreign_shadow(
+        comfy, monkeypatch):
+    """Real MiniMaxH3VideoVAE + comfy.sd.VAE splits with real review_driver (no mock) and rejects foreign shadow."""
+    from dgx_monarch import mesh_session, mesh_setup
+
+    driver_vae = _real_h3_vae(comfy, delay_first=True)
+    worker_vae = _real_h3_vae(comfy)
+    fsm = driver_vae.first_stage_model
+    worker_fsm = worker_vae.first_stage_model
+
+    z = torch.randn(1, 24, 10, 4, 4, generator=torch.Generator().manual_seed(7))
+    with torch.inference_mode():
+        expected = worker_fsm.decode(z)
+
+    import contextlib
+
+    monkeypatch.setattr(mesh_session, "mutation_render_session", lambda *_a, **_k: contextlib.nullcontext())
+    monkeypatch.setattr(mesh_setup, "current_setup_token", lambda _h: "tok")
+    monkeypatch.setattr(vae_decode_route, "_interrupt", lambda: None)
+    source = {"folder": "vae", "name": "h3.safetensors", "signature": "s", "metadata": None,
+              "dtype": "torch.float32", "weight_fingerprint": "w"}
+    monkeypatch.setattr(vae_decode_remote, "weighed_source", lambda _vae: dict(source))
+
+    def worker_compute(window):
+        stock.review_worker(SimpleNamespace(rank=1), worker_vae, SimpleNamespace(kind=H3_CHUNK))
+        return worker_fsm._adaptive_decode(window)
+
+    simulated = _Ranks(worker_compute, delay_s=0.0)
+    monkeypatch.setattr(vae_decode_remote, "sender", simulated.sender)
+    monkeypatch.setattr(vae_decode_remote, "waiter", simulated.waiter)
+
+    route = vae_decode_route._Route(
+        _handle(), Family("minimax_h3", H3_CHUNK, frozenset({DECODE, DECODE_TILED})), driver_vae, [1],
+        dict(source), {"vae_class": "h3"}, DecodeRecord(family="minimax_h3", entry=DECODE), {"a": "b"})
+    try:
+        with torch.inference_mode():
+            split = route.run(lambda: fsm.decode(z))
+    finally:
+        simulated.pool.shutdown(wait=True)
+
+    assert same_bytes(split, expected)
+    assert route.record.split is True and sum(route.record.remote.values()) >= 1 and not route.record.failures
+    assert not {"decode_temporal", "_adaptive_decode"} & set(vars(fsm))
+
+    # Active route: driver accepts only its exact _h3_hook, rejects foreign partials; worker rejects both.
+    foreign = functools.partial(route.split_h3, fsm)
+    active_token = vae_decode_route._ACTIVE.set(route)
+    try:
+        with route._h3_shadow():
+            assert vars(fsm).get("decode_temporal") is route._h3_hook
+            stock.review_driver(driver_vae, H3_CHUNK, type(fsm).decode_temporal, type(fsm)._adaptive_decode)
+            with pytest.raises(NoCensus, match="unreviewed"):
+                stock.review_worker(SimpleNamespace(rank=1), driver_vae, SimpleNamespace(kind=H3_CHUNK))
+            vars(fsm)["decode_temporal"] = foreign
+            with pytest.raises(NoCensus, match="unreviewed"):
+                stock.review_driver(driver_vae, H3_CHUNK, type(fsm).decode_temporal, type(fsm)._adaptive_decode)
+            with pytest.raises(NoCensus, match="unreviewed"):
+                stock.review_worker(SimpleNamespace(rank=1), driver_vae, SimpleNamespace(kind=H3_CHUNK))
+    finally:
+        vae_decode_route._ACTIVE.reset(active_token)
+
+
+def _hunyuan10_vae(stock_env):
+    config = {"params": {"embed_dim": 16, "ddconfig": {
+        "double_z": True, "z_channels": 16, "resolution": 32, "in_channels": 3, "out_ch": 3, "ch": 32,
+        "ch_mult": [1, 1], "num_res_blocks": 1, "attn_resolutions": [], "dropout": 0.0}}}
+    vae = stock_env.sd.VAE(sd={}, config=config, device=torch.device("cpu"), dtype=torch.float32)
+    vae.latent_dim = 3
+    vae.latent_channels = 16
+    vae.upscale_index_formula = (4, 8, 8)
+    vae.upscale_ratio = (lambda a: max(0, a * 4 - 3), 8, 8)
+    return vae
+
+
+def _capture_tiled_callback(stock_env, vae, monkeypatch):
+    seen: list[object] = []
+    real_tiled = stock_env.utils.tiled_scale_multidim
+
+    def capture(*args, **kwargs):
+        seen.append(args[1] if len(args) > 1 else kwargs["function"])
+        return torch.zeros(1, 3, 1, 8, 8)
+
+    monkeypatch.setattr(stock_env.utils, "tiled_scale_multidim", capture)
+    vae.decode_tiled_3d(torch.zeros(1, 16, 1, 2, 2), tile_x=2, tile_y=2, tile_t=1, overlap=(0, 0, 0))
+    monkeypatch.setattr(stock_env.utils, "tiled_scale_multidim", real_tiled)
+    assert len(seen) == 1
+    return seen[0]
+
+
+def test_hunyuan10_inherited_autoencoder_decode_passes_driver_and_worker_and_rejects_override(
+        comfy, monkeypatch):
+    """AutoencoderKL inherits AutoencodingEngineLegacy.decode and passes both sides; overrides fail."""
+    import comfy.ldm.models.autoencoder as autoencoder
+
+    vae = _hunyuan10_vae(comfy)
+    family, why = classify(vae)
+    assert family is not None and family.name == "hunyuan_video" and not why
+    assert type(vae.first_stage_model) is autoencoder.AutoencoderKL
+    assert "decode" not in vars(autoencoder.AutoencoderKL)
+
+    vae_decode_route.install()
+    callback = _capture_tiled_callback(comfy, vae, monkeypatch)
+    stock.review_driver(vae, MULTIDIM, comfy.tiled, callback)
+    stock.review_worker(SimpleNamespace(rank=1), vae, SimpleNamespace(kind=MULTIDIM))
+
+    # Shadowing AutoencoderKL.decode on the subclass must be refused on both sides.
+    def shadow(self, z, **kwargs):
+        return autoencoder.AutoencodingEngineLegacy.decode(self, z, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(autoencoder.AutoencoderKL, "decode", shadow)
+        with pytest.raises(NoCensus, match="unreviewed"):
+            stock.review_driver(vae, MULTIDIM, comfy.tiled, callback)
+        with pytest.raises(NoCensus, match="unreviewed"):
+            stock.review_worker(SimpleNamespace(rank=1), vae, SimpleNamespace(kind=MULTIDIM))
+
+    # Replacing AutoencodingEngineLegacy.decode with a wrapper must be refused.
+    orig_decode = autoencoder.AutoencodingEngineLegacy.decode
+
+    @functools.wraps(orig_decode)
+    def wrapped(self, z, **kwargs):
+        return orig_decode(self, z, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(autoencoder.AutoencodingEngineLegacy, "decode", wrapped)
+        with pytest.raises(NoCensus, match="unreviewed"):
+            stock.review_driver(vae, MULTIDIM, comfy.tiled, callback)
+        with pytest.raises(NoCensus, match="unreviewed"):
+            stock.review_worker(SimpleNamespace(rank=1), vae, SimpleNamespace(kind=MULTIDIM))
+
+    # Metadata-preserving body replacement of AutoencodingEngineLegacy.decode must be refused.
+    def _body_swap(self, z, **kwargs):
+        return z
+
+    swapped_code = _body_swap.__code__.replace(co_qualname="AutoencodingEngineLegacy.decode")
+    swapped = types.FunctionType(swapped_code, vars(autoencoder), name="decode")
+    swapped.__module__ = "comfy.ldm.models.autoencoder"
+    swapped.__qualname__ = "AutoencodingEngineLegacy.decode"
+    with monkeypatch.context() as patch:
+        patch.setattr(autoencoder.AutoencodingEngineLegacy, "decode", swapped)
+        with pytest.raises(NoCensus, match="unreviewed"):
+            stock.review_driver(vae, MULTIDIM, comfy.tiled, callback)
+        with pytest.raises(NoCensus, match="unreviewed"):
+            stock.review_worker(SimpleNamespace(rank=1), vae, SimpleNamespace(kind=MULTIDIM))
+
+    # Instance-level decode override must be refused.
+    with monkeypatch.context() as patch:
+        patch.setitem(vars(vae.first_stage_model), "decode", lambda z: z)
+        with pytest.raises(NoCensus, match="unreviewed"):
+            stock.review_driver(vae, MULTIDIM, comfy.tiled, callback)
+        with pytest.raises(NoCensus, match="unreviewed"):
+            stock.review_worker(SimpleNamespace(rank=1), vae, SimpleNamespace(kind=MULTIDIM))
+
+
+def test_tiled_binding_rejects_mutated_stock_and_transfer_taints(comfy, monkeypatch):
+    """review_driver validates TiledBinding live; both driver and worker enforce patcher and transfer checks."""
+    vae = _hunyuan10_vae(comfy)
+    vae_decode_route.install()
+    callback = _capture_tiled_callback(comfy, vae, monkeypatch)
+    stock.review_driver(vae, MULTIDIM, comfy.tiled, callback)
+
+    # Foreign callback lambda is refused by TiledBinding.check.
+    with pytest.raises(NoCensus, match="unreviewed"):
+        stock.review_driver(vae, MULTIDIM, comfy.tiled, lambda a: a)
+
+    # Replacing VAE.decode_tiled_3d after install fails TiledBinding.check.
+    orig_3d = comfy.sd.VAE.decode_tiled_3d
+    with monkeypatch.context() as patch:
+        patch.setattr(comfy.sd.VAE, "decode_tiled_3d", lambda self, *a, **k: orig_3d(self, *a, **k))
+        with pytest.raises(NoCensus, match="unreviewed"):
+            stock.review_driver(vae, MULTIDIM, comfy.tiled, callback)
+
+    # Active transfer/lowvram/patcher state fails both driver and worker.
+    layer = next(iter(vae.first_stage_model.modules()))
+    with monkeypatch.context() as patch:
+        patch.setitem(vars(layer), "comfy_cast_weights", True)
+        with pytest.raises(NoCensus, match="unreviewed"):
+            stock.review_driver(vae, MULTIDIM, comfy.tiled, callback)
+        with pytest.raises(NoCensus, match="unreviewed"):
+            stock.review_worker(SimpleNamespace(rank=1), vae, SimpleNamespace(kind=MULTIDIM))
+
+    with monkeypatch.context() as patch:
+        patch.setitem(vars(layer), "_v", object())
+        with pytest.raises(NoCensus, match="unreviewed"):
+            stock.review_driver(vae, MULTIDIM, comfy.tiled, callback)
+        with pytest.raises(NoCensus, match="unreviewed"):
+            stock.review_worker(SimpleNamespace(rank=1), vae, SimpleNamespace(kind=MULTIDIM))
+
+    with monkeypatch.context() as patch:
+        patch.setitem(vae.patcher.callbacks, "hook", [lambda *a: None])
+        with pytest.raises(NoCensus, match="unreviewed"):
+            stock.review_driver(vae, MULTIDIM, comfy.tiled, callback)
+        with pytest.raises(NoCensus, match="unreviewed"):
+            stock.review_worker(SimpleNamespace(rank=1), vae, SimpleNamespace(kind=MULTIDIM))
+
+
+def test_reviewed_placement_consumer_rejects_monkeypatched_stock_methods(comfy, monkeypatch):
+    """Live comfy.ops and comfy.sd methods pass only when matching reviewed stock source and bytecode."""
+    import comfy.ops
+
+    vae_decode_route.install()
+    assert reviewed_placement_consumer(comfy.ops.cast_to_input) is True
+    assert reviewed_placement_consumer(comfy.ops.WritableWeight.access.__wrapped__) is True
+    assert reviewed_placement_consumer(vars(comfy.ops.disable_weight_init)["_zero_init_parameter"].__func__) is True
+    assert reviewed_placement_consumer(comfy.sd.VAE.prepare_decode) is True
+    assert reviewed_placement_consumer(unwrapped(vars(comfy.sd.VAE)["decode_tiled"])) is True
+
+    # Replacing a comfy.ops function with a same-module function fails source/hash verification.
+    fake_cast = types.FunctionType(
+        (lambda x, y: x).__code__, vars(comfy.ops), name="cast_to_input",
+    )
+    fake_cast.__module__ = "comfy.ops"
+    fake_cast.__qualname__ = "cast_to_input"
+    with monkeypatch.context() as patch:
+        patch.setattr(comfy.ops, "cast_to_input", fake_cast)
+        assert reviewed_placement_consumer(fake_cast) is False
+        assert reviewed_placement_consumer(comfy.ops.cast_to_input) is False
+
+    # Replacing WritableWeight.access with an unverified wrapper carrying __wrapped__ fails.
+    inner_access = comfy.ops.WritableWeight.access.__wrapped__
+
+    @functools.wraps(inner_access)
+    def fake_access(self, *args, **kwargs):
+        return inner_access(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(comfy.ops.WritableWeight, "access", fake_access)
+        assert reviewed_placement_consumer(inner_access) is False
+        assert reviewed_placement_consumer(fake_access) is False
+
+    # Replacing VAE.prepare_decode fails verification.
+    fake_prepare = types.FunctionType(
+        (lambda self, *a, **k: None).__code__, vars(comfy.sd), name="prepare_decode",
+    )
+    fake_prepare.__module__ = "comfy.sd"
+    fake_prepare.__qualname__ = "VAE.prepare_decode"
+    with monkeypatch.context() as patch:
+        patch.setattr(comfy.sd.VAE, "prepare_decode", fake_prepare)
+        assert reviewed_placement_consumer(fake_prepare) is False
+
+
+def test_external_placement_consumers_reject_body_replacements_and_wrong_recursive_flag(monkeypatch):
+    """External placement exemptions verify on-disk bytecode and exact checkpoint closure state."""
+    import torch._compile
+    import torch.utils.checkpoint as cp
+
+    try:
+        import comfy_kitchen
+    except ImportError:
+        comfy_kitchen = None
+
+    assert reviewed_placement_consumer(torch.cuda.synchronize) is True
+    assert reviewed_placement_consumer(cp.checkpoint) is True
+    inner_cp = vars(cp.checkpoint).get("__wrapped__")
+    if inner_cp is not None:
+        assert reviewed_placement_consumer(inner_cp) is True
+
+    # Metadata-preserving body replacement of torch.cuda.synchronize is refused.
+    fake_sync = types.FunctionType(
+        (lambda device=None: None).__code__.replace(
+            co_qualname="synchronize", co_filename=torch.cuda.synchronize.__code__.co_filename,
+            co_firstlineno=torch.cuda.synchronize.__code__.co_firstlineno,
+        ),
+        vars(torch.cuda), name="synchronize", argdefs=(None,),
+    )
+    fake_sync.__module__ = "torch.cuda"
+    fake_sync.__qualname__ = "synchronize"
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.cuda, "synchronize", fake_sync)
+        assert reviewed_placement_consumer(fake_sync) is False
+
+    # Metadata-preserving body replacement of comfy_kitchen.memmove is refused when installed.
+    if comfy_kitchen is not None:
+        assert reviewed_placement_consumer(comfy_kitchen.memmove) is True
+        fake_mm = types.FunctionType(
+            (lambda dst, src: None).__code__.replace(
+                co_qualname="memmove", co_filename=comfy_kitchen.memmove.__code__.co_filename,
+                co_firstlineno=comfy_kitchen.memmove.__code__.co_firstlineno,
+            ),
+            vars(comfy_kitchen), name="memmove",
+        )
+        fake_mm.__module__ = "comfy_kitchen"
+        fake_mm.__qualname__ = "memmove"
+        with monkeypatch.context() as patch:
+            patch.setattr(comfy_kitchen, "memmove", fake_mm)
+            assert reviewed_placement_consumer(fake_mm) is False
+
+    # Metadata-preserving body replacement of checkpoint or recursive=False wrapper is refused.
+    if inner_cp is not None:
+        bad_recursive = torch._compile._disable_dynamo(inner_cp, recursive=False)
+        with monkeypatch.context() as patch:
+            patch.setattr(cp, "checkpoint", bad_recursive)
+            assert reviewed_placement_consumer(bad_recursive) is False
+            assert reviewed_placement_consumer(inner_cp) is False
+
+        fake_inner = types.FunctionType(
+            (lambda function=None, *args, **kwargs: None).__code__.replace(
+                co_qualname="checkpoint", co_filename=inner_cp.__code__.co_filename,
+                co_firstlineno=inner_cp.__code__.co_firstlineno,
+            ),
+            vars(cp), name="checkpoint", argdefs=(None,),
+        )
+        fake_inner.__module__ = "torch.utils.checkpoint"
+        fake_inner.__qualname__ = "checkpoint"
+        wrapped_fake = torch._compile._disable_dynamo(fake_inner, recursive=True)
+        with monkeypatch.context() as patch:
+            patch.setattr(cp, "checkpoint", wrapped_fake)
+            assert reviewed_placement_consumer(wrapped_fake) is False
+            assert reviewed_placement_consumer(fake_inner) is False
+
+        with monkeypatch.context() as patch:
+            patch.setitem(vars(inner_cp), "__dynamo_disable", lambda *a, **k: None)
+            assert reviewed_placement_consumer(cp.checkpoint) is False
+            assert reviewed_placement_consumer(inner_cp) is False
+
+
+def test_dispatch_revalidates_after_planning_and_weighing(monkeypatch):
+    """Mutations during planning, weighing or replay preparation fail pre-dispatch review."""
+    events: list[str] = []
+    state = {"mutated": False}
+
+    def state_checked_review(vae, kind, original, function):
+        events.append("review")
+        if state["mutated"]:
+            raise NoCensus("unreviewed after preparation mutation")
+
+    monkeypatch.setattr(vae_decode_route, "review_driver", state_checked_review)
+    monkeypatch.setattr(vae_decode_remote, "sender", lambda *a, **k: pytest.fail("stale review dispatched"))
+    source = {"folder": "vae", "name": "wan.safetensors", "signature": "s", "metadata": None,
+              "dtype": "torch.float32", "weight_fingerprint": "w"}
+    monkeypatch.setattr(vae_decode_remote, "weighed_source", lambda _vae: dict(source))
+
+    # Multidim: output_device.__str__ mutates state inside MultidimReplay, caught before _pumps.
+    class _MutatingDevice:
+        def __str__(self):
+            events.append("replay_prep")
+            state["mutated"] = True
+            return "cpu"
+
+    vae_m = SimpleNamespace(vae_dtype=torch.float32, vae_output_dtype=lambda: torch.float32)
+    route_m = vae_decode_route._Route(
+        _handle(), Family("wan21", MULTIDIM, frozenset({DECODE_TILED})), vae_m,
+        [1], dict(source), {}, DecodeRecord(family="wan21", entry=DECODE_TILED), {"a": "b"})
+
+    def fake_plan(*a, **k):
+        events.append("plan")
+        return [
+            vae_decode_plan.Geometry(0, (1, 4, 2, 2), (16, 4, 2, 1)),
+            vae_decode_plan.Geometry(4, (1, 4, 2, 2), (16, 4, 2, 1)),
+        ]
+
+    monkeypatch.setattr(vae_decode_plan, "multidim_plan", fake_plan)
+    args = {"samples": torch.zeros(1, 4, 4, 4), "function": lambda x: x, "tile": (2, 2), "overlap": 0,
+            "upscale_amount": 2, "out_channels": 3, "output_device": _MutatingDevice(), "downscale": False,
+            "index_formulas": None, "pbar": None}
+    assert route_m.split_multidim(lambda **_kw: "local-multidim", args) == "local-multidim"
+    assert events == ["review", "plan", "replay_prep", "review"]
+    assert any("after preparation mutation" in note for note in route_m._notes)
+
+    # H3: h3_canvas_shape mutates state after planning and weighing, caught before _pumps.
+    events.clear()
+    state["mutated"] = False
+
+    class _H3Stub:
+        def decode_temporal(self, z, output_buffer=None):
+            return "local-h3"
+
+        def _adaptive_decode(self, z):
+            return z
+
+    fsm = _H3Stub()
+    route_h = vae_decode_route._Route(
+        _handle(), Family("minimax_h3", H3_CHUNK, frozenset({DECODE, DECODE_TILED})),
+        SimpleNamespace(first_stage_model=fsm), [1], dict(source), {}, DecodeRecord(family="minimax_h3", entry=DECODE),
+        {"a": "b"})
+    z = torch.zeros(1, 24, 6, 2, 2)
+
+    def fake_h3_units(_f, _z):
+        events.append("h3_units")
+        return [z, z], [z, z]
+
+    def fake_canvas_shape(_f, _w):
+        events.append("canvas_shape")
+        state["mutated"] = True
+        return (1, 3, 2, 4, 4)
+
+    monkeypatch.setattr(vae_decode_plan, "h3_units", fake_h3_units)
+    monkeypatch.setattr(vae_decode_plan, "h3_canvas_shape", fake_canvas_shape)
+    assert route_h.split_h3(fsm, z) == "local-h3"
+    assert events == ["review", "h3_units", "canvas_shape", "canvas_shape", "review"]
+    assert any("after preparation mutation" in note for note in route_h._notes)

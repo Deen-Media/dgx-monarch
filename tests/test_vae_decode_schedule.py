@@ -131,9 +131,33 @@ def test_the_pump_retires_its_rank_on_a_raise_or_a_refused_reply():
     assert board.stats.failures[0].cause == "unit 3: RuntimeError: actor on the sibling died"
     assert board.take(3, max_wait_s=1) == (False, None)
     other = UnitBoard(4)
-    _run(other, 2, lambda unit: unit, accept=lambda reply: "rank 2 declined: busy")
+    _run(other, 2, lambda unit: unit, accept=lambda reply, unit: "rank 2 declined: busy")
     assert other.stats.failures[0].cause == "rank 2 declined: busy"
     assert all(other.take(unit, max_wait_s=1) == (False, None) for unit in range(4))
+
+
+def test_the_pump_checks_each_reply_against_the_unit_it_asked_for():
+    board = UnitBoard(4)
+    checked = []
+    _run(board, 1, lambda unit: {"made for": unit},
+         accept=lambda reply, unit: checked.append((reply["made for"], unit)))
+    assert checked == [(3, 3), (2, 2), (1, 1)]
+
+
+@pytest.mark.parametrize("broken", ["accept", "unwrap"])
+def test_a_reply_that_cannot_be_checked_or_read_retires_the_rank_at_once(broken):
+    """Whatever ends a pump retires its rank first, so the loop decodes its units with no wait."""
+    board = UnitBoard(4)
+
+    def fails(*_args):
+        raise IndexError("list index out of range")
+
+    _run(board, 1, lambda unit: unit, **{broken: fails})
+    assert [failure.rank for failure in board.stats.failures] == [1]
+    assert "IndexError: list index out of range" in board.stats.failures[0].cause
+    started = time.monotonic()
+    assert all(board.take(unit, max_wait_s=30) == (False, None) for unit in range(4))
+    assert time.monotonic() - started < 5
 
 
 def test_the_first_wait_gets_the_load_budget():

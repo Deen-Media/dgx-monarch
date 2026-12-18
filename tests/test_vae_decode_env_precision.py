@@ -1,10 +1,11 @@
 """Adopting the driver's float32 matmul precision keeps torch's state readable.
 
 ``torch.backends.cuda.matmul.allow_tf32`` is a legacy alias of the precision
-that ``torch.set_float32_matmul_precision`` sets. On torch 2.12 and later a
-write to the alias after the new setter, even one that writes the value the
-alias already reads, leaves the backends mixed, and
-``torch.get_float32_matmul_precision()`` then raises. The adoption writes the
+that ``torch.set_float32_matmul_precision`` sets. A write to the alias after
+the new setter, of a value the precision does not imply, leaves the backends
+mixed, and ``torch.get_float32_matmul_precision()`` then raises; a write of
+the value the alias already reads changes nothing (measured on torch 2.12.0
+and 2.15.0). The adoption writes the
 precision last, both when it adopts the driver's flags and when it puts this
 host's back, and reads every adopted flag back.
 """
@@ -21,7 +22,7 @@ PRECISIONS = ("highest", "high", "medium")
 
 
 class _NoModules:
-    def modules(self):
+    def named_modules(self):
         return []
 
 

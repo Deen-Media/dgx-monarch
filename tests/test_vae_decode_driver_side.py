@@ -21,6 +21,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -351,3 +353,563 @@ def test_the_decode_entries_take_the_latent_by_its_stock_name(comfy):
     assert list(inspect.signature(comfy.sd.VAE.decode).parameters)[:2] == ["self", "samples_in"]
     assert list(inspect.signature(comfy.sd.VAE.decode_tiled).parameters)[:2] == ["self", "samples"]
     assert DECODE == "decode" and DECODE_TILED == "decode_tiled"
+
+
+@pytest.mark.parametrize("parameter", ["weight", "bias"])
+@pytest.mark.parametrize("when", ["pending", "installed", "direct"])
+def test_a_weight_transform_changes_a_real_decode_without_changing_the_weights(
+        comfy, vae_file, vae_folder, parameter, when):
+    from dgx_monarch.vae_decode_census import NoCensus, census
+    from dgx_monarch.vae_decode_env import weight_fingerprint
+
+    path = vae_folder / "video.safetensors"
+    path.write_bytes(vae_file.read_bytes())
+    vae = load_vae(path.name)
+    model = vae.first_stage_model
+    latent = torch.ones(1, 16, 1, 4, 4, dtype=vae.vae_dtype)
+    source = vae_decode_remote.vae_source(vae)
+    assert isinstance(source, dict)
+    assert census(vae)
+
+    calls = []
+
+    def transform(value):
+        calls.append(tuple(value.shape))
+        return value + 1
+
+    with torch.inference_mode():
+        expected = model.decode(latent)
+        if when == "direct":
+            setattr(model.conv2, parameter + "_function", [transform])
+        else:
+            vae.patcher.add_weight_wrapper("conv2." + parameter, transform)
+        if when != "pending":
+            if when == "installed":
+                vae.patcher.patch_model(device_to=torch.device("cpu"), lowvram_model_memory=0, load_weights=True)
+            actual = model.decode(latent)
+            assert calls and not same_bytes(expected, actual)
+            assert weight_fingerprint(vae, str(path)).digest == source["weight_fingerprint"]
+        else:
+            assert not calls and not vae.patcher.patches
+    with pytest.raises(NoCensus, match="transform"):
+        census(vae)
+    if when != "direct":
+        reason = vae_decode_remote.vae_source(vae, digest=False)
+        assert isinstance(reason, str) and "transform" in reason
+
+
+def test_the_stock_tiled_loop_keeps_a_cast_wrapper_on_the_driver(
+        comfy, vae_file, vae_folder, wrappers, monkeypatch):
+    from dgx_monarch import vae_decode_telemetry
+
+    (vae_folder / "video.safetensors").write_bytes(vae_file.read_bytes())
+    vae = load_vae("video.safetensors")
+    calls = []
+
+    def offset(value):
+        calls.append(1)
+        return value + 0.25
+
+    vae.patcher.add_weight_wrapper("decoder.head.2.bias", offset)
+    latent = torch.ones(1, 16, 3, 12, 12)
+    with torch.inference_mode():
+        expected = vae.decode_tiled(latent, **TILED)
+        assert calls
+        calls.clear()
+        monkeypatch.setattr(vae_decode_route, "_ARMED", (lambda: None, "cluster.toml"))
+        monkeypatch.setattr(vae_decode_route, "armed_handle", _handle)
+        monkeypatch.setattr(vae_decode_remote, "remote_ranks", lambda _: [1])
+        monkeypatch.setattr(vae_decode_route, "_decode_device", lambda _: "cuda")
+        monkeypatch.setattr(vae_decode_remote, "sender", lambda *_: pytest.fail("a patched VAE tried to split"))
+        result = vae.decode_tiled(latent, **TILED)
+    assert calls and same_bytes(result, expected)
+    record = vae_decode_telemetry.last()
+    assert not record["split"] and "transform" in record["reason"]
+
+
+def test_the_code_census_is_the_same_however_comfy_built_and_loaded_the_vae(comfy, vae_file, vae_folder, wrappers):
+    """A Worker builds its VAE with ``comfy.sd.VAE`` and places it with one ``patch_model`` call. A
+    driver builds it through Load VAE, under DynamicVRAM with a patcher that answers ``is_dynamic()``
+    True, and ComfyUI's loaders then set state on its modules: cast flags, lists of weight functions,
+    a patcher and a patch id on the model. None of that is the VAE's code. Were the census to read
+    any of it as a change, every split on a real driver would be declined, so each state here must
+    give the census a bare build gives. A method replaced on a module still ends it."""
+    import comfy.model_management as mm
+    import comfy.model_patcher as model_patcher
+
+    from dgx_monarch.vae_decode_census import NoCensus, census
+
+    (vae_folder / "wan_small.safetensors").write_bytes(vae_file.read_bytes())
+
+    class Dynamic(model_patcher.ModelPatcher):
+        """The real dynamic patcher reroutes to the stock one on CPU; this drives the same constructor path."""
+
+        def is_dynamic(self):
+            return True
+
+    def worker_build(patcher_class=None):
+        state = comfy.utils.load_torch_file(str(vae_file))
+        stock = model_patcher.CoreModelPatcher
+        if patcher_class is not None:
+            model_patcher.CoreModelPatcher = patcher_class
+        try:
+            return comfy.sd.VAE(sd=state, dtype=torch.bfloat16)
+        finally:
+            model_patcher.CoreModelPatcher = stock
+
+    bare = census(worker_build())
+    cpu = torch.device("cpu")
+    seen: set[str] = set()
+    for build in (worker_build, lambda: worker_build(Dynamic), lambda: load_vae("wan_small.safetensors")):
+        vae = build()
+        patcher = vae.patcher
+        assert census(vae) == bare
+        for call in (
+            lambda: patcher.patch_model(device_to=cpu, lowvram_model_memory=0, load_weights=True),  # noqa: B023
+            lambda: patcher.unpatch_model(device_to=cpu),  # noqa: B023
+            lambda: patcher.patch_model(device_to=cpu, lowvram_model_memory=1 << 20, load_weights=True),  # noqa: B023
+            lambda: patcher.partially_unload(cpu, memory_to_free=1 << 30),  # noqa: B023
+            lambda: patcher.partially_load(cpu, extra_memory=1 << 30),  # noqa: B023
+            lambda: mm.load_models_gpu([patcher]),  # noqa: B023
+        ):
+            call()
+            assert census(vae) == bare
+            for module in vae.first_stage_model.modules():
+                seen.update(vars(module))
+    # The loaders did leave their state on the modules: the census held through it, not around it.
+    assert {"comfy_cast_weights", "weight_function", "bias_function", "comfy_patched_weights"} <= seen
+
+    vae = load_vae("wan_small.safetensors")
+    vae.first_stage_model.decoder.forward = lambda *args, **kwargs: None
+    with pytest.raises(NoCensus, match=r"first_stage_model\.decoder holds a forward of its own in front of"):
+        census(vae)
+
+
+def test_this_packages_shims_on_either_side_leave_the_census_of_a_real_vae_as_it_was(
+        comfy, vae_file, vae_folder, wrappers, monkeypatch):
+    """A Worker's process puts its own functions over ComfyUI's where the VAE's code reaches them (the
+    unified-memory free-memory reading, the load timer, the local shard size, the cast-time patch, the
+    fp8 operations log), and a driver's process puts its corrected free-memory reading there. Each
+    keeps the function it stands in for, so the census reads ComfyUI's own on both sides: a Worker
+    with them agrees with a driver without them, and the other way round."""
+    import comfy.model_management as mm
+    import comfy.model_patcher as model_patcher
+    import comfy.ops as comfy_ops
+
+    from dgx_monarch import driver_uma_memory, fp8_compute
+    from dgx_monarch.actor import comfy_bridge, comfy_shard_size, lora_cast_time
+    from dgx_monarch.vae_decode_census import census, differences, unwrapped
+
+    (vae_folder / "wan_small.safetensors").write_bytes(vae_file.read_bytes())
+    vae = load_vae("wan_small.safetensors")
+    bare = census(vae)
+    stock = {name: getattr(mm, name) for name in ("get_free_memory", "load_models_gpu")}
+    assert "global comfy.model_management.get_free_memory" in bare  # the VAE's code reaches the reading
+    for owner, name in ((mm, "get_free_memory"), (mm, "load_models_gpu"), (mm, "module_size"),
+                        (comfy_ops, "pick_operations"), (model_patcher.ModelPatcher, "patch_weight_to_device"),
+                        (model_patcher.ModelPatcher, "load"), (model_patcher.ModelPatcher, "partially_unload")):
+        monkeypatch.setattr(owner, name, getattr(owner, name))  # each put back after the test
+    # A GB10's GPU is an integrated device; on this CPU path the reading would not install itself.
+    with monkeypatch.context() as install:
+        install.setattr(torch.cuda, "get_device_properties", lambda _device: SimpleNamespace(is_integrated=1))
+        comfy_bridge._patch_uma_free_memory(2)
+        assert "global torch.cuda.get_device_properties" in differences(bare, census(vae))
+    comfy_bridge._instrument_gpu_load()
+    assert comfy_shard_size.install() and lora_cast_time.install() and fp8_compute.install("this actor")
+    assert getattr(mm.get_free_memory, "_dgxm_uma", False) and getattr(mm.load_models_gpu, "_dgxm_timed", False)
+    # Both Worker shims read as ComfyUI's own function, wherever a VAE's code reaches them.
+    assert all(unwrapped(getattr(mm, name)) is function for name, function in stock.items())
+    assert differences(bare, census(vae)) == []
+    stock_reading = mm.get_free_memory.__wrapped__
+    mm.get_free_memory = driver_uma_memory.corrected_reading(stock_reading, lambda _device: 1 << 36, mm.get_torch_device)
+    assert differences(bare, census(vae)) == []
+    # The same reading with no original kept is code the census reads as it is, as it should.
+    stray = lambda dev=None, torch_free_too=False: 0  # noqa: E731
+    stray._dgxm_uma = True
+    mm.get_free_memory = stray
+    changed = differences(bare, census(vae))
+    assert changed[0] == "global comfy.model_management.get_free_memory"
+    # The replacement no longer reads the torch device statistics that the stock reading uses.
+    assert all(key.startswith(("global torch.cuda.", "global torch.xpu.")) for key in changed[1:])
+
+
+def _census_spy(monkeypatch):
+    """Count the driver's census takes; the census itself stays the real one."""
+    from dgx_monarch import vae_decode_census
+
+    real, taken = vae_decode_census.for_driver, []
+
+    def for_driver(vae, say):
+        answer = real(vae, say)
+        taken.append(answer)
+        return answer
+
+    monkeypatch.setattr(vae_decode_census, "for_driver", for_driver)
+    return taken
+
+
+def test_a_real_vae_file_splits_through_the_installed_wrapper_with_the_census_on_both_sides(
+        comfy, vae_file, vae_folder, wrappers, monkeypatch, caplog):
+    """The whole driver path, not a route built by hand: Load VAE's object goes through the installed
+    ``VAE.decode_tiled`` wrapper, ``_open`` classifies it and takes the census, every unit carries it,
+    and the rank runs the actor's real ``run()``, which builds its own VAE from the file, takes its
+    own census and echoes it. A census that declined a stock VAE would show here as no split."""
+    from dgx_monarch import vae_decode_telemetry
+    from dgx_monarch.actor import vae_decode
+    from dgx_monarch.vae_decode_census import census, digest
+
+    (vae_folder / "wan_small.safetensors").write_bytes(vae_file.read_bytes())
+    vae = load_vae("wan_small.safetensors")
+    latent = torch.randn(1, 16, 3, 12, 12, generator=torch.Generator().manual_seed(11))
+    with torch.inference_mode():
+        stock = vae.decode_tiled(latent, **TILED)  # nothing armed yet: ComfyUI's own decode
+
+    worker = SimpleNamespace(rank=1, world=2, _setup_key=("topology",), _active_worker_args={}, uma_reserve_gb=0.0)
+    monkeypatch.setattr(vae_decode, "_available_bytes", lambda: 64 << 30)  # no host reading in a test
+    sent, replies = [], []
+
+    class _WorkerRanks(_Ranks):
+        def sender(self, handle, token, base, inputs):
+            def send(rank, index):
+                request = {**base, **vae_decode_remote.address(handle, rank, base["context"]),
+                           "unit": index, "input": inputs[index]}
+                sent.append(request.get("census"))
+
+                def run():
+                    reply = vae_decode.run(worker, request)
+                    replies.append(reply)
+                    return reply
+                return self.pool.submit(run)
+            return send
+
+    simulated = _WorkerRanks(compute=None)
+    monkeypatch.setattr(vae_decode_remote, "sender", simulated.sender)
+    monkeypatch.setattr(vae_decode_remote, "waiter", simulated.waiter)
+    monkeypatch.setattr(vae_decode_route, "_ARMED", (lambda: None, "cluster.toml"))
+    monkeypatch.setattr(vae_decode_route, "armed_handle", _handle)
+    monkeypatch.setattr(vae_decode_remote, "remote_ranks", lambda _handle: [1])
+    # This process decodes on the CPU, which alone keeps a decode here; stand in for a GPU driver.
+    monkeypatch.setattr(vae_decode_route, "_decode_device", lambda _vae: "cuda")
+    taken = _census_spy(monkeypatch)
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    try:
+        with torch.inference_mode():
+            split = vae.decode_tiled(latent, **TILED)
+    finally:
+        simulated.pool.shutdown(wait=True)
+        vae_decode.drop_resident(worker)
+    assert same_bytes(split, stock)
+    record = vae_decode_telemetry.last()
+    assert record["split"] is True and sum(record["remote"].values()) >= 1 and not record["failures"], record
+    assert not_split_lines(caplog) == []
+    code = census(vae)
+    assert len(taken) == 1 and taken[0] == (code, "")
+    assert sent and all(entry == code for entry in sent)
+    assert all(reply["ok"] and reply["census"] == digest(code) for reply in replies), replies
+
+
+def _own_copy(module):
+    """``module`` run again from its file into a module object of its own, as another process holds it."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(module.__name__, module.__file__)
+    copy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(copy)
+    return copy
+
+
+def test_a_helper_of_the_vaes_module_rebound_on_the_driver_alone_keeps_every_unit_on_the_driver(
+        comfy, vae_file, vae_folder, wrappers, monkeypatch, caplog):
+    """A custom node on the driver alone rebinds ``comfy.ldm.wan.vae.torch_cat_if_needed``, a helper
+    the Wan VAE's code calls by name; no class changes. The rank builds its VAE from its own copy of
+    that module, as a Worker process without the custom node holds it, and runs the actor's real
+    ``run()``. It declines and names the helper, so every unit is the driver's, with the change in
+    it, byte for byte; the driver says why once and asks no rank again for that VAE."""
+    import comfy.ldm.wan.vae as wan_vae
+
+    from dgx_monarch import vae_decode_telemetry
+    from dgx_monarch.actor import vae_decode
+    from vae_decode_witness import driver_example
+
+    stock = wan_vae.torch_cat_if_needed
+
+    def torch_cat_if_needed(xl, dim):  # what a custom node might put in its place
+        out = stock(xl, dim)
+        return None if out is None else out * (1.0 + 2.0 ** -8)
+
+    worker_module = _own_copy(wan_vae)
+    assert worker_module.torch_cat_if_needed is stock and worker_module.WanVAE is not wan_vae.WanVAE
+    (vae_folder / "wan_small.safetensors").write_bytes(vae_file.read_bytes())
+    vae = load_vae("wan_small.safetensors")
+    latent = torch.randn(1, 16, 3, 12, 12, generator=torch.Generator().manual_seed(11))
+    with torch.inference_mode():
+        unchanged = vae.decode_tiled(latent, **TILED)
+        monkeypatch.setattr(wan_vae, "torch_cat_if_needed", torch_cat_if_needed)
+        driver_only = vae.decode_tiled(latent, **TILED)  # nothing armed yet: the driver's own decode
+    assert not same_bytes(driver_only, unchanged)  # the helper is on the path a unit runs
+
+    worker = SimpleNamespace(rank=1, world=2, _setup_key=("topology",), _active_worker_args={}, uma_reserve_gb=0.0)
+    monkeypatch.setattr(vae_decode, "_available_bytes", lambda: 64 << 30)  # no host reading in a test
+    replies = []
+    package = sys.modules["comfy.ldm.wan"]
+    swap_lock = threading.Lock()
+
+    class _OtherProcess(_Ranks):
+        def sender(self, handle, token, base, inputs):
+            def send(rank, index):
+                request = {**base, **vae_decode_remote.address(handle, rank, base["context"]),
+                           "unit": index, "input": inputs[index]}
+
+                def run():
+                    # The driver's own units run code whose names were bound when it built its VAE;
+                    # only a build reads the module through the package, as the rank's load does.
+                    with swap_lock:
+                        held = package.vae
+                        held_mod = sys.modules.get("comfy.ldm.wan.vae")
+                        package.vae = worker_module
+                        sys.modules["comfy.ldm.wan.vae"] = worker_module
+                        try:
+                            reply = vae_decode.run(worker, request)
+                        finally:
+                            package.vae = held
+                            if held_mod is not None:
+                                sys.modules["comfy.ldm.wan.vae"] = held_mod
+                            else:
+                                sys.modules.pop("comfy.ldm.wan.vae", None)
+                    replies.append(reply)
+                    return reply
+                return self.pool.submit(run)
+            return send
+
+    simulated = _OtherProcess(compute=None)
+    monkeypatch.setattr(vae_decode_remote, "sender", simulated.sender)
+    monkeypatch.setattr(vae_decode_remote, "waiter", simulated.waiter)
+    monkeypatch.setattr(vae_decode_route, "_ARMED", (lambda: None, "cluster.toml"))
+    monkeypatch.setattr(vae_decode_route, "armed_handle", _handle)
+    monkeypatch.setattr(vae_decode_remote, "remote_ranks", lambda _handle: [1])
+    monkeypatch.setattr(vae_decode_route, "_decode_device", lambda _vae: "cuda")
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    try:
+        # First prove the real gate preserves the changed bytes without contacting a peer.
+        with monkeypatch.context() as check, torch.inference_mode():
+            check.setattr(vae_decode_remote, "sender", lambda *_: pytest.fail("altered Wan helper dispatched"))
+            assert same_bytes(vae.decode_tiled(latent, **TILED), driver_only)
+            record = vae_decode_telemetry.last()
+            assert not record["split"] and not replies and "unreviewed" in record["reason"]
+
+        # Then isolate the legacy peer mismatch and its memo under the same changed helper.
+        witness = driver_example(monkeypatch, vae, simulated, comfy.tiled, wan_vae.WanVAE.decode,
+                                 caller=comfy.decode_tiled_3d)
+
+        def review(driver, kind, loop, operation):
+            assert wan_vae.torch_cat_if_needed is torch_cat_if_needed and worker_module.torch_cat_if_needed is stock
+            assert worker.rank == 1 and worker.world == 2
+            witness(driver, kind, loop, operation)
+
+        monkeypatch.setattr(vae_decode_route, "review_driver", review)
+        with torch.inference_mode():
+            first = vae.decode_tiled(latent, **TILED)
+            asked = len(replies)
+            again = [vae.decode_tiled(latent, **TILED) for _decode in range(2)]
+    finally:
+        simulated.pool.shutdown(wait=True)
+        vae_decode.drop_resident(worker)
+    assert same_bytes(first, driver_only) and all(same_bytes(out, driver_only) for out in again)
+    assert replies and all(not reply["ok"] for reply in replies), replies
+    assert all("global comfy.ldm.wan.vae.torch_cat_if_needed" in reply["reason"] for reply in replies), replies
+    assert len(replies) == asked  # after the decline, no unit left the driver
+    assert vae_decode_telemetry.last()["split"] is False
+    off = [record.getMessage() for record in caplog.records
+           if record.levelno == logging.WARNING and "is off for this VAE" in record.getMessage()]
+    assert len(off) == 1 and "global comfy.ldm.wan.vae.torch_cat_if_needed" in off[0], off
+
+
+def _h3_pixels(self, z):
+    """Stands in for the ViT decoder on the class, as both hosts would hold it: an instance's own
+    ``_decode_pixels`` is a patch to the census, and it keeps such a decode on the driver."""
+    mixed = torch.stack([z[:, c] * 0.75 + z[:, c + 3] * 0.25 for c in range(3)], dim=1)
+    return mixed.repeat_interleave(4, dim=2).repeat_interleave(16, dim=3).repeat_interleave(16, dim=4)
+
+
+def _real_h3(comfy):
+    from test_vae_decode_split_comfy import _Decoder
+
+    fsm = comfy.minimax.MiniMaxH3VideoVAE(encoder=False, decoder=False, tile_size=64, tile_overlap_min=16)
+    fsm.decoder = _Decoder()
+    return fsm
+
+
+def _h3_entry(self, samples_in):
+    return self.first_stage_model.decode(samples_in)
+
+
+@pytest.fixture
+def h3_mesh(comfy, monkeypatch):
+    """An armed mesh with one remote rank for a MiniMax H3 VAE object held outside ``comfy.sd.VAE``."""
+    monkeypatch.setattr(comfy.minimax.MiniMaxH3VideoVAE, "_decode_pixels", _h3_pixels)
+    monkeypatch.setattr(vae_decode_route, "_ARMED", (lambda: None, "cluster.toml"))
+    monkeypatch.setattr(vae_decode_route, "armed_handle", _handle)
+    monkeypatch.setattr(vae_decode_route, "_interrupt", lambda: None)
+    monkeypatch.setattr(vae_decode_remote, "remote_ranks", lambda _handle: [1])
+    source = {"folder": "vae", "name": "h3.safetensors", "signature": "s", "metadata": None, "dtype": "torch.float32"}
+    monkeypatch.setattr(vae_decode_remote, "vae_source", lambda _vae, **_kwargs: dict(source))
+    # The VAE object has no file here: tests/test_vae_weight_fingerprint.py holds the digest.
+    monkeypatch.setattr(vae_decode_remote, "weighed_source", lambda _vae: {**source, "weight_fingerprint": "w"})
+
+
+@pytest.fixture
+def reviewed_h3_chunk(monkeypatch):
+    """Supply the one fake decoder used in the chunk replay protocol test."""
+    from dgx_monarch.vae_decode_families import H3_CHUNK
+
+    def install(driver, worker, pixels):
+        model = driver.first_stage_model
+        owner = type(model)
+
+        def review(vae, kind, loop, function):
+            assert vae is driver and kind == H3_CHUNK
+            assert type(worker.first_stage_model) is owner and owner._decode_pixels is pixels
+            assert loop is owner.decode_temporal and function is owner._adaptive_decode
+
+        monkeypatch.setattr(vae_decode_route, "review_driver", review)
+    return install
+
+
+def test_matching_unreviewed_h3_pixels_stay_local(comfy, h3_mesh, monkeypatch):
+    from dgx_monarch import vae_decode_telemetry
+    from dgx_monarch.vae_decode_census import census
+
+    # The spatial loop sizes a group from the memory available to it.
+    monkeypatch.setattr(comfy.minimax.comfy.model_management, "get_free_memory", lambda device: 256 << 20)
+    fsm, rank_fsm = _real_h3(comfy), _real_h3(comfy)
+    vae = SimpleNamespace(first_stage_model=fsm, handles_tiling=True, latent_dim=3, not_video=False)
+    peer = SimpleNamespace(first_stage_model=rank_fsm, handles_tiling=True, latent_dim=3, not_video=False)
+    assert type(fsm)._decode_pixels is type(rank_fsm)._decode_pixels is _h3_pixels
+    assert census(vae) == census(peer)
+    monkeypatch.setattr(vae_decode_remote, "sender", lambda *_: pytest.fail("unreviewed H3 decoder dispatched"))
+    z = torch.randn(1, 24, 12, 6, 7, generator=torch.Generator().manual_seed(12))
+    routed = vae_decode_route._entry_wrapper(_h3_entry, DECODE)
+    with torch.inference_mode():
+        expected = fsm.decode(z)
+        result = routed(vae, z)
+    assert same_bytes(result, expected)
+    record = vae_decode_telemetry.last()
+    assert not record["split"] and not record["remote"] and not record["failures"]
+    assert "unreviewed" in record["reason"] and "driver" in record["reason"]
+    assert not {"decode_temporal", "_adaptive_decode"} & set(vars(fsm))
+
+
+def test_the_real_h3_class_splits_through_the_entry_wrapper_with_the_census_on_both_sides(
+        comfy, h3_mesh, monkeypatch, caplog, reviewed_h3_chunk):
+    """The real ``MiniMaxH3VideoVAE`` class through ``_open``: ``classify`` admits it, the census is taken
+    on the driver's object and on the rank's own, and the chunks split. Only the ViT decoder is a
+    stand-in, set on the class."""
+    from dgx_monarch import vae_decode_telemetry
+    from dgx_monarch.actor import vae_decode
+    from dgx_monarch.vae_decode_census import census, digest
+    from dgx_monarch.vae_decode_env import Decline
+
+    fsm, rank_fsm = _real_h3(comfy), _real_h3(comfy)
+    vae = SimpleNamespace(first_stage_model=fsm, handles_tiling=True, latent_dim=3, not_video=False)
+    rank_vae = SimpleNamespace(first_stage_model=rank_fsm, handles_tiling=True, latent_dim=3, not_video=False)
+    z = torch.randn(1, 24, 12, 6, 7, generator=torch.Generator().manual_seed(12))
+    with torch.inference_mode():
+        stock = fsm.decode(z)
+    sent, replies = [], []
+
+    def sender(handle, token, base, inputs):
+        def send(rank, unit):
+            request = {**base, "unit": unit, "input": inputs[unit]}
+            sent.append(request.get("census"))
+            reply = {"schema": 2, "unit": unit, "host": "sibling",
+                     **vae_decode_remote.address(handle, rank, base["context"])}
+            try:
+                vae_decode._same_code(request, rank_vae, reply)
+                reply.update(ok=True, output=rank_fsm._adaptive_decode(request["input"]))
+            except Decline as decline:
+                reply.update(ok=False, reason=str(decline))
+            replies.append(reply)
+            return reply
+        return send
+
+    monkeypatch.setattr(vae_decode_remote, "sender", sender)
+    monkeypatch.setattr(vae_decode_remote, "waiter", lambda handle: lambda reply, _timeout_s: reply)
+    # Give the rank time to claim its chunk without changing a closure
+    # between the driver's census and the one the rank takes.
+    def held(self, z):
+        import time
+
+        time.sleep(0.4)
+        return _h3_pixels(self, z)
+
+    taken = _census_spy(monkeypatch)
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    assert census(vae) == census(rank_vae)
+    routed = vae_decode_route._entry_wrapper(_h3_entry, DECODE)
+    # The hold goes on the class too, so both sides hold it and the census agrees.
+    monkeypatch.setattr(comfy.minimax.MiniMaxH3VideoVAE, "_decode_pixels", held)
+    reviewed_h3_chunk(vae, rank_vae, held)
+    with torch.inference_mode():
+        split = routed(vae, z)
+    assert same_bytes(split, stock)
+    record = vae_decode_telemetry.last()
+    assert record["split"] is True and sum(record["remote"].values()) >= 1 and not record["failures"], record
+    assert not_split_lines(caplog) == []
+    assert len(taken) == 1 and taken[0][1] == "" and sent and all(entry == taken[0][0] for entry in sent)
+    assert all(reply["ok"] and reply["census"] == digest(taken[0][0]) for reply in replies), replies
+    assert not {"decode_temporal", "_adaptive_decode"} & set(vars(fsm))  # the split took its stand-ins off
+
+
+class _Plus(torch.nn.Module):
+    """A module another extension might hold under a method's name: the stock method, plus 0.25."""
+
+    def __init__(self, fsm, name):
+        super().__init__()
+        self._stock = getattr(type(fsm), name).__get__(fsm)
+
+    def forward(self, *args, **kwargs):
+        return self._stock(*args, **kwargs) + 0.25
+
+
+def _as_function(fsm, name):
+    stock = getattr(type(fsm), name)
+    return lambda *args, **kwargs: stock(fsm, *args, **kwargs) + 0.25
+
+
+def _as_bound_method(fsm, name):
+    import types
+
+    stock = getattr(type(fsm), name)
+    return types.MethodType(lambda self, *args, **kwargs: stock(self, *args, **kwargs) + 0.25, fsm)
+
+
+@pytest.mark.parametrize("name", ["decode_temporal", "_adaptive_decode"])
+@pytest.mark.parametrize("form,store", [(_as_function, "__dict__"), (_as_bound_method, "__dict__"),
+                                        (_Plus, "_modules")],
+                         ids=["a plain function", "a bound method", "a callable module"])
+def test_an_h3_override_in_any_form_decodes_here_raises_nothing_and_stays(comfy, h3_mesh, monkeypatch, caplog,
+                                                                         name, form, store):
+    """Another extension's own ``decode_temporal`` or ``_adaptive_decode`` on the real H3 object, held
+    each way torch allows. A function or a bound method lands in the instance ``__dict__``. A module
+    lands in the module's child store, which ``__dict__`` does not show: Python then still calls the
+    class's method, so it changes nothing, but the split could no longer set its own stand-in under
+    that name, and torch raised. Each form keeps the decode here, byte for byte the object's own."""
+    fsm = _real_h3(comfy)
+    patch = form(fsm, name)
+    setattr(fsm, name, patch)
+    assert name in getattr(fsm, store) and (store == "__dict__") == (name in vars(fsm))
+    vae = SimpleNamespace(first_stage_model=fsm, handles_tiling=True, latent_dim=3, not_video=False)
+    z = torch.randn(1, 24, 12, 6, 7, generator=torch.Generator().manual_seed(13))
+    with torch.inference_mode():
+        expected = fsm.decode(z)
+        if store == "__dict__":  # the override shows in the picture; a child module of that name does not
+            assert not same_bytes(expected, _real_h3(comfy).decode(z))
+    monkeypatch.setattr(vae_decode_remote, "sender", lambda *_args: pytest.fail("a unit left this driver"))
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    with torch.inference_mode():
+        routed = vae_decode_route._entry_wrapper(_h3_entry, DECODE)(vae, z)
+    assert same_bytes(routed, expected)
+    assert getattr(fsm, store)[name] is patch
+    lines = not_split_lines(caplog)
+    assert len(lines) == 1 and f"another extension replaced {name}" in lines[0], lines
+    assert classify(vae)[0] is None

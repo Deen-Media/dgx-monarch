@@ -15,6 +15,7 @@ from dgx_monarch import (  # noqa: E402
     driver_spend_price,
     driver_uma_memory,
     fp8_compute,
+    vae_decode_env,
     vae_decode_relief,
     vae_encode_item,
 )
@@ -28,6 +29,12 @@ from dgx_monarch.nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS  #
 # the import hook covers a process that imports it later. It never raises; a
 # fallback to stock CUTLASS logs one WARNING.
 int8_gemm.install_driver()
+
+# The ComfyUI commit this process loaded, read once now that ComfyUI's own
+# modules are imported: a Worker-assisted VAE decode compares it with each
+# Worker's, and a checkout pulled under the running process must not read as
+# the code it runs (src/dgx_monarch/vae_decode_env.py). It never raises.
+vae_decode_env.loaded_comfy_commit()
 
 # One `FP8 compute:` line per model ComfyUI builds in this process, naming the
 # operations class it picked (docs/MODELS.md, FP8 compute paths). It only logs.

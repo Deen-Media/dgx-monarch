@@ -10,7 +10,7 @@ import contextlib
 import os
 import sys
 import time
-from typing import Any, cast
+from typing import Any
 
 from ..kernels import int8_gemm
 from ..log import get_logger
@@ -62,16 +62,15 @@ def _patch_uma_free_memory(uma_pool_shares: int = 1) -> None:
         if not getattr(torch.cuda.get_device_properties(mm.get_torch_device()), "is_integrated", 0):
             return  # discrete GPU: real VRAM, cuda.mem_get_info is correct
     except Exception as exc:
-        safe_call(
-            log.warning,
-            "UMA free-memory patch skipped (%s); estimate loader may mis-size",
-            failure_summary(exc),
-        )
+        safe_call(log.warning, "UMA free-memory patch skipped (%s); estimate loader may mis-size",
+                  failure_summary(exc))
         return
 
     shares = max(1, int(uma_pool_shares))
+    original = mm.get_free_memory
 
     def _uma_free_memory(dev=None, torch_free_too=False):
+        _ = original
         if dev is None:
             dev = mm.get_torch_device()
         host_available = psutil.virtual_memory().available // shares
@@ -82,12 +81,10 @@ def _patch_uma_free_memory(uma_pool_shares: int = 1) -> None:
         mem_free_total = host_available + mem_free_torch
         return (mem_free_total, mem_free_torch) if torch_free_too else mem_free_total
 
-    cast(Any, _uma_free_memory)._dgxm_uma = True
+    vars(_uma_free_memory).update(_dgxm_uma=True, __wrapped__=original)  # the VAE census reads past it
     mm.get_free_memory = _uma_free_memory
-    log.info(
-        "patched get_free_memory for GB10 unified memory (psutil host-available/%d)",
-        shares,
-    )
+    log.info("patched get_free_memory for GB10 unified memory (psutil host-available/%d)",
+             shares)
 
 
 def _uma_memory_defaults(worker_args: dict, integrated: bool | None = None) -> dict:
@@ -387,6 +384,9 @@ def ensure_comfy(
 
     import comfy.model_management  # noqa: F401  (import order: after argv guard)
 
+    from .. import vae_decode_env
+
+    vae_decode_env.loaded_comfy_commit()  # a VAE decode compares the commit this process loaded, not a later pull
     _patch_uma_free_memory(gpus_per_host)
     _instrument_gpu_load()
 
@@ -469,7 +469,7 @@ def _instrument_gpu_load() -> None:
                     if strongest is not primary_error:
                         raise_with_distinct_cause(strongest, cause)
 
-    cast(Any, timed)._dgxm_timed = True
+    vars(timed).update(_dgxm_timed=True, __wrapped__=inner)  # the VAE census reads past it
     mm.load_models_gpu = timed
 
 

@@ -42,6 +42,18 @@ class DecodeRecord:
         """Ranks that decoded at least one unit, this driver included."""
         return (1 if self.local else 0) + sum(1 for count in self.remote.values() if count)
 
+    def absorb(self, stats: Any) -> set[int]:
+        """Add one unit board's counts (vae_decode_schedule.BoardStats); the ranks that failed on it."""
+        self.units += stats.units
+        self.local += stats.local
+        self.fallback += stats.fallback
+        self.budget_waits += stats.budget_waits
+        self.peak_reply_bytes = max(self.peak_reply_bytes, stats.peak_bytes)
+        for rank, count in stats.remote.items():
+            self.remote[rank] = self.remote.get(rank, 0) + count
+        self.failures.extend(f"rank {failure.rank}: {failure.cause}" for failure in stats.failures)
+        return {failure.rank for failure in stats.failures}
+
     def as_dict(self) -> dict[str, Any]:
         return {"t": time.time(), "family": self.family, "entry": self.entry, "split": self.split,
                 "reason": self.reason, "ranks": self.ranks, "units": self.units, "local": self.local,

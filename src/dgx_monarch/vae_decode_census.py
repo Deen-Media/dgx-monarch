@@ -1,0 +1,485 @@
+"""A census of the code a VAE decodes with, for the Worker-assisted decode (DESIGN.md section 5.6).
+
+Both driver and Worker take this census with ``census`` and the Worker compares
+them so a split runs only when decoder code, class settings, MRO and helper
+bindings agree. For the VAE object and every module under ``first_stage_model``,
+the census records each non-torch/builtin MRO class's methods and settings,
+instance callables, global helper functions and plain values within the decoder
+package, and bounded nonpersistent buffers. Instance shadowing of class methods,
+forward hooks, patcher object patches, and pending or active weight transforms
+refuse on either side.
+
+The outer VAE class contributes code and base order without following its
+globals. Named tables and class data have depth and size limits. The environment
+checks ``optimized_attention`` bindings separately because the Worker adopts the
+driver's choice for each unit.
+
+A leaf: standard library and sibling ``vae_decode_*`` leaf modules only, so the
+actor imports it without the driver's route or mesh modules.
+"""
+from __future__ import annotations
+
+import _thread
+import functools
+import hashlib
+import inspect
+import sys
+import threading
+import types
+import weakref
+from collections.abc import Callable, Iterator, Mapping
+from enum import Enum
+from typing import Any
+
+from .vae_decode_capacity import check_capacity, consumer
+from .vae_decode_classes import _class_binding, _record_class, _record_order
+from .vae_decode_code import (
+    _BUILTIN,
+    _PLAIN,
+    NoCensus,
+    _outside,
+    _outside_module,
+    _Reader,
+    qualified,
+    unwrapped,
+)
+from .vae_decode_graph import STORES, Graph, Settings, attributes, empty_store, memo_owner
+from .vae_decode_graph import held as held
+from .vae_decode_history import check_declarations, check_history
+from .vae_decode_reads import bound, global_reads, stock_consumer, top
+from .vae_decode_state import global_writes, table_use, unresolved_module
+
+# vae_decode_env compares this name and rebinds it on the Worker.
+LEFT_TO_ENVIRONMENT = ("optimized_attention",)
+_HELD = (types.FunctionType, types.MethodType, functools.partial)
+PYTHON = "python"
+LABELS = (PYTHON,)
+_HERE = ("a Worker's copy of this VAE would not run the same code, so every unit is decoded here "
+         "with this driver's code")
+
+
+def _defines(order: tuple[type, ...], name: str) -> type | None:
+    """The first class defining a function or method at this name, if any.
+
+    A loader can store placement flags and empty transform lists on the
+    instance in front of class data. Active transforms are checked separately.
+    """
+    for owner in order:
+        namespace = vars(type)["__dict__"].__get__(owner)
+        if name in namespace:
+            if isinstance(namespace[name], (types.FunctionType, staticmethod, classmethod)):
+                return owner
+            return None
+    return None
+
+
+def _forward_hooks(holder: Any) -> Iterator[str]:
+    """Refuse nonempty or unverifiable forward hook maps."""
+    for name, value in attributes(holder).items():
+        field = name.removeprefix("_global") if type(holder) is types.ModuleType else name
+        if field.startswith(("_forward_hooks", "_forward_pre_hooks")) and not empty_store(field, value):
+            yield name
+
+
+def _code_text(reader: _Reader, out: dict[str, str], value: Any, scope: frozenset[str]) -> str | None:
+    """Text for the code a name is bound to, or None for anything that is not code."""
+    if issubclass(type(value), type):
+        return _class_binding(reader, out, value, scope)
+    value = unwrapped(value)
+    if isinstance(value, types.FunctionType):
+        return "function:" + reader.function(value)
+    if isinstance(value, (types.MethodType, functools.partial, *_BUILTIN)):
+        return reader.value(value)
+    if type(value) is getattr(functools, "_lru_cache_wrapper", None):
+        inner = vars(value).get("__wrapped__")
+        if isinstance(inner, types.FunctionType):
+            return f"wrapper {qualified(type(value))}:" + reader.function(inner)
+    return None
+
+
+def attention_digest(fn: Any) -> str | None:
+    """Read the resolved callable in this process, including its own global helpers."""
+    if type(fn) is not types.FunctionType:
+        return None
+    try:
+        reader = _Reader()
+        reader.following = True
+        reader.entry = fn
+        entries = {"attention": reader.function(fn)}
+        sources = frozenset(str(f.__globals__.get("__name__", "")) for f in reader.pending)
+        _follow(reader, entries, frozenset(top(name) for name in sources), frozenset())
+        check_declarations(reader)
+        return digest(entries)
+    except Exception:
+        return None
+
+
+def _table(value: Any, reader: _Reader, out: dict[str, str], scope: frozenset[str],
+           budget: list[int], depth: int = 0) -> str:
+    """Keep key, value and container type together. Refuse cycles and excessive nesting."""
+    budget[0] -= 1
+    if budget[0] < 0:
+        raise NoCensus("a decoder table has too many entries to compare")
+    if depth > 8:
+        raise NoCensus("a decoder table nests too deeply to compare")
+    if type(value) in _PLAIN:
+        return reader.value(value)
+
+    def entry(item: Any) -> str:
+        return _table(item, reader, out, scope, budget, depth + 1)
+
+    if type(value) is dict:
+        parts = [(entry(key), entry(item)) for key, item in value.items()]
+        return "dict:" + repr(parts)
+    if type(value) in (tuple, list, set, frozenset):
+        items = [entry(item) for item in value]
+        if isinstance(value, (set, frozenset)):
+            items.sort()
+        return type(value).__name__ + ":" + repr(items)
+    text = _code_text(reader, out, value, scope)
+    if text is not None:
+        return text
+    if type(value) is getattr(sys.modules.get("torch"), "dtype", None):
+        return str(value)
+    if isinstance(value, Enum) and type(vars(value).get("_value_")) in _PLAIN:
+        return f"{qualified(type(value))}.{vars(value)['_name_']}:{reader.value(vars(value)['_value_'])}"
+    raise NoCensus(f"a decoder value of type {qualified(type(value))} cannot be compared")
+
+
+_EXTERNAL = frozenset({"torch", "einops", "comfy_kitchen"})
+
+
+def _tensor_methods(fn: types.FunctionType, reader: _Reader, out: dict[str, str]) -> None:
+    """Method calls on a local tensor do not name torch as a global."""
+    tensor = getattr(sys.modules.get("torch"), "Tensor", None)
+    if tensor is None:
+        return
+    for name in fn.__code__.co_names:
+        key = f"method torch.Tensor.{name}"
+        if key in out:
+            continue
+        for owner in tensor.__mro__:
+            if name in vars(owner):
+                method = vars(owner)[name]
+                if isinstance(method, (types.FunctionType, *_BUILTIN)):
+                    out[key] = reader.value(method)
+                break
+
+
+# Only the named functions use these as process bookkeeping. The same
+# attributes read from another function still participate in the comparison.
+_BOOKKEEPING = {
+    # These locate cgroup limits. The limits and available memory can differ by host.
+    ("comfy.system_memory", "_own_cgroup_dirs"): {"PROC_SELF_CGROUP", "CGROUP_V1_MEMORY_ROOT", "CGROUP_V2_ROOT"},
+    ("comfy.system_memory", "_cgroup_directories"): {"_cgroup_dirs", "CGROUP_V1_MEMORY_ROOT", "CGROUP_V2_ROOT"},
+    # The lock guards a cancellation flag. The flag itself is still compared.
+    ("comfy.model_management", "throw_exception_if_processing_interrupted"): {"interrupt_processing_mutex"},
+    ("comfy.model_management", "processing_interrupted"): {"interrupt_processing_mutex"},
+    ("comfy.model_management", "interrupt_current_processing"): {"interrupt_processing_mutex"},
+    # Each process tracks its own residents for pin eviction and buffer release.
+    ("comfy.model_management", "models_for_pin_eviction"): {"current_loaded_models"},
+    ("comfy.model_management", "reset_cast_buffers"): {"current_loaded_models"},
+}
+
+
+def _bookkeeping(fn: types.FunctionType, module: str, name: str, value: Any) -> bool:
+    if name not in _BOOKKEEPING.get((module, fn.__code__.co_qualname), ()):
+        return False
+    if not stock_consumer(fn, module, name, value):
+        return False
+    if name == "interrupt_processing_mutex":
+        return type(value) is _thread.RLock
+    if name == "current_loaded_models":
+        return type(value) is list
+    if name == "_cgroup_dirs":
+        return value is None or (type(value) is list and all(type(path) is str for path in value))
+    return type(value) is str
+
+
+def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners: frozenset[str]) -> None:
+    """Read what each queued function reads by name, as far as ``scope`` goes, queueing what it reaches."""
+    followed: dict[int, Any] = {}  # each function held, so no id is reused while this runs
+    seen: dict[str, tuple[str, str]] = {}
+    while reader.pending or reader.defaults:
+        if reader.defaults:
+            _class_binding(reader, out, reader.defaults.pop(), scope)
+            continue
+        fn = reader.pending.pop()
+        if id(fn) in followed:
+            continue
+        if len(followed) >= 4096:
+            raise NoCensus("the decoder calls too many functions to compare")
+        followed[id(fn)] = fn
+        namespace = fn.__globals__
+        package = top(str(namespace.get("__name__", "")))
+        # Torch modules delegate from forward to torch.nn.functional. Read
+        # this direct binding too, without traversing the entire framework.
+        if package not in scope and not (package == "torch" and fn.__name__ == "forward"):
+            if reader.entry is None or package in _EXTERNAL or package in sys.stdlib_module_names:
+                continue
+            scope = scope | {package}
+        _tensor_methods(fn, reader, out)
+        if reader.entry is not None:
+            for key in global_writes(fn):
+                if not _bookkeeping(fn, namespace.get("__name__", ""), key, namespace.get(key)):
+                    raise NoCensus("the attention operation may rebind a global")
+        for read in sorted(global_reads(fn.__code__), key=repr):
+            found = bound(namespace, read, scope | _EXTERNAL | {"comfy"})
+            if found is None:
+                unresolved_module(namespace, read)
+                continue
+            module, name, value, source = found
+            if (module == namespace.get("__name__") and len(read) == 1
+                    and _bookkeeping(fn, module, name, value)):
+                continue
+            if name in LEFT_TO_ENVIRONMENT and module in owners:
+                # Adoption changes only the currently published module.
+                current = sys.modules.get(module)
+                if type(current) is not types.ModuleType or vars(current) is not source or not callable(value):
+                    raise NoCensus(f"the decoder reads an unverified attention binding in {module}")
+                continue
+            where = f"{module}.{name}"
+            if type(value) in _PLAIN:
+                if top(module) not in scope:
+                    continue
+                kind, text = "data", reader.value(value)
+                if type(value) in (str, bytes):
+                    text = hashlib.sha256(text.encode()).hexdigest()
+            elif type(value) in (dict, list, tuple, set, frozenset):
+                table = _table(value, reader, out, scope, [4096])
+                if reader.entry is not None:
+                    table_use(fn, read, value)
+                kind, text = "table", hashlib.sha256(table.encode()).hexdigest()
+            else:
+                consumer(reader, fn, value, name)
+                binding = _code_text(reader, out, value, scope)
+                if binding is not None:
+                    kind, text = "global", binding
+                else:
+                    if top(module) not in scope:
+                        continue
+                    kind, text = "data", _table(value, reader, out, scope, [4096])
+            # Separate load contexts may retain different globals under the same
+            # qualified name. Never overwrite one context's evidence with another.
+            if seen.setdefault(where, (kind, text)) != (kind, text):
+                raise NoCensus(f"the decoder reads conflicting bindings for {where}")
+            out[f"{kind} {where}"] = text
+    check_capacity(reader)
+
+
+def census(vae: Any) -> dict[str, str]:
+    """``{entry: digest}`` for the code ``vae`` decodes with, or ``NoCensus`` with the reason.
+
+    Both sides compare entries: ``class <name>`` for each class's own
+    functions, ``held <where>.<name>`` for each function an object holds as
+    an attribute of its own, ``global <module>.<name>`` for the code a name
+    the decoder's code reads is bound to, ``data <module>.<name>`` for a
+    plain value read in a decoder or helper module in the package, and
+    ``tree`` for which class sits where. A name says where two sides differ;
+    no entry carries code. ``python`` is a label for a decline's reason and
+    is not compared.
+    """
+    try:
+        return _census(vae)
+    except NoCensus:
+        raise
+    except Exception as exc:
+        raise NoCensus(f"the VAE's code could not be read ({type(exc).__name__}: {exc})") from exc
+
+
+def pending_transforms(vae: Any) -> bool:
+    """A pending cast wrapper changes the math without changing any stored weight."""
+    patcher = attributes(vae).get("patcher")
+    pending = inspect.getattr_static(patcher, "weight_wrapper_patches", {})
+    return type(pending) is not dict or len(pending) != 0
+
+
+def _check_transforms(module: Any, where: str, attributes: dict[str, Any]) -> None:
+    """Stock loads leave empty lists. Low-memory loads install callables only for actual patches."""
+    # PyTorch exposes registered children via __getattr__. Static lookup alone
+    # misses a callable module or a ModuleList stored under a transform name.
+    for name in ("weight_function", "bias_function"):
+        value = inspect.getattr_static(module, name, attributes.get(name, ()))
+        if type(value) not in (list, tuple) or len(value) != 0:
+            raise NoCensus(f"{where}.{name} may transform a weight during the decode")
+    for name in ("weight_lowvram_function", "bias_lowvram_function"):
+        if inspect.getattr_static(module, name, attributes.get(name)) is not None:
+            raise NoCensus(f"{where}.{name} may transform a weight during the decode")
+
+
+# Check transforms separately above. Empty lists, placement flags and counters
+# vary with local residency even when all the decoder settings agree.
+_LOADER_STATE = frozenset({
+    "weight_function", "bias_function", "comfy_cast_weights", "prev_comfy_cast_weights",
+    "comfy_patched_weights", "comfy_force_cast_weights", "weight_lowvram_function",
+    "bias_lowvram_function", "seed_key", "_v_signature",
+    # A patch identifier and the placement and byte counters that ComfyUI updates on load and offload.
+    "current_weight_patches_uuid", "model_loaded_weight_memory", "model_lowvram", "model_offload_buffer_memory",
+    "_pin_state", "_v", "_prefetch", "current_patcher", "dynamic_vbars",
+})
+
+
+def _census(vae: Any) -> dict[str, str]:
+    reader = _Reader()
+    out: dict[str, str] = {}
+    root = attributes(vae)
+    graph = Graph(root.get("first_stage_model"))
+    settings = Settings(reader)
+    tree = graph.digest
+    omitted: set[str] = set()
+    patches = inspect.getattr_static(root.get("patcher"), "object_patches", None)
+    if patches is not None and (type(patches) is not dict or any(type(k) is not str for k in patches)):
+        raise NoCensus("the VAE's patcher has unreadable object patches")
+    if patches:
+        raise NoCensus(f"a node patched {', '.join(sorted(map(str, patches)))} on this VAE's patcher")
+    if pending_transforms(vae):
+        raise NoCensus("the VAE's patcher may transform weights while loading a layer")
+    torch_module = sys.modules.get("torch.nn.modules.module")
+    for name in _forward_hooks(torch_module) if torch_module is not None else ():
+        raise NoCensus(f"a forward hook is set for every torch module in this process ({name})")
+    owners: set[str] = set()
+    for path, obj in [("", vae), *graph.nodes]:
+        where = "the VAE object" if obj is vae else "first_stage_model" + ("." + path if path else "")
+        cls = type(obj)
+        # Follow the decoder's reads. The outer VAE contributes code and base order only.
+        reader.following = obj is not vae
+        order = _record_order(reader, out, cls)
+        own = attributes(obj)
+        fields = held(obj)
+        if reader.following:
+            _check_transforms(obj, where, fields)
+            owners.add(vars(type)["__module__"].__get__(cls))
+        tree.update(ascii((where, qualified(cls))).encode() + b"\0")
+        for owner in order:
+            if not _outside(owner):
+                _record_class(reader, out, owner, settings=obj is not vae)
+            elif "forward" in vars(owner):
+                out.setdefault(f"method {qualified(owner)}.forward", reader.value(vars(owner)["forward"]))
+        for name in _forward_hooks(obj):
+            raise NoCensus(f"a forward hook is set on {where} ({name})")
+        for name, value in sorted(fields.items()):
+            if name in LEFT_TO_ENVIRONMENT:
+                continue
+            behind = _defines(order, name)
+            if behind is not None:
+                raise NoCensus(f"{where} holds a {name} of its own in front of {qualified(behind)}.{name}")
+            if name not in own or name in STORES or name == "_non_persistent_buffers_set":
+                continue
+            if any(type(value) is kind for kind in _HELD):
+                out[f"held {where}.{name}"] = reader.value(value)
+            elif reader.following and not empty_store(name, value):
+                if where == "first_stage_model" and name == "device":
+                    torch_mod = sys.modules.get("torch")
+                    if type(torch_mod) is types.ModuleType and type(value) is vars(torch_mod).get("device"):
+                        omitted.add(name)
+                        continue
+                if name in _LOADER_STATE:
+                    omitted.add(name)
+                    continue
+                if name.endswith("_comfy_model_dtype"):
+                    base = name.removesuffix("_comfy_model_dtype")
+                    torch_mod = sys.modules.get("torch")
+                    if (type(torch_mod) is not types.ModuleType or type(value) is not vars(torch_mod).get("dtype")
+                            or (base not in own.get("_parameters", ()) and base not in own.get("_buffers", ()))):
+                        raise NoCensus(f"{where}.{name}: the decoder holds an unsupported model dtype setting")
+                    omitted.add(name)
+                    continue
+                try:
+                    text = settings.field(name, value)
+                except NoCensus as exc:
+                    raise NoCensus(f"{where}.{name}: {exc}") from exc
+                tree.update(ascii((where, name, text)).encode() + b"\0")
+    reader.following = True
+    scope = frozenset(top(owner) for owner in owners if not _outside_module(owner))
+    _follow(reader, out, scope, frozenset(owners))
+    reader.check_placement(omitted, vae, graph)
+    check_history(graph, settings)
+    out["tree"] = tree.hexdigest()
+    if graph.transient:
+        from .vae_decode_buffers import proof
+
+        out["nonpersistent buffers"] = proof(graph.transient)
+    # Interpreter versions explain code differences but do not cause a refusal by themselves.
+    out[PYTHON] = ".".join(str(part) for part in sys.version_info[:3])
+    return out
+
+
+def digest(entries: Mapping[str, str]) -> str:
+    """One short text for a whole census, as a reply echoes it; the label entries are left out."""
+    payload = "\0".join(f"{name}={value}" for name, value in sorted(entries.items()) if name not in LABELS)
+    return hashlib.sha256(payload.encode()).hexdigest()[:32]
+
+
+def differences(driver: Any, here: Mapping[str, str]) -> list[str]:
+    """The code entries on which this host's census is not the driver's, by name, classes last.
+
+    An entry both sides hold comes before one only a side holds: a helper
+    replaced by a function of another package names itself first, and the
+    names only the stock helper read follow it.
+    """
+    if not isinstance(driver, Mapping):
+        return ["the driver sent no readable census"]
+    differing = (name for name in (set(driver) | set(here)) - set(LABELS) if driver.get(name) != here.get(name))
+    return sorted(differing, key=lambda name: (name.startswith(("class ", "bases ")),
+                                               name not in driver or name not in here, name))
+
+
+def interpreters(driver: Any, here: Mapping[str, str]) -> str:
+    """Words for a reason when the two hosts run different Pythons, else none."""
+    theirs = driver.get(PYTHON) if isinstance(driver, Mapping) else None
+    if theirs == here.get(PYTHON):
+        return ""
+    return f" (this host runs Python {here.get(PYTHON)}, the driver {theirs})"
+
+
+# A driver VAE's decoder model, weakly: the reason its split is off (a Worker answered with other
+# code), and whether the reason has been said. Process lifetime of the model; set under _LOCK.
+_LOCK = threading.Lock()
+_DIFFERS: weakref.WeakKeyDictionary[Any, tuple[str, str]] = weakref.WeakKeyDictionary()
+_SAID: weakref.WeakKeyDictionary[Any, set[str]] = weakref.WeakKeyDictionary()
+
+
+def remember_difference(vae: Any, sent: str, reason: str) -> None:
+    """A Worker's code differs from the census ``sent``: keep this VAE on the driver while that census holds."""
+    fsm = memo_owner(vae)
+    try:
+        with _LOCK:
+            _DIFFERS.setdefault(fsm, (sent, reason))
+    except TypeError:  # an object that takes no weak reference: nothing is kept
+        pass
+
+
+def for_driver(vae: Any, say: Callable[[str], None]) -> tuple[dict[str, str] | None, str]:
+    """``(census, "")`` for a split, or ``(None, why the decode stays on the driver)``.
+
+    ``say`` gets the reason the first time this VAE meets it, so a decode that
+    stays here for its code is told once and not at every decode.
+    """
+    fsm = memo_owner(vae)
+    try:
+        entries: dict[str, str] | None = census(vae)
+        reason = ""
+    except NoCensus as exc:
+        entries, reason = None, f"{exc}; {_HERE}"
+    if entries is not None:
+        try:
+            with _LOCK:
+                kept = _DIFFERS.get(fsm)
+                if kept is not None and kept[0] != digest(entries):
+                    del _DIFFERS[fsm]  # the driver's code changed since: ask the Workers again
+                    kept = None
+        except TypeError:
+            kept = None
+        if kept is None:
+            return entries, ""
+        reason = f"{kept[1]}; {_HERE}"
+    try:
+        with _LOCK:
+            said = _SAID.setdefault(fsm, set())
+            first = reason not in said
+            said.add(reason)
+    except TypeError:
+        first = True
+    if first:
+        say(reason)
+    return None, reason

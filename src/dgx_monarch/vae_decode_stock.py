@@ -1,0 +1,319 @@
+"""Live stock declarations used by a Worker decode unit.
+
+The caller also has to verify the instance graph, placement, numerical
+environment and selected attention function. This check covers definitions
+and imported aliases only. It never runs a decoder or constructs a layer.
+"""
+from __future__ import annotations
+
+import contextvars
+import functools
+import sys
+from types import FunctionType, MethodType, ModuleType
+from typing import Any
+
+from .vae_decode_code import NoCensus, qualified
+from .vae_decode_declarations import WAN
+from .vae_decode_graph import Graph
+from .vae_decode_placement import check_links, check_patcher, check_transfers, reviewed_placement_consumer
+from .vae_decode_reads import _same_constant, reviewed_use
+
+_WAN = "comfy.ldm.wan.vae"
+_DIFFUSION = "comfy.ldm.modules.diffusionmodules.model"
+
+
+def _module(name: str) -> ModuleType:
+    """Resolve an already imported module and require the same live parent binding."""
+    module = sys.modules.get(name)
+    if (type(module) is not ModuleType or type(vars(module).get("__name__")) is not str
+            or vars(module)["__name__"] != name):
+        raise NoCensus(f"the decoder has no verified module for {name}")
+    parent, _, child = name.rpartition(".")
+    if parent and vars(_module(parent)).get(child) is not module:
+        raise NoCensus(f"the decoder has conflicting module bindings for {name}")
+    return module
+
+
+def _definition(module: str, role: str) -> FunctionType:
+    namespace = vars(_module(module))
+    *owners, name = role.split(".")
+    path = module
+    for owner in owners:
+        path += "." + owner
+        cls = namespace.get(owner)
+        if type(cls) is not type or qualified(cls) != path:
+            raise NoCensus(f"the decoder has an unreviewed owner for {module}.{role}")
+        namespace = vars(type)["__dict__"].__get__(cls)
+    fn = namespace.get(name)
+    if (type(fn) is not FunctionType or fn.__code__.co_qualname != role
+            or fn.__kwdefaults__ is not None or not reviewed_use(fn, module)):
+        raise NoCensus(f"the decoder has an unreviewed definition for {module}.{role}")
+    return fn
+
+
+def _wan_defaults(role: str, values: tuple[Any, ...] | None) -> bool:
+    # WanVAE.decode allocates a new index and feature map for its own call.
+    # The block defaults are unused whenever a feature map is supplied.
+    if role == "CausalConv3d.forward":
+        return type(values) is tuple and len(values) == 3 and all(v is None for v in values)
+    if role not in ("Decoder3d.forward", "AttentionBlock.forward", "Resample.forward", "ResidualBlock.forward"):
+        return values is None
+    if type(values) is not tuple or len(values) != (2 if role == "Decoder3d.forward" else 3):
+        return False
+    index = values[1]
+    return (values[0] is None and type(index) is list and len(index) == 1 and type(index[0]) is int
+            and index[0] == 0 and (len(values) == 2 or values[2] is False))
+
+
+def review_wan_declarations() -> None:
+    """Check Wan 2.1's own decode chain and imported concatenation helper on each use."""
+    namespace = vars(_module(_WAN))
+    diffusion = vars(_module(_DIFFUSION))
+    if (type(namespace.get("CACHE_T")) is not int or namespace["CACHE_T"] != 2
+            or any(key in namespace for key in ("super", "max", "list", "isinstance", "len", "range"))
+            or "len" in diffusion):
+        raise NoCensus("the decoder uses unreviewed Wan globals")
+    for role in WAN:
+        fn = _definition(_WAN, role)
+        if not _wan_defaults(role, fn.__defaults__):
+            raise NoCensus(f"the decoder has unreviewed defaults for {_WAN}.{role}")
+    helper = _definition(_DIFFUSION, "torch_cat_if_needed")
+    if namespace.get("torch_cat_if_needed") is not helper or helper.__defaults__ is not None:
+        raise NoCensus(f"the decoder has an unreviewed global {_WAN}.torch_cat_if_needed")
+    # No import or dynamic attribute lookup. The dependency versions and
+    # direct Python function definitions are compared separately.
+    torch = _module("torch")
+    rearrange = vars(_module("einops.einops")).get("rearrange")
+    if (namespace.get("torch") is not torch or diffusion.get("torch") is not torch
+            or namespace.get("F") is not _module("torch.nn.functional")
+            or type(rearrange) is not FunctionType or namespace.get("rearrange") is not rearrange
+            or vars(_module("einops")).get("rearrange") is not rearrange):
+        raise NoCensus("the decoder uses an unreviewed Wan helper alias")
+
+
+def _checked(module: str, name: str, *defaults: Any) -> FunctionType:
+    fn = _definition(module, name)
+    if not _same_constant(fn.__defaults__, defaults or None):
+        raise NoCensus(f"the decoder uses unreviewed defaults for {module}.{name}")
+    return fn
+
+
+def review_cast_declarations() -> None:
+    """Verify the synchronous cast operations. Placement must separately exclude offload."""
+    ops = vars(_module("comfy.ops"))
+    management = vars(_module("comfy.model_management"))
+    args = vars(_module("comfy.cli_args")).get("args")
+    quantized = vars(_module("comfy.quant_ops")).get("QuantizedTensor")
+    if (args is None or ops.get("args") is not args or management.get("args") is not args
+            or quantized is None or ops.get("QuantizedTensor") is not quantized
+            or ops.get("comfy") is not _module("comfy") or ops.get("torch") is not _module("torch")
+            or management.get("torch") is not _module("torch")
+            or vars(_module("comfy.sd")).get("model_management") is not _module("comfy.model_management")
+            or type(ops.get("NVIDIA_MEMORY_CONV_BUG_WORKAROUND")) is not bool
+            or any(key in ops or key in management for key in (
+                "super", "len", "isinstance", "getattr", "hasattr", "delattr"))):
+        raise NoCensus("the decoder uses an unreviewed cast binding")
+
+    # Even when the layer's cast flag is false, autopad selects the cast
+    # context. Both branches ultimately call the layer's _conv_forward.
+    for role in ("run_every_op", "disable_weight_init.Conv2d.forward",
+                 "disable_weight_init.Conv2d.forward_comfy_cast_weights", "disable_weight_init.Conv3d.forward",
+                 "CastBiasWeightContext.__init__", "CastBiasWeightContext.__enter__", "CastBiasWeightContext.__exit__"):
+        _checked("comfy.ops", role)
+    _checked("comfy.ops", "disable_weight_init.Conv3d.forward_comfy_cast_weights", None)
+    _checked("comfy.ops", "disable_weight_init.Conv3d._conv_forward", None)
+    _checked("comfy.ops", "cast_bias_weight", None, None, None, None, False, None, False)
+    _review_release(ops, management)
+    for role in ("sync_stream", "device_supports_non_blocking", "is_intel_xpu", "is_device_mps",
+                 "is_device_type", "throw_exception_if_processing_interrupted", "intermediate_dtype"):
+        _checked("comfy.model_management", role)
+    _checked("comfy.model_management", "cast_to", None, None, False, False, None, None)
+    _checked("comfy.sd", "VAE.vae_output_dtype")
+
+
+def _review_release(ops: dict[str, Any], management: dict[str, Any]) -> None:
+    """Bind the inline or delegated release without using any of the bindings.
+
+    For synchronous resident tensors the stream is None and the second
+    tuple item is a tensor. Both definitions return before unpin or wait.
+    The caller must prove those conditions independently for every layer.
+    """
+    release = _checked("comfy.ops", "uncast_bias_weight")
+    if "uncast_weights" in release.__code__.co_names:
+        _checked("comfy.model_management", "uncast_weights")
+        pending = management.get("PENDING_VBAR_CASTS")
+        if type(pending) is not dict or pending:
+            raise NoCensus("the decoder has unverified pending VBAR transfers")
+    elif "PENDING_VBAR_CASTS" in management or "uncast_weights" in management:
+        raise NoCensus("the inline decoder release has conflicting offload state")
+    aimdo = _module("comfy_aimdo")
+    if ops.get("comfy_aimdo") is not aimdo or management.get("comfy_aimdo") is not aimdo:
+        raise NoCensus("the decoder has an unreviewed VBAR binding")
+    _checked("comfy_aimdo.model_vbar", "vbar_unpin")
+    for role in ("current_stream", "get_offload_stream", "is_device_cpu", "is_device_cuda",
+                 "is_device_xpu", "is_device_npu"):
+        _checked("comfy.model_management", role)
+
+
+_MULTIDIM_DECODE_OWNERS = {
+    "comfy.ldm.wan.vae.WanVAE": "comfy.ldm.wan.vae.WanVAE",
+    "comfy.ldm.wan.vae2_2.WanVAE": "comfy.ldm.wan.vae2_2.WanVAE",
+    "comfy.ldm.lightricks.vae.causal_video_autoencoder.VideoVAE": (
+        "comfy.ldm.lightricks.vae.causal_video_autoencoder.VideoVAE"
+    ),
+    "comfy.ldm.lightricks.vae.na_diffusion_decoder.CausalDiffusionVAE": (
+        "comfy.ldm.lightricks.vae.na_diffusion_decoder.CausalDiffusionVAE"
+    ),
+    "comfy.ldm.models.autoencoder.AutoencoderKL": "comfy.ldm.models.autoencoder.AutoencodingEngineLegacy",
+    "comfy.ldm.models.autoencoder.AutoencodingEngine": "comfy.ldm.models.autoencoder.AutoencodingEngine",
+}
+_MULTIDIM_CLASSES = frozenset(_MULTIDIM_DECODE_OWNERS)
+_H3_CLASS = "comfy.ldm.minimax.vae.MiniMaxH3VideoVAE"
+_HUNYUAN15_DECODER = "comfy.ldm.hunyuan_video.vae_refiner.Decoder"
+
+
+def _stock_class(obj: Any, allowed: frozenset[str], label: str) -> str:
+    cls = type(obj)
+    name = qualified(cls)
+    if name not in allowed:
+        raise NoCensus(f"the {label} uses an unreviewed class {name}")
+    mod_name, _, attr = name.rpartition(".")
+    if vars(_module(mod_name)).get(attr) is not cls:
+        raise NoCensus(f"the {label} uses an unreviewed binding for {name}")
+    return name
+
+
+def _stock_vae(vae: Any, label: str) -> tuple[type, Any]:
+    owner = vars(_module("comfy.sd")).get("VAE")
+    if type(owner) is not type or type(vae) is not owner:
+        raise NoCensus(f"the {label} VAE is unreviewed")
+    fsm = vars(vae).get("first_stage_model")
+    if fsm is None:
+        raise NoCensus(f"the {label} VAE has an unreviewed missing decoder model")
+    return owner, fsm
+
+
+def _resolve_decode(cls: type, expected_owner: str, label: str) -> FunctionType:
+    for owner in vars(type)["__mro__"].__get__(cls):
+        members = vars(type)["__dict__"].__get__(owner)
+        if "decode" not in members:
+            continue
+        owner_name = qualified(owner)
+        if owner_name != expected_owner:
+            raise NoCensus(f"the {label} decoder uses an unreviewed decode owner {owner_name}")
+        mod_name, _, attr = owner_name.rpartition(".")
+        mod = vars(_module(mod_name))
+        if mod.get(attr) is not owner:
+            raise NoCensus(f"the {label} decoder uses an unreviewed binding for {owner_name}")
+        fn = members["decode"]
+        if (type(fn) is not FunctionType or fn.__globals__ is not mod
+                or fn.__module__ != mod_name or fn.__code__.co_qualname != f"{attr}.decode"
+                or "__wrapped__" in vars(fn) or not reviewed_placement_consumer(fn)):
+            raise NoCensus(f"the {label} decoder uses an unreviewed decode method")
+        return fn
+    raise NoCensus(f"the {label} decoder uses an unreviewed missing decode method")
+
+
+def _own_h3_shadow(hook: Any, vae: Any, fsm: Any) -> bool:
+    route = sys.modules.get(f"{__package__}.vae_decode_route")
+    if type(route) is not ModuleType:
+        return False
+    ns = vars(route)
+    active_var = ns.get("_ACTIVE")
+    route_cls = ns.get("_Route")
+    if type(active_var) is not contextvars.ContextVar or type(route_cls) is not type:
+        return False
+    split_fn = vars(route_cls).get("split_h3")
+    if type(split_fn) is not FunctionType or split_fn.__globals__ is not ns:
+        return False
+    active = active_var.get()
+    if type(active) is not route_cls or vars(active).get("vae") is not vae:
+        return False
+    if vars(active).get("_h3_hook") is not hook or type(hook) is not functools.partial:
+        return False
+    fn = hook.func
+    return (type(fn) is MethodType and fn.__self__ is active and fn.__func__ is split_fn
+            and type(hook.args) is tuple and len(hook.args) == 1 and hook.args[0] is fsm
+            and type(hook.keywords) is dict and not hook.keywords)
+
+
+def _review_transfers(vae: Any, fsm: Any) -> None:
+    patcher = check_links(vae, fsm)
+    check_patcher(patcher)
+    for _, node in Graph(fsm).nodes:
+        check_transfers(node)
+
+
+def _review_decoder(fsm: Any, kind: Any, label: str, vae: Any = None) -> None:
+    if kind == "multidim":
+        name = _stock_class(fsm, _MULTIDIM_CLASSES, label)
+        if name == "comfy.ldm.wan.vae.WanVAE":
+            review_wan_declarations()
+            review_cast_declarations()
+        elif name == "comfy.ldm.models.autoencoder.AutoencodingEngine":
+            _stock_class(getattr(fsm, "decoder", None), frozenset({_HUNYUAN15_DECODER}), label)
+        if "decode" in vars(fsm):
+            raise NoCensus(f"the {label} decoder uses an unreviewed decode method")
+        _resolve_decode(type(fsm), _MULTIDIM_DECODE_OWNERS[name], label)
+        return
+    if kind == "h3_chunk":
+        _stock_class(fsm, frozenset({_H3_CLASS}), label)
+        mod = vars(_module("comfy.ldm.minimax.vae"))
+        own = vars(fsm)
+        for attr in ("decode_temporal", "_adaptive_decode", "_decode_pixels"):
+            fn = vars(type(fsm)).get(attr)
+            if (type(fn) is not FunctionType or fn.__globals__ is not mod
+                    or fn.__module__ != "comfy.ldm.minimax.vae"
+                    or fn.__code__.co_qualname != f"MiniMaxH3VideoVAE.{attr}"
+                    or "__wrapped__" in vars(fn)):
+                raise NoCensus(f"the {label} MiniMax H3 decoder uses an unreviewed {attr}")
+            if attr in own:
+                if not (label == "driver" and attr == "decode_temporal" and _own_h3_shadow(own[attr], vae, fsm)):
+                    raise NoCensus(f"the {label} MiniMax H3 decoder uses an unreviewed {attr}")
+        return
+    raise NoCensus(f"the {label} decode kind {kind!r} is unreviewed")
+
+
+def _tiled_binding() -> Any:
+    route = sys.modules.get(f"{__package__}.vae_decode_route")
+    tiled = sys.modules.get(f"{__package__}.vae_decode_tiled")
+    if type(route) is not ModuleType or type(tiled) is not ModuleType:
+        raise NoCensus("the driver tiled binding is unreviewed")
+    cls = vars(tiled).get("TiledBinding")
+    binding = vars(route).get("_TILED_BINDING")
+    if type(cls) is not type or type(binding) is not cls:
+        raise NoCensus("the driver tiled binding is unreviewed")
+    return binding
+
+
+def review_driver(vae: Any, kind: str, original: Any, function: Any) -> None:
+    """Require a reviewed stock driver VAE, loop and per-unit operation before dispatching."""
+    try:
+        _, fsm = _stock_vae(vae, "driver")
+        _review_decoder(fsm, kind, "driver", vae=vae)
+        _review_transfers(vae, fsm)
+        if kind == "multidim":
+            binding = _tiled_binding()
+            if original is not binding.utility:
+                raise NoCensus("the driver tiled loop is unreviewed")
+            binding.check(vae, function)
+        else:
+            if (original is not vars(type(fsm)).get("decode_temporal")
+                    or function is not vars(type(fsm)).get("_adaptive_decode")):
+                raise NoCensus("the driver MiniMax H3 hooks are unreviewed")
+    except NoCensus as exc:
+        if "unreviewed" in str(exc):
+            raise
+        raise NoCensus(f"unreviewed driver decode: {exc}") from exc
+
+
+def review_worker(worker: Any, vae: Any, spec: Any) -> None:
+    """Require a reviewed stock Worker VAE before decoding a unit."""
+    try:
+        _, fsm = _stock_vae(vae, "worker")
+        _review_decoder(fsm, getattr(spec, "kind", None), "worker")
+        _review_transfers(vae, fsm)
+    except NoCensus as exc:
+        if "unreviewed" in str(exc):
+            raise
+        raise NoCensus(f"unreviewed worker decode: {exc}") from exc

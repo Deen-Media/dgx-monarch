@@ -9789,11 +9789,14 @@ decode, or one unit of it, on the driver. The line names the reason:
 | `did not come from a VAE loader file`, `outside ComfyUI's vae folders` | no Worker can name the VAE's bytes | load the VAE with Load VAE from `models/vae`; a file or folder there that is a symlink to other storage counts, under the name Load VAE lists |
 | `no Worker can prove it holds this VAE's weights: <cause>` | the driver could not map its VAE file onto the model ComfyUI built, so it has no digest to send. The cause names which check failed and at most one key of each kind: `is not a safetensors file`, `safetensors header cannot be read`, `with shape <a> where the file has <b>`, `as a <type>, not a tensor`, `does not hold N of the file's entries under their names ... and holds M the file does not supply` (a loader that renamed or converted a weight), `holds none of the file's entries`, `the VAE holds no weights to read`, `weights could not be read (its state is not a mapping)`, `weights could not be read (<error kind>: ...)`, `the VAE file could not be read (<error kind>: ...)`, `the VAE file ended inside its entry <key>` (a file cut short), `the VAE file changed while its entries were read`, `the digest of <folder>/<name> could not be taken (<error kind>: ...)` (an I/O error reading the file, for one), or `taking its digest failed (<error kind>: ...)`. Each cause that names an error kind also logs one WARNING. The digest's WARNING names the file by its folder and name, never its full path, once per file and error kind until a digest of that file is taken; for `taking its digest failed` the WARNING names the error's kind and message but no file, once per error kind, whichever VAE, until the driver next reads a VAE's source | none for a VAE whose loader renames its entries: it decodes on the driver. For a changed file, queue again once the copy finishes; for an I/O error or a file cut short, check the disk that holds the file; for an error of any other kind, report it with that WARNING line |
 | `the VAE carries weight patches a Worker would not apply` | a node added weight patches to the VAE's patcher, and a Worker loads the plain file | none while the patches are on: it decodes on the driver |
+| `may transform weights` or `may transform a weight` | a pending wrapper or layer callback can change weights after loading | keep this decode on the driver while the transform is installed |
 | `decodes this VAE on the CPU` | the driver's ComfyUI runs with `--cpu-vae` or `--cpu`, and a Worker decodes on its GPU, a different result | none while the driver decodes on the CPU; drop the flag to split |
 | `holds quantized layers` | Load VAE builds a quantized VAE's layers to compute in a dtype of its own, and a Worker builds them in the VAE dtype, so a Worker's decode could differ | none: it decodes on the driver |
 | `the mesh is busy or not ready` | another render session held the mesh | queue again once it ends |
 | `one tile`, `one temporal chunk` | the decode has a single unit | none |
 | `the Sol-H3-VAE decoder decodes the whole clip in one pass`, `the p-h3-image VAE decodes single frames` | two MiniMax H3 VAEs in ComfyUI 0.44.0 or newer that this project does not split: one has no temporal chunks, the other decodes one frame ([MODELS](MODELS.md#model-minimax-h3-t2va-fl2va-ref2va-av)) | none: it decodes on the driver |
+| `another extension replaced decode_temporal` or `_adaptive_decode` `on this MiniMax H3 VAE object` | a custom node put its own function over one of the two methods the split stands in for; the split would decode past it and no Worker holds it, so the decode is that custom node's | none while that custom node patches the VAE; without it the decode splits |
+| `the latent could not be copied to host memory` | the latent lives on a device and the one host copy the Workers' inputs are cut from could not be made | free memory on the driver, then queue again |
 | `the VAE Compute Dtype node set this VAE to compute in <dtype>` | ComfyUI's VAE Compute Dtype node keeps the weights the loader built and changes only the compute dtype; a Worker builds its VAE in one dtype, so its decode may differ | set the node's dtype to `default`, or drop the node and start ComfyUI with the VAE dtype flag you want, such as `--fp32-vae`, to split |
 
 The WARNING names the rank and its first cause:
@@ -9825,7 +9828,13 @@ The WARNING names the rank and its first cause:
   build than the Worker; update both together.
 - `differs from the driver's` (ComfyUI commit, torch, CUDA, comfy-kitchen or
   VAE class): bring that Worker host to the driver's versions; `dgxm doctor`
-  compares torch across hosts.
+  compares torch across hosts. The ComfyUI commit on each side is the one that
+  process loaded, so after a pull restart ComfyUI and the Worker service
+  (`dgxm restart`) before the commits can match.
+- If the ComfyUI revision is unknown or unreadable, check that ComfyUI
+  runs from a single Git checkout with readable metadata. An installation
+  copied without its Git metadata can decode locally. After correcting
+  the checkout, restart the processes so each captures the new revision.
 - `attention '<name>' is not available on this host`: the Worker adopts the
   driver's attention for the decode, so install that package on the Worker,
   or start ComfyUI without the flag that selects it.
@@ -9834,6 +9843,43 @@ The WARNING names the rank and its first cause:
 - `no answer for unit`, `TimeoutError` or a supervision error: the Worker was
   slow, stuck or gone; a dead actor evicts the fleet, and the next render
   respawns it.
+- `answered for unit <a> where unit <b> was asked`, or `the driver could not
+  go on with this rank`: the reply was not the one the driver asked for, which
+  a Worker of this version never sends. Update the driver and the Workers
+  together.
+- `could not send unit`: the driver could not build that unit's input or hand
+  it to the Worker; the error after it says which.
+- `cannot decode with this driver's VAE code`: the Worker's VAE code is not
+  the driver's, and the text names the first entries that differ: `class`
+  for a class's own functions, `global` for a helper the VAE's code calls by
+  name, `data` for a plain value it reads and `held` for a function a module
+  holds. Check `settings` for class data and `bases` for the order in which
+  Python looks up inherited methods and attributes. A custom node loaded
+  on one host only can cause these differences. That VAE's
+  later decodes stay on the driver without asking a Worker: the driver keeps
+  the decline with the VAE that Load VAE built, and ComfyUI keeps that VAE in
+  its node cache. Install or remove the custom node on both hosts and restart
+  the Workers (`dgxm restart`). Then restart ComfyUI, or free ComfyUI's model
+  and node cache, so that Load VAE builds the VAE again; a change on the
+  driver's side needs the ComfyUI restart in any case.
+- If a Worker answered without the current decode proof or code census,
+  update the driver and Workers together and restart them. A reply for
+  another rank, world size, decode or unit also leaves the work on the driver.
+- If attention code or binding sites differ, check the attention packages
+  and custom nodes on both hosts. A function can keep the same name after a
+  custom node changes its code.
+
+A WARNING `Worker-assisted VAE decode is off for this VAE while this holds:
+<reason>` is logged once for a VAE whose code no Worker can be held to; each
+of its decodes then logs the same reason in its `VAE decode not split` line.
+The image is the driver's own decode, with the change in it.
+
+| Reason in the line | Meaning | What to do |
+|---|---|---|
+| `holds a <name> of its own in front of <class>.<name>` | a custom node put its own function over a method on the VAE object or one of its modules; a Worker builds its VAE from the file without it | none while that custom node patches the VAE; without it the decode splits |
+| `a forward hook is set on <module>` or `for every torch module in this process` | a custom node hooked the VAE's modules; a Worker's decode would run without the hook | as above |
+| `a node patched <names> on this VAE's patcher` | a node set an object patch on the VAE | as above |
+| `its code cannot be read` or `the VAE's code could not be read` | the VAE calls an object whose code the census cannot digest, so no Worker can be held to it | none; the decode stays on the driver |
 
 A WARNING with no decode line before it, `VAE decode not split: planning the
 split failed (<error>), so the whole decode runs here`, means the driver could

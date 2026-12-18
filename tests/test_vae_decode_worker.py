@@ -16,24 +16,26 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from dgx_monarch import vae_decode_env
+from dgx_monarch import vae_decode_census, vae_decode_env
 from dgx_monarch.actor import vae_decode
 from dgx_monarch.vae_decode_plan import pretouched_cpu
+from vae_decode_wire_helpers import destination, environment
 
 
-def _request(**overrides):
+def _request(*, model=None, **overrides):
     request = {
-        "schema": 1, "kind": "multidim", "unit": 3, "input": torch.zeros(1, 4, 2, 5, 5, dtype=torch.bfloat16),
+        "schema": 2, **destination(), "census": vae_decode_census.census(model or _held().vae),
+        "kind": "multidim", "unit": 3, "input": torch.zeros(1, 4, 2, 5, 5, dtype=torch.bfloat16),
         "vae": {"folder": "vae", "name": "wan_2.1_vae.safetensors", "signature": "sig", "metadata": None,
-                "dtype": "torch.bfloat16", "weight_fingerprint": "digest"},
-        "output_dtype": "torch.float32", "env": {"vae_class": "Fake"},
+                "dtype": "torch.bfloat16", "weight_fingerprint": "d" * 32},
+        "output_dtype": "torch.float32", "env": environment(),
     }
     request.update(overrides)
     return request
 
 
 def _worker(**overrides):
-    values = {"rank": 1, "_setup_key": ("topology",), "_active_worker_args": {}, "uma_reserve_gb": 0.0}
+    values = {"rank": 1, "world": 2, "_setup_key": ("topology",), "_active_worker_args": {}, "uma_reserve_gb": 0.0}
     values.update(overrides)
     return SimpleNamespace(**values)
 
@@ -41,7 +43,7 @@ def _worker(**overrides):
 @pytest.mark.parametrize("worker,request_overrides,expected", [
     (_worker(_setup_key=None), {}, "this rank has not completed setup"),
     (_worker(_active_worker_args={"comfy_managed": True}), {}, "comfy_managed residency is on"),
-    (_worker(), {"schema": 2}, "not a schema-1 VAE decode unit"),
+    (_worker(), {"schema": 1}, "lacks the current decode proof"),
     (_worker(), {"kind": "audio"}, "names no known unit kind"),
     (_worker(), {"input": [1, 2, 3]}, "must arrive as a CPU tensor"),
     (_worker(), {"vae": {"folder": "vae", "name": "../../etc/passwd", "dtype": "torch.float32"}},
@@ -53,7 +55,7 @@ def _worker(**overrides):
 def test_a_unit_this_rank_cannot_decode_is_declined_not_raised(worker, request_overrides, expected):
     reply = vae_decode.run(worker, _request(**request_overrides))
     assert reply["ok"] is False and expected in reply["reason"]
-    assert reply["schema"] == 1 and reply["rank"] == 1 and "seconds" in reply
+    assert reply["schema"] == 2 and reply["rank"] == 1 and "seconds" in reply
 
 
 class _Fsm(torch.nn.Module):
@@ -69,7 +71,7 @@ def _held(env=None):
                           memory_used_decode=lambda shape, dtype: 1 << 20)
     return vae_decode.ResidentVae(key=("vae", "wan_2.1_vae.safetensors", "sig", "torch.bfloat16", "m"), vae=vae,
                                   label="vae/wan_2.1_vae.safetensors", bytes=254 << 20, dtype="torch.bfloat16",
-                                  env=env or {"vae_class": "Fake"}, load_s=2.5, weight_fingerprint="digest")
+                                  env=environment(**(env or {})), load_s=2.5, weight_fingerprint="d" * 32)
 
 
 @pytest.fixture
@@ -84,16 +86,34 @@ def comfy_stub(monkeypatch):
     return management
 
 
+@pytest.mark.parametrize("kind", ["multidim", "h3_chunk"])
+def test_the_worker_refuses_a_matching_synthetic_unit_before_compute(monkeypatch, comfy_stub, kind):
+    held = _held()
+    monkeypatch.setattr(vae_decode, "_resident", lambda worker, spec: (held, False))
+    monkeypatch.setattr(vae_decode, "_run_unit", lambda *_: pytest.fail("unreviewed unit reached compute"))
+    request = _request(model=held.vae, kind=kind, output_dtype=None if kind == "h3_chunk" else "torch.float32")
+    reply = vae_decode.run(_worker(), request)
+    assert reply["ok"] is False and "unreviewed" in reply["reason"] and "output" not in reply
+    assert reply["census"] == vae_decode_census.digest(request["census"])
+
+
 def test_a_decoded_unit_comes_back_on_the_wire_as_the_stock_function_returns_it(monkeypatch, comfy_stub):
+    from vae_decode_witness import worker_example
+
     held = _held()
     monkeypatch.setattr(vae_decode, "_resident", lambda worker, spec: (held, True))
     latent = torch.randn(1, 4, 2, 5, 5).to(torch.bfloat16)
-    reply = vae_decode.run(_worker(), _request(input=latent))
+    worker, request = _worker(), _request(input=latent)
+    worker_example(monkeypatch, worker, held.vae, request)
+    reply = vae_decode.run(worker, request)
     assert reply["ok"] is True and reply["loaded"] is True and reply["load_s"] == 2.5
-    assert set(reply) == {"schema", "host", "rank", "unit", "ok", "output", "loaded", "load_s", "seconds"}
+    assert set(reply) == {"schema", "host", "rank", "world", "context", "census", "unit", "ok",
+                          "output", "loaded", "load_s", "seconds"}
     assert reply["output"].device.type == "cpu" and reply["output"].dtype == torch.float32
     assert torch.equal(reply["output"], latent.float().repeat_interleave(2, dim=-1))
-    chunk = vae_decode.run(_worker(), _request(kind="h3_chunk", output_dtype=None, input=latent))
+    worker, request = _worker(), _request(kind="h3_chunk", output_dtype=None, input=latent)
+    worker_example(monkeypatch, worker, held.vae, request)
+    chunk = vae_decode.run(worker, request)
     assert chunk["ok"] is True and chunk["output"].dtype == torch.bfloat16
     assert torch.equal(chunk["output"], latent.repeat_interleave(4, dim=2))
 
@@ -101,19 +121,23 @@ def test_a_decoded_unit_comes_back_on_the_wire_as_the_stock_function_returns_it(
 def test_a_poisoned_context_declines_and_a_failed_decode_is_probed(monkeypatch, comfy_stub):
     """A unit never runs on a dead CUDA context, and a sticky fault met here is noted at once."""
     from dgx_monarch.actor import failure
+    from vae_decode_witness import worker_example
 
     held = _held()
     monkeypatch.setattr(vae_decode, "_resident", lambda worker, spec: (held, False))
     reply = vae_decode.run(_worker(_cuda_context_poisoned=True), _request())
     assert reply["ok"] is False and "CUDA context is poisoned" in reply["reason"]
 
-    def sticky(_latent):
+    def sticky(_self, _latent):
         raise RuntimeError("CUDA error: an illegal memory access was encountered")
 
-    held.vae.first_stage_model.decode = sticky
+    monkeypatch.setattr(_Fsm, "decode", sticky)
     monkeypatch.setattr(failure, "_cuda_context_dead", lambda: True)
     worker = _worker()
-    reply = vae_decode.run(worker, _request())
+    request = _request()
+    worker_example(monkeypatch, worker, held.vae, request)
+    reply = vae_decode.run(worker, request)
+    assert "an illegal memory access was encountered" in reply["reason"]
     assert reply["ok"] is False and "the decode failed" in reply["reason"]
     assert worker._cuda_context_poisoned is True
 
@@ -121,7 +145,7 @@ def test_a_poisoned_context_declines_and_a_failed_decode_is_probed(monkeypatch, 
 def test_a_different_decode_environment_is_declined(monkeypatch, comfy_stub):
     held = _held(env={"vae_class": "Fake", "torch": "2.12.0+cu132", "comfy": "426f5eea5abc"})
     monkeypatch.setattr(vae_decode, "_resident", lambda worker, spec: (held, False))
-    reply = vae_decode.run(_worker(), _request(env={"vae_class": "Fake", "torch": "2.11.0", "comfy": "426f5eea5abc"}))
+    reply = vae_decode.run(_worker(), _request(env=environment(torch="2.11.0", comfy="426f5eea5abc")))
     assert reply["ok"] is False
     assert reply["reason"] == "torch '2.12.0+cu132' differs from the driver's '2.11.0'"
 
@@ -129,16 +153,20 @@ def test_a_different_decode_environment_is_declined(monkeypatch, comfy_stub):
 @pytest.mark.parametrize("flag", ["noncausal", "not_video"])
 def test_a_one_pass_minimax_h3_vae_declines_a_chunk(monkeypatch, comfy_stub, flag):
     """A Sol-H3-VAE decoder or a p-h3-image VAE has no chunk for a rank to decode."""
+    from vae_decode_witness import worker_example
+
     held = _held()
     if flag == "noncausal":
         held.vae.first_stage_model.noncausal = True
     else:
         held.vae.not_video = True
     monkeypatch.setattr(vae_decode, "_resident", lambda worker, spec: (held, False))
-    reply = vae_decode.run(_worker(), _request(kind="h3_chunk", output_dtype=None))
+    reply = vae_decode.run(_worker(), _request(model=held.vae, kind="h3_chunk", output_dtype=None))
     assert reply["ok"] is False and "has no chunk to decode" in reply["reason"]
     # A tile of the tiled-loop families never reads these flags.
-    assert vae_decode.run(_worker(), _request())["ok"] is True
+    worker, request = _worker(), _request(model=held.vae)
+    worker_example(monkeypatch, worker, held.vae, request)
+    assert vae_decode.run(worker, request)["ok"] is True
 
 
 def test_a_unit_that_does_not_fit_is_declined(monkeypatch, comfy_stub):
@@ -146,7 +174,7 @@ def test_a_unit_that_does_not_fit_is_declined(monkeypatch, comfy_stub):
     held.vae.memory_used_decode = lambda shape, dtype: 30 << 30
     monkeypatch.setattr(vae_decode, "_resident", lambda worker, spec: (held, False))
     monkeypatch.setattr(vae_decode, "_available_bytes", lambda: 32 << 30)
-    reply = vae_decode.run(_worker(), _request())
+    reply = vae_decode.run(_worker(), _request(model=held.vae))
     assert reply["ok"] is False
     assert reply["reason"] == ("not enough memory to decode the unit: 30.0 GiB plus a 5.0 GiB floor "
                                "against 32.0 GiB available")
@@ -276,14 +304,14 @@ def test_the_worker_decodes_under_the_drivers_attention_and_flags_then_restores(
     driver_choice.__module__, driver_choice.__qualname__ = "fake_attention_module", "driver_choice"
     monkeypatch.setitem(sys.modules, "fake_vae_module", module)
     monkeypatch.setitem(sys.modules, "fake_attention_module", driver_module)
-    block = torch.nn.Module()
+    block = type("Block", (torch.nn.Module,), {"__module__": module.__name__})()
     block.optimized_attention = own_choice
     fsm = torch.nn.Sequential(block)
     before = torch.backends.cudnn.benchmark
-    driver_env = {"attention": {"global:fake_vae_module": {"name": "fake_attention_module.driver_choice",
-                                                           "registry": None},
-                                "attr:optimized_attention": {"name": "fake_attention_module.driver_choice",
-                                                             "registry": None}},
+    binding = {"name": "fake_attention_module.driver_choice", "registry": None,
+               "code": vae_decode_census.attention_digest(driver_choice)}
+    assert binding["code"]
+    driver_env = {"attention": {"global:fake_vae_module": binding, "attr:optimized_attention:0": binding},
                   "flags": {"cudnn.benchmark": not before}}
     with vae_decode_env.adopted(fsm, driver_env):
         assert module.optimized_attention is driver_choice and block.optimized_attention is driver_choice
@@ -298,15 +326,15 @@ def test_an_attention_kernel_this_host_cannot_run_is_a_decline(monkeypatch):
     monkeypatch.setitem(sys.modules, "fake_vae_module_2", module)
     monkeypatch.setattr(vae_decode_env, "_registry", lambda: {"pytorch": object()})
     env = {"attention": {"global:fake_vae_module_2": {"name": "comfy.ldm.modules.attention.attention_sage",
-                                                      "registry": "sage"}}}
+                                                      "registry": "sage", "code": "a" * 32}}}
     with pytest.raises(vae_decode_env.Decline, match="attention 'sage' is not available on this host"):
-        with vae_decode_env.adopted(torch.nn.Sequential(), env):
+        with vae_decode_env.adopted(type("Block", (torch.nn.Module,), {"__module__": module.__name__})(), env):
             pass
 
 
 def test_the_compared_fields_and_their_text():
-    driver = {"comfy": "a", "torch": "2.12.0", "cuda": "13.2", "kitchen": "0.2.40", "vae_class": "x.WanVAE"}
+    driver = {"comfy": "a" * 12, "torch": "2.12.0", "cuda": "13.2", "kitchen": "0.2.40", "vae_class": "x.WanVAE"}
     assert vae_decode_env.mismatches(driver, dict(driver)) == []
     here = {**driver, "kitchen": "0.2.37"}
     assert vae_decode_env.mismatches(driver, here) == ["kitchen '0.2.37' differs from the driver's '0.2.40'"]
-    assert vae_decode_env.COMPARED == ("comfy", "torch", "cuda", "kitchen", "vae_class")
+    assert vae_decode_env.COMPARED == ("comfy", "torch", "cuda", "kitchen", "einops", "vae_class")

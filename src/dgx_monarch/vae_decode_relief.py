@@ -99,6 +99,7 @@ from typing import Any
 
 from . import driver_uma_memory
 from .log import get_logger
+from .vae_decode_wrappers import DecodeWrapper
 
 log = get_logger(__name__)
 
@@ -402,7 +403,11 @@ def with_relief(original: Callable[..., Any]) -> Callable[..., Any]:
         return original(self, *args, **kwargs)
 
     setattr(decode_after_relief, _KEY, True)
+    _DECODE_WRAPPER.remember(decode_after_relief, original)
     return decode_after_relief
+
+
+_DECODE_WRAPPER = DecodeWrapper(with_relief, _KEY, relieve, _set)
 
 
 def install_driver() -> str:

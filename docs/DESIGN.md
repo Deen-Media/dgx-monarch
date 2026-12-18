@@ -1854,10 +1854,10 @@ a mask or establish masked-row fidelity. See the
 "auto"` (absent means off, the default), the stock VAE Decode and VAE Decode
 (Tiled) nodes split a video decode over the Workers wherever the family
 allows ([MODELS.md](MODELS.md#worker-assisted-vae-decode)). The Init node arms
-it for the mesh it attaches (`vae_decode_route.py`). Six rules hold it:
+it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
 
-- **The reference is ComfyUI's one-host tiled decode**, and the split output
-  is byte-identical to it. Stock tiled and untiled decodes already differ, so
+- **The reference is ComfyUI's one-host tiled decode.** The split tests
+  compare the output bytes with that reference. Tiled and untiled decodes differ, so
   the untiled VAE Decode of a family that tiles through `tiled_scale_multidim`
   never splits; MiniMax H3's VAE tiles itself, so both nodes split there.
 - **ComfyUI's loop runs once, on the driver, with only its per-unit decode
@@ -1877,22 +1877,196 @@ it for the mesh it attaches (`vae_decode_route.py`). Six rules hold it:
   (`vae_decode_remote.REPLY_BUDGET_BYTES`, 2 GiB): each claim reserves the
   bytes of the reply the stock function would return, and the reservation ends
   when the loop takes the reply or the unit fails. While the next unit would
-  not fit, the rank waits, and it resumes as the loop drains replies.
+  not fit, the rank waits, and it resumes as the loop drains replies. A
+  unit's input is built when a rank claims the unit, by that rank's pump, and
+  is not kept: the driver builds none for a unit it decodes itself, at most
+  two exist for a rank, and an input that cannot be built retires that rank
+  like any failed send. A pump does no device work, so a latent that lives on
+  a device (MiniMax H3's, which the model holds on the decode device) is
+  copied to host memory once by the decode thread before the pumps start, and
+  its units are cut from that copy (`vae_decode_plan.py`).
 - **A Worker's decode must be the driver's decode.** The Worker loads the same
   file (same name, same artifact signature) with the driver's VAE dtype, casts
   to the driver's output dtype, and decodes under the driver's attention
   functions and torch backend flags, putting its own back after. A different
-  ComfyUI commit, torch or CUDA build, comfy-kitchen release or VAE class is a
+  ComfyUI commit, torch or CUDA build, comfy-kitchen or einops release or VAE class is a
   decline, and so is an attention kernel the Worker cannot run
-  (`vae_decode_env.py`). A driver VAE whose compute dtype ComfyUI's VAE
+  (`vae_decode_env.py`). A Worker records the revision after importing
+  `comfy.model_management`. The driver records it when ComfyUI loads this
+  package. Both identify the checkout from loaded package and module paths,
+  including a namespace package without an initializer. Only one consistent
+  source tree with a readable Git revision qualifies. Each process keeps
+  its first reading even if that reading failed. The driver and Worker
+  compare the first twelve hexadecimal digits of a validated full object ID.
+  This label cannot prove that the working files match the commit or that
+  later imports came from the same revision. The code checks below still
+  apply. A driver VAE whose compute dtype ComfyUI's VAE
   Compute Dtype node set stays on the driver: that node keeps the weights the
   loader built, and a Worker builds its VAE in one dtype
   (`vae_decode_remote.vae_source`). So does a VAE with quantized layers, which
   Load VAE builds to compute in a dtype of its own and a Worker would build in
   the VAE dtype (`vae_decode_families.classify`), and every decode on a driver
   whose ComfyUI decodes the VAE on the CPU, since a Worker decodes on its GPU
-  (`vae_decode_route._open`). The Worker resolves the file by the name Load VAE
-  lists, not by where a symlink under the vae folder points. It also refuses a
+  (`vae_decode_route._open`). So does a MiniMax H3 VAE object on which another
+  extension replaced `decode_temporal` or `_adaptive_decode`: the split stands
+  in for those two methods on the object and calls the class's own, so it
+  would decode past the replacement, and no Worker holds it. A child module
+  set under one of those names counts too: Python still calls the class's
+  method, but torch would refuse the split's own stand-in there. What the split
+  puts on a VAE object it takes off again, and it puts back what the object
+  held. The Worker resolves the file by the name Load VAE
+  lists, not by where a symlink under the vae folder points.
+- **A Worker's decode must run the driver's code.** A Worker decodes with the
+  code its own process holds, so a change another extension made to the VAE's
+  code on the driver alone would put two decoders into one image. Both sides
+  take one census of that code with the same function
+  (`vae_decode_census.census`): for the VAE object and every module under its
+  `first_stage_model`, the class's qualified name and, for each class in its
+  MRO outside torch and the builtins, each function the class defines with a
+  digest of its code (no file name, no line number), and each function those
+  objects hold as an attribute of their own. A unit's code reaches further
+  than those classes, so every name the decoder model's code reads as a
+  global, and every attribute read straight off a module it names, is
+  followed to what it is bound to, within the top package of the decoder's
+  classes (`comfy` for ComfyUI's VAEs): code there gets an entry with its
+  digest. For each helper reached within that package, the census reads
+  values from the helper's own namespace. If two functions see conflicting
+  bindings under one name, the unit stays local. When a global or a table
+  refers to a class in that package, the census compares the order of its
+  bases, its methods and its settings. The census records the full method
+  resolution order of the VAE and each registered module. Reversing two
+  parents can change which multiplier or method a decoder uses even when
+  both parents are unchanged. An ambiguous order keeps the decode local.
+  Registered modules also contribute settings from their own classes and
+  inherited classes outside torch and the builtins. A method can read a
+  multiplier from a dictionary on its class without naming that class
+  in a global. The census checks
+  that dictionary even when the method reads it through `self`,
+  `type(self)` or `__class__`. An unreadable setting or two different
+  definitions with the same qualified name keep the decode local. An ordinary
+  bound method must also agree on the other methods of its receiver. A class
+  captured by a function keeps the decode local unless it is the enclosing
+  class, an explicitly supported builtin or Tensor reference, or a stock
+  constructor default whose class the census checks separately. The census
+  trusts specific standard library and installed dependency classes only at
+  their actual loaded bindings. The census also catches
+  a change on one host to `torch_cat_if_needed`, a helper the Wan VAE
+  imports and calls by name. The VAE object's own class (`comfy.sd.VAE`)
+  contributes code and base order. A unit never runs its methods, so
+  the census skips their global reads, including a patcher class that
+  DynamicVRAM rebinds on the driver. The driver takes the census once
+  per decode, after the other checks
+  `vae_decode_route._open` makes and before the plan is read (so a decode
+  that then stays here for one tile or one chunk has paid it), sends it with
+  every unit, and counts a reply only when it echoes the same census; the
+  weight digest below comes later. A Worker takes its own at every
+  unit and declines when an entry differs, naming the entries. Three changes
+  cannot be the same on a Worker, which builds its VAE from the file, and
+  keep the decode on the driver before any rank is asked: an attribute an
+  object holds in front of a function or a method its class defines, a
+  forward hook or pre-hook on any of the modules or one set for every module,
+  and an object patch on the VAE's patcher. So does code the census cannot
+  read. The census also compares plain decoder settings, including nested
+  dictionaries, lists and tuples, and follows named tables of functions
+  and values within depth and size limits. A directly referenced torch
+  function can change the census even when its name stays the same.
+
+  The census and the attention check walk the same registered module
+  graph. Each module has one position in the walk. Every registered
+  child name contributes its target in registration order, including
+  repeated targets and explicit empty entries. Cycles, unknown traversal
+  overrides and graphs exceeding the bounds stay local. Shared lists
+  and dictionaries in decoder settings retain their reference relationships.
+  The comparison includes scalar bit patterns and mapping insertion order.
+
+  The file weight check cannot see nonpersistent buffers. The census
+  checks them separately on each request, including names, owners, order,
+  aliases, dtype, shape, strides and logical bytes. Each of at most 256
+  registrations can hold up to 64 KiB, with 2 MiB total. An expanded view
+  counts at its logical size. Only ordinary strided CPU and CUDA tensors
+  with no active dispatch override are eligible. Unsupported or unreadable
+  buffers keep a decode local. The comparison can require a device copy.
+
+  Splitting calls among ranks can change the answer from a callback that
+  counts earlier calls, even when each process starts with identical state.
+  The checks reject changes to closed-over variables and uncertain uses of
+  mutable inputs. They allow direct reads of values selected by literal
+  indices and reviewed stock uses of invocation-local inputs.
+
+  A decoder can also count units through an option on a child module.
+  The census checks stores and deletes against instance settings and
+  checks how each mutable setting is used, including in helpers. LTX
+  keeps intermediate values in per-thread dictionaries until its
+  encoder or decoder clears them in a finally block. These maps must
+  start empty and private to a block. Only the reviewed implementations
+  with the corresponding cleanup can use them. The checks also
+  distinguish stock initializer definitions from references to them
+  during a unit. Unrecognized uses can keep the decode on the driver.
+
+  A cast wrapper can change a weight or bias without changing the bytes
+  that the weight digest reads. A pending wrapper on the patcher or a
+  transform on a layer therefore keeps the decode on the driver, even if
+  both processes appear to have installed the same wrapper. Stock empty
+  transform lists and unset low-memory callbacks are eligible.
+
+  The comparison leaves out the loader's placement counters and patch
+  identifiers. Specific memory accounting functions can read local cgroup
+  paths and the resident model list. Cancellation checks can use a local
+  lock. Only the installed functions named in `vae_decode_census.py`
+  can use these exceptions. The census checks each reference to the memory
+  helpers separately, including references to a function already seen.
+  A registered operation that uses a directory count or capacity directly
+  as a numerical input stays local. Stock users can still size a chunk,
+  attention work or a staging buffer from available memory.
+  The census checks the function and its globals
+  against the loaded module. It checks the source declaration against a
+  reviewed digest, compiles those bounded bytes without executing them and
+  compares the resulting code to the live function. Other globals still
+  count. New or unreadable source loses the exception, so the value must
+  compare normally or the decoder stays local.
+  Memory pressure may still change which kernel
+  runs on a GPU. The CPU checks cannot establish that those outputs match.
+
+  Each attention binding has its own location and digest. The Worker resolves
+  the driver's choice, checks the locations and code, then installs the
+  functions for the unit. A shared name alone cannot establish agreement.
+  A decoder can retain a method, helper or module after another import
+  replaces the published module. The census leaves an attention choice to
+  the Worker only if the code reads the exact namespace the Worker updates.
+  A stale namespace keeps the decode local even when names and code match.
+  When reading through this package's wrappers the census verifies the
+  wrapper's code against its factory. Copying its attributes onto a new
+  wrapper leaves that wrapper visible.
+
+  A registered Python function can capture different inputs under the same
+  key. The digest reads closure cells, positional and keyword defaults,
+  partial arguments and ordinary bound methods' instance dictionaries.
+  It distinguishes scalar types, floating point bit patterns, slices,
+  torch dtypes, list and tuple boundaries and dictionary insertion order.
+  Reading a receiver requires an ordinary instance dictionary and no extra
+  class settings. A class receiver, a tensor, a namespace object, a set,
+  a shared list or dictionary, or a cycle in captured data keeps the unit
+  local. The input walk allows 65,536 values per reader, depth eight,
+  integers up to 4,096 bits and a total of 1,048,576 characters or bytes
+  of text and binary arguments. The code check recognizes the original
+  unbound Tensor operation held by a Python wrapper. It cannot establish
+  the behavior of a native operation with its own receiver state.
+
+  The unit protocol requires schema 2 in both directions. The driver checks
+  the reply's success flag, rank, world size, unit, decode context and code
+  digest before accepting a tensor. Each Fleet host runs a separate world
+  of one. The driver derives a distinct context for each selected slot.
+  Older peers leave the unit on the driver. A Worker that reports different
+  code keeps that VAE local until the driver's census changes or it reloads
+  the VAE.
+
+  The CPU canary traces a generated unit per supported decoder and compares
+  the executed Python code with the functions the census and attention
+  checks read. The test lists exceptions for memory accounting and for
+  specific helpers covered by dependency versions. It exercises one input
+  per decoder. Other shapes, dynamic lookups, compiled kernels and changes
+  inside a dependency without a version change can escape these checks.
+- **A Worker's decode must use the driver's weights.** A Worker refuses a
   file whose stat changed between its signature check and its load, and a load
   whose weights do not hash to the digest the driver sent
   (`vae_decode_env.weight_fingerprint`). Each side reads its own file's
@@ -1949,10 +2123,13 @@ it for the mesh it attaches (`vae_decode_route.py`). Six rules hold it:
   reclaims it like any other reloadable cache. A DiT price reads MemAvailable, which counts a resident
   decode VAE as spent until it is dropped.
 - **Fail-open, and the knob stays on the driver.** A rank that raises,
-  declines, times out or answers with the wrong dtype or shape (every
-  dimension is checked against what the stock function returns for that
-  unit) is retired for that decode, and its units are decoded on the driver with one WARNING naming
-  the cause: a failure costs time, never a wrong image. An error while the
+  declines, times out, answers for another unit than the one it was asked
+  for, or answers with the wrong dtype or shape (every dimension is checked
+  against what the stock function returns for the unit that was asked) is
+  retired for that decode, and its units are decoded on the driver with one WARNING naming
+  the cause: a failure costs time, never a wrong image. Whatever ends a
+  rank's pump retires the rank first, so the loop never waits for a rank that
+  no longer has one. An error while the
   driver plans the split ends the split, never the decode: the whole decode
   runs on the driver with one WARNING. `worker_vae_decode`
   never reaches an actor, so it stays out of the published worker policy,
@@ -3700,11 +3877,14 @@ what stock gives for image i alone. Three things bound it:
   an audio VAE carries `extra_1d_channel`. A VAE that lacks one of the three
   attributes is left whole.
 - **It steps aside, it does not break a render.** A call with arguments this
-  version does not know, a batch it cannot slice or results it cannot join
-  hand the call back to stock's whole batch, once and for the life of the
-  process, with one WARNING. An error ComfyUI itself raises on an image (out
-  of memory, a cancelled prompt) is passed on, and nothing runs again after
-  it. The surface canary holds the call's shape and the canary runs the
+  version does not know, a batch it cannot slice or results that are not one
+  image's latent each (another type, shape, dtype, layout or device) hand the call
+  back to stock's whole batch, once and for the life of the process, with one
+  WARNING. An error ComfyUI itself raises on an image (out of memory, a
+  cancelled prompt) is passed on, and so is running out of memory while the
+  results are joined: nothing runs again after either, no larger whole-batch
+  encode follows under the same pressure, and the rule stays on for the next
+  batch. The surface canary holds the call's shape and the canary runs the
   rule's test on ComfyUI's real `VAE`.
 - **It is not what a box without this pack gives.** A stock ComfyUI with room
   for the whole batch encodes each image beside the others and gets other
@@ -5374,6 +5554,14 @@ dgx-monarch/
 │   │                          #   and why the rest do not
 │   ├── vae_decode_env.py      # what a Worker's decode shares with the
 │   │                          #   driver's: compared, or adopted for the decode
+│   ├── vae_decode_protocol.py # required evidence for each unit request
+│   ├── vae_decode_census.py   # the census of a VAE's code both sides take,
+│   │                          #   so a split runs only on the same code
+│   │                          #   (stdlib leaf)
+│   ├── vae_decode_code.py     # digests of Python code without its file
+│   │                          #   name or line numbers (stdlib leaf)
+│   ├── vae_decode_reads.py    # the names a function's code reads, followed
+│   │                          #   to what they are bound to (stdlib leaf)
 │   ├── vae_decode_remote.py   # the per-unit RPC, its wire shape and the VAE's
 │   │                          #   file identity
 │   ├── vae_decode_telemetry.py # one INFO line per decode, the fallback

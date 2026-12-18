@@ -37,6 +37,7 @@ from dgx_monarch.actor import vae_decode
 from dgx_monarch.vae_decode_families import DECODE_TILED
 from test_vae_decode_route import _handle, _vae
 from test_vae_decode_split_comfy import comfy  # noqa: F401  (the real-ComfyUI fixture)
+from vae_decode_wire_helpers import destination, environment, evidence
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "dgx_monarch"
 
@@ -253,7 +254,7 @@ def _worker_paths(monkeypatch, folder: Path):
 
 def _unit_request(source: dict, env: dict) -> dict:
     base = vae_decode_remote.request_base("multidim", source, env, torch.float32)
-    return {**base, "unit": 0, "input": torch.zeros(1, 16, 1, 2, 2)}
+    return {**base, **destination(), "census": evidence()["census"], "unit": 0, "input": torch.zeros(1, 16, 1, 2, 2)}
 
 
 def test_an_entry_comfy_builds_that_the_file_lacks_matches_on_the_load_and_reuse_paths(
@@ -329,7 +330,23 @@ def test_the_worker_imports_no_driver_mesh_module_for_its_decode():
     assert not {name for name in imported if name == "vae_decode_remote" or name.startswith("mesh")}, imported
     leaf = ast.parse((SRC / "vae_decode_env.py").read_text(encoding="utf-8"))
     sources = {node.module for node in ast.walk(leaf) if isinstance(node, ast.ImportFrom) and node.level}
-    assert sources <= {"gate_ledger", "log", "safetensors_header"}, sources  # log imports only the stdlib
+    # Leaves: log imports only the stdlib, safetensors_header adds log, gate_ledger_io adds finite_json.
+    leaf_modules = {
+        "vae_decode_buffers", "vae_decode_capacity", "vae_decode_census", "vae_decode_classes",
+        "vae_decode_code", "vae_decode_declarations", "vae_decode_env", "vae_decode_graph",
+        "vae_decode_history", "vae_decode_placement", "vae_decode_protocol", "vae_decode_reads",
+        "vae_decode_state", "vae_decode_stock", "vae_decode_wrappers",
+    }
+    assert sources <= {"gate_ledger_io", "log", "safetensors_header", *leaf_modules}, sources
+    for module in sorted(leaf_modules - {"vae_decode_env"}):
+        tree = ast.parse((SRC / f"{module}.py").read_text(encoding="utf-8"))
+        own = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.level}
+        assert own <= leaf_modules, (module, own)
+        assert not {name for name in own if name in ("vae_decode_remote", "vae_decode_route") or name.startswith("mesh")}
+        external = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and not n.level}
+        external.update(a.name for n in ast.walk(tree) for a in (n.names if isinstance(n, ast.Import) else ()))
+        allowed_ext = sys.stdlib_module_names | ({"torch"} if module == "vae_decode_buffers" else set())
+        assert {name.partition(".")[0] for name in external} <= allowed_ext, (module, external)
 
 
 def _loader_vae(tmp_path, monkeypatch, model=None, file_state=None, **fsm_attributes):
@@ -410,7 +427,7 @@ def _built(model: torch.nn.Module, dtype) -> SimpleNamespace:
                            patcher=SimpleNamespace(patch_model=lambda **_kwargs: None))
 
 
-def _worker_load(tmp_path, monkeypatch, file_state, build, digest="driver-digest"):
+def _worker_load(tmp_path, monkeypatch, file_state, build, digest="d" * 32):
     folder = tmp_path / "worker"
     folder.mkdir()
     path = _save(folder / "wan.safetensors", file_state)
@@ -420,8 +437,8 @@ def _worker_load(tmp_path, monkeypatch, file_state, build, digest="driver-digest
     from dgx_monarch.vae_decode_env import qualified
 
     model_class = qualified(type(build(sd=dict(file_state), dtype=torch.bfloat16).first_stage_model))
-    request = {"schema": 1, "kind": "multidim", "unit": 0, "input": torch.zeros(1, 4, 1, 2, 2),
-               "output_dtype": "torch.float32", "env": {"vae_class": model_class},
+    request = {**evidence(), **destination(), "kind": "multidim", "unit": 0, "input": torch.zeros(1, 4, 1, 2, 2),
+               "output_dtype": "torch.float32", "env": environment(vae_class=model_class),
                "vae": {"folder": "vae", "name": "wan.safetensors", "signature": artifact_signature(str(path)),
                        "metadata": None, "dtype": "torch.bfloat16", "weight_fingerprint": digest}}
     return vae_decode._resident(worker, vae_decode._validated(request))
@@ -494,6 +511,8 @@ def _route(monkeypatch, vae, ranks):
     monkeypatch.setattr(vae_decode_route, "armed_handle", lambda: _handle())
     monkeypatch.setattr(vae_decode_remote, "remote_ranks", lambda _handle: list(ranks))
     monkeypatch.setattr(vae_decode_env, "describe", lambda _vae: {"vae_class": "x"})
+    # These VAEs are stand-ins with no modules: tests/test_vae_decode_census.py holds the code census.
+    monkeypatch.setattr("dgx_monarch.vae_decode_census.for_driver", lambda _vae, _say: ({"tree": "t"}, ""))
     return vae_decode_route._open(vae, torch.empty(1, 16, 21, 60, 104), DECODE_TILED)
 
 
@@ -518,6 +537,9 @@ class _Chunked:
     def decode_temporal(self, z, output_buffer=None):
         return "stock"
 
+    def _adaptive_decode(self, z, *args, **kwargs):
+        return "stock"
+
 
 @pytest.mark.parametrize("path", ["no_ranks", "busy", "plan_error", "one_tile", "h3_unreadable", "h3_one_chunk"])
 def test_a_decode_that_asks_no_rank_never_takes_the_digest(tmp_path, monkeypatch, path):
@@ -537,21 +559,35 @@ def test_a_decode_that_asks_no_rank_never_takes_the_digest(tmp_path, monkeypatch
         assert route.run(lambda: "stock") == "stock"
         assert "the mesh is busy or not ready" in vae_decode_telemetry.last()["reason"]
     elif path in ("plan_error", "one_tile"):
+        from vae_decode_witness import driver_example
+
         _plan(monkeypatch, vae_decode_plan.PlanError("no plan") if path == "plan_error"
               else [vae_decode_plan.Geometry(0, (1, 4, 4, 4), (64, 16, 4, 1))])
-        assert route.split_multidim(lambda **_kw: "stock", _arguments()) == "stock"
+        def loop(**_kw):
+            return "stock"
+
+        driver_example(monkeypatch, vae, _route, loop, None, endpoint=(sys.modules[__name__], "_route"))
+        assert route.split_multidim(loop, _arguments()) == "stock"
     else:
-        def h3_plan(_fsm, z):
+        from vae_decode_witness import driver_example
+
+        def h3_units(_fsm, z):
             if path == "h3_unreadable":
                 raise AttributeError("no _decode_temporal_chunks")
-            return [z]
+            return [z], [z]
 
-        monkeypatch.setattr(vae_decode_plan, "h3_plan", h3_plan)
-        assert route.split_h3(_Chunked(), torch.zeros(1, 24, 3, 2, 2)) == "stock"
+        monkeypatch.setattr(vae_decode_plan, "h3_units", h3_units)
+        fsm = _Chunked()
+        vae.first_stage_model = fsm
+        driver_example(monkeypatch, vae, _route, _Chunked.decode_temporal, _Chunked._adaptive_decode,
+                       kind="h3_chunk", endpoint=(sys.modules[__name__], "_route"))
+        assert route.split_h3(fsm, torch.zeros(1, 24, 3, 2, 2)) == "stock"
     assert taken == []
 
 
 def test_a_decode_that_will_ask_a_rank_takes_the_digest_once_and_sends_it(tmp_path, monkeypatch):
+    from vae_decode_witness import driver_example
+
     taken: list = []
     _counted(monkeypatch, taken)
     vae = _loader_vae(tmp_path, monkeypatch)
@@ -568,8 +604,17 @@ def test_a_decode_that_will_ask_a_rank_takes_the_digest_once_and_sends_it(tmp_pa
 
     monkeypatch.setattr(vae_decode_route._Route, "_pumps", pumps)
     monkeypatch.setattr(vae_decode_plan, "MultidimReplay", lambda *_a, **_k: SimpleNamespace(broken=None))
-    assert route.split_multidim(lambda **_kw: "stock", _arguments()) == "stock"
-    assert route.split_multidim(lambda **_kw: "stock", _arguments()) == "stock"
+
+    def loop(**_kw):
+        return "stock"
+
+    with monkeypatch.context() as fake:
+        driver_example(fake, vae, pumps, loop, None, endpoint=(vae_decode_route._Route, "_pumps"))
+        assert route.split_multidim(loop, _arguments()) == "stock"
+        assert route.split_multidim(loop, _arguments()) == "stock"
+    assert len(sent) == 2
+    assert route.split_multidim(loop, _arguments()) == "stock"
+    assert len(sent) == 2 and any("unreviewed" in note for note in route._notes)
     assert taken == [vae] and [source["weight_fingerprint"] for source in sent] == ["digest", "digest"]
 
 
@@ -585,7 +630,8 @@ def test_the_unit_requests_carry_the_weighed_source(monkeypatch):
              "dtype": "torch.bfloat16"}
     route = vae_decode_route._Route(_handle(), Family("wan21", "multidim", frozenset({DECODE_TILED})),
                                     SimpleNamespace(), [1], cheap, {"vae_class": "x"},
-                                    vae_decode_telemetry.DecodeRecord(family="wan21", entry=DECODE_TILED))
+                                    vae_decode_telemetry.DecodeRecord(family="wan21", entry=DECODE_TILED),
+                                    evidence()["census"])
     board = vae_decode_route._Route._board([(1, 3, 8, 8)], torch.float32)
     with route._pumps(board, "multidim", [torch.zeros(1, 4, 1, 1)], torch.float32, lambda _unit: (1, 3, 8, 8),
                       torch.float32, {**cheap, "weight_fingerprint": "digest"}):
@@ -594,13 +640,20 @@ def test_the_unit_requests_carry_the_weighed_source(monkeypatch):
 
 
 def test_a_digest_the_driver_cannot_prove_keeps_the_decode_here_and_says_why(tmp_path, monkeypatch):
+    from vae_decode_witness import driver_example
+
     taken: list = []
     _counted(monkeypatch, taken, decline="the VAE's weights could not be read (RuntimeError: weights offloaded)")
     vae = _loader_vae(tmp_path, monkeypatch)
     route = _route(monkeypatch, vae, (1,))
     _plan(monkeypatch, [vae_decode_plan.Geometry(0, (1, 4, 4, 4), (256, 64, 8, 1)),
                         vae_decode_plan.Geometry(4, (1, 4, 4, 4), (256, 64, 8, 1))])
-    assert route.split_multidim(lambda **_kw: "stock", _arguments()) == "stock"
+
+    def loop(**_kw):
+        return "stock"
+
+    driver_example(monkeypatch, vae, _route, loop, None, endpoint=(sys.modules[__name__], "_route"))
+    assert route.split_multidim(loop, _arguments()) == "stock"
     assert taken == [vae] and route.record.units == 0
     assert route._notes == ["no Worker can prove it holds this VAE's weights: the VAE's weights could not be "
                             "read (RuntimeError: weights offloaded)"]
@@ -611,6 +664,7 @@ def test_a_digest_that_fails_to_read_its_file_keeps_the_decode_here_and_says_why
                                                                                 error):
     """An I/O or parse error while the driver weighs its VAE is a reason, never an error of the decode."""
     from dgx_monarch import safetensors_header
+    from vae_decode_witness import driver_example
 
     caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
     monkeypatch.setattr(vae_decode_env, "_WARNED", set(), raising=False)
@@ -622,8 +676,12 @@ def test_a_digest_that_fails_to_read_its_file_keeps_the_decode_here_and_says_why
     def broken(_path):
         raise error
 
+    def loop(**_kw):
+        return "stock"
+
     monkeypatch.setattr(safetensors_header, "read_safetensors_header", broken)
-    assert route.split_multidim(lambda **_kw: "stock", _arguments()) == "stock"
+    driver_example(monkeypatch, vae, _route, loop, None, endpoint=(sys.modules[__name__], "_route"))
+    assert route.split_multidim(loop, _arguments()) == "stock"
     assert route.record.units == 0
     assert route._notes == [f"no Worker can prove it holds this VAE's weights: the digest of vae/wan.safetensors "
                             f"could not be taken ({type(error).__name__}: {error})"]
@@ -633,6 +691,8 @@ def test_a_digest_that_fails_to_read_its_file_keeps_the_decode_here_and_says_why
 
 @pytest.mark.parametrize("error", [ValueError("bad metadata"), KeyboardInterrupt()], ids=["error", "cancel"])
 def test_any_failure_of_the_drivers_source_keeps_the_decode_here_and_a_cancel_passes(tmp_path, monkeypatch, error):
+    from vae_decode_witness import driver_example
+
     vae = _loader_vae(tmp_path, monkeypatch)
     _plan(monkeypatch, [vae_decode_plan.Geometry(0, (1, 4, 4, 4), (256, 64, 8, 1)),
                         vae_decode_plan.Geometry(4, (1, 4, 4, 4), (256, 64, 8, 1))])
@@ -641,12 +701,16 @@ def test_any_failure_of_the_drivers_source_keeps_the_decode_here_and_a_cancel_pa
     def failing(_vae, **_kwargs):
         raise error
 
+    def loop(**_kw):
+        return "stock"
+
     monkeypatch.setattr(vae_decode_remote, "vae_source", failing)
+    driver_example(monkeypatch, vae, _route, loop, None, endpoint=(sys.modules[__name__], "_route"))
     if isinstance(error, KeyboardInterrupt):
         with pytest.raises(KeyboardInterrupt):
-            route.split_multidim(lambda **_kw: "stock", _arguments())
+            route.split_multidim(loop, _arguments())
         return
-    assert route.split_multidim(lambda **_kw: "stock", _arguments()) == "stock"
+    assert route.split_multidim(loop, _arguments()) == "stock"
     assert route._notes == ["no Worker can prove it holds this VAE's weights: taking its digest failed "
                             "(ValueError: bad metadata)"]
 
@@ -866,8 +930,8 @@ def _request(digest):
            "dtype": "torch.bfloat16"}
     if digest is not None:
         vae["weight_fingerprint"] = digest
-    return {"schema": 1, "kind": "multidim", "unit": 0, "input": torch.zeros(1, 4, 1, 2, 2), "vae": vae,
-            "output_dtype": "torch.float32", "env": {"vae_class": "Fake"}}
+    return {**evidence(), **destination(), "kind": "multidim", "unit": 0, "input": torch.zeros(1, 4, 1, 2, 2), "vae": vae,
+            "output_dtype": "torch.float32", "env": environment()}
 
 
 @pytest.mark.parametrize("digest", [None, "", 7])
@@ -884,7 +948,7 @@ def _held(digest):
 
 
 def test_a_held_vae_whose_digest_differs_is_loaded_again_and_declines(monkeypatch):
-    worker = SimpleNamespace(_vae_resident=_held("held-digest"))
+    worker = SimpleNamespace(_vae_resident=_held("a" * 32))
     loads, drops = [], []
 
     def load(_worker, spec):
@@ -894,9 +958,9 @@ def test_a_held_vae_whose_digest_differs_is_loaded_again_and_declines(monkeypatc
     monkeypatch.setattr(vae_decode, "_load", load)
     monkeypatch.setattr(vae_decode, "drop_resident", lambda w: drops.append(w._vae_resident))
     with pytest.raises(vae_decode.Decline, match="differ from the driver's VAE"):
-        vae_decode._resident(worker, vae_decode._validated(_request("driver-digest")))
-    assert loads == ["driver-digest"] and len(drops) == 1
+        vae_decode._resident(worker, vae_decode._validated(_request("d" * 32)))
+    assert loads == ["d" * 32] and len(drops) == 1
 
-    same = SimpleNamespace(_vae_resident=_held("driver-digest"))
-    held, loaded = vae_decode._resident(same, vae_decode._validated(_request("driver-digest")))
-    assert held is same._vae_resident and loaded is False and loads == ["driver-digest"]
+    same = SimpleNamespace(_vae_resident=_held("d" * 32))
+    held, loaded = vae_decode._resident(same, vae_decode._validated(_request("d" * 32)))
+    assert held is same._vae_resident and loaded is False and loads == ["d" * 32]

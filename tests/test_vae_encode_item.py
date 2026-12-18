@@ -102,6 +102,32 @@ def test_an_error_comfyui_raises_on_an_image_is_passed_on_and_nothing_runs_again
     assert calls[3:] == [1, 1]  # and the rule is still on for the next call
 
 
+@pytest.mark.parametrize("error", [torch.OutOfMemoryError("CUDA out of memory"),
+                                   RuntimeError("DefaultCPUAllocator: not enough memory")],
+                         ids=["device", "host"])
+def test_a_join_that_runs_out_of_memory_is_passed_on_and_the_rule_stays_on(monkeypatch, caplog, error):
+    """Running out of memory while joining is ComfyUI's error, as on an image: no larger whole-batch
+    encode follows it, and the next batch is still one image a call."""
+    encode, seen = _encode_spy()
+    wrapped = vae_encode_item.by_item(encode)
+    real_cat = torch.cat
+
+    def no_room(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(torch, "cat", no_room)
+    with caplog.at_level("WARNING"), pytest.raises(type(error), match="memory"):
+        wrapped(_image_vae(), torch.zeros(4, 4, 4, 3))
+    assert seen == [(1, 4, 4, 3)] * 4  # the whole batch was not encoded again under the same pressure
+    assert caplog.text == "" and vae_encode_item.state() == vae_encode_item.UNSET
+    monkeypatch.setattr(torch, "cat", real_cat)
+    seen.clear()
+    pixels = torch.arange(2 * 4 * 4 * 3, dtype=torch.float32).reshape(2, 4, 4, 3)
+    joined = wrapped(_image_vae(), pixels)
+    assert seen == [(1, 4, 4, 3)] * 2
+    assert torch.equal(joined, real_cat([encode(None, pixels[:1]), encode(None, pixels[1:])]))
+
+
 class _SliceFails:
     shape = (6, 4, 4, 3)
 
@@ -113,12 +139,22 @@ def _not_a_tensor(self, pixel_samples):
     return {"samples": pixel_samples}
 
 
+class _RefusesTheJoin(torch.Tensor):
+    @classmethod
+    def __torch_function__(cls, func, types, args=(), kwargs=None):
+        if func is torch.cat:
+            raise NotImplementedError("this subclass does not join")
+        return super().__torch_function__(func, types, args, kwargs or {})
+
+
 def _two_rows_an_image(self, pixel_samples):
     return torch.zeros(2 * pixel_samples.shape[0], 1)
 
 
 @pytest.mark.parametrize("case", ["an unknown argument", "an unknown keyword", "results that are not tensors",
                                   "a result that is not one row an image", "results of two dtypes",
+                                  "results on two devices", "a sparse result beside dense ones",
+                                  "results of a tensor subclass that refuses the join",
                                   "a batch that cannot be sliced"])
 def test_it_steps_aside_once_when_comfyui_does_not_behave_as_expected(case, caplog):
     """Drift in ComfyUI's call must not break a render: stock's whole batch answers, with one warning."""
@@ -132,6 +168,14 @@ def test_it_steps_aside_once_when_comfyui_does_not_behave_as_expected(case, capl
             return _two_rows_an_image(self, pixel_samples)
         if case == "a batch that cannot be sliced":
             return "stock's answer"
+        if case == "results on two devices" and len(calls) == 1:
+            # torch.cat refuses these with a RuntimeError, as it reports a failed allocation.
+            return pixel_samples.sum(dim=(1, 2, 3), keepdim=True).to("meta")
+        if case == "a sparse result beside dense ones" and len(calls) == 1:
+            # torch.cat raises NotImplementedError for a dense tensor beside a sparse one.
+            return pixel_samples.sum(dim=(1, 2, 3), keepdim=True).to_sparse()
+        if case == "results of a tensor subclass that refuses the join" and pixel_samples.shape[0] == 1:
+            return pixel_samples.sum(dim=(1, 2, 3), keepdim=True).as_subclass(_RefusesTheJoin)
         if case == "results of two dtypes" and len(calls) == 1:
             # torch.cat would widen the batch to float32 without a word.
             return pixel_samples.sum(dim=(1, 2, 3), keepdim=True).to(torch.float16)
