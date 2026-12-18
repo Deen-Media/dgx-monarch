@@ -51,7 +51,8 @@ The seams, in run order:
  23. minimax h3 guide inputs  the pixel and audio input names the loader-side
                               wall prices an anchored guide's encode by
  24. minimax h3 latent mask   the two latent noise-mask parameters the packed
-                              forward takes, and the refusal a set mask meets
+                              forward takes, and a set mask of either kind
+                              reaching its modulation plan
  25. minimax h3 pdd head      the sampler sigma, schedule and per-stream grids
                               (ComfyUI 0.45.0) a stacked PDD output head blends
                               its row blocks by, and where the rebound forward
@@ -263,6 +264,12 @@ before ComfyUI 0.45.0 the MiniMax-H3-Image seams say the model is absent
                               forward retains the installed output grid
  70. kandinsky projections    sharded attention consumes stock query and key
                               projections on the local visual rows
+ 71. minimax h3 masked rows   how H3's forward times a latent-masked row:
+                              mask_row_values, the clamp at the condition
+                              time, one moved segment time or a per-row
+                              index for the blocks and the head, and the
+                              outer forward's product with the mask, which
+                              the sharded forward's plan copies
 
 Runs in the comfy-canary workflow against comfy master and the newest
 release, and as a pytest wherever comfy is importable (COMFY_DIR overrides
@@ -2607,13 +2614,14 @@ def _assert_ltx_guide_bias_layout_seam() -> None:
 def _assert_minimax_h3_latent_mask_seam() -> None:
     """The latent noise-mask parameters comfy ff6c8a8 added to H3's forward.
 
-    Upstream answers a mask by running masked rows at their own timestep, which
-    turns a modulation row into a per-token index tensor. The rebound
-    `_forward` carries one row per packed segment, so the adapter refuses a set
-    mask instead of dropping it. This pins the parameter list to the two shapes
-    the rebound contract admits, holds the outer and inner forwards to the same
-    shape, and drives the real stock outer forward to prove a set mask reaches
-    the rebound inner on either tree while an unset one still renders.
+    Upstream answers a mask by running masked rows at their own timestep. The
+    rebound `_forward` takes both masks by name and plans those times as stock
+    does; the minimax h3 masked rows seam pins stock's arithmetic. This pins
+    the parameter list to the two shapes the rebound contract admits, holds the
+    outer and inner forwards to the same shape, and drives the real stock outer
+    forward to prove a set mask of either kind reaches the rebound inner on
+    either tree and adds its rows' time to the modulation table, while an unset
+    one renders as before.
     """
     import torch
     from comfy.ldm.minimax import model as comfy_h3
@@ -2671,7 +2679,7 @@ def _assert_minimax_h3_latent_mask_seam() -> None:
             self.sigma_shift_video = 12.0
             self.sigma_shift_audio = 3.0
             self.use_adaln_curves = False
-            self.time_embedder = lambda values: values[:, None].repeat(1, 2)
+            self.time_embedder = embed
             self.video_patch_proj = ProjectRows()
             self.audio_patch_proj = ProjectRows()
             self.token_refiner = object()
@@ -2690,6 +2698,13 @@ def _assert_minimax_h3_latent_mask_seam() -> None:
         @staticmethod
         def _cond_audio_rows(_payload, _device):
             return None
+
+    # The time table each call embeds: one entry per distinct modulation time.
+    tables: list[list[float]] = []
+
+    def embed(values):
+        tables.append(values.tolist())
+        return values[:, None].repeat(1, 2)
 
     model = TinyMaskedH3()
     MiniMaxH3Adapter().inject_usp(
@@ -2717,27 +2732,22 @@ def _assert_minimax_h3_latent_mask_seam() -> None:
         }
         arguments = ([video, audio], timestep, context, {})
         unmasked = model.forward(*arguments, minimax_payload=payload)
-        assert len(unmasked) == 2, (
+        assert len(unmasked) == 2 and len(tables) == 1, (
             "minimax h3 latent mask seam: an unset mask no longer renders through the "
             "rebound forward"
         )
-        for name in ("denoise_mask", "audio_denoise_mask"):
-            try:
-                model.forward(
-                    *arguments,
-                    minimax_payload=payload,
-                    **{name: torch.zeros(1, 1, 1, 2, 2, dtype=torch.float32)},
-                )
-            except adapter_module.UnsupportedModelError as exc:
-                assert name in str(exc) and "mode=local" in str(exc), (
-                    f"minimax h3 latent mask seam: the {name} refusal lost its name or "
-                    "its single-GPU remedy"
-                )
-            else:
-                raise AssertionError(
-                    f"minimax h3 latent mask seam: a set {name} reached the sharded "
-                    "modulation plan instead of being refused"
-                )
+        for name, shape in (("denoise_mask", video.shape), ("audio_denoise_mask", audio.shape)):
+            previous = len(tables)
+            masked = model.forward(
+                *arguments,
+                minimax_payload=payload,
+                **{name: torch.zeros(shape, dtype=torch.float32)},
+            )
+            assert len(tables) == previous + 1, f"minimax h3 latent mask seam: expected one new table for {name}"
+            assert len(masked) == 2 and len(tables[-1]) == len(tables[0]) + 1, (
+                f"minimax h3 latent mask seam: a set {name} no longer reaches the rebound "
+                "forward's modulation plan, which runs masked rows at stock's times"
+            )
     finally:
         (
             adapter_module.sp_world,
@@ -8663,6 +8673,86 @@ def _assert_kandinsky_projections_seam() -> None:
         assert torch.equal(operand, expected), "kandinsky projections: stock result changed"
 
 
+def _assert_minimax_h3_masked_rows_seam() -> None:
+    """Stock's masked-row times, which the sharded H3 forward's plan copies.
+
+    adapters/minimax_h3_packing.masked_row_times and h3_modulation_plan restate
+    how MiniMaxH3Model._forward runs a latent-masked row: mask_row_values per
+    2x2 patch row, the time ``1 - m * sigma`` clamped at the condition time,
+    one moved segment time when the rows share a level, else a per-row index
+    tensor (rows_to_mod_index) for the blocks and its ``// 3`` for the head,
+    which _mod_row gathers; the outer forward then multiplies by the mask.
+    One text on the release and on master. tests/test_h3_sharded_masked_rows_comfy.py
+    checks the plan against stock's forward. The CPU output comparison
+    requires equal bits at one rank and on aarch64. With multiple ranks
+    elsewhere it allows float32 rounding (rtol and atol of 2e-5).
+    This seam pins the lines the plan copies.
+    """
+    import torch
+    from comfy.ldm.minimax import model as comfy_h3
+
+    def squeezed(thing) -> str:
+        return "".join(inspect.getsource(thing).split())
+
+    inner = squeezed(comfy_h3.MiniMaxH3Model._forward)
+    pins = {
+        "the condition-time clamps": ("t_pin_v=max(t_v,VISUAL_COND_TIMESTEP)t_pin_a=max(t_a,AUDIO_COND_TIMESTEP)"),
+        "the video row times": (
+            "video_rows_t=Noneaudio_rows_t=Noneifdenoise_maskisnotNone:"
+            "m=mask_row_values(denoise_mask[0,0].to(torch.float32),latent_t,lat_h,lat_w)ifmisnotNone:"
+            "rows_t=(1.0-m*sigma_v.to(m.device)).clamp(max=t_pin_v)ifrows_t.unique().numel()==1:"
+            "seg_t[\"video\"]=float(rows_t[0])else:video_rows_t=rows_t"),
+        "the audio row times": (
+            "ifaudio_denoise_maskisnotNone:m=audio_denoise_mask[0,0].to(torch.float32).reshape(-1)ifnotbool((m>=1.0-1e-3).all()):"
+            "sigma_a=1.0-t_arows_t=(1.0-m*sigma_a).clamp(max=t_pin_a)ifrows_t.unique().numel()==1:"
+            "seg_t[\"audio\"]=float(rows_t[0])else:audio_rows_t=rows_t"),
+        "the time table": (
+            "unique_t=sorted({t_v,t_a}|{seg_t[k]for_,_,kinlayout.segments}"
+            "|(set(video_rows_t.unique().tolist())ifvideo_rows_tisnotNoneelseset())"
+            "|(set(audio_rows_t.unique().tolist())ifaudio_rows_tisnotNoneelseset()))"),
+        "the per-row index": (
+            "levels=rows_t.unique()base=torch.tensor([t_row[v]*3+tagforvinlevels.tolist()],"
+            "dtype=torch.long,device=rows_t.device)returnbase[torch.searchsorted(levels,rows_t)]"),
+        "the block segments": (
+            "elifkind==\"video\"andvideo_rows_tisnotNone:"
+            "mod_segments.append((a,b,rows_to_mod_index(video_rows_t,SEG_TAG[kind])))"
+            "elifkind==\"audio\"andaudio_rows_tisnotNone:"
+            "mod_segments.append((a,b,rows_to_mod_index(audio_rows_t,SEG_TAG[kind])))"),
+        "the head rows": (
+            "ifvideo_rows_tisnotNone:video_seg=(va,vb,rows_to_mod_index(video_rows_t,0)//3)"
+            "else:video_seg=(va,vb,t_row[seg_t[\"video\"]])"
+            "ifaudio_rows_tisnotNone:audio_seg=(aa,ab,rows_to_mod_index(audio_rows_t,0)//3)"
+            "else:audio_seg=(aa,ab,t_row[seg_t[\"audio\"]])"),
+    }
+    for what, text in pins.items():
+        assert text in inner, (
+            f"minimax h3 masked rows seam: MiniMaxH3Model._forward changed {what}, which "
+            "adapters/minimax_h3_packing.masked_row_times and h3_modulation_plan copy")
+    outer = squeezed(comfy_h3.MiniMaxH3Model.forward)
+    assert ("ifdenoise_maskisnotNone:out[0]=out[0]*denoise_mask"
+            "ifaudio_denoise_maskisnotNone:out[1]=out[1]*audio_denoise_mask") in outer, (
+        "minimax h3 masked rows seam: the outer forward no longer multiplies the output by "
+        "the mask, which the bound inner forward leaves to it")
+    assert squeezed(comfy_h3._mod_row).endswith("returnvecs[row].to(dtype)"), (
+        "minimax h3 masked rows seam: _mod_row no longer gathers vecs[row], the form a "
+        "per-row index tensor takes in the blocks and the head")
+    # mask_row_values: the largest value per 2x2 patch row of the padded grid,
+    # None when every row generates.
+    mask = torch.ones(2, 3, 3)
+    mask[0, 0, 0], mask[1, 2, 2] = 0.25, 0.0   # a patch's largest value; an edge padded by repeat
+    values = comfy_h3.mask_row_values(mask, 2, 4, 4)
+    assert values is not None and values.tolist() == [1.0] * 7 + [0.0], (
+        "minimax h3 masked rows seam: mask_row_values changed its per-patch reduction or its "
+        "edge padding")
+    mask = torch.ones(2, 3, 3)
+    mask[0, :2, :2] = 0.5
+    values = comfy_h3.mask_row_values(mask, 2, 4, 4)
+    assert values is not None and values.tolist() == [0.5] + [1.0] * 7, (
+        "minimax h3 masked rows seam: mask_row_values no longer keeps a partial patch's value")
+    assert comfy_h3.mask_row_values(torch.ones(1, 2, 2), 1, 2, 2) is None, (
+        "minimax h3 masked rows seam: an all-generate mask no longer reads as no mask")
+
+
 SEAMS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("sampler callback", _assert_sampler_callback_seam),
     ("packed latent layout", _assert_packed_latent_layout_seam),
@@ -8734,6 +8824,7 @@ SEAMS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("cfg pad row stamp", _assert_cfg_pad_row_stamp_seam),
     ("kandinsky cfg crop", _assert_kandinsky_cfg_crop_seam),
     ("kandinsky projections", _assert_kandinsky_projections_seam),
+    ("minimax h3 masked rows", _assert_minimax_h3_masked_rows_seam),
 )
 
 

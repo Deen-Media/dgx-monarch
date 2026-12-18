@@ -1013,12 +1013,6 @@
       "waivable": true
     },
     {
-      "site": "adapters/minimax_h3_features.py::_reject_latent_noise_masks::UnsupportedModelError#0",
-      "class": "P",
-      "guard": null,
-      "waivable": false
-    },
-    {
       "site": "adapters/minimax_h3_features.py::_reject_unsupported_h3_features::UnsupportedModelError#1",
       "class": "P",
       "guard": null,
@@ -2058,12 +2052,6 @@
     },
     {
       "site": "nodes/model_patch_preflight.py::preflight_moss_image_reference_images::UnsupportedModelError#0",
-      "class": "P",
-      "guard": null,
-      "waivable": false
-    },
-    {
-      "site": "nodes/model_patch_preflight.py::preflight_sequential_windows::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false

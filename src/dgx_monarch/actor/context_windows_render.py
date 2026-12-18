@@ -16,14 +16,14 @@ so a one-sided refusal there takes the readiness exchange and the healthy peer
 refuses too rather than waiting at the first collective.
 ``assert_sequential_supported`` runs before this sample loads models. An
 explicit topology can load them earlier. An older stock node has no
-sequential input. The sharded forward refuses the latent mask that
-sequential steps use to hold the carried frames.
+sequential input. The latent mask that stock's sequential
+steps hold the carried frames with needs no check here, since the sharded
+forward runs masked rows at stock's times.
 """
 from __future__ import annotations
 
 import inspect
 import math
-from collections.abc import Mapping
 from typing import Any
 
 from ..h3_context_windows import (
@@ -65,12 +65,11 @@ def stock_takes_sequential(node: Any) -> bool:
     return all(name in parameters for name in SEQUENTIAL_KEYS)
 
 
-def assert_sequential_supported(request: dict, topology: Mapping[str, Any]) -> None:
+def assert_sequential_supported(request: dict) -> None:
     """Refuse unsupported sequential steps inside the sample load guard."""
     wire = spec_of(request)
-    sp = int(topology.get("ulysses", 1)) * int(topology.get("ring", 1))
     reason = sequential_refusal_reason(
-        wire, sp=sp, stock_takes_input=stock_takes_sequential(stock_node()))
+        wire, stock_takes_input=stock_takes_sequential(stock_node()))
     if reason is not None:
         from ..adapters.base import UnsupportedModelError
 
@@ -123,7 +122,7 @@ def apply(render_patcher: Any, request: dict) -> Any:
         raise UnsupportedModelError(refusal(
             RefusalClass.PHYSICS, f"{STOCK_NODE_MISSING} Without the node, the graph samples the "
             "clip whole instead.", troubleshooting=TROUBLESHOOTING))
-    reason = sequential_refusal_reason(wire, sp=1, stock_takes_input=stock_takes_sequential(node))
+    reason = sequential_refusal_reason(wire, stock_takes_input=stock_takes_sequential(node))
     if reason is not None:
         from ..adapters.base import UnsupportedModelError
 

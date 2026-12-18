@@ -94,8 +94,10 @@ HELPER_LEAF_TOUCHPOINTS: tuple[Touchpoint, ...] = (
     # Exact ops members reached through FSDP's module-object import.
     _attr("comfy.ops", "disable_weight_init.Conv3d"),
     _attr("comfy.ops", "manual_cast.Conv3d"),
-    # MiniMax H3 imports these packing, rope, audio-time, and prefetch helpers
-    # directly. The behavioral seam suite covers the stock outer audio path.
+    # MiniMax H3 imports these packing, rope, audio-time, masked-row and
+    # prefetch helpers directly. The behavioral seam suite covers the stock
+    # outer audio path and the masked-row arithmetic.
+    _call("comfy.ldm.minimax.model", "mask_row_values", positional=("mask", "latent_t", "lat_h", "lat_w")),
     _call("comfy.ldm.minimax.model", "patchify_video", positional=("latent", "patch_size")),
     _call("comfy.ldm.minimax.model", "unpatchify_video", positional=("rows", "t", "h", "w", "c", "patch_size")),
     _call("comfy.ldm.minimax.model", "pack_audio", positional=("latent",)),

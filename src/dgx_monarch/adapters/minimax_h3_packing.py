@@ -7,7 +7,7 @@ the installed output head's signature.
 from __future__ import annotations
 
 import inspect
-from typing import Any
+from typing import Any, NamedTuple
 
 import torch
 
@@ -237,6 +237,81 @@ def h3_timestep_embedding(model: Any, t_vals: torch.Tensor, dtype: torch.dtype) 
     return embedder(t_vals).to(dtype)
 
 
+class MaskedRows(NamedTuple):
+    """Each target stream's times under a latent noise mask, as stock's forward sets them.
+
+    ``video`` and ``audio`` are the streams' segment times, which a mask moves
+    when its rows share one level; ``video_rows`` and ``audio_rows`` hold one
+    time per row when they do not, else None.
+    """
+
+    video: float
+    audio: float
+    video_rows: torch.Tensor | None
+    audio_rows: torch.Tensor | None
+
+
+def masked_row_times(denoise_mask: Any, audio_denoise_mask: Any, mask_row_values: Any,
+                     grid: tuple[int, int, int], sigma_v: torch.Tensor, t_v: float, t_a: float,
+                     pins: tuple[float, float]) -> MaskedRows | None:
+    """Stock's own arithmetic for masked rows (MiniMaxH3Model._forward), or None when nothing is masked.
+
+    A row with mask value m runs at time ``1 - m * sigma``, clamped at the
+    condition time for a fully kept row: ``pins`` is stock's
+    (VISUAL_COND_TIMESTEP, AUDIO_COND_TIMESTEP), not the payload's
+    augmentation. ``mask_row_values`` is stock's per-patch-row reduction,
+    passed in so this module imports no ComfyUI. ``grid`` is the padded
+    latent's (frames, height, width). The same text is in ComfyUI 0.45.0,
+    0.49.1 and master; the comfy canary's minimax h3 masked rows seam pins it.
+    """
+    video, audio = t_v, t_a
+    video_rows = audio_rows = None
+    if denoise_mask is not None:
+        m = mask_row_values(denoise_mask[0, 0].to(torch.float32), *grid)
+        if m is not None:
+            rows_t = (1.0 - m * sigma_v.to(m.device)).clamp(max=max(t_v, pins[0]))
+            if rows_t.unique().numel() == 1:
+                video = float(rows_t[0])
+            else:
+                video_rows = rows_t
+    if audio_denoise_mask is not None:
+        m = audio_denoise_mask[0, 0].to(torch.float32).reshape(-1)
+        if not bool((m >= 1.0 - 1e-3).all()):
+            rows_t = (1.0 - m * (1.0 - t_a)).clamp(max=max(t_a, pins[1]))
+            if rows_t.unique().numel() == 1:
+                audio = float(rows_t[0])
+            else:
+                audio_rows = rows_t
+    if (video, audio) == (t_v, t_a) and video_rows is None and audio_rows is None:
+        return None
+    return MaskedRows(video, audio, video_rows, audio_rows)
+
+
+def _rows_to_mod_index(rows_t: torch.Tensor, t_row: dict[float, int], tag: int) -> torch.Tensor:
+    """Stock's rows_to_mod_index: per-row times to per-row modulation rows."""
+    levels = rows_t.unique()
+    base_rows = torch.tensor([t_row[v] * 3 + tag for v in levels.tolist()],
+                             dtype=torch.long, device=rows_t.device)
+    return base_rows[torch.searchsorted(levels, rows_t)]
+
+
+def per_row_flags(layout: Any, masked: MaskedRows | None) -> torch.Tensor | None:
+    """Per packed row: 0, or the stream's own nonzero mark where it takes one time per row.
+
+    None when no stream does. Each stream keeps its own mark so the adjacent
+    audio and video spans stay two segments, as in stock's forward.
+    """
+    per_row = {"video": None if masked is None else masked.video_rows,
+               "audio": None if masked is None else masked.audio_rows}
+    if per_row["video"] is None and per_row["audio"] is None:
+        return None
+    flags = torch.zeros(layout.seq_len, dtype=torch.long)
+    for start, stop, kind in layout.segments:
+        if per_row.get(kind) is not None:
+            flags[start:stop] = 1 if kind == "video" else 2
+    return flags
+
+
 def h3_modulation_plan(
     layout: Any,
     payload: dict[str, Any],
@@ -244,13 +319,17 @@ def h3_modulation_plan(
     t_a: float,
     visual_cond_default: float,
     audio_cond_default: float,
-) -> tuple[list[float], torch.Tensor, int, int]:
+    masked: MaskedRows | None = None,
+) -> tuple[list[float], torch.Tensor, Any, Any]:
     """Return unique times, per-token modulation rows, and final-layer rows.
 
-    The int64 row vector shards with hidden states; ``row_runs`` reconstructs
-    local runs without rank-offset arithmetic. It stays on CPU because runs are
-    read as Python integers. Final-layer rows omit ``* 3`` because that adaLN
-    projection has one modality.
+    The int64 row vector shards with hidden states; ``local_mod_segments``
+    rebuilds each rank's segments from its shard without rank-offset
+    arithmetic. It stays on CPU because runs are read as Python integers.
+    Final-layer rows omit ``* 3`` because that adaLN projection has one
+    modality. Under a latent mask (``masked``) a stream's
+    rows take stock's times: one moved segment time, or one row per packed
+    row, and then that stream's final-layer row is stock's per-row tensor.
     """
     vis_aug = float(payload.get("visual_cond_noise_aug", visual_cond_default))
     aud_aug = float(payload.get("audio_cond_noise_aug", audio_cond_default))
@@ -275,7 +354,15 @@ def h3_modulation_plan(
             "adapter has not vetted for sharding. Report the workflow, or take a true "
             "single-GPU reference (mode=local, gpus_per_host=1) (docs/MODELS.md).",
         ))
-    unique_t = sorted({t_v, t_a} | {seg_time[kind] for kind in present})
+    per_row: dict[str, torch.Tensor | None] = {"video": None, "audio": None}
+    if masked is not None:
+        seg_time["video"], seg_time["audio"] = masked.video, masked.audio
+        per_row = {"video": masked.video_rows, "audio": masked.audio_rows}
+    levels = {seg_time[kind] for kind in present}
+    for rows_t in per_row.values():
+        if rows_t is not None:
+            levels |= set(rows_t.unique().tolist())
+    unique_t = sorted({t_v, t_a} | levels)
     t_row = {value: index for index, value in enumerate(unique_t)}
 
     tags = payload.get("text_token_tags")
@@ -284,12 +371,22 @@ def h3_modulation_plan(
     rows = torch.zeros(layout.seq_len, dtype=torch.long)
     for start, stop, kind in layout.segments:
         base_row = t_row[seg_time[kind]] * 3
-        if kind == "text" and tags is not None:
+        stream_rows = per_row.get(kind)
+        if stream_rows is not None:
+            rows[start:stop] = _rows_to_mod_index(stream_rows, t_row, seg_modality[kind]).cpu()
+        elif kind == "text" and tags is not None:
             # Presentation prompts mark vision-pad positions with the video tag.
             rows[start:stop] = tags[: stop - start] + base_row
         else:
             rows[start:stop] = base_row + seg_modality[kind]
-    return unique_t, rows, t_row[seg_time["video"]], t_row[seg_time["audio"]]
+
+    def head_row(stream: str) -> Any:
+        stream_rows = per_row[stream]
+        if stream_rows is None:
+            return t_row[seg_time[stream]]
+        return _rows_to_mod_index(stream_rows, t_row, 0) // 3
+
+    return unique_t, rows, head_row("video"), head_row("audio")
 
 
 def refuse_indivisible_dit_heads(diffusion_model: Any, family: str) -> None:
@@ -358,3 +455,25 @@ def row_runs(rows: torch.Tensor) -> list[tuple[int, int, int]]:
     edges = (rows[1:] != rows[:-1]).nonzero().flatten().add(1).tolist()
     bounds = [0, *[int(e) for e in edges], n]
     return [(bounds[i], bounds[i + 1], int(rows[bounds[i]])) for i in range(len(bounds) - 1)]
+
+
+def local_mod_segments(rows: torch.Tensor, flags: torch.Tensor | None,
+                       device: Any) -> list[tuple[int, int, Any]]:
+    """This rank's ``(start, stop, row)`` modulation segments.
+
+    Rows of a stream that takes one time per row (``flags`` nonzero, from
+    ``per_row_flags`` sharded as the rows are) form one segment whose row is
+    stock's per-token index tensor on ``device``, the form stock's own
+    forward hands its blocks; every other span is ``row_runs``. A block
+    gathers ``vecs[row]`` either way and modulates each row by itself, so the
+    two forms give the same values.
+    """
+    if flags is None or not bool(flags.any()):
+        return row_runs(rows)
+    segments: list[tuple[int, int, Any]] = []
+    for start, stop, flag in row_runs(flags):
+        if flag:
+            segments.append((start, stop, rows[start:stop].to(device)))
+        else:
+            segments.extend((start + a, start + b, row) for a, b, row in row_runs(rows[start:stop]))
+    return segments

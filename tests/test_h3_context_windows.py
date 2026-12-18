@@ -215,14 +215,13 @@ def test_the_driver_refuses_windows_on_a_guiders_negative_model():
 
 def test_the_model_patch_preflight_runs_the_windows_check(monkeypatch):
     seen = []
-    monkeypatch.setattr(preflight, "preflight_context_windows",
-                        lambda model, request, topo: seen.append((model, request, topo)))
+    monkeypatch.setattr(preflight, "preflight_context_windows", lambda model, request: seen.append(model))
     monkeypatch.setattr(preflight, "preflight_skip_layer_guidance", lambda *args: None)
     monkeypatch.setattr(preflight, "preflight_shift_node", lambda *args: None)
     monkeypatch.setattr(preflight, "preflight_lora_quant", lambda *args: None)
-    model, request, topo = _model(**STOCK), {}, SimpleNamespace(ulysses=2)
-    preflight.preflight_model_patches(model, topo, request)
-    assert seen == [(model, request, topo)]
+    model = _model(**STOCK)
+    preflight.preflight_model_patches(model, SimpleNamespace(), {})
+    assert seen == [model]
 
 
 def _request(**windows_value) -> dict:
@@ -381,52 +380,16 @@ def test_the_sequential_settings_leave_the_schedule_and_the_row_count_alone():
 
 
 @pytest.mark.parametrize("topo", [SimpleNamespace(ulysses=2, ring=1), SimpleNamespace(ulysses=1, ring=2),
-                                  SimpleNamespace(ulysses=4)])
-def test_the_driver_refuses_sequential_steps_on_a_sharded_render(topo):
-    with pytest.raises(UnsupportedModelError) as caught:
-        preflight.preflight_sequential_windows(_model(**SEQUENTIAL), topo)
-    text = str(caught.value)
-    assert text.startswith("[dgxm:P] ") and "#142" in text
-    assert "sequential_steps to 0" in text and "mode=local, gpus_per_host=1" in text
-
-
-@pytest.mark.parametrize("windows_value, topo", [
-    (SEQUENTIAL, SimpleNamespace(ulysses=1, ring=1)),
-    (SEQUENTIAL, SimpleNamespace()),
-    (STOCK, SimpleNamespace(ulysses=2, ring=1)),
-    ({}, SimpleNamespace(ulysses=2, ring=1)),
-])
-def test_the_driver_passes_one_gpu_joint_windows_and_no_windows(windows_value, topo):
-    preflight.preflight_sequential_windows(_model(**windows_value), topo)
-
-
-def test_the_model_patch_preflight_runs_the_sequential_check(monkeypatch):
-    seen = []
-    monkeypatch.setattr(preflight, "preflight_sequential_windows",
-                        lambda model, topo: seen.append((model, topo)))
-    monkeypatch.setattr(preflight, "preflight_skip_layer_guidance", lambda *args: None)
-    monkeypatch.setattr(preflight, "preflight_shift_node", lambda *args: None)
-    monkeypatch.setattr(preflight, "preflight_lora_quant", lambda *args: None)
-    model, topo = _model(**SEQUENTIAL), SimpleNamespace()
-    preflight.preflight_model_patches(model, topo, {})
-    assert seen == [(model, topo)]
-
-
-@pytest.mark.parametrize("topo", [SimpleNamespace(ulysses=2, ring=1), SimpleNamespace(ulysses=1, ring=2),
                                   SimpleNamespace(ulysses=4), SimpleNamespace(ulysses=1, ring=1),
                                   SimpleNamespace()])
 @pytest.mark.parametrize("windows_value", [SEQUENTIAL, STOCK, {}], ids=["sequential", "joint", "none"])
-def test_the_driver_checks_sequential_steps_on_every_layout(monkeypatch, windows_value, topo):
+def test_the_driver_passes_sequential_steps_on_every_layout(monkeypatch, windows_value, topo):
+    """The sharded forward runs the carried frames' masked rows at stock's times, so no
+    layout refuses them; only a Worker knows whether its stock node takes the input."""
     monkeypatch.setattr(preflight, "preflight_skip_layer_guidance", lambda *args: None)
     monkeypatch.setattr(preflight, "preflight_shift_node", lambda *args: None)
     monkeypatch.setattr(preflight, "preflight_lora_quant", lambda *args: None)
-    model = _model(**windows_value)
-    sp = getattr(topo, "ulysses", 1) * getattr(topo, "ring", 1)
-    if windows_value == SEQUENTIAL and sp > 1:
-        with pytest.raises(UnsupportedModelError, match=f"splits each model call {sp} ways"):
-            preflight.preflight_model_patches(model, topo, {})
-    else:
-        preflight.preflight_model_patches(model, topo, {})
+    preflight.preflight_model_patches(_model(**windows_value), topo, {})
 
 
 class _JointStock:
@@ -454,11 +417,12 @@ class _SequentialStock:
 
 @pytest.mark.parametrize("stock", [_SequentialStock, _JointStock, None])
 @pytest.mark.parametrize("dual", [False, True])
-@pytest.mark.parametrize("ulysses, ring", [(1, 1), (2, 1), (1, 2), (2, 2)])
-def test_a_graph_with_sequential_steps_renders_as_stock_or_refuses(monkeypatch, stock, dual, ulysses, ring):
-    """No cell renders something other than stock's sequential sampling without a refusal."""
-    topology = {"ulysses": ulysses, "ring": ring}
-    sp = ulysses * ring
+def test_a_graph_with_sequential_steps_renders_as_stock_or_refuses(monkeypatch, stock, dual):
+    """No cell renders something other than stock's sequential sampling without a refusal.
+
+    The belt reads no topology: a sharded render runs the carried frames'
+    masked rows at stock's times (tests/test_h3_sharded_masked_rows_comfy.py).
+    """
     monkeypatch.setattr(context_windows_render, "stock_node", lambda: stock)
     monkeypatch.setattr(_SequentialStock, "calls", [])
     request, render = _request(**SEQUENTIAL), object()
@@ -468,21 +432,16 @@ def test_a_graph_with_sequential_steps_renders_as_stock_or_refuses(monkeypatch, 
         preflight.preflight_context_windows(_model(**SEQUENTIAL), request)
         if stock is not None:
             context_windows_render.assert_supported(request, "minimax_h3")
-    if sp > 1 or stock is not _SequentialStock:
+    if stock is not _SequentialStock:
         with pytest.raises(UnsupportedModelError) as caught:
-            context_windows_render.assert_sequential_supported(request, topology)
+            context_windows_render.assert_sequential_supported(request)
         text = str(caught.value)
         assert text.startswith("[dgxm:P] ") and "#142" in text and "sequential_steps to 0" in text
-        if sp > 1:
-            assert f"splits each model call {sp} ways" in text and "mode=local, gpus_per_host=1" in text
-        else:
-            assert "no sequential_steps input" in text
-        if stock is not _SequentialStock:
-            with pytest.raises(UnsupportedModelError):
-                context_windows_render.apply(render, request)
-        assert not _SequentialStock.calls
+        # The belt refused; apply refuses too rather than drop the steps.
+        with pytest.raises(UnsupportedModelError):
+            context_windows_render.apply(render, request)
         return
-    context_windows_render.assert_sequential_supported(request, topology)
+    context_windows_render.assert_sequential_supported(request)
     assert context_windows_render.apply(render, request) == "windowed"
     assert _SequentialStock.calls == [((render, 124, 39, "pyramid", True), {
         "split_conds_to_windows": False, "sequential_steps": 8, "carry_frames": 22})]
@@ -492,7 +451,7 @@ def test_a_graph_with_sequential_steps_renders_as_stock_or_refuses(monkeypatch, 
 def test_the_sequential_belt_passes_joint_windows_and_no_windows_anywhere(monkeypatch, stock):
     monkeypatch.setattr(context_windows_render, "stock_node", lambda: stock)
     for request in (_request(**STOCK), _request()):
-        context_windows_render.assert_sequential_supported(request, {"ulysses": 2, "ring": 1})
+        context_windows_render.assert_sequential_supported(request)
 
 
 def test_a_joint_render_hands_the_newer_stock_node_only_the_five_widgets(monkeypatch):
@@ -509,9 +468,8 @@ def test_the_sequential_belt_runs_in_the_load_guard_before_any_load():
     guard = next(node for node in ast.walk(body) if isinstance(node, ast.Try)
                  and any(isinstance(h.type, ast.Name) and h.type.id == "RenderCancelledError"
                          for h in node.handlers))
-    check, = _calls(guard, "assert_sequential_supported")
-    assert [ast.unparse(arg) for arg in check.args] == ["request", "getattr(worker, 'topology', {}) or {}"]
+    assert len(_calls(guard, "assert_sequential_supported")) == 1
     assert len(_calls(body, "assert_sequential_supported")) == 1
     source = (SRC / "actor" / "sample_protocol.py").read_text()
-    assert source.index("context_windows_render.assert_sequential_supported(request, ") < source.index(
+    assert source.index("context_windows_render.assert_sequential_supported(request)") < source.index(
         "store_fsdp.ensure(")

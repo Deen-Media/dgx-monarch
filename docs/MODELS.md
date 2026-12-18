@@ -2195,13 +2195,10 @@ It also takes the two optional inputs ComfyUI master added on 2026-12-06,
 `sequential_steps` and `carry_frames`, with stock's defaults. At 0 steps the
 request is the same as without them. Above 0, stock samples the first steps
 window by window and holds each window's carried frames with a latent noise
-mask. Use one GPU (`mode=local`, `gpus_per_host=1`) for sequential steps.
-The driver and Workers refuse them with class P whenever a model call
-splits across ranks, even if the clip fits in one window. For sharding,
-set `sequential_steps` to 0. A Worker whose node lacks the requested
-sequential input refuses class P inside the sample load guard.
-With an explicit topology the loader can load the models earlier.
-No sequential render has run on hardware.
+mask. The sharded H3 forward runs those masked rows at stock's times on
+otherwise supported layouts. A Worker whose ComfyUI node lacks the input
+refuses class P inside the sample load guard. With an explicit topology
+the loader can load the models earlier. No sequential render has run on hardware.
 When a clip spans multiple windows, use ordinary CFG with negative text
 for sequential sampling. A second model would receive a short window with
 the shapes of the whole clip. To keep two active models, set
@@ -2234,11 +2231,19 @@ of 362 frames identical; on ring2 its first window refused class K with the
 ring-pad text in 30 s
 ([VALIDATION](VALIDATION.md#minimax-h3-context-windows)).
 
-Set Latent Noise Mask supplies a video mask. A nested mask can also
-supply an audio mask. The sharded MiniMax H3 forward refuses either
-`denoise_mask` or `audio_denoise_mask` when set, even for joint windows
-or an all-ones mask. This class P refusal has no waiver. Clear the latent
-mask or use one GPU (`mode=local`, `gpus_per_host=1`) for stock's forward.
+A latent noise mask runs sharded too. Set Latent Noise Mask on the H3 latent
+masks the video. A nested mask can also mask audio. Sequential steps hold
+the carried video frames and the whole audio overlap. The sharded forward
+gives each masked row the time stock's
+forward gives it, one moved time for a stream whose rows share one level and
+stock's per-row times otherwise, and stock's outer forward still scales the
+output by the mask. The two-block CPU tests cover six masks at one rank,
+Ulysses 2 and ring 2. At Ulysses 3 and 4 and ring degree 2 over four ranks
+they cover a user mask, a user mask with carry and an audio mask. Ulysses 3
+uses a synthetic three-head model. The 56 heads of the released checkpoints
+cannot split three ways. No masked render has run on hardware, and what
+a mask adds to a rank's peak memory is not measured
+([VALIDATION](VALIDATION.md#minimax-h3-masked-rows)).
 
 **Tested configurations.** Ulysses/ring with audio and anchored guides at the sizes listed in the linked results. The FP8 xFuser compatibility test at 512x320x5 also reproduced both latent streams, five decoded frames and audio.
 
