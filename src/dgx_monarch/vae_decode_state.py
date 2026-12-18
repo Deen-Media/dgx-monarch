@@ -5,14 +5,15 @@ from __future__ import annotations
 import builtins
 import dis
 import functools
+import importlib.util
 import sys
 import types
 from bisect import bisect_right
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
 from .vae_decode_code import NoCensus, canonical
-from .vae_decode_reads import _nested, reviewed_use, top
+from .vae_decode_reads import IMPORT, _nested, global_reads, reviewed_use, top
 
 
 def _mutable(value: Any) -> bool:
@@ -385,3 +386,107 @@ def check_decoder_state(
         table_use(fn, read, value)
     check_external_and_class_state(
         followed, inactive, bookkeeping, external_fns, external_reads, classes or {}, scope=scope)
+
+
+def _safe_in_scope_module_read(
+    fn: types.FunctionType, read: tuple[str, ...], mod_obj: types.ModuleType,
+    is_library: Callable[[str, dict[str, Any]], bool],
+) -> bool:
+    """Allow an in-scope bare module read only inside ``getattr(mod, const, ...)`` reading None or a library."""
+    if fn.__globals__.get("getattr", builtins.getattr) is not builtins.getattr:
+        return False
+    found = False
+    for code in _nested(fn.__code__):
+        ops = list(dis.get_instructions(code))
+        for i, op in enumerate(ops):
+            if op.opname != "LOAD_GLOBAL" or op.argval != read[0]:
+                continue
+            end = i + 1
+            for attr in read[1:]:
+                if end < len(ops) and ops[end].opname == "LOAD_ATTR" and ops[end].argval == attr:
+                    end += 1
+                else:
+                    end = -1
+                    break
+            if end < 0 or (end < len(ops) and ops[end].opname == "LOAD_ATTR"):
+                continue
+            found = True
+            if (i < 1 or ops[i - 1].opname != "LOAD_GLOBAL" or ops[i - 1].argval != "getattr"
+                    or end >= len(ops) or ops[end].opname != "LOAD_CONST" or type(ops[end].argval) is not str):
+                return False
+            target = vars(mod_obj).get(ops[end].argval)
+            if target is not None and not (
+                    isinstance(target, types.ModuleType) and is_library(str(getattr(target, "__name__", "")), vars(target))):
+                return False
+    return found
+
+
+def check_module_uses(
+    all_fns: Sequence[types.FunctionType],
+    scope: frozenset[str],
+    is_library: Callable[[str, dict[str, Any]], bool],
+    library_packages: frozenset[str],
+) -> None:
+    """Refuse unresolved or non-library bare module aliases and local imports."""
+    lib_pkgs = library_packages | sys.stdlib_module_names
+    for fn in all_fns:
+        ns = fn.__globals__
+        fn_mod = str(ns.get("__name__", ""))
+        for read in global_reads(fn.__code__):
+            if read[0] == IMPORT:
+                _mark, level, mod_name, attr_name = read
+                try:
+                    resolved = (importlib.util.resolve_name("." * level + mod_name, ns.get("__package__"))
+                                if level else mod_name)
+                except (ImportError, ValueError):
+                    raise NoCensus("the decoder imports an unverified module") from None
+                mod_obj = sys.modules.get(resolved)
+                if top(resolved) not in lib_pkgs:
+                    if not isinstance(mod_obj, types.ModuleType) or attr_name not in vars(mod_obj):
+                        raise NoCensus(f"the decoder imports an unverified symbol {resolved}.{attr_name}")
+                val = vars(mod_obj).get(attr_name) if isinstance(mod_obj, types.ModuleType) else None
+                if isinstance(val, types.ModuleType):
+                    sub = str(getattr(val, "__name__", ""))
+                    if not is_library(sub, vars(val)):
+                        raise NoCensus(f"the decoder references an unverified module {sub}")
+                continue
+            if read[0] not in ns:
+                continue
+            val = ns[read[0]]
+            for attr in read[1:]:
+                if isinstance(val, types.ModuleType) and attr in vars(val):
+                    val = vars(val)[attr]
+                else:
+                    val = None
+                    break
+            if isinstance(val, types.ModuleType):
+                mod = str(getattr(val, "__name__", ""))
+                if is_library(mod, vars(val)):
+                    continue
+                if top(mod) in scope and (
+                        reviewed_use(fn, fn_mod) or _safe_in_scope_module_read(fn, read, val, is_library)):
+                    continue
+                raise NoCensus(f"the decoder references an unverified module {mod}")
+        for code in _nested(fn.__code__):
+            ops = list(dis.get_instructions(code))
+            consts: list[Any] = []
+            for op in ops:
+                if op.opname == "LOAD_CONST":
+                    consts = [*consts, op.argval][-2:]
+                    continue
+                if op.opname == "IMPORT_NAME":
+                    level = consts[0] if len(consts) == 2 and type(consts[0]) is int else 0
+                    fromlist = consts[1] if len(consts) == 2 else None
+                    try:
+                        resolved = (importlib.util.resolve_name("." * level + str(op.argval), ns.get("__package__"))
+                                    if level else str(op.argval))
+                    except (ImportError, ValueError):
+                        raise NoCensus("the decoder imports an unverified module") from None
+                    if top(resolved) not in lib_pkgs:
+                        if not fromlist or not isinstance(fromlist, tuple) or "*" in fromlist:
+                            raise NoCensus(f"the decoder imports an unverified module {resolved}")
+                        mod_obj = sys.modules.get(resolved)
+                        if not isinstance(mod_obj, types.ModuleType) or any(
+                                str(a) not in vars(mod_obj) for a in fromlist):
+                            raise NoCensus(f"the decoder imports an unverified module {resolved}")
+                consts = []

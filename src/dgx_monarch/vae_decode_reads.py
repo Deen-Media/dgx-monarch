@@ -204,6 +204,8 @@ def _reviewed(path: Path, name: str, line: int, flags: int, stamp: tuple[int, ..
         lexical = b"import threading, " + lexical.removeprefix(b"import ")
     if declaration == "comfy.ldm.minimax.vae.EncoderFCN3D.__init__":
         lexical = b"import torch, torch.nn as nn\n"
+    if declaration == "comfy.memory_management.read_tensor_file_slice_into":
+        lexical = b"import ctypes, dataclasses, torch, comfy_aimdo\n"
     prefix = b"\n" * (line - name.count(".") - 2)
     unit = compile(lexical + prefix + source, str(path), "exec", flags=flags, dont_inherit=True)
     for _ in name.split("."):
@@ -308,6 +310,7 @@ def reviewed_use(fn: types.FunctionType, module: str) -> bool:
                          "comfy.ops.disable_weight_init.Conv3d.forward",
                          "comfy.ops.disable_weight_init.Conv3d._conv_forward",
                          "comfy.ldm.wan.vae.CausalConv3d.forward",
+                         "comfy.ldm.minimax.vae.CausalConv3d.forward",
                          "comfy.ldm.lightricks.vae.na_diffusion_decoder.CausalDiffusionVAE.__init__",
                          "comfy.ldm.minimax.vae.MiniMaxH3VideoVAE.__init__",
                          "comfy.ldm.minimax.vae.EncoderFCN3D.__init__")

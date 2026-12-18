@@ -7,7 +7,7 @@ import hashlib
 import importlib.util
 import sys
 import types
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from enum import EnumType
 from typing import Any
 
@@ -33,12 +33,24 @@ def is_real_state_library(mod: str, source: dict[str, Any]) -> bool:
 def stateless_callable_ok(value: Any, cls: type) -> bool:
     """True only for an empty-dict, slotless object whose ``__call__`` never reads ``self``."""
     mro = vars(type)["__mro__"].__get__(cls)
-    if (type(cls) is not type
-            or any("__slots__" in vars(type)["__dict__"].__get__(b) for b in mro if b is not object)
-            or any(k in vars(type)["__dict__"].__get__(b) for b in mro if b is not object
-                   for k in ("__getattribute__", "__setattr__", "__delattr__"))):
+    if type(cls) is not type:
         return False
-    own = object.__getattribute__(value, "__dict__")
+    dict_desc: Any = None
+    for base in mro:
+        if base is object:
+            continue
+        bdict = vars(type)["__dict__"].__get__(base)
+        if "__slots__" in bdict or any(k in bdict for k in ("__getattribute__", "__setattr__", "__delattr__")):
+            return False
+        if "__dict__" in bdict:
+            desc = bdict["__dict__"]
+            if type(desc) is not types.GetSetDescriptorType or getattr(desc, "__objclass__", None) is not base:
+                return False
+            if dict_desc is None:
+                dict_desc = desc
+    if dict_desc is None:
+        return False
+    own = dict_desc.__get__(value, cls)
     call_fn = vars(type)["__dict__"].__get__(cls).get("__call__")
     if type(own) is not dict or own or type(call_fn) is not types.FunctionType or not call_fn.__code__.co_argcount:
         return False
@@ -181,6 +193,11 @@ _MUTATING_METHODS = frozenset({
     "symmetric_difference_update", "__setitem__", "__delitem__", "__iadd__", "__imul__", "__ior__",
     "__iand__", "__isub__", "__ixor__",
 })
+_MUTATING_OPERATORS = frozenset({
+    "iadd", "isub", "imul", "imatmul", "itruediv", "ifloordiv", "imod", "ipow",
+    "ilshift", "irshift", "iand", "ixor", "ior", "iconcat", "setitem", "delitem",
+})
+_MUTABLE_TYPES = (list, dict, set, bytearray)
 
 
 def _pure_empty_list_read(
@@ -257,83 +274,44 @@ def _writes_local(ins: dis.Instruction, name: str) -> bool:
     return name in ins.argval if isinstance(ins.argval, tuple) else ins.argval == name
 
 
-def _global_attr_target(ops: list[dis.Instruction], idx: int) -> bool:
-    """True when ``STORE_ATTR``/``DELETE_ATTR`` at ``idx`` mutates a global or closure object."""
-    if idx < 1:
-        return False
-    prev = ops[idx - 1]
-    if prev.opname in ("LOAD_GLOBAL", "LOAD_DEREF", "LOAD_CLASSDEREF"):
-        return True
-    if prev.opname == "LOAD_ATTR":
-        pos = idx - 1
-        while pos >= 0 and ops[pos].opname == "LOAD_ATTR":
-            pos -= 1
-        return pos >= 0 and ops[pos].opname in ("LOAD_GLOBAL", "LOAD_DEREF", "LOAD_CLASSDEREF")
-    if prev.opname == "SWAP" and prev.arg == 2:
-        for back in range(idx - 2, 0, -1):
-            if ops[back].opname in ("STORE_ATTR", "STORE_FAST", "STORE_GLOBAL"):
-                break
-            if ops[back].opname == "COPY" and ops[back].arg == 1:
-                return _global_attr_target(ops, back)
-    return False
-
-
-def check_module_uses(
-    all_fns: Sequence[types.FunctionType],
-    scope: frozenset[str],
-    is_library: Callable[[str, dict[str, Any]], bool],
-    library_packages: frozenset[str],
-) -> None:
-    """Refuse unresolved non-library bare module references and local imports."""
-    allowed_pkgs = scope | library_packages | sys.stdlib_module_names
-    for fn in all_fns:
-        ns = fn.__globals__
-        for read in global_reads(fn.__code__):
-            if read[0] == IMPORT:
-                _mark, level, mod_name, attr_name = read
-                try:
-                    resolved = (importlib.util.resolve_name("." * level + mod_name, ns.get("__package__"))
-                                if level else mod_name)
-                except (ImportError, ValueError):
-                    raise NoCensus("the decoder imports an unverified module") from None
-                mod_obj = sys.modules.get(resolved)
-                val = vars(mod_obj).get(attr_name) if isinstance(mod_obj, types.ModuleType) else None
-                if isinstance(val, types.ModuleType):
-                    sub = str(getattr(val, "__name__", ""))
-                    if top(sub) not in scope and not is_library(sub, vars(val)):
-                        raise NoCensus(f"the decoder references an unverified module {sub}")
-                continue
-            if read[0] not in ns:
-                continue
+def _has_mutating_callable(fn: types.FunctionType) -> bool:
+    """True when globals, closure cells, or defaults expose a mutating operator or container method."""
+    values: list[Any] = [*(fn.__defaults__ or ()), *((fn.__kwdefaults__ or {}).values())]
+    for cell in fn.__closure__ or ():
+        try:
+            values.append(cell.cell_contents)
+        except ValueError:
+            pass
+    ns = fn.__globals__
+    for read in global_reads(fn.__code__):
+        if read[0] == IMPORT:
+            _mark, level, mod_name, attr_name = read
+            try:
+                resolved = (importlib.util.resolve_name("." * level + mod_name, ns.get("__package__"))
+                            if level else mod_name)
+            except (ImportError, ValueError):
+                return True
+            mod_obj = sys.modules.get(resolved)
+            if isinstance(mod_obj, types.ModuleType) and attr_name in vars(mod_obj):
+                values.append(vars(mod_obj)[attr_name])
+        elif read[0] in ns:
             val = ns[read[0]]
             for attr in read[1:]:
-                if isinstance(val, types.ModuleType) and attr in vars(val):
-                    val = vars(val)[attr]
-                else:
-                    val = None
-                    break
-            if isinstance(val, types.ModuleType):
-                mod = str(getattr(val, "__name__", ""))
-                if top(mod) not in scope and not is_library(mod, vars(val)):
-                    raise NoCensus(f"the decoder references an unverified module {mod}")
-        for code in _nested(fn.__code__):
-            ops = list(dis.get_instructions(code))
-            consts: list[Any] = []
-            for op in ops:
-                if op.opname == "LOAD_CONST":
-                    consts = [*consts, op.argval][-2:]
-                    continue
-                if op.opname == "IMPORT_NAME":
-                    level = consts[0] if len(consts) == 2 and type(consts[0]) is int else 0
-                    fromlist = consts[1] if len(consts) == 2 else None
-                    try:
-                        resolved = (importlib.util.resolve_name("." * level + str(op.argval), ns.get("__package__"))
-                                    if level else str(op.argval))
-                    except (ImportError, ValueError):
-                        raise NoCensus("the decoder imports an unverified module") from None
-                    if not fromlist and top(resolved) not in allowed_pkgs:
-                        raise NoCensus(f"the decoder imports an unverified module {resolved}")
-                consts = []
+                val = vars(val).get(attr) if isinstance(val, types.ModuleType) else None
+            values.append(val)
+    for val in values:
+        if isinstance(val, types.ModuleType) and getattr(val, "__name__", "") in ("operator", "_operator"):
+            return True
+        if val in (builtins.setattr, builtins.delattr, builtins.getattr, builtins.vars):
+            return True
+        if (getattr(val, "__module__", None) in ("operator", "_operator")
+                and getattr(val, "__name__", None) in _MUTATING_OPERATORS):
+            return True
+        if (isinstance(val, (types.MethodDescriptorType, types.WrapperDescriptorType))
+                and getattr(val, "__objclass__", None) in _MUTABLE_TYPES
+                and getattr(val, "__name__", None) in _MUTATING_METHODS):
+            return True
+    return False
 
 
 def _containers_readonly(
@@ -342,12 +320,13 @@ def _containers_readonly(
     """True when no inspected decoder function can mutate or pass a container to external code."""
     if has_external:
         return False
+    bad_names = _MUTATING_METHODS | _MUTATING_OPERATORS | {"getattr", "setattr", "delattr", "vars", "__dict__"}
     for fn in all_fns:
         is_ctor = fn in inactive and fn.__code__.co_name == "__init__"
+        if _has_mutating_callable(fn):
+            return False
         for code in _nested(fn.__code__):
-            if _MUTATING_METHODS.intersection(code.co_names) or {
-                "getattr", "setattr", "delattr", "vars", "__dict__",
-            }.intersection(code.co_names):
+            if bad_names.intersection(code.co_names):
                 return False
             for op in dis.get_instructions(code):
                 if (op.opname in ("STORE_SUBSCR", "DELETE_SUBSCR", "STORE_GLOBAL", "DELETE_GLOBAL")
@@ -359,15 +338,10 @@ def _containers_readonly(
     return True
 
 
-def _ctor_local_instance_store(
-    fn: types.FunctionType, code: types.CodeType, ops: list[dis.Instruction], idx: int,
-    self_name: str, class_attrs: set[str],
-) -> bool:
-    """Allow constructor attribute stores only on un-rebound self or freshly constructed torch.nn.Module children."""
+def _self_attr_store(code: types.CodeType, ops: list[dis.Instruction], idx: int, self_name: str) -> bool:
+    """True when ``ops[idx]`` stores or deletes an attribute directly on an un-rebound ``self_name``."""
     op = ops[idx]
-    if code is not fn.__code__ or idx < 1 or self_name in code.co_cellvars:
-        return False
-    if any(_writes_local(ins, self_name) for ins in ops):
+    if idx < 1 or self_name in code.co_cellvars or any(_writes_local(ins, self_name) for ins in ops):
         return False
     prev = ops[idx - 1]
     if prev.opname in ("LOAD_FAST", "LOAD_FAST_BORROW") and prev.argval == self_name:
@@ -385,6 +359,22 @@ def _ctor_local_instance_store(
                     and ops[back + 1].opname == "LOAD_ATTR" and ops[back + 1].argval == op.argval
                     and not _has_interior_target(entries, ops[back - 1].offset, op.offset)):
                 return True
+    return False
+
+
+def _ctor_local_instance_store(
+    fn: types.FunctionType, code: types.CodeType, ops: list[dis.Instruction], idx: int,
+    self_name: str, class_attrs: set[str],
+) -> bool:
+    """Allow constructor attribute stores only on un-rebound self or freshly constructed torch.nn.Module children."""
+    op = ops[idx]
+    if code is not fn.__code__ or idx < 1 or self_name in code.co_cellvars:
+        return False
+    if _self_attr_store(code, ops, idx, self_name):
+        return True
+    if any(_writes_local(ins, self_name) for ins in ops):
+        return False
+    prev = ops[idx - 1]
     if op.opname == "DELETE_ATTR" or op.argval in class_attrs or "__class__" in code.co_names or "type" in code.co_names:
         return False
     if prev.opname in ("LOAD_FAST", "LOAD_FAST_BORROW") and prev.argval != self_name:
@@ -419,11 +409,13 @@ def check_class_state(
     """Reject mutations of class-held mutable containers, shared class attributes, or global objects."""
     class_mutables: dict[str, list[Any]] = {}
     class_attrs: set[str] = set()
+    method_fns: set[types.FunctionType] = set()
     for owner in classes:
         for name, item in vars(type)["__dict__"].__get__(owner).items():
-            if (name in _METADATA
-                    or type(item) in (types.FunctionType, staticmethod, classmethod, property, type)
-                    or isinstance(item, _BUILTIN)):
+            if type(item) is types.FunctionType:
+                method_fns.add(item)
+                continue
+            if name in _METADATA or type(item) in (staticmethod, classmethod, property, type) or isinstance(item, _BUILTIN):
                 continue
             class_attrs.add(name)
             if _mutable(item):
@@ -431,7 +423,9 @@ def check_class_state(
     readonly: bool | None = None
     for fn in all_fns:
         is_ctor = fn in inactive and fn.__code__.co_name == "__init__"
-        self_name = fn.__code__.co_varnames[0] if is_ctor and fn.__code__.co_argcount else None
+        self_name = fn.__code__.co_varnames[0] if fn.__code__.co_argcount else None
+        is_method = fn in method_fns and self_name is not None
+        fn_mod = str(fn.__globals__.get("__name__", ""))
         for code in _nested(fn.__code__):
             if class_mutables and any(k in code.co_names for k in ("getattr", "setattr", "vars", "__dict__")):
                 if lookup_strings(fn, code).intersection(class_mutables):
@@ -440,7 +434,7 @@ def check_class_state(
                 if lookup_strings(fn, code).intersection(class_attrs):
                     raise NoCensus("the decoder may mutate class state dynamically")
             if is_ctor and any(k in code.co_names for k in ("setattr", "delattr")):
-                if not reviewed_use(fn, str(fn.__globals__.get("__name__", ""))):
+                if not reviewed_use(fn, fn_mod):
                     raise NoCensus("a decoder constructor may mutate shared state")
             ops = list(dis.get_instructions(code))
             for idx, op in enumerate(ops):
@@ -460,15 +454,11 @@ def check_class_state(
                 if op.opname not in ("STORE_ATTR", "DELETE_ATTR"):
                     continue
                 if is_ctor:
-                    if self_name is None or not _ctor_local_instance_store(
-                            fn, code, ops, idx, self_name, class_attrs):
-                        if not reviewed_use(fn, str(fn.__globals__.get("__name__", ""))):
+                    if self_name is None or not _ctor_local_instance_store(fn, code, ops, idx, self_name, class_attrs):
+                        if not reviewed_use(fn, fn_mod):
                             raise NoCensus("a decoder constructor may mutate shared state")
-                elif op.argval in class_attrs or _global_attr_target(ops, idx):
-                    if not ((op.argval == "LARGEST_AIMDO_CASTED_WEIGHT"
-                             and code.co_qualname == "cast_modules_with_vbar.<locals>.ensure_offload_stream"
-                             and reviewed_use(fn, "comfy.ops"))
-                            or (op.argval == "TOTAL_PINNED_MEMORY"
-                                and code.co_qualname in ("pin_memory", "get_pin")
-                                and reviewed_use(fn, "comfy.pinned_memory"))):
-                        raise NoCensus(f"the decoder may mutate shared attribute {op.argval}")
+                elif op.argval in class_attrs:
+                    raise NoCensus(f"the decoder may mutate shared attribute {op.argval}")
+                elif not (is_method and code is fn.__code__ and self_name is not None
+                          and _self_attr_store(code, ops, idx, self_name)) and not reviewed_use(fn, fn_mod):
+                    raise NoCensus(f"the decoder may mutate shared attribute {op.argval}")

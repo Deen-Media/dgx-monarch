@@ -82,7 +82,7 @@ def _code_text(reader: _Reader, out: dict[str, str], value: Any, scope: frozense
     value = unwrapped(value)
     if isinstance(value, types.FunctionType):
         return "function:" + reader.function(value)
-    if isinstance(value, (types.MethodType, functools.partial, *_BUILTIN)):
+    if type(value) is functools.partial or isinstance(value, (types.MethodType, *_BUILTIN)):
         return reader.value(value)
     if type(value) is getattr(functools, "_lru_cache_wrapper", None):
         inner = vars(value).get("__wrapped__")

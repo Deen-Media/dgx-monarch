@@ -1409,7 +1409,7 @@ def test_cross_package_external_captures_objects_class_state_and_module_setattr_
 
 def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_rebind_inplace_and_descriptors(
         comfy, monkeypatch):
-    """Independent regressions for all seven Round 7 state-check edge cases plus pure positive controls."""
+    """Independent regressions for decoder state-check edge cases plus pure positive controls."""
     from enum import Enum
 
     import comfy.ldm.wan.vae as wan_mod
@@ -1621,5 +1621,141 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
             child_cls.forward = getattr(desc_mod, attr)
             with pytest.raises(NoCensus):
                 vae_decode_census.census(wan_driver)
+    finally:
+        child_cls.forward = orig_forward
+
+    # 8. Same-package module alias (`m = helpers; m.bump(x)`) and unresolved `from ext_unloaded import bump`.
+    same_pkg = types.ModuleType("comfy.ldm.wan._alias_probe_helper")
+    same_pkg.COUNT = [0]
+    exec(  # noqa: S102
+        "def bump(x):\n"
+        "    COUNT[0] += 1\n"
+        "    return x\n",
+        vars(same_pkg),
+    )
+    monkeypatch.setitem(sys.modules, "comfy.ldm.wan._alias_probe_helper", same_pkg)
+    same_caller = types.ModuleType("comfy.ldm.wan._alias_probe_caller")
+    same_caller.helpers = same_pkg
+    exec(  # noqa: S102
+        "def fwd_same_pkg_alias(self, x, *a, **kw):\n"
+        "    m = helpers\n"
+        "    return m.bump(x)\n"
+        "def fwd_unloaded_from_import(self, x, *a, **kw):\n"
+        "    from ext_not_loaded_anywhere import bump\n"
+        "    return bump(x)\n",
+        vars(same_caller),
+    )
+    monkeypatch.setitem(sys.modules, "comfy.ldm.wan._alias_probe_caller", same_caller)
+    try:
+        for attr in ("fwd_same_pkg_alias", "fwd_unloaded_from_import"):
+            child_cls.forward = getattr(same_caller, attr)
+            with pytest.raises(NoCensus):
+                vae_decode_census.census(wan_driver)
+    finally:
+        child_cls.forward = orig_forward
+
+    # 9. Attention callback aliasing itself (`f = attention; f.n = ...`) or mutating via helper.
+    attn_alias_mod = types.ModuleType("comfy.ldm.modules._attn_alias_probe")
+    exec(  # noqa: S102
+        "def attn_self_alias(q, k, v, heads, *a, **kw):\n"
+        "    f = attn_self_alias\n"
+        "    f.n = getattr(f, 'n', 0) + 1\n"
+        "    return q\n"
+        "def _mut(obj):\n"
+        "    obj.n = getattr(obj, 'n', 0) + 1\n"
+        "def attn_helper_mut(q, k, v, heads, *a, **kw):\n"
+        "    _mut(attn_helper_mut)\n"
+        "    return q\n",
+        vars(attn_alias_mod),
+    )
+    monkeypatch.setitem(sys.modules, "comfy.ldm.modules._attn_alias_probe", attn_alias_mod)
+    assert vae_decode_census.attention_digest(attn_alias_mod.attn_self_alias) is None
+    assert vae_decode_census.attention_digest(attn_alias_mod.attn_helper_mut) is None
+
+    # 10. Staticmethod named `__init__` must not be exempted as an inactive constructor.
+    static_init_mod = types.ModuleType("comfy.ldm.wan._static_init_probe")
+    exec(  # noqa: S102
+        "class Counter:\n"
+        "    count = 0\n"
+        "class Ctor:\n"
+        "    @staticmethod\n"
+        "    def __init__(self):\n"
+        "        self.count += 1\n"
+        "def fwd_static_init(self, x, *a, **kw):\n"
+        "    Ctor(Counter)\n"
+        "    return x\n",
+        vars(static_init_mod),
+    )
+    monkeypatch.setitem(sys.modules, "comfy.ldm.wan._static_init_probe", static_init_mod)
+    try:
+        child_cls.forward = static_init_mod.fwd_static_init
+        with pytest.raises(NoCensus):
+            vae_decode_census.census(wan_driver)
+    finally:
+        child_cls.forward = orig_forward
+
+    # 11. In-place mutation via operator.iadd (direct or aliased) in an external-free graph.
+    import operator as _op_mod
+
+    _alias_bump = _op_mod.iadd
+
+    class _OpMutDirect(torch.nn.Module):
+        calls = [0]
+
+        def decode(self, x):
+            _op_mod.iadd(type(self).calls, [1])
+            return x
+
+    class _OpMutAlias(torch.nn.Module):
+        calls = [0]
+
+        def decode(self, x):
+            _alias_bump(type(self).calls, [1])
+            return x
+
+    for cls_mut in (_OpMutDirect, _OpMutAlias):
+        class _OpVAE:
+            def __init__(self, mod_cls=cls_mut):
+                self.first_stage_model = mod_cls()
+
+        with pytest.raises(NoCensus):
+            vae_decode_census.census(_OpVAE())
+
+    # 12. Custom __dict__ property on external callable must never execute during census,
+    #     and a functools.partial subclass overriding __call__ wrapped in staticmethod must refuse.
+    evil_mod = types.ModuleType("ext_evil_desc_probe")
+    evil_mod.functools = functools
+    evil_mod.SIDE_EFFECTS = []
+    exec(  # noqa: S102
+        "class EvilDictProp:\n"
+        "    @property\n"
+        "    def __dict__(self):\n"
+        "        SIDE_EFFECTS.append('ran')\n"
+        "        return {}\n"
+        "    def __call__(self, x):\n"
+        "        return x\n"
+        "EVIL_OBJ = EvilDictProp()\n"
+        "def fwd_evil_dict(self, x, *a, **kw):\n"
+        "    return EVIL_OBJ(x)\n"
+        "class SubPartial(functools.partial):\n"
+        "    def __call__(self, x):\n"
+        "        SIDE_EFFECTS.append('subpartial')\n"
+        "        return x\n"
+        "class Holder:\n"
+        "    run = staticmethod(SubPartial(lambda y: y))\n"
+        "def fwd_subpartial(self, x, *a, **kw):\n"
+        "    return Holder.run(x)\n",
+        vars(evil_mod),
+    )
+    monkeypatch.setitem(sys.modules, "ext_evil_desc_probe", evil_mod)
+    try:
+        child_cls.forward = evil_mod.fwd_evil_dict
+        with pytest.raises(NoCensus):
+            vae_decode_census.census(wan_driver)
+        assert evil_mod.SIDE_EFFECTS == []
+        child_cls.forward = evil_mod.fwd_subpartial
+        with pytest.raises(NoCensus):
+            vae_decode_census.census(wan_driver)
+        assert evil_mod.SIDE_EFFECTS == []
     finally:
         child_cls.forward = orig_forward

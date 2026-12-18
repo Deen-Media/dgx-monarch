@@ -18,7 +18,6 @@ from typing import Any, cast
 from .vae_decode_classes import (
     _STATE_LIBRARY_PACKAGES,
     check_class_state,
-    check_module_uses,
     is_canonical_outside,
     is_real_state_library,
     stateless_callable_ok,
@@ -44,6 +43,7 @@ from .vae_decode_state import (
     _reviewed_stock_table_read,
     _selection,
     captures,
+    check_module_uses,
     global_writes,
     is_real_external_module,
     partial,
@@ -139,13 +139,16 @@ def check_declarations(reader: _Reader) -> set[types.FunctionType]:
                 _entry_reads(value.__func__, set())
         for name in (*_INIT_NAMES, "__init__"):
             member = members.get(name)
+            if name == "__init__":
+                if type(member) in (staticmethod, classmethod) and type(member.__func__) is types.FunctionType:
+                    _entry_reads(member.__func__, set())
+                elif type(member) is types.FunctionType and member.__code__.co_name == "__init__":
+                    constructors.add(member)
+                continue
             if type(member) is staticmethod:
                 member = member.__func__
-            if type(member) is types.FunctionType:
-                if name == "__init__" and member.__code__.co_name == "__init__":
-                    constructors.add(member)
-                elif member.__code__.co_qualname in _INITIALIZERS:
-                    definitions.add(member)
+            if type(member) is types.FunctionType and member.__code__.co_qualname in _INITIALIZERS:
+                definitions.add(member)
 
     inactive = set()
     for fn, count in Counter(reader.references).items():
@@ -320,7 +323,7 @@ def _scan_external_value(
     if isinstance(value, _BUILTIN):
         check_bound_builtin(value)
         return
-    if isinstance(value, functools.partial):
+    if type(value) is functools.partial:
         partial(value)
         _scan_external_value(value.func, pending, seen, seen_classes, budget, depth + 1)
         for item in value.args:
@@ -442,7 +445,7 @@ def check_external_and_class_state(
     seen_classes: dict[int, type] = {}
     for fn in followed:
         for item in _arguments(fn).values():
-            if isinstance(item, (types.MethodType, functools.partial)):
+            if type(item) in (types.MethodType, functools.partial):
                 _scan_external_value(item, pending, seen, seen_classes, [4096])
     for fn, read, mod, value, source in external_reads:
         if is_real_state_library(mod, source):

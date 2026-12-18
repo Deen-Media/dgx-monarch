@@ -51,6 +51,22 @@ DECLARATIONS = {
         "a14dc4606cd12fb2698e0f31a39a43d47e85c75e3075c91a5925e06eafb41bcc",
         "36152eb081fe2e674fb0455a2647901384fe5d6fec7b619ffde8cefbbe01e581",
     },
+    "comfy.ops.resolve_cast_module_with_vbar": {
+        "e2bf158c9b4732389f44a6f867f53a9796a5dc02d97ac1e7e937349b5a33d4c3",
+        "0ddd3f91ab8caa024870c1ad0c6f0ba922863631c6c9967fb4dc89cbd0af31e1",
+    },
+    "comfy.ops.CombinedLinear.prepare": {
+        "f97668da7bdb2469b63d83a87c12773c67ce1a1262a614dc9910463cd9f40636",
+    },
+    "comfy.model_management.new_stream": {
+        "fbbbdadea0e07f76bdd6594d650d33bf48e7754447afce61a47dac7625595aea",
+    },
+    "comfy.memory_management.read_tensor_file_slice_into": {
+        "d55ad71d6d51c18cbf3f6899a934c0d24bfe0b0f278e14f4d264f5cf006953ad",
+    },
+    "comfy.ldm.minimax.vae.CausalConv3d.forward": {
+        "503cb98c703085e6d5ff6adbc9b032c90ffee7c7259cce6bfccae4e01bc5951c",
+    },
     "comfy.ops.uncast_bias_weight": {
         "31fed5cc6ff1675b653f591e47d440d19888f70039e69b1db5579f6ec1de572d",
         "e9873f120bbc9f054e31c7a37b14a3757e57ab3a8d4f07dbcd9252cb02af5330",

@@ -374,7 +374,7 @@ class _Reader:
             return "set[" + ",".join(sorted(self.value(item, depth + 1) for item in value)) + "]"
         if isinstance(value, types.FunctionType):
             return "function:" + self.function(value, depth + 1)
-        if isinstance(value, (types.MethodType, functools.partial)):
+        if type(value) in (types.MethodType, functools.partial):
             return self._capture(value)
         if isinstance(value, type):
             return "class:" + qualified(value)
@@ -386,8 +386,8 @@ class _Reader:
 
     def callable(self, value: Any, depth: int = 0) -> str:
         """As ``value``, but a callable that is none of the kinds above cannot be read."""
-        known = (types.FunctionType, types.MethodType, functools.partial, type, *_BUILTIN)
-        if not isinstance(value, known):
+        if type(value) is not functools.partial and not isinstance(
+                value, (types.FunctionType, types.MethodType, type, *_BUILTIN)):
             raise NoCensus(f"a {qualified(type(value))} object is called where a function is expected, "
                            "and its code cannot be read")
         return self.value(value, depth)
