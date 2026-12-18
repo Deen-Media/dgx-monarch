@@ -10,7 +10,8 @@ import contextvars
 import dis
 import functools
 import sys
-from types import FunctionType, MethodType, ModuleType
+from collections import deque
+from types import BuiltinMethodType, FunctionType, MethodType, ModuleType
 from typing import Any
 
 from .vae_decode_code import NoCensus, qualified
@@ -419,3 +420,38 @@ def buffer_index(held: dict[int, tuple[int, Any]], obj: Any) -> int:
 def buffer_fits(shape: tuple[int, ...], stride: tuple[int, ...], offset: int, width: int, size: int) -> bool:
     """Check the last reachable byte with unbounded integer arithmetic before a copy."""
     return (not all(shape)) or (offset + sum((n - 1) * step for n, step in zip(shape, stride, strict=True)) + 1) * width <= size
+
+
+_STORE_METHOD_IDS = frozenset(id(x) for x in (
+    list.append, list.extend, list.insert, set.add, set.update, dict.update, dict.setdefault,
+    deque.append, deque.appendleft, deque.extend, deque.extendleft, deque.insert,
+))
+_STORE_METHOD_NAMES = frozenset({
+    "add", "append", "appendleft", "extend", "extendleft", "insert", "update", "setdefault", "__iadd__", "__ior__",
+})
+
+
+def is_store_callable(val: Any) -> bool:
+    """True for container store descriptors or bound/wrapped container store methods."""
+    v = val
+    for _ in range(8):
+        if type(v) is staticmethod or type(v) is classmethod:
+            v = v.__func__
+        elif type(v) is functools.partial:
+            v = v.func
+        elif type(v) is MethodType:
+            v = v.__func__
+        else:
+            break
+    if id(v) in _STORE_METHOD_IDS:
+        return True
+    return type(v) is BuiltinMethodType and getattr(v, "__name__", None) in _STORE_METHOD_NAMES
+
+
+def callable_slot_name(val: Any) -> str | None:
+    """Return the callable name for a captured function, bound method, or class without invoking descriptors."""
+    if type(val) is FunctionType:
+        return val.__code__.co_name
+    if type(val) is MethodType and type(val.__func__) is FunctionType:
+        return val.__func__.__code__.co_name
+    return vars(type)["__name__"].__get__(val) if issubclass(type(val), type) else None

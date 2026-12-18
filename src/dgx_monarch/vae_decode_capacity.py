@@ -14,6 +14,7 @@ from typing import Any
 from .vae_decode_code import NoCensus, _Reader, unwrapped
 from .vae_decode_declarations import is_inplace_attr, is_native_tensor_mutator
 from .vae_decode_reads import is_plain_module, reviewed_use
+from .vae_decode_stock import is_store_callable
 
 _MEMORY = "comfy.system_memory"
 _MANAGEMENT = "comfy.model_management"
@@ -93,7 +94,7 @@ TAINT_OPS = types.SimpleNamespace(
         "chunk", "split", "unbind", "tensor_split", "hsplit", "vsplit", "dsplit", "broadcast_tensors", "meshgrid",
         "buffers", "named_buffers", "parameters", "named_parameters", "state_dict",
     }),
-    store_methods=frozenset({"append", "appendleft", "extend", "extendleft", "insert", "update", "setdefault", "__iadd__", "__ior__"}),
+    store_methods=frozenset({"add", "append", "appendleft", "extend", "extendleft", "insert", "update", "setdefault", "__iadd__", "__ior__"}),
     pure_calls=frozenset({"next", "iter", "list", "tuple", "dict", "len", "sum", "getattr"}),
     rhs_safe=frozenset({"add_", "sub_", "mul_", "div_"}),
     uncond_jumps=frozenset({"JUMP", "JUMP_FORWARD", "JUMP_BACKWARD", "JUMP_BACKWARD_NO_INTERRUPT", "JUMP_NO_INTERRUPT"}),
@@ -113,7 +114,7 @@ def eval_taint_call(
     param_c_escapers: frozenset[tuple[str, int | str]] = frozenset(),
     param_storers: frozenset[tuple[str, int | str]] = frozenset(), anon_storers: bool = False,
     safe_output_ids: frozenset[int], ro_rope_ids: frozenset[int], py_under_ids: frozenset[int],
-    traced_fn_ids: frozenset[int], allow_quant_linear: bool,
+    traced_fn_ids: frozenset[int], allow_quant_linear: bool, refs: dict[int, Any] | None = None,
 ) -> tuple[bool, list[tuple[str | None, int | str]], bool, bool, bool]:
     """Evaluate one CALL/CALL_KW instruction and return ``(mutates, call_slots, res_t, res_c, stores)``."""
     if top1[1] == "null":
@@ -173,6 +174,7 @@ def eval_taint_call(
                     _emit(mkey, kname, arg_slot[5])
                     _emit(mkey, "**", arg_slot[5])
     c_parts = cname.split(",") if cname is not None else ()
+    all_traced_named = all_traced_py and bool(c_parts) and "?" not in c_parts
     slot_esc = any(s[0] is not None and (s[0], s[1]) in param_escapers for s in call_slots)
     slot_c_esc = any(s[0] is not None and (s[0], s[1]) in param_c_escapers for s in call_slots)
     slot_sto = any((s[0] in (None, "?") and anon_storers) or (s[0] is not None and (s[0], s[1]) in param_storers) for s in call_slots)
@@ -181,11 +183,14 @@ def eval_taint_call(
     res_t = (
         True if slot_esc else False if (is_meta or is_quant_lin)
         else True if (any(cn in TAINT_OPS.accessors for cn in c_parts) or (fn_t and not all_safe_ref))
-        else fn_t if call_kind == "bound_rhs" else False if (all_safe_ref or all_traced_py)
+        else fn_t if call_kind == "bound_rhs" else False if (all_safe_ref or all_traced_named)
         else False if (any_arg_t and (is_self_bound or (known_py and bool(c_parts) and all(cn in known_py for cn in c_parts))))
         else any_arg_t)
-    stores = slot_sto or (any_arg_t and any(cn in TAINT_OPS.store_methods for cn in c_parts))
-    is_anon = (not c_parts or "?" in c_parts) and not all_safe_ref and not all_traced_py and call_kind != "pure"
+    is_anon = (not c_parts or "?" in c_parts) and not all_safe_ref and not all_traced_named and call_kind != "pure"
+    is_store_ref = (fn_refs is not None and refs is not None
+                    and any(rid in refs and is_store_callable(refs[rid]) for rid in fn_refs))
+    stores = slot_sto or (any_arg_t and not all_safe_ref and (
+        is_store_ref or is_anon or any(cn in TAINT_OPS.store_methods for cn in c_parts)))
     is_c_call = (any(cn in TAINT_OPS.container_calls for cn in c_parts)
                  or (fn_refs is not None and bool(fn_refs & _CONTAINER_BUILTIN_IDS)))
     return mutates, call_slots, res_t, res_t and (fn_c or any_arg_c or slot_c_esc or is_c_call or is_anon), stores

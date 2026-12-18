@@ -447,7 +447,7 @@ _OPS_SAFE = frozenset({"linear_input_act", "linear_input_act_", "_try_quantized_
 
 def is_inplace_attr(name: Any) -> bool:
     return type(name) is str and ((name.endswith("_") and not name.startswith("_"))
-                                  or name in ("data", "__setitem__", "__delitem__"))
+                                  or name == "data" or name in _INPLACE_DUNDERS)
 
 
 def is_native_tensor_mutator(val: Any, ro_rope_ids: frozenset[int] = frozenset()) -> bool:

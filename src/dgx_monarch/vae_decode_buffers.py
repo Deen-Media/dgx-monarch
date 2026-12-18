@@ -30,7 +30,7 @@ from .vae_decode_capacity import (
 from .vae_decode_code import NoCensus, _Reader
 from .vae_decode_declarations import canonical_safe_callables, is_inplace_attr, is_native_tensor_mutator
 from .vae_decode_stock import buffer_fits as _fits
-from .vae_decode_stock import buffer_index, step_stack_op
+from .vae_decode_stock import buffer_index, callable_slot_name, step_stack_op
 
 # Each buffer fits a bounded transfer, charging repeated registrations and validating first.
 _CHUNK, _TOTAL, _COUNT = 64 * 1024, 2 * 1024 * 1024, 256
@@ -124,6 +124,8 @@ def _trace_taint(
     for k, v in (fn_args or {}).items():
         refs[id(v)] = v
         local_refs.setdefault(k, set()).add(id(v))
+        if (vname := callable_slot_name(v)) is not None:
+            local_names.setdefault(k, set()).add(vname)
         if k not in freevars:
             local_refs[k].add(_UNK_REF)
 
@@ -150,10 +152,8 @@ def _trace_taint(
     pure_builtin_ids = frozenset({id(b_ns[k]) for k in TAINT_OPS.pure_calls if k in b_ns})
     pkg = fn_globals.get("__package__") if fn_globals is not None and type(fn_globals.get("__package__")) is str else None
     mutates = returns = stores = returns_c = False
-    passed_to: set[tuple[str | None, int | str]] = set()
-    in_state: dict[int, tuple[tuple[Slot, ...], tuple[str, ...]]] = {}
-    work: deque[int] = deque()
-    in_work: set[int] = set()
+    passed_to, in_state = set[tuple[str | None, int | str]](), dict[int, tuple[tuple[Slot, ...], tuple[str, ...]]]()
+    work, in_work = deque[int](), set[int]()
 
     def _push(target: int, st: list[Slot], kw: tuple[str, ...]) -> None:
         if not (0 <= target < len(ops)):
@@ -352,7 +352,7 @@ def _trace_taint(
                     top1, top2, ordered, kraw if type(kraw) is tuple else (), sources=sources, known_py=known_py,
                     param_escapers=param_escapers, param_c_escapers=param_c_escapers, param_storers=param_storers,
                     anon_storers=anon_storers, safe_output_ids=safe_output_ids, ro_rope_ids=ro_rope_ids,
-                    py_under_ids=py_under_ids, traced_fn_ids=traced_fn_ids, allow_quant_linear=allow_quant_linear)
+                    py_under_ids=py_under_ids, traced_fn_ids=traced_fn_ids, allow_quant_linear=allow_quant_linear, refs=refs)
                 mutates, stores = mutates or c_mut, stores or c_sto
                 passed_to.update(c_slots)
                 stk.append((res_t, None, None, None, None, res_c))
