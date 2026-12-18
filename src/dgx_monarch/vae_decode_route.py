@@ -447,7 +447,11 @@ class _Route:
             self.note("the driver MiniMax H3 decode_temporal method is missing")
             return type(fsm).decode_temporal(fsm, z, output_buffer)
         original = functools.partial(saved, fsm)
-        if not self._reviewed(H3_CHUNK, own.get("decode_temporal"), own.get("_adaptive_decode")):
+        live = own.get("decode_temporal")
+        if not self._reviewed(H3_CHUNK, live, own.get("_adaptive_decode")):
+            return original(z, output_buffer)
+        if live is not saved:
+            self.note("the driver MiniMax H3 decode_temporal method changed before dispatch")
             return original(z, output_buffer)
         try:
             plan, inputs = h3_units(fsm, z)
@@ -470,7 +474,11 @@ class _Route:
             self.note(f"the H3 replay could not be prepared ({type(exc).__name__}: {exc})")
             return original(z, output_buffer)
         own = vars(type(fsm))
-        if not self._reviewed(H3_CHUNK, own.get("decode_temporal"), own.get("_adaptive_decode")):
+        live = own.get("decode_temporal")
+        if not self._reviewed(H3_CHUNK, live, own.get("_adaptive_decode")):
+            return original(z, output_buffer)
+        if live is not saved:
+            self.note("the driver MiniMax H3 decode_temporal method changed before dispatch")
             return original(z, output_buffer)
         try:
             with instance_attribute(fsm, "_adaptive_decode", replay), \

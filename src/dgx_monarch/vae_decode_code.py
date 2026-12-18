@@ -162,7 +162,7 @@ def _owner_state(owner: Any) -> Any:
     raise NoCensus("a bound method's owner cannot be compared")
 
 
-_MUTATING_BUILTINS = frozenset({"setattr", "delattr", "exec", "eval", "globals", "vars", "__import__"})
+_MUTATING_BUILTINS = frozenset({"setattr", "delattr", "exec", "eval", "compile", "globals", "locals", "vars", "__import__"})
 _TRUSTED_BUILTIN_PACKAGES = frozenset({"builtins", "torch", "einops", "comfy_kitchen"})
 
 
@@ -319,7 +319,7 @@ class _Reader:
         elif kind is functools.partial:
             from .vae_decode_state import partial
 
-            parts = [read(value.func), read(value.args), read(value.keywords)]
+            parts = [read(value.func), read(value.args), read(value.keywords), read(vars(value))]
             partial(value)
         elif kind is types.MethodType:
             owner = value.__self__
@@ -416,8 +416,7 @@ class _Reader:
         self._parents.append(id(fn))
         try:
             digest = hashlib.sha256(self.code(fn.__code__, depth).encode())
-            digest.update(self._capture(fn.__defaults__, depth + 1).encode() + b"\0")
-            digest.update(self._capture(fn.__kwdefaults__, depth + 1).encode() + b"\0")
+            digest.update(self._capture((fn.__module__, fn.__doc__, fn.__defaults__, fn.__kwdefaults__), depth + 1).encode() + b"\0")
             for name, cell in zip(fn.__code__.co_freevars, fn.__closure__ or (), strict=True):
                 try:
                     held = cell.cell_contents

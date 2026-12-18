@@ -453,7 +453,7 @@ _MUTATING_OPERATORS = frozenset({
 })
 _MUTABLE_TYPES = (list, dict, set, bytearray)
 _ATTR_MUTATOR_BUILTINS = (
-    builtins.setattr, builtins.delattr, builtins.vars, builtins.globals,
+    builtins.setattr, builtins.delattr, builtins.vars, builtins.globals, builtins.locals,
     builtins.eval, builtins.exec, builtins.compile, builtins.__import__,
 )
 _DESCRIPTOR_TYPES = (types.MethodDescriptorType, types.WrapperDescriptorType, types.BuiltinMethodType)

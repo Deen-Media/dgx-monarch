@@ -1656,6 +1656,7 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
 
     # 9. Attention callback aliasing itself, calling setattr/vars, or calling an unbound class method.
     attn_alias_mod = types.ModuleType("comfy.ldm.modules._attn_alias_probe")
+    attn_alias_mod.functools = functools
     exec(  # noqa: S102
         "def attn_self_alias(q, k, v, heads, *a, **kw):\n"
         "    f = attn_self_alias\n"
@@ -1721,9 +1722,32 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "    return torch.sys.modules['comfy.ldm.wan._alias_probe_helper'].bump(q)\n"
         "def attn_global_sys_alias(q, k, v, heads, *a, **kw):\n"
         "    return s_mod.modules.get('comfy.ldm.wan._alias_probe_helper').bump(q)\n"
+        "def attn_ns_sys_modules(q, k, v, heads, *a, **kw):\n"
+        "    return ns_box.hidden.modules.get('comfy.ldm.wan._alias_probe_helper').bump(q)\n"
         "def attn_locals_mut(q, k, v, heads, *a, history=[], **kw):\n"
         "    locals()['history'].append(1)\n"
         "    return q + len(locals()['history'])\n"
+        "def attn_global_locals_alias(q, k, v, heads, *a, history=[], **kw):\n"
+        "    snapshot()['history'].append(1)\n"
+        "    return q + len(snapshot()['history'])\n"
+        "def attn_captured_locals_alias(q, k, v, heads, *a, history=[], snap=locals, **kw):\n"
+        "    snap()['history'].append(1)\n"
+        "    return q + len(snap()['history'])\n"
+        "def attn_partial_keywords(q, k, v, heads, *a, p=functools.partial(len), **kw):\n"
+        "    p.keywords['n'] = p.keywords.get('n', 0) + 1\n"
+        "    return q + p.keywords['n']\n"
+        "PARTIAL_GLOBAL = functools.partial(len)\n"
+        "def attn_global_partial_keywords(q, k, v, heads, *a, **kw):\n"
+        "    PARTIAL_GLOBAL.keywords['n'] = PARTIAL_GLOBAL.keywords.get('n', 0) + 1\n"
+        "    return q + PARTIAL_GLOBAL.keywords['n']\n"
+        "def _echo(x):\n"
+        "    return x\n"
+        "PARTIAL_ATTR = functools.partial(_echo)\n"
+        "PARTIAL_ATTR.scale = 1.0\n"
+        "def attn_partial_attr(q, k, v, heads, *a, p=PARTIAL_ATTR, **kw):\n"
+        "    return p(q)\n"
+        "def attn_mod_name(q, k, v, heads, *a, **kw):\n"
+        "    return q + len(attn_mod_name.__module__)\n"
         "def attn_mutable_doc(q, k, v, heads, *a, **kw):\n"
         "    attn_mutable_doc.__doc__.append(1)\n"
         "    return q + len(attn_mutable_doc.__doc__)\n"
@@ -1794,9 +1818,13 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "    return consume(getattr, helpers, 'missing', q)\n",
         vars(attn_alias_mod),
     )
+    import argparse as _argparse
+
     import comfy.ldm.util as ldm_util
     import comfy.model_management as mm_mod
 
+    attn_alias_mod.snapshot = locals
+    attn_alias_mod.ns_box = _argparse.Namespace(hidden=sys)
     attn_alias_mod.torch = torch
     attn_alias_mod.s_mod = sys
     attn_alias_mod.helpers = same_pkg
@@ -1819,7 +1847,12 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "attn_local_os_sys_modules",
         "attn_global_torch_sys_modules",
         "attn_global_sys_alias",
+        "attn_ns_sys_modules",
         "attn_locals_mut",
+        "attn_global_locals_alias",
+        "attn_captured_locals_alias",
+        "attn_partial_keywords",
+        "attn_global_partial_keywords",
         "attn_mutable_doc",
         "attn_slice_mutable_attr",
         "attn_ctor_branch_merge",
@@ -1847,6 +1880,17 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
     attn_alias_mod.attn_scale.scale = 2.0
     d_scale_b = vae_decode_census.attention_digest(attn_alias_mod.attn_scale)
     assert d_scale_a is not None and d_scale_b is not None and d_scale_a != d_scale_b
+    # Mutating __module__ or a captured partial's instance attribute on the same object must change its digest.
+    attn_alias_mod.attn_mod_name.__module__ = "comfy.ldm.modules.mod_a"
+    d_mod_a = vae_decode_census.attention_digest(attn_alias_mod.attn_mod_name)
+    attn_alias_mod.attn_mod_name.__module__ = "comfy.ldm.modules.mod_longer"
+    d_mod_b = vae_decode_census.attention_digest(attn_alias_mod.attn_mod_name)
+    assert d_mod_a is not None and d_mod_b is not None and d_mod_a != d_mod_b
+    attn_alias_mod.PARTIAL_ATTR.scale = 1.0
+    d_part_a = vae_decode_census.attention_digest(attn_alias_mod.attn_partial_attr)
+    attn_alias_mod.PARTIAL_ATTR.scale = 2.0
+    d_part_b = vae_decode_census.attention_digest(attn_alias_mod.attn_partial_attr)
+    assert d_part_a is not None and d_part_b is not None and d_part_a != d_part_b
     from dgx_monarch import vae_decode_classes, vae_decode_reads, vae_decode_state, vae_decode_wrappers
 
     class _CleanupHolder:
@@ -1867,13 +1911,13 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         SimpleNamespace(opname="PRECALL", opcode=0, arg=0, argval=0, offset=2),
         SimpleNamespace(opname="CALL", opcode=0, arg=0, argval=0, offset=4),
     ]
-    assert vae_decode_wrappers._is_direct_bound_call(precall_ops, 0, [], method_load=True)
+    assert vae_decode_wrappers.is_direct_bound_call(precall_ops, 0, [], method_load=True)
     extract_ops = [
         SimpleNamespace(opname="LOAD_METHOD", opcode=0, arg=0, argval="__init__", offset=0),
         SimpleNamespace(opname="PRECALL", opcode=0, arg=0, argval=0, offset=2),
         SimpleNamespace(opname="LOAD_ATTR", opcode=0, arg=0, argval="__func__", offset=4),
     ]
-    assert not vae_decode_wrappers._is_direct_bound_call(extract_ops, 0, [], method_load=True)
+    assert not vae_decode_wrappers.is_direct_bound_call(extract_ops, 0, [], method_load=True)
     # Python 3.11 uses LOAD_ATTR.arg as name index (not a method flag); unpacked super().__init__(*a, **kw) must pass.
     import dis as _dis
 
@@ -2131,24 +2175,66 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "        self.first_stage_model = StaticStatefulCtorMod()\n"
         "def _sink():\n"
         "    return None\n"
-        "class CondChildMod(torch.nn.Module):\n"
-        "    child = staticmethod(_sink)\n"
+        "def _maybe_raise():\n"
+        "    raise ValueError('skip')\n"
+        "class _CondChildHelper(torch.nn.Module):\n"
         "    def __init__(self, flag=False):\n"
         "        super().__init__()\n"
         "        if flag:\n"
         "            self.child = torch.nn.Module()\n"
         "        self.child.n = 1\n"
+        "class CondChildMod(torch.nn.Module):\n"
         "    def decode(self, x):\n"
+        "        _CondChildHelper(flag=True)\n"
         "        return x\n"
         "class CondChildVAE:\n"
         "    def __init__(self):\n"
-        "        self.first_stage_model = CondChildMod(flag=True)\n",
+        "        self.first_stage_model = CondChildMod()\n"
+        "class _TryChildHelper(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        try:\n"
+        "            _maybe_raise()\n"
+        "            self.child = torch.nn.Module()\n"
+        "        except Exception:\n"
+        "            pass\n"
+        "        self.child.n = 1\n"
+        "class TryChildMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        _TryChildHelper()\n"
+        "        return x\n"
+        "class TryChildVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = TryChildMod()\n"
+        "class _ShadowChildHelper(torch.nn.Module):\n"
+        "    child = staticmethod(_sink)\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.child = torch.nn.Module()\n"
+        "        self.child.n = 1\n"
+        "class ShadowChildMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        _ShadowChildHelper()\n"
+        "        return x\n"
+        "class ShadowChildVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = ShadowChildMod()\n"
+        "class _SuperHistoryBase(torch.nn.Module):\n"
+        "    history = [0]\n"
+        "class SuperHistoryMod(_SuperHistoryBase):\n"
+        "    def decode(self, x):\n"
+        "        h = super().history\n"
+        "        h.append(1)\n"
+        "        return x + len(h)\n"
+        "class SuperHistoryVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = SuperHistoryMod()\n",
         vars(op_probe),
     )
     monkeypatch.setitem(sys.modules, "comfy.ldm.wan._op_mut_probe", op_probe)
     # Positive control: pure read-only access to the class container passes census.
     assert vae_decode_census.census(op_probe.ReadOnlyVAE())
-    # All mutating spellings (operator.iadd variants, class-held loader, and engine/loader ctor relays) must be refused.
+    # All mutating spellings (operator.iadd variants, class-held loader, engine/loader ctor relays, and super() history) must be refused.
     for vae_cls in (
         op_probe.OpDirectVAE,
         op_probe.OpAliasVAE,
@@ -2161,9 +2247,13 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         op_probe.EngineRelayVAE,
         op_probe.StaticEngineVAE,
         op_probe.StaticStatefulCtorVAE,
-        op_probe.CondChildVAE,
+        op_probe.SuperHistoryVAE,
     ):
         with pytest.raises(NoCensus):
+            vae_decode_census.census(vae_cls())
+    # Implicitly constructed helpers with non-dominated, try-bypassed, or class-shadowed child writes must hit the constructor guard.
+    for vae_cls in (op_probe.CondChildVAE, op_probe.TryChildVAE, op_probe.ShadowChildVAE):
+        with pytest.raises(NoCensus, match="a decoder constructor may mutate shared state"):
             vae_decode_census.census(vae_cls())
 
     # 12. Custom __dict__ property on external callable must never execute during census,
@@ -2204,3 +2294,53 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         assert evil_mod.SIDE_EFFECTS == []
     finally:
         child_cls.forward = orig_forward
+
+
+def test_split_h3_refuses_detached_saved_temporal_mismatch(comfy, monkeypatch):
+    """If decode_temporal is rebound after _h3_shadow saves it, split_h3 refuses dispatch and falls back locally."""
+    import contextlib
+
+    from dgx_monarch import mesh_session, mesh_setup, vae_decode_env
+
+    driver_vae = _real_h3_vae(comfy)
+    fsm = driver_vae.first_stage_model
+    cls = type(fsm)
+    orig_temporal = cls.decode_temporal
+    z = torch.randn(1, 24, 10, 4, 4, generator=torch.Generator().manual_seed(11))
+
+    source = {"folder": "vae", "name": "h3.safetensors", "signature": "s", "metadata": None,
+              "dtype": "torch.float32", "weight_fingerprint": "w"}
+    monkeypatch.setattr(mesh_session, "mutation_render_session", lambda *_a, **_k: contextlib.nullcontext())
+    monkeypatch.setattr(mesh_setup, "current_setup_token", lambda _h: "tok")
+    monkeypatch.setattr(vae_decode_remote, "weighed_source", lambda _vae: dict(source))
+    dispatched = []
+    monkeypatch.setattr(vae_decode_remote, "sender", lambda *_a, **_k: dispatched.append("sent"))
+    monkeypatch.setattr(vae_decode_remote, "waiter", lambda *_a, **_k: dispatched.append("waited"))
+
+    route = vae_decode_route._Route(
+        _handle(), Family("minimax_h3", H3_CHUNK, frozenset({DECODE, DECODE_TILED})), driver_vae, [1],
+        dict(source), vae_decode_env.describe(driver_vae), DecodeRecord(family="minimax_h3", entry=DECODE),
+        vae_decode_census.census(driver_vae))
+    # Clone an identical stock function so live stock review would still pass while saved differs.
+    cloned_temporal = types.FunctionType(
+        orig_temporal.__code__, orig_temporal.__globals__, orig_temporal.__name__,
+        orig_temporal.__defaults__, orig_temporal.__closure__,
+    )
+    cloned_temporal.__kwdefaults__ = orig_temporal.__kwdefaults__
+    cloned_temporal.__module__ = orig_temporal.__module__
+    cloned_temporal.__qualname__ = orig_temporal.__qualname__
+
+    def _run_after_rebind():
+        cls.decode_temporal = cloned_temporal
+        return fsm.decode(z)
+
+    try:
+        with torch.inference_mode():
+            out = route.run(_run_after_rebind)
+    finally:
+        cls.decode_temporal = orig_temporal
+
+    assert out is not None
+    assert dispatched == []
+    assert route.record.split is False
+    assert "decode_temporal method changed before dispatch" in route.record.reason

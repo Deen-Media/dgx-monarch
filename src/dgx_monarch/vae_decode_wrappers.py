@@ -259,7 +259,7 @@ def extract_class_values(item: Any) -> list[Any]:
     return [item]
 
 
-def _is_direct_bound_call(ops: list[dis.Instruction], idx: int, entries: list[int], *, method_load: bool) -> bool:
+def is_direct_bound_call(ops: list[dis.Instruction], idx: int, entries: list[int], *, method_load: bool, allow_call: bool = False) -> bool:
     """True only when ``ops[idx]`` is directly invoked without extraction, aliasing, or attribute lookup."""
     depth, pushed_null = 0, False
     for cur in ops[idx + 1:]:
@@ -271,8 +271,8 @@ def _is_direct_bound_call(ops: list[dis.Instruction], idx: int, entries: list[in
         if not method_load and depth == 0 and not pushed_null and cur.opname == "PUSH_NULL":
             pushed_null = True
             continue
-        if ((cur.opname == "CALL" and method_load and depth == cur.arg)
-                or (cur.opname == "CALL_KW" and method_load and depth == (cur.arg or 0) + 1)
+        if ((cur.opname == "CALL" and (method_load or allow_call) and depth == cur.arg)
+                or (cur.opname == "CALL_KW" and (method_load or allow_call) and depth == (cur.arg or 0) + 1)
                 or (cur.opname == "CALL_FUNCTION_EX" and not method_load and depth == (2 if (cur.arg or 0) & 1 else 1))):
             return True
         if depth == 0 and cur.opname not in _PURE_PUSH_OPS and not (cur.opname in _EMPTY_BUILD_OPS and cur.arg == 0):
@@ -360,7 +360,7 @@ def _is_super_init_load(fn: types.FunctionType, code: types.CodeType, ops: list[
                 and ops[idx - 2].opname in ("LOAD_DEREF", "LOAD_GLOBAL")
                 and ops[idx - 1].opname in ("LOAD_FAST", "LOAD_FAST_BORROW") and ops[idx - 1].argval == self_name
                 and not _has_jump_inside(entries, ops[idx - 3].offset, op.offset)
-                and _is_direct_bound_call(ops, idx, entries, method_load=bool((op.arg or 0) & 1)))
+                and is_direct_bound_call(ops, idx, entries, method_load=bool((op.arg or 0) & 1)))
     if op.opname not in ("LOAD_ATTR", "LOAD_METHOD"):
         return False
     # Allow direct one-argument `torch.nn.Module.__init__(self)` on un-rebound `self`.
@@ -382,7 +382,7 @@ def _is_super_init_load(fn: types.FunctionType, code: types.CodeType, ops: list[
         pos -= 2
     return (pos >= 0 and ops[pos].opname == "LOAD_GLOBAL" and ops[pos].argval == "super"
             and not _has_jump_inside(entries, ops[pos].offset, op.offset)
-            and _is_direct_bound_call(ops, idx, entries, method_load=method_load))
+            and is_direct_bound_call(ops, idx, entries, method_load=method_load))
 
 
 _INACTIVE_LOADER_NAMES = frozenset({"get_obj_from_str", "instantiate_from_config", "instantiate_optimizer_from_config"})

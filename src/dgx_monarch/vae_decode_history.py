@@ -324,7 +324,7 @@ def _scan_external_value(
         return
     if type(value) is functools.partial:
         partial(value)
-        for item in (value.func, *value.args, *value.keywords.values()):
+        for item in (value.func, *value.args, *value.keywords.values(), *vars(value).values()):
             _scan_external_value(item, ctx, budget, depth + 1)
         return
     if isinstance(value, types.MethodType):

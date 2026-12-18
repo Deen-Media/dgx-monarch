@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import builtins
 import dis
 import functools
@@ -14,7 +15,7 @@ from typing import Any, cast
 
 from .vae_decode_code import NoCensus, canonical
 from .vae_decode_reads import IMPORT, _nested, global_reads, reviewed_use, top
-from .vae_decode_wrappers import loaded_locals, writes_local
+from .vae_decode_wrappers import is_direct_bound_call, loaded_locals, writes_local
 
 
 def _mutable(value: Any) -> bool:
@@ -22,7 +23,7 @@ def _mutable(value: Any) -> bool:
         return any(_mutable(item) for item in value)
     if type(value) is slice:
         return any(_mutable(item) for item in (value.start, value.stop, value.step))
-    return type(value) is list or type(value) is dict or type(value) is set
+    return type(value) is list or type(value) is dict or type(value) is set or type(value) is functools.partial
 
 
 _SUM = builtins.sum
@@ -243,8 +244,11 @@ def captures(fn: types.FunctionType, *, entry: bool, owner: type | None) -> None
                 if slot_idx != len(loaded) - 1:
                     raise NoCensus(f"{code.co_qualname}.{var}: a mutable input may escape via fused load")
                 value = mutable[var]
-                # A top-level value proof can return a literal tuple of inputs.
-                # A nested helper can instead expose it to a mutating caller.
+                if type(value) is functools.partial:
+                    entries = _jump_targets(code)
+                    if entries is None or not is_direct_bound_call(ops, pos, entries, method_load=False, allow_call=True):
+                        raise NoCensus(f"{code.co_qualname}.{var}: a partial callback may expose mutable keywords")
+                    continue
                 if (entry and len(loaded) == 1 and code is fn.__code__ and not code.co_argcount
                         and type(value) is tuple and pos + 2 == len(ops) and ops[-1].opname == "RETURN_VALUE"):
                     continue
@@ -255,7 +259,8 @@ def captures(fn: types.FunctionType, *, entry: bool, owner: type | None) -> None
 
 
 def partial(value: functools.partial[Any]) -> None:
-    if _mutable(value.args) or any(_mutable(item) for item in value.keywords.values()):
+    if (_mutable(value.args) or any(_mutable(item) for item in value.keywords.values())
+            or any(_mutable(item) for item in vars(value).values())):
         raise NoCensus("a partial decoder callback passes on mutable state")
 
 
@@ -297,22 +302,12 @@ def unresolved_module(namespace: dict[str, Any], read: tuple[Any, ...]) -> None:
 # Stock ComfyUI infrastructure helpers verified by reviewed_use that legitimately
 # read or update process-level cast/stream/eviction tables outside decoder math.
 _STOCK_TABLE_READS: dict[tuple[str, str], frozenset[tuple[str, ...]]] = {
-    ("comfy.model_management", "get_aimdo_cast_buffer"): frozenset({
-        ("STREAM_AIMDO_CAST_BUFFERS",), ("STREAM_AIMDO_CAST_BUFFERS", "get"),
-    }),
-    ("comfy.model_management", "get_cast_buffer"): frozenset({
-        ("STREAM_CAST_BUFFERS",), ("STREAM_CAST_BUFFERS", "get"),
-    }),
-    ("comfy.model_management", "get_offload_stream"): frozenset({
-        ("STREAMS",), ("stream_counters",), ("stream_counters", "get"),
-    }),
+    ("comfy.model_management", "get_aimdo_cast_buffer"): frozenset({("STREAM_AIMDO_CAST_BUFFERS",), ("STREAM_AIMDO_CAST_BUFFERS", "get")}),
+    ("comfy.model_management", "get_cast_buffer"): frozenset({("STREAM_CAST_BUFFERS",), ("STREAM_CAST_BUFFERS", "get")}),
+    ("comfy.model_management", "get_offload_stream"): frozenset({("STREAMS",), ("stream_counters",), ("stream_counters", "get")}),
     ("comfy.model_management", "mark_mmap_dirty"): frozenset({("DIRTY_MMAPS", "add")}),
-    ("comfy.model_management", "pin_eviction_tiers"): frozenset({
-        ("FAST_PIN_SUBSETS",), ("LOADED_PIN_SUBSETS",), ("PIN_SUBSETS",),
-    }),
-    ("comfy.model_management", "registration_eviction_tiers"): frozenset({
-        ("FAST_PIN_SUBSETS",), ("LOADED_PIN_SUBSETS",), ("PIN_SUBSETS",),
-    }),
+    ("comfy.model_management", "pin_eviction_tiers"): frozenset({("FAST_PIN_SUBSETS",), ("LOADED_PIN_SUBSETS",), ("PIN_SUBSETS",)}),
+    ("comfy.model_management", "registration_eviction_tiers"): frozenset({("FAST_PIN_SUBSETS",), ("LOADED_PIN_SUBSETS",), ("PIN_SUBSETS",)}),
     ("comfy.model_management", "sync_all_offload_streams"): frozenset({("STREAMS", "values")}),
     ("comfy.model_management", "uncast_weights"): frozenset({("PENDING_VBAR_CASTS", "pop")}),
     ("comfy.ops", "MixedPrecisionOp.can_use_quantized_matmul"): frozenset({("QUANT_ALGOS",)}),
@@ -320,12 +315,8 @@ _STOCK_TABLE_READS: dict[tuple[str, str], frozenset[tuple[str, ...]]] = {
     ("comfy.ops", "cast_bias_weight"): frozenset({("comfy", "model_management", "PENDING_VBAR_CASTS")}),
 }
 _STOCK_CONSTRUCTOR_TABLE_READS: dict[tuple[str, str], frozenset[tuple[str, ...]]] = {
-    ("comfy.ldm.lightricks.vae.na_diffusion_decoder", "CausalDiffusionVAE.__init__"): frozenset({
-        ("LTX_24_VAE_CONFIG",),
-    }),
-    ("comfy.ldm.minimax.vae", "MiniMaxH3VideoVAE.__init__"): frozenset({
-        ("LATENTS_MEAN",), ("LATENTS_STD",),
-    }),
+    ("comfy.ldm.lightricks.vae.na_diffusion_decoder", "CausalDiffusionVAE.__init__"): frozenset({("LTX_24_VAE_CONFIG",)}),
+    ("comfy.ldm.minimax.vae", "MiniMaxH3VideoVAE.__init__"): frozenset({("LATENTS_MEAN",), ("LATENTS_STD",)}),
 }
 _STOCK_GLOBAL_WRITES: dict[tuple[str, str], frozenset[str]] = {
     ("comfy.model_management", "get_cast_buffer"): frozenset({"LARGEST_CASTED_WEIGHT"}),
@@ -446,7 +437,7 @@ def check_module_uses(
             val = ns[read[0]]
             for attr in (None, *read[1:]):
                 if attr is not None:
-                    if not (isinstance(val, types.ModuleType) and attr in vars(val)):
+                    if not (isinstance(val, (types.ModuleType, argparse.Namespace)) and attr in vars(val)):
                         val = None
                         break
                     val = vars(val)[attr]
@@ -457,7 +448,12 @@ def check_module_uses(
                 mod = str(getattr(val, "__name__", ""))
                 if not (is_library(mod, vars(val)) or (top(mod) in scope and is_rev)):
                     raise NoCensus(f"the decoder references an unverified module {mod}")
-        mods: list[types.ModuleType] = [v for v in ns.values() if isinstance(v, types.ModuleType)]
+        mods: list[types.ModuleType] = [
+            m for v in ns.values()
+            for m in ([v] if isinstance(v, types.ModuleType)
+                      else [x for x in vars(v).values() if isinstance(x, types.ModuleType)]
+                      if isinstance(v, argparse.Namespace) else ())
+        ]
         for code in _nested(fn.__code__):
             ops = list(dis.get_instructions(code))
             if not is_rev and _RESTRICTED_ATTRS.intersection(code.co_names):
