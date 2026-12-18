@@ -16,27 +16,17 @@ import threading
 import types
 import weakref
 from collections.abc import Callable, Iterator, Mapping
-from enum import Enum, EnumType
 from typing import Any
 
 from .vae_decode_capacity import check_capacity, consumer
 from .vae_decode_classes import _class_binding, _record_class, _record_order
 from .vae_decode_code import _BUILTIN, _PLAIN, NoCensus, _outside, _outside_module, _Reader, qualified, unwrapped
-from .vae_decode_graph import (
-    STORES,
-    Graph,
-    Settings,
-    attributes,
-    empty_store,
-    memo_owner,
-    record_external,
-)
+from .vae_decode_declarations import enum_descriptor_items, safe_enum_class, safe_enum_state
+from .vae_decode_graph import STORES, Graph, Settings, attributes, empty_store, memo_owner, record_external
 from .vae_decode_graph import held as held
 from .vae_decode_history import check_declarations, check_history
 from .vae_decode_reads import bound, global_reads, stock_consumer, top
-from .vae_decode_state import (
-    _EXTERNAL_PACKAGES as _EXTERNAL,
-)
+from .vae_decode_state import _EXTERNAL_PACKAGES as _EXTERNAL
 from .vae_decode_state import check_decoder_state, global_writes, is_real_external_module, table_use, unresolved_module
 
 # vae_decode_env compares this name and rebinds it on the Worker.
@@ -112,7 +102,7 @@ def attention_digest(fn: Any) -> str | None:
 
 
 def _table(value: Any, reader: _Reader, out: dict[str, str], scope: frozenset[str],
-           budget: list[int], depth: int = 0) -> str:
+           budget: list[int], depth: int = 0, caller: types.FunctionType | None = None) -> str:
     """Keep key, value and container type together. Refuse cycles and excessive nesting."""
     budget[0] -= 1
     if budget[0] < 0:
@@ -123,7 +113,7 @@ def _table(value: Any, reader: _Reader, out: dict[str, str], scope: frozenset[st
         return reader.value(value)
 
     def entry(item: Any) -> str:
-        return _table(item, reader, out, scope, budget, depth + 1)
+        return _table(item, reader, out, scope, budget, depth + 1, caller)
 
     if type(value) is dict:
         parts = [(entry(key), entry(item)) for key, item in value.items()]
@@ -138,10 +128,14 @@ def _table(value: Any, reader: _Reader, out: dict[str, str], scope: frozenset[st
         return text
     if type(value) is getattr(sys.modules.get("torch"), "dtype", None):
         return str(value)
-    if (type(type(value)) is EnumType and not callable(value) and isinstance(value, Enum)
-            and type(vars(value).get("_value_")) in _PLAIN):
-        return f"{qualified(type(value))}.{vars(value)['_name_']}:{reader.value(vars(value)['_value_'])}"
-    raise NoCensus(f"a decoder value of type {qualified(type(value))} cannot be compared")
+    cls = type(value)
+    if (es := safe_enum_state(value, cls)) is not None and safe_enum_class(cls) is not None:
+        if caller is not None:
+            reader.external_reads.append((caller, (), "", cls, {}))
+        eparts = [reader.value(es[1]), [(k, entry(v)) for k, v in es[2].items()],
+                  [(k, [entry(it) for it in enum_descriptor_items(v)]) for k, v in es[3]]]
+        return f"{qualified(cls)}.{es[0]}:{hashlib.sha256(repr(eparts).encode()).hexdigest()}"
+    raise NoCensus(f"a decoder value of type {qualified(cls)} cannot be compared")
 
 
 def _tensor_methods(fn: types.FunctionType, reader: _Reader, out: dict[str, str]) -> None:
@@ -248,7 +242,7 @@ def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners:
                 if type(value) in (str, bytes):
                     text = hashlib.sha256(text.encode()).hexdigest()
             elif type(value) in (dict, list, tuple, set, frozenset):
-                table = _table(value, reader, out, scope, [4096])
+                table = _table(value, reader, out, scope, [4096], caller=fn)
                 if reader.entry is not None:
                     table_use(fn, read, value)
                 else:
@@ -262,7 +256,7 @@ def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners:
                 else:
                     if top(module) not in scope:
                         continue
-                    kind, text = "data", _table(value, reader, out, scope, [4096])
+                    kind, text = "data", _table(value, reader, out, scope, [4096], caller=fn)
             # Separate load contexts may retain different globals under the same
             # qualified name. Never overwrite one context's evidence with another.
             if seen.setdefault(where, (kind, text)) != (kind, text):

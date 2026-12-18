@@ -7,6 +7,7 @@ and imported aliases only. It never runs a decoder or constructs a layer.
 from __future__ import annotations
 
 import contextvars
+import dis
 import functools
 import sys
 from types import FunctionType, MethodType, ModuleType
@@ -358,3 +359,37 @@ def review_worker(worker: Any, vae: Any, spec: Any) -> None:
         if "unreviewed" in str(exc):
             raise
         raise NoCensus(f"unreviewed worker decode: {exc}") from exc
+
+
+def step_stack_op(nm: str, op: dis.Instruction, stk: list[Any], empty: Any) -> None:
+    """Apply a non-branching stack manipulation or fallback stack effect to ``stk``."""
+    if nm == "COPY":
+        pos_c = int(op.arg or 1)
+        stk.append(stk[-pos_c] if len(stk) >= pos_c else empty)
+    elif nm == "SWAP":
+        pos_s = int(op.arg or 2)
+        if len(stk) >= pos_s >= 2:
+            stk[-1], stk[-pos_s] = stk[-pos_s], stk[-1]
+    elif nm in ("BUILD_TUPLE", "BUILD_LIST", "BUILD_SET", "BUILD_MAP"):
+        items = [(stk.pop() if stk else empty)[0] for _ in range(int(op.arg or 0) * (2 if nm == "BUILD_MAP" else 1))]
+        stk.append((any(items), None, None, None, None))
+    elif nm == "UNPACK_SEQUENCE":
+        stk.extend([((stk.pop() if stk else empty)[0], None, None, None, None)] * int(op.arg or 0))
+    elif nm == "GET_ITER":
+        stk.append(((stk.pop() if stk else empty)[0], None, None, None, None))
+    elif nm in ("TO_BOOL", "UNARY_NOT"):
+        if stk:
+            stk.pop()
+        stk.append(empty)
+    elif nm == "POP_TOP":
+        if stk:
+            stk.pop()
+    else:
+        try:
+            eff = dis.stack_effect(op.opcode, op.arg) if op.opcode else 0
+        except ValueError:
+            eff = 0
+        if eff < 0:
+            del stk[max(0, len(stk) + eff):]
+        elif eff > 0:
+            stk.extend([empty] * eff)

@@ -5,8 +5,8 @@ from __future__ import annotations
 import builtins
 import dis
 import functools
+import sys
 import types
-from collections.abc import Sequence
 from enum import Enum, EnumType, Flag, IntEnum, IntFlag, ReprEnum, StrEnum
 from typing import Any
 
@@ -251,8 +251,29 @@ _STDLIB_ENUMS = (Enum, IntEnum, StrEnum, Flag, IntFlag, ReprEnum)
 _ENUM_INTERNAL = frozenset({"_name_", "_value_", "__objclass__", "_sort_order_", "_all_values"})
 _ENUM_SKIP = frozenset({
     "__dict__", "__weakref__", "__doc__", "__module__", "__qualname__", "__firstlineno__", "__static_attributes__",
-    "_member_names_", "_member_map_", "_value2member_map_", "_unhashable_values_", "_unhashable_values_map_",
     "_member_type_", "_use_args_", "_new_member_", "_generate_next_value_", "_missing_", "__new__", "_value_repr_",
+})
+
+
+def _valid_enum_bookkeeping(k: str, v: Any, cls: type) -> bool:
+    if k == "_member_names_":
+        return type(v) is list and all(type(x) is str for x in v)
+    if k == "_hashable_values_":
+        return type(v) is list and all(type(x) in _PLAIN_ENUM for x in v)
+    if k == "_unhashable_values_":
+        return type(v) is list and not v
+    if k == "_unhashable_values_map_":
+        return type(v) is dict and not v
+    if k == "_member_map_":
+        return type(v) is dict and all(type(mk) is str and type(mv) is cls for mk, mv in v.items())
+    if k == "_value2member_map_":
+        return type(v) is dict and all(type(mk) in _PLAIN_ENUM and type(mv) is cls for mk, mv in v.items())
+    return False
+
+
+_ENUM_BOOKKEEPING = frozenset({
+    "_member_names_", "_hashable_values_", "_unhashable_values_",
+    "_unhashable_values_map_", "_member_map_", "_value2member_map_",
 })
 
 
@@ -277,14 +298,16 @@ def _has_mutable_container(val: Any, depth: int = 0) -> bool:
 
 def safe_enum_state(val: Any, cls: type) -> tuple[str, Any, dict[str, Any], list[tuple[str, Any]]] | None:
     """Inspect a non-callable Enum member without invoking descriptors or foreign __dict__ properties."""
-    if type(cls) is not EnumType or callable(val) or not isinstance(val, Enum):
+    if type(cls) is not EnumType or type(val) is not cls or callable(val):
         return None
     mro = vars(type)["__mro__"].__get__(cls)
+    if Enum not in mro:
+        return None
     dict_desc: Any = None
     extras_cls: list[tuple[str, Any]] = []
     for base in mro:
         bdict = vars(type)["__dict__"].__get__(base)
-        if base in (object, Enum):
+        if base in (object, int, str, float, bytes) or base in _STDLIB_ENUMS:
             if dict_desc is None and "__dict__" in bdict:
                 desc = bdict["__dict__"]
                 if type(desc) is types.GetSetDescriptorType and getattr(desc, "__objclass__", None) is base:
@@ -298,12 +321,14 @@ def safe_enum_state(val: Any, cls: type) -> tuple[str, Any, dict[str, Any], list
                 return None
             if dict_desc is None:
                 dict_desc = desc
-        if base in (int, str, float, bytes) or base in _STDLIB_ENUMS:
-            continue
         if "__slots__" in bdict:
             return None
         for k, v in sorted(bdict.items()):
-            if k in _ENUM_SKIP or isinstance(v, cls):
+            if k in _ENUM_SKIP or type(v) is cls:
+                continue
+            if k in _ENUM_BOOKKEEPING:
+                if not _valid_enum_bookkeeping(k, v, cls):
+                    return None
                 continue
             if type(v) is types.WrapperDescriptorType and v.__objclass__ is base and v.__name__ == k:
                 continue
@@ -365,136 +390,98 @@ def only_isinstance_ref(fn: types.FunctionType, cls: type) -> bool:
     return seen
 
 
-def param_keys(
-    code: types.CodeType, p_idx: int, p_name: str, ctor_names: list[str], *,
-    is_method: bool = False, fn_alias_names: list[str] = (),  # type: ignore[assignment]
-) -> list[tuple[str, int | str]]:
-    """Return positional, keyword, varargs, and constructor/module-alias slot keys for parameter ``p_idx``."""
-    pos_count, kw_end = code.co_argcount, code.co_argcount + code.co_kwonlyargcount
-    base = (code.co_name, "." + code.co_name, *fn_alias_names) if is_method else (code.co_name, *fn_alias_names)
-    keys: list[tuple[str, int | str]] = []
-    if p_idx < pos_count:
-        keys.extend((n, p_idx) for n in base)
-        if p_idx >= code.co_posonlyargcount:
-            keys.extend((n, p_name) for n in base)
-        if p_idx >= 1:
-            for alias in ctor_names:
-                keys.append((alias, p_idx - 1))
-                if p_idx >= code.co_posonlyargcount:
-                    keys.append((alias, p_name))
-    elif p_idx < kw_end:
-        keys.extend((n, p_name) for n in (*base, *ctor_names))
-    elif (code.co_flags & 0x04) and p_idx == kw_end:
-        keys.extend((n, "*") for n in (*base, *ctor_names))
-    elif code.co_flags & 0x08:
-        keys.extend((n, "**") for n in (*base, *ctor_names))
-    return keys
+_NATIVE_CALLABLES = (
+    types.BuiltinFunctionType, types.BuiltinMethodType, types.MethodDescriptorType,
+    types.WrapperDescriptorType, types.ClassMethodDescriptorType,
+)
+_INPLACE_DUNDERS = frozenset({
+    "__iadd__", "__isub__", "__imul__", "__itruediv__", "__ifloordiv__", "__imod__", "__ipow__",
+    "__ilshift__", "__irshift__", "__iand__", "__ixor__", "__ior__", "__imatmul__", "__setitem__", "__delitem__",
+})
+_BUILTIN_SAFE = frozenset({"len", "isinstance", "type", "id", "bool", "int", "float", "str"})
+_TORCH_SAFE = frozenset({
+    "zeros_like", "ones_like", "empty_like", "full_like", "randn_like", "cat", "stack",
+    "rms_norm", "layer_norm", "group_norm", "linear", "conv1d", "conv2d", "conv3d",
+    "embedding", "matmul", "mm", "bmm", "addmm", "addcmul",
+})
+_KITCHEN_SAFE = frozenset({"fp16_linear", "rms_rope_", "rms_rope_split_half", "rms_rope_split_half_"})
+_KITCHEN_RO_ROPE = frozenset({"rms_rope_", "rms_rope_split_half_"})
+_OPS_SAFE = frozenset({
+    "linear_input_act", "linear_input_act_", "_try_quantized_linear_input_act", "_linear_residual", "cast_to_input",
+})
 
 
-def _mro_member(cls: Any, name: str) -> Any:
-    for base in vars(type)["__mro__"].__get__(cls):
-        if name in (bdict := vars(type)["__dict__"].__get__(base)):
-            return bdict[name]
-    return None
+def is_inplace_attr(name: Any) -> bool:
+    return type(name) is str and ((name.endswith("_") and not name.startswith("_"))
+                                  or name in ("data", "__setitem__", "__delitem__"))
 
 
-def _is_isinstance_arg2(ns: dict[str, Any], ops: list[dis.Instruction], i: int, j: int) -> bool:
-    if "isinstance" in ns or j + 1 >= len(ops) or ops[j + 1].opname != "CALL" or ops[j + 1].arg != 2:
-        return False
-    for k in range(i - 1, max(-1, i - 8), -1):
-        if ops[k].opname in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS") and ops[k].argval == "isinstance":
-            return True
-        if ops[k].opname not in ("LOAD_FAST", "LOAD_FAST_BORROW", "LOAD_FAST_CHECK", "LOAD_ATTR", "BINARY_SUBSCR", "LOAD_CONST"):
+def is_native_tensor_mutator(val: Any) -> bool:
+    """True for native descriptors, builtins, or wrapped aliases that mutate a tensor or container in place."""
+    from .vae_decode_reads import _MUTATING_OPERATORS
+
+    v = val
+    for _ in range(8):
+        if type(v) in (staticmethod, classmethod):
+            v = v.__func__
+        elif type(v) is functools.partial:
+            v = v.func
+        else:
+            break
+    if type(v) is types.GetSetDescriptorType and getattr(v, "__name__", None) == "data":
+        return True
+    if type(v) in _NATIVE_CALLABLES:
+        name = getattr(v, "__name__", None)
+        if type(name) is not str:
             return False
+        if is_inplace_attr(name) or name in _INPLACE_DUNDERS or name == "__set__":
+            return True
+        if getattr(v, "__module__", None) in ("operator", "_operator") and name in _MUTATING_OPERATORS:
+            return True
     return False
 
 
-def _passed_owner_attrs(all_fns: Sequence[types.FunctionType]) -> set[str]:
-    attrs: set[str] = set()
-    for fn in all_fns:
-        ns, stack = fn.__globals__, [fn.__code__]
-        while stack:
-            code = stack.pop()
-            stack.extend(c for c in code.co_consts if type(c) is types.CodeType)
-            ops = [o for o in dis.get_instructions(code) if o.opname not in ("CACHE", "NOP", "EXTENDED_ARG", "PRECALL")]
-            i = 0
-            while i < len(ops):
-                op = ops[i]
-                if op.opname in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS") and (
-                    type(v := ns.get(op.argval)) is types.ModuleType or issubclass(type(v), type)
-                ):
-                    j = i
-                    while j + 1 < len(ops) and ops[j + 1].opname in ("LOAD_ATTR", "LOAD_METHOD"):
-                        j += 1
-                        v = (vars(v).get(ops[j].argval) if type(v) is types.ModuleType
-                             else _mro_member(v, ops[j].argval) if issubclass(type(v), type) else None)
-                    if (type(v) is types.ModuleType or issubclass(type(v), type)) and not _is_isinstance_arg2(ns, ops, i, j):
-                        attrs.update(vars(v).keys() if type(v) is types.ModuleType else (k for b in vars(type)["__mro__"].__get__(v) for k in vars(type)["__dict__"].__get__(b)))
-                    i = j + 1
-                    continue
-                i += 1
-    return attrs
+def canonical_safe_callables() -> tuple[frozenset[int], frozenset[int], frozenset[int]]:
+    """Return exact object IDs of authentic safe-new-output, read-only rope, and ops underscore callables."""
+    from .vae_decode_reads import is_plain_module
 
-
-def collect_callee_aliases(
-    classes: Sequence[type], mod_callees: dict[str, set[type]], all_fns: Sequence[types.FunctionType],
-    g_bufs: frozenset[str],
-) -> tuple[dict[int, list[str]], dict[int, list[str]], set[str], set[str], set[str], set[int], dict[int, str], set[str]]:
-    """Map resolved constructors, function aliases, module forwards, bound methods, properties, and globals."""
-    aliases: dict[int, list[str]] = {}
-    fn_ext_aliases: dict[int, list[str]] = {}
-    all_fn_ids, non_inst = {id(f) for f in all_fns}, set(mod_callees) | set(g_bufs)
-    class_fn_ids, method_fn_ids, raw_props, cand_methods = set(), set(), {}, set()
-    for cls in classes:
-        for name, item in vars(type)["__dict__"].__get__(cls).items():
-            if type(item) is types.FunctionType:
-                class_fn_ids.add(id(item))
-                if not name.startswith("__"):
-                    method_fn_ids.add(id(item))
-                    cand_methods.add(name)
-            elif type(item) is property and type(item.fget) is types.FunctionType:
-                raw_props[id(item.fget)] = name
-                non_inst.add(name)
-            elif not name.startswith("__"):
-                non_inst.add(name)
-        for dunder in ("__init__", "__new__"):
-            if type(member := _mro_member(cls, dunder)) is types.FunctionType:
-                aliases.setdefault(id(member), []).append(cls.__name__)
-    global_fn_ids, free_fn_names, bound_globals, seen_ns = set(), set(), set(), set()
-    for fn in all_fns:
-        if id(fn) not in class_fn_ids:
-            free_fn_names.add(fn.__code__.co_name)
-        for k, v in fn.__globals__.items():
-            if type(v) is types.FunctionType:
-                global_fn_ids.add(id(v))
-            elif type(v) is types.MethodType:
-                bound_globals.add(k)
-        non_inst.update(op.argval for op in dis.get_instructions(fn.__code__) if op.opname == "STORE_ATTR" and type(op.argval) is str)
-        for ns in (fn.__globals__, *(vars(m) for m in fn.__globals__.values() if type(m) is types.ModuleType)):
-            if id(ns) in seen_ns:
-                continue
-            seen_ns.add(id(ns))
-            for k, raw in ns.items():
-                v = raw.func if type(raw) is functools.partial else raw
-                if type(v) is types.FunctionType and id(v) in all_fn_ids and k != v.__code__.co_name:
-                    fn_ext_aliases.setdefault(id(v), []).append(k)
-                elif issubclass(type(v), type):
-                    for dunder in ("__init__", "__new__"):
-                        if type(mem := _mro_member(v, dunder)) is types.FunctionType and id(mem) in all_fn_ids:
-                            aliases.setdefault(id(mem), []).append(k)
-    prop_getters = {fid: name for fid, name in raw_props.items() if fid not in class_fn_ids and fid not in global_fn_ids}
-    bound_methods = {
-        name for name in cand_methods - non_inst - free_fn_names
-        if all((m := _mro_member(cls, name)) is None or (type(m) is types.FunctionType and id(m) in all_fn_ids) for cls in classes)
-    }
-    inst_methods = cand_methods - non_inst - _passed_owner_attrs(all_fns)
-    fn_names, safe_mod_names = {f.__code__.co_name for f in all_fns}, set()
-    for mname, mtypes in mod_callees.items():
-        if mname in fn_names:
+    safe_ids: set[int] = set()
+    ro_rope_ids: set[int] = set()
+    py_under_ids: set[int] = set()
+    b_ns = vars(builtins)
+    for k in _BUILTIN_SAFE:
+        v = b_ns.get(k)
+        if type(v) in (types.BuiltinFunctionType, type) and getattr(v, "__name__", None) == k:
+            safe_ids.add(id(v))
+    for mod_name, names in (("torch", _TORCH_SAFE), ("torch.nn.functional", _TORCH_SAFE)):
+        mod = sys.modules.get(mod_name)
+        if not is_plain_module(mod):
             continue
-        fwds = [m for mt in mtypes if type(m := _mro_member(mt, "forward")) is types.FunctionType and id(m) in all_fn_ids]
-        if len(fwds) == len(mtypes) and fwds:
-            safe_mod_names.add(mname)
-            for f in fwds:
-                aliases.setdefault(id(f), []).append(mname)
-    return aliases, fn_ext_aliases, safe_mod_names, bound_methods, inst_methods, method_fn_ids, prop_getters, bound_globals
+        mvars = vars(mod)
+        for k in names:
+            v = mvars.get(k)
+            if (type(v) in _NATIVE_CALLABLES and getattr(v, "__name__", None) == k) or (
+                type(v) is types.FunctionType and v.__globals__ is mvars and v.__code__.co_name == k
+            ):
+                safe_ids.add(id(v))
+    ck = sys.modules.get("comfy_kitchen")
+    if is_plain_module(ck):
+        ck_vars = vars(ck)
+        for k in _KITCHEN_SAFE:
+            v = ck_vars.get(k)
+            if (type(v) is types.FunctionType and v.__globals__ is ck_vars and v.__code__.co_name == k) or (
+                type(v) in _NATIVE_CALLABLES and getattr(v, "__name__", None) == k
+            ):
+                safe_ids.add(id(v))
+                if k in _KITCHEN_RO_ROPE:
+                    ro_rope_ids.add(id(v))
+    ops = sys.modules.get("comfy.ops")
+    if is_plain_module(ops):
+        ops_vars = vars(ops)
+        for k in _OPS_SAFE:
+            v = ops_vars.get(k)
+            if type(v) is types.FunctionType and v.__globals__ is ops_vars and v.__code__.co_name == k:
+                safe_ids.add(id(v))
+                if k == "linear_input_act_":
+                    py_under_ids.add(id(v))
+    return frozenset(safe_ids), frozenset(ro_rope_ids), frozenset(py_under_ids)

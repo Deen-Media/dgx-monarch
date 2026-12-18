@@ -312,7 +312,7 @@ def check_module_mutators(
 def active_constructors(
     graph: Graph, reader: _Reader, inactive: set[types.FunctionType],
 ) -> tuple[set[types.FunctionType], set[types.FunctionType]]:
-    """Return ``(active_inits, dead_methods)`` for classes outside the module graph."""
+    """Return ``(active_inits, dead_methods)`` for constructors reachable during decode."""
     graph_classes = {id(o) for _, node in graph.nodes for o in vars(type)["__mro__"].__get__(type(node))}
     active: set[types.FunctionType] = set()
     live: set[int] = set()
@@ -320,9 +320,9 @@ def active_constructors(
         live = {cid for c, cid in reader.bound_classes
                 if c is not None and (c not in inactive or c in active)
                 and not (cid in reader._classes and only_isinstance_ref(c, reader._classes[cid][0]))}
-        live.update(id(b) for cid in list(live) if cid in reader._classes and cid not in graph_classes
+        live.update(id(b) for cid in list(live) if cid in reader._classes
                     for b in _bases(reader._classes[cid][0]))
-        nxt = {fn for cid, (o, _) in reader._classes.items() if cid in live and cid not in graph_classes
+        nxt = {fn for cid, (o, _) in reader._classes.items() if cid in live
                and type(fn := _members(o).get("__init__")) is types.FunctionType}
         if nxt == active:
             break

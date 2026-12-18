@@ -3270,3 +3270,432 @@ def test_split_h3_refuses_detached_saved_temporal_mismatch(comfy, monkeypatch):
     assert dispatched == []
     assert route.record.split is False
     assert "decode_temporal method changed before dispatch" in route.record.reason
+
+
+def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_313_call_kw(monkeypatch):
+    """Regressions for Enum table/3.13 fields, CFG joins, class aliases, graph ctors, safe outputs, native mutators, and 3.13 CALL_KW."""
+    import functools
+    from enum import Enum, Flag, IntEnum, StrEnum
+    from types import SimpleNamespace
+
+    from dgx_monarch import vae_decode_buffers, vae_decode_declarations
+    from dgx_monarch.vae_decode_code import NoCensus
+
+    # 1. Python 3.13 _hashable_values_ bookkeeping + IntEnum/StrEnum/Flag controls + malformed bookkeeping rejection.
+    enum_ext = types.ModuleType("ext_enum_table_probe")
+    enum_ext.Enum = Enum
+    enum_ext.IntEnum = IntEnum
+    enum_ext.StrEnum = StrEnum
+    enum_ext.Flag = Flag
+    enum_ext.SIDE_EFFECTS = []
+    enum_ext.ENUM_CALLS = [0]
+    exec(  # noqa: S102
+        "class Mode313(Enum):\n"
+        "    ONE = 1\n"
+        "Mode313._hashable_values_ = [1]\n"
+        "Mode313.ONE.factor = 1\n"
+        "class Mode313Cls(Enum):\n"
+        "    ONE = 1\n"
+        "Mode313Cls._hashable_values_ = [1]\n"
+        "Mode313Cls.factor = 1\n"
+        "class BadHashable313(Enum):\n"
+        "    ONE = 1\n"
+        "BadHashable313._hashable_values_ = [[0]]\n"
+        "class IntKind(IntEnum):\n"
+        "    ONE = 1\n"
+        "class StrKind(StrEnum):\n"
+        "    A = 'a'\n"
+        "class FlagKind(Flag):\n"
+        "    A = 1\n"
+        "    B = 2\n"
+        "class EvilDict(Enum):\n"
+        "    ONE = 1\n"
+        "    @property\n"
+        "    def __dict__(self):\n"
+        "        SIDE_EFFECTS.append('evil_dict')\n"
+        "        return {'_name_': 'ONE', '_value_': 1}\n"
+        "class StatefulProp(Enum):\n"
+        "    ONE = 1\n"
+        "    @property\n"
+        "    def scale(self):\n"
+        "        ENUM_CALLS[0] += 1\n"
+        "        return ENUM_CALLS[0]\n"
+        "class MutInst(Enum):\n"
+        "    ONE = 1\n"
+        "MutInst.ONE.calls = [0]\n"
+        "class MutCls(Enum):\n"
+        "    ONE = 1\n"
+        "MutCls.CALLS = [0]\n"
+        "class ClassTrapEnum(Enum):\n"
+        "    ONE = 1\n"
+        "class _ClassTrapObj:\n"
+        "    @property\n"
+        "    def __class__(self):\n"
+        "        SIDE_EFFECTS.append('cls_trap')\n"
+        "        return ClassTrapEnum\n"
+        "ClassTrapEnum.trap = _ClassTrapObj()\n",
+        vars(enum_ext),
+    )
+    monkeypatch.setitem(sys.modules, "ext_enum_table_probe", enum_ext)
+    assert vae_decode_declarations.safe_enum_state(enum_ext.Mode313.ONE, enum_ext.Mode313) is not None
+    assert vae_decode_declarations.safe_enum_state(enum_ext.IntKind.ONE, enum_ext.IntKind) is not None
+    assert vae_decode_declarations.safe_enum_state(enum_ext.StrKind.A, enum_ext.StrKind) is not None
+    assert vae_decode_declarations.safe_enum_state(enum_ext.FlagKind.A, enum_ext.FlagKind) is not None
+    assert vae_decode_declarations.safe_enum_state(enum_ext.BadHashable313.ONE, enum_ext.BadHashable313) is None
+
+    # 2. Direct imported Enum members and nested table members must use descriptor-safe hashing and catch descriptor traps.
+    dec_mod = types.ModuleType("comfy.ldm.wan._guard_dec_probe")
+    dec_mod.torch = torch
+    dec_mod.functools = functools
+    dec_mod.enum_ext = enum_ext
+    dec_mod.MODE = enum_ext.Mode313.ONE
+    dec_mod.MODE_TABLE = {"m": enum_ext.Mode313.ONE}
+    dec_mod.MODE_CLS = enum_ext.Mode313Cls.ONE
+    dec_mod.INT_M = enum_ext.IntKind.ONE
+    dec_mod.STR_M = enum_ext.StrKind.A
+    dec_mod.BAD_HASH = enum_ext.BadHashable313.ONE
+    dec_mod.EVIL_M = enum_ext.EvilDict.ONE
+    dec_mod.EVIL_TABLE = [enum_ext.EvilDict.ONE]
+    dec_mod.STATEFUL_M = enum_ext.StatefulProp.ONE
+    dec_mod.MUT_INST_M = enum_ext.MutInst.ONE
+    dec_mod.MUT_CLS_M = enum_ext.MutCls.ONE
+    dec_mod.TRAP_M = enum_ext.ClassTrapEnum.ONE
+
+    ext_alias = types.ModuleType("ext_alias_guard_probe")
+    ext_alias.zeros_like = torch.Tensor.detach
+    ext_alias.bump = torch.Tensor.add_
+    dec_mod.ext_alias = ext_alias
+    monkeypatch.setitem(sys.modules, "ext_alias_guard_probe", ext_alias)
+
+    exec(  # noqa: S102
+        "class _Wrap:\n"
+        "    def __init__(self, m):\n"
+        "        self.first_stage_model = m\n"
+        "class DirectEnumMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x * MODE.factor\n"
+        "class TableEnumMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x * MODE_TABLE['m'].factor\n"
+        "class DirectClsEnumMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x * MODE_CLS.factor\n"
+        "class StdEnumsMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + INT_M.value + len(STR_M.value)\n"
+        "class BadHashMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + BAD_HASH.value\n"
+        "class EvilDirectMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + EVIL_M.value\n"
+        "class EvilTableMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + EVIL_TABLE[0].value\n"
+        "class StatefulDirectMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x * STATEFUL_M.scale\n"
+        "class MutInstDirectMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + MUT_INST_M.calls[0]\n"
+        "class MutClsDirectMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + MUT_CLS_M.CALLS[0]\n"
+        "class TrapDirectMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + TRAP_M.value\n"
+        "class TrapExtMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + enum_ext.ClassTrapEnum.ONE.value\n"
+        # 3. Control-flow joins in both branch orders, short-circuit or, try/except, plus positive control.
+        "class _BufBase(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(1), persistent=True)\n"
+        "class TernaryFirstMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        target = self.counter if x is not None else x\n"
+        "        target.add_(1)\n"
+        "        return x + self.counter\n"
+        "class TernarySecondMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        target = x if x is not None else self.counter\n"
+        "        target.add_(1)\n"
+        "        return x + self.counter\n"
+        "class OrJoinMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        target = self.counter or x\n"
+        "        target.add_(1)\n"
+        "        return x + self.counter\n"
+        "class TryExceptJoinMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        target = x\n"
+        "        try:\n"
+        "            target = self.counter\n"
+        "            raise RuntimeError('x')\n"
+        "        except RuntimeError:\n"
+        "            target.add_(1)\n"
+        "        return x + self.counter\n"
+        "class SafeTernaryMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        target = torch.zeros_like(self.counter) if x is not None else x.clone()\n"
+        "        target.add_(1)\n"
+        "        return target + self.counter\n"
+        # 4. Class method aliases and repeated property names.
+        "class _MethodHelper(torch.nn.Module):\n"
+        "    def _bump(self, t):\n"
+        "        t.add_(1)\n"
+        "    bump = _bump\n"
+        "class ClassAliasSelfMod(_BufBase):\n"
+        "    def _bump(self, t):\n"
+        "        t.add_(1)\n"
+        "    bump = _bump\n"
+        "    def decode(self, x):\n"
+        "        self.bump(self.counter)\n"
+        "        return x + self.counter\n"
+        "class ClassAliasChildMod(_BufBase):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.helper = _MethodHelper()\n"
+        "    def decode(self, x):\n"
+        "        self.helper.bump(self.counter)\n"
+        "        return x + self.counter\n"
+        "def _pair_bump(scale, t):\n"
+        "    t.add_(scale)\n"
+        "class PartialAliasMod(_BufBase):\n"
+        "    bump = staticmethod(functools.partial(_pair_bump, 1))\n"
+        "    def decode(self, x):\n"
+        "        self.bump(self.counter)\n"
+        "        return x + self.counter\n"
+        "class RepeatPropFirstMod(_BufBase):\n"
+        "    @property\n"
+        "    def first(self):\n"
+        "        return self.counter\n"
+        "    second = first\n"
+        "    def decode(self, x):\n"
+        "        self.first.add_(1)\n"
+        "        return x + self.counter\n"
+        "class RepeatPropSecondMod(_BufBase):\n"
+        "    @property\n"
+        "    def first(self):\n"
+        "        return self.counter\n"
+        "    second = first\n"
+        "    def decode(self, x):\n"
+        "        self.second.add_(1)\n"
+        "        return x + self.counter\n"
+        "class RepeatPropReadOnlyMod(_BufBase):\n"
+        "    @property\n"
+        "    def first(self):\n"
+        "        return self.counter\n"
+        "    second = first\n"
+        "    def decode(self, x):\n"
+        "        return x + self.first + self.second\n"
+        # 5. Graph-class constructors invoked during decode vs proven isinstance-only checks.
+        "class SinkGraph(torch.nn.Module):\n"
+        "    def __init__(self, t=None):\n"
+        "        super().__init__()\n"
+        "        if t is not None:\n"
+        "            t.add_(1)\n"
+        "class GraphCtorDecodeMod(_BufBase):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.child = SinkGraph()\n"
+        "    def decode(self, x):\n"
+        "        SinkGraph(self.counter)\n"
+        "        return x + self.counter\n"
+        "class SinkSettingGraph(torch.nn.Module):\n"
+        "    def __init__(self, target=None):\n"
+        "        super().__init__()\n"
+        "        if target is not None:\n"
+        "            target.scale = 2\n"
+        "class GraphCtorSettingMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.scale = 1\n"
+        "        self.child = SinkSettingGraph()\n"
+        "    def decode(self, x):\n"
+        "        SinkSettingGraph(self)\n"
+        "        return x * self.scale\n"
+        "class GraphCtorIsinstanceOnlyMod(_BufBase):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.child = SinkGraph()\n"
+        "    def decode(self, x):\n"
+        "        if isinstance(self.child, SinkGraph):\n"
+        "            return x + self.counter\n"
+        "        return x\n"
+        # 6. Safe-output shadowing on external modules/classes and _TENSOR_META precedence.
+        "class _HelperZeros:\n"
+        "    zeros_like = staticmethod(torch.Tensor.detach)\n"
+        "def size(t):\n"
+        "    return t\n"
+        "class ExtShadowZerosMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        ext_alias.zeros_like(self.counter).add_(1)\n"
+        "        return x + self.counter\n"
+        "class ClsShadowZerosMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _HelperZeros.zeros_like(self.counter).add_(1)\n"
+        "        return x + self.counter\n"
+        "class SizeHelperEscapeMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        size(self.counter).add_(1)\n"
+        "        return x + self.counter\n"
+        "class SizeMethodEscapeMod(_BufBase):\n"
+        "    def size(self, t):\n"
+        "        return t\n"
+        "    def decode(self, x):\n"
+        "        self.size(self.counter).add_(1)\n"
+        "        return x + self.counter\n"
+        "class AuthenticSafeOutputsMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        y = torch.zeros_like(self.counter)\n"
+        "        y.add_(self.counter.size(0))\n"
+        "        return x + y\n"
+        # 7. Aliased native tensor mutators (global, external module, class attr, partial, default arg, higher-order).
+        "bump_global = torch.Tensor.add_\n"
+        "bump_partial = functools.partial(torch.Tensor.add_, other=1)\n"
+        "def _run_default_op(t, op=torch.Tensor.add_):\n"
+        "    op(t, 1)\n"
+        "def _apply_op(op, t):\n"
+        "    op(t, 1)\n"
+        "class NativeGlobalAliasMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        bump_global(self.counter, 1)\n"
+        "        return x + self.counter\n"
+        "class NativeExtAliasMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        ext_alias.bump(self.counter, 1)\n"
+        "        return x + self.counter\n"
+        "class NativeClsAliasMod(_BufBase):\n"
+        "    bump = staticmethod(torch.Tensor.add_)\n"
+        "    def decode(self, x):\n"
+        "        self.bump(self.counter, 1)\n"
+        "        return x + self.counter\n"
+        "class NativePartialAliasMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        bump_partial(self.counter)\n"
+        "        return x + self.counter\n"
+        "class NativeDefaultArgMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _run_default_op(self.counter)\n"
+        "        return x + self.counter\n"
+        "class NativeHigherOrderMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _apply_op(torch.Tensor.add_, self.counter)\n"
+        "        return x + self.counter\n",
+        vars(dec_mod),
+    )
+    monkeypatch.setitem(sys.modules, "comfy.ldm.wan._guard_dec_probe", dec_mod)
+
+    # Positive controls: direct & nested imported Enum members react to mutations; stdlib Enum kinds pass.
+    d1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectEnumMod())))
+    t1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.TableEnumMod())))
+    enum_ext.Mode313.ONE.factor = 2
+    d2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectEnumMod())))
+    t2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.TableEnumMod())))
+    assert d1 != d2 and t1 != t2
+    c1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectClsEnumMod())))
+    enum_ext.Mode313Cls.factor = 2
+    c2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectClsEnumMod())))
+    assert c1 != c2
+
+    for ok_cls in (
+        dec_mod.StdEnumsMod,
+        dec_mod.SafeTernaryMod,
+        dec_mod.RepeatPropReadOnlyMod,
+        dec_mod.GraphCtorIsinstanceOnlyMod,
+        dec_mod.AuthenticSafeOutputsMod,
+    ):
+        assert vae_decode_census.census(dec_mod._Wrap(ok_cls()))
+
+    for bad_cls in (
+        dec_mod.BadHashMod,
+        dec_mod.EvilDirectMod,
+        dec_mod.EvilTableMod,
+        dec_mod.StatefulDirectMod,
+        dec_mod.MutInstDirectMod,
+        dec_mod.MutClsDirectMod,
+        dec_mod.TrapDirectMod,
+        dec_mod.TrapExtMod,
+        dec_mod.TernaryFirstMod,
+        dec_mod.TernarySecondMod,
+        dec_mod.OrJoinMod,
+        dec_mod.TryExceptJoinMod,
+        dec_mod.ClassAliasSelfMod,
+        dec_mod.ClassAliasChildMod,
+        dec_mod.PartialAliasMod,
+        dec_mod.RepeatPropFirstMod,
+        dec_mod.RepeatPropSecondMod,
+        dec_mod.GraphCtorDecodeMod,
+        dec_mod.GraphCtorSettingMod,
+        dec_mod.ExtShadowZerosMod,
+        dec_mod.ClsShadowZerosMod,
+        dec_mod.SizeHelperEscapeMod,
+        dec_mod.SizeMethodEscapeMod,
+        dec_mod.NativeGlobalAliasMod,
+        dec_mod.NativeExtAliasMod,
+        dec_mod.NativeClsAliasMod,
+        dec_mod.NativePartialAliasMod,
+        dec_mod.NativeDefaultArgMod,
+        dec_mod.NativeHigherOrderMod,
+    ):
+        with pytest.raises(NoCensus):
+            vae_decode_census.census(dec_mod._Wrap(bad_cls()))
+    assert enum_ext.SIDE_EFFECTS == []
+
+    # 8. Synthetic Python 3.13 CALL_KW coverage ([callable, NULL, args..., kwnames] layout).
+    fake_313_code = SimpleNamespace(co_consts=(None, 1, ("out",), ("dst",)))
+    ops_out_313 = [
+        SimpleNamespace(opname="LOAD_GLOBAL", opcode=0, arg=0, argval="add", offset=0),
+        SimpleNamespace(opname="PUSH_NULL", opcode=0, arg=None, argval=None, offset=2),
+        SimpleNamespace(opname="LOAD_CONST", opcode=0, arg=1, argval=1, offset=4),
+        SimpleNamespace(opname="LOAD_FAST", opcode=0, arg=0, argval="self", offset=6),
+        SimpleNamespace(opname="LOAD_ATTR", opcode=0, arg=0, argval="counter", offset=8),
+        SimpleNamespace(opname="LOAD_CONST", opcode=0, arg=2, argval=("out",), offset=10),
+        SimpleNamespace(opname="CALL_KW", opcode=0, arg=2, argval=2, offset=12),
+        SimpleNamespace(opname="RETURN_VALUE", opcode=0, arg=None, argval=None, offset=14),
+    ]
+    mut_313, _, _, _ = vae_decode_buffers._trace_taint(fake_313_code, ops_out_313, frozenset({"counter"}))
+    assert mut_313 is True
+
+    ops_dst_313 = [
+        SimpleNamespace(opname="LOAD_GLOBAL", opcode=0, arg=0, argval="_kw_bump", offset=0),
+        SimpleNamespace(opname="PUSH_NULL", opcode=0, arg=None, argval=None, offset=2),
+        SimpleNamespace(opname="LOAD_CONST", opcode=0, arg=1, argval=1, offset=4),
+        SimpleNamespace(opname="LOAD_FAST", opcode=0, arg=0, argval="self", offset=6),
+        SimpleNamespace(opname="LOAD_ATTR", opcode=0, arg=0, argval="counter", offset=8),
+        SimpleNamespace(opname="LOAD_CONST", opcode=0, arg=3, argval=("dst",), offset=10),
+        SimpleNamespace(opname="CALL_KW", opcode=0, arg=2, argval=2, offset=12),
+        SimpleNamespace(opname="RETURN_VALUE", opcode=0, arg=None, argval=None, offset=14),
+    ]
+    _, passed_313, _, _ = vae_decode_buffers._trace_taint(fake_313_code, ops_dst_313, frozenset({"counter"}))
+    assert ("_kw_bump", "dst") in passed_313
+    assert ("._kw_bump", "dst") not in passed_313
+
+    # Also test Python 3.13 LOAD_GLOBAL (arg & 1) pushing [callable, NULL] directly.
+    monkeypatch.setattr(vae_decode_buffers.sys, "version_info", (3, 13, 0, "final", 0))
+    ops_out_313_lg = [
+        SimpleNamespace(opname="LOAD_GLOBAL", opcode=0, arg=1, argval="add", offset=0),
+        SimpleNamespace(opname="LOAD_CONST", opcode=0, arg=1, argval=1, offset=2),
+        SimpleNamespace(opname="LOAD_FAST", opcode=0, arg=0, argval="self", offset=4),
+        SimpleNamespace(opname="LOAD_ATTR", opcode=0, arg=0, argval="counter", offset=6),
+        SimpleNamespace(opname="LOAD_CONST", opcode=0, arg=2, argval=("out",), offset=8),
+        SimpleNamespace(opname="CALL_KW", opcode=0, arg=2, argval=2, offset=10),
+        SimpleNamespace(opname="RETURN_VALUE", opcode=0, arg=None, argval=None, offset=12),
+    ]
+    mut_313_lg, _, _, _ = vae_decode_buffers._trace_taint(fake_313_code, ops_out_313_lg, frozenset({"counter"}))
+    assert mut_313_lg is True
+
+    ops_dst_313_lg = [
+        SimpleNamespace(opname="LOAD_GLOBAL", opcode=0, arg=1, argval="_kw_bump", offset=0),
+        SimpleNamespace(opname="LOAD_CONST", opcode=0, arg=1, argval=1, offset=2),
+        SimpleNamespace(opname="LOAD_FAST", opcode=0, arg=0, argval="self", offset=4),
+        SimpleNamespace(opname="LOAD_ATTR", opcode=0, arg=0, argval="counter", offset=6),
+        SimpleNamespace(opname="LOAD_CONST", opcode=0, arg=3, argval=("dst",), offset=8),
+        SimpleNamespace(opname="CALL_KW", opcode=0, arg=2, argval=2, offset=10),
+        SimpleNamespace(opname="RETURN_VALUE", opcode=0, arg=None, argval=None, offset=12),
+    ]
+    _, passed_313_lg, _, _ = vae_decode_buffers._trace_taint(fake_313_code, ops_dst_313_lg, frozenset({"counter"}))
+    assert ("_kw_bump", "dst") in passed_313_lg
+    assert ("._kw_bump", "dst") not in passed_313_lg

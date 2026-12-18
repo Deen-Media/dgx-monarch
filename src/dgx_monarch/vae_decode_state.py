@@ -390,7 +390,7 @@ def check_decoder_state(
                 continue
             raise NoCensus("the decoder may rebind a global")
     for fn, read, value in table_reads:
-        if _reviewed_stock_table_read(fn, read, is_inactive=fn in inactive):
+        if _reviewed_stock_table_read(fn, read, is_inactive=fn in inactive and (settings is None or fn not in settings.active_inits)):
             continue
         table_use(fn, read, value)
     check_external_and_class_state(
