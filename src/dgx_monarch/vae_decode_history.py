@@ -51,6 +51,7 @@ from .vae_decode_state import (
     table_use,
     unresolved_module,
 )
+from .vae_decode_wrappers import unsafe_init_ref
 
 _LTX = "comfy.ldm.lightricks.vae."
 _VIDEO = _LTX + "causal_video_autoencoder"
@@ -163,11 +164,12 @@ def check_declarations(reader: _Reader) -> set[types.FunctionType]:
             continue
         for code in _nested(fn.__code__):
             if code is fn.__code__ and fn in constructors:
+                if unsafe_init_ref(fn, code, _lookup_strings):
+                    raise NoCensus("the decoder may call a parameter initializer during a unit")
                 continue
-            if (_INIT_NAMES.intersection(code.co_names) or "__init__" in code.co_names
+            if (_INIT_NAMES.intersection(code.co_names) or unsafe_init_ref(fn, code, _lookup_strings)
                     or any(type(v) is str and v in _INIT_NAMES for v in code.co_consts)
-                    or ("getattr" in code.co_names
-                        and (_INIT_NAMES | {"__init__"}).intersection(_lookup_strings(fn, code)))):
+                    or ("getattr" in code.co_names and _INIT_NAMES.intersection(_lookup_strings(fn, code)))):
                 raise NoCensus("the decoder may call a parameter initializer during a unit")
     return inactive
 
@@ -488,10 +490,7 @@ def check_external_and_class_state(
         cls for cid, cls in seen_classes.items() if cid not in classes
     ]
     all_fns = list(dict.fromkeys([*followed, *seen.values()]))
-    no_init = not any(
-        "__init__" in code.co_names or ("getattr" in code.co_names and "__init__" in _lookup_strings(fn, code))
-        for fn in all_fns for code in _nested(fn.__code__)
-        if not (code is fn.__code__ and fn.__code__.co_name == "__init__"))
+    no_init = not any(unsafe_init_ref(fn, code, _lookup_strings) for fn in all_fns for code in _nested(fn.__code__))
     ext_inactive = {fn for fid, (fn, cid) in ext_ctors.items() if no_init and fid not in direct and cid not in direct}
     check_module_uses(all_fns, scope, is_real_state_library, _STATE_LIBRARY_PACKAGES)
     check_class_state(

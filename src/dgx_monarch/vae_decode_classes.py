@@ -12,8 +12,27 @@ from enum import EnumType
 from typing import Any
 
 from .vae_decode_code import _BUILTIN, _METADATA, _PLAIN, NoCensus, _outside, _Reader, canonical, qualified
-from .vae_decode_reads import IMPORT, _nested, global_reads, reviewed_use, top
+from .vae_decode_reads import (
+    _MUTATING_METHODS,
+    _MUTATING_OPERATORS,
+    IMPORT,
+    _nested,
+    global_reads,
+    is_container_mutator,
+    is_dynamic_attr_mutator,
+    reviewed_use,
+    top,
+    walk_values,
+)
 from .vae_decode_state import _EXTERNAL_PACKAGES, _has_interior_target, _jump_targets, _mutable, _selection
+from .vae_decode_wrappers import (
+    DYNAMIC_MUTATOR_NAMES,
+    has_dynamic_getattr,
+    is_inactive_stock_loader,
+    is_reviewed_only_helper,
+    unsafe_init_ref,
+    writes_local,
+)
 
 _STATE_LIBRARY_PACKAGES = _EXTERNAL_PACKAGES | frozenset({"numpy", "psutil", "comfy_aimdo"})
 
@@ -187,19 +206,6 @@ def _class_binding(reader: _Reader, out: dict[str, str], cls: type, scope: froze
 
 
 _LEN = builtins.len
-_MUTATING_METHODS = frozenset({
-    "append", "extend", "insert", "pop", "popitem", "remove", "clear", "reverse", "sort", "update", "setdefault",
-    "add", "discard", "difference_update", "intersection_update", "symmetric_difference_update",
-    "__setitem__", "__delitem__", "__iadd__", "__imul__", "__ior__", "__iand__", "__isub__", "__ixor__",
-})
-_MUTATING_OPERATORS = frozenset({
-    "iadd", "isub", "imul", "imatmul", "itruediv", "ifloordiv", "imod", "ipow",
-    "ilshift", "irshift", "iand", "ixor", "ior", "iconcat", "setitem", "delitem",
-})
-_MUTABLE_TYPES = (list, dict, set, bytearray)
-_ATTR_MUTATOR_BUILTINS = (builtins.setattr, builtins.delattr, builtins.vars, builtins.globals)
-_CONTAINER_MUTATOR_BUILTINS = (*_ATTR_MUTATOR_BUILTINS, builtins.getattr)
-_DESCRIPTOR_TYPES = (types.MethodDescriptorType, types.WrapperDescriptorType, types.BuiltinMethodType)
 
 
 def _pure_empty_list_read(
@@ -270,10 +276,12 @@ def _is_torch_module_call(
     return isinstance(value, type) and canonical(value, _TORCH_MODULE)
 
 
-def _writes_local(ins: dis.Instruction, name: str) -> bool:
-    if not ins.opname.startswith(("STORE_FAST", "DELETE_FAST")):
-        return False
-    return name in ins.argval if isinstance(ins.argval, tuple) else ins.argval == name
+def _lookup_class_attr(cls: type, attr: str) -> Any:
+    for owner in vars(type)["__mro__"].__get__(cls):
+        ns = vars(type)["__dict__"].__get__(owner)
+        if attr in ns:
+            return ns[attr]
+    return None
 
 
 def _collect_fn_values(fn: types.FunctionType) -> list[Any] | None:
@@ -299,64 +307,32 @@ def _collect_fn_values(fn: types.FunctionType) -> list[Any] | None:
         elif read[0] in ns:
             val = ns[read[0]]
             for attr in read[1:]:
-                val = vars(val).get(attr) if isinstance(val, types.ModuleType) else None
+                if isinstance(val, types.ModuleType):
+                    val = vars(val).get(attr)
+                elif isinstance(val, type):
+                    val = _lookup_class_attr(val, attr)
+                else:
+                    val = None
             values.append(val)
     return values
 
 
-def _walk_values(roots: Sequence[Any], check: Any, *, max_items: int = 1024, max_depth: int = 8) -> bool:
-    """Walk values and nested containers, returning True on a match or budget/depth overflow."""
-    stack: list[tuple[Any, int]] = [(item, 0) for item in roots]
-    seen: set[int] = set()
-    budget = max_items
-    while stack:
-        val, depth = stack.pop()
-        budget -= 1
-        if budget < 0 or depth > max_depth or check(val):
-            return True
-        if id(val) in seen:
-            continue
-        if type(val) in (tuple, list, set, frozenset):
-            seen.add(id(val))
-            stack.extend((item, depth + 1) for item in val)
-        elif type(val) is dict:
-            seen.add(id(val))
-            stack.extend((item, depth + 1) for pair in val.items() for item in pair)
-    return False
-
-
-def _is_dynamic_attr_mutator(val: Any) -> bool:
-    return (any(val is target for target in _ATTR_MUTATOR_BUILTINS)
-            or (isinstance(val, _DESCRIPTOR_TYPES) and getattr(val, "__name__", None) in ("__setattr__", "__delattr__")))
-
-
-def _is_container_mutator(val: Any) -> bool:
-    if _is_dynamic_attr_mutator(val) or val is builtins.getattr:
-        return True
-    if isinstance(val, types.ModuleType) and getattr(val, "__name__", "") in ("operator", "_operator"):
-        return True
-    if getattr(val, "__module__", None) in ("operator", "_operator") and getattr(val, "__name__", None) in _MUTATING_OPERATORS:
-        return True
-    return (isinstance(val, (types.MethodDescriptorType, types.WrapperDescriptorType))
-            and any(getattr(val, "__objclass__", None) is cls for cls in _MUTABLE_TYPES)
-            and getattr(val, "__name__", None) in _MUTATING_METHODS)
-
-
 def _has_mutator(fn: types.FunctionType, check: Any) -> bool:
     values = _collect_fn_values(fn)
-    return values is None or _walk_values(values, check)
+    return values is None or walk_values(values, check)
 
 
 def _containers_readonly(
     all_fns: Sequence[types.FunctionType], inactive: set[types.FunctionType], has_external: bool,
+    class_vals: Sequence[Any] = (),
 ) -> bool:
-    """True when no inspected decoder function can mutate or pass a container to external code."""
-    if has_external:
+    """True when no inspected decoder function or class attribute can mutate a shared container."""
+    if has_external or walk_values(class_vals, is_container_mutator):
         return False
     bad_names = _MUTATING_METHODS | _MUTATING_OPERATORS | {"getattr", "setattr", "delattr", "vars", "globals", "__dict__"}
     for fn in all_fns:
         is_ctor = fn in inactive and fn.__code__.co_name == "__init__"
-        if _has_mutator(fn, _is_container_mutator):
+        if _has_mutator(fn, is_container_mutator):
             return False
         for code in _nested(fn.__code__):
             if bad_names.intersection(code.co_names):
@@ -373,7 +349,7 @@ def _containers_readonly(
 def _self_attr_store(code: types.CodeType, ops: list[dis.Instruction], idx: int, self_name: str) -> bool:
     """True when ``ops[idx]`` stores or deletes an attribute directly on an un-rebound ``self_name``."""
     op = ops[idx]
-    if idx < 1 or self_name in code.co_cellvars or any(_writes_local(ins, self_name) for ins in ops):
+    if idx < 1 or self_name in code.co_cellvars or any(writes_local(ins, self_name) for ins in ops):
         return False
     prev = ops[idx - 1]
     if prev.opname in ("LOAD_FAST", "LOAD_FAST_BORROW") and prev.argval == self_name:
@@ -404,7 +380,7 @@ def _ctor_local_instance_store(
         return False
     if _self_attr_store(code, ops, idx, self_name):
         return True
-    if any(_writes_local(ins, self_name) for ins in ops):
+    if any(writes_local(ins, self_name) for ins in ops):
         return False
     prev = ops[idx - 1]
     if op.opname == "DELETE_ATTR" or op.argval in class_attrs or "__class__" in code.co_names or "type" in code.co_names:
@@ -415,7 +391,7 @@ def _ctor_local_instance_store(
                     + bool(code.co_flags & 0x04) + bool(code.co_flags & 0x08))
         if var in code.co_varnames[:n_params] or var in code.co_cellvars:
             return False
-        var_stores = [i for i, ins in enumerate(ops) if _writes_local(ins, var)]
+        var_stores = [i for i, ins in enumerate(ops) if writes_local(ins, var)]
         return bool(var_stores) and all(
             ops[i].opname == "STORE_FAST" and i >= 1 and _is_torch_module_call(fn, code, ops, i - 1)
             for i in var_stores)
@@ -438,12 +414,10 @@ def check_class_state(
     """Reject mutations of class-held mutable containers, shared class attributes, or global objects."""
     class_mutables: dict[str, list[Any]] = {}
     class_attrs: set[str] = set()
+    class_vals: list[Any] = []
     exc_ctors: set[types.FunctionType] = set()
     direct = direct_fns or set()
-    no_init_call = not any(
-        "__init__" in code.co_names or ("getattr" in code.co_names and "__init__" in lookup_strings(fn, code))
-        for fn in all_fns for code in _nested(fn.__code__)
-        if not (code is fn.__code__ and fn.__code__.co_name == "__init__"))
+    no_init_call = not any(unsafe_init_ref(fn, code, lookup_strings) for fn in all_fns for code in _nested(fn.__code__))
     for owner in classes:
         for name, item in vars(type)["__dict__"].__get__(owner).items():
             if (no_init_call and name == "__init__" and type(item) is types.FunctionType
@@ -453,28 +427,48 @@ def check_class_state(
                     or type(item) in (types.FunctionType, staticmethod, classmethod, property, type)):
                 continue
             class_attrs.add(name)
+            class_vals.append(item)
             if _mutable(item):
                 class_mutables.setdefault(name, []).append(item)
+    if walk_values(class_vals, is_dynamic_attr_mutator):
+        raise NoCensus("the decoder may mutate attributes dynamically")
     readonly: bool | None = None
     for fn in all_fns:
         is_ctor = (fn in inactive or fn in exc_ctors) and fn.__code__.co_name == "__init__"
         self_name = fn.__code__.co_varnames[0] if fn.__code__.co_argcount else None
         fn_mod = str(fn.__globals__.get("__name__", ""))
-        if _has_mutator(fn, _is_dynamic_attr_mutator) and not reviewed_use(fn, fn_mod):
+        is_reviewed = reviewed_use(fn, fn_mod)
+        if (fn_mod, fn.__code__.co_qualname) == ("comfy.ldm.util", "get_obj_from_str"):
+            is_reviewed = is_reviewed and is_inactive_stock_loader(
+                fn, all_fns, inactive, class_vals, lookup_strings, attention_only,
+                reviewed_use=reviewed_use, has_mutator=_has_mutator, walk_values=walk_values, nested=_nested)
+        elif (fn_mod, fn.__code__.co_qualname) == ("comfy.model_management", "cleanup_cast_module"):
+            is_reviewed = is_reviewed and is_reviewed_only_helper(
+                fn, all_fns, class_vals, lookup_strings, attention_only,
+                reviewed_use=reviewed_use, has_mutator=_has_mutator, walk_values=walk_values, nested=_nested)
+        if _has_mutator(fn, is_dynamic_attr_mutator) and not is_reviewed:
+            raise NoCensus("the decoder may mutate attributes dynamically")
+        if _has_mutator(fn, lambda v: v is builtins.getattr) and not is_reviewed:
             raise NoCensus("the decoder may mutate attributes dynamically")
         for code in _nested(fn.__code__):
+            ops = list(dis.get_instructions(code))
             if class_mutables and any(k in code.co_names for k in ("getattr", "setattr", "vars", "__dict__")):
                 if lookup_strings(fn, code).intersection(class_mutables):
                     raise NoCensus("the decoder inspects mutable class state dynamically")
             if not is_ctor and class_attrs and "delattr" in code.co_names:
                 if lookup_strings(fn, code).intersection(class_attrs):
                     raise NoCensus("the decoder may mutate class state dynamically")
-            if ({"setattr", "__setattr__", "__delattr__", "globals"}.intersection(code.co_names)
+            if ("getattr" in code.co_names and not is_reviewed
+                    and (lookup_strings(fn, code).intersection(DYNAMIC_MUTATOR_NAMES)
+                         or has_dynamic_getattr(code, ops))):
+                raise NoCensus("the decoder may mutate attributes dynamically")
+            if ({"setattr", "__setattr__", "__delattr__", "__getattribute__", "__globals__", "__builtins__",
+                 "globals", "exec", "__import__"}.intersection(code.co_names)
+                    or any(op.opname == "LOAD_GLOBAL" and op.argval in ("eval", "compile") for op in ops)
                     or ((is_ctor or attention_only) and "delattr" in code.co_names)
                     or (not is_ctor and {"vars", "__dict__"}.intersection(code.co_names))):
-                if not reviewed_use(fn, fn_mod):
+                if not is_reviewed:
                     raise NoCensus("the decoder may mutate attributes dynamically")
-            ops = list(dis.get_instructions(code))
             for idx, op in enumerate(ops):
                 if op.opname in ("LOAD_ATTR", "LOAD_METHOD") and op.argval in class_mutables:
                     for val in class_mutables[op.argval]:
@@ -486,7 +480,7 @@ def check_class_state(
                             if is_ctor:
                                 raise
                             if readonly is None:
-                                readonly = _containers_readonly(all_fns, inactive, has_external)
+                                readonly = _containers_readonly(all_fns, inactive, has_external, class_vals)
                             if not readonly:
                                 raise
                 if op.opname not in ("STORE_ATTR", "DELETE_ATTR"):

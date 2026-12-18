@@ -64,6 +64,24 @@ DECLARATIONS = {
     "comfy.memory_management.read_tensor_file_slice_into": {
         "d55ad71d6d51c18cbf3f6899a934c0d24bfe0b0f278e14f4d264f5cf006953ad",
     },
+    "comfy.memory_management.vram_aligned_size": {
+        "127ea51551204b60d5ccbf35b7a48bfaa8f480cd36243cf87ea22b1d03bb2336",
+    },
+    "comfy.memory_management.interpret_gathered_like": {
+        "3a60f810ea31d595cc2964144495651cc5cee65bab6c5e7083fa7272849115c8",
+    },
+    "comfy.memory_management.cat_gathered": {
+        "43760507aaf67d7f0fca24b494dceee61191f6be564c91c6ddd64c582177f25c",
+    },
+    "comfy.ldm.util.get_obj_from_str": {
+        "944503d9cb9ef37c8c2e8a6fb3dc762157a6d839f9752a9eef34d4de21914f6a",
+    },
+    "comfy.ldm.util.instantiate_from_config": {
+        "f997c6baa4655cf7d5854362b608d97453c550acf33a8c959daf49933b778730",
+    },
+    "comfy.ldm.models.autoencoder.AbstractAutoencoder.instantiate_optimizer_from_config": {
+        "f5afbc1bbb33c08572af0a60fbd532ec3212099a85958927f12dc30d63e800cc",
+    },
     "comfy.ldm.minimax.vae.CausalConv3d.forward": {
         "503cb98c703085e6d5ff6adbc9b032c90ffee7c7259cce6bfccae4e01bc5951c",
     },
@@ -98,6 +116,7 @@ DECLARATIONS = {
     "comfy.model_management.intermediate_dtype": {"3dc29c893b30d810847d84e2b45a4bd38226237e6106a87edd12f78b8d9609f8"},
     "comfy.sd.VAE.vae_output_dtype": {"6deb476972f09b9d581e6cad19de5928c3db88ee4fd140a30f8de6c85407d812"},
     "comfy.model_management.uncast_weights": {"2d0e027103a282b8b9dec4eaa2b84ff67f8619461e32449b69c7a90123dc2eae"},
+    "comfy.model_management.cleanup_cast_module": {"37c83e74d852b1ef9b24e1f94c9d98b01d611a86acf3bd8545fd47128752ea8c"},
     "comfy.model_management.get_cast_buffer": {"4dda1dcedf3bd5351515475e5f7471b094e4fb6efe066faffbd73279532aaf61"},
     "comfy.model_management.get_aimdo_cast_buffer": {"a16abbc7403e009230c7e5c81ca340b66d2b318ea3dc54da9f0a20f651660296"},
     "comfy.model_management.mark_mmap_dirty": {"24c46cb36cfc8cd336b4c8f0be63a85a8252727fa6f9c72dcdb9ad316e975c27"},

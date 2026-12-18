@@ -24,7 +24,7 @@ import stat
 import struct
 import sys
 import types
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from typing import Any
@@ -207,6 +207,10 @@ def _reviewed(path: Path, name: str, line: int, flags: int, stamp: tuple[int, ..
         lexical = b"import torch, torch.nn as nn\n"
     if declaration == "comfy.memory_management.read_tensor_file_slice_into":
         lexical = b"import ctypes, dataclasses, torch, comfy_aimdo\n"
+    if declaration in ("comfy.memory_management.interpret_gathered_like", "comfy.memory_management.cat_gathered"):
+        lexical = b"import torch, comfy_kitchen as ck; from comfy_kitchen.tensor import QuantizedTensor\n"
+    if declaration == "comfy.ldm.util.get_obj_from_str":
+        lexical = b"import importlib\n"
     prefix = b"\n" * (line - name.count(".") - 2)
     unit = compile(lexical + prefix + source, str(path), "exec", flags=flags, dont_inherit=True)
     for _ in name.split("."):
@@ -437,3 +441,59 @@ def checked_revision(directories: tuple[str, str] | None) -> str:
     if len(oid) not in (40, 64) or not all(ch in "0123456789abcdef" for ch in oid) or not int(oid[:12], 16):
         return "unknown"
     return oid[:12]
+
+
+_MUTATING_METHODS = frozenset({
+    "append", "extend", "insert", "pop", "popitem", "remove", "clear", "reverse", "sort", "update", "setdefault",
+    "add", "discard", "difference_update", "intersection_update", "symmetric_difference_update",
+    "__setitem__", "__delitem__", "__iadd__", "__imul__", "__ior__", "__iand__", "__isub__", "__ixor__",
+})
+_MUTATING_OPERATORS = frozenset({
+    "iadd", "isub", "imul", "imatmul", "itruediv", "ifloordiv", "imod", "ipow",
+    "ilshift", "irshift", "iand", "ixor", "ior", "iconcat", "setitem", "delitem",
+})
+_MUTABLE_TYPES = (list, dict, set, bytearray)
+_ATTR_MUTATOR_BUILTINS = (
+    builtins.setattr, builtins.delattr, builtins.vars, builtins.globals,
+    builtins.eval, builtins.exec, builtins.compile, builtins.__import__,
+)
+_DESCRIPTOR_TYPES = (types.MethodDescriptorType, types.WrapperDescriptorType, types.BuiltinMethodType)
+
+
+def walk_values(roots: Sequence[Any], check: Callable[[Any], bool], *, max_items: int = 1024, max_depth: int = 8) -> bool:
+    """Walk values and nested containers, returning True on a match or budget/depth overflow."""
+    stack: list[tuple[Any, int]] = [(item, 0) for item in roots]
+    seen: set[int] = set()
+    budget = max_items
+    while stack:
+        val, depth = stack.pop()
+        budget -= 1
+        if budget < 0 or depth > max_depth or check(val):
+            return True
+        if id(val) in seen:
+            continue
+        if type(val) in (tuple, list, set, frozenset):
+            seen.add(id(val))
+            stack.extend((item, depth + 1) for item in val)
+        elif type(val) is dict:
+            seen.add(id(val))
+            stack.extend((item, depth + 1) for pair in val.items() for item in pair)
+    return False
+
+
+def is_dynamic_attr_mutator(val: Any) -> bool:
+    return (any(val is target for target in _ATTR_MUTATOR_BUILTINS)
+            or (isinstance(val, _DESCRIPTOR_TYPES)
+                and getattr(val, "__name__", None) in ("__setattr__", "__delattr__", "__getattribute__")))
+
+
+def is_container_mutator(val: Any) -> bool:
+    if is_dynamic_attr_mutator(val) or val is builtins.getattr:
+        return True
+    if isinstance(val, types.ModuleType) and getattr(val, "__name__", "") in ("operator", "_operator"):
+        return True
+    if getattr(val, "__module__", None) in ("operator", "_operator") and getattr(val, "__name__", None) in _MUTATING_OPERATORS:
+        return True
+    return (isinstance(val, (types.MethodDescriptorType, types.WrapperDescriptorType))
+            and any(getattr(val, "__objclass__", None) is cls for cls in _MUTABLE_TYPES)
+            and getattr(val, "__name__", None) in _MUTATING_METHODS)
