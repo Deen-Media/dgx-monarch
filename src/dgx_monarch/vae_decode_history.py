@@ -393,10 +393,11 @@ def _scan_external_value(
     if type(value) is getattr(sys.modules.get("torch"), "dtype", None):
         return
     cls = type(value)
-    if (es := safe_enum_state(value, cls)) is not None:
+    if (es := safe_enum_state(value, cls)) is not None and safe_enum_class(cls) is not None:
         for _k, v in (*es[2].items(), *es[3]):
             for item in enum_descriptor_items(v):
                 _scan_external_value(item, ctx, budget, depth + 1)
+        _scan_external_value(cls, ctx, budget, depth + 1, instance_only=True)
         return
     if callable(value) and stateless_callable_ok(value, cls):
         _entry_reads(vars(type)["__dict__"].__get__(cls)["__call__"], set())

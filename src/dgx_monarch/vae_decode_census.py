@@ -63,11 +63,11 @@ def _forward_hooks(holder: Any) -> Iterator[str]:
 
 
 def _code_text(
-    reader: _Reader, out: dict[str, str], value: Any, scope: frozenset[str], caller: Any = None,
+    reader: _Reader, out: dict[str, str], value: Any, scope: frozenset[str], caller: Any = None, direct: bool = False,
 ) -> str | None:
     """Text for the code a name is bound to, or None for anything that is not code."""
     if issubclass(type(value), type):
-        return _class_binding(reader, out, value, scope, caller)
+        return _class_binding(reader, out, value, scope, caller, direct)
     value = unwrapped(value)
     if type(value) is types.FunctionType:
         return "function:" + reader.function(value)
@@ -132,7 +132,7 @@ def _table(value: Any, reader: _Reader, out: dict[str, str], scope: frozenset[st
     if (es := safe_enum_state(value, cls)) is not None and (ec := safe_enum_class(cls)) is not None:
         if caller is not None:
             reader.external_reads.append((caller, (), "", cls, {}))
-        eparts = [(m[0], reader.value(m[1]), [(k, entry(v)) for k, v in m[2].items()]) for m in ec]
+        eparts = [(m[0], reader.value(m[1]), [(k, entry(v)) for k, v in m[2].items()]) for m in (es, *ec)]
         cparts = [(k, [entry(it) for it in enum_descriptor_items(v)]) for k, v in es[3]]
         return f"{qualified(cls)}.{es[0]}:{hashlib.sha256(repr((eparts, cparts)).encode()).hexdigest()}"
     raise NoCensus(f"a decoder value of type {qualified(cls)} cannot be compared")
@@ -250,7 +250,7 @@ def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners:
                 kind, text = "table", hashlib.sha256(table.encode()).hexdigest()
             else:
                 consumer(reader, fn, value, name)
-                binding = _code_text(reader, out, value, scope, fn)
+                binding = _code_text(reader, out, value, scope, fn, len(read) == 1)
                 if binding is not None:
                     kind, text = "global", binding
                 else:

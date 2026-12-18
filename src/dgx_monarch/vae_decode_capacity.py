@@ -465,7 +465,7 @@ def propagate_param_relays(
     for _ in range(len(param_relays) + 1):
         before = (len(param_mutators), len(param_escapers))
         for pkeys, targets in param_relays:
-            if any((t[0] is None and anon_mutators) or (t[0] is not None and (t[0], t[1]) in param_mutators) for t in targets):
+            if any((t[0] in (None, "?") and anon_mutators) or (t[0] is not None and (t[0], t[1]) in param_mutators) for t in targets):
                 param_mutators.update(pkeys)
             if any(t[0] is not None and (t[0], t[1]) in param_escapers for t in targets):
                 param_escapers.update(pkeys)
@@ -478,7 +478,7 @@ def passed_calls_mutator(
     param_mutators: set[tuple[str, int | str]], anon_mutators: bool,
 ) -> bool:
     for target_name, slot_key in passed_to:
-        if target_name is None:
+        if target_name is None or target_name == "?":
             if anon_mutators:
                 return True
             continue

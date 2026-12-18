@@ -162,14 +162,15 @@ def _record_order(reader: _Reader, out: dict[str, str], cls: type) -> tuple[type
     return owners
 
 
-def _class_binding(reader: _Reader, out: dict[str, str], cls: type, scope: frozenset[str], caller: Any = None) -> str:
+def _class_binding(reader: _Reader, out: dict[str, str], cls: type, scope: frozenset[str],
+                   caller: Any = None, direct: bool = False) -> str:
     key = qualified(cls)
     if canonical(cls, _LIBRARY_CLASSES):
         return "class:" + key
     if key.split(".", 1)[0] not in scope or (type(cls) is not type and not (type(cls) is EnumType and canonical(cls, _STATE))):
         raise NoCensus(f"the decoder reads an unverified class {key}")
     order = _record_order(reader, out, cls)
-    reader.bound_classes.update((caller, id(o)) for o in order)
+    reader.bound_classes.update((caller, id(o), direct) for o in order)
     for owner in order:
         label = qualified(owner)
         if canonical(owner, _BASES):

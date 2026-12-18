@@ -3297,6 +3297,10 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "Mode313.ONE.factor = 1\n"
         "Mode313.TWO.factor = 1\n"
         "MODE_EXPORT = Mode313.ONE\n"
+        "EXTRA_MODE_EXPORT = object.__new__(Mode313)\n"
+        "EXTRA_MODE_EXPORT._name_ = 'EXTRA'\n"
+        "EXTRA_MODE_EXPORT._value_ = 99\n"
+        "EXTRA_MODE_EXPORT.factor = 1\n"
         "class Mode313Cls(Enum):\n"
         "    ONE = 1\n"
         "Mode313Cls._hashable_values_ = [1]\n"
@@ -3311,6 +3315,13 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "class FlagKind(Flag):\n"
         "    A = 1\n"
         "    B = 2\n"
+        "FLAG_COMBO_EXPORT = FlagKind.A | FlagKind.B\n"
+        "FLAG_COMBO_EXPORT.factor = 1\n"
+        "class BadSiblingEnum(Enum):\n"
+        "    ONE = 1\n"
+        "    TWO = 2\n"
+        "BadSiblingEnum.TWO.calls = [0]\n"
+        "BAD_SIB_EXPORT = BadSiblingEnum.ONE\n"
         "class EvilDict(Enum):\n"
         "    ONE = 1\n"
         "    @property\n"
@@ -3356,6 +3367,8 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     dec_mod.MODE_CLS = enum_ext.Mode313Cls.ONE
     dec_mod.INT_M = enum_ext.IntKind.ONE
     dec_mod.STR_M = enum_ext.StrKind.A
+    dec_mod.EXTRA_MODE = enum_ext.EXTRA_MODE_EXPORT
+    dec_mod.FLAG_COMBO = enum_ext.FLAG_COMBO_EXPORT
     dec_mod.BAD_HASH = enum_ext.BadHashable313.ONE
     dec_mod.EVIL_M = enum_ext.EvilDict.ONE
     dec_mod.EVIL_TABLE = [enum_ext.EvilDict.ONE]
@@ -3411,6 +3424,21 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "class ExtEnumSiblingMod(torch.nn.Module):\n"
         "    def decode(self, x):\n"
         "        return x * type(enum_ext.MODE_EXPORT).TWO.factor\n"
+        "class ExtEnumUnsafeSiblingMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + type(enum_ext.BAD_SIB_EXPORT).TWO.calls[0]\n"
+        "class DirectPseudoEnumMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x * EXTRA_MODE.factor\n"
+        "class ExtPseudoEnumMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x * enum_ext.EXTRA_MODE_EXPORT.factor\n"
+        "class DirectFlagComboMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x * FLAG_COMBO.factor\n"
+        "class ExtFlagComboMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x * enum_ext.FLAG_COMBO_EXPORT.factor\n"
         "class TableEnumMod(torch.nn.Module):\n"
         "    def decode(self, x):\n"
         "        return x * MODE_TABLE['m'].factor\n"
@@ -3568,6 +3596,14 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "    def decode(self, x):\n"
         "        FACTORIES[0](self.counter)\n"
         "        return x + self.counter\n"
+        "class TableCtorWithIsinstanceMod(_BufBase):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.child = SinkGraph()\n"
+        "    def decode(self, x):\n"
+        "        if isinstance(self.child, SinkGraph):\n"
+        "            FACTORIES[0](self.counter)\n"
+        "        return x + self.counter\n"
         "class GraphCtorIsinstanceOnlyMod(_BufBase):\n"
         "    def __init__(self):\n"
         "        super().__init__()\n"
@@ -3718,6 +3754,21 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "    def decode(self, x):\n"
         "        ck_rope_partial(self.counter, x)\n"
         "        return x + self.counter\n"
+        "ROPE_OPS = (ck_rope,)\n"
+        "def _run_rope(op, t, x):\n"
+        "    op(t, x, x)\n"
+        "class RopeTableAliasMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        ROPE_OPS[0](self.counter, x, x)\n"
+        "        return x + self.counter\n"
+        "class RopeHigherOrderMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _run_rope(ck_rope, self.counter, x)\n"
+        "        return x + self.counter\n"
+        "class RopeTernaryTableMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        (torch.zeros_like if x is None else ROPE_OPS[0])(self.counter, x, x)\n"
+        "        return x + self.counter\n"
         "class RopeAliasReadOnlyTailMod(_BufBase):\n"
         "    def decode(self, x):\n"
         "        q, k = ck_rope(x, x, self.counter)\n"
@@ -3726,19 +3777,40 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     )
     monkeypatch.setitem(sys.modules, "comfy.ldm.wan._guard_dec_probe", dec_mod)
 
-    # Positive controls: direct, nested, and sibling imported Enum members react to mutations; stdlib Enum kinds pass.
+    # Positive controls: direct, nested, sibling, and combined Flag members react independently to mutations.
     d1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectEnumMod())))
     t1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.TableEnumMod())))
-    s1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectEnumSiblingMod())))
-    e1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtEnumSiblingMod())))
     enum_ext.Mode313.ONE.factor = 2
     d2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectEnumMod())))
     t2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.TableEnumMod())))
     assert d1 != d2 and t1 != t2
+    # Capture sibling baselines after ONE.factor has settled, immediately before mutating TWO.factor.
+    s1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectEnumSiblingMod())))
+    e1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtEnumSiblingMod())))
     enum_ext.Mode313.TWO.factor = 2
     s2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectEnumSiblingMod())))
     e2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtEnumSiblingMod())))
     assert s1 != s2 and e1 != e2
+    p1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectPseudoEnumMod())))
+    pe1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtPseudoEnumMod())))
+    enum_ext.EXTRA_MODE_EXPORT.factor = 2
+    p2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectPseudoEnumMod())))
+    pe2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtPseudoEnumMod())))
+    assert p1 != p2 and pe1 != pe2
+    # Combined Flag pseudo-members hash their own state directly, while full census still refuses Flag's stateful __invert__.
+    from dgx_monarch import vae_decode_code, vae_decode_graph
+
+    flag_reader = vae_decode_code._Reader()
+    ft1 = vae_decode_census._table(enum_ext.FLAG_COMBO_EXPORT, flag_reader, {}, frozenset(), [4096])
+    fe1 = vae_decode_graph._ext_digest(flag_reader, enum_ext.FLAG_COMBO_EXPORT, set(), [4096])
+    enum_ext.FLAG_COMBO_EXPORT.factor = 2
+    ft2 = vae_decode_census._table(enum_ext.FLAG_COMBO_EXPORT, flag_reader, {}, frozenset(), [4096])
+    fe2 = vae_decode_graph._ext_digest(flag_reader, enum_ext.FLAG_COMBO_EXPORT, set(), [4096])
+    assert ft1 != ft2 and fe1 != fe2
+    with pytest.raises(NoCensus):
+        vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectFlagComboMod()))
+    with pytest.raises(NoCensus):
+        vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtFlagComboMod()))
     c1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectClsEnumMod())))
     enum_ext.Mode313Cls.factor = 2
     c2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectClsEnumMod())))
@@ -3768,6 +3840,7 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.MutClsDirectMod,
         dec_mod.TrapDirectMod,
         dec_mod.TrapExtMod,
+        dec_mod.ExtEnumUnsafeSiblingMod,
         dec_mod.TernaryFirstMod,
         dec_mod.TernarySecondMod,
         dec_mod.OrJoinMod,
@@ -3780,6 +3853,7 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.GraphCtorDecodeMod,
         dec_mod.GraphCtorSettingMod,
         dec_mod.TableCtorDecodeMod,
+        dec_mod.TableCtorWithIsinstanceMod,
         dec_mod.GraphCtorSelfMutActiveMod,
         dec_mod.GraphCtorTernaryBypassMod,
         dec_mod.ExtShadowZerosMod,
@@ -3800,6 +3874,9 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.RopeAliasKwMod,
         dec_mod.RopeClsAliasMod,
         dec_mod.RopePartialAliasMod,
+        dec_mod.RopeTableAliasMod,
+        dec_mod.RopeHigherOrderMod,
+        dec_mod.RopeTernaryTableMod,
     ):
         with pytest.raises(NoCensus):
             vae_decode_census.census(dec_mod._Wrap(bad_cls()))

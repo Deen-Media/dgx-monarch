@@ -317,9 +317,9 @@ def active_constructors(
     active: set[types.FunctionType] = set()
     live: set[int] = set()
     for _ in range(len(reader._classes) + 1):
-        live = {cid for c, cid in reader.bound_classes
+        live = {cid for c, cid, direct in reader.bound_classes
                 if c is not None and (c not in inactive or c in active)
-                and not (cid in reader._classes and only_isinstance_ref(c, reader._classes[cid][0]))}
+                and not (direct and cid in reader._classes and only_isinstance_ref(c, reader._classes[cid][0]))}
         live.update(id(b) for cid in list(live) if cid in reader._classes
                     for b in _bases(reader._classes[cid][0]))
         nxt = {fn for cid, (o, _) in reader._classes.items() if cid in live
@@ -474,16 +474,17 @@ def _ext_digest(reader: _Reader, val: Any, seen: set[int], budget: list[int], de
     torch_mod = sys.modules.get("torch")
     if type(torch_mod) is types.ModuleType and cls is vars(torch_mod).get("dtype"):
         return f"dtype:{val}"
-    if (es := safe_enum_state(val, cls)) is not None and (ec := safe_enum_class(cls)) is not None:
-        eparts = [(m[0], reader._capture(m[1]), [(k, _ext_digest(reader, v, seen, budget, depth + 1)) for k, v in m[2].items()]) for m in ec]
+    if (es := safe_enum_state(val, cls)) is not None:
+        if (ec := safe_enum_class(cls)) is None:
+            raise NoCensus(f"an external enum value of type {qualified(cls)} cannot be verified")
+        eparts = [(m[0], reader._capture(m[1]), [(k, _ext_digest(reader, v, seen, budget, depth + 1)) for k, v in m[2].items()]) for m in (es, *ec)]
         cparts = [(k, [_ext_digest(reader, it, seen, budget, depth + 1) for it in enum_descriptor_items(v)]) for k, v in es[3]]
         return f"enum:{qualified(cls)}.{es[0]}:{hashlib.sha256(repr((eparts, cparts)).encode()).hexdigest()}"
     return f"callable:{_ext_digest(reader, cls, seen, budget, depth + 1)}" if callable(val) and stateless_callable_ok(val, cls) else f"obj:{qualified(cls)}"
 
 
-def record_external(
-    reader: _Reader, fn: types.FunctionType, read: tuple[Any, ...], out: dict[str, str], seen: dict[str, tuple[str, str]],
-) -> None:
+def record_external(reader: _Reader, fn: types.FunctionType, read: tuple[Any, ...],
+                    out: dict[str, str], seen: dict[str, tuple[str, str]]) -> None:
     from .vae_decode_reads import bound
 
     ns = fn.__globals__

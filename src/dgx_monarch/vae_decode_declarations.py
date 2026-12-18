@@ -352,9 +352,16 @@ def safe_enum_state(val: Any, cls: type) -> tuple[str, Any, dict[str, Any], list
 
 def safe_enum_class(cls: type) -> list[tuple[str, Any, dict[str, Any], list[tuple[str, Any]]]] | None:
     """Inspect an Enum class and every member without invoking descriptors."""
-    if type(cls) is not EnumType or type(members := vars(type)["__dict__"].__get__(cls).get("_member_map_")) is not dict or not members:
+    if type(cls) is not EnumType:
         return None
-    out = [safe_enum_state(m, cls) for _k, m in sorted(members.items())]
+    cdict = vars(type)["__dict__"].__get__(cls)
+    members, v2m = cdict.get("_member_map_"), cdict.get("_value2member_map_")
+    if type(members) is not dict or not members or (v2m is not None and type(v2m) is not dict):
+        return None
+    ordered: dict[int, Any] = {id(m): m for _k, m in sorted(members.items())}
+    for _k, m in sorted((v2m or {}).items(), key=lambda kv: repr(kv[0])):
+        ordered.setdefault(id(m), m)
+    out = [safe_enum_state(m, cls) for m in ordered.values()]
     return None if any(x is None for x in out) else out  # type: ignore[return-value]
 
 

@@ -417,7 +417,7 @@ def check_tensor_state(
         "py_under_ids": py_under_ids, "native_mut_attrs": frozenset(native_mut_attrs),
     }
     def native_mut_chk(v: Any) -> bool:
-        return is_native_tensor_mutator(v, ro_rope_ids)
+        return is_native_tensor_mutator(v, ro_rope_ids) or id(v) in ro_rope_ids
     cls_has_native_mut = bool(native_mut_attrs) or any(
         walk_values(list(vars(type)["__dict__"].__get__(c).values()), native_mut_chk) for c in classes
     )
