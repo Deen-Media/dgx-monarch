@@ -270,9 +270,7 @@ def _valid_enum_bookkeeping(k: str, v: Any, cls: type) -> bool:
             or (k == "_value2member_map_" and type(v) is dict and all(_is_plain_enum(mk) and type(mv) is cls for mk, mv in v.items())))
 
 
-_ENUM_BOOKKEEPING = frozenset({
-    "_member_names_", "_hashable_values_", "_unhashable_values_", "_unhashable_values_map_", "_member_map_", "_value2member_map_",
-})
+_ENUM_BOOKKEEPING = frozenset({"_member_names_", "_hashable_values_", "_unhashable_values_", "_unhashable_values_map_", "_member_map_", "_value2member_map_"})
 
 
 def enum_descriptor_items(val: Any) -> tuple[Any, ...]:
@@ -315,7 +313,9 @@ def safe_enum_state(val: Any, cls: type) -> tuple[str, Any, dict[str, Any], list
             if dict_desc is None and type(desc := bdict.get("__dict__")) is types.GetSetDescriptorType and getattr(desc, "__objclass__", None) is base:
                 dict_desc = desc
             continue
-        if any(k in bdict for k in ("__getattribute__", "__getattr__", "__setattr__", "__delattr__", "__slots__")):
+        if any(type(k) is not str for k in bdict) or any(
+            k in bdict for k in ("__getattribute__", "__getattr__", "__setattr__", "__delattr__", "__slots__")
+        ):
             return None
         if "__dict__" in bdict:
             desc = bdict["__dict__"]
@@ -342,7 +342,8 @@ def safe_enum_state(val: Any, cls: type) -> tuple[str, Any, dict[str, Any], list
     if dict_desc is None:
         return None
     own = dict_desc.__get__(val, cls)
-    if type(own) is not dict or type(own.get("_name_")) is not str or not _is_plain_enum(own.get("_value_")):
+    if (type(own) is not dict or any(type(k) is not str for k in own)
+            or type(own.get("_name_")) is not str or not _is_plain_enum(own.get("_value_"))):
         return None
     extra_inst = {k: v for k, v in sorted(own.items()) if k not in _ENUM_INTERNAL}
     if any(_has_mutable_container(v) for v in extra_inst.values()):
@@ -355,6 +356,8 @@ def safe_enum_class(cls: type) -> list[tuple[str, Any, dict[str, Any], list[tupl
     if type(cls) is not EnumType:
         return None
     cdict = vars(type)["__dict__"].__get__(cls)
+    if any(type(k) is not str for k in cdict):
+        return None
     members, v2m, mnames, hvals = (cdict.get("_member_map_"), cdict.get("_value2member_map_"),
                                    cdict.get("_member_names_"), cdict.get("_hashable_values_"))
     if (not _valid_enum_bookkeeping("_member_map_", members, cls) or not members
@@ -372,6 +375,7 @@ def safe_enum_class(cls: type) -> list[tuple[str, Any, dict[str, Any], list[tupl
     is_flag = any(b is Flag for b in vars(type)["__mro__"].__get__(cls))
     check_canon = (*members.values(), *(v for v in cdict.values() if type(v) is cls), *(() if is_flag else (v2m or {}).values()))
     if (len(set(mnames)) != len(mnames) or any(k not in members or cache[id(members[k])][0] != k for k in mnames)
+            or any(cdict.get(k) is not m for k, m in members.items())
             or any(members.get(cache[id(m)][0]) is not m for m in check_canon)):
         return None
     expected = {k for k, m in members.items() if cache[id(m)][0] == k and (
@@ -438,9 +442,7 @@ _TORCH_SAFE = frozenset({"zeros_like", "ones_like", "empty_like", "full_like", "
                          "embedding", "matmul", "mm", "bmm", "addmm", "addcmul"})
 _KITCHEN_SAFE = frozenset({"fp16_linear", "rms_rope_", "rms_rope_split_half", "rms_rope_split_half_"})
 _KITCHEN_RO_ROPE = frozenset({"rms_rope_", "rms_rope_split_half_"})
-_OPS_SAFE = frozenset({
-    "linear_input_act", "linear_input_act_", "_try_quantized_linear_input_act", "_linear_residual", "cast_to_input",
-})
+_OPS_SAFE = frozenset({"linear_input_act", "linear_input_act_", "_try_quantized_linear_input_act", "_linear_residual", "cast_to_input"})
 
 
 def is_inplace_attr(name: Any) -> bool:
@@ -460,9 +462,7 @@ def is_native_tensor_mutator(val: Any, ro_rope_ids: frozenset[int] = frozenset()
             v, wrapped = v.func, True
         else:
             break
-    if wrapped and id(v) in ro_rope_ids:
-        return True
-    if type(v) is types.GetSetDescriptorType and getattr(v, "__name__", None) == "data":
+    if (wrapped and id(v) in ro_rope_ids) or (type(v) is types.GetSetDescriptorType and getattr(v, "__name__", None) == "data"):
         return True
     if any(type(v) is c for c in _NATIVE_CALLABLES) and type(name := getattr(v, "__name__", None)) is str:
         return (is_inplace_attr(name) or name in _INPLACE_DUNDERS or name == "__set__"

@@ -93,7 +93,7 @@ TAINT_OPS = types.SimpleNamespace(
         "chunk", "split", "unbind", "tensor_split", "hsplit", "vsplit", "dsplit", "broadcast_tensors", "meshgrid",
         "buffers", "named_buffers", "parameters", "named_parameters", "state_dict",
     }),
-    store_methods=frozenset({"append", "appendleft", "extend", "extendleft", "insert", "update", "setdefault"}),
+    store_methods=frozenset({"append", "appendleft", "extend", "extendleft", "insert", "update", "setdefault", "__iadd__", "__ior__"}),
     pure_calls=frozenset({"next", "iter", "list", "tuple", "dict", "len", "sum", "getattr"}),
     rhs_safe=frozenset({"add_", "sub_", "mul_", "div_"}),
     uncond_jumps=frozenset({"JUMP", "JUMP_FORWARD", "JUMP_BACKWARD", "JUMP_BACKWARD_NO_INTERRUPT", "JUMP_NO_INTERRUPT"}),
@@ -111,6 +111,7 @@ def eval_taint_call(
     top1: Slot, top2: Slot, ordered: list[Slot], knames: tuple[str, ...], *,
     sources: frozenset[str], known_py: frozenset[str], param_escapers: frozenset[tuple[str, int | str]],
     param_c_escapers: frozenset[tuple[str, int | str]] = frozenset(),
+    param_storers: frozenset[tuple[str, int | str]] = frozenset(), anon_storers: bool = False,
     safe_output_ids: frozenset[int], ro_rope_ids: frozenset[int], py_under_ids: frozenset[int],
     traced_fn_ids: frozenset[int], allow_quant_linear: bool,
 ) -> tuple[bool, list[tuple[str | None, int | str]], bool, bool, bool]:
@@ -174,6 +175,7 @@ def eval_taint_call(
     c_parts = cname.split(",") if cname is not None else ()
     slot_esc = any(s[0] is not None and (s[0], s[1]) in param_escapers for s in call_slots)
     slot_c_esc = any(s[0] is not None and (s[0], s[1]) in param_c_escapers for s in call_slots)
+    slot_sto = any((s[0] in (None, "?") and anon_storers) or (s[0] is not None and (s[0], s[1]) in param_storers) for s in call_slots)
     is_meta = is_method_call and fn_t and not slot_esc and bool(c_parts) and all(cn in TAINT_OPS.meta and cn not in sources for cn in c_parts)
     is_quant_lin = allow_quant_linear and is_method_call and not slot_esc and cname == "linear_input_act"
     res_t = (
@@ -182,10 +184,11 @@ def eval_taint_call(
         else fn_t if call_kind == "bound_rhs" else False if (all_safe_ref or all_traced_py)
         else False if (any_arg_t and (is_self_bound or (known_py and bool(c_parts) and all(cn in known_py for cn in c_parts))))
         else any_arg_t)
-    stores = any_arg_t and any(cn in TAINT_OPS.store_methods for cn in c_parts)
+    stores = slot_sto or (any_arg_t and any(cn in TAINT_OPS.store_methods for cn in c_parts))
+    is_anon = (not c_parts or "?" in c_parts) and not all_safe_ref and not all_traced_py and call_kind != "pure"
     is_c_call = (any(cn in TAINT_OPS.container_calls for cn in c_parts)
                  or (fn_refs is not None and bool(fn_refs & _CONTAINER_BUILTIN_IDS)))
-    return mutates, call_slots, res_t, res_t and (fn_c or any_arg_c or slot_c_esc or is_c_call), stores
+    return mutates, call_slots, res_t, res_t and (fn_c or any_arg_c or slot_c_esc or is_c_call or is_anon), stores
 
 
 _CONTAINER_BUILTIN_IDS = frozenset(id(x) for x in (list, tuple, dict, set, frozenset, iter, reversed, enumerate, zip, map, filter, sorted))
@@ -455,21 +458,17 @@ def code_has_tensor_write(code: types.CodeType, ops: list[dis.Instruction]) -> b
 
 def propagate_param_relays(
     param_relays: list[tuple[list[tuple[str, int | str]], set[tuple[str | None, int | str]]]],
-    param_mutators: set[tuple[str, int | str]],
-    param_escapers: set[tuple[str, int | str]],
-    param_c_escapers: set[tuple[str, int | str]],
-    anon_mutators: bool,
+    param_mutators: set[tuple[str, int | str]], param_storers: set[tuple[str, int | str]],
+    anon_mutators: bool, anon_storers: bool,
 ) -> None:
     for _ in range(len(param_relays) + 1):
-        before = (len(param_mutators), len(param_escapers), len(param_c_escapers))
+        before = (len(param_mutators), len(param_storers))
         for pkeys, targets in param_relays:
             if any((t[0] in (None, "?") and anon_mutators) or (t[0] is not None and (t[0], t[1]) in param_mutators) for t in targets):
                 param_mutators.update(pkeys)
-            if any(t[0] is not None and (t[0], t[1]) in param_escapers for t in targets):
-                param_escapers.update(pkeys)
-            if any(t[0] is not None and (t[0], t[1]) in param_c_escapers for t in targets):
-                param_c_escapers.update(pkeys)
-        if (len(param_mutators), len(param_escapers), len(param_c_escapers)) == before:
+            if any((t[0] in (None, "?") and anon_storers) or (t[0] is not None and (t[0], t[1]) in param_storers) for t in targets):
+                param_storers.update(pkeys)
+        if (len(param_mutators), len(param_storers)) == before:
             break
 
 

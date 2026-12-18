@@ -3502,7 +3502,23 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "    def __class__(self):\n"
         "        SIDE_EFFECTS.append('cls_trap')\n"
         "        return ClassTrapEnum\n"
-        "ClassTrapEnum.trap = _ClassTrapObj()\n",
+        "ClassTrapEnum.trap = _ClassTrapObj()\n"
+        "class _TrapInstStr(str):\n"
+        "    def __lt__(self, other):\n"
+        "        SIDE_EFFECTS.append('inst_key_lt')\n"
+        "        return False\n"
+        "    def __eq__(self, other):\n"
+        "        SIDE_EFFECTS.append('inst_key_eq')\n"
+        "        return str.__eq__(self, other)\n"
+        "    def __hash__(self):\n"
+        "        return str.__hash__(self)\n"
+        "class TrapInstKeyEnum(Enum):\n"
+        "    ONE = 1\n"
+        "TrapInstKeyEnum.ONE.__dict__[_TrapInstStr('extra')] = 1\n"
+        "class TrapInstNameEnum(Enum):\n"
+        "    ONE = 1\n"
+        "del TrapInstNameEnum.ONE.__dict__['_name_']\n"
+        "TrapInstNameEnum.ONE.__dict__[_TrapInstStr('_name_')] = 'ONE'\n",
         vars(enum_ext),
     )
     monkeypatch.setitem(sys.modules, "ext_enum_table_probe", enum_ext)
@@ -3552,6 +3568,8 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     dec_mod.MUT_INST_M = enum_ext.MutInst.ONE
     dec_mod.MUT_CLS_M = enum_ext.MutCls.ONE
     dec_mod.TRAP_M = enum_ext.ClassTrapEnum.ONE
+    dec_mod.TRAP_INST_KEY = enum_ext.TrapInstKeyEnum.ONE
+    dec_mod.TRAP_INST_NAME = enum_ext.TrapInstNameEnum.ONE
 
     ext_alias = types.ModuleType("ext_alias_guard_probe")
     ext_alias.zeros_like = torch.Tensor.detach
@@ -4166,7 +4184,125 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "    h = x + b\n"
         "    h.add_(1)\n"
         "    return h\n"
+        "def _rms_norm_like(x, weight, eps):\n"
+        "    return x * weight * torch.rsqrt((x * x).mean(-1, keepdim=True) + eps)\n"
+        "def _bump_nested_wrap(t):\n"
+        "    (_wrap_buf(t) * 2)[0].add_(1)\n"
+        "def _wrap_and_double(t):\n"
+        "    return _wrap_buf(t) * 2\n"
+        "def _bump_deep_wrap(t):\n"
+        "    _wrap_and_double(t)[0].add_(1)\n"
+        "def _bump_container_relay(c):\n"
+        "    _repeat_items(c)[0].add_(1)\n"
+        "def _apply_wrap_and_bump(fn, t):\n"
+        "    (fn(t) * 2)[0].add_(1)\n"
+        "def _bump_varargs(*items):\n"
+        "    (items * 2)[0].add_(1)\n"
+        "def _wrap_varargs(*items):\n"
+        "    return items\n"
+        "def _bump_kwargs(**kw):\n"
+        "    (list(kw.values()) * 2)[0].add_(1)\n"
+        "def _put_append(dst, t):\n"
+        "    dst.append(t)\n"
+        "def _put_outer(dst, t):\n"
+        "    _put_append(dst, t)\n"
+        "def _put_subscr(dst, t):\n"
+        "    dst[0] = t\n"
+        "def _put_iadd(dst, t):\n"
+        "    dst += [t]\n"
+        "def _sneak_put_bump(t):\n"
+        "    a = []\n"
+        "    _put_append(a, t)\n"
+        "    a[0].add_(1)\n"
         "_alias_bump_repeated = _bump_repeated\n"
+        "class TrapInstKeyDirectMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + TRAP_INST_KEY.value\n"
+        "class TrapInstKeyExtMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + enum_ext.TrapInstKeyEnum.ONE.value\n"
+        "class TrapInstNameDirectMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + TRAP_INST_NAME.value\n"
+        "class TrapInstNameExtMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + enum_ext.TrapInstNameEnum.ONE.value\n"
+        "class BufNestedWrapBumpMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _bump_nested_wrap(self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufDeepWrapMulBumpMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _bump_deep_wrap(self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufContainerRelayBumpMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _bump_container_relay([self.counter])\n"
+        "        return x + self.counter\n"
+        "class BufHigherOrderWrapBumpMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _apply_wrap_and_bump(_wrap_buf, self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufUnpackExStarMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        *rows, = self.counter\n"
+        "        (rows * 2)[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufUnpackExHeadStarMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        head, *rows = self.counter\n"
+        "        (rows * 2)[0].add_(1)\n"
+        "        return x + head\n"
+        "class BufUnpackExStarTailMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        *rows, tail = self.counter\n"
+        "        (rows * 2)[0].add_(1)\n"
+        "        return x + tail\n"
+        "class BufVarargsBumpMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _bump_varargs(self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufVarargsWrapMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        (_wrap_varargs(self.counter) * 2)[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufKwargsBumpMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _bump_kwargs(t=self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufHelperPutAppendMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        a = []\n"
+        "        _put_append(a, self.counter)\n"
+        "        a[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufHelperPutRelayMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        a = []\n"
+        "        _put_outer(a, self.counter)\n"
+        "        a[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufHelperPutSubscrMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        a = [None]\n"
+        "        _put_subscr(a, self.counter)\n"
+        "        a[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufHelperPutIaddMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        a = []\n"
+        "        _put_iadd(a, self.counter)\n"
+        "        a[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufHelperSneakMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _sneak_put_bump(self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufRmsNormLikeControlMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        y = _rms_norm_like(x, self.counter, 1e-6)\n"
+        "        y.add_(1)\n"
+        "        return y\n"
         "class BufAliasListCallMulMod(_BufBase):\n"
         "    def decode(self, x):\n"
         "        f = list\n"
@@ -4326,6 +4462,7 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     assert vae_decode_declarations.safe_enum_class(enum_ext.ZeroOnlyFlag) is not None
     saved_mnames = list(enum_ext.AliasOrderEnumA._member_names_)
     saved_one = enum_ext.AliasOrderEnumA._member_map_["ONE"]
+    saved_z = enum_ext.AliasOrderEnumA.Z
     try:
         for bad_names in ([], ["ONE"], ["ONE", "ONE"], ["ONE", "Z"], ["ONE", "TWO", "Z"]):
             enum_ext.AliasOrderEnumA._member_names_ = bad_names
@@ -4333,9 +4470,24 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         enum_ext.AliasOrderEnumA._member_names_ = saved_mnames
         enum_ext.AliasOrderEnumA._member_map_["ONE"] = enum_ext.AliasOrderEnumA.TWO
         assert vae_decode_declarations.safe_enum_class(enum_ext.AliasOrderEnumA) is None
+        enum_ext.AliasOrderEnumA._member_map_["ONE"] = saved_one
+        # Rebinding or deleting a live alias class attribute so it disagrees with _member_map_ must fail.
+        type.__setattr__(enum_ext.AliasOrderEnumA, "Z", enum_ext.AliasOrderEnumA.TWO)
+        assert vae_decode_declarations.safe_enum_class(enum_ext.AliasOrderEnumA) is None
+        dec_mod.ALIAS_ORDER_MODE = enum_ext.AliasOrderEnumA.ONE
+        enum_ext.ALIAS_ORDER_EXPORT = enum_ext.AliasOrderEnumA.ONE
+        with pytest.raises(NoCensus):
+            vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectAliasOrderMod()))
+        with pytest.raises(NoCensus):
+            vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtAliasOrderMod()))
+        type.__delattr__(enum_ext.AliasOrderEnumA, "Z")
+        assert vae_decode_declarations.safe_enum_class(enum_ext.AliasOrderEnumA) is None
     finally:
         enum_ext.AliasOrderEnumA._member_names_ = saved_mnames
         enum_ext.AliasOrderEnumA._member_map_["ONE"] = saved_one
+        type.__setattr__(enum_ext.AliasOrderEnumA, "Z", saved_z)
+    assert vae_decode_declarations.safe_enum_class(enum_ext.TrapInstKeyEnum) is None
+    assert vae_decode_declarations.safe_enum_class(enum_ext.TrapInstNameEnum) is None
     # Combined Flag pseudo-members hash their own state directly, while full census still refuses Flag's stateful __invert__.
     from dgx_monarch import vae_decode_code, vae_decode_graph
 
@@ -4351,6 +4503,10 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
             != vae_decode_graph._ext_digest(flag_reader, enum_ext.CustomNewEnumB, set(), [4096]))
     with pytest.raises(NoCensus):
         vae_decode_graph._ext_digest(flag_reader, enum_ext.MetaEqTrapEnum, set(), [4096])
+    with pytest.raises(NoCensus):
+        vae_decode_graph._ext_digest(flag_reader, enum_ext.TrapInstKeyEnum, set(), [4096])
+    with pytest.raises(NoCensus):
+        vae_decode_graph._ext_digest(flag_reader, enum_ext.TrapInstNameEnum, set(), [4096])
     assert enum_ext.SIDE_EFFECTS == []
     ft1 = vae_decode_census._table(enum_ext.FLAG_COMBO_EXPORT, flag_reader, {}, frozenset(), [4096])
     fe1 = vae_decode_graph._ext_digest(flag_reader, enum_ext.FLAG_COMBO_EXPORT, set(), [4096])
@@ -4379,6 +4535,7 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.BufReadOnlyArithMod,
         dec_mod.BufReadOnlyViewArithMod,
         dec_mod.BufPlainTensorArithHelperMod,
+        dec_mod.BufRmsNormLikeControlMod,
         dec_mod.FrozensetContainsOkMod,
     ):
         assert vae_decode_census.census(dec_mod._Wrap(ok_cls()))
@@ -4395,6 +4552,10 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.MutClsDirectMod,
         dec_mod.TrapDirectMod,
         dec_mod.TrapExtMod,
+        dec_mod.TrapInstKeyDirectMod,
+        dec_mod.TrapInstKeyExtMod,
+        dec_mod.TrapInstNameDirectMod,
+        dec_mod.TrapInstNameExtMod,
         dec_mod.ExtEnumUnsafeSiblingMod,
         dec_mod.ReprTrapDirectMod,
         dec_mod.ReprTrapExtMod,
@@ -4436,6 +4597,21 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.BufAliasHelperBumpMod,
         dec_mod.BufPropListMulMod,
         dec_mod.BufListAppendMutMod,
+        dec_mod.BufNestedWrapBumpMod,
+        dec_mod.BufDeepWrapMulBumpMod,
+        dec_mod.BufContainerRelayBumpMod,
+        dec_mod.BufHigherOrderWrapBumpMod,
+        dec_mod.BufUnpackExStarMod,
+        dec_mod.BufUnpackExHeadStarMod,
+        dec_mod.BufUnpackExStarTailMod,
+        dec_mod.BufVarargsBumpMod,
+        dec_mod.BufVarargsWrapMod,
+        dec_mod.BufKwargsBumpMod,
+        dec_mod.BufHelperPutAppendMod,
+        dec_mod.BufHelperPutRelayMod,
+        dec_mod.BufHelperPutSubscrMod,
+        dec_mod.BufHelperPutIaddMod,
+        dec_mod.BufHelperSneakMod,
         dec_mod.TernaryFirstMod,
         dec_mod.TernarySecondMod,
         dec_mod.OrJoinMod,

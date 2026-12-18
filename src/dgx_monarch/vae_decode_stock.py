@@ -380,10 +380,15 @@ def step_stack_op(nm: str, op: dis.Instruction, stk: list[Any], empty: Any) -> N
         pos_u = int(op.arg or 1)
         if any(vals) and len(stk) >= pos_u:
             stk[-pos_u] = (True, None, None, None, None, True)
-    elif nm in ("UNPACK_SEQUENCE", "UNPACK_EX"):
+    elif nm == "UNPACK_SEQUENCE":
         src = stk.pop() if stk else empty
-        count = int(op.arg or 0) if nm == "UNPACK_SEQUENCE" else ((int(op.arg or 0) & 0xFF) + (int(op.arg or 0) >> 8) + 1)
-        stk.extend([(src[0], None, None, None, None, src[5])] * count)
+        stk.extend([(src[0], None, None, None, None, src[5])] * int(op.arg or 0))
+    elif nm == "UNPACK_EX":
+        src = stk.pop() if stk else empty
+        arg = int(op.arg or 0)
+        item = (src[0], None, None, None, None, src[5])
+        star = (src[0], None, None, None, None, src[0])
+        stk.extend([item] * (arg >> 8) + [star] + [item] * (arg & 0xFF))
     elif nm == "GET_ITER":
         src = stk.pop() if stk else empty
         stk.append((src[0], None, None, None, None, src[5]))
@@ -403,3 +408,14 @@ def step_stack_op(nm: str, op: dis.Instruction, stk: list[Any], empty: Any) -> N
             del stk[max(0, len(stk) + eff):]
         elif eff > 0:
             stk.extend([empty] * eff)
+
+
+def buffer_index(held: dict[int, tuple[int, Any]], obj: Any) -> int:
+    # Keep strong references until all aliases have been assigned. Never
+    # send an address, or use it to infer the contents of a tensor.
+    return held.setdefault(id(obj), (len(held), obj))[0]
+
+
+def buffer_fits(shape: tuple[int, ...], stride: tuple[int, ...], offset: int, width: int, size: int) -> bool:
+    """Check the last reachable byte with unbounded integer arithmetic before a copy."""
+    return (not all(shape)) or (offset + sum((n - 1) * step for n, step in zip(shape, stride, strict=True)) + 1) * width <= size
