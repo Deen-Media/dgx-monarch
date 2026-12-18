@@ -278,9 +278,11 @@ def check_history(graph: Graph, settings: Settings) -> set[types.FunctionType]:
                 watched = settings.names if writes else settings.containers.keys()
                 if _lookup_strings(fn, code).intersection(watched):
                     raise NoCensus("the decoder inspects instance settings dynamically")
+            ops = list(dis.get_instructions(code))
+            if any(op.opname.startswith("MATCH_") for op in ops):
+                raise NoCensus("the decoder inspects instance settings via pattern matching")
             if not names:
                 continue
-            ops = list(dis.get_instructions(code))
             for index, op in enumerate(ops):
                 if op.opname not in ("LOAD_ATTR", "LOAD_METHOD", "STORE_ATTR", "DELETE_ATTR"):
                     continue
@@ -319,7 +321,7 @@ def _scan_external_value(
         for item in value:
             _scan_external_value(item, ctx, budget, depth + 1)
         return
-    if isinstance(value, _BUILTIN):
+    if type(value) in _BUILTIN:
         check_bound_builtin(value)
         return
     if type(value) is functools.partial:
@@ -327,9 +329,9 @@ def _scan_external_value(
         for item in (value.func, *value.args, *value.keywords.values(), *vars(value).values()):
             _scan_external_value(item, ctx, budget, depth + 1)
         return
-    if isinstance(value, types.MethodType):
+    if type(value) is types.MethodType:
         inner, target = value.__func__, value.__self__
-        if not isinstance(inner, types.FunctionType):
+        if type(inner) is not types.FunctionType:
             raise NoCensus("an external decoder method cannot be verified")
         direct.add(id(inner))
         if issubclass(type(target), type):
@@ -346,9 +348,9 @@ def _scan_external_value(
                 pending.append(sib)
         _scan_external_value(type(target), ctx, budget, depth + 1, instance_only=True)
         return
-    if isinstance(value, types.FunctionType):
+    if type(value) is types.FunctionType:
         inner = unwrapped(value)
-        if isinstance(inner, types.FunctionType):
+        if type(inner) is types.FunctionType:
             direct.add(id(inner))
             if id(inner) not in seen:
                 pending.append(inner)
@@ -357,7 +359,7 @@ def _scan_external_value(
         return
     if type(value) is getattr(functools, "_lru_cache_wrapper", None):
         inner = vars(value).get("__wrapped__")
-        if not isinstance(inner, types.FunctionType):
+        if type(inner) is not types.FunctionType:
             raise NoCensus("an external cached wrapper cannot be verified")
         direct.add(id(inner))
         if id(inner) not in seen:
@@ -404,7 +406,7 @@ def _scan_external_value(
     if type(value) is getattr(sys.modules.get("torch"), "dtype", None):
         return
     cls = type(value)
-    if not callable(value) and isinstance(value, Enum) and type(cls) is EnumType and type(vars(value).get("_value_")) in _PLAIN:
+    if type(cls) is EnumType and not callable(value) and isinstance(value, Enum) and type(vars(value).get("_value_")) in _PLAIN:
         return
     if callable(value) and stateless_callable_ok(value, cls):
         _entry_reads(vars(type)["__dict__"].__get__(cls)["__call__"], set())
@@ -433,8 +435,8 @@ def check_external_and_class_state(
     followed: Sequence[types.FunctionType], inactive: set[types.FunctionType], bookkeeping: Any,
     external_fns: Sequence[types.FunctionType],
     external_reads: Sequence[tuple[types.FunctionType, tuple[Any, ...], str, Any, dict[str, Any]]],
-    classes: Mapping[int, tuple[type, str]], *,
-    scope: frozenset[str] = frozenset(), attention_only: bool = False,
+    classes: Mapping[int, tuple[type, str]], *, scope: frozenset[str] = frozenset(),
+    attention_only: bool = False, held_vals: Sequence[Any] = (),
 ) -> None:
     """Verify outside-package helpers, cross-package reads, module uses, and class-held state safety."""
     pending = list(external_fns)
@@ -495,4 +497,4 @@ def check_external_and_class_state(
     check_module_uses(all_fns, scope, is_real_state_library, _STATE_LIBRARY_PACKAGES)
     check_class_state(
         all_fns, inactive | ext_inactive, all_classes, _lookup_strings,
-        has_external=bool(seen or external_reads), attention_only=attention_only, direct_fns=direct)
+        has_external=bool(seen or external_reads), attention_only=attention_only, direct_fns=direct, extra_vals=held_vals)

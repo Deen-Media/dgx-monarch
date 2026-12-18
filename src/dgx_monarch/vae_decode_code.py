@@ -28,29 +28,19 @@ _SHIMS = {
     "vae_decode_relief": (("with_relief", "__wrapped__", "original"), ("with_sampler_guard", "__wrapped__", "original")),
     "vae_encode_item": (("by_item", "__wrapped__", "original"),),
     "driver_uma_memory": (("corrected_reading", "__wrapped__", "original"),),
-    "actor.comfy_bridge": (
-        ("_patch_uma_free_memory", "__wrapped__", "original"),
-        ("_instrument_gpu_load", "__wrapped__", "inner"),
-    ),
+    "actor.comfy_bridge": (("_patch_uma_free_memory", "__wrapped__", "original"), ("_instrument_gpu_load", "__wrapped__", "inner")),
     "actor.comfy_shard_size": (("install", "_dgxm_orig", "original"),),
     "actor.pread_backend": (("_enable_pread_backend", "_dgxm_orig", "_orig"),),
-    "actor.lora_cast_time": (
-        ("_patch_weight_to_device", "_dgxm_stock", "stock"),
-        ("_then_keep_full_load_weights", "_dgxm_stock", "stock"),
-    ),
+    "actor.lora_cast_time": (("_patch_weight_to_device", "_dgxm_stock", "stock"), ("_then_keep_full_load_weights", "_dgxm_stock", "stock")),
 }
 _OUTSIDE = ("torch", "builtins")
 _BUILTIN = (types.BuiltinFunctionType, types.WrapperDescriptorType, types.MethodDescriptorType,
-            types.ClassMethodDescriptorType, types.MethodWrapperType, types.GetSetDescriptorType,
-            types.MemberDescriptorType)
+            types.ClassMethodDescriptorType, types.MethodWrapperType, types.GetSetDescriptorType, types.MemberDescriptorType)
 _PLAIN = (type(None), bool, int, float, complex, str, bytes, type(Ellipsis))
 _DEPTH = 8
-# Compiler and type machinery metadata. A user setting can also begin with
-# two underscores, so exclude only these named fields.
-_METADATA = frozenset({
-    "__module__", "__doc__", "__qualname__", "__annotations__", "__dict__", "__weakref__",
-    "__firstlineno__", "__static_attributes__", "__classcell__", "__slots__",
-})
+# Compiler and type machinery metadata. Exclude only these named fields.
+_METADATA = frozenset({"__module__", "__doc__", "__qualname__", "__annotations__", "__dict__", "__weakref__",
+                       "__firstlineno__", "__static_attributes__", "__classcell__", "__slots__"})
 
 
 class NoCensus(Exception):
@@ -105,7 +95,7 @@ def _outside(cls: type) -> bool:
 
 def _own_original(fn: Any) -> Any:
     """What this package's marked wrapper ``fn`` stands in for, or None when ``fn`` is no such wrapper."""
-    if not isinstance(fn, types.FunctionType):
+    if type(fn) is not types.FunctionType:
         return None
     namespace = fn.__globals__
     module = str(namespace.get("__name__", ""))
@@ -166,9 +156,16 @@ _MUTATING_BUILTINS = frozenset({"setattr", "delattr", "exec", "eval", "compile",
 _TRUSTED_BUILTIN_PACKAGES = frozenset({"builtins", "torch", "einops", "comfy_kitchen"})
 
 
+def _safe_type(val: Any) -> type:
+    cls = type(val)
+    if any("__class__" in vars(type)["__dict__"].__get__(b) for b in vars(type)["__mro__"].__get__(cls) if b is not object):
+        raise NoCensus("a decoder value defines a custom __class__ descriptor")
+    return cls
+
+
 def check_bound_builtin(value: Any, *, allow_descriptor: bool = False) -> None:
     """Reject bound builtins and method wrappers that can mutate or hold state."""
-    if isinstance(value, types.MethodWrapperType):
+    if type(value) is types.MethodWrapperType:
         raise NoCensus("a bound builtin method cannot be compared")
     if not allow_descriptor and getattr(value, "__name__", "") in ("__setattr__", "__delattr__"):
         raise NoCensus("a bound builtin method cannot be compared")
@@ -367,36 +364,40 @@ class _Reader:
 
     def value(self, value: Any, depth: int = 0) -> str:
         """Stable text for code constants and for bindings outside an argument or cell."""
+        cls = _safe_type(value)
         if isinstance(value, _PLAIN):
-            return f"{type(value).__name__}:{value!r}"
+            return f"{cls.__name__}:{value!r}"
         if depth > _DEPTH:
             raise NoCensus("a function's constants nest too deep to read")
-        if isinstance(value, types.CodeType):
+        if cls is types.CodeType:
             return "code:" + self.code(value, depth + 1)
         if isinstance(value, dict):
             return "dict:" + repr([(self.value(k, depth + 1), self.value(v, depth + 1)) for k, v in value.items()])
         if isinstance(value, (tuple, list)):
-            return f"{type(value).__name__}[" + ",".join(self.value(item, depth + 1) for item in value) + "]"
+            return f"{cls.__name__}[" + ",".join(self.value(item, depth + 1) for item in value) + "]"
         if isinstance(value, (set, frozenset)):  # a set's order follows the hash seed
             return "set[" + ",".join(sorted(self.value(item, depth + 1) for item in value)) + "]"
-        if isinstance(value, types.FunctionType):
+        if cls is types.FunctionType:
             return "function:" + self.function(value, depth + 1)
-        if type(value) in (types.MethodType, functools.partial):
+        if cls in (types.MethodType, functools.partial):
             return self._capture(value)
-        if isinstance(value, type):
+        if issubclass(cls, type):
             return "class:" + qualified(value)
-        if isinstance(value, _BUILTIN):
+        if cls in _BUILTIN:
             check_bound_builtin(value)
-            return f"builtin:{getattr(value, '__qualname__', getattr(value, '__name__', ''))}"
-        # Data: a tensor, a dtype, a module, a settings object. Its kind is read, its content is not code.
-        return "object:" + qualified(type(value))
+            owner, cls_owner = getattr(value, "__self__", None), getattr(value, "__objclass__", None)
+            qname = getattr(value, "__qualname__", getattr(value, "__name__", ""))
+            mod = (vars(owner).get("__name__", "") if type(owner) is types.ModuleType
+                   else qualified(owner) if type(owner) is type
+                   else qualified(cls_owner) if type(cls_owner) is type else str(getattr(value, "__module__", "") or ""))
+            return f"builtin:{qname}" if owner is builtins else f"builtin:{mod}:{qname}"
+        return "object:" + qualified(cls)
 
     def callable(self, value: Any, depth: int = 0) -> str:
         """As ``value``, but a callable that is none of the kinds above cannot be read."""
-        if type(value) is not functools.partial and not isinstance(
-                value, (types.FunctionType, types.MethodType, *_BUILTIN)):
-            raise NoCensus(f"a {qualified(type(value))} object is called where a function is expected, "
-                           "and its code cannot be read")
+        cls = _safe_type(value)
+        if cls not in (functools.partial, types.FunctionType, types.MethodType, *_BUILTIN):
+            raise NoCensus(f"a {qualified(cls)} object is called where a function is expected, and its code cannot be read")
         return self.value(value, depth)
 
     def code(self, code: types.CodeType, depth: int = 0) -> str:
@@ -412,7 +413,7 @@ class _Reader:
 
     def function(self, fn: types.FunctionType, depth: int = 0) -> str:
         inner = unwrapped(fn)
-        fn = inner if isinstance(inner, types.FunctionType) else fn
+        fn = inner if type(inner) is types.FunctionType else fn
         if not self.canonical_builtins(fn):
             raise NoCensus("the decoder uses non-standard builtins")
         self._reference(fn)

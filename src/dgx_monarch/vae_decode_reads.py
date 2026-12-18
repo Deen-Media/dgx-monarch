@@ -1,15 +1,8 @@
-"""The names a function's code reads, and what each is bound to, for the VAE code census.
+"""The names a function's code reads and their bindings, for the VAE code census.
 
-``global_reads`` reads a code object's bytecode: each global name it loads,
-with the attribute names loaded straight off it (``comfy.model_management.
-cast_to`` is one read of three names), and each name a ``from ... import``
-inside the function takes. ``bound`` follows one read through the function's
-own globals and the modules they hold, as far as a set of top packages goes,
-to the object at its end. Neither runs any of the code it reads, and neither
-asks a module for a name it does not hold, so a module's own ``__getattr__``
-never runs.
-
-A leaf: the standard library only (vae_decode_census.py uses it).
+``global_reads`` inspects bytecode for global loads with attribute chains and
+local imports; ``bound`` resolves one read without invoking descriptors or
+``__getattr__``. Leaf module: standard library only.
 """
 from __future__ import annotations
 import __future__
@@ -75,7 +68,7 @@ def global_reads(code: types.CodeType) -> frozenset[tuple[Any, ...]]:
             name = instruction.opname
             if name in _PASSED_OVER:
                 continue
-            if name in ("LOAD_GLOBAL", "LOAD_NAME"):
+            if name in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS"):
                 if chain:
                     reads.add(tuple(chain))
                 chain = [str(instruction.argval)]
@@ -110,7 +103,7 @@ def is_plain_module(val: Any) -> TypeGuard[types.ModuleType]:
     cls = type(val)
     return cls is types.ModuleType or (
         type(cls) is type and issubclass(cls, types.ModuleType)
-        and not any(any(k in vars(type)["__dict__"].__get__(b) for k in ("__dict__", "__getattribute__", "__getattr__"))
+        and not any(any(k in vars(type)["__dict__"].__get__(b) for k in ("__dict__", "__getattribute__", "__getattr__", "__class__"))
                     for b in vars(type)["__mro__"].__get__(cls) if b not in (types.ModuleType, object)))
 
 
@@ -486,7 +479,7 @@ def walk_values(roots: Sequence[Any], check: Callable[[Any], bool], *, max_items
 
 def is_dynamic_attr_mutator(val: Any) -> bool:
     return (any(val is target for target in _ATTR_MUTATOR_BUILTINS)
-            or (isinstance(val, _DESCRIPTOR_TYPES)
+            or (type(val) in _DESCRIPTOR_TYPES
                 and getattr(val, "__name__", None) in ("__setattr__", "__delattr__", "__getattribute__")))
 
 
@@ -495,6 +488,6 @@ def is_container_mutator(val: Any) -> bool:
             or (is_plain_module(val) and vars(val).get("__name__", "") in ("operator", "_operator"))
             or (getattr(val, "__module__", None) in ("operator", "_operator")
                 and getattr(val, "__name__", None) in _MUTATING_OPERATORS)
-            or (isinstance(val, (types.MethodDescriptorType, types.WrapperDescriptorType))
+            or (type(val) in (types.MethodDescriptorType, types.WrapperDescriptorType)
                 and any(getattr(val, "__objclass__", None) is cls for cls in _MUTABLE_TYPES)
                 and getattr(val, "__name__", None) in _MUTATING_METHODS))

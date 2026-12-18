@@ -80,13 +80,13 @@ def _code_text(reader: _Reader, out: dict[str, str], value: Any, scope: frozense
     if issubclass(type(value), type):
         return _class_binding(reader, out, value, scope)
     value = unwrapped(value)
-    if isinstance(value, types.FunctionType):
+    if type(value) is types.FunctionType:
         return "function:" + reader.function(value)
-    if type(value) is functools.partial or isinstance(value, (types.MethodType, *_BUILTIN)):
+    if type(value) in (functools.partial, types.MethodType, *_BUILTIN):
         return reader.value(value)
     if type(value) is getattr(functools, "_lru_cache_wrapper", None):
         inner = vars(value).get("__wrapped__")
-        if isinstance(inner, types.FunctionType):
+        if type(inner) is types.FunctionType:
             return f"wrapper {qualified(type(value))}:" + reader.function(inner)
     return None
 
@@ -139,7 +139,7 @@ def _table(value: Any, reader: _Reader, out: dict[str, str], scope: frozenset[st
         return text
     if type(value) is getattr(sys.modules.get("torch"), "dtype", None):
         return str(value)
-    if (not callable(value) and isinstance(value, Enum) and type(type(value)) is EnumType
+    if (type(type(value)) is EnumType and not callable(value) and isinstance(value, Enum)
             and type(vars(value).get("_value_")) in _PLAIN):
         return f"{qualified(type(value))}.{vars(value)['_name_']}:{reader.value(vars(value)['_value_'])}"
     raise NoCensus(f"a decoder value of type {qualified(type(value))} cannot be compared")
@@ -343,7 +343,7 @@ def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
     torch_module = sys.modules.get("torch.nn.modules.module")
     for name in _forward_hooks(torch_module) if torch_module is not None else ():
         raise NoCensus(f"a forward hook is set for every torch module in this process ({name})")
-    owners: set[str] = set()
+    owners, held_vals = set(), []
     for path, obj in [("", vae), *graph.nodes]:
         where = "the VAE object" if obj is vae else "first_stage_model" + ("." + path if path else "")
         cls = type(obj)
@@ -376,6 +376,7 @@ def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
                 continue
             if any(type(value) is kind for kind in _HELD):
                 out[f"held {where}.{name}"] = reader.value(value)
+                held_vals.append(value)
             elif reader.following and not empty_store(name, value):
                 if where == "first_stage_model" and name == "device":
                     torch_mod = sys.modules.get("torch")
@@ -404,7 +405,8 @@ def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
     reader.check_placement(omitted, vae, graph)
     inactive = check_history(graph, settings)
     check_decoder_state(reader.followed_fns, reader.table_reads, inactive, _bookkeeping,
-                        reader.external_fns, reader.external_reads, reader._classes, scope=scope)
+                        reader.external_fns, reader.external_reads, reader._classes,
+                        scope=scope, held_vals=held_vals)
     out["tree"] = tree.hexdigest()
     if graph.transient:
         from .vae_decode_buffers import proof

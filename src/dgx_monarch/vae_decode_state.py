@@ -272,10 +272,12 @@ def table_use(fn: types.FunctionType, read: tuple[Any, ...], value: Any) -> None
     for code in _nested(fn.__code__):
         ops = list(dis.get_instructions(code))
         for pos, op in enumerate(ops):
-            if op.opname not in ("LOAD_GLOBAL", "LOAD_NAME") or op.argval != read[0]:
+            if op.opname not in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS") or op.argval != read[0]:
                 continue
             start = pos + 1
             for name in read[1:]:
+                if start >= len(ops):
+                    break
                 next_op = ops[start]
                 if next_op.opname not in ("LOAD_ATTR", "LOAD_METHOD") or next_op.argval != name:
                     break
@@ -373,6 +375,7 @@ def check_decoder_state(
     *,
     scope: frozenset[str] = frozenset(),
     attention_only: bool = False,
+    held_vals: Sequence[Any] = (),
 ) -> None:
     """Reject decoder functions with unverified global, table, external, or class-state mutations."""
     from .vae_decode_history import check_external_and_class_state
@@ -390,7 +393,7 @@ def check_decoder_state(
         table_use(fn, read, value)
     check_external_and_class_state(
         followed, inactive, bookkeeping, external_fns, external_reads, classes or {},
-        scope=scope, attention_only=attention_only)
+        scope=scope, attention_only=attention_only, held_vals=held_vals)
 
 
 _RESTRICTED_MODULES = frozenset({"builtins", "operator", "_operator", "importlib", "ctypes", "sys"})

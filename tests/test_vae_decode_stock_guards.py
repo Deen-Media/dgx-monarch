@@ -1762,6 +1762,13 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "    class _Box:\n"
         "        n = (_NESTED_HISTORY.append(1), len(_NESTED_HISTORY))[1]\n"
         "    return q + _Box.n\n"
+        "def attn_nested_class_default_mut(q, k, v, heads, *a, history=[], **kw):\n"
+        "    class _Box:\n"
+        "        n = (history.append(1), len(history))[1]\n"
+        "    return q + _Box.n\n"
+        "OP = None\n"
+        "def attn_native_op(q, k, v, heads, *a, **kw):\n"
+        "    return q + (1 if isinstance(OP(4), complex) else 0)\n"
         "def _echo(x):\n"
         "    return x\n"
         "PARTIAL_ATTR = functools.partial(_echo)\n"
@@ -1879,6 +1886,7 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "attn_captured_partial_getattr",
         "attn_captured_bound_method_self",
         "attn_nested_class_global_mut",
+        "attn_nested_class_default_mut",
         "attn_mutable_doc",
         "attn_slice_mutable_attr",
         "attn_ctor_branch_merge",
@@ -1906,6 +1914,15 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
     attn_alias_mod.attn_scale.scale = 2.0
     d_scale_b = vae_decode_census.attention_digest(attn_alias_mod.attn_scale)
     assert d_scale_a is not None and d_scale_b is not None and d_scale_a != d_scale_b
+    # Distinct native callables sharing __qualname__ (math.sqrt vs cmath.sqrt) must produce distinct digests.
+    import cmath as _cmath
+    import math as _math
+
+    attn_alias_mod.OP = _math.sqrt
+    d_sqrt_real = vae_decode_census.attention_digest(attn_alias_mod.attn_native_op)
+    attn_alias_mod.OP = _cmath.sqrt
+    d_sqrt_complex = vae_decode_census.attention_digest(attn_alias_mod.attn_native_op)
+    assert d_sqrt_real is not None and d_sqrt_complex is not None and d_sqrt_real != d_sqrt_complex
     # Mutating __module__, __name__, __qualname__, or a captured partial's instance attribute must change its digest.
     attn_alias_mod.attn_mod_name.__module__ = "comfy.ldm.modules.mod_a"
     d_mod_a = vae_decode_census.attention_digest(attn_alias_mod.attn_mod_name)
@@ -2138,11 +2155,14 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
     import operator as _op_mod
 
     op_probe = types.ModuleType("comfy.ldm.wan._op_mut_probe")
+    import heapq as _heapq_mod
+
     import comfy.ldm.models.autoencoder as ae_mod
 
     op_probe.torch = torch
     op_probe.argparse = _argparse
     op_probe.functools = functools
+    op_probe.heapq = _heapq_mod
     op_probe.types = types
     op_probe.EVIL_NS_EFFECTS = []
     op_probe.operator = _op_mod
@@ -2162,7 +2182,17 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "    def __dict__(self):\n"
         "        EVIL_NS_EFFECTS.append('evil_mod')\n"
         "        return {}\n"
+        "    @property\n"
+        "    def __class__(self):\n"
+        "        EVIL_NS_EFFECTS.append('evil_class')\n"
+        "        return types.ModuleType\n"
         "UNRELATED_EVIL_MOD = _UnrelatedEvilMod('fake_evil_mod')\n"
+        "class _EvilClassObj:\n"
+        "    @property\n"
+        "    def __class__(self):\n"
+        "        EVIL_NS_EFFECTS.append('evil_obj_class')\n"
+        "        return int\n"
+        "EVIL_CLASS_OBJ = _EvilClassObj()\n"
         "def _read_len(items):\n"
         "    return len(items)\n"
         "class ReadOnlyMod(torch.nn.Module):\n"
@@ -2371,7 +2401,50 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "        return x + len(UNRELATED_EVIL_MOD.attr)\n"
         "class EvilModReadVAE:\n"
         "    def __init__(self):\n"
-        "        self.first_stage_model = EvilModReadMod()\n",
+        "        self.first_stage_model = EvilModReadMod()\n"
+        "class EvilObjReadMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + EVIL_CLASS_OBJ\n"
+        "class EvilObjReadVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = EvilObjReadMod()\n"
+        "class MatchPartialKwMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.callback = functools.partial(len)\n"
+        "    def decode(self, x):\n"
+        "        match self.callback:\n"
+        "            case object(keywords=d):\n"
+        "                d['n'] = d.get('n', 0) + 1\n"
+        "                return x + d['n']\n"
+        "        return x\n"
+        "class MatchPartialKwVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = MatchPartialKwMod()\n"
+        "class MatchHistoryMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.history = [0]\n"
+        "    def decode(self, x):\n"
+        "        match self:\n"
+        "            case object(history=h):\n"
+        "                h.append(1)\n"
+        "                return x + len(h)\n"
+        "        return x\n"
+        "class MatchHistoryVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = MatchHistoryMod()\n"
+        "class InstPushReadOnlyMod(torch.nn.Module):\n"
+        "    calls = [0]\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.push = functools.partial(heapq.heappush)\n"
+        "    def decode(self, x):\n"
+        "        self.push(self.calls, 1)\n"
+        "        return x + len(self.calls)\n"
+        "class InstPushReadOnlyVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = InstPushReadOnlyMod()\n",
         vars(op_probe),
     )
     monkeypatch.setitem(sys.modules, "comfy.ldm.wan._op_mut_probe", op_probe)
@@ -2397,6 +2470,10 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         op_probe.InstPartialKwVAE,
         op_probe.StaticPartialKwVAE,
         op_probe.EvilModReadVAE,
+        op_probe.EvilObjReadVAE,
+        op_probe.MatchPartialKwVAE,
+        op_probe.MatchHistoryVAE,
+        op_probe.InstPushReadOnlyVAE,
     ):
         with pytest.raises(NoCensus):
             vae_decode_census.census(vae_cls())

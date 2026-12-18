@@ -23,13 +23,11 @@ _STATE_LIBRARY_PACKAGES = _EXTERNAL_PACKAGES | frozenset({"numpy", "psutil", "co
 
 def is_canonical_outside(cls: type) -> bool:
     name = qualified(cls)
-    pkg = name.split(".", 1)[0]
-    return (pkg in ("builtins", "torch") or pkg in sys.stdlib_module_names) and canonical(cls, frozenset((name,)))
+    return (name.split(".", 1)[0] in ("builtins", "torch") or name.split(".", 1)[0] in sys.stdlib_module_names) and canonical(cls, frozenset((name,)))
 
 
 def is_real_state_library(mod: str, source: dict[str, Any]) -> bool:
-    pkg = _reads.top(mod)
-    return ((pkg in _STATE_LIBRARY_PACKAGES or pkg in sys.stdlib_module_names)
+    return ((_reads.top(mod) in _STATE_LIBRARY_PACKAGES or _reads.top(mod) in sys.stdlib_module_names)
             and is_plain_module(sys.modules.get(mod)) and vars(sys.modules[mod]) is source)
 
 
@@ -252,7 +250,7 @@ def _is_torch_module_call(
         if not is_plain_module(value) or attr not in vars(value):
             return False
         value = vars(value)[attr]
-    return isinstance(value, type) and canonical(value, _TORCH_MODULE)
+    return issubclass(type(value), type) and isinstance(value, type) and canonical(value, _TORCH_MODULE)
 
 
 def _lookup_class_attr(cls: type, attr: str) -> Any:
@@ -288,7 +286,7 @@ def _collect_fn_values(fn: types.FunctionType) -> list[Any] | None:
             for attr in read[1:]:
                 if is_plain_module(val) or type(val) in (argparse.Namespace, types.SimpleNamespace):
                     val = vars(val).get(attr)
-                elif isinstance(val, type):
+                elif issubclass(type(val), type):
                     val = _lookup_class_attr(val, attr)
                 else:
                     val = None
@@ -318,10 +316,10 @@ def _containers_readonly(
     bad_names = _reads._MUTATING_METHODS | _reads._MUTATING_OPERATORS | {"getattr", "setattr", "delattr", "vars", "globals", "__dict__"}
 
     def _unsafe_callee(val: Any) -> bool:
-        if _reads.is_container_mutator(val) or is_plain_module(val) or (type(type(val)) is type and issubclass(type(val), types.ModuleType)):
+        if _reads.is_container_mutator(val) or is_plain_module(val) or types.ModuleType in vars(type)["__mro__"].__get__(type(val)):
             return True
         if (not callable(val) or id(val) in allowed_ids
-                or (isinstance(val, types.MethodDescriptorType) and id(getattr(val, "__objclass__", None)) in allowed_ids)
+                or (type(val) is types.MethodDescriptorType and id(getattr(val, "__objclass__", None)) in allowed_ids)
                 or (type(val) is types.BuiltinFunctionType and id(val.__self__) in allowed_ids and val.__name__ == "__new__")):
             return False
         return not (type(val) is types.BuiltinFunctionType and val.__self__ is builtins and val.__name__ in _READONLY_BUILTINS)
@@ -338,7 +336,7 @@ def _containers_readonly(
             for op in dis.get_instructions(code):
                 if (op.opname in ("IMPORT_NAME", "IMPORT_FROM", "STORE_SUBSCR", "DELETE_SUBSCR",
                                   "STORE_SLICE", "DELETE_SLICE", "STORE_GLOBAL", "DELETE_GLOBAL")
-                        or op.opname.startswith("INPLACE_")
+                        or op.opname.startswith(("INPLACE_", "MATCH_"))
                         or (op.opname == "BINARY_OP" and str(op.argrepr).endswith("="))
                         or (not is_ctor and op.opname in ("STORE_ATTR", "DELETE_ATTR"))):
                     return False
@@ -346,7 +344,7 @@ def _containers_readonly(
 
 
 def _top_fast_local(ins: dis.Instruction) -> str | None:
-    loaded = () if ins.opname == "LOAD_DEREF" else _wrap.loaded_locals(ins)
+    loaded = () if ins.opname in ("LOAD_DEREF", "LOAD_CLASSDEREF", "LOAD_FROM_DICT_OR_DEREF") else _wrap.loaded_locals(ins)
     return loaded[-1] if loaded else None
 
 
@@ -419,11 +417,12 @@ def _ctor_local_instance_store(
 
 def check_class_state(
     all_fns: Sequence[types.FunctionType], inactive: set[types.FunctionType], classes: Sequence[type],
-    lookup_strings: Any, *, has_external: bool = False, attention_only: bool = False, direct_fns: set[int] | None = None,
+    lookup_strings: Any, *, has_external: bool = False, attention_only: bool = False,
+    direct_fns: set[int] | None = None, extra_vals: Sequence[Any] = (),
 ) -> None:
     """Reject mutations of class-held mutable containers, shared class attributes, or global objects."""
     class_mutables: dict[str, list[Any]] = {}
-    class_vals: list[Any] = []
+    class_vals: list[Any] = [v for item in extra_vals for v in _wrap.extract_class_values(item) if type(v) not in (types.FunctionType, type)]
     class_attrs, all_members, exc_ctors, direct = set(), set(), set(), direct_fns or set()
     no_init_call = not any(_wrap.unsafe_init_ref(fn, code, lookup_strings) for fn in all_fns for code in _nested(fn.__code__))
     for owner in classes:
@@ -434,9 +433,9 @@ def check_class_state(
             if name in _METADATA:
                 continue
             all_members.add(name)
-            if not (isinstance(item, types.WrapperDescriptorType) and item.__objclass__ is owner and item.__name__ == name):
+            if not (type(item) is types.WrapperDescriptorType and item.__objclass__ is owner and item.__name__ == name):
                 class_vals.extend(v for v in _wrap.extract_class_values(item) if type(v) not in (types.FunctionType, type))
-            if isinstance(item, _BUILTIN) or type(item) in (types.FunctionType, staticmethod, classmethod, property, type):
+            if type(item) in _BUILTIN or type(item) in (types.FunctionType, staticmethod, classmethod, property, type):
                 continue
             class_attrs.add(name)
             if _mutable(item):
@@ -473,7 +472,8 @@ def check_class_state(
                   "globals", "locals", "exec", "__import__", "vars", "__dict__", "__annotations__", "__doc__",
                   "__defaults__", "__kwdefaults__", "__code__", "__closure__", "__type_params__",
                   "__self__", "__func__", "keywords", "__reduce__", "__reduce_ex__", "__getstate__", "__setstate__"}.intersection(code.co_names)
-                 or any(op.opname == "LOAD_GLOBAL" and op.argval in ("eval", "compile") for op in ops)
+                 or any((op.opname in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS") and op.argval in ("eval", "compile"))
+                        or op.opname.startswith("MATCH_") for op in ops)
                  or ((is_ctor or attention_only) and "delattr" in code.co_names)) and not is_reviewed):
                 raise NoCensus("the decoder may mutate attributes dynamically")
             for idx, op in enumerate(ops):

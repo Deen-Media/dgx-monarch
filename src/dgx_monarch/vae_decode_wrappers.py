@@ -232,7 +232,7 @@ def writes_local(ins: dis.Instruction, name: str) -> bool:
 
 def loaded_locals(ins: dis.Instruction) -> tuple[str, ...]:
     op = ins.opname
-    if op in ("LOAD_FAST", "LOAD_FAST_BORROW", "LOAD_FAST_CHECK", "LOAD_FAST_AND_CLEAR", "LOAD_DEREF"):
+    if op in ("LOAD_FAST", "LOAD_FAST_BORROW", "LOAD_FAST_CHECK", "LOAD_FAST_AND_CLEAR", "LOAD_DEREF", "LOAD_CLASSDEREF", "LOAD_FROM_DICT_OR_DEREF"):
         return (str(ins.argval),)
     if op in ("LOAD_FAST_LOAD_FAST", "LOAD_FAST_BORROW_LOAD_FAST_BORROW") and isinstance(ins.argval, tuple):
         return tuple(str(v) for v in ins.argval)
