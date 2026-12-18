@@ -462,7 +462,7 @@ def _solver_request(monkeypatch, solver, schedule, *, windows=False, text=False)
     if name != solver:
         sampler = sampler_object("euler")
         sampler.sample = target.sample
-    model = _model(1, "single") if windows else _model(2)
+    model = _model(1, "single") if windows == "single" else _model(2, "uly2") if windows == "uly2" else _model(2)
     other = None
     if windows:
         model = replace(model, context_windows=_wire(
@@ -486,7 +486,7 @@ def _solver_request(monkeypatch, solver, schedule, *, windows=False, text=False)
 
 @pytest.mark.parametrize("solver", SOLVERS)
 @pytest.mark.parametrize("schedule", SCHEDULES)
-@pytest.mark.parametrize("windows", [False, True])
+@pytest.mark.parametrize("windows", [False, "single", "uly2"])
 @pytest.mark.parametrize("side", ["driver", "worker"])
 def test_model_call_preflight_respects_sample_override(comfy, monkeypatch, solver, schedule, windows, side):  # noqa: F811
     from dgx_monarch.actor import context_windows_render, model_sampling_render
@@ -500,9 +500,11 @@ def test_model_call_preflight_respects_sample_override(comfy, monkeypatch, solve
 
     def check():
         if side == "driver":
-            preflight.preflight_model_patches(model, SimpleNamespace(), request)
+            topo = (SimpleNamespace(ulysses=1, ring=1) if windows == "single"
+                    else SimpleNamespace(ulysses=2, ring=1) if windows == "uly2" else SimpleNamespace())
+            preflight.preflight_model_patches(model, topo, request)
         elif windows:
-            context_windows_render.assert_sequential_supported(request, {"ulysses": 1, "ring": 1})
+            context_windows_render.assert_sequential_supported(request)
             context_windows_render.assert_supported(request, family)
         else:
             model_sampling_render.assert_resident_supported(request, SimpleNamespace(family=family), None)

@@ -236,7 +236,7 @@ def run_sample(
         expected_artifacts = worker_env.verify_sample_artifact_authorization(
             worker, request, request_artifact_identity)
         worker_env.activate_accuracy_waivers(request)  # before any load or injection
-        context_windows_render.assert_sequential_supported(request, getattr(worker, "topology", {}) or {})
+        context_windows_render.assert_sequential_supported(request)
         raise_if_sample_cancelled(cancel_event)
         custom_guidance.check_dual_schedule(request, int((getattr(worker, "topology", {}) or {}).get("cfg", 1)))
         with dual_bake_use.sample(worker, request, expected_artifacts, cancel_event=cancel_event, dispatch=True) as use:

@@ -88,6 +88,7 @@ on:
       - "tests/comfy_version_helpers.py"
       - "tests/test_p_h3_image_comfy_exactness.py"
       - "tests/test_h3_head_form_comfy.py"
+      - "tests/test_h3_sharded_masked_rows_comfy.py"
       - "tests/test_minimax_h3_image_comfy.py"
       - "tests/test_h3_image_row_check_tool.py"
       - "tools/h3_image_row_check.py"
@@ -580,14 +581,17 @@ jobs:
       # render clone, and p-h3-image's one-frame graph through the H3 sharded
       # forward gives stock's bits at world 1. The head-form file holds a
       # stacked PDD head and the block loop's prefetch calls to stock's on the
-      # installed ComfyUI, and the adapter's grid to stock's pdd_grid.
+      # installed ComfyUI, and the adapter's grid to stock's pdd_grid. The
+      # masked-rows file holds the sharded forward under a latent mask to
+      # stock's output at one to four ranks, Ulysses and ring, and its
+      # masked-row plan to the times and rows stock's own forward builds.
       - name: MiniMax H3 shift carrier and p-h3-image forward vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
         run: >-
           pytest -q tests/test_h3_sigma_shift_comfy.py tests/test_p_h3_image_comfy_exactness.py
-          tests/test_h3_head_form_comfy.py
+          tests/test_h3_head_form_comfy.py tests/test_h3_sharded_masked_rows_comfy.py
       # MiniMax-H3-Image (ComfyUI 0.45.0): the sharded forward against stock at
       # world 1 and through the threaded two-rank harness, pad rows excluded.
       - name: MiniMax-H3-Image sharded forward vs comfy master (CPU)
@@ -772,6 +776,7 @@ jobs:
           tests/test_h3_sigma_shift_comfy.py
           tests/test_p_h3_image_comfy_exactness.py
           tests/test_h3_head_form_comfy.py
+          tests/test_h3_sharded_masked_rows_comfy.py
           tests/test_minimax_h3_image_comfy.py
           tests/test_wan22_ti2v_templates.py
           tests/test_lora_shape_guard.py

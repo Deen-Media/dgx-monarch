@@ -38,9 +38,11 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
   [`gate.py:98-103`](../src/dgx_monarch/nodes/gate.py#L98-L103 "anchor:_combo_of"); ordering and
   name-change behavior are covered by
   [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "anchor:test_combo_key_ignores_lora_order_and_detects_name_change").
-  The key excludes latent noise masks. A PASS cannot waive a class P
-  refusal. The sharded MiniMax H3 forward refuses a set video or audio
-  mask even if the combination already has a PASS.
+  The key excludes latent noise masks. A first-use comparison may run with
+  the request's mask. A PASS covers later renders of the combination with
+  or without masks, so it cannot establish that a mask ran or that masked
+  rows match stock. See the MiniMax H3 CPU checks and pending hardware runs in
+  [VALIDATION](VALIDATION.md#minimax-h3-masked-rows).
 - An **artifact identity** is a bounded practical fingerprint, not a whole-file
   cryptographic attestation. Each file contributes three sampled windows of up
   to 1 MiB each, at the start, middle, and end, and the aggregate binds every ordered

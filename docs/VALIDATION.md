@@ -3934,6 +3934,51 @@ VAE Decode, as the decode check does.
 | ring | topology `ring2` | a window whose packed total is odd refuses class K with the H3 ring-pad text before any block runs; otherwise the render completes with identical latents on both ranks | PASS: the first window's total was odd, and both ranks refused class K with the ring-pad text at its entry, inside the gate's first proof render and again in the render, with the waiver card offered; no rank sampled, and the prompt ended in 30 s |
 | an old ComfyUI | one Worker on ComfyUI 0.43 | the render refuses class P on both ranks with the ComfyUI 0.44.0 text (#142) and no rank waits out the group timeout | NOT RUN: it needs a Worker on ComfyUI 0.43 |
 
+<a id="minimax-h3-masked-rows"></a>
+
+### MiniMax H3 masked rows
+
+The sharded MiniMax H3 forward gives a latent-masked row the time stock's
+forward gives it. That covers a user's latent noise mask, and the frames and
+audio that ComfyUI's sequential context window steps carry from one window
+to the next. The CPU checks hold it to stock's forward on ComfyUI 0.45.0,
+v0.49.1 and master (`tests/test_h3_sharded_masked_rows_comfy.py`, and the
+minimax h3 masked rows and latent mask seams of
+`tests/canary/comfy_seam_contracts.py`). The two-block model runs on CPU
+threads with a simulated exchange. One rank, Ulysses 2 and unpadded ring 2
+cover a user mask, carry, both, all ones, all zeros and audio alone. For
+the user, carry, combined and audio masks the tests also compare block rows
+and index forms at one rank, padded and odd-grid Ulysses 2, and ring 2.
+Only the one-rank test checks exact segment boundaries. Ulysses 3 and 4
+and ring degree 2 on four ranks cover user, combined and audio masks.
+Ulysses 3 uses three synthetic heads. The shipped 56 heads cannot split
+three ways. The four-rank ring test attends to the whole key axis without
+simulating the physical hybrid exchange.
+
+One rank requires equal output tensors. At higher ranks aarch64 requires
+equality and other CPUs use relative and absolute tolerances of 2e-5.
+These tests do not exercise FSDP or measure the masked peak. A padded ring
+refuses before the first block unless the operator explicitly waives the
+guard. A waiver admits known wrong attention and cannot count as a pass.
+The Gate may run the first request's mask. Its key excludes masks, so a
+PASS establishes neither mask coverage nor fidelity. The hardware checks
+below remain due. A one-step schedule caps four requested sequential steps
+at one.
+
+Each cell runs with the head capped (note its clock under load), the
+sampler's seed at 1031 with control after generate `fixed`, PNG frames
+saved straight from VAE Decode and the latents kept, as the context windows
+cells above do. The sequential steps need ComfyUI's node with the
+`sequential_steps` input on both Sparks (v0.49.1 or master; 0.45.0 lacks
+it).
+
+| cell | settings | a pass shows | status |
+|---|---|---|---|
+| carried window, one step | `dgx-monarch-minimax-h3-t2va.json` with both size widgets at 512x320 and both length widgets at 209 frames (62 latents), MiniMax H3 Context Windows (DGX Monarch) between the loader and the sampler at its defaults (124 frames with 39 of overlap, so two windows) with `sequential_steps` 4 and `carry_frames` 22, the sampler at 1 step; once with Init `mode=local`, `gpus_per_host=1`, then on topology `uly2` | both renders complete; on `uly2` both ranks report identical latents, and the video and audio latents and every PNG frame are those of the one-rank render | NOT RUN |
+| carried window, 8 steps | the same graph with the sampler at 8 steps | the same | NOT RUN |
+| a user's mask | `dgx-monarch-minimax-h3-t2va.json` with both size widgets at 512x320 and both length widgets at 39 frames, the sampler at 8 steps, and Set Latent Noise Mask between Empty MiniMax H3 Latent AV and the sampler; its mask is Mask Composite (`multiply`, x 0, y 0) of a Solid Mask of 1.0 at 512x320 (destination) and one of 0.0 at 256x320 (source), which keeps the left half and generates the right; once with Init `mode=local`, `gpus_per_host=1`, then on `uly2` | the same as the carried window cells | NOT RUN |
+| peak and time | the carried window graph at 1344x768 and 209 frames, 20 steps, `sequential_steps` 8 and `carry_frames` 22, on `uly2`, against the same graph at `sequential_steps` 0 | each rank's lowest MemAvailable and its allocator peak against the activation preflight's price in the driver log, and each render's sampling time | NOT RUN |
+
 ## ComfyUI 0.45.0
 
 ComfyUI 0.45.0, tagged on 2026-11-10, is this release's floor. Its commit

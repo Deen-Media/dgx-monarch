@@ -229,17 +229,19 @@ SEQUENTIAL = {"sequential_steps": 2, "carry_frames": 22}
 
 
 def test_a_sequential_render_gets_stocks_own_handler_or_refuses(comfy):
-    """The carrier's sequential values reach stock's node whole, or the render refuses."""
+    """The carrier's sequential values reach stock's node whole, or the render refuses.
+
+    Only a stock node without the input refuses: the Worker's check takes no
+    topology, since the sharded forward runs the carried frames' masked rows
+    at stock's times (tests/test_h3_sharded_masked_rows_comfy.py).
+    """
     request = _request(**SEQUENTIAL)
-    with pytest.raises(UnsupportedModelError, match="sequential_steps to 0") as sharded:
-        context_windows_render.assert_sequential_supported(request, {"ulysses": 2, "ring": 1})
-    assert "splits each model call 2 ways" in str(sharded.value)
     if not _takes_sequential(comfy):
         with pytest.raises(UnsupportedModelError, match="sequential_steps to 0") as caught:
-            context_windows_render.assert_sequential_supported(request, {"ulysses": 1, "ring": 1})
+            context_windows_render.assert_sequential_supported(request)
         assert str(caught.value).startswith("[dgxm:P] ")
         return
-    context_windows_render.assert_sequential_supported(request, {"ulysses": 1, "ring": 1})
+    context_windows_render.assert_sequential_supported(request)
     ours = context_windows_render.apply(_patcher(comfy), request)
     stock = comfy.node.execute(_patcher(comfy), 124, 39, "pyramid", True, split_conds_to_windows=False,
                                **SEQUENTIAL)[0]
@@ -311,11 +313,11 @@ def test_two_model_window_preflight(comfy, monkeypatch, side, case, refuses):
 
     def check():
         if side == "driver":
-            preflight.preflight_model_patches(model, SimpleNamespace(ulysses=1, ring=1), request)
+            preflight.preflight_model_patches(model, SimpleNamespace(), request)
         elif side == "driver_helper":
             preflight.preflight_context_windows(model, request)
         else:
-            context_windows_render.assert_sequential_supported(request, {"ulysses": 1, "ring": 1})
+            context_windows_render.assert_sequential_supported(request)
             context_windows_render.assert_supported(request, windows.FAMILY)
 
     if side == "worker" and settings and not _takes_sequential(comfy):
@@ -381,15 +383,11 @@ def test_submit_forwards_window_request_and_latent(comfy, monkeypatch, t, cfg, r
     check = Mock(wraps=preflight.preflight_model_patches)
     monkeypatch.setattr(preflight, "preflight_model_patches", check)
     monkeypatch.setattr(preflight, "preflight_h3_sigma_shift", Mock(side_effect=PastModelCheck))
-    with pytest.raises(UnsupportedModelError if refuses or world > 1 else PastModelCheck) as caught:
+    with pytest.raises(UnsupportedModelError if refuses else PastModelCheck) as caught:
         render_submit._submit_render_guarded(
             model, request, latent, cfg, steps_hint=1, seq=0, depth=1, progress_on_step=None,
             handoff=None, guard=SubmitRenderGuard())
-    if world > 1:
-        text = str(caught.value)
-        assert text.startswith("[dgxm:P] ") and "splits each model call 2 ways" in text and "#142" in text
-        assert "sequential_steps to 0" in text and "mode=local, gpus_per_host=1" in text
-    elif refuses:
+    if refuses:
         text = str(caught.value)
         assert text.startswith("[dgxm:P] ") and "whole clip" in text and "#142" in text
     check.assert_called_once()
@@ -610,7 +608,29 @@ def test_the_deadline_counts_the_rows_every_window_samples(comfy):
                                  fixed_rows=fixed, wire=wire) == per_call
 
 
-def test_stocks_sequential_steps_hold_the_carry_with_a_mask_and_keep_the_call_count(comfy):
+def _compare_carried_window(comfy, monkeypatch, noise, model_conds):
+    """Pass the second window's actual masks and packed rows through both inner forwards."""
+    from comfy import ops
+    from comfy.ldm.modules import attention
+
+    import test_h3_sharded_masked_rows_comfy as masked
+
+    runtime = SimpleNamespace(h3=comfy.h3, ops=ops, attention=attention)
+    model = masked._tiny(runtime)
+    inputs = masked._inputs(runtime)
+    video, audio = comfy.utils.unpack_latents(noise, model_conds["latent_shapes"].cond)
+    # Keep the window extents and use the tiny model's channel widths and text dimension.
+    inputs.x = [video[:, :24].contiguous(), audio[:, :32].contiguous()]
+    inputs.context = torch.randn(1, 9, masked.TEXT_DIM)
+    inputs.payload = model_conds["minimax_payload"].cond
+    masks = {key: model_conds[key].cond for key in ("denoise_mask", "audio_denoise_mask")}
+    stock = masked._call(model, inputs, True, masks)
+    with monkeypatch.context() as local:
+        outputs, _ = masked._sharded(runtime, local, model, inputs, 2, inner=True, masks=masks)
+    masked._assert_stock_bits(outputs, stock)
+
+
+def test_stocks_sequential_steps_hold_the_carry_with_a_mask_and_keep_the_call_count(comfy, monkeypatch):
     """What stock's sequential sampling does with the windows (master from 2026-12-06).
 
     Each window samples the first steps alone, as its own sampler run without
@@ -641,7 +661,7 @@ def test_stocks_sequential_steps_hold_the_carry_with_a_mask_and_keep_the_call_co
     model.latent_shapes = shapes
     request = _request(**SEQUENTIAL)
     context_windows_render.assert_supported(request, "minimax_h3")
-    context_windows_render.assert_sequential_supported(request, {"ulysses": 1, "ring": 1})
+    context_windows_render.assert_sequential_supported(request)
     windowed = context_windows_render.apply(_patcher(comfy), request)
     handler = windowed.model_options["context_handler"]
     guider = SimpleNamespace(inner_model=model, conds={"positive": cond})
@@ -670,6 +690,8 @@ def test_stocks_sequential_steps_hold_the_carry_with_a_mask_and_keep_the_call_co
                     assert torch.equal(model_conds[key].cond, expected[key])
                 else:
                     assert key not in model_conds
+            if index == 1:
+                _compare_carried_window(comfy, monkeypatch, noise, model_conds)
             callback(0, torch.full_like(noise, index + 1), noise, len(sigmas) - 1)
             if index:
                 assert torch.all(latent_image[denoise_mask == 0] == index)

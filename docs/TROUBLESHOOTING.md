@@ -9932,15 +9932,15 @@ negative pass, a Worker may first detect the mismatch during that pass.
 [dgxm:P] MiniMax H3 Context Windows (DGX Monarch) needs ComfyUI's MiniMaxH3ContextWindows node, in ComfyUI 0.44.0 or newer, ...
 [dgxm:P] MiniMax H3 Context Windows (DGX Monarch) runs ComfyUI's MiniMax H3 context windows, ... this checkpoint reads as wan. ...
 [dgxm:P] MiniMax H3 Context Windows (DGX Monarch) feeds a two-checkpoint guider's negative model here, ...
-[dgxm:P] MiniMax H3 Context Windows (DGX Monarch) asks for 8 sequential steps, and this render splits each model call 2 ways. ...
 [dgxm:P] MiniMax H3 Context Windows (DGX Monarch) asks for 8 sequential steps, and this Worker's ComfyUI MiniMaxH3ContextWindows node has no sequential_steps input ...
 [dgxm:P] MiniMax H3 sequential windows give the negative model a short window with the shapes of the whole clip. ...
 ```
 
 **Cause:** the node carries ComfyUI's MiniMax H3 Context Windows (#17425) to
 the Workers, and each Worker applies ComfyUI's own node to its render clone.
-Each joint window runs on a shorter clip that sequence parallelism can
-split across ranks. Six conditions can stop the render.
+Each window is then one model call on a shorter clip, which sequence
+parallelism splits as it splits a whole clip. Five conditions can stop the
+render.
 
 - A Worker's ComfyUI predates 0.44.0 and has no such node. Rendering on would
   sample the whole clip at once and report nothing, so the Worker refuses
@@ -9951,14 +9951,6 @@ split across ranks. Six conditions can stop the render.
   forward here is shown to rebuild its packed sequence for each window.
 - The node feeds the negative model of a two-checkpoint guider. The Workers
   carry windows on the primary model only.
-- `sequential_steps` is above 0 and each model call splits across ranks.
-  Stock holds the carried frames from the second window onward with a
-  latent noise mask. The sharded forward cannot apply each row's time.
-  The driver refuses before dispatch even if the clip fits in one window.
-  Inside the sample load guard, each Worker checks whether its stock node
-  accepts the sequential inputs. If the call splits across ranks and the
-  node lacks those inputs, the split takes precedence as the reason for
-  the refusal.
 - `sequential_steps` is above 0 and a Worker's ComfyUI node has no such
   input, as on 0.47 (ComfyUI master added it on 2026-12-06). Rendering on
   would sample every step jointly. The Worker refuses inside the sample
@@ -9974,9 +9966,9 @@ split across ranks. Six conditions can stop the render.
 - Use the node with a MiniMax H3 checkpoint only; for another family, remove
   it.
 - Wire the node on the model the sampler or the guider's positive input takes.
-- To keep sharding, set `sequential_steps` to 0 for joint windows.
-  For sequential steps use one GPU (`mode=local`, `gpus_per_host=1`)
-  and update ComfyUI on every host to a version with the sequential input.
+- For sequential steps, update ComfyUI on every host to a tree whose node
+  takes the input. Or set `sequential_steps` to 0, and every step samples the
+  windows jointly.
 - To keep sequential steps on a long clip, use ordinary CFG with negative
   text. To keep both models active, use joint windows with negative text.
 - A padded window on ring refuses class K by default. Run Ulysses.
@@ -9990,14 +9982,16 @@ split across ranks. Six conditions can stop the render.
   With `sequential_steps` above 0 both checks price the whole clip because
   the masked window peak has not been measured.
 
-### MiniMax H3 refuses a latent noise mask
+### MiniMax H3 latent noise masks
 
-If the sharded forward reports `denoise_mask` or `audio_denoise_mask`,
-clear the latent mask or use one GPU (`mode=local`, `gpus_per_host=1`).
-Joint windows do not remove a user mask. A ring-pad waiver cannot override
-this class P refusal. If the refusal aborts a first-use comparison,
-Recycle once before retrying as described in
-[entry 49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence).
+A latent noise mask (`denoise_mask` from Set Latent Noise Mask, a nested
+`audio_denoise_mask`, or the carried-frame mask created by sequential
+context window steps) runs on the sharded MiniMax H3 forward at the per-row
+times stock uses. A padded ring still refuses class K unless waived, and a
+waiver permits known wrong attention outside proof. The Identity Gate key
+omits masks, so a PASS does not establish masked-row fidelity; hardware
+fidelity and masked peak memory checks remain due
+([VALIDATION](VALIDATION.md#minimax-h3-masked-rows)).
 
 ### MiniMax H3 needs negative text
 

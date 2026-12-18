@@ -56,7 +56,7 @@ class DGXMonarchMiniMaxH3ContextWindows:
         "MiniMax H3 Context Windows node does: each window is one model call on a shorter "
         "clip, and sequence parallelism splits each window as it splits a whole clip. Lengths "
         "are frames of the form 17n + 5. Sequential steps above 0 need a ComfyUI newer than "
-        "0.47 and a single-GPU render, since they hold the carried frames with a latent mask. "
+        "0.47. "
         "It needs ComfyUI 0.44.0 or newer on every host, and it refuses on a checkpoint that is "
         "not MiniMax H3 (docs/TROUBLESHOOTING.md #142)."
     )

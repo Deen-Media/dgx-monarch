@@ -793,19 +793,15 @@ def reach_stock_import(monkeypatch):
     return ChecksPassed
 
 
-@pytest.mark.parametrize(("name", "stream"), [("denoise_mask", 0), ("audio_denoise_mask", 1)])
 @pytest.mark.parametrize("value", [0.5, 1.0])
-def test_forward_refuses_a_latent_noise_mask(name, stream, value, reach_stock_import):
+@pytest.mark.parametrize(("name", "stream"), [("denoise_mask", 0), ("audio_denoise_mask", 1)])
+def test_forward_takes_a_set_latent_noise_mask(name, stream, value, reach_stock_import):
     model = _bound_forward()
     latents = _av_latents()
     mask = torch.full_like(latents[stream][:, :1], value)
-    with pytest.raises(UnsupportedModelError, match=f"'{name}'") as caught:
+    with pytest.raises(reach_stock_import):
         model._forward(latents, torch.zeros(1), torch.zeros(1, 4, 8), {},
                        minimax_payload={"seed": 0, "audio_scale": 4.0}, **{name: mask})
-    tag = parse_refusal_tag(str(caught.value))
-    assert tag is not None and tag.refusal_class is RefusalClass.PHYSICS
-    assert tag.guard is None and tag.waivable is False
-    assert "mode=local, gpus_per_host=1" in str(caught.value)
 
 
 @pytest.mark.parametrize("name", ["denoise_mask", "audio_denoise_mask"])

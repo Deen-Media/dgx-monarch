@@ -3,7 +3,9 @@
 Each check runs before any ComfyUI import or collective in the H3 forward
 (adapters/minimax_h3.py) and refuses with what the feature needs and where it
 runs instead: a missing or partial carried-audio payload, a batch above one, an
-attention mask, a 'dit' block replacement, and a latent noise mask.
+attention mask, and a 'dit' block replacement. A latent noise mask is not
+among them: the forward runs masked rows at stock's times
+(adapters/minimax_h3_packing.masked_row_times).
 """
 from __future__ import annotations
 
@@ -36,35 +38,6 @@ def _has_current_audio_carry_outer(forward: Any) -> bool:
         "minimax_h3_sigma_shift_video",
         "minimax_h3_sigma_shift_audio",
     } <= constants and "time_shift_sigma" in code.co_names
-
-
-def _reject_latent_noise_masks(denoise_mask: Any, audio_denoise_mask: Any) -> None:
-    """Refuse a latent noise mask instead of dropping it.
-
-    Comfy ff6c8a8 added the two mask parameters. The message below says what
-    H3 does with a mask, in the block stream and the output head alike, and
-    why this forward, which plans from the unmasked stream times, cannot
-    honor it. The values are request-derived and identical on every rank
-    before the first collective, so class P retires the sample lease consumed
-    and the operator re-queues on the same fleet. The exception is a first-use
-    gate ceremony, which proves the operator's own frozen latent: a refusal
-    there aborts the ceremony and costs one Recycle, the contract
-    docs/TROUBLESHOOTING.md #49 records for a mid-ceremony refusal.
-    """
-    for name, mask in (("denoise_mask", denoise_mask),
-                       ("audio_denoise_mask", audio_denoise_mask)):
-        if mask is None:
-            continue
-        raise UnsupportedModelError(refusal(
-            RefusalClass.PHYSICS,
-            f"minimax_h3: this render carries a '{name}'. H3 runs masked rows at their "
-            "own timestep: it shifts the stream's modulation row when the kept rows "
-            "share one value, and turns that row into a per-token index tensor when "
-            "they do not. This distributed forward plans its modulation rows from the "
-            "unmasked stream times alone, so it would renoise the rows the mask "
-            "preserves. Clear the latent mask, or take a true single-GPU reference "
-            "(mode=local, gpus_per_host=1) (docs/MODELS.md).",
-        ))
 
 
 def _reject_unsupported_h3_features(

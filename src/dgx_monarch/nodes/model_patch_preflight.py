@@ -35,7 +35,7 @@ log = get_logger(__name__)
 def preflight_model_patches(model: Any, topo: Any, request: Mapping[str, Any]) -> None:
     """The one driver entry: the skip check, then the shift, LoRA and sharded-kind checks on every model."""
     preflight_skip_layer_guidance(model, topo, request)
-    preflight_context_windows(model, request, topo)
+    preflight_context_windows(model, request)
     preflight_shift_node(model)
     uncond = request.get("uncond_model")
     if uncond is not None:
@@ -314,7 +314,7 @@ def preflight_skip_layer_guidance(model: Any, topo: Any, request: Mapping[str, A
         troubleshooting=126))
 
 
-def preflight_context_windows(model: Any, request: Mapping[str, Any], topo: Any = None) -> None:
+def preflight_context_windows(model: Any, request: Mapping[str, Any]) -> None:
     """Refuse MiniMax H3 context windows on another family or a guider's negative (#142).
 
     The guider arm needs no header. The family arm reads it, and an unreadable
@@ -328,40 +328,17 @@ def preflight_context_windows(model: Any, request: Mapping[str, Any], topo: Any 
         reason = DUAL_MODEL_REASON
     elif getattr(model, FIELD, None) is not None:
         reason = family_refusal_reason(_sniffed_family(model))
-    if reason is None:
-        preflight_sequential_windows(model, topo)
-        if getattr(model, FIELD, None) is not None:
+        if reason is None:
             from ..h3_guidance import check_window_guidance
 
             check_window_guidance(normalize_context_windows(model.context_windows), request)
+    if reason is None:
         return
     from ..adapters.base import UnsupportedModelError
 
     raise UnsupportedModelError(refusal(
         RefusalClass.PHYSICS, f"{reason} Without the node, the graph samples the clip whole instead.",
         troubleshooting=142))
-
-
-def preflight_sequential_windows(model: Any, topo: Any) -> None:
-    """Refuse MiniMax H3 sequential window steps on a sharded render before dispatch (#142).
-
-    Stock's sequential steps hold the carried frames with a latent noise mask
-    from the second window on, which the sharded H3 forward refuses, so the
-    render would stop mid-way. Whether a Worker's ComfyUI takes the input is
-    its own fact. The Worker checks it before loading for this sample.
-    """
-    from ..h3_context_windows import normalize_context_windows, sequential_refusal_reason
-
-    wire = normalize_context_windows(getattr(model, "context_windows", None))
-    sp = int(getattr(topo, "ulysses", 1)) * int(getattr(topo, "ring", 1))
-    reason = sequential_refusal_reason(wire, sp=sp, stock_takes_input=None)
-    if reason is None:
-        return
-    from ..adapters.base import UnsupportedModelError
-
-    raise UnsupportedModelError(refusal(
-        RefusalClass.PHYSICS, f"{reason} Or set sequential_steps to 0 to keep this layout; every "
-        "step then samples the windows jointly instead.", troubleshooting=142))
 
 
 def refuse_shift_after_skip(model: Any, node: str = "Model Sampling SD3 (DGX Monarch)") -> None:

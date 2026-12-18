@@ -22,9 +22,9 @@ holding the end of the previous one with a latent noise mask, then every
 window finishes jointly. At 0 steps the node does what 0.47 does and never
 reads the carry, so the wire carries the two values only above 0 steps and a
 graph at the default keeps its request byte for byte. The sharded H3 forward
-cannot honour that mask, so a sharded render with sequential steps refuses
-inside the sample load guard, as does a host whose stock node lacks the
-input. An explicit topology can load the models earlier.
+runs that mask's rows at stock's times, so a sharded render takes sequential
+steps too. A host whose stock node lacks the input refuses inside the sample
+load guard. An explicit topology can load the models earlier.
 """
 from __future__ import annotations
 
@@ -274,31 +274,21 @@ DUAL_MODEL_REASON: Final = (
     "context windows on the primary model only. Wire the node on the model the sampler or "
     "the guider's positive input takes to keep the windows.")
 
-SINGLE_GPU: Final = "take a true single-GPU render (mode=local, gpus_per_host=1)"
-
-
-def sequential_refusal_reason(wire: ContextWindowsWire | None, *, sp: int,
-                              stock_takes_input: bool | None) -> str | None:
+def sequential_refusal_reason(wire: ContextWindowsWire | None, *,
+                              stock_takes_input: bool) -> str | None:
     """Why this render cannot sample its windows sequentially as stock does, or None.
 
-    ``sp`` is the sequence-parallel degree, the condition that puts the sharded
-    forward on (actor/worker.py). ``stock_takes_input`` is whether this host's
-    stock node takes the input; the driver passes None, since only a Worker
-    knows its own ComfyUI. Each refusal site appends the other way out, setting
-    the steps to 0, as a literal the refusal ledger reads.
+    ``stock_takes_input`` is whether this host's stock node takes the input,
+    which only a Worker knows of its own ComfyUI. The masks the sequential
+    steps hold the carried frames with need no check: the sharded forward runs
+    masked rows at stock's times (adapters/minimax_h3_packing.masked_row_times).
+    Each refusal site appends the other way out, setting the steps to 0, as a
+    literal the refusal ledger reads.
     """
     if wire is None or not is_sequential(wire):
         return None
     steps = wire["sequential_steps"]
-    if sp > 1:
-        return (f"{NODE_NAME} asks for {steps} sequential steps, and this render splits each "
-                f"model call {sp} ways. From the second window on, ComfyUI's sequential steps "
-                "hold the frames carried from the previous window with a latent noise mask, and "
-                "the MiniMax H3 forward that splits a call cannot run masked rows at their own "
-                "timestep, so the render would stop at the second window after sampling the "
-                f"first. To keep the sequential steps, {SINGLE_GPU}, where the Worker runs "
-                "ComfyUI's own forward.")
-    if stock_takes_input is False:
+    if not stock_takes_input:
         return (f"{NODE_NAME} asks for {steps} sequential steps, and this Worker's ComfyUI "
                 f"{STOCK_NODE} node has no sequential_steps input (ComfyUI master added it on "
                 "2026-12-06, after 0.47), so it would sample every step jointly. To keep the "

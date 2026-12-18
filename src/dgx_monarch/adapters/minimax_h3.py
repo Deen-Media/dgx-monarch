@@ -12,8 +12,10 @@ maskless and bidirectional, synthetic divisibility rows must be excluded from
 Ulysses attention; padded Ring or hybrid execution refuses. H3 accepts batch 1,
 while CFG parallel has no combined batch to split and data parallel cannot slice
 its nested audio-video latent, so both topologies refuse before dispatch. A
-latent noise mask refuses as well, because masked rows carry their own timestep
-and therefore per-token modulation rows.
+latent noise mask (a user's, or the frames ComfyUI's sequential context windows
+carry) runs its rows at stock's own times: the plan takes them from the mask
+as stock's forward does, and a stream with several levels hands the blocks and
+the head stock's per-row index, sharded with the stream.
 
 Video uses the sampler schedule while audio modulation uses its own shifted
 schedule. The bound outer forward restores and converts audio, so this inner
@@ -46,7 +48,6 @@ from .base import (
 )
 from .minimax_h3_features import (  # noqa: F401  (the audio-carry check is reached here too)
     _has_current_audio_carry_outer,
-    _reject_latent_noise_masks,
     _reject_unsupported_h3_features,
 )
 from .minimax_h3_packing import (
@@ -55,9 +56,11 @@ from .minimax_h3_packing import (
     h3_timestep_embedding,
     head_form,
     head_schedule,
+    local_mod_segments,
+    masked_row_times,
     pad_row_index,
+    per_row_flags,
     refuse_indivisible_dit_heads,
-    row_runs,
     splice_condition_rows,
 )
 from .sol_attention import (
@@ -213,12 +216,11 @@ class MiniMaxH3Adapter(Adapter):
             # transformer_options keeps the fourth positional slot required by
             # the wrapper. H3 passes it to optimized_attention, so usp_options
             # reaches every DiT attention without rebinding modules. The two
-            # mask parameters are named rather than absorbed so a tree that
-            # sends one is refused on both sides of comfy ff6c8a8.
+            # mask parameters are named rather than absorbed, so a mask from a
+            # tree that sends one (comfy ff6c8a8 on) reaches the plan.
             _reject_unsupported_h3_features(
                 x, transformer_options, minimax_payload, kwargs, self.forward
             )
-            _reject_latent_noise_masks(denoise_mask, audio_denoise_mask)
 
             import comfy.ldm.common_dit
             import comfy.model_prefetch
@@ -226,6 +228,7 @@ class MiniMaxH3Adapter(Adapter):
                 AUDIO_COND_TIMESTEP,
                 VISUAL_COND_TIMESTEP,
                 PackedLayout,
+                mask_row_values,
                 pack_audio,
                 patchify_video,
                 rope_rotation_table,
@@ -258,8 +261,14 @@ class MiniMaxH3Adapter(Adapter):
             sigma_v = (timestep.flatten()[0] / 1000.0).float().clamp(min=1e-6)
             t_v = float(1.0 - sigma_v)
             t_a = float(1.0 - time_shift_sigma(sigma_v, shift_v, shift_a))
+            # Masked rows run at the times stock's forward gives them; None
+            # when no row is masked.
+            masked = masked_row_times(
+                denoise_mask, audio_denoise_mask, mask_row_values, (latent_t, lat_h, lat_w),
+                sigma_v, t_v, t_a, (VISUAL_COND_TIMESTEP, AUDIO_COND_TIMESTEP))
             unique_t, row_index, video_row, audio_row = h3_modulation_plan(
-                layout, payload, t_v, t_a, VISUAL_COND_TIMESTEP, AUDIO_COND_TIMESTEP)
+                layout, payload, t_v, t_a, VISUAL_COND_TIMESTEP, AUDIO_COND_TIMESTEP,
+                masked=masked)
 
             # Condition rows are fresh and unnoised each step. Per-condition CPU
             # generator reseeding keeps this replicated span rank-invariant.
@@ -308,11 +317,16 @@ class MiniMaxH3Adapter(Adapter):
             world = sp_world()
             padded_len = -(-layout.seq_len // world) * world
             row_index = pad_row_index(row_index, padded_len)
+            # Nonzero on the rows of a stream that takes one time per row,
+            # None when no stream does; it shards as the rows do.
+            row_flags = per_row_flags(layout, masked)
 
             h, seq_orig = shard_seq(h, dim=0)
             pos_local, _ = shard_seq(layout.position_ids, dim=0)
             rows_local, _ = shard_seq(row_index, dim=0)
-            local_mod = row_runs(rows_local)
+            flags_local = (None if row_flags is None
+                           else shard_seq(pad_row_index(row_flags, padded_len), dim=0)[0])
+            local_mod = local_mod_segments(rows_local, flags_local, device)
             rope_freqs = rope_rotation_table(self.rope_freqs(pos_local, device), dtype)
             # Exclude synthetic keys exactly; padded Ring or hybrid refuses here
             # before any block runs.

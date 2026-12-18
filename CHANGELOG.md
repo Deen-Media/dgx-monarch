@@ -2857,15 +2857,25 @@ sections after them list every change.
   added on 2026-12-06, `sequential_steps` and `carry_frames`, with stock's
   defaults, so a master graph that sets them is carried, not silently
   rendered without them. At 0 steps, the default, the request stays byte for
-  byte what it was. Above 0 use one GPU with ComfyUI's sequential input.
-  The driver refuses split calls with class P because later windows use a
-  latent mask. Set `sequential_steps` to 0 for joint windows on multiple
-  ranks. A Worker whose node lacks the input refuses class P inside the
-  sample load guard. An explicit topology can load models earlier.
+  byte what it was. Above 0 otherwise supported layouts run stock's sequential steps. From
+  the second window on, stock holds the carried frames with a latent mask,
+  which the sharded H3 forward runs at stock's times. A Worker whose ComfyUI
+  node lacks the input, such as 0.47, refuses class P inside the sample
+  load guard. With an explicit topology the loader can load models earlier.
   A second model that receives a short window with the shapes of the whole
   clip also refuses class P. Use joint windows or ordinary CFG with negative text. No
   sequential render has run on hardware
   ([TROUBLESHOOTING #142](docs/TROUBLESHOOTING.md#142-a-render-with-minimax-h3-context-windows-dgx-monarch-refuses)).
+- A MiniMax H3 render whose latent carries a latent noise mask, from Set
+  Latent Noise Mask or from the sequential steps above, runs on the sharded
+  forward. Each masked row takes the time stock's forward gives it. The
+  two-block CPU tests cover six masks at one rank, Ulysses 2 and ring 2,
+  and three masks at three and four ranks. The Gate can use a mask on the
+  first request. A PASS does not establish masked-row fidelity. No masked
+  render has run on hardware, and what a mask adds to a rank's peak memory is
+  not measured
+  ([MODELS](docs/MODELS.md#model-minimax-h3-t2va-fl2va-ref2va-av),
+  [VALIDATION](docs/VALIDATION.md#minimax-h3-masked-rows)).
 - A capacity-rescue consent now keeps slab residency when stock residency
   cannot load the checkpoint. The identity gate records INCONCLUSIVE with
   `cross_mode=CAPACITY`, takes no lever, and the render proceeds under slab.

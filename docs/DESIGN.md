@@ -1675,9 +1675,12 @@ also excludes this render field, while Identity Gate and Fleet authorization
 bind the complete primary and optional unconditional requests, so mid-flight
 sampling-spec drift fails closed.
 
-A latent noise mask travels with the latent, outside the combination key.
-A PASS cannot override a forward's restrictions. The sharded MiniMax H3
-forward refuses a set video or audio mask even during the first comparison.
+A latent noise mask travels with the latent. The Gate can use the first
+request's mask in its short comparison. Neither the combination key nor
+the grant records a mask. A PASS therefore covers later renders of that
+combination with or without a mask. It does not show that the Gate exercised
+a mask or establish masked-row fidelity. See the
+[MiniMax H3 CPU checks and pending hardware comparisons](VALIDATION.md#minimax-h3-masked-rows).
 
 ### 5.6 Transfers
 
@@ -2037,11 +2040,10 @@ Category **"DGX Monarch"**. The node surface is small by design:
   only above 0 steps, since at 0 stock never reads the carry, so one spelling
   per request and a default graph's bytes stay as they were. Above 0, stock
   holds each later window's carried frames with a latent noise mask. The
-  sharded H3 forward cannot apply the per-row times a mask needs. It
-  refuses either `denoise_mask` or `audio_denoise_mask` when set, class P.
-  The driver refuses positive sequential steps before dispatch whenever
-  the sequence-parallel degree exceeds one, even for one window. Each
-  Worker repeats that check inside its sample load guard. On one GPU the
+  sharded H3 forward runs masked rows at the times stock's forward gives them,
+  the carried frames and a user's latent noise mask alike
+  (`adapters/minimax_h3_packing.py`, `masked_row_times`), so sequential steps
+  run on otherwise supported layouts. Inside the sample load guard, each
   Worker checks that its stock node's `execute` takes the input and refuses
   class P where it does not. With an explicit topology the loader can load
   the models earlier.
@@ -2050,7 +2052,9 @@ Category **"DGX Monarch"**. The node surface is small by design:
   clip. For a split clip the driver and Worker refuse class P when a
   negative call in a short window is certain. For a sampler or a condition
   that may skip the call, the Worker checks the actual packed shape at
-  `APPLY_MODEL`. The positive forward may already have finished.
+  `APPLY_MODEL`. Sequence ranks have already agreed on free memory for
+  condition batching and may have finished the positive forward. Each
+  sees the same packed shape before the negative forward splits any rows.
 - `DGXMonarchQwenImage21Cache`: sets Qwen Image 2.1's replicated prefix KV
   cache on every worker, off by default. `default` storage is lossless; `int8`
   and `int4` use ComfyUI's compressed K/V cache and are approximate. The policy
@@ -5254,8 +5258,8 @@ dgx-monarch/
 │   │   │                      #   pad rows
 │   │   ├── moss_image_seams.py # MOSS-Image window cut, block-patch vetting,
 │   │   │                      #   fused-norm route and attention ledger
-│   │   └── minimax_h3_packing.py # MiniMax H3 per-token packing and checkpoint
-│   │                          #   timestep embeddings
+│   │   └── minimax_h3_packing.py # MiniMax H3 per-token packing, masked-row
+│   │                          #   times and checkpoint timestep embeddings
 │   ├── kernels/               # proven-exact kernel replacements (§4)
 │   │   ├── int8_gemm.py       # the int8_gemm option: knob, install points,
 │   │   │                      #   fallbacks and their log lines
