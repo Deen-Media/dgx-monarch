@@ -3322,6 +3322,28 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "    TWO = 2\n"
         "BadSiblingEnum.TWO.calls = [0]\n"
         "BAD_SIB_EXPORT = BadSiblingEnum.ONE\n"
+        "class AliasEnumA(Enum):\n"
+        "    ONE = 1\n"
+        "    TWO = 2\n"
+        "    Z = 1\n"
+        "AliasEnumA.ONE.factor = 1\n"
+        "AliasEnumA.TWO.factor = 2\n"
+        "class AliasEnumB(Enum):\n"
+        "    ONE = 1\n"
+        "    TWO = 2\n"
+        "    Z = 2\n"
+        "AliasEnumB.ONE.factor = 1\n"
+        "AliasEnumB.TWO.factor = 2\n"
+        "AliasEnumB.__name__ = AliasEnumA.__name__\n"
+        "AliasEnumB.__qualname__ = AliasEnumA.__qualname__\n"
+        "ALIAS_EXPORT = AliasEnumA.ONE\n"
+        "class _ReprTrapKey:\n"
+        "    def __repr__(self):\n"
+        "        SIDE_EFFECTS.append('v2m_repr')\n"
+        "        return 'trap'\n"
+        "class ReprTrapEnum(Enum):\n"
+        "    ONE = 1\n"
+        "ReprTrapEnum._value2member_map_[_ReprTrapKey()] = ReprTrapEnum.ONE\n"
         "class EvilDict(Enum):\n"
         "    ONE = 1\n"
         "    @property\n"
@@ -3368,6 +3390,8 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     dec_mod.INT_M = enum_ext.IntKind.ONE
     dec_mod.STR_M = enum_ext.StrKind.A
     dec_mod.EXTRA_MODE = enum_ext.EXTRA_MODE_EXPORT
+    dec_mod.ALIAS_MODE = enum_ext.AliasEnumA.ONE
+    dec_mod.REPR_TRAP = enum_ext.ReprTrapEnum.ONE
     dec_mod.FLAG_COMBO = enum_ext.FLAG_COMBO_EXPORT
     dec_mod.BAD_HASH = enum_ext.BadHashable313.ONE
     dec_mod.EVIL_M = enum_ext.EvilDict.ONE
@@ -3427,6 +3451,18 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "class ExtEnumUnsafeSiblingMod(torch.nn.Module):\n"
         "    def decode(self, x):\n"
         "        return x + type(enum_ext.BAD_SIB_EXPORT).TWO.calls[0]\n"
+        "class DirectAliasEnumMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x * type(ALIAS_MODE).Z.factor\n"
+        "class ExtAliasEnumMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x * type(enum_ext.ALIAS_EXPORT).Z.factor\n"
+        "class ReprTrapDirectMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + REPR_TRAP.value\n"
+        "class ReprTrapExtMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + enum_ext.ReprTrapEnum.ONE.value\n"
         "class DirectPseudoEnumMod(torch.nn.Module):\n"
         "    def decode(self, x):\n"
         "        return x * EXTRA_MODE.factor\n"
@@ -3755,7 +3791,18 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "        ck_rope_partial(self.counter, x)\n"
         "        return x + self.counter\n"
         "ROPE_OPS = (ck_rope,)\n"
+        "def _safe_three(a, b, c):\n"
+        "    return b + c\n"
         "def _run_rope(op, t, x):\n"
+        "    op(t, x, x)\n"
+        "def _relay_reassigned(fn, t, x):\n"
+        "    op = _safe_three\n"
+        "    if x is not None:\n"
+        "        op = fn\n"
+        "    op(t, x, x)\n"
+        "def _relay_param_reassigned(op, t, x):\n"
+        "    if x is None:\n"
+        "        op = _safe_three\n"
         "    op(t, x, x)\n"
         "class RopeTableAliasMod(_BufBase):\n"
         "    def decode(self, x):\n"
@@ -3768,6 +3815,21 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "class RopeTernaryTableMod(_BufBase):\n"
         "    def decode(self, x):\n"
         "        (torch.zeros_like if x is None else ROPE_OPS[0])(self.counter, x, x)\n"
+        "        return x + self.counter\n"
+        "class RopeReassignLocalMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        op = _safe_three\n"
+        "        if x is not None:\n"
+        "            op = ROPE_OPS[0]\n"
+        "        op(self.counter, x, x)\n"
+        "        return x + self.counter\n"
+        "class RopeRelayReassignMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _relay_reassigned(ck_rope, self.counter, x)\n"
+        "        return x + self.counter\n"
+        "class RopeParamReassignMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _relay_param_reassigned(ck_rope, self.counter, x)\n"
         "        return x + self.counter\n"
         "class RopeAliasReadOnlyTailMod(_BufBase):\n"
         "    def decode(self, x):\n"
@@ -3797,6 +3859,14 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     p2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectPseudoEnumMod())))
     pe2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtPseudoEnumMod())))
     assert p1 != p2 and pe1 != pe2
+    # Enum alias rebinding (Z = ONE vs Z = TWO with identical unique members) must change both digests.
+    al1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectAliasEnumMod())))
+    ae1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtAliasEnumMod())))
+    dec_mod.ALIAS_MODE = enum_ext.AliasEnumB.ONE
+    enum_ext.ALIAS_EXPORT = enum_ext.AliasEnumB.ONE
+    al2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectAliasEnumMod())))
+    ae2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtAliasEnumMod())))
+    assert al1 != al2 and ae1 != ae2
     # Combined Flag pseudo-members hash their own state directly, while full census still refuses Flag's stateful __invert__.
     from dgx_monarch import vae_decode_code, vae_decode_graph
 
@@ -3841,6 +3911,8 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.TrapDirectMod,
         dec_mod.TrapExtMod,
         dec_mod.ExtEnumUnsafeSiblingMod,
+        dec_mod.ReprTrapDirectMod,
+        dec_mod.ReprTrapExtMod,
         dec_mod.TernaryFirstMod,
         dec_mod.TernarySecondMod,
         dec_mod.OrJoinMod,
@@ -3877,6 +3949,9 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.RopeTableAliasMod,
         dec_mod.RopeHigherOrderMod,
         dec_mod.RopeTernaryTableMod,
+        dec_mod.RopeReassignLocalMod,
+        dec_mod.RopeRelayReassignMod,
+        dec_mod.RopeParamReassignMod,
     ):
         with pytest.raises(NoCensus):
             vae_decode_census.census(dec_mod._Wrap(bad_cls()))

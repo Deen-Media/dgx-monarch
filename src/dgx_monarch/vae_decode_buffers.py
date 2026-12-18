@@ -131,9 +131,11 @@ def _trace_taint(
     refs: dict[int, Any] = {}
     tainted_locals = set(initial_locals)
     inplace_locals: set[str] = set()
-    local_names: dict[str, set[str]] = {}
+    is_code = type(code) is types.CodeType
+    n_p = code.co_argcount + code.co_kwonlyargcount + bool(code.co_flags & 0x04) + bool(code.co_flags & 0x08) if is_code else 0
+    local_names: dict[str, set[str]] = {p: {"?"} for p in (code.co_varnames[:n_p] if is_code else ()) if p != self_local}
     local_refs: dict[str, set[int]] = {}
-    freevars = set(code.co_freevars) if type(code) is types.CodeType else set()
+    freevars = set(code.co_freevars) if is_code else set()
     for k, v in (fn_args or {}).items():
         refs[id(v)] = v
         local_refs.setdefault(k, set()).add(id(v))
@@ -158,8 +160,9 @@ def _trace_taint(
         lnames, rraw = local_names.get(vs), local_refs.get(vs)
         lrefs = None if not rraw or rraw == {_UNK_REF} else frozenset(rraw)
         is_imp = vs in inplace_locals or _has_mut(lrefs) or bool(lnames and lnames & native_mut_attrs)
-        lk = "inplace" if is_imp else ("other" if lnames else ("self" if vs == self_local else None))
-        return (vs in tainted_locals, lk, ",".join(sorted(lnames)) if lnames else None, None, lrefs)
+        has_named = bool(lnames and lnames != {"?"})
+        lk = "inplace" if is_imp else ("other" if has_named else ("self" if vs == self_local else None))
+        return (vs in tainted_locals, lk, ",".join(sorted(lnames)) if has_named and lnames is not None else None, None, lrefs)
 
     off_to_idx = {op.offset: i for i, op in enumerate(ops)}
     exc_entries = getattr(dis.Bytecode(code), "exception_entries", ()) if type(code) is types.CodeType else ()
@@ -239,8 +242,7 @@ def _trace_taint(
                             tainted_locals.add(vs)
                         if slot[1] == "inplace":
                             inplace_locals.add(vs)
-                        if slot[2] is not None:
-                            local_names.setdefault(vs, set()).update(slot[2].split(","))
+                        local_names.setdefault(vs, set()).update(slot[2].split(",") if slot[2] is not None else ("?",))
                         local_refs.setdefault(vs, set()).update(slot[4] if slot[4] is not None else (_UNK_REF,))
                 if nm == "STORE_FAST_LOAD_FAST" and type(av) is tuple:
                     stk.append(_load_var(str(av[1])))
@@ -454,11 +456,9 @@ def check_tensor_state(
                 p_mut, p_to, p_ret, p_sto = _trace_taint(
                     code, ops, frozenset(), initial_locals=frozenset((p_name,)), self_local=s_loc,
                     fn_globals=fn.__globals__, canonical_builtins=cb, fn_args=fargs, allow_quant_linear=allow_ql, **t_kw)
-                pkeys = param_keys(
-                    code, p_idx, p_name, cnames if code is fn.__code__ else [],
-                    is_method=code is fn.__code__ and id(fn) in m_ids,
-                    fn_alias_names=fnames if code is fn.__code__ else (),
-                )
+                pkeys = param_keys(code, p_idx, p_name, cnames if code is fn.__code__ else [],
+                                   is_method=code is fn.__code__ and id(fn) in m_ids,
+                                   fn_alias_names=fnames if code is fn.__code__ else ())
                 if p_ret or p_sto:
                     param_escapers.update(pkeys)
                 if fn_mut or p_mut:

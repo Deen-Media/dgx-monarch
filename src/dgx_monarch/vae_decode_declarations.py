@@ -351,18 +351,26 @@ def safe_enum_state(val: Any, cls: type) -> tuple[str, Any, dict[str, Any], list
 
 
 def safe_enum_class(cls: type) -> list[tuple[str, Any, dict[str, Any], list[tuple[str, Any]]]] | None:
-    """Inspect an Enum class and every member without invoking descriptors."""
+    """Inspect an Enum class and every member, alias, and value mapping without invoking descriptors."""
     if type(cls) is not EnumType:
         return None
     cdict = vars(type)["__dict__"].__get__(cls)
     members, v2m = cdict.get("_member_map_"), cdict.get("_value2member_map_")
-    if type(members) is not dict or not members or (v2m is not None and type(v2m) is not dict):
+    if not _valid_enum_bookkeeping("_member_map_", members, cls) or not members or (
+            v2m is not None and not _valid_enum_bookkeeping("_value2member_map_", v2m, cls)):
         return None
-    ordered: dict[int, Any] = {id(m): m for _k, m in sorted(members.items())}
-    for _k, m in sorted((v2m or {}).items(), key=lambda kv: repr(kv[0])):
-        ordered.setdefault(id(m), m)
-    out = [safe_enum_state(m, cls) for m in ordered.values()]
-    return None if any(x is None for x in out) else out  # type: ignore[return-value]
+    cache: dict[int, tuple[str, Any, dict[str, Any], list[tuple[str, Any]]]] = {}
+    for m in (*members.values(), *(v2m or {}).values(), *(v for v in cdict.values() if type(v) is cls)):
+        if id(m) not in cache:
+            if (st := safe_enum_state(m, cls)) is None:
+                return None
+            cache[id(m)] = st
+    return [
+        *((f"name:{k}->{cache[id(m)][0]}", *cache[id(m)][1:]) for k, m in sorted(members.items())),
+        *((f"attr:{k}->{cache[id(v)][0]}", *cache[id(v)][1:]) for k, v in sorted(cdict.items()) if type(v) is cls and k not in members),
+        *((f"val:{type(k).__name__}:{k!r}->{cache[id(m)][0]}", *cache[id(m)][1:])
+          for k, m in sorted((v2m or {}).items(), key=lambda kv: (type(kv[0]).__name__, repr(kv[0])))),
+    ]
 
 
 def only_isinstance_ref(fn: types.FunctionType, cls: type) -> bool:
@@ -400,20 +408,16 @@ def only_isinstance_ref(fn: types.FunctionType, cls: type) -> bool:
     return seen
 
 
-_NATIVE_CALLABLES = (
-    types.BuiltinFunctionType, types.BuiltinMethodType, types.MethodDescriptorType,
-    types.WrapperDescriptorType, types.ClassMethodDescriptorType,
-)
+_NATIVE_CALLABLES = (types.BuiltinFunctionType, types.BuiltinMethodType, types.MethodDescriptorType,
+                     types.WrapperDescriptorType, types.ClassMethodDescriptorType)
 _INPLACE_DUNDERS = frozenset({
     "__iadd__", "__isub__", "__imul__", "__itruediv__", "__ifloordiv__", "__imod__", "__ipow__",
     "__ilshift__", "__irshift__", "__iand__", "__ixor__", "__ior__", "__imatmul__", "__setitem__", "__delitem__",
 })
 _BUILTIN_SAFE = frozenset({"len", "isinstance", "type", "id", "bool", "int", "float", "str"})
-_TORCH_SAFE = frozenset({
-    "zeros_like", "ones_like", "empty_like", "full_like", "randn_like", "cat", "stack",
-    "rms_norm", "layer_norm", "group_norm", "linear", "conv1d", "conv2d", "conv3d",
-    "embedding", "matmul", "mm", "bmm", "addmm", "addcmul",
-})
+_TORCH_SAFE = frozenset({"zeros_like", "ones_like", "empty_like", "full_like", "randn_like", "cat", "stack",
+                         "rms_norm", "layer_norm", "group_norm", "linear", "conv1d", "conv2d", "conv3d",
+                         "embedding", "matmul", "mm", "bmm", "addmm", "addcmul"})
 _KITCHEN_SAFE = frozenset({"fp16_linear", "rms_rope_", "rms_rope_split_half", "rms_rope_split_half_"})
 _KITCHEN_RO_ROPE = frozenset({"rms_rope_", "rms_rope_split_half_"})
 _OPS_SAFE = frozenset({
@@ -457,43 +461,26 @@ def canonical_safe_callables() -> tuple[frozenset[int], frozenset[int], frozense
     """Return exact object IDs of authentic safe-new-output, read-only rope, and ops underscore callables."""
     from .vae_decode_reads import is_plain_module
 
-    safe_ids: set[int] = set()
-    ro_rope_ids: set[int] = set()
-    py_under_ids: set[int] = set()
+    safe_ids, ro_rope_ids, py_under_ids = set(), set(), set()
     b_ns = vars(builtins)
     for k in _BUILTIN_SAFE:
         v = b_ns.get(k)
         if type(v) in (types.BuiltinFunctionType, type) and getattr(v, "__name__", None) == k:
             safe_ids.add(id(v))
-    for mod_name, names in (("torch", _TORCH_SAFE), ("torch.nn.functional", _TORCH_SAFE)):
+    for mod_name, names in (("torch", _TORCH_SAFE), ("torch.nn.functional", _TORCH_SAFE),
+                            ("comfy_kitchen", _KITCHEN_SAFE), ("comfy.ops", _OPS_SAFE)):
         mod = sys.modules.get(mod_name)
         if not is_plain_module(mod):
             continue
         mvars = vars(mod)
         for k in names:
             v = mvars.get(k)
-            if (type(v) in _NATIVE_CALLABLES and getattr(v, "__name__", None) == k) or (
-                type(v) is types.FunctionType and v.__globals__ is mvars and v.__code__.co_name == k
-            ):
+            is_fn = type(v) is types.FunctionType and v.__globals__ is mvars and v.__code__.co_name == k
+            is_nat = mod_name != "comfy.ops" and type(v) in _NATIVE_CALLABLES and getattr(v, "__name__", None) == k
+            if is_fn or is_nat:
                 safe_ids.add(id(v))
-    ck = sys.modules.get("comfy_kitchen")
-    if is_plain_module(ck):
-        ck_vars = vars(ck)
-        for k in _KITCHEN_SAFE:
-            v = ck_vars.get(k)
-            if (type(v) is types.FunctionType and v.__globals__ is ck_vars and v.__code__.co_name == k) or (
-                type(v) in _NATIVE_CALLABLES and getattr(v, "__name__", None) == k
-            ):
-                safe_ids.add(id(v))
-                if k in _KITCHEN_RO_ROPE:
+                if mod_name == "comfy_kitchen" and k in _KITCHEN_RO_ROPE:
                     ro_rope_ids.add(id(v))
-    ops = sys.modules.get("comfy.ops")
-    if is_plain_module(ops):
-        ops_vars = vars(ops)
-        for k in _OPS_SAFE:
-            v = ops_vars.get(k)
-            if type(v) is types.FunctionType and v.__globals__ is ops_vars and v.__code__.co_name == k:
-                safe_ids.add(id(v))
-                if k == "linear_input_act_":
+                elif mod_name == "comfy.ops" and k == "linear_input_act_":
                     py_under_ids.add(id(v))
     return frozenset(safe_ids), frozenset(ro_rope_ids), frozenset(py_under_ids)
