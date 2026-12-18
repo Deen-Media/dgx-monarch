@@ -160,7 +160,8 @@ def _reviewed(path: Path, name: str, line: int, flags: int, stamp: tuple[int, ..
         return None
     owner, _, method = name.rpartition(".")
     indent = b"    " * name.count(".")
-    lines = parts[-1].split(b"\n", 130)
+    limit = 180 if declaration == "comfy.ops.cast_modules_with_vbar" else 128
+    lines = parts[-1].split(b"\n", limit + 2)
     if declaration == "comfy.utils.tiled_scale_multidim":
         if lines[0] != b"@torch.inference_mode()":
             return None
@@ -174,7 +175,7 @@ def _reviewed(path: Path, name: str, line: int, flags: int, stamp: tuple[int, ..
     end = 1
     while end < len(lines) and (not lines[end] or lines[end].startswith((indent + b" ", indent + b")"))):
         end += 1
-    if end > 128:
+    if end > limit:
         return None
     plain = b"\n".join(row[len(indent):] for row in lines[:end]).rstrip(b"\n") + b"\n"
     accepted = _TILED if declaration in _TILED else _DECLARATIONS
@@ -201,6 +202,8 @@ def _reviewed(path: Path, name: str, line: int, flags: int, stamp: tuple[int, ..
         lexical = b"import comfy.utils; from comfy import model_management\n"
     if path.parent.name == "vae" and path.parent.parent.name == "lightricks":
         lexical = b"import threading, " + lexical.removeprefix(b"import ")
+    if declaration == "comfy.ldm.minimax.vae.EncoderFCN3D.__init__":
+        lexical = b"import torch, torch.nn as nn\n"
     prefix = b"\n" * (line - name.count(".") - 2)
     unit = compile(lexical + prefix + source, str(path), "exec", flags=flags, dont_inherit=True)
     for _ in name.split("."):
@@ -306,7 +309,8 @@ def reviewed_use(fn: types.FunctionType, module: str) -> bool:
                          "comfy.ops.disable_weight_init.Conv3d._conv_forward",
                          "comfy.ldm.wan.vae.CausalConv3d.forward",
                          "comfy.ldm.lightricks.vae.na_diffusion_decoder.CausalDiffusionVAE.__init__",
-                         "comfy.ldm.minimax.vae.MiniMaxH3VideoVAE.__init__")
+                         "comfy.ldm.minimax.vae.MiniMaxH3VideoVAE.__init__",
+                         "comfy.ldm.minimax.vae.EncoderFCN3D.__init__")
                 or code.co_freevars != ("__class__",) or fn.__closure__[0].cell_contents is not owner):
             return False
     if role == "comfy.sd.VAE.decode":

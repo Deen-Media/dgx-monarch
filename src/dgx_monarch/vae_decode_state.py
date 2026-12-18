@@ -131,24 +131,30 @@ def _arguments(fn: types.FunctionType) -> dict[str, Any]:
     return out
 
 
-def receiver(fn: types.FunctionType, state: dict[str, Any], owner: type) -> None:
-    """Follow ordinary delegated methods with the original receiver state."""
+def receiver(fn: types.FunctionType, state: dict[str, Any], owner: type) -> list[types.FunctionType]:
+    """Follow ordinary delegated methods with the original receiver state and return all visited methods."""
     namespace = vars(owner)
     pending = [fn]
-    seen = set()
+    seen: dict[int, types.FunctionType] = {}
     while pending:
         method = pending.pop()
-        if method in seen:
+        if id(method) in seen:
             continue
-        seen.add(method)
+        seen[id(method)] = method
         if not method.__code__.co_argcount:
             raise NoCensus("the decoder's bound method has no visible receiver")
         name = method.__code__.co_varnames[0]
+        if name in method.__code__.co_cellvars:
+            raise NoCensus("the decoder may rebind a method receiver")
         for code in _nested(method.__code__):
             ops = list(dis.get_instructions(code))
+            if any(ins.opname in ("STORE_FAST", "DELETE_FAST") and ins.argval == name for ins in ops):
+                raise NoCensus("the decoder may rebind a method receiver")
             for i, op in enumerate(ops):
                 if op.opname not in ("LOAD_FAST", "LOAD_DEREF", "LOAD_FAST_BORROW") or op.argval != name:
                     continue
+                if i + 1 >= len(ops):
+                    raise NoCensus("the decoder may change or pass on a bound receiver")
                 access = ops[i + 1]
                 if access.opname not in ("LOAD_ATTR", "LOAD_METHOD"):
                     raise NoCensus("the decoder may change or pass on a bound receiver")
@@ -159,6 +165,7 @@ def receiver(fn: types.FunctionType, state: dict[str, Any], owner: type) -> None
                     if type(sibling) is not types.FunctionType or access.argval.startswith("__"):
                         raise NoCensus("the decoder inspects a method receiver dynamically")
                     pending.append(sibling)
+    return list(seen.values())
 
 
 def global_writes(fn: types.FunctionType) -> set[str]:
@@ -359,6 +366,8 @@ def check_decoder_state(
     external_fns: Sequence[types.FunctionType] = (),
     external_reads: Sequence[tuple[types.FunctionType, tuple[Any, ...], str, Any, dict[str, Any]]] = (),
     classes: Mapping[int, tuple[type, str]] | None = None,
+    *,
+    scope: frozenset[str] = frozenset(),
 ) -> None:
     """Reject decoder functions with unverified global, table, external, or class-state mutations."""
     from .vae_decode_history import check_external_and_class_state
@@ -374,4 +383,5 @@ def check_decoder_state(
         if _reviewed_stock_table_read(fn, read, is_inactive=fn in inactive):
             continue
         table_use(fn, read, value)
-    check_external_and_class_state(followed, inactive, bookkeeping, external_fns, external_reads, classes or {})
+    check_external_and_class_state(
+        followed, inactive, bookkeeping, external_fns, external_reads, classes or {}, scope=scope)

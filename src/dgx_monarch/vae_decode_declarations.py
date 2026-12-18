@@ -47,6 +47,10 @@ DECLARATIONS = {
         "929cf1670c50684858cc6395f02bc6cb898c41b08785137d0abe1cdde2e1cf2f",
         "c660a8b1717073fedd9af3f809a3f30db30ab22e1dfa1ed44024ce644d0d92b7",
     },
+    "comfy.ops.cast_modules_with_vbar": {
+        "a14dc4606cd12fb2698e0f31a39a43d47e85c75e3075c91a5925e06eafb41bcc",
+        "36152eb081fe2e674fb0455a2647901384fe5d6fec7b619ffde8cefbbe01e581",
+    },
     "comfy.ops.uncast_bias_weight": {
         "31fed5cc6ff1675b653f591e47d440d19888f70039e69b1db5579f6ec1de572d",
         "e9873f120bbc9f054e31c7a37b14a3757e57ab3a8d4f07dbcd9252cb02af5330",
@@ -74,6 +78,12 @@ DECLARATIONS = {
     },
     "comfy.ldm.minimax.vae.MiniMaxH3VideoVAE.__init__": {
         "bd8d7d593b92c5d2079d15b17274cbabaaefa407d3de6a3f487155f86fc7edaa",
+    },
+    "comfy.ops.CombinedLinear.__init__": {
+        "84d24e875231686c2621563411e9c6c6ac55b66e34dac554cd545b4e204fdd1f",
+    },
+    "comfy.ldm.minimax.vae.EncoderFCN3D.__init__": {
+        "9e2ea6e07338b0146b8d4b50845700d4625bac93544e3562fe892d538d052cbd",
     },
     # Release dependencies. Matching these does not authorize a stream or VBAR transfer.
     "comfy_aimdo.model_vbar.vbar_unpin": {"e9f73c2a374de624da14e3dce28f2d88ab779da5ee1c47600daecc2f58712384"},
@@ -121,6 +131,7 @@ DECLARATIONS = {
     "mark_conv3d_ended": {"55b1ec102140c4dd0ff000013b369797523f0b2eb45fc621258411d22d361935"},
     "CausalDiffusionVAE.decode": {"80f1c76e2ee0f4f61b34ab47e1795e64f6d49011650eb567936be3fbf19227bb"},
     "pin_memory": {"24275c9e90a92ea5b874ed361b870bcd43201a26cca09fdce7ff7c45a450c2b6"},
+    "comfy.pinned_memory.get_pin": {"8620d6e1bb37fa309c7f2b40ad14d41632cc6ce87f1b0ea4de1467730e86b4be"},
     "Resample.forward": {
         WAN["Resample.forward"],
         "fce1dfd79546ae55ccadf15c0e82ac2dbcdc8e493830ab684057d48b852c7570",

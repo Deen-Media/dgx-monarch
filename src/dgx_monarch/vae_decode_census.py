@@ -28,7 +28,7 @@ import threading
 import types
 import weakref
 from collections.abc import Callable, Iterator, Mapping
-from enum import Enum
+from enum import Enum, EnumType
 from typing import Any
 
 from .vae_decode_capacity import check_capacity, consumer
@@ -101,8 +101,11 @@ def attention_digest(fn: Any) -> str | None:
         reader.entry = fn
         entries = {"attention": reader.function(fn)}
         sources = frozenset(str(f.__globals__.get("__name__", "")) for f in reader.pending)
-        _follow(reader, entries, frozenset(top(name) for name in sources), frozenset())
-        check_declarations(reader)
+        attn_scope = frozenset(top(name) for name in sources)
+        _follow(reader, entries, attn_scope, frozenset())
+        inactive = check_declarations(reader)
+        check_decoder_state(reader.followed_fns, reader.table_reads, inactive, _bookkeeping,
+                            reader.external_fns, reader.external_reads, reader._classes, scope=attn_scope)
         return digest(entries)
     except Exception:
         return None
@@ -135,7 +138,8 @@ def _table(value: Any, reader: _Reader, out: dict[str, str], scope: frozenset[st
         return text
     if type(value) is getattr(sys.modules.get("torch"), "dtype", None):
         return str(value)
-    if isinstance(value, Enum) and type(vars(value).get("_value_")) in _PLAIN:
+    if (not callable(value) and isinstance(value, Enum) and type(type(value)) is EnumType
+            and type(vars(value).get("_value_")) in _PLAIN):
         return f"{qualified(type(value))}.{vars(value)['_name_']}:{reader.value(vars(value)['_value_'])}"
     raise NoCensus(f"a decoder value of type {qualified(type(value))} cannot be compared")
 
@@ -219,13 +223,12 @@ def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners:
             for key in global_writes(fn):
                 if not _bookkeeping(fn, namespace.get("__name__", ""), key, namespace.get(key)):
                     raise NoCensus("the attention operation may rebind a global")
-        else:
-            reader.followed_fns.append(fn)
+        reader.followed_fns.append(fn)
         for read in sorted(global_reads(fn.__code__), key=repr):
             found = bound(namespace, read, scope | _EXTERNAL | {"comfy"})
             if found is None:
                 unresolved_module(namespace, read)
-                if reader.entry is None and (ext := bound(namespace, read, None)) is not None:
+                if (ext := bound(namespace, read, None)) is not None:
                     reader.external_reads.append((fn, read, ext[0], ext[2], ext[3]))
                 continue
             module, name, value, source = found
@@ -400,7 +403,7 @@ def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
     reader.check_placement(omitted, vae, graph)
     inactive = check_history(graph, settings)
     check_decoder_state(reader.followed_fns, reader.table_reads, inactive, _bookkeeping,
-                        reader.external_fns, reader.external_reads, reader._classes)
+                        reader.external_fns, reader.external_reads, reader._classes, scope=scope)
     out["tree"] = tree.hexdigest()
     if graph.transient:
         from .vae_decode_buffers import proof

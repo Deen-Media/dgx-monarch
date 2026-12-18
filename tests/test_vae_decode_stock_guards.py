@@ -1405,3 +1405,221 @@ def test_cross_package_external_captures_objects_class_state_and_module_setattr_
                 vae_decode_census.census(wan_driver)
     finally:
         wan_mod.torch_cat_if_needed = orig_wan_helper
+
+
+def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_rebind_inplace_and_descriptors(
+        comfy, monkeypatch):
+    """Independent regressions for all seven Round 7 state-check edge cases plus pure positive controls."""
+    from enum import Enum
+
+    import comfy.ldm.wan.vae as wan_mod
+
+    from dgx_monarch.vae_decode_code import NoCensus
+    from test_vae_decode_coverage import _generated
+
+    with torch.inference_mode():
+        wan_driver, _, _ = _generated(comfy, "wan21")
+        h3_driver, _, _ = _generated(comfy, "minimax_h3")
+    # Positive control: stock Wan2.1 and MiniMax H3 constructors (including CombinedLinear & EncoderFCN3D) pass.
+    vae_decode_census.census(wan_driver)
+    vae_decode_census.census(h3_driver)
+
+    child_cls = type(wan_driver.first_stage_model.decoder.conv1)
+    orig_forward = child_cls.forward
+    orig_wan_helper = wan_mod.torch_cat_if_needed
+
+    # 1. Cross-package module alias (m = ext; m.bump(x)), local `import ext`, and `ext.COUNT += 1`.
+    ext_m = types.ModuleType("ext_alias_probe")
+    ext_m.COUNT = 0
+    exec("def bump(x):\n    return x\n", vars(ext_m))  # noqa: S102
+    monkeypatch.setitem(sys.modules, "ext_alias_probe", ext_m)
+    monkeypatch.setitem(wan_mod.__dict__, "_TEST_EXT_ALIAS", ext_m)
+    mod_holder: dict[str, object] = {}
+    exec(  # noqa: S102
+        "def h_alias(xl, dim):\n"
+        "    m = _TEST_EXT_ALIAS\n"
+        "    return m.bump(xl[0])\n"
+        "def h_local_import(xl, dim):\n"
+        "    import ext_alias_probe\n"
+        "    return ext_alias_probe.bump(xl[0])\n"
+        "def h_scalar_write(xl, dim):\n"
+        "    _TEST_EXT_ALIAS.COUNT += 1\n"
+        "    return xl[0]\n",
+        wan_mod.__dict__,
+        mod_holder,
+    )
+    try:
+        for name in ("h_alias", "h_local_import", "h_scalar_write"):
+            wan_mod.torch_cat_if_needed = mod_holder[name]
+            with pytest.raises(NoCensus):
+                vae_decode_census.census(wan_driver)
+    finally:
+        wan_mod.torch_cat_if_needed = orig_wan_helper
+
+    # 2. Attention callbacks: direct class mutation and cross-package mutation refuse attention_digest,
+    #    while a pure attention callback succeeds.
+    attn_ns: dict[str, object] = {"__name__": "test_attn_probe_mod", "_EXT": ext_m}
+    exec(  # noqa: S102
+        "class AttnCounter:\n"
+        "    count = 0\n"
+        "def attn_pure(q, k, v, heads):\n"
+        "    return q + k + v\n"
+        "def attn_cls_write(q, k, v, heads):\n"
+        "    AttnCounter.count += 1\n"
+        "    return q\n"
+        "def attn_mod_write(q, k, v, heads):\n"
+        "    _EXT.COUNT += 1\n"
+        "    return q\n",
+        attn_ns,
+    )
+    assert vae_decode_census.attention_digest(attn_ns["attn_pure"]) is not None
+    assert vae_decode_census.attention_digest(attn_ns["attn_cls_write"]) is None
+    assert vae_decode_census.attention_digest(attn_ns["attn_mod_write"]) is None
+
+    # 3. Captured bound method delegating to a stateful sibling vs pure delegation positive control.
+    sib_mod = types.ModuleType("ext_sibling_probe")
+    exec(  # noqa: S102
+        "COUNT = 0\n"
+        "class BadReceiver:\n"
+        "    def __init__(self):\n"
+        "        self.scale = 1\n"
+        "    def step(self, x):\n"
+        "        global COUNT\n"
+        "        COUNT += 1\n"
+        "        return x * self.scale\n"
+        "    def apply(self, x):\n"
+        "        return self.step(x)\n"
+        "class GoodReceiver:\n"
+        "    def __init__(self):\n"
+        "        self.scale = 1\n"
+        "    def step(self, x):\n"
+        "        return x * self.scale\n"
+        "    def apply(self, x):\n"
+        "        return self.step(x)\n"
+        "BAD_APPLY = BadReceiver().apply\n"
+        "GOOD_APPLY = GoodReceiver().apply\n"
+        "def fwd_bad_sib(self, x, *a, **kw):\n"
+        "    return BAD_APPLY(x)\n"
+        "def fwd_good_sib(self, x, *a, **kw):\n"
+        "    return GOOD_APPLY(x)\n",
+        vars(sib_mod),
+    )
+    monkeypatch.setitem(sys.modules, "ext_sibling_probe", sib_mod)
+    try:
+        child_cls.forward = sib_mod.fwd_bad_sib
+        with pytest.raises(NoCensus, match="may rebind a global"):
+            vae_decode_census.census(wan_driver)
+        child_cls.forward = sib_mod.fwd_good_sib
+        assert vae_decode_census.census(wan_driver)
+    finally:
+        child_cls.forward = orig_forward
+
+    # 4. Initially empty callable instance delegating to self.step(x) + callable Enum member.
+    lazy_mod = types.ModuleType("ext_lazy_obj_probe")
+    lazy_mod.Enum = Enum
+    exec(  # noqa: S102
+        "class LazyCounter:\n"
+        "    def step(self, x):\n"
+        "        self.n = getattr(self, 'n', 0) + 1\n"
+        "        return x + self.n\n"
+        "    def __call__(self, x):\n"
+        "        return self.step(x)\n"
+        "LAZY = LazyCounter()\n"
+        "ENUM_CALLS = [0]\n"
+        "class CallableEnum(Enum):\n"
+        "    ONE = 1\n"
+        "    def __call__(self, x):\n"
+        "        ENUM_CALLS[0] += 1\n"
+        "        return x\n"
+        "def fwd_lazy(self, x, *a, **kw):\n"
+        "    return LAZY(x)\n"
+        "def fwd_call_enum(self, x, *a, **kw):\n"
+        "    return CallableEnum.ONE(x)\n",
+        vars(lazy_mod),
+    )
+    monkeypatch.setitem(sys.modules, "ext_lazy_obj_probe", lazy_mod)
+    try:
+        for attr in ("fwd_lazy", "fwd_call_enum"):
+            child_cls.forward = getattr(lazy_mod, attr)
+            with pytest.raises(NoCensus):
+                vae_decode_census.census(wan_driver)
+    finally:
+        child_cls.forward = orig_forward
+
+    # 5. Constructor rebinding `self = Counter; self.count += 1` or writing through arbitrary call/iteration.
+    ctor_holder: dict[str, object] = {}
+    exec(  # noqa: S102
+        "class _RebindTarget:\n"
+        "    count = 0\n"
+        "class _SelfRebindCtor:\n"
+        "    def __init__(self):\n"
+        "        self = _RebindTarget\n"
+        "        self.count += 1\n"
+        "def _get_target():\n"
+        "    return _RebindTarget\n"
+        "class _CallTargetCtor:\n"
+        "    def __init__(self):\n"
+        "        t = _get_target()\n"
+        "        t.extra = 1\n"
+        "def h_self_rebind(xl, dim):\n"
+        "    _SelfRebindCtor()\n"
+        "    return xl[0]\n"
+        "def h_call_target(xl, dim):\n"
+        "    _CallTargetCtor()\n"
+        "    return xl[0]\n",
+        wan_mod.__dict__,
+        ctor_holder,
+    )
+    for name in ("_RebindTarget", "_SelfRebindCtor", "_get_target", "_CallTargetCtor"):
+        monkeypatch.setitem(wan_mod.__dict__, name, ctor_holder[name])
+    try:
+        for name in ("h_self_rebind", "h_call_target"):
+            wan_mod.torch_cat_if_needed = ctor_holder[name]
+            with pytest.raises(NoCensus):
+                vae_decode_census.census(wan_driver)
+    finally:
+        wan_mod.torch_cat_if_needed = orig_wan_helper
+
+    # 6. In-place arithmetic (`items = Counter.calls; items += [1]`) in an external-free graph.
+    class _InPlaceMod(torch.nn.Module):
+        calls = [0]
+
+        def decode(self, x):
+            items = type(self).calls
+            items += [1]
+            return x
+
+    class _InPlaceVAE:
+        def __init__(self):
+            self.first_stage_model = _InPlaceMod()
+
+    with pytest.raises(NoCensus):
+        vae_decode_census.census(_InPlaceVAE())
+
+    # 7. External class descriptors wrapping bound mutation methods (staticmethod/property/cached_property).
+    desc_mod = types.ModuleType("ext_desc_probe")
+    desc_mod.CALLS = [1, 2, 3]
+    desc_mod.functools = functools
+    exec(  # noqa: S102
+        "class StaticPop:\n"
+        "    take = staticmethod(CALLS.pop)\n"
+        "class PropPop:\n"
+        "    take = property(CALLS.pop)\n"
+        "class CachedPop:\n"
+        "    take = functools.cached_property(CALLS.pop)\n"
+        "def fwd_static_pop(self, x, *a, **kw):\n"
+        "    return x + StaticPop.take()\n"
+        "def fwd_prop_pop(self, x, *a, **kw):\n"
+        "    return x + PropPop().take\n"
+        "def fwd_cached_pop(self, x, *a, **kw):\n"
+        "    return x + CachedPop().take\n",
+        vars(desc_mod),
+    )
+    monkeypatch.setitem(sys.modules, "ext_desc_probe", desc_mod)
+    try:
+        for attr in ("fwd_static_pop", "fwd_prop_pop", "fwd_cached_pop"):
+            child_cls.forward = getattr(desc_mod, attr)
+            with pytest.raises(NoCensus):
+                vae_decode_census.census(wan_driver)
+    finally:
+        child_cls.forward = orig_forward
