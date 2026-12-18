@@ -605,10 +605,13 @@ def test_dispatch_revalidates_after_planning_and_weighing(monkeypatch):
     assert any("after preparation mutation" in note for note in route_h._notes)
 
 
-@pytest.mark.parametrize("mutation", ["unchanged", "direct_transform", "forward_hook", "external_binding"])
+@pytest.mark.parametrize("mutation", [
+    "unchanged", "direct_transform", "forward_hook", "external_binding",
+    "route_rebind_and_transform", "env_changed", "env_unreadable",
+])
 def test_pre_dispatch_revalidation_catches_late_wan_mutations_with_real_review_driver(
         comfy, vae_file, vae_folder, monkeypatch, mutation):
-    """Real review_driver (no mock) revalidates live census and env after weighing and replay prep."""
+    """Real review_driver (no mock) revalidates live census, env, and route identity before dispatch."""
     import contextlib
     import time
 
@@ -661,6 +664,8 @@ def test_pre_dispatch_revalidation_catches_late_wan_mutations_with_real_review_d
     monkeypatch.setattr(vae_decode_remote, "waiter", simulated.waiter)
 
     real_shapes = vae_decode_plan.multidim_output_shapes
+    real_describe = vae_decode_env.describe
+    orig_route_cls = vae_decode_route._Route
     hook_handle = [None]
     orig_cache_t = wan_vae_mod.CACHE_T
     transform = lambda value: value + 1  # noqa: E731
@@ -674,10 +679,23 @@ def test_pre_dispatch_revalidation_catches_late_wan_mutations_with_real_review_d
                 lambda _m, _i, output: output + 0.5)
         elif mutation == "external_binding":
             monkeypatch.setattr(wan_vae_mod, "CACHE_T", orig_cache_t + 1)
+        elif mutation == "route_rebind_and_transform":
+            monkeypatch.setattr(vae_decode_route, "_Route", type("_ForeignRoute", (), {}))
+            driver_vae.first_stage_model.conv2.weight_function = [transform]
+        elif mutation == "env_changed":
+            monkeypatch.setattr(
+                vae_decode_env, "describe",
+                lambda v: {**real_describe(v), "comfy_commit": "mutated-before-dispatch"},
+            )
+        elif mutation == "env_unreadable":
+            monkeypatch.setattr(
+                vae_decode_env, "describe",
+                lambda _v: (_ for _ in ()).throw(RuntimeError("env unreadable before dispatch")),
+            )
         return out
 
     monkeypatch.setattr(vae_decode_plan, "multidim_output_shapes", mutate_after_weighing)
-    route = vae_decode_route._Route(
+    route = orig_route_cls(
         _handle(), Family("wan21", MULTIDIM, frozenset({DECODE_TILED})), driver_vae, [1],
         dict(source), dict(initial_env), DecodeRecord(family="wan21", entry=DECODE_TILED), dict(initial_census))
     try:
@@ -694,20 +712,24 @@ def test_pre_dispatch_revalidation_catches_late_wan_mutations_with_real_review_d
     assert same_bytes(actual, local_expected)
     if mutation == "unchanged":
         assert same_bytes(actual, plain_expected)
-        assert route.record.split is True and sent_units and not route.record.failures
+        assert route.record.split is True and sent_units and simulated.seen and not route.record.failures
     else:
-        assert route.record.split is False and not sent_units
+        assert route.record.split is False and not sent_units and not simulated.seen
         assert any("unreviewed" in note for note in route._notes), route._notes
-        if mutation in ("direct_transform", "forward_hook"):
+        if mutation in ("direct_transform", "forward_hook", "route_rebind_and_transform"):
             assert not same_bytes(actual, plain_expected)
 
 
-@pytest.mark.parametrize("mutation", ["unchanged", "forward_hook"])
+@pytest.mark.parametrize("mutation", [
+    "unchanged", "forward_hook", "method_body", "missing_decode_temporal", "missing_adaptive_decode",
+])
 def test_pre_dispatch_revalidation_catches_late_h3_hook_with_real_review_driver(
         comfy, monkeypatch, mutation):
-    """Real review_driver catches late H3 hooks while still permitting the active own H3 shadow."""
+    """Real review_driver catches late H3 hooks, metadata-preserving body swaps, and missing methods."""
     import contextlib
     import time
+
+    import comfy.ldm.minimax.vae as h3_mod
 
     from dgx_monarch import mesh_session, mesh_setup, vae_decode_env
 
@@ -715,6 +737,10 @@ def test_pre_dispatch_revalidation_catches_late_h3_hook_with_real_review_driver(
     worker_vae = _real_h3_vae(comfy)
     fsm = driver_vae.first_stage_model
     worker_fsm = worker_vae.first_stage_model
+    h3_cls = type(fsm)
+    orig_temporal = vars(h3_cls)["decode_temporal"]
+    orig_adaptive = vars(h3_cls)["_adaptive_decode"]
+    orig_pixels = vars(h3_cls)["_decode_pixels"]
     z = torch.randn(1, 24, 10, 4, 4, generator=torch.Generator().manual_seed(13))
     with torch.inference_mode():
         plain_expected = worker_fsm.decode(z)
@@ -745,11 +771,37 @@ def test_pre_dispatch_revalidation_catches_late_h3_hook_with_real_review_driver(
 
     real_canvas = vae_decode_plan.h3_canvas_shape
     hook_handle = [None]
+    mutated = [False]
+
+    def _compile_same_meta_pixels():
+        ns = h3_mod.__dict__
+        src = (
+            "class MiniMaxH3VideoVAE:\n"
+            "    def _decode_pixels(self, z):\n"
+            "        return self.decoder(z) * (1.0 + 2.0 ** -8)\n"
+        )
+        code = compile(src, "<h3-body-test>", "exec")
+        tmp_holder: dict[str, object] = {}
+        exec(code, ns, tmp_holder)  # noqa: S102 - test compiles metadata-preserving method body
+        replacement = tmp_holder["MiniMaxH3VideoVAE"]._decode_pixels  # type: ignore[attr-defined]
+        assert replacement.__globals__ is orig_pixels.__globals__
+        assert replacement.__module__ == orig_pixels.__module__
+        assert replacement.__code__.co_qualname == orig_pixels.__code__.co_qualname
+        assert "__wrapped__" not in vars(replacement)
+        return replacement
 
     def mutate_h3_prep(*args, **kwargs):
         shape = real_canvas(*args, **kwargs)
-        if mutation == "forward_hook" and hook_handle[0] is None:
-            hook_handle[0] = fsm.decoder.register_forward_hook(lambda _m, _i, output: output + 0.25)
+        if not mutated[0]:
+            mutated[0] = True
+            if mutation == "forward_hook":
+                hook_handle[0] = fsm.decoder.register_forward_hook(lambda _m, _i, output: output + 0.25)
+            elif mutation == "method_body":
+                h3_cls._decode_pixels = _compile_same_meta_pixels()
+            elif mutation == "missing_decode_temporal":
+                delattr(h3_cls, "decode_temporal")
+            elif mutation == "missing_adaptive_decode":
+                delattr(h3_cls, "_adaptive_decode")
         return shape
 
     monkeypatch.setattr(vae_decode_plan, "h3_canvas_shape", mutate_h3_prep)
@@ -757,21 +809,41 @@ def test_pre_dispatch_revalidation_catches_late_h3_hook_with_real_review_driver(
         _handle(), Family("minimax_h3", H3_CHUNK, frozenset({DECODE, DECODE_TILED})), driver_vae, [1],
         dict(source), vae_decode_env.describe(driver_vae), DecodeRecord(family="minimax_h3", entry=DECODE),
         vae_decode_census.census(driver_vae))
+    actual = None
+    local_expected = None
+    missing_adaptive_exc = None
     try:
         with torch.inference_mode():
-            actual = route.run(lambda: fsm.decode(z))
-        with torch.inference_mode():
-            local_expected = fsm.decode(z)
+            if mutation == "missing_adaptive_decode":
+                with pytest.raises(AttributeError) as caught:
+                    route.run(lambda: fsm.decode(z))
+                missing_adaptive_exc = caught.value
+            else:
+                actual = route.run(lambda: fsm.decode(z))
+                if mutation == "missing_decode_temporal":
+                    local_expected = plain_expected
+                else:
+                    local_expected = fsm.decode(z)
     finally:
         simulated.pool.shutdown(wait=True)
         if hook_handle[0] is not None:
             hook_handle[0].remove()
+        h3_cls.decode_temporal = orig_temporal
+        h3_cls._adaptive_decode = orig_adaptive
+        h3_cls._decode_pixels = orig_pixels
 
-    assert same_bytes(actual, local_expected)
     if mutation == "unchanged":
-        assert same_bytes(actual, plain_expected)
-        assert route.record.split is True and sent_units
+        assert actual is not None and local_expected is not None
+        assert same_bytes(actual, local_expected) and same_bytes(actual, plain_expected)
+        assert route.record.split is True and sent_units and simulated.seen
+    elif mutation == "missing_adaptive_decode":
+        assert missing_adaptive_exc is not None
+        assert route.record.split is False and not sent_units and not simulated.seen
+        assert any("H3 replay could not be prepared" in note for note in route._notes), route._notes
     else:
-        assert route.record.split is False and not sent_units
-        assert not same_bytes(actual, plain_expected)
+        assert actual is not None and local_expected is not None
+        assert same_bytes(actual, local_expected)
+        assert route.record.split is False and not sent_units and not simulated.seen
         assert any("unreviewed" in note for note in route._notes), route._notes
+        if mutation in ("forward_hook", "method_body"):
+            assert not same_bytes(actual, plain_expected)

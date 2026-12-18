@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextvars
 import functools
 import inspect
+import math
 import threading
 import time
 import weakref
@@ -27,6 +28,7 @@ from .vae_decode_telemetry import DecodeRecord, publish
 from .vae_decode_wrappers import DecodeWrapper, remember_tiled
 
 log = get_logger("dgx_monarch.vae_decode")
+_STOCK_REVIEW_DRIVER = review_driver
 
 KNOB = "worker_vae_decode"
 _KEY = "_dgxm_vae_decode_route"
@@ -132,15 +134,7 @@ _NAMED = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEY
 
 
 def _latent(signature: inspect.Signature, bound: inspect.BoundArguments, args: tuple, kwargs: dict) -> Any:
-    """The latent a decode was called with.
-
-    ComfyUI names it samples_in on VAE.decode and samples on VAE.decode_tiled, and a caller
-    may pass it by position or by name. Under the stock signature it is the parameter after
-    self. Under another custom node's wrapper shaped (self, *args, **kwargs) that parameter
-    holds the caller's arguments, so the latent is the first positional value; and a wrapper
-    that names it with a default leaves it unbound when the caller passes the stock name. Where
-    neither gives a value, the stock name does.
-    """
+    """The latent a decode was called with (positional, named, or under a custom wrapper)."""
     after_self = list(signature.parameters.values())[1:2]
     if after_self and after_self[0].kind in _NAMED:
         value = bound.arguments.get(after_self[0].name)
@@ -250,7 +244,6 @@ def _open(vae: Any, samples: Any, entry: str) -> _Route | None:
         return None
     from .vae_decode_census import for_driver
     from .vae_decode_env import describe
-    # Last, so the VAE's code is read only for a decode that would ask a rank.
     code, record.reason = for_driver(vae, lambda why: log.warning(
         "Worker-assisted VAE decode is off for this VAE while this holds: %s", why))
     if code is None:
@@ -260,7 +253,6 @@ def _open(vae: Any, samples: Any, entry: str) -> _Route | None:
 
 
 def _decode_device(vae: Any) -> str | None:
-    """The kind of device ComfyUI decodes this VAE on (``cuda`` or ``cpu``), or None when unset."""
     device = getattr(vae, "device", None)
     if device is None:
         return None
@@ -289,19 +281,14 @@ class _Route:
     def __init__(self, handle: Any, family: Family, vae: Any, ranks: list[int],
                  source: dict[str, Any], env: dict[str, Any], record: DecodeRecord,
                  census: dict[str, str]) -> None:
-        self.census = census  # vae_decode_census.py: sent with each unit, and every reply must echo it
-        self.handle = handle
-        self.family = family
-        self.vae = vae
-        self.ranks = ranks
-        self.source = source
-        self.env = env
-        self.record = record
+        self.census, self.handle, self.family, self.vae = census, handle, family, vae
+        self.ranks, self.source, self.env, self.record = ranks, source, env, record
         self.token: Any = None
         self._retired: set[int] = set()
         self._notes: list[str] = []
-        self._weighed_source: dict[str, Any] | str | None = None
+        self._weighed_source: Any = None
         self._h3_hook: Any = None
+        self._h3_temporal: Any = None
 
     def note(self, why: str) -> None:
         if why not in self._notes:
@@ -310,7 +297,8 @@ class _Route:
     def _reviewed(self, kind: str, original: Any, function: Any) -> bool:
         marker = _ACTIVE.set(self)
         try:
-            review_driver(self.vae, kind, original, function)
+            kwargs = {"route": self} if review_driver is _STOCK_REVIEW_DRIVER else {}
+            review_driver(self.vae, kind, original, function, **kwargs)
         except NoCensus as exc:
             self.note(str(exc))
             return False
@@ -359,8 +347,6 @@ class _Route:
     @staticmethod
     def _board(shapes: list[tuple[int, ...]], dtype: Any) -> UnitBoard:
         """A board whose budget charges each unit the bytes of its expected reply."""
-        import math
-
         import torch
 
         from .vae_decode_remote import REPLY_BUDGET_BYTES
@@ -445,21 +431,28 @@ class _Route:
     def _h3_shadow(self) -> Iterator[None]:
         from .vae_decode_plan import instance_attribute
         fsm = self.vae.first_stage_model
-        if not self._reviewed(H3_CHUNK, getattr(type(fsm), "decode_temporal", None),
-                              getattr(type(fsm), "_adaptive_decode", None)):
+        own = vars(type(fsm))
+        raw_temporal = own.get("decode_temporal")
+        if not self._reviewed(H3_CHUNK, raw_temporal, own.get("_adaptive_decode")):
             yield
             return
-        self._h3_hook = functools.partial(self.split_h3, fsm)
+        self._h3_temporal, self._h3_hook = raw_temporal, functools.partial(self.split_h3, fsm)
         try:
             with instance_attribute(fsm, "decode_temporal", self._h3_hook):
                 yield
         finally:
             self._h3_hook = None
+            self._h3_temporal = None
 
     def split_h3(self, fsm: Any, z: Any, output_buffer: Any = None) -> Any:
         from .vae_decode_plan import H3Replay, h3_canvas_shape, h3_units, instance_attribute
-        original = functools.partial(type(fsm).decode_temporal, fsm)
-        if not self._reviewed(H3_CHUNK, type(fsm).decode_temporal, type(fsm)._adaptive_decode):
+        own = vars(type(fsm))
+        saved = self._h3_temporal if self._h3_temporal is not None else own.get("decode_temporal")
+        if saved is None:
+            self.note("the driver MiniMax H3 decode_temporal method is missing")
+            return type(fsm).decode_temporal(fsm, z, output_buffer)
+        original = functools.partial(saved, fsm)
+        if not self._reviewed(H3_CHUNK, own.get("decode_temporal"), own.get("_adaptive_decode")):
             return original(z, output_buffer)
         try:
             plan, inputs = h3_units(fsm, z)
@@ -473,14 +466,18 @@ class _Route:
         if source is None:
             return original(z, output_buffer)
         if output_buffer is not None and output_buffer.device.type == "cpu":
-            output_buffer.zero_()  # pre-touch from the CPU before the GPU writes it
-        shapes = [h3_canvas_shape(fsm, window) for window in plan]
-        board = self._board(shapes, z.dtype)
-        replay = H3Replay(board, plan, fsm, max_wait_s=self._wait_s(), check_interrupt=_interrupt)
-        if not self._reviewed(H3_CHUNK, type(fsm).decode_temporal, type(fsm)._adaptive_decode):
+            output_buffer.zero_()
+        try:
+            shapes = [h3_canvas_shape(fsm, window) for window in plan]
+            board = self._board(shapes, z.dtype)
+            replay = H3Replay(board, plan, fsm, max_wait_s=self._wait_s(), check_interrupt=_interrupt)
+        except Exception as exc:
+            self.note(f"the H3 replay could not be prepared ({type(exc).__name__}: {exc})")
+            return original(z, output_buffer)
+        own = vars(type(fsm))
+        if not self._reviewed(H3_CHUNK, own.get("decode_temporal"), own.get("_adaptive_decode")):
             return original(z, output_buffer)
         try:
-            # The replay checks canvas dtype against the first stock canvas.
             with instance_attribute(fsm, "_adaptive_decode", replay), \
                     self._pumps(board, H3_CHUNK, inputs, None, shapes.__getitem__, None, source):
                 return original(z, output_buffer)

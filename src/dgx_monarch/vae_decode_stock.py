@@ -313,7 +313,7 @@ def _tiled_binding() -> Any:
     return binding
 
 
-def review_driver(vae: Any, kind: str, original: Any, function: Any) -> None:
+def review_driver(vae: Any, kind: str, original: Any, function: Any, *, route: Any = None) -> None:
     """Require a reviewed stock driver VAE, loop and per-unit operation before dispatching."""
     try:
         _, fsm = _stock_vae(vae, "driver")
@@ -329,7 +329,11 @@ def review_driver(vae: Any, kind: str, original: Any, function: Any) -> None:
                     or function is not vars(type(fsm)).get("_adaptive_decode")):
                 raise NoCensus("the driver MiniMax H3 hooks are unreviewed")
         found = _active_route_for(vae)
-        if found is not None:
+        if route is not None:
+            if found is None or found[0] is not route:
+                raise NoCensus("the driver decode route is unreviewed")
+            _revalidate_live_evidence(vae, route, kind, fsm)
+        elif found is not None:
             _revalidate_live_evidence(vae, found[0], kind, fsm)
     except NoCensus as exc:
         if "unreviewed" in str(exc):

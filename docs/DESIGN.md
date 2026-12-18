@@ -1954,13 +1954,18 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   imports and calls by name. The VAE object's own class (`comfy.sd.VAE`)
   contributes code and base order. A unit never runs its methods, so
   the census skips their global reads, including a patcher class that
-  DynamicVRAM rebinds on the driver. The driver takes the census once
-  per decode, after the other checks
-  `vae_decode_route._open` makes and before the plan is read (so a decode
-  that then stays here for one tile or one chunk has paid it), sends it with
-  every unit, and counts a reply only when it echoes the same census; the
-  weight digest below comes later. A Worker takes its own at every
-  unit and declines when an entry differs, naming the entries. Three changes
+  DynamicVRAM rebinds on the driver. The driver takes its baseline census and
+  environment in `vae_decode_route._open` before the plan is read (so a decode
+  that then stays here for one tile or one chunk has paid that baseline), and
+  revalidates the stock review, live census (including any bounded buffer reads)
+  and live environment before planning and again after weighing and replay
+  preparation, immediately before starting Worker pumps; MiniMax H3 also runs
+  that review before installing its temporal shadow. The loaded ComfyUI
+  checkout revision is captured separately once per process at startup
+  (`vae_decode_env.py`). The driver sends the verified census with every unit
+  and counts a reply only when it echoes the same census; the weight digest
+  below comes later. A Worker takes its own at every unit and declines when an
+  entry differs, naming the entries. Three changes
   cannot be the same on a Worker, which builds its VAE from the file, and
   keep the decode on the driver before any rank is asked: an attribute an
   object holds in front of a function or a method its class defines, a
