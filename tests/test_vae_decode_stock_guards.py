@@ -533,7 +533,7 @@ def test_dispatch_revalidates_after_planning_and_weighing(monkeypatch):
     events: list[str] = []
     state = {"mutated": False}
 
-    def state_checked_review(vae, kind, original, function):
+    def state_checked_review(vae, kind, original, function, *, route=None):
         events.append("review")
         if state["mutated"]:
             raise NoCensus("unreviewed after preparation mutation")

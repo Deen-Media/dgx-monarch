@@ -1919,7 +1919,7 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
 - **A Worker's decode must run the driver's code.** A Worker decodes with the
   code its own process holds, so a change another extension made to the VAE's
   code on the driver alone would put two decoders into one image. Both sides
-  take one census of that code with the same function
+  take a census of that code with the same function
   (`vae_decode_census.census`): for the VAE object and every module under its
   `first_stage_model`, the class's qualified name and, for each class in its
   MRO outside torch and the builtins, each function the class defines with a

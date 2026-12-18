@@ -25,7 +25,7 @@ def driver_example(monkeypatch, driver, peer, loop, operation, *, kind=MULTIDIM,
     other = getattr(peer, "vae", None)
     pixels = getattr(model, "_decode_pixels", None) if kind == H3_CHUNK else None
 
-    def review(vae, unit, original, function):
+    def review(vae, unit, original, function, *, route=None):
         assert vae is driver and unit == kind and original is loop
         assert getattr(vae, "first_stage_model", None) is model
         assert getattr(owner, name) is bound and getattr(peer, "compute", None) is compute
@@ -44,7 +44,7 @@ def driver_example(monkeypatch, driver, peer, loop, operation, *, kind=MULTIDIM,
             method = model.decode
             assert method is operation or (method.__self__ is model and method.__func__ is operation)
         with pytest.raises(NoCensus, match="unreviewed"):
-            stock.review_driver(vae, unit, original, function)
+            stock.review_driver(vae, unit, original, function, route=route)
 
     monkeypatch.setattr(route, "review_driver", review)
     return review

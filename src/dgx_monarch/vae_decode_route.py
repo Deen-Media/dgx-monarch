@@ -28,7 +28,6 @@ from .vae_decode_telemetry import DecodeRecord, publish
 from .vae_decode_wrappers import DecodeWrapper, remember_tiled
 
 log = get_logger("dgx_monarch.vae_decode")
-_STOCK_REVIEW_DRIVER = review_driver
 
 KNOB = "worker_vae_decode"
 _KEY = "_dgxm_vae_decode_route"
@@ -297,8 +296,7 @@ class _Route:
     def _reviewed(self, kind: str, original: Any, function: Any) -> bool:
         marker = _ACTIVE.set(self)
         try:
-            kwargs = {"route": self} if review_driver is _STOCK_REVIEW_DRIVER else {}
-            review_driver(self.vae, kind, original, function, **kwargs)
+            review_driver(self.vae, kind, original, function, route=self)
         except NoCensus as exc:
             self.note(str(exc))
             return False

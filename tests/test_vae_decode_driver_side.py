@@ -701,10 +701,10 @@ def test_a_helper_of_the_vaes_module_rebound_on_the_driver_alone_keeps_every_uni
         witness = driver_example(monkeypatch, vae, simulated, comfy.tiled, wan_vae.WanVAE.decode,
                                  caller=comfy.decode_tiled_3d)
 
-        def review(driver, kind, loop, operation):
+        def review(driver, kind, loop, operation, *, route=None):
             assert wan_vae.torch_cat_if_needed is torch_cat_if_needed and worker_module.torch_cat_if_needed is stock
             assert worker.rank == 1 and worker.world == 2
-            witness(driver, kind, loop, operation)
+            witness(driver, kind, loop, operation, route=route)
 
         monkeypatch.setattr(vae_decode_route, "review_driver", review)
         with torch.inference_mode():
@@ -766,7 +766,7 @@ def reviewed_h3_chunk(monkeypatch):
         model = driver.first_stage_model
         owner = type(model)
 
-        def review(vae, kind, loop, function):
+        def review(vae, kind, loop, function, *, route=None):
             assert vae is driver and kind == H3_CHUNK
             assert type(worker.first_stage_model) is owner and owner._decode_pixels is pixels
             assert loop is owner.decode_temporal and function is owner._adaptive_decode

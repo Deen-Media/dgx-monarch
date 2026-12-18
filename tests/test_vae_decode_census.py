@@ -1023,7 +1023,7 @@ def test_matching_unreviewed_block_stays_local_with_its_own_result(driver_side):
 def reviewed_row_loop(monkeypatch):
     """Only this pair's protocol test supplies a definition of its synthetic unit."""
     def install(driver, worker, operation):
-        def review(vae, kind, loop, function):
+        def review(vae, kind, loop, function, *, route=None):
             assert vae is driver.vae and kind == MULTIDIM
             assert loop is _row_loop and function is operation
             assert driver.Block.forward is worker.Block.forward is _patched_forward
