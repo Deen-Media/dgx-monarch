@@ -33,13 +33,8 @@ _CONSUMERS = {
         ("comfy.ldm.modules.diffusionmodules.model", "slice_attention"),
         ("comfy.ldm.minimax.vae", "MiniMaxH3VideoVAE._decode_tile_row"),
     },
-    (_MANAGEMENT, "get_total_memory"): {
-        ("comfy.ldm.lightricks.vae.causal_video_autoencoder", "get_max_chunk_size"),
-        ("comfy.sd", "VAE.decode"),
-    },
-    (_MANAGEMENT, "ensure_pin_budget"): {
-        (_MANAGEMENT, "HostWriter.__init__"), ("comfy.pinned_memory", "pin_memory"),
-    },
+    (_MANAGEMENT, "get_total_memory"): {("comfy.ldm.lightricks.vae.causal_video_autoencoder", "get_max_chunk_size"), ("comfy.sd", "VAE.decode")},
+    (_MANAGEMENT, "ensure_pin_budget"): {(_MANAGEMENT, "HostWriter.__init__"), ("comfy.pinned_memory", "pin_memory")},
     (_MANAGEMENT, "models_for_pin_eviction"): {(_MANAGEMENT, "free_model_pins")},
 }
 
@@ -75,7 +70,7 @@ def check_capacity(reader: _Reader) -> None:
 
 
 _UNK_REF = -1
-Slot = tuple[bool, str | None, str | None, int | tuple[str, ...] | None, frozenset[int] | None, bool]
+Slot = tuple[bool, str | None, str | None, int | str | tuple[str, ...] | None, frozenset[int] | None, bool]
 EMPTY_SLOT: Slot = (False, None, None, None, None, False)
 NULL_SLOT: Slot = (False, "null", None, None, None, False)
 TAINT_OPS = types.SimpleNamespace(
@@ -94,7 +89,10 @@ TAINT_OPS = types.SimpleNamespace(
         "chunk", "split", "unbind", "tensor_split", "hsplit", "vsplit", "dsplit", "broadcast_tensors", "meshgrid",
         "buffers", "named_buffers", "parameters", "named_parameters", "state_dict",
     }),
-    store_methods=frozenset({"add", "append", "appendleft", "extend", "extendleft", "insert", "update", "setdefault", "__iadd__", "__ior__"}),
+    store_methods=frozenset({
+        "add", "append", "appendleft", "extend", "extendleft", "insert", "update", "setdefault",
+        "symmetric_difference_update", "heappush", "heappushpop", "heapreplace", "insort", "insort_left", "insort_right", "__iadd__", "__ior__",
+    }),
     pure_calls=frozenset({"next", "iter", "list", "tuple", "dict", "len", "sum", "getattr"}),
     rhs_safe=frozenset({"add_", "sub_", "mul_", "div_"}),
     uncond_jumps=frozenset({"JUMP", "JUMP_FORWARD", "JUMP_BACKWARD", "JUMP_BACKWARD_NO_INTERRUPT", "JUMP_NO_INTERRUPT"}),
@@ -114,17 +112,12 @@ def eval_taint_call(
     param_c_escapers: frozenset[tuple[str, int | str]] = frozenset(),
     param_storers: frozenset[tuple[str, int | str]] = frozenset(), anon_storers: bool = False,
     safe_output_ids: frozenset[int], ro_rope_ids: frozenset[int], py_under_ids: frozenset[int],
-    traced_fn_ids: frozenset[int], allow_quant_linear: bool, refs: dict[int, Any] | None = None,
+    traced_fn_ids: frozenset[int], allow_quant_linear: bool, refs: dict[int, Any] | None = None, store_attrs: frozenset[str] = frozenset(),
 ) -> tuple[bool, list[tuple[str | None, int | str]], bool, bool, bool]:
     """Evaluate one CALL/CALL_KW instruction and return ``(mutates, call_slots, res_t, res_c, stores)``."""
-    if top1[1] == "null":
-        fn_slot, rec_slot, is_method_call = top2, EMPTY_SLOT, False
-    elif top2[1] == "null":
-        fn_slot, rec_slot, is_method_call = top1, EMPTY_SLOT, False
-    elif top1[1] is not None:
-        fn_slot, rec_slot, is_method_call = top1, top2, True
-    else:
-        fn_slot, rec_slot, is_method_call = top2, top1, False
+    fn_slot, rec_slot, is_method_call = (
+        (top2, EMPTY_SLOT, False) if top1[1] == "null" else (top1, EMPTY_SLOT, False) if top2[1] == "null"
+        else (top1, top2, True) if top1[1] is not None else (top2, top1, False))
     call_kind, cname, fn_refs, fn_t, fn_c = fn_slot[1], fn_slot[2], fn_slot[4], fn_slot[0] or rec_slot[0], fn_slot[5] or rec_slot[5]
     n_args, n_kw = len(ordered), min(len(knames), len(ordered))
     n_pos, kw_pairs = n_args - n_kw, list(zip(knames[:n_kw], ordered[n_args - n_kw:], strict=True))
@@ -186,11 +179,13 @@ def eval_taint_call(
         else fn_t if call_kind == "bound_rhs" else False if (all_safe_ref or all_traced_named)
         else False if (any_arg_t and (is_self_bound or (known_py and bool(c_parts) and all(cn in known_py for cn in c_parts))))
         else any_arg_t)
-    is_anon = (not c_parts or "?" in c_parts) and not all_safe_ref and not all_traced_named and call_kind != "pure"
+    is_anon = (not c_parts or "?" in c_parts or "__call__" in c_parts) and not all_safe_ref and not all_traced_named and call_kind != "pure"
+    if fn_t and is_anon:
+        mutates = True
     is_store_ref = (fn_refs is not None and refs is not None
                     and any(rid in refs and is_store_callable(refs[rid]) for rid in fn_refs))
     stores = slot_sto or (any_arg_t and not all_safe_ref and (
-        is_store_ref or is_anon or any(cn in TAINT_OPS.store_methods for cn in c_parts)))
+        is_store_ref or is_anon or any(cn in TAINT_OPS.store_methods or cn in store_attrs for cn in c_parts)))
     is_c_call = (any(cn in TAINT_OPS.container_calls for cn in c_parts)
                  or (fn_refs is not None and bool(fn_refs & _CONTAINER_BUILTIN_IDS)))
     return mutates, call_slots, res_t, res_t and (fn_c or any_arg_c or slot_c_esc or is_c_call or is_anon), stores
@@ -200,17 +195,17 @@ _CONTAINER_BUILTIN_IDS = frozenset(id(x) for x in (list, tuple, dict, set, froze
 
 
 def _unwrap_callable_alias(raw: Any) -> tuple[Any, int]:
-    """Unwrap staticmethod/classmethod/partial/MethodType and return ``(target, pos_shift)``."""
+    """Unwrap staticmethod/classmethod/partial/MethodType/__call__ and return ``(target, pos_shift)``."""
     v, shift = raw, 0
     for _ in range(8):
         if type(v) is staticmethod or type(v) is classmethod:
             v = v.__func__
         elif type(v) is functools.partial:
-            shift += len(v.args)
-            v = v.func
+            shift, v = shift + len(v.args), v.func
         elif type(v) is types.MethodType:
-            shift += 1
-            v = v.__func__
+            shift, v = shift + 1, v.__func__
+        elif type(v) is types.MethodWrapperType and getattr(v, "__name__", None) == "__call__":
+            v = v.__self__
         else:
             break
     return v, shift
@@ -239,14 +234,11 @@ def param_keys(
                 if p_idx >= code.co_posonlyargcount:
                     keys.append((alias, p_name))
     elif p_idx < kw_end:
-        keys.extend((n, p_name) for n, _ in base)
-        keys.extend((n, p_name) for n in ctor_names)
+        keys.extend((n, p_name) for n in (*(x for x, _ in base), *ctor_names))
     elif (code.co_flags & 0x04) and p_idx == kw_end:
-        keys.extend((n, "*") for n, _ in base)
-        keys.extend((n, "*") for n in ctor_names)
+        keys.extend((n, "*") for n in (*(x for x, _ in base), *ctor_names))
     elif code.co_flags & 0x08:
-        keys.extend((n, "**") for n, _ in base)
-        keys.extend((n, "**") for n in ctor_names)
+        keys.extend((n, "**") for n in (*(x for x, _ in base), *ctor_names))
     return keys
 
 
@@ -300,18 +292,18 @@ def collect_callee_aliases(
     g_bufs: frozenset[str], ro_rope_ids: frozenset[int] = frozenset(),
 ) -> tuple[
     dict[int, list[str]], dict[int, list[tuple[str, int]]], set[str], set[str], set[str], set[int],
-    dict[int, set[str]], dict[int, set[str]], set[str], set[str],
+    dict[int, set[str]], dict[int, set[str]], set[str], set[str], set[str],
 ]:
-    """Map constructors, function/class aliases, module forwards, methods, properties, globals, and native mutators."""
-    aliases: dict[int, list[str]] = {}
-    fn_ext_aliases: dict[int, list[tuple[str, int]]] = {}
+    """Map constructors, function/class aliases, module forwards, methods, properties, globals, and native mutators/storers."""
+    aliases, fn_ext_aliases, raw_props = dict[int, list[str]](), dict[int, list[tuple[str, int]]](), dict[int, set[str]]()
     all_fn_ids, non_inst = {id(f) for f in all_fns}, set(mod_callees) | set(g_bufs)
-    class_fn_ids, method_fn_ids, cand_methods, native_mut_attrs = set(), set(), set(), set()
-    raw_props: dict[int, set[str]] = {}
+    class_fn_ids, method_fn_ids, cand_methods, native_mut_attrs, store_attrs = set(), set(), set(), set(), set()
     for cls in classes:
         for name, item in vars(type)["__dict__"].__get__(cls).items():
             if is_native_tensor_mutator(item, ro_rope_ids) or id(item) in ro_rope_ids:
                 native_mut_attrs.add(name)
+            if is_store_callable(item):
+                store_attrs.add(name)
             if type(item) is types.FunctionType:
                 class_fn_ids.add(id(item))
                 if not name.startswith("__"):
@@ -374,7 +366,7 @@ def collect_callee_aliases(
             for f in fwds:
                 aliases.setdefault(id(f), []).append(mname)
     return (aliases, fn_ext_aliases, safe_mod_names, bound_methods, inst_methods, method_fn_ids,
-            prop_getters, dual_props, bound_globals, native_mut_attrs)
+            prop_getters, dual_props, bound_globals, native_mut_attrs, store_attrs)
 
 
 def merge_slot(a: Slot, b: Slot) -> Slot:
@@ -439,6 +431,25 @@ def resolve_attr(rec_refs: frozenset[int] | None, attr: str, refs: dict[int, Any
     return None if not out or out == {_UNK_REF} else frozenset(out)
 
 
+def eval_getattr_call(
+    top1: Slot, top2: Slot, ordered: list[Slot], refs: dict[int, Any], ro_rope_ids: frozenset[int],
+    sources: frozenset[str], container_sources: frozenset[str], native_mut_attrs: frozenset[str],
+    bound_methods: frozenset[str], inst_methods: frozenset[str],
+) -> tuple[bool, Slot] | None:
+    """Resolve ``getattr(obj, 'attr')`` with a literal attribute name into ``(mutates, slot)``."""
+    from .vae_decode_stock import eval_attr_load
+
+    fn_slot = top2 if top1[1] == "null" else (top1 if top2[1] == "null" else (top1 if top1[1] is not None else top2))
+    if fn_slot[1] != "pure" or fn_slot[2] != "getattr" or len(ordered) < 2 or type(ordered[1][3]) is not str:
+        return None
+    obj_s, attr = ordered[0], ordered[1][3]
+    vrefs = resolve_attr(obj_s[4], attr, refs)
+    has_mut = vrefs is not None and any(rid != _UNK_REF and is_native_tensor_mutator(refs[rid], ro_rope_ids) for rid in vrefs)
+    val_t, ckind, val_c = eval_attr_load(
+        attr, obj_s, False, vrefs, has_mut, sources, container_sources, native_mut_attrs, bound_methods, inst_methods, TAINT_OPS)
+    return (obj_s[0] and is_inplace_attr(attr)), (val_t, ckind, attr, None, vrefs, val_c)
+
+
 def resolve_import(mod_name: str, level: int, package: str | None, refs: dict[int, Any]) -> frozenset[int] | None:
     try:
         resolved = importlib.util.resolve_name("." * level + mod_name, package) if level else mod_name
@@ -449,16 +460,6 @@ def resolve_import(mod_name: str, level: int, package: str | None, refs: dict[in
         refs[id(mod)] = mod
         return frozenset({id(mod)})
     return None
-
-
-def code_has_tensor_write(code: types.CodeType, ops: list[dis.Instruction]) -> bool:
-    for op in ops:
-        if op.opname in ("LOAD_ATTR", "LOAD_METHOD", "LOAD_SUPER_ATTR") and is_inplace_attr(op.argval):
-            return True
-        if (op.opname in ("STORE_SUBSCR", "DELETE_SUBSCR", "STORE_SLICE", "DELETE_SLICE")
-                or op.opname.startswith("INPLACE_") or (op.opname == "BINARY_OP" and str(op.argrepr).endswith("="))):
-            return True
-    return any(type(c) is tuple and ("out" in c or "inplace" in c) for c in code.co_consts)
 
 
 def propagate_param_relays(

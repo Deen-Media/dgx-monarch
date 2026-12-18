@@ -437,7 +437,7 @@ _INPLACE_DUNDERS = frozenset({
     "__ilshift__", "__irshift__", "__iand__", "__ixor__", "__ior__", "__imatmul__", "__setitem__", "__delitem__",
 })
 _BUILTIN_SAFE = frozenset({"len", "isinstance", "type", "id", "bool", "int", "float", "str"})
-_TORCH_SAFE = frozenset({"zeros_like", "ones_like", "empty_like", "full_like", "randn_like", "cat", "stack",
+_TORCH_SAFE = frozenset({"add", "zeros_like", "ones_like", "empty_like", "full_like", "randn_like", "cat", "stack",
                          "rms_norm", "layer_norm", "group_norm", "linear", "conv1d", "conv2d", "conv3d",
                          "embedding", "matmul", "mm", "bmm", "addmm", "addcmul"})
 _KITCHEN_SAFE = frozenset({"fp16_linear", "rms_rope_", "rms_rope_split_half", "rms_rope_split_half_"})
@@ -460,6 +460,8 @@ def is_native_tensor_mutator(val: Any, ro_rope_ids: frozenset[int] = frozenset()
             v, wrapped = v.__func__, True
         elif type(v) is functools.partial:
             v, wrapped = v.func, True
+        elif type(v) is types.MethodWrapperType and getattr(v, "__name__", None) == "__call__":
+            v = v.__self__
         else:
             break
     if (wrapped and id(v) in ro_rope_ids) or (type(v) is types.GetSetDescriptorType and getattr(v, "__name__", None) == "data"):

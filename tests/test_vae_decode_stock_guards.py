@@ -4225,7 +4225,21 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "    dst.add(t)\n"
         "_SET_ADD = set.add\n"
         "_SET_ADD_PARTIAL = functools.partial(set.add)\n"
+        "_SET_ADD_CALL = set.add.__call__\n"
+        "_TENSOR_ADD_CALL = torch.Tensor.add_.__call__\n"
         "_LIST_APP = list.append\n"
+        "def _bump_nested_lambda(t):\n"
+        "    (lambda: t.add_(1))()\n"
+        "def _bump_deep_closure(t):\n"
+        "    def _inner():\n"
+        "        def _deepest():\n"
+        "            t.add_(1)\n"
+        "        _deepest()\n"
+        "    _inner()\n"
+        "def _yield_wrap(t):\n"
+        "    yield [t]\n"
+        "def _yield_from_wrap(t):\n"
+        "    yield from [[t]]\n"
         "def _put_partial_set(dst, t):\n"
         "    _SET_ADD_PARTIAL(dst, t)\n"
         "def _put_local_partial(dst, t):\n"
@@ -4390,6 +4404,78 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "        _apply_store_cb(items.add, self.counter)\n"
         "        items.pop().add_(1)\n"
         "        return x + self.counter\n"
+        "class BufNestedLambdaParamMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _bump_nested_lambda(self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufDeepNestedClosureMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _bump_deep_closure(self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufYieldWrapMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        next(_yield_wrap(self.counter))[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufYieldFromWrapMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        next(_yield_from_wrap(self.counter))[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufGetattrIaddMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        getattr(self.counter, '__iadd__')(1)\n"
+        "        return x + self.counter\n"
+        "class BufGetattrTensorAddMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        getattr(torch.Tensor, 'add_')(self.counter, 1)\n"
+        "        return x + self.counter\n"
+        "class BufStoreThenGetattrIaddMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        items = []\n"
+        "        items.append(self.counter)\n"
+        "        getattr(items[0], '__iadd__')(1)\n"
+        "        return x + self.counter\n"
+        "class BufClassStaticSetAddMod(_BufBase):\n"
+        "    put = staticmethod(set.add)\n"
+        "    def decode(self, x):\n"
+        "        items = set()\n"
+        "        self.put(items, self.counter)\n"
+        "        items.pop().add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufSetSymDiffUpdateMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        items = set()\n"
+        "        items.symmetric_difference_update([self.counter])\n"
+        "        items.pop().add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufSetAddDunderCallMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        items = set()\n"
+        "        items.add.__call__(self.counter)\n"
+        "        items.pop().add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufSetAddGlobalDunderCallMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        items = set()\n"
+        "        _SET_ADD_CALL(items, self.counter)\n"
+        "        items.pop().add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufTensorAddDunderCallMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        torch.Tensor.add_.__call__(self.counter, 1)\n"
+        "        return x + self.counter\n"
+        "class BufTensorAddGlobalCallMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _TENSOR_ADD_CALL(self.counter, 1)\n"
+        "        return x + self.counter\n"
+        "class BufTorchAddOutMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        torch.add(x, 1, out=self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufTorchAddControlMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        y = torch.add(x, self.counter) * 2\n"
+        "        y.add_(1)\n"
+        "        return y\n"
         "class BufRmsNormLikeControlMod(_BufBase):\n"
         "    def decode(self, x):\n"
         "        y = _rms_norm_like(x, self.counter, 1e-6)\n"
@@ -4628,6 +4714,7 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.BufReadOnlyViewArithMod,
         dec_mod.BufPlainTensorArithHelperMod,
         dec_mod.BufRmsNormLikeControlMod,
+        dec_mod.BufTorchAddControlMod,
         dec_mod.FrozensetContainsOkMod,
     ):
         assert vae_decode_census.census(dec_mod._Wrap(ok_cls()))
@@ -4718,6 +4805,20 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.BufLocalPartialAddMod,
         dec_mod.BufGetattrSetAddMod,
         dec_mod.BufParamCallbackStoreMod,
+        dec_mod.BufNestedLambdaParamMod,
+        dec_mod.BufDeepNestedClosureMod,
+        dec_mod.BufYieldWrapMod,
+        dec_mod.BufYieldFromWrapMod,
+        dec_mod.BufGetattrIaddMod,
+        dec_mod.BufGetattrTensorAddMod,
+        dec_mod.BufStoreThenGetattrIaddMod,
+        dec_mod.BufClassStaticSetAddMod,
+        dec_mod.BufSetSymDiffUpdateMod,
+        dec_mod.BufSetAddDunderCallMod,
+        dec_mod.BufSetAddGlobalDunderCallMod,
+        dec_mod.BufTensorAddDunderCallMod,
+        dec_mod.BufTensorAddGlobalCallMod,
+        dec_mod.BufTorchAddOutMod,
         dec_mod.TernaryFirstMod,
         dec_mod.TernarySecondMod,
         dec_mod.OrJoinMod,

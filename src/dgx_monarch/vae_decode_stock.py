@@ -11,11 +11,11 @@ import dis
 import functools
 import sys
 from collections import deque
-from types import BuiltinMethodType, FunctionType, MethodType, ModuleType
+from types import BuiltinFunctionType, BuiltinMethodType, FunctionType, MethodType, MethodWrapperType, ModuleType
 from typing import Any
 
 from .vae_decode_code import NoCensus, qualified
-from .vae_decode_declarations import WAN
+from .vae_decode_declarations import WAN, is_inplace_attr
 from .vae_decode_graph import Graph
 from .vae_decode_placement import check_links, check_patcher, check_transfers, reviewed_placement_consumer
 from .vae_decode_reads import _same_constant, reviewed_use
@@ -390,7 +390,7 @@ def step_stack_op(nm: str, op: dis.Instruction, stk: list[Any], empty: Any) -> N
         item = (src[0], None, None, None, None, src[5])
         star = (src[0], None, None, None, None, src[0])
         stk.extend([item] * (arg >> 8) + [star] + [item] * (arg & 0xFF))
-    elif nm == "GET_ITER":
+    elif nm in ("GET_ITER", "GET_YIELD_FROM_ITER"):
         src = stk.pop() if stk else empty
         stk.append((src[0], None, None, None, None, src[5]))
     elif nm in ("TO_BOOL", "UNARY_NOT"):
@@ -423,16 +423,18 @@ def buffer_fits(shape: tuple[int, ...], stride: tuple[int, ...], offset: int, wi
 
 
 _STORE_METHOD_IDS = frozenset(id(x) for x in (
-    list.append, list.extend, list.insert, set.add, set.update, dict.update, dict.setdefault,
-    deque.append, deque.appendleft, deque.extend, deque.extendleft, deque.insert,
+    list.append, list.extend, list.insert, set.add, set.update, set.symmetric_difference_update,
+    dict.update, dict.setdefault, deque.append, deque.appendleft, deque.extend, deque.extendleft, deque.insert,
 ))
 _STORE_METHOD_NAMES = frozenset({
-    "add", "append", "appendleft", "extend", "extendleft", "insert", "update", "setdefault", "__iadd__", "__ior__",
+    "add", "append", "appendleft", "extend", "extendleft", "insert", "update", "setdefault",
+    "symmetric_difference_update", "heappush", "heappushpop", "heapreplace", "insort", "insort_left", "insort_right",
+    "__iadd__", "__ior__",
 })
 
 
 def is_store_callable(val: Any) -> bool:
-    """True for container store descriptors or bound/wrapped container store methods."""
+    """True for container store descriptors, stdlib container inserters, or wrapped/bound aliases."""
     v = val
     for _ in range(8):
         if type(v) is staticmethod or type(v) is classmethod:
@@ -441,11 +443,14 @@ def is_store_callable(val: Any) -> bool:
             v = v.func
         elif type(v) is MethodType:
             v = v.__func__
+        elif type(v) is MethodWrapperType and getattr(v, "__name__", None) == "__call__":
+            v = v.__self__
         else:
             break
-    if id(v) in _STORE_METHOD_IDS:
-        return True
-    return type(v) is BuiltinMethodType and getattr(v, "__name__", None) in _STORE_METHOD_NAMES
+    name = getattr(v, "__name__", None)
+    return (id(v) in _STORE_METHOD_IDS or (type(v) is BuiltinMethodType and name in _STORE_METHOD_NAMES)
+            or (type(v) is BuiltinFunctionType and getattr(v, "__module__", None) in ("_heapq", "heapq", "_bisect", "bisect")
+                and name in _STORE_METHOD_NAMES))
 
 
 def callable_slot_name(val: Any) -> str | None:
@@ -455,3 +460,39 @@ def callable_slot_name(val: Any) -> str | None:
     if type(val) is MethodType and type(val.__func__) is FunctionType:
         return val.__func__.__code__.co_name
     return vars(type)["__name__"].__get__(val) if issubclass(type(val), type) else None
+
+
+def code_has_tensor_write(code: Any, ops: list[dis.Instruction]) -> bool:
+    """True when bytecode can perform an in-place tensor/container write."""
+    for op in ops:
+        if op.opname in ("LOAD_ATTR", "LOAD_METHOD", "LOAD_SUPER_ATTR") and is_inplace_attr(op.argval):
+            return True
+        if (op.opname in ("STORE_SUBSCR", "DELETE_SUBSCR", "STORE_SLICE", "DELETE_SLICE")
+                or op.opname.startswith("INPLACE_") or (op.opname == "BINARY_OP" and str(op.argrepr).endswith("="))):
+            return True
+    return any((type(c) is tuple and ("out" in c or "inplace" in c)) or (type(c) is str and is_inplace_attr(c)) for c in code.co_consts)
+
+
+def eval_attr_load(
+    av: Any, rec_slot: Any, push_self: bool, vrefs: frozenset[int] | None, has_mut: bool,
+    sources: frozenset[str], container_sources: frozenset[str], native_mut_attrs: frozenset[str],
+    bound_methods: frozenset[str], inst_methods: frozenset[str], taint_ops: Any,
+) -> tuple[bool, str, bool]:
+    """Classify a LOAD_ATTR / LOAD_METHOD result into ``(val_t, ckind, val_c)``."""
+    rec_t, rec_c = rec_slot[0], rec_slot[5]
+    if av in sources:
+        return True, "pure" if av in taint_ops.accessors else "other", av in container_sources
+    if has_mut or av in native_mut_attrs:
+        return False, "inplace", False
+    if rec_t:
+        val_t = av not in taint_ops.meta
+        return val_t, "pure" if av in (taint_ops.meta | taint_ops.pure_methods) else "other", rec_c and val_t
+    if av in taint_ops.rhs_safe and rec_slot[1] in (None, "self"):
+        return False, "bound_rhs", False
+    if is_inplace_attr(av) and av not in taint_ops.partial_inplace:
+        return False, "inplace", False
+    if push_self and rec_slot[1] == "self" and av in bound_methods:
+        return False, "self_bound", False
+    if push_self and rec_slot[1] in (None, "self") and av in inst_methods:
+        return False, "inst_bound", False
+    return False, "other", False
