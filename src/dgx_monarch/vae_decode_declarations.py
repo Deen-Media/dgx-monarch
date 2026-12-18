@@ -1,5 +1,15 @@
 """Hashes of individually reviewed stock functions used by the decoder census."""
 
+from __future__ import annotations
+
+import builtins
+import dis
+import functools
+import types
+from collections.abc import Sequence
+from enum import Enum, EnumType, Flag, IntEnum, IntFlag, ReprEnum, StrEnum
+from typing import Any
+
 # SHA-256 of each reviewed declaration after dedent, including
 # internal blank lines and the final newline. No other source is compiled.
 # A new implementation loses the exception until its purpose is reviewed.
@@ -55,57 +65,37 @@ DECLARATIONS = {
         "e2bf158c9b4732389f44a6f867f53a9796a5dc02d97ac1e7e937349b5a33d4c3",
         "0ddd3f91ab8caa024870c1ad0c6f0ba922863631c6c9967fb4dc89cbd0af31e1",
     },
-    "comfy.ops.CombinedLinear.prepare": {
-        "f97668da7bdb2469b63d83a87c12773c67ce1a1262a614dc9910463cd9f40636",
-    },
-    "comfy.model_management.new_stream": {
-        "fbbbdadea0e07f76bdd6594d650d33bf48e7754447afce61a47dac7625595aea",
-    },
+    "comfy.ops.CombinedLinear.prepare": {"f97668da7bdb2469b63d83a87c12773c67ce1a1262a614dc9910463cd9f40636"},
+    "comfy.model_management.new_stream": {"fbbbdadea0e07f76bdd6594d650d33bf48e7754447afce61a47dac7625595aea"},
     "comfy.memory_management.read_tensor_file_slice_into": {
         "d55ad71d6d51c18cbf3f6899a934c0d24bfe0b0f278e14f4d264f5cf006953ad",
     },
-    "comfy.memory_management.vram_aligned_size": {
-        "127ea51551204b60d5ccbf35b7a48bfaa8f480cd36243cf87ea22b1d03bb2336",
-    },
+    "comfy.memory_management.vram_aligned_size": {"127ea51551204b60d5ccbf35b7a48bfaa8f480cd36243cf87ea22b1d03bb2336"},
     "comfy.memory_management.interpret_gathered_like": {
         "3a60f810ea31d595cc2964144495651cc5cee65bab6c5e7083fa7272849115c8",
     },
-    "comfy.memory_management.cat_gathered": {
-        "43760507aaf67d7f0fca24b494dceee61191f6be564c91c6ddd64c582177f25c",
-    },
-    "comfy.ldm.util.get_obj_from_str": {
-        "944503d9cb9ef37c8c2e8a6fb3dc762157a6d839f9752a9eef34d4de21914f6a",
-    },
-    "comfy.ldm.util.instantiate_from_config": {
-        "f997c6baa4655cf7d5854362b608d97453c550acf33a8c959daf49933b778730",
-    },
+    "comfy.memory_management.cat_gathered": {"43760507aaf67d7f0fca24b494dceee61191f6be564c91c6ddd64c582177f25c"},
+    "comfy.ldm.util.get_obj_from_str": {"944503d9cb9ef37c8c2e8a6fb3dc762157a6d839f9752a9eef34d4de21914f6a"},
+    "comfy.ldm.util.instantiate_from_config": {"f997c6baa4655cf7d5854362b608d97453c550acf33a8c959daf49933b778730"},
     "comfy.ldm.models.autoencoder.AbstractAutoencoder.instantiate_optimizer_from_config": {
         "f5afbc1bbb33c08572af0a60fbd532ec3212099a85958927f12dc30d63e800cc",
     },
     "comfy.ldm.models.autoencoder.AutoencodingEngine.__init__": {
         "8a89540d004a13097c19173c9d73665134bf9becaabf4773b3eb4b3f97de3048",
     },
-    "comfy.ldm.minimax.vae.CausalConv3d.forward": {
-        "503cb98c703085e6d5ff6adbc9b032c90ffee7c7259cce6bfccae4e01bc5951c",
-    },
-    "comfy.ldm.minimax.vae._kitchen_ndhwc": {
-        "c5783535c1bbdbbf5eec1ccd255d9dbd3da02df19540b9b9ba6a07296d6a7fd4",
-    },
+    "comfy.ldm.minimax.vae.CausalConv3d.forward": {"503cb98c703085e6d5ff6adbc9b032c90ffee7c7259cce6bfccae4e01bc5951c"},
+    "comfy.ldm.minimax.vae._kitchen_ndhwc": {"c5783535c1bbdbbf5eec1ccd255d9dbd3da02df19540b9b9ba6a07296d6a7fd4"},
     "comfy.ldm.modules.diffusionmodules.model.fused_norm_served": {
         "1ea77761cbbac3f5c162118cc06d80a2bdc92cab97921af789ddf20d1c699eb7",
     },
     "comfy.ldm.modules.attention.AttentionTensorContainer.take": {
         "472371f2c53f3ec1c8537a2fd7fd24351f8fb242f2552eabf6bee8ce4e2b8f28",
     },
-    "comfy.ldm.modules.ema.LitEma.forward": {
-        "5419e39c77c747416973f399408f48a67dfc49f3d18a2eba6cc07db4db6dba66",
-    },
+    "comfy.ldm.modules.ema.LitEma.forward": {"5419e39c77c747416973f399408f48a67dfc49f3d18a2eba6cc07db4db6dba66"},
     "comfy.ldm.modules.ema.LitEma.reset_num_updates": {
         "115838a02ffc20a8cf79a8df5fc00961af49c54eb03c37320721bb5a3d49b649",
     },
-    "comfy.ldm.modules.ema.LitEma.store": {
-        "47f24f7542f3c6be17a898b047480d8fdf31b652c2be2c6c77b5b0d4bf436daf",
-    },
+    "comfy.ldm.modules.ema.LitEma.store": {"47f24f7542f3c6be17a898b047480d8fdf31b652c2be2c6c77b5b0d4bf436daf"},
     "comfy.ops.uncast_bias_weight": {
         "31fed5cc6ff1675b653f591e47d440d19888f70039e69b1db5579f6ec1de572d",
         "e9873f120bbc9f054e31c7a37b14a3757e57ab3a8d4f07dbcd9252cb02af5330",
@@ -214,18 +204,10 @@ DECLARATIONS = {
         WAN["WanVAE.decode"],
         "c48099040e9a2f575e6212fec1c8444c50337a0429563d0270dbbff9881952c9",
     },
-    "Decoder3d.run_up": {
-        WAN["Decoder3d.run_up"],
-    },
-    "Up_ResidualBlock.forward": {
-        "6e14a38a0a99bf1631cd83a47ee2a6bfa494e213059f95676db40d9c1e0acbeb",
-    },
-    "Down_ResidualBlock.forward": {
-        "95116b7712d948e1c4dc8a33a08e0613e45a5865f4491cdf77bcad4859f7ed96",
-    },
-    "DiagonalGaussianDistribution.nll": {
-        "46b41b6b9b7ab827fc28d44ebf7e8599073708d402416639ef2c6fc1c4733b1b",
-    },
+    "Decoder3d.run_up": {WAN["Decoder3d.run_up"]},
+    "Up_ResidualBlock.forward": {"6e14a38a0a99bf1631cd83a47ee2a6bfa494e213059f95676db40d9c1e0acbeb"},
+    "Down_ResidualBlock.forward": {"95116b7712d948e1c4dc8a33a08e0613e45a5865f4491cdf77bcad4859f7ed96"},
+    "DiagonalGaussianDistribution.nll": {"46b41b6b9b7ab827fc28d44ebf7e8599073708d402416639ef2c6fc1c4733b1b"},
     "get_total_memory": {
         "c41312b1cb06c613d800d883e3564bcac7b595ad490acf8379711d1d907e5881",
         "87c3c96fa54bde47cc3748d7033c70966c4220418dc298af165e5842782e5df9",
@@ -234,39 +216,17 @@ DECLARATIONS = {
         "6920b77a2db7bcd8e33e04093d360a212abac730671142b79cd3ada14630e4de",
         "8430b89ae74776ede5c330bbe19349dc9d07c0cb6446d78cd565882dec221182",
     },
-    "ensure_pin_budget": {
-        "9f6b9bd0639c554eab4f202718642e2e95e09a886671ca2a2f3bab47ab5e3c2a",
-    },
-    "free_model_pins": {
-        "ca629eb423584babd0d1e6a581262f3ed43482d9781086c12454b83a61c30398",
-    },
-    "HostWriter.__init__": {
-        "b113d43c44eed50db5f221ba75ea4d5b26dce37652b0e568513791280c0a5ad0",
-    },
-    "attention_sub_quad": {
-        "99070ce0c451460a16f84019a2854e24342b834f28bc21390b6a1e6446dd3edf",
-    },
-    "attention_split": {
-        "c31ab58c4c355d9ec5744881e6ada7599ae6d86570daf6ae683e60f9dc01ce2a",
-    },
-    "slice_attention": {
-        "45e4597dbddb9d4a4eb5b35953ab6ea502251d16b2d6c2f7fab2d8ed873239f3",
-    },
-    "MiniMaxH3VideoVAE._decode_tile_row": {
-        "fb1d3e5609cba012efeb9d21f50c62e90297d1c4d84492c10a4e5ec916252307",
-    },
-    "get_max_chunk_size": {
-        "3794d5a231c40c83bbb075022cd329c23c17be25d3bd480c7dc8c1ceb6ee33a3",
-    },
-    "_limited": {
-        "abc59c2086db5a36a717136a6088cdd8648de3513221d9ddc8fe4f7a80578536",
-    },
-    "virtual_memory_total": {
-        "5c2c6b97e3cd77873a8159fbf6839089e98b0465b6d72ba21e47719ae0399817",
-    },
-    "virtual_memory_available": {
-        "dcfad4f2069a23532a68eec859e0dfd92a8de0179ed99f83ed4c663e7e227d4f",
-    },
+    "ensure_pin_budget": {"9f6b9bd0639c554eab4f202718642e2e95e09a886671ca2a2f3bab47ab5e3c2a"},
+    "free_model_pins": {"ca629eb423584babd0d1e6a581262f3ed43482d9781086c12454b83a61c30398"},
+    "HostWriter.__init__": {"b113d43c44eed50db5f221ba75ea4d5b26dce37652b0e568513791280c0a5ad0"},
+    "attention_sub_quad": {"99070ce0c451460a16f84019a2854e24342b834f28bc21390b6a1e6446dd3edf"},
+    "attention_split": {"c31ab58c4c355d9ec5744881e6ada7599ae6d86570daf6ae683e60f9dc01ce2a"},
+    "slice_attention": {"45e4597dbddb9d4a4eb5b35953ab6ea502251d16b2d6c2f7fab2d8ed873239f3"},
+    "MiniMaxH3VideoVAE._decode_tile_row": {"fb1d3e5609cba012efeb9d21f50c62e90297d1c4d84492c10a4e5ec916252307"},
+    "get_max_chunk_size": {"3794d5a231c40c83bbb075022cd329c23c17be25d3bd480c7dc8c1ceb6ee33a3"},
+    "_limited": {"abc59c2086db5a36a717136a6088cdd8648de3513221d9ddc8fe4f7a80578536"},
+    "virtual_memory_total": {"5c2c6b97e3cd77873a8159fbf6839089e98b0465b6d72ba21e47719ae0399817"},
+    "virtual_memory_available": {"dcfad4f2069a23532a68eec859e0dfd92a8de0179ed99f83ed4c663e7e227d4f"},
     "VAE.decode": {
         "c3c5a70ec025694ce01287ad0da77713bc75a21aa436b8d530f7f364e50697ae",
         "df35c58d99d89f2c00dfff147918387a748628276f4d5433bcf3feeb57f4fcc8",
@@ -285,3 +245,256 @@ DECLARATIONS = {
     "processing_interrupted": {"995b0e652c726b6938ff3ccc698d4c8fc0061922d36d731e0375211de9631bf0"},
     "throw_exception_if_processing_interrupted": {"a5df93cdbc0074a28be74f6d79f9936ab38242d2dceca51aa130117fefc6c04d"},
 }
+
+_PLAIN_ENUM = (type(None), bool, int, float, str, bytes, complex)
+_STDLIB_ENUMS = (Enum, IntEnum, StrEnum, Flag, IntFlag, ReprEnum)
+_ENUM_INTERNAL = frozenset({"_name_", "_value_", "__objclass__", "_sort_order_", "_all_values"})
+_ENUM_SKIP = frozenset({
+    "__dict__", "__weakref__", "__doc__", "__module__", "__qualname__", "__firstlineno__", "__static_attributes__",
+    "_member_names_", "_member_map_", "_value2member_map_", "_unhashable_values_", "_unhashable_values_map_",
+    "_member_type_", "_use_args_", "_new_member_", "_generate_next_value_", "_missing_", "__new__", "_value_repr_",
+})
+
+
+def enum_descriptor_items(val: Any) -> tuple[Any, ...]:
+    """Extract callables or values from an Enum class attribute without invoking descriptors."""
+    if type(val) is property:
+        return tuple(a for a in (val.fget, val.fset, val.fdel) if a is not None)
+    if type(val) is functools.cached_property:
+        return (val.func,)
+    if type(val) in (staticmethod, classmethod):
+        return (val.__func__,)
+    return (val,)
+
+
+def _has_mutable_container(val: Any, depth: int = 0) -> bool:
+    if depth > 8 or type(val) in (list, dict, set, bytearray):
+        return True
+    if type(val) in (tuple, frozenset):
+        return any(_has_mutable_container(item, depth + 1) for item in val)
+    return False
+
+
+def safe_enum_state(val: Any, cls: type) -> tuple[str, Any, dict[str, Any], list[tuple[str, Any]]] | None:
+    """Inspect a non-callable Enum member without invoking descriptors or foreign __dict__ properties."""
+    if type(cls) is not EnumType or callable(val) or not isinstance(val, Enum):
+        return None
+    mro = vars(type)["__mro__"].__get__(cls)
+    dict_desc: Any = None
+    extras_cls: list[tuple[str, Any]] = []
+    for base in mro:
+        bdict = vars(type)["__dict__"].__get__(base)
+        if base in (object, Enum):
+            if dict_desc is None and "__dict__" in bdict:
+                desc = bdict["__dict__"]
+                if type(desc) is types.GetSetDescriptorType and getattr(desc, "__objclass__", None) is base:
+                    dict_desc = desc
+            continue
+        if any(k in bdict for k in ("__getattribute__", "__getattr__", "__setattr__", "__delattr__")):
+            return None
+        if "__dict__" in bdict:
+            desc = bdict["__dict__"]
+            if type(desc) is not types.GetSetDescriptorType or getattr(desc, "__objclass__", None) is not base:
+                return None
+            if dict_desc is None:
+                dict_desc = desc
+        if base in (int, str, float, bytes) or base in _STDLIB_ENUMS:
+            continue
+        if "__slots__" in bdict:
+            return None
+        for k, v in sorted(bdict.items()):
+            if k in _ENUM_SKIP or isinstance(v, cls):
+                continue
+            if type(v) is types.WrapperDescriptorType and v.__objclass__ is base and v.__name__ == k:
+                continue
+            if type(v) is types.MemberDescriptorType:
+                return None
+            if type(v) in (types.MethodDescriptorType, types.GetSetDescriptorType):
+                continue
+            if any(_has_mutable_container(item) for item in enum_descriptor_items(v)):
+                return None
+            extras_cls.append((k, v))
+    if dict_desc is None:
+        return None
+    own = dict_desc.__get__(val, cls)
+    if type(own) is not dict or type(own.get("_name_")) is not str or type(own.get("_value_")) not in _PLAIN_ENUM:
+        return None
+    extra_inst = {k: v for k, v in sorted(own.items()) if k not in _ENUM_INTERNAL}
+    if any(_has_mutable_container(v) for v in extra_inst.values()):
+        return None
+    return own["_name_"], own["_value_"], extra_inst, extras_cls
+
+
+def safe_enum_class(cls: type) -> list[tuple[str, Any, dict[str, Any], list[tuple[str, Any]]]] | None:
+    """Inspect an Enum class and every member without invoking descriptors."""
+    if type(cls) is not EnumType or type(members := vars(type)["__dict__"].__get__(cls).get("_member_map_")) is not dict or not members:
+        return None
+    out = [safe_enum_state(m, cls) for _k, m in sorted(members.items())]
+    return None if any(x is None for x in out) else out  # type: ignore[return-value]
+
+
+def only_isinstance_ref(fn: types.FunctionType, cls: type) -> bool:
+    """True when every bytecode reference to ``cls`` inside ``fn`` is solely the 2nd arg of builtin ``isinstance``."""
+    ns = fn.__globals__
+    if type(ns) is not dict or "isinstance" in ns or fn.__builtins__ is not vars(builtins):
+        return False
+    names = {k for k, v in ns.items() if v is cls}
+    if not names:
+        return False
+    seen = False
+    stack = [fn.__code__]
+    while stack:
+        code = stack.pop()
+        for c in code.co_consts:
+            if type(c) is types.CodeType:
+                stack.append(c)
+        if not names.intersection(code.co_names):
+            continue
+        ops = [op for op in dis.get_instructions(code) if op.opname not in ("CACHE", "NOP", "EXTENDED_ARG", "PRECALL")]
+        for i, op in enumerate(ops):
+            if op.argval not in names or op.opname == "LOAD_CONST":
+                continue
+            seen = True
+            if (op.opname not in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS")
+                    or i < 2 or i + 1 >= len(ops)
+                    or ops[i + 1].opname != "CALL" or ops[i + 1].arg != 2
+                    or ops[i - 1].opname not in ("LOAD_FAST", "LOAD_FAST_BORROW", "LOAD_FAST_CHECK")
+                    or ops[i - 2].opname not in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS")
+                    or ops[i - 2].argval != "isinstance"):
+                return False
+    return seen
+
+
+def param_keys(
+    code: types.CodeType, p_idx: int, p_name: str, ctor_names: list[str], *,
+    is_method: bool = False, fn_alias_names: list[str] = (),  # type: ignore[assignment]
+) -> list[tuple[str, int | str]]:
+    """Return positional, keyword, varargs, and constructor/module-alias slot keys for parameter ``p_idx``."""
+    pos_count, kw_end = code.co_argcount, code.co_argcount + code.co_kwonlyargcount
+    base = (code.co_name, "." + code.co_name, *fn_alias_names) if is_method else (code.co_name, *fn_alias_names)
+    keys: list[tuple[str, int | str]] = []
+    if p_idx < pos_count:
+        keys.extend((n, p_idx) for n in base)
+        if p_idx >= code.co_posonlyargcount:
+            keys.extend((n, p_name) for n in base)
+        if p_idx >= 1:
+            for alias in ctor_names:
+                keys.append((alias, p_idx - 1))
+                if p_idx >= code.co_posonlyargcount:
+                    keys.append((alias, p_name))
+    elif p_idx < kw_end:
+        keys.extend((n, p_name) for n in (*base, *ctor_names))
+    elif (code.co_flags & 0x04) and p_idx == kw_end:
+        keys.extend((n, "*") for n in (*base, *ctor_names))
+    elif code.co_flags & 0x08:
+        keys.extend((n, "**") for n in (*base, *ctor_names))
+    return keys
+
+
+def _mro_member(cls: Any, name: str) -> Any:
+    for base in vars(type)["__mro__"].__get__(cls):
+        if name in (bdict := vars(type)["__dict__"].__get__(base)):
+            return bdict[name]
+    return None
+
+
+def _is_isinstance_arg2(ns: dict[str, Any], ops: list[dis.Instruction], i: int, j: int) -> bool:
+    if "isinstance" in ns or j + 1 >= len(ops) or ops[j + 1].opname != "CALL" or ops[j + 1].arg != 2:
+        return False
+    for k in range(i - 1, max(-1, i - 8), -1):
+        if ops[k].opname in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS") and ops[k].argval == "isinstance":
+            return True
+        if ops[k].opname not in ("LOAD_FAST", "LOAD_FAST_BORROW", "LOAD_FAST_CHECK", "LOAD_ATTR", "BINARY_SUBSCR", "LOAD_CONST"):
+            return False
+    return False
+
+
+def _passed_owner_attrs(all_fns: Sequence[types.FunctionType]) -> set[str]:
+    attrs: set[str] = set()
+    for fn in all_fns:
+        ns, stack = fn.__globals__, [fn.__code__]
+        while stack:
+            code = stack.pop()
+            stack.extend(c for c in code.co_consts if type(c) is types.CodeType)
+            ops = [o for o in dis.get_instructions(code) if o.opname not in ("CACHE", "NOP", "EXTENDED_ARG", "PRECALL")]
+            i = 0
+            while i < len(ops):
+                op = ops[i]
+                if op.opname in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS") and (
+                    type(v := ns.get(op.argval)) is types.ModuleType or issubclass(type(v), type)
+                ):
+                    j = i
+                    while j + 1 < len(ops) and ops[j + 1].opname in ("LOAD_ATTR", "LOAD_METHOD"):
+                        j += 1
+                        v = (vars(v).get(ops[j].argval) if type(v) is types.ModuleType
+                             else _mro_member(v, ops[j].argval) if issubclass(type(v), type) else None)
+                    if (type(v) is types.ModuleType or issubclass(type(v), type)) and not _is_isinstance_arg2(ns, ops, i, j):
+                        attrs.update(vars(v).keys() if type(v) is types.ModuleType else (k for b in vars(type)["__mro__"].__get__(v) for k in vars(type)["__dict__"].__get__(b)))
+                    i = j + 1
+                    continue
+                i += 1
+    return attrs
+
+
+def collect_callee_aliases(
+    classes: Sequence[type], mod_callees: dict[str, set[type]], all_fns: Sequence[types.FunctionType],
+    g_bufs: frozenset[str],
+) -> tuple[dict[int, list[str]], dict[int, list[str]], set[str], set[str], set[str], set[int], dict[int, str], set[str]]:
+    """Map resolved constructors, function aliases, module forwards, bound methods, properties, and globals."""
+    aliases: dict[int, list[str]] = {}
+    fn_ext_aliases: dict[int, list[str]] = {}
+    all_fn_ids, non_inst = {id(f) for f in all_fns}, set(mod_callees) | set(g_bufs)
+    class_fn_ids, method_fn_ids, raw_props, cand_methods = set(), set(), {}, set()
+    for cls in classes:
+        for name, item in vars(type)["__dict__"].__get__(cls).items():
+            if type(item) is types.FunctionType:
+                class_fn_ids.add(id(item))
+                if not name.startswith("__"):
+                    method_fn_ids.add(id(item))
+                    cand_methods.add(name)
+            elif type(item) is property and type(item.fget) is types.FunctionType:
+                raw_props[id(item.fget)] = name
+                non_inst.add(name)
+            elif not name.startswith("__"):
+                non_inst.add(name)
+        for dunder in ("__init__", "__new__"):
+            if type(member := _mro_member(cls, dunder)) is types.FunctionType:
+                aliases.setdefault(id(member), []).append(cls.__name__)
+    global_fn_ids, free_fn_names, bound_globals, seen_ns = set(), set(), set(), set()
+    for fn in all_fns:
+        if id(fn) not in class_fn_ids:
+            free_fn_names.add(fn.__code__.co_name)
+        for k, v in fn.__globals__.items():
+            if type(v) is types.FunctionType:
+                global_fn_ids.add(id(v))
+            elif type(v) is types.MethodType:
+                bound_globals.add(k)
+        non_inst.update(op.argval for op in dis.get_instructions(fn.__code__) if op.opname == "STORE_ATTR" and type(op.argval) is str)
+        for ns in (fn.__globals__, *(vars(m) for m in fn.__globals__.values() if type(m) is types.ModuleType)):
+            if id(ns) in seen_ns:
+                continue
+            seen_ns.add(id(ns))
+            for k, raw in ns.items():
+                v = raw.func if type(raw) is functools.partial else raw
+                if type(v) is types.FunctionType and id(v) in all_fn_ids and k != v.__code__.co_name:
+                    fn_ext_aliases.setdefault(id(v), []).append(k)
+                elif issubclass(type(v), type):
+                    for dunder in ("__init__", "__new__"):
+                        if type(mem := _mro_member(v, dunder)) is types.FunctionType and id(mem) in all_fn_ids:
+                            aliases.setdefault(id(mem), []).append(k)
+    prop_getters = {fid: name for fid, name in raw_props.items() if fid not in class_fn_ids and fid not in global_fn_ids}
+    bound_methods = {
+        name for name in cand_methods - non_inst - free_fn_names
+        if all((m := _mro_member(cls, name)) is None or (type(m) is types.FunctionType and id(m) in all_fn_ids) for cls in classes)
+    }
+    inst_methods = cand_methods - non_inst - _passed_owner_attrs(all_fns)
+    fn_names, safe_mod_names = {f.__code__.co_name for f in all_fns}, set()
+    for mname, mtypes in mod_callees.items():
+        if mname in fn_names:
+            continue
+        fwds = [m for mt in mtypes if type(m := _mro_member(mt, "forward")) is types.FunctionType and id(m) in all_fn_ids]
+        if len(fwds) == len(mtypes) and fwds:
+            safe_mod_names.add(mname)
+            for f in fwds:
+                aliases.setdefault(id(f), []).append(mname)
+    return aliases, fn_ext_aliases, safe_mod_names, bound_methods, inst_methods, method_fn_ids, prop_getters, bound_globals

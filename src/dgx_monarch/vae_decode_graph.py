@@ -11,10 +11,10 @@ import importlib.util
 import sys
 import types
 from collections import OrderedDict
-from enum import Enum, EnumType
 from typing import Any
 
 from .vae_decode_code import _BUILTIN, _PLAIN, NoCensus, _owner_state, _Reader, qualified
+from .vae_decode_declarations import enum_descriptor_items, only_isinstance_ref, safe_enum_state
 
 STORES = ("_modules", "_parameters", "_buffers")
 _HOOKS = frozenset({
@@ -141,6 +141,7 @@ class Graph:
         self.transient: list[tuple[int, str, str, Any]] = []
         self.buffers: set[str] = set()
         self.params: set[str] = set()
+        self.mod_callees: dict[str, set[type]] = {}
         persistent: set[int] = set()
         self.digest = hashlib.sha256()
         torch = sys.modules.get("torch.nn.modules.module")
@@ -151,8 +152,7 @@ class Graph:
             raise NoCensus(_NO_MODEL)
         seen: dict[int, int] = {}
         active: set[int] = set()
-        remaining = 32768
-        text = 4 << 20
+        remaining, text = 32768, 4 << 20
 
         def visit(obj: Any, path: str) -> int:
             nonlocal remaining, text
@@ -166,8 +166,7 @@ class Graph:
             self.nodes.append((path, obj))
             active.add(id(obj))
             state = _module(obj, base)
-            remaining -= sum(len(state[k]) for k in STORES)
-            if remaining < 0:
+            if (remaining := remaining - sum(len(state[k]) for k in STORES)) < 0:
                 raise NoCensus("the decoder has too many registered entries")
             for key in STORES:
                 entries = state[key]
@@ -175,8 +174,7 @@ class Graph:
                     if not name or "." in name or name in state:
                         raise NoCensus("a decoder registration is ambiguous")
                     full = path + "." + name if path else name
-                    text -= len(full)
-                    if text < 0:
+                    if (text := text - len(full)) < 0:
                         raise NoCensus("the decoder registration paths are too long")
                     target = None if child is None else visit(child, full) if key == "_modules" else "tensor"
                     self.digest.update(ascii((index, key, name, target)).encode() + b"\0")
@@ -187,6 +185,8 @@ class Graph:
             persistent.update(id(v) for v in state["_parameters"].values() if v is not None)
             self.buffers.update(state["_buffers"])
             self.params.update(state["_parameters"])
+            for name, child in ((n, c) for n, c in state["_modules"].items() if c is not None):
+                self.mod_callees.setdefault(name, set()).add(type(child))
             for name, tensor in state["_buffers"].items():
                 if name in transient:
                     self.transient.append((index, path, name, tensor))
@@ -215,7 +215,7 @@ class Settings:
         self.containers: dict[str, dict[int, Any]] = {}
         self.tracked: set[str] = set()
         self.buffers: set[str] = set()
-        self.params: set[str] = set()
+        self.mod_callees: dict[str, set[type]] = {}
         self.active_inits: set[types.FunctionType] = set()
         self.dead_methods: set[types.FunctionType] = set()
 
@@ -317,20 +317,19 @@ def active_constructors(
     active: set[types.FunctionType] = set()
     live: set[int] = set()
     for _ in range(len(reader._classes) + 1):
-        live = {cid for c, cid in reader.bound_classes if c not in inactive or c in active}
+        live = {cid for c, cid in reader.bound_classes
+                if c is not None and (c not in inactive or c in active)
+                and not (cid in reader._classes and only_isinstance_ref(c, reader._classes[cid][0]))}
+        live.update(id(b) for cid in list(live) if cid in reader._classes and cid not in graph_classes
+                    for b in _bases(reader._classes[cid][0]))
         nxt = {fn for cid, (o, _) in reader._classes.items() if cid in live and cid not in graph_classes
-               and type(fn := vars(type)["__dict__"].__get__(o).get("__init__")) is types.FunctionType}
+               and type(fn := _members(o).get("__init__")) is types.FunctionType}
         if nxt == active:
             break
         active = nxt
-    dead: set[types.FunctionType] = set()
-    for cid, (owner, _) in reader._classes.items():
-        if cid in graph_classes or cid in live:
-            continue
-        for val in vars(type)["__dict__"].__get__(owner).values():
-            fn = val.__func__ if type(val) in (staticmethod, classmethod) else val
-            if type(fn) is types.FunctionType:
-                dead.add(fn)
+    dead = {fn for cid, (o, _) in reader._classes.items() if cid not in graph_classes and cid not in live
+            for val in _members(o).values()
+            if type(fn := val.__func__ if type(val) in (staticmethod, classmethod) else val) is types.FunctionType}
     return active, dead
 
 
@@ -475,8 +474,10 @@ def _ext_digest(reader: _Reader, val: Any, seen: set[int], budget: list[int], de
     torch_mod = sys.modules.get("torch")
     if type(torch_mod) is types.ModuleType and cls is vars(torch_mod).get("dtype"):
         return f"dtype:{val}"
-    if type(cls) is EnumType and not callable(val) and isinstance(val, Enum) and type(vars(val).get("_value_")) in _PLAIN:
-        return f"enum:{qualified(cls)}.{vars(val)['_name_']}:{reader._capture(vars(val)['_value_'])}"
+    if (es := safe_enum_state(val, cls)) is not None:
+        parts = [reader._capture(es[1]), *[(k, _ext_digest(reader, v, seen, budget, depth + 1)) for k, v in es[2].items()],
+                 *[(k, [_ext_digest(reader, it, seen, budget, depth + 1) for it in enum_descriptor_items(v)]) for k, v in es[3]]]
+        return f"enum:{qualified(cls)}.{es[0]}:{hashlib.sha256(repr(parts).encode()).hexdigest()}"
     return f"callable:{_ext_digest(reader, cls, seen, budget, depth + 1)}" if callable(val) and stateless_callable_ok(val, cls) else f"obj:{qualified(cls)}"
 
 

@@ -12,44 +12,21 @@ import types
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from enum import Enum, EnumType
 from typing import Any, cast
 
-from . import vae_decode_classes as _cls
-from . import vae_decode_code as _code
-from . import vae_decode_state as _st
-from .vae_decode_code import NoCensus, _Reader
+from .vae_decode_classes import _top_fast_local
+from .vae_decode_code import _BUILTIN, _METADATA, _PLAIN, NoCensus, _outside, _Reader, canonical, qualified
+from .vae_decode_declarations import enum_descriptor_items, safe_enum_class, safe_enum_state
 from .vae_decode_graph import Graph, Settings, active_constructors, attributes
 from .vae_decode_reads import _nested, bound, global_reads, reviewed_use
-from .vae_decode_wrappers import unsafe_init_ref
+from .vae_decode_state import _arguments, _selection
+from .vae_decode_wrappers import unsafe_init_ref, writes_local
 
-_BUILTIN, _METADATA, _PLAIN = _code._BUILTIN, _code._METADATA, _code._PLAIN
-_outside, _owner_state, canonical = _code._outside, _code._owner_state, _code.canonical
-check_bound_builtin, qualified, unwrapped = _code.check_bound_builtin, _code.qualified, _code.unwrapped
-_STATE_LIBRARY_PACKAGES, check_class_state = _cls._STATE_LIBRARY_PACKAGES, _cls.check_class_state
-is_canonical_outside, is_real_state_library, stateless_callable_ok = (
-    _cls.is_canonical_outside, _cls.is_real_state_library, _cls.stateless_callable_ok,
-)
-_arguments, _reviewed_stock_global_write = _st._arguments, _st._reviewed_stock_global_write
-_reviewed_stock_table_read, _selection, captures = _st._reviewed_stock_table_read, _st._selection, _st.captures
-check_module_uses, global_writes, is_real_external_module = (
-    _st.check_module_uses, _st.global_writes, _st.is_real_external_module,
-)
-partial, receiver, table_use, unresolved_module = _st.partial, _st.receiver, _st.table_use, _st.unresolved_module
-
-_LTX = "comfy.ldm.lightricks.vae."
-_VIDEO = _LTX + "causal_video_autoencoder"
-_CONV = _LTX + "causal_conv3d"
-_NA = _LTX + "na_diffusion_decoder"
-_CACHE = "temporal_cache_state"
-_BLOCKS = frozenset({
-    _CONV + ".CausalConv3d", _VIDEO + ".ResnetBlock3D",
-    _VIDEO + ".DepthToSpaceUpsample", _VIDEO + ".SpaceToDepthDownsample",
-})
+_LTX, _CACHE = "comfy.ldm.lightricks.vae.", "temporal_cache_state"
+_VIDEO, _CONV, _NA = _LTX + "causal_video_autoencoder", _LTX + "causal_conv3d", _LTX + "na_diffusion_decoder"
+_BLOCKS = frozenset({_CONV + ".CausalConv3d", _VIDEO + ".ResnetBlock3D", _VIDEO + ".DepthToSpaceUpsample", _VIDEO + ".SpaceToDepthDownsample"})
 _ROOTS = frozenset({_VIDEO + ".VideoVAE", _NA + ".CausalDiffusionVAE"})
-_CACHE_CALLS = {cls + ".forward" for cls in _BLOCKS} | {
-    _VIDEO + ".mark_conv3d_ended", _VIDEO + ".Encoder.forward", _VIDEO + ".Decoder.forward",
-}
+_CACHE_CALLS = {c + ".forward" for c in _BLOCKS} | {_VIDEO + ".mark_conv3d_ended", _VIDEO + ".Encoder.forward", _VIDEO + ".Decoder.forward"}
 
 
 def _reviewed_method(cls: type, name: str) -> bool:
@@ -242,6 +219,7 @@ def _check_settings_uses(
 ) -> None:
     remaining = 65536
     for fn in fns:
+        is_active_init = fn in settings.active_inits
         for code in _nested(fn.__code__):
             if code is fn.__code__ and fn in inactive:
                 continue
@@ -257,11 +235,16 @@ def _check_settings_uses(
                 raise NoCensus("the decoder inspects instance settings via pattern matching")
             if not names:
                 continue
+            self_ok = (is_active_init and code is fn.__code__ and code.co_argcount >= 1
+                       and code.co_varnames[0] not in code.co_cellvars
+                       and not any(writes_local(ins, code.co_varnames[0]) for ins in ops))
             for index, op in enumerate(ops):
                 if op.opname not in ("LOAD_ATTR", "LOAD_METHOD", "STORE_ATTR", "DELETE_ATTR"):
                     continue
                 name = op.argval
                 if name not in names:
+                    continue
+                if op.opname == "STORE_ATTR" and self_ok and index >= 1 and _top_fast_local(ops[index - 1]) == code.co_varnames[0]:
                     continue
                 if op.opname in ("STORE_ATTR", "DELETE_ATTR"):
                     raise NoCensus(f"the decoder may update its {name} setting between units")
@@ -279,7 +262,7 @@ def check_history(graph: Graph, settings: Settings) -> set[types.FunctionType]:
     if _CACHE in settings.names:
         _cache_owners(graph, settings)
     inactive = check_declarations(settings.reader)
-    settings.buffers = graph.buffers
+    settings.buffers, settings.mod_callees = graph.buffers | graph.params, graph.mod_callees
     settings.active_inits, settings.dead_methods = active_constructors(graph, settings.reader, inactive)
     root = graph.nodes[0][1]
     state = attributes(root)
@@ -290,7 +273,7 @@ def check_history(graph: Graph, settings: Settings) -> set[types.FunctionType]:
             entry = vars(type)["__dict__"].__get__(owner).get(name)
             if type(entry) is types.FunctionType:
                 _entry_reads(entry, state["_non_persistent_buffers_set"])
-    _check_settings_uses(dict.fromkeys(settings.reader.references), inactive, settings, tracked)
+    _check_settings_uses(dict.fromkeys(settings.reader.references), inactive - settings.active_inits, settings, tracked)
     return inactive
 
 
@@ -299,6 +282,10 @@ def _scan_external_value(
     budget: list[int], depth: int = 0, *, instance_only: bool = False,
 ) -> None:
     """Validate external values, captures, classes, and callables without altering census digests."""
+    from .vae_decode_classes import is_canonical_outside, stateless_callable_ok
+    from .vae_decode_code import _owner_state, check_bound_builtin, unwrapped
+    from .vae_decode_state import partial, receiver
+
     pending, seen, seen_classes, direct, ext_ctors = ctx
     budget[0] -= 1
     if budget[0] < 0 or depth > 8:
@@ -368,7 +355,14 @@ def _scan_external_value(
         if is_canonical_outside(value) or canonical(value, _LIBRARY_CLASSES) or canonical(value, _BASES):
             return
         if type(value) is not type:
-            raise NoCensus("an external decoder class uses a custom metaclass")
+            if (ec := safe_enum_class(value)) is None:
+                raise NoCensus("an external decoder class uses a custom metaclass")
+            seen_classes[id(value)] = value
+            for entry in ec:
+                for _k, v in (*entry[2].items(), *entry[3]):
+                    for item in enum_descriptor_items(v):
+                        _scan_external_value(item, ctx, budget, depth + 1)
+            return
         seen_classes[id(value)] = value
         for owner in vars(type)["__mro__"].__get__(value):
             if is_canonical_outside(owner) or canonical(owner, _BASES) or canonical(owner, _LIBRARY_CLASSES):
@@ -399,7 +393,10 @@ def _scan_external_value(
     if type(value) is getattr(sys.modules.get("torch"), "dtype", None):
         return
     cls = type(value)
-    if type(cls) is EnumType and not callable(value) and isinstance(value, Enum) and type(vars(value).get("_value_")) in _PLAIN:
+    if (es := safe_enum_state(value, cls)) is not None:
+        for _k, v in (*es[2].items(), *es[3]):
+            for item in enum_descriptor_items(v):
+                _scan_external_value(item, ctx, budget, depth + 1)
         return
     if callable(value) and stateless_callable_ok(value, cls):
         _entry_reads(vars(type)["__dict__"].__get__(cls)["__call__"], set())
@@ -412,6 +409,8 @@ def _check_external_captures(
     fn: types.FunctionType, ctx: tuple[list[types.FunctionType], dict[int, Any], dict[int, type], set[int], dict[int, tuple[types.FunctionType, int]]],
 ) -> None:
     """Validate defaults and closure cells of transitively discovered external functions."""
+    from .vae_decode_state import captures
+
     captures(fn, entry=False, owner=None)
     budget = [4096]
     for item in (*(fn.__defaults__ or ()), *((fn.__kwdefaults__ or {}).values()), *vars(fn).values()):
@@ -432,7 +431,11 @@ def check_external_and_class_state(
     attention_only: bool = False, held_vals: Sequence[Any] = (), settings: Settings | None = None,
 ) -> None:
     """Verify outside-package helpers, cross-package reads, module uses, and class-held state safety."""
+    from .vae_decode_classes import _STATE_LIBRARY_PACKAGES, check_class_state, is_real_state_library
+    from .vae_decode_state import global_writes, is_real_external_module, table_use, unresolved_module
+
     pending = list(external_fns)
+    from .vae_decode_state import _reviewed_stock_global_write, _reviewed_stock_table_read, check_module_uses
     seen: dict[int, types.FunctionType] = {}
     seen_classes: dict[int, type] = {}
     direct: set[int] = {id(fn) for fn in external_fns}

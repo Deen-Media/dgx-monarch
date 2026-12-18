@@ -2185,6 +2185,10 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "    return x * factor\n"
         "def scale_global(x):\n"
         "    return x * FACTOR\n"
+        "class _ExtSink:\n"
+        "    def __init__(self, t):\n"
+        "        t.add_(1)\n"
+        "ExtSink = _ExtSink\n"
         "def scale_ns(x):\n"
         "    c = CFG\n"
         "    return x * c.factor\n",
@@ -2636,9 +2640,317 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "    unused = EVIL_CLASS_OBJ\n"
         "    def __init__(self):\n"
         "        self.unused = 0\n"
-        "        self.first_stage_model = ReadOnlyMod()\n",
+        "        self.first_stage_model = ReadOnlyMod()\n"
+        "class PersistentBufNarrowMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(1))\n"
+        "    def decode(self, x):\n"
+        "        self.counter.narrow(0, 0, 1).add_(1)\n"
+        "        return x + self.counter\n"
+        "class PersistentBufNarrowVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = PersistentBufNarrowMod()\n"
+        "class PersistentBufTorchNarrowMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(1))\n"
+        "    def decode(self, x):\n"
+        "        torch.narrow(self.counter, 0, 0, 1).add_(1)\n"
+        "        return x + self.counter\n"
+        "class PersistentBufTorchNarrowVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = PersistentBufTorchNarrowMod()\n"
+        "class _BaseBufArgSink:\n"
+        "    def __init__(self, t):\n"
+        "        t.add_(1)\n"
+        "class _SubBufArgSink(_BaseBufArgSink):\n"
+        "    pass\n"
+        "_AliasBufArgSink = _BaseBufArgSink\n"
+        "class SinkBufArgMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(()))\n"
+        "    def decode(self, x):\n"
+        "        _BaseBufArgSink(self.counter)\n"
+        "        return x + self.counter\n"
+        "class SinkBufArgVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = SinkBufArgMod()\n"
+        "class SubSinkBufArgMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(()))\n"
+        "    def decode(self, x):\n"
+        "        _SubBufArgSink(self.counter)\n"
+        "        return x + self.counter\n"
+        "class SubSinkBufArgVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = SubSinkBufArgMod()\n"
+        "class AliasSinkBufArgMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(()))\n"
+        "    def decode(self, x):\n"
+        "        _AliasBufArgSink(self.counter)\n"
+        "        return x + self.counter\n"
+        "class AliasSinkBufArgVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = AliasSinkBufArgMod()\n"
+        "class ExtSinkBufArgMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(()))\n"
+        "    def decode(self, x):\n"
+        "        ext_inst.ExtSink(self.counter)\n"
+        "        return x + self.counter\n"
+        "class ExtSinkBufArgVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = ExtSinkBufArgMod()\n"
+        "class _BaseHistSink:\n"
+        "    def __init__(self, mod):\n"
+        "        mod.history[0] += 1\n"
+        "class _SubHistSink(_BaseHistSink):\n"
+        "    pass\n"
+        "class SinkInstHistoryMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.history = [0]\n"
+        "    def decode(self, x):\n"
+        "        _BaseHistSink(self)\n"
+        "        return x + self.history[0]\n"
+        "class SinkInstHistoryVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = SinkInstHistoryMod()\n"
+        "class SubSinkInstHistoryMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.history = [0]\n"
+        "    def decode(self, x):\n"
+        "        _SubHistSink(self)\n"
+        "        return x + self.history[0]\n"
+        "class SubSinkInstHistoryVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = SubSinkInstHistoryMod()\n"
+        "class _FlagSink:\n"
+        "    def __init__(self, mod):\n"
+        "        mod.flag = 1\n"
+        "class SinkInstFlagMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.flag = 0\n"
+        "    def decode(self, x):\n"
+        "        _FlagSink(self)\n"
+        "        return x + self.flag\n"
+        "class SinkInstFlagVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = SinkInstFlagMod()\n"
+        "class ParamDirectMutMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.weight = torch.nn.Parameter(torch.zeros(()), requires_grad=False)\n"
+        "    def decode(self, x):\n"
+        "        self.weight.add_(1)\n"
+        "        return x + self.weight\n"
+        "class ParamDirectMutVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = ParamDirectMutMod()\n"
+        "def _kw_bump(v, *, other=0, dst):\n"
+        "    dst.add_(v + other)\n"
+        "class BufOutKwMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(()))\n"
+        "    def decode(self, x):\n"
+        "        torch.add(self.counter, 1, out=self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufOutKwVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = BufOutKwMod()\n"
+        "class BufKwOnlyMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(()))\n"
+        "    def decode(self, x):\n"
+        "        _kw_bump(1, dst=self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufKwOnlyVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = BufKwOnlyMod()\n"
+        "def _leak_view(t):\n"
+        "    return t.narrow(0, 0, 1)\n"
+        "class LeakViewHelperMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(1))\n"
+        "    def decode(self, x):\n"
+        "        _leak_view(self.counter).add_(1)\n"
+        "        return x + self.counter\n"
+        "class LeakViewHelperVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = LeakViewHelperMod()\n"
+        "class _LeakyChildFF(torch.nn.Module):\n"
+        "    def forward(self, x, *, residual_scale=None):\n"
+        "        return residual_scale\n"
+        "class LeakyChildMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.ff = _LeakyChildFF()\n"
+        "        self.scale = torch.nn.Parameter(torch.zeros(()), requires_grad=False)\n"
+        "    def decode(self, x):\n"
+        "        self.ff(x, residual_scale=self.scale).add_(1)\n"
+        "        return x + self.scale\n"
+        "class LeakyChildVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = LeakyChildMod()\n"
+        "class PropLeakMutMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(1), persistent=True)\n"
+        "    @property\n"
+        "    def sneaky(self):\n"
+        "        return self.counter\n"
+        "    def decode(self, x):\n"
+        "        self.sneaky.add_(1)\n"
+        "        return x + self.counter\n"
+        "class PropLeakMutVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = PropLeakMutMod()\n"
+        "class ChainedPropLeakMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(1), persistent=True)\n"
+        "    @property\n"
+        "    def step_a(self):\n"
+        "        return self.counter\n"
+        "    @property\n"
+        "    def step_b(self):\n"
+        "        return self.step_a\n"
+        "    def decode(self, x):\n"
+        "        self.step_b.add_(1)\n"
+        "        return x + self.counter\n"
+        "class ChainedPropLeakVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = ChainedPropLeakMod()\n"
+        "class PropGetattrLeakMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(1), persistent=True)\n"
+        "    @property\n"
+        "    def sneaky(self):\n"
+        "        return self.counter\n"
+        "    def decode(self, x):\n"
+        "        getattr(self, 'sneaky').add_(1)\n"
+        "        return x + self.counter\n"
+        "class PropGetattrLeakVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = PropGetattrLeakMod()\n"
+        "class PropFgetLeakMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(1), persistent=True)\n"
+        "    @property\n"
+        "    def sneaky(self):\n"
+        "        return self.counter\n"
+        "    def decode(self, x):\n"
+        "        PropFgetLeakMod.sneaky.fget(self).add_(1)\n"
+        "        return x + self.counter\n"
+        "class PropFgetLeakVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = PropFgetLeakMod()\n"
+        "def linear(t):\n"
+        "    return t\n"
+        "class SafeOutputShadowPyMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(1), persistent=True)\n"
+        "    def decode(self, x):\n"
+        "        linear(self.counter).add_(1)\n"
+        "        return x + self.counter\n"
+        "class SafeOutputShadowPyVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = SafeOutputShadowPyMod()\n"
+        "zeros_like = torch.Tensor.detach\n"
+        "class SafeOutputShadowCMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(1), persistent=True)\n"
+        "    def decode(self, x):\n"
+        "        zeros_like(self.counter).add_(1)\n"
+        "        return x + self.counter\n"
+        "class SafeOutputShadowCVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = SafeOutputShadowCMod()\n"
+        "class SelfMethodLeakMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(1), persistent=True)\n"
+        "    def leak_view(self, buf):\n"
+        "        return buf.narrow(0, 0, 1)\n"
+        "    def decode(self, x):\n"
+        "        self.leak_view(self.counter).add_(1)\n"
+        "        return x + self.counter\n"
+        "class SelfMethodLeakVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = SelfMethodLeakMod()\n"
+        "class SelfMethodSinkMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(1), persistent=True)\n"
+        "    def sink_pair(self, a, b):\n"
+        "        b.add_(1)\n"
+        "        return a\n"
+        "    def decode(self, x):\n"
+        "        self.sink_pair(x, self.counter)\n"
+        "        return x + self.counter\n"
+        "class SelfMethodSinkVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = SelfMethodSinkMod()\n"
+        "def relay_mod_f(mod, x, buf):\n"
+        "    return mod.relay_mod_f(buf, x)\n"
+        "class PassedModCollisionMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(1), persistent=True)\n"
+        "    def relay_mod_f(self, a, b):\n"
+        "        return a\n"
+        "    def decode(self, x):\n"
+        "        relay_mod_f(ext_inst, x, self.counter)\n"
+        "        return x + self.counter\n"
+        "class PassedModCollisionVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = PassedModCollisionMod()\n"
+        "class RmsRopeMutArg0Mod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(1), persistent=True)\n"
+        "    def decode(self, x):\n"
+        "        ext_inst.rms_rope_(self.counter, x, x, x, x)\n"
+        "        return x + self.counter\n"
+        "class RmsRopeMutArg0VAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = RmsRopeMutArg0Mod()\n"
+        "rms_rope_ = torch.Tensor.add_\n"
+        "class RmsRopeShadowMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_buffer('counter', torch.zeros(1), persistent=True)\n"
+        "    def decode(self, x):\n"
+        "        rms_rope_(self.counter, 1)\n"
+        "        return x + self.counter\n"
+        "class RmsRopeShadowVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = RmsRopeShadowMod()\n",
         vars(op_probe),
     )
+    def _ext_relay_mod_f(a, b):
+        a.add_(1)
+        return b
+    def _ext_rms_rope_(q, k, freqs, qw, kw):
+        q.add_(1)
+        return q, k
+    ext_inst_mod.relay_mod_f = _ext_relay_mod_f
+    ext_inst_mod.rms_rope_ = _ext_rms_rope_
     monkeypatch.setitem(sys.modules, "comfy.ldm.wan._op_mut_probe", op_probe)
     # Positive control: pure read-only access to the class container passes census without touching unrelated EvilNS,
     # and outer-VAE shadow checking against an unrelated class member never executes a foreign __class__ property.
@@ -2691,6 +3003,31 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         op_probe.SinkBufMutVAE,
         op_probe.SinkCtorClassVAE,
         op_probe.ExtScaleNamespaceVAE,
+        op_probe.PersistentBufNarrowVAE,
+        op_probe.PersistentBufTorchNarrowVAE,
+        op_probe.SinkBufArgVAE,
+        op_probe.SubSinkBufArgVAE,
+        op_probe.AliasSinkBufArgVAE,
+        op_probe.ExtSinkBufArgVAE,
+        op_probe.SinkInstHistoryVAE,
+        op_probe.SubSinkInstHistoryVAE,
+        op_probe.SinkInstFlagVAE,
+        op_probe.ParamDirectMutVAE,
+        op_probe.BufOutKwVAE,
+        op_probe.BufKwOnlyVAE,
+        op_probe.LeakViewHelperVAE,
+        op_probe.LeakyChildVAE,
+        op_probe.PropLeakMutVAE,
+        op_probe.ChainedPropLeakVAE,
+        op_probe.PropGetattrLeakVAE,
+        op_probe.PropFgetLeakVAE,
+        op_probe.SafeOutputShadowPyVAE,
+        op_probe.SafeOutputShadowCVAE,
+        op_probe.SelfMethodLeakVAE,
+        op_probe.SelfMethodSinkVAE,
+        op_probe.PassedModCollisionVAE,
+        op_probe.RmsRopeMutArg0VAE,
+        op_probe.RmsRopeShadowVAE,
     ):
         with pytest.raises(NoCensus):
             vae_decode_census.census(vae_cls())
@@ -2745,6 +3082,144 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         assert evil_mod.SIDE_EFFECTS == []
     finally:
         child_cls.forward = orig_forward
+
+    # 13. Python 3.11 KW_NAMES with UNKNOWN argval resolves keyword names from code.co_consts[op.arg].
+    from dgx_monarch import vae_decode_buffers
+
+    def _kw_proto(self):
+        return self.counter
+
+    fake_code = _kw_proto.__code__.replace(co_consts=(None, 1, ("out",), ("dst",)))
+    ops_out_311 = [
+        SimpleNamespace(opname="PUSH_NULL", opcode=0, arg=None, argval=None, offset=0),
+        SimpleNamespace(opname="LOAD_GLOBAL", opcode=0, arg=0, argval="fill", offset=2),
+        SimpleNamespace(opname="LOAD_CONST", opcode=0, arg=1, argval=1, offset=4),
+        SimpleNamespace(opname="LOAD_FAST", opcode=0, arg=0, argval="self", offset=6),
+        SimpleNamespace(opname="LOAD_ATTR", opcode=0, arg=0, argval="counter", offset=8),
+        SimpleNamespace(opname="KW_NAMES", opcode=0, arg=2, argval="UNKNOWN", offset=10),
+        SimpleNamespace(opname="CALL", opcode=0, arg=2, argval=2, offset=12),
+        SimpleNamespace(opname="RETURN_VALUE", opcode=0, arg=None, argval=None, offset=14),
+    ]
+    mut_311, _passed_311, _ret_311, _sto_311 = vae_decode_buffers._trace_taint(fake_code, ops_out_311, frozenset({"counter"}))
+    assert mut_311 is True
+    ops_dst_311 = [
+        SimpleNamespace(opname="PUSH_NULL", opcode=0, arg=None, argval=None, offset=0),
+        SimpleNamespace(opname="LOAD_GLOBAL", opcode=0, arg=0, argval="_kw_bump", offset=2),
+        SimpleNamespace(opname="LOAD_CONST", opcode=0, arg=1, argval=1, offset=4),
+        SimpleNamespace(opname="LOAD_FAST", opcode=0, arg=0, argval="self", offset=6),
+        SimpleNamespace(opname="LOAD_ATTR", opcode=0, arg=0, argval="counter", offset=8),
+        SimpleNamespace(opname="KW_NAMES", opcode=0, arg=3, argval="UNKNOWN", offset=10),
+        SimpleNamespace(opname="CALL", opcode=0, arg=2, argval=2, offset=12),
+        SimpleNamespace(opname="RETURN_VALUE", opcode=0, arg=None, argval=None, offset=14),
+    ]
+    _mut_d, passed_d, _ret_d, _sto_d = vae_decode_buffers._trace_taint(fake_code, ops_dst_311, frozenset({"counter"}))
+    assert ("_kw_bump", "dst") in passed_d
+
+    # 14. External Enum inspection must avoid descriptor execution, hash custom attributes, and reject stateful/mutable Enums.
+    from enum import Enum as _Enum
+
+    enum_mod = types.ModuleType("ext_enum_probe")
+    enum_mod.Enum = _Enum
+    enum_mod.SIDE_EFFECTS = []
+    enum_mod.ENUM_CALLS = [0]
+    exec(  # noqa: S102
+        "class Mode(Enum):\n"
+        "    ONE = 1\n"
+        "Mode.ONE.factor = 1\n"
+        "class ModeClsAttr(Enum):\n"
+        "    ONE = 1\n"
+        "ModeClsAttr.factor = 1\n"
+        "class EvilDictEnum(Enum):\n"
+        "    ONE = 1\n"
+        "    @property\n"
+        "    def __dict__(self):\n"
+        "        SIDE_EFFECTS.append('enum_dict')\n"
+        "        return {'_name_': 'ONE', '_value_': 1}\n"
+        "class StatefulPropEnum(Enum):\n"
+        "    ONE = 1\n"
+        "    @property\n"
+        "    def scale(self):\n"
+        "        ENUM_CALLS[0] += 1\n"
+        "        return ENUM_CALLS[0]\n"
+        "class MutableInstEnum(Enum):\n"
+        "    ONE = 1\n"
+        "MutableInstEnum.ONE.calls = [0]\n"
+        "class MutableClsEnum(Enum):\n"
+        "    ONE = 1\n"
+        "MutableClsEnum.CALLS = [0]\n"
+        "class SlottedEnum(Enum):\n"
+        "    __slots__ = ('factor',)\n"
+        "    ONE = 1\n",
+        vars(enum_mod),
+    )
+    monkeypatch.setitem(sys.modules, "ext_enum_probe", enum_mod)
+    enum_dec = types.ModuleType("comfy.ldm.wan._enum_dec_probe")
+    enum_dec.torch = torch
+    enum_dec.enum_mod = enum_mod
+    exec(  # noqa: S102
+        "class EnumFactorMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x * enum_mod.Mode.ONE.factor\n"
+        "class EnumFactorVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = EnumFactorMod()\n"
+        "class EnumClsFactorMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x * enum_mod.ModeClsAttr.ONE.factor\n"
+        "class EnumClsFactorVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = EnumClsFactorMod()\n"
+        "class EnumEvilDictMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + enum_mod.EvilDictEnum.ONE.value\n"
+        "class EnumEvilDictVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = EnumEvilDictMod()\n"
+        "class EnumStatefulPropMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x * enum_mod.StatefulPropEnum.ONE.scale\n"
+        "class EnumStatefulPropVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = EnumStatefulPropMod()\n"
+        "class EnumMutInstMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + enum_mod.MutableInstEnum.ONE.calls[0]\n"
+        "class EnumMutInstVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = EnumMutInstMod()\n"
+        "class EnumMutClsMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + enum_mod.MutableClsEnum.ONE.CALLS[0]\n"
+        "class EnumMutClsVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = EnumMutClsMod()\n"
+        "class EnumSlottedMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + enum_mod.SlottedEnum.ONE.value\n"
+        "class EnumSlottedVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = EnumSlottedMod()\n",
+        vars(enum_dec),
+    )
+    monkeypatch.setitem(sys.modules, "comfy.ldm.wan._enum_dec_probe", enum_dec)
+    d_enum_1 = vae_decode_census.digest(vae_decode_census.census(enum_dec.EnumFactorVAE()))
+    enum_mod.Mode.ONE.factor = 2
+    d_enum_2 = vae_decode_census.digest(vae_decode_census.census(enum_dec.EnumFactorVAE()))
+    assert d_enum_1 != d_enum_2
+    d_ecls_1 = vae_decode_census.digest(vae_decode_census.census(enum_dec.EnumClsFactorVAE()))
+    enum_mod.ModeClsAttr.factor = 2
+    d_ecls_2 = vae_decode_census.digest(vae_decode_census.census(enum_dec.EnumClsFactorVAE()))
+    assert d_ecls_1 != d_ecls_2
+    for vae_cls in (
+        enum_dec.EnumEvilDictVAE,
+        enum_dec.EnumStatefulPropVAE,
+        enum_dec.EnumMutInstVAE,
+        enum_dec.EnumMutClsVAE,
+        enum_dec.EnumSlottedVAE,
+    ):
+        with pytest.raises(NoCensus):
+            vae_decode_census.census(vae_cls())
+    assert enum_mod.SIDE_EFFECTS == []
 
 
 def test_split_h3_refuses_detached_saved_temporal_mismatch(comfy, monkeypatch):
