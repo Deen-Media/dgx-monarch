@@ -1055,3 +1055,144 @@ def test_pre_baseline_matching_h3_replacement_and_stateful_helpers_refuse_with_r
             vae_decode_census.census(wan_driver)
     finally:
         wan_mod.torch_cat_if_needed = orig_wan_helper
+
+
+def test_stateful_external_helpers_constructors_and_bound_builtins_refuse_census(comfy, monkeypatch):
+    """External helpers, invoked constructors, and bound mutable-table methods all fail census."""
+    import comfy.ldm.wan.vae as wan_mod
+
+    from dgx_monarch.vae_decode_code import NoCensus
+    from test_vae_decode_coverage import _generated
+
+    with torch.inference_mode():
+        wan_driver, _, _ = _generated(comfy, "wan21")
+
+    # Baseline stock Wan decoder passes census cleanly.
+    vae_decode_census.census(wan_driver)
+
+    # 1. External extension helper replacing a child module's forward:
+    #    both global rebind and mutable table mutation (direct, via nested helper,
+    #    or inside a spoofed stdlib namespace) are refused by census.
+    child_cls = type(wan_driver.first_stage_model.decoder.conv1)
+    orig_forward = child_cls.forward
+    ext_mod = types.ModuleType("ext_decoder_override")
+    ext_mod.COUNT = 0
+    ext_mod.CALLS = [0]
+    ext_sub = types.ModuleType("ext_decoder_sub")
+    ext_sub.CALLS = [0]
+    ext_mod.ext_sub = ext_sub
+    exec(  # noqa: S102 - test compiles external module helper
+        "def bump_global(self, x, *args, **kwargs):\n"
+        "    global COUNT\n"
+        "    COUNT += 1\n"
+        "    return x\n"
+        "def bump_list(self, x, *args, **kwargs):\n"
+        "    CALLS[0] += 1\n"
+        "    return x\n"
+        "def bump_nested(self, x, *args, **kwargs):\n"
+        "    return ext_sub.sub_bump(x)\n",
+        vars(ext_mod),
+    )
+    exec(  # noqa: S102 - test compiles second external module helper
+        "def sub_bump(x):\n"
+        "    CALLS[0] += 1\n"
+        "    return x\n",
+        vars(ext_sub),
+    )
+    spoof_ns: dict[str, object] = {"__name__": "math", "CALLS": [0]}
+    exec(  # noqa: S102 - test compiles spoofed-stdlib helper
+        "def spoof_forward(self, x, *args, **kwargs):\n"
+        "    CALLS[0] += 1\n"
+        "    return x\n",
+        spoof_ns,
+    )
+    monkeypatch.setitem(sys.modules, "ext_decoder_override", ext_mod)
+    monkeypatch.setitem(sys.modules, "ext_decoder_sub", ext_sub)
+    try:
+        child_cls.forward = ext_mod.bump_global
+        with pytest.raises(NoCensus, match="may rebind a global"):
+            vae_decode_census.census(wan_driver)
+
+        child_cls.forward = ext_mod.bump_list
+        with pytest.raises(NoCensus, match="change or share"):
+            vae_decode_census.census(wan_driver)
+
+        child_cls.forward = ext_mod.bump_nested
+        with pytest.raises(NoCensus, match="change or share"):
+            vae_decode_census.census(wan_driver)
+
+        child_cls.forward = spoof_ns["spoof_forward"]
+        with pytest.raises(NoCensus, match="change or share"):
+            vae_decode_census.census(wan_driver)
+    finally:
+        child_cls.forward = orig_forward
+
+    # 2. Constructor implicitly invoked by an active helper without naming __init__:
+    #    mutating CALLS[0] or rebinding a global in Counter.__init__ fails census
+    #    even when the active caller only reads CALLS[0] through a literal index.
+    orig_wan_helper = wan_mod.torch_cat_if_needed
+    monkeypatch.setitem(wan_mod.__dict__, "_TEST_CTOR_CALLS", [0])
+    monkeypatch.setitem(wan_mod.__dict__, "_TEST_CTOR_COUNT", 0)
+    ctor_holder: dict[str, object] = {}
+    exec(  # noqa: S102 - test compiles helper invoking stateful constructor
+        "class _TestListCounter:\n"
+        "    def __init__(self):\n"
+        "        _TEST_CTOR_CALLS[0] += 1\n"
+        "class _TestGlobalCounter:\n"
+        "    def __init__(self):\n"
+        "        global _TEST_CTOR_COUNT\n"
+        "        _TEST_CTOR_COUNT += 1\n"
+        "def helper_list_ctor(xl, dim):\n"
+        "    _TestListCounter()\n"
+        "    return xl[0] + _TEST_CTOR_CALLS[0]\n"
+        "def helper_global_ctor(xl, dim):\n"
+        "    _TestGlobalCounter()\n"
+        "    return xl[0]\n",
+        wan_mod.__dict__,
+        ctor_holder,
+    )
+    monkeypatch.setitem(wan_mod.__dict__, "_TestListCounter", ctor_holder["_TestListCounter"])
+    monkeypatch.setitem(wan_mod.__dict__, "_TestGlobalCounter", ctor_holder["_TestGlobalCounter"])
+    try:
+        wan_mod.torch_cat_if_needed = ctor_holder["helper_list_ctor"]
+        with pytest.raises(NoCensus, match="change or share"):
+            vae_decode_census.census(wan_driver)
+
+        wan_mod.torch_cat_if_needed = ctor_holder["helper_global_ctor"]
+        with pytest.raises(NoCensus, match="may rebind a global"):
+            vae_decode_census.census(wan_driver)
+    finally:
+        wan_mod.torch_cat_if_needed = orig_wan_helper
+
+    # 3. Bound mutable-table methods (BuiltinFunctionType, MethodWrapperType,
+    #    nested in a table, and custom classmethod builtin) all fail census.
+    calls_seq = [1, 2, 3]
+    monkeypatch.setitem(wan_mod.__dict__, "_TEST_NEXT_POP", calls_seq.pop)
+    monkeypatch.setitem(wan_mod.__dict__, "_TEST_NEXT_GET", calls_seq.__getitem__)
+    monkeypatch.setitem(wan_mod.__dict__, "_TEST_NEXT_TABLE", {"next": calls_seq.pop})
+
+    class _CustomDict(dict):
+        pass
+
+    monkeypatch.setitem(wan_mod.__dict__, "_TEST_CUSTOM_FROMKEYS", _CustomDict.fromkeys)
+    builtin_holder: dict[str, object] = {}
+    exec(  # noqa: S102 - test compiles helpers calling bound builtin methods
+        "def helper_pop(xl, dim):\n"
+        "    return xl[0] + _TEST_NEXT_POP()\n"
+        "def helper_getitem(xl, dim):\n"
+        "    return xl[0] + _TEST_NEXT_GET(0)\n"
+        "def helper_table_pop(xl, dim):\n"
+        "    return xl[0] + _TEST_NEXT_TABLE['next']()\n"
+        "def helper_custom_fromkeys(xl, dim):\n"
+        "    _TEST_CUSTOM_FROMKEYS((1,))\n"
+        "    return xl[0]\n",
+        wan_mod.__dict__,
+        builtin_holder,
+    )
+    try:
+        for fn_name in ("helper_pop", "helper_getitem", "helper_table_pop", "helper_custom_fromkeys"):
+            wan_mod.torch_cat_if_needed = builtin_holder[fn_name]
+            with pytest.raises(NoCensus, match="bound builtin method"):
+                vae_decode_census.census(wan_driver)
+    finally:
+        wan_mod.torch_cat_if_needed = orig_wan_helper

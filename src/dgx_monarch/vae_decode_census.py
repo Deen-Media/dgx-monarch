@@ -47,7 +47,10 @@ from .vae_decode_graph import STORES, Graph, Settings, attributes, empty_store, 
 from .vae_decode_graph import held as held
 from .vae_decode_history import check_declarations, check_history
 from .vae_decode_reads import bound, global_reads, stock_consumer, top
-from .vae_decode_state import check_decoder_state, global_writes, table_use, unresolved_module
+from .vae_decode_state import (
+    _EXTERNAL_PACKAGES as _EXTERNAL,
+)
+from .vae_decode_state import check_decoder_state, global_writes, is_real_external_module, table_use, unresolved_module
 
 # vae_decode_env compares this name and rebinds it on the Worker.
 LEFT_TO_ENVIRONMENT = ("optimized_attention",)
@@ -146,9 +149,6 @@ def _table(value: Any, reader: _Reader, out: dict[str, str], scope: frozenset[st
     raise NoCensus(f"a decoder value of type {qualified(type(value))} cannot be compared")
 
 
-_EXTERNAL = frozenset({"torch", "einops", "comfy_kitchen"})
-
-
 def _tensor_methods(fn: types.FunctionType, reader: _Reader, out: dict[str, str]) -> None:
     """Method calls on a local tensor do not name torch as a global."""
     tensor = getattr(sys.modules.get("torch"), "Tensor", None)
@@ -211,13 +211,18 @@ def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners:
             raise NoCensus("the decoder calls too many functions to compare")
         followed[id(fn)] = fn
         namespace = fn.__globals__
-        package = top(str(namespace.get("__name__", "")))
+        package, skip_external = is_real_external_module(namespace)
         # Torch modules delegate from forward to torch.nn.functional. Read
         # this direct binding too, without traversing the entire framework.
         if package not in scope and not (package == "torch" and fn.__name__ == "forward"):
-            if reader.entry is None or package in _EXTERNAL or package in sys.stdlib_module_names:
+            if reader.entry is None:
+                if not skip_external:
+                    reader.external_fns.append(fn)
                 continue
-            scope = scope | {package}
+            if skip_external:
+                continue
+            if package:
+                scope = scope | {package}
         _tensor_methods(fn, reader, out)
         if reader.entry is not None:
             for key in global_writes(fn):
@@ -401,7 +406,7 @@ def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
     _follow(reader, out, scope, frozenset(owners))
     reader.check_placement(omitted, vae, graph)
     inactive = check_history(graph, settings)
-    check_decoder_state(reader.followed_fns, reader.table_reads, inactive, _bookkeeping)
+    check_decoder_state(reader.followed_fns, reader.table_reads, inactive, _bookkeeping, reader.external_fns)
     out["tree"] = tree.hexdigest()
     if graph.transient:
         from .vae_decode_buffers import proof

@@ -105,7 +105,9 @@ def top(module: str) -> str:
     return module.split(".", 1)[0]
 
 
-def bound(namespace: dict[str, Any], read: tuple[Any, ...], scope: frozenset[str]) -> tuple[str, str, Any, dict[str, Any]] | None:
+def bound(
+    namespace: dict[str, Any], read: tuple[Any, ...], scope: frozenset[str] | None,
+) -> tuple[str, str, Any, dict[str, Any]] | None:
     """Return the module, name, value and exact namespace holding the binding.
 
     None for a builtin, a name nothing binds, a module, and anything reached
@@ -135,7 +137,7 @@ def bound(namespace: dict[str, Any], read: tuple[Any, ...], scope: frozenset[str
             break
         module = str(getattr(value, "__name__", ""))
         held_here = vars(value)  # never a module's own __getattr__, which may import
-        if top(module) not in scope or name not in held_here:
+        if (scope is not None and top(module) not in scope) or name not in held_here:
             return None
         namespace = held_here
         value, place = held_here[name], (module, name)
@@ -302,7 +304,9 @@ def reviewed_use(fn: types.FunctionType, module: str) -> bool:
                          "comfy.ops.disable_weight_init.Conv2d.forward",
                          "comfy.ops.disable_weight_init.Conv3d.forward",
                          "comfy.ops.disable_weight_init.Conv3d._conv_forward",
-                         "comfy.ldm.wan.vae.CausalConv3d.forward")
+                         "comfy.ldm.wan.vae.CausalConv3d.forward",
+                         "comfy.ldm.lightricks.vae.na_diffusion_decoder.CausalDiffusionVAE.__init__",
+                         "comfy.ldm.minimax.vae.MiniMaxH3VideoVAE.__init__")
                 or code.co_freevars != ("__class__",) or fn.__closure__[0].cell_contents is not owner):
             return False
     if role == "comfy.sd.VAE.decode":

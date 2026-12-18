@@ -161,6 +161,19 @@ def _owner_state(owner: Any) -> Any:
     raise NoCensus("a bound method's owner cannot be compared")
 
 
+def check_bound_builtin(value: Any) -> None:
+    """Reject a bound builtin or method-wrapper whose receiver may hold mutable state."""
+    owner = getattr(value, "__self__", None)
+    if owner is None or type(owner) is types.ModuleType:
+        return
+    if type(owner) is type:
+        name = qualified(owner)
+        pkg = name.split(".", 1)[0]
+        if (pkg in ("builtins", "torch") or pkg in sys.stdlib_module_names) and canonical(owner, frozenset((name,))):
+            return
+    raise NoCensus("a bound builtin method cannot be compared")
+
+
 class _Reader:
     """One census pass: digests of code, with every class and function read once."""
 
@@ -180,6 +193,7 @@ class _Reader:
         self.references: list[types.FunctionType] = []
         self.followed_fns: list[types.FunctionType] = []
         self.table_reads: list[tuple[types.FunctionType, tuple[Any, ...], Any]] = []
+        self.external_fns: list[types.FunctionType] = []
         # Diagnostic code is hashed without following its globals. Retain
         # capture edges in case a real consumer later reaches that same object.
         self._parents: list[int] = []
@@ -314,8 +328,11 @@ class _Reader:
                         and vars(type)["__dict__"].__get__(base).get(value.__name__) is value):
                     return "torch.Tensor." + value.__name__
             if kind is types.BuiltinFunctionType:
-                owner = value.__self__
-                if owner is None or type(owner) is types.ModuleType or type(owner) is type:
+                try:
+                    check_bound_builtin(value)
+                except NoCensus:
+                    pass
+                else:
                     return self.value(value)
             raise NoCensus("a function captures an input that cannot be compared")
         # Only built-in lists, pairs and strings reach repr. Preserve argument
@@ -343,6 +360,7 @@ class _Reader:
         if isinstance(value, type):
             return "class:" + qualified(value)
         if isinstance(value, _BUILTIN):
+            check_bound_builtin(value)
             return f"builtin:{getattr(value, '__qualname__', getattr(value, '__name__', ''))}"
         # Data: a tensor, a dtype, a module, a settings object. Its kind is read, its content is not code.
         return "object:" + qualified(type(value))

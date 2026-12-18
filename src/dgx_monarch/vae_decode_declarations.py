@@ -68,6 +68,13 @@ DECLARATIONS = {
     "comfy.model_management.sync_all_offload_streams": {"a9058f6296ed6bb9eeafa880b05f50cc35774763e1a277d9b2acc1b68d856bf3"},
     "comfy.ops.MixedPrecisionOp.can_use_quantized_matmul": {"2e5bf07a45552decc0317c0304268ce0309c839e9c148eac635a99087647508a"},
     "comfy.ops._eager_input_act": {"d5d7afb2100a62d3502e7d503ea96b9b6149f3959481385303d07d657355a326"},
+    # Stock decoder constructors whose table reads configure already-built modules.
+    "comfy.ldm.lightricks.vae.na_diffusion_decoder.CausalDiffusionVAE.__init__": {
+        "004685b4e489fac9dab4e368baed0a3494f067519da1e7cb6cab455c114f6a3d",
+    },
+    "comfy.ldm.minimax.vae.MiniMaxH3VideoVAE.__init__": {
+        "bd8d7d593b92c5d2079d15b17274cbabaaefa407d3de6a3f487155f86fc7edaa",
+    },
     # Release dependencies. Matching these does not authorize a stream or VBAR transfer.
     "comfy_aimdo.model_vbar.vbar_unpin": {"e9f73c2a374de624da14e3dce28f2d88ab779da5ee1c47600daecc2f58712384"},
     "comfy.model_management.current_stream": {"379df824c4e0f21a9191a4fecc14b07e9bd9da61b6eff0efca2f1e0bdd60778b"},
