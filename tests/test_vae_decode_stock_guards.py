@@ -3344,6 +3344,28 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "class ReprTrapEnum(Enum):\n"
         "    ONE = 1\n"
         "ReprTrapEnum._value2member_map_[_ReprTrapKey()] = ReprTrapEnum.ONE\n"
+        "class _MetaEqTrap(type):\n"
+        "    def __eq__(cls, other):\n"
+        "        SIDE_EFFECTS.append('meta_eq')\n"
+        "        return other is int\n"
+        "    def __hash__(cls):\n"
+        "        return object.__hash__(cls)\n"
+        "class _MetaTrapKey(metaclass=_MetaEqTrap):\n"
+        "    def __repr__(self):\n"
+        "        SIDE_EFFECTS.append('meta_repr')\n"
+        "        return 'meta_trap'\n"
+        "class MetaEqTrapEnum(Enum):\n"
+        "    ONE = 1\n"
+        "MetaEqTrapEnum._value2member_map_[_MetaTrapKey()] = MetaEqTrapEnum.ONE\n"
+        "class OrderEnumA(Enum):\n"
+        "    ONE = 1\n"
+        "    TWO = 2\n"
+        "class OrderEnumB(Enum):\n"
+        "    TWO = 2\n"
+        "    ONE = 1\n"
+        "OrderEnumB.__name__ = OrderEnumA.__name__\n"
+        "OrderEnumB.__qualname__ = OrderEnumA.__qualname__\n"
+        "ORDER_EXPORT = OrderEnumA.ONE\n"
         "class EvilDict(Enum):\n"
         "    ONE = 1\n"
         "    @property\n"
@@ -3391,7 +3413,9 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     dec_mod.STR_M = enum_ext.StrKind.A
     dec_mod.EXTRA_MODE = enum_ext.EXTRA_MODE_EXPORT
     dec_mod.ALIAS_MODE = enum_ext.AliasEnumA.ONE
+    dec_mod.ORDER_MODE = enum_ext.OrderEnumA.ONE
     dec_mod.REPR_TRAP = enum_ext.ReprTrapEnum.ONE
+    dec_mod.META_EQ_TRAP = enum_ext.MetaEqTrapEnum.ONE
     dec_mod.FLAG_COMBO = enum_ext.FLAG_COMBO_EXPORT
     dec_mod.BAD_HASH = enum_ext.BadHashable313.ONE
     dec_mod.EVIL_M = enum_ext.EvilDict.ONE
@@ -3463,6 +3487,18 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "class ReprTrapExtMod(torch.nn.Module):\n"
         "    def decode(self, x):\n"
         "        return x + enum_ext.ReprTrapEnum.ONE.value\n"
+        "class MetaEqTrapDirectMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + META_EQ_TRAP.value\n"
+        "class MetaEqTrapExtMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + enum_ext.MetaEqTrapEnum.ONE.value\n"
+        "class DirectOrderEnumMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + next(iter(type(ORDER_MODE))).value\n"
+        "class ExtOrderEnumMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + next(iter(type(enum_ext.ORDER_EXPORT))).value\n"
         "class DirectPseudoEnumMod(torch.nn.Module):\n"
         "    def decode(self, x):\n"
         "        return x * EXTRA_MODE.factor\n"
@@ -3831,6 +3867,11 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "    def decode(self, x):\n"
         "        _relay_param_reassigned(ck_rope, self.counter, x)\n"
         "        return x + self.counter\n"
+        "class RopeDualUseRelayMod(_BufBase):\n"
+        "    rel = _relay_param_reassigned\n"
+        "    def decode(self, x):\n"
+        "        _relay_param_reassigned(ck_rope, self.counter, x)\n"
+        "        return x + self.counter\n"
         "class RopeAliasReadOnlyTailMod(_BufBase):\n"
         "    def decode(self, x):\n"
         "        q, k = ck_rope(x, x, self.counter)\n"
@@ -3867,6 +3908,14 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     al2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectAliasEnumMod())))
     ae2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtAliasEnumMod())))
     assert al1 != al2 and ae1 != ae2
+    # Opposite Enum declaration orders (ONE, TWO vs TWO, ONE) must produce distinct digests in both paths.
+    or1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectOrderEnumMod())))
+    oe1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtOrderEnumMod())))
+    dec_mod.ORDER_MODE = enum_ext.OrderEnumB.ONE
+    enum_ext.ORDER_EXPORT = enum_ext.OrderEnumB.ONE
+    or2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectOrderEnumMod())))
+    oe2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtOrderEnumMod())))
+    assert or1 != or2 and oe1 != oe2
     # Combined Flag pseudo-members hash their own state directly, while full census still refuses Flag's stateful __invert__.
     from dgx_monarch import vae_decode_code, vae_decode_graph
 
@@ -3913,6 +3962,8 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.ExtEnumUnsafeSiblingMod,
         dec_mod.ReprTrapDirectMod,
         dec_mod.ReprTrapExtMod,
+        dec_mod.MetaEqTrapDirectMod,
+        dec_mod.MetaEqTrapExtMod,
         dec_mod.TernaryFirstMod,
         dec_mod.TernarySecondMod,
         dec_mod.OrJoinMod,
@@ -3952,6 +4003,7 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.RopeReassignLocalMod,
         dec_mod.RopeRelayReassignMod,
         dec_mod.RopeParamReassignMod,
+        dec_mod.RopeDualUseRelayMod,
     ):
         with pytest.raises(NoCensus):
             vae_decode_census.census(dec_mod._Wrap(bad_cls()))

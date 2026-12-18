@@ -290,18 +290,19 @@ def _scan_external_value(
     budget[0] -= 1
     if budget[0] < 0 or depth > 8:
         raise NoCensus("an external decoder reference nests too deep to verify")
-    if type(value) in _PLAIN:
+    cls, plain_cls = type(value), type(type(value)) is type
+    if plain_cls and cls in _PLAIN:
         return
-    if type(value) is dict:
+    if cls is dict:
         for pair in value.items():
             for item in pair:
                 _scan_external_value(item, ctx, budget, depth + 1)
         return
-    if type(value) in (list, tuple, set, frozenset):
+    if plain_cls and cls in (list, tuple, set, frozenset):
         for item in value:
             _scan_external_value(item, ctx, budget, depth + 1)
         return
-    if type(value) in _BUILTIN:
+    if plain_cls and cls in _BUILTIN:
         check_bound_builtin(value)
         return
     if type(value) is functools.partial:
@@ -390,9 +391,8 @@ def _scan_external_value(
                 else:
                     _scan_external_value(member, ctx, budget, depth + 1)
         return
-    if type(value) is getattr(sys.modules.get("torch"), "dtype", None):
+    if cls is getattr(sys.modules.get("torch"), "dtype", None):
         return
-    cls = type(value)
     if (es := safe_enum_state(value, cls)) is not None and safe_enum_class(cls) is not None:
         for _k, v in (*es[2].items(), *es[3]):
             for item in enum_descriptor_items(v):

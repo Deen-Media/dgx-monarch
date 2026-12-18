@@ -132,6 +132,13 @@ def _trace_taint(
     tainted_locals = set(initial_locals)
     inplace_locals: set[str] = set()
     is_code = type(code) is types.CodeType
+    if self_local is not None and any(
+        (op.opname in ("STORE_FAST", "STORE_FAST_MAYBE_NULL") and op.argval == self_local)
+        or (op.opname in ("STORE_FAST_STORE_FAST", "STORE_FAST_LOAD_FAST") and type(op.argval) is tuple
+            and self_local in (op.argval if op.opname == "STORE_FAST_STORE_FAST" else (op.argval[0],)))
+        for op in ops
+    ):
+        self_local = None
     n_p = code.co_argcount + code.co_kwonlyargcount + bool(code.co_flags & 0x04) + bool(code.co_flags & 0x08) if is_code else 0
     local_names: dict[str, set[str]] = {p: {"?"} for p in (code.co_varnames[:n_p] if is_code else ()) if p != self_local}
     local_refs: dict[str, set[int]] = {}
@@ -141,13 +148,6 @@ def _trace_taint(
         local_refs.setdefault(k, set()).add(id(v))
         if k not in freevars:
             local_refs[k].add(_UNK_REF)
-    if self_local is not None and any(
-        (op.opname in ("STORE_FAST", "STORE_FAST_MAYBE_NULL") and op.argval == self_local)
-        or (op.opname in ("STORE_FAST_STORE_FAST", "STORE_FAST_LOAD_FAST") and type(op.argval) is tuple
-            and self_local in (op.argval if op.opname == "STORE_FAST_STORE_FAST" else (op.argval[0],)))
-        for op in ops
-    ):
-        self_local = None
 
     def _reg(obj: Any) -> frozenset[int]:
         refs[id(obj)] = obj

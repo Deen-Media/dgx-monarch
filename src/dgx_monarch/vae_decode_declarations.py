@@ -255,11 +255,16 @@ _ENUM_SKIP = frozenset({
 })
 
 
+def _is_plain_enum(v: Any) -> bool:
+    t = type(v)
+    return t is bool or t is int or t is float or t is str or t is bytes or t is type(None)
+
+
 def _valid_enum_bookkeeping(k: str, v: Any, cls: type) -> bool:
     if k == "_member_names_":
         return type(v) is list and all(type(x) is str for x in v)
     if k == "_hashable_values_":
-        return type(v) is list and all(type(x) in _PLAIN_ENUM for x in v)
+        return type(v) is list and all(_is_plain_enum(x) for x in v)
     if k == "_unhashable_values_":
         return type(v) is list and not v
     if k == "_unhashable_values_map_":
@@ -267,7 +272,7 @@ def _valid_enum_bookkeeping(k: str, v: Any, cls: type) -> bool:
     if k == "_member_map_":
         return type(v) is dict and all(type(mk) is str and type(mv) is cls for mk, mv in v.items())
     if k == "_value2member_map_":
-        return type(v) is dict and all(type(mk) in _PLAIN_ENUM and type(mv) is cls for mk, mv in v.items())
+        return type(v) is dict and all(_is_plain_enum(mk) and type(mv) is cls for mk, mv in v.items())
     return False
 
 
@@ -342,7 +347,7 @@ def safe_enum_state(val: Any, cls: type) -> tuple[str, Any, dict[str, Any], list
     if dict_desc is None:
         return None
     own = dict_desc.__get__(val, cls)
-    if type(own) is not dict or type(own.get("_name_")) is not str or type(own.get("_value_")) not in _PLAIN_ENUM:
+    if type(own) is not dict or type(own.get("_name_")) is not str or not _is_plain_enum(own.get("_value_")):
         return None
     extra_inst = {k: v for k, v in sorted(own.items()) if k not in _ENUM_INTERNAL}
     if any(_has_mutable_container(v) for v in extra_inst.values()):
@@ -351,13 +356,15 @@ def safe_enum_state(val: Any, cls: type) -> tuple[str, Any, dict[str, Any], list
 
 
 def safe_enum_class(cls: type) -> list[tuple[str, Any, dict[str, Any], list[tuple[str, Any]]]] | None:
-    """Inspect an Enum class and every member, alias, and value mapping without invoking descriptors."""
+    """Inspect an Enum class and every member, declaration order, alias, and value mapping safely."""
     if type(cls) is not EnumType:
         return None
     cdict = vars(type)["__dict__"].__get__(cls)
-    members, v2m = cdict.get("_member_map_"), cdict.get("_value2member_map_")
-    if not _valid_enum_bookkeeping("_member_map_", members, cls) or not members or (
-            v2m is not None and not _valid_enum_bookkeeping("_value2member_map_", v2m, cls)):
+    members, v2m, mnames = cdict.get("_member_map_"), cdict.get("_value2member_map_"), cdict.get("_member_names_")
+    if (not _valid_enum_bookkeeping("_member_map_", members, cls) or not members
+            or not _valid_enum_bookkeeping("_member_names_", mnames, cls)
+            or any(k not in members for k in mnames)
+            or (v2m is not None and not _valid_enum_bookkeeping("_value2member_map_", v2m, cls))):
         return None
     cache: dict[int, tuple[str, Any, dict[str, Any], list[tuple[str, Any]]]] = {}
     for m in (*members.values(), *(v2m or {}).values(), *(v for v in cdict.values() if type(v) is cls)):
@@ -366,6 +373,7 @@ def safe_enum_class(cls: type) -> list[tuple[str, Any, dict[str, Any], list[tupl
                 return None
             cache[id(m)] = st
     return [
+        *((f"order:{i}:{k}->{cache[id(members[k])][0]}", *cache[id(members[k])][1:]) for i, k in enumerate(mnames)),
         *((f"name:{k}->{cache[id(m)][0]}", *cache[id(m)][1:]) for k, m in sorted(members.items())),
         *((f"attr:{k}->{cache[id(v)][0]}", *cache[id(v)][1:]) for k, v in sorted(cdict.items()) if type(v) is cls and k not in members),
         *((f"val:{type(k).__name__}:{k!r}->{cache[id(m)][0]}", *cache[id(m)][1:])

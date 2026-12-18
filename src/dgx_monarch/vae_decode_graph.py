@@ -11,6 +11,7 @@ import importlib.util
 import sys
 import types
 from collections import OrderedDict
+from enum import EnumType
 from typing import Any
 
 from .vae_decode_code import _BUILTIN, _PLAIN, NoCensus, _owner_state, _Reader, qualified
@@ -206,8 +207,7 @@ class Settings:
     """Preserve setting order, scalar bits and references across decoder modules."""
 
     def __init__(self, reader: _Reader) -> None:
-        self.reader = reader
-        self.remaining = 65536
+        self.reader, self.remaining = reader, 65536
         self.references: dict[int, tuple[int, Any]] = {}
         self.active: set[int] = set()
         self.shared: set[int] = set()
@@ -252,19 +252,15 @@ class Settings:
                 return "reference:" + str(self.references[id(value)][0])
             self.references[id(value)] = (len(self.references), value)
         self.active.add(id(value))
-        if kind is dict:
-            fields: list[Any] = [(self.read(k, depth + 1), self.read(v, depth + 1)) for k, v in value.items()]
-        else:
-            fields = [self.read(item, depth + 1) for item in value]
+        fields: list[Any] = ([(self.read(k, depth + 1), self.read(v, depth + 1)) for k, v in value.items()]
+                             if kind is dict else [self.read(item, depth + 1) for item in value])
         self.active.remove(id(value))
         return kind.__name__ + ":" + hashlib.sha256(repr(fields).encode()).hexdigest()
 
 
 def empty_store(name: str, value: Any) -> bool:
     """Only the empty, standard torch registries are inert."""
-    if name in _HOOKS:
-        return (type(value) is OrderedDict or type(value) is dict) and len(value) == 0
-    return False
+    return name in _HOOKS and (type(value) is OrderedDict or type(value) is dict) and len(value) == 0
 
 
 def pure_store_read(ops: Any, idx: int) -> bool:
@@ -281,32 +277,29 @@ def pure_store_read(ops: Any, idx: int) -> bool:
 
 
 TORCH_STORES = frozenset(("_modules", "_parameters", "_buffers", "_non_persistent_buffers_set"))
-MODULE_MUTATORS = frozenset({
+MODULE_MUTATORS = frozenset((
     "register_buffer", "register_parameter", "add_module", "register_module", "set_submodule",
-    "load_state_dict", "register_forward_hook", "register_forward_pre_hook",
-    "register_backward_hook", "register_full_backward_hook", "register_full_backward_pre_hook",
-    "register_state_dict_pre_hook", "register_state_dict_post_hook", "_register_state_dict_hook",
-    "register_load_state_dict_pre_hook", "register_load_state_dict_post_hook", "_register_load_state_dict_pre_hook",
-    "_apply", "requires_grad_", "zero_grad",
-})
+    "load_state_dict", "register_forward_hook", "register_forward_pre_hook", "register_backward_hook",
+    "register_full_backward_hook", "register_full_backward_pre_hook", "register_state_dict_pre_hook",
+    "register_state_dict_post_hook", "_register_state_dict_hook", "register_load_state_dict_pre_hook",
+    "register_load_state_dict_post_hook", "_register_load_state_dict_pre_hook", "_apply", "requires_grad_", "zero_grad",
+))
 
 
-def check_module_mutators(
-    fn: types.FunctionType, code: types.CodeType, ops: list[dis.Instruction],
-    is_ctor: bool, self_name: str | None, lookup_strings: Any, top_fast: Any, writes_local: Any,
-) -> None:
+def check_module_mutators(fn: types.FunctionType, code: types.CodeType, ops: list[dis.Instruction], is_ctor: bool,
+                          self_name: str | None, lookup_strings: Any, top_fast: Any, writes_local: Any) -> None:
     if not is_ctor:
         if (MODULE_MUTATORS.intersection(code.co_names)
-                or (("getattr" in code.co_names or "setattr" in code.co_names)
-                    and lookup_strings(fn, code).intersection(MODULE_MUTATORS))):
+                or (("getattr" in code.co_names or "setattr" in code.co_names) and lookup_strings(fn, code).intersection(MODULE_MUTATORS))):
             raise NoCensus("the decoder may mutate registered module state")
         return
-    if MODULE_MUTATORS.intersection(code.co_names):
-        if (code is not fn.__code__ or self_name is None or self_name in code.co_cellvars
-                or any(writes_local(ins, self_name) for ins in ops)
-                or any(i < 1 or ins.opname not in ("LOAD_ATTR", "LOAD_METHOD") or top_fast(ops[i - 1]) != self_name
-                       for i, ins in enumerate(ops) if ins.argval in MODULE_MUTATORS and ins.opname != "LOAD_CONST")):
-            raise NoCensus("the decoder may mutate registered module state")
+    if MODULE_MUTATORS.intersection(code.co_names) and (
+        code is not fn.__code__ or self_name is None or self_name in code.co_cellvars
+        or any(writes_local(ins, self_name) for ins in ops)
+        or any(i < 1 or ins.opname not in ("LOAD_ATTR", "LOAD_METHOD") or top_fast(ops[i - 1]) != self_name
+               for i, ins in enumerate(ops) if ins.argval in MODULE_MUTATORS and ins.opname != "LOAD_CONST")
+    ):
+        raise NoCensus("the decoder may mutate registered module state")
 
 
 def active_constructors(
@@ -373,12 +366,12 @@ def bare_module(namespace: dict[str, Any], read: tuple[Any, ...]) -> str | None:
 
 
 def _safe_ext_part(reader: _Reader, item: Any, depth: int = 0) -> str:
-    cls = type(item)
+    cls, plain_cls = type(item), type(type(item)) is type
     if depth > 4:
         return qualified(cls)
-    if cls in _PLAIN:
+    if plain_cls and cls in _PLAIN:
         return reader._capture(item)
-    if cls in (tuple, list):
+    if plain_cls and cls in (tuple, list):
         return f"{cls.__name__}(" + ",".join(_safe_ext_part(reader, x, depth + 1) for x in item) + ")"
     if cls is dict:
         return "dict(" + ",".join(f"{_safe_ext_part(reader, k, depth + 1)}:{_safe_ext_part(reader, v, depth + 1)}" for k, v in item.items()) + ")"
@@ -394,14 +387,14 @@ def _ext_digest(reader: _Reader, val: Any, seen: set[int], budget: list[int], de
     budget[0] -= 1
     if depth > 8 or budget[0] < 0:
         raise NoCensus("an external decoder value is too large or nested to compare")
-    cls = type(val)
-    if cls in _PLAIN:
+    cls, plain_cls = type(val), type(type(val)) is type
+    if plain_cls and cls in _PLAIN:
         return reader._capture(val)
     if cls is types.CodeType:
         return "code:" + reader.code(val)
     if is_plain_module(val):
         return f"module:{vars(val).get('__name__', '')}"
-    if cls in _BUILTIN:
+    if plain_cls and cls in _BUILTIN:
         owner, cls_o = getattr(val, "__self__", None), getattr(val, "__objclass__", None)
         om = (vars(owner).get("__name__", "") if type(owner) is types.ModuleType else qualified(owner) if type(owner) is type
               else qualified(cls_o) if type(cls_o) is type else str(getattr(val, "__module__", "") or ""))
@@ -410,7 +403,8 @@ def _ext_digest(reader: _Reader, val: Any, seen: set[int], budget: list[int], de
         return "slice:" + repr([_ext_digest(reader, p, seen, budget, depth + 1) for p in (val.start, val.stop, val.step)])
     if cls is getattr(functools, "_lru_cache_wrapper", None):
         return f"lru:{_ext_digest(reader, vars(val).get('__wrapped__'), seen, budget, depth + 1)}"
-    if cls in (tuple, list, set, frozenset, dict, types.SimpleNamespace, functools.partial, types.MethodType, types.FunctionType) or issubclass(cls, type):
+    if (plain_cls and cls in (tuple, list, set, frozenset, dict, types.SimpleNamespace,
+                              functools.partial, types.MethodType, types.FunctionType)) or issubclass(cls, type):
         if id(val) in seen:
             return f"cycle:{qualified(val) if issubclass(cls, type) else cls.__name__}"
         seen.add(id(val))
@@ -420,7 +414,7 @@ def _ext_digest(reader: _Reader, val: Any, seen: set[int], budget: list[int], de
             def sha(items: Any) -> str:
                 return hashlib.sha256(repr(items).encode()).hexdigest()
 
-            if cls in (tuple, list, set, frozenset):
+            if plain_cls and cls in (tuple, list, set, frozenset):
                 seq = [sub(x) for x in val]
                 return f"{cls.__name__}:" + sha(sorted(seq) if cls in (set, frozenset) else seq)
             if cls is dict:
@@ -458,15 +452,21 @@ def _ext_digest(reader: _Reader, val: Any, seen: set[int], budget: list[int], de
             mobj = sys.modules.get(modname) if type(modname) is str else None
             if is_plain_module(mobj) and is_real_state_library(modname, vars(mobj)):
                 return f"class:{qualified(val)}"
+            if cls is EnumType:
+                if (ec := safe_enum_class(val)) is None:
+                    raise NoCensus(f"an external enum class {qualified(val)} cannot be verified")
+                ep = [(m[0], reader._capture(m[1]), [(k, sub(v)) for k, v in m[2].items()]) for m in ec]
+                return f"enumcls:{qualified(val)}:{sha((ep, [(k, [sub(it) for it in enum_descriptor_items(v)]) for k, v in ec[0][3]]))}"
             h = hashlib.sha256(qualified(val).encode() + b"\0")
             skip = ("__dict__", "__weakref__", "__doc__", "__module__", "__qualname__", "__firstlineno__", "__static_attributes__")
             for base in (b for b in _bases(val) if b is not object):
                 for k, v in sorted(_members(base).items()):
                     if k in skip or (type(v) is types.WrapperDescriptorType and v.__objclass__ is base and v.__name__ == k):
                         continue
-                    vtxt = (f"{type(v).__name__}:{sub(v.__func__)}" if type(v) in (staticmethod, classmethod)
-                            else f"prop:{[sub(a) if a is not None else '-' for a in (v.fget, v.fset, v.fdel)]}" if type(v) is property
-                            else f"cached:{sub(v.func)}" if type(v) is functools.cached_property else sub(v))
+                    vt = type(v)
+                    vtxt = (f"{vt.__name__}:{sub(v.__func__)}" if vt is staticmethod or vt is classmethod
+                            else f"prop:{[sub(a) if a is not None else '-' for a in (v.fget, v.fset, v.fdel)]}" if vt is property
+                            else f"cached:{sub(v.func)}" if vt is functools.cached_property else sub(v))
                     h.update(f"{k}:{vtxt}\0".encode())
             return f"class:{qualified(val)}:{h.hexdigest()}"
         finally:

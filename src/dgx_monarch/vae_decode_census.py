@@ -109,26 +109,26 @@ def _table(value: Any, reader: _Reader, out: dict[str, str], scope: frozenset[st
         raise NoCensus("a decoder table has too many entries to compare")
     if depth > 8:
         raise NoCensus("a decoder table nests too deeply to compare")
-    if type(value) in _PLAIN:
+    cls, plain_cls = type(value), type(type(value)) is type
+    if plain_cls and cls in _PLAIN:
         return reader.value(value)
 
     def entry(item: Any) -> str:
         return _table(item, reader, out, scope, budget, depth + 1, caller)
 
-    if type(value) is dict:
+    if cls is dict:
         parts = [(entry(key), entry(item)) for key, item in value.items()]
         return "dict:" + repr(parts)
-    if type(value) in (tuple, list, set, frozenset):
+    if plain_cls and cls in (tuple, list, set, frozenset):
         items = [entry(item) for item in value]
-        if type(value) in (set, frozenset):
+        if cls in (set, frozenset):
             items.sort()
-        return type(value).__name__ + ":" + repr(items)
+        return cls.__name__ + ":" + repr(items)
     text = _code_text(reader, out, value, scope, caller)
     if text is not None:
         return text
-    if type(value) is getattr(sys.modules.get("torch"), "dtype", None):
+    if cls is getattr(sys.modules.get("torch"), "dtype", None):
         return str(value)
-    cls = type(value)
     if (es := safe_enum_state(value, cls)) is not None and (ec := safe_enum_class(cls)) is not None:
         if caller is not None:
             reader.external_reads.append((caller, (), "", cls, {}))
