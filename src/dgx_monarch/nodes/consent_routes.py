@@ -22,6 +22,8 @@ import time
 from typing import Any
 
 from .. import consent_pending, consent_store
+from ..consent_claim import claim
+from ..consent_record import usable_consent_id
 from ..gate_audit_vocab import revoke_row_words, unsynced_words
 from ..gate_ledger_withdrawal import NAME_NOT_DURABLE
 from ..log import get_logger
@@ -157,6 +159,7 @@ def _stamp_for(spec: consent_pending.KindSpec) -> str | None:
 def _consent_payload(record: consent_store.ConsentRecord, key: str) -> dict[str, Any]:
     return {
         "id": record.id,
+        **record.revision_fields(),
         "key": key,
         "kind": record.kind,
         "class": record.waiver_class,
@@ -168,45 +171,57 @@ def _consent_payload(record: consent_store.ConsentRecord, key: str) -> dict[str,
 
 def _accept(key: str, pending_id: str, source: str = "panel",
             prompt_id: str | None = None) -> tuple[int, dict[str, Any]]:
-    entry = consent_pending.peek_pending(key, pending_id, prompt_id)
-    if entry is None:
-        # Require a live server-issued question to prevent preauthorization.
-        return 409, {"ok": False,
-                     "detail": "no pending consent for that request; queue the render again"}
-    desc = entry.descriptor
-    spec = consent_pending.KIND_SPECS[desc.kind]
-    asks = _asks(desc)
-    if asks[0] is not None:
-        from .consent_quarantine import offer_decisions
+    with claim(key, pending_id, prompt_id) as entry:
+        if entry is None or entry.key != key or not usable_consent_id(entry.consent_id):
+            return 409, {"ok": False, "detail": "no pending consent available for that request; refresh the panel"}
+        try:
+            return _save(entry, source)
+        except consent_store.GrantChanged:
+            consent_pending.take_pending(key, pending_id, expected=entry)
+            return 409, {"ok": False,
+                         "detail": "the checkpoint changed since this question was asked; queue the render again"}
+        except OSError as exc:
+            return 503, {"ok": False, "detail": f"consent could not be saved: {exc}"}
 
-        decision = offer_decisions([asks])[0]
-        if decision.state != "clear":
-            if decision.state == "fail":
-                consent_pending.take_pending(key, pending_id, prompt_id)
-                try:
-                    revoke_memo_key(key)
-                except consent_store.ConsentStoreError as exc:
-                    log.error("an identity-gate FAIL for %s could not revoke its consent: %s",
-                              desc.artifact, exc)
-            return 409, {"ok": False, "detail": decision.reason}
+
+def _blocked(entry: consent_pending.PendingConsent,
+             existing: consent_store.ConsentRecord | None) -> str | None:
+    from .consent_quarantine import offer_decisions
+
+    asks = _asks(entry.descriptor)
+    if asks[0] is None:
+        return None
+    decision = offer_decisions([asks])[0]
+    if decision.state == "fail":
+        consent_pending.take_pending(entry.key, entry.id, expected=entry)
+        if existing is not None:
+            try:
+                revoke_memo_key(entry.key, expected=existing)
+            except consent_store.ConsentStoreError as exc:
+                log.error("an identity-gate FAIL for %s could not revoke its consent: %s",
+                          existing.artifact, exc)
+    return None if decision.state == "clear" else decision.reason
+
+
+def _save(entry: consent_pending.PendingConsent, source: str) -> tuple[int, dict[str, Any]]:
+    desc, key = entry.descriptor, entry.key
+    spec = consent_pending.KIND_SPECS[desc.kind]
     existing = consent_store.lookup(desc.kind, desc.path, desc.memo_context)
+    blocked = _blocked(entry, existing)
+    if blocked is not None:
+        return 409, {"ok": False, "detail": blocked}
+    identity = consent_store.file_identity(desc.path)
+    if (desc.memo_context.get("combo_key") != desc.combo_key
+            or consent_store.identity_key(desc.kind, identity, desc.memo_context) != key
+            or (desc.file_identity is not None and desc.file_identity != identity)
+            or (existing is not None and consent_store.record_key(existing) != key)):
+        raise consent_store.GrantChanged
     if existing is not None:
-        consent_pending.take_pending(key, pending_id, prompt_id)
+        consent_pending.take_pending(key, entry.id, expected=entry)
         return 200, {"ok": True, "already": True, "consent": _consent_payload(existing, key)}
 
     consent_id = entry.consent_id
     reason = _reason_for(spec, desc.numbers)
-    try:
-        identity = consent_store.file_identity(desc.path)
-        # Refuse if artifact identity changed after the card was minted. A new
-        # file requires a new authorization and matching audit identity.
-        if consent_store.memo_key(desc.kind, desc.path, dict(desc.memo_context)) != key:
-            consent_pending.take_pending(key, pending_id, prompt_id)
-            return 409, {"ok": False,
-                         "detail": ("the checkpoint changed since this question was asked, "
-                                    "so the consent was not saved; queue the render again")}
-    except OSError as exc:
-        return 503, {"ok": False, "detail": f"consent could not be saved: {exc}"}
     ledger_key = record_waiver(
         action="grant",
         kind=desc.kind,
@@ -233,6 +248,7 @@ def _accept(key: str, pending_id: str, source: str = "panel",
                                 "directory is writable, then click again")}
     record = consent_store.ConsentRecord(
         id=consent_id,
+        grant_revision=consent_store.new_revision(),
         kind=desc.kind,
         target_guard=desc.target_guard,
         waiver_class=spec.refusal_class,
@@ -254,15 +270,17 @@ def _accept(key: str, pending_id: str, source: str = "panel",
         loras=desc.loras,
         scope=desc.scope,
     )
-    try:
-        consent_store.grant(record, key)
-    except consent_store.ConsentStoreError as exc:
-        # The durable row records an attempted grant. Either the memo write
-        # failed or the memo holds it unsynced, so keep the card open for retry.
-        return 503, {"ok": False, "detail": f"consent could not be saved: {exc}"}
+    # A FAIL may have arrived during audit. Never remove a concurrent grant
+    # that this request did not inspect.
+    blocked = _blocked(entry, None)
+    if blocked is not None:
+        return 409, {"ok": False, "detail": blocked}
+    winner = consent_store.grant(record, key)
     # A card another prompt took over since the peek stays for that prompt. The memo
     # answers the question for every prompt that asks it, as it would a moment later.
-    consent_pending.take_pending(key, pending_id, prompt_id)
+    consent_pending.take_pending(key, entry.id, expected=entry)
+    if winner is not None:
+        return 200, {"ok": True, "already": True, "consent": _consent_payload(winner, key)}
     return 200, {"ok": True, "consent": _consent_payload(record, key),
                  "ledger": {"recorded": True, "key": ledger_key}}
 
@@ -289,32 +307,54 @@ def _audit_revoke(record: consent_store.ConsentRecord, revoked_by: str) -> str |
     )
 
 
-def _revoke(key: str, revoked_by: str = "user") -> tuple[int, dict[str, Any]]:
+def _revoke(key: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     try:
-        removed = consent_store.revoke_where(lambda found, _record: found == key)
-        # A row too malformed to rebuild is no grant, but the click still removes it.
-        stray = not removed and consent_store.revoke(key)
+        expected: tuple[str, str | None] | None = None
+        if "grant_revision" in body:
+            identifier, revision = body.get("id"), body.get("grant_revision")
+            if not usable_consent_id(identifier) or not isinstance(revision, str) or not revision:
+                raise consent_store.GrantChanged
+            expected = (identifier, revision)
+        elif "id" in body:
+            identifier = body.get("id")
+            if usable_consent_id(identifier):
+                expected = (identifier, None)
+            elif not (isinstance(identifier, str) and identifier.startswith("c-")):
+                raise consent_store.GrantChanged
+        removed, record = consent_store.remove_grant(key, expected=expected)
+    except consent_store.GrantChanged:
+        return 409, {"ok": False, "detail": "the consent changed; refresh the panel before revoking it"}
     except consent_store.ConsentStoreError as exc:
         return 503, {"ok": False, "detail": f"consent could not be revoked: {exc}"}
     # Revoke the memo first. Audit failure must not leave consent active.
-    for _key, record in removed:  # one at most: a key names one row
-        row = _audit_revoke(record, revoked_by)
+    if record is not None:
+        row = _audit_revoke(record, "user")
         if row is None or row == NAME_NOT_DURABLE:  # revoked all the same; the user is told of the row
             return 200, {"ok": True, "already": False, "notice": "The consent is revoked. " + revoke_row_words(
                 "it", in_ledger=row == NAME_NOT_DURABLE)}
-    return 200, {"ok": True, "already": not (removed or stray)}
+    return 200, {"ok": True, "already": not removed}
 
 
-def revoke_memo_key(key: str) -> bool:
-    """Revoke one memo by key with a gate_fail audit row. False when absent.
+def revoke_memo_key(key: str, *,
+                    expected: consent_pending.ConsentGrant | consent_store.ConsentRecord | None = None) -> bool:
+    """Revoke one memo with a gate_fail audit row. False when absent or replaced.
 
     Raises ``ConsentStoreError`` when the memo cannot be read, rather than reading
     it as holding nothing: the grant would come back live once the quarantine lifts.
     """
-    removed = consent_store.revoke_where(lambda found, _record: found == key)
-    for _key, record in removed:
-        _audit_revoke(record, "gate_fail")
-    return bool(removed)
+    if isinstance(expected, consent_pending.ConsentGrant) and expected.key != key:
+        return False
+    if isinstance(expected, consent_store.ConsentRecord) and consent_store.record_key(expected) != key:
+        return False
+    identity = (expected.id, expected.grant_revision) if expected is not None else None
+    try:
+        _, record = consent_store.remove_grant(key, expected=identity)
+    except consent_store.GrantChanged:
+        return False
+    if record is None:
+        return False
+    _audit_revoke(record, "gate_fail")
+    return True
 
 
 def revoke_for_gate_fail(unet_name: object) -> int:
@@ -349,7 +389,7 @@ def handle_action(body: dict[str, Any], deadline: float | None = None) -> tuple[
     if not isinstance(key, str) or not key:
         return 400, {"ok": False, "detail": "consent action needs a key"}
     if action == "revoke":
-        return _revoke(key)
+        return _revoke(key, body)
     if not isinstance(pending_id, str) or not pending_id:
         return 400, {"ok": False, "detail": "consent action needs the pending id"}
     # An automatic client names the prompt it queued; the panel and Studio act on a
@@ -374,7 +414,10 @@ def handle_action(body: dict[str, Any], deadline: float | None = None) -> tuple[
         return _accept(key, pending_id, source, prompt_id)
     if action == "dismiss":
         # Dismissal removes only the invitation and writes no consent.
-        dismissed = consent_pending.take_pending(key, pending_id, prompt_id) is not None
+        try:
+            dismissed = consent_pending.take_pending(key, pending_id, prompt_id, dismiss=True) is not None
+        except consent_pending.PromptChanged:
+            return 409, {"ok": False, "detail": "the prompt changed before dismissal. The card stays pending"}
         return 200, {"ok": True, "dismissed": dismissed}
     return 400, {"ok": False, "detail": f"unknown consent action {action!r}"}
 

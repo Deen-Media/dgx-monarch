@@ -654,6 +654,41 @@ def test_the_shipped_wiring_walks_the_guide_chain_to_its_canvas(artifacts):
         pytest.fail(f"the shipped chain leaves nothing unattributed: {rows}")
 
 
+def test_guides_that_fork_from_one_canvas_charge_the_larger_branch_not_both(artifacts):
+    """Two Add Guide nodes that each take the canvas feed two samplers: each
+    render carries one guide, so the canvas is charged its larger branch. A
+    guide chained behind another still adds to it."""
+    forked = _graph(CONFIG_A, guides=1, guide_frames=17)
+    forked["50"] = {**forked["40"], "inputs": {**forked["40"]["inputs"], "image": ["71", 0]}}
+    forked["71"] = {"class_type": "RepeatImageBatch", "inputs": {"image": ["70", 0], "amount": 1}}
+    rows = ltx25_activation.rows_from_prompt_graph(forked)
+    assert (rows.guides, rows.guide_video) == (1, 3 * GUIDE_ROWS_A), rows
+    forked["51"] = {**forked["40"], "inputs": {**forked["40"]["inputs"], "latent": ["50", 0]}}
+    rows = ltx25_activation.rows_from_prompt_graph(forked)
+    assert (rows.guides, rows.guide_video) == (2, 4 * GUIDE_ROWS_A), rows
+
+
+@pytest.mark.parametrize(("on_a", "on_b", "video", "guides"), [
+    (3, 1, ROWS_A_VIDEO + 3 * GUIDE_ROWS_A, 3),   # the smaller canvas wins by its own chain
+    (1, 3, 8_670 + 3 * GUIDE_ROWS_A, 3),          # the larger canvas wins by its own chain
+    (2, 2, 8_670 + 2 * GUIDE_ROWS_A, 2),
+])
+def test_two_guide_chains_on_separate_canvases_each_charge_their_own_canvas(
+        artifacts, on_a, on_b, video, guides):
+    """Two canvases, each with its own chain of guides, are two renders: each
+    canvas is charged its own chain and the price is the larger total. No
+    canvas takes the other's guides, and the two chains are never summed."""
+    graph = _graph(CONFIG_A, second=(960, 544, 129), guides=on_a)   # 17 latent frames: 8,670 rows
+    upstream = "30"
+    for index in range(on_b):
+        graph[f"6{index}"] = {**graph["40"], "inputs": {**graph["40"]["inputs"],
+                                                        "latent": [upstream, 0]}}
+        upstream = f"6{index}"
+    rows = ltx25_activation.rows_from_prompt_graph(graph)
+    assert (rows.video, rows.guides, rows.guide_video) == (video, guides, guides * GUIDE_ROWS_A), rows
+    assert not rows.unattributed_guides
+
+
 def test_a_guide_off_the_chain_still_charges_the_only_canvas(artifacts):
     """The fallback arm: one canvas leaves no room for ambiguity.
 

@@ -34,12 +34,15 @@ from .worker_authorization import (
     verify_sample_artifact_authorization as verify_sample_artifact_authorization,
 )
 from .worker_compile import maybe_compile_dit as _maybe_compile_dit  # noqa: F401
+from .worker_lifecycle import changes_state
+from .worker_lifecycle import setup_key as _setup_key
 from .worker_status import setup_change  # status reads the latch armed inside as a change in hand
 
 log = get_logger(__name__)
 ACCURACY_WAIVER_RESULT_KEY = _ACCURACY_WAIVER_RESULT_KEY
 
 
+@changes_state
 def apply_worker_args_impl(worker, worker_args: dict) -> dict:
     from .comfy_bridge import _CUSTOM_NODES_DISABLED, _apply_worker_args, _uma_memory_defaults
 
@@ -147,6 +150,7 @@ def slab_mode_effective(wa: dict, topology: dict) -> bool | str:
 
 
 @setup_change
+@changes_state
 def teardown_existing_setup(worker, release_models: bool = True) -> bool:
     """Invalidate a published setup before tearing its process groups down.
 
@@ -174,20 +178,8 @@ def teardown_existing_setup(worker, release_models: bool = True) -> bool:
     return had_setup or was_dirty
 
 
-def _setup_key(env: dict, fabric: dict[str, str]) -> tuple:
-    """Identity for persistent setup state; live worker policy is separate."""
-    return (
-        env["setup_generation"], env["rank"], env["world"], env["master_addr"],
-        env["master_port"], tuple(sorted(env["topology"].items())), tuple(sorted(fabric.items())),
-        os.path.expanduser(env["comfy_dir"]), env.get("gpus_per_host", 1),
-        env.get("local_gpu_index", 0), env.get("attention", "TORCH_FLASH"),
-        bool(env.get("sync_ulysses", True)),
-        bool(env.get("rdma_latent_return", False)), env.get("rdma_min_bytes"),
-        int(env.get("pipeline_depth", 1) or 1),
-    )
-
-
 @setup_change
+@changes_state
 def setup_impl(worker, env: dict) -> dict:
     """Bring up NCCL and xFuser parallel state on one GPU.
 
@@ -454,6 +446,7 @@ def setup_info(worker) -> dict:
     }
 
 
+@changes_state
 def teardown_parallel_state(worker, release_models: bool = True) -> None:
     from xfuser.core.distributed.parallel_state import (
         destroy_distributed_environment,

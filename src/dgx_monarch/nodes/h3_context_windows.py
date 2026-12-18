@@ -1,10 +1,18 @@
 """Driver-side node that carries ComfyUI's MiniMax H3 context windows to the Workers."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
+from typing import Any
 
 from ..constants import MODEL_TYPE, NODE_CATEGORY
-from ..h3_context_windows import freeze_context_windows, graph_windows
+from ..h3_context_windows import (
+    ContextWindowsWire,
+    freeze_context_windows,
+    graph_windows,
+    is_sequential,
+    normalize_context_windows,
+)
 from .common import ModelSpec
 
 
@@ -66,3 +74,72 @@ class DGXMonarchMiniMaxH3ContextWindows:
             carry_frames=carry_frames,
         ))
         return (replace(model, context_windows=spec),)
+
+
+def proven_windows(prompt: object) -> list[tuple[Mapping, ContextWindowsWire]] | None:
+    """The windows each DGX Monarch node that takes a model or a guider runs,
+    or None where any one of them runs none, its windows do not read, or they
+    sample sequential steps (``h3_activation.model_windows`` says why).
+
+    A node runs the windows of the nearest windows node on its model chain,
+    since a later one replaces an earlier one, as stock's does. Only nodes
+    ComfyUI will run count (``graph_live.live_nodes``). The loader site prices
+    the largest window only on this proof: anything short of it is the whole clip.
+    """
+    from .graph_live import is_link, live_nodes
+    from .render_validation import _MODEL_LINK_KEYS, _MODEL_WALK_LIMIT, _SAMPLER_MODEL_KEYS
+
+    if not isinstance(prompt, Mapping):
+        return None
+    nodes = {str(key): node for key, node in prompt.items() if isinstance(node, Mapping)}
+
+    def windows_on(link: Any) -> ContextWindowsWire | None:
+        for _ in range(_MODEL_WALK_LIMIT):
+            node = nodes.get(str(link[0])) if is_link(link) else None
+            inputs = node.get("inputs") if node is not None else None
+            if node is None or not isinstance(inputs, Mapping):
+                return None
+            kind = node.get("class_type")
+            if kind == DGXMonarchMiniMaxH3ContextWindows.__name__:
+                try:  # the widgets as the node's own patch reads them
+                    wire = normalize_context_windows(graph_windows(**inputs))
+                except (KeyError, TypeError, ValueError):
+                    return None
+                return None if is_sequential(wire) else wire  # no record of that pass's peak
+            keys = _MODEL_LINK_KEYS.get(str(kind), ())
+            if not keys:
+                return None
+            link = inputs.get(keys[0])   # a guider's windows ride on its positive model
+        return None
+
+    found: list[tuple[Mapping, ContextWindowsWire]] = []
+    for key in live_nodes(nodes):
+        kind, inputs = nodes[key].get("class_type"), nodes[key].get("inputs")
+        if (not str(kind).startswith("DGXMonarch") or kind in _MODEL_LINK_KEYS
+                or not isinstance(inputs, Mapping)):
+            continue
+        for link in (inputs.get(name) for name in _SAMPLER_MODEL_KEYS):
+            if is_link(link):
+                wire = windows_on(link)
+                if wire is None:
+                    return None
+                latent = inputs.get("latent_image")
+                if latent is None or not is_link(latent):
+                    return None
+                canvas = nodes.get(str(latent[0]))
+                if canvas is None:
+                    return None
+                found.append((canvas, wire))
+    return found or None
+
+
+def graph_activation_bytes(prompt: object, sp_degree: int, *, family: str) -> tuple[int, str]:
+    """The loader site's MiniMax H3 activation charge, at the largest window
+    wherever the graph proves every sampler runs windows (``proven_windows``)."""
+    from .. import h3_activation
+
+    try:
+        windows = proven_windows(prompt)
+    except Exception:  # an unread graph proves no windows: the whole clip
+        windows = None
+    return h3_activation.graph_activation_bytes(prompt, sp_degree, family=family, windows=windows)

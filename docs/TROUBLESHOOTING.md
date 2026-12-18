@@ -316,8 +316,9 @@ refusal that names the remedy, when the reading finds:
   item). Under FSDP the fault ends the render instead. The Identity Gate node
   answers its first call after `dgxm restart` with "The Worker loops restarted;
   queue again" and takes no lever either.
-- Fleet KSampler (DGX Monarch) dispatches without a cross-rank price, a
-  one-host fleet prices nothing, and a render whose topology, attention or
+- Fleet KSampler (DGX Monarch) has no collective agreement, though its
+  local wave check can reach the old actors. An ordinary one-host fleet
+  skips agreement. A render whose topology, attention or
   worker settings differ from the last render's sends that setup to the old
   actors before it prices. A gate's own policy changes can do the same.
   These meet the old actors directly.
@@ -824,13 +825,14 @@ records an observed mismatch.
 
 **Symptom:** typed error at render start under a cfg-parallel topology.
 
-**Cause:** ComfyUI runs cond and uncond as separate calls when CFG == 1.0 or
-the conditioning shapes are not concatenable, so there is nothing to split.
-CFG 1.0 has one exception: a cfg++ sampler, whose name carries `cfg_pp`, sets
-`disable_cfg1_optimization` and keeps the unconditional pass, so comfy folds
-cond and uncond into one call of batch 2 and both cfg ranks work. That is why
+**Cause:** With ordinary CFG at 1.0 ComfyUI normally skips the unconditional
+pass. A stock sampler with a `cfg_pp` suffix or alternative Euler sets
+`disable_cfg1_optimization` and keeps that pass. When both conditionings
+can share a call, ComfyUI can then form a batch of two. That is why
 the shipped krea2 template renders under `cfg2` at CFG 1.0 while the flux1
 template, on the same preset and the same CFG but asking for `euler`, refuses.
+Sampler Custom keeps the automatic cfg2 skip at CFG one. A forced negative
+still counts for MiniMax H3 even when the sampler comes from a separate node.
 
 **Fix:** for a family that supports cfg-parallel, raise CFG above 1.0, or keep
 CFG 1.0 and pick a `cfg_pp` sampler, and use conditioning that can share one
@@ -1289,9 +1291,11 @@ you may see:
   counting the device memory the Worker already holds idle from its last
   render (its sampler takes that first); it logs a line
   that starts `LoRA bake: ComfyUI loaded this model whole`, and the next LoRA
-  change on that model reloads it from disk. On a pair the ranks do the same together: any rank short, and
-  every rank frees; a rank that cannot free keeps the whole fleet as it is; and where a rank would still be
-  short of what the sampler needs the render is refused before its first step, naming the rank and the
+  change on that model reloads it from disk. On a pair the ranks act together.
+  A rank holding a stack's backup asks all ranks to free theirs when room
+  falls below either the known batching estimate or the known sampling
+  minimum. If any rank cannot free its backup, all keep theirs. If room
+  remains below the sampling minimum on any rank, the render refuses before its first step, naming the rank and the
   figures. The refusal leads with the words of the rank that was short, or whose model was wrong after
   the free, and names its box, whichever box's error reaches the driver; that box's Worker journal logs
   the same refusal at WARNING, and has its cause whole where the refusal's copy ends "cut to fit the
@@ -1331,10 +1335,11 @@ you may see:
 
   The stack's own LoRA files are added, each as often as the stack lists it,
   when the price is read before the Worker has read them: a load into a
-  Worker that holds no model, and every fleet quote. A LoRA change on a model
-  the Worker already holds is priced after it has read them, and is charged
-  none. So the same stack shows a larger figure on an empty Worker than on a
-  held model, and both are right for the reading beside them.
+  Worker that holds no model, and every fleet quote. A Worker that reads
+  the stack before deciding to reload can omit those reads from the later
+  classic bake estimate only when it knows every file size and still holds
+  enough of the stack. Otherwise it counts the known files, even if another
+  file could not be sized.
 
   A refusal prints the figure. If a load with `lora_low_rss` off is refused
   on a box you believe has room, the default setting (`lora_low_rss` on) is
@@ -1662,10 +1667,10 @@ heads split four ways, for a render of one model (proved on CPU, not yet run
 on four machines;
 [MODELS.md](MODELS.md#checking-the-four-spark-uly4-fold)), so from that fold
 this refusal then comes only on a render the driver could not count, whose
-heads do not split four ways, or that runs a dual-model guider. Such a guider
-keeps uly2+ring2, since, where the route has no cfg split, it runs a second
-file on every rank, whose heads the driver does not read, and the proof
-covers one model's forward. The Identity Gate reads a verdict only in the
+heads do not split four ways, or that uses a dual-model guider. Dual requests
+keep uly2+ring2 even when CFG at 1 skips the negative. The driver does not
+read the second file's heads and the proof covers one model's forward.
+The Identity Gate reads a verdict only in the
 context it was proved in, and that context holds the resolved topology, so a
 PASS a model earned on uly2+ring2 does not cover a render `auto` now folds
 into uly4: the first such render runs the first-use check once, as in any new
@@ -1692,15 +1697,16 @@ latent frame count and both latent canvas edges are odd, and audio rows are
 odd for about half of all clip length and frame rate pairs, so the fix there is
 usually a frame count or a rate rather than a canvas.
 
-**An expert waiver exists, and it is off by default.** This refusal is class K,
-incorrect output: the synthetic pad row produced left-edge artifacts on Krea2,
+**Only class K accepts an expert waiver.** MiniMax H3, including p-h3-image,
+allows one outside the proof. MiniMax-H3-Image refuses ring padding under
+class P with no waiver. The synthetic pad row produced left-edge artifacts on Krea2,
 and the same mechanism reaches every family that hits this guard. If you
 intentionally need that math (a comparison leg, a bug repro, an image you
 accept), the DGX Monarch panel raises a card in the accuracy style whose one
 button reads "Render under waiver (output stamped)"; headless, set
 `DGXM_WAIVE_KNOWN_WRONG=ring_pad` on the driver process. The card states the
-measured error before you authorize the bypass. Every render that then goes
-through is stamped rendered-under-waiver and writes a permanent WAIVER record
+measured error before you authorize the bypass. An ordinary render that
+uses the waiver stamps the returned latent and writes a permanent WAIVER record
 to the gate ledger, and no accuracy waiver is ever granted automatically. Full
 flow, stamp and revoke in
 [#55](#55-rendering-under-an-accuracy-waiver-and-what-the-stamp-means).
@@ -2001,10 +2007,11 @@ or retry a numeric native handle in place.
 
 ## 30. Sampler Custom fails before model loading with `ModuleNotFoundError`
 
-**Symptom:** a workflow using stock `RandomNoise` + `KSamplerSelect` into
-`DGXMonarchSamplerCustom` fails before any checkpoint load. The exception names
-`comfy_extras/nodes_custom_sampler` as a module that cannot be imported on the
-worker.
+**Symptom:** a Worker cannot import `comfy_extras/nodes_custom_sampler`
+for stock noise or `comfy_extras/nodes_advanced_samplers` for alternative
+Euler when it receives a Sampler Custom request. This can happen before
+the sample loads a checkpoint. With an explicit topology the loader node
+may have loaded it already.
 
 **Cause:** current ComfyUI loads built-in extra-node files with a source-path
 module identity. Cloudpickle can serialize an object while that path key is
@@ -2013,8 +2020,9 @@ module.
 
 **Fix:** update dgx-monarch on every host and restart the driver/workers. Stock
 RandomNoise/DisableNoise objects are then rebuilt under Comfy's canonical
-importable module before the existing by-reference transport. Samplers and
-third-party NOISE objects keep their prior behavior; use [#11](#11-custom-sampler-renders-as-euler--sampler--is-not-registered-on-this-worker) when a custom pack
+importable module before the existing by-reference transport. Stock
+alternative Euler also uses its importable module. Other samplers and
+third-party NOISE objects keep their prior behavior. Use [#11](#11-custom-sampler-renders-as-euler--sampler--is-not-registered-on-this-worker) when a custom pack
 itself fails to deserialize on workers.
 
 ## 31. Kandinsky5 output does not match the official workflow
@@ -2460,12 +2468,13 @@ preflight refuses...". A Wan Animate 2 render can meet the same refusal.
 latent's temporal axis and append pose tokens onto the flattened token axis
 before the DiT blocks. Sequence parallelism shards only the token axis, while
 the 14B weight stays fully resident on every rank whatever the topology. On
-UMA, `stock_load_preflight` (see [#5](#5-loads-fail--oom-on-uma-boxes-dgx-spark-etc)) checks only the checkpoint file size at
-load time and knows nothing of resolution, frame count or these extra token
-streams, so on its own it would let an oversized SCAIL config reach an untyped
-kernel or NVRM out-of-memory kill. `activation_footprint_preflight`
-(`mesh_safety.py`) estimates weight plus activation bytes from the
-checkpoint's file size and the video, reference and pose latent shapes, and
+UMA, the stock load check (see [#5](#5-loads-fail--oom-on-uma-boxes-dgx-spark-etc))
+covers placement. It cannot account for resolution, frame count or extra
+token streams. `activation_footprint_preflight` (`mesh_safety.py`) prices the
+video, reference and pose latent shapes beside the pending weights. It
+uses file size for ordinary weights and the estimated resident copy for a
+priced stock cast. A matching resident already counts against available
+memory. Where the cast is unpriced, the activation check still runs. It
 raises the same `StockLoadCapacityError` as [#5](#5-loads-fail--oom-on-uma-boxes-dgx-spark-etc) when the estimate exceeds
 `MemAvailable`. It runs on the driver before any worker RPC, only on UMA, and
 only for the families in `mesh_safety.REF_POSE_TOKEN_FAMILIES` (`wan_scail`
@@ -2575,38 +2584,40 @@ this family.
 `ValueError("MiniMax H3 supports batch size 1")` on anything larger. It also
 rebuilds the packed layout object per conditioning entry, and comfy decides
 whether cond and uncond may share one batched call by comparing those payloads
-by value, which two freshly built layout objects never satisfy. So every H3
-step is two separate batch-1 model calls at any CFG value, and cfg-parallel has
-no batched call to split: the split would fail on the leading batch dimension
-even if the dispatch reached the worker. The driver refuses both on the latent
+by value, which two freshly built layout objects never satisfy. When both
+conditionings run, ComfyUI makes separate batch-one calls. Ordinary CFG at 1
+can skip the negative. Either way, cfg-parallel has no batched call to split.
+The driver refuses both on the latent
 itself: H3's latent is a `NestedTensor` pair (video plus audio), and the
 generic packed-latent guard will not split it across ranks for either cfg or
 data parallelism.
 
-**Reading the error:** both refusals fire on the driver before the first-use
-gate and before any dispatch; each took 0.0 s in testing (docs/VALIDATION.md,
-MiniMax H3 anchored guides). If a cfg or dp topology ever gets past that guard,
+**Reading the error:** the driver checks the packed latent before the first-use
+gate and sampler dispatch. An explicit preset can load the model earlier.
+Each refusal took 0.0 s in testing (docs/VALIDATION.md, MiniMax H3 anchored
+guides). If a cfg or dp topology ever gets past that guard,
 a backstop in the submit path raises an `UnsupportedModelError` naming the
 family.
 
 **Fix:** use `uly2`, which is what `auto` picks for this family at every
 resolution, or `ring2` on an unpadded packed total ([#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)). For a true
 single-GPU reference use `mode=local` with `gpus_per_host=1`; the `single`
-preset at world 2 is not that reference. None of this constrains
-classifier-free guidance itself: CFG above 1.0 renders normally on every
-supported topology, at two sequential model calls per step instead of one
-batched call.
+preset at world 2 is not that reference. CFG above 1 works on supported
+topologies through sequential calls. The number of calls can vary with
+conditioning entries, schedules and context windows.
 
 ## 49. MiniMax H3 `ring2` refused on a padded packed sequence
 
 **Symptom:** `ring2`, or any hybrid preset carrying ring degree, raises a
 divisibility-padding refusal (the H3-worded one, same cause as [#21](#21-sequence-length-needs-divisibility-padding--ulysses-only-on-ringhybrid)) on a graph
 that runs fine on `uly2`. Editing one word of the prompt can flip the same
-graph between refusing and running. Since 1.5.0 the driver counts the packed
-total itself and refuses at the sampler node, before the first-use check,
-setup and, under `auto`, the model load, and the refusal names the total, the
-pad rows and the preset that fits. Its card grants the same waiver the
-Worker's did. MiniMax-H3-Image refuses the same way, class P, with no waiver.
+graph between refusing and running. Since 1.5.0 the driver checks known
+whole calls on the primary model that run at every step, before the first-use
+check, sampler setup and the `auto` load. An explicit preset can load earlier.
+MiniMax H3, including p-h3-image, refuses padding under class K unless a
+valid waiver covers it outside the proof. MiniMax-H3-Image refuses padding
+under class P with no waiver. On four Sparks its `auto` route can keep
+`uly2+ring2` ([#21](#21-sequence-length-needs-divisibility-padding--ulysses-only-on-ringhybrid)).
 
 **Cause:** H3 denoises one packed sequence, and its length is
 
@@ -2616,8 +2627,8 @@ S = text_rows + cond_rows + ref_rows + 2 * audio_t + latent_t * (height // 32) *
 
 where `text_rows` is the raw Qwen presentation length of the prompt. The audio
 term is always even, but the text term is user-typed, so the parity of `S` can
-change with every prompt edit. When `S` does not divide the sequence-parallel
-degree the shard pads, and H3's attention is maskless and fully bidirectional,
+change with every prompt edit. When `S` is not divisible by the product of
+the Ulysses and ring degrees, the shard pads. H3's attention is maskless and fully bidirectional,
 so a zero pad row is a real key for every real token: the first block's
 modulation multiplies the row by its scale, then adds a learned shift, and the
 row stops being zero. The adapter therefore passes the pad rows as explicit
@@ -2629,26 +2640,25 @@ combination, this refusal fired inside the auto-gate check (the check's
 own proof render hit it before your render would), the check aborted, and
 the fleet then refused further queues until a Recycle (the sidebar's **Reset
 attached mesh**, or a Worker service restart when no driver is up). One Recycle was enough in the test.
-Since 1.5.0 the driver's count refuses before the check runs, the automatic
-check and the Identity Gate node's alike. The Worker
-guard stays as the backstop where the driver cannot count: under MiniMax H3
-Context Windows (each window packs its own total, with the guides stock crops
-to it), for a conditioning or latent it cannot read, and for a conditioning
-entry ComfyUI may skip at some steps or call on part of the latent: a step
-window (Conditioning Set Timestep Range, or a hook's schedule), a default
-entry, an area, or a mask set to its bounds. Such an entry may never run on a
-render that samples part of a schedule, so its pad rows are the Worker's to
-refuse if it does. The Recycle advice above applies there.
+Since 1.5.0 the driver's count can catch padding before either the automatic
+check or the Identity Gate node runs. Workers check each actual call,
+including calls on a second model and calls the driver cannot count.
+Each MiniMax H3 context window packs its own total with the guides stock
+crops to it. An area or a mask set to its bounds can narrow the latent.
+A default entry or a time-limited entry (Conditioning Set Timestep Range
+or a hook's schedule) may never run. Workers check such entries only
+when they run.
 
-Where `auto` puts H3 on ring: at world 2 never, so only an explicit ring
-preset on an odd total reaches this there. At world 4 with batch 1, since
+For MiniMax H3, including p-h3-image, `auto` chooses Ulysses at world 2.
+Only an explicit ring preset on an odd total reaches this refusal there.
+At world 4 with batch 1, since
 1.5.0, `auto` folds the spare ranks into `uly4`, which drops the pad rows
 exactly, so it never refuses here (issue #188). That fold rests on what
 community four-Spark users reported: one graph whose latent on `uly4` was
 bit-identical to their pair's `uly2`, and three rows on `uly4` within the
 0.10 one-step limit of one GPU, a closeness check rather than an identical
 latent ([community results](BENCHMARKS.md#community-four-node-results-2026-10-27));
-this project has two Sparks and has not run it. At an odd world `auto` falls
+this project has two Sparks and has not run it. At odd worlds above one `auto` falls
 back to pure ring, because no shipped Ulysses preset fills an odd world and
 `single` derives dp, and at worlds 6 and 8 it folds into uly2+ring3 and
 uly2+ring4; all of them refuse a padded sequence the same way.
@@ -2656,19 +2666,19 @@ uly2+ring4; all of them refuse a padded sequence the same way.
 **Fix:** use the Ulysses preset the refusal names: `uly2` on two Sparks,
 `uly4` on four, `uly8` on eight (exact by construction; no run of it is on
 record). At worlds 3, 5, 6 and 7 no Ulysses preset fits,
-so render on two or four Sparks, or make the total divide, or take a one-GPU
-reference. If you need ring for a capacity or comparison reason,
-make the packed total divide the degree: pick a canvas where `(width // 32) *
+so render on two or four Sparks, choose unpadded totals or take a one-GPU
+reference. To avoid padding on ring, every executed packed total must be
+divisible by the Ulysses degree times the ring degree. Evenness suffices
+only when that product is two. For `ring2`, pick a canvas where `(width // 32) *
 (height // 32)` is even (1344x768 gives 42 * 24 = 1008), which makes the
 video, audio and keyframe terms all even, and then only the prompt's token
 count and any reference-image blocks decide the parity. The negative prompt
 has its own token count whenever the sampler evaluates the unconditional pass:
-comfy skips it at cfg 1.0 only for samplers that leave the cfg-1 optimization
-on, and every `_cfg_pp` sampler turns it off, so it runs even at cfg 1.0 (an
-empty negative is still a few tokens). H3 builds a separate packed layout per
-conditioning, so cond and uncond each pad or do not pad on their own. For a
-ring leg, either pin a non-cfg_pp sampler (both committed H3 example graphs
-pin `res_multistep`) or land both prompts on an even total. The driver's
+at CFG 1.0 a stock `_cfg_pp` sampler or alternative Euler can still run
+that pass with ordinary CFG. Even an empty negative has tokens. H3 builds a
+separate packed layout per conditioning, so either pass can pad. For
+ordinary CFG at 1.0, plain Euler skips the negative. On `uly2+ring2`,
+for example, every active total must be a multiple of four. The driver's
 refusal states the first padded call's total and its pad rows, which is the only
 place the UI shows the total, so treat ring on H3 as an expert path and the
 Ulysses preset as the default. Do not force ring past the refusal: it
@@ -2682,11 +2692,12 @@ family's guard was waived. The card states the measured error it asks you
 to accept: Krea2 artifacts caused by attention to padding rows. H3 has no
 padded-ring measurement of its own and needs none: the mechanism that
 corrupted Krea2 is present here in full, so the guard follows from that
-mechanism rather than an H3 threshold. A granted waiver stamps the output
-rendered-under-waiver and writes a permanent ledger row
-([#55](#55-rendering-under-an-accuracy-waiver-and-what-the-stamp-means)). When
-the refusal fires during the check, recover in the order above: allow it, then
-Recycle, then queue again.
+mechanism rather than an H3 threshold. An ordinary render that uses the
+waiver stamps the returned latent and writes a permanent ledger row
+([#55](#55-rendering-under-an-accuracy-waiver-and-what-the-stamp-means)).
+Granting a waiver cannot unblock the proof. Choose a suitable Ulysses layout
+or ensure every call in the proof runs unpadded. If an aborted proof left
+the fleet refusing queues, Recycle before retrying.
 
 ## 50. MiniMax H3 capacity: planning a clip length before you start one
 
@@ -2697,11 +2708,13 @@ in [#52](#52-driver-side-footprint-preflight-refused-a-render).
 **Capacity estimate.** The row count in
 [#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence) grows linearly
 in frames and in canvas area: at 1344x768 the video term alone is 1008 rows per
-latent frame, and a 124-frame clip carries 37 latent frames. The price and the
-sample deadline count the largest single model call: ComfyUI runs each
-conditioning, the negative included wherever the sampler runs it, as its own call,
-so a long negative prices that call and a short one adds nothing. Start from the
-smallest measured shape, 512x320 at 5 frames and 1 step (the small-shape H3
+latent frame, and a 124-frame clip carries 37 latent frames. The render
+estimate uses the largest readable call that may run. At CFG 1 the driver
+recognizes stock Sampler Custom operations that force the negative and
+prices the negative conservatively for unknown operations. The deadline
+counts whole calls that run at every step and sums rows across windows.
+Start from the smallest measured shape, 512x320 at 5 frames and 1 step
+(the small-shape H3
 retest in docs/VALIDATION.md), then grow canvas and length one step at a time.
 The loader-site capacity check prices the text encoder and the two VAEs from
 the graph a queued render passes; a headless call passes no graph, so budget
@@ -2910,8 +2923,8 @@ when a graph here names it (the artifact manifest lists it) and none of the
 refusals the driver can read from its header applies, so no INT8 MOSS-Image
 file beside a LoRA (#129), no W4A8 file on a `*+fsdp` preset, and no file whose
 pins would ask for the Sol-Attn waiver: one that pins an attention kernel on a
-pair without Ulysses or ring, or in a world of one GPU beside a LoRA that pins
-(#117). The pair is not offered
+pair without Ulysses or ring, and any file beside a LoRA that pins, on one GPU
+or on such a pair (#117). The pair is not offered
 beside a LoRA. For H3,
 try a smaller text encoder, a pruned/quantized DiT, fewer or smaller references,
 a smaller canvas/clip, or more free host memory. Pruned int8/fp8 reference-video
@@ -2962,11 +2975,10 @@ DiT while its load is pending, and the models beyond what ComfyUI holds, which
 by then include the encoders and any upsampler. Their encodes have run, so a
 model still charged there, a VAE that loads for the decode after the DiT or an
 encoder ComfyUI no longer holds, is charged in the resident window only. The
-DiT counts as pending after Reset attached mesh, Clear and retry or a Clear
-VRAM node set to
-`recycle`; after a Worker restart, or a Clear VRAM node at `soft` or `hard`, it
-reads as held. After a hard clear the render-site checks that charge a DiT
-price it under `auto`: this render-time estimate for LTX and MOSS-Image, the
+DiT counts as pending after Reset attached mesh, Clear and retry, a known
+Worker replacement or a Clear VRAM node set to `hard` or `recycle`. A soft
+clear preserves a held DiT. After a hard clear the checks that price it
+include the render-time estimate for LTX and MOSS-Image, the
 MiniMax H3 check ([#56](#56-minimax-h3-render-refused-activation-footprint-preflight))
 and the Wan SCAIL and Animate 2 check
 ([#47](#47-wan-scailscail-2-render-refused-activation-footprint-preflight)); every
@@ -2987,32 +2999,43 @@ ComfyUI kept ran no price and rendered only because the box had room, which is
 why the sampler now runs this price. A
 loader `weight_dtype` cast is priced at the copy
 the cast builds, read from the file's header, beside a host copy at the file's
-own width, where the load runs stock, with no slab card; under slab,
-comfy-managed residency or a `*+fsdp` preset the loader makes no claim on a
-cast. An unreadable graph leaves that stack
+own width, where the load runs stock, with no slab card. This includes
+`compile_dit` when it rules out slab even with the slab switch on. An eager
+family such as LTX can keep slab if the Worker remembers the family.
+Forcing the family skips that lookup. Under slab, comfy-managed residency
+or a `*+fsdp` preset the loader makes no claim on a cast. An unreadable graph leaves that stack
 unpriced and warns once per family; other estimator failures also admit the
 load. A cleared charge is cached per checkpoint and world for the session.
 Direct headless calls need their own budget
 ([#85](#85-a-script-or-harness-fills-the-box-although-the-loader-wall-exists)).
 
 **Render-time estimate:** both `run_render` and pipelined depth>1 submissions
-check before dispatch or mesh effects. Only pending rank-0 weights on the
-driver host are charged. `auto` defers loading to this point. Explicit presets
+check before dispatch or mesh effects. The charge covers pending weights on the
+driver host, even when its Worker comes later in the host list. `auto` defers loading to this point. Explicit presets
 load eagerly, so their weights are already in `MemAvailable`; where the loader
 leaves the load to the identity gate's ceremony they are not, and the check
-credits them all the same, a decision DESIGN.md records ("A placement the
-ceremony would drop is not made"). That credit ends at an operator's drop (a Clear VRAM node at `hard`, a configuration
-change, the capacity rescue's slot drop) until the loader node runs again for
-the checkpoint or a load of it completes, and a recycle leaves it. Under `auto` a checkpoint that a
-finished render, a pipelined submission, a load or this check's own cleared
-charge placed is credited as well, until the next door drops the credit
-([#56](#56-minimax-h3-render-refused-activation-footprint-preflight) lists them).
-The reserve is
-5 GiB or a larger configured `uma_reserve_gb`.
+charges them. Under any preset the check credits a checkpoint only when the
+record tracks a load or dispatch for it (a loader's eager load, a
+BasicScheduler's sigmas, the no-render path's load or a render's dispatch) and
+no door that drops every rank's models came since: a Clear VRAM node at
+`hard`, a recycle, a configuration change, the capacity rescue's slot drop and
+the others
+[#56](#56-minimax-h3-render-refused-activation-footprint-preflight) lists. A
+check that clears a load does not credit it: only the load does. After a
+render that failed or was abandoned, the check asks this box's Workers what
+they hold, and credits the checkpoint only if every one names it; where none
+answers, the refusal says the weights were charged in full and why.
+The serving fleet's reserve is 5 GiB or a larger configured `uma_reserve_gb`.
+A swap can count the bytes a Worker will free before loading. If setup
+drops that model before dispatch, the driver checks again using the
+new memory reading. A Worker can retain allocator pools after a drop,
+so the available memory may still fall short.
 
-* Pending weights cost the checkpoint's file size, a conservative upper bound.
-* A host copy adds 1.1x only when `slab_weights` is explicitly off. Auto,
-  unset, and comfy-managed residency omit it because placement is unknown.
+* Ordinary pending weights cost the file size. A priced stock cast uses
+  the estimated device copy instead.
+* Explicit stock placement adds 1.1 times the file size for the host copy.
+  A priced stock cast also pays that staging cost when compilation blocks
+  slab. An unpriced cast still faces the applicable activation checks.
 * A persisted FAIL can write `slab_weights=False` into graph worker args. This
   estimate runs before the ledger read, so that extra charge affects later
   pending loads, not the first render that reads the FAIL.
@@ -3044,7 +3067,10 @@ omits the host copy only when all five conditions hold: an explicit FSDP preset
 (not `auto`), world >= 2, one rank per host with rank 0 on the driver, a
 bf16/fp16 header, and comfy-managed residency off. Otherwise it charges the
 whole file. FP8/int8 direct wrapping still moves full blocks. `slab_weights`
-does not affect a sharded rank.
+does not affect a sharded rank. This check at the render site, and the
+MiniMax H3 check there, charge a load still to come the same figure by the
+same rule, so a render the loader admitted as a shard build is not charged
+the whole file one node later.
 
 The worker uses `(1/world + 0.08) * file + 5 GiB` for known-world bf16/fp16;
 fp8, int8, unreadable precision, or unknown world uses `1.20 * file + 5 GiB`.
@@ -3457,10 +3483,10 @@ for example a comparison or reproduction. Click "Render under waiver (output
 stamped)", then queue again. The permanent ledger row must be written before
 the memo; failure to record it grants nothing
 ([#53](#53-a-render-failed-and-the-panel-is-asking-for-one-click)). If the
-refusal occurred during first-use proof, Recycle before requeueing
-([#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)). Proof renders
-never use waivers: the check may refuse again, record its result, and yield
-without raising another card for the accepted waiver.
+refusal occurred during first-use proof, a waiver cannot unblock that proof.
+For H3 ring padding, use Ulysses or unpadded calls to pass the check
+([#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)).
+If an aborted proof left the fleet refusing queues, Recycle before retrying.
 
 **Headless:** set `DGXM_WAIVE_KNOWN_WRONG` before starting the driver. Valid
 values name guards (`ring_pad`, `sol_attn`, `shard_quant_scale`) or consent kinds
@@ -3483,23 +3509,24 @@ asks again. An explicit pad waiver also covers `auto` if it resolves to that
 same topology: world 3 can resolve `ring3`, and at world 4 a `uly2` row with
 an odd batch resolves `uly2+ring2` where its streams divide, where the driver
 cannot count them, where the model's heads do not split four ways, or where
-a dual-model guider runs the render, since, where the route has no cfg split,
-it runs a second file on every rank, whose heads the driver does not read,
-and the proof covers one model's forward. Since 1.5.0, where a stream pads
+a dual-model guider is selected. Dual requests stay outside the one-model
+fold even when CFG at 1 skips the negative. The driver does not read the
+second file's heads. Since 1.5.0, where a known whole stream pads
 and the heads split four ways in a render of one model, that row resolves
 `uly4` instead (MiniMax H3's does whatever its length). `auto` reads no waiver
 when it chooses: `uly4` leaves the pad rows out exactly, so such a render
 needs no waiver, spends none, writes no use row and shows no card, and its
 output changes from the pad-attended result to the exact one for the same
 seed. A `uly2+ring2` waiver, such as one granted for that render before
-1.5.0, covers nothing it now needs. It still covers a padded render `auto`
-keeps on `uly2+ring2` (one the driver cannot count, whose heads do not split
-four ways, or that runs a dual-model guider), and it stays listed in "Consents and waivers" until you
-revoke it there. No preset names `uly2+ring2`, so only `auto` reaches it; an
+1.5.0, covers nothing it now needs. It can still cover an ordinary class K
+render that `auto` keeps on `uly2+ring2`. It stays listed in "Consents and
+waivers" until you revoke it there. No preset names `uly2+ring2`, so only `auto` reaches it; an
 explicit `ring4` or `uly4` is taken as written. The panel and ledger name the
-resolved topology. The driver's MiniMax H3 ring-pad count
-([#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)) reads the
-same memo: a render it covers goes on to the Workers, whose guard spends it.
+resolved topology. The driver's MiniMax H3 ring-pad check, including for
+p-h3-image, reads the same memo ([#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)).
+Workers use that waiver only when an ordinary render actually pads on ring.
+The proof runs without waivers. MiniMax-H3-Image ring padding is class P
+and cannot be waived.
 
 The driver resolves consent at every dispatch and puts it on that request;
 resident models retain no authorization. Revoke in "Consents and waivers"
@@ -3572,10 +3599,10 @@ tensor. The guard counts every stream, with the row formula [#49](#49-minimax-h3
 S = text + keyframe + reference + 2*audio_t + latent_t*(height//32)*(width//32)
 ```
 
-Each positive conditioning entry is its own model call that builds its own
-packed sequence, and ComfyUI copies the same keyframe and reference lists onto
-every entry of a scheduled prompt. So the guard takes the largest value of each
-stream across the entries, not their sum: the peak is one call.
+The render guard estimates the peak for one model call. It adds the text,
+keyframe and reference rows within each conditioning entry and uses the
+largest combined count with the target video and audio rows. A long text
+from one entry and a large reference from another stay separate.
 
 In two tests of a 1344x768x124 bf16 render on one rank, the kernel recorded
 103.3 GiB of anonymous RSS for the ComfyUI process (61.7 GiB slab weights, 16.7
@@ -3589,7 +3616,8 @@ activations.
 bytes usable, the MemAvailable reading, and the reserve subtracted from it,
 named as the driver floor (5 GiB) or your larger `uma_reserve_gb`. Then the
 charged terms: the DiT weights, with a note that says whether they were
-charged, credited as resident, or stood down for a `weight_dtype` cast; and the
+charged at file or stock cast width, credited as resident, or unpriced on an
+unsupported cast path. The message also shows the
 packed activations, with the total row count and its five-stream split. Then
 rows per rank over the sequence-parallel degree, and the activations in three
 parts: the fixed activation floor (11.0 GiB), which every render pays whatever
@@ -3625,8 +3653,11 @@ check again. A render that fits then dispatches, and the driver log carries
 one `driver unload:` line that names the models and the gain; the text encoder
 reloads when the next prompt changes and the VAE at decode. A render that
 still does not fit refuses with the figures read after the unload, and its
-message ends by naming the models and both readings. The step runs at most
-once per render and only when ComfyUI holds a model. It never runs while a
+message ends by naming the models and both readings. Where ComfyUI keeps
+every model but the cached blocks it returns raise the reading, the check
+runs again on that reading too, and the line or the message names the cache
+release in place of the models. The step runs at most once per render and
+only when ComfyUI holds a model. It never runs while a
 render is live in this driver: a pipelined submission behind a render in
 flight, a held or abandoned result lease, or a Worker call in flight keeps the
 models, and the refusal says which. On 2026-11-04 a KSampler Pipeline push
@@ -3692,13 +3723,10 @@ off, for diagnosis.
 **The identity gate checks before its proof render.** A first-use ceremony
 runs this guard, with the render site's other capacity checks, for the whole
 request before it writes its `RETESTING` row, priced for the slab path it would
-prove: the DiT counts as resident only if a finished render, a pipelined
-submission or a load that succeeded placed it and nothing dropped every rank's
-models since, or, for this guard and the driver footprint, an explicit
-preset's loader node placed it or left it to the ceremony and no operator's
-drop (a Clear VRAM node at `hard`, a configuration change, the capacity
-rescue's slot drop) came since the loader node last ran for it or a load of
-it last completed. A request that cannot fit gets no proof render. The ceremony records one
+prove: the DiT counts as resident only if the record tracks a load or
+render dispatch for it and nothing dropped every rank's models since,
+under `auto` and an explicit preset alike. A loader node that left its load
+to the ceremony loaded nothing, so that DiT is charged. A request that cannot fit gets no proof render. The ceremony records one
 INCONCLUSIVE capacity row (or says it could not, when the gate ledger is not
 writable) and takes no lever, the driver log carries one
 `identity gate skipped` line with this refusal, the render runs on stock
@@ -3740,45 +3768,53 @@ because Ulysses replicates the checkpoint on every rank, and the replicated
 staging is charged for the full packed total on every rank at any degree.
 
 **Warm re-renders and residency.** The weight term is credited, not charged,
-when an explicit topology preset means the loader node already performed the
-load or left it to the identity gate's ceremony, or when one of four session
-memos names this checkpoint: the last completed render, the last pipelined
-submission, the last load that succeeded in each model slot (the loader's
-eager placement or the identity gate's no-render path), and the last pending
-load the driver footprint check cleared. The memos are sampled before that
-check runs, or a render would credit itself for its own charge. A
-`weight_dtype` cast also stands the weight term down, because after a cast the
-file size does not price the resident weights; the activations are still
-charged. These doors, through which every rank's models go, clear all four
-memos: a successful recycle, an eviction that retires the fleet, a fleet the
-driver marks defunct and a new fleet in place of a retired one, a
-configuration change, a topology change or the
-rollback of a failed setup, a worker-policy change that unloads every resident
-(`compile_dit`, `family_adapter` (`family_override`), `shared_act_scale`,
-`fp8_matrix_mult`), a residency change (`slab_weights`, `lora_low_rss`) on
-which a Worker reports a dropped model (its reply names the slot), a
-Clear VRAM node at `hard`, the capacity rescue's slot drop, an identity
-ceremony's clean reload and the gate's other unloads. Until 1.5 only the first
-two did, so a re-queue after a hard Clear VRAM under `auto` was priced with its
-DiT credited although the Workers had dropped it. The explicit preset's credit
-ends only at an operator's drop (a Clear VRAM node at `hard`, a configuration
-change, the capacity rescue's slot drop), until the loader node runs again for
-that checkpoint or a load of it completes: ComfyUI's cached loader node does not run after a hard clear,
-so the re-queue is charged. A recycle, a Worker restart, a new fleet and the
-gate's own unloads leave it, as before 1.5: after a recycle a cached loader
-node does not place the model again, and its DiT is still credited. The gate's
-capacity check before a ceremony reads the same memos, without the cleared
-charge. A memo or a preset credit that still goes stale can only drop the
-weight term: it can admit a render that should refuse, never refuse one that
-fits.
+when the driver's residency record tracks this checkpoint in the main model's
+slot (from a loader node's eager load, a BasicScheduler's sigmas, the identity
+gate's no-render path, or a render's dispatch, still in flight or returned).
+The same rule
+holds under `auto` and an explicit preset. A loader node that left its load to
+the identity gate's ceremony loaded nothing, so its DiT is charged, and a
+check that clears a pending load credits nothing either: only the load does.
+The record is read once, before the first check, and each check and its
+re-check after a rescue read the same answer. A pending stock `weight_dtype`
+cast charges the estimated copy beside the activation rows. The host copy
+is charged separately during placement. Where the loader cannot price a
+cast, the activation check still runs. These doors, through
+which every rank's models go, empty the record: a successful recycle, an
+eviction that retires the fleet, a fleet the driver marks defunct and a new
+fleet in place of a retired one, a Worker restart, a configuration change, a
+topology change or the rollback of a failed setup, a worker-policy change that
+unloads every resident (`compile_dit`, `family_adapter` (`family_override`),
+`shared_act_scale`, `fp8_matrix_mult`), a residency change (`slab_weights`,
+`lora_low_rss`) on which a Worker reports a dropped model (its reply names the
+slot), a Clear VRAM node at `hard`, the capacity rescue's slot drop, an
+identity ceremony's clean reload and the gate's other unloads. ComfyUI's
+cached loader node does not run again after any of them, so the re-queue is
+charged until a load or dispatch records the checkpoint again. A render
+that failed or was abandoned after its dispatch leaves the slot in doubt: the
+Workers may hold the old file, the new one or nothing. An unload that raised
+(a Clear VRAM node at `hard`, the rescue's slot drop or one of the gate's
+unloads) leaves it in doubt too, since a Worker can drop its models and then
+fail, and a call that was never sent dropped nothing. The next check asks
+the Workers on the driver's box once for their status and credits the file
+only if every one confirms it in the requested slot with matching loader
+options and its weights still on the device. Where none
+answers, the weights are charged in full and the refusal says why, and a Clear
+VRAM node at `recycle`, which stops the Worker processes and so needs no
+answer from them, makes the next queue read what they held as free memory.
+A render's own setup can open one of these doors after the render was priced
+(a route change under `auto`, a policy change, the reset of a wedged fleet).
+The render is then priced once more before it is sent, so this refusal can
+come after the log's `render topology:` line, with the DiT charged.
+The gate's capacity check before a ceremony reads the same record.
 
 **The loader-node half.** The loader node's settled window also charges the
 render the graph declares ([#52](#52-driver-side-footprint-preflight-refused-a-render)), so a 61.7 GiB eager load is refused before it
 happens when the render behind it cannot then run. The graph shows only video
 and audio rows: text, keyframe and reference rows do not exist until their
 nodes run. That under-count errs toward admitting, and the render site catches
-what the loader site misses one node later: it reads the text, keyframe and
-reference rows of every positive entry, a Sampler Custom guider's included.
+what the loader site misses when those rows are available. It reads the
+conditioning from the KSampler request or the Sampler Custom guider.
 p-h3-image's conditioning node (`PH3ImageConditioning`) is one of the graph's
 canvases: one frame and the two audio latents it spans, 8,285 rows at the
 template's 2912x2912, read at 2912 on a side the node leaves at 0 or takes
@@ -3797,6 +3833,16 @@ an incident.
 | loader-site activation fold | term drops to 0 | term drops to 0 |
 | render-site driver footprint ([#52](#52-driver-side-footprint-preflight-refused-a-render)) | no effect | stands down |
 | SCAIL activation preflight ([#47](#47-wan-scailscail-2-render-refused-activation-footprint-preflight)) | stands down | no effect |
+| Fleet wave on the driver host | removes the sample estimate | removes the load estimate |
+
+**Fleet cannot start this wave.** On a unified-memory host, each local job
+can load a full model and sample independently. One job's load can overlap
+another's busiest sample. Reduce simultaneous jobs on that host, lower the
+resolution or frame count, or free the stated number of bytes. The driver
+checks only the jobs assigned to this host in the current wave. A shorter
+last wave can therefore need less memory. A missing local price reply
+means the Worker could not confirm the request. Check Worker health before
+retrying. Neither switch above changes the Worker's own checks.
 
 The loader row is the one asymmetry. There the activation bytes are a term
 inside the driver footprint estimate, so that site's own switch must remove
@@ -3806,10 +3852,21 @@ would still meet its charge one node earlier.
 **No panel card.** No consent can change this verdict: residency decides when
 weight bytes appear, not how many activation bytes a shape needs.
 
-**One case is not modelled:** a `_cfg_pp` sampler evaluates two independent
-packed totals in sequence ([#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)). The peak is still one packed total, so the
-estimate stands, but the two calls can carry different row counts and only the
-positive one is measured.
+**Negative calls.** The render estimate considers both positive entries and
+negative entries that may run. With ordinary CFG at 1.0 this includes a
+named KSampler's `_cfg_pp` choices and recognized stock operations in
+Sampler Custom that keep the negative pass, including alternative Euler.
+The estimate also includes negatives for unknown Custom operations.
+A time-limited negative can set the estimated peak even if it runs only
+once or the schedule skips it. The driver can undercount unreadable
+conditioning. If it cannot resolve the latent grid, this guard makes no
+estimate.
+
+For [ring padding](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)
+the driver needs an exact count for a whole entry that runs at every step.
+Time-limited entries and H3 video context windows still need the Worker
+check. The H3 video deadline also counts only whole entries for its
+per-step call allowance, with a minimum of one call.
 
 ## 57. Console repeats "Future.get() called from within an active event loop"
 
@@ -6650,6 +6707,17 @@ Six shapes reach the operator:
   already holds, room for the 0.7 GiB of LoRA files the new stack reads"). Such
   a change is admitted where it fits, with no card: about 8.7 GiB for the BF16
   Wan-Animate 2 strength change that needed 38.6.
+  With two slots the estimate also checks the other load. The Worker
+  tries the classic bake first when it fits, even if baking in place
+  would cost less. If the driver cannot price the retry, it leaves the
+  refusal in place. Another rank may still run short after the reset.
+  If the Worker cannot read the LoRA stack before the swap, the old model
+  still occupies the slot named in the fleet refusal. An unconditional
+  placement refusal also identifies that slot, even when the placement
+  costs more than the stack reads. A missing size leaves
+  the known reads in the estimate. Each entry needs room for a separate read, even
+  when two entries use the same file. Remove unnecessary entries or free
+  enough unified memory for the files and the host floor before retrying.
   On 2026-11-05, before that credit, a strength change from 1.0 to 0.8 on the
   BF16 Wan-Animate 2 warm template was refused 13.3 GiB short on the head with
   the card ("holds about 33.0 GiB on the head"); Clear and retry cleared both
@@ -6922,25 +6990,18 @@ got a model call of batch 1 which does not split into 2 equal slices. The card
 describes the batched call ComfyUI builds and the sampler that decides it
 exists.
 
-**Cause:** ComfyUI folds the conditional and unconditional passes into one
-model call only when it runs both passes. It runs both above CFG 1.0, and at
-CFG 1.0 only under a sampler whose name carries `cfg_pp`, which keeps the
-unconditional pass. Every other sampler drops that pass at CFG 1.0 and hands
-the split a single row. That sampler case is most of what reaches this
-refusal: a pair of conditionings that does not concatenate goes to the per-cond
-dispatch one seam further out instead.
+**Cause:** ComfyUI can batch conditional and unconditional predictions only
+when it runs both passes. With ordinary CFG at 1.0 plain Euler skips the
+negative pass, while a stock `_cfg_pp` sampler or alternative Euler can
+force it. Even then, an area, a mask, a hook or a timestep range can make
+ComfyUI issue separate calls.
 
-**Fix:** the card names it. Raise CFG above 1.0, or pick a `cfg_pp` sampler.
-Where neither fits the workflow, use a ulysses or ring topology, as the card
-says. Topology `auto` skips cfg-parallel rows at CFG 1.0 only when the sampler
-drops the unconditional pass: any sampler without the `cfg_pp` suffix, and
-every Sampler Custom (DGX Monarch) render, whose SAMPLER input carries no name.
-Under a `cfg_pp` sampler set on a DGX Monarch KSampler node, auto can still
-take a cfg row at CFG 1.0, because ComfyUI then folds both passes into one
-call of batch 2. If such a render meets this refusal, ComfyUI ran the pair as
-separate calls, for example because a conditioning carries an area, a mask, a
-hook or a timestep range. Pick an explicit ulysses or ring topology for that
-render.
+**Fix.** If the two prompts can share a call, raise CFG above 1.0 or choose
+a stock `_cfg_pp` sampler. Otherwise use a supported Ulysses or ring
+topology. At CFG 1.0 `auto` can choose cfg2 for a named `_cfg_pp` sampler
+on a DGX Monarch KSampler node when ComfyUI folds the pair into a call
+of batch 2. At that scale auto skips cfg2 for other sampler names and for
+every Sampler Custom render, even when the negative pass runs.
 
 **Unequal prompts render through the dispatch.** The per-cond
 dispatch at the sampler's `CALC_COND_BATCH` seam installs for every family on a
@@ -9863,9 +9924,9 @@ sampled 11 percent faster than BF16 inside the fidelity floor
 ## 142. A render with MiniMax H3 Context Windows (DGX Monarch) refuses
 
 **Symptom:** a MiniMax H3 render whose graph carries MiniMax H3 Context
-Windows (DGX Monarch) fails before it samples with a class P refusal that
-names the node, either at the driver before any Worker call or on every rank
-after the load:
+Windows (DGX Monarch) fails with a class P refusal. The driver or the
+Workers can detect most cases before sampling. When a sampler can skip the
+negative pass, a Worker may first detect the mismatch during that pass.
 
 ```
 [dgxm:P] MiniMax H3 Context Windows (DGX Monarch) needs ComfyUI's MiniMaxH3ContextWindows node, in ComfyUI 0.44.0 or newer, ...
@@ -9873,12 +9934,13 @@ after the load:
 [dgxm:P] MiniMax H3 Context Windows (DGX Monarch) feeds a two-checkpoint guider's negative model here, ...
 [dgxm:P] MiniMax H3 Context Windows (DGX Monarch) asks for 8 sequential steps, and this render splits each model call 2 ways. ...
 [dgxm:P] MiniMax H3 Context Windows (DGX Monarch) asks for 8 sequential steps, and this Worker's ComfyUI MiniMaxH3ContextWindows node has no sequential_steps input ...
+[dgxm:P] MiniMax H3 sequential windows give the negative model a short window with the shapes of the whole clip. ...
 ```
 
 **Cause:** the node carries ComfyUI's MiniMax H3 Context Windows (#17425) to
 the Workers, and each Worker applies ComfyUI's own node to its render clone.
-Each window is then one model call on a shorter clip, which sequence
-parallelism splits as it splits a whole clip. Three things stop it:
+Each joint window runs on a shorter clip that sequence parallelism can
+split across ranks. Six conditions can stop the render.
 
 - A Worker's ComfyUI predates 0.44.0 and has no such node. Rendering on would
   sample the whole clip at once and report nothing, so the Worker refuses
@@ -9889,16 +9951,21 @@ parallelism splits as it splits a whole clip. Three things stop it:
   forward here is shown to rebuild its packed sequence for each window.
 - The node feeds the negative model of a two-checkpoint guider. The Workers
   carry windows on the primary model only.
-- `sequential_steps` is above 0 on a sharded render. ComfyUI master added the
-  input on 2026-12-06: the first steps sample window by window, and from the
-  second window on, each holds the frames carried from the previous one with
-  a latent noise mask. The MiniMax H3 forward that splits a model call cannot
-  run masked rows at their own timestep, so the render would stop at the
-  second window. The driver refuses before any Worker call, and each Worker
-  before it loads.
+- `sequential_steps` is above 0 and each model call splits across ranks.
+  Stock holds the carried frames from the second window onward with a
+  latent noise mask. The sharded forward cannot apply each row's time.
+  The driver refuses before dispatch even if the clip fits in one window.
+  Inside the sample load guard, each Worker checks whether its stock node
+  accepts the sequential inputs. If the call splits across ranks and the
+  node lacks those inputs, the split takes precedence as the reason for
+  the refusal.
 - `sequential_steps` is above 0 and a Worker's ComfyUI node has no such
-  input, as on 0.47. Rendering on would sample every step jointly. The Worker
-  refuses before it loads.
+  input, as on 0.47 (ComfyUI master added it on 2026-12-06). Rendering on
+  would sample every step jointly. The Worker refuses inside the sample
+  load guard. An explicit topology can load the models earlier.
+- A two-model guider runs its negative model during a sequential step
+  on a clip longer than one window. Stock keeps the shapes of the whole
+  clip for that model, so it cannot unpack the short window.
 
 **Fix:**
 
@@ -9907,15 +9974,51 @@ parallelism splits as it splits a whole clip. Three things stop it:
 - Use the node with a MiniMax H3 checkpoint only; for another family, remove
   it.
 - Wire the node on the model the sampler or the guider's positive input takes.
-- For sequential steps, take a true single-GPU render (`mode=local`,
-  `gpus_per_host=1`), where the Worker runs ComfyUI's own forward, on a
-  ComfyUI whose node takes the input on every host. Or set `sequential_steps`
-  to 0, and every step samples the windows jointly.
-- A padded window on ring refuses class K, as a padded whole clip does
-  ([#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)); run Ulysses.
-- The activation preflight still prices the whole clip, so a clip the
-  preflight refuses whole is refused with the node too
+- To keep sharding, set `sequential_steps` to 0 for joint windows.
+  For sequential steps use one GPU (`mode=local`, `gpus_per_host=1`)
+  and update ComfyUI on every host to a version with the sequential input.
+- To keep sequential steps on a long clip, use ordinary CFG with negative
+  text. To keep both models active, use joint windows with negative text.
+- A padded window on ring refuses class K by default. Run Ulysses.
+  Waiving the [ring-pad guard](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)
+  allows known wrong attention.
+- For joint steps the activation checks price the largest window
   ([#56](#56-minimax-h3-render-refused-activation-footprint-preflight)).
+  The loader needs a known canvas and window settings for every sampler
+  through its model or guider. A second sampler without windows or a
+  window widget on a link makes it charge the largest whole clip.
+  With `sequential_steps` above 0 both checks price the whole clip because
+  the masked window peak has not been measured.
+
+### MiniMax H3 refuses a latent noise mask
+
+If the sharded forward reports `denoise_mask` or `audio_denoise_mask`,
+clear the latent mask or use one GPU (`mode=local`, `gpus_per_host=1`).
+Joint windows do not remove a user mask. A ring-pad waiver cannot override
+this class P refusal. If the refusal aborts a first-use comparison,
+Recycle once before retrying as described in
+[entry 49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence).
+
+### MiniMax H3 needs negative text
+
+With or without windows, MiniMax H3 and MiniMax-H3-Image read the text
+context on every model call. If Dual Model Guider reports a missing
+negative, connect the text encoder's conditioning to `negative`. An
+encoded empty prompt works. Leaving the socket empty requests a pass
+without a text tensor. Ordinary CFG can run that pass even at CFG 1 with
+a sampler such as Euler CFG++.
+
+### A sampler needs the skipped prediction at CFG one
+
+With two models at CFG one the guider returns the positive prediction
+without calling the post-CFG function. Adding negative text cannot change
+that. Plain Euler works. To keep a sampler that needs the callback at CFG
+one, use ordinary CFG with a single model and negative text.
+
+Euler CFG++ and Euler ancestral CFG++ need that callback only when a
+step ends at a nonzero sigma. DPM++ 2M CFG++, both RES multistep CFG++
+samplers, gradient estimation CFG++ and `cfgpp_ud10_ab` need it even
+for a single step ending at zero.
 
 ## 143. Under torch 2.15 an actor dies when it builds its first process group
 

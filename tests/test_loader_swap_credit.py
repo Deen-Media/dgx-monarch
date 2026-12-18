@@ -438,8 +438,8 @@ def _answers_by_slot(monkeypatch, **rows) -> list:
 
     def collect(handle, request, world, *, deadline_s):
         asked.append(request)
-        return [_answer(0, *(rows[spec["slot"]] for spec in request["specs"] if spec["slot"] in rows),
-                        box="this box")]
+        prices = [rows[spec["slot"]] for spec in request["specs"] if spec["slot"] in rows]
+        return [_answer(rank, *prices, box="this box") for rank in range(world)]
 
     monkeypatch.setattr(capacity_agreement, "collect", collect)
     return asked
@@ -473,6 +473,27 @@ def test_the_other_slots_growth_is_the_largest_a_rank_reports_and_none_with_no_a
     assert swap_credit.growth([], "uncond") is None
     # A rank that holds one slot only sends no row for the other: nothing lands on it there.
     assert swap_credit.growth([_answer(0, _held(FLUX1, 22.17))], "uncond") == 0
+
+
+def test_the_other_slot_questions_stop_at_the_first_that_goes_unanswered(monkeypatch):
+    """One unanswered question already means no credit, so none after it is
+    asked: each would wait the whole quote deadline on a rank gone silent."""
+    from dgx_monarch.nodes import old_model_clear
+
+    asked: list = []
+
+    def answers(mesh, unet_name, options, slot, *, loras, beside):
+        asked.append(beside[0]["unet_name"])
+        return None if len(asked) == 2 else types.SimpleNamespace(mine=[])
+
+    monkeypatch.setattr(old_model_clear, "driver_host_answers", answers)
+    credit = swap_credit.SwapCredit(22 * _GIB, FLUX1, "this box")
+    own = {"unet_name": LTX23, "options": {}, "slot": "cond", "loras": []}
+    others = [{"unet_name": name, "options": {}, "loras": [], "slot": "uncond"}
+              for name in ("first.safetensors", "second.safetensors", "third.safetensors")]
+    mesh = types.SimpleNamespace(handle=_LiveHandle(), topology_preset="auto", worker_args={})
+    assert loader_relief._less_the_other_slot(credit, mesh, own, others) is swap_credit.NONE
+    assert asked == ["first.safetensors", "second.safetensors"]
 
 
 def test_a_credit_less_the_other_slots_growth():

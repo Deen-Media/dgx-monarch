@@ -177,6 +177,15 @@ NOT_REFUSAL_CLASSES = frozenset({
     # the process is ending, so nothing about the request is refused.
     "DriverExitingError",
     "ConsentStoreError",
+    # consent_store.py / consent_publication.py: compare-and-swap conflict signals
+    # when a grant or pending invitation changed before completion; caught at the
+    # consent store and HTTP route boundary, never a model or capacity refusal.
+    "GrantChanged",
+    "PromptChanged",
+    # actor/quote_reader.py: internal signal that the resident store changed during
+    # a Worker capacity quote; worker_capacity.py catches it and returns an empty
+    # quote list so the driver refuses a missing price.
+    "ReaderArtifactBindingError",
     # A consent memo whose bytes are not a memo (consent_memo_file.py): the next
     # write sets it aside, and a reader holds no grant, so nothing is refused.
     "MemoUndecodableError",

@@ -29,7 +29,7 @@ from dgx_monarch import (
     telemetry,
 )
 from dgx_monarch.log import get_logger
-from dgx_monarch.nodes import recycle_drain, render_preflight
+from dgx_monarch.nodes import render_preflight, residency_record
 from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag, refusal
 from dgx_monarch.render_memory_price import RenderMemoryPriceError
 
@@ -279,6 +279,35 @@ def test_an_unload_that_frees_no_model_refuses_on_the_first_reading(monkeypatch,
         driver_unload.check_with_unload([_priced(box, 30 * _GIB, seen=seen)])
     assert seen == ["probe"]
     assert "unload" not in str(excinfo.value)
+
+
+def test_a_cache_release_that_frees_enough_lets_the_render_through(monkeypatch, box, journal):
+    """ComfyUI keeps every model, but the cached blocks it returns free enough:
+    the check runs again on the reading after the release, and the render goes
+    on, where the user had to queue it again for a second reading."""
+    box.mem = 20 * _GIB
+    calls = _comfy(monkeypatch, box, kept=(H3TextEncoder, H3VideoVAE))
+    calls.mm.soft_empty_cache = lambda: setattr(box, "mem", box.mem + 15 * _GIB)
+    seen: list = []
+    driver_unload.check_with_unload([_priced(box, 30 * _GIB, seen=seen)], subject="h3.safetensors")
+    assert seen == ["probe", "probe"]
+    assert any("h3.safetensors fits after releasing the allocator cache ComfyUI kept"
+               in record.getMessage() for record in journal)
+
+
+def test_a_cache_release_that_frees_too_little_refuses_on_the_reading_after_it(monkeypatch, box):
+    box.mem = 20 * _GIB
+    calls = _comfy(monkeypatch, box, kept=(H3TextEncoder, H3VideoVAE))
+    calls.mm.soft_empty_cache = lambda: setattr(box, "mem", box.mem + 5 * _GIB)
+    seen: list = []
+    with pytest.raises(mesh_safety.StockLoadCapacityError) as excinfo:
+        driver_unload.check_with_unload([_priced(box, 30 * _GIB, seen=seen)])
+    assert seen == ["probe", "probe"]
+    assert "25.0 GiB MemAvailable" in str(excinfo.value)
+    assert str(excinfo.value).endswith(
+        "Before refusing, the driver released the allocator cache ComfyUI kept on this "
+        "host: MemAvailable read 20.0 GiB before that and 25.0 GiB after it, and the "
+        "figures above are the reading after it.")
 
 
 def test_an_unload_that_fails_still_refuses(monkeypatch, box):
@@ -849,15 +878,14 @@ def _h3_rig(monkeypatch, tmp_path, *, preset: str) -> SimpleNamespace:
     monkeypatch.setattr(render_preflight, "sniff_checkpoint",
                         lambda _path: ("minimax_h3", "int8"))
     monkeypatch.setattr(driver_footprint, "file_size_bytes", lambda _path: DIT_BYTES)
-    for memo in ("_LAST_RENDERED_UNET", "_LAST_SUBMITTED_UNET", "_LAST_DRIVER_CHARGED_UNET"):
-        monkeypatch.setattr(render_preflight, memo, None)
+    residency_record.reset()
     rpc: list = []
     handle = _leased(owns_hosts=False, world=2,
                      effective_worker_args=lambda requested=None: dict(requested or {}),
                      call_all=lambda *a, **k: rpc.append(a))
     mesh = SimpleNamespace(topology_preset=preset, worker_args={}, world=2, handle=handle)
     if preset != "auto":
-        recycle_drain.note_loader_ran(UNET)  # an explicit preset's loader node ran for it
+        residency_record.placed({"cond": UNET})  # an explicit preset's loader node loaded it
     return SimpleNamespace(
         model=SimpleNamespace(unet_name=UNET, mesh=mesh, options={}), rpc=rpc)
 
@@ -925,12 +953,12 @@ def test_an_h3_render_still_short_refuses_with_the_reading_after_the_unload(
                             "after it, and the figures above are the reading after it.")
 
 
-def test_the_h3_re_check_keeps_the_memo_sampled_before_the_driver_check(
+def test_the_h3_re_check_keeps_charging_a_load_the_driver_check_cleared(
         monkeypatch, tmp_path, box):
     """Under `auto` the driver footprint check clears the pending load and
-    stamps its memo. The H3 check that refused runs again after the unload
-    with the memo sampled first, so it still charges the weights: a re-check
-    that re-read the memo would credit this render for its own charge."""
+    writes nothing: only a dispatch or a load writes the residency record. The
+    H3 check that refused runs again after the unload and still charges the
+    weights, so this render is never credited for its own charge."""
     rig = _h3_rig(monkeypatch, tmp_path, preset="auto")
     need = _h3_need(weights=DIT_BYTES)
     box.mem = need - int(2.3 * _GIB)
@@ -944,7 +972,7 @@ def test_the_h3_re_check_keeps_the_memo_sampled_before_the_driver_check(
         rig.model, _h3_request(), _h3_latent())
     assert calls.unload == 1
     assert len(driver_checks) == 1
-    assert render_preflight._LAST_DRIVER_CHARGED_UNET == UNET
+    assert not residency_record.held(UNET)
     assert [estimate.weight_bytes for estimate in estimates] == [DIT_BYTES, DIT_BYTES]
     assert not estimates[0].fits and estimates[1].fits
 

@@ -25,6 +25,8 @@ from dataclasses import dataclass
 
 from . import __version__, gate_ledger_io, gate_ledger_withdrawal, runtime_provenance
 from .gate_artifacts import artifact_signature as artifact_signature
+from .gate_ledger_view import GateLedgerView as GateLedgerView
+from .gate_ledger_view import evaluate as _evaluate
 from .log import get_logger
 from .runtime_identity import comfy_checkout_root
 
@@ -61,13 +63,16 @@ def _canonical_capability_context(context: dict) -> str:
 
 
 def gate_verdict_token(
-    key: str, artifact_digest: str, commit: str, capability_context: dict
+    key: str, artifact_digest: str, commit: str, capability_context: dict,
+    *, view: GateLedgerView | None = None,
 ) -> tuple[str, ...]:
     """Canonical process-local token for one exact Gate capability."""
     return (
         key, artifact_digest, commit,
-        _canonical_capability_context(capability_context), runtime_provenance.cached_dgx_source_manifest_sha256(),
-        str(GATE_PROTOCOL_VERSION), str(__version__))
+        _canonical_capability_context(capability_context),
+        view.source if view is not None else runtime_provenance.cached_dgx_source_manifest_sha256(),
+        str(view.protocol if view is not None else GATE_PROTOCOL_VERSION),
+        str(view.version if view is not None else __version__))
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,79 +265,11 @@ class GateLedger:
         ``context=None`` retains legacy diagnostic lookup. Runtime trust callers
         provide a context, so historical context-free PASS rows read stale.
         """
-        entries, last_damage_line = self.entries_with_integrity()
-        key_entries = [
-            (line, entry) for line, entry in entries if entry.get("key") == key
-        ]
-        if not key_entries:
-            # No intact target row can grant; preserve the canonical state for
-            # reproof while the integrity bit prevents a process PASS from
-            # bridging unscoped damage.
-            return GateLedgerLookup("unknown", None, not bool(last_damage_line))
-        wanted_context = self._context_value(context)
-        artifact_entries = [
-            (line, entry) for line, entry in key_entries
-            if self._artifact_matches(entry, artifacts)
-        ]
-        # Last writer wins for this *artifact identity*, not merely this model
-        # name/options combination.  A -> B -> A must recover A's quarantine
-        # rather than treating B's newer record as proof that A is unknown.
-        if wanted_context is None:
-            latest_pair = artifact_entries[-1] if artifact_entries else None
-        else:
-            latest_pair = next((
-                (line, entry) for line, entry in reversed(artifact_entries)
-                if entry.get("gate_protocol") == GATE_PROTOCOL_VERSION
-                and entry.get("dgx_monarch") == __version__
-                and (
-                    entry.get("capability_context") == wanted_context
-                    or (
-                        entry.get("verdict") == "RETESTING"
-                        and wanted_context in entry.get("blocked_contexts", ())
-                    )
-                )
-            ), None)
-        if latest_pair is None:
-            return GateLedgerLookup("stale", None, not bool(last_damage_line))
-        latest_line, latest = latest_pair
-        verdict = latest.get("verdict")
-        if wanted_context is not None and verdict in ("PASS", "INCONCLUSIVE", "RETESTING"):
-            current_source = runtime_provenance.cached_dgx_source_manifest_sha256()
-            if latest.get("dgx_source") != current_source:
-                # Exact-context rows only: a RETESTING row has no context of its own.
-                prior_boundary = next((pair for pair in reversed(artifact_entries)
-                    if pair[1].get("gate_protocol") == GATE_PROTOCOL_VERSION
-                    and pair[1].get("dgx_monarch") == __version__
-                    and pair[1].get("capability_context") == wanted_context
-                    and (pair[1].get("verdict") == "FAIL" or (
-                        pair[1].get("verdict") in ("PASS", "INCONCLUSIVE")
-                        and pair[1].get("dgx_source") == current_source))), None)
-                if (prior_boundary is not None
-                        and prior_boundary[1].get("verdict") == "FAIL"):
-                    return GateLedgerLookup(
-                        "fail", prior_boundary[1], last_damage_line <= prior_boundary[0])
-                return GateLedgerLookup("stale", latest, False)
-        session_pass_safe = last_damage_line <= latest_line
-        recorded_commit = latest.get("comfy", "unknown")
-        # FAIL is a safety quarantine, not a trust grant. Keep it sticky for
-        # the same artifact bytes even when the Comfy commit is unknown or has
-        # moved; an explicit identity ceremony can re-test and overwrite it.
-        if verdict == "FAIL":
-            return GateLedgerLookup("fail", latest, session_pass_safe)
-        if verdict == "RETESTING":
-            return GateLedgerLookup("inconclusive", latest, session_pass_safe)
-        # Only positive authority is vulnerable to a concealed newer row.
-        # Parseable negative evidence stays a denial, while a later exact row
-        # (its line is newer than the damage) heals the ledger.
-        if verdict == "PASS" and last_damage_line > latest_line:
-            return GateLedgerLookup("error", latest, False)
-        if commit == "unknown" or recorded_commit == "unknown" or recorded_commit != commit:
-            return GateLedgerLookup("stale", latest, session_pass_safe)
-        if verdict == "PASS":
-            return GateLedgerLookup("pass", latest, session_pass_safe)
-        if verdict == "INCONCLUSIVE":
-            return GateLedgerLookup("inconclusive", latest, session_pass_safe)
-        return GateLedgerLookup("unknown", latest, session_pass_safe)
+        entries, damage = self.entries_with_integrity()
+        return _evaluate(
+            entries, damage, key, artifacts, commit, context,
+            protocol=GATE_PROTOCOL_VERSION, version=__version__,
+            source=runtime_provenance.cached_dgx_source_manifest_sha256)
 
     def lookup_with_entry(self, key: str, artifacts: str | ArtifactSetSignature,
                           commit: str, context: dict | str | None = None,

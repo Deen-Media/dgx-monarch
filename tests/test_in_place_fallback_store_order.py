@@ -83,9 +83,15 @@ class _Tensor:
 
 
 @pytest.fixture
-def stack(classic, monkeypatch):
+def stack(classic, monkeypatch, tmp_path):
     """Every build of the stack reads fresh tensors, as ``_build_active`` reads the files; the builds are recorded."""
     import weakref
+
+    from dgx_monarch.actor import capacity_quote
+
+    with (tmp_path / STACK[0]["name"]).open("wb") as handle:
+        handle.truncate(_Tensor.nbytes)
+    monkeypatch.setattr(capacity_quote, "default_resolve_lora_path", lambda name: str(tmp_path / name))
 
     builds = types.SimpleNamespace(tensors=[], alive_at_each_build=[])
 

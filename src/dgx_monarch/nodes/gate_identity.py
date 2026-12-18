@@ -315,8 +315,8 @@ def capture(model, uncond_model_request: dict | None = None) -> tuple[
         "loras": [dict(entry) for entry in model.loras],
     }
     model_request = copy.deepcopy(raw_request)
-    identity = request_artifact_identity(model_request["unet_name"], model_request.get("loras"))
     uncond_request = copy.deepcopy(uncond_model_request)
+    identity = request_artifact_identity(model_request["unet_name"], model_request.get("loras"))
     artifact_sets = [identity]
     if uncond_request is not None:
         artifact_sets.append(request_artifact_identity(

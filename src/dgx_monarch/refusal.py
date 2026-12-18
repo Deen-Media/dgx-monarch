@@ -43,6 +43,8 @@ CLASS_TITLES: Final[dict[str, str]] = {
     "K": "known-wrong math",
 }
 
+BINDING_ALTERNATIVE = " Use a fresh load after the files and fleet settle."
+
 
 @dataclass(frozen=True, slots=True)
 class GuardSpec:

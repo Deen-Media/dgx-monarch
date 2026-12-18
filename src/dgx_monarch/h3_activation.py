@@ -3,7 +3,7 @@
 H3 pricing counts video, audio, text, keyframe, and reference rows. Sequence
 rows divide by sequence-parallel degree; a fixed per-rank floor, replicated
 staging and nonresident DiT weights do not. The total is compared with
-``MemAvailable`` minus reserve before worker RPC. The guard is non-waivable
+driver host memory minus reserve before worker RPC. The guard is non-waivable
 and refuses only on a complete over-budget estimate; all incomplete estimates
 fail open.
 
@@ -61,8 +61,8 @@ H3_FITTING_OPTIONS = (SMALLER_CANVAS, SPLIT_SEQUENCE, FEWER_REF_ROWS,
 
 _RESIDENT_NOTE = "resident, credited"
 _PENDING_NOTE = "not yet loaded"
-CAST_NOTE = ("weight_dtype cast: file size cannot price cast weights, so they are "
-             "not charged; activation bytes do not depend on the cast")
+CAST_NOTE = ("weight_dtype cast outside the stock estimate, weights unpriced. "
+             "Activation bytes do not depend on the cast.")
 
 
 def _gib(value: float) -> str:
@@ -77,6 +77,42 @@ def activation_bytes_for(rows: h3_rows.H3Rows, sp_degree: int) -> int:
     return (H3_ACTIVATION_FLOOR_BYTES
             + rows.per_rank(sp_degree) * H3_SHARDED_ROW_BYTES
             + rows.total * H3_REPLICATED_ROW_BYTES)
+
+
+def largest_window_rows(rows: h3_rows.H3Rows, wire: Any) -> h3_rows.H3Rows:
+    """``rows`` as the largest context window samples them, or as they are.
+
+    Under MiniMax H3 Context Windows each window is one model call, so a step
+    peaks at its largest window, not the whole clip (``h3_context_windows``;
+    the sample deadline sums every window instead, ``windowed_rows`` there).
+    A two-checkpoint guider's negative pass runs inside the same windows:
+    stock's dual-model guider hands it the positive model's options, which
+    carry the window handler. ``wire`` None, or a clip inside one window,
+    keeps the whole clip's rows.
+    """
+    from dataclasses import replace
+
+    from .h3_context_windows import largest_window
+
+    if wire is None or not rows.resolved or rows.latent_t <= 0:
+        return rows
+    video, audio = largest_window(rows.latent_t, rows.frame_rows, rows.audio // 2, wire)
+    return rows if (video, audio) == (rows.video, rows.audio) else replace(rows, video=video, audio=audio)
+
+
+def model_windows(model: Any) -> Any:
+    """The context windows the dispatched model carries, or None, also where
+    the value does not read: that prices the whole clip, the safe side. So
+    do windows with sequential steps above 0: there ComfyUI samples the first
+    steps window by window under a latent mask, and no record holds that
+    pass's peak."""
+    from .h3_context_windows import is_sequential, normalize_context_windows
+
+    try:
+        wire = normalize_context_windows(getattr(model, "context_windows", None))
+    except (TypeError, ValueError):
+        return None
+    return None if is_sequential(wire) else wire
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,7 +234,7 @@ def h3_refusal(estimate: H3ActivationEstimate, unet_name: str) -> str:
         f"{_gib(estimate.sharded_bytes)} GiB shards with the sequence and "
         f"{_gib(estimate.replicated_bytes)} GiB is replicated staging that no "
         f"topology divides. What would fit here: {fit}, or "
-        f"{_gib(estimate.shortfall)} GiB more free "
+        f"{driver_footprint.shortfall_gib(estimate.shortfall)} GiB more free "
         f"memory. Options: {'; '.join(H3_FITTING_OPTIONS)}. "
         f"Set {mesh_safety.ACTIVATION_PREFLIGHT_DISABLE_ENV}=1 to bypass this "
         "preflight (docs/TROUBLESHOOTING.md #56).")
@@ -253,23 +289,26 @@ def sp_degree_for_mesh(mesh: Any) -> int:
 
 
 def _co_resident_enough(mesh: Any) -> bool:
-    """Treat unknown rank-0 placement as local to avoid undercharging."""
+    """Price any local Worker. Without a handle, keep the conservative estimate."""
     if getattr(mesh, "handle", None) is None:
         return True
-    return driver_footprint.rank0_co_resident(mesh)
+    return driver_footprint.driver_has_worker(mesh)
 
 
 def preflight_h3_activation_for_request(
     model: Any, request: Any, latent: Any, *, family: str, path: str,
-    unet_name: str, memo_credit: bool, latent_shape: Any = None,
+    unet_name: str, credit: bool, latent_shape: Any = None, doubt: str = "",
+    fsdp_world: int = 0, cast_bytes: int | None = 0, worker_args: dict | None = None,
 ) -> None:
     """The render-site entry point: refuse this dispatch before any worker RPC.
 
-    Sample ``memo_credit`` before driver-footprint delegation, which may record
-    an in-flight load. Otherwise first render could receive false residency
-    credit. Only a completed over-budget estimate fails closed.
-    ``latent_shape`` is the grid the workers will sample.
-    """
+    ``credit`` is the residency record's word, sampled once by the caller
+    (nodes/render_preflight), and ``doubt`` the weights note where it could not
+    credit a model the Workers may hold. ``fsdp_world`` is the shard build the
+    loader's own rule proves for this load (``render_preflight.shard_world``):
+    at 2 or more a load still to come is charged one rank's shard, the price the
+    loader charges. Only a completed over-budget estimate fails closed.
+    ``latent_shape`` is the grid the workers will sample."""
     try:
         if family not in (H3_FAMILY, H3_IMAGE_FAMILY):
             return                       # no-op for every other family
@@ -283,28 +322,34 @@ def preflight_h3_activation_for_request(
             return  # off Linux: host MemAvailable bounds nothing here
         rows = h3_rows.rows_from_request(request, latent, video_shape=latent_shape,
                                          image=family == H3_IMAGE_FAMILY)
+        if family == H3_FAMILY:
+            rows = largest_window_rows(rows, model_windows(model))
         if not rows.resolved:
             return
-        # The caller's credit, an explicit preset's placement included
-        # (render_preflight, nodes/recycle_drain.preset_placed).
-        resident = bool(memo_credit)
+        # The caller's credit: the residency record, the same for every preset.
+        resident = bool(credit)
         weight_bytes = driver_footprint.file_size_bytes(path)
-        note = ""
-        if driver_footprint.dtype_cast_requested(getattr(model, "options", None)):
-            # Cast invalidates file-based weight pricing, not activation pricing.
-            resident, weight_bytes, note = True, 0, CAST_NOTE
-        # Price the workers' effective reserve; a failed merge keeps the live args.
-        args = dict(getattr(mesh, "worker_args", None) or {})
-        merge = getattr(getattr(mesh, "handle", None),
-                        "effective_worker_args", None)
-        try:
-            args = dict(merge(args)) if merge is not None else args
-        except Exception:  # advisory merge only
-            pass
+        note = "" if resident else doubt
+        if not resident and int(fsdp_world) >= 2:
+            weight_bytes = driver_footprint.fsdp_shard_build_bytes(weight_bytes, fsdp_world)
+            note = note or (f"a Worker on this box, FSDP shard build at world {int(fsdp_world)}: "
+                            "one rank's shard, priced as the loader prices it")
+        if not resident and cast_bytes is None:
+            weight_bytes, note = 0, CAST_NOTE
+        elif not resident and cast_bytes:
+            weight_bytes, note = cast_bytes, note or "pending stock cast"
+        args = worker_args
+        if args is None:
+            args = dict(getattr(mesh, "worker_args", None) or {})
+            merge = getattr(getattr(mesh, "handle", None), "effective_worker_args", None)
+            try:
+                args = dict(merge(args)) if merge is not None else args
+            except Exception:  # advisory merge only
+                pass
         estimate = estimate_h3_activation(
             rows=rows, sp_degree=sp_degree_for_mesh(mesh),
             weight_bytes=weight_bytes, weights_resident=resident,
-            mem_available=avail if resident else swap_credit.credited(avail),
+            mem_available=avail if resident or not weight_bytes else swap_credit.credited(avail),
             reserve=driver_footprint.reserve_bytes(args),
             weights_note=note)
         h3_activation_preflight(estimate, unet_name=unet_name)
@@ -409,11 +454,13 @@ def graph_guide_encode_bytes(prompt: Any, guides: tuple[tuple[Any, int], ...],
 
 
 def graph_activation_bytes(prompt: Any, sp_degree: int, *,
-                           family: str) -> tuple[int, str]:
+                           family: str, windows: Any = None) -> tuple[int, str]:
     """Return graph-declared bytes for the loader's settled memory window.
 
     Both guard overrides apply. This helper never raises, because propagation
-    would discard the complete loader-site footprint refusal.
+    would discard the complete loader-site footprint refusal. ``windows`` is
+    the context windows the graph proves every sampler runs
+    (``nodes/h3_context_windows.proven_windows``), or None for the whole clip.
     """
     try:
         if family not in (H3_FAMILY, H3_IMAGE_FAMILY):
@@ -432,6 +479,20 @@ def graph_activation_bytes(prompt: Any, sp_degree: int, *,
         seen = ("the target frame only, text and reference rows are not visible in the graph"
                 if image else "video and audio rows only, keyframe and reference rows are "
                 "not visible in the graph")
+        if windows and not image:
+            # A shorter, wider canvas can overtake the longest clip once
+            # windowing cuts down the number of frames in a single call.
+            peaks = []
+            for canvas, wire in windows:
+                whole = h3_rows.rows_from_prompt_graph({"canvas": canvas})
+                if not whole.resolved:
+                    break
+                peak = largest_window_rows(whole, wire)
+                peaks.append((peak, peak != whole))
+            else:
+                rows, reduced = max(peaks, key=lambda pair: pair[0].total)
+                if reduced:
+                    seen += "; the largest of its context windows"
         return (activation_bytes_for(rows, degree),
                 f"{rows.total} declared rows over {degree} rank(s) plus the "
                 f"{_gib(H3_ACTIVATION_FLOOR_BYTES)} GiB fixed activation floor; {seen}")

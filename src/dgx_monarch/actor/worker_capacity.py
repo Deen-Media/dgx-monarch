@@ -4,9 +4,8 @@ The ``worker.capacity_quote`` endpoint delegates here without taking the GPU
 lock, touching CUDA, or mutating the store. Read ComfyUI's pinned-staging flag
 once and pass it to the ComfyUI-free ``capacity_quote.price``.
 
-Every path returns a row, including unpriced and refused loads. The driver
-raises fleet refusals from these rows; a worker exception would cross the actor
-boundary as a traceback without the structured rank information it needs.
+Ordinary probes return rows even on refusal. A lost dual bake proof
+invalidates the entire quote before a no-claim can admit the load.
 """
 from __future__ import annotations
 
@@ -15,11 +14,14 @@ import socket
 from dataclasses import replace
 from typing import Any
 
-from .. import capacity_classic_bake, capacity_fit
+from .. import capacity_classic_bake, capacity_fit, dual_bake_prequote, sigma_price
 from ..log import get_logger
+from ..lora_file_sizes import QuoteFiles
 from ..transfer_utils import failure_summary
 from . import actor_footprint, capacity_quote, dm_cfg2_residency, in_place_fallback, resident_ledger, store_fsdp
 from .capacity_quote import RankPrice
+from .quote_reader import ReaderArtifactBindingError, Readers, _held_base, final_confirmation, take_confirmation
+from .stack_read import price as price_stack_read
 
 log = get_logger(__name__)
 
@@ -190,8 +192,9 @@ def _resident_facts(worker: Any, store: Any, keys: dict[str, str | None] | None 
     """
     names: dict[str, str | None] = {}
     sizes: dict[str, int] = {}
-    for slot, stored in ((capacity_quote.SLOT_COND, getattr(store, "current", None)),
-                         (capacity_quote.SLOT_UNCOND, getattr(store, "uncond", None))):
+    for slot, attr, peer in ((capacity_quote.SLOT_COND, "current", "uncond"),
+                             (capacity_quote.SLOT_UNCOND, "uncond", "current")):
+        stored = getattr(store, attr, None)
         if keys is not None:
             key = getattr(stored, "request_key", None)
             keys[slot] = None if key is None else repr(key)
@@ -202,15 +205,14 @@ def _resident_facts(worker: Any, store: Any, keys: dict[str, str | None] | None 
         if backups is not None:
             backups[slot] = _backup_bytes(worker, store, stored, slot) if name else 0
         if partials is not None:
-            # ComfyUI's detach copies a partly loaded model's device weights to the
-            # host before it frees them (resident_ledger.pin_to_load_device pins only
-            # a whole load), so that drop dips the box first: no swap credit for it,
-            # unless the store's drop detaches it in place (``drops``).
+            # Detaching a partial model can copy weights to the host before
+            # freeing them. Release this reference before sizing the next slot.
             model = getattr(getattr(stored, "base_patcher", None), "model", None)
             partials[slot] = bool(name) and bool(getattr(model, "model_lowvram", False))
+            del model
         if drops is not None:
-            stays = getattr(store, "current" if slot == capacity_quote.SLOT_UNCOND else "uncond", None)
-            drops[slot] = bool(name) and resident_ledger.drop_copies_nothing(stored, stays)
+            drops[slot] = bool(name) and resident_ledger.drop_copies_nothing(stored, getattr(store, peer, None))
+        del stored
     return {"resident_names": names, "resident_bytes": sizes,
             "arena_bytes": actor_footprint.arena_bytes()}
 
@@ -278,46 +280,15 @@ def _reserve_bytes(worker: Any) -> int:
     return max(int(reserve * (1 << 30)), 0)
 
 
-def _held_base(stored: Any, spec: dict, unet_name: str, path: str) -> tuple[bool, bool]:
-    """``(held, set_aside)``: the slot holds this spec's base for a swap, or ``ensure`` will set it aside.
-
-    The comparison is the store's own (``in_place_fallback.holds_base``): the
-    key is built as ``ModelStore.ensure`` builds it, from the file name and
-    the loader options together, so a request that changes an option on a
-    held file is read as the fresh load the store makes of it. Options the
-    store's builder cannot take give no key, which reads as not held. A slot
-    with this key whose checkpoint file has changed on disk is one ``ensure``
-    sets aside: no swap is made on it and no in-place bake is offered.
-    """
-    from .model_store import ModelStore
-
-    try:
-        base_key = ModelStore.make_keys(unet_name, spec.get("options"), None, "")[0]
-    except Exception:
-        return False, False
-    if not in_place_fallback.holds_base(stored, base_key):
-        return False, False
-    moved = in_place_fallback.checkpoint_moved(stored, path)
-    return not moved, moved
-
-
 def _classic_bake_probe(worker: Any, store: Any, stored: Any, spec: dict, held: bool,
                         in_place_bake_proven: bool | str, *, other_held: bool = False, covered: bool = False,
-                        charged: int = 0) -> Any:
+                        charged: int = 0, files: QuoteFiles | None = None) -> Any:
     """The stock probe for a stack that bakes ComfyUI's classic way in a fresh load; else ``None``.
 
-    It charges the bake's own term and, with the render's permission, prices
-    the in-place bake where the classic price misses, by the arguments
-    ``ModelStore.ensure`` decides by (``in_place_fallback.route``), so the
-    fleet is not refused a stack change the store would bake in place, nor
-    admitted to one it would refuse. A change the classic hot swap makes in
-    place (``in_place_fallback.loads_fresh`` says no: the other slot holds a
-    model, or the held stack's backup covers the new one) keeps today's
-    price. ``held`` is ``_held_base``'s answer, the store's own comparison
-    of the base. ``in_place_bake_proven`` is the render's permission, or the
-    clause that says why the store will not offer the in-place bake.
-    ``charged`` is what this request's earlier slots take: the bake is chosen
-    against the budget left for this slot.
+    Use the store's route and the render's permission to compare a fresh
+    bake with its in-place alternative after earlier slots' charges.
+    A hot swap that keeps the base needs neither. Both comparisons share
+    this slot's file sizes with the read check and a possible clear.
     """
     loras = spec.get("loras")
     if not loras or store_fsdp.active(worker):
@@ -325,13 +296,14 @@ def _classic_bake_probe(worker: Any, store: Any, stored: Any, spec: dict, held: 
     args = in_place_fallback.route(store, stored, held, in_place_bake_proven)
     if args is None or not in_place_fallback.loads_fresh(stored, held, other_held, covered):
         return None
-    return capacity_classic_bake.probe(loras, capacity_quote.default_resolve_lora_path, charged=charged, **args)
+    return capacity_classic_bake.probe(loras, files or capacity_quote.default_resolve_lora_path,
+                                      charged=charged, **args)
 
 
 def _price(worker: Any, store: Any, spec: dict, *, snapshot: dict,
            pinned_staging: bool | None, rescue_consent: dict | None,
            charged: int, in_place_bake_proven: bool = False,
-           other_loads_first: bool = False) -> RankPrice:
+           other_loads_first: bool = False, more_slots: bool = False, readers: Readers | None = None) -> RankPrice:
     from .model_store import (
         SLAB_VOUCHED_FAMILIES,
         _slab_capable_path,
@@ -340,35 +312,31 @@ def _price(worker: Any, store: Any, spec: dict, *, snapshot: dict,
         resolve_model_path,
     )
 
+    observation = Readers(store) if readers is None else readers
     slot = _slot_of(spec)
     unet_name = str(spec.get("unet_name") or "")
     options = spec.get("options")
     path = str(resolve_model_path("diffusion_models", unet_name))
-    stored = store.uncond if slot == capacity_quote.SLOT_UNCOND else store.current
-    # The same flag ``ensure`` reads before it drops the resident: a first stock
-    # load that discovered a vouched family reloads into slab whatever the memo
-    # says. It applies only to the checkpoint that set it.
-    base_key = getattr(stored, "base_key", ()) or ()
-    retry = bool(getattr(stored, "slab_auto_retry", False)
-                 and base_key and base_key[0] == unet_name)
-    request_key = _request_key(snapshot, slot, spec, unet_name)
-    other = store.current if slot == capacity_quote.SLOT_UNCOND else store.uncond
-    # ComfyUI's backup on this slot holds every weight the new stack patches: the classic hot
-    # swap then re-applies in place, and no fresh load, so no classic bake, follows. Read from
-    # the slot's own backup, the fact the store acts on, so it holds for every format. Asked
-    # only of a slot that holds this base as the store compares it (name and options).
-    held, set_aside = _held_base(stored, spec, unet_name, path)
-    covered = held and in_place_fallback.backup_covers(
-        stored, path, spec.get("loras"), capacity_quote.default_resolve_lora_path)
-    # A slot ``ensure`` sets aside is never offered the in-place bake, whatever permission came.
-    bake_allowed = in_place_bake_proven and (in_place_fallback.SET_ASIDE if set_aside else True)
-    # ``ensure`` reuses only on the files the slot loaded: a LoRA of this stack that changed on
-    # disk since makes the same request a stack change on the held base, not a reuse.
-    stack_moved = held and in_place_fallback.stack_files_moved(
-        stored, spec.get("loras"), capacity_quote.default_resolve_lora_path)
-    # The store decides this slot's hot swap when its load runs: by then an earlier slot of the
-    # same request (the conditional model of a pair) holds its model, whatever it holds now.
-    other_held = other is not None or other_loads_first
+    with observation.file_reader(store, slot) as reader:
+        # A vouched stock discovery retries this checkpoint on slab, overriding the memo.
+        base_key = getattr(reader, "base_key", ()) or ()
+        retry = bool(getattr(reader, "slab_auto_retry", False) and base_key and base_key[0] == unet_name)
+        request_key = _request_key(snapshot, slot, spec, unet_name)
+        # A prior load in this pair will occupy the peer even if it is empty now.
+        other_held = (store.current if slot == capacity_quote.SLOT_UNCOND else store.uncond) is not None
+        other_held = other_held or other_loads_first
+        held, set_aside = _held_base(reader, spec, unet_name, path)
+        if held and observation.requires_fresh(store, slot, spec):
+            held, set_aside = False, True
+        # A changed stack file prevents reuse even on the same request key.
+        covered = held and in_place_fallback.backup_covers(
+            reader, path, spec.get("loras"), capacity_quote.default_resolve_lora_path)
+        # A slot ensure sets aside is never offered the in-place bake.
+        bake_allowed = in_place_bake_proven and (in_place_fallback.SET_ASIDE if set_aside else True)
+        stack_moved = held and in_place_fallback.stack_files_moved(
+            reader, spec.get("loras"), capacity_quote.default_resolve_lora_path)
+    del reader
+    files = QuoteFiles(capacity_quote.default_resolve_lora_path)
     row = capacity_quote.price(
         path=path,
         unet_name=unet_name,
@@ -387,44 +355,55 @@ def _price(worker: Any, store: Any, spec: dict, *, snapshot: dict,
         family_override=getattr(store, "family_override", None),
         node_options=options,
         lora_stack=spec.get("loras"),
-        fit_probe=_classic_bake_probe(worker, store, stored, spec, held, bake_allowed,
-                                      other_held=other_held, covered=covered, charged=charged),
+        resolve_lora_path=files,
+        fit_probe=_classic_bake_probe(worker, store, observation.reacquire(store, slot), spec, held, bake_allowed,
+                                      other_held=other_held, covered=covered, charged=charged, files=files),
         slot=slot,
         pinned_staging=pinned_staging,
         # A slot ``ensure`` will not reuse for this request (baked in place with no permission, or
         # a file changed on disk) is priced as a load.
         store_snapshot=in_place_fallback.quote_snapshot(
-            store, stored, snapshot, slot, in_place_bake_proven, set_aside, stack_moved, covered),
+            store, observation.reacquire(store, slot), snapshot, slot, in_place_bake_proven, set_aside,
+            stack_moved, covered),
         budget_bytes_already_charged=charged,
         request_key=request_key,
     )
-    return _with_cleared_price(row, worker, store, spec, path, _to_comfy_model_options(options),
-                               in_place_bake_proven)
+    if held and not retry and not store.lora_low_rss and not store_fsdp.active(worker):
+        row = price_stack_read(row, observation.reacquire(store, slot), spec.get("loras"), files)
+    row = _with_cleared_price(row, worker, store, spec, path, _to_comfy_model_options(options),
+                              in_place_bake_proven, files, more_slots)
+    if readers is None:
+        observation.confirm(worker)
+    return row
 
 
 def _with_cleared_price(row: RankPrice, worker: Any, store: Any, spec: dict, path: str,
-                        model_options: dict, in_place_bake_proven: bool) -> RankPrice:
-    """The row with ``cleared_required_bytes``, what a cleared box pays where a classic bake is in play.
-
-    A clear empties the slot, so the fresh fleet bakes the stack where this row may price a hot swap
-    that bakes nothing (``in_place_fallback.route`` on an empty slot; ``old_model._numbers``).
-    """
+                        model_options: dict, in_place_bake_proven: bool, files: QuoteFiles, more_slots: bool) -> RankPrice:
+    """Price a fresh load for the clear card. An earlier slot can change the room left for a later one."""
     loras = spec.get("loras")
-    if (not loras or row.verdict == capacity_quote.VERDICT_FITS or row.use_slab or not row.priced
-            or not row.measured or store_fsdp.active(worker)):
-        return row  # only a row that stops the load can raise a card
+    if not loras or row.use_slab or store_fsdp.active(worker):
+        return row
+    if row.rung == capacity_quote.RUNG_COMFY_MANAGED:  # store_fsdp.ensure refuses this stack even after a reset.
+        return replace(row, measured={**(row.measured or {}), "clear_blocked": True})
+    if (not more_slots and row.verdict == capacity_quote.VERDICT_FITS) or not row.priced or not row.measured:
+        return row
     args = in_place_fallback.route(store, None, False, in_place_bake_proven)
     if args is None:
         return row
     try:
-        cleared = capacity_classic_bake.cleared_required_bytes(
-            capacity_fit.stock_load_fit(path, model_options), path, loras,
-            capacity_quote.default_resolve_lora_path, in_place=args["in_place"],
+        fit = capacity_fit.stock_load_fit(path, model_options)
+        if (fit.applies is not True or type(fit.size_bytes) is not int or fit.size_bytes != row.checkpoint_bytes
+                or type(fit.cast_bytes) is not int or fit.cast_bytes != row.measured.get("cast_bytes", 0)):
+            raise ValueError("stock load price unavailable or checkpoint changed")
+        cleared, classic = capacity_classic_bake.cleared_prices(
+            fit, path, loras, files, in_place=args["in_place"],
             comfy_reserve_bytes=args["comfy_reserve_bytes"])
-    except Exception as exc:  # no figure: the card weighs the row's own price, as before
+    except Exception as exc:
         log.warning("capacity quote could not price a cleared box (%s)", failure_summary(exc))
-        return row
-    return replace(row, measured={**row.measured, "cleared_required_bytes": int(cleared)})
+        return replace(row, measured={**row.measured, "clear_blocked": True})
+    measured = {**row.measured, "cleared_required_bytes": cleared, "cleared_stack_bytes": sum(files.sizes.values())}
+    measured["cleared_classic_bytes"] = classic
+    return replace(row, measured=measured)
 
 
 def _pinned_staging() -> bool | None:
@@ -440,15 +419,28 @@ def _pinned_staging() -> bool | None:
 
 
 def quote(worker: Any, request: Any) -> dict:
-    """Price this rank's share of one request and answer with rows.
+    with final_confirmation(_quote) as (price, confirm):
+        if isinstance(request, dict) and dual_bake_prequote.BINDING in request:
+            return dual_bake_prequote.worker_quote(worker, request, price, before_exit=confirm)
+        try:
+            if isinstance(request, dict) and "sigma" in request:
+                reply = sigma_price.worker_quote(worker, request, price)
+            else:
+                reply = price(worker, request)
+            confirm()
+            return reply
+        except ReaderArtifactBindingError:
+            # The driver refuses a missing price. A no-claim row would admit it.
+            return {"host": _host(), "rank": getattr(worker, "rank", None), "world": getattr(worker, "world", None),
+                    "setup": getattr(worker, "_setup_key", None) is not None, "quotes": []}
 
-    Every slot of a request is priced against one snapshot and one running
-    budget, in load order. Priced apart, two checkpoints that each fit alone
-    would both be admitted when the pair does not fit.
-    """
+
+def _quote(worker: Any, request: Any) -> dict:
+    """One snapshot and running budget in load order, so two separate fits cannot overbook a pair."""
+    checks = take_confirmation()
+    permission = isinstance(request, dict) and dual_bake_prequote.quoted_permission(request)
     specs = request.get("specs") if isinstance(request, dict) else None
-    specs = [spec for spec in specs if isinstance(spec, dict)] \
-        if isinstance(specs, list) else []
+    specs = [spec for spec in specs if isinstance(spec, dict)] if isinstance(specs, list) else []
     rows: list[dict[str, Any]] = []
     envelope: dict[str, Any] = {
         "host": _host(),
@@ -467,23 +459,26 @@ def quote(worker: Any, request: Any) -> dict:
     backups: dict[str, int] = {}
     partials: dict[str, bool] = {}
     drops: dict[str, bool] = {}
+    readers = Readers(store)
     facts = _resident_facts(worker, store, keys, backups, partials, drops)
     snapshot = _with_resident_bytes(store.snapshot(), facts, keys, backups, partials, drops)
     pinned = _pinned_staging()
     charged = 0
     earlier: set[str] = set()  # the slots this request loads before the one being priced
-    for spec in dm_cfg2_residency.priced_specs(worker, specs, _slot_of):
+    priced_specs = dm_cfg2_residency.priced_specs(worker, specs, _slot_of)
+    for index, spec in enumerate(priced_specs):
         try:
-            row = _price(worker, store, spec, snapshot=snapshot,
+            row = _price(worker, store, spec, snapshot=snapshot, readers=readers,
                          pinned_staging=pinned,
                          rescue_consent=consent if isinstance(consent, dict) else None,
                          charged=charged,
-                         in_place_bake_proven=(isinstance(request, dict)
-                                               and request.get("in_place_bake_proven") is True),
-                         other_loads_first=bool(earlier - {_slot_of(spec)}))
+                         in_place_bake_proven=permission,
+                         other_loads_first=bool(earlier - {_slot_of(spec)}), more_slots=index + 1 < len(priced_specs))
+        except ReaderArtifactBindingError:
+            raise
         except Exception as exc:
-            # No claim either way, which admits: a probe this rank could not run
-            # is not evidence that the load does not fit here.
+            if isinstance(request, dict) and dual_bake_prequote.BINDING in request:
+                raise  # A sealed operation requires both prices. Never convert a lost proof to no-claim.
             log.warning("capacity quote made no claim for slot %s (%s)",
                         _slot_of(spec), failure_summary(exc))
             row = _no_claim(_slot_of(spec), failure_summary(exc))
@@ -499,6 +494,7 @@ def quote(worker: Any, request: Any) -> dict:
                 snapshot.get("failed_load_cleanup_pending", False)),
             **facts,
         ).to_row())
+    readers.finish(worker, backups, _backup_bytes, checks)
     return envelope
 
 
@@ -508,7 +504,7 @@ async def quote_off_loop(worker: Any, request: Any) -> dict:
     from . import worker_io
 
     try:
-        return await worker_io.off_loop(worker, quote, worker, request, limit=worker_io.QUOTE)
+        return await dual_bake_prequote.submit_quote(worker, request, quote)
     except worker_io.IoThreadStalled as exc:
         log.warning("capacity quote could not answer: %s", exc)
         return {"host": _host(), "rank": getattr(worker, "rank", None), "world": getattr(worker, "world", None),

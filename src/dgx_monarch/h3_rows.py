@@ -10,7 +10,7 @@ This standard-library leaf reads ints, mappings and anything with a ``shape``.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -43,6 +43,9 @@ H3_IMAGE_DEFAULT_SIDE: Final = 2048
 PH3_IMAGE_CANVAS_CLASS: Final = "PH3ImageConditioning"
 PH3_IMAGE_DEFAULT_SIDE: Final = 2912
 PH3_IMAGE_AUDIO_T: Final = 2
+
+# The Custom driver supplies the proof. Without it we charge both entries.
+_custom_inactive: Callable[[Mapping[str, Any]], bool] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,32 +191,30 @@ def positive_entries(request: Any) -> tuple[Any, ...]:
     """A render request's positive entries: a KSampler request's own, or, on
     Sampler Custom, its guider's (basic, cfg and dual model all keep them there).
     Every driver count of the positive entries reads them here."""
-    if not isinstance(request, Mapping):
-        return ()
-    guider = request.get("guider")
-    positive = (guider if isinstance(guider, Mapping) else request).get("positive")
-    if not isinstance(positive, (list, tuple)):
-        return ()
-    return tuple(positive)
+    return _executable_entries(request, None)
 
 
-def _executable_entries(request: Any, latent: Mapping[str, Any]) -> tuple[Any, ...]:
+def _executable_entries(request: Any, latent: Mapping[str, Any] | None) -> tuple[Any, ...]:
     if not isinstance(request, Mapping):
         return ()
     guider = request.get("guider")
     source = guider if isinstance(guider, Mapping) else request
     pos = source.get("positive")
-    entries: list[Any] = list(pos) if isinstance(pos, (list, tuple)) else []
-    if source.get("kind") != "basic":
-        cfg_val = source.get("cfg")
+    positive = tuple(pos) if isinstance(pos, (list, tuple)) else ()
+    if latent is None or source.get("kind") == "basic":
+        return positive
+    negative = source.get("negative")
+    if not isinstance(negative, (list, tuple)):
+        return positive
+    tag = latent.get("_dgxm_cfg_keeps_uncond")
+    if request.get("kind") == "custom":
+        skip = tag is None and _custom_inactive is not None and _custom_inactive(request)
+    else:
         try:
-            skip = (not latent.get("_dgxm_cfg_keeps_uncond")
-                    and cfg_val is not None and abs(float(cfg_val) - 1.0) <= 1e-9)
+            skip = not tag and request.get("sampler_object") is None and abs(float(source.get("cfg", 0.)) - 1.) <= 1e-9
         except (TypeError, ValueError):
             skip = False
-        if not skip and isinstance(source.get("negative"), (list, tuple)):
-            entries.extend(source["negative"])
-    return tuple(entries)
+    return positive if skip else positive + tuple(negative)
 
 
 def rows_from_request(request: Any, latent: Any, *,

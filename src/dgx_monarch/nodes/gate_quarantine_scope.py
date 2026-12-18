@@ -145,6 +145,8 @@ def write_scoped_quarantine(
             "combination's accuracy and takes no residency lever from the "
             "graph", combination_label(model, uncond), guard)
         return []
+    from .consent_projection import quarantine_request
+
     worker_args = model.mesh.worker_args
     dropped = None
     with _LOCK:
@@ -158,6 +160,7 @@ def write_scoped_quarantine(
         # expose one lever disabled while the other remains risky.
         worker_args.update(**levers)
         if changed:
+            quarantine_request(model.mesh, requested, _ABSENT)
             dropped = _remember(model, worker_args, requested, abort_class(cause), uncond)
     if changed:
         log.error(

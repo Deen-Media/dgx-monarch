@@ -22,7 +22,7 @@ import os
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Any, NoReturn
+from typing import Any
 
 from .. import consent_pending, consent_store, driver_exit, mesh_safety, old_model
 from ..consent_descriptor import ENV_CLEAR_RETRY, KIND_CLEAR_RETRY
@@ -86,7 +86,7 @@ def card_possible(unet_name: str) -> bool:
 
 
 def register_card(offer: old_model.ClearOffer, guard: str,
-                  fleet: Any = None) -> dict[str, Any] | None:
+                  fleet: Any = None, *, current: Callable[[], bool] | None = None) -> dict[str, Any] | None:
     """Publish the card for a refusal; best effort, never in place of the refusal."""
     try:
         path = _local_path(offer.unet_name)
@@ -95,19 +95,18 @@ def register_card(offer: old_model.ClearOffer, guard: str,
                         "resolve it in its own model folders", offer.unet_name)
             return None
         fleet = offer.fleet if fleet is None else fleet
-        card = consent_pending.register_pending({
+        if current is not None and not current():
+            return None
+        descriptor = {
             "kind": KIND_CLEAR_RETRY, "path": path,
             "memo_context": {"unet_name": offer.unet_name},
             "artifact": offer.new_model, "unet_name": offer.unet_name,
             "target_guard": guard, "numbers": old_model.card_numbers(offer),
             "detail": old_model.card_body(offer),
-        })
-        entry = (consent_pending.peek_pending(str(card["key"]), str(card["id"]))
-                 if card is not None else None)
-        if entry is not None:
-            # On the pending entry, so the binding goes wherever the card goes.
-            entry.binding = (fleet, offer)
-        return card
+        }
+        if current is not None and not current():
+            return None
+        return consent_pending.register_pending(descriptor, clear_binding=(fleet, offer), clear_current=current)
     except Exception as exc:
         log.warning("Old model in the way card not raised for %s (%r)", offer.unet_name, exc)
         return None
@@ -129,18 +128,12 @@ def drop_cards() -> int:
     Each card's fleet binding lives on its pending entry and goes with it, as
     it does on a dismissal, an expiry or the card limit.
     """
-    dropped = 0
-    for card in consent_pending.pending_cards():
-        if card.get("kind") == KIND_CLEAR_RETRY and consent_pending.take_pending(
-                str(card["key"]), str(card["id"])) is not None:
-            dropped += 1
-    return dropped
+    return consent_pending.clear_retry_cards()
 
 
-def _binding(key: str, pending_id: str) -> tuple[Any, old_model.ClearOffer | None]:
+def _binding(entry: consent_pending.PendingConsent | None) -> tuple[Any, old_model.ClearOffer | None]:
     """The fleet and offer a pending card is bound to, read with the card itself."""
-    entry = consent_pending.peek_pending(key, pending_id)
-    binding = getattr(entry, "binding", None) if entry is not None else None
+    binding = entry.binding if entry is not None else None
     return binding if isinstance(binding, tuple) and len(binding) == 2 else (None, None)
 
 
@@ -148,7 +141,7 @@ def bound_fleet(key: str) -> Any:
     """The fleet the open card with this key would reset, or None."""
     for card in consent_pending.pending_cards():
         if str(card["key"]) == key:
-            return _binding(key, str(card["id"]))[0]
+            return _binding(consent_pending.peek_pending(key, str(card["id"])))[0]
     return None
 
 
@@ -185,36 +178,45 @@ def accept(key: str, pending_id: str, body: dict[str, Any],
     """
     from . import routes
 
-    if not is_clear_card(key, pending_id):
+    prompt_id = body.get("prompt_id")
+    entry = consent_pending.peek_pending(key, pending_id, prompt_id)
+    if entry is None or entry.descriptor.kind != KIND_CLEAR_RETRY:
         return 409, {"ok": False,
                      "detail": "no pending card for that request; queue the render again"}
-    fleet, offer = _binding(key, pending_id)
+    fleet, _ = _binding(entry)
     always = body.get("always") is True
-    if always:
-        status, payload = set_always(True, source, answer_cards=False)
-        if status != 200:
-            return status, payload
-    if fleet is None:
-        consent_pending.take_pending(key, pending_id)
-        return 200, {"ok": True, "cleared": False, "always": always, "detail": GONE}
-    if not routes._begin_recycle_request():
+    if fleet is not None and not routes._begin_recycle_request():
         return 429, {"ok": False, "detail": ("another reset of the Sparks is running or "
                                              "just finished; wait, then click again")}
     try:
-        # Read again under the gate: a toggle or a reset may have answered the
-        # card meanwhile, and an answered card resets nothing.
-        if _binding(key, pending_id)[0] is not fleet:
-            result, status = {"ok": False, "status": "fleet_changed"}, 200
-        else:
-            result, status = recycle_drain.recycle_attached_mesh(only=fleet)
+        # A toggle can answer the card while we wait. A new prompt or
+        # fleet must never inherit this click, even for the Always setting.
+        current = consent_pending.peek_pending(key, pending_id)
+        if current is None:
+            return 200, {"ok": True, "cleared": False, "always": False, "detail": GONE}
+        current_fleet, offer = _binding(current)
+        if current.prompt_id != entry.prompt_id or current_fleet is not fleet:
+            return 409, {"ok": False, "detail": "the clear request changed. Review the current card"}
+        if always:
+            status, payload = set_always(True, source, answer_cards=False)
+            if status != 200:
+                return status, payload
+            if consent_pending.peek_pending(key, pending_id) is not current:
+                return 409, {"ok": False, "always": True, "detail": (
+                    "Always clear and retry was saved. The request changed, so nothing was cleared")}
+        if fleet is None:
+            consent_pending.take_pending(key, pending_id, prompt_id, expected=current)
+            return 200, {"ok": True, "cleared": False, "always": always, "detail": GONE}
+        result, status = recycle_drain.recycle_attached_mesh(only=fleet)
     finally:
-        routes.invalidate_telemetry_caches()
-        routes._finish_recycle_request()
+        if fleet is not None:
+            routes.invalidate_telemetry_caches()
+            routes._finish_recycle_request()
     outcome = result.get("status")
     if not result.get("ok") and outcome not in ("no_live_mesh", "fleet_changed"):
         return status, {"ok": False, "recycle": result,
                         "detail": f"the Sparks were not cleared: {result.get('detail')}"}
-    consent_pending.take_pending(key, pending_id)
+    consent_pending.take_pending(key, pending_id, prompt_id, expected=current)
     detail = (cleared(offer) if result.get("ok") else
               GONE if outcome == "fleet_changed" else NOTHING_TO_CLEAR)
     log.info("Clear and retry from the %s: %s", source, result.get("detail"))
@@ -305,40 +307,60 @@ def driver_host_answers(mesh: Any, unet_name: str, options: Any, slot: str = "",
                         loras: Any = None, beside: Iterable[dict] = ()) -> HostAnswers | None:
     """Ask the Workers on the driver host what they hold and what this load would do.
 
-    Read-only and best effort: only a live, set-up fleet whose rank 0 shares
-    the driver host is asked, through the agreement's own quote, and any fault
+    Read-only and best effort: only a live, set-up fleet with a Worker on
+    the driver host is asked through the agreement's own quote. Any fault
     means no answer. ``slot`` is the slot the load goes into, "cond" where the
     caller does not know it, and ``loras`` its stack where the caller has one (the
     loader node has none: the LoRA loaders run after it). ``beside`` are the
     specs of the other loads the same graph makes, asked in the same question.
     """
-    from .. import capacity_agreement, driver_footprint
+    from .. import box_names, capacity_agreement, capacity_reply
 
     # The fleet attached now: after a clear, the MeshSpec the Init node cached
     # still holds the retired handle while a fresh fleet serves the loads.
     handle = recycle_drain.attached_fleet(getattr(mesh, "handle", None))
     if (handle is None or getattr(handle, "defunct", False)
             or getattr(handle, "setup_key", None) is None
-            or getattr(handle, "workers", None) is None
-            or not driver_footprint.rank0_co_resident(mesh)):
+            or getattr(handle, "workers", None) is None):
         return None
     try:
-        world = int(getattr(handle, "world", 0) or 0)
+        layout = box_names.actor_layout(handle)
+        stamp = capacity_reply.setup_stamp(handle)
+        if not layout.local:
+            return None
+        request = capacity_agreement.quote_request(
+            [{"unet_name": unet_name, "options": options, "loras": loras or [],
+              "slot": slot or "cond"}, *beside])
         answers = capacity_agreement.collect(
-            handle, capacity_agreement.quote_request(
-                [{"unet_name": unet_name, "options": options, "loras": loras or [],
-                  "slot": slot or "cond"}, *beside]),
-            world, deadline_s=LOADER_QUOTE_DEADLINE_S)
+            handle, request, layout.world, deadline_s=LOADER_QUOTE_DEADLINE_S)
+        if (recycle_drain.attached_fleet(getattr(mesh, "handle", None)) is not handle
+                or capacity_reply.setup_stamp(handle) != stamp
+                or box_names.actor_layout(handle) != layout or len(answers) != layout.world
+                or any(type(row.rank) is not int or row.rank != i for i, row in enumerate(answers))):
+            return None
+        mine = tuple(answers[index] for index in layout.local)
+        if any(answer.silent or not answer.quotes for answer in mine):
+            return None
+        slots = capacity_reply.requested_slots(request)
+        # Require the priced slot on every local actor. A split CFG pair may
+        # omit the other slot. loader_relief checks that slot's growth against
+        # the requested topology before using a swap.
+        independent = bool(layout.setup and layout.setup[-1] == "fleet")
+        for answer in mine:
+            # collect translates group rank zero to a physical position for
+            # Fleet. Bind that position to the setup host before taking relief.
+            rank, world = (0, 1) if independent else (answer.rank, layout.world)
+            if not capacity_reply.actor_matches(handle, answer.rank, answer.host, rank, world):
+                return None
+            reported = [quote.slot for quote in answer.quotes]
+            if (slot or "cond") not in reported or capacity_reply.inventory_problem(
+                    {}, reported, slots=slots, world=None):
+                return None
     except Exception as exc:
         log.info("loader preflight could not ask the driver host's Workers what they "
                  "hold (%r); its own refusal stands", exc)
         return None
-    hosts = tuple(getattr(getattr(handle, "config", None), "hosts", None) or ())
-    local = getattr(handle, "owns_hosts", True) is False or not hosts
-    gpus = int(getattr(handle, "gpus_per_host", 1) or 1)
-    mine = tuple(answer for answer in answers if answer.quotes and not answer.silent
-                 and (local or answer.rank // gpus == 0))
-    return HostAnswers(mine, handle, 1 if local else len(hosts), local) if mine else None
+    return HostAnswers(mine, handle, len(layout.hosts) or 1, not layout.hosts)
 
 
 UNASKED: Any = object()
@@ -381,8 +403,7 @@ def loader_offer(mesh: Any, unet_name: str, options: Any, *, windows: Iterable[A
             kept -= {answer.quotes[0].slot}
         names.extend(old_model.old_models(answer.quotes[0], kept))
         gain += old_model.rank_gain(answer.quotes[0], kept)
-    # The agreement named the box (box_names.py): rank 0 shares the driver
-    # host here, so it is the head, or this box on a local fleet.
+    # The agreement names each actor's box in physical host order.
     box = old_model.box_name(asked.mine[0])
     required = int(worst.projected) + int(worst.reserve)
     dropped = (old_model.display_name(credit.dropped),) if credit else ()
@@ -394,12 +415,17 @@ def loader_offer(mesh: Any, unet_name: str, options: Any, *, windows: Iterable[A
         hosts=asked.hosts, local=asked.local, fleet=asked.handle)
 
 
-def refuse_at_loader(offer: old_model.ClearOffer, message: str) -> NoReturn:
+def refuse_at_loader(offer: old_model.ClearOffer, message: str, *,
+                     current: Callable[[], bool] | None = None) -> None:
     """Raise the card and the loader's refusal when a clear would make room.
 
     Both are bound to the fleet the facts came from (``offer.fleet``).
     """
-    card = register_card(offer, old_model.LOADER_GUARD)
+    if current is not None and not current():
+        return
+    card = register_card(offer, old_model.LOADER_GUARD, current=current)
+    if current is not None and not current():
+        return  # the ordinary capacity refusal stands, without an automatic reset
     old_model.raise_loader_refusal(offer, message, card=card is not None)
 
 

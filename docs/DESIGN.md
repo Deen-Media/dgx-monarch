@@ -509,7 +509,9 @@ of either model alone; the dual grant binds both artifact sets, and the Worker
 recomputes both before it accepts one. At dispatch a dual render reads three FAIL
 keys, the pair's own and each slot's single key, and any FAIL turns its levers
 off: a FAIL on either model alone is that model on the same residency path
-(`nodes/render_quarantine.py`). Where that proof cannot run, a dual render
+(`nodes/render_quarantine.py`). Even when both levers are already off,
+the fallback checks those same three keys before allowing an in-place
+bake. Where that proof cannot run, a dual render
 keeps complete stock residency (`nodes/gate_dual.py`). On a cfg-parallel
 topology each rank holds one of the two models and cannot cycle the other. Under
 FSDP the clean-reload proof reloads one slot, so automatic FSDP refuses a dual
@@ -794,8 +796,13 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   KSampler, KSampler Advanced and KSampler Pipeline nodes and the Identity
   Gate tag the latent with that answer, so every site that resolves a
   render's topology, the Gate capability context included, reads the same
-  one. Sampler Custom takes a SAMPLER object with no name, so its latent
-  stays untagged and keeps the skip;
+  one. Sampler Custom keeps the cfg row skip. For ordinary CFG at one the
+  driver recognizes stock operations that force a negative call, including
+  alternative Euler. The MiniMax H3 activation estimate includes potential
+  negative calls even for opaque Sampler Custom operations.
+  The video deadline's call count, the driver ring check and
+  the four-rank H3 Image fold use entries that run whole at every step.
+  Time-limited entries still go to the Worker's ring check;
 - a cfg row's `world_min` is 2, so it also matches at world 4. A batch-1
   render there leaves a spare data-parallel rank, and auto refuses it
   (class K) rather than fold the rank into a cfg-plus-sequence composite.
@@ -820,14 +827,17 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   injection and refuses in words a degree that does not divide it. Where the
   fold runs, the logged reason adds where it stands; on a pair the line
   speaks only of the pair.
-  Where H3 or MiniMax-H3-Image still lands on ring (a typed ring preset, an
-  odd world, worlds 6 and 8), the driver counts each model call's packed
-  total before the first-use check, setup and the load, and refuses a padded
-  one with the Worker's own card (`nodes/h3_ring_pad.py`). It leaves to the
-  Workers' guard what it cannot count: MiniMax H3 Context Windows, an entry it
-  cannot read, and an entry ComfyUI may skip at some steps or call on part of
-  the latent (a step window, a default entry, an area, or a mask set to its
-  bounds). The auto decision
+  H3 and MiniMax-H3-Image can still use ring on an explicit preset, at odd
+  worlds above one and at worlds 6 and 8. MiniMax-H3-Image can also keep
+  uly2+ring2 at world 4. Before the first-use check, sampler setup and the
+  automatic load, the driver checks known whole calls on the primary model
+  that run at every step (`nodes/h3_ring_pad.py`). An explicit preset can
+  load earlier. Padding on MiniMax H3, including p-h3-image, raises a class K
+  refusal unless a valid waiver covers it. Proof runs without waivers.
+  MiniMax-H3-Image padding raises a class P refusal with no waiver.
+  Workers check actual calls, including second-model calls, MiniMax H3
+  Context Windows and entries the driver cannot read or ComfyUI may skip
+  or run on part of the latent. The auto decision
   reads the conditioning only through the tag the sampler nodes write on the
   latent (next bullet), because several sites resolve a render's topology
   and must agree. The same check refuses at once Wan
@@ -836,15 +846,14 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   uly2 row into one of them, and SCAIL gets no uly4 grant, because no report
   shows its uly4 latent identical to a validated layout's;
 - at four Sparks a uly2 row whose spare ranks would fold into ring folds into
-  uly4 instead where a stream the family's forward shards would pad, which
-  ring refuses (class K, the ring_pad waiver) and Ulysses leaves out exactly,
-  and where every head count of the model the file's header builds splits
-  four ways (`topology_fold.padded_ulysses_fold`), for a render of one model
-  only: a dual-model guider keeps its route at every world, since, where the
-  route has no cfg split, it runs a second file on every rank
-  (`actor/dual_model_cfg.py`), whose heads the driver does not read, and the bit-equality proof is one model's
-  forward, so where the tag holds the guider's second-model entry the driver
-  reads no streams (`nodes/auto_streams.call_tags`). The sampler nodes tag the
+  uly4 instead when a known whole call would pad a sharded stream and
+  every head count in the model built from the header splits four ways
+  (`topology_fold.padded_ulysses_fold`). Ulysses excludes pad rows exactly.
+  This fold covers only one model. The driver reads no streams for a
+  dual-model request (`nodes/auto_streams.call_tags`) because it does not
+  check the second file's heads and the proof covers one model's forward.
+  That exclusion holds even when CFG at 1 skips the negative.
+  The sampler nodes tag the
   latent with each conditioning entry's text rows, extra shapes and whether
   ComfyUI calls the model on it whole (`nodes/called_rows.py`); the driver
   counts each family's sharded streams from that tag and the grid the sampler
@@ -875,11 +884,11 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   Ulysses half, `ulysses_routes`, and name their one-GPU reference in place
   of `single`) says no pure-Ulysses route runs at that world and names
   the smaller Ulysses presets whose degree the heads split, one GPU, and
-  sizes that pad nothing, beside its waiver; it names only presets
-  topology's table holds (`topology_fold.ulysses_presets`). The fold reads no waiver: a ring_pad waiver is
-  consent to the pad-attended result, not a claim on the ring, so a render
-  that ran on the ring under one takes uly4 and spends none, while a padded
-  render auto keeps on the ring still spends it;
+  sizes that pad nothing. It names only presets in the topology table
+  (`topology_fold.ulysses_presets`). The fold ignores waivers. A render that
+  moves to uly4 needs no ring padding waiver. When ring remains, only a
+  class K guard can use a matching waiver on an ordinary render. The class P
+  guard on MiniMax-H3-Image always refuses ring padding.
 - ideogram4: auto takes Ulysses2, never cfg2; explicit Ring2 stays for
   diagnosis, and explicit cfg2 runs the dual-model split (MODELS.md);
 - flux3 earns no cfg2 row. Measured by Campaign K's method on 2026-10-15 and
@@ -1489,11 +1498,14 @@ trim 9.5 to 10.5
 On a pair the ranks free together or not at all
 (`actor/backup_agreement.py`). After the cross-rank guard has found every rank
 whole, each rank adds five integers to the guard's own exchange: whether it is
-short (it holds a backup and its room, its idle device pool counted as in the
-margin, is under the same ask), whether it can
+short (it holds a qualifying backup and its room, counting the idle device
+pool, is below either the batching ask or the sampler's minimum, whichever
+figures are known), whether it can
 free, whether its switch is set, its margin with its rank in the low bits, and
 whether it holds a slot this agreement freed before. The margin is its room
-less 1.15 times ComfyUI's single-batch estimate plus 1 GiB (a rank added
+less the minimum. Only a negative margin can cause a room refusal. A small
+call can meet the batching ask yet fall below the minimum, which includes
+1.15 times ComfyUI's single-batch estimate plus 1 GiB (a rank added
 6.4 GiB where the estimate was 6.2; one GPU added 20.0 at 241 frames where it
 was 17.4), plus the shared memory the rank has yet to map. A Worker of a pair
 maps about 5.5 GiB of shared memory, about 2.7 by its load's end and about 2.7
@@ -1587,19 +1599,18 @@ On the BF16 file the same step matters at the shipped 81 frames. The stack
 patches most of the model's weights, so the backup is most of a 30.5 GiB model
 (the Worker held about 34 GiB of anonymous memory after that load). The BF16
 price is the stock price, the line and the files (69.1 + 11.2 + 0.7 = 81.1 GiB
-before the file is read), and it sits ABOVE the reading from which ComfyUI
-would load the model whole (about 75 by its own condition; not read), so every
-admitted BF16 load is a whole load and its tightest reading is the price
-itself. One such load, on the second Spark of a pair, took 77.4 GiB, 1.35 more
-than that price leaves above the floor (the recorded shortfall of section
-5.9). On one GPU, with the backup freed before the first step, that shortfall
-should go, and on a pair the ranks now free together (above). On one GPU
-it went: on dev `45e07cc` (2026-11-13, the first Spark under its clock cap,
+before the file is read). ComfyUI's whole-load condition suggests a
+threshold of about 75 GiB. Placement near the price on a pair remains
+unverified. The second Spark of a pair took 77.4 GiB, 1.35 more than the
+price leaves above the floor (section 5.9). The cause remains open.
+
+On one GPU on dev `45e07cc` (2026-11-13, the first Spark under its clock cap,
 max 2100 MHz, highest reading 2093 MHz) the warm template, which took 71.3
 GiB roomy, loaded whole at a reading of 81.4 against its 81.1 price, freed
 the backup (MemAvailable 18.5 to 50.5 GiB with the trim) and read a low of
-18.54 GiB ([VALIDATION](VALIDATION.md#proof-block-45e07cc)). No reading of
-the BF16 templates at their edge exists on a pair, before or after.
+18.54 GiB ([VALIDATION](VALIDATION.md#proof-block-45e07cc)). A full run on the pair
+at 81 frames and six steps near 82 GiB available still needs measurements
+of placement and peak memory use.
 
 The bake-equivalence canary compares the bake with comfy.ops' own
 cast on INT8 ConvRot and BF16 layers, and the keys it bakes at cast time with
@@ -1663,6 +1674,10 @@ stored patcher nor causes a checkpoint reload. The coarser gate combination key
 also excludes this render field, while Identity Gate and Fleet authorization
 bind the complete primary and optional unconditional requests, so mid-flight
 sampling-spec drift fails closed.
+
+A latent noise mask travels with the latent, outside the combination key.
+A PASS cannot override a forward's restrictions. The sharded MiniMax H3
+forward refuses a set video or audio mask even during the first comparison.
 
 ### 5.6 Transfers
 
@@ -2009,19 +2024,33 @@ Category **"DGX Monarch"**. The node surface is small by design:
   other than MiniMax H3 and on a two-checkpoint guider's negative model, and
   each Worker repeats both checks inside its load guard, where it also refuses
   a ComfyUI without the stock node. The sample deadline counts every window's
-  rows; the activation preflight still prices the whole clip
+  rows. For joint sampling the render check prices the largest window
+  on the dispatched model. The loader compares windows only when it can
+  trace every sampler to a known canvas and joint settings. Otherwise
+  it uses the largest readable whole canvas. Both checks use whole clips
+  for sequential sampling. If the loader cannot resolve any canvas or
+  row extraction fails, it adds no activation charge. The render check
+  makes its own estimate and skips it if the latent grid is unreadable
   ([TROUBLESHOOTING #142](TROUBLESHOOTING.md#142-a-render-with-minimax-h3-context-windows-dgx-monarch-refuses)).
   It also takes, as optional inputs, the two that ComfyUI master added on
   2026-12-06, `sequential_steps` and `carry_frames`. The request carries them
   only above 0 steps, since at 0 stock never reads the carry, so one spelling
   per request and a default graph's bytes stay as they were. Above 0, stock
-  holds each later window's carried frames with a latent noise mask, which
-  the sharded H3 forward refuses, so the driver refuses a sharded render
-  (`ulysses * ring` above 1, the condition that installs that forward) class P
-  before dispatch, and each Worker repeats that check, and checks that its
-  stock node's `execute` takes the input, inside its load guard before any
-  load. Teaching the sharded forward masked rows would lift both this and the
-  latent-mask refusal; it is not built.
+  holds each later window's carried frames with a latent noise mask. The
+  sharded H3 forward cannot apply the per-row times a mask needs. It
+  refuses either `denoise_mask` or `audio_denoise_mask` when set, class P.
+  The driver refuses positive sequential steps before dispatch whenever
+  the sequence-parallel degree exceeds one, even for one window. Each
+  Worker repeats that check inside its sample load guard. On one GPU the
+  Worker checks that its stock node's `execute` takes the input and refuses
+  class P where it does not. With an explicit topology the loader can load
+  the models earlier.
+  During sequential steps stock resizes the primary guider's conditions.
+  Its dual-model guider keeps the negative model's shapes for the whole
+  clip. For a split clip the driver and Worker refuse class P when a
+  negative call in a short window is certain. For a sampler or a condition
+  that may skip the call, the Worker checks the actual packed shape at
+  `APPLY_MODEL`. The positive forward may already have finished.
 - `DGXMonarchQwenImage21Cache`: sets Qwen Image 2.1's replicated prefix KV
   cache on every worker, off by default. `default` storage is lossless; `int8`
   and `int4` use ComfyUI's compressed K/V cache and are approximate. The policy
@@ -2050,6 +2079,34 @@ Category **"DGX Monarch"**. The node surface is small by design:
   (§5.6); depth 1, the default, runs them in sequence. For an ordinary image
   seed sweep, an Empty Latent `batch_size` is simpler.
 - `DGXMonarchFleetKSampler`: independent world-1 jobs dispatched in waves.
+  Before the first lease of each wave, `nodes/fleet_price.py` prices the
+  jobs assigned to this host on the live setup. The physical actor index
+  selects a Worker. Each independent group reports rank zero and world one.
+  The capacity endpoint prices the authorized conditional model and LoRA
+  stack under the current policy. A reuse also needs a matching device
+  resident in status. Each new copy is whole even if Init requested FSDP.
+  One job can still be loading while another samples, so the driver sums
+  each job's larger private demand and counts the largest applicable host
+  floor once. It checks the available sample estimates for the actual grid
+  and conditioning of each job, with no sequence split. Missing estimates
+  leave independently sized terms in force. The quote grants no residency
+  permission and replaces no Worker check.
+  A wave settles the conditional base in the driver's record when every
+  local job succeeds and untouched local actors already held the base.
+  Remote completions alone leave the record unchanged. A local failure
+  leaves the slot in doubt even if an earlier wave loaded the same file.
+  Setup publishes a private copy of the reports before marking the group
+  ready. A policy change keeps the reports but expires outstanding prices.
+  If setup rolls back, the previous reports remain available for hardware
+  and build checks. Without a ready setup they prove no residency.
+  The driver compares each local actor's hostname with its setup report
+  before trusting a quote, reuse status or sample result. The configured
+  address can be an alias. A contradictory sample still returns its output
+  and telemetry but leaves residency unconfirmed. Status relies on the
+  physical rank order of `call_all`. Its reader preserves the order of
+  `ValueMesh.items()`. Two GPUs on the same host can report identical
+  hostname, rank and world, so these fields cannot detect a swap between
+  those positions.
   Private topology-only latent metadata such as `_dgxm_latent_downscale` is
   removed before every Fleet worker request and from the returned LATENT, as
   on the ordinary sampler path. A dedicated driver thread collects each
@@ -2074,11 +2131,30 @@ Category **"DGX Monarch"**. The node surface is small by design:
   still names the box the lost job went to. A row carries
   `host_reported`, and the sidebar says it answered from another box, when the
   answering host is one this driver's config gives to a different box. The
-  reply's own rank is never compared: every Fleet worker is rank 0 of its own
-  world-1 mesh, so its rank names no box, and comparing it with the driver's
-  pair-wide rank would mark every healthy job off the first box.
+  telemetry uses the physical position to label the box. Every Fleet
+  Worker is rank zero of its own world-one group. Residency checks that
+  rank against zero and the reported hostname against the setup report
+  for that position.
 - `DGXMonarchDualModelGuider` + `DGXMonarchUncondUNETLoader`: the Ideogram4
   asymmetric-CFG feature implemented for distributed execution.
+  An unwired negative requests a pass without text. MiniMax H3 and
+  MiniMax-H3-Image need a context tensor for every pass. A known active
+  negative without text refuses class P. At CFG 1 the two-model guider
+  skips the second model even with CFG++ enabled. Ordinary CFG can still
+  run a negative pass at CFG 1, so the Worker also checks the context at
+  the model call. If a sampler instance overrides its `sample` method,
+  the stored function cannot establish that a step will call the model.
+  The Worker checks the context and window shapes when those calls run.
+  The two-model shortcut also skips stock's post-CFG callback. Sampler
+  Custom refuses a schedule that requires a missing tensor before sampler
+  dispatch. Workers repeat the check inside the sample load guard. With
+  an explicit topology the loader node can load the models earlier.
+  Zero steps, alternative Euler and DPM++ 2S keep stock behavior.
+  For stock gradient estimation and RES multistep, the driver and Worker
+  read `cfg_pp` from the sampler options, which override partial keywords.
+  They interpret only built-in booleans, integers and floats. Stock still
+  evaluates other values at runtime, so a sampler that uses a tensor or
+  custom flag may first fail there.
 - `DGXMonarchSamplerCustom`: wraps the stock SAMPLER/SIGMAS/GUIDER objects the
   graph supplies (see the anti-pattern ban below) for cluster dispatch; it
   validates the packed x0 width before rebuilding the ordered modality shapes
@@ -2356,11 +2432,17 @@ immediately with its typed refusal, the driver registers a pending consent, and
 the DGX Monarch sidebar shows one card with one button. The standing
 auto-rescue toggle exists and defaults off. Env vars are the headless fallback,
 never the primary route. A pending card names the prompt that raised it last,
-where the driver can tell which one that was. A client that acts unattended
+where the driver can tell which one that was. If a repeat has no identifiable
+prompt, the card loses its previous owner and stays available for a person.
+A client that acts unattended
 (the sweep runner) grants or dismisses only a card its own prompt raised: it
 names that prompt in its accept or dismiss, and the driver refuses the click
 (409, the card stays) when another prompt has taken the card over since. The
-panel and Studio act on a person's click and name no prompt. The memo file
+panel and Studio act on a person's click and name no prompt. A completed
+action removes only the invitation it answered. Clear and retry checks the
+prompt and attached fleet again after acquiring the reset gate and before
+saving Always. If the card changes during that save, the setting remains
+saved and the driver leaves the new request alone. The memo file
 itself fails safe: one the driver cannot read refuses every grant, revoke and
 toggle with the file named and changes nothing, and one whose bytes are not a
 memo is set aside as
@@ -2741,6 +2823,10 @@ context. Consented and unconsented requests therefore have distinct contexts.
 Projection runs before the loader's eager load and in
 `nodes/render_preflight.bind_packed_render_model` before topology resolution.
 Persisted-quarantine enforcement runs after both and overrides consent.
+An unrelated checkpoint gets the graph's original slab setting back, including
+an omitted setting that inherits the cluster policy. Handle changes share that
+record only while they share the same policy dictionary. A session quarantine
+remembers the original request even when it interrupts a temporary projection.
 
 Consent is accepted only when the ledger contains no applicable FAIL for the
 exact artifacts and no other durable denial. `nodes/consent_quarantine` uses
@@ -2849,31 +2935,65 @@ Nor can the ceremony help a request that cannot fit the path it would prove.
 Before its `RETESTING` row, an ordinary residency ceremony runs the render
 site's capacity checks for the whole request under its own worker policy
 (`gate_capacity_stop.ceremony_activation_preflight`). It credits the DiT only
-when a finished render, a pipelined submission or a load that succeeded
-placed it and nothing dropped every rank's models since, or, in the driver
-footprint and MiniMax H3 checks, when an explicit preset's loader node placed
-it at the node or left it to the ceremony and no operator's drop came since
-the loader node last ran or a load of it last completed; a pending load that the render site's own check
-cleared a moment earlier is charged, because the ceremony's load has not
-happened. That is the render site's one residency rule
-(`pending_load_relief.dit_resident`, with `recycle_drain.preset_placed` for an
-explicit preset). These doors, through which every rank's models go, drain the
-memos it reads: the gate's own unloads, a recycle, a fleet the driver marks
-defunct and a new fleet in place of a retired one, a configuration change, a
-topology change or a failed setup's
-rollback, a worker-policy change on which a Worker drops a model (its
+where the residency record (`nodes/residency_record.py`) says this box's
+Workers hold it with matching loader options in the slot the model loads
+into. A load or dispatch entered the record for it
+(the loader node's eager load, a BasicScheduler's sigmas, the no-render path's
+load, or a render's dispatch, in flight or returned) and no door through which
+every rank's models go came since. A loader node that left its load to the
+ceremony wrote nothing, so that DiT is charged, as is a pending load that the
+render site's own check cleared a moment earlier, because the ceremony's load
+has not happened. That is the render site's one residency rule, the same under
+`auto` and an explicit preset.
+
+For ordinary load and render checks, a Worker on the driver host counts
+regardless of host order. The FSDP shard discount still requires a single
+local rank on the first host. A doubtful placement needs a complete status
+reply in physical actor order with a valid store on every actor. Only the
+local stores must agree on the model. Independent workers each report rank
+zero in a group of one. A local swap also needs a price from every local
+actor on the same live setup. Both status and swap claims need the raw
+hostname from the local actor's setup report. A configured alias can differ.
+Status may carry that name in the host statistics or directly if the
+statistics read failed. The driver relies on physical reply order for GPUs
+on the same host. Before accepting a local price the driver
+checks that the Worker group, setup generation, layout and unload count
+still match the quote. A replacement fleet supplies its own reserve and
+residency policy. An occupied remote slot needs a readable request key,
+but it may hold a different model.
+
+These doors empty the record: the gate's own
+unloads, a recycle, a fleet the driver marks defunct and a new fleet in place
+of a retired one, a configuration change, a topology change or a failed
+setup's rollback, a worker-policy change on which a Worker drops a model (its
 `apply_worker_args` reply names each slot it dropped, so an adopted resident
 marks nothing; a reply from a Worker of an older build names none, and the
 driver's inference, `drops_residents`, answers for it), a hard Clear
 VRAM and the capacity rescue's slot drop (the mesh layer announces its doors
-through `residency_doors`). An operator's drop (a hard Clear VRAM, a
-configuration change, the capacity rescue's slot drop) also ends an explicit
-preset's credit until the loader node runs again or a load of it completes,
-so after a hard Clear VRAM a
+through `residency_doors`). So after a hard Clear VRAM or a recycle a
 re-queue's checks charge the DiT the Workers dropped, under `auto` and under
-an explicit preset alike. A recycle does not end it: a cached loader node does
-not place the model again after a recycle, and its DiT is still credited
-there, as before 1.5. The checks free what they can first, as at the render site. If one
+an explicit preset alike: a cached loader node does not load the model again,
+and the render does. A render that failed or was abandoned after its dispatch
+leaves its slot in doubt, since the Workers may hold the old file, the new one
+or nothing. So does an all-rank unload that raises, at every site that sends
+one (`pending_load_relief.all_ranks_unload`): a Worker drops both slots before
+its own cleanup can raise, one rank can drop while another refuses, and a call
+refused before it was sent dropped nothing. The next check asks this box's
+Workers once for their status. Every local rank must confirm the file and
+normalized loader options in the requested slot, with the weights still
+on the device. Where no Worker answers the driver charges the file
+and says so in the refusal, which names the reset (a Clear VRAM node at
+`recycle`), the one remedy that needs no answer from a Worker. A door can
+also open after a render was priced and before its dispatch, inside the same
+submit: the setup's own route or policy change, the reset that heals a wedged
+fleet, or the recycle route on another thread. A price that credited a
+resident DiT or counted the bytes a swap would free therefore carries
+the record's drop count (`residency_record.drops`) to the
+submit, and where the count has moved once the setup is done the submit runs
+the checks again before any sample goes out
+(`render_preflight.price_again_after_drop`), as the retry after a Worker
+restart prices its second attempt. The
+checks free what they can first, as at the render site. If one
 still refuses, no proof render could finish, so none runs
 (`nodes/gate_capacity_stop.py`). The ceremony writes one terminal INCONCLUSIVE
 row with the FSDP stop's fields (`cross_mode` `CAPACITY`, a bounded class of
@@ -2932,12 +3052,13 @@ it: the scheduler loads the model on the Workers to compute its sigmas before
 any ceremony, and the model sampling object it reads comes from a loaded
 model, so a graph with one still loads the file twice. No trust claim changes: the ceremony
 still unloads every rank and loads its first leg from the file, now once, and a
-loader-time placement never stands in for that leg. The loader's own price and
-the render site's credit for an explicit preset are unchanged; the deferred load comes where the ceremony's
+loader-time placement never stands in for that leg. The loader's own price is
+unchanged; the deferred load comes where the ceremony's
 reload came before, after the driver stack, and the Worker's load-time
-capacity check prices it. Since 1.5 (2026-11-13) the loader also records the
-deferral (`nodes/pending_load_relief.note_deferred`), so the render site
-counts that load as still to come ("A model load still to come", below).
+capacity check prices it. A deferred load writes nothing to the residency
+record (`nodes/residency_record.py`), which records loads and dispatches
+only when they run, so the render site counts that load as still to come ("A
+model load still to come", below).
 
 **Two windows, not one sum.** The loader checks two peaks separately. The
 transient window covers loading against MemAvailable minus the reserve: a
@@ -3279,9 +3400,14 @@ it: `worker_env.slab_mode_effective` is False under FSDP, so a sharded rank
 takes no slab whatever it asked for. This moves the price
 and not the decision rule: the refusal is the same class C, at the same window,
 with the same rescue, quarantine and consent arms behind it, and the card names
-the share and the world it priced. The factor assumes the shard build's bounce
+the share and the world it priced. The render site's driver footprint and
+MiniMax H3 checks charge a load still to come at the same figure: both call
+the loader's rule (`loader_preflight.fsdp_shard_world`, through
+`render_preflight.shard_world`) with the loader's own worker args, so one
+load has one price at both sites, and wherever the rule proves no shard build
+both charge the whole file. The factor assumes the shard build's bounce
 copy is deployed on every box that loads; without it a rank pays about twice
-its shard and this charge is too low. Under `auto`, residency is resolved against the validated slab set before either window is estimated. A family outside that set loads through stock and is charged for the host copy. Both windows also charge the absolute 5 GiB host floor, as the
+its shard and this charge is too low. Under `auto`, residency is resolved against the validated slab set before either window is estimated. A family outside that set loads through stock and is charged for the host copy. So is any load with `lora_low_rss` off, whatever `slab_weights` says: the Worker turns slab off without it (`actor/comfy_bridge.py`), and every driver price reads that rule from one place (`residency_mode.slab_request`). Both windows also charge the absolute 5 GiB host floor, as the
 operator's reserve when they set no larger `uma_reserve_gb`.
 
 **Slab residency is priced.** `capacity_fit.slab_load_fit` charges the file
@@ -3310,8 +3436,13 @@ can build, since no castable element is narrower than a byte; the file's own
 size would understate a bf16 cast of an fp8 file by half. A cast load that
 does not fit offers no slab rescue: a slab load under a cast keeps the cast
 copy in an annex beside the file, so it saves nothing, and for the same reason
-an explicit `slab_weights=on` refuses a cast, which its price cannot measure,
-and the explicit-stock refusal never names that lever for one. The driver's
+the explicit slab path refuses a cast. Compilation can block that path even
+when `slab_weights=on`. For a compiling family such as H3, stock placement
+applies with a cold or matching warm family memo. For an eager family such
+as LTX the Worker can keep slab with a warm memo, so the driver leaves
+that cast unpriced. A forced family bypasses the memo, which makes a compile
+request select stock even for LTX. Header and adapter checks still apply.
+An explicit stock refusal offers no slab rescue for a cast. The driver's
 own loader windows take the same figure where the load runs stock: the cast
 copy in place of the file in both windows and the host copy at the file's width
 in the load window, with no slab rescue, and no file twin or shard build named,
@@ -3320,6 +3451,14 @@ loader's check down whole, its driver stack included. A vouched slab,
 comfy-managed or FSDP load under a cast still makes no claim, at
 the Worker or at the loader, because the staging those paths do under a cast
 is unmeasured.
+
+At render time a pending stock cast uses the same placement estimate.
+For H3 the later sample needs the settled copy plus packed activations and
+the existing reserve. SCAIL and Animate2 compare the settled copy and
+reference and pose activations with available memory. Neither sample
+includes host staging. A matching resident already reduces available memory.
+The activation checks still run where no cast price is available. These are
+estimates, and the widening-cast staging limitation above still applies.
 
 **One absolute host floor.** The stock price, the slab price, the
 comfy-managed capacity check and the driver's own two windows all charge
@@ -3422,22 +3561,27 @@ Two stock loads over that slab were admitted with no refusal that day, so no
 credit for it has been needed yet
 ([VALIDATION](VALIDATION.md#capacity-checks-2026-11-05)).
 
-**A model load still to come is priced as the Workers will price it.** The
-render-site checks charge a pending load as the driver footprint sees it: under
-an explicit preset as placed at the loader node, and under `auto` at the file
-alone. The Worker that makes the load charges the file, the host copy a stock
-load is placed from and the host floor. So a graph whose text encoders the
-driver built before the model's load could pass every check above, with
-nothing to free, and then meet the ranks' load agreement short: on 2026-11-13,
-on a pair under `uly2`, p-h3-image's first use staged its text encoder and
-prompt upsampler (about 25 GiB) before its 37.7 GiB file loaded, since the
-first-use check defers an explicit preset's placement, and the head's Worker
-priced the stock load at 84.1 GiB against 74.0 available. Under `auto` the
-loader's deferred window already charges those models beside the load, so
-this reaches an explicit preset whose placement moved after them: a deferral,
-or a reset after which ComfyUI's cached loader node does not place it again.
-Since 1.5 a last step at the
-render site, once those checks pass and before the gate and any dispatch,
+**A pending stock load can need more than the driver estimates.** On
+2026-11-13 on dev `40af2d7`, the first-use check deferred placement under
+`uly2`. The driver staged p-h3-image's text encoder and prompt upsampler
+(about 25 GiB) first. The head's Worker priced
+stock placement of the 37.7 GiB BF16 file at 84.1 GiB against 74.0 available.
+The agreement offered slab rescue, the check could not complete and the
+render was refused ([VALIDATION](VALIDATION.md#proof-block-40af2d7)).
+
+The render-site checks now charge the file on a deferred load even under
+an explicit preset. With automatic slab policy, the footprint can omit
+the transient host copy that stock placement needs. In a synthetic BF16
+case at the same budget both driver estimates fit before pending load
+relief. Stock placement still costs more than the available memory.
+Automatic policy offers slab rescue subject to consent. Explicit stock
+refuses. These CPU checks stop before dispatch.
+
+With topology set to `auto`, the loader already charges the text models
+beside the load. Under an explicit preset, the first-use check can defer
+placement until after those models load. A reset can leave placement
+pending too when ComfyUI reuses the cached loader node. Since 1.5 a last
+step at the render site, after the checks and before the gate or dispatch,
 prices a load still to come (`nodes/pending_load_relief`) with the Workers'
 own price function and inputs against this box's MemAvailable:
 `capacity_fit.stock_load_fit`, with a loader cast mapped as the Worker maps it,
@@ -3468,9 +3612,9 @@ Where that price fits, or an input could not be read, the step frees nothing
 and reads nothing. It
 refuses nothing. Whatever the rescue freed, the render goes on to the ranks'
 agreement, which offers the card or refuses as before. A load is still to come
-under `auto` unless a finished render, a pipelined submission or a load that
-succeeded (the no-render path's) in this process placed the checkpoint, and
-under an explicit preset only where the loader deferred the placement; inside
+unless the residency record holds the checkpoint in its slot (from an eager
+load or a render's dispatch on this box's Workers), under `auto` and an
+explicit preset alike, so an explicit preset's deferred load is one; inside
 the gate's capacity check that check says itself whether the load ran. When
 every rank's models go (an
 identity ceremony's clean reload, the no-render path, the slab proof, the
@@ -3481,20 +3625,16 @@ defunct, a new fleet in place of a retired one) or a reset or restart stops the
 Workers' processes, the load is
 still to come again whatever this process placed before (ComfyUI's cached
 loader node does not place it again), whatever the capacity check says, and it
-stays so until a load succeeds: a successful
-render, the loader's placement or the no-render path's load. The drop also
-drains the render-site memos that named the model (`dit_resident`, the rule
-they all read), so under `auto` the checks that refuse charge it too. Under an
-explicit preset the driver footprint and MiniMax H3 checks keep crediting the
-loader node's placement through every one of these but an operator's drop (a
-hard Clear VRAM, a configuration change, a rescue's dropped slot), after which
-they charge it until the loader node runs again or a load of it completes
-(`recycle_drain.preset_placed`);
-after a recycle or a Worker restart they still credit it, as before 1.5. A check that
+stays so until a load completes: a render that returns, the loader's eager
+load, a BasicScheduler's sigmas or the no-render path's load. The drop also
+empties the residency record (`nodes/residency_record.py`, the one record
+every check reads), so the checks that refuse charge it too, under `auto` and
+an explicit preset alike, after a recycle or a Worker restart as after a hard
+Clear VRAM. A check that
 reads it does not clear it, since the load it lets through may still fail. The
 no-render path, which loads with no render, runs the same step between its
-unload and its load agreement. So a render whose model a finished render, a
-pipelined submission or a load placed asks nothing. Where the memos do not
+unload and its load agreement. So a render whose model a load or an earlier
+dispatch put in its slot asks nothing. Where the record does not
 know what the Workers hold (a retry after a failed or interrupted render, a
 swap), a render that reads short pays
 one quote with a 10 s deadline, or before setup one status read, and frees
@@ -3956,10 +4096,10 @@ covers the whole load by itself. Three rules follow.
     reads is charged its files, and so is one held only in part: what is
     held must be the files' own bytes (at least 0.98 of them), which it is
     for every recorded stack and is not for a LoRA with tensors the model
-    does not patch, such as text-encoder keys. A quote is always before. So
-    the quote
-    charges the files against its reading and the wall charges none against
-    a reading the files have left, and the two give one verdict.
+    does not patch, such as text-encoder keys. This comparison needs a complete
+    file total. If any size is missing, the fresh bake, its in-place alternative
+    and the price after a clear still include each known read once. An incomplete
+    total cannot prove that the held patches account for the whole stack.
   - **Scaled FP8** (an FP8 weight with its scale or ComfyUI's quant record
     beside it): the line. It leaves 3.7 to 5.0 GiB above take plus floor on
     the four LTX rows and on three more runs of them, whole loads all, so
@@ -4064,11 +4204,12 @@ covers the whole load by itself. Three rules follow.
     key of another format does not change how it is charged.
   - **Full precision** (BF16, FP16, FP32): the line. A Klein
     BF16 stack of 121 patched weights rose 1.00 GiB against a line of 2.89
-    and the BF16 Wan-Animate 2 stack of 1261 at most 7.4 against 11.24, and
-    the table's last row took 1.3 GiB more than that price covers, so
-    nothing is trimmed there. Whether that 1.3 is the bake or the render's
-    own activations, which a load price does not claim, is for the measured
-    pass to say.
+    and the BF16 Wan-Animate 2 stack of 1261 at most 7.4 against 11.24.
+    The table's last row took about 1.35 GiB more than the price allows
+    above the 5 GiB floor. The regression test keeps that shortfall
+    visible. Separate synthetic costs check the arithmetic. The price
+    stays unchanged pending a full measurement on the pair at 81 frames
+    and six steps near 82 GiB available.
   - **The bytes guard** (0.75 of a format's patched bytes, for a weight
     larger than any measured) has no record behind it and is off. Both LTX
     stacks' largest patched weight is 64.0 MiB; a scaled FP8 file with
@@ -4191,11 +4332,13 @@ covers the whole load by itself. Three rules follow.
   uses, and what changes is residency (the backup is freed, the slot is
   marked baked). The in-place bake restores and re-bakes each key by the
   pack's own protocol, and whether that equals ComfyUI's bake for a
-  combination is what the gate proves. A graph that turns the switch off
-  runs no ceremony, so the driver sends a permission and never a prohibition:
-  the sample request carries it only when the gate ledger holds an exact PASS,
-  and no FAIL, for the combination with the in-place bake on (the pair's key
-  for a dual-model render, as the gate's own grant reads it). The PASS must
+  combination is what the gate proves. With low RSS off, automatic slab
+  residency can still trigger a ceremony. Its own renders never carry
+  permission to bake in place. To use this fallback, a render needs an
+  exact ledger PASS with low RSS on, automatic or omitted. Only the pair can grant
+  permission for a dual render. A FAIL in the ledger or this session for
+  the pair or either model alone under any of those three settings
+  withholds the fallback. The classic bake keeps its own price. The PASS must
   sit under this graph's other worker arguments unchanged, so a graph whose
   Init node differs in more than the switch from the one that earned it gets
   none. It rides the
@@ -4321,8 +4464,55 @@ Worker states that price itself (`cleared_required_bytes`, from
 `capacity_classic_bake.cleared_required_bytes`): a change ComfyUI's hot swap
 makes in place bakes nothing, but the fresh load on a cleared box bakes the
 stack, classic or, with the in-place permission, in place after a bare load,
-so the card is offered only where the fresh fleet's own price fits what the
-clear leaves. When that resident is the only old model on a short
+so a clear must cover a fresh bake even when the stack read sets the
+current price. The estimate can count the requested slot's reported stock
+copy once when it also charges the full fresh load for that slot. A kept
+name alone never makes the requested model an old one.
+
+The driver reads a Worker's prices in the order it asked that Worker to
+load the slots. It checks the placement, checkpoint size, charges, credit,
+remaining bytes and verdict together. A contradictory price makes that
+Worker's answer unavailable before the driver can admit the load or
+offer a clear. A genuine reuse needs no load price. For reuse or a
+same-model LoRA read, a reported resident name must match the requested
+checkpoint in that slot. Older replies can omit the name, but an
+unidentified copy cannot pay for a clear. Each Worker reads its residents
+and arena once for all slots. Conflicting arena readings contribute nothing
+to a clear. A contradiction about the identity or size a price depends on
+invalidates that price. The driver relies on the Worker
+for the actual request key, file sizes and available memory. A sharding adapter
+can refuse on its own memory check even when the preceding read missed
+or still showed room. For an explicit dtype cast the adapter skips that
+capacity check, so it cannot report a measured price or a capacity refusal.
+
+For every fresh classic bake estimate, the Worker adds
+`cleared_classic_bytes` to the measured block beside the minimum
+`cleared_required_bytes`, including when both prices agree. The driver
+checks the slots and stacks it asked each rank to price. A lower
+alternative needs this request's in-place permission. The refreshed
+stock probe must still describe the original checkpoint and cast.
+The driver restores the amounts already deducted and prices the slots in order.
+If the room after the margin covers the classic bake, the Worker chooses
+it first. Otherwise a permitted in-place bake may leave more room for
+the next slot. Missing or contradictory evidence for this choice cannot
+justify a clear. A managed refusal carries no classic bake price. This
+check addresses the short rank's quoted costs. It cannot establish how
+much memory a reset will actually return or whether a previously fitting
+rank will fit after it reloads.
+
+Each slot retries missing file sizes before taking its first read charge.
+Every bake and the next slot's balance use that same observation. A
+failed lookup still disqualifies the stack from backup credit. A later
+build measures the files again.
+
+The measured block records the known reads in `cleared_stack_bytes` for
+a fresh bake. This lets the driver check that the price covers placement
+and the reads in their respective windows. It does not add those reads
+again. If the fresh probe fails or the managed Worker cannot take the
+requested stack, `clear_blocked` rules out a clear. Ordinary loads
+without a stack require neither field.
+
+When that resident is the only old model on a short
 box, the card gives the memory earlier loads left behind there ("the head
 still holds about 12.0 GiB that earlier loads left behind") rather than the model, which
 the price already dropped; a refusal no clear can fix leaves that sentence out. A slab or comfy-managed resident
@@ -4342,8 +4532,8 @@ model loaded earlier (wan_animate_2_bf16) holds about 29.6 GiB on the head that
 this change needs." A loader `weight_dtype` cast of the file the slot holds
 is the same change, priced as a swap, and gets the same card at the agreement
 and at the loader. Only a row the price credited the slot's own stock copy
-counts: a slab, comfy-managed or FSDP resident of the same file keeps the plain
-rule. The rule reads the file the agreement names, which at the sampler is the
+counts toward that same-file exception. A slab, comfy-managed or FSDP resident
+of the same file keeps the plain rule. The exception reads the file the agreement names, which at the sampler is the
 cond model's, so an uncond row counts only when it holds that same file. A model an earlier sampler of the same graph loaded is
 still old, since
 the later sampler fits on a fresh fleet, so the card and the log say "loaded
@@ -4489,6 +4679,20 @@ it only once dispatch sets it, after these checks. It counts only what the
 Worker's own price credited, the row that names the drop and its bytes, so the
 driver never admits on a drop the agreement would not count: a stock resident
 only, never a slab-priced row, a reuse or a LoRA change that keeps its base.
+A loader refusal can still offer a clear when the Workers report enough
+memory held beyond the swap. The loader checks the same setup and both
+slots through card construction. A changed report or a newer placement
+retires the old answer, including its gain and the words describing the
+drop. The pending card and its fleet binding refresh together. The
+loader checks its answer again after waiting for the pending card list.
+Until that check succeeds, readers see the previous card, if any. A
+dismissal or a newer refresh during the check retires the older attempt.
+Every panel read either sees an approved update or closes that check.
+If the loader still owns the question, it can check twice more. If all
+three attempts overlap reads, the refusal stands without a new card.
+A published card can be dismissed even before the loader returns. If the
+loader took no swap allowance, it can still weigh a clear against its full
+price when the resident evidence stands.
 The rule under the credit is one sentence: no credit where the drop copies
 anything to the host before it frees the old model. A drop through ComfyUI's
 global unload did that in two cases. The store pins only a whole load to its
@@ -4557,10 +4761,15 @@ load is priced as one that waits, and the driver models still to build must
 fit beside the old model with no credit. The other slot's load is read from
 the nodes ComfyUI will run (`graph_live.live_nodes`, the walk the graph price
 uses), so a loader behind a lazy switch's unselected branch takes no room and
-cancels no credit. The credit is tried before any card and before the
-driver unloads ComfyUI's models, a refusal that still stands says what was
-counted, and the card is weighed against the uncredited price as at the
-agreement. A credited load forgets the dropped model's loader memo, so that
+cancels no credit. The loader's H3 and LTX activation prices, the checkpoints
+a consent covers and the Old-Model card spares (`loader_graph.unet_names`,
+which names DGX Monarch loaders only, since a stock loader's file loads on
+the driver), and the explicit dp batch check read the same live set: a canvas,
+a loader or a sampler that never runs counts for nothing there. The render
+site still checks every tensor it is handed. The credit is tried before any
+card and before the driver unloads ComfyUI's models, a refusal that still
+stands says what was counted, and the card is weighed against the uncredited
+price as at the agreement. A credited load forgets the dropped model's loader memo, so that
 model is priced when it comes back. Nothing here clears a Worker: the store
 drops the slot as it did before, and the agreement then prices the load on
 every rank with its own credit.
@@ -4582,7 +4791,9 @@ run, so the price after the unload keeps the encoders out of the load window
 driver makes that takes a model from ComfyUI empties the loader's memo of
 driver models it charged, at the loader, at a render site and at a Clear VRAM
 node set to `hard`: nothing ComfyUI held is loaded then, so no earlier charge
-stands for it. ComfyUI's own unloads leave the memo, as they did in 1.4.0: its
+stands for it. The memo keys each model by the name its loader widget shows,
+the path relative to its model folder, so a file of the same name in another
+folder is charged on its own. ComfyUI's own unloads leave the memo, as they did in 1.4.0: its
 `/free` route and the models it evicts itself during execution. A loader that
 runs again after one of them with nothing held still credits the stack an
 earlier loader charged, so whatever of that stack loads again in that queue
@@ -4632,9 +4843,20 @@ the pread backend into anonymous memory (`actor/pread_backend.py`). On
 GiB, about the 0.69 GiB LoRA file and the patch temporaries, took 1.7 s of
 `gpu_load` and rendered a fresh load's latent bit for bit, where the agreement
 charged it 38.6 GiB and, on the pair's head at 24.5 GiB, raised Old model in
-the way. An in-place swap runs unpriced on the Worker, so for such a change the
-agreement's price is the only guard, and the backup is reused, not dropped, so
-this credit rests on that measured swap, not on the drop rule above. The Worker
+the way. The agreement prices the whole swap. The Worker also checks room to
+read the LoRA stack before building it, even on one rank. On unified memory,
+both checks require at least the sum of the known file sizes, counting every
+read of a repeated file, plus the host floor. A missing size leaves the other
+reads in that lower bound and disallows credit for the backup. One quote
+keeps each size it observes for that slot across the credit calculation,
+the read check and the reload estimate. The Worker checks the files again
+before the build. The fleet
+identifies the unconditional slot even when its placement price is
+larger than the read price. This estimates the reads from
+file sizes rather than measuring the tensor storage the patches retain.
+The quote takes the larger of that price and the usual placement price after
+credit. The old slot is still live during the read, even if the Worker later
+drops it to load fresh. Reusing an unchanged stack reads nothing. The Worker
 reports the bytes of the backup's host tensors
 (`actor/worker_capacity._backup_bytes`) only for that state: classic mode, a
 stock, uncast, full-precision resident placed whole, the other slot empty, and
@@ -4966,6 +5188,9 @@ dgx-monarch/
 │   │   │                      #   thread of its own
 │   │   ├── recycle_guard.py   # reset single-flight/rate ownership past HTTP timeout
 │   │   ├── render_session.py  # node-side names for the mesh_session.py API
+│   │   ├── residency_record.py # what this box's Workers hold in each model slot,
+│   │   │                      #   tracked at load and dispatch; every
+│   │   │                      #   check that credits a loaded DiT reads it
 │   │   ├── resolved_topology.py # what auto read and chose, for telemetry
 │   │   ├── sampler_wire.py    # sampler output merge and stock noise rebuild
 │   │   ├── strict_json.py     # non-finite-safe public JSON normalization
@@ -5176,7 +5401,7 @@ dgx-monarch/
 │   ├── runtime_observer.py    # render, Fleet and RDMA hooks that publish to
 │   │                          #   that journal only while a lease holds
 │   ├── residency_doors.py     # the mesh layer's doors through which every rank's
-│   │                          #   models go, announced to the memos nodes/ keeps
+│   │                          #   models go, announced to the record nodes/ keeps
 │   ├── finite_json.py         # dependency-free non-finite-to-null JSON
 │   │                          #   normalization for the driver and companion
 │   ├── studio_resource_validation.py # data-only check of packaged Studio files,
@@ -5407,7 +5632,6 @@ an enforced requirement. The current exceptions are:
 | `actor/capacity_quote.py` | 539 | residency memory estimates and the response fields parsed by the driver, including slab LoRA bake memory and default LoRA-path selection |
 | `capacity_agreement.py` | 567 | the driver's collection, its one pure decision function and the fleet card it composes |
 | `actor/worker.py` | 509 | ordered checks and adapter installation for each freshly loaded base in `_inject_for_topology` |
-| `actor/model_store.py` | 511 | the store's one `ensure`: reuse, the two swaps, the in-place fallback's single call before any drop, and the fresh load, in the order they must be tried |
 | `comfy_surface.py` | 533 | one executable inventory of every stock ComfyUI touchpoint, deliberately flat so a failing canary identifies the changed API |
 | `adapters/fsdp.py` | 589 | the FSDP launch contract in one place: admitted kinds and profiles, the live precision rescan, the wrap with ignored islands and quantized shards, the streaming shard build hand-off, and the shard-build price |
 | `nodes/gate_identity.py` | 524 | canonical normal/Fleet capability construction, proof-scope binding, authorization, and typed denial; the explicit-slab sibling contexts live in `nodes/gate_slab_siblings.py` |

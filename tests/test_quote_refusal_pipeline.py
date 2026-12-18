@@ -61,6 +61,7 @@ from dgx_monarch.nodes import (
     recycle_drain,
     render_preflight,
     render_submit,
+    residency_record,
 )
 from dgx_monarch.nodes import pipeline as pipeline_mod
 from dgx_monarch.nodes.pending import PendingRender, PendingRenderHandoff
@@ -138,8 +139,7 @@ class _Run:
         monkeypatch.setattr(mesh_rpc, "read_values", lambda *_a, **_k: [])
         # The preflights RenderPipeline.push runs before submit_render; none is on the wait path.
         monkeypatch.setattr(render_preflight, "activation_footprint_preflight_for_request", lambda *_a, **_k: None)
-        monkeypatch.setattr(render_preflight, "note_submitted_render", lambda *_a, **_k: None)
-        monkeypatch.setattr(render_preflight, "note_successful_render", lambda *_a, **_k: None)
+        monkeypatch.setattr(residency_record, "dispatched", lambda *_a, **_k: None)  # the record writes nothing here
         monkeypatch.setattr(common, "_bind_packed_render_model", lambda model, *_a: (model, None))
         monkeypatch.setattr(h3_ring_pad, "preflight_for_render", lambda *_a, **_k: None)
         monkeypatch.setattr(adaptive_steps, "preflight_for_render", lambda *_a, **_k: None)

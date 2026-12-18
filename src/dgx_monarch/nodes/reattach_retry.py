@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 from .. import restart_reattach
 from ..delivery_faults import WorkerDeliveryError
-from . import render_preflight
+from . import render_preflight, residency_record
 
 if TYPE_CHECKING:
     from .common import ModelSpec
@@ -55,10 +55,12 @@ def attempt_after_restart(
     # the request's positive conditioning, which the first attempt left alone.
     if getattr(model, "mesh", None) is not None and outcome.handle is not None:
         model = render_preflight._model_with_bound_handle(model, outcome.handle)
-    render_preflight.activation_footprint_preflight_for_request(model, request, latent)
+    credited_at = render_preflight.activation_footprint_preflight_for_request(model, request, latent)
     token = _REATTACH_FACTS.set(
         {"reattach": restart_reattach.EVENT, "reattach_s": round(outcome.wall_s, 2)})
     try:
-        return restart_reattach.retry_after_heal(attempt, exc)
+        # The retry's dispatch reads this price's word, not the first attempt's.
+        with residency_record.credited_at(credited_at):
+            return restart_reattach.retry_after_heal(attempt, exc)
     finally:
         _REATTACH_FACTS.reset(token)

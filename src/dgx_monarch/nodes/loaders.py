@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-from .. import first_render
+from .. import first_render, refusal
 from ..adapters.detect import sniff_fsdp_launch_quant_proof
 from ..adapters.fsdp import (
     refuse_fsdp_live_cast,
@@ -33,13 +33,14 @@ from ..topology import Topology, topology_from_preset
 from . import (
     adaptive_steps,
     consent_projection,
+    consent_rescue,
     expander_prompt,
     loader_gate_defer,
     loader_graph,
     loader_preflight,
     old_model_clear,
-    pending_load_relief,
     render_validation,
+    residency_record,
 )
 from .common import MeshSpec, ModelSpec
 from .refusal_lead import lead_with_refusal
@@ -219,6 +220,10 @@ class DGXMonarchUNETLoader:
         loader_preflight.preflight_comfy_managed_topology(mesh)
 
         def price_load():
+            # A previous loader can leave a temporary slab request on this
+            # mesh. Price each attempt against the policy this load can use.
+            covered = loader_graph.unet_names(prompt)
+            consent_projection.restore_before_price(mesh, unet_name, covered)
             rescue = loader_preflight.preflight_loader_footprint(
                 mesh, unet_name, options, prompt, slot=self.SLOT)
             if rescue is None:
@@ -226,8 +231,7 @@ class DGXMonarchUNETLoader:
                 # even when this family-scoped driver estimator made no claim.
                 # Otherwise an accepted card would never affect the load.
                 rescue = consent_projection.project_for_loader(
-                    mesh, unet_name, options,
-                    covered=loader_graph.unet_names(prompt))
+                    mesh, unet_name, options, covered=covered)
             return rescue
 
         # Above ensure_live: a capacity refusal must land before any mesh, gate
@@ -265,7 +269,7 @@ class DGXMonarchUNETLoader:
             handle = heal_before_eager_setup(
                 handle, site="the UNET Loader", respawn=reprice_then_respawn)
             topo = topology_from_preset(mesh.topology_preset, handle.world)
-            from .. import capacity_agreement, mesh_setup, restart_reattach
+            from .. import capacity_agreement, capacity_reply, mesh_setup, restart_reattach
             from ..delivery_faults import WorkerDeliveryError
             from . import render_preflight
             from .render_session import mutation_render_session
@@ -290,9 +294,9 @@ class DGXMonarchUNETLoader:
                     mesh_setup.ensure_request_setup(
                         handle, topo, mesh.attention, mesh.sync_ulysses,
                         mesh.worker_args)
+                # The render site then counts this load as still to come: the
+                # residency record names only loads that reached the Workers.
                 first_render.load_deferred(self.ENDPOINT, reason=reason)
-                # The render site then counts this load as still to come.
-                pending_load_relief.note_deferred(unet_name)
                 return True
 
             if defers(handle, topo):
@@ -315,9 +319,40 @@ class DGXMonarchUNETLoader:
                     with graph_loads(loader_graph.unet_names(prompt)):
                         capacity_agreement.agree_load(
                             handle, unet_name, options, [], self.SLOT)
-                    return handle.call_all(
-                        self.ENDPOINT, unet_name, options, [], timeout_s=1800,
-                        **mesh_setup.token_kwargs(setup_token))
+                    provisional = rescue_load is not None
+                    if rescue_load is not None:
+                        try:
+                            consent_projection.require_current_rescue(
+                                rescue_load, mesh, handle, unet_name, options)
+                        except ArtifactBindingError:
+                            consent_projection.release_projection(mesh, unet_name)
+                            raise
+                    elif consent_projection.release_projection(mesh, unet_name):
+                        raise ArtifactBindingError(refusal.refusal(
+                            refusal.RefusalClass.PHYSICS,
+                            f"The projected capacity rescue for {unet_name} is no longer authorized." + refusal.BINDING_ALTERNATIVE))
+                    stamp = capacity_reply.setup_stamp(handle) if provisional else None
+                    world = handle.world
+                    with residency_record.loading(
+                            {self.SLOT: {"unet_name": unet_name, "options": options}},
+                            provisional=provisional):
+                        try:
+                            replies = handle.call_all(
+                                self.ENDPOINT, unet_name, options, [], timeout_s=1800,
+                                **mesh_setup.token_kwargs(setup_token))
+                            if provisional and (
+                                    stamp != capacity_reply.setup_stamp(handle) or world != handle.world):
+                                raise ArtifactBindingError(refusal.refusal(
+                                    refusal.RefusalClass.PHYSICS,
+                                    "Rescue placement changed fleet during load." + refusal.BINDING_ALTERNATIVE))
+                        except BaseException:
+                            if rescue_load is not None:
+                                consent_rescue.abort_placement(rescue_load, handle, stamp, world)
+                            raise
+                        # Fold the requested slot before either credit or session release.
+                        loader_preflight.record_rescue_row(
+                            rescue_load, replies, world, slot=self.SLOT, handle=handle)
+                        return replies
 
             def respawn_after_restart(old):
                 # The old fleet's processes died with their loops, so their
@@ -334,9 +369,19 @@ class DGXMonarchUNETLoader:
                 # attach by the new ids and load once more, outside the session.
                 handle = restart_reattach.heal(
                     handle, exc, respawn=respawn_after_restart).handle
-                topo = topology_from_preset(mesh.topology_preset, handle.world)
-                render_preflight.preflight_sol_sequence_parallel(topo, mesh.attention)
-                results = restart_reattach.retry_after_heal(lambda: eager_load(handle, topo), exc)
+                deferred = object()
+
+                def retry_load():
+                    # The replacement can change both topology and consent.
+                    # Decide again after the exit check, before pricing ranks.
+                    fresh = topology_from_preset(mesh.topology_preset, handle.world)
+                    if defers(handle, fresh):
+                        return deferred
+                    return eager_load(handle, fresh)
+
+                results = restart_reattach.retry_after_heal(retry_load, exc)
+                if results is deferred:
+                    return (spec,)
             except OldModelRefusal as exc:
                 # Always clear and retry, outside the session: clear once,
                 # attach a fresh fleet, run the same preflights on its
@@ -351,13 +396,6 @@ class DGXMonarchUNETLoader:
                 results = eager_load(handle, topo)
             for r in results:
                 log.info("%s: %s -> %s", self.ENDPOINT, r.get("host"), r.get("transition"))
-            pending_load_relief.note_placed(unet_name, self.SLOT)
-            # The SLOT matters: the worker's snapshot carries a certificate for
-            # both model slots, and the uncond loader inherits this method, so
-            # folding "cond" here would stamp the uncond row with the cond
-            # checkpoint's digest.
-            loader_preflight.record_rescue_row(
-                rescue_load, results, handle.world, slot=self.SLOT, handle=handle)
         else:
             first_render.load_deferred(self.ENDPOINT)
         return (spec,)

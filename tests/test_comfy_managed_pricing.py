@@ -184,12 +184,12 @@ def test_the_consented_rescue_stock_check_never_sees_the_third_value():
     from dgx_monarch.nodes.consent_rescue import _every_rank_took_stock
 
     assert _every_rank_took_stock(
-        [{"rank": 0, "cond": {"residency": residency_mode.MODE_COMFY_MANAGED}}],
+        [{"rank": 0, "cond": {"residency": residency_mode.MODE_COMFY_MANAGED, "slab_certificate": None}}],
         1, "cond") is False
     # The control. The same complete cohort reporting literal stock passes, so
     # the refusal above comes from the third value, not from the cohort guard.
     assert _every_rank_took_stock(
-        [{"rank": 0, "cond": {"residency": "stock"}}], 1, "cond") is True
+        [{"rank": 0, "cond": {"residency": "stock", "slab_certificate": None}}], 1, "cond") is True
     assert projection_blocker({"comfy_managed": True, "slab_weights": False})
 
 

@@ -9,7 +9,7 @@ from typing import TypeGuard, cast
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from ..topology import Topology, topology_from_preset
-from .graph_live import is_link
+from .graph_live import is_link, live_nodes
 from .latent_outputs import is_direct_nested_tensor
 
 log = get_logger(__name__)
@@ -202,8 +202,9 @@ def _takes_loader(prompt: Mapping, inputs: Mapping, loader_id: str) -> bool:
 def _literal_batches(prompt: object, loader_id: str | None = None) -> list[int]:
     """Batch sizes this graph states as literals for one loader, in graph order.
 
-    Only a dgx-monarch sampler whose model or guider provably comes from
-    ``loader_id`` counts, and Fleet never does. Its ``latent_image`` link is
+    Only a dgx-monarch sampler ComfyUI may run (``graph_live.live_nodes``)
+    whose model or guider provably comes from ``loader_id`` counts, and
+    Fleet never does. Its ``latent_image`` link is
     followed only straight into an allowlisted latent output. A source with a
     literal positive ``batch_size`` is priced directly; Qwen Image 2.1 is the
     one native provider whose pinned schema always emits batch one. Everything
@@ -212,7 +213,10 @@ def _literal_batches(prompt: object, loader_id: str | None = None) -> list[int]:
     if not isinstance(prompt, Mapping) or loader_id is None:
         return []
     found: list[int] = []
-    for node in prompt.values():
+    live = live_nodes(prompt)   # a sampler ComfyUI never runs splits no batch
+    for key, node in prompt.items():
+        if str(key) not in live:
+            continue
         inputs = node.get("inputs") if isinstance(node, Mapping) else None
         class_type = node.get("class_type") if isinstance(node, Mapping) else None
         if not isinstance(inputs, Mapping) or not isinstance(class_type, str):

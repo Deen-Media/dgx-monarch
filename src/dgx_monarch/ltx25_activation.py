@@ -230,20 +230,31 @@ def guide_canvas_id(
     Add Guide takes the latent it appends to and returns the longer one, so a
     first-and-last-frame graph reaches its canvas through the guide ahead of it.
     """
-    seen = {guide_id}
+    return guide_chain(prompt, guide_id)[0]
+
+
+def guide_chain(
+    prompt: Mapping[str | int, Any], guide_id: str | int,
+) -> tuple[str | int | None, list[str | int]]:
+    """The canvas a guide attaches to, and the guides its latent carries.
+
+    The chain is this guide and every guide ahead of it on the way to the
+    canvas: a render that samples this guide's latent carries all of them.
+    """
+    chain = [guide_id]
     current: object = prompt.get(guide_id)
     for _ in range(LTX_GUIDE_CHAIN_LIMIT):
         next_id = _link_target(prompt, current, "latent")
-        if next_id is None or next_id in seen:
-            return None
-        seen.add(next_id)
+        if next_id is None or next_id in chain:
+            return None, chain
         candidate = prompt.get(next_id)
         if _is_class(candidate, LTX_VIDEO_CANVAS_CLASSES):
-            return next_id
+            return next_id, chain
         if not _is_class(candidate, LTX_GUIDE_CLASSES):
-            return None
+            return None, chain
+        chain.append(next_id)
         current = candidate
-    return None
+    return None, chain
 
 
 def rows_from_prompt_graph(prompt: Any) -> LTXRows:
@@ -251,9 +262,9 @@ def rows_from_prompt_graph(prompt: Any) -> LTXRows:
 
     Canvases in one graph are alternative or sequential renders, so peak memory
     is their maximum rather than their sum, exactly as ``h3_rows`` treats an H3
-    graph. Guides are charged to the canvas they attach to and the maximum is
-    taken over those totals, so a guide never inflates a canvas it never
-    touches. Comfy crops a guide clip to 8n + 1 pixel frames before encoding
+    graph. Guides are charged to the canvas they attach to, the largest chain
+    one render carries (``guide_chain``), and the maximum is taken over those
+    totals, so a guide never inflates a canvas or a branch it never touches. Comfy crops a guide clip to 8n + 1 pixel frames before encoding
     (nodes_lt.py LTXVAddGuide.encode), which is exactly the rounding
     ``latent_frames`` already applies, so the crop moves no rows.
 
@@ -304,23 +315,35 @@ def rows_from_prompt_graph(prompt: Any) -> LTXRows:
                           _dim(inputs.get("batch_size")) or 1)
         best_audio = max(best_audio, rows)
 
-    # A guide whose latent chain reaches no canvas is still unambiguous when
-    # the graph declares exactly one, because there is nothing else to attach
-    # to. With several, charging a guess would price a canvas it never touched.
+    # A render carries one chain of guides, those on its latent's way to the
+    # canvas, so guides that fork from one canvas to two samplers feed two
+    # renders: each canvas is charged its largest chain, not every guide.
+    # A guide whose chain reaches no canvas is still unambiguous when the graph
+    # declares exactly one, because there is nothing else to attach to; it is
+    # added whole, since nothing shows it forks. With several canvases,
+    # charging a guess would price a canvas it never touched.
     lone_canvas = next(iter(canvases)) if len(canvases) == 1 else None
-    charged: dict[str | int, list[int]] = {}
+
+    def guide_frames(link: str | int) -> int:
+        return latent_frames(guide_pixel_frames(prompt, prompt.get(link)))
+
+    charged: dict[str | int, tuple[int, int]] = {}   # per canvas: (guides, latent frames)
+    loose = (0, 0)                                   # guides off any chain, on the lone canvas
     unattributed = 0
     for guide_id in guide_ids:
-        canvas_id = guide_canvas_id(prompt, guide_id)
-        if canvas_id is None:
-            canvas_id = lone_canvas
-        if canvas_id is None or canvas_id not in canvases:
+        canvas_id, chain = guide_chain(prompt, guide_id)
+        if canvas_id is None and lone_canvas is not None:
+            loose = (loose[0] + 1, loose[1] + guide_frames(guide_id))
+        elif canvas_id is None or canvas_id not in canvases:
             unattributed += 1
-            continue
-        frames = latent_frames(guide_pixel_frames(prompt, prompt.get(guide_id)))
-        tally = charged.setdefault(canvas_id, [0, 0])
-        tally[0] += 1
-        tally[1] += frames
+        else:
+            tally = (len(chain), sum(guide_frames(link) for link in chain))
+            held = charged.get(canvas_id, (0, 0))
+            if (tally[1], tally[0]) > (held[1], held[0]):
+                charged[canvas_id] = tally
+    if loose[0] and lone_canvas is not None:
+        held = charged.get(lone_canvas, (0, 0))
+        charged[lone_canvas] = (held[0] + loose[0], held[1] + loose[1])
 
     if unreadable_canvas or (not canvases and not best_audio):
         return LTXRows()

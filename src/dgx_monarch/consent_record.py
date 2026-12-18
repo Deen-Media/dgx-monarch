@@ -8,7 +8,20 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeGuard
+
+from .gate_audit_vocab import CONSENT_SOURCES, KIND_CLASS, check_guard, check_hex
+
+CONSENT_ID_HEX = 32
+
+
+def usable_consent_id(value: object) -> TypeGuard[str]:
+    """Use the permanent audit row's vocabulary for every grant."""
+    try:
+        check_hex(value, "consent_id", CONSENT_ID_HEX)
+    except ValueError:
+        return False
+    return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +49,11 @@ class ConsentRecord:
     unet_name: str | None = None
     loras: int = 0
     scope: dict[str, Any] | None = None
+    grant_revision: str | None = None
+
+    def revision_fields(self) -> dict[str, str]:
+        """Only older grants omit the revision, including on the wire."""
+        return {} if self.grant_revision is None else {"grant_revision": self.grant_revision}
 
     def as_json(self) -> dict[str, Any]:
         epoch = _as_finite_float(self.granted_epoch)
@@ -43,6 +61,7 @@ class ConsentRecord:
             raise ValueError("consent grant epoch must be finite")
         return {
             "id": self.id,
+            **self.revision_fields(),
             "kind": self.kind,
             "target_guard": self.target_guard,
             "waiver_class": self.waiver_class,
@@ -78,6 +97,16 @@ class ConsentRecord:
                     "reason", "ledger_key")
         if not all(isinstance(raw.get(name), str) for name in required):
             return None
+        revision = raw.get("grant_revision")
+        if "grant_revision" in raw and (not isinstance(revision, str) or not revision):
+            return None
+        if (not usable_consent_id(raw["id"]) or raw["consent_source"] not in CONSENT_SOURCES
+                or KIND_CLASS.get(raw["kind"]) != raw["waiver_class"]):
+            return None
+        try:
+            check_guard(raw["kind"], raw["target_guard"])
+        except ValueError:
+            return None
         if (raw.get("waiver_class") == "C"
                 and (not all(isinstance(raw.get(name), str) and raw[name]
                              for name in ("combo_key", "artifacts", "artifacts_legacy"))
@@ -88,17 +117,18 @@ class ConsentRecord:
         scope = raw.get("scope")
         loras = raw.get("loras", 0)
         epoch = _as_finite_float(raw.get("granted_epoch"))
-        if epoch is None:
+        if epoch is None or not isinstance(context, dict):
             return None
         return cls(
             id=str(raw["id"]),
+            grant_revision=revision,
             kind=str(raw["kind"]),
             target_guard=str(raw["target_guard"]),
             waiver_class=str(raw["waiver_class"]),
             artifact=str(raw["artifact"]),
             path=str(raw["path"]),
             file_identity=str(raw["file_identity"]),
-            memo_context=dict(context) if isinstance(context, dict) else {},
+            memo_context=dict(context),
             granted_at=str(raw["granted_at"]),
             granted_epoch=epoch,
             consent_source=str(raw["consent_source"]),

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import cancel_landing, driver_exit, mesh_safety, mesh_setup
+from . import cancel_landing, driver_exit, mesh_safety, mesh_setup, refusal
 from .log import get_logger
 from .transfer_utils import (
     raise_with_distinct_cause,
@@ -280,8 +280,17 @@ def verify_request_artifacts(
     handle: Any,
     request: dict,
     worker_index: int | None = None,
+    *,
+    deadline: float | None = None,
 ) -> None:
     """Verify request artifacts against the selected READY setup generation."""
+    from . import dual_bake_wait
+
+    guard = dual_bake_wait.active(handle, deadline) if deadline is not None else None
+    if dual_bake_wait.has_proof(request) and guard is None:
+        raise mesh_safety.ArtifactBindingError(refusal.refusal(refusal.RefusalClass.PHYSICS, "dual proof requires a bounded collective dispatch." + refusal.BINDING_ALTERNATIVE))
+    if guard and (guard.request is not request or worker_index is not None):
+        raise mesh_safety.ArtifactBindingError(refusal.refusal(refusal.RefusalClass.PHYSICS, "dual parity request changed." + refusal.BINDING_ALTERNATIVE))
     # Cache check before any disk I/O: a marker hit means this exact request
     # already proved parity in this setup generation. Worker sample() still
     # derives fresh local identity and refuses drift after marker publication.
@@ -292,7 +301,7 @@ def verify_request_artifacts(
     # Read once: the marker names the generation this proof ran under, so a
     # setup that lands during the proof leaves the next dispatch to prove again.
     proved_generation = handle.setup_generation
-    if (residency_grant is None and normal_grant is None
+    if (guard is None and residency_grant is None and normal_grant is None
             and artifact_binding is None and marker == {
         "generation": proved_generation,
         "worker_index": worker_index,
@@ -303,10 +312,13 @@ def verify_request_artifacts(
         specs.append(request["uncond_model"])
     from .actor.model_store import request_artifact_identity
 
-    expected = [
-        request_artifact_identity(spec["unet_name"], spec.get("loras"))
-        for spec in specs
-    ]
+    expected = []
+    for spec in specs:
+        if guard:
+            guard.current()
+        expected.append(request_artifact_identity(spec["unet_name"], spec.get("loras")))
+        if guard:
+            guard.current()
     mesh_safety.assert_request_artifact_binding(request, expected)
     active_worker_args = dict(getattr(handle, "active_worker_args", {}) or {})
     mesh_safety.assert_normal_render_residency_mode(
@@ -381,7 +393,9 @@ def verify_request_artifacts(
             worker_topology=driver_topology,
         )
     driver_exit.refuse_new_call()  # the per-actor proof below sends directly
-    if worker_index is None:
+    if guard:
+        results = dual_bake_wait.parity(guard, specs, expected)
+    elif worker_index is None:
         # Collective render: every participant proves parity before collectives.
         results = handle.call_all("artifact_identity", specs, timeout_s=120)
     else:
@@ -400,7 +414,11 @@ def verify_request_artifacts(
             raise
         results = [result]
     mesh_safety.assert_artifact_parity(results, expected)
+    if guard:
+        guard.current()
     request["_dgxm_artifact_sets"] = expected
+    if guard and "_dgxm_artifact_sets" not in guard.keys:
+        guard.pin(request, (*guard.keys, "_dgxm_artifact_sets"))
     request["_dgxm_artifact_preflight"] = {
         "generation": proved_generation,
         "worker_index": worker_index,

@@ -158,10 +158,10 @@ class Trimmed:
 
     def log_line(self, subject: str, unloaded: Unloaded | None, *, fits: bool) -> str:
         """The one line the driver logs for every trim that ran."""
-        first = ("" if unloaded is None else
-                 f"the driver unloaded the {_models(unloaded.names)} ComfyUI held "
-                 f"on this host (MemAvailable {_gib(unloaded.before)} GiB to "
-                 f"{_gib(unloaded.after)} GiB) and ")
+        what = (f"unloaded the {_models(unloaded.names)} ComfyUI held" if unloaded and unloaded.names
+                else "released the allocator cache ComfyUI kept")
+        first = ("" if unloaded is None else f"the driver {what} on this host (MemAvailable "
+                 f"{_gib(unloaded.before)} GiB to {_gib(unloaded.after)} GiB) and ")
         return (f"actor trim: {subject} {'fits' if fits else 'still does not fit'} "
                 f"after {first}{_actors(self.actors)} released their allocator "
                 f"caches; MemAvailable went from {_gib(self.before)} GiB to "
@@ -390,18 +390,12 @@ def _swap_credit(swap: tuple[Any, Any] | None) -> swap_credit.SwapCredit:
 def check_with_unload(steps: Sequence[Callable[[], object]], *, handle: Any = None,
                       subject: str = "this render",
                       is_refusal: Callable[[BaseException], bool] = is_capacity_refusal,
-                      swap: tuple[Any, Any] | None = None) -> None:
-    """Run ``steps`` in order, counting and freeing what the driver host can
-    get back before one refuses.
+                      swap: tuple[Any, Any] | None = None) -> bool:
+    """Run the checks and report whether a price consumed a swap credit.
 
-    A capacity refusal stops the run. ``swap`` is the render's model and
-    request: where its DiT load is still pending and replaces a stock resident
-    in its own slot, the Worker drops that model first, so its copy is counted
-    as available (``swap_credit.py``) and the steps run again from the one that
-    refused, and so does every later run. If one still refuses and nothing is
-    running, the driver unloads the models ComfyUI holds in this process and
-    runs the steps again
-    from the one that refused: the steps before it passed on a lower reading.
+    After a refusal, count the old model a pending load replaces, then
+    unload the driver's models if needed and safe. Resume each time at
+    the refusing step. Earlier checks passed with less memory available.
     If one still refuses and ``handle`` is a live mesh that completed setup,
     the actors release their allocator caches and the steps run once more
     from the one that refused then. Any other exception, and any refusal these
@@ -413,22 +407,27 @@ def check_with_unload(steps: Sequence[Callable[[], object]], *, handle: Any = No
     steps = list(steps)
     first = _first_refusal(steps, 0, is_refusal)
     if first is None:
-        return
+        return False
+    from .nodes import loader_relief
+
+    mesh = getattr(swap[0], "mesh", None) if swap else None
+    current = loader_relief.quote_guard(mesh) if mesh is not None else None
     credit = _swap_credit(swap)
     if not credit:
         _after_refusal(steps, *first, handle, subject, is_refusal)
-        return
+        return False
     counted = (f"the Worker on {credit.box or 'this host'} drops "
                f"{credit.dropped or 'the old model'} before this load, which frees at least "
                f"{credit.gib} GiB{credit.note}")
-    with swap_credit.applying(credit) as applied:
+    with swap_credit.applying(credit, current=current) as applied:
         again = _first_refusal(steps, first[0], is_refusal)
         if again is None:
             if applied.used:  # a price that charges a load took the credit
                 log.info("render preflight: %s fits once %s", subject, counted)
-            return
+            return applied.used
         try:
             _after_refusal(steps, *again, handle, subject, is_refusal)
+            return applied.used
         except Exception as exc:
             if not is_refusal(exc) or not applied.used:
                 raise
@@ -469,7 +468,7 @@ def _after_refusal(steps: Sequence[Callable[[], object]], index: int,
                 f"this host before refusing, and the unload failed "
                 f"({type(exc).__name__}), so the figures above are the reading "
                 "before it."))
-        if outcome.names:
+        if outcome.names or outcome.gain > 0:  # the cache release alone may free enough
             again = _first_refusal(steps, index, is_refusal)
             if again is None:
                 log.info(outcome.log_line(subject))

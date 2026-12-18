@@ -130,6 +130,14 @@ def test_one_window_counts_the_whole_clips_rows():
                                  fixed_rows=fixed, wire=STOCK) == whole
 
 
+def test_a_clip_with_no_frames_counts_its_fixed_rows_and_no_audio():
+    """A zero-frame latent has no frame boundary to split the audio at: its one
+    empty window carries the fixed rows alone, where the split divided by zero."""
+    assert windows.audio_span([], 0, 210) == 0
+    assert windows.windowed_rows(latent_t=0, frame_rows=1008, audio_t=210,
+                                 fixed_rows=404, wire=STOCK) == 404
+
+
 def test_overlapping_windows_count_more_rows_than_the_whole_clip():
     latent_t, frame_rows, audio_t, fixed = 107, 1008, 603, 404
     whole = latent_t * frame_rows + 2 * audio_t + fixed
@@ -207,13 +215,14 @@ def test_the_driver_refuses_windows_on_a_guiders_negative_model():
 
 def test_the_model_patch_preflight_runs_the_windows_check(monkeypatch):
     seen = []
-    monkeypatch.setattr(preflight, "preflight_context_windows", lambda model, request: seen.append(model))
+    monkeypatch.setattr(preflight, "preflight_context_windows",
+                        lambda model, request, topo: seen.append((model, request, topo)))
     monkeypatch.setattr(preflight, "preflight_skip_layer_guidance", lambda *args: None)
     monkeypatch.setattr(preflight, "preflight_shift_node", lambda *args: None)
     monkeypatch.setattr(preflight, "preflight_lora_quant", lambda *args: None)
-    model = _model(**STOCK)
-    preflight.preflight_model_patches(model, SimpleNamespace(), {})
-    assert seen == [model]
+    model, request, topo = _model(**STOCK), {}, SimpleNamespace(ulysses=2)
+    preflight.preflight_model_patches(model, topo, request)
+    assert seen == [(model, request, topo)]
 
 
 def _request(**windows_value) -> dict:
@@ -298,6 +307,24 @@ def test_the_windows_go_on_after_the_skip_and_before_the_sampler():
     sampler = source.index("samples, out = run_ksampler(")
     assert skip < apply < sampler
     assert len(_calls(_run_sample_body(), "apply")) == 1
+
+
+def test_the_windows_go_on_the_clone_of_whichever_model_the_rank_renders():
+    """Under dual-model cfg2 the second rank loads the negative checkpoint as
+    the model it renders, under the same name the render clone is made from, so
+    the one ``apply`` call windows that rank's pass too. The largest-window
+    price of a two-checkpoint render counts on it
+    (tests/test_h3_context_windows_comfy.py runs the guiders against ComfyUI)."""
+    body = _run_sample_body()
+    negative_rank = next(node for node in ast.walk(body) if isinstance(node, ast.If)
+                         and ast.unparse(node.test) == "dm2_slot == 'uncond'")
+    loads = [ast.unparse(statement.targets[0]) for statement in negative_rank.body
+             if isinstance(statement, ast.Assign) and "slot='uncond'" in ast.unparse(statement.value)]
+    assert loads == ["(patcher, transition)"]
+    top = [ast.unparse(statement) for statement in body.body if isinstance(statement, ast.Assign)]
+    clone = top.index("render_patcher = model_sampling_render_clone(patcher, primary_sampling)")
+    apply = top.index("render_patcher = context_windows_render.apply(render_patcher, request)")
+    assert clone < apply, "applied at the function's top level, on every rank"
 
 
 # 6. Sequential window sampling (ComfyUI after 0.47)
@@ -385,6 +412,23 @@ def test_the_model_patch_preflight_runs_the_sequential_check(monkeypatch):
     assert seen == [(model, topo)]
 
 
+@pytest.mark.parametrize("topo", [SimpleNamespace(ulysses=2, ring=1), SimpleNamespace(ulysses=1, ring=2),
+                                  SimpleNamespace(ulysses=4), SimpleNamespace(ulysses=1, ring=1),
+                                  SimpleNamespace()])
+@pytest.mark.parametrize("windows_value", [SEQUENTIAL, STOCK, {}], ids=["sequential", "joint", "none"])
+def test_the_driver_checks_sequential_steps_on_every_layout(monkeypatch, windows_value, topo):
+    monkeypatch.setattr(preflight, "preflight_skip_layer_guidance", lambda *args: None)
+    monkeypatch.setattr(preflight, "preflight_shift_node", lambda *args: None)
+    monkeypatch.setattr(preflight, "preflight_lora_quant", lambda *args: None)
+    model = _model(**windows_value)
+    sp = getattr(topo, "ulysses", 1) * getattr(topo, "ring", 1)
+    if windows_value == SEQUENTIAL and sp > 1:
+        with pytest.raises(UnsupportedModelError, match=f"splits each model call {sp} ways"):
+            preflight.preflight_model_patches(model, topo, {})
+    else:
+        preflight.preflight_model_patches(model, topo, {})
+
+
 class _JointStock:
     """ComfyUI 0.44 to 0.47's node: no sequential inputs."""
 
@@ -408,23 +452,35 @@ class _SequentialStock:
         return ("windowed",)
 
 
-@pytest.mark.parametrize("sharded", [False, True])
 @pytest.mark.parametrize("stock", [_SequentialStock, _JointStock, None])
-def test_a_graph_with_sequential_steps_renders_as_stock_or_refuses(monkeypatch, sharded, stock):
+@pytest.mark.parametrize("dual", [False, True])
+@pytest.mark.parametrize("ulysses, ring", [(1, 1), (2, 1), (1, 2), (2, 2)])
+def test_a_graph_with_sequential_steps_renders_as_stock_or_refuses(monkeypatch, stock, dual, ulysses, ring):
     """No cell renders something other than stock's sequential sampling without a refusal."""
+    topology = {"ulysses": ulysses, "ring": ring}
+    sp = ulysses * ring
     monkeypatch.setattr(context_windows_render, "stock_node", lambda: stock)
     monkeypatch.setattr(_SequentialStock, "calls", [])
-    topology = {"ulysses": 2 if sharded else 1, "ring": 1}
     request, render = _request(**SEQUENTIAL), object()
-    if sharded or stock is not _SequentialStock:
+    if dual:
+        request["uncond_model"] = {**_model().request_dict(), "unet_name": "negative.safetensors"}
+        monkeypatch.setattr(preflight, "_sniffed_family", lambda model: "minimax_h3")
+        preflight.preflight_context_windows(_model(**SEQUENTIAL), request)
+        if stock is not None:
+            context_windows_render.assert_supported(request, "minimax_h3")
+    if sp > 1 or stock is not _SequentialStock:
         with pytest.raises(UnsupportedModelError) as caught:
             context_windows_render.assert_sequential_supported(request, topology)
         text = str(caught.value)
         assert text.startswith("[dgxm:P] ") and "#142" in text and "sequential_steps to 0" in text
+        if sp > 1:
+            assert f"splits each model call {sp} ways" in text and "mode=local, gpus_per_host=1" in text
+        else:
+            assert "no sequential_steps input" in text
         if stock is not _SequentialStock:
-            # The belt refused; apply refuses too rather than drop the steps.
             with pytest.raises(UnsupportedModelError):
                 context_windows_render.apply(render, request)
+        assert not _SequentialStock.calls
         return
     context_windows_render.assert_sequential_supported(request, topology)
     assert context_windows_render.apply(render, request) == "windowed"
@@ -453,7 +509,8 @@ def test_the_sequential_belt_runs_in_the_load_guard_before_any_load():
     guard = next(node for node in ast.walk(body) if isinstance(node, ast.Try)
                  and any(isinstance(h.type, ast.Name) and h.type.id == "RenderCancelledError"
                          for h in node.handlers))
-    assert len(_calls(guard, "assert_sequential_supported")) == 1
+    check, = _calls(guard, "assert_sequential_supported")
+    assert [ast.unparse(arg) for arg in check.args] == ["request", "getattr(worker, 'topology', {}) or {}"]
     assert len(_calls(body, "assert_sequential_supported")) == 1
     source = (SRC / "actor" / "sample_protocol.py").read_text()
     assert source.index("context_windows_render.assert_sequential_supported(request, ") < source.index(

@@ -42,7 +42,7 @@ uncredited price, because a cleared box holds no copy to drop
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -84,6 +84,14 @@ class Relief:
     # An explicit preset: the load is eager unless a ceremony or dm-cfg2 defers
     # it, so the driver models were checked beside the old model in case it waits.
     may_wait: bool = False
+    # Local to the loader call. A refused price may still supply a remedy.
+    current: Callable[[], bool] | None = None
+
+    def checked(self) -> Relief:
+        if self.current is not None and not self.current():
+            # None means a spent question. UNASKED would ask again.
+            return Relief(asked=None, unloaded=self.unloaded, kept=self.kept)
+        return self
 
     def sentence(self, unet_name: str, unloaded: driver_unload.Unloaded | None = None) -> str:
         """What a refusal that still stands says was counted and freed, with a leading space."""
@@ -165,11 +173,15 @@ def _less_the_other_slot(credit: swap_credit.SwapCredit, mesh: Any, own: dict[st
     left = swap_credit.NONE
     # One question per model the other slot takes, each asking every slot once:
     # the slot holds one at a time, so the largest growth is the one set aside.
-    asks = [] if others is None else [old_model_clear.driver_host_answers(
-        mesh, own["unet_name"], own["options"], own["slot"], loras=own["loras"], beside=[other])
-        for other in others]
-    answered = [answer for answer in asks if answer is not None]
-    asked = answered[0] if answered and len(answered) == len(asks) else None
+    # The first unanswered question already means no credit, so none after it is asked.
+    answered: list[Any] = []
+    for other in others or ():
+        answer = old_model_clear.driver_host_answers(
+            mesh, own["unet_name"], own["options"], own["slot"], loras=own["loras"], beside=[other])
+        if answer is None:
+            break
+        answered.append(answer)
+    asked = answered[0] if others and len(answered) == len(others) else None
     if asked is not None:
         # Only cfg2 can run one model a rank (dm-cfg2). Under any other explicit
         # preset every rank loads both, whatever topology the fleet last held.
@@ -214,6 +226,86 @@ def _unload_driver_models(mesh: Any) -> tuple[driver_unload.Unloaded | None, str
     return (outcome if outcome.gain >= _CACHE_WORTH_BYTES else None), ""
 
 
+def quote_guard(mesh: Any) -> Callable[[], bool]:
+    """Check the live fleet again at consumption, without another Worker call."""
+    from .. import box_names, capacity_reply
+    from . import recycle_drain, residency_record
+
+    def state() -> tuple | None:
+        try:
+            handle = recycle_drain.attached_fleet(getattr(mesh, "handle", None))
+            if handle is not None and getattr(handle, "workers", None) is not None and handle.setup_key is not None:
+                return id(handle), capacity_reply.setup_stamp(handle), box_names.actor_layout(handle), residency_record.drops()
+        except Exception:
+            pass  # no trustworthy quote on an incomplete or retiring fleet
+        return None
+
+    before = state()
+    return lambda: before is not None and before == state()
+
+
+def _consistent_swap(row: Any, requested: str) -> bool:
+    """Stock drop bytes and the clear's resident must describe the same copy."""
+    if row.would_load != "swap":
+        return True
+    block = row.measured
+    if not isinstance(block, dict) or not block:
+        return not row.priced and block is None
+    if row.priced and any(type(block.get(key)) is not int or block[key] < 0
+                          for key in ("required_bytes", "mem_available_bytes")):
+        return False
+    if "dropped" not in block and "credit_bytes" not in block:
+        return True  # a clear can help where no drop was credited
+    size = block.get("credit_bytes")
+    name = block.get("dropped")
+    held = row.resident_bytes.get(row.slot)
+    if (type(size) is not int or size <= 0 or type(held) is not int or held <= 0
+            or row.holds_resident.get(row.slot) != "stock"):
+        return False
+    if "dropped" not in block:
+        # A stack change can credit a base it keeps. Only the independently
+        # measured resident contributes to the gain, never that stack credit.
+        return old_model.changes_in_place(row, requested)
+    return isinstance(name, str) and bool(name) and row.resident_names.get(row.slot) == name and held == size
+
+
+def _ask(mesh: Any, name: str, options: Any, slot: str) -> Relief:
+    from . import residency_record
+
+    same_group = quote_guard(mesh)
+    same_store = residency_record.store_guard()
+    asked = old_model_clear.driver_host_answers(mesh, name, options, slot)
+    if asked is None or not all(_consistent_swap(row, name) for answer in asked.mine for row in answer.quotes):
+        return Relief(asked=None)
+    valid = True
+
+    def current() -> bool:
+        nonlocal valid
+        valid = valid and same_group() and same_store()
+        return valid
+
+    return Relief(asked=asked, current=current).checked()
+
+
+def held_after_refusal(relief: Relief, mesh: Any, name: str, options: Any, slot: str, *,
+                       windows: tuple, keep: Iterable[str], window: str, message: Callable[[], str]) -> str:
+    """Keep the original question through the last clear decision, even without a credit."""
+    if relief.asked is UNASKED:
+        relief = _ask(mesh, name, options, slot)
+    relief = relief.checked()
+    if relief.asked is None:
+        return ""
+    offer = old_model_clear.loader_offer(mesh, name, options, windows=windows, keep=keep,
+                                         window=window, asked=relief.asked, credit=relief.credit)
+    if offer is None or relief.checked().asked is None:
+        return ""
+    if offer.helps:
+        old_model_clear.refuse_at_loader(offer, message(), current=relief.current)
+        return ""
+    text = old_model_clear.held_text(offer)
+    return f" {text}" if relief.checked().asked is not None else ""
+
+
 def relieve(shape: Any, windows: Callable[[Any], tuple[Any, ...]], *, mesh: Any,
             unet_name: str, options: Any, slot: str,
             tried: driver_unload.Unloaded | None = None, prompt: Any = None,
@@ -244,16 +336,17 @@ def relieve(shape: Any, windows: Callable[[Any], tuple[Any, ...]], *, mesh: Any,
         # first Worker on another box) charges no load, so it has no drop to count.
         pending = (slot and not mesh_safety.env_enabled(swap_credit.DISABLE_ENV)
                    and any(window.weight_bytes for window in windows(shape)))
-        asked = (old_model_clear.driver_host_answers(mesh, unet_name, options, slot)
-                 if pending else UNASKED)
+        if pending:
+            relief = _ask(mesh, unet_name, options, slot)
+        asked, current = relief.asked, relief.current
         box = graph_load_price.driver_box(mesh)
         credit = (swap_credit.from_answers(asked.mine, slot, box=box)
                   if pending and asked is not None else swap_credit.NONE)
-        relief = Relief(asked=asked, box=box)
+        relief = replace(relief, box=box)
         credit = _less_the_other_slot(
             credit, mesh, {"unet_name": unet_name, "options": options, "loras": [], "slot": slot},
             other_slot_loads(prompt, slot))
-        if credit:
+        if credit and current is not None and current():
             # What the driver builds before the drop if the load waits for the first render.
             waits = max(int(shape.load_stack_bytes), int(stack))
             priced = windows(replace(shape, mem_available=shape.mem_available + credit.bytes,
@@ -263,17 +356,18 @@ def relieve(shape: Any, windows: Callable[[Any], tuple[Any, ...]], *, mesh: Any,
             # A deferred load: the driver builds this graph's models before the
             # first render, while the Worker still holds the old model.
             beside = max(shape.floor_reserve + waits - shape.mem_available, 0)
-            relief = Relief(fits=not short and not beside, credit=credit, asked=asked,
-                            short_bytes=short, beside_short_bytes=beside, box=box,
-                            may_wait=waits > shape.load_stack_bytes)
+            if current():
+                relief = Relief(fits=not short and not beside, credit=credit, asked=asked, current=current,
+                                short_bytes=short, beside_short_bytes=beside, box=box,
+                                may_wait=waits > shape.load_stack_bytes)
         if relief.fits or tried is not None:
-            return relief
+            return relief.checked()
         unloaded, kept = _unload_driver_models(mesh)
-        return replace(relief, unloaded=unloaded, kept=kept)
+        return replace(relief, unloaded=unloaded, kept=kept).checked()
     except Exception as exc:
         log.info("loader preflight could not count what the driver host gets back before "
                  "this load (%r); its own price stands", exc)
-        return relief
+        return Relief(asked=None)
 
 
 def admitted(relief: Relief, cleared: dict[str, None], unet_name: str, mem_available: int,
@@ -314,6 +408,7 @@ def render_credit(model: Any, request: Any) -> swap_credit.SwapCredit:
                 or mesh_safety.env_enabled(swap_credit.DISABLE_ENV)):
             return swap_credit.NONE
         name = str(spec["unet_name"])
+        current = quote_guard(mesh)
         asked = old_model_clear.driver_host_answers(
             mesh, name, spec.get("options"), "cond", loras=spec.get("loras"))
         if asked is None:
@@ -327,7 +422,8 @@ def render_credit(model: Any, request: Any) -> swap_credit.SwapCredit:
                        "loras": uncond.get("loras") or [], "slot": "uncond"}]
         own = {"unet_name": name, "options": spec.get("options"),
                "loras": spec.get("loras") or [], "slot": "cond"}
-        return _less_the_other_slot(credit, mesh, own, others)
+        credit = _less_the_other_slot(credit, mesh, own, others)
+        return credit if current() else swap_credit.NONE
     except Exception as exc:
         log.info("render preflight could not count what the driver host gets back before "
                  "this load (%r); its own price stands", exc)

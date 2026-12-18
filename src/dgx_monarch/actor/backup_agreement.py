@@ -15,8 +15,8 @@ each rank sends five more integers, and every decision is made from what the
 MIN over the ranks brings back, never from a rank's own value:
 
 1. 0 if this rank is short: it holds a backup and its room above the host
-   floor, with the device pool it holds idle, is under the ask (1.5 times
-   ComfyUI's full estimate), as on one GPU;
+   floor, counting the idle device pool, falls below either known threshold,
+   the batching ask or the sampler's minimum;
 2. 0 if this rank cannot free (a patched model that is not a stock slot of
    this Worker's store);
 3. 0 if ``DGXM_DISABLE_BACKUP_FREE`` is set on this rank;
@@ -268,7 +268,9 @@ def vote(patchers: tuple, sampling: tuple[Any, Any], rank: int) -> Vote:
         if first is not None:
             found.need, found.ask, found.unmapped = _pair_needs(first, sampling)
         # The room the margin and the refusal weigh: the box's, and the pool the sampler takes first.
-        found.short = bool(held and found.ask is not None and found.room + found.pool < found.ask)
+        # For a small batch the minimum's fixed allowance can put it above the ask.
+        found.short = held and any(limit is not None and found.room + found.pool < limit
+                                   for limit in (found.ask, found.need))
         if held and found.can and _fault_here(found.rank):
             log.warning("pair backup: acceptance fault (%s names this rank): it votes short at any reading",
                         FAULT_RANK_ENV)

@@ -10546,7 +10546,7 @@
       }
     },
     {
-      "applicability": "Leave it unconnected to run the negative pass with no text conditioning.",
+      "applicability": "Leave unconnected if the negative pass is skipped or the model can run without text. For an active negative pass on MiniMax H3 or MiniMax-H3-Image, connect encoded text even for an empty prompt.",
       "apply": "Unavailable until an explicit typed adapter advertises this capability.",
       "choice_source": null,
       "choices": null,
@@ -10589,7 +10589,7 @@
       "source": "src/dgx_monarch/nodes/guiders.py:DGXMonarchDualModelGuider.INPUT_TYPES",
       "units": null,
       "validation": {
-        "tooltip": "Leave it unconnected to run the negative pass with no text conditioning."
+        "tooltip": "Leave unconnected if the negative pass is skipped or the model can run without text. For an active negative pass on MiniMax H3 or MiniMax-H3-Image, connect encoded text even for an empty prompt."
       }
     },
     {

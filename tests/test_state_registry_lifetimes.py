@@ -31,10 +31,10 @@ from dgx_monarch.nodes import (
     loader_graph,
     loader_preflight,
     recycle_drain,
-    render_preflight,
+    residency_record,
 )
 
-REPO = Path(__file__).resolve().parents[1]
+REPO =Path(__file__).resolve().parents[1]
 SRC = REPO / "src" / "dgx_monarch"
 
 # The two packages that own render-time decisions, plus the render tracker
@@ -524,6 +524,14 @@ def _restore_residency_memos():
     recycle_drain.drop_residency_memos()
 
 
+def _render_record(rendered: str, in_flight: str | None = None) -> None:
+    """The render-site residency record: a render of ``rendered`` returned, and
+    a pipelined push of ``in_flight`` is still out in the other slot."""
+    residency_record.settled(residency_record.dispatched({"cond": rendered}))
+    if in_flight is not None:
+        residency_record.dispatched({"uncond": in_flight})
+
+
 def test_a_recycle_drains_every_loader_site_memo():
     """Three stores with three key spaces and one drain point. A fourth memo
     that lands without being wired into `reset_memos` outlives its siblings
@@ -582,16 +590,13 @@ def test_a_recycle_drains_both_homes_of_the_checkpoint_key_space(
     keeps crediting `weights_resident` for a checkpoint the respawned fleet
     never loaded: an under-charge, which fails open."""
     loader_graph.remember(loader_preflight._CLEARED_UNETS, "model.safetensors")
-    render_preflight.note_successful_render("model.safetensors")
-    render_preflight.note_submitted_render("next.safetensors")
-    render_preflight.note_driver_charged_render("third.safetensors")
+    _render_record("model.safetensors", "next.safetensors")
 
     recycle_drain.drop_residency_memos()
 
     assert not loader_preflight._CLEARED_UNETS
-    assert render_preflight._LAST_RENDERED_UNET is None
-    assert render_preflight._LAST_SUBMITTED_UNET is None
-    assert render_preflight._LAST_DRIVER_CHARGED_UNET is None
+    assert not residency_record.held("model.safetensors")
+    assert not residency_record.held("next.safetensors", "uncond")
 
 
 def test_every_door_that_stops_the_procs_runs_the_drain():
@@ -645,16 +650,13 @@ def test_an_eviction_that_retires_the_fleet_drains_the_memos(
     handle = SimpleNamespace(defunct=False)
     monkeypatch.setattr(mesh_helpers, "mark_defunct_preserving_primary", _retire)
     loader_graph.remember(loader_preflight._CLEARED_UNETS, "model.safetensors")
-    render_preflight.note_successful_render("model.safetensors")
-    render_preflight.note_submitted_render("next.safetensors")
-    render_preflight.note_driver_charged_render("third.safetensors")
+    _render_record("model.safetensors", "next.safetensors")
 
     recycle_drain.evict_render_fleet(handle, RuntimeError("render stalled"))
 
     assert not loader_preflight._CLEARED_UNETS
-    assert render_preflight._LAST_RENDERED_UNET is None
-    assert render_preflight._LAST_SUBMITTED_UNET is None
-    assert render_preflight._LAST_DRIVER_CHARGED_UNET is None
+    assert not residency_record.held("model.safetensors")
+    assert not residency_record.held("next.safetensors", "uncond")
 
 
 def test_a_refusal_that_leaves_the_fleet_live_keeps_the_memos(
@@ -668,11 +670,11 @@ def test_a_refusal_that_leaves_the_fleet_live_keeps_the_memos(
     handle = SimpleNamespace(defunct=False)
     monkeypatch.setattr(mesh_helpers, "mark_defunct_preserving_primary",
                         _leave_live)
-    render_preflight.note_successful_render("model.safetensors")
+    _render_record("model.safetensors")
 
     recycle_drain.evict_render_fleet(handle, RuntimeError("worker refused"))
 
-    assert render_preflight._LAST_RENDERED_UNET == "model.safetensors"
+    assert residency_record.held("model.safetensors")
 
 
 def test_a_broken_drain_never_reshapes_the_render_failure(monkeypatch):
@@ -746,10 +748,12 @@ def _drain_case(case: str):
                         consent_projection.reset_grant_audit,
                         consent_projection._AUDITED_NON_MEMO_GRANTS,
                         ("rescue-slab", "combo", "panel", "c" * 32)),
+        "residency-record": (residency_record._LOCK, residency_record.note_unloaded,
+                             residency_record._SLOTS, "cond"),
     }[case]
 
 
-@pytest.mark.parametrize("case", ["cleared-unets", "charged-stack", "grant-audit"])
+@pytest.mark.parametrize("case", ["cleared-unets", "charged-stack", "grant-audit", "residency-record"])
 def test_every_drain_step_waits_for_the_writer_holding_its_lock(
         case, _restore_residency_memos):
     """A drain step that clears without the writers' lock can land inside an
@@ -759,6 +763,7 @@ def test_every_drain_step_waits_for_the_writer_holding_its_lock(
     loader_graph.remember(loader_preflight._CLEARED_UNETS, "model.safetensors")
     loader_graph.remember(loader_graph._CHARGED_STACK_ARTIFACTS, "te.safetensors")
     consent_projection._AUDITED_NON_MEMO_GRANTS[("rescue-slab", "combo", "panel", "c" * 32)] = object()
+    residency_record.placed({"cond": "model.safetensors"})
     drain = threading.Thread(target=drain_step, daemon=True)
 
     with lock:

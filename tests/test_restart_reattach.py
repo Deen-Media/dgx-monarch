@@ -126,8 +126,13 @@ def test_the_watched_mesh_name_is_the_one_the_fleet_spawns():
 
 
 def _row(rank: int) -> dict:
+    from dgx_monarch.capacity_fit import StockFit
+
+    fit = StockFit(True, True, 1 << 30, 100 << 30)
     return {"host": f"box{rank}", "rank": rank, "quotes": [
-        RankPrice(verdict="fits", rung="stock_fits", reason="fits").to_row()]}
+        RankPrice(verdict="fits", rung="stock_fits", priced=True,
+                  measured=dict(fit.measured()), checkpoint_bytes=1 << 30,
+                  reason="fits").to_row()]}
 
 
 class _Name:
@@ -239,7 +244,7 @@ def test_a_failure_recorded_during_the_wait_ends_it_within_one_poll(monkeypatch)
     ended = time.monotonic()
     assert ended - recorded_at[0] <= delivery_faults.POLL_S + 0.5
     assert ended - started < 2.0
-    assert all(step <= delivery_faults.POLL_S for step in fleet.steps)
+    assert fleet.sent == [0, 1]
     text = str(raised.value)
     assert "Worker actor on the sibling undeliverable" in text
     assert "10.0.0." not in text and "h1" not in text
@@ -287,8 +292,9 @@ def test_a_late_failure_from_a_retired_mesh_does_not_end_a_healthy_wait():
         delivery_faults.record(_fault(B, "dgxm_worker<RetiredByReset>"))
 
     threading.Thread(target=straggler, daemon=True).start()
+    started = time.monotonic()
     capacity_agreement.agree_or_refuse(fleet, {}, deadline_s=10.0)
-    assert len(fleet.steps) >= 3  # it waited through polls that timed out
+    assert time.monotonic() - started >= 1.1 and len(fleet.steps) == 2
 
 
 def test_a_mesh_whose_name_cannot_be_read_keeps_the_whole_deadline(monkeypatch):
@@ -339,7 +345,7 @@ def _reads(monkeypatch, moves) -> list[tuple[object, float | None]]:
     """Stand in for the loops' id reading; record each call and its bound."""
     reads: list[tuple[object, float | None]] = []
 
-    def read(config, *, timeout=None):
+    def read(config, *, timeout=None, cutoff=None):
         reads.append((config, timeout))
         return moves
 
@@ -396,14 +402,19 @@ def test_a_supervision_error_without_a_full_restart_evicts_and_refuses_as_before
     """One reading for the whole price; then each failure goes through the
     handle's own evicting wait, read again at once, and the price refuses as a
     fleet that did not answer."""
+    from dgx_monarch import mesh_helpers
+
     moves = {"partial": restart_reattach.Moves(moved=(A,), kept=(B,)),
              "none": restart_reattach.Moves(kept=(A, B)),
              "unknown": restart_reattach.Moves(unknown=("the head (ssh failed)",))}[verdict]
     reads = _reads(monkeypatch, moves)
     fleet = _Fleet({0: _supervision_error(), 1: _supervision_error()})
+    marked: list[Exception] = []
+    monkeypatch.setattr(mesh_helpers, "mark_defunct_preserving_primary",
+                        lambda handle, exc: marked.append(exc))
     answers = capacity_agreement.collect(fleet, {}, 2, deadline_s=5.0)
     assert [answer.silent for answer in answers] == ["failed to answer (SupervisionError)"] * 2
-    assert len(reads) == 1 and fleet.evicting == [(0, 0.0), (1, 0.0)]
+    assert len(reads) == 1 and len(marked) == 2 and fleet.evicting == []
     with pytest.raises(FleetQuoteUnavailableError) as raised:
         decide(answers, 2)
     assert not isinstance(raised.value, WorkerDeliveryError)
@@ -414,14 +425,19 @@ def test_a_frozen_ranks_supervision_failure_refuses_within_the_deadline(monkeypa
     price's eviction then joined the fleet's post-death stop: the refusal that
     says "(deadline 30 s)" came at 93.8 s on the pair. The eviction still runs and
     starts the cleanup; the price does not wait for that stop."""
+    from dgx_monarch import mesh_helpers
+
     reads = _reads(monkeypatch, restart_reattach.Moves(kept=(A, B)))
     fleet = _Fleet({0: True, 1: (0.2, _supervision_error())})
     fleet.join_s = 5.0
+    marked: list[Exception] = []
+    monkeypatch.setattr(mesh_helpers, "mark_defunct_preserving_primary",
+                        lambda handle, exc: marked.append(exc))
     started = time.monotonic()
     answers = capacity_agreement.collect(fleet, {}, 2, deadline_s=1.0)
     assert time.monotonic() - started < 1.5
     assert [answer.silent for answer in answers] == ["", "failed to answer (SupervisionError)"]
-    assert len(reads) == 1 and fleet.evicting == [(1, 0.0)]  # evicted, so its cleanup starts
+    assert len(reads) == 1 and len(marked) == 1 and fleet.evicting == []
     with pytest.raises(FleetQuoteUnavailableError, match=r"\(deadline 1 s\)"):
         decide(answers, 2, deadline_s=1.0)
 
@@ -459,17 +475,22 @@ def test_other_failures_and_timeouts_read_no_ids_and_evict_as_before(monkeypatch
     def unexpected(_config, **_kwargs):
         raise AssertionError("the move check ran")
 
+    from dgx_monarch import mesh_helpers
+
     monkeypatch.setattr(restart_reattach, "read_moves", unexpected)
+    marked: list[tuple[object, Exception]] = []
+    monkeypatch.setattr(mesh_helpers, "mark_defunct_preserving_primary",
+                        lambda handle, exc: marked.append((handle, exc)))
     fleet = _Fleet({0: RuntimeError("endpoint raised"), 1: False})
     answers = capacity_agreement.collect(fleet, {}, 2, deadline_s=1.0)
     assert [answer.silent for answer in answers] == [
         "failed to answer (RuntimeError)", "did not answer in time"]
-    # The endpoint failure went through the evicting wait; the timeouts did not.
-    assert fleet.evicting == [(0, 0.0)]
-    # A local fleet has no loops to read and waits through the handle as before.
+    # The endpoint failure went through supervision publication; the timeout did not.
+    assert len(marked) == 1 and marked[0][0] is fleet and isinstance(marked[0][1], RuntimeError)
+    # A local fleet has no loops to read and publishes each failure directly.
     local = _Fleet({0: _supervision_error(), 1: _supervision_error()}, addresses=())
     capacity_agreement.collect(local, {}, 2, deadline_s=1.0)
-    assert [rank for rank, _step in local.evicting] == [0, 1]
+    assert len([m for m in marked if m[0] is local]) == 2
 
 
 # ------------------------------------------------------------ the move check
@@ -2020,16 +2041,17 @@ H3_SHORT_CLIP = (1, 24, 2, 20, 32)
 def _h3_retry_rig(monkeypatch, tmp_path, video):
     """An automatic minimax_h3 render on one rank that shares the driver's memory.
 
-    The previous render's success memo credits its weights as resident. The
-    checkpoint, its size and MemAvailable are stubbed and the driver footprint
-    guard stands down, so only the H3 activation guard can refuse. The memo
-    drain and the price are the shipped code; the dispatch and the re-attach
-    are the render rig's stand-ins, and the re-attach returns a new mesh.
+    The previous render's entry in the residency record credits its weights as
+    resident. The checkpoint, its size and MemAvailable are stubbed and the
+    driver footprint guard stands down, so only the H3 activation guard can
+    refuse. The record's drain and the price are the shipped code; the dispatch
+    and the re-attach are the render rig's stand-ins, and the re-attach returns
+    a new mesh.
     """
     import sys
 
     from dgx_monarch import driver_footprint, h3_activation
-    from dgx_monarch.nodes import recycle_drain, render_preflight
+    from dgx_monarch.nodes import recycle_drain, render_preflight, residency_record
 
     drain = recycle_drain.drop_residency_memos
     checkpoint = tmp_path / H3_UNET
@@ -2046,9 +2068,8 @@ def _h3_retry_rig(monkeypatch, tmp_path, video):
     monkeypatch.setattr(mesh_safety, "gpu_is_integrated", lambda: True)
     monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: H3_MEM)
     monkeypatch.delenv(mesh_safety.ACTIVATION_PREFLIGHT_DISABLE_ENV, raising=False)
-    monkeypatch.setattr(render_preflight, "_LAST_RENDERED_UNET", H3_UNET)
-    monkeypatch.setattr(render_preflight, "_LAST_SUBMITTED_UNET", None)
-    monkeypatch.setattr(render_preflight, "_LAST_DRIVER_CHARGED_UNET", None)
+    residency_record.reset()
+    residency_record.settled(residency_record.dispatched({"cond": H3_UNET}))  # the previous render
 
     def mesh_handle(name):
         handle = SimpleNamespace(name=name, owns_hosts=False, world=1)
@@ -2129,6 +2150,7 @@ def loader_rig(monkeypatch):
     from dgx_monarch import mesh_setup
     from dgx_monarch.nodes import (
         abandoned_heal,
+        consent_projection,
         loader_preflight,
         loaders,
         recycle_drain,
@@ -2168,10 +2190,16 @@ def loader_rig(monkeypatch):
                         lambda _live: contextlib.nullcontext())
     monkeypatch.setattr(recycle_drain, "drop_residency_memos",
                         lambda: events.append(("drop_memos",)))
+
+    def record(load, replies, world, *, slot, handle):
+        assert load is None and handle is rig.fresh
+        assert (slot, world) == ("cond", 2)
+        events.append(("record", handle.name))
+
     monkeypatch.setattr(loader_preflight, "preflight_loader_footprint",
-                        lambda *_a, **_k: events.append(("price",)) or object())
-    monkeypatch.setattr(loader_preflight, "record_rescue_row", lambda *_a, handle, **_k: (
-        events.append(("record", handle.name))))
+                        lambda *_a, **_k: events.append(("price",)))
+    monkeypatch.setattr(consent_projection, "project_for_loader", lambda *_a, **_k: None)
+    monkeypatch.setattr(loader_preflight, "record_rescue_row", record)
     monkeypatch.setattr(capacity_agreement, "agree_load", agree_load)
     monkeypatch.setattr(restart_reattach, "heal", heal)
     rig.load = lambda: loaders.DGXMonarchUNETLoader().load(

@@ -81,6 +81,8 @@ on:
       - "tests/test_moss_image_skip_end_to_end.py"
       - "tests/test_skip_layer_guidance_comfy.py"
       - "tests/test_h3_context_windows_comfy.py"
+      - "tests/test_custom_guidance_comfy.py"
+      - "tests/test_h3_ring_pad_preflight.py"
       - "tests/test_h3_sigma_shift_comfy.py"
       # Both H3 files above read the ComfyUI version through it.
       - "tests/comfy_version_helpers.py"
@@ -134,6 +136,7 @@ on:
       - "tests/minimax_h3_image_headers.py"
       - "tests/module_location_helpers.py"
       - "tests/rank_exit_helpers.py"
+      - "tests/test_rank_readiness.py"
       - "tests/stock_prefix_checkouts.py"
       - "tests/test_scale_rows_coverage.py"
       - "tests/test_fsdp_lora.py"
@@ -572,7 +575,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
-        run: pytest -q tests/test_h3_context_windows_comfy.py
+        run: pytest -q tests/test_h3_context_windows_comfy.py tests/test_custom_guidance_comfy.py
       # ModelSamplingMiniMaxH3 (DGX Monarch) applies ComfyUI's shift node on the
       # render clone, and p-h3-image's one-frame graph through the H3 sharded
       # forward gives stock's bits at world 1. The head-form file holds a
@@ -765,6 +768,7 @@ jobs:
           tests/test_moss_image_parity.py
           tests/test_skip_layer_guidance_comfy.py
           tests/test_h3_context_windows_comfy.py
+          tests/test_custom_guidance_comfy.py
           tests/test_h3_sigma_shift_comfy.py
           tests/test_p_h3_image_comfy_exactness.py
           tests/test_h3_head_form_comfy.py

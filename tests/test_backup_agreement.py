@@ -109,6 +109,75 @@ def test_a_rank_votes_what_it_read_and_never_raises(rig, monkeypatch):
     assert backup_agreement._read_margin(blind.elements[3])[0] > 0 and "could not weigh" in blind.why_not
 
 
+@pytest.mark.parametrize("ask", [0.6, None])
+def test_a_small_call_below_the_minimum_refuses_until_room_recovers(rig, ask):
+    patcher = _patcher()
+    rig.ask, rig.estimate, rig.room = ask, 0.2, 0.8
+    exchanges = []
+
+    def exchange(values):
+        exchanges.append(values)
+        return _answer(values, [1, _peer()[3]])
+
+    mine = backup_agreement.vote((patcher,), SAMPLING, 0)
+    assert mine.short and mine.need > mine.room and (mine.ask is None or mine.ask < mine.room)
+    with pytest.raises(backup_agreement.PairBackupRoomError, match="rank 0"):
+        backup_agreement.settle(mine, _answer(mine.elements, _peer()), exchange)
+    assert rig.freed == [patcher] and patcher.backup == {} and len(exchanges) == 1
+    again = backup_agreement.vote((patcher,), SAMPLING, 0)
+    assert again.freed_before and not again.short
+    with pytest.raises(backup_agreement.PairBackupRoomError, match="earlier render"):
+        backup_agreement.settle(again, _answer(again.elements, _peer()), exchange)
+    rig.room = 2.0
+    recovered = backup_agreement.vote((patcher,), SAMPLING, 0)
+    backup_agreement.settle(recovered, _answer(recovered.elements, _peer()), exchange)
+    assert rig.freed == [patcher] and len(exchanges) == 1
+
+
+@pytest.mark.parametrize("offset", [-1, 0, 1])
+def test_pool_and_unmapped_shared_memory_at_the_minimum(rig, monkeypatch, offset):
+    patcher = _patcher()
+    patcher.load_device.type = "cuda"
+    monkeypatch.setattr(lora_partial_load, "shares_host_memory", lambda _: True)
+    monkeypatch.setattr(backup_agreement, "_mapped_shared_bytes",
+                        lambda: backup_agreement.PAIR_SHARED_MEMORY_BYTES - GIB)
+    rig.ask, rig.estimate, rig.pool = 0.6, 0.2, 0.5
+    need = int(1.15 * int(0.2 * GIB)) + 2 * GIB
+    rig.room = (need + offset) / GIB - rig.pool
+    rig.room_after = 3.0
+    mine = backup_agreement.vote((patcher,), SAMPLING, 0)
+    assert mine.need == need and mine.ask == int(0.6 * GIB) + GIB
+    assert mine.short == (offset < 0)
+    backup_agreement.settle(mine, _answer(mine.elements, _peer()), lambda values: values)
+    assert rig.freed == ([patcher] if offset < 0 else [])
+    assert bool(patcher.backup) == (offset >= 0)
+
+
+@pytest.mark.parametrize("ask", [None, 1.0])
+def test_an_unknown_minimum_does_not_turn_a_batching_ask_into_a_refusal(rig, ask):
+    patcher = _patcher()
+    rig.ask, rig.estimate, rig.room = ask, None, 0.8
+    mine = backup_agreement.vote((patcher,), SAMPLING, 0)
+    assert mine.need is None and mine.short == (ask is not None)
+    backup_agreement.settle(mine, _answer(mine.elements, _peer()), lambda values: values)
+    assert rig.freed == ([patcher] if ask is not None else [])
+
+
+def test_a_request_below_the_minimum_needs_a_qualifying_backup(rig):
+    rig.ask, rig.estimate, rig.room = 0.6, 0.2, 0.8
+    patcher = _patcher()
+    patcher.patches.clear()
+    for candidate in (patcher, _patcher(backup=False)):
+        mine = backup_agreement.vote((candidate,), SAMPLING, 0)
+        assert not mine.short and mine.need > mine.room
+        backup_agreement.settle(mine, _answer(mine.elements, _peer()), pytest.fail)
+    mine = backup_agreement.vote((_patcher(),), SAMPLING, 0)
+    backup_agreement.settle(mine, _answer(mine.elements, _peer(switch_off=0)), pytest.fail)
+    with pytest.raises(backup_agreement.PairBackupRoomError, match="kept"):
+        backup_agreement.settle(mine, _answer(mine.elements, _peer(can=0)), pytest.fail)
+    assert rig.freed == []
+
+
 def test_nobody_short_frees_nothing_and_makes_no_second_exchange(rig):
     patcher = _patcher()
     mine = backup_agreement.vote((patcher,), SAMPLING, 0)

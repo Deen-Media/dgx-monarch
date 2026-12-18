@@ -1,27 +1,25 @@
-"""Every door through which the Workers' models go makes the driver's residency memos true.
+"""Every door through which the Workers' models go empties the driver's residency record.
 
-The render-site checks credit a model as already in MemAvailable from the
-driver's memos (``nodes/pending_load_relief.dit_resident``), and the driver
-footprint (#52) and MiniMax H3 checks credit an explicit preset's DiT
-because its loader node placed it. This file holds, through each door's real
-code:
+The render-site checks credit a model as already in MemAvailable from one
+record (``nodes/residency_record``), under ``auto`` and an explicit preset
+alike: a load or a render of it reached the Workers on this box. This file
+holds, through each door's real code:
 
 - an operator's drop (a Clear VRAM node at hard, a configuration change, the
-  capacity rescue's slot drop) ends the explicit preset's credit until the
-  loader node runs again or a load completes (``recycle_drain.preset_placed``), so a cached loader
-  after a hard clear is charged; a recycle, a deferral and the gate's own
-  unloads keep it, as before;
-- a configuration change drains every memo, the loader's included;
+  capacity rescue's slot drop), a recycle and the gate's own unloads end the
+  credit until a load completes, so a cached loader after a hard clear is
+  charged; a deferral loads nothing and is charged too;
+- a configuration change empties the record and the loader's price memo;
 - a process-group teardown, its rollback, a worker-policy change that unloads
   every resident, a fleet marked defunct and a new fleet in place of a retired
-  one drain the render memos and mark the load still to come, and leave the
-  loader's memo and the preset credit;
+  one empty the record and mark the load still to come, and leave the
+  loader's price memo;
 - a worker-policy change marks the same exactly where a Worker's reply names a
   slot it dropped (an adopted resident marks nothing), through
   ``apply_worker_args``, a render's own setup and the cross-mode leg's
   restore; a reply without that key leaves it to the driver's inference,
   which reads the Worker's own mode chain;
-- the loader node writes its own placement, in each slot, so a dual-model
+- the loader node writes its own load, in each slot, so a dual-model
   graph's second loader does not hide the first's.
 
 CPU only, on the driver-unload rig of ``test_driver_unload`` and the mesh
@@ -47,6 +45,7 @@ from dgx_monarch.nodes import (
     pending_load_relief,
     recycle_drain,
     render_preflight,
+    residency_record,
     samplers,
 )
 from dgx_monarch.nodes.common import MeshSpec, ModelSpec
@@ -71,11 +70,19 @@ def _fresh(monkeypatch):
     monkeypatch.setattr(common, "_claim_adoption_context",
                         lambda: (_ for _ in ()).throw(_Checked()))
     monkeypatch.setattr(pending_load_relief, "relieve", lambda *_a, **_k: None)
-    for memo in ("_LAST_RENDERED_UNET", "_LAST_SUBMITTED_UNET", "_LAST_DRIVER_CHARGED_UNET"):
-        monkeypatch.setattr(render_preflight, memo, None)
     monkeypatch.setattr(loader_preflight, "_CLEARED_UNETS", {})
     yield
     pending_load_relief.reset()
+
+
+def _rendered(name: str) -> None:
+    """A render of ``name`` reached the Workers and returned (nodes/render_submit, nodes/pending)."""
+    residency_record.settled(residency_record.dispatched({"cond": name}))
+
+
+def _loaded(name: str) -> None:
+    """A load of ``name`` completed: the loader's eager load or the no-render path's."""
+    residency_record.placed({"cond": name})
 
 
 def _cond() -> list:
@@ -141,30 +148,30 @@ def ltx(monkeypatch, tmp_path, box):
 LTX_LATENT = {"samples": torch.zeros(1, 128, 4, 8, 8)}
 
 
-# --- A. an operator's drop ends an explicit preset's credit -------------------------------
+# --- A. every door ends an explicit preset's credit, as it ends auto's -------------------
 
 
 def test_h3_under_an_explicit_preset_charges_the_dit_a_hard_clear_dropped(monkeypatch, h3):
-    render_preflight.note_successful_render(UNET)  # a render of it succeeded
+    _rendered(UNET)                                # a render of it returned
     loader_preflight._CLEARED_UNETS[UNET] = None   # and the loader's price cleared it
-    _render(h3, _h3_latent())                      # credited: the loader placed it
+    _render(h3, _h3_latent())                      # credited: the loader loaded it
     _hard_clear(monkeypatch, h3)                   # ComfyUI's cached loader does not run again
     assert "Charged: DiT weights 19.5 GiB (not yet loaded)" in _refused(h3, _h3_latent())
-    assert loader_preflight._CLEARED_UNETS == {UNET: None}, "the loader's memo is not a render memo"
+    assert loader_preflight._CLEARED_UNETS == {UNET: None}, "the loader's memo is not the record"
 
 
 def test_the_footprint_check_under_an_explicit_preset_charges_the_dit_a_hard_clear_dropped(
         monkeypatch, ltx):
-    render_preflight.note_successful_render(LTX)
+    _rendered(LTX)
     _render(ltx, LTX_LATENT)
     _hard_clear(monkeypatch, ltx)
     assert "driver-side footprint preflight" in _refused(ltx, LTX_LATENT)
 
 
-def test_the_loader_running_again_after_the_drop_restores_the_credit(monkeypatch, h3):
+def test_a_loader_that_defers_after_the_drop_leaves_the_dit_charged(monkeypatch, h3):
+    """A deferral loads nothing: the ceremony's load is still to come."""
     _hard_clear(monkeypatch, h3)
-    pending_load_relief.note_deferred(UNET)        # the loader ran, and left it to the ceremony
-    _render(h3, _h3_latent())
+    assert "Charged: DiT weights 19.5 GiB (not yet loaded)" in _refused(h3, _h3_latent())
 
 
 def test_the_capacity_rescues_slot_drop_is_an_operators_drop(monkeypatch, h3):
@@ -177,26 +184,28 @@ def test_the_capacity_rescues_slot_drop_is_an_operators_drop(monkeypatch, h3):
     _refused(h3, _h3_latent())
 
 
-@pytest.mark.parametrize("door", ["recycle", "a ceremony's unload", "a deferral", "none"])
+@pytest.mark.parametrize(("door", "credited"), [
+    ("recycle", False), ("a ceremony's unload", False), ("a deferral", False), ("none", True)])
 @pytest.mark.parametrize("dropped_before", [False, True])
-def test_an_explicit_presets_credit_stands_where_no_operator_dropped(
-        monkeypatch, h3, door, dropped_before):
-    """Controls, as before this change: a recycle (ComfyUI's cached loader does
-    not place again, and the credit stands there as it always did), the gate's
-    own unloads, a deferral, and an eager load with nothing after it. With an
-    operator's drop before the loader ran, the credit rests on the loader's
-    run alone, so none of these doors may take it."""
+def test_an_explicit_presets_credit_ends_at_every_door(
+        monkeypatch, h3, door, credited, dropped_before):
+    """A recycle (ComfyUI's cached loader does not load again), the gate's own
+    unloads and a deferral leave the DiT charged under an explicit preset as
+    under auto; an eager load with nothing after it is credited, whether or
+    not an operator's drop came before the loader ran."""
     if dropped_before:
         _hard_clear(monkeypatch, h3)
-    if door == "a deferral":
-        pending_load_relief.note_deferred(UNET)
-    else:
-        pending_load_relief.note_placed(UNET)
+    residency_record.reset()
+    if door != "a deferral":
+        _loaded(UNET)
     if door == "recycle":
         recycle_drain.drop_residency_memos()
     elif door == "a ceremony's unload":
         pending_load_relief.note_unloaded()
-    _render(h3, _h3_latent())
+    if credited:
+        _render(h3, _h3_latent())
+    else:
+        assert "Charged: DiT weights 19.5 GiB (not yet loaded)" in _refused(h3, _h3_latent())
 
 
 # --- B. the loader writes its own placement, in each slot ---------------------------------
@@ -208,9 +217,15 @@ def loader(monkeypatch, tmp_path):
     import contextlib
 
     from dgx_monarch import capacity_agreement
-    from dgx_monarch.nodes import loaders, render_session
+    from dgx_monarch.nodes import consent_projection, loaders, render_session
 
     calls: list = []
+    records = []
+
+    def record(load, replies, world, *, slot, handle):
+        assert load is None and world == 2
+        records.append((slot, handle))
+
     handle = SimpleNamespace(
         world=2, defunct=False, sample_leases={}, abandoned_sample_leases={},
         call_all=lambda endpoint, *_a, **_k: calls.append(endpoint) or [{"host": "h", "transition": "load"}])
@@ -219,20 +234,23 @@ def loader(monkeypatch, tmp_path):
     monkeypatch.setattr(render_session, "mutation_render_session",
                         lambda _handle: contextlib.nullcontext())
     monkeypatch.setattr(render_preflight, "preflight_sol_sequence_parallel", lambda *_a: None)
-    monkeypatch.setattr(loader_preflight, "preflight_loader_footprint", lambda *_a, **_k: object())
-    monkeypatch.setattr(loader_preflight, "record_rescue_row", lambda *_a, **_k: None)
+    monkeypatch.setattr(loader_preflight, "preflight_loader_footprint", lambda *_a, **_k: None)
+    monkeypatch.setattr(consent_projection, "project_for_loader", lambda *_a, **_k: None)
+    monkeypatch.setattr(loader_preflight, "record_rescue_row", record)
     monkeypatch.setattr(capacity_agreement, "agree_load", lambda *_a, **_k: None)
     mesh = MeshSpec(handle=handle, topology_preset="uly2", attention="TORCH_FLASH",
                     sync_ulysses=True)
-    return SimpleNamespace(loaders=loaders, mesh=mesh, calls=calls)
+    return SimpleNamespace(loaders=loaders, mesh=mesh, calls=calls, records=records)
 
 
 def test_the_loader_writes_its_placement_and_the_second_slot_keeps_the_first(loader):
     loader.loaders.DGXMonarchUNETLoader().load(loader.mesh, "cond.safetensors")
     loader.loaders.DGXMonarchUncondUNETLoader().load(loader.mesh, "uncond.safetensors")
     assert loader.calls == ["load_model", "load_uncond_model"]
-    assert pending_load_relief.dit_resident("cond.safetensors")
-    assert pending_load_relief.dit_resident("uncond.safetensors")
+    assert loader.records == [("cond", loader.mesh.handle), ("uncond", loader.mesh.handle)]
+    assert residency_record.held("cond.safetensors")
+    assert residency_record.held("uncond.safetensors", "uncond")
+    assert not residency_record.held("uncond.safetensors")   # the main model's slot is cond
     model = SimpleNamespace(unet_name="cond.safetensors", mesh=loader.mesh)
     assert not pending_load_relief.load_pending(model, None)
 
@@ -245,6 +263,7 @@ def test_the_loaders_run_after_a_hard_clear_credits_the_preset_again(monkeypatch
     h3.mesh.handle.call_all = lambda endpoint, *_a, **_k: [{"host": "h", "transition": "load"}]
     h3.mesh.attention, h3.mesh.sync_ulysses = "TORCH_FLASH", True
     loader.loaders.DGXMonarchUNETLoader().load(h3.mesh, UNET)
+    assert loader.records == [("cond", h3.mesh.handle)]
     _render(h3, _h3_latent())
 
 
@@ -252,21 +271,30 @@ def test_the_loaders_run_after_a_hard_clear_credits_the_preset_again(monkeypatch
 
 
 def _stamp(monkeypatch, name: str = UNET) -> None:
-    """A render, a pipelined push, the loader's memo and its placement, all for one
-    model, after a hard Clear VRAM, so the preset credit rests on the loader's run.
-    Each door below then reads that credit through the H3 check under uly2 (``h3``)."""
+    """The loader's load, a render that returned and a pipelined push in flight,
+    all for one model, after a hard Clear VRAM, and the loader's own price memo.
+    Each door below then reads the record through the H3 check under uly2 (``h3``)."""
     cleared = SimpleNamespace(call_all=lambda method, *_a, **_k: [{"rank": 0, "method": method}])
     monkeypatch.setattr(ops, "ensure_live", lambda _handle: cleared)
     ops.DGXMonarchClearVRAM().clear(SimpleNamespace(handle=cleared), "hard", include_driver=False)
-    pending_load_relief.note_placed(name)
-    render_preflight.note_successful_render(name)
-    render_preflight.note_submitted_render(name)
+    _loaded(name)
+    _rendered(name)
+    residency_record.dispatched({"cond": name, "uncond": name})
     loader_preflight._CLEARED_UNETS[name] = None
 
 
 def _render_memos_drained(name: str = UNET) -> bool:
-    return (not pending_load_relief.dit_resident(name, charged=True)
+    return (not residency_record.held(name)
             and pending_load_relief.load_pending(SimpleNamespace(unet_name=name), True))
+
+
+def _priced_as_the_record_says(model) -> None:
+    """The next render, under the explicit preset as under auto: charged where
+    the door emptied the record, credited where it did not."""
+    if residency_record.held(UNET):
+        _render(model, _h3_latent())
+    else:
+        assert "Charged: DiT weights 19.5 GiB (not yet loaded)" in _refused(model, _h3_latent())
 
 
 def test_a_configuration_change_drains_every_memo_and_ends_the_preset_credit(
@@ -304,7 +332,7 @@ def test_a_fleet_marked_defunct_drains_before_the_next_renders_checks(
     box.mem = _h3_need(weights=0) + 4 * _GIB
     _comfy(monkeypatch, box, models=())
     model = ModelSpec(mesh=rig_.model.mesh, unet_name=UNET)
-    render_preflight.note_successful_render(UNET)
+    _rendered(UNET)
     _render(model, _h3_latent())
     monkeypatch.setattr(mesh_safety, "_TEARDOWN_STATE", ({}, float("-inf"), 0))
     dead = SimpleNamespace(defunct=already, teardown_complete=False, replacement_blocked=None)
@@ -331,7 +359,7 @@ def test_an_fsdp_gate_cleanup_that_retires_the_fleet_drains_before_the_next_rend
     box.mem = _h3_need(weights=0) + 4 * _GIB
     _comfy(monkeypatch, box, models=())
     model = ModelSpec(mesh=rig_.model.mesh, unet_name=UNET)
-    render_preflight.note_successful_render(UNET)
+    _rendered(UNET)
     _render(model, _h3_latent())
     monkeypatch.setattr(mesh_safety, "_TEARDOWN_STATE", ({}, float("-inf"), 0))
     latches: list = []
@@ -374,14 +402,15 @@ def test_a_new_fleet_in_place_of_a_retired_one_marks_the_load_still_to_come(
     assert events == ["spawn"]
     assert _render_memos_drained()
     assert loader_preflight._CLEARED_UNETS == {UNET: None}
-    _render(h3, _h3_latent())  # not an operator's drop: the preset credit stands
+    _priced_as_the_record_says(h3)
 
 
-def test_the_init_node_after_a_recycle_starts_a_fleet_and_keeps_the_preset_credit(
+def test_the_init_node_after_a_recycle_starts_a_fleet_whose_dit_is_charged(
         monkeypatch, isolated_environ, h3):
     """The release runner's path: a recycle retires the cached fleet, the
     configuration is unchanged, and the Init node's get_mesh starts a new one.
-    That is no operator's drop, so a cached loader keeps the preset credit."""
+    The new fleet holds no model, so a cached loader's DiT is charged, under
+    the explicit preset as under auto."""
     from dgx_monarch import mesh as mesh_mod
     from dgx_monarch import monarch_launch
 
@@ -396,7 +425,8 @@ def test_the_init_node_after_a_recycle_starts_a_fleet_and_keeps_the_preset_credi
     with pytest.raises(RuntimeError, match="replacement reached"):
         mesh_mod.get_mesh(mode="cluster")
     assert events == ["spawn"]
-    _render(h3, _h3_latent())
+    assert _render_memos_drained()
+    _priced_as_the_record_says(h3)
 
 
 def test_a_live_cached_fleet_marks_nothing(monkeypatch, isolated_environ):
@@ -411,7 +441,7 @@ def test_a_live_cached_fleet_marks_nothing(monkeypatch, isolated_environ):
     live.config_fingerprint = "same"
     monkeypatch.setattr(mesh_mod, "config_fingerprint", lambda _path, data=None: "same")
     assert mesh_mod.get_mesh(mode="cluster") is live
-    assert pending_load_relief.dit_resident(UNET, charged=True)
+    assert residency_record.held(UNET)
 
 
 def test_a_topology_change_drains_the_render_memos(monkeypatch, h3):
@@ -422,7 +452,7 @@ def test_a_topology_change_drains_the_render_memos(monkeypatch, h3):
     assert len(workers.teardown_group.calls) == 1
     assert _render_memos_drained()
     assert loader_preflight._CLEARED_UNETS == {UNET: None}
-    _render(h3, _h3_latent())  # not an operator's drop: the preset credit stands
+    _priced_as_the_record_says(h3)
 
 
 def test_a_setup_rollback_drains_the_render_memos(monkeypatch, h3):
@@ -437,7 +467,7 @@ def test_a_setup_rollback_drains_the_render_memos(monkeypatch, h3):
     assert len(workers.teardown_group.calls) == 1
     assert _render_memos_drained()
     assert loader_preflight._CLEARED_UNETS == {UNET: None}
-    _render(h3, _h3_latent())  # not an operator's drop: the preset credit stands
+    _priced_as_the_record_says(h3)
 
 
 _LAST = {"slab_weights": True, "lora_low_rss": True}
@@ -473,7 +503,7 @@ def test_a_reply_without_the_drop_key_leaves_the_inference_to_mark(
     assert len(workers.apply_worker_args.calls) == 1
     assert _render_memos_drained() is drops
     assert loader_preflight._CLEARED_UNETS == {UNET: None}
-    _render(h3, _h3_latent())  # not an operator's drop: the preset credit stands
+    _priced_as_the_record_says(h3)
 
 
 # --- D. a residency change the model store acts on ----------------------------------------
@@ -569,7 +599,7 @@ def test_without_the_drop_key_a_residency_change_the_store_may_act_on_marks(
     assert len(workers.apply_worker_args.calls) == 1
     assert _render_memos_drained() is drops
     assert loader_preflight._CLEARED_UNETS == {UNET: None}
-    _render(h3, _h3_latent())  # not an operator's drop: the preset credit stands
+    _priced_as_the_record_says(h3)
 
 
 DROPPED = "dropped_slots"  # the reply key (residency_doors.DROPPED, pinned in test_worker_drop_report)
@@ -602,7 +632,7 @@ def test_the_driver_marks_exactly_where_a_rank_reports_a_drop(monkeypatch, h3, r
     assert applied == replies                     # the reply reaches every reader unchanged
     assert _render_memos_drained() is drops
     assert loader_preflight._CLEARED_UNETS == {UNET: None}
-    _render(h3, _h3_latent())  # not an operator's drop: the preset credit stands
+    _priced_as_the_record_says(h3)
 
 
 @pytest.mark.parametrize("inferred", [True, False])
@@ -637,7 +667,7 @@ def test_the_cross_mode_references_restore_marks_what_the_workers_dropped(
     with gate_identity.temporary_worker_policy(handle, asked, {"slab_weights": False}) as applied:
         assert not [row for row in applied if row and row.get("slab_weights")]
         assert not _render_memos_drained()           # the entry dropped nothing
-        render_preflight.note_successful_render(UNET)  # the stock reference rendered
+        _rendered(UNET)                              # the stock reference rendered
     sent = [args[0]["slab_weights"] for args, _kwargs in workers.apply_worker_args.calls]
     assert sent == [False, True]
     assert _render_memos_drained() is drops
@@ -655,7 +685,7 @@ def test_a_renders_own_policy_through_setup_marks_a_reported_drop(monkeypatch, h
     assert len(workers.apply_worker_args.calls) == 1
     assert _render_memos_drained()
     assert loader_preflight._CLEARED_UNETS == {UNET: None}
-    _render(h3, _h3_latent())  # not an operator's drop: the preset credit stands
+    _priced_as_the_record_says(h3)
 
 
 def test_a_stock_resident_the_workers_adopt_keeps_the_no_render_loads_credit(
@@ -670,7 +700,7 @@ def test_a_stock_resident_the_workers_adopt_keeps_the_no_render_loads_credit(
     _comfy(monkeypatch, box, models=())
     model = ModelSpec(mesh=rig_.model.mesh, unet_name=UNET)
     pending_load_relief.note_unloaded()     # the no-render path: every rank unloads
-    pending_load_relief.note_placed(UNET)   # and loads the model
+    _loaded(UNET)                           # and loads the model
     workers = _Workers([])
     workers.apply_worker_args = _Endpoint(_Future(_ValueMesh([_reply(), _reply()])))
     handle, old, _new = _handle(workers)

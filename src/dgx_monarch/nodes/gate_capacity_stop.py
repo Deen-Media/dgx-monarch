@@ -29,7 +29,7 @@ from ..fsdp_reload_price import (
 )
 from ..gate_ledger_withdrawal import NAME_NOT_DURABLE
 from ..log import get_logger
-from . import pending_load_relief, render_preflight
+from . import render_preflight
 
 log = get_logger(__name__)
 
@@ -44,28 +44,18 @@ class CeremonyCapacityStop(RuntimeError):
     """
 
 
-def dit_already_loaded(model: Any) -> bool:
-    """Whether this DiT is loaded on the Workers, by the render site's one
-    residency rule (``pending_load_relief.dit_resident``): a finished render
-    left it there, a pipelined submission dispatched it or a load placed it,
-    and no unload of every rank came since. The memo of a pending load the
-    driver cleared never counts, because that load may not have happened."""
-    return pending_load_relief.dit_resident(getattr(model, "unet_name", None))
-
-
 def ceremony_activation_preflight(model: Any, request: dict, latent: dict) -> None:
     """The render site's capacity checks for the path a ceremony would prove.
 
     ``model`` carries the ceremony's own worker policy, so the driver footprint
-    check prices that residency. The DiT is credited when it is loaded already
-    and charged as a pending load when it is not: the ceremony's load has not
-    happened, and the memo the render site's own check stamped a moment
-    earlier for this request records a cleared charge, not a load. An explicit
-    topology preset still credits it inside each check, because the loader node
-    loaded it. A refusal raises as at the render site, after the same rescue.
+    check prices that residency. The DiT is credited when the residency record
+    holds it (a load or render of it reached the Workers, the loader node's
+    eager load under an explicit preset included) and charged as a pending load
+    when it does not: the ceremony's load has not happened. A refusal raises
+    as at the render site, after the same rescue.
     """
     render_preflight.activation_footprint_preflight_for_request(
-        model, request, latent, weights_loaded=dit_already_loaded(model))
+        model, request, latent)
 
 
 def stop_unless_request_fits(

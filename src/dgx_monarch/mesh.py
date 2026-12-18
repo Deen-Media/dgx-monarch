@@ -24,6 +24,7 @@ from . import (
     mesh_safety,
     mesh_setup,
     mesh_setup_transition,
+    mesh_submission,
     mesh_teardown,
     residency_doors,
     retired_meshes,
@@ -164,19 +165,13 @@ class MeshHandle:
             self, topology, attention, sync_ulysses, worker_args, timeout_s, fleet)
 
     def _await_or_evict(self, future, timeout_s: float, *, holding_lock: bool = False):
-        """Await a monarch future; on a supervision-class failure evict the fleet
-        (mark defunct and tear down) so the next Init or render respawns.
-        apply_worker_args, ensure_setup, call_all, collect_one,
-        mesh_rpc.verify_request_artifacts and capacity_agreement.collect await
-        here, so no endpoint they dispatch (setup, load_model, compute_sigmas,
-        status and clear_vram among them) keeps reusing a dead mesh;
-        collect_sample applies the same rule in mesh_lease. Endpoint errors (a
-        worker raised, the actor is alive) fail the classifier and re-raise, so
-        a re-queue reuses the live mesh. A caller that holds self.lock must pass
-        holding_lock=True: the eviction stop then moves to a detached thread
-        instead of deadlocking against its own scratch thread
-        (mark_defunct_on_supervision_failure). The get runs off ComfyUI's loop
-        (mesh_runtime.get_off_loop).
+        """Await off ComfyUI's loop. Supervision failures evict the fleet so
+        the next Init or render respawns. Endpoint errors leave live actors reusable.
+
+        apply_worker_args, ensure_setup, call_all, collect_one, artifact verification
+        and capacity agreement await here. mesh_lease.collect_sample uses the same
+        rule. Callers holding self.lock must pass holding_lock=True so eviction
+        stops the fleet on a detached thread without deadlocking its scratch thread.
         """
         try:
             return mesh_helpers.get_off_loop(future, timeout_s)
@@ -198,10 +193,13 @@ class MeshHandle:
                          setup_token: mesh_setup.SetupToken | None = None,
                          authority: mesh_setup.SetupBoundFuture | None = None):
         """Eager-send one leased world-1 fleet render."""
-        if authority is None:
-            authority = mesh_lease.prepare_sample(self, setup_token)
-        return mesh_setup.dispatch_sample_to_actor(
-            self, index, request, progress_port, setup_token, authority)
+        lease = authority if authority is not None else mesh_lease.prepare_sample(self, setup_token)
+        try:
+            return mesh_setup.dispatch_sample_to_actor(self, index, request, progress_port, setup_token, lease)
+        except BaseException as primary:
+            mesh_submission.abandon_unreturned(lease, authority, primary)
+            raise
+
     def collect_one(self, future, timeout_s: float = 900.0) -> dict:
         """Await a submit_sample_to future through _await_or_evict."""
         from .runtime_diagnostics import phase
@@ -249,18 +247,20 @@ class MeshHandle:
                       setup_token: mesh_setup.SetupToken | None = None,
                       authority: mesh_setup.SetupBoundFuture | None = None):
         """Eager-send one leased collective render without awaiting it."""
-        if authority is None:
-            authority = mesh_lease.prepare_sample(self, setup_token)
-        return mesh_setup.dispatch_collective_sample(
-            self, request, progress_port, setup_token, authority)
+        lease = authority if authority is not None else mesh_lease.prepare_sample(self, setup_token)
+        try:
+            return mesh_setup.dispatch_collective_sample(self, request, progress_port, setup_token, lease)
+        except BaseException as primary:
+            mesh_submission.abandon_unreturned(lease, authority, primary)
+            raise
 
     def collect_sample(self, future, timeout_s: float = 900.0,
-                       activity_fn=None) -> list:
+                       activity_fn=None, *, drain_deadline: float | None = None) -> list:
         """Await a sample with lifecycle eviction; ``activity_fn`` arms the stall guard."""
         from .runtime_diagnostics import phase
 
         with phase("collect"):
-            return mesh_lease.collect_sample(self, future, timeout_s, activity_fn)
+            return mesh_lease.collect_sample(self, future, timeout_s, activity_fn, drain_deadline=drain_deadline)
 
     def cancel_sample(self, render_id: str, timeout_s: float = 10.0,
                       wait: bool = True) -> list:

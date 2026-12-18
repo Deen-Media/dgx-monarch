@@ -43,6 +43,8 @@ class StoredModel:
     # What a clear returns for this copy, read at its load (worker_capacity.loaded_copy_bytes), 0 where
     # the load could not prove the file at the path is the one it read. Every load records it.
     resident_bytes: int | None = None
+    stock_pin: Any = None
+    opened_proof: Any = None
 
     def __post_init__(self) -> None:
         # The model points back at its slot, weakly, so the one-GPU partial-load route
@@ -61,6 +63,7 @@ class StoredModel:
         failure: BaseException | None = None
         failure_cause: BaseException | None = None
         for label, resource in (
+            ("stock checkpoint close also failed", self.stock_pin),
             ("pinned checkpoint close also failed", self.fsdp_checkpoint_pin),
             ("weight slab close also failed", self.slab),
         ):

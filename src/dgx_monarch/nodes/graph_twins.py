@@ -145,8 +145,8 @@ def twin_admitted(path: str, kind: str | None, *, family: str, loras: tuple[str,
     driver can tell before any load. Each test is a refusal that file would
     otherwise meet: class P for the LoRA route (TROUBLESHOOTING #129), the FSDP
     launch and the upstream gate, class K for a pinned kernel off sequence
-    parallelism (#117), except the twin's own pins in a world of one GPU, which
-    run as stock runs them while no LoRA of the graph pins."""
+    parallelism (#117), the twin's or a LoRA's, except the twin's own pins in a
+    world of one GPU, which run as stock runs them."""
     from .. import lora_quant_guard, upstream_gate
     from ..adapters.fsdp import FSDP_ADMITTED_CHECKPOINT_KINDS
     from ..topology import declares_fsdp
@@ -163,7 +163,7 @@ def twin_admitted(path: str, kind: str | None, *, family: str, loras: tuple[str,
     world = getattr(mesh, "world", None)  # an unknown world is not a world of one GPU
     sequence = preset.startswith(_SEQUENCE_PRESETS) and isinstance(world, int) and world >= 2
     alone = isinstance(world, int) and world < 2
-    return sequence or not _pins_attention(path) or (alone and not _loras_pin(loras))
+    return sequence or (not _loras_pin(loras) and (alone or not _pins_attention(path)))
 
 
 def dit_twins(shape: Any, fits: Callable[[Any], bool], unet_name: str, family: str,
@@ -229,7 +229,7 @@ def model_twins(shape: Any, fits: Callable[[Any], bool], terms: DriverStackTerms
         return []
     charged, clauses = set(terms.models), []
     for name, folders in _driver_inputs(prompt):
-        if os.path.basename(name) not in charged:
+        if name not in charged:
             continue
         named = []
         for twin, size in twins_on_disk(folders, name, _artifact_bytes(folders, name)):

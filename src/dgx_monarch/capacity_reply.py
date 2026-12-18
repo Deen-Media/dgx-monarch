@@ -17,9 +17,122 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from typing import Any
+from copy import deepcopy
+from typing import TYPE_CHECKING, Any
 
 from .consent_descriptor import ConsentDescriptor
+
+if TYPE_CHECKING:
+    from .actor.capacity_quote import RankPrice
+
+
+def quote_request(specs: list[dict], rescue_consent: dict | None = None,
+                  in_place_bake_proven: bool = False) -> dict:
+    """The narrow request the endpoint prices, with no latent riding along.
+
+    A single load may carry its permission directly. A pair is classic
+    until prequote supplies the matching sealed decision for both loads.
+    """
+    projection = [{"unet_name": spec.get("unet_name"), "options": spec.get("options"),
+                   "loras": spec.get("loras"), "slot": spec.get("slot", "cond")} for spec in specs]
+    return {
+        "specs": deepcopy(projection) if len(projection) > 1 else projection,
+        "rescue_consent": rescue_consent,
+        "in_place_bake_proven": len(specs) == 1 and in_place_bake_proven is True,
+    }
+
+
+def selected_addresses(addresses: list[str], gpus: int, targets: tuple[int, ...] | None) -> list[str]:
+    """A delivery report from an unasked box cannot interrupt this wait."""
+    if targets is None:
+        return addresses
+    hosts = {i // gpus for i in targets}
+    return [address for i, address in enumerate(addresses) if i in hosts]
+
+
+def setup_stamp(handle: Any) -> tuple:
+    """Both a new group and a new policy invalidate an outstanding price."""
+    reports = getattr(handle, "worker_capabilities", None)
+    actors = tuple((r.get("host"), type(r.get("rank")), r.get("rank"), type(r.get("world")), r.get("world"))
+                   if isinstance(r, dict) else None for r in reports) if isinstance(reports, (list, tuple)) else ()
+    return (getattr(handle, "setup_key", None), getattr(handle, "setup_generation", None),
+            getattr(handle, "worker_args_key", None), id(getattr(handle, "workers", None)), actors,
+            getattr(handle, "defunct", False), getattr(handle, "setup_cleanup_state", None),
+            getattr(handle, "teardown_complete", False))
+
+
+def actor_matches(handle: Any, index: int, host: object, rank: object, world: object) -> bool:
+    """Bind an answer to the raw hostname that this physical position reported at setup.
+
+    The setup futures are read in host and GPU order. An address or an alias
+    in the config is not a Worker's own hostname. Use the config only to
+    detect a contradiction when the name points uniquely at another box.
+    """
+    from . import telemetry_fleet
+
+    key = getattr(handle, "setup_key", None)
+    reports = getattr(handle, "worker_capabilities", None)
+    if (not isinstance(key, tuple) or len(key) not in (8, 9)
+            or (len(key) == 9) != (key[-1] == "fleet")
+            or type(key[4]) is not bool or type(key[7]) is not bool
+            or not isinstance(reports, (list, tuple)) or len(reports) != handle.world
+            or type(index) is not int or not 0 <= index < len(reports)
+            or not isinstance(host, str) or not host.strip()):
+        return False
+    report = reports[index]
+    expected = (0, 1) if key[-1] == "fleet" else (index, handle.world)
+    if (type(key[5]) is not int or key[5] != expected[1]
+            or not isinstance(report, dict) or host != report.get("host")
+            or type(report.get("rank")) is not int or type(report.get("world")) is not int
+            or (report["rank"], report["world"]) != expected
+            or type(rank) is not int or type(world) is not int or (rank, world) != expected):
+        return False
+    if getattr(handle, "owns_hosts", True) is False:
+        return True
+    names = telemetry_fleet.host_names(getattr(handle, "config", None))
+    matches = [i for i, name in enumerate(names) if telemetry_fleet.named_box((name,), host) is not None]
+    return len(matches) != 1 or matches[0] == telemetry_fleet.box_index(
+        index, getattr(handle, "gpus_per_host", None))
+
+
+def status_matches(handle: Any, index: int, row: dict) -> bool:
+    """Status uses a string hostname only when the host_stats read fails."""
+    host = row.get("host")
+    if isinstance(host, dict):
+        host = host.get("host")
+    return actor_matches(handle, index, host, row.get("rank"), row.get("world"))
+
+
+def group_identity(handle: Any, index: int, reply: Any) -> str:
+    """The RPC slice names the actor. Its group and host must agree with setup."""
+    key = handle.setup_key
+    if not isinstance(reply, dict) or not key:
+        return "returned a reply this driver cannot read"
+    independent = key[-1] == "fleet"
+    if independent and len(key) != 9:
+        return "answered for an unrecognized Fleet setup"
+    if not independent and len(key) != 8:
+        return ""  # no published group shape
+    expected = (0, 1) if independent else (index, handle.world)
+    rank, world = reply.get("rank"), reply.get("world")
+    if (type(rank) is not int or type(world) is not int or reply.get("setup") is not True
+            or world != expected[1] or type(key[5]) is not int or key[5] != expected[1]):
+        return "answered for another setup"
+    if independent:
+        return ("" if actor_matches(handle, index, reply.get("host"), rank, world)
+                else "did not confirm the actor from Fleet setup")
+    reports = getattr(handle, "worker_capabilities", None)
+    if reports is not None:
+        if not isinstance(reports, (list, tuple)) or len(reports) != handle.world:
+            return "has incomplete setup reports"
+        report = reports[index]
+        if (not isinstance(report, dict) or type(report.get("rank")) is not int
+                or type(report.get("world")) is not int or (report["rank"], report["world"]) != expected):
+            return "has inconsistent setup reports"
+        host = report.get("host")
+        if host and reply.get("host") != host:
+            return "answered from a different host than at setup"
+    return ""
 
 
 def inventory_problem(reply: dict, row_slots: list[str], *,
@@ -42,6 +155,20 @@ def inventory_problem(reply: dict, row_slots: list[str], *,
         return "returned a quote row twice for one slot"
     if asked and not set(counts) <= set(asked):
         return "returned a quote row for a slot this request did not ask for"
+    return None
+
+
+def answer_problem(reply: dict, quotes: tuple[RankPrice, ...], *,
+                   slots: Iterable[str] | Mapping[str, int] | None, world: int | None,
+                   reported: object, host: str) -> str | None:
+    """Check inventory before asking for evidence of a held model."""
+    problem = inventory_problem(reply, [quote.slot for quote in quotes], slots=slots, world=world)
+    if problem:
+        return problem
+    if (any(q.would_load in ("swap", "reuse") for q in quotes)
+            and (type(reported) is not int or type(reply.get("world")) is not int
+                 or reply.get("setup") is not True or not isinstance(reply.get("host"), str) or not host.strip())):
+        return "did not confirm the setup for a held model"
     return None
 
 

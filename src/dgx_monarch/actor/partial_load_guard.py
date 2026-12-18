@@ -88,8 +88,8 @@ def _distributed_world() -> int:
         return 1
 
 
-# Whether this rank has made any exchange in the render in hand: render lifetime, per thread
-# (``begin_render`` resets it; ``sample_fleet.run_sample_in_fleet`` reads it before an FSDP vote).
+# Render lifetime: per render and thread, whether this rank has committed to
+# an exchange. sample_fleet may supply a missing first vote only while false.
 _EXCHANGED = threading.local()
 
 
@@ -99,8 +99,19 @@ def begin_render() -> None:
 
 
 def exchanged() -> bool:
-    """Whether this rank has entered an exchange of the render in hand."""
+    """Whether a first vote is already accounted for, even if its transport failed."""
     return bool(getattr(_EXCHANGED, "done", False))
+
+
+def adoption_verdict(value: int) -> int:
+    """Claim the adoption vote before even allocating its one-word input.
+
+    Under FSDP with compile off this may be the first exchange. An earlier
+    load failure meets it with the same one-word vote. On allocation or
+    transport failure a peer may still wait, but we must never send again.
+    """
+    _EXCHANGED.done = True
+    return _all_ranks_min([value])[0]
 
 
 # A rank whose ComfyUI sampling preparation raised votes this, under "partial" (0) and "whole" (1),

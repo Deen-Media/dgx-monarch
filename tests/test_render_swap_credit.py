@@ -181,8 +181,11 @@ def test_any_other_error_ends_the_credit_too(monkeypatch, box):
 def _live(rig_) -> None:
     """Make the rig's local fleet one the driver may ask: set up, with Workers."""
     handle = rig_.model.mesh.handle
-    handle.setup_key, handle.workers, handle.defunct = ("ready",), object(), False
-    handle.gpus_per_host = 1
+    from residency_status_helpers import ready_group
+
+    ready_group(handle)
+    handle.workers, handle.defunct = object(), False
+    handle.gpus_per_host = handle.world
     handle.config = SimpleNamespace(hosts=(), worker_args={})
 
 
@@ -203,7 +206,7 @@ def test_an_h3_render_whose_load_replaces_an_old_model_proceeds(monkeypatch, tmp
     held = _held(OLD, 22.2)
     requests: list = []
     monkeypatch.setattr(capacity_agreement, "collect", lambda handle, request, world, *, deadline_s:
-                        requests.append(request) or [_answer(0, held, box="this box")])
+                        requests.append(request) or [_answer(rank, held, box="this box") for rank in range(2)])
     # The question carries the render's own LoRA stack, read from the model as the dispatch
     # reads it: without it the Worker would read a reuse of the held base and stack as a
     # swap, and credit a drop that never happens.
@@ -225,7 +228,7 @@ def test_an_h3_render_with_nothing_to_drop_is_priced_as_before(monkeypatch, tmp_
     _comfy(monkeypatch, box, models=())
     held = _held(OLD, 22.2, **change)
     monkeypatch.setattr(capacity_agreement, "collect",
-                        lambda *_a, **_k: [_answer(0, held, box="this box")])
+                        lambda *_a, **_k: [_answer(rank, held, box="this box") for rank in range(2)])
     with pytest.raises(mesh_safety.StockLoadCapacityError) as raised:
         render_preflight.activation_footprint_preflight_for_request(rig_.model, _request(), _h3_latent())
     assert "already count" not in str(raised.value)
@@ -241,7 +244,7 @@ def test_a_price_that_charges_no_load_takes_no_credit_at_the_render_site(monkeyp
     _comfy(monkeypatch, box, models=())
     held = _held(OLD, 22.2)
     monkeypatch.setattr(capacity_agreement, "collect",
-                        lambda *_a, **_k: [_answer(0, held, box="this box")])
+                        lambda *_a, **_k: [_answer(rank, held, box="this box") for rank in range(2)])
     with pytest.raises(mesh_safety.StockLoadCapacityError) as raised:
         render_preflight.activation_footprint_preflight_for_request(rig_.model, _request(), _h3_latent())
     assert f"{box.mem / _GIB:.1f} GiB" in str(raised.value), "the figure is the box's own reading"
@@ -301,7 +304,7 @@ def test_a_true_shortage_at_the_render_site_still_refuses(monkeypatch, tmp_path,
     _comfy(monkeypatch, box, models=())
     held = _held(OLD, 22.2)
     monkeypatch.setattr(capacity_agreement, "collect",
-                        lambda *_a, **_k: [_answer(0, held, box="this box")])
+                        lambda *_a, **_k: [_answer(rank, held, box="this box") for rank in range(2)])
     with pytest.raises(mesh_safety.StockLoadCapacityError) as raised:
         render_preflight.activation_footprint_preflight_for_request(rig_.model, _request(), _h3_latent())
     assert "already count that the Worker on this box drops flux1-dev.safetensors" in str(raised.value)
@@ -325,7 +328,7 @@ def test_the_driver_footprint_counts_the_drop_only_for_a_load_it_charges(
         topology_preset="auto", worker_args={}, handle=None))
     with swap_credit.applying(CREDIT) as applied:
         render_preflight._driver_footprint_preflight_for_request(
-            model, {}, "minimax_h3", "", weights_loaded=resident)
+            model, {}, "minimax_h3", "", credit=resident)
     assert [given["weights_resident"] for given in seen] == [resident]
     assert seen[0]["mem_available"] == box.mem + (CREDIT.bytes if counted else 0)
     assert applied.used is counted
@@ -393,12 +396,12 @@ def test_the_driver_footprint_still_refuses_a_true_shortage_inside_the_credit(mo
     path = tmp_path / "new.safetensors"
     with open(path, "wb") as handle:
         handle.truncate(20 * _GIB)
-    monkeypatch.setattr(driver_footprint, "rank0_co_resident", lambda mesh: True)
+    monkeypatch.setattr("dgx_monarch.box_names.driver_has_worker", lambda mesh: True)
     monkeypatch.setattr(driver_footprint, "ref_pixel_volume_from_latents", lambda *_a: (0, 0, 0))
     model = SimpleNamespace(unet_name=UNET, options=None, mesh=SimpleNamespace(
         topology_preset="auto", worker_args={}, handle=None))
     with swap_credit.applying(CREDIT) as applied, pytest.raises(
             driver_footprint.DriverFootprintCapacityError):
         render_preflight._driver_footprint_preflight_for_request(
-            model, {}, "minimax_h3", str(path), weights_loaded=False)
+            model, {}, "minimax_h3", str(path), credit=False)
     assert applied.used

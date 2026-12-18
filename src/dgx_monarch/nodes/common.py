@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 import threading
-from dataclasses import dataclass, field, replace
+from dataclasses import InitVar, dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from .. import family_select, latent_scale
@@ -77,6 +77,17 @@ class MeshSpec:
     worker_args: dict = field(default_factory=dict)
     pipeline_depth: int = 1        # cross-render prefetch depth (F2); 1 = off
     auto_gate: str = "first_use"   # "first_use" | "off" (Init widget)
+    # replace() carries this driver-only state across a handle change. InitVar
+    # excludes it from field serialization, equality and the public repr.
+    _projection_state: InitVar[Any] = field(default=None, kw_only=True)
+
+    def __post_init__(self, _projection_state: Any) -> None:
+        from .consent_projection import ProjectionState
+
+        if (not isinstance(_projection_state, ProjectionState)
+                or _projection_state.policy is not self.worker_args):
+            _projection_state = ProjectionState(self.worker_args)
+        object.__setattr__(self, "_projection_state", _projection_state)
 
     @property
     def world(self) -> int:
@@ -264,7 +275,7 @@ def _resolve_topology_for_latent(
     if latent_size_tags(latent) != (None, None):
         extra["size_tags"] = latent_size_tags(latent)
     extra.update({name: True for key, name in render_preflight.TOPOLOGY_TAGS
-                  if latent.get(key)})  # set by the sampler nodes, with the calls' rows
+                  if latent.get(key) and latent[key] != render_preflight.CUSTOM_UNCOND})
     extra.update({"called": latent[CALLED_ROWS_METADATA_KEY]} if CALLED_ROWS_METADATA_KEY in latent else {})
     return resolve_topology(model, latent["samples"], cfg_value, world, **extra)
 
@@ -297,7 +308,7 @@ def run_render(model: ModelSpec, request: dict, latent: dict, cfg_value: float |
     consent_waiver.validate_inherited_stamps(latent)
     # Family-scoped capacity refusal (docs/TROUBLESHOOTING.md #47) before any
     # other side effect; no-op for every family but the registered ones.
-    render_preflight.activation_footprint_preflight_for_request(model, request, latent)
+    credited_at = render_preflight.activation_footprint_preflight_for_request(model, request, latent)
     # Claim the opt-in one-render authority before packed preflight, automatic
     # Gate orchestration, model binding, or mesh lifecycle can have a side
     # effect. Copied ContextVars share the locked scope, so only one caller can
@@ -323,14 +334,12 @@ def run_render(model: ModelSpec, request: dict, latent: dict, cfg_value: float |
         _quarantine_unproven_paths(model, uncond=request.get("uncond_model"))
     handoff = PendingRenderHandoff()
     try:
-        pending = submit_render(
-            model_for_request(model, request), request, latent, cfg_value, steps_hint,
-            handoff=handoff,
-            _claimed_adoption_context=adoption_context_claim,
-        )
-        result = pending.result()
-        render_preflight.note_successful_render(getattr(model, "unet_name", None))
-        return result
+        # The submit prices again if a door dropped a DiT that price credited (its own setup can).
+        with render_preflight.residency_record.credited_at(credited_at):
+            pending = submit_render(
+                model_for_request(model, request), request, latent, cfg_value, steps_hint,
+                handoff=handoff, _claimed_adoption_context=adoption_context_claim)
+        return pending.result()
     except BaseException as primary:
         cleanup_error: BaseException | None = None
         for attempt in range(2):

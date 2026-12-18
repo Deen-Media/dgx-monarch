@@ -9,7 +9,7 @@ the old actors. The capacity agreement used to wait its whole 30 s deadline for
 such a future (docs/TROUBLESHOOTING.md #2, #93).
 
 The fault-marker site in ``mesh_safety`` records here every fault that hits a
-delivery marker, absorbed or not, and ``await_rank`` reads the record between
+delivery marker, absorbed or not, and the quote collector reads it between
 short waits. A failure ends the wait at once only when it names both a fleet
 host's address and the actor mesh the wait prices on: Monarch writes that mesh
 as ``dgxm_worker<uid>``, and ``ActorMesh._name`` reads ``dgxm_worker-<uid>``.
@@ -97,7 +97,8 @@ def names(text: str, address: str) -> bool:
     return bool(address) and re.search(re.escape(address) + r"(?![0-9])", text) is not None
 
 
-def failed_since(since: float, addresses: Iterable[str], mesh: str | None) -> list[str]:
+def failed_since(since: float, addresses: Iterable[str], mesh: str | None, *,
+                 until: float = float("inf")) -> list[str]:
     """Each address a failure recorded at or after ``since`` names, in the given order.
 
     Only a failure that names ``mesh`` (a uid, ``mesh_uid``) counts; with no
@@ -107,7 +108,7 @@ def failed_since(since: float, addresses: Iterable[str], mesh: str | None) -> li
         return []
     with _LOCK:
         recent = [text for stamp, text in _SEEN
-                  if stamp >= since and mesh in _MESH.findall(text)]
+                  if since <= stamp <= until and mesh in _MESH.findall(text)]
     return [address for address in dict.fromkeys(addresses)
             if any(names(text, address) for text in recent)]
 

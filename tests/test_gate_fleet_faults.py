@@ -1158,7 +1158,9 @@ class _PriceFleet:
 
     def _slice(self, **coords):
         rank = coords["hosts"] * self.gpus_per_host + coords["gpus"]
-        return SimpleNamespace(capacity_quote=SimpleNamespace(call_one=lambda _request: rank))
+        return SimpleNamespace(capacity_quote=SimpleNamespace(
+            call_one=lambda _request, r=rank: SimpleNamespace(
+                rank=r, get=lambda *, timeout: self._await_or_evict(r, timeout))))
 
     def _await_or_evict(self, rank, _timeout_s):
         wait = self.waits[rank]
@@ -1192,7 +1194,7 @@ def _priced_by(*kinds):
         if kind == "priced":
             row = RankPrice(verdict="fits", rung="stock_fits", priced=True,
                             measured=dict(StockFit(True, True, 19 << 30, 200 << 30).measured()),
-                            would_load="fresh", checkpoint_bytes=0, slot="cond", reason="fits")
+                            would_load="fresh", checkpoint_bytes=19 << 30, slot="cond", reason="fits")
             waits[rank] = {"host": f"host{rank}", "rank": rank, "quotes": [row.to_row()]}
         elif kind == "stalled":
             waits[rank] = {"host": f"host{rank}", "rank": rank,

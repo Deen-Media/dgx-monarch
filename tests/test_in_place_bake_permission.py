@@ -9,6 +9,8 @@ field's way to the quote. CPU only.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import json
 import types
 
 import pytest
@@ -16,31 +18,53 @@ import pytest
 from dgx_monarch import capacity_agreement
 from dgx_monarch.actor import in_place_fallback, store_fsdp
 from dgx_monarch.capacity_classic_bake import IN_PLACE_BAKE_PROVEN
-from dgx_monarch.gate_ledger import GateLedger
+from dgx_monarch.gate_dual_identity import dual_combo_key
+from dgx_monarch.gate_ledger import GateLedger, GateLedgerView, artifact_set_signature, combo_key
 from dgx_monarch.nodes import in_place_bake_permission as permission
 
-COMMIT = "commit-now"
-SINGLE, PAIR = ("key-single", "digest-single"), ("key-pair", "digest-pair")
+COMMIT = "abcd1234abcd"
+MODEL = types.SimpleNamespace(unet_name="base", options={},
+                              loras=[{"name": "stack.safetensors", "strength": 0.8}])
 OFF = {"lora_low_rss": False, "slab_weights": "auto"}
 UNCOND = {"unet_name": "uncond.safetensors", "loras": None}
+SINGLE = (combo_key("base", {}, ["stack.safetensors"]),
+          artifact_set_signature(["base", "stack.safetensors"]))
+PAIR = (dual_combo_key(vars(MODEL), UNCOND),
+        artifact_set_signature(["base", "stack.safetensors", "uncond.safetensors"]))
 
 
 def _context(worker_args):
     return {"worker_args": dict(worker_args)}
 
 
+def _memory_ledger(patch):
+    from dgx_monarch import gate_ledger, gate_runtime, runtime_provenance
+    from test_dual_bake_binding import _BUILD
+
+    rows = []
+    patch.setattr(gate_ledger, "time", types.SimpleNamespace(strftime=lambda fmt: "2026-01-01 00:00:00"))
+    patch.setattr(gate_ledger.gate_ledger_io, "read_lines", lambda path: rows.copy())
+    patch.setattr(gate_ledger.gate_ledger_io, "append_row",
+                  lambda path, entry, **kw: rows.append(json.dumps(entry).encode()))
+    patch.setattr(gate_runtime, "runtime_build_identity", lambda: dict(_BUILD))
+    patch.setattr(runtime_provenance, "cached_dgx_source_manifest_sha256", lambda: "a" * 64)
+    return GateLedger("synthetic")
+
+
 @pytest.fixture
-def gate(monkeypatch, tmp_path):
-    """The lookup's seams, with a real ledger in ``tmp_path``."""
+def gate(monkeypatch):
+    """Keep the real ledger parser and all its rows in memory."""
     import dgx_monarch.gate_ledger as ledger_mod
     import dgx_monarch.nodes.common as common
     import dgx_monarch.nodes.gate as gate_mod
+    from dgx_monarch.actor import model_store
 
-    state = types.SimpleNamespace(effective=dict(OFF), session={}, ledger=GateLedger(str(tmp_path)))
+    state = types.SimpleNamespace(effective=dict(OFF), session={}, ledger=_memory_ledger(monkeypatch))
     monkeypatch.setattr(gate_mod, "_combo_of", lambda _model: SINGLE)
-    monkeypatch.setattr(gate_mod, "_dual_combo_of", lambda _model, _uncond: PAIR)
+    monkeypatch.setattr(model_store, "resolve_model_path", lambda kind, name: name)
+    monkeypatch.setattr(ledger_mod, "artifact_signature", lambda path: path)
     monkeypatch.setattr(gate_mod, "_effective_worker_args", lambda _model, _handle: dict(state.effective))
-    monkeypatch.setattr(gate_mod, "_ledger_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(gate_mod, "_ledger_dir", lambda: "synthetic")
     monkeypatch.setattr(gate_mod, "gate_capability_context",
                         lambda _model, _handle, *, effective_worker_args, **_kw: _context(effective_worker_args))
     monkeypatch.setattr(ledger_mod, "comfy_commit", lambda: COMMIT)
@@ -52,7 +76,6 @@ def _record(gate, key, verdict, worker_args, commit=COMMIT):
     assert gate.ledger.record(key[0], key[1], commit, verdict, context=_context(worker_args))
 
 
-MODEL = types.SimpleNamespace(loras=[{"name": "stack.safetensors", "strength": 0.8}])
 HANDLE = object()
 ON = {**OFF, "lora_low_rss": True}
 AUTO = {**OFF, "lora_low_rss": "auto"}
@@ -138,8 +161,10 @@ def test_a_dual_model_render_reads_the_pairs_pass_and_either_keys_fail(gate):
 
 
 def test_a_stack_on_the_second_model_alone_still_asks(gate):
-    _record(gate, PAIR, "PASS", ON)
-    bare = types.SimpleNamespace(loras=[])
+    bare = types.SimpleNamespace(unet_name="base", options={}, loras=[])
+    key = dual_combo_key(vars(bare), {**UNCOND, "loras": MODEL.loras})
+    artifacts = artifact_set_signature(["base", "uncond.safetensors", "stack.safetensors"])
+    _record(gate, (key, artifacts), "PASS", ON)
     assert permission.proven(bare, HANDLE, uncond={**UNCOND, "loras": MODEL.loras}) is True
 
 
@@ -169,12 +194,97 @@ def test_stamp_reads_a_dual_model_renders_own_keys(gate):
     assert single[IN_PLACE_BAKE_PROVEN] is True
 
 
+def _synthetic_submit(patch, capture):
+    import sys
+    from contextvars import ContextVar
+
+    from dgx_monarch import mesh_session
+    from dgx_monarch.nodes import (
+        consent_projection,
+        consent_waiver,
+        model_patch_preflight,
+        render_submit,
+        residency_record,
+    )
+    from render_sessions_helpers import _real_handle, _stub_direct_submit
+    from test_dual_bake_dispatch import _Lock
+
+    # Projection runs before setup, even for a submit stopped at the setup seam.
+    patch.setattr(consent_projection, "live_grant", lambda **kwargs: None)
+    patch.setattr(consent_waiver, "live_grants", lambda **kwargs: {})
+    ids = iter(range(1, 100))
+    # Supply the header result before folder resolution, stat or detector caching.
+    # The real preflight still decides which slots to check and which kinds to refuse.
+    headers = []
+
+    def header(name, override):
+        assert override is None
+        headers.append(name)
+        return "ideogram4", "bf16"
+
+    patch.setattr(model_patch_preflight, "_sniffed_checkpoint", header)
+    patch.setitem(sys.modules, "folder_paths", types.SimpleNamespace(
+        get_full_path=lambda kind, name: name + ".sft"))
+    patch.setattr(residency_record, "_SLOTS", {})
+    patch.setattr(residency_record, "_UNLOADED", False)
+    patch.setattr(residency_record, "_DROPS", 0)
+    patch.setattr(residency_record, "_CREDITED_AT", ContextVar("synthetic_credit", default=None))
+    patch.setattr(render_submit.refusal_lead, "_NOTE", types.SimpleNamespace())
+    patch.setattr(render_submit.consent_waiver, "_PENDING_AUDIT", {})
+    patch.setattr(mesh_session, "env_seconds", types.SimpleNamespace(seconds=lambda key, default: default))
+    patch.setattr(render_submit, "uuid", types.SimpleNamespace(
+        uuid4=lambda: types.SimpleNamespace(hex=f"{next(ids):032x}")))
+    patch.setattr(render_submit.runtime_observer, "prepare", lambda *a: None)
+    patch.setattr(render_submit.runtime_observer, "submission_failed", lambda *a: None)
+    patch.setattr(render_submit.vae_decode_relief, "_SERVING", {})
+    patch.setattr(render_submit, "_reattach_facts", dict)
+    clock = types.SimpleNamespace(now=1.0, monotonic=lambda: 1.0)
+    patch.setattr(residency_record, "_LOCK", _Lock(clock))
+    patch.setattr(mesh_session, "time", clock)
+    handle = _real_handle()
+    handle.header_reads = headers
+    handle.config = types.SimpleNamespace(worker_args={}, hosts=(), source="")
+    handle.config_fingerprint = "local"
+    handle.n_hosts = handle.gpus_per_host = 1
+    handle.effective_worker_args = lambda args: dict(args)
+    handle.lock = _Lock(clock)
+    handle.lock.wait_for = lambda predicate, timeout: predicate()
+    handle.lock.notify_all = lambda: None
+    handle._dgxm_render_session_state = types.SimpleNamespace(condition=handle.lock, owner=None)
+    return handle, _stub_direct_submit(patch, handle, capture)
+
+
+def _single_submit(patch, auto_gate):
+    from dgx_monarch import gate_ledger
+    from dgx_monarch.actor import model_store
+    from dgx_monarch.nodes import gate, gate_identity
+    from test_dual_bake_binding import _BUILD
+
+    handle, template = _synthetic_submit(patch, lambda *a, **kw: object())
+    _memory_ledger(patch)
+    patch.setattr(gate, "_ledger_dir", lambda: "synthetic")
+    patch.setattr(model_store, "resolve_model_path", lambda kind, name: name + ".sft")
+
+    def sign(name):
+        return hashlib.sha256(name.encode()).hexdigest()[:24]
+
+    patch.setattr(gate_ledger, "artifact_signature", sign)
+    patch.setattr(gate, "artifact_signature", sign)
+    patch.setattr(gate_ledger, "comfy_commit", lambda: COMMIT)
+    patch.setattr(gate_identity, "physical_capability_context", lambda owner: {
+        "mesh_mode": "local", "config_source": "local", "config_fingerprint": owner.config_fingerprint,
+        "physical_world": 1, "hosts": 1, "gpus_per_host": 1, "runtime": dict(_BUILD)})
+    mesh = dataclasses.replace(template.mesh, topology_preset="single", auto_gate=auto_gate,
+                               worker_args={"slab_weights": "auto", "lora_low_rss": True})
+    return dataclasses.replace(template, mesh=mesh).with_lora("style.safetensors", 1.0), handle
+
+
 class _ReachedSetup(Exception):
     """Raised by the setup stub once the submit has stamped the request."""
 
 
 @pytest.mark.parametrize("is_proven", [False, True, "stamp removed"])
-def test_the_real_submit_strips_an_incoming_field_and_stamps_its_own(monkeypatch, tmp_path, is_proven):
+def test_the_real_submit_strips_an_incoming_field_and_stamps_its_own(monkeypatch, is_proven):
     """A request that arrives carrying the field cannot grant itself the permission.
 
     The third case takes the stamp away: the submit's own strip of internal
@@ -184,14 +294,8 @@ def test_the_real_submit_strips_an_incoming_field_and_stamps_its_own(monkeypatch
     import dgx_monarch.nodes.render_submit as submit_mod
     from dgx_monarch import mesh_setup
     from dgx_monarch.nodes.pending import PendingRenderHandoff
-    from render_sessions_helpers import _real_handle, _stub_direct_submit
-    from test_gating_off_posture import _lora_model
 
-    graph, ledger_handle = _lora_model(monkeypatch, tmp_path, auto_gate="off", state="unknown")
-    handle = _real_handle()
-    for name in ("config", "config_fingerprint", "n_hosts", "gpus_per_host"):
-        setattr(handle, name, getattr(ledger_handle, name))
-    _stub_direct_submit(monkeypatch, handle, lambda *_args, **_kwargs: object())
+    graph, handle = _single_submit(monkeypatch, "off")
     asked = []
     monkeypatch.setattr(permission, "proven", lambda *_args, **_kwargs: asked.append(1) or is_proven is True)
     if is_proven == "stamp removed":
@@ -208,10 +312,11 @@ def test_the_real_submit_strips_an_incoming_field_and_stamps_its_own(monkeypatch
         common.submit_render(spec, request, {"samples": object()}, cfg_value=1.0, steps_hint=2,
                              handoff=PendingRenderHandoff())
     assert asked == [1]
+    assert handle.header_reads == [spec.unet_name]
     assert request.get(IN_PLACE_BAKE_PROVEN, False) is (is_proven is True)
 
 
-def test_the_permission_reads_the_graphs_own_policy_not_the_stock_fallback(monkeypatch, tmp_path):
+def test_the_permission_reads_the_graphs_own_policy_not_the_stock_fallback(monkeypatch):
     """A default Init with the switch turned off and no lora-off PASS: authorization
     falls back to stock and injects slab_weights=False, which hid the default
     Init's PASS (recorded with slab_weights absent) from the permission. That
@@ -220,16 +325,10 @@ def test_the_permission_reads_the_graphs_own_policy_not_the_stock_fallback(monke
     import dgx_monarch.nodes.common as common
     from dgx_monarch import mesh_setup
     from dgx_monarch.nodes.pending import PendingRenderHandoff
-    from render_sessions_helpers import _real_handle, _stub_direct_submit
-    from test_gating_off_posture import _lora_model
 
-    graph, ledger_handle = _lora_model(monkeypatch, tmp_path, auto_gate="first_use", state="unknown")
+    graph, handle = _single_submit(monkeypatch, "first_use")
     graph = dataclasses.replace(graph, mesh=dataclasses.replace(
         graph.mesh, worker_args={"lora_low_rss": False}))  # slab_weights left at auto
-    handle = _real_handle()
-    for name in ("config", "config_fingerprint", "n_hosts", "gpus_per_host"):
-        setattr(handle, name, getattr(ledger_handle, name))
-    _stub_direct_submit(monkeypatch, handle, lambda *_args, **_kwargs: object())
     seen = []
     monkeypatch.setattr(permission, "proven",
                         lambda model, *_args, **_kwargs: seen.append(dict(model.mesh.worker_args)))
@@ -243,6 +342,7 @@ def test_the_permission_reads_the_graphs_own_policy_not_the_stock_fallback(monke
         common.submit_render(spec, {}, {"samples": object()}, cfg_value=1.0, steps_hint=2,
                              handoff=PendingRenderHandoff())
     assert seen == [{"lora_low_rss": False}]
+    assert handle.header_reads == [spec.unet_name]
 
 
 def _worker(seen):
@@ -299,3 +399,291 @@ def test_the_sample_agreement_hands_the_field_to_the_quote(monkeypatch):
     capacity_agreement.agree_sample(object(), {"model": model, IN_PLACE_BAKE_PROVEN: "yes"})
     assert [request["in_place_bake_proven"] for request in sent] == [True, False, False]
     assert all("in_place_bake_proven" not in spec for request in sent for spec in request["specs"])
+
+
+def _observe_dual_loads(monkeypatch, request, allowed, worker):
+    from unittest.mock import Mock
+
+    from dgx_monarch.actor import model_store
+    from dgx_monarch.actor import sample_protocol as protocol
+    from test_dual_bake_binding import _store_call
+
+    class Loaded(Exception):
+        pass
+
+    def noop(*args, **kwargs):
+        return None
+
+    def checked(worker, slot, identity):
+        assert identity == request["_dgxm_artifact_sets"][int(slot == "uncond")]
+        if slot == "uncond":
+            raise Loaded
+
+    env = protocol.worker_env
+    monkeypatch.setattr(env, "activate_accuracy_waivers", noop)
+    monkeypatch.setattr(env, "assert_resident_artifact_identity", checked)
+    seen = []
+
+    def observe(*args, **kw):
+        seen.append((_store_call(worker, args, kw["slot"]), kw))
+        return "patcher", "load"
+
+    worker.store.ensure = Mock(wraps=observe)
+    worker._attn = types.SimpleNamespace(configure=noop)
+    worker._inject_for_topology = worker._check_uma_reserve = noop
+    with pytest.raises(Loaded):
+        protocol.run_sample(
+            worker, request, None, types.SimpleNamespace(is_set=lambda: False), equalize_cond_lengths=noop,
+            model_sampling_render_clone=noop, request_artifact_identity=model_store.request_artifact_identity,
+            run_ksampler=noop, run_custom=noop, latent_signature=noop,
+        )
+    assert not in_place_fallback.permitted()
+    assert worker._dual_bake.current is None and worker._dual_bake.active is None
+    assert [(kw["slot"], flag) for flag, kw in seen] == [("cond", allowed), ("uncond", allowed)]
+    assert [call.args for call in worker.store.ensure.call_args_list] == [
+        (spec["unet_name"], spec["options"], spec["loras"])
+        for spec in (request["model"], request["uncond_model"])
+    ]
+
+
+@pytest.fixture
+def dual_dispatch(monkeypatch, bare_ensure):
+    """Capture the final send with a synthetic fleet and a real ledger."""
+    from dgx_monarch import gate_ledger, mesh_setup, runtime_provenance, telemetry
+    from dgx_monarch.actor import model_store
+    from dgx_monarch.nodes import common, gate_identity, render_submit
+    from dgx_monarch.nodes import gate as identity
+    from dgx_monarch.nodes.pending import PendingRenderHandoff
+    from dgx_monarch.topology import Topology
+    from test_dual_bake_binding import _BUILD, _dispatch
+
+    class Sent(BaseException):
+        pass
+
+    sent = []
+    render_ids = set()
+
+    def capture(handle, request, port, setup_token, future):
+        assert handle is live
+        sent.append(dict(request))
+        raise Sent
+
+    validate = render_submit.validate_render_topology
+    quarantine = render_submit._enforce_persisted_quarantine
+    live, template = _synthetic_submit(monkeypatch, capture)
+    monkeypatch.setattr(render_submit, "_enforce_persisted_quarantine", quarantine)
+    monkeypatch.setattr(render_submit, "validate_render_topology", validate)
+    monkeypatch.setattr(mesh_setup, "prepare_sample", lambda handle, token: None)
+    monkeypatch.setattr(render_submit.render_rows, "sample_deadline_s", lambda *args: 10)
+    monkeypatch.setattr(runtime_provenance, "cached_dgx_source_manifest_sha256", lambda: "a" * 64)
+    monkeypatch.setattr(telemetry, "emit", lambda *args, **kwargs: None)
+    live.effective_worker_args = lambda args: dict(args)
+    live.config = types.SimpleNamespace(worker_args={}, hosts=(), source="")
+    live.n_hosts = live.gpus_per_host = 1
+    live.config_fingerprint = "local"
+    monkeypatch.setattr(common, "ensure_live", lambda old: live)
+    monkeypatch.setattr(gate_identity, "physical_capability_context", lambda handle: {
+        "mesh_mode": "local", "config_source": "local",
+        "config_fingerprint": getattr(handle, "config_fingerprint", "old"),
+        "physical_world": 1, "hosts": 1, "gpus_per_host": 1, "runtime": dict(_BUILD)})
+    monkeypatch.setattr(identity, "_ledger_dir", lambda: "synthetic")
+    monkeypatch.setattr(gate_ledger, "comfy_commit", lambda: COMMIT)
+    monkeypatch.setattr(model_store, "resolve_model_path", lambda kind, name: name + ".sft")
+
+    def sign(path):
+        return hashlib.sha256(path.encode()).hexdigest()[:24]
+
+    monkeypatch.setattr(gate_ledger, "artifact_signature", sign)
+    monkeypatch.setattr(identity, "artifact_signature", sign)
+    ledger = _memory_ledger(monkeypatch)
+    session = {}
+    monkeypatch.setattr(common, "_process_gate_verdict", session.get)
+
+    def setup(handle, topology, attention, sync, args):
+        assert handle is live
+        assert args == {"slab_weights": False, "lora_low_rss": False}
+        return object()
+
+    monkeypatch.setattr(mesh_setup, "ensure_request_setup", setup)
+
+    def build(stacks, slab=False, auto_gate="first_use"):
+        asked = {"lora_low_rss": False}
+        if slab is not None:
+            asked["slab_weights"] = slab
+        mesh = dataclasses.replace(template.mesh, handle=object(), worker_args=dict(asked),
+                                   auto_gate=auto_gate)
+        cond = dataclasses.replace(template, mesh=mesh, options={"dtype": "fp16"})
+        other = dataclasses.replace(cond, unet_name="u", options={"dtype": "bf16"})
+        if stacks in ("cond", "both"):
+            cond = cond.with_lora("c", 0.25)
+        if stacks in ("uncond", "both"):
+            other = other.with_lora("b", 0.75).with_lora("a", 0.5)
+        request = {"model": cond.request_dict(), "uncond_model": other.request_dict(),
+                   IN_PLACE_BAKE_PROVEN: True}
+        keys = {"pair": identity._dual_combo_of(cond, request["uncond_model"]),
+                "cond": identity._combo_of(cond), "uncond": identity._combo_of(other),
+                "different": identity._combo_of(dataclasses.replace(other, options={}))}
+        assert len({key for key, _ in keys.values()}) == len(keys)
+        if len(other.loras) == 2:
+            reverse = dataclasses.replace(other, loras=tuple(reversed(other.loras)))
+            key, signature = identity._combo_of(reverse)
+            assert key == keys["uncond"][0] and signature.current != keys["uncond"][1].current
+            keys["reverse"] = key, signature
+
+        def record(slot, verdict, low, store="ledger", attention="TORCH_FLASH", commit=COMMIT,
+                   topology=None):
+            args = dict(asked)
+            if low is None:
+                del args["lora_low_rss"]
+            else:
+                args["lora_low_rss"] = low
+            context = identity.gate_capability_context(
+                cond, live, effective_worker_args=args, resolved_topology=topology or Topology(world=1),
+                resolved_attention=attention)
+            key, artifacts = keys[slot]
+            if store == "session":
+                session[gate_ledger.gate_verdict_token(key, artifacts.current, commit, context)] = verdict
+            else:
+                assert ledger.record(key, artifacts, commit, verdict, context=context)
+                assert ledger.lookup(key, artifacts, commit, context) == verdict.lower()
+
+        def dispatch(allowed):
+            live.header_reads.clear()
+            if getattr(common._AUTO_GATE_ACTIVE, "on", False):
+                request["_dgxm_artifact_binding"] = gate_identity.capture(cond, request["uncond_model"])[-1]
+            with pytest.raises(Sent):
+                common.submit_render(cond, request, {"samples": object()}, cfg_value=1.0,
+                                     steps_hint=2, handoff=PendingRenderHandoff())
+            assert mesh.worker_args == asked
+            assert live.header_reads == [spec.unet_name for spec in (cond, other) if spec.loras]
+            record_state = render_submit.residency_record
+            assert set(record_state._SLOTS) == {"cond", "uncond"}
+            for slot, spec in (("cond", cond), ("uncond", other)):
+                row = record_state._SLOTS[slot]
+                assert row.state == record_state.MAY_HOLD and row.token is None
+                assert spec.unet_name in row.names
+            (wire,) = sent
+            sent.clear()
+            assert wire["model"] == cond.request_dict()
+            assert wire["uncond_model"] == other.request_dict()
+            assert wire["sage_kernel"] == "TORCH_FLASH"
+            expected_mode = "gate_internal" if getattr(common._AUTO_GATE_ACTIVE, "on", False) else "stock"
+            assert wire["_dgxm_normal_residency_mode"] == expected_mode
+            assert "_dgxm_normal_residency_grant" not in wire
+            assert wire["_dgxm_render_id"] not in render_ids
+            render_ids.add(wire["_dgxm_render_id"])
+            wire, quote, worker = _dispatch(monkeypatch, wire)
+            assert quote["specs"] == [
+                {"slot": slot, "unet_name": spec.unet_name, "options": spec.options,
+                 "loras": list(spec.loras)}
+                for slot, spec in (("cond", cond), ("uncond", other))
+            ]
+            _observe_dual_loads(monkeypatch, wire, allowed, worker)
+            assert quote["rescue_consent"] is None
+            assert quote["in_place_bake_proven"] is allowed
+            if allowed:
+                assert request[IN_PLACE_BAKE_PROVEN] is True
+                assert wire[IN_PLACE_BAKE_PROVEN] is True
+            else:
+                assert IN_PLACE_BAKE_PROVEN not in request
+                assert IN_PLACE_BAKE_PROVEN not in wire
+
+        return record, dispatch
+
+    return build
+
+
+@pytest.mark.parametrize("stacks", ["cond", "uncond", "both"])
+@pytest.mark.parametrize("slot", ["pair", "cond", "uncond"])
+@pytest.mark.parametrize("store", ["session", "ledger"])
+@pytest.mark.parametrize("low", [True, "auto", None])
+def test_a_dual_retry_rechecks_all_failures(dual_dispatch, stacks, slot, store, low):
+    record, dispatch = dual_dispatch(stacks)
+    record("pair", "PASS", True if low is not True else "auto")
+    record("different", "FAIL", low, store)
+    if stacks != "cond":
+        record("reverse", "FAIL", low, store)
+    dispatch(True)
+    record(slot, "FAIL", low, store)
+    dispatch(False)
+    record(slot, "PASS", low, store)
+    dispatch(True)
+
+
+@pytest.mark.parametrize("store", ["ledger", "session"])
+def test_disabled_auto_gate_cannot_override_a_dual_bake_failure(dual_dispatch, store):
+    record, dispatch = dual_dispatch("uncond", auto_gate="off")
+    dispatch(False)
+    record("pair", "PASS", True)
+    dispatch(True)
+    record("uncond", "FAIL", True, store)
+    dispatch(False)
+    dispatch(False)
+
+
+@pytest.mark.parametrize("slab", [None, "auto", True])
+def test_dual_stock_fallback_keeps_the_requested_slab_context(dual_dispatch, slab):
+    record, dispatch = dual_dispatch("both", slab)
+    record("cond", "PASS", True)
+    record("uncond", "PASS", None)
+    record("pair", "PASS", True, attention="other")
+    record("pair", "PASS", None, commit="old")
+    dispatch(False)
+    record("pair", "PASS", "auto")
+    dispatch(True)
+    record("uncond", "FAIL", None)
+    dispatch(False)
+
+
+def test_a_late_unreadable_slot_withholds_a_prior_dual_stamp(dual_dispatch, monkeypatch):
+    record, dispatch = dual_dispatch("both")
+    record("pair", "PASS", True)
+    dispatch(True)
+    lookup = GateLedgerView.lookup_with_integrity
+    observed = []
+
+    def read(self, key, artifacts, commit, context):
+        state = lookup(self, key, artifacts, commit, context)
+        if state.state == "pass":
+            observed.append(key)
+        elif observed and context["worker_args"].get("lora_low_rss") == "auto":
+            observed.append("read error")
+            raise OSError("lost access after a PASS")
+        return state
+
+    monkeypatch.setattr(GateLedgerView, "lookup_with_integrity", read)
+    dispatch(False)
+    assert observed[-1] == "read error"
+
+
+@pytest.mark.parametrize("stacks", ["both", "none"])
+def test_a_dual_ceremony_or_missing_stack_cannot_use_a_stamp(dual_dispatch, monkeypatch, stacks):
+    from dgx_monarch.nodes import common
+
+    record, dispatch = dual_dispatch(stacks)
+    record("pair", "PASS", None)
+    if stacks == "both":
+        dispatch(True)
+    monkeypatch.setattr(common._AUTO_GATE_ACTIVE, "on", stacks == "both", raising=False)
+    dispatch(False)
+
+
+@pytest.mark.parametrize("store", ["ledger", "session"])
+def test_dual_quarantine_precedes_the_permission_lookup(dual_dispatch, store, caplog):
+    record, dispatch = dual_dispatch("both", True)
+    record("pair", "PASS", True)
+    dispatch(True)
+    record("uncond", "FAIL", False, store)
+    dispatch(False)
+    assert any("identity gate" in row.getMessage() and "FAILED" in row.getMessage()
+               for row in caplog.records)
+
+
+def test_a_stamp_does_not_follow_a_pair_between_placements(dual_dispatch):
+    from dgx_monarch.topology import Topology
+
+    record, dispatch = dual_dispatch("both")
+    record("pair", "PASS", None, topology=Topology(ulysses=2, world=2))
+    dispatch(False)
+    record("pair", "PASS", None)
+    dispatch(True)

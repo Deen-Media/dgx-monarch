@@ -80,6 +80,7 @@ def test_a_single_conditioning_refuses_the_same_way_for_krea2_and_flux(monkeypat
     assert krea2 == flux
     assert "batch=1, which does not split into 2 equal slices" in krea2
     assert "cfg_pp" in krea2
+    assert "alternative Euler" in krea2
     assert "[dgxm:P" in krea2
 
 

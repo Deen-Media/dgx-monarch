@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import threading
 import time
 from collections.abc import Callable
@@ -92,8 +93,27 @@ def canonical_context(context: dict[str, Any]) -> str:
 
 def memo_key(kind: str, path: str, context: dict[str, Any]) -> str:
     """Opaque key for one (kind, file identity, narrow context) authorization."""
-    payload = f"{kind}\x00{file_identity(path)}\x00{canonical_context(context)}"
+    return identity_key(kind, file_identity(path), context)
+
+
+def identity_key(kind: str, identity: str, context: dict[str, Any]) -> str:
+    """Bind the exact snapshot that the caller inspected."""
+    payload = f"{kind}\x00{identity}\x00{canonical_context(context)}"
     return hashlib.sha256(payload.encode()).hexdigest()[:32]
+
+
+def record_key(record: ConsentRecord) -> str:
+    return identity_key(record.kind, record.file_identity, record.memo_context)
+
+
+def _bound(key: str, raw: object) -> ConsentRecord | None:
+    record = ConsentRecord.from_json(raw)
+    if record is None or not record.combo_key or record.memo_context.get("combo_key") != record.combo_key:
+        return None
+    try:
+        return record if record_key(record) == key else None
+    except (TypeError, ValueError, RecursionError):
+        return None
 
 
 def _empty() -> dict[str, Any]:
@@ -239,35 +259,73 @@ def lookup(kind: str, path: str, context: dict[str, Any]) -> ConsentRecord | Non
     grant.
     """
     try:
+        rows = read()["consents"]
         key = memo_key(kind, path, context)
-    except (OSError, TypeError, ValueError):
+    except (OSError, TypeError, ValueError, RecursionError):
         return None
-    record = ConsentRecord.from_json(read()["consents"].get(key))
-    if record is None or record.kind != kind:
-        return None
-    return record
+    return _bound(key, rows.get(key))
 
 
-def grant(record: ConsentRecord, key: str) -> None:
-    """Persist one authorization. Raises ConsentStoreError when it did not land."""
+class GrantChanged(Exception):
+    """The authorization changed while the caller was acting on it."""
+
+
+def new_revision() -> str:
+    """Distinguish grants even when an identical refusal reuses its audit ID."""
+    return secrets.token_hex(16)
+
+
+def grant(record: ConsentRecord, key: str) -> ConsentRecord | None:
+    """Persist a grant. A versioned accept leaves a concurrent winner intact."""
+    existing: ConsentRecord | None = None
+
     def apply(memo: dict[str, Any]) -> bool:
-        memo["consents"][key] = record.as_json()
+        nonlocal existing
+        raw = record.as_json()
+        if record.grant_revision is not None:
+            if _bound(key, raw) is None or file_identity(record.path) != record.file_identity:
+                raise GrantChanged
+            existing = _bound(key, memo["consents"].get(key))
+            if existing is not None:
+                return False
+        else:
+            # A direct write replaces the row, even for callers predating revisions.
+            if ConsentRecord.from_json(raw) is None:
+                raise ValueError("invalid consent record")
+            raw["grant_revision"] = new_revision()
+        memo["consents"][key] = raw
         return True
 
     _mutate(apply)
+    return existing
 
 
 def revoke(key: str) -> bool:
     """Delete one authorization. False when it was already absent."""
+    return remove_grant(key)[0]
+
+
+def remove_grant(
+    key: str, *, expected: tuple[str, str | None] | None = None,
+) -> tuple[bool, ConsentRecord | None]:
+    """Compare and remove once. A key-only request can also clear a malformed row."""
     removed = False
+    record: ConsentRecord | None = None
 
     def apply(memo: dict[str, Any]) -> bool:
-        nonlocal removed
-        removed = memo["consents"].pop(key, None) is not None
-        return removed
+        nonlocal removed, record
+        rows = memo["consents"]
+        if key not in rows:
+            return False
+        record = _bound(key, rows[key])
+        if expected is not None and (record is None or (record.id, record.grant_revision) != expected):
+            raise GrantChanged
+        del rows[key]
+        removed = True
+        return True
 
     _mutate(apply)
-    return removed
+    return removed, record
 
 
 def revoke_where(match: Callable[[str, ConsentRecord], bool]) -> list[tuple[str, ConsentRecord]]:
@@ -308,11 +366,12 @@ def list_active(memo: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     snapshot = read() if memo is None else memo
     for key, raw in snapshot["consents"].items():
-        record = ConsentRecord.from_json(raw)
+        record = _bound(key, raw)
         if record is None:
             continue
         rows.append({
             "id": record.id,
+            **record.revision_fields(),
             "key": key,
             "kind": record.kind,
             "class": record.waiver_class,
@@ -342,7 +401,7 @@ def headless_memo(kind: str, path: str, context: dict[str, Any], *, source: str,
     from .gate_audit_vocab import new_consent_id, waiver_key
 
     identity = file_identity(path)
-    slot = (memo_key(kind, path, context), source)
+    slot = (identity_key(kind, identity, context), source)
     with _LOCK:
         record = _HEADLESS.get(slot)
     if record is not None and record.file_identity == identity:
@@ -352,7 +411,7 @@ def headless_memo(kind: str, path: str, context: dict[str, Any], *, source: str,
     from .gate_ledger import artifact_set_signature, artifact_signature
 
     signature = artifact_signature(path)
-    if signature in UNRESOLVED_SIGNATURES:  # a sentinel identifies no bytes
+    if signature in UNRESOLVED_SIGNATURES or file_identity(path) != identity:
         raise OSError(f"{os.path.basename(path)} has no stable artifact identity")
     artifacts = artifact_set_signature([signature])
     combo = str(context.get("combo_key", "") or "")
@@ -361,7 +420,7 @@ def headless_memo(kind: str, path: str, context: dict[str, Any], *, source: str,
         if record is not None and record.file_identity == identity:
             return record
         record = ConsentRecord(
-            id=new_consent_id(), kind=kind, target_guard=target_guard,
+            id=new_consent_id(), grant_revision=new_revision(), kind=kind, target_guard=target_guard,
             waiver_class=waiver_class, artifact=os.path.basename(path), path=path,
             file_identity=identity, memo_context=dict(context),
             granted_at=time.strftime("%Y-%m-%d %H:%M:%S"), granted_epoch=time.time(),

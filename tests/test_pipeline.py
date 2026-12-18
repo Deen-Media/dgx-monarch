@@ -1003,20 +1003,57 @@ def test_pipeline_push_runs_activation_preflight(monkeypatch):
         pytest.fail(f"expected exactly one preflight call, saw {len(calls)}")
 
 
-def test_pipeline_collect_stamps_residency_memo(monkeypatch):
-    """A render completed through the pipeline stamps the residency memo as
-    run_render does, so a warm re-submit is not charged again for resident weights."""
-    import dgx_monarch.nodes.render_preflight as render_preflight
+def test_overlapping_pipelined_dispatches_each_settle_only_their_own_slots(monkeypatch):
+    """Two pushes in one prompt, both out at once: the first dispatch names
+    cond A and uncond X, the second cond B. The first's collection settles only
+    the slot it still owns (uncond X), and the second's failure leaves cond in
+    doubt between A and B. The PendingRender is the real one; the submit writes
+    the residency record as render_submit does at the dispatch."""
+    from dgx_monarch import mesh_setup, telemetry
+    from dgx_monarch.nodes import residency_record
+    from dgx_monarch.nodes.pending import PendingRender
 
-    state = _State()
-    monkeypatch.setattr(common, "submit_render", _fake_submit(state))
-    monkeypatch.setattr(render_preflight, "_LAST_RENDERED_UNET", None)
-    model = SimpleNamespace(unet_name="scail.safetensors", mesh=None)
+    residency_record.reset()
+    monkeypatch.setattr(mesh_setup, "release_sample", lambda _future: None)
+    monkeypatch.setattr(mesh_setup, "abandon_sample", lambda _future: None)
+    monkeypatch.setattr(telemetry.render_progress, "finish", lambda *_a: None)
+    outcomes = iter([[], RuntimeError("the second render failed")])
+
+    def collect(*_a, **_k):
+        outcome = next(outcomes)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    def submit(_model, request, _latent, _cfg, _steps, seq=0, depth=1,
+               progress_on_step=None, handoff=None):
+        pending = PendingRender(
+            SimpleNamespace(collect_sample=collect), object(),
+            SimpleNamespace(__exit__=lambda *_a: None), None, {}, 1.0, f"render{seq}",
+            lambda *_a: {"seq": seq, "samples": seq})
+        pending.residency = residency_record.dispatched(
+            residency_record.render_slots(request, None))
+        if handoff is not None:
+            handoff.publish(pending)
+        return pending
+
+    monkeypatch.setattr(common, "submit_render", submit)
+    model = SimpleNamespace(unet_name="a.safetensors", mesh=None)
     monkeypatch.setattr(common, "model_for_request", lambda m, _r: m)
     monkeypatch.setattr(common, "_bind_packed_render_model", lambda m, _l, _c: (m, None))
+    monkeypatch.setattr(common, "_restore_requested_levers", lambda *_a: None)
     monkeypatch.setattr(common, "auto_gate_required", lambda *_a: False)
-    pipe = RenderPipeline(depth=1)
-    pipe.push(model, {"kind": "ksampler"}, {"samples": None}, 4.5, 10)
-    pipe.drain()
-    if render_preflight._LAST_RENDERED_UNET != "scail.safetensors":
-        pytest.fail("pipeline completion must stamp the residency memo")
+    pipe = RenderPipeline(depth=2)
+    pipe.push(model, {"kind": "ksampler", "model": {"unet_name": "a.safetensors"},
+                      "uncond_model": {"unet_name": "x.safetensors"}}, {"samples": None}, 4.5, 10)
+    pipe.push(model, {"kind": "ksampler", "model": {"unet_name": "b.safetensors"}},
+              {"samples": None}, 4.5, 10)
+    assert residency_record.held("b.safetensors") and residency_record.held("x.safetensors", "uncond")
+    with pytest.raises(RuntimeError, match="the second render failed"):
+        pipe.drain()
+    assert residency_record._SLOTS["uncond"].token is None   # settled by the first collection
+    assert residency_record.held("x.safetensors", "uncond")
+    cond = residency_record._SLOTS["cond"]
+    assert (cond.state, cond.names) == (
+        residency_record.MAY_HOLD, frozenset({"a.safetensors", "b.safetensors"}))
+    residency_record.reset()

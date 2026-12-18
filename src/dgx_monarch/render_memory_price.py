@@ -34,6 +34,7 @@ from .mesh_safety import (
     mem_available_bytes,
 )
 from .refusal import RefusalClass, refusal
+from .safetensors_header import MAX_HEADER_BYTES
 
 log = get_logger(__name__)
 
@@ -55,6 +56,21 @@ class RenderMemoryPriceError(RuntimeError):
     """
 
 
+def _header_bytes(f: Any, header_len: int) -> bytes:
+    """The header a safetensors file declares, read only once its length is
+    held to the strict parser's bound and to the file: a damaged length field
+    would otherwise read the weights behind it into the driver's memory. A
+    plain ValueError, not a refusal: every caller reads it as no claim."""
+    size = os.fstat(f.fileno()).st_size
+    if not 0 < header_len <= min(MAX_HEADER_BYTES, size - 8):
+        raise ValueError(
+            f"implausible safetensors header length {header_len} in a file of {size} bytes")
+    raw = f.read(header_len)
+    if len(raw) != header_len:
+        raise ValueError(f"truncated safetensors header ({len(raw)} of {header_len} bytes)")
+    return raw
+
+
 def _meta_state_dict(path: str) -> dict[str, Any]:
     """Build a shapes-only meta state dict from the safetensors header."""
     return _meta_header(path)[0]
@@ -72,7 +88,7 @@ def _meta_header(path: str) -> tuple[dict[str, Any], dict[str, str] | None]:
 
     with os.fdopen(open_regular_file(path), "rb") as f:  # a FIFO raises, never blocks
         header_len = struct.unpack("<Q", f.read(8))[0]
-        header = json.loads(f.read(header_len))
+        header = json.loads(_header_bytes(f, header_len))
     out: dict[str, Any] = {}
     for key, spec in header.items():
         if key == "__metadata__" or not isinstance(spec, dict):
@@ -109,8 +125,17 @@ def _detect_by_identity(
 
 
 def _detect_uncached(path: str) -> Any:
-    # The file's metadata never reaches this one (loader_config below hands it over).
-    return _detect_from(_meta_state_dict(path), None)[0]
+    return _detect_header(path)[0]
+
+
+def _detect_header(path: str) -> tuple[Any, dict[str, Any]]:
+    """Hand stock detection the loader's metadata and only shapes it can use."""
+    sd, metadata = _meta_header(path)
+    if "scaled_fp8" in sd and "_quantization_metadata" not in (metadata or {}):
+        # Legacy conversion reads each input scale by value. Neither model
+        # detection nor the latent format needs it. Preserve the weight scales.
+        sd = {key: value for key, value in sd.items() if not key.endswith(".scale_input")}
+    return _detect_from(sd, metadata)
 
 
 def _detect_from(sd: dict[str, Any], metadata: dict[str, str] | None) -> tuple[Any, dict[str, Any]]:
@@ -142,15 +167,15 @@ def _detect_from(sd: dict[str, Any], metadata: dict[str, str] | None) -> tuple[A
 def loader_config(path: str) -> tuple[Any, dict[str, Any]]:
     """The config comfy's loader builds for this header, and the state dict it builds from.
 
-    The detection above with the file's own ``__metadata__``, as
+    Detection uses the file's own ``__metadata__``, as
     ``load_torch_file`` hands it to the loader: a class such as
     MiniMax-H3-Image's takes a value only the metadata holds. A legacy
     scaled-fp8 file's input scales are left out: the loader reads them by
     value, to drop the unit ones, and no class or count depends on them, so
     the read stays shapes-only. The four-Spark fold's stream readers and head
     read take this (adapters/stream_rows.unet_config,
-    nodes/auto_streams.header_heads); the price and the latent scale keep the
-    detection above. Raises where comfy or the header cannot be read; the
+    nodes/auto_streams.header_heads); the price and latent scale share
+    that detection without retaining the state dict. Raises where comfy or the header cannot be read; the
     config is None where comfy names none. Cached by file identity.
     """
     stat = os.stat(path)
@@ -161,9 +186,7 @@ def loader_config(path: str) -> tuple[Any, dict[str, Any]]:
 def _loader_by_identity(
     path: str, _mtime_ns: int, _ctime_ns: int, _size: int
 ) -> tuple[Any, dict[str, Any]]:
-    sd, metadata = _meta_header(path)
-    sd = {key: value for key, value in sd.items() if not key.endswith(".scale_input")}
-    return _detect_from(sd, metadata)
+    return _detect_header(path)
 
 
 def comfy_render_memory_bound(path: str, latent_shape: Any) -> tuple[int, dict] | None:

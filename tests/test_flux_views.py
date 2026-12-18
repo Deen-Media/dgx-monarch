@@ -203,11 +203,24 @@ def test_run_sample_reads_the_request_after_the_readiness_exchange():
     body = [ast.unparse(statement) for statement in run.body]
     belt = ("refuse_unproven_views(getattr(resident, 'family', None), "
             "getattr(worker, 'topology', {}) or {}, request)")
-    assert body.count(belt) == 1
-    at = body.index(belt)
+    expected = ast.parse("sample_adoption.agreement(requested and not alone)", mode="eval").body
+    section, = [node for node in run.body if isinstance(node, ast.With)
+                and len(node.items) == 1 and node.items[0].optional_vars is None
+                and ast.dump(node.items[0].context_expr) == ast.dump(expected)]
+    inside = [ast.unparse(statement) for statement in section.body]
+    assert inside[:3] == [
+        "refuse_moss_image_attention_bias(worker, request, getattr(resident, 'family', None))",
+        "from ..adapters.flux_views import refuse_unproven_views",
+        belt,
+    ]
+    calls = [ast.unparse(node.func) for node in ast.walk(run) if isinstance(node, ast.Call)]
+    assert calls.count("refuse_unproven_views") == calls.count("sample_adoption.agreement") == 1
+    at = run.body.index(section)
     exchange = next(i for i, line in enumerate(body) if "readiness.ready_or_raise()" in line)
-    assert exchange < at
-    for later in ("equalize_cond_lengths(", "run_ksampler(", "run_custom("):
+    compiled = body.index("worker_compile.agree_on_compile(patcher, uncond_patcher, getattr(worker, 'world', None))")
+    assert exchange < compiled < at
+    assert "adoption_evidence.build_worker_evidence(" in inside[-1]
+    for later in ("equalize_cond_lengths(", "model_sampling_render_clone(", "run_ksampler(", "run_custom("):
         assert next(i for i, line in enumerate(body) if later in line) > at, later
 
 

@@ -16,12 +16,14 @@ from ..capacity_fit import SLAB_VOUCHED_FAMILIES as SLAB_VOUCHED_FAMILIES
 from ..constants import TRANSITION_REUSE
 from ..log import get_logger
 from ..mesh_safety import stock_load_preflight  # noqa: F401 - read by store_load
+from ..residency_mode import normalize_options as normalize_options
 from ..transfer_utils import failure_summary
 from . import (
     in_place_fallback,
     lora_shape_guard,
     resident_ledger,
     slab_lifetime,
+    stock_open,
     store_bake,
     store_detect,
     store_family,
@@ -82,13 +84,6 @@ def memoize_family(path: str, family: str) -> None:
         path, family, identity=_file_identity, memo_path=_FAMILY_MEMO_PATH,
         lock=_FAMILY_MEMO_LOCK, limit=_FAMILY_MEMO_LIMIT, logger=log,
         min_size=_FAMILY_MEMO_MIN_BYTES)
-
-
-def normalize_options(options: dict | None) -> tuple:
-    """Canonical, hashable form of loader options (weight dtype etc)."""
-    if not options:
-        return ()
-    return tuple(sorted((str(k), str(v)) for k, v in options.items()))
 
 
 def lora_signature(lora_stack: list[dict] | None) -> tuple:
@@ -255,7 +250,9 @@ class ModelStore:
         # touches store state.
         import comfy.sd as comfy_sd  # noqa: F401
 
+        stock_open.match(self, slot, unet_name, options, lora_stack, fsdp_launch, rescue_consent)
         requested_identity = request_artifact_identity(unet_name, lora_stack)
+        stock_open.guard()
         fsdp_preflight_path = None
         fsdp_checkpoint_proof = None
         if fsdp_launch:
@@ -297,10 +294,15 @@ class ModelStore:
                 log.info("model store [%s]: reloading the first stock load into slab", slot)
                 authoritative_slab_retry = True
                 stored = None
+            elif stock_open.requires_fresh(self, stored, unet_name, options, lora_stack, requested_identity):
+                # Its deferred clones refer to a reader the new stack cannot keep.
+                # Use normal fresh-load pricing and drop before any new model read.
+                stored = None
 
         if stored is not None and stored.request_key == request_key \
                 and stored.artifact_identity == requested_identity \
                 and not in_place_fallback.must_reload(self, stored):  # baked in place, no gate PASS sent
+            stock_open.adopted(slot, stored, reuse=True)
             reload_note = ""
             if slot in self._gpu_evicted:
                 self._gpu_evicted.discard(slot)  # this reuse re-materializes it
@@ -372,42 +374,7 @@ class ModelStore:
     _bake_key = staticmethod(store_bake.bake_key)
 
     def _build_active(self, base_patcher, lora_stack: list[dict] | None):
-        """Clone the pristine base and apply the lora stack.
-
-        Each bake of these patches takes stock's cast-time weight where it
-        has one (actor/lora_cast_time.py, DESIGN.md §5.5). In
-        low-RSS mode the build is the same; the caller then bakes to GPU
-        and frees the backup via _merge_and_free (the residency saving), so the
-        rendered weights are identical whether low_rss is on or off.
-        """
-        import comfy.sd as comfy_sd
-        import comfy.utils as comfy_utils
-
-        if lora_stack and getattr(base_patcher, "_dgxm_fsdp", False):
-            from ..adapters.fsdp import validate_fsdp_launch_loras
-
-            # comfy's merge cannot patch a DTensor; the shard-aware bake
-            # (actor/fsdp_lora.py) can, and only under lora_low_rss.
-            validate_fsdp_launch_loras(lora_stack, lora_low_rss=bool(self.lora_low_rss))
-
-        active = base_patcher.clone()
-        for entry in lora_stack or []:
-            lora_path = resolve_model_path("loras", entry["name"])
-            lora_sd = comfy_utils.load_torch_file(lora_path, safe_load=True)
-            if self.lora_low_rss:
-                # Pre-stage the adapter tensors on the compute device: the bake
-                # otherwise uploads each lora's matrices host to device once per
-                # patched key (~1900 small copies on a 7-lora full-coverage stack).
-                # Values are unchanged, so the bake stays identical; the memory
-                # is held only until patches.clear() at bake end.
-                import comfy.model_management as mm
-
-                dev = mm.get_torch_device()
-                # A per-block attention config stays on the host: ComfyUI
-                # decodes its JSON with Tensor.numpy() (attention_pins.py).
-                lora_sd = {k: v.to(dev) if hasattr(v, "to") and not k.endswith(".config") else v
-                           for k, v in lora_sd.items()}
-            active, _ = comfy_sd.load_lora_for_models(active, None, lora_sd, float(entry["strength"]), 0)
+        active = stock_open.build_active(self, base_patcher, lora_stack)
         lora_shape_guard.assert_patch_shapes_fit(active)
         return active
 
@@ -419,6 +386,7 @@ class ModelStore:
             self._drop_failed.discard(slot)
             return
         import comfy.model_management as mm
+        stock_open.revoke(stored)
         try:
             try:
                 if stored.active_patcher is not None:
@@ -435,7 +403,8 @@ class ModelStore:
             self._drop_failed.add(slot)
             stored.base_patcher = stored.active_patcher = stored.unbake = None
             resident_ledger.collect_dropped()
-            owner_kind = "slab" if stored.slab is not None else "resource" if stored.fsdp_checkpoint_pin is not None else ""
+            pinned = stored.fsdp_checkpoint_pin is not None or getattr(stored, "stock_pin", None) is not None
+            owner_kind = "slab" if stored.slab is not None else "resource" if pinned else ""
             if owner_kind == "slab":
                 slab_lifetime.retain(stored)
             elif owner_kind:
@@ -502,8 +471,8 @@ class ModelStore:
             }
 
         return {
-            "cond": describe(self.current),
-            "uncond": describe(self.uncond),
+            "cond": describe(self.current), "uncond": describe(self.uncond),
+            "gpu_evicted": sorted(self._gpu_evicted),  # their weights load again on next use
             "cleanup_failed_slots": sorted(self._drop_failed),
             "failed_load_cleanup_pending": slab_lifetime.cleanup_pending(),
             "retained_failed_load_slabs": slab_lifetime.retained_count(),

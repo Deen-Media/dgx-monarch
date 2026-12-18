@@ -92,6 +92,8 @@ def test_the_activation_preflight_prices_the_family(monkeypatch):
         return real(**kwargs)
 
     monkeypatch.setattr(h3_activation, "estimate_h3_activation", capture)
+    monkeypatch.setattr(h3_activation, "model_windows",
+                        lambda model: pytest.fail("Image pricing read video windows"))
     monkeypatch.setattr(mesh_safety, "gpu_is_integrated", lambda: True)
     monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 120 * 2 ** 30)
     monkeypatch.setattr(h3_activation, "_co_resident_enough", lambda _mesh: True)
@@ -103,7 +105,7 @@ def test_the_activation_preflight_prices_the_family(monkeypatch):
     latent = {"samples": _Fake((1, 24, 1, 64, 64))}
     h3_activation.preflight_h3_activation_for_request(
         model, _image_request(), latent, family=FAMILY, path="/m.safetensors",
-        unet_name="m.safetensors", memo_credit=True)
+        unet_name="m.safetensors", credit=True)
     assert len(seen) == 1 and seen[0].audio == 0 and seen[0].video == 1024
 
 

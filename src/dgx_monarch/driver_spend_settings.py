@@ -21,6 +21,7 @@ sniff steps the price aside, as the loader steps aside for one.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
@@ -78,7 +79,7 @@ def spec_args(inputs: Mapping[str, Any]) -> dict[str, Any]:
     if forced is not None:
         args[WORKER_ARG_KEY] = forced
     reserve = _literal(inputs, RESERVE_KEY, 0.0)
-    if isinstance(reserve, (int, float)) and not isinstance(reserve, bool) and reserve > 0:
+    if isinstance(reserve, (int, float)) and not isinstance(reserve, bool) and 0 < reserve < math.inf:
         args[RESERVE_KEY] = float(reserve)
     return args
 

@@ -54,6 +54,7 @@ from . import (
     refusal_lead,
     render_preflight,
     render_rows,
+    residency_record,
 )
 from .abandoned_heal import HealOutcome, heal_abandoned_wedge_once
 from .gate_dual import forced_stock_state
@@ -174,6 +175,7 @@ def submit_render(model: ModelSpec, request: dict, latent: dict, cfg_value: floa
                 adoption_context=adoption_context)
 
         def on_failure(exc: BaseException) -> None:
+            residency_record.failed(guard.residency)
             runtime_observer.submission_failed(guard, exc)
             # A first attempt's full restart goes unevicted to heal or refuse_pinned below.
             if (guard.dispatch_started and guard.handle is not None and isinstance(exc, Exception)
@@ -305,7 +307,7 @@ def _submit_render_guarded(
         model_patch_preflight.preflight_moss_image_attention_bias(model, request, topo)
         model_patch_preflight.preflight_flux_views(model, request, topo)
         render_preflight.preflight_minimax_h3_topology(model, topo)
-        model_patch_preflight.preflight_model_patches(model, topo, request)
+        model_patch_preflight.preflight_model_patches(model, topo, {**request, "latent": latent})
         model_patch_preflight.preflight_h3_sigma_shift(model, request, latent)
         sample_attention = resolve_sample_attention(spec.attention, sage)
         render_preflight.preflight_sol_attention(
@@ -349,6 +351,8 @@ def _submit_render_guarded(
         _collect_earlier_results_before_setup_change(handle, topo, spec)
         setup_token = mesh_setup.ensure_request_setup(
             handle, topo, spec.attention, spec.sync_ulysses, spec.worker_args)
+        # The setup, or a heal before this attempt, may have dropped a DiT the price credited.
+        render_preflight.price_again_after_drop(model, request, latent)
         expected_adoption_context_sha256 = None
         expected_adoption_setup_generation = None
         if adoption_context is not None:
@@ -428,6 +432,9 @@ def _submit_render_guarded(
             monitor.bind(future)
             session.track(future)
         guard.dispatch_started = True
+        with residency_record.publication() as owner:
+            guard.residency = residency_record.dispatched(
+                residency_record.render_slots(request, topo, handle=handle), owner=owner)
         submitted = mesh_setup.submit_sample(
             handle, request, progress.port, setup_token, future)
         if future is None:
@@ -467,6 +474,7 @@ def _submit_render_guarded(
         handle, future, progress, topo, latent, timeout, render_id, finish_render,
         session_close=session_close, telemetry_token=guard.telemetry_token,
         execution_scope=execution_scope)
+    pending.residency = guard.residency
     guard.pending = pending
     # Finish the caller-owned session transition before publishing the
     # PendingRender. A direct session starts draining here; its tracked future

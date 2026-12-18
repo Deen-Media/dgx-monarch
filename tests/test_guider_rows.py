@@ -102,6 +102,42 @@ def test_the_h3_price_reads_the_guiders_text_and_reference_rows(monkeypatch, tmp
     assert f"{rows.total} rows [" in str(raised.value)
 
 
+def _priced(monkeypatch, model, node: str, sampler_name: str = "euler") -> h3_rows.H3Rows:
+    """The rows the render-site price counts at CFG 1.0 where only the negative
+    carries the nine references: the request and the tagged latent the sampler
+    node hands run_render."""
+    seen: list = []
+    monkeypatch.setattr(samplers, "run_render", lambda _model, request, latent, *_a, **_k: (
+        seen.append((request, latent)), (_ for _ in ()).throw(_Checked()))[1])
+    negative = _cond({h3_rows.REFS_KEY: REFS})
+    with pytest.raises(_Checked):
+        if node == "ksampler":
+            samplers.DGXMonarchKSampler().sample(
+                model, 1, 8, 1.0, sampler_name, "simple", _cond({}), negative, _h3_latent())
+        else:
+            (guider,) = guiders.DGXMonarchCFGGuider().get_guider(model, _cond({}), negative, 1.0)
+            samplers.DGXMonarchSamplerCustom().sample(
+                type("Noise", (), {"seed": 1})(), guider, object(),
+                torch.tensor([1.0, 0.5, 0.0]), _h3_latent())
+    monkeypatch.setattr(samplers, "run_render", common.run_render)
+    return h3_rows.rows_from_request(*seen[0])
+
+
+def test_a_sampler_object_at_cfg_one_is_priced_with_its_negative(monkeypatch, tmp_path):
+    """At CFG 1.0 ComfyUI drops the negative's model call unless the sampler
+    keeps it, as every cfg++ sampler does. The KSampler names its sampler, so
+    the price counts the negative only for one that keeps the pass. Sampler
+    Custom passes an object whose sampling function the driver does not
+    inspect, so the price counts the negative there. It
+    counted the positive alone, an under-charge for a cfg++ sampler whenever
+    the negative is the larger call."""
+    rig_ = _h3_rig(monkeypatch, tmp_path, preset="uly2")
+    model = ModelSpec(mesh=rig_.model.mesh, unet_name=rig_.model.unet_name)
+    assert _priced(monkeypatch, model, "ksampler", "euler").ref == 0
+    assert _priced(monkeypatch, model, "ksampler", "euler_cfg_pp").ref == 9 * 91 * 91
+    assert _priced(monkeypatch, model, "custom").ref == 9 * 91 * 91
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_reference_and_pose_price_reads_the_guiders_extras(monkeypatch, tmp_path, kind):
     """Wan SCAIL's reference latents and pose video ride in the positive entry's extras."""

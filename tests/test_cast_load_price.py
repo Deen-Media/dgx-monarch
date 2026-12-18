@@ -504,7 +504,7 @@ def _cast_at_the_loader(monkeypatch, tmp_path, available: float):
     head = _swap(monkeypatch, tmp_path, 20.0, want=PLAIN_FP8, held=PLAIN_FP8, want_options=CAST,
                  slab_weights=False, arena=15.0)
     monkeypatch.setattr(capacity_agreement, "collect", lambda *_a, **_k: [
-        RankAnswer(0, "this-host", (head,), elapsed_s=0.01, box=box_names.LOCAL)])
+        RankAnswer(0, "host0", (head,), elapsed_s=0.01, box=box_names.LOCAL)])
     path = str(tmp_path / PLAIN_FP8)
     (tmp_path / "output").mkdir()
     folder_paths = types.ModuleType("folder_paths")

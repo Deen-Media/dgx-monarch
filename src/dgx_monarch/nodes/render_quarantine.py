@@ -22,7 +22,7 @@ re-exports ``_apply_persisted_quarantine`` for tests and older callers.
 """
 from __future__ import annotations
 
-from types import SimpleNamespace
+from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
 from .. import residency_mode
@@ -34,6 +34,7 @@ from .gate_identity import model_with_worker_overrides
 from .gate_quarantine_scope import combination_label
 
 if TYPE_CHECKING:
+    from ..gate_ledger import GateLedger
     from .common import ModelSpec
 
 log = get_logger(__name__)
@@ -101,13 +102,7 @@ def _enforce_persisted_quarantine(
     try:
         from ..gate_ledger import GateLedger, comfy_commit, gate_verdict_token
         from .common import _process_gate_verdict
-        from .gate import (
-            _combo_of,
-            _dual_combo_of,
-            _effective_worker_args,
-            _ledger_dir,
-            gate_capability_context,
-        )
+        from .gate import _combo_of, _effective_worker_args, _ledger_dir, gate_capability_context
 
         # submit_render may have replaced a defunct cached graph handle. Bind
         # the ledger lookup to the exact live handle that this request will
@@ -126,33 +121,27 @@ def _enforce_persisted_quarantine(
         slab_risk = effective.get("slab_weights") is not False or residency_mode.requested(effective)
         if not lora_risk and not slab_risk:
             return None
-        # The pair's own key first, then each slot's single key. All resolve
-        # before the ledger opens: an artifact with no stable identity refuses
-        # here, so it never reaches the ledger.
-        keys: list[tuple[Any, str]] = (
-            [(_dual_combo_of(model, uncond), combination_label(model, uncond))]
-            if uncond is not None else [])
-        keys.append((_combo_of(model), combination_label(model)))
         if uncond is not None:
-            slot: Any = SimpleNamespace(unet_name=uncond["unet_name"],
-                                   options=dict(uncond.get("options") or {}),
-                                   loras=tuple(uncond.get("loras") or ()))
-            keys.append((_combo_of(slot), combination_label(slot)))
-        ledger = GateLedger(_ledger_dir())
-        commit = comfy_commit()
-        context = (gate_capability_context(
-            model,
-            handle,
-            resolved_topology=resolved_topology,
-            resolved_attention=resolved_attention,
-        ) if handle is not None else
-                   {"worker_args": dict(model.mesh.worker_args)})
-        failed_label = ""
-        for (key, artifacts), label in keys:
-            failed_label = label  # the key this lookup reads, named if it failed
-            # One ledger read keeps the verdict and its diagnostic cause coherent;
-            # a concurrent writer between separate reads could otherwise pair this
-            # FAIL with a different outcome's metadata.
+            from . import dual_gate_read
+
+            captured = dual_gate_read.capture(model, uncond)
+            context = (gate_capability_context(
+                model, handle, effective_worker_args=effective,
+                resolved_topology=resolved_topology, resolved_attention=resolved_attention,
+            ) if handle is not None else {"worker_args": effective})
+            ledger = GateLedger(_ledger_dir())
+            failure = _dual_failure(captured, ledger, deepcopy(context))
+            if failure is None:
+                return None
+            failed_label, entry, session_fail = failure
+        else:
+            key, artifacts = _combo_of(model)
+            commit = comfy_commit()
+            context = (gate_capability_context(
+                model, handle, resolved_topology=resolved_topology, resolved_attention=resolved_attention,
+            ) if handle is not None else {"worker_args": dict(model.mesh.worker_args)})
+            failed_label = combination_label(model)
+            ledger = GateLedger(_ledger_dir())
             state, entry = ledger.lookup_with_entry(key, artifacts, commit, context)
             # A FAIL measured in this session is also held in the process verdict
             # cache, so a ledger write that failed cannot lift it. The ledger API
@@ -160,8 +149,8 @@ def _enforce_persisted_quarantine(
             digest = artifacts if isinstance(artifacts, str) else artifacts.current
             session_fail = state != "fail" and _process_gate_verdict(
                 gate_verdict_token(key, digest, commit, context)) == "FAIL"
-            if state == "fail" or session_fail:
-                break
+            if state != "fail" and not session_fail:
+                return None
     except WorkerRuntimeMismatch:
         raise  # a pair on two torch builds is the user's to fix, not a lookup failure
     except Exception as exc:
@@ -173,8 +162,6 @@ def _enforce_persisted_quarantine(
         log.error(
             "could not check persisted identity-gate quarantine (%r); "
             "forcing every guarded residency path off", exc)
-        return None
-    if state != "fail" and not session_fail:
         return None
     # The caller's setup sees the clone's worker args and either starts fresh
     # workers in stock mode or pushes the change to live workers before
@@ -205,3 +192,35 @@ def _enforce_persisted_quarantine(
     except Exception:
         pass
     return quarantined
+
+
+def _dual_failure(pair: Any, ledger: GateLedger,
+                  context: dict) -> tuple[str, dict | None, bool] | None:
+    """Return the failed combination, its row and whether the session vetoed it."""
+    from ..gate_ledger import GateLedgerView, gate_verdict_token
+    from . import dual_gate_read
+    from .common import _process_gate_verdict
+
+    generation = dual_gate_read.ProcessGeneration()
+    view = GateLedgerView.from_ledger(ledger)
+    unreadable = None
+    first, second = pair.specs
+    for spec, (key, signature) in zip((first, first, second), pair.keys, strict=True):
+        label = f"{spec['unet_name']} (combination {key})"
+        try:
+            result = view.lookup_with_integrity(key, signature, pair.commit, context)
+            if result.state == "fail":
+                return label, result.entry, False
+            token = gate_verdict_token(key, signature.current, pair.commit, context, view=view)
+            if _process_gate_verdict(token) == "FAIL":
+                return label, None, True
+        except WorkerRuntimeMismatch:
+            raise
+        except (OSError, RuntimeError, ValueError) as exc:
+            # A source-dependent query can fail while an exact FAIL on the
+            # other slot remains readable. Preserve its scoped diagnostic.
+            unreadable = exc
+    if unreadable is not None:
+        raise unreadable
+    generation.require_current()
+    return None

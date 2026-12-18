@@ -107,6 +107,11 @@ def refuse_unresolved(labelled: Iterable[tuple[str, str]]) -> None:
 
 def artifact_signature(path: str) -> str:
     """Return a stable start/middle/end fingerprint with at most 3 MiB I/O."""
+    return capture_signature(path)[0]
+
+
+def capture_signature(path: str) -> tuple[str, tuple | None]:
+    """Return the bounded signature and its checked local descriptor identity together."""
     for _attempt in range(2):
         fd = None
         offsets: tuple[int, ...] = ()
@@ -125,7 +130,7 @@ def artifact_signature(path: str) -> str:
                 after_path = os.stat(path)
                 if (_artifact_stat_key(path, after_fd) == key
                         and _artifact_stat_key(path, after_path) == key):
-                    return cached
+                    return cached, key
                 continue
 
             offsets = _sample_offsets(size)
@@ -143,8 +148,11 @@ def artifact_signature(path: str) -> str:
 
             after_fd = os.fstat(fd)
             after_path = os.stat(path)
+            if (_artifact_stat_key(path, after_fd) != key
+                    or _artifact_stat_key(path, after_path) != key):
+                continue
         except OSError:
-            return "unreadable"
+            return "unreadable", None
         finally:
             if fd is not None:
                 _advise_sampled_ranges_dontneed(fd, offsets, size)
@@ -152,14 +160,11 @@ def artifact_signature(path: str) -> str:
                     os.close(fd)
                 except OSError:
                     pass
-        if (_artifact_stat_key(path, after_fd) != key
-                or _artifact_stat_key(path, after_path) != key):
-            continue
 
         value = digest.hexdigest()[:24]
         with _ARTIFACT_CACHE_LOCK:
             _ARTIFACT_CACHE[key] = value
             while len(_ARTIFACT_CACHE) > _ARTIFACT_CACHE_LIMIT:
                 _ARTIFACT_CACHE.pop(next(iter(_ARTIFACT_CACHE)))
-        return value
-    return "unstable"
+        return value, key
+    return "unstable", None

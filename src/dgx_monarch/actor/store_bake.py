@@ -15,6 +15,7 @@ from typing import Any
 
 from ..constants import TRANSITION_HOT_SWAP
 from ..log import get_logger
+from ..mesh_safety import ArtifactBindingError
 from ..transfer_utils import (
     failure_summary,
     raise_with_distinct_cause,
@@ -22,7 +23,7 @@ from ..transfer_utils import (
     safe_call,
     safe_note,
 )
-from . import slab_lifetime, store_identity
+from . import dual_open, slab_lifetime, stock_open, store_identity
 from .store_hot_swap import (
     _placed_bytes,
     copies_off_the_gpu,
@@ -126,7 +127,7 @@ def _restore_and_bake(store, stored, active, unet_name: str, settle: SwapSettle)
     covered = (set(old.mapped) | set(old.quant) | set(old.resident)) if old else set()
     novel = [k for k in patch_keys if k not in covered]
     fresh = None
-    if novel:
+    if novel and dual_open.current() is None:
         # New keys are pristine here and must be captured before baking.
         # Resolve through model_store to retain its injectable path seam.
         from . import model_store as _ms
@@ -141,6 +142,7 @@ def _restore_and_bake(store, stored, active, unet_name: str, settle: SwapSettle)
                 "from disk",
                 failure_summary(exc),
             )
+    stock_open.guard(bake=True)
     for key in patch_keys:
         if key not in baked:
             bake_one(key)
@@ -218,6 +220,7 @@ def verify_key(store, active, key: str) -> None:
     # look like semantic divergence.
     device = getattr(active, "load_device", None) or live_tensor(active.model, key).device
     ref = active.patch_weight_to_device(key, device_to=device, return_weight=True)
+    stock_open.guard(bake=True)
     store._bake_key(active, key)
     ours = live_tensor(active.model, key)
     ref_q, ours_q = hasattr(ref, "dequantize"), hasattr(ours, "dequantize")
@@ -266,6 +269,7 @@ def bake_key(active, key: str) -> None:
     bake_device = getattr(active, "load_device", None) or weight.device
     cast = lora_cast_time.cast_time_weight(active, key, bake_device)
     if cast is not None:
+        stock_open.guard(bake=True)
         lora_cast_time.store(active.model, key, cast, in_place=True)
         return
     temp = mm.cast_to_device(
@@ -276,8 +280,10 @@ def bake_key(active, key: str) -> None:
     if set_func is None:
         out = comfy.float.stochastic_rounding(
             out, weight.dtype, seed=comfy.utils.string_to_seed(key))
+        stock_open.guard(bake=True)
         comfy.utils.copy_to_param(active.model, key, out)
     else:
+        stock_open.guard(bake=True)
         set_func(out, inplace_update=False, seed=comfy.utils.string_to_seed(key))
     del temp, out
 
@@ -357,7 +363,9 @@ def lazy_swap_transition(
     store._drop_failed.add(slot)
     try:
         t1 = time.perf_counter()
-        active = store._build_active(stored.base_patcher, lora_stack)
+        build = stock_open.swap(store, slot, stored, unet_name, lora_stack, requested_identity)
+        with stock_open.building(build):
+            active = store._build_active(stored.base_patcher, lora_stack)
         t_build = time.perf_counter() - t1
         misfits = slab_misfits(stored, active)
         if misfits:
@@ -372,8 +380,14 @@ def lazy_swap_transition(
         t1 = time.perf_counter()
         previous = stored.unbake
         patched = len(getattr(active, "patches", None) or ())  # the swap clears them
+        stock_open.guard(bake=True)
+        if dual_open.current() is not None:
+            from .in_place_fallback import is_bare_stock
+
+            dual_open._require(is_bare_stock(stored))
+        stock_open.revoke(stored)
         record = store._lazy_swap(stored, active, unet_name)
-        if record is None and lora_stack and not patched:
+        if record is None and lora_stack and not patched and dual_open.current() is None:
             # A stack that patches no weight (its keys match nothing in this
             # model) leaves the base pristine. An empty record keeps the next
             # change lazy; without one that change would reload from disk.
@@ -382,11 +396,13 @@ def lazy_swap_transition(
         store_identity.assert_stable_identity(
             request_artifact_identity(unet_name, lora_stack), requested_identity,
             "applying a lazy hot-swap")
+        stock_open.guard()
     except (UnsupportedModelError, UnbakeRefused):
         # A typed launch refusal, or a stack refused before any weight was
         # written: the resident still holds its old stack intact, and a fresh
         # load would only meet the same refusal after dropping it.
-        store._drop_failed.discard(slot)
+        if not getattr(getattr(stored, "stock_pin", None), "revoked", False):
+            store._drop_failed.discard(slot)
         raise
     except BaseException as exc:
         stored = None
@@ -403,6 +419,8 @@ def lazy_swap_transition(
         stored.request_key = (*base_key, stored.lora_sig, stored.quant_kind)
         stored.artifact_identity = requested_identity
         stored.artifact_stat_keys = opened_keys
+        stock_open.publish(stored, build)
+        stock_open.adopted(slot, stored)
         store._drop_failed.discard(slot)
         _best_effort(
             logger.info, "model store [%s]: %s (lazy un-bake) -- %s loras=%s "
@@ -442,6 +460,7 @@ def lazy_swap_transition(
                 _best_effort(setattr, discard_exc, "__traceback__", None)
             raise_with_distinct_cause(strongest, cause)
         store._drop_failed.discard(slot)
-        if not isinstance(lazy_failed, Exception):
+        if (dual_open.current() is not None or isinstance(lazy_failed, ArtifactBindingError)
+                or not isinstance(lazy_failed, Exception)):
             raise lazy_failed from None
     return None

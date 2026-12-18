@@ -48,8 +48,9 @@ from dgx_monarch import (
     h3_rows,
     mesh_safety,
 )
-from dgx_monarch.nodes import loader_graph, loader_preflight, recycle_drain, render_preflight
+from dgx_monarch.nodes import loader_graph, loader_preflight, render_preflight, residency_record
 from dgx_monarch.refusal import GUARDS, parse_refusal_tag
+from residency_status_helpers import ready_group, status_row
 
 REPO = Path(__file__).resolve().parents[1]
 SRC = REPO / "src" / "dgx_monarch"
@@ -76,7 +77,7 @@ LONG_UNET_NAME = (
     "MiniMax-H3/minimax_h3_ref2va_bf16_convrot_int8_pruned.safetensors")
 
 # --- h3_calibration.py postures, per rank on a 121.6 GiB DGX Spark ----------
-# RESIDENT: an explicit preset (or a memo) already put the DiT, the text
+# RESIDENT: a load the residency record holds already put the DiT, the text
 # encoder and both VAEs in the reading. The vanilla single-process bf16
 # reference run left a 28.4 GiB MemAvailable floor (docs/VALIDATION.md).
 # h3_calibration.py reads it as the post-render floor at Config A, with about
@@ -947,7 +948,7 @@ def test_the_362_frame_pair_render_fits_both_readings_that_refused_it(mem):
     """The session's second request (51.5 GiB usable) and the gate's slab path
     (56.3 GiB usable) both refused under the 2026-08-05 constants, 8.7 and
     3.8 GiB short, though the first render completed from a lower reading.
-    The explicit preset loaded the weights, so they are credited."""
+    The loader placed the weights before the check, so they are credited."""
     estimate = _estimate(ROWS_362, sp=2, weight=DIT_REF2VA_INT8_PRUNED,
                          resident=True, mem=mem)
     if not estimate.fits:
@@ -1098,12 +1099,12 @@ def test_config_b_single_rank_int8_fits():
 def test_config_b_single_rank_int8_with_an_explicit_preset_fits():
     """The single-GPU Config B int8-convrot completion (see
     MEM_SINGLE_RANK_INT8), charged at the non-pruned file: the tightest
-    single-rank pass constraint. Its explicit preset means the weights were
-    already resident, so nothing is charged for them."""
+    single-rank pass constraint. The weights were already resident at the
+    check, so nothing is charged for them."""
     estimate = _estimate(ROWS_B, sp=1, weight=DIT_REF2VA_INT8, resident=True,
                          mem=MEM_SINGLE_RANK_INT8)
     if estimate.weight_bytes:
-        pytest.fail("an explicit preset credits the weight term")
+        pytest.fail("resident weights must be credited")
     if not estimate.fits:
         pytest.fail(f"a hardware-proven single-rank Config B run was refused: "
                     f"{estimate.projected / _GIB:.2f} GiB against "
@@ -1489,9 +1490,7 @@ def _render_rig(monkeypatch, tmp_path, *, size: int, mem: int,
     monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: mem)
     monkeypatch.setattr(driver_footprint, "driver_footprint_preflight",
                         lambda *_a, **_kw: None)
-    monkeypatch.setattr(render_preflight, "_LAST_RENDERED_UNET", None)
-    monkeypatch.setattr(render_preflight, "_LAST_SUBMITTED_UNET", None)
-    monkeypatch.setattr(render_preflight, "_LAST_DRIVER_CHARGED_UNET", None)
+    residency_record.reset()
     config_args = dict(config_worker_args or {})
     handle = types.SimpleNamespace(owns_hosts=False, world=world)
     handle.effective_worker_args = (
@@ -1500,7 +1499,7 @@ def _render_rig(monkeypatch, tmp_path, *, size: int, mem: int,
         topology_preset=preset, worker_args=dict(worker_args or {}),
         world=world, handle=handle)
     if preset != "auto":
-        recycle_drain.note_loader_ran(UNET_NAME)  # an explicit preset's loader node ran for it
+        residency_record.placed({"cond": UNET_NAME})  # an explicit preset's loader node loaded it
     model = types.SimpleNamespace(unet_name=UNET_NAME, mesh=mesh,
                                   options=dict(options or {}))
     return model, _latent(canvas)
@@ -1576,7 +1575,7 @@ def test_skips_every_other_family(monkeypatch, tmp_path):
     _run(model, latent)
     h3_activation.preflight_h3_activation_for_request(
         model, _request(), latent, family="krea2", path="x", unet_name="x",
-        memo_credit=False)   # no raise
+        credit=False)   # no raise
     if seen:
         pytest.fail("an unregistered family must never reach the estimator")
 
@@ -1598,13 +1597,11 @@ def test_skips_discrete_gpu_and_off_linux(monkeypatch, tmp_path, break_it):
 
 
 def test_a_dtype_cast_still_charges_activations(monkeypatch, tmp_path):
-    """A cast invalidates the weight term and nothing else: the packed stream
-    carries the text-encoder output dtype, so the activation estimate does not
-    depend on the cast. Standing the whole guard down would leave the incident
-    shape reachable with a supported widget value."""
+    """An unpriced cast still needs the packed activation check."""
     model, latent = _render_rig(monkeypatch, tmp_path, size=DIT_REF2VA_BF16,
                                 mem=MEM_SHORT,
-                                options={"weight_dtype": "fp8_e4m3fn"})
+                                options={"weight_dtype": "fp8_e4m3fn"},
+                                worker_args={"comfy_managed": True})
     with pytest.raises(mesh_safety.StockLoadCapacityError) as excinfo:
         _run(model, latent)
     message = str(excinfo.value)
@@ -1649,9 +1646,10 @@ def test_driver_preflight_env_does_not_stand_this_guard_down(monkeypatch, tmp_pa
 def test_an_explicit_preset_credits_the_weight_term_on_a_cold_session(
         monkeypatch, tmp_path):
     """A double charge: on the first render of a session under an explicit
-    preset every memo is unset, yet the loader node has already loaded the
-    checkpoint eagerly, so its bytes are inside this MemAvailable reading.
-    Charging them again false-refuses two hardware-proven runs."""
+    preset no render has run, yet the loader node has already loaded the
+    checkpoint eagerly (its load wrote the residency record), so its bytes are
+    inside this MemAvailable reading. Charging them again false-refuses two
+    hardware-proven runs."""
     seen = _record_estimates(monkeypatch)
     model, latent = _render_rig(monkeypatch, tmp_path, size=DIT_REF2VA_BF16,
                                 mem=MEM_RESIDENT, preset="uly2", world=2,
@@ -1660,22 +1658,29 @@ def test_an_explicit_preset_credits_the_weight_term_on_a_cold_session(
     if not seen:
         pytest.fail("the estimator must run for an explicit preset")
     if seen[0].weight_bytes:
-        pytest.fail(f"an explicit preset credits the weight term, charged "
+        pytest.fail(f"the eager load earned credit, but the estimate charged "
                     f"{seen[0].weight_bytes} bytes")
 
 
-@pytest.mark.parametrize("memo", ["_LAST_RENDERED_UNET", "_LAST_SUBMITTED_UNET",
-                                  "_LAST_DRIVER_CHARGED_UNET"])
-def test_each_residency_memo_credits_the_weight_term(monkeypatch, tmp_path, memo):
+@pytest.mark.parametrize("word", ["rendered", "in flight", "confirmed after a failure"])
+def test_each_residency_word_credits_the_weight_term(monkeypatch, tmp_path, word):
     """A warm re-render, a depth>=2 pipelined submit and a retry after a failed
-    render each leave the checkpoint resident under a different memo."""
+    render the Workers confirm each leave the checkpoint resident in the record."""
     seen = _record_estimates(monkeypatch)
     model, latent = _render_rig(monkeypatch, tmp_path, size=DIT_REF2VA_BF16,
                                 mem=MEM_RESIDENT, canvas=CONFIG_A)
-    monkeypatch.setattr(render_preflight, memo, UNET_NAME)
+    token = residency_record.dispatched({"cond": UNET_NAME})
+    if word == "rendered":
+        residency_record.settled(token)
+    elif word == "confirmed after a failure":
+        residency_record.failed(token)
+        held = {"request_key": repr((UNET_NAME, (), (), "bf16"))}
+        ready_group(model.mesh.handle)
+        model.mesh.handle.call_all = lambda *_a, **_k: [
+            status_row(0, 1, cond=held)]
     _run(model, latent)
     if not seen or seen[0].weight_bytes:
-        pytest.fail(f"{memo} must credit the weight term: {seen}")
+        pytest.fail(f"{word} must credit the weight term: {seen}")
 
 
 @pytest.mark.parametrize("where", ["live", "config"])
@@ -1812,17 +1817,20 @@ def test_a_remote_rank_zero_is_either_credited_or_the_omission_is_named():
 
 # 6. Placement: neither caller names the guard's modules or can route around it.
 
-def test_render_site_samples_the_memos_before_the_driver_delegation():
-    """Ordering trap: `_driver_footprint_preflight_for_request` stamps
-    _LAST_DRIVER_CHARGED_UNET for this render when it clears a pending load, so
-    reading the memos after it would credit this render for its own charge and
-    zero the weight term on the first render of every session."""
+def test_render_site_samples_the_credit_once_before_the_driver_delegation():
+    """The render site asks the residency record once, before every check: a
+    slot in doubt is settled by one question to the Workers, and each check
+    and its re-check after the rescue read the same word."""
     tree = ast.parse((SRC / "nodes" / "render_preflight.py").read_text())
     host = next(node for node in ast.walk(tree)
                 if isinstance(node, ast.FunctionDef)
                 and node.name == "activation_footprint_preflight_for_request")
+    asks = [node for node in ast.walk(host)
+            if isinstance(node, ast.Attribute) and node.attr == "credit"]
+    if len(asks) != 1:
+        pytest.fail(f"the record must be asked once, saw {len(asks)}")
     memo = [node.lineno for node in ast.walk(host)
-            if isinstance(node, ast.Name) and node.id == "memo_credit"]
+            if isinstance(node, ast.Name) and node.id == "credit"]
     delegation = [node.lineno for node in ast.walk(host)
                   if isinstance(node, ast.Call)
                   and getattr(node.func, "id", "") == "_driver_footprint_preflight_for_request"]
@@ -1885,13 +1893,14 @@ def test_the_refusal_points_at_a_troubleshooting_entry_that_exists():
 
 def test_h3_modules_are_leaves():
     """From dgx_monarch, h3_activation may import mesh_safety, driver_footprint, refusal, log,
-    h3_rows, h3_calibration and swap_credit (itself a leaf with no project import) only. h3_rows
+    h3_rows, h3_calibration, swap_credit (itself a leaf with no project import) and
+    h3_context_windows (which imports h3_rows alone) only. h3_rows
     and h3_calibration import nothing from dgx_monarch, so they stay testable
     on CPU with hand-built fakes and pull no runtime into the driver's node
-    path. None of the three imports torch or comfy."""
+    path. None of the four imports torch or comfy."""
     roots = {"torch", "comfy", "comfy_extras", "folder_paths", "nodes",
              "subprocess", "mesh", "actor"}
-    for name in ("h3_rows.py", "h3_calibration.py", "h3_activation.py"):
+    for name in ("h3_rows.py", "h3_calibration.py", "h3_activation.py", "h3_context_windows.py"):
         path = SRC / name
         tree = ast.parse(path.read_text(), filename=str(path))
         imported: list[str] = []
@@ -1918,10 +1927,12 @@ def test_h3_modules_are_leaves():
                         f"{relative or imported}")
         if name == "h3_activation.py":
             allowed = {"mesh_safety", "driver_footprint", "refusal", "h3_rows",
-                       "h3_calibration", "log", "swap_credit"}
+                       "h3_calibration", "log", "swap_credit", "h3_context_windows"}
             stray = [item for item in relative if item not in allowed]
             if stray:
                 pytest.fail(f"h3_activation may not import {stray}")
+        if name == "h3_context_windows.py" and set(relative) - {"h3_rows"}:
+            pytest.fail(f"h3_context_windows may import h3_rows alone: {relative}")
 
 
 def test_the_calibration_record_is_its_own_leaf():

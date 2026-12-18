@@ -120,7 +120,7 @@ class RankPrice:
     retained_failed_load_slabs: int = 0
     failed_load_cleanup_pending: bool = False
     reason: str = ""
-    # Advisory (actor_footprint.py): they only decide the old-model card.
+    # Older replies omit these. Present names also identify a reuse or a same-model stack read.
     resident_names: dict[str, str | None] = field(default_factory=_no_residents)
     resident_bytes: dict[str, int] = field(default_factory=dict)
     arena_bytes: int = 0
@@ -145,9 +145,8 @@ class RankPrice:
             "rung": self.rung,
             "use_slab": bool(self.use_slab),
             "priced": bool(self.priced),
-            "measured": None if self.measured is None else dict(self.measured),
-            "slab_measured": (None if self.slab_measured is None
-                              else dict(self.slab_measured)),
+            "measured": actor_footprint.copy_measured(self.measured),
+            "slab_measured": actor_footprint.copy_measured(self.slab_measured),
             "blocker": None if self.blocker is None else list(self.blocker),
             "descriptor": descriptor,
             "would_load": self.would_load,
@@ -187,8 +186,8 @@ class RankPrice:
             rung=row["rung"],
             use_slab=bool(row["use_slab"]),
             priced=bool(row["priced"]),
-            measured=row["measured"],
-            slab_measured=row["slab_measured"],
+            measured=actor_footprint.copy_measured(row["measured"]),
+            slab_measured=actor_footprint.copy_measured(row["slab_measured"]),
             blocker=blocker,
             descriptor=row["descriptor"],
             would_load=row["would_load"],
@@ -209,8 +208,7 @@ ROW_KEYS: frozenset[str] = frozenset({
     "slot", "shmem_bytes", "retained_failed_load_slabs",
     "failed_load_cleanup_pending", "reason", *actor_footprint.ADVISORY_ROW_KEYS,
 })
-# An older Worker's row lacks these and still reads, as "unknown": they only
-# ever withhold a card, so a default here never turns a refusal into an admit.
+# Older rows still read as "unknown". An unnamed copy cannot fund a clear.
 ADVISORY_ROW_KEYS = actor_footprint.ADVISORY_ROW_KEYS
 
 

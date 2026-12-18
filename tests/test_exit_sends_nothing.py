@@ -29,6 +29,8 @@ from dgx_monarch import (
     vae_decode_remote,
 )
 from dgx_monarch.actor.capacity_quote import RankPrice
+from dgx_monarch.capacity_fit import StockFit
+from quote_slot_helpers import quote_slots
 from topology_transition_helpers import _acks, _dispatch_sample, _Endpoint, _Future, _handle, _ValueMesh, _Workers
 
 EXITING = pytest.mark.parametrize("exiting", [True, False], ids=["exiting", "not_exiting"])
@@ -341,8 +343,12 @@ def _quoting(handle) -> list[int]:
 
     def slice_(**coords):
         rank = coords["gpus"]
-        row = {"host": f"box{rank}", "rank": rank, "quotes": [
-            RankPrice(verdict="fits", rung="stock_fits", reason="fits").to_row()]}
+        size = 1 << 30
+        fit = StockFit(True, True, size, 64 << 30)
+        price = RankPrice(verdict="fits", rung="stock_fits", reason="fits", priced=True,
+                          measured=fit.measured(), checkpoint_bytes=size, slot="cond", would_load="fresh")
+        row = {"host": f"box{rank}", "rank": rank, "world": handle.world,
+               "setup": True, "quotes": [price.to_row()]}
         return SimpleNamespace(capacity_quote=SimpleNamespace(
             call_one=lambda _request: asked.append(rank) or _Future(row)))
 
@@ -351,7 +357,8 @@ def _quoting(handle) -> list[int]:
 
 
 @EXITING
-def test_a_price_sends_no_quote_at_exit(flag, exiting):
+def test_a_price_sends_no_quote_at_exit(flag, exiting, monkeypatch):
+    clock = quote_slots(monkeypatch, cutoff=1.0)
     handle, _old, _new = _handle(_Workers([]))
     asked = _quoting(handle)
     if exiting:
@@ -359,8 +366,11 @@ def test_a_price_sends_no_quote_at_exit(flag, exiting):
         with pytest.raises(driver_exit.DriverExitingError):
             capacity_agreement.collect(handle, {}, 2, deadline_s=1.0)
         assert asked == []
+        assert not clock.slots and not clock.reads
         return
     answers = capacity_agreement.collect(handle, {}, 2, deadline_s=1.0)
+    assert len(clock.slots) == len(clock.reads) == 2
+    assert all(len(answer.quotes) == 1 and answer.quotes[0].priced for answer in answers)
     assert asked == [0, 1] and [bool(answer.silent) for answer in answers] == [False, False]
 
 

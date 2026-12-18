@@ -12,6 +12,12 @@ import types
 
 import pytest
 
+from classic_replay_helpers import decision as decision
+from classic_replay_helpers import files as files
+from classic_replay_helpers import ordered
+from classic_replay_helpers import paired as paired
+from classic_replay_helpers import replay as replay
+from classic_replay_helpers import stock as stock
 from dgx_monarch import capacity_classic_bake as price
 from dgx_monarch import capacity_fit, mesh_safety
 from dgx_monarch.actor import capacity_quote as cq
@@ -22,6 +28,7 @@ from dgx_monarch.actor.store_detect import LivePrecisionEvidence
 from dgx_monarch.actor.stored_model import StoredModel
 from store_ensure_helpers import rig as rig  # a fixture tests ask for by name.
 from test_capacity_lora_bake import _resolver, _write_safetensors
+from test_dual_open import A, B, X
 from test_lora_backup_credit import BASE, BF16_BYTES, LORA, LORA_FILES, NARROW, _b3_store
 from test_lora_backup_credit import quote as quote  # a fixture tests ask for by name.
 
@@ -264,32 +271,31 @@ def test_a_slot_the_store_sets_aside_is_quoted_the_fresh_load_and_no_in_place_ba
     assert unproven["bake"] == "classic" and "identity-gate PASS" in unproven["in_place_note"]
 
 
-def test_a_pairs_second_model_takes_the_bake_that_fits_the_budget_the_first_leaves(quote, monkeypatch, tmp_path):
+def test_a_pairs_second_model_takes_the_bake_that_fits_the_budget_the_first_leaves(replay):
     """The store bakes the second model beside the loaded first, so the quote chooses after the first's charge."""
-    quote(_b3_store(), [(LORA, 1.0)])  # installs the fixture's seams
-    small = tmp_path / "pair.safetensors"
-    with open(small, "wb") as handle:
-        handle.truncate(10 * GIB)
-    monkeypatch.setattr(ms, "resolve_model_path", lambda _kind, _name: str(small))
-    store = ms.ModelStore()
-    store.lora_low_rss = False
-    store.slab_weights = False
+    replay.sizes.update({A: 10 * GIB, B: 10 * GIB, X: LORA_FILES[LORA]})
     stock = capacity_fit.stock_required_bytes(10 * GIB)
     classic = stock + UNREAD_TERM + LORA_FILES[LORA]
-    specs = [{"unet_name": "first.safetensors", "options": {}, "slot": "cond"},
-             {"unet_name": "second.safetensors", "options": {}, "slot": "uncond",
-              "loras": [{"name": LORA, "strength": 1.0}]}]
+    specs = ordered(first=False, count=1)
+    specs[1]["loras"][0]["strength"] = 1.0
     reading = 2 * stock + GIB  # beside the first model the bare base and its in-place bake fit; the classic does not
     assert classic <= reading < stock + classic
-    first, second = _rows(store, monkeypatch, specs, reading, proven=True)
+    unsealed = replay.raw(specs, reading, True)
+    assert unsealed[1]["verdict"] == cq.VERDICT_REFUSE
+    assert unsealed[1]["measured"]["required_bytes"] == classic
+    assert unsealed[1]["measured"]["mem_available_bytes"] == reading - stock
+    assert "identity-gate PASS" in unsealed[1]["measured"]["in_place_note"]
+    first, second = (row.to_row() for row in replay.run(specs, reading))
+    assert first["measured"]["required_bytes"] == second["measured"]["required_bytes"] == stock
     assert first["verdict"] == cq.VERDICT_FITS and "bake" not in first["measured"]
     assert second["verdict"] == cq.VERDICT_FITS and second["measured"]["bake"] == "in_place"
     assert second["measured"]["mem_available_bytes"] == reading - stock  # the first's charge, taken off once
     # Priced alone at the same reading the same slot keeps the classic bake.
-    alone = _rows(store, monkeypatch, specs[1:], reading, proven=True)[0]
+    alone = replay.raw(specs[1:], reading, True)[0]
+    assert alone["measured"]["required_bytes"] == classic
     assert alone["verdict"] == cq.VERDICT_FITS and alone["measured"]["bake"] == "classic"
     # Without the permission the pair is refused, and the row says what was left and why no in-place bake.
-    refused = _rows(store, monkeypatch, specs, reading)[1]
+    refused = replay.raw(specs, reading, False)[1]
     assert refused["verdict"] == cq.VERDICT_REFUSE and refused["measured"]["bake"] == "classic"
     assert "identity-gate PASS" in refused["measured"]["in_place_note"]
 

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .log import get_logger
+from .refusal import RefusalClass, refusal
 
 MAX_HEADER_BYTES = 256 * 1024 * 1024
 
@@ -230,6 +231,10 @@ def read_safetensors_header(path: str | os.PathLike[str]) -> SafetensorsHeader:
             or SafetensorsFileIdentity.from_stat(after_path) != identity
         ):
             raise SafetensorsHeaderError(f"{display}: checkpoint changed while reading header")
+    except OSError as exc:  # the stat or a read of the opened file failed: no header to read
+        raise SafetensorsHeaderError(refusal(RefusalClass.PHYSICS, (
+            f"{display}: cannot read checkpoint ({exc}). Use a readable regular file "
+            "on a disk that answers, or another copy of the checkpoint instead"))) from exc
     finally:
         os.close(fd)
 

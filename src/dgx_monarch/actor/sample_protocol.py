@@ -11,15 +11,18 @@ import time
 from types import ModuleType
 from typing import Any
 
+from .. import adoption_evidence
 from ..model_sampling import normalize_model_sampling
 from . import (
     cancel_agreement,
     context_windows_render,
     dm_cfg2_residency,
+    dual_bake_use,
     guidance_render,
     latent_outputs,
     model_sampling_render,
     rank_readiness,
+    sample_adoption,
     store_fsdp,
     worker_compile,
     worker_env,
@@ -197,13 +200,8 @@ def run_sample(
     # guard below, by crossing it, and on a fleet at the first step boundary after
     # the readiness exchange (actor/cancel_agreement.py).
     alone = int(getattr(worker, "world", 0) or 0) < 2
+    requested = adoption_evidence.CONTEXT_REQUEST_KEY in request
 
-    model_spec = request["model"]
-    model_sampling = normalize_model_sampling(model_spec.get("model_sampling"))
-    uncond_sampling = None
-    if request.get("uncond_model"):
-        uncond_sampling = normalize_model_sampling(
-            request["uncond_model"].get("model_sampling"))
     from .sampling import RenderCancelledError
 
     # dm-cfg2 residency: cfg rank 0 keeps only the conditional checkpoint and cfg
@@ -222,78 +220,85 @@ def run_sample(
     # guard's exchange. A cancel never crosses the not-ready flag (the peer would
     # refuse): it crosses its own CANCELLED, which the peer reads as its cancel.
     readiness = _post_load_readiness(worker)
-    primary_sampling = model_sampling
-    from .. import accuracy_waiver, attention_pins
+    from .. import accuracy_waiver, attention_pins, custom_guidance
     from ..adapters import quant_activation_scale
     pins = None
     try:
-        # Inside the guard: a rank refusing alone here (no setup, a file replaced
-        # on this box after the parity preflight) still crosses the exchange its
-        # peers reach, so they refuse at once instead of waiting out the stall budget.
+        # A rank refusing here still joins the readiness exchange so its peers
+        # refuse before the first collective, even for a host-specific fault.
         if worker._setup_key is None:
             raise RuntimeError("sample before setup(): the Init node must run first")
+        model_spec = request["model"]
+        primary_sampling = normalize_model_sampling(model_spec.get("model_sampling"))
+        uncond_sampling = None
+        if request.get("uncond_model"):
+            uncond_sampling = normalize_model_sampling(request["uncond_model"].get("model_sampling"))
         expected_artifacts = worker_env.verify_sample_artifact_authorization(
             worker, request, request_artifact_identity)
         worker_env.activate_accuracy_waivers(request)  # before any load or injection
         context_windows_render.assert_sequential_supported(request, getattr(worker, "topology", {}) or {})
         raise_if_sample_cancelled(cancel_event)
-        if request.get("sage_kernel"):
-            # Resolve the per-render kernel (sage or sol; the request field is
-            # named sage_kernel for wire compatibility) before a fresh model
-            # injects its family attention. A Sage render must not construct the
-            # Wan TORCH_FLASH treatment because setup's default was flash. Inside
-            # the guard: a kernel this rank cannot build refuses on every rank
-            # before any collective (a missing Sage package is checked after the load).
-            worker._attn.configure(
-                request["sage_kernel"],
-                bool(request.get("sync_ulysses", True)),
-                topology=worker.topology,
-                world=worker.world,
-                setup_generation=worker._setup_generation,
-            )
-            raise_if_sample_cancelled(cancel_event)
-        dm2_slot = dual_model_cfg2_slot(worker, request)
-        if dm2_slot == "uncond":
-            uspec = request["uncond_model"]
-            patcher, transition = store_fsdp.ensure(
-                worker, uspec["unet_name"], uspec.get("options"),
-                uspec.get("loras"), slot="uncond", on_base_loaded=worker._inject_for_topology,
-                rescue_consent=worker_env.sample_rescue_consent(request), sample_request=request)
-            worker_env.assert_resident_artifact_identity(
-                worker, "uncond", expected_artifacts[1])
-            # The driver keys every grant of a dual-model render on the
-            # conditional checkpoint (consent_waiver.stamp_request), so a card
-            # this rank raises names that checkpoint, not the one it holds.
-            accuracy_waiver.bind_model(
-                model_spec["unet_name"], model_spec.get("options"), model_spec.get("loras"),
-                getattr(worker, "topology", {}), getattr(worker, "world", 0), dispatch=True)
-            primary_sampling = uncond_sampling
-            raise_if_sample_cancelled(cancel_event)
-            worker._check_uma_reserve()
-            uncond_patcher = None
-        else:
-            patcher, transition = store_fsdp.ensure(
-                worker, model_spec["unet_name"], model_spec.get("options"),
-                model_spec.get("loras"), slot="cond", on_base_loaded=worker._inject_for_topology,
-                rescue_consent=worker_env.sample_rescue_consent(request), sample_request=request)
-            worker_env.assert_resident_artifact_identity(
-                worker, "cond", expected_artifacts[0])
-            raise_if_sample_cancelled(cancel_event)
-
-            worker._check_uma_reserve()
-            uncond_patcher = None
-            # Under dm-cfg2 (dm2_slot == "cond") cfg rank 0 skips the unconditional
-            # load; the both-resident dual-model path (dm2_slot None) loads it as
-            # the second model.
-            if dm2_slot is None and request.get("uncond_model"):
+        custom_guidance.check_dual_schedule(request, int((getattr(worker, "topology", {}) or {}).get("cfg", 1)))
+        with dual_bake_use.sample(worker, request, expected_artifacts, cancel_event=cancel_event, dispatch=True) as use:
+            if request.get("sage_kernel"):
+                # Resolve the per-render kernel (sage or sol; the request field is
+                # named sage_kernel for wire compatibility) before a fresh model
+                # injects its family attention. A Sage render must not construct the
+                # Wan TORCH_FLASH treatment because setup's default was flash. Inside
+                # the guard: a kernel this rank cannot build refuses on every rank
+                # before any collective (a missing Sage package is checked after the load).
+                worker._attn.configure(
+                    request["sage_kernel"],
+                    bool(request.get("sync_ulysses", True)),
+                    topology=worker.topology,
+                    world=worker.world,
+                    setup_generation=worker._setup_generation,
+                )
                 raise_if_sample_cancelled(cancel_event)
+            dm2_slot = dual_model_cfg2_slot(worker, request)
+            if dm2_slot == "uncond":
                 uspec = request["uncond_model"]
-                uncond_patcher, _uncond_transition = store_fsdp.ensure(
+                patcher, transition = store_fsdp.ensure(
                     worker, uspec["unet_name"], uspec.get("options"),
                     uspec.get("loras"), slot="uncond", on_base_loaded=worker._inject_for_topology,
-                    sample_request=request)
+                    rescue_consent=worker_env.sample_rescue_consent(request), sample_request=request)
                 worker_env.assert_resident_artifact_identity(
                     worker, "uncond", expected_artifacts[1])
+                # The driver keys every grant of a dual-model render on the
+                # conditional checkpoint (consent_waiver.stamp_request), so a card
+                # this rank raises names that checkpoint, not the one it holds.
+                accuracy_waiver.bind_model(
+                    model_spec["unet_name"], model_spec.get("options"), model_spec.get("loras"),
+                    getattr(worker, "topology", {}), getattr(worker, "world", 0), dispatch=True)
+                primary_sampling = uncond_sampling
+                raise_if_sample_cancelled(cancel_event)
+                worker._check_uma_reserve()
+                uncond_patcher = None
+            else:
+                with use.slot_load("cond"):
+                    patcher, transition = store_fsdp.ensure(
+                        worker, model_spec["unet_name"], model_spec.get("options"),
+                        model_spec.get("loras"), slot="cond", on_base_loaded=worker._inject_for_topology,
+                        rescue_consent=worker_env.sample_rescue_consent(request), sample_request=request)
+                    worker_env.assert_resident_artifact_identity(
+                        worker, "cond", expected_artifacts[0])
+                raise_if_sample_cancelled(cancel_event)
+
+                worker._check_uma_reserve()
+                uncond_patcher = None
+                # Under dm-cfg2 (dm2_slot == "cond") cfg rank 0 skips the unconditional
+                # load; the both-resident dual-model path (dm2_slot None) loads it as
+                # the second model.
+                if dm2_slot is None and request.get("uncond_model"):
+                    raise_if_sample_cancelled(cancel_event)
+                    uspec = request["uncond_model"]
+                    with use.slot_load("uncond"):
+                        uncond_patcher, _uncond_transition = store_fsdp.ensure(
+                            worker, uspec["unet_name"], uspec.get("options"),
+                            uspec.get("loras"), slot="uncond", on_base_loaded=worker._inject_for_topology,
+                            sample_request=request)
+                        worker_env.assert_resident_artifact_identity(
+                            worker, "uncond", expected_artifacts[1])
         if request.get("sage_kernel") and int(worker.topology.get("ulysses", 1)) * int(
                 worker.topology.get("ring", 1)) > 1:
             # After the load, still inside the guard: only the loaded family's head dimension
@@ -326,10 +331,13 @@ def run_sample(
             pinned_by=request["uncond_model"]["unet_name"] if dm2_slot == "uncond" else None)
         # Class P, inside the guard: whether this ComfyUI has the stock node is a host fact.
         context_windows_render.assert_supported(request, getattr(resident, "family", None))
-        model_sampling_render.assert_supported(request, getattr(resident, "family", None))
+        model_sampling_render.assert_resident_supported(request, resident, worker.store)
         if worker.topology.get("ring", 1) > 1:
             # cuDNN Ring prepares here, inside the load guard, before the exchange.
             worker._attn.prepare_native_attention()
+        if readiness is not None:
+            rank_readiness.note_shared_scale(
+                quant_activation_scale.wrapped_linears(patcher, uncond_patcher))
     except RenderCancelledError:
         if readiness is not None:  # crossed in the readiness slot, which the peers read as their cancel
             cancel_agreement.cross_cancel(worker)
@@ -339,47 +347,39 @@ def run_sample(
             raise  # FSDP or one rank: sample_fleet.run_sample_in_fleet votes where a fleet needs it
         # NoReturn: exchange this rank's not-ready flag, then re-raise the cause.
         readiness.not_ready(exc)
+    except BaseException:
+        if readiness is not None:
+            rank_readiness.cross_not_ready()
+        raise
     if readiness is not None:
         # This rank loaded and matched; release the fleet or refuse if a peer did
         # not. Outside the try so its own refusal is never re-caught above. The
         # same exchange crosses each rank's count of shared-scale Linears.
-        rank_readiness.note_shared_scale(
-            quant_activation_scale.wrapped_linears(patcher, uncond_patcher))
         readiness.ready_or_raise()
     # Every rank that loaded reaches this point, FSDP included, so with
     # compile_dit on the ranks agree here to run one path (worker_compile).
     worker_compile.agree_on_compile(patcher, uncond_patcher, getattr(worker, "world", None))
     if alone:  # on a fleet the next step boundary stops every rank together
         raise_if_sample_cancelled(cancel_event)
-    # Class P on the resident the load guard read (#135). Every rank holds the
-    # same request, topology and family and issues no collective here, so a
-    # sharded MOSS-Image bias refuses every rank together before the sampler's
-    # first collective; a readiness exchange, where one runs, every rank has
-    # already crossed alike.
-    refuse_moss_image_attention_bias(worker, request, getattr(resident, "family", None))
-    # The same rule for UltraTex views on the Flux family (#148), on this rank's topology.
-    from ..adapters.flux_views import refuse_unproven_views
-    refuse_unproven_views(getattr(resident, "family", None), getattr(worker, "topology", {}) or {}, request)
+    with sample_adoption.agreement(requested and not alone):
+        refuse_moss_image_attention_bias(worker, request, getattr(resident, "family", None))
+        from ..adapters.flux_views import refuse_unproven_views
+        refuse_unproven_views(getattr(resident, "family", None), getattr(worker, "topology", {}) or {}, request)
 
-    # Opt-in proof only: full-content file identities are stable-read after
-    # ModelStore has adopted and checked every requested resident, but before
-    # any render-local patching or denoising. The returned structure is bounded
-    # and path-free; ordinary renders skip this I/O and keep their result shape.
-    from .. import adoption_evidence
-    from .comfy_bridge import resolve_model_path
+        # Read full identities only after adoption and before any render-local
+        # patching. Split guidance holds just one slot and cannot attest both.
+        from .comfy_bridge import resolve_model_path
 
-    # dm-cfg2 keeps one checkpoint per rank, so no single rank can prove both
-    # slots adopted; the cross-rank identity gate is the residency proof there.
-    resident_adoption_evidence = (
-        None if dm2_slot is not None
-        else adoption_evidence.build_worker_evidence(
-            worker,
-            request,
-            expected_artifacts,
-            resolver=resolve_model_path,
-            identity_fn=request_artifact_identity,
+        resident_adoption_evidence = (
+            None if not requested or dm2_slot is not None
+            else adoption_evidence.build_worker_evidence(
+                worker,
+                request,
+                expected_artifacts,
+                resolver=resolve_model_path,
+                identity_fn=request_artifact_identity,
+            )
         )
-    )
 
     # cfg-parallel asymmetric-prompt equalization (per-family rule). Pure cfg
     # topologies only: the mask-honoring paths (chroma's cond mask, krea2's

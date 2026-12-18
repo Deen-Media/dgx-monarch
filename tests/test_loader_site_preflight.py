@@ -873,7 +873,8 @@ def test_no_card_when_slab_is_already_the_requested_residency():
 
 
 def test_a_granted_consent_stands_the_refusal_down(monkeypatch):
-    grant = types.SimpleNamespace(consent_id="c-0123456789ab", granted_by="panel")
+    grant = types.SimpleNamespace(consent_id="c-0123456789ab", granted_by="panel",
+                                  capability_context=None)
     monkeypatch.setattr(consent_pending, "resolve",
                         lambda *, kind, path, context: grant)
     loader_preflight.preflight_loader_footprint(
@@ -889,7 +890,8 @@ def test_a_granted_consent_projects_slab_into_the_worker_args_the_load_uses(monk
     protection on this path and admit a load the host cannot hold, through the
     button that promised to prevent it.
     """
-    grant = types.SimpleNamespace(id="c-0123456789ab", consent_source="panel")
+    grant = types.SimpleNamespace(id="c-0123456789ab", consent_source="panel",
+                                  capability_context=None)
     monkeypatch.setattr(consent_pending, "resolve",
                         lambda *, kind, path, context: grant)
     mesh = _Mesh(worker_args={"slab_weights": "auto"})
@@ -904,7 +906,8 @@ def test_a_consent_is_never_honored_for_a_quarantined_combination(monkeypatch, t
     protocol blind."""
     from dgx_monarch.gate_ledger import GateLedger
 
-    grant = types.SimpleNamespace(id="c-0123456789ab", consent_source="panel")
+    grant = types.SimpleNamespace(id="c-0123456789ab", consent_source="panel",
+                                  capability_context=None)
     monkeypatch.setattr(consent_pending, "resolve",
                         lambda *, kind, path, context: grant)
     path = str(tmp_path / "diffusion_models" / FL2VA_BF16)
@@ -1116,7 +1119,7 @@ def test_a_worker_not_on_the_driver_host_is_not_charged(monkeypatch):
     mesh.handle.config = types.SimpleNamespace(
         hosts=(types.SimpleNamespace(name="a-host-that-is-not-this-box"),),
         worker_args={})
-    monkeypatch.setattr(driver_footprint, "rank0_co_resident", lambda mesh_: False)
+    monkeypatch.setattr(driver_footprint, "host_is_local", lambda name: False)
     loader_preflight.preflight_loader_footprint(
         mesh, REF2VA_BF16, {}, _graph(dit=REF2VA_BF16, refs="video"))
 
@@ -1216,7 +1219,8 @@ def test_a_granted_consent_reaches_an_eager_load_this_site_never_estimated(monke
     from dgx_monarch.nodes import consent_projection
 
     monkeypatch.setattr(detect, "sniff_checkpoint", lambda path: ("krea2", "bf16"))
-    grant = types.SimpleNamespace(id="c" * 32, consent_source="panel", key="k", kind="rescue-slab")
+    grant = types.SimpleNamespace(id="c" * 32, consent_source="panel", key="k", kind="rescue-slab",
+                                  capability_context=None)
     monkeypatch.setattr(consent_pending, "resolve", lambda *, kind, path, context: grant)
 
     mesh = _Mesh(worker_args={"slab_weights": "auto"})
@@ -1234,7 +1238,8 @@ def test_the_capacity_row_fingerprints_the_residency_the_load_actually_ran_under
     """The row's capability fingerprint is built from RescueLoad.worker_args.
     Capturing them before the projection would permanently audit a consented
     slab load as having run under the residency it was granted to change."""
-    grant = types.SimpleNamespace(id="c" * 32, consent_source="panel", key="k", kind="rescue-slab")
+    grant = types.SimpleNamespace(id="c" * 32, consent_source="panel", key="k", kind="rescue-slab",
+                                  capability_context=None)
     monkeypatch.setattr(consent_pending, "resolve", lambda *, kind, path, context: grant)
     mesh = _Mesh(worker_args={"slab_weights": "auto"})
     load = loader_preflight.preflight_loader_footprint(
@@ -1476,7 +1481,8 @@ def test_a_standing_grant_does_not_cover_an_unstable_artifact_identity(monkeypat
     currently name. So the refusal stands and no slab residency is projected
     into the load."""
     _unstable(monkeypatch)
-    grant = types.SimpleNamespace(id="c-0123456789ab", consent_source="panel")
+    grant = types.SimpleNamespace(id="c-0123456789ab", consent_source="panel",
+                                  capability_context=None)
     monkeypatch.setattr(consent_pending, "resolve",
                         lambda *, kind, path, context: grant)
     mesh = _Mesh(worker_args={"slab_weights": "auto"})

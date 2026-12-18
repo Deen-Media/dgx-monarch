@@ -168,6 +168,35 @@ def test_on_one_gpu_a_pinned_twin_beside_a_lora_that_pins_is_never_named(monkeyp
     assert not admitted((), types.SimpleNamespace(topology_preset="single"))  # no world: not one GPU
 
 
+def test_a_twin_with_no_pin_beside_a_lora_that_pins_is_named_only_under_sequence_parallelism(
+        monkeypatch, tmp_path):
+    """A LoRA's pin refuses class K wherever no sequence parallelism drops it,
+    on a pair as on one GPU, so a twin with no pin of its own meets it too."""
+    from dgx_monarch.nodes import graph_twins
+
+    def lora_path(folder, name):
+        candidate = tmp_path / folder / name
+        return str(candidate) if candidate.is_file() else None
+
+    monkeypatch.setattr(sys.modules["folder_paths"], "get_full_path", lora_path)
+    lora = tmp_path / "loras" / "pinning_lora.safetensors"
+    lora.parent.mkdir(parents=True, exist_ok=True)
+    _write_safetensors(lora, ("diffusion_model.blocks.0.attn.comfy_attention.config",))
+    twin = tmp_path / "diffusion_models" / "plain_twin_bf16.safetensors"
+    twin.parent.mkdir(parents=True, exist_ok=True)
+    _write_safetensors(twin, ("blocks.0.weight",))
+    monkeypatch.setattr(graph_twins, "shipped_files",
+                        lambda: frozenset({("diffusion_models", twin.name)}))
+
+    def admitted(loras, mesh):
+        return graph_twins.twin_admitted(str(twin), "bf16", family="flux3", loras=loras, mesh=mesh)
+
+    assert admitted((), _Mesh()) and admitted((), _pair("dp2"))
+    assert not admitted(("pinning_lora.safetensors",), _Mesh())
+    assert not admitted(("pinning_lora.safetensors",), _pair("dp2"))
+    assert admitted(("pinning_lora.safetensors",), _pair("uly2"))
+
+
 def test_a_file_no_graph_here_names_is_never_named():
     """A local fp8 copy that MODELS and the manifest do not list has no record."""
     assert FP8 not in _refuse(_Mesh(), _template())

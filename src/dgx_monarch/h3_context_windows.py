@@ -23,7 +23,8 @@ window finishes jointly. At 0 steps the node does what 0.47 does and never
 reads the carry, so the wire carries the two values only above 0 steps and a
 graph at the default keeps its request byte for byte. The sharded H3 forward
 cannot honour that mask, so a sharded render with sequential steps refuses
-before it loads, as does a host whose stock node lacks the input.
+inside the sample load guard, as does a host whose stock node lacks the
+input. An explicit topology can load the models earlier.
 """
 from __future__ import annotations
 
@@ -222,7 +223,8 @@ def audio_span(window: list[int], latent_t: int, audio_t: int) -> int:
     starts = [0]
     for k in range(latent_t):
         starts.append(starts[-1] + FRAME_PER_TOKEN[k % len(FRAME_PER_TOKEN)])
-    edges = [round(s * audio_t / starts[-1]) for s in starts]
+    # A clip with no frames has no boundary to split at, and its one window no audio.
+    edges = [round(s * audio_t / starts[-1]) if starts[-1] else 0 for s in starts]
     return sum(edges[k + 1] - edges[k] for k in window)
 
 
@@ -237,6 +239,17 @@ def windowed_rows(*, latent_t: int, frame_rows: int, audio_t: int, fixed_rows: i
     """
     return sum(fixed_rows + len(window) * frame_rows + 2 * audio_span(window, latent_t, audio_t)
                for window in latent_windows(latent_t, wire))
+
+
+def largest_window(latent_t: int, frame_rows: int, audio_t: int,
+                   wire: ContextWindowsWire) -> tuple[int, int]:
+    """The video and audio rows of the largest window, the peak of one step.
+
+    Each window is one model call, so memory peaks at the largest call; the
+    text, keyframe and reference rows ride along in every one of them.
+    """
+    return max(((len(window) * frame_rows, 2 * audio_span(window, latent_t, audio_t))
+                for window in latent_windows(latent_t, wire)), key=sum)
 
 
 def family_refusal_reason(family: str | None) -> str | None:

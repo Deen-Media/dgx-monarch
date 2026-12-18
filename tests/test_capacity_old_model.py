@@ -366,8 +366,12 @@ def _quoting_worker(monkeypatch):
         current=_Stored(OLD), uncond=None,
         snapshot=lambda: {"cond": {"residency": "stock", "request_key": "('x',)"},
                           "uncond": None, "cleanup_failed_slots": []})
-    monkeypatch.setattr(capacity_quote, "price", lambda **kw: _stock(
-        "fits", size_gib=1.0, avail_gib=200.0, slot=kw["slot"]))
+    def price(*, slot, **kwargs):
+        row = _stock("fits", size_gib=1.0, avail_gib=200.0, slot=slot)
+        fit = StockFit(True, True, _GIB, 200 * _GIB)
+        return replace(row, measured=fit.measured(), reason="fits", would_load="swap" if slot == "cond" else "fresh")
+
+    monkeypatch.setattr(capacity_quote, "price", price)
     monkeypatch.setattr(worker_capacity, "_pinned_staging", lambda: True)
     monkeypatch.setattr(worker_capacity, "_spec_bytes", lambda spec: 7 * _GIB)
     monkeypatch.setattr(actor_footprint, "arena_bytes", lambda: 0)
@@ -434,7 +438,7 @@ def test_the_floor_is_taken_before_the_first_load_drops_or_places_anything():
     fresh = next(node for node in ast.walk(tree)
                  if isinstance(node, ast.FunctionDef) and node.name == "fresh_load")
     calls = [ast.unparse(node.func) for node in ast.walk(fresh) if isinstance(node, ast.Call)]
-    assert calls.index("actor_footprint.note_first_load") < calls.index("store._drop")
+    assert calls.index("actor_footprint.note_first_load") < calls.index("stock_open.drop")
     assert calls.index("actor_footprint.note_first_load") < calls.index(
         "store_residency.resolve")
 
@@ -445,9 +449,11 @@ class _LiveHandle:
     def __init__(self, *, local=True, defunct=False, hosts=()):
         self.owns_hosts = not local
         self.defunct = defunct
-        self.setup_key = ("ready",)
+        from residency_status_helpers import ready_group
+
         self.workers = object()
         self.world = 2 if hosts else 1
+        ready_group(self)
         self.gpus_per_host = 1
         self.config = types.SimpleNamespace(hosts=hosts, worker_args={})
         self.recycles = 0
@@ -888,6 +894,19 @@ def test_the_sample_path_clears_once_then_retries_once(monkeypatch):
     assert handle.recycles == 1
 
 
+def _ordinary_loader(monkeypatch, fresh):
+    from dgx_monarch.nodes import consent_projection, loader_preflight
+
+    fresh.records = []
+
+    def record(load, replies, world, *, slot, handle):
+        assert load is None and handle is fresh
+        fresh.records.append((slot, world))
+
+    monkeypatch.setattr(consent_projection, "project_for_loader", lambda *_a, **_k: None)
+    monkeypatch.setattr(loader_preflight, "record_rescue_row", record)
+
+
 def test_the_loader_clears_once_then_prices_again(monkeypatch):
     import contextlib
 
@@ -904,7 +923,7 @@ def test_the_loader_clears_once_then_prices_again(monkeypatch):
     fresh.abandoned_sample_leases = {}
     fresh.sample_leases = {}
     fresh.world = 2
-    prices = [_loader_refusal(), object()]
+    prices = [_loader_refusal(), None]
 
     def price(*_a, **_k):
         outcome = prices.pop(0)
@@ -913,7 +932,7 @@ def test_the_loader_clears_once_then_prices_again(monkeypatch):
         return outcome
 
     monkeypatch.setattr(loader_preflight, "preflight_loader_footprint", price)
-    monkeypatch.setattr(loader_preflight, "record_rescue_row", lambda *_a, **_k: None)
+    _ordinary_loader(monkeypatch, fresh)
     monkeypatch.setattr(loaders, "ensure_live",
                         lambda handle, **_k: fresh if old.defunct else old)
     monkeypatch.setattr(capacity_agreement, "agree_load", lambda *_a, **_k: None)
@@ -928,6 +947,7 @@ def test_the_loader_clears_once_then_prices_again(monkeypatch):
                     sync_ulysses=True)
     loaders.DGXMonarchUNETLoader().load(mesh, NEW)
     assert old.recycles == 1 and prices == [] and loaded == ["load_model"]
+    assert fresh.records == [("cond", 2)]
 
 
 def _loader_refusal() -> BaseException:
@@ -1163,7 +1183,7 @@ def _loader_seams(monkeypatch, old, fresh, *, agree=None, prompt_seen=None):
     import contextlib
 
     from dgx_monarch import mesh_setup
-    from dgx_monarch.nodes import loader_preflight, loaders, render_preflight, render_session
+    from dgx_monarch.nodes import loaders, render_preflight, render_session
 
     monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
     for handle in (old, fresh):
@@ -1171,7 +1191,7 @@ def _loader_seams(monkeypatch, old, fresh, *, agree=None, prompt_seen=None):
             _h.__dict__.setdefault("loaded", []).append(endpoint)
             or [{"host": "h", "transition": "load"}])
     fresh.world = 2
-    monkeypatch.setattr(loader_preflight, "record_rescue_row", lambda *_a, **_k: None)
+    _ordinary_loader(monkeypatch, fresh)
     monkeypatch.setattr(loaders, "ensure_live",
                         lambda handle, **_k: fresh if old.defunct else old)
     monkeypatch.setattr(capacity_agreement, "agree_load", agree or (lambda *_a, **_k: None))
@@ -1202,13 +1222,14 @@ def test_the_eager_load_clears_once_and_runs_its_preflights_on_the_fresh_fleet(m
 
     sols = _loader_seams(monkeypatch, old, fresh, agree=agree)
     monkeypatch.setattr(loader_preflight, "preflight_loader_footprint",
-                        lambda *_a, **_k: object())
+                        lambda *_a, **_k: None)
     prompt = {"1": {"class_type": "DGXMonarchUNETLoader", "inputs": {"unet_name": NEW}},
               "2": {"class_type": "DGXMonarchUncondUNETLoader", "inputs": {"unet_name": OLD}}}
     mesh = MeshSpec(handle=old, topology_preset="uly2", attention="TORCH_FLASH",
                     sync_ulysses=True)
     loaders.DGXMonarchUNETLoader().load(mesh, NEW, prompt=prompt)
     assert old.recycles == 1 and fresh.loaded == ["load_model"]
+    assert fresh.records == [("cond", 2)]
     assert not getattr(old, "loaded", [])
     assert len(sols) == 2                       # the preflight ran on the fresh topology too
     assert keeps == [loader_graph.unet_names(prompt)] * 2 and OLD in keeps[0]
@@ -1234,7 +1255,7 @@ def test_the_loader_never_clears_under_a_pinned_session(monkeypatch):
     with pytest.raises(old_model.LoaderOldModelError):
         loaders.DGXMonarchUNETLoader().load(mesh, NEW)
     monkeypatch.setattr(loader_preflight, "preflight_loader_footprint",
-                        lambda *_a, **_k: object())
+                        lambda *_a, **_k: None)
 
     def agree(*_args, **_kwargs):
         raise _refusal()
@@ -1243,6 +1264,8 @@ def test_the_loader_never_clears_under_a_pinned_session(monkeypatch):
     with pytest.raises(old_model.OldModelRefusal):
         loaders.DGXMonarchUNETLoader().load(mesh, NEW)
     assert old.recycles == 0
+    assert fresh.records == []
+    assert not getattr(old, "loaded", []) and not getattr(fresh, "loaded", [])
 
 
 def test_always_takes_the_reset_gate_and_its_drain_answers_the_cards(monkeypatch):

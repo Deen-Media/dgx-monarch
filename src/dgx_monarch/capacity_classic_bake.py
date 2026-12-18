@@ -102,7 +102,8 @@ from dataclasses import replace
 from typing import Any
 
 from .capacity_floor import ABSOLUTE_HOST_FLOOR_BYTES
-from .capacity_lora_bake import _base_index, _find_base_key, _lora_targets, stack_file_bytes
+from .capacity_lora_bake import _base_index, _find_base_key, _lora_targets
+from .lora_file_sizes import known_file_bytes as stack_bytes
 from .safetensors_header import TensorDescriptor, read_safetensors_header
 
 GIB = 1 << 30
@@ -347,11 +348,6 @@ def classic_bake_bytes(checkpoint_path: str, lora_stack: list | None,
     return term_from_weights(_patched(checkpoint_path, lora_stack, resolve_lora_path))
 
 
-def stack_bytes(lora_stack: list | None, resolve_lora_path: Callable[[str], str]) -> int:
-    """The stack's LoRA files on disk; a file that cannot be sized counts as nothing."""
-    return int(stack_file_bytes((lora_stack, resolve_lora_path)) or 0) if lora_stack else 0
-
-
 def charge_from_weights(weights: Iterable[tuple[str, int]], stack_files: int, *, stack_on_host: bool = False,
                         comfy_reserve_bytes: int | None = None, recorded_model: bool = False) -> int:
     """What a classic price adds for a stack: the term, and the stack's files unless they are already read.
@@ -373,20 +369,20 @@ def charge_from_weights(weights: Iterable[tuple[str, int]], stack_files: int, *,
 
 
 def classic_charge(checkpoint_path: str, lora_stack: list | None, resolve_lora_path: Callable[[str], str],
-                   *, stack_on_host: bool = False, comfy_reserve_bytes: int | None = None) -> int:
+                   *, stack_on_host: bool = False, comfy_reserve_bytes: int | None = None,
+                   stack_files: int | None = None) -> int:
     """What the classic bake of ``lora_stack`` adds to this checkpoint's stock price (``charge_from_weights``).
 
-    The one figure the quote, the Worker's two walls and the in-place choice
-    read for a classic bake. Only the site that knows the stack was read
-    before its reading passes ``stack_on_host``: the Worker, after a declined
-    hot swap. A quote never does. Every site passes the Worker's reserve,
-    and the checkpoint's family is read here from its header.
+    The quote, both Worker checks and the in-place choice use this price.
+    Only a Worker still holding a declined swap's stack passes ``stack_on_host``.
+    Each site supplies the reserve. Read the model family from its header.
     """
     if not lora_stack:
         return 0
     recorded = comfy_reserve_bytes is not None and whole_load_recorded(checkpoint_path)
-    return charge_from_weights(_patched(checkpoint_path, lora_stack, resolve_lora_path),
-                               stack_bytes(lora_stack, resolve_lora_path), stack_on_host=stack_on_host,
+    files = stack_bytes(lora_stack, resolve_lora_path) if stack_files is None else stack_files
+    return charge_from_weights(_patched(checkpoint_path, lora_stack, resolve_lora_path), files,
+                               stack_on_host=stack_on_host,
                                comfy_reserve_bytes=comfy_reserve_bytes, recorded_model=recorded)
 
 
@@ -459,22 +455,25 @@ def _in_place_need(fit: Any, files: int, held: int, bare_load: bool) -> int:
 
 
 def cleared_required_bytes(fit: Any, checkpoint_path: str, lora_stack: list | None,
-                           resolve_lora_path: Callable[[str], str], *, in_place: str | bool = "",
-                           comfy_reserve_bytes: int | None = None) -> int:
-    """The least reading a cleared box needs for this load, the fresh fleet's price (``old_model._numbers``).
+                           resolve_lora_path: Callable[[str], str], **options: Any) -> int:
+    """The least reading that would allow this load on a cleared box."""
+    return cleared_prices(fit, checkpoint_path, lora_stack, resolve_lora_path, **options)[0]
 
-    A clear empties the slot: ``priced`` with nothing held and a bare load takes the classic bake, or
-    where the store may bake in place the lower in-place price. ``fit`` is the file's stock price.
-    """
+
+def cleared_prices(fit: Any, checkpoint_path: str, lora_stack: list | None,
+                   resolve_lora_path: Callable[[str], str], *, in_place: str | bool = "",
+                   comfy_reserve_bytes: int | None = None) -> tuple[int, int]:
+    """The lowest permitted price and the classic price the Worker tries first."""
     if not lora_stack:
-        return int(fit.required_bytes)
-    classic = replace(fit, credit_bytes=0, bake_bytes=classic_charge(
-        checkpoint_path, lora_stack, resolve_lora_path, comfy_reserve_bytes=comfy_reserve_bytes))
+        return int(fit.required_bytes), int(fit.required_bytes)
+    files = stack_bytes(lora_stack, resolve_lora_path)
+    charge = classic_charge(checkpoint_path, lora_stack, resolve_lora_path, stack_files=files,
+                            comfy_reserve_bytes=comfy_reserve_bytes)
+    classic = int(replace(fit, credit_bytes=0, bake_bytes=charge).required_bytes)
     if in_place is not True:
-        return int(classic.required_bytes)
-    taken = replace(classic, in_place_bytes=_in_place_need(
-        fit, stack_bytes(lora_stack, resolve_lora_path), 0, True))
-    return min(int(classic.required_bytes), int(taken.required_bytes))
+        return classic, classic
+    taken = replace(fit, in_place_bytes=_in_place_need(fit, files, 0, True))
+    return min(classic, int(taken.required_bytes)), classic
 
 
 def _chosen(fit: Any, checkpoint_path: str, lora_stack: list, resolve_lora_path: Callable[[str], str],
@@ -483,7 +482,7 @@ def _chosen(fit: Any, checkpoint_path: str, lora_stack: list, resolve_lora_path:
     """``priced``'s choice between the two bakes, against ``fit.avail_bytes`` as given."""
     files = stack_bytes(lora_stack, resolve_lora_path)
     classic = replace(fit, bake_bytes=classic_charge(
-        checkpoint_path, lora_stack, resolve_lora_path, stack_on_host=stack_on_host,
+        checkpoint_path, lora_stack, resolve_lora_path, stack_on_host=stack_on_host, stack_files=files,
         comfy_reserve_bytes=comfy_reserve_bytes))
     classic = replace(classic, fits=classic.required_bytes <= classic.avail_bytes)
     if classic.required_bytes - held <= classic.avail_bytes or not in_place:
@@ -519,5 +518,6 @@ __all__ = ["CLASSIC_BAKE_BYTES_PER_WEIGHT", "CLASSIC_BAKE_FIXED_BYTES", "CLASSIC
            "MEASURED_LARGEST_WEIGHT_BYTES", "OTHER", "PLAIN_FP8", "RECORDED_WHOLE_LOAD_FAMILY",
            "RECORDED_WHOLE_LOAD_RESERVE_BYTES", "SMALL_KEY_BYTES",
            "UNREADABLE_STACK_WEIGHTS", "WHOLE_LOAD_BEYOND_COMFYUI_BYTES", "charge_from_weights",
-           "classic_bake_bytes", "classic_charge", "cleared_required_bytes", "in_place_bake_bytes", "patched_weights", "priced", "probe",
-           "reserve_keeps_floor", "stack_bytes", "term_from_weights", "weight_class", "whole_load_recorded"]
+           "classic_bake_bytes", "classic_charge", "cleared_prices", "cleared_required_bytes", "in_place_bake_bytes",
+           "patched_weights", "priced", "probe", "reserve_keeps_floor", "stack_bytes", "term_from_weights",
+           "weight_class", "whole_load_recorded"]

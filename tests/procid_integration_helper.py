@@ -160,7 +160,7 @@ def _attach(runtime, config, log, step: str, *, released: bool = False):
 
 
 def _render_client(config, log: _Log, recycle: bool = False) -> None:
-    from monarch.actor import Actor, endpoint
+    from monarch.actor import Actor, current_rank, endpoint
 
     from dgx_monarch import (
         attach_trace,
@@ -173,18 +173,30 @@ def _render_client(config, log: _Log, recycle: bool = False) -> None:
     )
     from dgx_monarch import mesh as mesh_mod
     from dgx_monarch.actor.capacity_quote import RankPrice
+    from dgx_monarch.capacity_fit import StockFit
 
-    row = RankPrice(verdict="fits", rung="stock_fits", reason="integration").to_row()
+    size_bytes = 10 << 30
+    avail_bytes = 100 << 30
+    stock_fit = StockFit(True, True, size_bytes, avail_bytes)
+    row = RankPrice(
+        verdict="fits", rung="stock_fits", priced=True,
+        measured=dict(stock_fit.measured()), would_load="fresh",
+        checkpoint_bytes=size_bytes, slot="cond", shmem_bytes=0,
+        reason="integration",
+    ).to_row()
 
     class QuoteWorker(Actor):
         """The two endpoints a render's price and the fleet's teardown call."""
 
-        def __init__(self, quote_row):
+        def __init__(self, quote_row, world: int):
             self.row = quote_row
+            self.rank = int(current_rank().rank)
+            self.world = world
 
         @endpoint
         def capacity_quote(self, _request):
-            return {"host": "loop", "quotes": [self.row]}
+            return {"host": "loop", "rank": self.rank, "world": self.world,
+                    "setup": True, "quotes": [self.row]}
 
         @endpoint
         def teardown_group(self, release_models=False):
@@ -198,7 +210,8 @@ def _render_client(config, log: _Log, recycle: bool = False) -> None:
         hosts = attach(config, handoff)
         procs = _spawn_named(hosts, gpus)
         procs.initialized.get(timeout=60)
-        return hosts, procs, procs.spawn(delivery_faults.WORKER_MESH, QuoteWorker, row), True
+        world = len(config.hosts) * gpus
+        return hosts, procs, procs.spawn(delivery_faults.WORKER_MESH, QuoteWorker, row, world), True
 
     records = _Records()
 

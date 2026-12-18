@@ -16,8 +16,7 @@ one row is the second Spark's Worker of a pair). A row gives:
 - the readings at which the load is on record, and what it took from the box
   after that reading (the reading less the lowest reading that followed).
 
-Two things must hold for every row, whatever a later change does to a
-constant or a rule in ``capacity_classic_bake``:
+We check two conditions, subject to the exceptions below:
 
 - the price is no more than a reading at which the load rendered, or at
   which it was wrongly refused, so it is admitted;
@@ -38,8 +37,10 @@ whole load by itself. That exception is for the one model it was read on
 Two earlier versions of the charge fail rows of this table: the line and the
 files for every format on both readings; then no per-weight share for INT8
 at any reserve and no files for scaled FP8. Each is a test below. One row
-carries a shortfall the price is known not to cover, pinned so it cannot
-grow unseen. CPU only: the weights are synthetic lists, not files.
+carries a shortfall on record that the price does not cover, pinned so it
+cannot grow unseen. The cost of a full BF16 Wan-Animate 2 run on the pair
+near 82 GiB available remains unverified. These CPU tests use synthetic
+weight lists.
 """
 from __future__ import annotations
 
@@ -162,9 +163,9 @@ RECORDS = (
            (82.6, 58.2), took_gib=47.7, spare_gib=2.0),
     # BF16 Wan-Animate 2 with the same LoRA: the shipped memory-saver template, one load into an empty
     # slot on a pair. 97.8 is the first Spark's Worker, 113.6 the second's, whose low was 36.21: it took
-    # 1.3 to 1.4 GiB more than the price covers. That shortfall is on record and waits for a measured
-    # pass; this row fails if a change makes it larger. 95.0: the cleared first Spark of 2026-11-05
-    # ("about 95 GiB" in DESIGN 5.9), where that template's clear and retry rendered.
+    # 1.3 to 1.4 GiB more than the price covers. The cause remains open. Keep that shortfall pinned. 95.0: the
+    # cleared first Spark of 2026-11-05 ("about 95 GiB" in DESIGN 5.9), where that template's clear and
+    # retry rendered.
     Record("bf16 wan-animate 2, 1261 keys, empty slot", 69.13, _of(1261, price.FULL_PRECISION, 24 * MIB), 0.687,
            BEFORE, (97.8, 113.6, 95.0), took_gib=77.4, short_gib=1.5),
     # BF16 Klein with its 2.27 GiB stack, 121 patched weights, the base held and roomy. No low was read
@@ -285,6 +286,26 @@ def test_what_each_recorded_stack_is_charged():
         "bf16 wan-animate 2, 1261 keys, empty slot": 11.92,
         "bf16 klein, 121 keys, base held": 2.89,
     }
+
+
+def test_the_recorded_bf16_shortfall_remains_visible():
+    record = _named("bf16 wan-animate 2, 1261 keys, empty slot")
+    assert record.took_gib == 77.4 and record.short_gib == 1.5
+    assert _gib(1.3) < _gib(record.took_gib) + FLOOR - record.price_bytes < _gib(1.4)
+
+
+@pytest.mark.parametrize(("assumed_take", "spare"), [(74.25, 1.80), (72.25, 3.80)])
+def test_synthetic_bf16_bake_headroom(assumed_take, spare):
+    """Hypothetical costs exercise the arithmetic independently of the measured rows."""
+    extra = price.charge_from_weights(
+        _of(1261, price.FULL_PRECISION, 24 * MIB), _gib(0.687),
+        stack_on_host=False, comfy_reserve_bytes=8 * GIB, recorded_model=False)
+    assert extra == 2 * GIB + 1261 * (15 * MIB // 2) + _gib(0.687)
+    total = _gib(69.13) + extra
+    for budget in (84, 96, 112):
+        assert total <= budget * GIB
+    margin = total - _gib(assumed_take) - FLOOR
+    assert _gib(spare) <= margin < _gib(spare + 0.01)
 
 
 def test_the_first_version_refused_seven_of_these_rows():

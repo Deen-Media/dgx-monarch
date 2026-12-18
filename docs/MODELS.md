@@ -78,8 +78,11 @@ Each family's Ulysses rows cover the rest. Auto takes a
 cfg2 row at any CFG other than 1, and at CFG 1 under a CFG++ sampler chosen
 on a DGX Monarch KSampler, KSampler Advanced or KSampler Pipeline node, when
 its evidence covers the checkpoint's precision; otherwise the Ulysses row
-applies. A Sampler Custom graph hands over a SAMPLER object with no name, so
-at CFG 1 auto keeps Ulysses there. Mage Flow, Qwen Image 2.1, FLUX.3 Klein and MOSS-Image have no row, and Flux, Flux 2, Krea 2,
+applies. At CFG 1 Sampler Custom keeps the cfg2 skip even when a stock
+sampler forces a negative call. Four-rank MiniMax-H3-Image can select
+uly4 when that entry runs whole at every step and its known row count
+would pad the ring.
+Mage Flow, Qwen Image 2.1, FLUX.3 Klein and MOSS-Image have no row, and Flux, Flux 2, Krea 2,
 Lens, Qwen-Image and Z-Image have no row below 1.2 MP; those cases take the
 generic uly2 fallback (row 99). Every other family has one full-range Ulysses
 or ring row.
@@ -114,7 +117,7 @@ that match the tested configurations in its model details. See
 | MOSS-Image Base | ✓ | 🔒 | ★ | 🔒 | ✓ | **HW** | CFG 3, 50 steps, euler on the `normal` scheduler, with the same layer-22 skip. BF16 uly2 is bit-identical to one GPU at 1024 and 1536 square, one step and full schedule; its FSDP reading comes from the scoped sweep. Same cfg2, INT8, quantization, ring, LoRA, edit and driver notes as MOSS-Image SFT. An edit with `image_strength` other than 1.0 refuses class P under sequence parallelism, at the driver before dispatch; on 2026-10-27 a hardware run observed that refusal on uly2 and ring2 with MOSS-Image SFT, whose edits on single, cfg2 and dp2 row 0 were bit-identical to stock on one GPU ([TROUBLESHOOTING #135](TROUBLESHOOTING.md#135-a-moss-image-edit-with-an-image-strength-other-than-10-refuses-under-sequence-parallelism)). [Details](#model-moss-image-base) · [Workflow](../example_workflows/dgx-monarch-moss-image-base-t2i.json) |
 | Kromoss | ✓ | 🔒 | ★ | 🔒 | ✓ | **HW** | MOSS-Image Base fine-tune; no header field tells it from Base or SFT. CFG 3, 50 steps, euler on the `normal` scheduler, with the layer-22 skip, or 8 Euler steps on `simple` at CFG 1 with a DMD LoRA, where cfg2 has nothing to split and refuses. BF16 uly2 is bit-identical to one GPU at 1024 and 1536 square, one step and full schedule. The DMD LoRAs render the same on uly2 and one GPU; with the classic bake of earlier releases they read one-step NRMS 0.0365 to 0.0635 against stock at strengths 0.8 and 1.0, because stock applies them at cast time, and this release bakes the weight that cast computes, not yet measured on this file ([TROUBLESHOOTING #145](TROUBLESHOOTING.md#145-a-lora-render-on-a-worker-differs-from-stock-comfyui)). Same cfg2, INT8, quantization, ring, LoRA, edit and driver notes as MOSS-Image SFT. An edit with `image_strength` other than 1.0 refuses class P under sequence parallelism, at the driver before dispatch; on 2026-10-27 a hardware run observed that refusal on uly2 and ring2 with MOSS-Image SFT, whose edits on single, cfg2 and dp2 row 0 were bit-identical to stock on one GPU ([TROUBLESHOOTING #135](TROUBLESHOOTING.md#135-a-moss-image-edit-with-an-image-strength-other-than-10-refuses-under-sequence-parallelism)). [Details](#model-kromoss) · [Workflow](../example_workflows/dgx-monarch-kromoss-t2i.json) |
 | p-h3-image | 🔒 | ✗ | ★ | 🔒 | 🔒 | **HW** | A MiniMax H3 DiT with one video latent frame, on the H3 adapter: batch one, cfg2 and dp2 refuse, padded ring needs a waiver, and the W4A8 file refuses FSDP. Needs ModelSamplingMiniMaxH3 (DGX Monarch) at 1.0 and 1.0; without any H3 shift the image latent refuses class P ([TROUBLESHOOTING #144](TROUBLESHOOTING.md#144-a-p-h3-image-render-or-modelsamplingminimaxh3-dgx-monarch-refuses)). BF16, INT8 ConvRot and W4A8 on one rank are pixel-identical to stock and uly2 to one rank; the LoRA route on the pruned INT8 H3 file is pixel-identical to stock; BF16 on `uly2+fsdp` runs after the first-use gate's clean-reload proof on that preset. On four Sparks `auto` takes uly4: p-h3-image reads as `minimax_h3` and runs H3's DiT attention (56 heads of 128), so H3's fold applies to it, though no one has run p-h3-image there. On one Spark the BF16 DiT beside the BF16 prompt upsampler refuses at the loader, before any load, and the refusal names the INT8 ConvRot and W4A8 files ([TROUBLESHOOTING #52](TROUBLESHOOTING.md#52-driver-side-footprint-preflight-refused-a-render)). [Details](#model-p-h3-image) · [Workflow](../example_workflows/dgx-monarch-p-h3-image.json) |
-| MiniMax-H3-Image | 🔒 | ✗ | ★ | 🔒 | n/a | impl | Its own adapter, on ComfyUI 0.45.0 or newer: batch one, cfg2 and dp2 refuse, a padded ring refuses on the driver before setup (four Sparks on `auto` take uly2+ring2, so a padded total there names `uly4`), and a world of one GPU renders stock's forward with the header attention pins. Text to image and edit templates ship. On 2026-11-11, with the first Spark capped at max 2100 MHz (reading 2067 to 2099 MHz under load), uly2 matched stock ComfyUI exactly on a pin-stripped copy of the INT8 ConvRot and W4A8 files, and one GPU with the pins matched stock with the pins; the BF16 file has no record against stock. [Details](#model-minimax-h3-image) · [Workflow](../example_workflows/dgx-monarch-minimax-h3-image-t2i.json) |
+| MiniMax-H3-Image | 🔒 | ✗ | ★ | 🔒 | n/a | impl | Its own adapter, on ComfyUI 0.45.0 or newer. Batch one only. cfg2 and dp2 refuse. On four Sparks, `auto` can choose `uly4` for one model when a known whole stream would pad and all head counts split four ways. Otherwise `uly2+ring2` can remain. Ring padding refuses without a waiver option. The driver checks known whole calls before sampler setup and Workers check actual packed rows. One GPU runs stock's forward with the header attention pins. Text to image and edit templates ship. On 2026-11-11, with the first Spark capped at max 2100 MHz (reading 2067 to 2099 MHz under load), uly2 matched stock ComfyUI exactly on a pin-stripped copy of the INT8 ConvRot and W4A8 files, and one GPU with the pins matched stock with the pins; the BF16 file has no record against stock. [Details](#model-minimax-h3-image) · [Workflow](../example_workflows/dgx-monarch-minimax-h3-image-t2i.json) |
 | LongCat-Image | ✓ | ★ | ★ | ✓ | ✓ | **HW** | Padded image streams use Ulysses; ring/hybrid padding is guarded. [Details](#model-longcat-image) · [Workflow](../example_workflows/dgx-monarch-longcat-t2i.json) |
 | HunyuanImage 2.1 (+refiner) | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | Extended-text cfg2 needs equal Qwen lengths; refiner FSDP measured at FP8 only; SR FSDP unmeasured. [Details](#model-hunyuanimage-2-1-refiner) · [Workflow](../example_workflows/dgx-monarch-hunyuan-image.json) |
 | Qwen-Image | ✓ | ★ | ★ | ✓ | ✓ | **HW** | Auto cfg2 covers base 2512 FP8 from 1.2 to 1.77 MP. Edit reference-method limits differ from base; sharded Edit can refuse. [Details](#model-qwen-image) · [Workflow](../example_workflows/dgx-monarch-qwen-image-t2i.json) |
@@ -1162,6 +1165,9 @@ H3's audio stream and carries six output heads on a sigma grid in the file's
 
 Detail status (`MiniMax-H3-Image`): impl.
 
+MiniMax-H3-Image needs text conditioning for an active negative pass.
+On Dual Model Guider, connect the encoded negative prompt even if it is empty.
+
 The CPU proof runs against ComfyUI 0.45.0. The first hardware record, of
 2026-11-11 with the first Spark capped at max 2100 MHz (reading 2067 to 2099 MHz under load), holds identity for the INT8 ConvRot and W4A8 files on a pair and
 in a world of one GPU, and dev `dcdbc26` timed 4096 on 2026-11-12; the
@@ -1366,11 +1372,12 @@ H3's activation calibration until this family's own leg runs: before an explicit
 preset loads, from the conditioning node's canvas (the target frame; text and
 references are not in the graph), and before dispatch, from the text, the
 reference pictures and the target. It prices the text encoder and the reference
-pictures as a driver stack. The dispatch price counts
-the largest single model call the sampler makes, not the sum of the
-conditionings: ComfyUI never batches two H3 conditionings, so each runs as its
-own call, and the negative counts only where the sampler runs it (CFG other
-than 1, or a sampler that keeps the negative's pass at CFG 1).
+pictures as a driver stack. ComfyUI runs each H3 conditioning in its own
+call. The dispatch estimate uses the largest readable entry that may run.
+A time-limited negative can set that estimate even if the schedule skips
+it. At CFG 1 ordinary CFG can skip the negative, but some samplers force
+that pass. The price conservatively includes Sampler Custom's negative
+even when the driver cannot identify the sampling function.
 
 **Sampling.** KSampler at 6 steps, CFG 1, `euler` and `simple` lands within a
 thousandth of the head's grid (canary seam 57), close enough for the head to
@@ -2102,6 +2109,13 @@ Detail status (`Kandinsky5-Video Pro`): **HW**.
 
 Detail status (`MiniMax H3 (t2va/fl2va/ref2va AV)`): **HW**.
 
+If you use Dual Model Guider, connect negative text conditioning for any
+active H3 negative pass. Encode an empty prompt if you want no negative
+words. With one model, a sampler such as Euler CFG++ can still run the
+negative pass at CFG 1.
+With two models at CFG 1, use plain Euler if Sampler Custom reports that
+the selected sampler needs a skipped prediction.
+
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-minimax-h3-t2va.json). Use the template settings and validated artifacts.
 
 For a combined playable file, use [MP4 with sound](../example_workflows/dgx-monarch-minimax-h3-mp4.json).
@@ -2169,10 +2183,11 @@ ComfyUI's MiniMax H3 Context Windows node (#17425) patches a stock MODEL, so it
 cannot connect to a DGX Monarch loader's DGXM_MODEL. Use MiniMax H3 Context
 Windows (DGX Monarch) instead: it takes the stock node's five widgets, and
 every Worker applies ComfyUI's own node to its render clone, so the windows
-are stock's. Each window is one model call on a shorter clip, and sequence
-parallelism splits that call's packed sequence as it splits a whole clip: a
-window whose packed total does not divide the degree pads on Ulysses and
-refuses on padded ring, as a whole clip does. The node needs ComfyUI 0.44.0
+are stock's. With joint windows, sequence parallelism splits each shorter
+call. When its packed total is not divisible by the product of the Ulysses
+and ring degrees, Ulysses alone pads safely. A ring refuses unless the
+operator waives the ring-pad guard outside proof. That waiver
+permits known wrong attention. The node needs ComfyUI 0.44.0
 or newer on every host, and it refuses on any other family and on a
 two-checkpoint guider's negative model
 ([TROUBLESHOOTING #142](TROUBLESHOOTING.md#142-a-render-with-minimax-h3-context-windows-dgx-monarch-refuses)).
@@ -2180,23 +2195,62 @@ It also takes the two optional inputs ComfyUI master added on 2026-12-06,
 `sequential_steps` and `carry_frames`, with stock's defaults. At 0 steps the
 request is the same as without them. Above 0, stock samples the first steps
 window by window and holds each window's carried frames with a latent noise
-mask, which the sharded H3 forward cannot run, so only a single-GPU render
-(`mode=local`, `gpus_per_host=1`) takes them; a sharded render, or a Worker
-whose ComfyUI node lacks the input, refuses class P before it loads. No
-sequential render has run on hardware.
-The sample deadline counts every window's rows. The activation preflight
-still prices the whole clip, which charges a windowed render more than it
-uses, so windows do not yet let through a clip that the preflight refuses
-whole. On 2026-11-04 the H3 template at 1344x768 and 362 frames with the
-node at its defaults rendered as one rank in 3990.7 s and on the pair under
-uly2 in 2080.4 s, four windows on every step, with the same latents and 362
+mask. Use one GPU (`mode=local`, `gpus_per_host=1`) for sequential steps.
+The driver and Workers refuse them with class P whenever a model call
+splits across ranks, even if the clip fits in one window. For sharding,
+set `sequential_steps` to 0. A Worker whose node lacks the requested
+sequential input refuses class P inside the sample load guard.
+With an explicit topology the loader can load the models earlier.
+No sequential render has run on hardware.
+When a clip spans multiple windows, use ordinary CFG with negative text
+for sequential sampling. A second model would receive a short window with
+the shapes of the whole clip. To keep two active models, set
+`sequential_steps` to 0 and supply negative text. A clip that fits in one
+window and a guider that skips the second model avoid this mismatch.
+The sample deadline counts every window's rows. For joint sampling the
+render check prices the largest window on the dispatched model. The
+loader compares each canvas at its own window size and takes the largest
+estimate only when it can trace every sampler to a known canvas and joint
+settings. Otherwise it uses the largest whole canvas it can read. With
+positive `sequential_steps` both checks use whole clips because the
+masked window peak has not been measured.
+
+The loader adds no activation charge if it cannot read any canvas or if
+row extraction fails. The render check estimates activations separately
+from the actual latent and conditioning. If it cannot resolve the latent
+grid, it skips that estimate.
+
+At the node's defaults the t2va template at 15 seconds (1344x768,
+362 frames) prices 37,710 rows against 109,062 for the whole clip.
+The CPU estimate falls from 25.0 to 15.9 GiB per rank under uly2 and from
+31.6 to 18.1 GiB on one rank. The recorded joint runs tracked available
+memory without isolating the activation peak. At the shipped 124 frames
+one window is the whole clip and the
+price stays the same. On 2026-11-04 the H3 template at 1344x768 and 362
+frames with the node at its joint defaults rendered on one rank in 3990.7 s
+and on the pair under uly2 in 2080.4 s, four windows on every step,
+with the same latents and 362
 of 362 frames identical; on ring2 its first window refused class K with the
 ring-pad text in 30 s
 ([VALIDATION](VALIDATION.md#minimax-h3-context-windows)).
 
+Set Latent Noise Mask supplies a video mask. A nested mask can also
+supply an audio mask. The sharded MiniMax H3 forward refuses either
+`denoise_mask` or `audio_denoise_mask` when set, even for joint windows
+or an all-ones mask. This class P refusal has no waiver. Clear the latent
+mask or use one GPU (`mode=local`, `gpus_per_host=1`) for stock's forward.
+
 **Tested configurations.** Ulysses/ring with audio and anchored guides at the sizes listed in the linked results. The FP8 xFuser compatibility test at 512x320x5 also reproduced both latent streams, five decoded frames and audio.
 
-**Known limitations.** Batch one; packed DP/cfg2 and world-2 single refuse. Padded ring and Sol-Attn need explicit accuracy waivers. BF16 FSDP completed a render but has no reference comparison. Stacked PDD heads and other guide settings have no passing reference comparison. On four Sparks, `auto` at batch one takes `uly4` (since 1.5.0, issue #188). That choice rests on what community four-Spark users reported: one INT8 ConvRot ref2v graph whose latent on `uly4` was bit-identical to their pair's `uly2`, and three rows on `uly4` within the 0.10 one-step limit of one GPU, a closeness check rather than an identical latent ([community results](BENCHMARKS.md#community-four-node-results-2026-10-27)). This project has two Sparks and has not run `uly4`. Where a layout still carries a ring degree (an explicit ring preset, `auto` at an odd world, or `auto` at six or eight Sparks), the driver counts each call's packed total and refuses a padded one at the sampler node, before the first-use check, setup and the `auto` load, naming the Ulysses preset that fits ([TROUBLESHOOTING #49](TROUBLESHOOTING.md#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)); under MiniMax H3 Context Windows the Workers' own guard still decides.
+**Known limitations.** Batch one; packed DP/cfg2 and world-2 single refuse. Padded ring and Sol-Attn need explicit accuracy waivers. BF16 FSDP completed a render but has no reference comparison. Stacked PDD heads and other guide settings have no passing reference comparison. On four Sparks, `auto` at batch one takes `uly4` (since 1.5.0, issue #188). That choice rests on what community four-Spark users reported: one INT8 ConvRot ref2v graph whose latent on `uly4` was bit-identical to their pair's `uly2`, and three rows on `uly4` within the 0.10 one-step limit of one GPU, a closeness check rather than an identical latent ([community results](BENCHMARKS.md#community-four-node-results-2026-10-27)). This project has two Sparks and has not run `uly4`.
+
+On a ring or hybrid layout, the driver checks the primary model's known
+whole calls that run at every step. Unless a valid waiver covers the padding,
+it refuses a padded call before the first-use check, sampler setup and the
+`auto` load. An explicit preset can load the model earlier. Workers check
+the actual packed rows, including partial or time-limited entries, calls the
+driver cannot count, second-model calls and MiniMax H3 Context Windows.
+The waiver never applies to the proof ([TROUBLESHOOTING #49](TROUBLESHOOTING.md#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)).
 
 **Test results.** [Comparisons and limits](VALIDATION.md#evidence-minimax-h3-t2va-fl2va-ref2va-av).
 
@@ -2204,7 +2258,8 @@ ring-pad text in 30 s
 
 Use Ulysses for the packed batch-one sequence; for a one-GPU reference, see
 [How a family qualifies](#how-a-family-qualifies).
-CFG above 1 works through two sequential conditioning calls, not cfg2.
+When both conditionings run, ComfyUI makes separate batch-one calls.
+Ordinary CFG at 1 can skip the negative.
 For unpadded ring, use only the tested sizes listed in the results; accepting a padding waiver does not establish output
 accuracy. Sol-Attn is off by default and always requires an accuracy waiver;
 its actual CuTe/Triton backend matters to any performance comparison. Install
@@ -2835,12 +2890,11 @@ than build a cfg-plus-sequence layout no record has measured, since every cfg
 row was measured at world 2 ([DESIGN.md](DESIGN.md#54-topology--auto-mode)).
 An odd batch on a Ulysses row, which its two data-parallel ranks cannot
 split, folds the spare ranks into ring (uly2+ring2). Since 1.5.0 it folds
-them into `uly4` instead where one of the streams the model splits does not
-divide four ranks, so ring would
-refuse the pad rows, every head count in the file splits four ways, and the
-render runs one model; a dual-model guider keeps uly2+ring2, since, where
-the route has no cfg split, it runs a second file on every rank, whose heads
-the driver does not read, and the proof covers one model's forward. The fold covers Flux, Flux 2, LongCat, Chroma (not Radiance), Qwen-Image, Lens, Mage
+them into `uly4` instead when a known whole call would pad a sharded
+stream, every head count in the file splits four ways and the request
+names one model. A dual-model request keeps uly2+ring2 even when
+CFG at 1 skips the negative. The driver does not read the second file's
+heads and the proof covers one model's forward. The fold covers Flux, Flux 2, LongCat, Chroma (not Radiance), Qwen-Image, Lens, Mage
 Flow, Krea2, Ernie-Image, FLUX.3, MOSS-Image, MiniMax-H3-Image, CogVideoX,
 Wan text and image to video, Kandinsky 5 and Anima. A file in ComfyUI's older
 scaled-fp8 layout (a `scaled_fp8` marker with each layer's input scale) folds

@@ -24,6 +24,7 @@ def test_full_load_without_slab(rig):
     assert set(store.snapshot()) == {
         "cond",
         "uncond",
+        "gpu_evicted",
         "cleanup_failed_slots",
         "failed_load_cleanup_pending",
         "retained_failed_load_slabs",

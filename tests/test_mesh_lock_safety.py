@@ -1116,8 +1116,48 @@ _OFF_LOOP_BY_CONSTRUCTION = {
         "pool thread under dgxm-latent-read",
     ("rdma_receiver.py", "_read_and_release_owned.drive"):
         "the dgxm-latent-read scratch-thread body",
-    ("actor/in_place_fallback.py", "permitted"):
-        "contextvars.ContextVar.get, not a monarch future",
+    ("actor/dual_bake_receipts.py", "measurement"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_bake_receipts.py", "prequote"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_bake_receipts.py", "quote_submission"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_bake_use.py", "_Use.slot_load"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_bake_use.py", "require_active"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_bake_use.py", "require_load"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_bake_use.py", "require_permission"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_bake_use.py", "sample"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_open.py", "Scope.check"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_open.py", "Scope.check_active"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_open.py", "current"):
+        "ContextVar read, not a monarch future",
+    ("actor/pread_backend.py", "_enable_pread_backend._pread_safe_open"):
+        "ContextVar read, not a monarch future",
+    ("actor/pread_backend.py", "observed"):
+        "ContextVar read, not a monarch future",
+    ("actor/quote_reader.py", "take_confirmation"):
+        "ContextVar read, not a monarch future",
+    ("actor/stock_open.py", "build_active"):
+        "ContextVar read, not a monarch future",
+    ("actor/stock_open.py", "check_guard"):
+        "ContextVar read, not a monarch future",
+    ("actor/stock_open.py", "guard"):
+        "ContextVar read, not a monarch future",
+    ("actor/stock_open.py", "permitted"):
+        "ContextVar read, not a monarch future",
+    ("dual_bake_wait.py", "_Reservation.refuse_duplicate"):
+        "ContextVar read, not a monarch future",
+    ("dual_bake_wait.py", "active"):
+        "ContextVar read, not a monarch future",
+    ("dual_bake_wait.py", "collect"):
+        "ContextVar read, not a monarch future",
     ("actor/unbake.py", "restore_pristine"):
         "stdlib queue.Queue.get, not a monarch future",
     ("actor/unbake.py", "restore_pristine._take"):
@@ -1161,6 +1201,8 @@ _OFF_LOOP_BY_CONSTRUCTION = {
     ("nodes/render_submit.py", "_collect_earlier_results_before_setup_change"):
         "ContextVar read, not a monarch future",
     ("nodes/reattach_retry.py", "reattach_facts"):
+        "ContextVar read, not a monarch future",
+    ("nodes/residency_record.py", "dropped_since_credit"):
         "ContextVar read, not a monarch future",
     ("old_model.py", "graph_names"):
         "ContextVar read, not a monarch future",

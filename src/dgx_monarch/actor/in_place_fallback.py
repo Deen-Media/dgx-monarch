@@ -43,19 +43,18 @@ functions.
 """
 from __future__ import annotations
 
-import contextlib
-import contextvars
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from typing import Any, TypeGuard
 
-from .. import capacity_classic_bake
+from .. import capacity_classic_bake, capacity_lora_bake
 from ..log import get_logger
 from ..transfer_utils import safe_call
+from . import dual_open, stock_open
+from .stock_open import permission as permission
+from .stock_open import permitted as permitted
 
 log = get_logger(__name__)
-
-_PERMITTED: contextvars.ContextVar[bool] = contextvars.ContextVar("dgxm_in_place_bake_proven", default=False)
 
 # The fresh load's walls, when the permission came and no in-place bake was made. ``take``
 # logs its own figures when it priced one; a slot ``ensure`` set aside is never offered.
@@ -64,21 +63,6 @@ TRIED = ("baking it in place was not done: it did not fit, its bake failed, or t
 # The quote's clause for a slot ``ensure`` will set aside (``checkpoint_moved``): no in-place bake is offered.
 SET_ASIDE = ("baking it in place is not offered: the checkpoint file has changed on disk since this slot "
              "loaded it, so base and stack load fresh")
-
-
-@contextlib.contextmanager
-def permission(request: Any) -> Iterator[None]:
-    """Bind this sample request's permission for the loads made inside the block."""
-    granted = isinstance(request, dict) and request.get(capacity_classic_bake.IN_PLACE_BAKE_PROVEN) is True
-    token = _PERMITTED.set(bool(granted))
-    try:
-        yield
-    finally:
-        _PERMITTED.reset(token)
-
-
-def permitted() -> bool:
-    return _PERMITTED.get() is True
 
 
 def worker_reserve() -> int | None:
@@ -199,26 +183,26 @@ def backup_covers(stored: Any, checkpoint_path: str, lora_stack: list | None,
                   resolve_lora_path: Callable[[str], str]) -> bool:
     """Whether ComfyUI's backup on this slot holds every weight ``lora_stack`` patches.
 
-    This is the fact the store's classic hot swap acts on
-    (``store_bake.copies_off_the_gpu``: no patched weight outside the backup
-    means the change is made in place), read from the slot itself and so true
-    for every format, without building the stack. The backup's own keys are
-    the source. A stack of the held stack's own files (a strength change, a
-    reorder, a LoRA removed) patches what the held stack patched, as long as
-    those files are the ones the slot loaded (``_held_files_unchanged``). Any
-    other stack is mapped from the checkpoint's and the LoRAs' headers and each
-    weight looked for among the backup's keys; where a header cannot be read
-    the answer is no, which prices the dearer fresh load.
+    The store can swap in place if no patched weight is outside the backup.
+    For a subset of the same unchanged files, check the held patch keys.
+    Otherwise map the incoming stack from headers. An unreadable header
+    prices a fresh load. Never pin tensor dictionaries across either read.
     """
     backup = getattr(getattr(stored, "base_patcher", None), "backup", None)
     if not isinstance(backup, dict) or not lora_stack:
         return True  # the store reads a backup it cannot inspect, or an empty stack, as nothing to copy
-    if not backup:
-        return False
     held_patches = getattr(getattr(stored, "active_patcher", None), "patches", None)
+    try:
+        keys = tuple(dict.keys(backup))
+        patches = tuple(dict.keys(held_patches)) if isinstance(held_patches, dict) else None
+    except RuntimeError:  # Concurrent mutation while reading keys.
+        return False
+    del backup, held_patches
+    if not keys or any(type(key) is not str or not key for group in (keys, patches or ()) for key in group):
+        return False
     held_names = {entry[0] for entry in getattr(stored, "lora_sig", ()) or () if entry}
     new_names = {entry.get("name") for entry in lora_stack if isinstance(entry, dict)}
-    if (new_names <= held_names and isinstance(held_patches, dict) and set(held_patches) <= set(backup)
+    if (new_names <= held_names and patches is not None and set(patches) <= set(keys)
             and _held_files_unchanged(stored, new_names, resolve_lora_path)):
         return True
     from ..capacity_lora_bake import _prefix_variants
@@ -229,7 +213,7 @@ def backup_covers(stored: Any, checkpoint_path: str, lora_stack: list | None,
     except Exception:
         return False
     backed = {(variant, "." + key.rpartition(".")[2])
-              for key in backup for variant in _prefix_variants(key.rpartition(".")[0])}
+              for key in keys for variant in _prefix_variants(key.rpartition(".")[0])}
     patched = capacity_classic_bake.patched_weights(tensors, lora_stack, resolve_lora_path)
     return all(any((variant, "." + key.rpartition(".")[2]) in backed
                    for variant in _prefix_variants(key.rpartition(".")[0])) for key in patched)
@@ -390,8 +374,9 @@ def stack_on_host(store: Any, slot: str, lora_stack: list | None) -> bool:
         from .capacity_quote import default_resolve_lora_path
 
         noted_slot, signature, held, held_bytes = noted
-        files = capacity_classic_bake.stack_bytes(lora_stack, default_resolve_lora_path)
-        return (bool(held) and noted_slot == slot and signature == _stack_signature(lora_stack)
+        files = capacity_lora_bake.stack_file_bytes((lora_stack, default_resolve_lora_path))
+        return (files is not None and files > 0 and bool(held)
+                and noted_slot == slot and signature == _stack_signature(lora_stack)
                 and held_bytes >= HELD_SHARE_OF_FILES * files)
     except Exception:
         return False
@@ -455,6 +440,9 @@ def take(store: Any, slot: str, unet_name: str, options: dict | None, lora_stack
     fit = capacity_classic_bake.priced(
         capacity_fit.stock_load_fit(path, _to_comfy_model_options(options)), path, lora_stack,
         default_resolve_lora_path, stack_on_host=stack_on_host(store, slot, lora_stack), **args)
+    scope = dual_open.current()
+    if scope is not None:
+        scope.match(store, slot, unet_name, options, lora_stack)
     if getattr(fit, "in_place_bytes", 0):
         forget_stack_read(store)  # the bake drops, loads or bakes: the box is no longer as the swap left it
     if not getattr(fit, "in_place_bytes", 0):
@@ -466,8 +454,13 @@ def take(store: Any, slot: str, unet_name: str, options: dict | None, lora_stack
                                    + fit.bake_bytes - args["held_bytes"])
     if args["bare_load"]:
         if occupied:
-            store._drop(slot)  # never bake on top of a stack; its copy comes back first
-        load_bare()
+            stock_open.drop(store, slot)
+        if scope is None:
+            load_bare()
+        else:
+            with scope.bare_load():
+                load_bare()
+            scope.match(store, slot, unet_name, options, lora_stack)
         bare = store._stored(slot)
         usable = bare is not None and bare.base_key[:1] == (unet_name,) and is_bare_stock(bare)
         # The loaded base's own key: the kind detected at load can differ from the one the
@@ -476,6 +469,7 @@ def take(store: Any, slot: str, unet_name: str, options: dict | None, lora_stack
         bare = None
         if not usable:
             return None
+    stock_open.guard()
     result = store_bake.lazy_swap_transition(
         store, slot, unet_name, lora_stack, base_key, requested_identity,
         request_artifact_identity=request_artifact_identity, logger=logger)
