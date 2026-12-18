@@ -15,43 +15,27 @@ from collections.abc import Mapping, Sequence
 from enum import Enum, EnumType
 from typing import Any, cast
 
-from .vae_decode_classes import (
-    _STATE_LIBRARY_PACKAGES,
-    check_class_state,
-    is_canonical_outside,
-    is_real_state_library,
-    stateless_callable_ok,
-)
-from .vae_decode_code import (
-    _BUILTIN,
-    _METADATA,
-    _PLAIN,
-    NoCensus,
-    _outside,
-    _owner_state,
-    _Reader,
-    canonical,
-    check_bound_builtin,
-    qualified,
-    unwrapped,
-)
+from . import vae_decode_classes as _cls
+from . import vae_decode_code as _code
+from . import vae_decode_state as _st
+from .vae_decode_code import NoCensus, _Reader
 from .vae_decode_graph import Graph, Settings, attributes
 from .vae_decode_reads import _nested, bound, global_reads, reviewed_use
-from .vae_decode_state import (
-    _arguments,
-    _reviewed_stock_global_write,
-    _reviewed_stock_table_read,
-    _selection,
-    captures,
-    check_module_uses,
-    global_writes,
-    is_real_external_module,
-    partial,
-    receiver,
-    table_use,
-    unresolved_module,
-)
 from .vae_decode_wrappers import unsafe_init_ref
+
+_BUILTIN, _METADATA, _PLAIN = _code._BUILTIN, _code._METADATA, _code._PLAIN
+_outside, _owner_state, canonical = _code._outside, _code._owner_state, _code.canonical
+check_bound_builtin, qualified, unwrapped = _code.check_bound_builtin, _code.qualified, _code.unwrapped
+_STATE_LIBRARY_PACKAGES, check_class_state = _cls._STATE_LIBRARY_PACKAGES, _cls.check_class_state
+is_canonical_outside, is_real_state_library, stateless_callable_ok = (
+    _cls.is_canonical_outside, _cls.is_real_state_library, _cls.stateless_callable_ok,
+)
+_arguments, _reviewed_stock_global_write = _st._arguments, _st._reviewed_stock_global_write
+_reviewed_stock_table_read, _selection, captures = _st._reviewed_stock_table_read, _st._selection, _st.captures
+check_module_uses, global_writes, is_real_external_module = (
+    _st.check_module_uses, _st.global_writes, _st.is_real_external_module,
+)
+partial, receiver, table_use, unresolved_module = _st.partial, _st.receiver, _st.table_use, _st.unresolved_module
 
 _LTX = "comfy.ldm.lightricks.vae."
 _VIDEO = _LTX + "causal_video_autoencoder"
@@ -253,21 +237,11 @@ def _deletions(fn: types.FunctionType, code: types.CodeType, tracked: set[str]) 
         raise NoCensus("the decoder has no direct attribute deletion")
 
 
-def check_history(graph: Graph, settings: Settings) -> set[types.FunctionType]:
-    """Inspect each use across owners, including helpers and nested functions."""
-    if _CACHE in settings.names:
-        _cache_owners(graph, settings)
-    inactive = check_declarations(settings.reader)
-    root = graph.nodes[0][1]
-    state = attributes(root)
-    tracked = settings.names.union(state["_modules"], state["_parameters"], state["_buffers"])
-    for owner in vars(type)["__mro__"].__get__(type(root)):
-        for name in ("decode", "_adaptive_decode"):
-            entry = vars(type)["__dict__"].__get__(owner).get(name)
-            if type(entry) is types.FunctionType:
-                _entry_reads(entry, state["_non_persistent_buffers_set"])
+def _check_settings_uses(
+    fns: Any, inactive: set[types.FunctionType], settings: Settings, tracked: set[str],
+) -> None:
     remaining = 65536
-    for fn in dict.fromkeys(settings.reader.references):
+    for fn in fns:
         for code in _nested(fn.__code__):
             if code is fn.__code__ and fn in inactive:
                 continue
@@ -298,6 +272,23 @@ def check_history(graph: Graph, settings: Settings) -> set[types.FunctionType]:
                     if remaining < 0:
                         raise NoCensus("too many instance setting reads to verify")
                     _selection(value, ops, index + 1, alternatives=True)
+
+
+def check_history(graph: Graph, settings: Settings) -> set[types.FunctionType]:
+    """Inspect each use across owners, including helpers and nested functions."""
+    if _CACHE in settings.names:
+        _cache_owners(graph, settings)
+    inactive = check_declarations(settings.reader)
+    root = graph.nodes[0][1]
+    state = attributes(root)
+    tracked = settings.names.union(state["_modules"], state["_parameters"], state["_buffers"])
+    settings.tracked = tracked
+    for owner in vars(type)["__mro__"].__get__(type(root)):
+        for name in ("decode", "_adaptive_decode"):
+            entry = vars(type)["__dict__"].__get__(owner).get(name)
+            if type(entry) is types.FunctionType:
+                _entry_reads(entry, state["_non_persistent_buffers_set"])
+    _check_settings_uses(dict.fromkeys(settings.reader.references), inactive, settings, tracked)
     return inactive
 
 
@@ -436,7 +427,7 @@ def check_external_and_class_state(
     external_fns: Sequence[types.FunctionType],
     external_reads: Sequence[tuple[types.FunctionType, tuple[Any, ...], str, Any, dict[str, Any]]],
     classes: Mapping[int, tuple[type, str]], *, scope: frozenset[str] = frozenset(),
-    attention_only: bool = False, held_vals: Sequence[Any] = (),
+    attention_only: bool = False, held_vals: Sequence[Any] = (), settings: Settings | None = None,
 ) -> None:
     """Verify outside-package helpers, cross-package reads, module uses, and class-held state safety."""
     pending = list(external_fns)
@@ -494,6 +485,8 @@ def check_external_and_class_state(
     all_fns = list(dict.fromkeys([*followed, *seen.values()]))
     no_init = not any(unsafe_init_ref(fn, code, _lookup_strings) for fn in all_fns for code in _nested(fn.__code__))
     ext_inactive = {fn for fid, (fn, cid) in ext_ctors.items() if no_init and fid not in direct and cid not in direct}
+    if settings is not None and seen:
+        _check_settings_uses(seen.values(), ext_inactive, settings, settings.tracked)
     check_module_uses(all_fns, scope, is_real_state_library, _STATE_LIBRARY_PACKAGES)
     check_class_state(
         all_fns, inactive | ext_inactive, all_classes, _lookup_strings,

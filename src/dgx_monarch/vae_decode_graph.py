@@ -9,7 +9,7 @@ import types
 from collections import OrderedDict
 from typing import Any
 
-from .vae_decode_code import _PLAIN, NoCensus, _Reader
+from .vae_decode_code import _BUILTIN, _PLAIN, NoCensus, _Reader, qualified
 
 STORES = ("_modules", "_parameters", "_buffers")
 _HOOKS = frozenset({
@@ -204,6 +204,11 @@ class Settings:
         self.shared: set[int] = set()
         self.names: set[str] = set()
         self.containers: dict[str, dict[int, Any]] = {}
+        self.tracked: set[str] = set()
+
+    def watch_store(self, name: str, value: Any) -> None:
+        self.names.add(name)
+        self.containers.setdefault(name, {})[id(value)] = value
 
     def field(self, name: str, value: Any) -> str:
         from .vae_decode_state import _mutable
@@ -247,3 +252,32 @@ def empty_store(name: str, value: Any) -> bool:
     if name in _HOOKS:
         return (type(value) is OrderedDict or type(value) is dict) and len(value) == 0
     return False
+
+
+def pure_store_read(ops: Any, idx: int) -> bool:
+    """True for a direct read-only membership check or zero-arg keys/values/items view on a torch store."""
+    if idx + 1 >= len(ops):
+        return False
+    nxt = ops[idx + 1]
+    if nxt.opname == "CONTAINS_OP":
+        return True
+    if nxt.opname not in ("LOAD_ATTR", "LOAD_METHOD") or nxt.argval not in ("keys", "values", "items") or idx + 2 >= len(ops):
+        return False
+    c = ops[idx + 3] if ops[idx + 2].opname == "PRECALL" and ops[idx + 2].arg == 0 and idx + 3 < len(ops) else ops[idx + 2]
+    return c.opname == "CALL" and c.arg == 0
+
+
+def external_entry(reader: _Reader, ext: tuple[str, str, Any, dict[str, Any]]) -> str:
+    """Stable digest entry for an external-module read without invoking descriptors."""
+    mod, attr, val, _source = ext
+    cls = type(val)
+    if cls in _PLAIN:
+        return f"{mod}.{attr}:{reader.value(val)}"
+    if cls in _BUILTIN:
+        owner = getattr(val, "__self__", None)
+        om = (vars(owner).get("__name__", "") if type(owner) is types.ModuleType
+              else str(getattr(val, "__module__", "") or ""))
+        return f"{mod}.{attr}:{qualified(cls)}:{om}:{getattr(val, '__qualname__', getattr(val, '__name__', ''))}"
+    if cls is types.FunctionType:
+        return f"{mod}.{attr}:fn:{val.__globals__.get('__name__', '')}:{val.__code__.co_qualname}:{reader.code(val.__code__)}"
+    return f"{mod}.{attr}:{qualified(cls)}"

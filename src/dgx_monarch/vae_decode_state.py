@@ -10,6 +10,7 @@ import importlib.util
 import sys
 import types
 from bisect import bisect_right
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
@@ -23,7 +24,7 @@ def _mutable(value: Any) -> bool:
         return any(_mutable(item) for item in value)
     if type(value) is slice:
         return any(_mutable(item) for item in (value.start, value.stop, value.step))
-    return type(value) is list or type(value) is dict or type(value) is set or type(value) is functools.partial
+    return type(value) in (list, dict, OrderedDict, set, bytearray, functools.partial)
 
 
 _SUM = builtins.sum
@@ -98,7 +99,7 @@ def _selection(
             break
         if op.opname == "BINARY_OP" and op.argrepr != "[]":
             break
-        if type(value) is dict:
+        if type(value) in (dict, OrderedDict):
             # No lookup could be trusted until every key is known inert.
             if any(type(k) is not str and type(k) is not int for k in value):
                 break
@@ -376,6 +377,7 @@ def check_decoder_state(
     scope: frozenset[str] = frozenset(),
     attention_only: bool = False,
     held_vals: Sequence[Any] = (),
+    settings: Any = None,
 ) -> None:
     """Reject decoder functions with unverified global, table, external, or class-state mutations."""
     from .vae_decode_history import check_external_and_class_state
@@ -393,7 +395,7 @@ def check_decoder_state(
         table_use(fn, read, value)
     check_external_and_class_state(
         followed, inactive, bookkeeping, external_fns, external_reads, classes or {},
-        scope=scope, attention_only=attention_only, held_vals=held_vals)
+        scope=scope, attention_only=attention_only, held_vals=held_vals, settings=settings)
 
 
 _RESTRICTED_MODULES = frozenset({"builtins", "operator", "_operator", "importlib", "ctypes", "sys"})

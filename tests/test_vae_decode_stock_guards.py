@@ -1769,6 +1769,9 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "OP = None\n"
         "def attn_native_op(q, k, v, heads, *a, **kw):\n"
         "    return q + (1 if isinstance(OP(4), complex) else 0)\n"
+        "OP_MOD = None\n"
+        "def attn_native_mod_op(q, k, v, heads, *a, **kw):\n"
+        "    return q + (1 if isinstance(OP_MOD.sqrt(4), complex) else 0)\n"
         "def _echo(x):\n"
         "    return x\n"
         "PARTIAL_ATTR = functools.partial(_echo)\n"
@@ -1923,6 +1926,11 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
     attn_alias_mod.OP = _cmath.sqrt
     d_sqrt_complex = vae_decode_census.attention_digest(attn_alias_mod.attn_native_op)
     assert d_sqrt_real is not None and d_sqrt_complex is not None and d_sqrt_real != d_sqrt_complex
+    attn_alias_mod.OP_MOD = _math
+    d_mod_real = vae_decode_census.attention_digest(attn_alias_mod.attn_native_mod_op)
+    attn_alias_mod.OP_MOD = _cmath
+    d_mod_complex = vae_decode_census.attention_digest(attn_alias_mod.attn_native_mod_op)
+    assert d_mod_real is not None and d_mod_complex is not None and d_mod_real != d_mod_complex
     # Mutating __module__, __name__, __qualname__, or a captured partial's instance attribute must change its digest.
     attn_alias_mod.attn_mod_name.__module__ = "comfy.ldm.modules.mod_a"
     d_mod_a = vae_decode_census.attention_digest(attn_alias_mod.attn_mod_name)
@@ -2159,6 +2167,15 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
 
     import comfy.ldm.models.autoencoder as ae_mod
 
+    ext_inst_mod = types.ModuleType("ext_inst_history_probe")
+    exec(  # noqa: S102
+        "def bump(obj, x):\n"
+        "    obj.history.append(1)\n"
+        "    return x + len(obj.history)\n",
+        vars(ext_inst_mod),
+    )
+    monkeypatch.setitem(sys.modules, "ext_inst_history_probe", ext_inst_mod)
+    op_probe.ext_inst = ext_inst_mod
     op_probe.torch = torch
     op_probe.argparse = _argparse
     op_probe.functools = functools
@@ -2444,12 +2461,44 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "        return x + len(self.calls)\n"
         "class InstPushReadOnlyVAE:\n"
         "    def __init__(self):\n"
-        "        self.first_stage_model = InstPushReadOnlyMod()\n",
+        "        self.first_stage_model = InstPushReadOnlyMod()\n"
+        "class ExtInstHistoryMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.history = [0]\n"
+        "    def decode(self, x):\n"
+        "        return ext_inst.bump(self, x)\n"
+        "class ExtInstHistoryVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = ExtInstHistoryMod()\n"
+        "class HookCounterMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        h = self._backward_hooks\n"
+        "        h[len(h)] = None\n"
+        "        return x + len(h)\n"
+        "class HookCounterVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = HookCounterMod()\n"
+        "class BufferCounterMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        b = self._buffers\n"
+        "        b[str(len(b))] = None\n"
+        "        return x + len(b)\n"
+        "class BufferCounterVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = BufferCounterMod()\n"
+        "class OuterShadowEvilVAE:\n"
+        "    unused = EVIL_CLASS_OBJ\n"
+        "    def __init__(self):\n"
+        "        self.unused = 0\n"
+        "        self.first_stage_model = ReadOnlyMod()\n",
         vars(op_probe),
     )
     monkeypatch.setitem(sys.modules, "comfy.ldm.wan._op_mut_probe", op_probe)
-    # Positive control: pure read-only access to the class container passes census without touching unrelated EvilNS.
+    # Positive control: pure read-only access to the class container passes census without touching unrelated EvilNS,
+    # and outer-VAE shadow checking against an unrelated class member never executes a foreign __class__ property.
     assert vae_decode_census.census(op_probe.ReadOnlyVAE())
+    assert vae_decode_census.census(op_probe.OuterShadowEvilVAE())
     assert op_probe.EVIL_NS_EFFECTS == []
     # All mutating spellings (operator.iadd variants, class-held loader, engine/loader ctor relays, and super() history) must be refused.
     for vae_cls in (
@@ -2474,6 +2523,9 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         op_probe.MatchPartialKwVAE,
         op_probe.MatchHistoryVAE,
         op_probe.InstPushReadOnlyVAE,
+        op_probe.ExtInstHistoryVAE,
+        op_probe.HookCounterVAE,
+        op_probe.BufferCounterVAE,
     ):
         with pytest.raises(NoCensus):
             vae_decode_census.census(vae_cls())

@@ -1,21 +1,9 @@
-"""A census of the code a VAE decodes with, for the Worker-assisted decode (DESIGN.md section 5.6).
+"""Code census for Worker-assisted VAE decode (DESIGN.md section 5.6).
 
-Both driver and Worker take this census with ``census`` and the Worker compares
-them so a split runs only when decoder code, class settings, MRO and helper
-bindings agree. For the VAE object and every module under ``first_stage_model``,
-the census records each non-torch/builtin MRO class's methods and settings,
-instance callables, global helper functions and plain values within the decoder
-package, and bounded nonpersistent buffers. Instance shadowing of class methods,
-forward hooks, patcher object patches, and pending or active weight transforms
-refuse on either side.
-
-The outer VAE class contributes code and base order without following its
-globals. Named tables and class data have depth and size limits. The environment
-checks ``optimized_attention`` bindings separately because the Worker adopts the
-driver's choice for each unit.
-
-A leaf: standard library and sibling ``vae_decode_*`` leaf modules only, so the
-actor imports it without the driver's route or mesh modules.
+Driver and Worker compare decoder code, class settings, MRO, helper bindings,
+instance callables, and bounded nonpersistent buffers; shadowing, hooks,
+patcher patches, and weight transforms refuse. Outer VAE contributes code and
+base order only. Leaf module: stdlib and sibling ``vae_decode_*`` leaves only.
 """
 from __future__ import annotations
 
@@ -34,7 +22,7 @@ from typing import Any
 from .vae_decode_capacity import check_capacity, consumer
 from .vae_decode_classes import _class_binding, _record_class, _record_order
 from .vae_decode_code import _BUILTIN, _PLAIN, NoCensus, _outside, _outside_module, _Reader, qualified, unwrapped
-from .vae_decode_graph import STORES, Graph, Settings, attributes, empty_store, memo_owner
+from .vae_decode_graph import STORES, Graph, Settings, attributes, empty_store, external_entry, memo_owner
 from .vae_decode_graph import held as held
 from .vae_decode_history import check_declarations, check_history
 from .vae_decode_reads import bound, global_reads, stock_consumer, top
@@ -61,7 +49,8 @@ def _defines(order: tuple[type, ...], name: str) -> type | None:
     for owner in order:
         namespace = vars(type)["__dict__"].__get__(owner)
         if name in namespace:
-            if isinstance(namespace[name], (types.FunctionType, staticmethod, classmethod)):
+            if any(b in (types.FunctionType, staticmethod, classmethod)
+                   for b in vars(type)["__mro__"].__get__(type(namespace[name]))):
                 return owner
             return None
     return None
@@ -131,7 +120,7 @@ def _table(value: Any, reader: _Reader, out: dict[str, str], scope: frozenset[st
         return "dict:" + repr(parts)
     if type(value) in (tuple, list, set, frozenset):
         items = [entry(item) for item in value]
-        if isinstance(value, (set, frozenset)):
+        if type(value) in (set, frozenset):
             items.sort()
         return type(value).__name__ + ":" + repr(items)
     text = _code_text(reader, out, value, scope)
@@ -157,7 +146,7 @@ def _tensor_methods(fn: types.FunctionType, reader: _Reader, out: dict[str, str]
         for owner in tensor.__mro__:
             if name in vars(owner):
                 method = vars(owner)[name]
-                if isinstance(method, (types.FunctionType, *_BUILTIN)):
+                if type(method) in (types.FunctionType, *_BUILTIN):
                     out[key] = reader.value(method)
                 break
 
@@ -231,6 +220,11 @@ def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners:
                 unresolved_module(namespace, read)
                 if (ext := bound(namespace, read, None)) is not None:
                     reader.external_reads.append((fn, read, ext[0], ext[2], ext[3]))
+                    ekey = f"ext {namespace.get('__name__', '')}.{'.'.join(map(str, read))}"
+                    eval_s = external_entry(reader, ext)
+                    if seen.setdefault(ekey, ("ext", eval_s)) != ("ext", eval_s):
+                        raise NoCensus(f"the decoder reads conflicting external bindings for {ekey}")
+                    out[ekey] = eval_s
                 continue
             module, name, value, source = found
             if (module == namespace.get("__name__") and len(read) == 1
@@ -377,7 +371,9 @@ def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
             if any(type(value) is kind for kind in _HELD):
                 out[f"held {where}.{name}"] = reader.value(value)
                 held_vals.append(value)
-            elif reader.following and not empty_store(name, value):
+            elif reader.following and empty_store(name, value):
+                settings.watch_store(name, value)
+            elif reader.following:
                 if where == "first_stage_model" and name == "device":
                     torch_mod = sys.modules.get("torch")
                     if type(torch_mod) is types.ModuleType and type(value) is vars(torch_mod).get("device"):
@@ -406,7 +402,7 @@ def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
     inactive = check_history(graph, settings)
     check_decoder_state(reader.followed_fns, reader.table_reads, inactive, _bookkeeping,
                         reader.external_fns, reader.external_reads, reader._classes,
-                        scope=scope, held_vals=held_vals)
+                        scope=scope, held_vals=held_vals, settings=settings)
     out["tree"] = tree.hexdigest()
     if graph.transient:
         from .vae_decode_buffers import proof
