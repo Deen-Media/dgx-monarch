@@ -448,22 +448,19 @@ _MUTATING_METHODS = frozenset({
     "__setitem__", "__delitem__", "__iadd__", "__imul__", "__ior__", "__iand__", "__isub__", "__ixor__",
 })
 _MUTATING_OPERATORS = frozenset({
-    "iadd", "isub", "imul", "imatmul", "itruediv", "ifloordiv", "imod", "ipow",
-    "ilshift", "irshift", "iand", "ixor", "ior", "iconcat", "setitem", "delitem",
+    "iadd", "isub", "imul", "imatmul", "itruediv", "ifloordiv", "imod", "ipow", "ilshift", "irshift",
+    "iand", "ixor", "ior", "iconcat", "setitem", "delitem",
 })
 _MUTABLE_TYPES = (list, dict, set, bytearray)
 _ATTR_MUTATOR_BUILTINS = (
     builtins.setattr, builtins.delattr, builtins.vars, builtins.globals, builtins.locals,
-    builtins.eval, builtins.exec, builtins.compile, builtins.__import__,
-)
+    builtins.eval, builtins.exec, builtins.compile, builtins.__import__)
 _DESCRIPTOR_TYPES = (types.MethodDescriptorType, types.WrapperDescriptorType, types.BuiltinMethodType)
 
 
 def walk_values(roots: Sequence[Any], check: Callable[[Any], bool], *, max_items: int = 1024, max_depth: int = 8) -> bool:
     """Walk values and nested containers, returning True on a match or budget/depth overflow."""
-    stack: list[tuple[Any, int]] = [(item, 0) for item in roots]
-    seen: set[int] = set()
-    budget = max_items
+    stack, seen, budget = [(item, 0) for item in roots], set(), max_items
     while stack:
         val, depth = stack.pop()
         budget -= 1
@@ -471,12 +468,13 @@ def walk_values(roots: Sequence[Any], check: Callable[[Any], bool], *, max_items
             return True
         if id(val) in seen:
             continue
-        if type(val) in (tuple, list, set, frozenset):
+        items: Any = (val if type(val) in (tuple, list, set, frozenset)
+                      else (item for pair in val.items() for item in pair) if type(val) is dict
+                      else (val.func, val.args, val.keywords, vars(val)) if type(val) is functools.partial
+                      else (val.start, val.stop, val.step) if type(val) is slice else None)
+        if items is not None:
             seen.add(id(val))
-            stack.extend((item, depth + 1) for item in val)
-        elif type(val) is dict:
-            seen.add(id(val))
-            stack.extend((item, depth + 1) for pair in val.items() for item in pair)
+            stack.extend((item, depth + 1) for item in items)
     return False
 
 

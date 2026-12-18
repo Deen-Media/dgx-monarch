@@ -437,7 +437,7 @@ def check_module_uses(
             val = ns[read[0]]
             for attr in (None, *read[1:]):
                 if attr is not None:
-                    if not (isinstance(val, (types.ModuleType, argparse.Namespace)) and attr in vars(val)):
+                    if not (type(val) in (types.ModuleType, argparse.Namespace, types.SimpleNamespace) and attr in vars(val)):
                         val = None
                         break
                     val = vars(val)[attr]
@@ -450,9 +450,9 @@ def check_module_uses(
                     raise NoCensus(f"the decoder references an unverified module {mod}")
         mods: list[types.ModuleType] = [
             m for v in ns.values()
-            for m in ([v] if isinstance(v, types.ModuleType)
-                      else [x for x in vars(v).values() if isinstance(x, types.ModuleType)]
-                      if isinstance(v, argparse.Namespace) else ())
+            for m in ([v] if type(v) is types.ModuleType
+                      else [x for x in vars(v).values() if type(x) is types.ModuleType]
+                      if type(v) in (argparse.Namespace, types.SimpleNamespace) else ())
         ]
         for code in _nested(fn.__code__):
             ops = list(dis.get_instructions(code))

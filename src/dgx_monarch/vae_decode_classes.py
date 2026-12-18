@@ -287,8 +287,7 @@ def _collect_fn_values(fn: types.FunctionType) -> list[Any] | None:
         if read[0] == IMPORT:
             _mark, level, mod_name, attr_name = read
             try:
-                resolved = (importlib.util.resolve_name("." * level + mod_name, ns.get("__package__"))
-                            if level else mod_name)
+                resolved = importlib.util.resolve_name("." * level + mod_name, ns.get("__package__")) if level else mod_name
             except (ImportError, ValueError):
                 return None
             mod_obj = sys.modules.get(resolved)
@@ -296,14 +295,19 @@ def _collect_fn_values(fn: types.FunctionType) -> list[Any] | None:
                 values.append(vars(mod_obj)[attr_name])
         elif read[0] in ns:
             val = ns[read[0]]
+            values.append(val)
             for attr in read[1:]:
-                if isinstance(val, (types.ModuleType, argparse.Namespace)):
+                if type(val) in (types.ModuleType, argparse.Namespace, types.SimpleNamespace):
                     val = vars(val).get(attr)
                 elif isinstance(val, type):
                     val = _lookup_class_attr(val, attr)
                 else:
                     val = None
-            values.append(val)
+                values.append(val)
+        elif not _Reader.canonical_builtins(fn):
+            return None
+        elif read[0] in fn.__builtins__ and (read[0] not in ("getattr", "delattr") or fn.__builtins__[read[0]] is not getattr(builtins, read[0])):
+            values.append(fn.__builtins__[read[0]])
     return values
 
 
@@ -313,8 +317,8 @@ def _has_mutator(fn: types.FunctionType, check: Any) -> bool:
 
 
 def _containers_readonly(
-    all_fns: Sequence[types.FunctionType], inactive: set[types.FunctionType], has_external: bool,
-    class_vals: Sequence[Any] = (),
+    all_fns: Sequence[types.FunctionType], inactive: set[types.FunctionType],
+    has_external: bool, class_vals: Sequence[Any] = (),
 ) -> bool:
     """True when no inspected decoder function or class attribute can mutate a shared container."""
     if has_external or walk_values(class_vals, is_container_mutator):
@@ -328,7 +332,7 @@ def _containers_readonly(
             if bad_names.intersection(code.co_names):
                 return False
             for op in dis.get_instructions(code):
-                if (op.opname in ("STORE_SUBSCR", "DELETE_SUBSCR", "STORE_GLOBAL", "DELETE_GLOBAL")
+                if (op.opname in ("STORE_SUBSCR", "DELETE_SUBSCR", "STORE_SLICE", "DELETE_SLICE", "STORE_GLOBAL", "DELETE_GLOBAL")
                         or op.opname.startswith("INPLACE_")
                         or (op.opname == "BINARY_OP" and str(op.argrepr).endswith("="))
                         or (not is_ctor and op.opname in ("STORE_ATTR", "DELETE_ATTR"))):
@@ -409,9 +413,8 @@ def _ctor_local_instance_store(
 
 
 def check_class_state(
-    all_fns: Sequence[types.FunctionType], inactive: set[types.FunctionType],
-    classes: Sequence[type], lookup_strings: Any, *,
-    has_external: bool = False, attention_only: bool = False, direct_fns: set[int] | None = None,
+    all_fns: Sequence[types.FunctionType], inactive: set[types.FunctionType], classes: Sequence[type],
+    lookup_strings: Any, *, has_external: bool = False, attention_only: bool = False, direct_fns: set[int] | None = None,
 ) -> None:
     """Reject mutations of class-held mutable containers, shared class attributes, or global objects."""
     class_mutables: dict[str, list[Any]] = {}
@@ -446,12 +449,12 @@ def check_class_state(
         is_reviewed, fn_key = reviewed_use(fn, fn_mod), (fn_mod, fn.__code__.co_qualname)
         if fn_key == ("comfy.ldm.util", "get_obj_from_str"):
             is_reviewed = is_reviewed and _wrap.is_inactive_stock_loader(
-                fn, all_fns, inactive, classes, class_vals, lookup_strings, attention_only,
-                reviewed_use=reviewed_use, has_mutator=_has_mutator, walk_values=walk_values, nested=_nested)
+                fn, all_fns, inactive, classes, class_vals, lookup_strings, attention_only, reviewed_use=reviewed_use,
+                has_mutator=_has_mutator, walk_values=walk_values, nested=_nested)
         elif fn_key == ("comfy.model_management", "cleanup_cast_module"):
             is_reviewed = is_reviewed and _wrap.is_reviewed_only_helper(
-                fn, all_fns, classes, class_vals, lookup_strings, attention_only,
-                reviewed_use=reviewed_use, has_mutator=_has_mutator, walk_values=walk_values, nested=_nested)
+                fn, all_fns, classes, class_vals, lookup_strings, attention_only, reviewed_use=reviewed_use,
+                has_mutator=_has_mutator, walk_values=walk_values, nested=_nested)
         if (_has_mutator(fn, is_dynamic_attr_mutator) or _has_mutator(fn, lambda v: v is builtins.getattr)) and not is_reviewed:
             raise NoCensus("the decoder may mutate attributes dynamically")
         for code in _nested(fn.__code__):

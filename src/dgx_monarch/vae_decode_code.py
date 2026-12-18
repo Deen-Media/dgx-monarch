@@ -195,6 +195,13 @@ def check_bound_builtin(value: Any, *, allow_descriptor: bool = False) -> None:
 class _Reader:
     """One census pass: digests of code, with every class and function read once."""
 
+    @staticmethod
+    def canonical_builtins(fn: types.FunctionType) -> bool:
+        """True when ``fn.__builtins__`` is standard builtins or a canonical subset dict."""
+        b = fn.__builtins__
+        return b is vars(builtins) or (
+            type(b) is dict and all(k in vars(builtins) and v is vars(builtins)[k] for k, v in b.items()))
+
     def __init__(self) -> None:
         # Each function read is held beside its digest: an id is reused once its object is freed.
         self._functions: dict[int, tuple[Any, str]] = {}
@@ -398,7 +405,7 @@ class _Reader:
         for part in (code.co_name, code.co_argcount, code.co_posonlyargcount, code.co_kwonlyargcount,
                      code.co_flags, code.co_names, code.co_varnames, code.co_freevars, code.co_cellvars):
             digest.update(repr(part).encode() + b"\0")
-        digest.update(code.co_code)
+        digest.update(code.co_code + b"\0" + getattr(code, "co_exceptiontable", b"") + b"\0")
         for constant in code.co_consts:
             digest.update(self.value(constant, depth + 1).encode() + b"\0")
         return digest.hexdigest()
@@ -406,6 +413,8 @@ class _Reader:
     def function(self, fn: types.FunctionType, depth: int = 0) -> str:
         inner = unwrapped(fn)
         fn = inner if isinstance(inner, types.FunctionType) else fn
+        if not self.canonical_builtins(fn):
+            raise NoCensus("the decoder uses non-standard builtins")
         self._reference(fn)
         known = self._functions.get(id(fn))
         if known is not None:
@@ -416,7 +425,8 @@ class _Reader:
         self._parents.append(id(fn))
         try:
             digest = hashlib.sha256(self.code(fn.__code__, depth).encode())
-            digest.update(self._capture((fn.__module__, fn.__doc__, fn.__defaults__, fn.__kwdefaults__), depth + 1).encode() + b"\0")
+            meta = (fn.__name__, fn.__qualname__, fn.__module__, fn.__doc__, fn.__defaults__, fn.__kwdefaults__)
+            digest.update(self._capture(meta, depth + 1).encode() + b"\0")
             for name, cell in zip(fn.__code__.co_freevars, fn.__closure__ or (), strict=True):
                 try:
                     held = cell.cell_contents

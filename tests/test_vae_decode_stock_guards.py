@@ -1740,6 +1740,13 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "def attn_global_partial_keywords(q, k, v, heads, *a, **kw):\n"
         "    PARTIAL_GLOBAL.keywords['n'] = PARTIAL_GLOBAL.keywords.get('n', 0) + 1\n"
         "    return q + PARTIAL_GLOBAL.keywords['n']\n"
+        "def attn_global_partial_single_read(q, k, v, heads, *a, **kw):\n"
+        "    d = PARTIAL_GLOBAL.keywords\n"
+        "    d['n'] = d.get('n', 0) + 1\n"
+        "    return q + d['n']\n"
+        "def attn_captured_partial_getattr(q, k, v, heads, *a, p=functools.partial(getattr), **kw):\n"
+        "    p(attn_captured_partial_getattr, '__kwdefaults__')['n'] = 1\n"
+        "    return q\n"
         "def _echo(x):\n"
         "    return x\n"
         "PARTIAL_ATTR = functools.partial(_echo)\n"
@@ -1853,6 +1860,8 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "attn_captured_locals_alias",
         "attn_partial_keywords",
         "attn_global_partial_keywords",
+        "attn_global_partial_single_read",
+        "attn_captured_partial_getattr",
         "attn_mutable_doc",
         "attn_slice_mutable_attr",
         "attn_ctor_branch_merge",
@@ -1880,12 +1889,49 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
     attn_alias_mod.attn_scale.scale = 2.0
     d_scale_b = vae_decode_census.attention_digest(attn_alias_mod.attn_scale)
     assert d_scale_a is not None and d_scale_b is not None and d_scale_a != d_scale_b
-    # Mutating __module__ or a captured partial's instance attribute on the same object must change its digest.
+    # Mutating __module__, __name__, __qualname__, or a captured partial's instance attribute must change its digest.
     attn_alias_mod.attn_mod_name.__module__ = "comfy.ldm.modules.mod_a"
     d_mod_a = vae_decode_census.attention_digest(attn_alias_mod.attn_mod_name)
     attn_alias_mod.attn_mod_name.__module__ = "comfy.ldm.modules.mod_longer"
     d_mod_b = vae_decode_census.attention_digest(attn_alias_mod.attn_mod_name)
     assert d_mod_a is not None and d_mod_b is not None and d_mod_a != d_mod_b
+    attn_alias_mod.attn_mod_name.__name__ = "renamed_attn_a"
+    d_name_a = vae_decode_census.attention_digest(attn_alias_mod.attn_mod_name)
+    attn_alias_mod.attn_mod_name.__name__ = "renamed_attn_longer"
+    d_name_b = vae_decode_census.attention_digest(attn_alias_mod.attn_mod_name)
+    assert d_name_a is not None and d_name_b is not None and d_name_a != d_name_b
+    attn_alias_mod.attn_mod_name.__qualname__ = "QualA.fn"
+    d_qual_a = vae_decode_census.attention_digest(attn_alias_mod.attn_mod_name)
+    attn_alias_mod.attn_mod_name.__qualname__ = "QualLonger.fn"
+    d_qual_b = vae_decode_census.attention_digest(attn_alias_mod.attn_mod_name)
+    assert d_qual_a is not None and d_qual_b is not None and d_qual_a != d_qual_b
+    # Changing code.co_exceptiontable while keeping bytecode and constants identical must change code digest.
+    from dgx_monarch import vae_decode_code
+
+    def _exc_probe(x):
+        try:
+            return x
+        except ValueError:
+            return x
+
+    c_orig = _exc_probe.__code__
+    c_mod = c_orig.replace(co_exceptiontable=b"")
+    assert c_orig.co_exceptiontable != c_mod.co_exceptiontable
+    assert vae_decode_code._Reader().code(c_orig) != vae_decode_code._Reader().code(c_mod)
+    # Custom __builtins__ mapping aliasing locals() must be refused even when globals omit snapshot.
+    def _custom_builtin_tpl(q, k, v, heads, *a, history=None, **kw):
+        snapshot()["history"].append(1)  # type: ignore[name-defined]  # noqa: F821
+        return q + len(snapshot()["history"])  # type: ignore[name-defined]  # noqa: F821
+
+    custom_builtin_fn = types.FunctionType(
+        _custom_builtin_tpl.__code__,
+        {"__name__": "comfy.ldm.modules._custom_builtin_probe", "__builtins__": {"snapshot": locals, "len": len}},
+        "attn_custom_builtins",
+        None,
+        None,
+    )
+    custom_builtin_fn.__kwdefaults__ = {"history": []}
+    assert vae_decode_census.attention_digest(custom_builtin_fn) is None
     attn_alias_mod.PARTIAL_ATTR.scale = 1.0
     d_part_a = vae_decode_census.attention_digest(attn_alias_mod.attn_partial_attr)
     attn_alias_mod.PARTIAL_ATTR.scale = 2.0
@@ -2058,12 +2104,20 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
     import comfy.ldm.models.autoencoder as ae_mod
 
     op_probe.torch = torch
+    op_probe.argparse = _argparse
+    op_probe.EVIL_NS_EFFECTS = []
     op_probe.operator = _op_mod
     op_probe.bump = _op_mod.iadd
     op_probe.OPS = (_op_mod.iadd,)
     op_probe.get_obj_from_str = ldm_util.get_obj_from_str
     op_probe.AutoencodingEngine = ae_mod.AutoencodingEngine
     exec(  # noqa: S102
+        "class _UnrelatedEvilNS(argparse.Namespace):\n"
+        "    @property\n"
+        "    def __dict__(self):\n"
+        "        EVIL_NS_EFFECTS.append('ran')\n"
+        "        return {}\n"
+        "UNRELATED_EVIL_NS = _UnrelatedEvilNS()\n"
         "def _read_len(items):\n"
         "    return len(items)\n"
         "class ReadOnlyMod(torch.nn.Module):\n"
@@ -2228,12 +2282,22 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "        return x + len(h)\n"
         "class SuperHistoryVAE:\n"
         "    def __init__(self):\n"
-        "        self.first_stage_model = SuperHistoryMod()\n",
+        "        self.first_stage_model = SuperHistoryMod()\n"
+        "class SliceStoreHistoryMod(torch.nn.Module):\n"
+        "    history = [0]\n"
+        "    def decode(self, x):\n"
+        "        h = self.history\n"
+        "        h[0:0] = [1]\n"
+        "        return x + len(h)\n"
+        "class SliceStoreHistoryVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = SliceStoreHistoryMod()\n",
         vars(op_probe),
     )
     monkeypatch.setitem(sys.modules, "comfy.ldm.wan._op_mut_probe", op_probe)
-    # Positive control: pure read-only access to the class container passes census.
+    # Positive control: pure read-only access to the class container passes census without touching unrelated EvilNS.
     assert vae_decode_census.census(op_probe.ReadOnlyVAE())
+    assert op_probe.EVIL_NS_EFFECTS == []
     # All mutating spellings (operator.iadd variants, class-held loader, engine/loader ctor relays, and super() history) must be refused.
     for vae_cls in (
         op_probe.OpDirectVAE,
@@ -2248,6 +2312,7 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         op_probe.StaticEngineVAE,
         op_probe.StaticStatefulCtorVAE,
         op_probe.SuperHistoryVAE,
+        op_probe.SliceStoreHistoryVAE,
     ):
         with pytest.raises(NoCensus):
             vae_decode_census.census(vae_cls())
@@ -2256,12 +2321,19 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         with pytest.raises(NoCensus, match="a decoder constructor may mutate shared state"):
             vae_decode_census.census(vae_cls())
 
-    # 12. Custom __dict__ property on external callable must never execute during census,
+    # 12. Custom __dict__ property on external callable or argparse.Namespace subclass must never execute during census,
     #     and a functools.partial subclass overriding __call__ wrapped in staticmethod must refuse.
     evil_mod = types.ModuleType("ext_evil_desc_probe")
+    evil_mod.argparse = _argparse
     evil_mod.functools = functools
     evil_mod.SIDE_EFFECTS = []
     exec(  # noqa: S102
+        "class EvilNS(argparse.Namespace):\n"
+        "    @property\n"
+        "    def __dict__(self):\n"
+        "        SIDE_EFFECTS.append('evil_ns')\n"
+        "        return {}\n"
+        "UNRELATED_EVIL_NS = EvilNS()\n"
         "class EvilDictProp:\n"
         "    @property\n"
         "    def __dict__(self):\n"
