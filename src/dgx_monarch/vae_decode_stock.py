@@ -443,14 +443,16 @@ def is_store_callable(val: Any) -> bool:
             v = v.func
         elif type(v) is MethodType:
             v = v.__func__
-        elif type(v) is MethodWrapperType and getattr(v, "__name__", None) == "__call__":
+        elif type(v) is MethodWrapperType and v.__name__ == "__call__":
             v = v.__self__
         else:
             break
-    name = getattr(v, "__name__", None)
-    return (id(v) in _STORE_METHOD_IDS or (type(v) is BuiltinMethodType and name in _STORE_METHOD_NAMES)
-            or (type(v) is BuiltinFunctionType and getattr(v, "__module__", None) in ("_heapq", "heapq", "_bisect", "bisect")
-                and name in _STORE_METHOD_NAMES))
+    if id(v) in _STORE_METHOD_IDS:
+        return True
+    if type(v) is BuiltinMethodType:
+        return v.__name__ in _STORE_METHOD_NAMES
+    return (type(v) is BuiltinFunctionType and v.__module__ in ("_heapq", "heapq", "_bisect", "bisect")
+            and v.__name__ in _STORE_METHOD_NAMES)
 
 
 def callable_slot_name(val: Any) -> str | None:

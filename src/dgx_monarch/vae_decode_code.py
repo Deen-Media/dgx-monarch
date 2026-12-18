@@ -217,8 +217,7 @@ class _Reader:
         self.table_reads: list[tuple[types.FunctionType, tuple[Any, ...], Any]] = []
         self.external_fns: list[types.FunctionType] = []
         self.external_reads: list[tuple[types.FunctionType, tuple[Any, ...], str, Any, dict[str, Any]]] = []
-        # Diagnostic code is hashed without following its globals. Retain
-        # capture edges in case a real consumer later reaches that same object.
+        # Diagnostic code is hashed without following globals; retain capture edges for later consumers.
         self._parents: list[int] = []
         self._edges: dict[int, list[types.FunctionType | type]] = {}
         self._edge_budget = 65536
@@ -227,9 +226,12 @@ class _Reader:
         self.settings: dict[int, str] = {}
         self.orders: dict[int, tuple[type, ...]] = {}
         self.bound_classes: set[tuple[Any, int, bool]] = set()
+        self.fn_sources: dict[int, set[int | None]] = {}
         self._owner: type | None = None
 
     def _reference(self, item: types.FunctionType | type) -> None:
+        if type(item) is types.FunctionType:
+            self.fn_sources.setdefault(id(item), set()).add(self._parents[-1] if self._parents else None)
         if not self.following:
             if self._parents:
                 self._edge_budget -= 1
@@ -237,8 +239,7 @@ class _Reader:
                     raise NoCensus("too many decoder captures to follow")
                 self._edges.setdefault(self._parents[-1], []).append(item)
             return
-        # Consume each saved list once, even with shared or cyclic captures.
-        # Do not hash mutable defaults a second time.
+        # Consume each saved list once without rehashing mutable defaults.
         pending = [item]
         while pending:
             target = pending.pop()

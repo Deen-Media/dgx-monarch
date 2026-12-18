@@ -3274,11 +3274,14 @@ def test_split_h3_refuses_detached_saved_temporal_mismatch(comfy, monkeypatch):
 
 def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_313_call_kw(monkeypatch):
     """Regressions for Enum table/3.13 fields, CFG joins, class aliases, graph ctors, safe outputs, native mutators, and 3.13 CALL_KW."""
+    import bisect
+    import contextlib
     import functools
+    import heapq
     from enum import Enum, Flag, IntEnum, StrEnum
     from types import SimpleNamespace
 
-    from dgx_monarch import vae_decode_buffers, vae_decode_declarations
+    from dgx_monarch import vae_decode_buffers, vae_decode_declarations, vae_decode_stock
     from dgx_monarch.vae_decode_code import NoCensus
 
     # 1. Python 3.13 _hashable_values_ bookkeeping + IntEnum/StrEnum/Flag controls + malformed bookkeeping rejection.
@@ -3532,6 +3535,10 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     dec_mod = types.ModuleType("comfy.ldm.wan._guard_dec_probe")
     dec_mod.torch = torch
     dec_mod.functools = functools
+    dec_mod.bisect = bisect
+    dec_mod.contextlib = contextlib
+    dec_mod.heapq = heapq
+    dec_mod.types = types
     dec_mod.enum_ext = enum_ext
     dec_mod.MODE = enum_ext.Mode313.ONE
     dec_mod.MODE_TABLE = {"m": enum_ext.Mode313.ONE}
@@ -4240,6 +4247,39 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "    yield [t]\n"
         "def _yield_from_wrap(t):\n"
         "    yield from [[t]]\n"
+        "def _bump_shared(t):\n"
+        "    t.add_(1)\n"
+        "def _gen_bump_shared(t):\n"
+        "    t.add_(1)\n"
+        "    yield t\n"
+        "def _gen_sink():\n"
+        "    t = yield\n"
+        "    t.add_(1)\n"
+        "    yield\n"
+        "class _DormantFakeWrap:\n"
+        "    def marker(self):\n"
+        "        return None\n"
+        "_DormantFakeWrap.marker.__wrapped__ = _bump_shared\n"
+        "class _DormantCmWrap:\n"
+        "    marker = staticmethod(contextlib.contextmanager(_gen_bump_shared))\n"
+        "class _InactiveOnlyCm:\n"
+        "    @contextlib.contextmanager\n"
+        "    def access(self, t):\n"
+        "        t.add_(1)\n"
+        "        yield t\n"
+        "class _ActiveCm:\n"
+        "    @contextlib.contextmanager\n"
+        "    def access(self, t):\n"
+        "        yield t\n"
+        "class _NameSideEffectProbe:\n"
+        "    @property\n"
+        "    def __name__(self):\n"
+        "        enum_ext.SIDE_EFFECTS.append('name_getter')\n"
+        "        return 'add'\n"
+        "class _DocProbeMod(_BufBase):\n"
+        "    __doc__ = _NameSideEffectProbe()\n"
+        "    def decode(self, x):\n"
+        "        return x + self.counter\n"
         "def _put_partial_set(dst, t):\n"
         "    _SET_ADD_PARTIAL(dst, t)\n"
         "def _put_local_partial(dst, t):\n"
@@ -4473,9 +4513,64 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "        return x + self.counter\n"
         "class BufTorchAddControlMod(_BufBase):\n"
         "    def decode(self, x):\n"
-        "        y = torch.add(x, self.counter) * 2\n"
+        "        y = torch.add(x, self.counter)\n"
         "        y.add_(1)\n"
         "        return y\n"
+        "class BufGetattrThreeArgMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        getattr(x, 'missing_attr', self.counter).add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufGetattrDynamicTensorMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        op = '__iadd__' if x is not None else '__isub__'\n"
+        "        getattr(self.counter, op)(1)\n"
+        "        return x + self.counter\n"
+        "class BufDormantFakeWrappedMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        if isinstance(x, _DormantFakeWrap):\n"
+        "            return x\n"
+        "        _bump_shared(self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufDormantCmLiveGenMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        if isinstance(x, _DormantCmWrap):\n"
+        "            return x\n"
+        "        next(_gen_bump_shared(self.counter))\n"
+        "        return x + self.counter\n"
+        "class BufActiveCmMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        with _ActiveCm().access(self.counter) as t:\n"
+        "            t.add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufInactiveCmControlMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        if isinstance(x, _InactiveOnlyCm):\n"
+        "            return x\n"
+        "        return x + self.counter\n"
+        "class BufGenSendMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        gen = _gen_sink()\n"
+        "        next(gen)\n"
+        "        gen.send(self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufGenTypeSendMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        gen = _gen_sink()\n"
+        "        next(gen)\n"
+        "        types.GeneratorType.send(gen, self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufHeapqPushMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        h = []\n"
+        "        heapq.heappush(h, self.counter)\n"
+        "        h[0].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufBisectInsortMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        h = []\n"
+        "        bisect.insort(h, self.counter)\n"
+        "        h[0].add_(1)\n"
+        "        return x + self.counter\n"
         "class BufRmsNormLikeControlMod(_BufBase):\n"
         "    def decode(self, x):\n"
         "        y = _rms_norm_like(x, self.counter, 1e-6)\n"
@@ -4715,9 +4810,12 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.BufPlainTensorArithHelperMod,
         dec_mod.BufRmsNormLikeControlMod,
         dec_mod.BufTorchAddControlMod,
+        dec_mod.BufInactiveCmControlMod,
         dec_mod.FrozensetContainsOkMod,
     ):
         assert vae_decode_census.census(dec_mod._Wrap(ok_cls()))
+    assert vae_decode_census.census(dec_mod._Wrap(dec_mod._DocProbeMod()))
+    assert enum_ext.SIDE_EFFECTS == []
 
     with pytest.raises(NoCensus):
         vae_decode_census.census(shadow_mod._Wrap(shadow_mod.ShadowLenMod()))
@@ -4819,6 +4917,59 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.BufTensorAddDunderCallMod,
         dec_mod.BufTensorAddGlobalCallMod,
         dec_mod.BufTorchAddOutMod,
+    ):
+        with pytest.raises(NoCensus):
+            vae_decode_census.census(dec_mod._Wrap(bad_cls()))
+
+    for bad_buf_cls in (
+        dec_mod.BufNestedLambdaParamMod,
+        dec_mod.BufDeepNestedClosureMod,
+        dec_mod.BufYieldWrapMod,
+        dec_mod.BufYieldFromWrapMod,
+        dec_mod.BufGetattrIaddMod,
+        dec_mod.BufGetattrTensorAddMod,
+        dec_mod.BufStoreThenGetattrIaddMod,
+        dec_mod.BufClassStaticSetAddMod,
+        dec_mod.BufSetSymDiffUpdateMod,
+        dec_mod.BufSetAddDunderCallMod,
+        dec_mod.BufTensorAddDunderCallMod,
+        dec_mod.BufTorchAddOutMod,
+        dec_mod.BufGetattrThreeArgMod,
+        dec_mod.BufGetattrDynamicTensorMod,
+        dec_mod.BufDormantFakeWrappedMod,
+        dec_mod.BufDormantCmLiveGenMod,
+        dec_mod.BufActiveCmMod,
+        dec_mod.BufGenSendMod,
+        dec_mod.BufGenTypeSendMod,
+        dec_mod.BufHeapqPushMod,
+        dec_mod.BufBisectInsortMod,
+    ):
+        with pytest.raises(NoCensus, match="unverified buffer use"):
+            vae_decode_census.census(dec_mod._Wrap(bad_buf_cls()))
+    assert enum_ext.SIDE_EFFECTS == []
+
+    # Direct analyzer checks for __call__ wrappers, generator send descriptors, and descriptor-safe probes.
+    assert vae_decode_stock.is_store_callable(set.add.__call__) is True
+    assert vae_decode_stock.is_store_callable(dec_mod._NameSideEffectProbe()) is False
+    assert enum_ext.SIDE_EFFECTS == []
+    assert vae_decode_declarations.is_native_tensor_mutator(torch.Tensor.add_.__call__) is True
+    assert vae_decode_declarations.is_native_tensor_mutator(types.GeneratorType.send) is True
+
+    import dis as _dis
+    _set_call_fn = dec_mod.BufSetAddGlobalDunderCallMod.decode
+    _, _, _, set_sto, _ = vae_decode_buffers._trace_taint(
+        _set_call_fn.__code__, list(_dis.get_instructions(_set_call_fn.__code__)),
+        frozenset({"counter"}), self_local="self", fn_globals=_set_call_fn.__globals__,
+    )
+    assert set_sto is True
+    _ten_call_fn = dec_mod.BufTensorAddGlobalCallMod.decode
+    ten_mut, _, _, _, _ = vae_decode_buffers._trace_taint(
+        _ten_call_fn.__code__, list(_dis.get_instructions(_ten_call_fn.__code__)),
+        frozenset({"counter"}), self_local="self", fn_globals=_ten_call_fn.__globals__,
+    )
+    assert ten_mut is True
+
+    for bad_cls in (
         dec_mod.TernaryFirstMod,
         dec_mod.TernarySecondMod,
         dec_mod.OrJoinMod,

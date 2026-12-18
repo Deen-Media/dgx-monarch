@@ -480,3 +480,20 @@ def reviewed_placement_consumer(fn: Any) -> bool:
         return _same_constant(code, _compiled_placement(path, name, line, stamp, role))
     except (OSError, ValueError, SyntaxError):
         return False
+
+
+def dead_class_methods(reader: Any, dead_cls: set[int]) -> set[FunctionType]:
+    """Return inactive class methods and verified contextmanager generators unreachable outside dead classes."""
+    from .vae_decode_reads import walk_values
+
+    ext_ids: set[int] = set()
+    def _mark(x: Any) -> bool:
+        ext_ids.add(id(x)) if type(x) is FunctionType else None
+        return False
+    walk_values([val for _, _, _, val, _ in reader.external_reads], _mark)
+    cand = {fn for cid in dead_cls for val in vars(type)["__dict__"].__get__(reader._classes[cid][0]).values()
+            if type(fn := val.__func__ if (type(val) is staticmethod or type(val) is classmethod) else val) is FunctionType}
+    dead = {fn for fn in cand if id(fn) not in ext_ids and reader.fn_sources.get(id(fn), {None}) <= dead_cls}
+    cm = [(fn, w) for fn in dead if type(w := vars(fn).get("__wrapped__")) is FunctionType
+          and (w.__code__.co_flags & 0x20) and _contextmanager_target(fn, w)]
+    return dead | {w for _, w in cm if id(w) not in ext_ids and reader.fn_sources.get(id(w), {None}) <= (dead_cls | {id(fn) for fn, _ in cm})}

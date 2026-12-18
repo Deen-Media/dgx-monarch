@@ -432,6 +432,8 @@ def only_isinstance_ref(fn: types.FunctionType, cls: type) -> bool:
 
 _NATIVE_CALLABLES = (types.BuiltinFunctionType, types.BuiltinMethodType, types.MethodDescriptorType,
                      types.WrapperDescriptorType, types.ClassMethodDescriptorType)
+_GEN_SEND_IDS = frozenset(map(id, (types.GeneratorType.send, types.GeneratorType.throw, types.CoroutineType.send,
+                                   types.CoroutineType.throw, types.AsyncGeneratorType.asend, types.AsyncGeneratorType.athrow)))
 _INPLACE_DUNDERS = frozenset({
     "__iadd__", "__isub__", "__imul__", "__itruediv__", "__ifloordiv__", "__imod__", "__ipow__",
     "__ilshift__", "__irshift__", "__iand__", "__ixor__", "__ior__", "__imatmul__", "__setitem__", "__delitem__",
@@ -444,11 +446,8 @@ _KITCHEN_SAFE = frozenset({"fp16_linear", "rms_rope_", "rms_rope_split_half", "r
 _KITCHEN_RO_ROPE = frozenset({"rms_rope_", "rms_rope_split_half_"})
 _OPS_SAFE = frozenset({"linear_input_act", "linear_input_act_", "_try_quantized_linear_input_act", "_linear_residual", "cast_to_input"})
 
-
 def is_inplace_attr(name: Any) -> bool:
-    return type(name) is str and ((name.endswith("_") and not name.startswith("_"))
-                                  or name == "data" or name in _INPLACE_DUNDERS)
-
+    return type(name) is str and ((name.endswith("_") and not name.startswith("_")) or name == "data" or name in _INPLACE_DUNDERS)
 
 def is_native_tensor_mutator(val: Any, ro_rope_ids: frozenset[int] = frozenset()) -> bool:
     """True for native descriptors, builtins, or wrapped aliases that mutate a tensor or container in place."""
@@ -460,11 +459,12 @@ def is_native_tensor_mutator(val: Any, ro_rope_ids: frozenset[int] = frozenset()
             v, wrapped = v.__func__, True
         elif type(v) is functools.partial:
             v, wrapped = v.func, True
-        elif type(v) is types.MethodWrapperType and getattr(v, "__name__", None) == "__call__":
+        elif type(v) is types.MethodWrapperType and v.__name__ == "__call__":
             v = v.__self__
         else:
             break
-    if (wrapped and id(v) in ro_rope_ids) or (type(v) is types.GetSetDescriptorType and getattr(v, "__name__", None) == "data"):
+    if (id(v) in _GEN_SEND_IDS or (wrapped and id(v) in ro_rope_ids)
+            or (type(v) is types.GetSetDescriptorType and v.__name__ == "data")):
         return True
     if any(type(v) is c for c in _NATIVE_CALLABLES) and type(name := getattr(v, "__name__", None)) is str:
         return (is_inplace_attr(name) or name in _INPLACE_DUNDERS or name == "__set__"

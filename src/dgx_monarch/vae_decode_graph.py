@@ -320,10 +320,10 @@ def active_constructors(
         if nxt == active:
             break
         active = nxt
-    dead = {fn for cid, (o, _) in reader._classes.items() if cid not in graph_classes and cid not in live
-            for val in _members(o).values()
-            if type(fn := val.__func__ if (type(val) is staticmethod or type(val) is classmethod) else val) is types.FunctionType}
-    return active, dead
+    from .vae_decode_placement import dead_class_methods
+
+    dead_cls = {cid for cid in reader._classes if cid not in graph_classes and cid not in live}
+    return active, dead_class_methods(reader, dead_cls)
 
 
 def check_store_and_tensors(

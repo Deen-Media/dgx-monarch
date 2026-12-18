@@ -180,7 +180,7 @@ def eval_taint_call(
         else False if (any_arg_t and (is_self_bound or (known_py and bool(c_parts) and all(cn in known_py for cn in c_parts))))
         else any_arg_t)
     is_anon = (not c_parts or "?" in c_parts or "__call__" in c_parts) and not all_safe_ref and not all_traced_named and call_kind != "pure"
-    if fn_t and is_anon:
+    if (fn_t and is_anon) or (any_arg_t and any(cn in ("send", "throw", "asend", "athrow") for cn in c_parts)):
         mutates = True
     is_store_ref = (fn_refs is not None and refs is not None
                     and any(rid in refs and is_store_callable(refs[rid]) for rid in fn_refs))
@@ -204,7 +204,7 @@ def _unwrap_callable_alias(raw: Any) -> tuple[Any, int]:
             shift, v = shift + len(v.args), v.func
         elif type(v) is types.MethodType:
             shift, v = shift + 1, v.__func__
-        elif type(v) is types.MethodWrapperType and getattr(v, "__name__", None) == "__call__":
+        elif type(v) is types.MethodWrapperType and v.__name__ == "__call__":
             v = v.__self__
         else:
             break
@@ -447,7 +447,8 @@ def eval_getattr_call(
     has_mut = vrefs is not None and any(rid != _UNK_REF and is_native_tensor_mutator(refs[rid], ro_rope_ids) for rid in vrefs)
     val_t, ckind, val_c = eval_attr_load(
         attr, obj_s, False, vrefs, has_mut, sources, container_sources, native_mut_attrs, bound_methods, inst_methods, TAINT_OPS)
-    return (obj_s[0] and is_inplace_attr(attr)), (val_t, ckind, attr, None, vrefs, val_c)
+    res: Slot = (val_t, ckind, attr, None, vrefs, val_c)
+    return (obj_s[0] and is_inplace_attr(attr)), (merge_slot(res, ordered[2]) if len(ordered) >= 3 else res)
 
 
 def resolve_import(mod_name: str, level: int, package: str | None, refs: dict[int, Any]) -> frozenset[int] | None:

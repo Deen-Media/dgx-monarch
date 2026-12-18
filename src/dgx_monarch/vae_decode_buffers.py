@@ -407,12 +407,9 @@ def check_tensor_state(
     param_mutators, param_escapers = set[tuple[str, int | str]](), set[tuple[str, int | str]]()
     param_c_escapers, param_storers = set[tuple[str, int | str]](), set[tuple[str, int | str]]()
     param_jobs, live_codes, traced_ids = list[tuple[Any, ...]](), list[tuple[Any, ...]](), set[int]()
-    dead_fns = set(dead_methods) | {
-        w for m in dead_methods if type(m) is types.FunctionType and type(w := m.__dict__.get("__wrapped__")) is types.FunctionType
-    }
     for fn in all_fns:
         fn_mod = str(fn.__globals__.get("__name__", ""))
-        if reviewed_use(fn, fn_mod) or fn in dead_fns or (fn in inactive and fn not in active_inits and fn.__code__.co_name == "__init__"):
+        if reviewed_use(fn, fn_mod) or fn in dead_methods or (fn in inactive and fn not in active_inits and fn.__code__.co_name == "__init__"):
             continue
         fn_mut, fn_native_mut = has_mutator(fn, is_container_mutator), has_mutator(fn, native_mut_chk)
         is_infra = fn_mod in _INFRA_MODULES or fn_mod.startswith("comfy_aimdo.")
