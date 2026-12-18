@@ -1719,6 +1719,19 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "    return os.sys.modules['comfy.ldm.wan._alias_probe_helper'].bump(q)\n"
         "def attn_global_torch_sys_modules(q, k, v, heads, *a, **kw):\n"
         "    return torch.sys.modules['comfy.ldm.wan._alias_probe_helper'].bump(q)\n"
+        "def attn_global_sys_alias(q, k, v, heads, *a, **kw):\n"
+        "    return s_mod.modules.get('comfy.ldm.wan._alias_probe_helper').bump(q)\n"
+        "def attn_locals_mut(q, k, v, heads, *a, history=[], **kw):\n"
+        "    locals()['history'].append(1)\n"
+        "    return q + len(locals()['history'])\n"
+        "def attn_mutable_doc(q, k, v, heads, *a, **kw):\n"
+        "    attn_mutable_doc.__doc__.append(1)\n"
+        "    return q + len(attn_mutable_doc.__doc__)\n"
+        "attn_mutable_doc.__doc__ = [0]\n"
+        "def attn_slice_mutable_attr(q, k, v, heads, *a, **kw):\n"
+        "    attn_slice_mutable_attr.history.stop.append(1)\n"
+        "    return q + len(attn_slice_mutable_attr.history.stop)\n"
+        "attn_slice_mutable_attr.history = slice([])\n"
         "class BranchRelay:\n"
         "    def __init__(self, target, flag=True):\n"
         "        (target if flag else self).n = 1\n"
@@ -1728,12 +1741,9 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "def attn_annotations_mut(q, k, v, heads, *a, **kw):\n"
         "    attn_annotations_mut.__annotations__['n'] = attn_annotations_mut.__annotations__.get('n', 0) + 1\n"
         "    return q + attn_annotations_mut.__annotations__['n']\n"
-        "def attn_scale_a(q, k, v, heads, *a, **kw):\n"
-        "    return q * attn_scale_a.scale\n"
-        "attn_scale_a.scale = 1.0\n"
-        "def attn_scale_b(q, k, v, heads, *a, **kw):\n"
-        "    return q * attn_scale_b.scale\n"
-        "attn_scale_b.scale = 2.0\n"
+        "def attn_scale(q, k, v, heads, *a, **kw):\n"
+        "    return q * attn_scale.scale\n"
+        "attn_scale.scale = 1.0\n"
         "def attn_mutable_attr(q, k, v, heads, *a, **kw):\n"
         "    return q + len(attn_mutable_attr.calls)\n"
         "attn_mutable_attr.calls = [0]\n"
@@ -1788,6 +1798,7 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
     import comfy.model_management as mm_mod
 
     attn_alias_mod.torch = torch
+    attn_alias_mod.s_mod = sys
     attn_alias_mod.helpers = same_pkg
     attn_alias_mod.get_obj_from_str = ldm_util.get_obj_from_str
     attn_alias_mod.cleanup_cast_module = getattr(mm_mod, "cleanup_cast_module", None)
@@ -1807,6 +1818,10 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "attn_local_sys_getattr_modules",
         "attn_local_os_sys_modules",
         "attn_global_torch_sys_modules",
+        "attn_global_sys_alias",
+        "attn_locals_mut",
+        "attn_mutable_doc",
+        "attn_slice_mutable_attr",
         "attn_ctor_branch_merge",
         "attn_annotations_mut",
         "attn_mutable_attr",
@@ -1826,9 +1841,11 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         attn_cases.append("attn_cleanup_cast")
     for attr in attn_cases:
         assert vae_decode_census.attention_digest(getattr(attn_alias_mod, attr)) is None
-    # Function-attached immutable attributes must participate in the digest so distinct scales never match.
-    d_scale_a = vae_decode_census.attention_digest(attn_alias_mod.attn_scale_a)
-    d_scale_b = vae_decode_census.attention_digest(attn_alias_mod.attn_scale_b)
+    # Mutating an immutable function attribute on the exact same function object must change its digest.
+    attn_alias_mod.attn_scale.scale = 1.0
+    d_scale_a = vae_decode_census.attention_digest(attn_alias_mod.attn_scale)
+    attn_alias_mod.attn_scale.scale = 2.0
+    d_scale_b = vae_decode_census.attention_digest(attn_alias_mod.attn_scale)
     assert d_scale_a is not None and d_scale_b is not None and d_scale_a != d_scale_b
     from dgx_monarch import vae_decode_classes, vae_decode_reads, vae_decode_state, vae_decode_wrappers
 
@@ -1877,6 +1894,33 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         assert vae_decode_wrappers._is_super_init_load(_dummy_init, _dummy_init.__code__, py311_unpacked, 3, "self")
         py311_bad = [*py311_unpacked[:4], SimpleNamespace(opname="LOAD_ATTR", opcode=0, arg=2, argval="__func__", offset=8)]
         assert not vae_decode_wrappers._is_super_init_load(_dummy_init, _dummy_init.__code__, py311_bad, 3, "self")
+    # Python 3.13 places PUSH_NULL after LOAD_ATTR before CALL_FUNCTION_EX on `super().__init__(*a, **kw)`.
+    py313_unpacked = [
+        SimpleNamespace(opname="LOAD_GLOBAL", opcode=_dis.opmap["LOAD_GLOBAL"], arg=1, argval="super", offset=0),
+        SimpleNamespace(opname="CALL", opcode=_dis.opmap["CALL"], arg=0, argval=0, offset=2),
+        SimpleNamespace(opname="LOAD_ATTR", opcode=_dis.opmap["LOAD_ATTR"], arg=0, argval="__init__", offset=4),
+        SimpleNamespace(opname="PUSH_NULL", opcode=_dis.opmap["PUSH_NULL"], arg=None, argval=None, offset=6),
+        SimpleNamespace(opname="LOAD_FAST", opcode=_dis.opmap["LOAD_FAST"], arg=1, argval="args", offset=8),
+        SimpleNamespace(opname="LOAD_FAST", opcode=_dis.opmap["LOAD_FAST"], arg=2, argval="kwargs", offset=10),
+        SimpleNamespace(opname="CALL_FUNCTION_EX", opcode=_dis.opmap["CALL_FUNCTION_EX"], arg=1, argval=1, offset=12),
+    ]
+    assert vae_decode_wrappers._is_super_init_load(_dummy_init, _dummy_init.__code__, py313_unpacked, 2, "self")
+    py313_bad = [*py313_unpacked[:4], SimpleNamespace(opname="LOAD_ATTR", opcode=0, arg=0, argval="__func__", offset=8)]
+    assert not vae_decode_wrappers._is_super_init_load(_dummy_init, _dummy_init.__code__, py313_bad, 2, "self")
+    # Python 3.13 fused `self.dim = dim` (`LOAD_FAST_LOAD_FAST("dim", "self")` + `STORE_ATTR`) must pass `_self_attr_store`.
+    def _ctor_dim(self, dim):
+        self.dim = dim
+
+    fused_self_store = [
+        SimpleNamespace(opname="LOAD_FAST_LOAD_FAST", opcode=0, arg=0, argval=("dim", "self"), offset=0),
+        SimpleNamespace(opname="STORE_ATTR", opcode=_dis.opmap["STORE_ATTR"], arg=0, argval="dim", offset=2),
+    ]
+    fused_other_store = [
+        SimpleNamespace(opname="LOAD_FAST_LOAD_FAST", opcode=0, arg=0, argval=("self", "dim"), offset=0),
+        SimpleNamespace(opname="STORE_ATTR", opcode=_dis.opmap["STORE_ATTR"], arg=0, argval="dim", offset=2),
+    ]
+    assert vae_decode_classes._self_attr_store(_ctor_dim.__code__, fused_self_store, 1, "self")
+    assert not vae_decode_classes._self_attr_store(_ctor_dim.__code__, fused_other_store, 1, "self")
 
     # Python 3.13 fused local loads (LOAD_FAST_LOAD_FAST / STORE_FAST_LOAD_FAST) must not bypass captures, receiver, or stateless checks.
     def _hist_fn(q, history=[]):  # noqa: B006
@@ -1912,6 +1956,11 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         SimpleNamespace(opname="STORE_FAST_LOAD_FAST", opcode=0, arg=0, argval=("self", "x"), offset=0),
         SimpleNamespace(opname="RETURN_VALUE", opcode=_dis.opmap["RETURN_VALUE"], arg=None, argval=None, offset=2),
     ]
+    fused_dup_recv = [
+        SimpleNamespace(opname="LOAD_FAST_LOAD_FAST", opcode=0, arg=0, argval=("self", "self"), offset=0),
+        SimpleNamespace(opname="LOAD_ATTR", opcode=_dis.opmap["LOAD_ATTR"], arg=0, argval="x", offset=2),
+        SimpleNamespace(opname="RETURN_VALUE", opcode=_dis.opmap["RETURN_VALUE"], arg=None, argval=None, offset=4),
+    ]
     with monkeypatch.context() as mp:
         mp.setattr(vae_decode_state.dis, "get_instructions", lambda _c: iter(fused_recv))
         with pytest.raises(NoCensus):
@@ -1919,6 +1968,9 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         mp.setattr(vae_decode_state.dis, "get_instructions", lambda _c: iter(fused_rebind))
         with pytest.raises(NoCensus):
             vae_decode_state.receiver(_RecvOwner.run, {}, _RecvOwner)
+        mp.setattr(vae_decode_state.dis, "get_instructions", lambda _c: iter(fused_dup_recv))
+        with pytest.raises(NoCensus):
+            vae_decode_state.receiver(_RecvOwner.run, {"x": 1}, _RecvOwner)
 
     class _StatelessProbe:
         def __call__(self, x):
@@ -2076,7 +2128,21 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "        return x\n"
         "class StaticStatefulCtorVAE:\n"
         "    def __init__(self):\n"
-        "        self.first_stage_model = StaticStatefulCtorMod()\n",
+        "        self.first_stage_model = StaticStatefulCtorMod()\n"
+        "def _sink():\n"
+        "    return None\n"
+        "class CondChildMod(torch.nn.Module):\n"
+        "    child = staticmethod(_sink)\n"
+        "    def __init__(self, flag=False):\n"
+        "        super().__init__()\n"
+        "        if flag:\n"
+        "            self.child = torch.nn.Module()\n"
+        "        self.child.n = 1\n"
+        "    def decode(self, x):\n"
+        "        return x\n"
+        "class CondChildVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = CondChildMod(flag=True)\n",
         vars(op_probe),
     )
     monkeypatch.setitem(sys.modules, "comfy.ldm.wan._op_mut_probe", op_probe)
@@ -2095,6 +2161,7 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         op_probe.EngineRelayVAE,
         op_probe.StaticEngineVAE,
         op_probe.StaticStatefulCtorVAE,
+        op_probe.CondChildVAE,
     ):
         with pytest.raises(NoCensus):
             vae_decode_census.census(vae_cls())

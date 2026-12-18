@@ -93,8 +93,7 @@ def _same_parameters(saved: _Creation) -> bool:
     if source is None:
         return False
     code = source.__code__
-    names = code.co_varnames[:code.co_argcount]
-    defaults = source.__defaults__ or ()
+    names, defaults = code.co_varnames[:code.co_argcount], source.__defaults__ or ()
     required = len(names) - len(defaults)
     if len(saved.mapping) != len(names) or len(saved.parameters) != len(names):
         return False
@@ -201,10 +200,10 @@ def decode_target(fn: FunctionType, owner: Any, entry: Any) -> FunctionType | No
 
 _SUPER = builtins.super
 DYNAMIC_MUTATOR_NAMES = frozenset({
-    "setattr", "delattr", "__setattr__", "__delattr__", "__getattribute__", "__dict__", "__annotations__",
-    "__defaults__", "__kwdefaults__", "__code__", "__closure__", "__type_params__", "__globals__",
-    "__builtins__", "vars", "globals", "__init__", "eval", "exec", "compile", "__import__",
-    "sys", "_sys", "_getframe", "currentframe", "_current_frames", "get_objects", "get_referrers", "get_referents",
+    "setattr", "delattr", "__setattr__", "__delattr__", "__getattribute__", "__dict__", "__annotations__", "__doc__",
+    "__defaults__", "__kwdefaults__", "__code__", "__closure__", "__type_params__", "__globals__", "__builtins__",
+    "vars", "globals", "locals", "__init__", "eval", "exec", "compile", "__import__", "sys", "_sys", "_getframe",
+    "currentframe", "_current_frames", "get_objects", "get_referrers", "get_referents",
 })
 
 
@@ -237,9 +236,7 @@ def loaded_locals(ins: dis.Instruction) -> tuple[str, ...]:
         return (str(ins.argval),)
     if op in ("LOAD_FAST_LOAD_FAST", "LOAD_FAST_BORROW_LOAD_FAST_BORROW") and isinstance(ins.argval, tuple):
         return tuple(str(v) for v in ins.argval)
-    if op == "STORE_FAST_LOAD_FAST" and isinstance(ins.argval, tuple) and len(ins.argval) == 2:
-        return (str(ins.argval[1]),)
-    return ()
+    return (str(ins.argval[1]),) if op == "STORE_FAST_LOAD_FAST" and isinstance(ins.argval, tuple) and len(ins.argval) == 2 else ()
 
 
 _PURE_PUSH_OPS = frozenset({
@@ -264,12 +261,15 @@ def extract_class_values(item: Any) -> list[Any]:
 
 def _is_direct_bound_call(ops: list[dis.Instruction], idx: int, entries: list[int], *, method_load: bool) -> bool:
     """True only when ``ops[idx]`` is directly invoked without extraction, aliasing, or attribute lookup."""
-    depth = 0
+    depth, pushed_null = 0, False
     for cur in ops[idx + 1:]:
         if (cur.offset in entries or "JUMP" in cur.opname or cur.opname.startswith(("SWAP", "COPY", "ROT_"))
                 or cur.opname in ("RETURN_VALUE", "RAISE_VARARGS")):
             return False
         if cur.opname in ("PRECALL", "KW_NAMES", "NOP"):
+            continue
+        if not method_load and depth == 0 and not pushed_null and cur.opname == "PUSH_NULL":
+            pushed_null = True
             continue
         if ((cur.opname == "CALL" and method_load and depth == cur.arg)
                 or (cur.opname == "CALL_KW" and method_load and depth == (cur.arg or 0) + 1)

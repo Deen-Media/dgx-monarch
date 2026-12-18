@@ -20,6 +20,8 @@ from .vae_decode_wrappers import loaded_locals, writes_local
 def _mutable(value: Any) -> bool:
     if type(value) is tuple:
         return any(_mutable(item) for item in value)
+    if type(value) is slice:
+        return any(_mutable(item) for item in (value.start, value.stop, value.step))
     return type(value) is list or type(value) is dict or type(value) is set
 
 
@@ -156,7 +158,7 @@ def receiver(fn: types.FunctionType, state: dict[str, Any], owner: type) -> list
                 loaded = loaded_locals(op)
                 if name not in loaded:
                     continue
-                if loaded[-1] != name or i + 1 >= len(ops):
+                if name in loaded[:-1] or loaded[-1] != name or i + 1 >= len(ops):
                     raise NoCensus("the decoder may change or pass on a bound receiver")
                 access = ops[i + 1]
                 if access.opname not in ("LOAD_ATTR", "LOAD_METHOD"):
@@ -214,7 +216,9 @@ def _configuration(fn: types.FunctionType, owner: type | None, name: str) -> boo
 
 def captures(fn: types.FunctionType, *, entry: bool, owner: type | None) -> None:
     """Only inspect captured values after the reader has bounded and checked their types."""
-    if any(_mutable(val) for val in vars(fn).values()):
+    if ((fn.__doc__ is not None and type(fn.__doc__) is not str)
+            or (fn.__module__ is not None and type(fn.__module__) is not str)
+            or any(_mutable(val) for val in vars(fn).values())):
         raise NoCensus("a decoder function carries mutable attribute state")
     args = _arguments(fn)
     mutable = {name: item for name, item in args.items() if _mutable(item)}
@@ -440,19 +444,19 @@ def check_module_uses(
             if read[0] not in ns:
                 continue
             val = ns[read[0]]
-            for attr in read[1:]:
-                if isinstance(val, types.ModuleType) and attr in vars(val):
+            for attr in (None, *read[1:]):
+                if attr is not None:
+                    if not (isinstance(val, types.ModuleType) and attr in vars(val)):
+                        val = None
+                        break
                     val = vars(val)[attr]
-                else:
-                    val = None
-                    break
+                if (isinstance(val, types.ModuleType)
+                        and top(str(getattr(val, "__name__", ""))) in _RESTRICTED_MODULES and not is_rev):
+                    raise NoCensus(f"the decoder references an unverified module {getattr(val, '__name__', '')}")
             if isinstance(val, types.ModuleType):
                 mod = str(getattr(val, "__name__", ""))
-                if top(mod) in _RESTRICTED_MODULES and not is_rev:
+                if not (is_library(mod, vars(val)) or (top(mod) in scope and is_rev)):
                     raise NoCensus(f"the decoder references an unverified module {mod}")
-                if is_library(mod, vars(val)) or (top(mod) in scope and is_rev):
-                    continue
-                raise NoCensus(f"the decoder references an unverified module {mod}")
         mods: list[types.ModuleType] = [v for v in ns.values() if isinstance(v, types.ModuleType)]
         for code in _nested(fn.__code__):
             ops = list(dis.get_instructions(code))
