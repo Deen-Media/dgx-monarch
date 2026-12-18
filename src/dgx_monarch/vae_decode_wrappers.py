@@ -202,9 +202,9 @@ _SUPER = builtins.super
 DYNAMIC_MUTATOR_NAMES = frozenset({
     "setattr", "delattr", "__setattr__", "__delattr__", "__getattribute__", "__dict__", "__annotations__", "__doc__",
     "__defaults__", "__kwdefaults__", "__code__", "__closure__", "__type_params__", "__globals__", "__builtins__",
-    "vars", "globals", "locals", "__init__", "eval", "exec", "compile", "__import__", "sys", "_sys", "_getframe",
-    "currentframe", "_current_frames", "get_objects", "get_referrers", "get_referents",
-})
+    "__self__", "__func__", "keywords", "__reduce__", "__reduce_ex__", "__getstate__", "__setstate__", "vars",
+    "globals", "locals", "__init__", "eval", "exec", "compile", "__import__", "sys", "_sys", "_getframe",
+    "currentframe", "_current_frames", "get_objects", "get_referrers", "get_referents"})
 
 
 def _code_jump_targets(code: types.CodeType) -> list[int] | None:
@@ -255,7 +255,7 @@ def extract_class_values(item: Any) -> list[Any]:
     if type(item) is functools.cached_property:
         return extract_class_values(item.func)
     if type(item) is functools.partial:
-        return [*extract_class_values(item.func), *item.args, *(item.keywords or {}).values()]
+        return [item, *extract_class_values(item.func), *item.args, *(item.keywords or {}).values(), *vars(item).values()]
     return [item]
 
 

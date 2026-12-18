@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
 from .vae_decode_code import NoCensus, canonical
-from .vae_decode_reads import IMPORT, _nested, global_reads, reviewed_use, top
+from .vae_decode_reads import IMPORT, _nested, global_reads, is_plain_module, reviewed_use, top
 from .vae_decode_wrappers import is_direct_bound_call, loaded_locals, writes_local
 
 
@@ -222,7 +222,7 @@ def captures(fn: types.FunctionType, *, entry: bool, owner: type | None) -> None
             or any(_mutable(val) for val in vars(fn).values())):
         raise NoCensus("a decoder function carries mutable attribute state")
     args = _arguments(fn)
-    mutable = {name: item for name, item in args.items() if _mutable(item)}
+    mutable = {name: item for name, item in args.items() if _mutable(item) or type(item) is types.MethodType}
     if not mutable and not fn.__code__.co_freevars:
         return
     for code in _nested(fn.__code__):
@@ -244,10 +244,10 @@ def captures(fn: types.FunctionType, *, entry: bool, owner: type | None) -> None
                 if slot_idx != len(loaded) - 1:
                     raise NoCensus(f"{code.co_qualname}.{var}: a mutable input may escape via fused load")
                 value = mutable[var]
-                if type(value) is functools.partial:
+                if type(value) in (functools.partial, types.MethodType):
                     entries = _jump_targets(code)
                     if entries is None or not is_direct_bound_call(ops, pos, entries, method_load=False, allow_call=True):
-                        raise NoCensus(f"{code.co_qualname}.{var}: a partial callback may expose mutable keywords")
+                        raise NoCensus(f"{code.co_qualname}.{var}: a captured callable may expose mutable state")
                     continue
                 if (entry and len(loaded) == 1 and code is fn.__code__ and not code.co_argcount
                         and type(value) is tuple and pos + 2 == len(ops) and ops[-1].opname == "RETURN_VALUE"):
@@ -272,7 +272,7 @@ def table_use(fn: types.FunctionType, read: tuple[Any, ...], value: Any) -> None
     for code in _nested(fn.__code__):
         ops = list(dis.get_instructions(code))
         for pos, op in enumerate(ops):
-            if op.opname != "LOAD_GLOBAL" or op.argval != read[0]:
+            if op.opname not in ("LOAD_GLOBAL", "LOAD_NAME") or op.argval != read[0]:
                 continue
             start = pos + 1
             for name in read[1:]:
@@ -357,7 +357,7 @@ def is_real_external_module(namespace: dict[str, Any]) -> tuple[str, bool]:
     modname = namespace.get("__name__")
     package = top(modname if type(modname) is str else "")
     real_module = (type(modname) is str
-                   and isinstance(sys.modules.get(modname), types.ModuleType)
+                   and is_plain_module(sys.modules.get(modname))
                    and vars(sys.modules[modname]) is namespace)
     return package, real_module and (package in _EXTERNAL_PACKAGES or package in sys.stdlib_module_names)
 
@@ -424,11 +424,11 @@ def check_module_uses(
                     raise NoCensus(f"the decoder imports an unverified symbol {resolved}.{attr_name}")
                 mod_obj = sys.modules.get(resolved)
                 if top(resolved) not in lib_pkgs:
-                    if not isinstance(mod_obj, types.ModuleType) or attr_name not in vars(mod_obj):
+                    if not is_plain_module(mod_obj) or attr_name not in vars(mod_obj):
                         raise NoCensus(f"the decoder imports an unverified symbol {resolved}.{attr_name}")
-                val = vars(mod_obj).get(attr_name) if isinstance(mod_obj, types.ModuleType) else None
-                if isinstance(val, types.ModuleType):
-                    sub = str(getattr(val, "__name__", ""))
+                val = vars(mod_obj).get(attr_name) if is_plain_module(mod_obj) else None
+                if is_plain_module(val):
+                    sub = str(vars(val).get("__name__", ""))
                     if (top(sub) in _RESTRICTED_MODULES and not is_rev) or not is_library(sub, vars(val)):
                         raise NoCensus(f"the decoder references an unverified module {sub}")
                 continue
@@ -437,21 +437,21 @@ def check_module_uses(
             val = ns[read[0]]
             for attr in (None, *read[1:]):
                 if attr is not None:
-                    if not (type(val) in (types.ModuleType, argparse.Namespace, types.SimpleNamespace) and attr in vars(val)):
+                    if not ((is_plain_module(val) or type(val) in (argparse.Namespace, types.SimpleNamespace))
+                            and attr in vars(val)):
                         val = None
                         break
                     val = vars(val)[attr]
-                if (isinstance(val, types.ModuleType)
-                        and top(str(getattr(val, "__name__", ""))) in _RESTRICTED_MODULES and not is_rev):
-                    raise NoCensus(f"the decoder references an unverified module {getattr(val, '__name__', '')}")
-            if isinstance(val, types.ModuleType):
-                mod = str(getattr(val, "__name__", ""))
+                if is_plain_module(val) and top(str(vars(val).get("__name__", ""))) in _RESTRICTED_MODULES and not is_rev:
+                    raise NoCensus(f"the decoder references an unverified module {vars(val).get('__name__', '')}")
+            if is_plain_module(val):
+                mod = str(vars(val).get("__name__", ""))
                 if not (is_library(mod, vars(val)) or (top(mod) in scope and is_rev)):
                     raise NoCensus(f"the decoder references an unverified module {mod}")
         mods: list[types.ModuleType] = [
             m for v in ns.values()
-            for m in ([v] if type(v) is types.ModuleType
-                      else [x for x in vars(v).values() if type(x) is types.ModuleType]
+            for m in ([v] if is_plain_module(v)
+                      else [x for x in vars(v).values() if is_plain_module(x)]
                       if type(v) in (argparse.Namespace, types.SimpleNamespace) else ())
         ]
         for code in _nested(fn.__code__):
@@ -474,12 +474,12 @@ def check_module_uses(
                     if top(resolved) in _RESTRICTED_MODULES and not is_rev:
                         raise NoCensus(f"the decoder imports an unverified module {resolved}")
                     mod_obj = sys.modules.get(resolved)
-                    if isinstance(mod_obj, types.ModuleType):
+                    if is_plain_module(mod_obj):
                         mods.append(mod_obj)
                     if top(resolved) not in lib_pkgs:
                         if not fromlist or not isinstance(fromlist, tuple) or "*" in fromlist:
                             raise NoCensus(f"the decoder imports an unverified module {resolved}")
-                        if not isinstance(mod_obj, types.ModuleType) or any(
+                        if not is_plain_module(mod_obj) or any(
                                 str(a) not in vars(mod_obj) for a in fromlist):
                             raise NoCensus(f"the decoder imports an unverified module {resolved}")
                 consts = []
@@ -488,8 +488,8 @@ def check_module_uses(
                     mvars = vars(m)
                     for attr in code.co_names:
                         sub_val = mvars.get(attr)
-                        if isinstance(sub_val, types.ModuleType):
-                            sub_mod = str(getattr(sub_val, "__name__", ""))
+                        if is_plain_module(sub_val):
+                            sub_mod = str(vars(sub_val).get("__name__", ""))
                             if (top(sub_mod) in _RESTRICTED_MODULES
                                     or (top(sub_mod) not in scope and not is_library(sub_mod, vars(sub_val)))):
                                 raise NoCensus(f"the decoder references an unverified module {sub_mod}")

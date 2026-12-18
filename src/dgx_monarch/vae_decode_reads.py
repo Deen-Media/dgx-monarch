@@ -27,7 +27,7 @@ import types
 from collections.abc import Callable, Iterator, Sequence
 from importlib.machinery import ModuleSpec
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 from .vae_decode_declarations import DECLARATIONS as _DECLARATIONS
 from .vae_decode_declarations import TILED as _TILED
@@ -75,7 +75,7 @@ def global_reads(code: types.CodeType) -> frozenset[tuple[Any, ...]]:
             name = instruction.opname
             if name in _PASSED_OVER:
                 continue
-            if name == "LOAD_GLOBAL":
+            if name in ("LOAD_GLOBAL", "LOAD_NAME"):
                 if chain:
                     reads.add(tuple(chain))
                 chain = [str(instruction.argval)]
@@ -103,6 +103,15 @@ def global_reads(code: types.CodeType) -> frozenset[tuple[Any, ...]]:
 def top(module: str) -> str:
     """The top package of a module's name."""
     return module.split(".", 1)[0]
+
+
+def is_plain_module(val: Any) -> TypeGuard[types.ModuleType]:
+    """True for a module whose class hierarchy adds no custom __dict__ or attribute descriptors."""
+    cls = type(val)
+    return cls is types.ModuleType or (
+        type(cls) is type and issubclass(cls, types.ModuleType)
+        and not any(any(k in vars(type)["__dict__"].__get__(b) for k in ("__dict__", "__getattribute__", "__getattr__"))
+                    for b in vars(type)["__mro__"].__get__(cls) if b not in (types.ModuleType, object)))
 
 
 def bound(
@@ -133,15 +142,15 @@ def bound(
                 return None
             value, place = vars(value)[name], (place[0], f"{place[1]}.{name}")
             continue
-        if not issubclass(type(value), types.ModuleType):
+        if not is_plain_module(value):
             break
-        module = str(getattr(value, "__name__", ""))
         held_here = vars(value)  # never a module's own __getattr__, which may import
+        module = str(held_here.get("__name__", ""))
         if (scope is not None and top(module) not in scope) or name not in held_here:
             return None
         namespace = held_here
         value, place = held_here[name], (module, name)
-    if issubclass(type(value), types.ModuleType) or not place[1]:
+    if is_plain_module(value) or not place[1]:
         return None
     return place[0], place[1], value, namespace
 
@@ -444,17 +453,14 @@ def checked_revision(directories: tuple[str, str] | None) -> str:
 
 _MUTATING_METHODS = frozenset({
     "append", "extend", "insert", "pop", "popitem", "remove", "clear", "reverse", "sort", "update", "setdefault",
-    "add", "discard", "difference_update", "intersection_update", "symmetric_difference_update",
-    "__setitem__", "__delitem__", "__iadd__", "__imul__", "__ior__", "__iand__", "__isub__", "__ixor__",
-})
+    "add", "discard", "difference_update", "intersection_update", "symmetric_difference_update", "__setitem__",
+    "__delitem__", "__iadd__", "__imul__", "__ior__", "__iand__", "__isub__", "__ixor__"})
 _MUTATING_OPERATORS = frozenset({
-    "iadd", "isub", "imul", "imatmul", "itruediv", "ifloordiv", "imod", "ipow", "ilshift", "irshift",
-    "iand", "ixor", "ior", "iconcat", "setitem", "delitem",
-})
+    "iadd", "isub", "imul", "imatmul", "itruediv", "ifloordiv", "imod", "ipow", "ilshift", "irshift", "iand", "ixor",
+    "ior", "iconcat", "setitem", "delitem"})
 _MUTABLE_TYPES = (list, dict, set, bytearray)
-_ATTR_MUTATOR_BUILTINS = (
-    builtins.setattr, builtins.delattr, builtins.vars, builtins.globals, builtins.locals,
-    builtins.eval, builtins.exec, builtins.compile, builtins.__import__)
+_ATTR_MUTATOR_BUILTINS = (builtins.setattr, builtins.delattr, builtins.vars, builtins.globals, builtins.locals,
+                          builtins.eval, builtins.exec, builtins.compile, builtins.__import__)
 _DESCRIPTOR_TYPES = (types.MethodDescriptorType, types.WrapperDescriptorType, types.BuiltinMethodType)
 
 
@@ -485,12 +491,10 @@ def is_dynamic_attr_mutator(val: Any) -> bool:
 
 
 def is_container_mutator(val: Any) -> bool:
-    if is_dynamic_attr_mutator(val) or val is builtins.getattr:
-        return True
-    if isinstance(val, types.ModuleType) and getattr(val, "__name__", "") in ("operator", "_operator"):
-        return True
-    if getattr(val, "__module__", None) in ("operator", "_operator") and getattr(val, "__name__", None) in _MUTATING_OPERATORS:
-        return True
-    return (isinstance(val, (types.MethodDescriptorType, types.WrapperDescriptorType))
-            and any(getattr(val, "__objclass__", None) is cls for cls in _MUTABLE_TYPES)
-            and getattr(val, "__name__", None) in _MUTATING_METHODS)
+    return (is_dynamic_attr_mutator(val) or val is builtins.getattr
+            or (is_plain_module(val) and vars(val).get("__name__", "") in ("operator", "_operator"))
+            or (getattr(val, "__module__", None) in ("operator", "_operator")
+                and getattr(val, "__name__", None) in _MUTATING_OPERATORS)
+            or (isinstance(val, (types.MethodDescriptorType, types.WrapperDescriptorType))
+                and any(getattr(val, "__objclass__", None) is cls for cls in _MUTABLE_TYPES)
+                and getattr(val, "__name__", None) in _MUTATING_METHODS))

@@ -425,7 +425,8 @@ class _Reader:
         self._parents.append(id(fn))
         try:
             digest = hashlib.sha256(self.code(fn.__code__, depth).encode())
-            meta = (fn.__name__, fn.__qualname__, fn.__module__, fn.__doc__, fn.__defaults__, fn.__kwdefaults__)
+            b_keys = None if fn.__builtins__ is vars(builtins) else tuple(sorted(fn.__builtins__))
+            meta = (fn.__name__, fn.__qualname__, fn.__module__, fn.__doc__, b_keys, fn.__defaults__, fn.__kwdefaults__)
             digest.update(self._capture(meta, depth + 1).encode() + b"\0")
             for name, cell in zip(fn.__code__.co_freevars, fn.__closure__ or (), strict=True):
                 try:

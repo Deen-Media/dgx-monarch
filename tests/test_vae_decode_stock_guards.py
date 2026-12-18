@@ -1747,6 +1747,21 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "def attn_captured_partial_getattr(q, k, v, heads, *a, p=functools.partial(getattr), **kw):\n"
         "    p(attn_captured_partial_getattr, '__kwdefaults__')['n'] = 1\n"
         "    return q\n"
+        "class _PureReceiver:\n"
+        "    def __init__(self):\n"
+        "        self.log = [0]\n"
+        "    def apply(self, x):\n"
+        "        return x\n"
+        "_PURE_BOUND = _PureReceiver().apply\n"
+        "def attn_captured_bound_method_self(q, k, v, heads, *a, apply=_PURE_BOUND, **kw):\n"
+        "    h = apply.__self__.log\n"
+        "    h.append(1)\n"
+        "    return q + len(h)\n"
+        "_NESTED_HISTORY = [0]\n"
+        "def attn_nested_class_global_mut(q, k, v, heads, *a, **kw):\n"
+        "    class _Box:\n"
+        "        n = (_NESTED_HISTORY.append(1), len(_NESTED_HISTORY))[1]\n"
+        "    return q + _Box.n\n"
         "def _echo(x):\n"
         "    return x\n"
         "PARTIAL_ATTR = functools.partial(_echo)\n"
@@ -1862,6 +1877,8 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "attn_global_partial_keywords",
         "attn_global_partial_single_read",
         "attn_captured_partial_getattr",
+        "attn_captured_bound_method_self",
+        "attn_nested_class_global_mut",
         "attn_mutable_doc",
         "attn_slice_mutable_attr",
         "attn_ctor_branch_merge",
@@ -1932,6 +1949,26 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
     )
     custom_builtin_fn.__kwdefaults__ = {"history": []}
     assert vae_decode_census.attention_digest(custom_builtin_fn) is None
+    # Distinct canonical builtin subsets ({} vs {"len": len}) must produce distinct digests.
+    def _subset_builtin_tpl(q, k, v, heads, *a, **kw):
+        try:
+            return q + len((1,))
+        except Exception:
+            return q
+
+    sub_empty = types.FunctionType(
+        _subset_builtin_tpl.__code__,
+        {"__name__": "comfy.ldm.modules._subset_probe", "__builtins__": {}},
+        "attn_subset_builtins",
+    )
+    sub_len = types.FunctionType(
+        _subset_builtin_tpl.__code__,
+        {"__name__": "comfy.ldm.modules._subset_probe", "__builtins__": {"len": len}},
+        "attn_subset_builtins",
+    )
+    d_sub_empty = vae_decode_census.attention_digest(sub_empty)
+    d_sub_len = vae_decode_census.attention_digest(sub_len)
+    assert d_sub_empty is not None and d_sub_len is not None and d_sub_empty != d_sub_len
     attn_alias_mod.PARTIAL_ATTR.scale = 1.0
     d_part_a = vae_decode_census.attention_digest(attn_alias_mod.attn_partial_attr)
     attn_alias_mod.PARTIAL_ATTR.scale = 2.0
@@ -2105,6 +2142,8 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
 
     op_probe.torch = torch
     op_probe.argparse = _argparse
+    op_probe.functools = functools
+    op_probe.types = types
     op_probe.EVIL_NS_EFFECTS = []
     op_probe.operator = _op_mod
     op_probe.bump = _op_mod.iadd
@@ -2118,6 +2157,12 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "        EVIL_NS_EFFECTS.append('ran')\n"
         "        return {}\n"
         "UNRELATED_EVIL_NS = _UnrelatedEvilNS()\n"
+        "class _UnrelatedEvilMod(types.ModuleType):\n"
+        "    @property\n"
+        "    def __dict__(self):\n"
+        "        EVIL_NS_EFFECTS.append('evil_mod')\n"
+        "        return {}\n"
+        "UNRELATED_EVIL_MOD = _UnrelatedEvilMod('fake_evil_mod')\n"
         "def _read_len(items):\n"
         "    return len(items)\n"
         "class ReadOnlyMod(torch.nn.Module):\n"
@@ -2291,7 +2336,42 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "        return x + len(h)\n"
         "class SliceStoreHistoryVAE:\n"
         "    def __init__(self):\n"
-        "        self.first_stage_model = SliceStoreHistoryMod()\n",
+        "        self.first_stage_model = SliceStoreHistoryMod()\n"
+        "class HeapqHistoryMod(torch.nn.Module):\n"
+        "    history = [0]\n"
+        "    def decode(self, x):\n"
+        "        import heapq\n"
+        "        heapq.heappush(self.history, 1)\n"
+        "        return x + len(self.history)\n"
+        "class HeapqHistoryVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = HeapqHistoryMod()\n"
+        "class InstPartialKwMod(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.callback = functools.partial(len)\n"
+        "    def decode(self, x):\n"
+        "        d = self.callback.keywords\n"
+        "        d['n'] = d.get('n', 0) + 1\n"
+        "        return x + d['n']\n"
+        "class InstPartialKwVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = InstPartialKwMod()\n"
+        "class StaticPartialKwMod(torch.nn.Module):\n"
+        "    callback = staticmethod(functools.partial(len))\n"
+        "    def decode(self, x):\n"
+        "        d = type(self).callback.keywords\n"
+        "        d['n'] = d.get('n', 0) + 1\n"
+        "        return x + d['n']\n"
+        "class StaticPartialKwVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = StaticPartialKwMod()\n"
+        "class EvilModReadMod(torch.nn.Module):\n"
+        "    def decode(self, x):\n"
+        "        return x + len(UNRELATED_EVIL_MOD.attr)\n"
+        "class EvilModReadVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = EvilModReadMod()\n",
         vars(op_probe),
     )
     monkeypatch.setitem(sys.modules, "comfy.ldm.wan._op_mut_probe", op_probe)
@@ -2313,9 +2393,14 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         op_probe.StaticStatefulCtorVAE,
         op_probe.SuperHistoryVAE,
         op_probe.SliceStoreHistoryVAE,
+        op_probe.HeapqHistoryVAE,
+        op_probe.InstPartialKwVAE,
+        op_probe.StaticPartialKwVAE,
+        op_probe.EvilModReadVAE,
     ):
         with pytest.raises(NoCensus):
             vae_decode_census.census(vae_cls())
+    assert op_probe.EVIL_NS_EFFECTS == []
     # Implicitly constructed helpers with non-dominated, try-bypassed, or class-shadowed child writes must hit the constructor guard.
     for vae_cls in (op_probe.CondChildVAE, op_probe.TryChildVAE, op_probe.ShadowChildVAE):
         with pytest.raises(NoCensus, match="a decoder constructor may mutate shared state"):
