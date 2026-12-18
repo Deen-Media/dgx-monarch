@@ -16,6 +16,9 @@ from dgx_monarch.vae_decode_code import NoCensus, unwrapped
 from dgx_monarch.vae_decode_families import DECODE, DECODE_TILED, H3_CHUNK, MULTIDIM, Family, classify
 from dgx_monarch.vae_decode_placement import reviewed_placement_consumer
 from dgx_monarch.vae_decode_telemetry import DecodeRecord
+from test_vae_decode_driver_side import TILED, load_vae
+from test_vae_decode_driver_side import vae_file as vae_file
+from test_vae_decode_driver_side import vae_folder as vae_folder
 from test_vae_decode_split_comfy import _Ranks, same_bytes
 from test_vae_decode_split_comfy import comfy as comfy
 
@@ -171,21 +174,12 @@ def test_omitted_device_and_model_dtype_reads_are_rejected_by_census():
 class _TinyH3Decoder(torch.nn.Module):
     out_channels = 3
 
-    def __init__(self, delay_first: bool = False):
-        super().__init__()
-        self._delay_first = delay_first
-
     def forward(self, z):
-        if self._delay_first:
-            import time
-
-            self._delay_first = False
-            time.sleep(0.15)
         mixed = torch.stack([torch.tanh(z[:, c] * 0.8 + z[:, c + 3] * 0.2) for c in range(3)], dim=1)
         return mixed.repeat_interleave(2, dim=2).repeat_interleave(4, dim=3).repeat_interleave(4, dim=4)
 
 
-def _real_h3_vae(stock_env, *, delay_first: bool = False):
+def _real_h3_vae(stock_env):
     import comfy.model_patcher
 
     fsm = stock_env.minimax.MiniMaxH3VideoVAE(
@@ -194,7 +188,7 @@ def _real_h3_vae(stock_env, *, delay_first: bool = False):
         clip_length=5, token_drop=1,
     )
     fsm.post_quant_conv = torch.nn.Identity()
-    fsm.decoder = _TinyH3Decoder(delay_first=delay_first)
+    fsm.decoder = _TinyH3Decoder()
     patcher = comfy.model_patcher.ModelPatcher(fsm, load_device=torch.device("cpu"), offload_device=torch.device("cpu"))
     fsm.current_patcher = patcher
     vae = object.__new__(stock_env.sd.VAE)
@@ -212,9 +206,12 @@ def _real_h3_vae(stock_env, *, delay_first: bool = False):
 def test_real_h3_splits_through_own_shadow_under_real_review_driver_and_rejects_foreign_shadow(
         comfy, monkeypatch):
     """Real MiniMaxH3VideoVAE + comfy.sd.VAE splits with real review_driver (no mock) and rejects foreign shadow."""
-    from dgx_monarch import mesh_session, mesh_setup
+    import contextlib
+    import time
 
-    driver_vae = _real_h3_vae(comfy, delay_first=True)
+    from dgx_monarch import mesh_session, mesh_setup, vae_decode_env
+
+    driver_vae = _real_h3_vae(comfy)
     worker_vae = _real_h3_vae(comfy)
     fsm = driver_vae.first_stage_model
     worker_fsm = worker_vae.first_stage_model
@@ -223,11 +220,16 @@ def test_real_h3_splits_through_own_shadow_under_real_review_driver_and_rejects_
     with torch.inference_mode():
         expected = worker_fsm.decode(z)
 
-    import contextlib
+    delayed = [True]
+
+    def pause_first():
+        if delayed[0]:
+            delayed[0] = False
+            time.sleep(0.08)
 
     monkeypatch.setattr(mesh_session, "mutation_render_session", lambda *_a, **_k: contextlib.nullcontext())
     monkeypatch.setattr(mesh_setup, "current_setup_token", lambda _h: "tok")
-    monkeypatch.setattr(vae_decode_route, "_interrupt", lambda: None)
+    monkeypatch.setattr(vae_decode_route, "_interrupt", pause_first)
     source = {"folder": "vae", "name": "h3.safetensors", "signature": "s", "metadata": None,
               "dtype": "torch.float32", "weight_fingerprint": "w"}
     monkeypatch.setattr(vae_decode_remote, "weighed_source", lambda _vae: dict(source))
@@ -242,7 +244,8 @@ def test_real_h3_splits_through_own_shadow_under_real_review_driver_and_rejects_
 
     route = vae_decode_route._Route(
         _handle(), Family("minimax_h3", H3_CHUNK, frozenset({DECODE, DECODE_TILED})), driver_vae, [1],
-        dict(source), {"vae_class": "h3"}, DecodeRecord(family="minimax_h3", entry=DECODE), {"a": "b"})
+        dict(source), vae_decode_env.describe(driver_vae), DecodeRecord(family="minimax_h3", entry=DECODE),
+        vae_decode_census.census(driver_vae))
     try:
         with torch.inference_mode():
             split = route.run(lambda: fsm.decode(z))
@@ -600,3 +603,175 @@ def test_dispatch_revalidates_after_planning_and_weighing(monkeypatch):
     assert route_h.split_h3(fsm, z) == "local-h3"
     assert events == ["review", "h3_units", "canvas_shape", "canvas_shape", "review"]
     assert any("after preparation mutation" in note for note in route_h._notes)
+
+
+@pytest.mark.parametrize("mutation", ["unchanged", "direct_transform", "forward_hook", "external_binding"])
+def test_pre_dispatch_revalidation_catches_late_wan_mutations_with_real_review_driver(
+        comfy, vae_file, vae_folder, monkeypatch, mutation):
+    """Real review_driver (no mock) revalidates live census and env after weighing and replay prep."""
+    import contextlib
+    import time
+
+    import comfy.ldm.wan.vae as wan_vae_mod
+
+    from dgx_monarch import mesh_session, mesh_setup, vae_decode_env
+
+    (vae_folder / "video.safetensors").write_bytes(vae_file.read_bytes())
+    driver_vae = load_vae("video.safetensors")
+    worker_vae = load_vae("video.safetensors")
+    driver_vae.device = torch.device("cpu")
+    driver_vae.output_device = torch.device("cpu")
+    worker_vae.device = torch.device("cpu")
+    worker_vae.output_device = torch.device("cpu")
+
+    latent = torch.randn(1, 16, 4, 4, 4, generator=torch.Generator().manual_seed(11), dtype=driver_vae.vae_dtype)
+    with torch.inference_mode():
+        plain_expected = worker_vae.decode_tiled(latent, **TILED)
+
+    # Install the production route wrappers (with _TILED_BINDING) so real review_driver admits stock tiles.
+    monkeypatch.setattr(comfy.sd.VAE, "decode", comfy.sd.VAE.decode)
+    monkeypatch.setattr(comfy.sd.VAE, "decode_tiled", comfy.sd.VAE.decode_tiled)
+    monkeypatch.setattr(comfy.utils, "tiled_scale_multidim", comfy.utils.tiled_scale_multidim)
+    monkeypatch.setattr(vae_decode_route, "_TILED_BINDING", vae_decode_route._TILED_BINDING)
+    vae_decode_route.install()
+    monkeypatch.setattr(mesh_session, "mutation_render_session", lambda *_a, **_k: contextlib.nullcontext())
+    monkeypatch.setattr(mesh_setup, "current_setup_token", lambda _h: "tok")
+    delayed = [True]
+
+    def pause_first():
+        if delayed[0]:
+            delayed[0] = False
+            time.sleep(0.08)
+
+    monkeypatch.setattr(vae_decode_route, "_interrupt", pause_first)
+
+    initial_census = vae_decode_census.census(driver_vae)
+    initial_env = vae_decode_env.describe(driver_vae)
+    source = vae_decode_remote.vae_source(driver_vae)
+    assert isinstance(source, dict)
+
+    sent_units: list[int] = []
+
+    def worker_compute(tile):
+        sent_units.append(1)
+        return worker_vae.first_stage_model.decode(tile)
+
+    simulated = _Ranks(worker_compute, delay_s=0.0)
+    monkeypatch.setattr(vae_decode_remote, "sender", simulated.sender)
+    monkeypatch.setattr(vae_decode_remote, "waiter", simulated.waiter)
+
+    real_shapes = vae_decode_plan.multidim_output_shapes
+    hook_handle = [None]
+    orig_cache_t = wan_vae_mod.CACHE_T
+    transform = lambda value: value + 1  # noqa: E731
+
+    def mutate_after_weighing(*args, **kwargs):
+        out = real_shapes(*args, **kwargs)
+        if mutation == "direct_transform":
+            driver_vae.first_stage_model.conv2.weight_function = [transform]
+        elif mutation == "forward_hook":
+            hook_handle[0] = driver_vae.first_stage_model.conv2.register_forward_hook(
+                lambda _m, _i, output: output + 0.5)
+        elif mutation == "external_binding":
+            monkeypatch.setattr(wan_vae_mod, "CACHE_T", orig_cache_t + 1)
+        return out
+
+    monkeypatch.setattr(vae_decode_plan, "multidim_output_shapes", mutate_after_weighing)
+    route = vae_decode_route._Route(
+        _handle(), Family("wan21", MULTIDIM, frozenset({DECODE_TILED})), driver_vae, [1],
+        dict(source), dict(initial_env), DecodeRecord(family="wan21", entry=DECODE_TILED), dict(initial_census))
+    try:
+        with torch.inference_mode():
+            actual = route.run(lambda: driver_vae.decode_tiled(latent, **TILED))
+        with torch.inference_mode():
+            local_expected = driver_vae.decode_tiled(latent, **TILED)
+    finally:
+        simulated.pool.shutdown(wait=True)
+        if hook_handle[0] is not None:
+            hook_handle[0].remove()
+        driver_vae.first_stage_model.conv2.weight_function = []
+
+    assert same_bytes(actual, local_expected)
+    if mutation == "unchanged":
+        assert same_bytes(actual, plain_expected)
+        assert route.record.split is True and sent_units and not route.record.failures
+    else:
+        assert route.record.split is False and not sent_units
+        assert any("unreviewed" in note for note in route._notes), route._notes
+        if mutation in ("direct_transform", "forward_hook"):
+            assert not same_bytes(actual, plain_expected)
+
+
+@pytest.mark.parametrize("mutation", ["unchanged", "forward_hook"])
+def test_pre_dispatch_revalidation_catches_late_h3_hook_with_real_review_driver(
+        comfy, monkeypatch, mutation):
+    """Real review_driver catches late H3 hooks while still permitting the active own H3 shadow."""
+    import contextlib
+    import time
+
+    from dgx_monarch import mesh_session, mesh_setup, vae_decode_env
+
+    driver_vae = _real_h3_vae(comfy)
+    worker_vae = _real_h3_vae(comfy)
+    fsm = driver_vae.first_stage_model
+    worker_fsm = worker_vae.first_stage_model
+    z = torch.randn(1, 24, 10, 4, 4, generator=torch.Generator().manual_seed(13))
+    with torch.inference_mode():
+        plain_expected = worker_fsm.decode(z)
+
+    monkeypatch.setattr(mesh_session, "mutation_render_session", lambda *_a, **_k: contextlib.nullcontext())
+    monkeypatch.setattr(mesh_setup, "current_setup_token", lambda _h: "tok")
+    delayed = [True]
+
+    def pause_first():
+        if delayed[0]:
+            delayed[0] = False
+            time.sleep(0.08)
+
+    monkeypatch.setattr(vae_decode_route, "_interrupt", pause_first)
+    source = {"folder": "vae", "name": "h3.safetensors", "signature": "s", "metadata": None,
+              "dtype": "torch.float32", "weight_fingerprint": "w"}
+    monkeypatch.setattr(vae_decode_remote, "weighed_source", lambda _vae: dict(source))
+
+    sent_units: list[int] = []
+
+    def worker_compute(window):
+        sent_units.append(1)
+        return worker_fsm._adaptive_decode(window)
+
+    simulated = _Ranks(worker_compute, delay_s=0.0)
+    monkeypatch.setattr(vae_decode_remote, "sender", simulated.sender)
+    monkeypatch.setattr(vae_decode_remote, "waiter", simulated.waiter)
+
+    real_canvas = vae_decode_plan.h3_canvas_shape
+    hook_handle = [None]
+
+    def mutate_h3_prep(*args, **kwargs):
+        shape = real_canvas(*args, **kwargs)
+        if mutation == "forward_hook" and hook_handle[0] is None:
+            hook_handle[0] = fsm.decoder.register_forward_hook(lambda _m, _i, output: output + 0.25)
+        return shape
+
+    monkeypatch.setattr(vae_decode_plan, "h3_canvas_shape", mutate_h3_prep)
+    route = vae_decode_route._Route(
+        _handle(), Family("minimax_h3", H3_CHUNK, frozenset({DECODE, DECODE_TILED})), driver_vae, [1],
+        dict(source), vae_decode_env.describe(driver_vae), DecodeRecord(family="minimax_h3", entry=DECODE),
+        vae_decode_census.census(driver_vae))
+    try:
+        with torch.inference_mode():
+            actual = route.run(lambda: fsm.decode(z))
+        with torch.inference_mode():
+            local_expected = fsm.decode(z)
+    finally:
+        simulated.pool.shutdown(wait=True)
+        if hook_handle[0] is not None:
+            hook_handle[0].remove()
+
+    assert same_bytes(actual, local_expected)
+    if mutation == "unchanged":
+        assert same_bytes(actual, plain_expected)
+        assert route.record.split is True and sent_units
+    else:
+        assert route.record.split is False and not sent_units
+        assert not same_bytes(actual, plain_expected)
+        assert any("unreviewed" in note for note in route._notes), route._notes

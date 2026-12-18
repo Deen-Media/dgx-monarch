@@ -116,6 +116,7 @@ on:
       - "tests/vae_decode_wire_helpers.py"
       - "tests/vae_decode_witness.py"
       - "tests/test_vae_decode_driver_side.py"
+      - "tests/test_vae_decode_stock_guards.py"
       - "tests/test_vae_weight_fingerprint.py"
       - "tests/test_vae_decode_route.py"
       - "tests/test_driver_uma_memory.py"
@@ -648,6 +649,7 @@ jobs:
           tests/test_vae_decode_bookkeeping.py
           tests/test_vae_decode_callback_state.py
           tests/test_vae_decode_history.py
+          tests/test_vae_decode_stock_guards.py
           tests/test_vae_weight_fingerprint.py
       # The driver's unified-memory reading (driver_uma_memory.py) adds stock's
       # cached-free term to MemAvailable: on a device that answers as a GB10,
@@ -808,6 +810,7 @@ jobs:
           tests/test_vae_decode_callback_state.py
           tests/test_vae_decode_history.py
           tests/test_vae_decode_driver_side.py
+          tests/test_vae_decode_stock_guards.py
           tests/test_vae_weight_fingerprint.py
           tests/test_driver_uma_memory.py
           tests/test_load_renames.py

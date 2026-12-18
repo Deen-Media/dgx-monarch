@@ -214,20 +214,28 @@ def _resolve_decode(cls: type, expected_owner: str, label: str) -> FunctionType:
     raise NoCensus(f"the {label} decoder uses an unreviewed missing decode method")
 
 
-def _own_h3_shadow(hook: Any, vae: Any, fsm: Any) -> bool:
+def _active_route_for(vae: Any) -> tuple[Any, dict[str, Any], type] | None:
     route = sys.modules.get(f"{__package__}.vae_decode_route")
     if type(route) is not ModuleType:
-        return False
+        return None
     ns = vars(route)
     active_var = ns.get("_ACTIVE")
     route_cls = ns.get("_Route")
     if type(active_var) is not contextvars.ContextVar or type(route_cls) is not type:
-        return False
-    split_fn = vars(route_cls).get("split_h3")
-    if type(split_fn) is not FunctionType or split_fn.__globals__ is not ns:
-        return False
+        return None
     active = active_var.get()
     if type(active) is not route_cls or vars(active).get("vae") is not vae:
+        return None
+    return active, ns, route_cls
+
+
+def _own_h3_shadow(hook: Any, vae: Any, fsm: Any) -> bool:
+    found = _active_route_for(vae)
+    if found is None:
+        return False
+    active, ns, route_cls = found
+    split_fn = vars(route_cls).get("split_h3")
+    if type(split_fn) is not FunctionType or split_fn.__globals__ is not ns:
         return False
     if vars(active).get("_h3_hook") is not hook or type(hook) is not functools.partial:
         return False
@@ -235,6 +243,25 @@ def _own_h3_shadow(hook: Any, vae: Any, fsm: Any) -> bool:
     return (type(fn) is MethodType and fn.__self__ is active and fn.__func__ is split_fn
             and type(hook.args) is tuple and len(hook.args) == 1 and hook.args[0] is fsm
             and type(hook.keywords) is dict and not hook.keywords)
+
+
+def _revalidate_live_evidence(vae: Any, active: Any, kind: str, fsm: Any) -> None:
+    from .vae_decode_census import census, digest
+    from .vae_decode_env import describe
+
+    expected_census = vars(active).get("census")
+    expected_env = vars(active).get("env")
+    if type(expected_census) is not dict or type(expected_env) is not dict:
+        raise NoCensus("the driver decoder evidence is unreadable")
+    h3_hook = vars(active).get("_h3_hook") if kind == "h3_chunk" else None
+    if h3_hook is not None and not _own_h3_shadow(h3_hook, vae, fsm):
+        raise NoCensus("the driver MiniMax H3 shadow is unreviewed")
+    live_census = census(vae, ignore_h3_shadow=h3_hook)
+    live_env = describe(vae)
+    if digest(live_census) != digest(expected_census) or live_census != expected_census:
+        raise NoCensus("the driver decoder code or settings changed before dispatch")
+    if live_env != expected_env:
+        raise NoCensus("the driver decode environment changed before dispatch")
 
 
 def _review_transfers(vae: Any, fsm: Any) -> None:
@@ -301,9 +328,14 @@ def review_driver(vae: Any, kind: str, original: Any, function: Any) -> None:
             if (original is not vars(type(fsm)).get("decode_temporal")
                     or function is not vars(type(fsm)).get("_adaptive_decode")):
                 raise NoCensus("the driver MiniMax H3 hooks are unreviewed")
+        found = _active_route_for(vae)
+        if found is not None:
+            _revalidate_live_evidence(vae, found[0], kind, fsm)
     except NoCensus as exc:
         if "unreviewed" in str(exc):
             raise
+        raise NoCensus(f"unreviewed driver decode: {exc}") from exc
+    except Exception as exc:
         raise NoCensus(f"unreviewed driver decode: {exc}") from exc
 
 

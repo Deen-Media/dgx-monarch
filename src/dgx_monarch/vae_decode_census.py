@@ -267,7 +267,7 @@ def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners:
     check_capacity(reader)
 
 
-def census(vae: Any) -> dict[str, str]:
+def census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
     """``{entry: digest}`` for the code ``vae`` decodes with, or ``NoCensus`` with the reason.
 
     Both sides compare entries: ``class <name>`` for each class's own
@@ -280,7 +280,7 @@ def census(vae: Any) -> dict[str, str]:
     is not compared.
     """
     try:
-        return _census(vae)
+        return _census(vae, ignore_h3_shadow=ignore_h3_shadow)
     except NoCensus:
         raise
     except Exception as exc:
@@ -319,7 +319,7 @@ _LOADER_STATE = frozenset({
 })
 
 
-def _census(vae: Any) -> dict[str, str]:
+def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
     reader = _Reader()
     out: dict[str, str] = {}
     root = attributes(vae)
@@ -359,6 +359,9 @@ def _census(vae: Any) -> dict[str, str]:
             raise NoCensus(f"a forward hook is set on {where} ({name})")
         for name, value in sorted(fields.items()):
             if name in LEFT_TO_ENVIRONMENT:
+                continue
+            if (ignore_h3_shadow is not None and where == "first_stage_model"
+                    and name == "decode_temporal" and value is ignore_h3_shadow):
                 continue
             behind = _defines(order, name)
             if behind is not None:
