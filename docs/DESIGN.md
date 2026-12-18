@@ -1995,16 +1995,19 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   Splitting calls among ranks can change the answer from a callback or
   decoder helper that counts earlier calls, even when each process starts
   with identical state. The checks reject changes to closed-over
-  variables, unverified global rebinds, bound builtin methods on mutable
-  or non-library receivers, and uncertain uses of mutable inputs or global
-  tables across attention callbacks, decoder helpers, constructors, and
-  outside-package helper functions reached by the decoder. They allow
-  direct reads of values selected by literal indices, pure builtin `sum`
-  reductions over integer sets, reviewed stock uses of invocation-local
-  inputs, and verified stock infrastructure helpers and module
-  constructors (`vae_decode_declarations.py`). MiniMax H3 checks also
-  verify live stock definitions for `decode_temporal`, `_adaptive_decode`,
-  and `_decode_pixels` at both the driver and Worker boundaries.
+  variables, unverified global rebinds, mutating or non-library bound
+  builtin methods and method wrappers, class-held state mutations, and
+  uncertain uses of mutable inputs or global tables across attention
+  callbacks, decoder helpers, constructors, cross-package helper reads,
+  and transitively reached outside-package functions and their captures.
+  Unverified external objects and non-canonical external classes also stay
+  local. The checks allow direct reads of values selected by literal
+  indices, pure builtin `sum` reductions over integer sets, reviewed stock
+  uses of invocation-local inputs, and verified stock infrastructure
+  helpers and module constructors (`vae_decode_declarations.py`). MiniMax
+  H3 checks also verify live stock definitions for `decode_temporal`,
+  `_adaptive_decode`, and `_decode_pixels` at both the driver and Worker
+  boundaries.
 
   A decoder can also count units through an option on a child module.
   The census checks stores and deletes against instance settings and

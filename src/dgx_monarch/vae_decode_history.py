@@ -5,16 +5,46 @@ from __future__ import annotations
 import _thread
 import builtins
 import dis
+import functools
+import sys
 import threading
 import types
 from bisect import bisect_right
 from collections import Counter
+from collections.abc import Mapping, Sequence
+from enum import Enum
 from typing import Any, cast
 
-from .vae_decode_code import NoCensus, _Reader, canonical, qualified
+from .vae_decode_classes import check_class_state
+from .vae_decode_code import (
+    _BUILTIN,
+    _METADATA,
+    _PLAIN,
+    NoCensus,
+    _outside,
+    _owner_state,
+    _Reader,
+    canonical,
+    check_bound_builtin,
+    qualified,
+    unwrapped,
+)
 from .vae_decode_graph import Graph, Settings, attributes
-from .vae_decode_reads import _nested, reviewed_use
-from .vae_decode_state import _arguments, _selection
+from .vae_decode_reads import _nested, bound, global_reads, reviewed_use, top
+from .vae_decode_state import (
+    _EXTERNAL_PACKAGES,
+    _arguments,
+    _reviewed_stock_global_write,
+    _reviewed_stock_table_read,
+    _selection,
+    captures,
+    global_writes,
+    is_real_external_module,
+    partial,
+    receiver,
+    table_use,
+    unresolved_module,
+)
 
 _LTX = "comfy.ldm.lightricks.vae."
 _VIDEO = _LTX + "causal_video_autoencoder"
@@ -256,3 +286,211 @@ def check_history(graph: Graph, settings: Settings) -> set[types.FunctionType]:
                         raise NoCensus("too many instance setting reads to verify")
                     _selection(value, ops, index + 1, alternatives=True)
     return inactive
+
+
+_STATE_LIBRARY_PACKAGES = _EXTERNAL_PACKAGES | frozenset({"numpy", "psutil", "comfy_aimdo"})
+
+
+def _is_canonical_outside(cls: type) -> bool:
+    name = qualified(cls)
+    pkg = name.split(".", 1)[0]
+    return ((pkg in ("builtins", "torch") or pkg in sys.stdlib_module_names)
+            and canonical(cls, frozenset((name,))))
+
+
+def _is_real_state_library(mod: str, source: dict[str, Any]) -> bool:
+    pkg = top(mod)
+    return ((pkg in _STATE_LIBRARY_PACKAGES or pkg in sys.stdlib_module_names)
+            and isinstance(sys.modules.get(mod), types.ModuleType)
+            and vars(sys.modules[mod]) is source)
+
+
+def _scan_external_value(
+    value: Any,
+    pending: list[types.FunctionType],
+    seen: dict[int, Any],
+    seen_classes: dict[int, type],
+    budget: list[int],
+    depth: int = 0,
+) -> None:
+    """Validate external values, captures, classes, and callables without altering census digests."""
+    budget[0] -= 1
+    if budget[0] < 0 or depth > 8:
+        raise NoCensus("an external decoder reference nests too deep to verify")
+    if type(value) in _PLAIN:
+        return
+    if type(value) is dict:
+        for k, v in value.items():
+            _scan_external_value(k, pending, seen, seen_classes, budget, depth + 1)
+            _scan_external_value(v, pending, seen, seen_classes, budget, depth + 1)
+        return
+    if type(value) in (list, tuple, set, frozenset):
+        for item in value:
+            _scan_external_value(item, pending, seen, seen_classes, budget, depth + 1)
+        return
+    if isinstance(value, _BUILTIN):
+        check_bound_builtin(value)
+        return
+    if isinstance(value, functools.partial):
+        partial(value)
+        _scan_external_value(value.func, pending, seen, seen_classes, budget, depth + 1)
+        for item in value.args:
+            _scan_external_value(item, pending, seen, seen_classes, budget, depth + 1)
+        for item in value.keywords.values():
+            _scan_external_value(item, pending, seen, seen_classes, budget, depth + 1)
+        return
+    if isinstance(value, types.MethodType):
+        inner = value.__func__
+        if not isinstance(inner, types.FunctionType):
+            raise NoCensus("an external decoder method cannot be verified")
+        state = _owner_state(value.__self__)
+        receiver(inner, state, type(value.__self__))
+        _scan_external_value(state, pending, seen, seen_classes, budget, depth + 1)
+        if id(inner) not in seen:
+            pending.append(inner)
+        return
+    if isinstance(value, types.FunctionType):
+        inner = unwrapped(value)
+        if isinstance(inner, types.FunctionType):
+            if id(inner) not in seen:
+                pending.append(inner)
+        else:
+            _scan_external_value(inner, pending, seen, seen_classes, budget, depth + 1)
+        return
+    if type(value) is getattr(functools, "_lru_cache_wrapper", None):
+        inner = vars(value).get("__wrapped__")
+        if not isinstance(inner, types.FunctionType):
+            raise NoCensus("an external cached wrapper cannot be verified")
+        if id(inner) not in seen:
+            pending.append(inner)
+        return
+    if issubclass(type(value), type):
+        if id(value) in seen_classes:
+            return
+        from .vae_decode_classes import _BASES, _LIBRARY_CLASSES
+
+        if _is_canonical_outside(value) or canonical(value, _LIBRARY_CLASSES) or canonical(value, _BASES):
+            return
+        if type(value) is not type:
+            raise NoCensus("an external decoder class uses a custom metaclass")
+        seen_classes[id(value)] = value
+        for owner in vars(type)["__mro__"].__get__(value):
+            if _is_canonical_outside(owner) or canonical(owner, _BASES) or canonical(owner, _LIBRARY_CLASSES):
+                continue
+            if type(owner) is not type:
+                raise NoCensus("an external decoder class inherits from a custom metaclass")
+            if _outside(owner) and not issubclass(owner, BaseException):
+                raise NoCensus(f"an external decoder class inherits from an unverified class {qualified(owner)}")
+            seen_classes.setdefault(id(owner), owner)
+            for name, member in vars(type)["__dict__"].__get__(owner).items():
+                if name in _METADATA:
+                    continue
+                if type(member) is types.FunctionType:
+                    if id(member) not in seen:
+                        pending.append(member)
+                elif type(member) in (staticmethod, classmethod):
+                    inner = member.__func__
+                    if type(inner) is types.FunctionType and id(inner) not in seen:
+                        pending.append(inner)
+                elif type(member) is property:
+                    for acc in (member.fget, member.fset, member.fdel):
+                        if type(acc) is types.FunctionType and id(acc) not in seen:
+                            pending.append(acc)
+                else:
+                    _scan_external_value(member, pending, seen, seen_classes, budget, depth + 1)
+        return
+    if type(value) is getattr(sys.modules.get("torch"), "dtype", None):
+        return
+    if isinstance(value, Enum) and type(vars(value).get("_value_")) in _PLAIN:
+        return
+    cls = type(value)
+    mro = vars(type)["__mro__"].__get__(cls)
+    if (callable(value) and type(cls) is type
+            and all("__slots__" not in vars(type)["__dict__"].__get__(b) for b in mro if b is not object)
+            and not any(k in vars(type)["__dict__"].__get__(b) for b in mro if b is not object
+                        for k in ("__getattribute__", "__setattr__", "__delattr__"))
+            and type(object.__getattribute__(value, "__dict__")) is dict
+            and len(object.__getattribute__(value, "__dict__")) == 0):
+        call_fn = vars(type)["__dict__"].__get__(cls).get("__call__")
+        if type(call_fn) is types.FunctionType:
+            _entry_reads(call_fn, set())
+            _scan_external_value(cls, pending, seen, seen_classes, budget, depth + 1)
+            return
+    raise NoCensus(f"an external decoder value of type {qualified(cls)} cannot be verified")
+
+
+def _check_external_captures(
+    fn: types.FunctionType, pending: list[types.FunctionType],
+    seen: dict[int, Any], seen_classes: dict[int, type],
+) -> None:
+    """Validate defaults and closure cells of transitively discovered external functions."""
+    captures(fn, entry=False, owner=None)
+    budget = [4096]
+    for item in fn.__defaults__ or ():
+        _scan_external_value(item, pending, seen, seen_classes, budget)
+    for item in (fn.__kwdefaults__ or {}).values():
+        _scan_external_value(item, pending, seen, seen_classes, budget)
+    for cell in fn.__closure__ or ():
+        try:
+            item = cell.cell_contents
+        except ValueError as exc:
+            raise NoCensus("an external decoder function has an empty closure cell") from exc
+        _scan_external_value(item, pending, seen, seen_classes, budget)
+
+
+def check_external_and_class_state(
+    followed: Sequence[types.FunctionType],
+    inactive: set[types.FunctionType],
+    bookkeeping: Any,
+    external_fns: Sequence[types.FunctionType],
+    external_reads: Sequence[tuple[types.FunctionType, tuple[Any, ...], str, Any, dict[str, Any]]],
+    classes: Mapping[int, tuple[type, str]],
+) -> None:
+    """Verify outside-package helpers, cross-package reads, and class-held state safety."""
+    pending = list(external_fns)
+    seen: dict[int, types.FunctionType] = {}
+    seen_classes: dict[int, type] = {}
+    for fn, read, mod, value, source in external_reads:
+        if _is_real_state_library(mod, source):
+            continue
+        if type(value) in (dict, list, tuple, set, frozenset):
+            if not _reviewed_stock_table_read(fn, read):
+                table_use(fn, read, value)
+        _scan_external_value(value, pending, seen, seen_classes, [4096])
+    while pending:
+        fn = pending.pop()
+        if id(fn) in seen:
+            continue
+        if len(seen) >= 4096:
+            raise NoCensus("the decoder calls too many external functions to verify")
+        seen[id(fn)] = fn
+        namespace = fn.__globals__
+        _package, skip_external = is_real_external_module(namespace)
+        if skip_external:
+            continue
+        modname = namespace.get("__name__")
+        module = modname if type(modname) is str else ""
+        if _is_real_state_library(module, namespace):
+            continue
+        for key in global_writes(fn):
+            if bookkeeping(fn, module, key, namespace.get(key)) or _reviewed_stock_global_write(fn, key):
+                continue
+            raise NoCensus("the decoder may rebind a global")
+        _check_external_captures(fn, pending, seen, seen_classes)
+        for read in sorted(global_reads(fn.__code__), key=repr):
+            found = bound(namespace, read, None)
+            if found is None:
+                unresolved_module(namespace, read)
+                continue
+            mod, _name, value, source = found
+            if _is_real_state_library(mod, source):
+                continue
+            if type(value) in (dict, list, tuple, set, frozenset):
+                if not _reviewed_stock_table_read(fn, read):
+                    table_use(fn, read, value)
+            _scan_external_value(value, pending, seen, seen_classes, [4096])
+    all_classes = [cls for cls, _ in classes.values()] + [
+        cls for cid, cls in seen_classes.items() if cid not in classes
+    ]
+    all_fns = list(dict.fromkeys([*followed, *seen.values()]))
+    check_class_state(all_fns, inactive, all_classes, _lookup_strings, has_external=bool(seen or external_reads))

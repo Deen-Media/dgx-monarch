@@ -33,16 +33,7 @@ from typing import Any
 
 from .vae_decode_capacity import check_capacity, consumer
 from .vae_decode_classes import _class_binding, _record_class, _record_order
-from .vae_decode_code import (
-    _BUILTIN,
-    _PLAIN,
-    NoCensus,
-    _outside,
-    _outside_module,
-    _Reader,
-    qualified,
-    unwrapped,
-)
+from .vae_decode_code import _BUILTIN, _PLAIN, NoCensus, _outside, _outside_module, _Reader, qualified, unwrapped
 from .vae_decode_graph import STORES, Graph, Settings, attributes, empty_store, memo_owner
 from .vae_decode_graph import held as held
 from .vae_decode_history import check_declarations, check_history
@@ -234,6 +225,8 @@ def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners:
             found = bound(namespace, read, scope | _EXTERNAL | {"comfy"})
             if found is None:
                 unresolved_module(namespace, read)
+                if reader.entry is None and (ext := bound(namespace, read, None)) is not None:
+                    reader.external_reads.append((fn, read, ext[0], ext[2], ext[3]))
                 continue
             module, name, value, source = found
             if (module == namespace.get("__name__") and len(read) == 1
@@ -406,7 +399,8 @@ def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
     _follow(reader, out, scope, frozenset(owners))
     reader.check_placement(omitted, vae, graph)
     inactive = check_history(graph, settings)
-    check_decoder_state(reader.followed_fns, reader.table_reads, inactive, _bookkeeping, reader.external_fns)
+    check_decoder_state(reader.followed_fns, reader.table_reads, inactive, _bookkeeping,
+                        reader.external_fns, reader.external_reads, reader._classes)
     out["tree"] = tree.hexdigest()
     if graph.transient:
         from .vae_decode_buffers import proof

@@ -1,12 +1,18 @@
 """Class bindings, settings and lookup-order digests for VAE code censuses."""
 from __future__ import annotations
 
+import builtins
+import dis
 import hashlib
 import sys
 import types
+from collections.abc import Sequence
 from enum import EnumType
+from typing import Any
 
-from .vae_decode_code import _METADATA, _PLAIN, NoCensus, _outside, _Reader, canonical, qualified
+from .vae_decode_code import _BUILTIN, _METADATA, _PLAIN, NoCensus, _outside, _Reader, canonical, qualified
+from .vae_decode_reads import _nested, reviewed_use
+from .vae_decode_state import _has_interior_target, _jump_targets, _mutable, _selection
 
 # The interpreter and installed dependency definitions are trusted. This is a
 # bounded list of the library types used by the supported video decoders.
@@ -130,3 +136,166 @@ def _class_binding(reader: _Reader, out: dict[str, str], cls: type, scope: froze
             raise NoCensus(f"the decoder inherits from an unverified class {label}")
         _record_class(reader, out, owner)
     return "class:" + key
+
+
+_LEN = builtins.len
+_MUTATING_METHODS = frozenset({
+    "append", "extend", "insert", "pop", "popitem", "remove", "clear", "reverse", "sort", "update",
+    "setdefault", "add", "discard", "difference_update", "intersection_update",
+    "symmetric_difference_update", "__setitem__", "__delitem__", "__iadd__", "__imul__", "__ior__",
+    "__iand__", "__isub__", "__ixor__",
+})
+
+
+def _pure_empty_list_read(
+    fn: types.FunctionType, code: types.CodeType, ops: list[dis.Instruction], idx: int, value: Any,
+) -> bool:
+    """Permit non-escaping read-only uses of an empty class-level list (len, iter, bool)."""
+    if type(value) is not list or len(value) != 0:
+        return False
+    op = ops[idx]
+    if op.opname != "LOAD_ATTR" or (sys.version_info >= (3, 12) and (op.arg is None or bool(op.arg & 1))):
+        return False
+    if idx + 1 >= len(ops):
+        return False
+    entries = _jump_targets(code)
+    if entries is None:
+        return False
+    nxt = ops[idx + 1]
+    if nxt.opname in ("GET_ITER", "TO_BOOL", "POP_JUMP_IF_TRUE", "POP_JUMP_IF_FALSE"):
+        return not _has_interior_target(entries, op.offset, nxt.offset)
+    if idx < 2:
+        return False
+    namespace = fn.__globals__
+    if (type(namespace) is not dict or "len" in namespace or fn.__builtins__ is not vars(builtins)
+            or builtins.len is not _LEN or type(_LEN) is not types.BuiltinFunctionType
+            or _LEN.__self__ is not builtins or _LEN.__name__ != "len"):
+        return False
+    load_len, recv = ops[idx - 2], ops[idx - 1]
+    if (load_len.opname != "LOAD_GLOBAL" or load_len.argval != "len"
+            or load_len.arg is None or not (load_len.arg & 1)
+            or recv.opname not in ("LOAD_FAST", "LOAD_FAST_BORROW")):
+        return False
+    call_pos = idx + 1
+    if call_pos < len(ops) and ops[call_pos].opname == "PRECALL" and ops[call_pos].arg == 1:
+        call_pos += 1
+    if call_pos >= len(ops):
+        return False
+    call = ops[call_pos]
+    return call.opname == "CALL" and call.arg == 1 and not _has_interior_target(entries, load_len.offset, call.offset)
+
+
+def _containers_readonly(all_fns: Sequence[types.FunctionType], has_external: bool) -> bool:
+    """True when no inspected decoder function can mutate or pass a container to external code."""
+    if has_external:
+        return False
+    for fn in all_fns:
+        for code in _nested(fn.__code__):
+            if _MUTATING_METHODS.intersection(code.co_names) or {
+                "getattr", "setattr", "delattr", "vars", "__dict__",
+            }.intersection(code.co_names):
+                return False
+            if any(op.opname in ("STORE_SUBSCR", "DELETE_SUBSCR") for op in dis.get_instructions(code)):
+                return False
+    return True
+
+
+def _ctor_local_instance_store(
+    fn: types.FunctionType, code: types.CodeType, ops: list[dis.Instruction], idx: int,
+    self_name: str, class_attrs: set[str],
+) -> bool:
+    """Allow constructor attribute stores only on self, self.<child>, or freshly built/iterated locals."""
+    op = ops[idx]
+    if code is not fn.__code__ or idx < 1:
+        return False
+    prev = ops[idx - 1]
+    if prev.opname in ("LOAD_FAST", "LOAD_FAST_BORROW") and prev.argval == self_name:
+        return True
+    if op.opname == "STORE_ATTR" and prev.opname == "SWAP" and prev.arg == 2:
+        for back in range(idx - 2, 0, -1):
+            if ops[back].opname in ("STORE_ATTR", "STORE_FAST", "STORE_GLOBAL"):
+                break
+            if (ops[back].opname == "COPY" and ops[back].arg == 1
+                    and ops[back - 1].opname in ("LOAD_FAST", "LOAD_FAST_BORROW")
+                    and ops[back - 1].argval == self_name
+                    and ops[back + 1].opname == "LOAD_ATTR" and ops[back + 1].argval == op.argval):
+                return True
+    if op.opname == "DELETE_ATTR" or "__class__" in code.co_names or "type" in code.co_names:
+        return False
+    if (idx >= 2 and op.argval not in class_attrs and prev.opname == "LOAD_ATTR"
+            and ops[idx - 2].opname in ("LOAD_FAST", "LOAD_FAST_BORROW")
+            and ops[idx - 2].argval == self_name):
+        return True
+    if prev.opname not in ("LOAD_FAST", "LOAD_FAST_BORROW"):
+        return False
+    if prev.argval in set(code.co_varnames[:code.co_argcount + code.co_kwonlyargcount]):
+        return False
+    stores = [i for i, ins in enumerate(ops) if ins.opname == "STORE_FAST" and ins.argval == prev.argval]
+    if not stores:
+        return False
+    if all(i >= 4 and ops[i - 1].opname == "FOR_ITER" and ops[i - 2].opname == "GET_ITER"
+           and ops[i - 3].opname == "LOAD_ATTR"
+           and ops[i - 4].opname in ("LOAD_FAST", "LOAD_FAST_BORROW") and ops[i - 4].argval == self_name
+           for i in stores):
+        return True
+    return op.argval not in class_attrs and all(i > 0 and ops[i - 1].opname in ("CALL", "FOR_ITER") for i in stores)
+
+
+def check_class_state(
+    all_fns: Sequence[types.FunctionType],
+    inactive: set[types.FunctionType],
+    classes: Sequence[type],
+    lookup_strings: Any,
+    *,
+    has_external: bool = False,
+) -> None:
+    """Reject mutations of class-held mutable containers or shared class attributes."""
+    class_mutables: dict[str, list[Any]] = {}
+    class_attrs: set[str] = set()
+    for owner in classes:
+        for name, item in vars(type)["__dict__"].__get__(owner).items():
+            if (name in _METADATA
+                    or type(item) in (types.FunctionType, staticmethod, classmethod, property, type)
+                    or isinstance(item, _BUILTIN)):
+                continue
+            class_attrs.add(name)
+            if _mutable(item):
+                class_mutables.setdefault(name, []).append(item)
+    readonly: bool | None = None
+    for fn in all_fns:
+        is_ctor = fn in inactive and fn.__code__.co_name == "__init__"
+        self_name = fn.__code__.co_varnames[0] if is_ctor and fn.__code__.co_argcount else None
+        for code in _nested(fn.__code__):
+            if class_mutables and any(k in code.co_names for k in ("getattr", "setattr", "vars", "__dict__")):
+                if lookup_strings(fn, code).intersection(class_mutables):
+                    raise NoCensus("the decoder inspects mutable class state dynamically")
+            if not is_ctor and class_attrs and any(k in code.co_names for k in ("setattr", "delattr", "vars", "__dict__")):
+                if lookup_strings(fn, code).intersection(class_attrs):
+                    raise NoCensus("the decoder may mutate class state dynamically")
+            if is_ctor and any(k in code.co_names for k in ("setattr", "delattr")):
+                if not reviewed_use(fn, str(fn.__globals__.get("__name__", ""))):
+                    raise NoCensus("a decoder constructor may mutate shared state")
+            ops = list(dis.get_instructions(code))
+            for idx, op in enumerate(ops):
+                if op.opname in ("LOAD_ATTR", "LOAD_METHOD") and op.argval in class_mutables:
+                    for val in class_mutables[op.argval]:
+                        if _pure_empty_list_read(fn, code, ops, idx, val):
+                            continue
+                        try:
+                            _selection(val, ops, idx + 1, alternatives=True)
+                        except NoCensus:
+                            if is_ctor:
+                                raise
+                            if readonly is None:
+                                readonly = _containers_readonly(all_fns, has_external)
+                            if not readonly:
+                                raise
+                if op.opname not in ("STORE_ATTR", "DELETE_ATTR"):
+                    continue
+                if is_ctor:
+                    if self_name is None or not _ctor_local_instance_store(
+                            fn, code, ops, idx, self_name, class_attrs):
+                        if not reviewed_use(fn, str(fn.__globals__.get("__name__", ""))):
+                            raise NoCensus("a decoder constructor may mutate shared state")
+                elif op.argval in class_attrs:
+                    raise NoCensus(f"the decoder may mutate class attribute {op.argval}")

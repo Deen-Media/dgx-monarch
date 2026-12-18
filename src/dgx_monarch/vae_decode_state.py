@@ -8,19 +8,11 @@ import functools
 import sys
 import types
 from bisect import bisect_right
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
-from .vae_decode_code import (
-    _BUILTIN,
-    NoCensus,
-    _outside,
-    _owner_state,
-    canonical,
-    check_bound_builtin,
-    unwrapped,
-)
-from .vae_decode_reads import _nested, bound, global_reads, reviewed_use, top
+from .vae_decode_code import NoCensus, canonical
+from .vae_decode_reads import _nested, reviewed_use, top
 
 
 def _mutable(value: Any) -> bool:
@@ -30,6 +22,20 @@ def _mutable(value: Any) -> bool:
 
 
 _SUM = builtins.sum
+
+
+def _jump_targets(code: types.CodeType) -> list[int] | None:
+    handlers = getattr(dis.Bytecode(code), "exception_entries", None)
+    if handlers is None:
+        return None
+    targets = set(dis.findlabels(cast(Any, code.co_code)))
+    targets.update(entry.target for entry in handlers)
+    return sorted(targets)
+
+
+def _has_interior_target(entries: list[int], start_offset: int, end_offset: int) -> bool:
+    next_target = bisect_right(entries, start_offset)
+    return next_target < len(entries) and entries[next_target] <= end_offset
 
 
 def _pure_set_sum(
@@ -60,14 +66,8 @@ def _pure_set_sum(
     call = instructions[call_pos]
     if call.opname != "CALL" or call.arg != 1:
         return False
-    handlers = getattr(dis.Bytecode(code), "exception_entries", None)
-    if handlers is None:
-        return False
-    targets = set(dis.findlabels(cast(Any, code.co_code)))
-    targets.update(entry.target for entry in handlers)
-    entries = sorted(targets)
-    next_target = bisect_right(entries, prev.offset)
-    return not (next_target < len(entries) and entries[next_target] <= call.offset)
+    entries = _jump_targets(code)
+    return entries is not None and not _has_interior_target(entries, prev.offset, call.offset)
 
 
 def _selection(
@@ -351,126 +351,18 @@ def is_real_external_module(namespace: dict[str, Any]) -> tuple[str, bool]:
     return package, real_module and (package in _EXTERNAL_PACKAGES or package in sys.stdlib_module_names)
 
 
-def _scan_external_value(
-    value: Any,
-    pending: list[types.FunctionType],
-    seen: dict[int, Any],
-    seen_classes: set[int],
-    budget: list[int],
-    depth: int = 0,
-) -> None:
-    """Check external references for stateful helpers, classes, or bound mutable methods."""
-    budget[0] -= 1
-    if budget[0] < 0 or depth > 8:
-        raise NoCensus("an external decoder reference nests too deep to verify")
-    if type(value) is dict:
-        for k, v in value.items():
-            _scan_external_value(k, pending, seen, seen_classes, budget, depth + 1)
-            _scan_external_value(v, pending, seen, seen_classes, budget, depth + 1)
-        return
-    if type(value) in (list, tuple, set, frozenset):
-        for item in value:
-            _scan_external_value(item, pending, seen, seen_classes, budget, depth + 1)
-        return
-    if isinstance(value, _BUILTIN):
-        check_bound_builtin(value)
-        return
-    if isinstance(value, functools.partial):
-        partial(value)
-        _scan_external_value(value.func, pending, seen, seen_classes, budget, depth + 1)
-        return
-    if isinstance(value, types.MethodType):
-        inner = value.__func__
-        if not isinstance(inner, types.FunctionType):
-            raise NoCensus("an external decoder method cannot be verified")
-        state = _owner_state(value.__self__)
-        receiver(inner, state, type(value.__self__))
-        if id(inner) not in seen:
-            pending.append(inner)
-        return
-    if isinstance(value, types.FunctionType):
-        inner = unwrapped(value)
-        if isinstance(inner, types.FunctionType):
-            if id(inner) not in seen:
-                pending.append(inner)
-        else:
-            _scan_external_value(inner, pending, seen, seen_classes, budget, depth + 1)
-        return
-    if issubclass(type(value), type):
-        if id(value) in seen_classes or _outside(value):
-            return
-        from .vae_decode_classes import _BASES, _LIBRARY_CLASSES
-
-        if canonical(value, _LIBRARY_CLASSES) or canonical(value, _BASES):
-            return
-        if type(value) is not type:
-            raise NoCensus("an external decoder class uses a custom metaclass")
-        seen_classes.add(id(value))
-        for owner in vars(type)["__mro__"].__get__(value):
-            if _outside(owner) or canonical(owner, _BASES) or canonical(owner, _LIBRARY_CLASSES):
-                continue
-            for member in vars(type)["__dict__"].__get__(owner).values():
-                if type(member) is types.FunctionType and id(member) not in seen:
-                    pending.append(member)
-                elif type(member) in (staticmethod, classmethod):
-                    inner = member.__func__
-                    if type(inner) is types.FunctionType and id(inner) not in seen:
-                        pending.append(inner)
-                elif type(member) is property:
-                    for acc in (member.fget, member.fset, member.fdel):
-                        if type(acc) is types.FunctionType and id(acc) not in seen:
-                            pending.append(acc)
-
-
-def _check_external_state(external_fns: list[types.FunctionType], bookkeeping: Any) -> None:
-    """Verify state safety of outside-package helpers without altering the census digest."""
-    pending = list(external_fns)
-    seen: dict[int, Any] = {}
-    seen_classes: set[int] = set()
-    while pending:
-        fn = pending.pop()
-        if id(fn) in seen:
-            continue
-        if len(seen) >= 4096:
-            raise NoCensus("the decoder calls too many external functions to verify")
-        seen[id(fn)] = fn
-        namespace = fn.__globals__
-        _package, skip_external = is_real_external_module(namespace)
-        if skip_external:
-            continue
-        modname = namespace.get("__name__")
-        module = modname if type(modname) is str else ""
-        for key in global_writes(fn):
-            if bookkeeping(fn, module, key, namespace.get(key)) or _reviewed_stock_global_write(fn, key):
-                continue
-            raise NoCensus("the decoder may rebind a global")
-        captures(fn, entry=False, owner=None)
-        for read in sorted(global_reads(fn.__code__), key=repr):
-            found = bound(namespace, read, None)
-            if found is None:
-                unresolved_module(namespace, read)
-                continue
-            mod, _name, value, source = found
-            mod_pkg = top(mod)
-            if (mod_pkg in _EXTERNAL_PACKAGES or mod_pkg in sys.stdlib_module_names) and (
-                isinstance(sys.modules.get(mod), types.ModuleType)
-                and vars(sys.modules[mod]) is source
-            ):
-                continue
-            if type(value) in (dict, list, tuple, set, frozenset):
-                if not _reviewed_stock_table_read(fn, read):
-                    table_use(fn, read, value)
-            _scan_external_value(value, pending, seen, seen_classes, [4096])
-
-
 def check_decoder_state(
     followed: list[types.FunctionType],
     table_reads: list[tuple[types.FunctionType, tuple[Any, ...], Any]],
     inactive: set[types.FunctionType],
     bookkeeping: Any,
     external_fns: Sequence[types.FunctionType] = (),
+    external_reads: Sequence[tuple[types.FunctionType, tuple[Any, ...], str, Any, dict[str, Any]]] = (),
+    classes: Mapping[int, tuple[type, str]] | None = None,
 ) -> None:
-    """Reject decoder functions with unverified global writes or mutable table uses."""
+    """Reject decoder functions with unverified global, table, external, or class-state mutations."""
+    from .vae_decode_history import check_external_and_class_state
+
     for fn in followed:
         namespace = fn.__globals__
         module = namespace.get("__name__", "")
@@ -482,5 +374,4 @@ def check_decoder_state(
         if _reviewed_stock_table_read(fn, read, is_inactive=fn in inactive):
             continue
         table_use(fn, read, value)
-    if external_fns:
-        _check_external_state(list(external_fns), bookkeeping)
+    check_external_and_class_state(followed, inactive, bookkeeping, external_fns, external_reads, classes or {})

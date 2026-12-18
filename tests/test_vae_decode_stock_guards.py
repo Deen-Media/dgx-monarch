@@ -1196,3 +1196,212 @@ def test_stateful_external_helpers_constructors_and_bound_builtins_refuse_census
                 vae_decode_census.census(wan_driver)
     finally:
         wan_mod.torch_cat_if_needed = orig_wan_helper
+
+
+def test_cross_package_external_captures_objects_class_state_and_module_setattr_refuse_census(
+        comfy, monkeypatch):
+    """Cross-package reads, external captures/objects/spoofed classes, class-state writes, and module.__setattr__ fail census."""
+    import builtins
+
+    import comfy.ldm.wan.vae as wan_mod
+
+    from dgx_monarch.vae_decode_code import NoCensus
+    from test_vae_decode_coverage import _generated
+
+    with torch.inference_mode():
+        wan_driver, _, _ = _generated(comfy, "wan21")
+    vae_decode_census.census(wan_driver)
+
+    child_cls = type(wan_driver.first_stage_model.decoder.conv1)
+    orig_forward = child_cls.forward
+    orig_wan_helper = wan_mod.torch_cat_if_needed
+
+    # 1. In-package helper calling ext.bump(x) or mutating ext.CALLS[0] through module qualification.
+    ext_pkg = types.ModuleType("ext_mod_qualified")
+    ext_pkg.CALLS = [0]
+    ext_pkg.COUNT = 0
+    exec(  # noqa: S102 - test compiles cross-package helper
+        "def bump(x):\n"
+        "    global COUNT\n"
+        "    COUNT += 1\n"
+        "    return x\n",
+        vars(ext_pkg),
+    )
+    monkeypatch.setitem(sys.modules, "ext_mod_qualified", ext_pkg)
+    monkeypatch.setitem(wan_mod.__dict__, "_TEST_EXT_PKG", ext_pkg)
+    mod_qual_holder: dict[str, object] = {}
+    exec(  # noqa: S102 - test compiles in-package callers of external module attributes
+        "def call_ext_bump(xl, dim):\n"
+        "    return _TEST_EXT_PKG.bump(xl[0])\n"
+        "def mutate_ext_list(xl, dim):\n"
+        "    _TEST_EXT_PKG.CALLS[0] += 1\n"
+        "    return xl[0]\n",
+        wan_mod.__dict__,
+        mod_qual_holder,
+    )
+    try:
+        wan_mod.torch_cat_if_needed = mod_qual_holder["call_ext_bump"]
+        with pytest.raises(NoCensus, match="may rebind a global"):
+            vae_decode_census.census(wan_driver)
+
+        wan_mod.torch_cat_if_needed = mod_qual_holder["mutate_ext_list"]
+        with pytest.raises(NoCensus, match="change or share"):
+            vae_decode_census.census(wan_driver)
+    finally:
+        wan_mod.torch_cat_if_needed = orig_wan_helper
+
+    # 2. Transitively discovered external functions with unchecked captures (bound builtin,
+    #    captured stateful helper, partial holding mutable list, empty closure cell).
+    ext_cap = types.ModuleType("ext_capture_override")
+    ext_cap.CALLS = [1, 2, 3]
+    ext_cap.functools = functools
+    exec(  # noqa: S102 - test compiles external functions with stateful captures
+        "COUNT = 0\n"
+        "def stateful_inner(x):\n"
+        "    global COUNT\n"
+        "    COUNT += 1\n"
+        "    return x\n"
+        "def bump_default_pop(x, pop=CALLS.pop):\n"
+        "    return x + pop()\n"
+        "def bump_default_fn(x, helper=stateful_inner):\n"
+        "    return helper(x)\n"
+        "def bump_partial(x, p=functools.partial(list.pop, CALLS)):\n"
+        "    return x + p()\n"
+        "def _make_empty_cell():\n"
+        "    if False:\n"
+        "        missing = 1\n"
+        "    def inner(x):\n"
+        "        return x + missing\n"
+        "    return inner\n"
+        "bump_empty_cell = _make_empty_cell()\n"
+        "def fwd_pop(self, x, *a, **kw):\n"
+        "    return bump_default_pop(x)\n"
+        "def fwd_fn(self, x, *a, **kw):\n"
+        "    return bump_default_fn(x)\n"
+        "def fwd_partial(self, x, *a, **kw):\n"
+        "    return bump_partial(x)\n"
+        "def fwd_empty(self, x, *a, **kw):\n"
+        "    return bump_empty_cell(x)\n",
+        vars(ext_cap),
+    )
+    monkeypatch.setitem(sys.modules, "ext_capture_override", ext_cap)
+    try:
+        for attr in ("fwd_pop", "fwd_fn", "fwd_partial", "fwd_empty"):
+            child_cls.forward = getattr(ext_cap, attr)
+            with pytest.raises(NoCensus):
+                vae_decode_census.census(wan_driver)
+    finally:
+        child_cls.forward = orig_forward
+
+    # 3. External callable instance (counter = Counter()) and spoofed __module__ = "torch" class.
+    ext_obj = types.ModuleType("ext_object_override")
+    exec(  # noqa: S102 - test compiles external callable instance and spoofed class
+        "class CounterObj:\n"
+        "    def __init__(self):\n"
+        "        self.n = 0\n"
+        "    def __call__(self, x):\n"
+        "        self.n += 1\n"
+        "        return x + self.n\n"
+        "COUNTER = CounterObj()\n"
+        "class FakeMeta(type):\n"
+        "    def __call__(cls, *a, **kw):\n"
+        "        return super().__call__(*a, **kw)\n"
+        "class SpoofedTorch(metaclass=FakeMeta):\n"
+        "    __module__ = 'torch'\n"
+        "class SpoofedTorchPlain:\n"
+        "    __module__ = 'torch'\n"
+        "    COUNT = 0\n"
+        "    def __init__(self):\n"
+        "        SpoofedTorchPlain.COUNT += 1\n"
+        "def fwd_counter_obj(self, x, *a, **kw):\n"
+        "    return COUNTER(x)\n"
+        "def fwd_spoof_meta(self, x, *a, **kw):\n"
+        "    SpoofedTorch()\n"
+        "    return x\n"
+        "def fwd_spoof_plain(self, x, *a, **kw):\n"
+        "    SpoofedTorchPlain()\n"
+        "    return x\n",
+        vars(ext_obj),
+    )
+    monkeypatch.setitem(sys.modules, "ext_object_override", ext_obj)
+    try:
+        for attr in ("fwd_counter_obj", "fwd_spoof_meta", "fwd_spoof_plain"):
+            child_cls.forward = getattr(ext_obj, attr)
+            with pytest.raises(NoCensus):
+                vae_decode_census.census(wan_driver)
+    finally:
+        child_cls.forward = orig_forward
+
+    # 4. Implicit constructors and active helpers mutating class-held state
+    #    (Counter.calls[0] += 1, Counter.count += 1, setattr(Counter, ...)).
+    cls_holder: dict[str, object] = {}
+    exec(  # noqa: S102 - test compiles class-held state mutation cases
+        "class _TestClassListCounter:\n"
+        "    calls = [0]\n"
+        "    def __init__(self):\n"
+        "        _TestClassListCounter.calls[0] += 1\n"
+        "class _TestClassScalarCounter:\n"
+        "    count = 0\n"
+        "    def __init__(self):\n"
+        "        _TestClassScalarCounter.count += 1\n"
+        "class _TestClassSetattrCounter:\n"
+        "    count = 0\n"
+        "    def __init__(self):\n"
+        "        setattr(_TestClassSetattrCounter, 'count', 1)\n"
+        "class _TestClassActiveHolder:\n"
+        "    count = 0\n"
+        "def h_cls_list(xl, dim):\n"
+        "    _TestClassListCounter()\n"
+        "    return xl[0] + _TestClassListCounter.calls[0]\n"
+        "def h_cls_scalar(xl, dim):\n"
+        "    _TestClassScalarCounter()\n"
+        "    return xl[0]\n"
+        "def h_cls_setattr(xl, dim):\n"
+        "    _TestClassSetattrCounter()\n"
+        "    return xl[0]\n"
+        "def h_cls_active(xl, dim):\n"
+        "    _TestClassActiveHolder.count += 1\n"
+        "    return xl[0]\n",
+        wan_mod.__dict__,
+        cls_holder,
+    )
+    for name in ("_TestClassListCounter", "_TestClassScalarCounter", "_TestClassSetattrCounter",
+                 "_TestClassActiveHolder"):
+        monkeypatch.setitem(wan_mod.__dict__, name, cls_holder[name])
+    try:
+        for fn_name in ("h_cls_list", "h_cls_scalar", "h_cls_setattr", "h_cls_active"):
+            wan_mod.torch_cat_if_needed = cls_holder[fn_name]
+            with pytest.raises(NoCensus):
+                vae_decode_census.census(wan_driver)
+    finally:
+        wan_mod.torch_cat_if_needed = orig_wan_helper
+
+    # 5. Module-bound mutation methods and mutating builtin aliases.
+    monkeypatch.setitem(wan_mod.__dict__, "_TEST_MOD_SETATTR", wan_mod.__setattr__)
+    monkeypatch.setitem(wan_mod.__dict__, "_TEST_MOD_DELATTR", wan_mod.__delattr__)
+    monkeypatch.setitem(wan_mod.__dict__, "_TEST_OBJ_SETATTR", object.__setattr__)
+    monkeypatch.setitem(wan_mod.__dict__, "_TEST_BUILTIN_SETATTR", builtins.setattr)
+    mut_holder: dict[str, object] = {}
+    exec(  # noqa: S102 - test compiles module-bound mutation method aliases
+        "def h_mod_setattr(xl, dim):\n"
+        "    _TEST_MOD_SETATTR('_x', 1)\n"
+        "    return xl[0]\n"
+        "def h_mod_delattr(xl, dim):\n"
+        "    _TEST_MOD_DELATTR('_x')\n"
+        "    return xl[0]\n"
+        "def h_obj_setattr(xl, dim):\n"
+        "    _TEST_OBJ_SETATTR(xl, '_x', 1)\n"
+        "    return xl[0]\n"
+        "def h_builtin_setattr(xl, dim):\n"
+        "    _TEST_BUILTIN_SETATTR(xl, '_x', 1)\n"
+        "    return xl[0]\n",
+        wan_mod.__dict__,
+        mut_holder,
+    )
+    try:
+        for fn_name in ("h_mod_setattr", "h_mod_delattr", "h_obj_setattr", "h_builtin_setattr"):
+            wan_mod.torch_cat_if_needed = mut_holder[fn_name]
+            with pytest.raises(NoCensus, match="bound builtin method"):
+                vae_decode_census.census(wan_driver)
+    finally:
+        wan_mod.torch_cat_if_needed = orig_wan_helper

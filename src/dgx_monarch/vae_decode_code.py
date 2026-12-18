@@ -12,6 +12,7 @@ both import it.
 """
 from __future__ import annotations
 
+import builtins
 import functools
 import hashlib
 import struct
@@ -161,11 +162,28 @@ def _owner_state(owner: Any) -> Any:
     raise NoCensus("a bound method's owner cannot be compared")
 
 
-def check_bound_builtin(value: Any) -> None:
-    """Reject a bound builtin or method-wrapper whose receiver may hold mutable state."""
+_MUTATING_BUILTINS = frozenset({"setattr", "delattr", "exec", "eval", "globals", "vars", "__import__"})
+_TRUSTED_BUILTIN_PACKAGES = frozenset({"builtins", "torch", "einops", "comfy_kitchen"})
+
+
+def check_bound_builtin(value: Any, *, allow_descriptor: bool = False) -> None:
+    """Reject bound builtins and method wrappers that can mutate or hold state."""
+    if isinstance(value, types.MethodWrapperType):
+        raise NoCensus("a bound builtin method cannot be compared")
+    if not allow_descriptor and getattr(value, "__name__", "") in ("__setattr__", "__delattr__"):
+        raise NoCensus("a bound builtin method cannot be compared")
     owner = getattr(value, "__self__", None)
-    if owner is None or type(owner) is types.ModuleType:
+    if owner is None:
         return
+    if type(owner) is types.ModuleType:
+        modname = vars(owner).get("__name__")
+        if (type(modname) is str and sys.modules.get(modname) is owner
+                and (modname.split(".", 1)[0] in _TRUSTED_BUILTIN_PACKAGES
+                     or modname.split(".", 1)[0] in sys.stdlib_module_names)):
+            if owner is builtins and getattr(value, "__name__", "") in _MUTATING_BUILTINS:
+                raise NoCensus("a bound builtin method cannot be compared")
+            return
+        raise NoCensus("a bound builtin method cannot be compared")
     if type(owner) is type:
         name = qualified(owner)
         pkg = name.split(".", 1)[0]
@@ -194,6 +212,7 @@ class _Reader:
         self.followed_fns: list[types.FunctionType] = []
         self.table_reads: list[tuple[types.FunctionType, tuple[Any, ...], Any]] = []
         self.external_fns: list[types.FunctionType] = []
+        self.external_reads: list[tuple[types.FunctionType, tuple[Any, ...], str, Any, dict[str, Any]]] = []
         # Diagnostic code is hashed without following its globals. Retain
         # capture edges in case a real consumer later reaches that same object.
         self._parents: list[int] = []
@@ -430,6 +449,10 @@ class _Reader:
             return "cached:" + self.callable(value.func)
         if issubclass(type(value), type):
             return "class:" + qualified(value)
+        if (type(value) is types.WrapperDescriptorType and value.__name__ == name
+                and value.__objclass__ is self._owner):
+            check_bound_builtin(value, allow_descriptor=True)
+            return f"builtin:{getattr(value, '__qualname__', value.__name__)}"
         if callable(value):
             return self.callable(value)
         return None
