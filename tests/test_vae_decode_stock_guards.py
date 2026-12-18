@@ -1714,6 +1714,29 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "def attn_local_sys_getattr_modules(q, k, v, heads, *a, **kw):\n"
         "    import sys as s\n"
         "    return getattr(s, 'modules')['comfy.ldm.wan._alias_probe_helper'].bump(q)\n"
+        "def attn_local_os_sys_modules(q, k, v, heads, *a, **kw):\n"
+        "    import os\n"
+        "    return os.sys.modules['comfy.ldm.wan._alias_probe_helper'].bump(q)\n"
+        "def attn_global_torch_sys_modules(q, k, v, heads, *a, **kw):\n"
+        "    return torch.sys.modules['comfy.ldm.wan._alias_probe_helper'].bump(q)\n"
+        "class BranchRelay:\n"
+        "    def __init__(self, target, flag=True):\n"
+        "        (target if flag else self).n = 1\n"
+        "def attn_ctor_branch_merge(q, k, v, heads, *a, **kw):\n"
+        "    BranchRelay(attn_ctor_branch_merge)\n"
+        "    return q\n"
+        "def attn_annotations_mut(q, k, v, heads, *a, **kw):\n"
+        "    attn_annotations_mut.__annotations__['n'] = attn_annotations_mut.__annotations__.get('n', 0) + 1\n"
+        "    return q + attn_annotations_mut.__annotations__['n']\n"
+        "def attn_scale_a(q, k, v, heads, *a, **kw):\n"
+        "    return q * attn_scale_a.scale\n"
+        "attn_scale_a.scale = 1.0\n"
+        "def attn_scale_b(q, k, v, heads, *a, **kw):\n"
+        "    return q * attn_scale_b.scale\n"
+        "attn_scale_b.scale = 2.0\n"
+        "def attn_mutable_attr(q, k, v, heads, *a, **kw):\n"
+        "    return q + len(attn_mutable_attr.calls)\n"
+        "attn_mutable_attr.calls = [0]\n"
         "class DictRelay:\n"
         "    def __init__(self, target):\n"
         "        target.__dict__['n'] = target.__dict__.get('n', 0) + 1\n"
@@ -1764,6 +1787,7 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
     import comfy.ldm.util as ldm_util
     import comfy.model_management as mm_mod
 
+    attn_alias_mod.torch = torch
     attn_alias_mod.helpers = same_pkg
     attn_alias_mod.get_obj_from_str = ldm_util.get_obj_from_str
     attn_alias_mod.cleanup_cast_module = getattr(mm_mod, "cleanup_cast_module", None)
@@ -1781,6 +1805,11 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "attn_local_builtins_getattr",
         "attn_local_sys_modules",
         "attn_local_sys_getattr_modules",
+        "attn_local_os_sys_modules",
+        "attn_global_torch_sys_modules",
+        "attn_ctor_branch_merge",
+        "attn_annotations_mut",
+        "attn_mutable_attr",
         "attn_ctor_dict_write",
         "attn_ctor_vars_write",
         "attn_getattr_setattr",
@@ -1797,7 +1826,11 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         attn_cases.append("attn_cleanup_cast")
     for attr in attn_cases:
         assert vae_decode_census.attention_digest(getattr(attn_alias_mod, attr)) is None
-    from dgx_monarch import vae_decode_reads, vae_decode_wrappers
+    # Function-attached immutable attributes must participate in the digest so distinct scales never match.
+    d_scale_a = vae_decode_census.attention_digest(attn_alias_mod.attn_scale_a)
+    d_scale_b = vae_decode_census.attention_digest(attn_alias_mod.attn_scale_b)
+    assert d_scale_a is not None and d_scale_b is not None and d_scale_a != d_scale_b
+    from dgx_monarch import vae_decode_classes, vae_decode_reads, vae_decode_state, vae_decode_wrappers
 
     class _CleanupHolder:
         clean = staticmethod(attn_alias_mod.attn_cleanup_cast)
@@ -1824,6 +1857,80 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         SimpleNamespace(opname="LOAD_ATTR", opcode=0, arg=0, argval="__func__", offset=4),
     ]
     assert not vae_decode_wrappers._is_direct_bound_call(extract_ops, 0, [], method_load=True)
+    # Python 3.11 uses LOAD_ATTR.arg as name index (not a method flag); unpacked super().__init__(*a, **kw) must pass.
+    import dis as _dis
+
+    def _dummy_init(self, *args, **kwargs):
+        return (self, args, kwargs)
+
+    py311_unpacked = [
+        SimpleNamespace(opname="LOAD_GLOBAL", opcode=_dis.opmap["LOAD_GLOBAL"], arg=1, argval="super", offset=0),
+        SimpleNamespace(opname="PRECALL", opcode=0, arg=0, argval=0, offset=2),
+        SimpleNamespace(opname="CALL", opcode=_dis.opmap["CALL"], arg=0, argval=0, offset=4),
+        SimpleNamespace(opname="LOAD_ATTR", opcode=_dis.opmap["LOAD_ATTR"], arg=1, argval="__init__", offset=6),
+        SimpleNamespace(opname="LOAD_FAST", opcode=_dis.opmap["LOAD_FAST"], arg=1, argval="args", offset=8),
+        SimpleNamespace(opname="LOAD_FAST", opcode=_dis.opmap["LOAD_FAST"], arg=2, argval="kwargs", offset=10),
+        SimpleNamespace(opname="CALL_FUNCTION_EX", opcode=_dis.opmap["CALL_FUNCTION_EX"], arg=1, argval=1, offset=12),
+    ]
+    with monkeypatch.context() as mp:
+        mp.setattr(vae_decode_wrappers.sys, "version_info", (3, 11, 9))
+        assert vae_decode_wrappers._is_super_init_load(_dummy_init, _dummy_init.__code__, py311_unpacked, 3, "self")
+        py311_bad = [*py311_unpacked[:4], SimpleNamespace(opname="LOAD_ATTR", opcode=0, arg=2, argval="__func__", offset=8)]
+        assert not vae_decode_wrappers._is_super_init_load(_dummy_init, _dummy_init.__code__, py311_bad, 3, "self")
+
+    # Python 3.13 fused local loads (LOAD_FAST_LOAD_FAST / STORE_FAST_LOAD_FAST) must not bypass captures, receiver, or stateless checks.
+    def _hist_fn(q, history=[]):  # noqa: B006
+        return (q, history)
+
+    fused_second = [
+        SimpleNamespace(opname="LOAD_FAST_LOAD_FAST", opcode=0, arg=0, argval=("q", "history"), offset=0),
+        SimpleNamespace(opname="BUILD_TUPLE", opcode=_dis.opmap["BUILD_TUPLE"], arg=2, argval=2, offset=2),
+        SimpleNamespace(opname="RETURN_VALUE", opcode=_dis.opmap["RETURN_VALUE"], arg=None, argval=None, offset=4),
+    ]
+    fused_first = [
+        SimpleNamespace(opname="LOAD_FAST_LOAD_FAST", opcode=0, arg=0, argval=("history", "q"), offset=0),
+        SimpleNamespace(opname="BUILD_TUPLE", opcode=_dis.opmap["BUILD_TUPLE"], arg=2, argval=2, offset=2),
+        SimpleNamespace(opname="RETURN_VALUE", opcode=_dis.opmap["RETURN_VALUE"], arg=None, argval=None, offset=4),
+    ]
+    with monkeypatch.context() as mp:
+        mp.setattr(vae_decode_state.dis, "get_instructions", lambda _c: iter(fused_second))
+        with pytest.raises(NoCensus):
+            vae_decode_state.captures(_hist_fn, entry=False, owner=None)
+        mp.setattr(vae_decode_state.dis, "get_instructions", lambda _c: iter(fused_first))
+        with pytest.raises(NoCensus):
+            vae_decode_state.captures(_hist_fn, entry=False, owner=None)
+
+    class _RecvOwner:
+        def run(self, x):
+            return (self, x)
+
+    fused_recv = [
+        SimpleNamespace(opname="LOAD_FAST_LOAD_FAST", opcode=0, arg=0, argval=("self", "x"), offset=0),
+        SimpleNamespace(opname="RETURN_VALUE", opcode=_dis.opmap["RETURN_VALUE"], arg=None, argval=None, offset=2),
+    ]
+    fused_rebind = [
+        SimpleNamespace(opname="STORE_FAST_LOAD_FAST", opcode=0, arg=0, argval=("self", "x"), offset=0),
+        SimpleNamespace(opname="RETURN_VALUE", opcode=_dis.opmap["RETURN_VALUE"], arg=None, argval=None, offset=2),
+    ]
+    with monkeypatch.context() as mp:
+        mp.setattr(vae_decode_state.dis, "get_instructions", lambda _c: iter(fused_recv))
+        with pytest.raises(NoCensus):
+            vae_decode_state.receiver(_RecvOwner.run, {}, _RecvOwner)
+        mp.setattr(vae_decode_state.dis, "get_instructions", lambda _c: iter(fused_rebind))
+        with pytest.raises(NoCensus):
+            vae_decode_state.receiver(_RecvOwner.run, {}, _RecvOwner)
+
+    class _StatelessProbe:
+        def __call__(self, x):
+            return x
+
+    fused_call = [
+        SimpleNamespace(opname="LOAD_FAST_LOAD_FAST", opcode=0, arg=0, argval=("x", "self"), offset=0),
+        SimpleNamespace(opname="RETURN_VALUE", opcode=_dis.opmap["RETURN_VALUE"], arg=None, argval=None, offset=2),
+    ]
+    with monkeypatch.context() as mp:
+        mp.setattr(vae_decode_classes.dis, "get_instructions", lambda _c: iter(fused_call))
+        assert not vae_decode_classes.stateless_callable_ok(_StatelessProbe(), _StatelessProbe)
 
     # 10. Staticmethod named `__init__` must not be exempted as an inactive constructor.
     static_init_mod = types.ModuleType("comfy.ldm.wan._static_init_probe")
@@ -1948,7 +2055,28 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "        return x\n"
         "class EngineRelayVAE:\n"
         "    def __init__(self):\n"
-        "        self.first_stage_model = EngineRelayMod()\n",
+        "        self.first_stage_model = EngineRelayMod()\n"
+        "class StaticEngineMod(torch.nn.Module):\n"
+        "    make = staticmethod(AutoencodingEngine)\n"
+        "    def decode(self, x):\n"
+        "        type(self).make(encoder_config={}, decoder_config={}, regularizer_config={})\n"
+        "        return x\n"
+        "class StaticEngineVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = StaticEngineMod()\n"
+        "_CTOR_COUNT = 0\n"
+        "class _StatefulCtor:\n"
+        "    def __init__(self):\n"
+        "        global _CTOR_COUNT\n"
+        "        _CTOR_COUNT += 1\n"
+        "class StaticStatefulCtorMod(torch.nn.Module):\n"
+        "    make = staticmethod(_StatefulCtor)\n"
+        "    def decode(self, x):\n"
+        "        type(self).make()\n"
+        "        return x\n"
+        "class StaticStatefulCtorVAE:\n"
+        "    def __init__(self):\n"
+        "        self.first_stage_model = StaticStatefulCtorMod()\n",
         vars(op_probe),
     )
     monkeypatch.setitem(sys.modules, "comfy.ldm.wan._op_mut_probe", op_probe)
@@ -1965,6 +2093,8 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         op_probe.LoaderCtorVAE,
         op_probe.StaticLoaderVAE,
         op_probe.EngineRelayVAE,
+        op_probe.StaticEngineVAE,
+        op_probe.StaticStatefulCtorVAE,
     ):
         with pytest.raises(NoCensus):
             vae_decode_census.census(vae_cls())

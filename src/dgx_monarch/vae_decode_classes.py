@@ -31,6 +31,7 @@ from .vae_decode_wrappers import (
     has_dynamic_getattr,
     is_inactive_stock_loader,
     is_reviewed_only_helper,
+    loaded_locals,
     unsafe_init_ref,
     writes_local,
 )
@@ -78,8 +79,7 @@ def stateless_callable_ok(value: Any, cls: type) -> bool:
     if self_arg in call_fn.__code__.co_cellvars or {"locals", "vars"}.intersection(call_fn.__code__.co_names):
         return False
     return not any(
-        op.opname in ("LOAD_FAST", "LOAD_FAST_BORROW", "LOAD_DEREF", "STORE_FAST", "DELETE_FAST")
-        and op.argval == self_arg
+        writes_local(op, self_arg) or self_arg in loaded_locals(op)
         for co in _nested(call_fn.__code__) for op in dis.get_instructions(co))
 
 # The interpreter and installed dependency definitions are trusted. This is a
@@ -267,7 +267,7 @@ def _is_torch_module_call(
     if pos < 0 or ops[pos].opname != "LOAD_GLOBAL":
         return False
     entries = _jump_targets(code)
-    if entries is None or _has_interior_target(entries, ops[pos].offset, call.offset):
+    if entries is None or call.offset in entries or _has_interior_target(entries, ops[pos].offset, call.offset):
         return False
     value = fn.__globals__.get(str(ops[pos].argval))
     for attr in reversed(attrs):
@@ -286,8 +286,8 @@ def _lookup_class_attr(cls: type, attr: str) -> Any:
 
 
 def _collect_fn_values(fn: types.FunctionType) -> list[Any] | None:
-    """Collect globals, closure cells, and defaults referenced by ``fn``; None if unresolved."""
-    values: list[Any] = [*(fn.__defaults__ or ()), *((fn.__kwdefaults__ or {}).values())]
+    """Collect globals, closure cells, defaults, and function attributes referenced by ``fn``."""
+    values: list[Any] = [*(fn.__defaults__ or ()), *((fn.__kwdefaults__ or {}).values()), *vars(fn).values()]
     for cell in fn.__closure__ or ():
         try:
             values.append(cell.cell_contents)
@@ -350,15 +350,14 @@ def _containers_readonly(
 def _self_attr_store(code: types.CodeType, ops: list[dis.Instruction], idx: int, self_name: str) -> bool:
     """True when ``ops[idx]`` stores or deletes an attribute directly on an un-rebound ``self_name``."""
     op = ops[idx]
-    if idx < 1 or self_name in code.co_cellvars or any(writes_local(ins, self_name) for ins in ops):
+    entries = _jump_targets(code)
+    if (idx < 1 or entries is None or op.offset in entries or self_name in code.co_cellvars
+            or any(writes_local(ins, self_name) for ins in ops)):
         return False
     prev = ops[idx - 1]
     if prev.opname in ("LOAD_FAST", "LOAD_FAST_BORROW") and prev.argval == self_name:
         return True
     if op.opname == "STORE_ATTR" and prev.opname == "SWAP" and prev.arg == 2:
-        entries = _jump_targets(code)
-        if entries is None:
-            return False
         for back in range(idx - 2, 0, -1):
             if ops[back].opname in ("STORE_ATTR", "STORE_FAST", "STORE_GLOBAL"):
                 break
@@ -381,7 +380,8 @@ def _ctor_local_instance_store(
         return False
     if _self_attr_store(code, ops, idx, self_name):
         return True
-    if any(writes_local(ins, self_name) for ins in ops):
+    entries = _jump_targets(code)
+    if entries is None or op.offset in entries or any(writes_local(ins, self_name) for ins in ops):
         return False
     prev = ops[idx - 1]
     if op.opname == "DELETE_ATTR" or op.argval in class_attrs or "__class__" in code.co_names or "type" in code.co_names:
@@ -394,14 +394,16 @@ def _ctor_local_instance_store(
             return False
         var_stores = [i for i, ins in enumerate(ops) if writes_local(ins, var)]
         return bool(var_stores) and all(
-            ops[i].opname == "STORE_FAST" and i >= 1 and _is_torch_module_call(fn, code, ops, i - 1)
+            ops[i].opname == "STORE_FAST" and ops[i].offset not in entries
+            and i >= 1 and _is_torch_module_call(fn, code, ops, i - 1)
             for i in var_stores)
-    if (idx >= 2 and prev.opname == "LOAD_ATTR"
+    if (idx >= 2 and prev.opname == "LOAD_ATTR" and prev.offset not in entries
             and ops[idx - 2].opname in ("LOAD_FAST", "LOAD_FAST_BORROW")
             and ops[idx - 2].argval == self_name):
         child_stores = [i for i, ins in enumerate(ops) if ins.opname == "STORE_ATTR" and ins.argval == prev.argval]
         return bool(child_stores) and all(
-            i >= 2 and ops[i - 1].opname in ("LOAD_FAST", "LOAD_FAST_BORROW") and ops[i - 1].argval == self_name
+            i >= 2 and ops[i].offset not in entries and ops[i - 1].offset not in entries
+            and ops[i - 1].opname in ("LOAD_FAST", "LOAD_FAST_BORROW") and ops[i - 1].argval == self_name
             and _is_torch_module_call(fn, code, ops, i - 2)
             for i in child_stores)
     return False
@@ -468,7 +470,8 @@ def check_class_state(
                          or has_dynamic_getattr(code, ops))):
                 raise NoCensus("the decoder may mutate attributes dynamically")
             if ({"setattr", "__setattr__", "__delattr__", "__getattribute__", "__globals__", "__builtins__",
-                 "globals", "exec", "__import__", "vars", "__dict__"}.intersection(code.co_names)
+                 "globals", "exec", "__import__", "vars", "__dict__", "__annotations__", "__defaults__",
+                 "__kwdefaults__", "__code__", "__closure__", "__type_params__"}.intersection(code.co_names)
                     or any(op.opname == "LOAD_GLOBAL" and op.argval in ("eval", "compile") for op in ops)
                     or ((is_ctor or attention_only) and "delattr" in code.co_names)):
                 if not is_reviewed:

@@ -14,6 +14,7 @@ from typing import Any, cast
 
 from .vae_decode_code import NoCensus, canonical
 from .vae_decode_reads import IMPORT, _nested, global_reads, reviewed_use, top
+from .vae_decode_wrappers import loaded_locals, writes_local
 
 
 def _mutable(value: Any) -> bool:
@@ -149,12 +150,13 @@ def receiver(fn: types.FunctionType, state: dict[str, Any], owner: type) -> list
             raise NoCensus("the decoder may rebind a method receiver")
         for code in _nested(method.__code__):
             ops = list(dis.get_instructions(code))
-            if any(ins.opname in ("STORE_FAST", "DELETE_FAST") and ins.argval == name for ins in ops):
+            if any(writes_local(ins, name) for ins in ops):
                 raise NoCensus("the decoder may rebind a method receiver")
             for i, op in enumerate(ops):
-                if op.opname not in ("LOAD_FAST", "LOAD_DEREF", "LOAD_FAST_BORROW") or op.argval != name:
+                loaded = loaded_locals(op)
+                if name not in loaded:
                     continue
-                if i + 1 >= len(ops):
+                if loaded[-1] != name or i + 1 >= len(ops):
                     raise NoCensus("the decoder may change or pass on a bound receiver")
                 access = ops[i + 1]
                 if access.opname not in ("LOAD_ATTR", "LOAD_METHOD"):
@@ -212,6 +214,8 @@ def _configuration(fn: types.FunctionType, owner: type | None, name: str) -> boo
 
 def captures(fn: types.FunctionType, *, entry: bool, owner: type | None) -> None:
     """Only inspect captured values after the reader has bounded and checked their types."""
+    if any(_mutable(val) for val in vars(fn).values()):
+        raise NoCensus("a decoder function carries mutable attribute state")
     args = _arguments(fn)
     mutable = {name: item for name, item in args.items() if _mutable(item)}
     if not mutable and not fn.__code__.co_freevars:
@@ -223,23 +227,27 @@ def captures(fn: types.FunctionType, *, entry: bool, owner: type | None) -> None
         for pos, op in enumerate(ops):
             if op.opname in ("STORE_DEREF", "DELETE_DEREF") and op.argval in code.co_freevars:
                 raise NoCensus("the decoder rebinds a captured value")
-            if op.opname not in ("LOAD_DEREF", "LOAD_FAST", "LOAD_FAST_BORROW"):
+            loaded = loaded_locals(op)
+            if not loaded:
                 continue
-            if op.argval not in mutable:
-                continue
-            if code is fn.__code__ and op.argval not in code.co_freevars:
-                if _configuration(fn, owner, op.argval) or _reviewed_default(fn, op.argval):
+            for slot_idx, var in enumerate(loaded):
+                if var not in mutable:
                     continue
-            value = mutable[op.argval]
-            # A top-level value proof can return a literal tuple of inputs.
-            # A nested helper can instead expose it to a mutating caller.
-            if (entry and code is fn.__code__ and not code.co_argcount and type(value) is tuple
-                    and pos + 2 == len(ops) and ops[-1].opname == "RETURN_VALUE"):
-                continue
-            try:
-                _selection(value, ops, pos + 1)
-            except NoCensus as exc:
-                raise NoCensus(f"{code.co_qualname}.{op.argval}: {exc}") from exc
+                if code is fn.__code__ and var not in code.co_freevars:
+                    if _configuration(fn, owner, var) or _reviewed_default(fn, var):
+                        continue
+                if slot_idx != len(loaded) - 1:
+                    raise NoCensus(f"{code.co_qualname}.{var}: a mutable input may escape via fused load")
+                value = mutable[var]
+                # A top-level value proof can return a literal tuple of inputs.
+                # A nested helper can instead expose it to a mutating caller.
+                if (entry and len(loaded) == 1 and code is fn.__code__ and not code.co_argcount
+                        and type(value) is tuple and pos + 2 == len(ops) and ops[-1].opname == "RETURN_VALUE"):
+                    continue
+                try:
+                    _selection(value, ops, pos + 1)
+                except NoCensus as exc:
+                    raise NoCensus(f"{code.co_qualname}.{var}: {exc}") from exc
 
 
 def partial(value: functools.partial[Any]) -> None:
@@ -391,7 +399,10 @@ def check_decoder_state(
 
 
 _RESTRICTED_MODULES = frozenset({"builtins", "operator", "_operator", "importlib", "ctypes", "sys"})
-_SYS_ESCAPE_ATTRS = frozenset({"modules", "_getframe"})
+_RESTRICTED_ATTRS = frozenset({
+    "sys", "_sys", "builtins", "importlib", "ctypes", "operator", "_operator",
+    "_getframe", "currentframe", "_current_frames", "get_objects", "get_referrers", "get_referents",
+})
 
 
 def check_module_uses(
@@ -442,11 +453,11 @@ def check_module_uses(
                 if is_library(mod, vars(val)) or (top(mod) in scope and is_rev):
                     continue
                 raise NoCensus(f"the decoder references an unverified module {mod}")
+        mods: list[types.ModuleType] = [v for v in ns.values() if isinstance(v, types.ModuleType)]
         for code in _nested(fn.__code__):
             ops = list(dis.get_instructions(code))
-            if not is_rev and _SYS_ESCAPE_ATTRS.intersection(code.co_names):
-                if any(v is sys for v in ns.values()) or any(op.opname == "IMPORT_NAME" and op.argval == "sys" for op in ops):
-                    raise NoCensus("the decoder references an unverified sys attribute")
+            if not is_rev and _RESTRICTED_ATTRS.intersection(code.co_names):
+                raise NoCensus("the decoder references an unverified restricted module attribute")
             consts: list[Any] = []
             for op in ops:
                 if op.opname == "LOAD_CONST":
@@ -462,11 +473,23 @@ def check_module_uses(
                         raise NoCensus("the decoder imports an unverified module") from None
                     if top(resolved) in _RESTRICTED_MODULES and not is_rev:
                         raise NoCensus(f"the decoder imports an unverified module {resolved}")
+                    mod_obj = sys.modules.get(resolved)
+                    if isinstance(mod_obj, types.ModuleType):
+                        mods.append(mod_obj)
                     if top(resolved) not in lib_pkgs:
                         if not fromlist or not isinstance(fromlist, tuple) or "*" in fromlist:
                             raise NoCensus(f"the decoder imports an unverified module {resolved}")
-                        mod_obj = sys.modules.get(resolved)
                         if not isinstance(mod_obj, types.ModuleType) or any(
                                 str(a) not in vars(mod_obj) for a in fromlist):
                             raise NoCensus(f"the decoder imports an unverified module {resolved}")
                 consts = []
+            if not is_rev and mods:
+                for m in mods:
+                    mvars = vars(m)
+                    for attr in code.co_names:
+                        sub_val = mvars.get(attr)
+                        if isinstance(sub_val, types.ModuleType):
+                            sub_mod = str(getattr(sub_val, "__name__", ""))
+                            if (top(sub_mod) in _RESTRICTED_MODULES
+                                    or (top(sub_mod) not in scope and not is_library(sub_mod, vars(sub_val)))):
+                                raise NoCensus(f"the decoder references an unverified module {sub_mod}")

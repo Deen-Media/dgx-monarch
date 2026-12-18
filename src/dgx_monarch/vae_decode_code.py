@@ -387,7 +387,7 @@ class _Reader:
     def callable(self, value: Any, depth: int = 0) -> str:
         """As ``value``, but a callable that is none of the kinds above cannot be read."""
         if type(value) is not functools.partial and not isinstance(
-                value, (types.FunctionType, types.MethodType, type, *_BUILTIN)):
+                value, (types.FunctionType, types.MethodType, *_BUILTIN)):
             raise NoCensus(f"a {qualified(type(value))} object is called where a function is expected, "
                            "and its code cannot be read")
         return self.value(value, depth)
@@ -429,6 +429,8 @@ class _Reader:
                     digest.update(b"owner:" + qualified(held).encode() + b"\0")
                 else:
                     digest.update(self._capture(held, depth + 1).encode() + b"\0")
+            for attr, val in sorted(vars(fn).items()):
+                digest.update(f"attr:{attr}:".encode() + self._capture(val, depth + 1).encode() + b"\0")
         finally:
             self._parents.pop()
             self._open.discard(id(fn))

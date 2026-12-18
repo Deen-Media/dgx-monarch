@@ -419,7 +419,7 @@ def _check_external_captures(
     """Validate defaults and closure cells of transitively discovered external functions."""
     captures(fn, entry=False, owner=None)
     budget = [4096]
-    for item in (*(fn.__defaults__ or ()), *((fn.__kwdefaults__ or {}).values())):
+    for item in (*(fn.__defaults__ or ()), *((fn.__kwdefaults__ or {}).values()), *vars(fn).values()):
         _scan_external_value(item, ctx, budget)
     for cell in fn.__closure__ or ():
         try:

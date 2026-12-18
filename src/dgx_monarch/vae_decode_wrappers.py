@@ -69,8 +69,7 @@ def remember_tiled(wrapper: Any, original: Any, signature: Any, *, entry: bool) 
         return
     saved = _Creation(weakref.ref(original), weakref.ref(source), original.__code__, source.__code__,
                       wrapper.__code__, signature, mapping, tuple(mapping.values()))
-    vars(wrapper)[_RECORD] = saved
-    _CREATED[wrapper] = weakref.ref(saved)
+    vars(wrapper)[_RECORD], _CREATED[wrapper] = saved, weakref.ref(saved)
 
 
 def created_tiled(wrapper: FunctionType, original: FunctionType, signature: Any, source: FunctionType) -> bool:
@@ -80,15 +79,13 @@ def created_tiled(wrapper: FunctionType, original: FunctionType, signature: Any,
     if not isinstance(saved, _Creation) or type(saved) is not _Creation:
         return False
     record: object = vars(wrapper).get(_RECORD)
-    if (record is not saved
-            or type(saved.original) is not weakref.ReferenceType or type(saved.source) is not weakref.ReferenceType
-            or saved.original() is not original or saved.source() is not source or saved.code is not wrapper.__code__
-            or saved.original_code is not original.__code__ or saved.source_code is not source.__code__
-            or saved.signature is not signature or type(signature) is not inspect.Signature
-            or signature.return_annotation is not inspect.Signature.empty
-            or signature.parameters is not saved.mapping):
-        return False
-    return _same_parameters(saved)
+    return (record is saved and type(saved.original) is weakref.ReferenceType
+            and type(saved.source) is weakref.ReferenceType and saved.original() is original
+            and saved.source() is source and saved.code is wrapper.__code__
+            and saved.original_code is original.__code__ and saved.source_code is source.__code__
+            and saved.signature is signature and type(signature) is inspect.Signature
+            and signature.return_annotation is inspect.Signature.empty
+            and signature.parameters is saved.mapping and _same_parameters(saved))
 
 
 def _same_parameters(saved: _Creation) -> bool:
@@ -115,12 +112,8 @@ class DecodeWrapper:
     """Keep creation identities without retaining an old VAE or a previous import."""
 
     def __init__(self, factory: Any, marker: str, *helpers: Any) -> None:
-        self.namespace = factory.__globals__
-        self.module = factory.__module__
-        self.marker = marker
-        self.functions: list[tuple[str, FunctionType, Any]] = [
-            (fn.__name__, fn, fn.__code__) for fn in (factory, *helpers)
-        ]
+        self.namespace, self.module, self.marker = factory.__globals__, factory.__module__, marker
+        self.functions: list[tuple[str, FunctionType, Any]] = [(fn.__name__, fn, fn.__code__) for fn in (factory, *helpers)]
         self.aliases = {name: self.namespace[name] for name in ("_ACTIVE", "_LATENT_NAMES", "_NAMED", "sys", "log")
                         if name in self.namespace}
         self.created: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
@@ -208,8 +201,10 @@ def decode_target(fn: FunctionType, owner: Any, entry: Any) -> FunctionType | No
 
 _SUPER = builtins.super
 DYNAMIC_MUTATOR_NAMES = frozenset({
-    "setattr", "delattr", "__setattr__", "__delattr__", "__getattribute__", "__dict__",
-    "__globals__", "__builtins__", "vars", "globals", "__init__", "eval", "exec", "compile", "__import__",
+    "setattr", "delattr", "__setattr__", "__delattr__", "__getattribute__", "__dict__", "__annotations__",
+    "__defaults__", "__kwdefaults__", "__code__", "__closure__", "__type_params__", "__globals__",
+    "__builtins__", "vars", "globals", "__init__", "eval", "exec", "compile", "__import__",
+    "sys", "_sys", "_getframe", "currentframe", "_current_frames", "get_objects", "get_referrers", "get_referents",
 })
 
 
@@ -228,9 +223,23 @@ def _has_jump_inside(targets: list[int], start: int, end: int) -> bool:
 
 
 def writes_local(ins: dis.Instruction, name: str) -> bool:
-    if not ins.opname.startswith(("STORE_FAST", "DELETE_FAST")):
+    op = ins.opname
+    if not op.startswith(("STORE_FAST", "DELETE_FAST")) and op != "LOAD_FAST_AND_CLEAR":
         return False
+    if op == "STORE_FAST_LOAD_FAST" and isinstance(ins.argval, tuple):
+        return bool(ins.argval) and ins.argval[0] == name
     return name in ins.argval if isinstance(ins.argval, tuple) else ins.argval == name
+
+
+def loaded_locals(ins: dis.Instruction) -> tuple[str, ...]:
+    op = ins.opname
+    if op in ("LOAD_FAST", "LOAD_FAST_BORROW", "LOAD_FAST_CHECK", "LOAD_FAST_AND_CLEAR", "LOAD_DEREF"):
+        return (str(ins.argval),)
+    if op in ("LOAD_FAST_LOAD_FAST", "LOAD_FAST_BORROW_LOAD_FAST_BORROW") and isinstance(ins.argval, tuple):
+        return tuple(str(v) for v in ins.argval)
+    if op == "STORE_FAST_LOAD_FAST" and isinstance(ins.argval, tuple) and len(ins.argval) == 2:
+        return (str(ins.argval[1]),)
+    return ()
 
 
 _PURE_PUSH_OPS = frozenset({
@@ -366,7 +375,7 @@ def _is_super_init_load(fn: types.FunctionType, code: types.CodeType, ops: list[
     if idx < 2 or ops[idx - 1].opname != "CALL" or ops[idx - 1].arg not in (0, 2):
         return False
     pos = idx - 2 - int(idx >= 2 and ops[idx - 2].opname == "PRECALL")
-    method_load = op.opname == "LOAD_METHOD" or bool((op.arg or 0) & 1)
+    method_load = op.opname == "LOAD_METHOD" or (sys.version_info >= (3, 12) and bool((op.arg or 0) & 1))
     if ops[idx - 1].arg == 2:
         if pos < 2 or ops[pos].opname not in ("LOAD_FAST", "LOAD_FAST_BORROW") or ops[pos].argval != self_name:
             return False
@@ -430,16 +439,11 @@ def is_inactive_stock_loader(
     """Permit stock ``get_obj_from_str`` only via proven inactive reviewed stock callers."""
     if attention_only:
         return False
-    loader_objs: list[Any] = [
-        fn, *(o for o in all_fns if (m := str(o.__globals__.get("__name__", "")))
-              and (m, o.__code__.co_qualname) in _INACTIVE_LOADER_BRIDGES and reviewed_use(o, m)),
-    ]
-    ctor_classes = [
-        cls for cls in classes if any(
-            f"{vars(type)['__module__'].__get__(b)}.{vars(type)['__qualname__'].__get__(b)}"
-            == "comfy.ldm.models.autoencoder.AutoencodingEngine"
-            for b in vars(type)["__mro__"].__get__(cls))
-    ]
+    loader_objs: list[Any] = [fn, *(o for o in all_fns if (m := str(o.__globals__.get("__name__", "")))
+                                    and (m, o.__code__.co_qualname) in _INACTIVE_LOADER_BRIDGES and reviewed_use(o, m))]
+    ctor_classes = [cls for cls in classes if any(
+        f"{vars(type)['__module__'].__get__(b)}.{vars(type)['__qualname__'].__get__(b)}"
+        == "comfy.ldm.models.autoencoder.AutoencodingEngine" for b in vars(type)["__mro__"].__get__(cls))]
     ctor_names = {vars(type)["__name__"].__get__(cls) for cls in ctor_classes}
     targets = (*loader_objs, *ctor_classes)
     allowed_slots = frozenset({("comfy.ldm.models.autoencoder.AbstractAutoencoder", "instantiate_optimizer_from_config")})
@@ -458,11 +462,9 @@ def is_inactive_stock_loader(
         if (has_mutator(caller, lambda v: any(v is target for target in ctor_classes))
                 and not _only_super_class_cell(caller, ctor_classes, walk_values, nested)):
             return False
-        for co in nested(caller.__code__):
-            if (_INACTIVE_LOADER_NAMES.intersection(co.co_names)
-                    or _INACTIVE_LOADER_NAMES.intersection(lookup_strings(caller, co))
-                    or ctor_names.intersection(co.co_names)):
-                return False
+        if any(_INACTIVE_LOADER_NAMES.intersection(co.co_names) or _INACTIVE_LOADER_NAMES.intersection(lookup_strings(caller, co))
+               or ctor_names.intersection(co.co_names) for co in nested(caller.__code__)):
+            return False
     return True
 
 
@@ -491,10 +493,8 @@ def unsafe_init_ref(fn: types.FunctionType, code: types.CodeType, lookup_strings
         return False
     if code is not fn.__code__ or fn.__code__.co_name != "__init__" or not code.co_argcount:
         return True
-    self_name = code.co_varnames[0]
-    ops = list(dis.get_instructions(code))
+    self_name, ops = code.co_varnames[0], list(dis.get_instructions(code))
     if self_name in code.co_cellvars or any(writes_local(ins, self_name) for ins in ops):
         return True
-    return any(
-        op.argval == "__init__" and not _is_super_init_load(fn, code, ops, idx, self_name)
-        for idx, op in enumerate(ops))
+    return any(op.argval == "__init__" and not _is_super_init_load(fn, code, ops, idx, self_name)
+               for idx, op in enumerate(ops))
