@@ -11,7 +11,6 @@ the rig is the reviewer's FP8 probe of 2026-11-11.
 from __future__ import annotations
 
 import json
-import os
 import sys
 import weakref
 from types import SimpleNamespace
@@ -19,6 +18,7 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch.actor import lora_partial_load
 from dgx_monarch.refusal import RefusalClass, RefusalTag, parse_leading_refusal_tag
 from module_location_helpers import from_checkout
@@ -33,20 +33,24 @@ def comfy_cpu():
     def is_comfy(name):
         return name == "folder_paths" or name == "comfy" or name.startswith(("comfy.", "comfy_"))
 
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
     preserved = {name: module for name, module in sys.modules.items() if is_comfy(name)}
     for name in preserved:
         sys.modules.pop(name, None)
     path_before, argv_before = list(sys.path), sys.argv
-    comfy_dir = os.path.abspath(os.environ.get("COMFY_DIR") or os.environ.get("COMFYUI_DIR") or "../ComfyUI")
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     try:
         sys.argv = ["pytest-lora-kept-bake", "--cpu"]
         try:
-            options = pytest.importorskip("comfy.options", reason="no ComfyUI on sys.path")
+            if not configured and not has_comfy_options(comfy_path):
+                pytest.skip("no ComfyUI on sys.path")
+            import comfy.options as options
             options.enable_args_parsing()
-            pytest.importorskip("comfy.lora")
-            pytest.importorskip("comfy.quant_ops")
+            import comfy.lora
+            import comfy.quant_ops  # noqa: F401
         finally:
             sys.argv = argv_before
         yield
@@ -56,7 +60,7 @@ def comfy_cpu():
         if "comfy.model_patcher" in sys.modules:
             lora_cast_time.uninstall()
         gone = [name for name, module in list(sys.modules.items())
-                if is_comfy(name) or from_checkout(module, comfy_dir)]
+                if is_comfy(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)

@@ -30,6 +30,7 @@ import time
 import warnings
 from collections.abc import Sequence
 from pathlib import Path
+from urllib.parse import unquote as _guard_unquote
 
 import pytest
 from hypothesis import settings
@@ -110,17 +111,84 @@ def pytest_terminal_summary(terminalreporter):
         terminalreporter.write_line(line)
 
 
-def pytest_collection_finish(session):
-    """Exclude collection-time objects from repeated garbage-collection scans.
+COLLECTION_FREEZE_PLUGIN = "dgx_monarch_collection_freeze"
+
+
+def _has_caller_freeze() -> bool:
+    """Whether user or outer-session code already called ``gc.freeze()``.
+
+    Python 3.12 freezes a few hundred internal bootstrap objects before user
+    code runs while keeping ``sys.modules`` in the tracked generations; any
+    explicit ``gc.freeze()`` moves ``sys.modules`` out of ``gc.get_objects()``.
+    """
+    if gc.get_freeze_count() == 0:
+        return False
+    return not any(obj is sys.modules for obj in gc.get_objects())
+
+
+class _CollectionFreezeGuard:
+    """Freeze collection-time objects for one session and unfreeze on every exit.
 
     Unload tests call ``gc.collect()``. Freezing objects already retained by the
     session avoids rescanning torch, the node pack, and test modules on each
-    call. Objects created by tests remain collectable. Frozen objects are also
-    absent from ``gc.get_objects()`` and ``gc.get_referrers()``; no test uses
-    those functions.
+    call. Objects created by tests remain collectable. Because ``gc.unfreeze()``
+    is process-global, skip freezing when caller or outer-session code has
+    already called ``gc.freeze()``. Register idempotent cleanup before freezing
+    so normal exits, failures, ``--collect-only``, partial collection errors,
+    interrupts, and abnormal exits all release a session-owned freeze cleanly.
     """
-    gc.collect()
-    gc.freeze()
+
+    def __init__(self, config) -> None:
+        self._config = config
+        self.owns_freeze = False
+
+    def release(self) -> None:
+        self._config = None
+        if not self.owns_freeze:
+            return
+        self.owns_freeze = False
+        try:
+            atexit.unregister(self.release)
+        finally:
+            gc.unfreeze()
+
+    @pytest.hookimpl(specname="pytest_collection_finish", trylast=True)
+    def pytest_collection_freeze_finish(self, session) -> None:
+        if self.owns_freeze or _has_caller_freeze():
+            return
+        gc.collect()
+        if _has_caller_freeze():
+            return
+        if self._config is not None:
+            self._config.add_cleanup(self.release)
+        atexit.register(self.release)
+        self.owns_freeze = True
+        try:
+            gc.freeze()
+        except BaseException:
+            self.release()
+            raise
+
+    @pytest.hookimpl(specname="pytest_sessionfinish", wrapper=True)
+    def pytest_collection_freeze_sessionfinish(self, session):
+        try:
+            return (yield)
+        finally:
+            self.release()
+
+    @pytest.hookimpl(specname="pytest_unconfigure", wrapper=True)
+    def pytest_collection_freeze_unconfigure(self, config):
+        try:
+            return (yield)
+        finally:
+            self.release()
+
+
+@pytest.hookimpl(specname="pytest_configure")
+def pytest_collection_freeze_configure(config) -> None:
+    """Register the collection freeze guard as its own plugin."""
+    if not config.pluginmanager.has_plugin(COLLECTION_FREEZE_PLUGIN):
+        config.pluginmanager.register(_CollectionFreezeGuard(config), name=COLLECTION_FREEZE_PLUGIN)
 
 # SWIG can warn during interpreter finalization, after pytest's per-item
 # filters expire. A process-wide filter covers only these three messages.
@@ -877,7 +945,10 @@ def _install_stand_in_home() -> str:
     for name in _HOME_CHECKOUTS:
         if os.path.isdir(os.path.join(_REAL_HOME, name)):
             os.symlink(os.path.join(_REAL_HOME, name), os.path.join(home, name))
-    for name in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+    for name in (
+        "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+        "DGXM_CLUSTER_TOML", "DGXM_FAMILY_MEMO_PATH",
+    ):
         os.environ.pop(name, None)
     os.environ["HOME"] = home
     atexit.register(shutil.rmtree, home, True)  # removes the links, never what they name
@@ -921,6 +992,7 @@ _WRITE_EVENTS = {
 _GUARD_LSTAT_LINKS = os.lstat
 _GUARD_READLINK = os.readlink
 _GUARD_GETCWD = os.getcwd
+_GUARD_AF_UNIX = socket.AF_UNIX
 _LINKS_FOLLOWED_AT_MOST = 40
 
 
@@ -991,11 +1063,42 @@ def _live_state_path(path: object, dir_fd: object = None, follows: bool = True) 
     return target if _in_live_state(target) else None
 
 
+def _sqlite_connect_path(target: object) -> str | None:
+    if not isinstance(target, (str, bytes, os.PathLike)):
+        return None
+    text = os.fsdecode(target)
+    if not text or text == ":memory:":
+        return None
+    if text.startswith("file:"):
+        raw = text[5:].split("?", 1)[0]
+        if raw.startswith("//localhost/"):
+            raw = raw[len("//localhost"):]
+        elif raw.startswith("///"):
+            raw = raw[2:]
+        text = _guard_unquote(raw)
+        if not text or text == ":memory:":
+            return None
+    return text
+
+
 def _live_state_target(event: str, args: tuple) -> str | None:
     if event == "open":
         if not (isinstance(args[2], int) and args[2] & _WRITE_FLAGS):
             return None
         triples: tuple = ((0, None, True),)
+    elif event == "sqlite3.connect":
+        db_path = _sqlite_connect_path(args[0]) if args else None
+        return None if db_path is None else _live_state_path(db_path, None, True)
+    elif event == "socket.bind":
+        if len(args) < 2 or getattr(args[0], "family", None) != _GUARD_AF_UNIX:
+            return None
+        address = args[1]
+        if not isinstance(address, (str, bytes)):
+            return None
+        text = os.fsdecode(address)
+        if not text or text.startswith("\x00"):
+            return None
+        return _live_state_path(text, None, False)
     else:
         triples = _WRITE_EVENTS.get(event, ())
     for index, fd_index, follows in triples:
@@ -1148,40 +1251,24 @@ def ledger_names_a_test_process(pid: int, root: int | None = None) -> str | None
     return None
 
 
-@pytest.fixture(autouse=True)
-def _no_test_writes_the_live_state(request):
-    """Fail a test for a live state write that is certainly its own; note every other change."""
-    start = len(LIVE_STATE_WRITES)
-    roots = (REAL_STATE, *(os.path.join(_REAL_HOME, rel) for rel in _LIVE_STATE_RELS[1:]))
-    marks, ledger, holder = live_state_marks(roots), _entry_mark(REAL_LEDGER), ledger_holder(REAL_LEDGER)
-    request.node.live_state_writes_start = start
-    yield
-    LIVE_STATE_SEEN.extend((request.node.nodeid, change) for change in live_state_changes(marks, roots))
-    found = LIVE_STATE_WRITES[request.node.live_state_writes_start:]
-    pid = ledger_loop(REAL_LEDGER, ledger)
-    named = None if pid is None else ledger_names_a_test_process(pid)
-    if named:
-        found = [*found, named]
-    else:  # another loop than before, by a process that cannot be tied to this test: into the notice
-        change = ledger_loop_change(holder, ledger_holder(REAL_LEDGER))
-        if change:
-            LIVE_STATE_SEEN.append((request.node.nodeid, change))
-    if found:
-        # With its traceback: pytest prints the notes the later guards add only for such an error.
-        raise LiveStateWrite(
-            f"this test wrote, or a process it started wrote, under the operator's live state "
-            f"({len(found)}; the first: {found[0][:300]}). Point HOME or the path at tmp_path")
+def _live_tracker_threads() -> set[threading.Thread]:
+    """Return currently alive actor-ledger tracker daemon threads."""
+    return {
+        thread for thread in threading.enumerate()
+        if thread.name == "dgxm-actor-ledger" and thread.is_alive()
+    }
 
 
 # A guard's verdict stays a failure for a test marked xfail. pytest's skipping
 # plugin turns every failed phase of such a test into an expected failure,
 # teardown included, which would report the verdict as XFAIL and never print
-# it. The live state guard raises its own from the fixture's teardown; the
-# environment and logging guards run after that and add theirs to the error
-# already on its way as a note, so one error can hold several verdicts, and so
-# can a group of teardown errors. Those two guards mark an error they add a
-# note to (the attribute below), and this guard's report hook keeps the
-# outcome failed for any teardown error that holds a verdict of any guard.
+# it. The live state guard runs in an unconditional teardown hook wrapper (so
+# even a module fixture that catches a write and skips cannot bypass it); the
+# environment, comfy and logging guards run beside it and add their verdicts
+# as notes when another error is already on its way, so one error can hold
+# several verdicts, and so can a group of teardown errors. Guards mark an error
+# they add a note to (the attribute below), and this guard's report hook keeps
+# the outcome failed for any teardown error that holds a verdict of any guard.
 
 LIVE_STATE_GUARD_PLUGIN = "dgx_monarch_live_state_guard"
 _HOLDS_VERDICT = "_dgxm_holds_guard_verdict"
@@ -1195,7 +1282,8 @@ def holds_guard_verdict(error: BaseException | None) -> bool:
     """Whether a teardown error is a guard's verdict, carries one as a note, or groups one that does."""
     if error is None:
         return False
-    if isinstance(error, (LiveStateWrite, EnvironmentLeak, LoggingLeak)) or getattr(error, _HOLDS_VERDICT, False):
+    if (isinstance(error, (LiveStateWrite, ComfyLeak, EnvironmentLeak, LoggingLeak))
+            or getattr(error, _HOLDS_VERDICT, False)):
         return True
     return isinstance(error, BaseExceptionGroup) and any(holds_guard_verdict(each) for each in error.exceptions)
 
@@ -1214,12 +1302,77 @@ def keep_guard_verdict_failed(call, report):
         error = call.excinfo.value
         notes = getattr(error, "__notes__", None)
         if notes and isinstance(error, pytest.fail.Exception) and not error.pytrace:
-            report.longrepr = "\n".join([str(report.longrepr), *notes])
+            text = str(report.longrepr)
+            missing = [note for note in notes if note not in text]
+            if missing:
+                report.longrepr = "\n".join([text, *missing])
     return report
 
 
 class _LiveStateGuard:
-    """The live state guard's report hook, registered as a plugin of its own like the guards below."""
+    """The live state guard's setup, teardown, and report hooks, registered as one plugin."""
+
+    def __init__(self) -> None:
+        self.consumed_writes = len(LIVE_STATE_WRITES)
+        self.reported_trackers: set[threading.Thread] = set()
+
+    @pytest.hookimpl(specname="pytest_runtest_setup", wrapper=True, tryfirst=True)
+    def pytest_live_state_guard_setup(self, item):
+        """Snapshot live state before any session, module, or function fixture runs."""
+        roots = (REAL_STATE, *(os.path.join(_REAL_HOME, rel) for rel in _LIVE_STATE_RELS[1:]))
+        item.live_state_writes_start = self.consumed_writes
+        item._dgxm_live_state_before = (
+            roots,
+            live_state_marks(roots),
+            _entry_mark(REAL_LEDGER),
+            ledger_holder(REAL_LEDGER),
+            _live_tracker_threads() | self.reported_trackers,
+        )
+        return (yield)
+
+    def _verdict(self, item) -> str | None:
+        pre = getattr(item, "_dgxm_live_state_before", None)
+        if pre is None:
+            return None
+        item._dgxm_live_state_before = None
+        roots, marks, ledger, holder, trackers_before = pre
+        LIVE_STATE_SEEN.extend((item.nodeid, change) for change in live_state_changes(marks, roots))
+        start = getattr(item, "live_state_writes_start", self.consumed_writes)
+        found = LIVE_STATE_WRITES[start:]
+        self.consumed_writes = len(LIVE_STATE_WRITES)
+        leaked_trackers = _live_tracker_threads() - trackers_before
+        if leaked_trackers:
+            self.reported_trackers.update(leaked_trackers)
+            found = [*found, f"this test left {len(leaked_trackers)} live dgxm-actor-ledger tracker thread(s) running"]
+        pid = ledger_loop(REAL_LEDGER, ledger)
+        named = None if pid is None else ledger_names_a_test_process(pid)
+        if named:
+            found = [*found, named]
+        else:  # another loop than before, by a process that cannot be tied to this test: into the notice
+            change = ledger_loop_change(holder, ledger_holder(REAL_LEDGER))
+            if change:
+                LIVE_STATE_SEEN.append((item.nodeid, change))
+        if not found:
+            return None
+        return (f"this test wrote, or a process it started wrote, under the operator's live state "
+                f"({len(found)}; the first: {found[0][:300]}). Point HOME or the path at tmp_path")
+
+    @pytest.hookimpl(specname="pytest_runtest_teardown", wrapper=True)
+    def pytest_live_state_guard_teardown(self, item):
+        """Verify live state unconditionally after every test, including setup skips and failures."""
+        try:
+            result = yield
+        except BaseException as error:
+            verdict = self._verdict(item)
+            if verdict:
+                error.add_note(verdict)
+                setattr(error, _HOLDS_VERDICT, True)
+            raise
+        verdict = self._verdict(item)
+        if verdict:
+            # With its traceback: pytest prints notes added by later guards cleanly.
+            raise LiveStateWrite(verdict)
+        return result
 
     @pytest.hookimpl(specname="pytest_runtest_makereport", wrapper=True, tryfirst=True)
     def pytest_live_state_guard_makereport(self, call):
@@ -1255,8 +1408,12 @@ def live_state_guard_writes(request):
     """Return a reader of the writes the hook refused in this test; it also clears them, for the guard's own test."""
     def read() -> list[str]:
         start = request.node.live_state_writes_start
-        request.node.live_state_writes_start = len(LIVE_STATE_WRITES)
-        return LIVE_STATE_WRITES[start:]
+        now = len(LIVE_STATE_WRITES)
+        request.node.live_state_writes_start = now
+        plugin = request.config.pluginmanager.get_plugin(LIVE_STATE_GUARD_PLUGIN)
+        if plugin is not None:
+            plugin.consumed_writes = now
+        return LIVE_STATE_WRITES[start:now]
 
     return read
 
@@ -1294,6 +1451,22 @@ _COMFY_GUARD_TOP_NAMES = frozenset({
 _COMFY_GUARD_ABSENT = object()
 
 
+_COMFY_HOLDS_VERDICT = "_dgxm_holds_guard_verdict"
+
+
+class ComfyLeak(pytest.fail.Exception):
+    """The guard's verdict, kept a failure for a test marked xfail as well."""
+
+
+def _comfy_holds_verdict(error: BaseException | None) -> bool:
+    if error is None:
+        return False
+    if isinstance(error, ComfyLeak) or getattr(error, _COMFY_HOLDS_VERDICT, False):
+        return True
+    return isinstance(error, BaseExceptionGroup) and any(
+        _comfy_holds_verdict(each) for each in error.exceptions)
+
+
 class _ComfyGuard:
     """The guard's hooks and the state they share, registered as one plugin.
 
@@ -1310,6 +1483,7 @@ class _ComfyGuard:
 
     def __init__(self) -> None:
         self.baseline: dict[str, object] | None = None
+        self.baseline_attrs: dict[str, dict[str, object]] = {}
         self.path: list[str] | None = None
         self.root = ""
         self.root_src = ""
@@ -1317,8 +1491,15 @@ class _ComfyGuard:
         self.checkout_dirs: dict[str, bool] = {}
         self.verdicts: dict[str, tuple[int, bool]] = {}
         self.resolved: dict[str, bool] = {}
-        self.claims: dict[object, tuple[dict[str, object], list[str], list[str], list[str]]] = {}
+        self.claims: dict[object, tuple[dict[str, object], dict[str, dict[str, object] | None], list[str], list[str], list[str]]] = {}
         self.notes: list[str] = []
+
+    @staticmethod
+    def _module_attrs(module: object) -> dict[str, object] | None:
+        try:
+            return dict(vars(module))
+        except TypeError:
+            return None
 
     @staticmethod
     def own(module: object, attribute: str) -> object:
@@ -1412,6 +1593,11 @@ class _ComfyGuard:
         self.root_src = os.path.join(self.root, "src")
         self.resolved.clear()
         self.baseline = self.snapshot()
+        self.baseline_attrs = {}
+        for name, mod in self.baseline.items():
+            attrs = self._module_attrs(mod)
+            if attrs is not None:
+                self.baseline_attrs[name] = attrs
         self.path = list(sys.path)
 
     @pytest.hookimpl(specname="pytest_fixture_setup", wrapper=True)
@@ -1432,17 +1618,25 @@ class _ComfyGuard:
         finally:
             after = self.snapshot()
             held: dict[str, object] = {}
+            held_attrs: dict[str, dict[str, object] | None] = {}
             for name in before.keys() | after.keys():
                 if before.get(name, _COMFY_GUARD_ABSENT) is not after.get(name, _COMFY_GUARD_ABSENT):
                     held[name] = self.baseline.get(name, _COMFY_GUARD_ABSENT)
+                    held_attrs[name] = self.baseline_attrs.get(name)
                     if name in after:
                         self.baseline[name] = after[name]
+                        attrs = self._module_attrs(after[name])
+                        if attrs is not None:
+                            self.baseline_attrs[name] = attrs
+                        else:
+                            self.baseline_attrs.pop(name, None)
                     else:
                         self.baseline.pop(name, None)
+                        self.baseline_attrs.pop(name, None)
             if held or list(sys.path) != live_path_before:
                 # The baseline path becomes the path as this fixture left it;
                 # the claim keeps the one to return to once it is finalized.
-                self.claims[fixturedef] = (held, list(self.path), live_path_before, list(sys.path))
+                self.claims[fixturedef] = (held, held_attrs, list(self.path), live_path_before, list(sys.path))
                 self.path = list(sys.path)
 
     @pytest.hookimpl(specname="pytest_fixture_post_finalizer")
@@ -1456,15 +1650,20 @@ class _ComfyGuard:
         claim = self.claims.pop(fixturedef, None)
         if claim is None or self.baseline is None:
             return
-        held, path_before, live_before, live_after = claim
+        held, held_attrs, path_before, live_before, live_after = claim
         left: list[str] = []
         for name, earlier in held.items():
             if earlier is _COMFY_GUARD_ABSENT:
                 self.baseline.pop(name, None)
+                self.baseline_attrs.pop(name, None)
                 if name in sys.modules:
                     left.append(name)
             else:
                 self.baseline[name] = earlier
+                if held_attrs.get(name) is not None:
+                    self.baseline_attrs[name] = held_attrs[name]
+                else:
+                    self.baseline_attrs.pop(name, None)
                 if sys.modules.get(name) is not earlier:
                     left.append(name)
         # Only the entries this fixture's own setup added or removed, by
@@ -1528,6 +1727,43 @@ class _ComfyGuard:
                 sys.modules.pop(name, None)
             for name in removed + replaced:
                 sys.modules[name] = baseline[name]
+            # Restore parent module attributes for added, removed, and replaced
+            # dotted submodules without touching unrelated attributes or running
+            # lazy __getattr__ hooks.
+            for name in sorted(added, key=lambda item: item.count("."), reverse=True):
+                if "." not in name:
+                    continue
+                parent_name, attr = name.rsplit(".", 1)
+                parent = sys.modules.get(parent_name)
+                if parent is None:
+                    continue
+                try:
+                    parent_vars = vars(parent)
+                except TypeError:
+                    continue
+                if parent_vars.get(attr, _COMFY_GUARD_ABSENT) is not now[name]:
+                    continue
+                orig_parent_vars = self.baseline_attrs.get(parent_name)
+                if orig_parent_vars is not None and attr in orig_parent_vars:
+                    parent_vars[attr] = orig_parent_vars[attr]
+                else:
+                    parent_vars.pop(attr, None)
+            for name in sorted(removed + replaced, key=lambda item: item.count(".")):
+                if "." not in name:
+                    continue
+                parent_name, attr = name.rsplit(".", 1)
+                parent = sys.modules.get(parent_name)
+                if parent is None or parent is not baseline.get(parent_name):
+                    continue
+                try:
+                    parent_vars = vars(parent)
+                except TypeError:
+                    continue
+                orig_parent_vars = self.baseline_attrs.get(parent_name)
+                if orig_parent_vars is not None and attr in orig_parent_vars:
+                    parent_vars[attr] = orig_parent_vars[attr]
+                elif name in now and parent_vars.get(attr, _COMFY_GUARD_ABSENT) is now[name]:
+                    parent_vars.pop(attr, None)
             if path_now != path_base:
                 own = [entry for entry in sys.path if self.is_own(entry)]
                 sys.path[:] = own + path_base
@@ -1551,11 +1787,30 @@ class _ComfyGuard:
             verdict = self.verdict(item, nextitem)
             if verdict:
                 error.add_note(verdict)
+                setattr(error, _COMFY_HOLDS_VERDICT, True)
             raise
         verdict = self.verdict(item, nextitem)
         if verdict:
-            pytest.fail(verdict, pytrace=False)
+            raise ComfyLeak(verdict, pytrace=False)
         return result
+
+    @pytest.hookimpl(specname="pytest_runtest_makereport", wrapper=True, tryfirst=True)
+    def pytest_comfy_guard_makereport(self, call):
+        """Keep the verdict a failure for a test marked xfail, including attached notes."""
+        report = yield
+        if (call.when == "teardown" and call.excinfo is not None
+                and _comfy_holds_verdict(call.excinfo.value)):
+            report.outcome = "failed"
+            if hasattr(report, "wasxfail"):
+                del report.wasxfail
+            error = call.excinfo.value
+            notes = getattr(error, "__notes__", None)
+            if notes and isinstance(error, pytest.fail.Exception) and not error.pytrace:
+                text = str(report.longrepr)
+                missing = [note for note in notes if note not in text]
+                if missing:
+                    report.longrepr = "\n".join([text, *missing])
+        return report
 
 
 @pytest.hookimpl(specname="pytest_configure")
@@ -1613,8 +1868,13 @@ def _restore_environ(saved: dict[str, str]) -> dict[str, tuple[str | None, str |
     return changes
 
 
-def _environ_value(value: str | None) -> str:
-    return "unset" if value is None else repr(value)
+def _environ_change_kind(was: str | None, now: str | None) -> str:
+    """Describe how an environment variable changed without printing any value."""
+    if was is None:
+        return "added"
+    if now is None:
+        return "removed"
+    return "changed"
 
 
 @pytest.fixture
@@ -1776,7 +2036,7 @@ class _EnvironGuard:
             if name in changes:
                 self.notes[name] = (
                     f"the {self._describe(fixturedef)} set it during this test, after the test had "
-                    f"changed it to {_environ_value(found)}; the teardown of that change removed the "
+                    f"{_environ_change_kind(owed, found)} it; the teardown of that change removed the "
                     "fixture's value")
             else:
                 changes[name] = (owed, found)
@@ -1790,11 +2050,11 @@ class _EnvironGuard:
                 for fixturedef, claim in self.claims.items():
                     if name in claim:
                         self.notes[name] = f"the {self._describe(fixturedef)} holds it until it finishes"
-        lines = ["this test left os.environ changed (before -> after); the guard has put it back:"]
+        lines = ["this test left os.environ changed; the guard has put it back:"]
         for name in sorted(changes):
             was, now = changes[name]
             note = self.notes.get(name)
-            lines.append(f"  {name}: {_environ_value(was)} -> {_environ_value(now)}"
+            lines.append(f"  {name}: {_environ_change_kind(was, now)}"
                          + (f" ({note})" if note else ""))
         lines.append(
             "Request the isolated_environ fixture in a test that runs code which writes the "
@@ -1826,20 +2086,8 @@ class _EnvironGuard:
 
     @pytest.hookimpl(specname="pytest_runtest_makereport", wrapper=True, tryfirst=True)
     def pytest_environ_guard_makereport(self, call):
-        """Keep the verdict a failure for a test marked xfail.
-
-        pytest's skipping plugin turns every failed phase of such a test into an
-        expected failure, teardown included, which would report a leak as XFAIL
-        and never name it. This wrapper is the outermost, so it runs after that
-        plugin and puts the outcome back.
-        """
-        report = yield
-        if (call.when == "teardown" and call.excinfo is not None
-                and isinstance(call.excinfo.value, EnvironmentLeak)):
-            report.outcome = "failed"
-            if hasattr(report, "wasxfail"):
-                del report.wasxfail
-        return report
+        """Keep the verdict a failure for a test marked xfail, including attached notes."""
+        return keep_guard_verdict_failed(call, (yield))
 
 
 @pytest.hookimpl(specname="pytest_configure")
@@ -1872,6 +2120,13 @@ _LOGGING_ROOT = "root logger"
 _LOGGER_UNTOUCHED = (logging.NOTSET, False, True, (), False)
 
 
+_LOGGING_HOLDS_VERDICT = "_dgxm_holds_guard_verdict"
+
+
+def _handler_kept(handler: logging.Handler) -> tuple:
+    return (handler.level, handler.formatter, tuple(handler.filters))
+
+
 def _logger_kept(logger: logging.Logger) -> tuple:
     """What a later test meets on one logger: level, disabled, propagate, the
     handlers code attached (not pytest's), and whether get_logger configured it."""
@@ -1881,13 +2136,19 @@ def _logger_kept(logger: logging.Logger) -> tuple:
             bool(getattr(logger, "_dgxm_configured", False)))
 
 
-def _logging_now() -> dict[str, tuple]:
-    """logging.disable, the root logger and every dgx_monarch logger, as one value."""
-    state = {_LOGGING_DISABLE: (logging.root.manager.disable,),
-             _LOGGING_ROOT: _logger_kept(logging.root)}
+def _logging_now() -> dict[object, tuple]:
+    """logging.disable, root and dgx_monarch loggers, and each unique attached handler once."""
+    state: dict[object, tuple] = {_LOGGING_DISABLE: (logging.root.manager.disable,)}
+    loggers: list[tuple[str, logging.Logger]] = [(_LOGGING_ROOT, logging.root)]
     for name, logger in list(logging.root.manager.loggerDict.items()):
         if (name == "dgx_monarch" or name.startswith("dgx_monarch.")) and isinstance(logger, logging.Logger):
-            state[name] = _logger_kept(logger)
+            loggers.append((name, logger))
+    for name, logger in loggers:
+        kept = _logger_kept(logger)
+        state[name] = kept
+        for handler in kept[3]:
+            if handler not in state:
+                state[handler] = _handler_kept(handler)
     return state
 
 
@@ -1899,28 +2160,41 @@ def _first_configuration(was: tuple, now: tuple) -> bool:
     the same test hands back that level (NOTSET) after the import set INFO.
     """
     if len(now) != len(_LOGGER_UNTOUCHED):
-        return False  # logging.disable
+        return False  # logging.disable or handler state
     level, disabled, propagate, handlers, configured = now
     return (was == _LOGGER_UNTOUCHED and configured and level in (logging.INFO, was[0])
             and not disabled and propagate is False and len(handlers) == 1)
 
 
-def _logging_changes(before: dict[str, tuple], after: dict[str, tuple]) -> dict[str, tuple]:
-    """Each entry that differs, as (was, now); a logger first named counts as untouched."""
-    changes = {}
-    for name in before.keys() | after.keys():
-        was = before.get(name, _LOGGER_UNTOUCHED)
-        now = after.get(name, _LOGGER_UNTOUCHED)
+def _logging_changes(before: dict[object, tuple], after: dict[object, tuple]) -> dict[object, tuple]:
+    """Each entry that differs, as (was, now); shared handlers are checked once."""
+    changes: dict[object, tuple] = {}
+    for key in before.keys() | after.keys():
+        if isinstance(key, logging.Handler):
+            if key in before:
+                live = _handler_kept(key)
+                if before[key] != live:
+                    changes[key] = (before[key], live)
+            continue
+        was = before.get(key, _LOGGER_UNTOUCHED)
+        now = after.get(key, _LOGGER_UNTOUCHED)
         if was != now and not _first_configuration(was, now):
-            changes[name] = (was, now)
+            changes[key] = (was, now)
     return changes
 
 
-def _logging_put(name: str, state: tuple) -> None:
-    if name == _LOGGING_DISABLE:
+def _logging_put(key: object, state: tuple) -> None:
+    if isinstance(key, logging.Handler):
+        h_level, h_formatter, h_filters = state
+        key.setLevel(h_level)
+        key.setFormatter(h_formatter)
+        key.filters[:] = list(h_filters)
+        return
+    if key == _LOGGING_DISABLE:
         logging.disable(state[0])
         return
-    logger = logging.root if name == _LOGGING_ROOT else logging.getLogger(name)
+    assert isinstance(key, str)
+    logger = logging.root if key == _LOGGING_ROOT else logging.getLogger(key)
     level, disabled, propagate, handlers, configured = state
     logger.setLevel(level)
     logger.disabled, logger.propagate = disabled, propagate
@@ -1933,7 +2207,17 @@ def _logging_put(name: str, state: tuple) -> None:
         logger.__dict__.pop("_dgxm_configured", None)
 
 
-def _logging_describe(state: tuple) -> str:
+def _logging_key_label(key: object) -> str:
+    if isinstance(key, logging.Handler):
+        return f"handler {type(key).__name__}"
+    return str(key)
+
+
+def _logging_describe(key: object, state: tuple) -> str:
+    if isinstance(key, logging.Handler):
+        h_level, h_formatter, h_filters = state
+        fmt = type(h_formatter).__name__ if h_formatter is not None else "none"
+        return f"level {logging.getLevelName(h_level)}, formatter {fmt}, filters {len(h_filters)}"
     if len(state) == 1:
         return logging.getLevelName(state[0]) if state[0] else "off"
     level, disabled, propagate, handlers, _configured = state
@@ -1946,6 +2230,15 @@ class LoggingLeak(pytest.fail.Exception):
     """The guard's verdict, kept a failure for a test marked xfail as well."""
 
 
+def _logging_holds_verdict(error: BaseException | None) -> bool:
+    if error is None:
+        return False
+    if isinstance(error, LoggingLeak) or getattr(error, _LOGGING_HOLDS_VERDICT, False):
+        return True
+    return isinstance(error, BaseExceptionGroup) and any(
+        _logging_holds_verdict(each) for each in error.exceptions)
+
+
 class _LoggingGuard:
     """The guard's hooks and the state they share, registered as one plugin.
 
@@ -1956,10 +2249,10 @@ class _LoggingGuard:
     """
 
     def __init__(self) -> None:
-        self.expected: dict[str, tuple] | None = None
-        self.claims: dict[object, dict[str, tuple]] = {}
-        self.notes: dict[str, str] = {}
-        self.first: dict[str, tuple] | None = None
+        self.expected: dict[object, tuple] | None = None
+        self.claims: dict[object, dict[object, tuple | None]] = {}
+        self.notes: dict[object, str] = {}
+        self.first: dict[object, tuple] | None = None
 
     @pytest.hookimpl(specname="pytest_runtest_setup", wrapper=True)
     def pytest_logging_guard_setup(self):
@@ -1979,12 +2272,17 @@ class _LoggingGuard:
         try:
             return (yield)
         finally:
-            changes = _logging_changes(before, _logging_now())
+            after = _logging_now()
+            changes = _logging_changes(before, after)
             if changes and self.expected is not None:
                 claim = self.claims.setdefault(fixturedef, {})
-                for name, (was, now) in changes.items():
-                    claim.setdefault(name, was)
-                    self.expected[name] = now
+                for key, (was, now) in changes.items():
+                    claim.setdefault(key, was)
+                    self.expected[key] = now
+                for key, value in after.items():
+                    if isinstance(key, logging.Handler) and key not in self.expected:
+                        claim.setdefault(key, None)
+                        self.expected[key] = value
 
     @pytest.hookimpl(specname="pytest_fixture_post_finalizer")
     def pytest_logging_guard_fixture_finished(self, fixturedef):
@@ -1992,10 +2290,13 @@ class _LoggingGuard:
         claim = self.claims.pop(fixturedef, None)
         if not claim or self.expected is None:
             return
-        for name, owed in claim.items():
-            self.expected[name] = owed
-            self.notes[name] = (f"the {fixturedef.scope}-scoped fixture {fixturedef.argname!r} "
-                                "finished here without putting it back")
+        for key, owed in claim.items():
+            if owed is None:
+                self.expected.pop(key, None)
+                continue
+            self.expected[key] = owed
+            self.notes[key] = (f"the {fixturedef.scope}-scoped fixture {fixturedef.argname!r} "
+                               "finished here without putting it back")
 
     def _verdict(self, nodeid: str) -> str | None:
         """Put back whatever the finished test left changed, and say what it was."""
@@ -2003,17 +2304,18 @@ class _LoggingGuard:
         if expected is None:
             return None
         changes = _logging_changes(expected, _logging_now())
-        for name, (was, _now) in changes.items():
-            _logging_put(name, was)
+        for key, (was, _now) in changes.items():
+            _logging_put(key, was)
         if not changes:
             return None
         lines = [f"{nodeid} left process-wide logging changed (before -> after); "
                  "the guard has put it back:"]
-        for name in sorted(changes):
-            was, now = changes[name]
-            note = self.notes.get(name)
-            lines.append(f"  {name}: {_logging_describe(was)} -> {_logging_describe(now)}"
-                         + (f" ({note})" if note else ""))
+        for key in sorted(changes, key=lambda item: (isinstance(item, logging.Handler), _logging_key_label(item))):
+            was, now = changes[key]
+            note = self.notes.get(key)
+            lines.append(
+                f"  {_logging_key_label(key)}: {_logging_describe(key, was)} -> {_logging_describe(key, now)}"
+                + (f" ({note})" if note else ""))
         lines.append("Code that runs in this process hands back what it changes: a "
                      "level raised for one call is lowered again when the call ends, "
                      "and a test that must change logging restores what it found. "
@@ -2039,13 +2341,20 @@ class _LoggingGuard:
 
     @pytest.hookimpl(specname="pytest_runtest_makereport", wrapper=True, tryfirst=True)
     def pytest_logging_guard_makereport(self, call):
-        """Keep the verdict a failure for a test marked xfail (see the environment guard)."""
+        """Keep the verdict a failure for a test marked xfail, including attached notes."""
         report = yield
         if (call.when == "teardown" and call.excinfo is not None
-                and isinstance(call.excinfo.value, LoggingLeak)):
+                and _logging_holds_verdict(call.excinfo.value)):
             report.outcome = "failed"
             if hasattr(report, "wasxfail"):
                 del report.wasxfail
+            error = call.excinfo.value
+            notes = getattr(error, "__notes__", None)
+            if notes and isinstance(error, pytest.fail.Exception) and not error.pytrace:
+                text = str(report.longrepr)
+                missing = [note for note in notes if note not in text]
+                if missing:
+                    report.longrepr = "\n".join([text, *missing])
         return report
 
     @pytest.hookimpl(specname="pytest_sessionfinish")
@@ -2060,9 +2369,10 @@ class _LoggingGuard:
         if reporter is not None:
             reporter.write_line("logging guard: the session ends with process-wide logging "
                                 "changed outside every test (before -> after):")
-            for name in sorted(changes):
-                was, now = changes[name]
-                reporter.write_line(f"  {name}: {_logging_describe(was)} -> {_logging_describe(now)}")
+            for key in sorted(changes, key=lambda item: (isinstance(item, logging.Handler), _logging_key_label(item))):
+                was, now = changes[key]
+                reporter.write_line(
+                    f"  {_logging_key_label(key)}: {_logging_describe(key, was)} -> {_logging_describe(key, now)}")
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 

@@ -20,6 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from checkout_dir_helpers import optional_comfy_dir
 from dgx_monarch import driver_spend_marks, safetensors_header
 from dgx_monarch.nodes import driver_model_charge, loader_graph
 
@@ -131,8 +132,11 @@ def test_the_loader_and_the_load_wrap_charge_the_ltx_text_loader_alike(files, mo
 
 
 def _box_file(folder: str, name: str) -> Path:
-    path = Path(os.environ.get("COMFY_DIR", "")) / "models" / folder / name
-    if not os.environ.get("COMFY_DIR") or not path.is_file():
+    comfy_dir = optional_comfy_dir()
+    if comfy_dir is None:
+        pytest.skip(f"{name} is not on this box")
+    path = comfy_dir / "models" / folder / name
+    if not path.is_file():
         pytest.skip(f"{name} is not on this box")
     return path
 

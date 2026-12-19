@@ -218,11 +218,11 @@ class _FakeCrossAttention:
         self.heads = heads
         self.dim_head = dim // heads
         self.normed = []
-        self.to_q = torch.nn.Linear(dim, dim)
-        self.to_k = torch.nn.Linear(dim, dim)
-        self.to_v = torch.nn.Linear(dim, dim)
-        self.to_out = torch.nn.Linear(dim, dim)
-        self.to_gate_logits = torch.nn.Linear(dim, heads) if gated else None
+        self.to_q = torch.nn.Linear(dim, dim).requires_grad_(False)
+        self.to_k = torch.nn.Linear(dim, dim).requires_grad_(False)
+        self.to_v = torch.nn.Linear(dim, dim).requires_grad_(False)
+        self.to_out = torch.nn.Linear(dim, dim).requires_grad_(False)
+        self.to_gate_logits = torch.nn.Linear(dim, heads).requires_grad_(False) if gated else None
 
     def q_norm(self, tensor):
         self.normed.append("q")

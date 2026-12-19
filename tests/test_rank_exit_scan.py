@@ -132,6 +132,11 @@ def _script_strings(tree: ast.Module, parents: dict):
         yield _label(node, parents), node.lineno, ends and runs_through
 
 
+def _has_leave(nodes) -> bool:
+    """Whether any statement or expression in ``nodes`` calls ``leave``."""
+    return any(isinstance(node, ast.Call) and _named(node.func, "leave") for node in nodes)
+
+
 def _spawned_functions(tree: ast.Module, _parents: dict):
     launched: set[str] = set()
     for node in ast.walk(tree):
@@ -146,9 +151,12 @@ def _spawned_functions(tree: ast.Module, _parents: dict):
                 and any(_gloo_call(part) for part in ast.walk(node)):
             last = node.body[-1]
             ends = isinstance(last, ast.Expr) and isinstance(last.value, ast.Call) and _named(last.value.func, "leave")
-            before = list(_own(node.body[:-1])) + [child for child in ast.walk(last) if child is not last.value]
-            leaves_early = any(isinstance(part, ast.Return) for part in before) or _exits(before)
-            yield node.name, node.lineno, ends and not leaves_early
+            if not ends:
+                yield node.name, node.lineno, False
+                continue
+            before = list(_own(node.body[:-1])) + [child for child in ast.walk(last.value) if child is not last.value]
+            leaves_early = any(isinstance(part, ast.Return) for part in before) or _exits(before) or _has_leave(before)
+            yield node.name, node.lineno, not leaves_early
 
 
 def _module_rank(path: Path, tree: ast.Module):
@@ -158,7 +166,12 @@ def _module_rank(path: Path, tree: ast.Module):
     if any(_gloo_call(part) for part in module_level):
         last = tree.body[-1]
         ends = isinstance(last, ast.Expr) and isinstance(last.value, ast.Call) and _named(last.value.func, "leave")
-        yield path.stem, 1, ends and not _exits(_own(tree.body[:-1]))
+        if not ends:
+            yield path.stem, 1, False
+            return
+        before = list(_own(tree.body[:-1])) + [child for child in ast.walk(last.value) if child is not last.value]
+        leaves_early = _exits(before) or _has_leave(before)
+        yield path.stem, 1, not leaves_early
 
 
 def scan(path: Path) -> list[tuple[str, int, bool]]:
@@ -214,3 +227,85 @@ def test_the_scan_fails_each_planted_rank_that_could_bring_the_abort_back():
         "P17_FRAGMENT_IN_A_NAME": False,
         "P18_TWO_CLEAN_FRAGMENTS_PASS": True,
     }, verdicts
+
+
+def test_spawned_and_module_scanners_handle_compound_endings_and_misplaced_or_duplicate_leave(tmp_path):
+    """Both scanners accept only a single final leave() and report file and line without AttributeError
+    when the final statement is if, try, pass, return, or a misplaced/duplicate leave."""
+    init_call = 'dist.init_process_group(' + '"gloo")'
+    spawned_src = textwrap.dedent(f"""\
+        import torch.distributed as dist
+
+        def end_if():
+            {init_call}
+            if True:
+                leave()
+
+        def end_try():
+            {init_call}
+            try:
+                pass
+            finally:
+                leave()
+
+        def end_pass():
+            {init_call}
+            pass
+
+        def end_return():
+            {init_call}
+            return None
+
+        def misplaced_leave():
+            {init_call}
+            leave()
+            x = 1
+
+        def duplicate_leave():
+            {init_call}
+            leave()
+            leave()
+
+        def valid_leave():
+            {init_call}
+            leave()
+
+        for fn in (end_if, end_try, end_pass, end_return, misplaced_leave, duplicate_leave, valid_leave):
+            pass
+        spawn(end_if)
+        spawn(end_try)
+        spawn(end_pass)
+        spawn(end_return)
+        spawn(misplaced_leave)
+        spawn(duplicate_leave)
+        spawn(valid_leave)
+    """)
+    spawned_file = tmp_path / "test_spawned_cases.py"
+    spawned_file.write_text(spawned_src, encoding="utf-8")
+    spawned_rows = scan(spawned_file)
+    assert [(label, ok) for label, _line, ok in spawned_rows] == [
+        ("end_if", False),
+        ("end_try", False),
+        ("end_pass", False),
+        ("end_return", False),
+        ("misplaced_leave", False),
+        ("duplicate_leave", False),
+        ("valid_leave", True),
+    ]
+    lines_by_label = {label: line for label, line, _ok in spawned_rows}
+    assert all(isinstance(line, int) and line > 1 for line in lines_by_label.values())
+    assert lines_by_label["end_if"] < lines_by_label["valid_leave"]
+
+    module_cases = {
+        "helper_if": f"import torch.distributed as dist\n{init_call}\nif True:\n    leave()\n",
+        "helper_try": f"import torch.distributed as dist\n{init_call}\ntry:\n    pass\nfinally:\n    leave()\n",
+        "helper_pass": f"import torch.distributed as dist\n{init_call}\npass\n",
+        "helper_misplaced": f"import torch.distributed as dist\n{init_call}\nleave()\nx = 1\n",
+        "helper_duplicate": f"import torch.distributed as dist\n{init_call}\nleave()\nleave()\n",
+        "helper_valid": f"import torch.distributed as dist\n{init_call}\nleave()\n",
+    }
+    for stem, body in module_cases.items():
+        helper_file = tmp_path / f"{stem}.py"
+        helper_file.write_text(body, encoding="utf-8")
+        result = scan(helper_file)
+        assert result == [(stem, 1, stem == "helper_valid")], (stem, result)

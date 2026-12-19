@@ -40,7 +40,6 @@ case shows why cfg2 and dp2 refuse: half a sample's views raise stock's own
 from __future__ import annotations
 
 import copy
-import os
 import sys
 import threading
 from types import SimpleNamespace
@@ -48,6 +47,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch.adapters import base
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.flux_family import Flux2Adapter, FluxAdapter, LongCatAdapter
@@ -56,7 +56,6 @@ from test_flux3_comfy_exactness import _EXACT_GEMM, _same, _StockKernelHarness
 from test_flux_pad_exclusion import _LOCAL, _install_stubs, _rank
 
 WORLD = 2
-COMFY_DIR = os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
 HIDDEN, HEADS, CHANNELS, TEXT_DIM = 256, 2, 128, 64
 GRID = [(0, 0), (0, 2), (1, 0), (0, 1), (1, 1), (1, 2)]
 
@@ -68,18 +67,22 @@ def _is_comfy_module(name: str) -> bool:
 @pytest.fixture(scope="module")
 def comfy_flux():
     """Import real ComfyUI's Flux model and loader, then leave sys.modules as found."""
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
     preserved = {n: m for n, m in sys.modules.items() if _is_comfy_module(n)}
     for name in preserved:
         sys.modules.pop(name, None)
     path_before = list(sys.path)
     argv_before = sys.argv
-    if os.path.isdir(COMFY_DIR) and COMFY_DIR not in sys.path:
-        sys.path.insert(0, COMFY_DIR)
+    if comfy_dir is not None and comfy_dir not in sys.path:
+        sys.path.insert(0, comfy_dir)
     try:
         sys.argv = ["pytest-flux-views-comfy-exactness", "--cpu"]
         try:
-            options = pytest.importorskip(
-                "comfy.options", reason="no ComfyUI on sys.path (comfy-canary job covers it)")
+            if not configured and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
+            import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
             flux_model = pytest.importorskip("comfy.ldm.flux.model")
@@ -96,7 +99,7 @@ def comfy_flux():
                               kernel=comfy.ldm.flux.math.optimized_attention)
     finally:
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or from_checkout(module, COMFY_DIR)]
+                if _is_comfy_module(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)

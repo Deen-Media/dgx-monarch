@@ -17,6 +17,7 @@ import sys
 
 import pytest
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from module_location_helpers import from_checkout as module_from_checkout
 
 KEYS = ("diffusion_model.q.weight", "diffusion_model.p.weight")
@@ -28,21 +29,26 @@ def comfy_cpu():
     def is_comfy_module(name):
         return name == "folder_paths" or name == "comfy" or name.startswith(("comfy.", "comfy_"))
 
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
     preserved = {name: module for name, module in sys.modules.items() if is_comfy_module(name)}
     for name in preserved:
         sys.modules.pop(name, None)
     original_path, original_argv = list(sys.path), sys.argv
-    comfy_dir = os.path.abspath(os.environ.get("COMFY_DIR", "../ComfyUI"))
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "canary"))
     try:
         sys.argv = ["pytest-lora-cast-time", "--cpu"]
-        options = pytest.importorskip("comfy.options", reason="no ComfyUI on sys.path")
+        if not configured and not has_comfy_options(comfy_dir):
+            pytest.skip("no ComfyUI on sys.path")
+        import comfy.options as options
+
         options.enable_args_parsing()
-        pytest.importorskip("comfy.lora")
-        pytest.importorskip("comfy.quant_ops")
         import bake_equivalence_canary as canary
+        import comfy.lora
+        import comfy.quant_ops  # noqa: F401
 
         yield canary
     finally:
@@ -52,7 +58,7 @@ def comfy_cpu():
         if "comfy.model_patcher" in sys.modules:
             lora_cast_time.uninstall()
         gone = [name for name, module in list(sys.modules.items())
-                if is_comfy_module(name) or module_from_checkout(module, comfy_dir)
+                if is_comfy_module(name) or (comfy_dir is not None and module_from_checkout(module, comfy_dir))
                 or name == "bake_equivalence_canary"]
         for name in gone:
             sys.modules.pop(name, None)

@@ -24,6 +24,7 @@ from __future__ import annotations
 import copy
 import functools
 import threading
+import time
 import types
 from collections.abc import Callable, Sequence
 
@@ -31,7 +32,7 @@ import torch
 
 from dgx_monarch.adapters import base
 from real_comfy_helpers import COMFY_DIR, real_comfy  # noqa: F401  (the family tests import both)
-from test_flux_pad_exclusion import _LOCAL, _Harness, _install_stubs, _rank
+from test_flux_pad_exclusion import _LOCAL, _a_ranks_rows_back, _Harness, _install_stubs, _rank
 
 WORLD = 2
 
@@ -54,12 +55,19 @@ def same(candidate: torch.Tensor, reference: torch.Tensor) -> bool:
 
 
 def fill_parameters(model: torch.nn.Module, seed: int, std: float = 0.2) -> None:
-    """comfy builds parameters with torch.empty; a checkpoint load fills them."""
+    """comfy builds parameters with torch.empty; a checkpoint load fills them.
+
+    ComfyUI freezes every diffusion model's weights in comfy/model_base.py
+    (BaseModel.__init__: self.diffusion_model.requires_grad_(False)); without
+    that freeze torch folds every 3-D Linear input into one GEMM regardless of
+    strides, hiding per-item GEMM behavior from CPU exactness tests.
+    """
     generator = torch.Generator().manual_seed(seed)
     with torch.no_grad():
         for parameter in model.parameters():
             parameter.copy_(torch.randn(parameter.shape, generator=generator,
                                         dtype=parameter.dtype) * std)
+    model.requires_grad_(False)
 
 
 def nan_pads(monkeypatch) -> None:
@@ -99,7 +107,6 @@ class StockKernelHarness(_Harness):
 
     def attend(self, entry, q, k, v):
         rank = _rank()
-        local = q.shape[1]
         if entry == "xfuser":
             q = torch.cat(self.fabric.exchange(q), dim=1)
         batch, rows, heads, dim = q.shape
@@ -107,7 +114,7 @@ class StockKernelHarness(_Harness):
         with self.lock:
             self.seen[rank].append((entry, *(t.clone() for t in flat)))
         out = self.kernel(*flat, heads).reshape(batch, rows, heads, dim)
-        return out[:, rank * local:(rank + 1) * local] if entry == "xfuser" else out
+        return _a_ranks_rows_back(out, self.world, rank) if entry == "xfuser" else out
 
 
 def install(monkeypatch, kernel: Callable, *, ring_world: int = 1,
@@ -120,16 +127,18 @@ def install(monkeypatch, kernel: Callable, *, ring_world: int = 1,
 
 
 def run_ranks(harness: StockKernelHarness, models: Sequence,
-              call: Callable) -> list:
+              call: Callable, *, timeout_s: float = 120.0) -> list:
     """Run ``call(model)`` on each rank's model in its own thread.
 
-    The models must already carry the adapter's bound forward. A rank's
-    exception is re-raised once every thread has stopped.
+    The models must already carry the adapter's bound forward. All threads share
+    one monotonic deadline, any failure aborts the fabric barrier, the first
+    non-barrier error is re-raised, and any thread still alive past the deadline
+    raises an explicit error naming the stuck ranks.
     """
     outputs: list = [None] * len(models)
-    errors: list = [None] * len(models)
+    errors: list[BaseException | None] = [None] * len(models)
 
-    def body(rank):
+    def body(rank: int) -> None:
         try:
             _LOCAL.rank = rank
             with torch.no_grad():
@@ -138,14 +147,47 @@ def run_ranks(harness: StockKernelHarness, models: Sequence,
             errors[rank] = exc
             harness.fabric.barrier.abort()
 
-    threads = [threading.Thread(target=body, args=(rank,)) for rank in range(len(models))]
+    threads = [threading.Thread(target=body, args=(rank,), name=f"rank-{rank}") for rank in range(len(models))]
+    started: list[threading.Thread] = []
+    try:
+        for thread in threads:
+            thread.start()
+            started.append(thread)
+    except BaseException as start_exc:
+        harness.fabric.barrier.abort()
+        cleanup_deadline = time.monotonic() + min(5.0, max(0.5, timeout_s / 4.0))
+        for thread in started:
+            thread.join(timeout=max(0.0, cleanup_deadline - time.monotonic()))
+        stuck = [rank for rank, thread in enumerate(started) if thread.is_alive()]
+        if stuck:
+            raise AssertionError(
+                f"rank thread(s) stayed alive after partial startup failure: {stuck}"
+            ) from start_exc
+        raise
+    deadline = time.monotonic() + timeout_s
     for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(timeout=120)
-    for error in errors:
-        if error is not None:
+        thread.join(timeout=max(0.0, deadline - time.monotonic()))
+    live = [rank for rank, thread in enumerate(threads) if thread.is_alive()]
+    if live:
+        harness.fabric.barrier.abort()
+        reap_deadline = time.monotonic() + min(5.0, max(0.5, timeout_s / 4.0))
+        for thread in threads:
+            if thread.is_alive():
+                thread.join(timeout=max(0.0, reap_deadline - time.monotonic()))
+        live = [rank for rank, thread in enumerate(threads) if thread.is_alive()]
+    raised = [error for error in errors if error is not None]
+    if live:
+        primary = next((error for error in raised if not isinstance(error, threading.BrokenBarrierError)),
+                       raised[0] if raised else None)
+        msg = f"rank thread(s) did not finish within {timeout_s}s: {live}"
+        if primary is not None:
+            raise AssertionError(msg) from primary
+        raise AssertionError(msg)
+    for error in raised:
+        if not isinstance(error, threading.BrokenBarrierError):
             raise error
+    for error in raised:
+        raise error
     return outputs
 
 

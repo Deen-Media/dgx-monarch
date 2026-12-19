@@ -15,20 +15,19 @@ ComfyUI of 0.44.0 or newer that lacks it fails (comfy_version_helpers).
 """
 from __future__ import annotations
 
-import os
 import sys
 from types import SimpleNamespace
 
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from comfy_version_helpers import skip_or_fail
 from dgx_monarch import h3_sigma_shift
 from dgx_monarch.actor import model_sampling_render, sampling
 from dgx_monarch.nodes.model_sampling import DGXMonarchModelSamplingMiniMaxH3
 from module_location_helpers import from_checkout
 
-COMFY_DIR = os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
 H3_WIRE = {"kind": "minimax_h3", "shift_video": 1.0, "shift_audio": 1.0}
 
 
@@ -39,20 +38,24 @@ def _is_comfy_module(name: str) -> bool:
 @pytest.fixture(scope="module")
 def comfy():
     """Import real ComfyUI, then leave sys.modules as found."""
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
     preserved = {n: m for n, m in sys.modules.items() if _is_comfy_module(n)}
     for name in preserved:
         sys.modules.pop(name, None)
     path_before = list(sys.path)
     argv_before = sys.argv
-    if os.path.isdir(COMFY_DIR) and COMFY_DIR not in sys.path:
-        sys.path.insert(0, COMFY_DIR)
+    if comfy_dir is not None and comfy_dir not in sys.path:
+        sys.path.insert(0, comfy_dir)
     try:
         sys.argv = ["pytest-h3-sigma-shift-comfy", "--cpu"]
         try:
-            options = pytest.importorskip(
-                "comfy.options", reason="no ComfyUI on sys.path (comfy-canary job covers it)")
+            if not configured and not has_comfy_options(comfy_path):
+                pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
+            import comfy.options as options
             options.enable_args_parsing()
-            model_patcher = pytest.importorskip("comfy.model_patcher")
+            import comfy.model_patcher as model_patcher
             try:
                 # Gated on comfy.* above: tests/test_release_surfaces.py
                 # admits only comfy.* import gates outside the dev extra.
@@ -72,7 +75,7 @@ def comfy():
             model_sampling=comfy.model_sampling, h3=comfy.ldm.minimax.model)
     finally:
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or from_checkout(module, COMFY_DIR)]
+                if _is_comfy_module(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)

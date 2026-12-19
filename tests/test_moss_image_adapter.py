@@ -151,6 +151,7 @@ def _injected(attention, layers: int = 3) -> FakeMOSSImage:
     with torch.no_grad():
         for parameter in model.parameters():
             parameter.normal_(std=0.02)
+    model.requires_grad_(False)
     adapter = MOSSImageAdapter()
     for _ in range(2):  # a repeat load binds again and must not stack
         adapter.inject_usp(model, InjectionContext(topology_sp=2, usp_attention=attention,

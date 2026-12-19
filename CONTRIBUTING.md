@@ -41,10 +41,12 @@ above it also run alone. A green run covers those gates and the suite, not
 all of CI: `tests/test_cpu_gates.py` names the steps only CI runs, and CI's
 tools can be other versions than yours.
 `DGXM_TEST_PYTHON` selects the interpreter. The wrapper uses this checkout's
-source, defaults OMP/MKL to one thread and reports the 25 slowest tests; its
-120-second warning is advisory. `HYPOTHESIS_PROFILE=ci` uses deterministic
-generation without deadlines or an example database. Bare pytest has different
-defaults.
+source, preserves the caller's umask, defaults OMP/MKL to one thread and reports
+the 25 slowest tests; its 120-second warning is advisory. Its `compileall` gate
+isolates bytecode caches under a scratch `PYTHONPYCACHEPREFIX`, and the test
+suite runs identically whether `PYTHONDONTWRITEBYTECODE` is unset or `1`.
+`HYPOTHESIS_PROFILE=ci` uses deterministic generation without deadlines or an
+example database. Bare pytest has different defaults.
 
 Choose additional checks based on the files and behavior you changed:
 
@@ -124,28 +126,34 @@ Tests never touch the machine's own Worker. For the whole session `systemctl`,
 (request `no_user_manager`, or put your own fake first on `PATH`). The session
 runs with a private `HOME` of its own, holding links to `~/ComfyUI` and
 `~/monarch-env` so the tests that find those checkouts still run; `git`
-config, `~/.cache` and user site-packages are not there. It is
+config, `~/.cache`, `XDG_*` variables, `DGXM_CLUSTER_TOML`, `DGXM_FAMILY_MEMO_PATH`,
+and user site-packages are cleared or absent there. It is
 `/tmp/dgxm-h<pid>-<random>`: a session killed before it exits cleanly leaves
 it behind, as it leaves the service guard's `dgxm-service-guard-*` folder; a
 later session removes either once no session holds the lock file inside
 it. Nothing may write
 under the operator's own `~/.local/state/dgx-monarch`, `~/.config/systemd/user`,
-`~/.config/dgx-monarch` or `~/.local/share/dgx-monarch`: a write from the test
-process is refused and fails the test by name, and so does a real actor ledger
-that names the test process or one of its children; a write through a symbolic
-link that points into those folders counts as a write in them. The verdict
+`~/.config/dgx-monarch` or `~/.local/share/dgx-monarch`: an in-process file write,
+metadata mutation, Unix socket bind, or SQLite connection targeting those folders
+(including through symbolic links or supported `dir_fd` events, and starting before
+session or module fixture setup) is refused and fails the test by name. A real actor
+ledger that names the test process or one of its children, or a leaked live
+`dgxm-actor-ledger` daemon thread, also fails the test by name. The verdict
 stands for a test marked `xfail` too. What else changes there during a run is
 listed once at its end, charged to no test, since a live Worker or another
 test run on the machine writes there too. Listed: an entry added, removed or
-changed directly in one of the four folders or in one of their subfolders,
-and a change of the loop the actor ledger names (the notice gives the loop
-before and after, each by pid and start time). Not listed: a file rewritten
+changed directly in one of the four folders or in one of their subfolders
+(including `os.open` relative to a `dir_fd`, whose CPython audit event carries no
+folder, and child processes that resolve the operator home through the password
+database when `HOME` is unset or overridden), and a change of the loop the actor
+ledger names (the notice gives the loop before and after, each by pid and start
+time). Not covered: writes through the `~/ComfyUI` and `~/monarch-env` checkout
+links (which stand outside the four guarded live state folders), a file rewritten
 in place two levels down or deeper, anything in the Worker's own `runtime`
 and `hardware-evidence` folders, the ledger's lock file, and a rewrite of the
-ledger that keeps the same loop, as the Worker's own heartbeat does. A write
-that a child process makes through a path that does not go through `HOME` is
-not refused; it is listed only where the rules above list it. Stand in for anything that
-starts the actor ledger tracker, a daemon thread that outlives its test. Ranks that bind a port picked earlier
+ledger that keeps the same loop, as the Worker's own heartbeat does. Stand in for
+anything that starts the actor ledger tracker, a daemon thread that outlives its
+test. Ranks that bind a port picked earlier
 take theirs through `tests/rank_port_helpers.py`, which starts them again on a
 new port when another process took it first.
 

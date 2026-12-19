@@ -6,17 +6,22 @@ ComfyUI checkout; the encoded file is temporary and removed after inspection.
 from __future__ import annotations
 
 import json
-import os
 import sys
 import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+_TESTS_DIR = str(REPO / "tests")
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+from checkout_dir_helpers import require_comfy_dir  # noqa: E402
 
 
 def main() -> None:
+    comfy_dir = require_comfy_dir()
     sys.argv = ["dgxm-video-export-canary", "--cpu"]
-    sys.path.insert(0, str(Path(os.environ.get("COMFYUI_DIR", "../ComfyUI")).resolve()))
+    sys.path.insert(0, str(comfy_dir))
     sys.path.insert(0, str(REPO))
     import comfy.options
 

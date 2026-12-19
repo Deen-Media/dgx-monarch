@@ -85,17 +85,46 @@ class _Records:
 
         from dgx_monarch.log import get_logger
 
+        self._lock = threading.Lock()
         self.lines: list[tuple[float, int, str]] = []
+        self._watches: list[tuple[str, threading.Event, object]] = []
         handler = logging.Handler()
-        handler.emit = lambda record: self.lines.append(  # type: ignore[method-assign]
-            (time.monotonic(), record.levelno, record.getMessage()[:240]))
+        handler.emit = self._record  # type: ignore[method-assign]
         get_logger("dgx_monarch.mesh").addHandler(handler)
 
+    def _record(self, record) -> None:
+        msg = record.getMessage()[:240]
+        entry = (time.monotonic(), record.levelno, msg)
+        to_notify = []
+        with self._lock:
+            self.lines.append(entry)
+            for text, event, callback in self._watches:
+                if text in msg:
+                    event.set()
+                    if callback is not None:
+                        to_notify.append(callback)
+        for callback in to_notify:
+            callback()
+
+    def watch(self, text: str, on_match=None) -> threading.Event:
+        event = threading.Event()
+        matched = False
+        with self._lock:
+            self._watches.append((text, event, on_match))
+            if any(text in entry[2] for entry in self.lines):
+                event.set()
+                matched = True
+        if matched and on_match is not None:
+            on_match()
+        return event
+
     def errors(self, since: float = 0.0) -> list[str]:
-        return [line for at, level, line in self.lines if at >= since and level >= 40]
+        with self._lock:
+            return [line for at, level, line in self.lines if at >= since and level >= 40]
 
     def naming(self, text: str) -> list[tuple[float, int, str]]:
-        return [entry for entry in self.lines if text in entry[2]]
+        with self._lock:
+            return [entry for entry in self.lines if text in entry[2]]
 
 
 def _noop_bootstrap() -> None:
@@ -273,40 +302,159 @@ def _render_client(config, log: _Log, recycle: bool = False) -> None:
         _recycle_beside_a_late_report(handle, healed.handle, records)
 
 
-def _recycle_beside_a_late_report(old, healed, records: _Records) -> None:
-    """Recycle the healed mesh while the heal's own stop of the old mesh can still report.
+class _HeldFuture:
+    """Hold a real ProcMesh stop Future inside stop_procs until the coordinator releases it."""
+
+    def __init__(self, inner, on_enter, release: threading.Event, hold_budget_s: float) -> None:
+        self._inner = inner
+        self._on_enter = on_enter
+        self._release = release
+        self._hold_budget_s = hold_budget_s
+
+    def get(self, timeout: float | None = None):
+        self._on_enter()
+        if timeout is None:
+            self._release.wait(timeout=self._hold_budget_s)
+            return self._inner.get()
+        deadline = time.monotonic() + timeout
+        # Leave headroom inside stop_procs's own timeout so the real Future.get completes cleanly.
+        reserve = min(5.0, timeout * 0.25)
+        hold_for = min(self._hold_budget_s, max(0.0, timeout - reserve))
+        self._release.wait(timeout=hold_for)
+        return self._inner.get(timeout=max(0.1, deadline - time.monotonic()))
+
+
+class _HeldProcs:
+    """Delegate a ProcMesh while wrapping stop() with a deterministic release handshake."""
+
+    def __init__(self, inner, on_enter, release: threading.Event, hold_budget_s: float) -> None:
+        self._inner = inner
+        self._on_enter = on_enter
+        self._release = release
+        self._hold_budget_s = hold_budget_s
+
+    def stop(self, reason: str):
+        return _HeldFuture(self._inner.stop(reason), self._on_enter, self._release, self._hold_budget_s)
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+
+def _recycle_beside_a_late_report(
+    old,
+    healed,
+    records: _Records,
+    *,
+    report_timeout_s: float = 70.0,
+    enter_timeout_s: float = 30.0,
+    join_timeout_s: float = 10.0,
+) -> dict:
+    """Recycle the healed mesh while holding its proc stop open across the old stop's late report.
 
     The heal stopped the old mesh with a 2 s bound and gave up; its controller
-    reports about 30 s later, the old loops being gone. One new proc is frozen
-    so the Recycle's proc stop runs about 20 s (Monarch's host agent then kills
-    it), which holds that stop open across the report. The Recycle must still
-    return recycled, and the report must be logged as the heal's stop's own.
+    reports about 30 s later, the old loops being gone. Wrapping ``healed.procs``
+    inside ``mesh_stop.stop_procs`` holds the real stop registered and active
+    until ``old``'s late report arrives (or ``report_timeout_s`` expires), then
+    releases it cleanly so Recycle completes without freezing any process.
     """
-    import signal
-
-    from dgx_monarch import proc_stops
+    from dgx_monarch import mesh_stop, proc_stops
 
     healed_at = time.monotonic()
     old_label = proc_stops.label_prefix(proc_stops.name_of(old.procs) or "unnamed")
-    pids = [pid for _point, pid in healed.workers.pid.call().get(timeout=30).items()]
-    time.sleep(8.0)
-    os.kill(pids[0], signal.SIGSTOP)
-    healed.setup_key = None  # no group teardown: the frozen proc would hold it its whole 60 s
+    healed_name = proc_stops.name_of(healed.procs)
+    cond = threading.Condition()
+    state = {"entered": False, "aborted": False, "coordinator_released": False}
+    release = threading.Event()
+    stop_window: dict[str, float | None] = {"started": None, "ended": None}
+
+    def _wake() -> None:
+        with cond:
+            cond.notify_all()
+
+    def _on_enter() -> None:
+        with cond:
+            state["entered"] = True
+            cond.notify_all()
+
+    report_seen = records.watch(old_label, on_match=_wake)
+    real_stop_procs = mesh_stop.stop_procs
+
+    def held_stop_procs(procs, reason, timeout_s, *args, **kwargs):
+        if procs is healed.procs:
+            # Give the future's safety hold slack beyond report_timeout_s so the coordinator
+            # deterministically owns the timeout release instead of racing the future itself.
+            proxy = _HeldProcs(procs, _on_enter, release, report_timeout_s + 2.0)
+            if healed_name:
+                proc_stops.remember(proxy, healed_name)
+            stop_window["started"] = time.monotonic()
+            try:
+                return real_stop_procs(proxy, reason, timeout_s, *args, **kwargs)
+            finally:
+                stop_window["ended"] = time.monotonic()
+        return real_stop_procs(procs, reason, timeout_s, *args, **kwargs)
+
+    def coordinator() -> None:
+        enter_deadline = time.monotonic() + enter_timeout_s
+        with cond:
+            while not state["entered"] and not state["aborted"]:
+                remaining = enter_deadline - time.monotonic()
+                if remaining <= 0.0:
+                    break
+                cond.wait(timeout=remaining)
+            if not state["entered"] or state["aborted"]:
+                return
+            report_deadline = healed_at + report_timeout_s
+            while not report_seen.is_set() and not state["aborted"]:
+                remaining = report_deadline - time.monotonic()
+                if remaining <= 0.0:
+                    break
+                cond.wait(timeout=remaining)
+            if not state["aborted"]:
+                state["coordinator_released"] = True
+                release.set()
+
+    watcher = threading.Thread(target=coordinator, name="dgxm-recycle-overlap", daemon=True)
+    watcher_started = False
+    mesh_stop.stop_procs = held_stop_procs
     started = time.monotonic()
-    outcome = healed.recycle_detailed()
+    try:
+        watcher.start()
+        watcher_started = True
+        outcome = healed.recycle_detailed()
+    finally:
+        mesh_stop.stop_procs = real_stop_procs
+        with cond:
+            state["aborted"] = True
+            cond.notify_all()
+        release.set()
+        if watcher_started:
+            watcher.join(timeout=join_timeout_s)
     ended = time.monotonic()
-    deadline = healed_at + 70
-    while time.monotonic() < deadline and not records.naming(old_label):
-        time.sleep(0.5)
+    if not report_seen.is_set():
+        remaining = max(0.0, healed_at + report_timeout_s - time.monotonic())
+        if remaining > 0.0:
+            report_seen.wait(timeout=remaining)
     reports = records.naming(old_label)
     report_at = reports[0][0] if reports else None
-    _say(step="recycle", status=str(outcome.status), recycle_s=round(ended - started, 1),
-         teardown_complete=bool(healed.teardown_complete),
-         replacement_blocked=healed.replacement_blocked,
-         report_after_heal_s=None if report_at is None else round(report_at - healed_at, 1),
-         overlapped=report_at is not None and started <= report_at <= ended,
-         report_levels=[level for _at, level, _line in reports], label=old_label,
-         stop_errors=[line for line in records.errors() if "error stopping proc mesh" in line])
+    win_start = stop_window["started"] if stop_window["started"] is not None else started
+    win_end = stop_window["ended"] if stop_window["ended"] is not None else ended
+    fields = {
+        "step": "recycle",
+        "status": str(outcome.status),
+        "recycle_s": round(ended - started, 1),
+        "teardown_complete": bool(healed.teardown_complete),
+        "replacement_blocked": healed.replacement_blocked,
+        "entered": state["entered"],
+        "released": state["coordinator_released"],
+        "watcher_alive": watcher.is_alive(),
+        "report_after_heal_s": None if report_at is None else round(report_at - healed_at, 1),
+        "overlapped": report_at is not None and win_start <= report_at <= win_end,
+        "report_levels": [level for _at, level, _line in reports],
+        "label": old_label,
+        "stop_errors": [line for line in records.errors() if "error stopping proc mesh" in line],
+    }
+    _say(**fields)
+    return fields
 
 
 def _lifecycle_client(config, log: _Log, mode: str) -> None:

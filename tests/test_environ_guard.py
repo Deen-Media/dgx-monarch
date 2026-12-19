@@ -177,7 +177,7 @@ def test_module_fixture_sets_up_a_session_fixture_itself(module_fixture_that_ask
 
 
 def test_leaks_a_new_variable(module_env):
-    os.environ["GUARD_LEAK_ADDED"] = "added"
+    os.environ["GUARD_LEAK_ADDED"] = "SECRET_SENTINEL_ADDED_9911"
 
 
 def test_after_the_added_leak_starts_clean(module_env):
@@ -186,13 +186,13 @@ def test_after_the_added_leak_starts_clean(module_env):
 
 
 def test_leaks_a_changed_and_a_removed_variable(module_env):
-    os.environ["GUARD_MODULE"] = "changed under the fixture"
+    os.environ["GUARD_MODULE"] = "SECRET_SENTINEL_CHANGED_9912"
     del os.environ["GUARD_PRESENT"]
 
 
 def test_after_the_changed_leak_starts_clean(module_env):
     assert os.environ["GUARD_MODULE"] == "module"
-    assert os.environ["GUARD_PRESENT"] == "present"
+    assert os.environ["GUARD_PRESENT"] == "SECRET_SENTINEL_PRESENT_9913"
 
 
 def test_leaks_beside_a_teardown_error(teardown_raises_after_a_leak):
@@ -216,7 +216,7 @@ def test_after_the_expected_failure_starts_clean():
 def test_monkeypatch_then_a_module_fixture_over_the_same_variable(request, monkeypatch):
     # monkeypatch undoes its write at teardown, which also removes the value the
     # module fixture set after it: the next user would find the variable gone.
-    monkeypatch.setenv("GUARD_SAME_VARIABLE", "temporary")
+    monkeypatch.setenv("GUARD_SAME_VARIABLE", "SECRET_SENTINEL_TEMP_9914")
     request.getfixturevalue("module_fixture_over_the_same_variable")
     assert os.environ["GUARD_SAME_VARIABLE"] == "module"
 
@@ -228,7 +228,7 @@ def test_the_next_user_of_that_module_fixture_finds_its_value(module_fixture_ove
 def test_writes_a_variable_then_a_module_fixture_sets_it(request):
     # The fixture saves what it finds as the original, so the test's write
     # would come back at module end as if the fixture had put things right.
-    os.environ["GUARD_MASKED"] = "written by the test"
+    os.environ["GUARD_MASKED"] = "SECRET_SENTINEL_MASKED_9915"
     request.getfixturevalue("module_fixture_that_saves_and_restores")
     assert os.environ["GUARD_MASKED"] == "module"
 
@@ -245,7 +245,7 @@ def test_isolated_environ_contains_every_kind_of_write(isolated_environ):
 
 def test_after_isolated_environ_everything_is_back():
     assert "GUARD_CONTAINED" not in os.environ
-    assert os.environ["GUARD_PRESENT"] == "present"
+    assert os.environ["GUARD_PRESENT"] == "SECRET_SENTINEL_PRESENT_9913"
     assert os.environ["GUARD_ALSO_PRESENT"] == "also present"
 
 
@@ -305,7 +305,7 @@ def test_after_the_wider_fixtures_everything_is_back():
     assert os.environ["GUARD_PACKAGE"] == "package"
     assert os.environ["GUARD_SESSION"] == "session"
     assert os.environ["GUARD_SESSION_NESTED"] == "nested"
-    assert os.environ["GUARD_PRESENT"] == "present"
+    assert os.environ["GUARD_PRESENT"] == "SECRET_SENTINEL_PRESENT_9913"
 '''
 
 # What each case must report. A leak fails its test at teardown, which pytest
@@ -346,8 +346,9 @@ EXPECTED = {
 
 
 class ChildRun:
-    def __init__(self, done: subprocess.CompletedProcess[str]) -> None:
+    def __init__(self, done: subprocess.CompletedProcess[str], xml_text: str) -> None:
         self.output = done.stdout + done.stderr
+        self.xml = xml_text
         self.returncode = done.returncode
         self.outcomes: dict[str, set[str]] = {}
         for kind, name in re.findall(r"^(PASSED|FAILED|ERROR|XFAIL) \S+::(\w+)", done.stdout,
@@ -376,7 +377,7 @@ def child(tmp_path_factory) -> ChildRun:
     (suite / "test_a_cases.py").write_text(CASES, encoding="utf-8")
     (suite / "test_b_leaking_fixture.py").write_text(LEAKING_FIXTURE, encoding="utf-8")
     (suite / "test_c_afterwards.py").write_text(AFTERWARDS, encoding="utf-8")
-    env = dict(os.environ, GUARD_PRESENT="present", GUARD_ALSO_PRESENT="also present",
+    env = dict(os.environ, GUARD_PRESENT="SECRET_SENTINEL_PRESENT_9913", GUARD_ALSO_PRESENT="also present",
                GUARD_SRC=str(SRC))
     for inherited in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "GUARD_LIBRARY_PATH_AT_START"):
         env.pop(inherited, None)
@@ -385,11 +386,14 @@ def child(tmp_path_factory) -> ChildRun:
     inherited_paths = [entry for entry in env.get("PYTHONPATH", "").split(os.pathsep) if entry]
     env["PYTHONPATH"] = os.pathsep.join(
         [str(SRC)] + [str(Path(entry).resolve()) for entry in inherited_paths])
+    xml_path = root / "results.xml"
     done = subprocess.run(
         [sys.executable, "-m", "pytest", str(suite), "-q", "-rA", "--color=no",
-         "-p", "no:cacheprovider", "--rootdir", str(root), "--basetemp", str(root / "basetemp")],
+         "-p", "no:cacheprovider", "--junitxml", str(xml_path),
+         "--rootdir", str(root), "--basetemp", str(root / "basetemp")],
         cwd=suite, env=env, capture_output=True, text=True, timeout=300, check=False)
-    return ChildRun(done)
+    xml_text = xml_path.read_text(encoding="utf-8") if xml_path.is_file() else ""
+    return ChildRun(done, xml_text)
 
 
 def test_every_case_ends_the_way_the_guard_promises(child):
@@ -411,13 +415,23 @@ def test_every_case_ends_the_way_the_guard_promises(child):
     assert set(child.errors) == {name for name, kinds in EXPECTED.items() if "ERROR" in kinds}
 
 
-def test_a_leak_names_each_variable_with_its_value_before_and_after(child):
+def test_a_leak_names_each_variable_and_change_kind_without_values(child):
     added = child.errors["test_leaks_a_new_variable"]
     assert "left os.environ changed" in added
-    assert "GUARD_LEAK_ADDED: unset -> 'added'" in added
+    assert "GUARD_LEAK_ADDED: added" in added
     changed = child.errors["test_leaks_a_changed_and_a_removed_variable"]
-    assert "GUARD_MODULE: 'module' -> 'changed under the fixture'" in changed
-    assert "GUARD_PRESENT: 'present' -> unset" in changed
+    assert "GUARD_MODULE: changed" in changed
+    assert "GUARD_PRESENT: removed" in changed
+    # Secret/sentinel values never appear in diagnostics, streams, or JUnit XML.
+    for sentinel in (
+        "SECRET_SENTINEL_ADDED_9911",
+        "SECRET_SENTINEL_CHANGED_9912",
+        "SECRET_SENTINEL_PRESENT_9913",
+        "SECRET_SENTINEL_TEMP_9914",
+        "SECRET_SENTINEL_MASKED_9915",
+    ):
+        assert sentinel not in child.output, sentinel
+        assert sentinel not in child.xml, sentinel
     # Only the leaked variables are named: nothing set through monkeypatch or
     # by a live wider fixture appears in any failure.
     everything = "".join(child.errors.values())
@@ -445,26 +459,30 @@ def test_a_leak_beside_a_teardown_error_is_added_to_that_error(child):
     """The teardown's own failure stays the failure; the leak is added to it as a note."""
     section = child.errors["test_leaks_beside_a_teardown_error"]
     assert "RuntimeError: the teardown's own failure" in section
-    assert "GUARD_LEAK_BESIDE_AN_ERROR: unset -> 'beside'" in section
+    assert "GUARD_LEAK_BESIDE_AN_ERROR: added" in section
+    assert "'beside'" not in section
 
 
 def test_a_leak_inside_an_expected_failure_is_still_a_failure(child):
     """xfail covers the body's failure, not the leak, which is named as usual."""
     section = child.errors["test_leaks_inside_an_expected_failure"]
-    assert "GUARD_LEAK_UNDER_XFAIL: unset -> 'hidden'" in section
+    assert "GUARD_LEAK_UNDER_XFAIL: added" in section
+    assert "'hidden'" not in section
 
 
 def test_a_wider_fixture_that_never_puts_its_variable_back_is_named(child):
     """A module-scoped fixture owns what it set only while it lives."""
     section = child.errors["test_leaking_module_fixture_ends_here"]
-    assert "GUARD_MODULE_LEAK: unset -> 'left behind'" in section
+    assert "GUARD_MODULE_LEAK: added" in section
+    assert "'left behind'" not in section
     assert "module-scoped fixture 'leaking_module_fixture' finished here" in section
 
 
 def test_a_live_wider_fixture_whose_variable_the_test_removed_is_named(child):
     """isolated_environ undid a module fixture the body set up; the fixture is the owner."""
     section = child.errors["test_isolated_environ_undoes_a_module_fixture_set_up_from_the_body"]
-    assert "GUARD_UNDER_ISOLATION: 'isolated' -> unset" in section
+    assert "GUARD_UNDER_ISOLATION: removed" in section
+    assert "'isolated'" not in section
     assert ("module-scoped fixture 'module_fixture_first_set_up_under_isolation' holds it until "
             "it finishes") in section
 
@@ -472,7 +490,7 @@ def test_a_live_wider_fixture_whose_variable_the_test_removed_is_named(child):
 def test_a_write_before_a_wider_fixture_claims_the_variable_is_the_tests_leak(child):
     """The test that wrote first is blamed, not the fixture that saved its value as the original."""
     section = child.errors["test_writes_a_variable_then_a_module_fixture_sets_it"]
-    assert "GUARD_MASKED: unset -> 'written by the test'" in section
+    assert "GUARD_MASKED: added" in section
     assert ("changed before the module-scoped fixture 'module_fixture_that_saves_and_restores' "
             "set it, which holds it until it finishes") in section
     # The fixture handed that value back at module end; the guard put the
@@ -483,9 +501,9 @@ def test_a_write_before_a_wider_fixture_claims_the_variable_is_the_tests_leak(ch
 def test_monkeypatch_undoing_a_live_wider_fixtures_value_is_named(child):
     """monkeypatch's own undo removed what the fixture set after it; the guard says so."""
     section = child.errors["test_monkeypatch_then_a_module_fixture_over_the_same_variable"]
-    assert "GUARD_SAME_VARIABLE: 'module' -> unset" in section
+    assert "GUARD_SAME_VARIABLE: removed" in section
     assert ("module-scoped fixture 'module_fixture_over_the_same_variable' set it during this "
-            "test, after the test had changed it to 'temporary'") in section
+            "test, after the test had added it") in section
     # The temporary value never outlives the test: the fixture's next user and
     # the module after it are clean, which test_every_case_ends_the_way_the_guard_promises
     # checks through their outcomes.

@@ -21,8 +21,11 @@ from pathlib import Path
 
 import pytest
 
+from checkout_dir_helpers import optional_comfy_dir
+from comfy_version_helpers import H3_IMAGE_RELEASE, parse_version_tuple
+from dgx_monarch.adapters.int8_linear_layout import comfy_checkout_version
+
 ROOT = Path(__file__).resolve().parents[1]
-COMFY_DIR = os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
 EXACT = platform.machine() == "aarch64"
 REAL_CALLS = ("qkv_proj", "rms_rope_split_half_", "out_proj", "mlp")
 
@@ -34,15 +37,22 @@ def _equal_or_close(record):
 
 
 def _tiny_run(tmp_path, *extra):
-    model = Path(COMFY_DIR, "comfy", "ldm", "minimax", "model.py")
-    if not model.is_file() or "class MiniMaxH3ImageModel" not in model.read_text():
+    comfy_dir = optional_comfy_dir()
+    if comfy_dir is None:
         pytest.skip("no ComfyUI 0.45.0 or newer on this host (comfy-canary job covers it)")
+    model = comfy_dir / "comfy" / "ldm" / "minimax" / "model.py"
+    if not model.is_file() or "class MiniMaxH3ImageModel" not in model.read_text(encoding="utf-8"):
+        version = parse_version_tuple(comfy_checkout_version(comfy_dir))
+        if version is not None and version < H3_IMAGE_RELEASE:
+            pytest.skip(f"ComfyUI {'.'.join(map(str, version))} predates MiniMax-H3-Image (0.45.0 added it)")
+        seen = ".".join(map(str, version)) if version is not None else "of no readable version"
+        pytest.fail(f"ComfyUI {seen} at {comfy_dir} lacks MiniMaxH3ImageModel, which 0.45.0 added")
     out = tmp_path / "record.json"
     # No CUDA_VISIBLE_DEVICES here: --tiny must keep itself on CPU.
     env = {key: value for key, value in os.environ.items() if key != "CUDA_VISIBLE_DEVICES"}
     env.update({"PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(ROOT / "src")})
     done = subprocess.run(
-        [sys.executable, str(ROOT / "tools" / "h3_image_row_check.py"), "--comfy", COMFY_DIR,
+        [sys.executable, str(ROOT / "tools" / "h3_image_row_check.py"), "--comfy", str(comfy_dir),
          "--tiny", "--latent", "8", "8", "--text-rows", "7", "--world", "2", "--out", str(out),
          *extra],
         env=env, capture_output=True, text=True, timeout=300)

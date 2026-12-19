@@ -583,19 +583,40 @@ def test_text_encoder_loader_classes_pin_against_the_artifact_manifest_widgets()
 def test_resident_text_encoder_gib_reads_every_clip_loader_widget(tmp_path):
     te_dir = tmp_path / "comfy" / "models" / "text_encoders"
     te_dir.mkdir(parents=True)
-    (te_dir / "clip_l.safetensors").write_bytes(b"x" * 2**20)
-    (te_dir / "t5xxl.safetensors").write_bytes(b"x" * 2**20)
-    graph = {
+    clip_l = te_dir / "clip_l.safetensors"
+    t5xxl = te_dir / "t5xxl.safetensors"
+    # Sparse unequal GiB-scale files so neither (0.0), first (0.3), second (0.5),
+    # and both (0.8) produce four distinct 0.1-GiB rounded totals.
+    with clip_l.open("wb") as fh:
+        fh.truncate(int(0.3 * 2**30))
+    with t5xxl.open("wb") as fh:
+        fh.truncate(int(0.5 * 2**30))
+
+    both_graph = {
         "1": {"class_type": "DualCLIPLoader",
               "inputs": {"clip_name1": "clip_l.safetensors", "clip_name2": "t5xxl.safetensors"}},
         "2": {"class_type": "CLIPVisionLoader", "inputs": {"clip_name": "clip_l.safetensors"}},
     }
-    # The DualCLIPLoader's two files count; the CLIPVisionLoader is not priced.
-    assert matrix.resident_text_encoder_gib(graph, tmp_path / "comfy") == \
-        round(2 * 2**20 / 2**30, 1)
-    # A name the folder does not hold prices as absent, never guessed.
+    first_only = {
+        "1": {"class_type": "DualCLIPLoader",
+              "inputs": {"clip_name1": "clip_l.safetensors", "clip_name2": "nowhere.safetensors"}},
+    }
+    second_only = {
+        "1": {"class_type": "DualCLIPLoader",
+              "inputs": {"clip_name1": "nowhere.safetensors", "clip_name2": "t5xxl.safetensors"}},
+    }
+    vision_only = {"1": {"class_type": "CLIPVisionLoader", "inputs": {"clip_name": "clip_l.safetensors"}}}
     missing = {"1": {"class_type": "CLIPLoader", "inputs": {"clip_name": "nowhere.safetensors"}}}
-    assert matrix.resident_text_encoder_gib(missing, tmp_path / "comfy") == 0.0
+
+    got_none = matrix.resident_text_encoder_gib(missing, tmp_path / "comfy")
+    got_first = matrix.resident_text_encoder_gib(first_only, tmp_path / "comfy")
+    got_second = matrix.resident_text_encoder_gib(second_only, tmp_path / "comfy")
+    got_both = matrix.resident_text_encoder_gib(both_graph, tmp_path / "comfy")
+    got_vision = matrix.resident_text_encoder_gib(vision_only, tmp_path / "comfy")
+
+    assert (got_none, got_first, got_second, got_both) == (0.0, 0.3, 0.5, 0.8)
+    assert len({got_none, got_first, got_second, got_both}) == 4
+    assert got_vision == 0.0
 
 
 def test_a_local_cell_prices_the_resident_text_encoder():

@@ -89,33 +89,128 @@ def _env(home: Path, **extra: str) -> dict[str, str]:
     return env
 
 
+_MAX_BIND_ATTEMPTS = 5
+_BIND_CONFLICT_MARKERS = ("address already in use", "eaddrinuse", "addrinuse")
+
+
+def _is_bind_conflict(stderr_text: str) -> bool:
+    lowered = stderr_text.lower()
+    return any(marker in lowered for marker in _BIND_CONFLICT_MARKERS)
+
+
+_LOOPBACK_V4_HEX = frozenset({"0100007F", "00000000"})
+_LOOPBACK_V6_HEX = frozenset({"00000000000000000000000001000000", "00000000000000000000000000000000"})
+
+
+def _listening_inodes(port: int, *, proc_root: Path = Path("/proc")) -> set[str]:
+    """Socket inodes in LISTEN state on loopback/wildcard ``port`` from Linux /proc/net/tcp{,6}."""
+    port_hex = f"{port:04X}"
+    inodes: set[str] = set()
+    for rel, allowed_addrs in (("net/tcp", _LOOPBACK_V4_HEX), ("net/tcp6", _LOOPBACK_V6_HEX)):
+        table = proc_root / rel
+        try:
+            lines = table.read_text(encoding="utf-8").splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            parts = line.split()
+            if len(parts) < 10 or parts[3] != "0A":
+                continue
+            local_addr = parts[1]
+            if ":" not in local_addr:
+                continue
+            addr_hex, p_hex = local_addr.rsplit(":", 1)
+            if addr_hex.upper() in allowed_addrs and p_hex.upper() == port_hex:
+                inodes.add(parts[9])
+    return inodes
+
+
+def _owner_listening(pid: int, port: int, *, proc_root: Path = Path("/proc")) -> bool:
+    """True only when ``pid`` owns a listening loopback socket on ``port`` (fail-closed on Linux /proc)."""
+    try:
+        if not _listening(port):
+            return False
+        if not (proc_root / "net" / "tcp").is_file():
+            return False
+        inodes = _listening_inodes(port, proc_root=proc_root)
+        if not inodes:
+            return False
+        targets = {f"socket:[{inode}]" for inode in inodes}
+        fd_dir = proc_root / str(pid) / "fd"
+        if not fd_dir.is_dir():
+            return False
+        for entry in fd_dir.iterdir():
+            try:
+                if os.readlink(entry) in targets:
+                    return True
+            except OSError:
+                continue
+    except OSError:
+        return False
+    return False
+
+
 class _Loop:
     """One real worker_loop process, killed by process group on the way out.
 
-    A new loop takes a free port; a restart passes the old loop's port back.
+    A new loop takes a free port (retrying boundedly only on a demonstrated
+    bind conflict); a restart passes the old loop's port back and never retries.
     """
 
     def __init__(self, home: Path, port: int | None = None) -> None:
-        port = _free_port() if port is None else port
-        self.home, self.port = home, port
-        self.address = f"tcp://127.0.0.1:{port}"
+        self.home = home
         home.mkdir(parents=True, exist_ok=True)
-        self.proc = subprocess.Popen(
-            [sys.executable, str(HELPER), "host", self.address, SUFFIX],
-            env=_env(home), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True)
-        try:
-            deadline = time.monotonic() + 90
-            while time.monotonic() < deadline and not _listening(port):
-                assert self.proc.poll() is None, "the worker loop exited at startup"
-                time.sleep(0.1)
-            assert _listening(port), "the worker loop never listened"
-            self.proc_id = self.published()["proc_id"]
-        except BaseException:
-            # The caller never gets this object to clean up, so a loop that
-            # failed its startup checks must not outlive them on the port.
-            self.stop()
-            raise
+        fixed_port = port is not None
+        max_attempts = 1 if fixed_port else _MAX_BIND_ATTEMPTS
+        last_tail = ""
+        for attempt in range(max_attempts):
+            chosen = _free_port() if port is None else port
+            self.port = chosen
+            self.address = f"tcp://127.0.0.1:{chosen}"
+            err_path = home / f"loop_start_{attempt}.err"
+            with err_path.open("w+", encoding="utf-8") as err_file:
+                self.proc = subprocess.Popen(
+                    [sys.executable, str(HELPER), "host", self.address, SUFFIX],
+                    env=_env(home), stdout=subprocess.DEVNULL, stderr=err_file,
+                    start_new_session=True)
+            try:
+                deadline = time.monotonic() + 90
+                exited_rc: int | None = None
+                owned = False
+                while time.monotonic() < deadline:
+                    exited_rc = self.proc.poll()
+                    if exited_rc is not None:
+                        break
+                    if _owner_listening(self.proc.pid, chosen):
+                        exited_rc = self.proc.poll()
+                        if exited_rc is None:
+                            owned = True
+                        break
+                    time.sleep(0.1)
+                if exited_rc is not None:
+                    last_tail = err_path.read_text(encoding="utf-8", errors="replace")[-3000:]
+                    if not fixed_port and _is_bind_conflict(last_tail):
+                        self.stop()
+                        if attempt + 1 < max_attempts:
+                            continue
+                        raise AssertionError(
+                            f"the worker loop lost its bind across {max_attempts} attempts\n{last_tail}"
+                        )
+                    raise AssertionError(
+                        f"the worker loop exited at startup (rc={exited_rc})\n{last_tail}"
+                    )
+                if not owned:
+                    last_tail = err_path.read_text(encoding="utf-8", errors="replace")[-3000:]
+                    raise AssertionError(
+                        f"the worker loop never owned a listener on port {chosen}\n{last_tail}"
+                    )
+                self.proc_id = self.published()["proc_id"]
+                return
+            except BaseException:
+                # The caller never gets this object to clean up, so a loop that
+                # failed its startup checks must not outlive them on the port.
+                self.stop()
+                raise
 
     def published(self) -> dict:
         ledger = actor_ledger.read_ledger(home=str(self.home))
@@ -309,14 +404,16 @@ def test_a_render_after_every_loop_restarts_attaches_again_inside_the_render(
                                   loop_b.address: loop_b.proc_id}
     assert set(render["proc_ids"].values()).isdisjoint(old_ids.values())
     assert render["primed"] == [f"{loop_a.address},{loop_b.address}"], render
-    # Then a Recycle of the healed mesh, held open about 20 s by a frozen proc,
-    # across the report the heal's 2 s stop of the old mesh leaves about 30 s
-    # later. That report names the old mesh's controller, so it is the heal's
-    # stop's own, logged at INFO, and it ends no other wait: the Recycle
-    # returns recycled. Before proc_stops it ended the Recycle as a timeout.
+    # Then a Recycle of the healed mesh, held open by a deterministic stop
+    # handshake across the late report the heal's 2 s stop of the old mesh
+    # leaves about 30 s later. That report names the old mesh's controller, so
+    # it is the heal's stop's own, logged at INFO, and it ends no other wait:
+    # the Recycle returns recycled. Before proc_stops it ended the Recycle as
+    # a timeout.
     recycled = _line(driver, 150)
     assert recycled["status"] == "recycled", recycled
     assert recycled["teardown_complete"] is True and recycled["replacement_blocked"] is None, recycled
+    assert recycled["entered"] is True and recycled["released"] is True, recycled
     assert recycled["overlapped"] is True, recycled
     assert recycled["report_levels"] and set(recycled["report_levels"]) == {logging.INFO}, recycled
     assert recycled["stop_errors"] == [], recycled

@@ -6,13 +6,13 @@ import subprocess
 import sys
 from dataclasses import replace
 from functools import partial
-from pathlib import Path
 from types import SimpleNamespace
 
 import cloudpickle
 import pytest
 import torch
 
+from checkout_dir_helpers import require_comfy_dir
 from dgx_monarch import h3_rows, sample_deadline
 from dgx_monarch.adapters import stream_rows
 from dgx_monarch.adapters.base import UnsupportedModelError
@@ -29,7 +29,7 @@ from dgx_monarch.nodes import (
 from dgx_monarch.nodes.called_rows import CALLED_ROWS_METADATA_KEY
 from dgx_monarch.refusal import RefusalClass, parse_refusal_tag
 from dgx_monarch.topology import choose_auto_topology, topology_from_preset
-from test_h3_context_windows_comfy import COMFY_DIR, _patcher, comfy  # noqa: F401
+from test_h3_context_windows_comfy import _patcher, _wire, comfy  # noqa: F401
 from test_h3_ring_pad_preflight import _model, h3_checkpoint  # noqa: F401
 
 EULER = ("euler_cfg_pp", "euler_ancestral_cfg_pp")
@@ -134,7 +134,8 @@ def test_custom_calls(comfy, monkeypatch, h3_checkpoint, name, kind, delayed, cf
 def test_extra_node_wire(comfy, monkeypatch):  # noqa: F811
     import nodes
 
-    path = Path(COMFY_DIR) / "comfy_extras" / "nodes_advanced_samplers.py"
+    comfy_dir = require_comfy_dir()
+    path = comfy_dir / "comfy_extras" / "nodes_advanced_samplers.py"
     assert asyncio.run(nodes.load_custom_node(str(path), module_parent="comfy_extras"))
     module = sys.modules[str(path.with_suffix(""))]
     obj = module.SamplerEulerCFGpp.execute("alternative")[0]
@@ -164,7 +165,7 @@ assert sampler.sampler_function is stock.sample_euler_pp
 assert sampler.inpaint_options == {"random": True}
 assert run(sampler).equal(expected)
 """
-    subprocess.run([sys.executable, "-c", code, COMFY_DIR], input=wire, check=True, timeout=90)
+    subprocess.run([sys.executable, "-c", code, str(comfy_dir)], input=wire, check=True, timeout=90)
     assert render_rows.h3_calls_per_step(request, latent, value) == 2
     assert obj.sampler_function is original
     assert request["sampler_object"] is not obj
@@ -451,8 +452,6 @@ def _solver_request(monkeypatch, solver, schedule, *, windows=False, text=False)
     """Exercise a stock instance whose public sample method delegates to another solver."""
     from comfy.samplers import KSAMPLER_NAMES, sampler_object
     from comfy_extras.nodes_custom_sampler import Noise_EmptyNoise
-
-    from test_h3_context_windows_comfy import _wire
 
     name = solver.removeprefix("override_")
     if name == "ab3" and name not in KSAMPLER_NAMES:

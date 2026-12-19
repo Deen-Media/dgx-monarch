@@ -28,6 +28,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch.actor import fsdp_lora
 from dgx_monarch.actor.unbake import UnbakeError
 from dgx_monarch.adapters.fsdp_islands import auxiliary_module_parameters
@@ -367,21 +368,21 @@ def real_comfy():
     test skips where no ComfyUI is present. comfy.cli_args parses argv on
     import, so ``--cpu`` is forced.
     """
-    named = os.environ.get("COMFYUI_DIR") or os.environ.get("COMFY_DIR")
-    comfy_dir = os.path.abspath(named or os.path.expanduser("~/ComfyUI"))
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
     preserved = {name: module for name, module in sys.modules.items() if _is_comfy_module(name)}
     for name in preserved:
         sys.modules.pop(name, None)
     original_path = list(sys.path)
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     original_argv = sys.argv
     try:
         sys.argv = ["pytest-fsdp-lora-replicated", "--cpu"]
         try:
-            if named is None:
-                pytest.importorskip(
-                    "comfy.options", reason="no ComfyUI on sys.path (comfy-canary job covers it)")
+            if not configured and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
             import comfy.options
 
             comfy.options.enable_args_parsing()
@@ -392,7 +393,7 @@ def real_comfy():
         yield SimpleNamespace(lora=comfy.lora, model_patcher=comfy.model_patcher)
     finally:
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or from_checkout(module, comfy_dir)]
+                if _is_comfy_module(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)

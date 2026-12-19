@@ -1308,12 +1308,13 @@ def test_pending_render_holds_lease_through_raw_latent_read(monkeypatch):
     output = []
     thread = threading.Thread(target=lambda: output.append(pending.result()))
     thread.start()
-    assert read_entered.wait(timeout=1.0)
-
-    with pytest.raises(mesh_setup.LifecycleBusyError, match="sample result lease"):
-        handle.ensure_setup(new, "TORCH_FLASH")
-    read_release.set()
-    thread.join(timeout=2.0)
+    try:
+        assert read_entered.wait(timeout=5.0)
+        with pytest.raises(mesh_setup.LifecycleBusyError, match="sample result lease"):
+            handle.ensure_setup(new, "TORCH_FLASH")
+    finally:
+        read_release.set()
+        thread.join(timeout=5.0)
 
     assert not thread.is_alive() and torch.equal(
         output[0]["samples"], torch.ones((1, 4, 1, 1)))
@@ -1321,6 +1322,68 @@ def test_pending_render_holds_lease_through_raw_latent_read(monkeypatch):
     with pytest.raises(RuntimeError, match="already closed"):
         pending.result()
     handle.ensure_setup(new, "TORCH_FLASH")
+
+
+def test_pending_render_propagates_raw_latent_read_error_and_closes_lease(monkeypatch):
+    from dgx_monarch import telemetry
+    from dgx_monarch.nodes import render_result, render_submit
+
+    workers = _Workers([_Future(_acks())])
+    handle, old, new = _handle(workers)
+    token = mesh_setup.current_setup_token(handle)
+    read_entered, read_release = threading.Event(), threading.Event()
+    results = _ValueMesh([
+        {"rank": 0, "host": "rank0", "dp_rank": 0, "sample_s": 1.0,
+         "gpu_load_s": 0.0, "transition": "reuse", "latent_stats": {},
+         "latent": {"kind": "rdma"}, "latent_extra": {}},
+        {"rank": 1, "host": "rank1", "dp_rank": 0, "sample_s": 1.0,
+         "gpu_load_s": 0.0, "transition": "reuse", "latent_stats": {},
+         "latent": None},
+    ])
+    submission = _dispatch_sample(
+        handle, lambda: _Future(results), setup_token=token)
+
+    def failing_read(_descriptor, _guard=None):
+        read_entered.set()
+        assert read_release.wait(timeout=5.0)
+        raise RuntimeError("rdma latent read failed")
+
+    monkeypatch.setattr(render_result, "read_latent_result", failing_read)
+    monkeypatch.setattr(
+        render_result, "verify_cross_rank_signatures", lambda _results, _topo: None
+    )
+    monkeypatch.setattr(telemetry.render_progress, "finish", lambda: None)
+    progress = SimpleNamespace(__exit__=lambda *_args: None)
+    pending = render_submit.PendingRender(
+        handle, submission, progress, old, {"samples": torch.zeros((1, 4, 1, 1))},
+        10.0, "render", render_result._finish_render)
+    errors: list[BaseException] = []
+
+    def run_pending() -> None:
+        try:
+            pending.result()
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=run_pending)
+    thread.start()
+    try:
+        assert read_entered.wait(timeout=5.0)
+        with pytest.raises(mesh_setup.LifecycleBusyError, match="sample result lease"):
+            handle.ensure_setup(new, "TORCH_FLASH")
+    finally:
+        read_release.set()
+        thread.join(timeout=5.0)
+
+    assert not thread.is_alive()
+    assert len(errors) == 1 and isinstance(errors[0], RuntimeError) and "rdma latent read failed" in str(errors[0])
+    assert handle.sample_leases == {}
+    assert handle.abandoned_sample_leases == {token.generation: 1}
+    with pytest.raises(RuntimeError, match="already closed"):
+        pending.result()
+    with pytest.raises(mesh_setup.SampleResultBusyError, match="abandoned sample"):
+        handle.ensure_setup(new, "TORCH_FLASH")
+    mesh_setup.require_no_sample_leases(handle, "recycle", allow_abandoned=True)
 
 
 def test_pending_render_timeout_is_terminal_and_requires_recycle(monkeypatch):

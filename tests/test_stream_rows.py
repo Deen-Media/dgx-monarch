@@ -32,6 +32,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+import test_minimax_h3_image_comfy as hi
 from dgx_monarch.adapters import base, stream_rows
 from dgx_monarch.adapters.base import InjectionContext
 from pad_rows_comfy_helpers import (
@@ -45,6 +46,15 @@ from pad_rows_comfy_helpers import (
 )
 
 WORLD = 4
+
+
+@pytest.fixture(autouse=True)
+def _restore_torch_threads():
+    threads_before = torch.get_num_threads()
+    try:
+        yield
+    finally:
+        torch.set_num_threads(threads_before)
 
 
 @pytest.fixture
@@ -618,7 +628,6 @@ def _physics_refusal(error):
                                            ((2, 2), 3), ((4, 4), 4), ((6, 6), 9), ((6, 6), 10),
                                            ((2, 2), 2)])
 def test_minimax_h3_image(monkeypatch, recorded, lat, text_rows):
-    import test_minimax_h3_image_comfy as hi
     from dgx_monarch.adapters import minimax_h3_image
     from dgx_monarch.adapters.minimax_h3_image import MiniMaxH3ImageAdapter
 

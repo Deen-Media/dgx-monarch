@@ -27,11 +27,20 @@ against comfy master and the newest release.
 from __future__ import annotations
 
 import contextlib
+import gc
 import importlib
 
 import pytest
 
+import test_scale_rows_every_family as every_family
 import test_scale_rows_families as families
+from scale_rows_combo_helpers import (
+    COMBO_SPECS,
+    distinct_spatial,
+    distinct_tokens,
+    make_two_flag_flux_mutant,
+    verify_combination,
+)
 from test_scale_rows_every_family import NUMERIC
 
 # case: (model class, the flags forced on it, a Linear only that layout builds,
@@ -125,3 +134,100 @@ def test_every_flag_the_walk_wants_counted_has_a_case_that_runs_it():
         assert (case_class, list(case_flags)) == (class_name, [flag]), where
         named.add(case.rstrip("]"))
     assert named == set(CASES)
+
+
+def _scoped_model_classes(model_base) -> dict[str, type]:
+    """Every unique scoped diffusion model class discovered from ``comfy.model_base``."""
+    found: dict[str, type] = {}
+    for adapter, _name, base_class in every_family._accepted_bases(model_base):
+        if every_family._role_of(adapter) is None:
+            continue
+        klass = every_family._model_class(base_class)
+        if klass is not None:
+            found.setdefault(klass.__name__, klass)
+    return found
+
+
+def test_every_scoped_class_has_a_combination_operand_runner():
+    """Every scoped model class discovered from ComfyUI has a combination operand spec."""
+    with families.real_comfy("scale-rows-combo-coverage", "comfy.model_base") as (_ops, model_base):
+        discovered = _scoped_model_classes(model_base)
+        assert set(discovered) == set(COMBO_SPECS), sorted(set(discovered) ^ set(COMBO_SPECS))
+
+
+@pytest.mark.parametrize("class_name", sorted(COMBO_SPECS))
+def test_every_buildable_flag_combination_traces_actual_operands(monkeypatch, class_name):
+    """Every buildable flag combination exercises real entry, off-block, block, and final
+    projections against a separate stock reference, or confirms its recorded unsupported reason."""
+    with families.real_comfy(f"scale-rows-combos-{class_name}", "comfy.model_detection",
+                             "comfy.model_base") as (ops, model_detection, model_base):
+        discovered = _scoped_model_classes(model_base)
+        if class_name not in discovered:
+            pytest.skip(f"this ComfyUI has no scoped {class_name}")
+        klass = discovered[class_name]
+        flags = every_family._detection_flags(model_detection)
+        accepted = every_family._accepted(klass)
+        supported, unsupported = 0, 0
+        for idx, (outcome, label, config) in enumerate(every_family._layouts(klass, accepted, flags), start=1):
+            status, _paths = verify_combination(monkeypatch, klass, outcome, label, config, ops)
+            if status == "supported":
+                supported += 1
+            else:
+                unsupported += 1
+            if idx % 32 == 0:
+                gc.collect()
+        gc.collect()
+        assert supported > 0, f"{class_name}: traced zero supported flag combinations"
+        assert supported + unsupported > 0
+
+
+@pytest.mark.parametrize("mode", ["truncate", "poison"])
+def test_two_flag_coexistence_operand_mutant_fails(monkeypatch, mode):
+    """A wrong operand introduced only when two flags coexist, under an unchanged Linear
+    path name, escapes single-flag and name-only checks yet fails combination tracing."""
+    import torch
+
+    from dgx_monarch.adapters.flux_family import FLUX_SCALE_ROLES
+
+    with families.real_comfy(f"scale-rows-mutant-{mode}", "comfy.model_detection",
+                             "comfy.ldm.flux.model") as (ops, _model_detection, flux_model):
+        mutant = make_two_flag_flux_mutant(flux_model.Flux, mode)
+        base_cfg = dict(every_family.BASE["Flux"])
+        # 8 image tokens (2 x 4 patches: 4 real rows per rank, peak on rank 1 index 3)
+        # and 7 text tokens (4 local rows per rank: 3 real + 1 NaN pad on rank 1).
+        # Identical local row counts bypass shape guards; only real-row maxima catch the fault.
+        x = distinct_spatial((1, 16, 4, 8), seed=301, scale=0.3, last_peak=29.0)
+        txt = distinct_tokens((1, 7, 64), seed=302, scale=0.3, last_row_peak=11.0)
+        t, guid = torch.tensor([0.6]), torch.tensor([3.5])
+        calls = [lambda m: m(x, t, txt, guidance=guid, transformer_options={})]
+
+        # Defaults and each single flag alone remain healthy under the mutant.
+        for label, extra in (
+            ("defaults", {}),
+            ("global_modulation=True", {"global_modulation": True}),
+            ("txt_norm=True", {"txt_norm": True}),
+        ):
+            status, _paths = verify_combination(
+                monkeypatch, mutant, "as built", label, {**base_cfg, **extra}, ops,
+                calls_override=calls)
+            assert status == "supported"
+
+        both_cfg = {**base_cfg, "global_modulation": True, "txt_norm": True}
+        # Name-only inspection still passes because the mutated Linear keeps its stock path name.
+        with torch.device("meta"):
+            meta_model = mutant(**both_cfg, device="meta", dtype=torch.float32,
+                                operations=ops.disable_weight_init)
+        assert not every_family._unlisted(meta_model, FLUX_SCALE_ROLES)
+
+        # Combination operand tracing must fail when both flags coexist.
+        with pytest.raises(AssertionError) as caught:
+            verify_combination(
+                monkeypatch, mutant, "as built", "global_modulation=True txt_norm=True",
+                both_cfg, ops, calls_override=calls)
+        if mode == "poison":
+            assert "double_blocks.0.img_mlp.0 reduced a pad row into its scale" in str(caught.value)
+        else:
+            payload = caught.value.args[0]
+            assert isinstance(payload, tuple) and len(payload) == 4, caught.value
+            _rank, path, got_amax, want_amax = payload
+            assert path == "double_blocks.0.txt_mlp.0" and got_amax < want_amax, payload

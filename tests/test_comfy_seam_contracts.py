@@ -1,15 +1,17 @@
 """Runs the seam behavioral contracts wherever comfy imports: the comfy-canary
-job, or a local run with COMFY_DIR (default ../ComfyUI). Elsewhere
+job, or a local run with COMFY_DIR (default ~/ComfyUI). Elsewhere
 test_seam_contracts_against_comfy skips, because the daily canary workflow
 enforces it; the comfy-free tests below run everywhere."""
 import ast
-import os
+import importlib
 import sys
 from pathlib import Path
 
 import pytest
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from module_location_helpers import from_checkout
+from real_comfy_helpers import restore_comfy_modules
 
 REPO = Path(__file__).resolve().parents[1]
 SUITE = REPO / "tests" / "canary" / "comfy_seam_contracts.py"
@@ -27,38 +29,32 @@ def _from_checkout(module, comfy_dir):
 
 
 def test_seam_contracts_against_comfy():
-    preserved_modules = {
-        name: module for name, module in sys.modules.items() if _is_comfy_module(name)
-    }
-    for name in preserved_modules:
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
+    before = dict(sys.modules)
+    for name in [n for n in before if _is_comfy_module(n)]:
         sys.modules.pop(name, None)
     original_path = list(sys.path)
-    comfy_dir = os.path.abspath(os.environ.get("COMFY_DIR", "../ComfyUI"))
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     original_argv = sys.argv
     try:
         # comfy.utils reaches comfy.cli_args during import. Ensure the CPU
         # device selection is active before pytest probes that module.
         sys.argv = ["pytest-comfy-seam", "--cpu"]
-        options = pytest.importorskip(
-            "comfy.options", reason="no ComfyUI on sys.path (canary job covers it)")
+        if not configured and not has_comfy_options(comfy_path):
+            pytest.skip("no ComfyUI on sys.path (canary job covers it)")
+        options = importlib.import_module("comfy.options")
         options.enable_args_parsing()
-        pytest.importorskip("comfy.utils")
+        importlib.import_module("comfy.utils")
         sys.path.insert(0, str(REPO / "tests" / "canary"))
         from comfy_seam_contracts import main
 
         main()
     finally:
         sys.argv = original_argv
-        # Classify first, then pop: a namespace package's path re-resolves
-        # through its parent in sys.modules while it is being read.
-        gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or _from_checkout(module, comfy_dir)]
-        for name in gone:
-            sys.modules.pop(name, None)
-        sys.modules.update(preserved_modules)
-        sys.path[:] = original_path
+        restore_comfy_modules(before, original_path, comfy_dir)
 
 
 # The comfy-free half checks the suite's own shape on every CI matrix entry, so
@@ -708,3 +704,338 @@ def test_a_prefix_replace_that_does_more_than_rename_fails_the_lora_trigger_seam
     assert convert_suite._convert_lora_treatment(module, "convert_lora_wan_fun") == "whole"
     with pytest.raises(AssertionError, match=_PRICED_WHOLE):
         convert_suite._assert_convert_lora_triggers()
+
+
+def test_main_separates_skipped_and_passed_counts_and_keeps_broken_failures(monkeypatch, capsys):
+    suite = _suite_module("comfy_seam_contracts_skip_counts")
+
+    def ok():
+        return None
+
+    def skipped():
+        raise suite._SeamSkipped("ComfyUI 0.43.2 predates feature")
+
+    def broken():
+        raise AssertionError("contract drifted")
+
+    monkeypatch.setattr(suite, "_ensure_comfy", lambda: None)
+    monkeypatch.setattr(suite, "_ensure_repo", lambda: None)
+    monkeypatch.setattr(suite, "SEAMS", (("a", ok), ("b", skipped)))
+    suite.main()
+    out, _err = capsys.readouterr()
+    assert "seam ok: a" in out
+    assert "seam skipped: b (ComfyUI 0.43.2 predates feature)" in out
+    assert "comfy seam behavioral contracts green: 1 passed, 1 skipped (2 seams)" in out
+
+    monkeypatch.setattr(suite, "SEAMS", (("a", ok), ("b", skipped), ("c", broken)))
+    with pytest.raises(RuntimeError, match=r"1 of 3 seams, 1 skipped\): c"):
+        suite.main()
+    out2, _err2 = capsys.readouterr()
+    assert "seam skipped: b" in out2 and "seam BROKEN: c" in out2
+
+
+def _install_synth_comfy(monkeypatch, root: Path, version: str | None, files: dict[str, str]):
+    saved = {name: module for name, module in sys.modules.items() if _is_comfy_module(name)}
+    for name in list(sys.modules):
+        if _is_comfy_module(name):
+            sys.modules.pop(name, None)
+    base = {"comfy/__init__.py": "", "comfy/options.py": "def enable_args_parsing():\n    return None\n"}
+    if version is not None:
+        base["comfyui_version.py"] = f'__version__ = "{version}"\n'
+    for rel, body in {**base, **files}.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(root))
+    importlib.invalidate_caches()
+    return saved
+
+
+def _restore_synth_comfy(saved):
+    for name in [name for name in sys.modules if _is_comfy_module(name)]:
+        sys.modules.pop(name, None)
+    sys.modules.update(saved)
+
+
+_H3_IMAGE_SEAMS = (
+    "_assert_minimax_h3_image_forward_seam",
+    "_assert_minimax_h3_image_layout_seam",
+    "_assert_minimax_h3_image_head_seam",
+    "_assert_minimax_h3_image_build_seam",
+    "_assert_minimax_h3_image_sampling_seam",
+    "_assert_minimax_h3_image_conditioning_seam",
+    "_assert_minimax_h3_image_row_calls_seam",
+)
+
+
+@pytest.mark.parametrize("seam_attr", _H3_IMAGE_SEAMS)
+def test_h3_image_seams_gate_skips_by_version_and_fail_on_supported_or_nested_errors(
+    tmp_path, monkeypatch, seam_attr
+):
+    suite = _suite_module(f"comfy_seam_h3i_{seam_attr}")
+    seam_fn = getattr(suite, seam_attr)
+
+    # 0.44.0 predates MiniMax-H3-Image -> explicit skip, never silently counted as ok.
+    saved = _install_synth_comfy(monkeypatch, tmp_path / "older", "0.44.0", {
+        "comfy/ldm/__init__.py": "", "comfy/ldm/minimax/__init__.py": "", "comfy/ldm/minimax/model.py": "",
+    })
+    try:
+        with pytest.raises(suite._SeamSkipped, match=r"ComfyUI 0\.44\.0 predates MiniMaxH3ImageModel"):
+            seam_fn()
+    finally:
+        _restore_synth_comfy(saved)
+
+    # 0.47.0 missing MiniMaxH3ImageModel -> AssertionError naming the seam.
+    saved = _install_synth_comfy(monkeypatch, tmp_path / "supported", "0.47.0", {
+        "comfy/ldm/__init__.py": "", "comfy/ldm/minimax/__init__.py": "", "comfy/ldm/minimax/model.py": "",
+    })
+    try:
+        with pytest.raises(AssertionError, match=r"ComfyUI 0\.47\.0 lacks MiniMaxH3ImageModel"):
+            seam_fn()
+    finally:
+        _restore_synth_comfy(saved)
+
+    # Unreadable version -> AssertionError, never skips.
+    saved = _install_synth_comfy(monkeypatch, tmp_path / "unver", None, {})
+    try:
+        with pytest.raises(AssertionError, match="no readable version lacks MiniMaxH3ImageModel"):
+            seam_fn()
+    finally:
+        _restore_synth_comfy(saved)
+
+    # Transitive nested ModuleNotFoundError inside comfy.ldm.minimax.model -> propagates directly.
+    saved = _install_synth_comfy(monkeypatch, tmp_path / "nested", "0.44.0", {
+        "comfy/ldm/__init__.py": "",
+        "comfy/ldm/minimax/__init__.py": "",
+        "comfy/ldm/minimax/model.py": "import missing_nested_h3_dep\n",
+    })
+    try:
+        with pytest.raises(ModuleNotFoundError, match="missing_nested_h3_dep"):
+            seam_fn()
+    finally:
+        _restore_synth_comfy(saved)
+
+
+def test_minimax_context_windows_seam_gates_skips_by_version_and_fails_on_supported_or_nested(
+    tmp_path, monkeypatch
+):
+    suite = _suite_module("comfy_seam_h3_cw")
+
+    saved = _install_synth_comfy(monkeypatch, tmp_path / "older", "0.43.2", {})
+    try:
+        with pytest.raises(suite._SeamSkipped, match=r"ComfyUI 0\.43\.2 predates MiniMaxH3ContextWindowsNode"):
+            suite._assert_minimax_h3_context_windows_seam()
+    finally:
+        _restore_synth_comfy(saved)
+
+    saved = _install_synth_comfy(monkeypatch, tmp_path / "supported_attr", "0.47.0", {
+        "comfy_extras/__init__.py": "",
+        "comfy_extras/nodes_context_windows.py": "class OtherNode:\n    pass\n",
+    })
+    try:
+        with pytest.raises(AssertionError, match=r"ComfyUI 0\.47\.0 lacks MiniMaxH3ContextWindowsNode"):
+            suite._assert_minimax_h3_context_windows_seam()
+    finally:
+        _restore_synth_comfy(saved)
+
+    saved = _install_synth_comfy(monkeypatch, tmp_path / "unver", None, {})
+    try:
+        with pytest.raises(AssertionError, match="no readable version lacks MiniMaxH3ContextWindowsNode"):
+            suite._assert_minimax_h3_context_windows_seam()
+    finally:
+        _restore_synth_comfy(saved)
+
+    saved = _install_synth_comfy(monkeypatch, tmp_path / "nested", "0.43.2", {
+        "comfy_extras/__init__.py": "",
+        "comfy_extras/nodes_context_windows.py": "import missing_nested_cw_dep\n",
+    })
+    try:
+        with pytest.raises(ModuleNotFoundError, match="missing_nested_cw_dep"):
+            suite._assert_minimax_h3_context_windows_seam()
+    finally:
+        _restore_synth_comfy(saved)
+
+
+def test_attention_pin_site_identity_helper_rejects_duplicate_site_masking_missed_site():
+    suite = _suite_module("comfy_seam_pin_sites")
+    suite._assert_every_pinned_site_ran({10, 20}, [10, 20], "model")
+    with pytest.raises(AssertionError, match="missed 1 of 2 pinned site"):
+        suite._assert_every_pinned_site_ran({10, 20}, [10, 10], "model")
+
+
+def test_flux3_conds_branch_seam_catches_consistent_post_prepare_perturbation(monkeypatch):
+    """Perturbing both off-inference and under-inference bound extra_conds identically must fail
+    against the saved pre-prepare stock tensors (base and flow-map alike)."""
+    import types
+
+    import torch
+
+    from dgx_monarch.adapters.flux3 import Flux3Adapter
+
+    suite = _suite_module("comfy_seam_flux3_neg")
+
+    class _CONDRegular:
+        def __init__(self, cond):
+            self.cond = cond
+
+    class _CONDConstant:
+        def __init__(self, cond):
+            self.cond = cond
+
+    class _FakeDM:
+        def __init__(self, flow_map: bool):
+            self.flow_map = flow_map
+
+        def _forward(self, x, timestep, context=None, refs=None, transformer_options=None,
+                     txt_states=None, ref_states=None, ref_shapes=None):
+            if txt_states is not None:
+                return x + txt_states.mean() + ref_states.mean()
+            return x + context.mean() + refs[0].mean()
+
+    class _FakeBase:
+        def __init__(self, flow_map: bool):
+            self.diffusion_model = _FakeDM(flow_map)
+
+        def extra_conds(self, *, cross_attn=None, reference_latents=None, device=None, hooks=None):
+            if (not self.diffusion_model.flow_map and torch.is_inference_mode_enabled()
+                    and hooks is None and cross_attn is not None):
+                return {
+                    "txt_states": _CONDRegular(cross_attn.clone()),
+                    "ref_states": _CONDRegular(reference_latents[0].clone()),
+                    "ref_shapes": _CONDConstant([tuple(r.shape[-2:]) for r in reference_latents]),
+                }
+            return {
+                "c_crossattn": _CONDRegular(cross_attn.clone() if cross_attn is not None else torch.zeros(1)),
+                "ref_latents": _CONDRegular([r.clone() for r in (reference_latents or [])]),
+            }
+
+    fake_comfy = types.ModuleType("comfy")
+    fake_conds = types.ModuleType("comfy.conds")
+    fake_conds.CONDRegular = _CONDRegular
+    fake_conds.CONDConstant = _CONDConstant
+    fake_comfy.conds = fake_conds
+    monkeypatch.setitem(sys.modules, "comfy", fake_comfy)
+    monkeypatch.setitem(sys.modules, "comfy.conds", fake_conds)
+    monkeypatch.setattr(suite, "_tiny_flux3_base", lambda flow_map=False: _FakeBase(flow_map))
+
+    # Control: faithful prepare_base_model passes.
+    suite._assert_flux3_conds_branch_seam()
+
+    # Negative control 1: consistent perturbation on base fails against saved pre-prepare stock.
+    orig_prepare = Flux3Adapter.prepare_base_model
+
+    def _perturb_base(self, model):
+        orig_prepare(self, model)
+        if not model.diffusion_model.flow_map:
+            bound_fn = model.extra_conds
+
+            def shifted(**kwargs):
+                out = bound_fn(**kwargs)
+                if "txt_states" in out:
+                    out["txt_states"] = _CONDRegular(out["txt_states"].cond + 1.0)
+                return out
+
+            model.extra_conds = shifted
+
+    monkeypatch.setattr(Flux3Adapter, "prepare_base_model", _perturb_base)
+    with pytest.raises(AssertionError, match="differs from saved pre-prepare stock"):
+        suite._assert_flux3_conds_branch_seam()
+
+    # Negative control 2: consistent perturbation on flow map fails against saved pre-prepare stock_flow.
+    def _perturb_flow(self, model):
+        orig_prepare(self, model)
+        if model.diffusion_model.flow_map:
+            bound_fn = model.extra_conds
+
+            def shifted(**kwargs):
+                out = bound_fn(**kwargs)
+                out["c_crossattn"] = _CONDRegular(out["c_crossattn"].cond + 1.0)
+                return out
+
+            model.extra_conds = shifted
+
+    monkeypatch.setattr(Flux3Adapter, "prepare_base_model", _perturb_flow)
+    with pytest.raises(AssertionError, match="bound flow map c_crossattn off inference mode differs from pre-prepare stock"):
+        suite._assert_flux3_conds_branch_seam()
+
+    # Negative control 3: inference-only perturbation on flow map fails against saved pre-prepare stock_flow.
+    def _perturb_flow_inference_only(self, model):
+        orig_prepare(self, model)
+        if model.diffusion_model.flow_map:
+            bound_fn = model.extra_conds
+
+            def shifted(**kwargs):
+                out = bound_fn(**kwargs)
+                if torch.is_inference_mode_enabled():
+                    out["c_crossattn"] = _CONDRegular(out["c_crossattn"].cond + 1.0)
+                return out
+
+            model.extra_conds = shifted
+
+    monkeypatch.setattr(Flux3Adapter, "prepare_base_model", _perturb_flow_inference_only)
+    with pytest.raises(
+        AssertionError, match="bound flow map c_crossattn under inference mode differs from pre-prepare stock",
+    ):
+        suite._assert_flux3_conds_branch_seam()
+
+
+def test_pin_load_base_seam_restores_global_state_if_pin_close_raises(monkeypatch):
+    """If pin.close() raises during teardown, ExitStack still restores pread, aimdo, and folder_paths."""
+    import types
+
+    import torch
+
+    from dgx_monarch.actor import dual_open, pread_backend
+
+    suite = _suite_module("comfy_seam_pin_cleanup")
+    sentinel_folders = (["/sentinel/diffusion_models"], {".safetensors"})
+    fake_folder_paths = types.ModuleType("folder_paths")
+    fake_folder_paths.folder_names_and_paths = {"diffusion_models": sentinel_folders}
+    fake_mm = types.ModuleType("comfy.memory_management")
+    fake_mm.aimdo_enabled = True
+    fake_sd = types.ModuleType("comfy.sd")
+    fake_comfy = types.ModuleType("comfy")
+    fake_comfy.memory_management = fake_mm
+    fake_comfy.sd = fake_sd
+    fake_comfy.model_base = types.ModuleType("comfy.model_base")
+    fake_comfy.model_patcher = types.ModuleType("comfy.model_patcher")
+    for mod_name, mod in (
+        ("folder_paths", fake_folder_paths),
+        ("comfy", fake_comfy),
+        ("comfy.memory_management", fake_mm),
+        ("comfy.model_base", fake_comfy.model_base),
+        ("comfy.model_patcher", fake_comfy.model_patcher),
+        ("comfy.sd", fake_sd),
+    ):
+        monkeypatch.setitem(sys.modules, mod_name, mod)
+
+    class _Tiny(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.w = torch.nn.Parameter(torch.zeros(2, 2))
+
+    class _FakePin:
+        def __init__(self, source, backend):
+            self.source = source
+            self.backend = backend
+
+        def acquire(self, handoff):
+            return None
+
+        def load_base(self, loader, model_options):
+            raise RuntimeError("simulated load failure")
+
+        def close(self):
+            raise RuntimeError("simulated close failure")
+
+    pread_was_off = pread_backend.generation() is None
+    monkeypatch.setattr(suite, "_tiny_flux3", lambda seed=19: _Tiny())
+    monkeypatch.setattr(dual_open, "Pin", _FakePin)
+    monkeypatch.setattr(dual_open, "_backend", lambda: object())
+
+    with pytest.raises(RuntimeError, match="simulated close failure"):
+        suite._assert_pin_load_base_seam()
+    assert fake_folder_paths.folder_names_and_paths["diffusion_models"] is sentinel_folders
+    assert fake_mm.aimdo_enabled is True
+    if pread_was_off:
+        assert pread_backend.generation() is None

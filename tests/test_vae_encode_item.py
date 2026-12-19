@@ -8,13 +8,13 @@ rule's does not and is stock's own encode of each image alone.
 """
 from __future__ import annotations
 
-import os
 import sys
 from types import SimpleNamespace
 
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch import driver_uma_memory, vae_encode_item
 from module_location_helpers import from_checkout
 
@@ -332,19 +332,23 @@ def comfy_sd():
     def is_comfy(name):
         return name == "folder_paths" or name == "comfy" or name.startswith(("comfy.", "comfy_"))
 
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
     preserved = {name: module for name, module in sys.modules.items() if is_comfy(name)}
     for name in preserved:
         sys.modules.pop(name, None)
     path_before, argv_before = list(sys.path), sys.argv
-    comfy_dir = os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     try:
         sys.argv = ["pytest-vae-encode-item", "--cpu"]
         try:
-            options = pytest.importorskip("comfy.options", reason="no ComfyUI on sys.path")
+            if not configured and not has_comfy_options(comfy_path):
+                pytest.skip("no ComfyUI on sys.path")
+            import comfy.options as options
             options.enable_args_parsing()
-            sd = pytest.importorskip("comfy.sd")
+            import comfy.sd as sd
         finally:
             sys.argv = argv_before
         yield sd
@@ -352,7 +356,7 @@ def comfy_sd():
         if "comfy.sd" in sys.modules:
             vae_encode_item.uninstall()
         gone = [name for name, module in list(sys.modules.items())
-                if is_comfy(name) or from_checkout(module, comfy_dir)]
+                if is_comfy(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)
@@ -395,45 +399,49 @@ def _under_readings(vae, call, items):
 
 
 def test_stocks_encode_follows_the_reading_and_the_rules_is_stocks_own_encode_of_each_image(comfy_sd):
+    threads_before = torch.get_num_threads()
     torch.set_num_threads(2)
-    vae = _toy_vae(comfy_sd)
-    pixels = torch.rand(6, 64, 64, 3, generator=torch.Generator().manual_seed(6))
-
-    def encode():
-        return vae.encode(pixels)
-
-    encode.need = vae.memory_used_encode(tuple(pixels.movedim(-1, 1).shape), vae.vae_dtype)
-    stock, stock_batches = _under_readings(vae, encode, 6)
-    # Stock: the batches follow the reading. On a GPU the latent then differs from split to split
-    # (56 to 64 percent of BF16 values apart, 2026-11-11). On a CPU whether float32 bits move
-    # depends on the wheel, so this test holds the batches and the equalities, not that inequality.
-    assert stock_batches == {1: [1] * 6, 2: [2, 2, 2], 3: [3, 3], 6: [6]}
-
-    stock_encode, stock_decode = comfy_sd.VAE.encode, comfy_sd.VAE.decode
-    vae_encode_item.install()
     try:
-        assert getattr(comfy_sd.VAE.encode, "_dgxm_encode_item", False) is True
-        vae_encode_item.install()  # a second install does not stack
-        assert comfy_sd.VAE.encode.__wrapped__ is stock_encode
-        assert comfy_sd.VAE.decode is stock_decode  # decode is not touched
-        ruled, ruled_batches = _under_readings(vae, encode, 6)
-        by_name = vae.encode(pixel_samples=pixels).float().cpu()
+        vae = _toy_vae(comfy_sd)
+        pixels = torch.rand(6, 64, 64, 3, generator=torch.Generator().manual_seed(6))
+
+        def encode():
+            return vae.encode(pixels)
+
+        encode.need = vae.memory_used_encode(tuple(pixels.movedim(-1, 1).shape), vae.vae_dtype)
+        stock, stock_batches = _under_readings(vae, encode, 6)
+        # Stock: the batches follow the reading. On a GPU the latent then differs from split to split
+        # (56 to 64 percent of BF16 values apart, 2026-11-11). On a CPU whether float32 bits move
+        # depends on the wheel, so this test holds the batches and the equalities, not that inequality.
+        assert stock_batches == {1: [1] * 6, 2: [2, 2, 2], 3: [3, 3], 6: [6]}
+
+        stock_encode, stock_decode = comfy_sd.VAE.encode, comfy_sd.VAE.decode
+        vae_encode_item.install()
+        try:
+            assert getattr(comfy_sd.VAE.encode, "_dgxm_encode_item", False) is True
+            vae_encode_item.install()  # a second install does not stack
+            assert comfy_sd.VAE.encode.__wrapped__ is stock_encode
+            assert comfy_sd.VAE.decode is stock_decode  # decode is not touched
+            ruled, ruled_batches = _under_readings(vae, encode, 6)
+            by_name = vae.encode(pixel_samples=pixels).float().cpu()
+        finally:
+            vae_encode_item.uninstall()
+        assert comfy_sd.VAE.encode is stock_encode
+        assert vae_encode_item.state() == vae_encode_item.UNSET  # it did not step aside on real ComfyUI
+        # The rule: the VAE's model is handed one image at a time whatever memory reads, so the
+        # result is one tensor.
+        assert ruled_batches == {batch: [1] * 6 for batch in (1, 2, 3, 6)}
+        for batch in (2, 3, 6):
+            assert torch.equal(ruled[1], ruled[batch]), batch
+        assert torch.equal(by_name, ruled[1])
+        # It adds nothing of its own: image i's latent is stock's own encode of image i alone.
+        alone = torch.cat([vae.encode(pixels[index:index + 1]).float().cpu() for index in range(6)], dim=0)
+        assert torch.equal(ruled[1], alone)
+        assert torch.equal(ruled[1], stock[1])
+        # A stock box with room hands the model all six at once (stock_batches[6] above), which is
+        # where its bits part from these; the docs say so.
     finally:
-        vae_encode_item.uninstall()
-    assert comfy_sd.VAE.encode is stock_encode
-    assert vae_encode_item.state() == vae_encode_item.UNSET  # it did not step aside on real ComfyUI
-    # The rule: the VAE's model is handed one image at a time whatever memory reads, so the
-    # result is one tensor.
-    assert ruled_batches == {batch: [1] * 6 for batch in (1, 2, 3, 6)}
-    for batch in (2, 3, 6):
-        assert torch.equal(ruled[1], ruled[batch]), batch
-    assert torch.equal(by_name, ruled[1])
-    # It adds nothing of its own: image i's latent is stock's own encode of image i alone.
-    alone = torch.cat([vae.encode(pixels[index:index + 1]).float().cpu() for index in range(6)], dim=0)
-    assert torch.equal(ruled[1], alone)
-    assert torch.equal(ruled[1], stock[1])
-    # A stock box with room hands the model all six at once (stock_batches[6] above), which is
-    # where its bits part from these; the docs say so.
+        torch.set_num_threads(threads_before)
 
 
 def test_real_comfyuis_vae_has_the_attributes_and_the_branch_the_image_test_reads(comfy_sd):

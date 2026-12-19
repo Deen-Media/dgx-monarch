@@ -28,6 +28,7 @@ on:
       - "tests/test_bake_equivalence.py"
       - "tests/test_lora_cast_time.py"
       - "tests/test_lora_partial_load.py"
+      - "tests/test_partial_load_divergence.py"
       - "tests/test_comfy_seam_contracts.py"
       - "tests/test_int8_linear_layout.py"
       - "tests/test_slab_hook_canary.py"
@@ -84,7 +85,9 @@ on:
       - "tests/test_custom_guidance_comfy.py"
       - "tests/test_h3_ring_pad_preflight.py"
       - "tests/test_h3_sigma_shift_comfy.py"
-      # Both H3 files above read the ComfyUI version through it.
+      # Both H3 files above read the ComfyUI version through it, and every real-ComfyUI
+      # test and canary script resolves COMFYUI_DIR / COMFY_DIR through checkout_dir_helpers.py.
+      - "tests/checkout_dir_helpers.py"
       - "tests/comfy_version_helpers.py"
       - "tests/test_p_h3_image_comfy_exactness.py"
       - "tests/test_h3_head_form_comfy.py"
@@ -147,6 +150,7 @@ on:
       - "tests/minimax_h3_image_headers.py"
       - "tests/module_location_helpers.py"
       - "tests/rank_exit_helpers.py"
+      - "tests/scale_rows_combo_helpers.py"
       - "tests/test_rank_readiness.py"
       - "tests/stock_prefix_checkouts.py"
       - "tests/test_scale_rows_coverage.py"
@@ -257,24 +261,24 @@ jobs:
       - name: Seam behavioral contracts vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
-          COMFY_DIR: ../ComfyUI
+          COMFYUI_DIR: ../ComfyUI
         run: python tests/canary/comfy_seam_contracts.py
       - name: Bake equivalence vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
-          COMFY_DIR: ../ComfyUI
+          COMFYUI_DIR: ../ComfyUI
         run: python tests/canary/bake_equivalence_canary.py
       # The cast-time LoRA bake against comfy.ops' own cast (#145): the keys it
       # leaves to the classic bake, the installed patcher and the lazy swap's verify.
       - name: Cast-time LoRA bake vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
-          COMFY_DIR: ../ComfyUI
+          COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_lora_cast_time.py tests/test_lora_partial_load.py
       - name: Slab hook surfaces vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
-          COMFY_DIR: ../ComfyUI
+          COMFYUI_DIR: ../ComfyUI
         run: python tests/canary/slab_hook_canary.py
       # Check every committed template against master's node schemas to catch
       # added, removed or retyped widgets; import checks do not cover templates.
@@ -342,8 +346,9 @@ jobs:
         run: >-
           pytest -q tests/test_cogvideo_pad_exclusion.py tests/test_wan_pad_exclusion.py
           tests/test_anima_pad_exclusion.py tests/test_kandinsky5_pad_exclusion.py
-          tests/test_scale_rows_families.py tests/test_scale_rows_nested_families.py
-          tests/test_shard_local_hook_forwards.py
+          tests/test_scale_rows_families.py tests/test_scale_rows_flags.py
+          tests/test_scale_rows_every_family.py tests/test_scale_rows_flag_layouts.py
+          tests/test_scale_rows_nested_families.py tests/test_shard_local_hook_forwards.py
       # Verify the spatial latent ratio from ComfyUI's checkpoint detection.
       # The real-ComfyUI cases skip in ordinary CI, which has no ComfyUI checkout.
       - name: Auto-topology latent ratio vs comfy master (CPU)
@@ -368,7 +373,6 @@ jobs:
       - name: Dropped-scale header gate vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
-          COMFY_DIR: ../ComfyUI
           COMFYUI_DIR: ../ComfyUI
         run: >-
           pytest -q tests/test_dropped_scale_gate.py tests/test_upstream_gate_damaged_header.py
@@ -379,7 +383,6 @@ jobs:
       - name: Forced family vs auto on every comfy model class (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
-          COMFY_DIR: ../ComfyUI
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_forced_family_comfy.py
       # A LoRA key on a parameter the FSDP wrap replicates bakes to ComfyUI's
@@ -387,7 +390,6 @@ jobs:
       - name: FSDP LoRA replicated-parameter bake vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
-          COMFY_DIR: ../ComfyUI
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_fsdp_lora_replicated.py
       # The FSDP quantized weight against comfy-kitchen's QuantizedTensor: its
@@ -428,7 +430,7 @@ jobs:
       - name: Mage forward vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
-          COMFY_DIR: ../ComfyUI
+          COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_mage_flow_comfy_differential.py
       # Check exact two-rank Ulysses HunyuanVideo output against stock ComfyUI.
       # Skip without ComfyUI or when CPU GEMM results vary with shard row count.
@@ -523,7 +525,7 @@ jobs:
       - name: Qwen Image 2.1 native forward vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
-          COMFY_DIR: ../ComfyUI
+          COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_qwen_image21_adapter.py tests/test_qwen_image21_prefix_cache.py
       # The fused-norm parity route (issue #54): the installed Flux-family and
       # Qwen Image 2.1 blocks still read the norm globals it keys on, a bound
@@ -532,13 +534,12 @@ jobs:
       - name: Flux-family and Qwen Image 2.1 fused-norm parity vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
-          COMFY_DIR: ../ComfyUI
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_adaln_parity_blocks.py
       - name: Wan Animate 2 native forward vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
-          COMFY_DIR: ../ComfyUI
+          COMFYUI_DIR: ../ComfyUI
         run: >-
           pytest -q
           tests/test_wan_variants.py::test_wan_animate2_real_comfy_two_rank_gloo_matches_stock
@@ -573,7 +574,6 @@ jobs:
       - name: Skip Layer Guidance carrier and LoRA shape guard vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
-          COMFY_DIR: ../ComfyUI
           COMFYUI_DIR: ../ComfyUI
         run: >-
           pytest -q
@@ -718,18 +718,18 @@ jobs:
       - name: Render-memory formula vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
-          # Use COMFY_DIR, not PYTHONPATH: the test selects ComfyUI's CPU path
+          # Use COMFYUI_DIR, not PYTHONPATH: the test selects ComfyUI's CPU path
           # before adding the checkout. PYTHONPATH lets pytest import
           # comfy.model_management too early, selecting the GPU path.
-          COMFY_DIR: ../ComfyUI
+          COMFYUI_DIR: ../ComfyUI
         run: >-
           pytest -q
           tests/test_render_memory_price.py::test_the_bound_mirrors_comfys_own_formula
       # Run the real-ComfyUI files and canary wrappers in one process to expose
       # sys.modules leaks that isolated runs miss. conftest.py identifies the
-      # leaking file. Set both environment names because tests use both. Every
-      # test file another step runs is listed here too, which
-      # tests/test_canary_path_filter.py checks.
+      # leaking file. Every real-ComfyUI test resolves COMFYUI_DIR (or COMFY_DIR)
+      # through tests/checkout_dir_helpers.py. Every test file another step runs is
+      # listed here too, which tests/test_canary_path_filter.py checks.
       # After green per-file and ci.yml runs, failures here can reflect cross-file
       # leaks, CPU-wheel or ComfyUI dependency differences, or the current-ComfyUI
       # case in test_int8_linear_layout.py, which runs only in this step.
@@ -746,7 +746,6 @@ jobs:
       - name: Real-comfy test files in one process (cross-file leaks, CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
-          COMFY_DIR: ../ComfyUI
           COMFYUI_DIR: ../ComfyUI
         run: >-
           pytest -q
@@ -754,6 +753,7 @@ jobs:
           tests/test_bake_equivalence.py
           tests/test_lora_cast_time.py
           tests/test_lora_partial_load.py
+          tests/test_partial_load_divergence.py
           tests/test_slab_hook_canary.py
           tests/test_lens_comfy_exactness.py
           tests/test_lens_text_projections.py

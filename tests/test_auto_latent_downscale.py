@@ -18,7 +18,6 @@ checkout or a failing import fails instead (``_comfy_checkout``).
 from __future__ import annotations
 
 import importlib
-import os
 import re
 import sys
 import types
@@ -28,6 +27,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch import latent_scale, render_memory_price
 from dgx_monarch.nodes import common
 from dgx_monarch.nodes.common import MeshSpec, ModelSpec
@@ -399,8 +399,8 @@ def _comfy_checkout() -> tuple[str, bool]:
     or a failing import must fail there, since a skip reports the step green
     without comparing anything. Plain CI names none and skips.
     """
-    named = os.environ.get("COMFYUI_DIR") or os.environ.get("COMFY_DIR")
-    return os.path.abspath(named or os.path.expanduser("~/ComfyUI")), named is not None
+    comfy_path = optional_comfy_dir()
+    return (str(comfy_path) if comfy_path is not None else None), comfy_dir_configured()
 
 
 def _import_comfy(name: str, required: bool):
@@ -419,20 +419,20 @@ def real_comfy():
     carries ``--cpu`` or a CPU-only runner dies on the CUDA branch.
     """
     comfy_dir, required = _comfy_checkout()
-    if required and not os.path.isdir(comfy_dir):
-        pytest.fail(f"COMFYUI_DIR or COMFY_DIR names no ComfyUI checkout: {comfy_dir}")
     preserved = {name: module for name, module in sys.modules.items()
                  if _is_comfy_module(name)}
     for name in preserved:
         sys.modules.pop(name, None)
     original_path = list(sys.path)
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     original_argv = sys.argv
     try:
         sys.argv = ["pytest-auto-latent-downscale", "--cpu"]
         try:
-            options = _import_comfy("comfy.options", required)
+            if not required and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
+            options = importlib.import_module("comfy.options")
             options.enable_args_parsing()
             supported = _import_comfy("comfy.supported_models", required)
             _import_comfy("comfy.model_detection", required)

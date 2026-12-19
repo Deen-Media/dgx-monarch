@@ -47,8 +47,28 @@ from pad_rows_comfy_helpers import (
 
 CHANNELS, TEXT_DIM, TEXT_ROWS, HEADS, HEAD_DIM = 4, 12, 5, 2, 16
 # (latent T, H, W) with spatial patch 2: patched heights 4 (nothing pads), 3
-# and 5 (one pad row per frame), over one or two frames.
-LATENTS = [(1, 8, 10), (1, 6, 10), (1, 10, 6), (2, 6, 10)]
+# and 5 (one pad row per frame), over one or two frames (both even and padded).
+LATENTS = [(1, 8, 10), (1, 6, 10), (1, 10, 6), (2, 8, 10), (2, 6, 10)]
+
+
+def _rank_major_perm(latent: tuple[int, int, int], world: int = WORLD) -> list[int]:
+    """Stock token indices in the gathered rank-major order AnimaAdapter produces.
+
+    Stock flattens ``(T, H, W)`` t-major, h-mid, w-minor. Sequence parallelism
+    shards H into ``world`` chunks of ``ceil(H / world)`` rows, so each rank
+    flattens its ``(T, h_local, W)`` chunk t-major and pure Ulysses drops pad
+    rows after concatenating rank 0, rank 1, ... in rank-major order.
+    """
+    t_count, h_lat, w_lat = latent
+    h, w = h_lat // 2, w_lat // 2
+    h_local = -(-h // world)
+    return [
+        t * (h * w) + row * w + col
+        for rank in range(world)
+        for t in range(t_count)
+        for row in range(rank * h_local, min(h, (rank + 1) * h_local))
+        for col in range(w)
+    ]
 
 
 @pytest.fixture(scope="module")
@@ -128,12 +148,13 @@ def _sharded(monkeypatch, comfy_cosmos, model, inputs, *, pure_ulysses=True, rin
 
 @pytest.mark.parametrize("nest", [True, False])
 def test_a_forward_reentered_from_a_block_keeps_the_outer_pads(monkeypatch, comfy_cosmos, nest):
-    """A block that runs the model once more, as a patch or wrapper might, re-enters
-    the forward, which names its own pad rows; on return the outer forward finds its
-    own rows again, so no pad (NaN here) reaches its output and the result is stock's."""
+    """A block that runs the model once more on a different unpadded geometry
+    clears the active pad rows during the inner call; on return the outer forward
+    must restore its own NaN-filled pad rows so no pad reaches its output."""
     model = _toy(comfy_cosmos)
-    inputs = _inputs((1, 6, 10), 1)  # patched height 3: one pad row on two ranks
-    expected, _calls = _stock(comfy_cosmos, model, inputs)
+    outer_inputs = _inputs((1, 6, 10), 1)  # patched height 3: one pad row on two ranks
+    inner_inputs = _inputs((1, 8, 10), 1)  # patched height 4: unpadded, clears pads[0]
+    expected, _calls = _stock(comfy_cosmos, model, outer_inputs)
     nan_pads(monkeypatch)
     harness = install(monkeypatch, _kernel(comfy_cosmos[1]))
     models = replicas(model)
@@ -141,23 +162,28 @@ def test_a_forward_reentered_from_a_block_keeps_the_outer_pads(monkeypatch, comf
     for rank_model in models:
         AnimaAdapter().inject_usp(rank_model, InjectionContext(
             topology_sp=WORLD, usp_attention=dispatch, pure_ulysses=True))
+    entered_by_rank: list[bool] = [False] * WORLD
 
     def call(rank_model):
+        rank_idx = models.index(rank_model)
         entered: list[bool] = []
 
         def reenter(_module, _args, _kwargs):
             if nest and not entered:
                 entered.append(True)
-                rank_model._forward(*inputs, transformer_options={})
+                entered_by_rank[rank_idx] = True
+                rank_model._forward(*inner_inputs, transformer_options={})
 
         handle = rank_model.blocks[0].register_forward_pre_hook(reenter, with_kwargs=True)
         try:
-            return rank_model._forward(*inputs, transformer_options={})
+            return rank_model._forward(*outer_inputs, transformer_options={})
         finally:
             handle.remove()
 
     outputs = run_ranks(harness, models, call)
+    assert entered_by_rank == [nest] * WORLD
     assert not torch.isnan(outputs[0]).any()
+    assert torch.equal(outputs[0], outputs[1])
     assert same(outputs[0], expected)
 
 
@@ -171,6 +197,7 @@ def test_pure_ulysses_attends_stock_keys_and_returns_stock_output(
     expected, stock_calls = _stock(comfy_cosmos, model, inputs)
     nan_pads(monkeypatch)
     outputs, harness = _sharded(monkeypatch, comfy_cosmos, model, inputs)
+    perm = _rank_major_perm(latent)
 
     assert len(stock_calls) == 2
     for rank in range(WORLD):
@@ -179,11 +206,70 @@ def test_pure_ulysses_attends_stock_keys_and_returns_stock_output(
         for (_entry, q, k, v), (stock_q, stock_k, stock_v) in zip(seen, stock_calls, strict=True):
             assert k.shape == stock_k.shape == (batch, _tokens(latent), HEADS * HEAD_DIM)
             assert not torch.isnan(k).any() and not torch.isnan(v).any()
-            if latent[0] == 1:
-                assert same(k, stock_k) and same(v, stock_v) and same(q, stock_q)
+            assert same(q, stock_q[:, perm])
+            assert same(k, stock_k[:, perm])
+            assert same(v, stock_v[:, perm])
     assert torch.equal(outputs[0], outputs[1])
     assert not torch.isnan(outputs[0]).any()
     assert same(outputs[0], expected)
+
+
+@pytest.mark.parametrize("latent", [(2, 8, 10), (2, 6, 10)], ids=["even-2f", "padded-2f"])
+def test_multiframe_rank_major_qkv_order_and_k_swap_control(monkeypatch, comfy_cosmos, latent):
+    """Independently labeled (T, H, W) coordinates verify multi-frame rank-major Q/K/V
+    permutation, restored output order, pad exclusion, and failure if K alone swaps."""
+    model = _toy(comfy_cosmos)
+    t_count, h_lat, w_lat = latent
+    t_idx = torch.arange(t_count, dtype=torch.float32).view(1, 1, t_count, 1, 1)
+    h_idx = torch.arange(h_lat, dtype=torch.float32).view(1, 1, 1, h_lat, 1)
+    w_idx = torch.arange(w_lat, dtype=torch.float32).view(1, 1, 1, 1, w_lat)
+    # Four channels carry distinct (t, h, w, composite) coordinate signatures.
+    x = torch.cat([
+        (0.3 * t_idx + 0.1).expand(1, 1, t_count, h_lat, w_lat),
+        (0.2 * h_idx - 0.4).expand(1, 1, t_count, h_lat, w_lat),
+        (0.15 * w_idx + 0.25).expand(1, 1, t_count, h_lat, w_lat),
+        (0.1 * t_idx + 0.05 * h_idx - 0.07 * w_idx).expand(1, 1, t_count, h_lat, w_lat),
+    ], dim=1).contiguous()
+    timesteps = torch.tensor([0.55])
+    context = torch.randn(1, TEXT_ROWS, TEXT_DIM, generator=torch.Generator().manual_seed(99))
+    inputs = (x, timesteps, context)
+
+    perm = _rank_major_perm(latent)
+    assert perm != list(range(_tokens(latent)))
+    expected, stock_calls = _stock(comfy_cosmos, model, inputs)
+    nan_pads(monkeypatch)
+    outputs, harness = _sharded(monkeypatch, comfy_cosmos, model, inputs)
+    for rank in range(WORLD):
+        for (_entry, q, k, v), (stock_q, stock_k, stock_v) in zip(
+            harness.seen[rank], stock_calls, strict=True
+        ):
+            assert not torch.isnan(q).any() and not torch.isnan(k).any() and not torch.isnan(v).any()
+            assert same(q, stock_q[:, perm]) and same(k, stock_k[:, perm]) and same(v, stock_v[:, perm])
+            # Distinct coordinate labels ensure permuting K alone breaks agreement.
+            swapped_k = k.clone()
+            swapped_k[:, [0, -1]] = swapped_k[:, [-1, 0]]
+            assert not same(swapped_k, stock_k[:, perm])
+    assert torch.equal(outputs[0], outputs[1])
+    assert not torch.isnan(outputs[0]).any()
+    assert same(outputs[0], expected)
+
+    # Negative control: swapping two keys inside K alone moves the rendered output off stock.
+    base_kernel = _kernel(comfy_cosmos[1])
+
+    def k_swap_kernel(q, k, v, heads):
+        swapped = k.clone()
+        swapped[:, [0, -1]] = swapped[:, [-1, 0]]
+        return base_kernel(q, swapped, v, heads)
+
+    bad_harness = install(monkeypatch, k_swap_kernel)
+    bad_models = replicas(model)
+    dispatch = base.make_usp_attention("TORCH_FLASH")
+    for rank_model in bad_models:
+        AnimaAdapter().inject_usp(rank_model, InjectionContext(
+            topology_sp=WORLD, usp_attention=dispatch, pure_ulysses=True))
+    bad_outputs = run_ranks(bad_harness, bad_models,
+                            lambda m: m._forward(*inputs, transformer_options={}))
+    assert not same(bad_outputs[0], expected)
 
 
 @pytest.mark.parametrize("latent", LATENTS)

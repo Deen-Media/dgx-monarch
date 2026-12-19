@@ -21,6 +21,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch.adapters import detect, wan_family
 from dgx_monarch.topology import choose_auto_topology
 from module_location_helpers import from_checkout
@@ -36,7 +37,6 @@ from benchmark.sweep import convert  # noqa: E402
 NAME = "dgx-monarch-wan22-ti2v"
 UNET = "wan2.2_ti2v_5B_fp16.safetensors"
 VAE = "wan2.2_vae.safetensors"
-COMFY_DIR = os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
 # The official graph's prompt, verbatim (comfyui-workflow-templates-json 0.1.126).
 PROMPT = ("Low contrast. In a retro 1970s-style subway station, a street musician plays in "
           "dim colors and rough textures. He wears an old jacket, playing guitar with focus. "
@@ -138,17 +138,21 @@ def _is_comfy_module(name: str) -> bool:
 @pytest.fixture(scope="module")
 def comfy():
     """Import real ComfyUI with --cpu, then leave sys.modules as found."""
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
     preserved = {n: m for n, m in sys.modules.items() if _is_comfy_module(n)}
     for name in preserved:
         sys.modules.pop(name, None)
     path_before, argv_before = list(sys.path), sys.argv
-    if os.path.isdir(COMFY_DIR) and COMFY_DIR not in sys.path:
-        sys.path.insert(0, COMFY_DIR)
+    if comfy_dir is not None and comfy_dir not in sys.path:
+        sys.path.insert(0, comfy_dir)
     try:
         sys.argv = ["pytest-wan22-ti2v", "--cpu"]
         try:
-            options = pytest.importorskip(
-                "comfy.options", reason="no ComfyUI on sys.path (comfy-canary job covers it)")
+            if not configured and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
+            import comfy.options as options
             options.enable_args_parsing()
             import comfy.ldm.modules.attention as attention
             import comfy.ops
@@ -158,7 +162,7 @@ def comfy():
         yield SimpleNamespace(WanModel=WanModel, ops=comfy.ops, attention=attention)
     finally:
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or from_checkout(module, COMFY_DIR)]
+                if _is_comfy_module(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)
@@ -189,6 +193,7 @@ def test_the_sharded_forward_matches_stock_with_per_frame_timesteps(comfy, monke
     with torch.no_grad():
         for parameter in model.parameters():
             parameter.copy_(torch.randn(parameter.shape) * 0.1)
+    model.requires_grad_(False)
     x, context, t = torch.randn(1, 8, 3, 4, 6), torch.randn(1, 4, 4), torch.tensor(timestep)
     with torch.no_grad():
         stock = model._forward(x, t, context)

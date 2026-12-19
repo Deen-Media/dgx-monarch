@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import errno
 import hashlib
 import io
 import json
@@ -855,6 +856,45 @@ def test_a_refused_read_keeps_what_another_source_of_the_same_process_showed(lay
     _guarded(4242, [b"sleep", b"60"], cwd=working / "site")
     assert _retire(request, capsys) == [f"REMOVED {other.name} 100", "RETIRED 1 0 1"]
     assert working.is_dir()
+
+
+@pytest.mark.parametrize("code", [errno.EPERM, errno.EIO], ids=["eperm-argument-fallback", "eio-holds-all-slots"])
+def test_retire_separates_eperm_argument_fallback_from_eio_holding_all_slots(layout, monkeypatch, capsys, code):
+    """EPERM on thread inspection falls back to arguments and holds only named slots; EIO holds every slot."""
+    base, request = _releases_with_a_prior_slot(layout)
+    named = _old_slot(base, "u-cccccccccccc-dddddddddddddddd", journal="finalized")
+    other = _old_slot(base, "u-dddddddddddd-eeeeeeeeeeeeeeee", journal="finalized")
+    _finalized(request, capsys)
+
+    process = retire_remote.RETIRE_PROC / "4242"
+    task = process / "task" / "4242"
+    (process / "fd").mkdir(parents=True)
+    (task / "fd").mkdir(parents=True)
+    (process / "maps").write_bytes(b"")
+    (task / "maps").write_bytes(b"")
+    (process / "environ").write_bytes(b"")
+    (task / "environ").write_bytes(b"")
+    cmdline = b"python3\0" + str(named / "site" / "run.py").encode() + b"\0"
+    (process / "cmdline").write_bytes(cmdline)
+    (task / "cmdline").write_bytes(cmdline)
+    (process / "cwd").symlink_to(base)
+    (task / "cwd").symlink_to(base)
+
+    real_read_bytes = Path.read_bytes
+
+    def gated_read_bytes(self: Path) -> bytes:
+        if self in (process / "environ", task / "environ"):
+            raise OSError(code, os.strerror(code))
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", gated_read_bytes)
+    lines = _retire(request, capsys)
+    if code == errno.EPERM:
+        assert lines == [f"REMOVED {other.name} 100", "RETIRED 1 0 1"]
+        assert named.is_dir() and not other.exists()
+    else:
+        assert lines == ["RETIRED 0 0 2"]
+        assert named.is_dir() and other.is_dir()
 
 
 def test_retire_reads_the_running_workers_own_source_path(layout, monkeypatch, capsys):

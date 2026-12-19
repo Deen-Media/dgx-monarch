@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import random
 import re
 import sys
@@ -47,6 +46,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+_TESTS_DIR = str(REPO / "tests")
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+from checkout_dir_helpers import require_comfy_dir  # noqa: E402
+
 # Values a template may use: offered by ComfyUI 0.43 and by master. Master's
 # prores and mov are left out because 0.43 lacks them.
 CREATE_VIDEO_CHOICES = {"bit_depth": ("auto", 8, 10),
@@ -55,7 +60,6 @@ CREATE_VIDEO_CHOICES = {"bit_depth": ("auto", 8, 10),
                         "codec": ("none", "auto", "h264", "av1")}
 SAVE_VIDEO_FORMATS = ("auto", "mp4", "mkv", "webm")
 SAVE_VIDEO_CODECS = ("auto", "h264", "av1")
-COMFY_DIR = Path(os.environ.get("COMFYUI_DIR", "../ComfyUI")).expanduser().resolve()
 TEMPLATE_DIRS = (
     REPO / "example_workflows",
     REPO / "tests" / "fixtures" / "workflows" / "generated",
@@ -478,7 +482,8 @@ def _parse_chain_failures(node_classes: dict, names: Callable) -> list[str]:
 
 
 def main() -> None:
-    node_classes = _comfy_and_pack_nodes()
+    comfy_dir = require_comfy_dir()
+    node_classes = _comfy_and_pack_nodes(comfy_dir)
     from comfy_api.internal import _ComfyNodeInternal
     from comfy_api.latest import _io
 
@@ -554,11 +559,11 @@ def main() -> None:
         for line in failures:
             print(f"FAIL {line}")
         raise SystemExit(
-            f"{len(failures)} template widget failures against comfy at {COMFY_DIR}"
+            f"{len(failures)} template widget failures against comfy at {comfy_dir}"
         )
     print(
         f"template widgets green: {len(templates)} templates, "
-        f"{len(placed)} node classes, comfy={COMFY_DIR}"
+        f"{len(placed)} node classes, comfy={comfy_dir}"
     )
 
 
@@ -625,10 +630,11 @@ def _templates() -> list[Path]:
             for path in sorted(directory.glob("*.json"))]
 
 
-def _comfy_and_pack_nodes() -> dict:
+def _comfy_and_pack_nodes(comfy_dir: Path | None = None) -> dict:
     """Comfy master's node classes on CPU, plus this pack's own."""
+    resolved = require_comfy_dir() if comfy_dir is None else comfy_dir
     sys.argv = ["dgxm-template-widget-canary", "--cpu"]
-    sys.path.insert(0, str(COMFY_DIR))
+    sys.path.insert(0, str(resolved))
 
     # Comfy ignores --cpu unless parsing is enabled before its device modules
     # load, the way main.py does it for a real server process.

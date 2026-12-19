@@ -24,6 +24,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+import test_minimax_h3_image_comfy as hi
+import test_p_h3_image_comfy_exactness as ph
 from pad_rows_comfy_helpers import ScaleRecorder, assert_scales_match, nan_pads, real_comfy
 
 WORLD = 2
@@ -239,6 +241,7 @@ def test_qwen_image21(monkeypatch, lat, refs):
         with torch.no_grad():
             for parameter in model.parameters():
                 parameter.normal_(mean=0.0, std=0.05)
+        model.requires_grad_(False)
         model.reset_prefix_cache(False)
         generator = torch.Generator().manual_seed(9)
         x = torch.randn(1, 64, *lat, generator=generator)
@@ -256,6 +259,7 @@ def test_qwen_image21(monkeypatch, lat, refs):
             num_attention_heads=2, context_in_dim=4, mlp_ratio=1, axes_dims_rope=(2, 2, 2),
             operations=ops.disable_weight_init)
         stock.load_state_dict(model.state_dict())
+        stock.requires_grad_(False)
         stock.reset_prefix_cache(False)
         recorder, expected = _whole(monkeypatch, stock, call)
         nan_pads(monkeypatch)
@@ -269,7 +273,6 @@ def test_qwen_image21(monkeypatch, lat, refs):
 # dim 0, video and audio heads after the gather; an odd latent pads.
 @pytest.mark.parametrize("lat,ref_count", [((5, 7), 0), ((6, 4), 1), ((4, 6), 2)])
 def test_minimax_h3(monkeypatch, lat, ref_count):
-    import test_p_h3_image_comfy_exactness as ph
     from dgx_monarch.adapters import minimax_h3
     from dgx_monarch.adapters.minimax_h3 import MiniMaxH3Adapter
 
@@ -304,7 +307,6 @@ def test_minimax_h3(monkeypatch, lat, ref_count):
 @pytest.mark.parametrize("case", ["odd-one-pad", "three-references",
                                   "text-across-the-shard-line-with-tags"])
 def test_minimax_h3_image(monkeypatch, case):
-    import test_minimax_h3_image_comfy as hi
     from dgx_monarch.adapters import minimax_h3_image
     from dgx_monarch.adapters.minimax_h3_image import MiniMaxH3ImageAdapter
 
@@ -417,6 +419,7 @@ def test_qwen_image(monkeypatch, hw, text_rows):
                 for name, parameter in model.named_parameters():
                     centre = 1.0 if "norm" in name else 0.0
                     parameter.copy_(torch.randn_like(parameter) * 0.1 + centre)
+            model.requires_grad_(False)
             return model
 
         generator = torch.Generator().manual_seed(8)

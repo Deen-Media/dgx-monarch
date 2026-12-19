@@ -40,7 +40,6 @@ comfy master. comfy.cli_args parses argv on import, so the fixture forces
 from __future__ import annotations
 
 import copy
-import os
 import sys
 import threading
 from collections import Counter
@@ -48,6 +47,7 @@ from collections import Counter
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch.adapters import base
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.pixeldit import Ideogram4Adapter
@@ -86,8 +86,9 @@ CASES = [
 _HELD = Comparisons()
 
 
-def _comfy_dir() -> str:
-    return os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
+def _comfy_dir() -> str | None:
+    path = optional_comfy_dir()
+    return str(path) if path is not None else None
 
 
 def _is_comfy_module(name: str) -> bool:
@@ -102,6 +103,7 @@ def comfy_ideogram4():
     under other names, so later stub-based files find the namespace as it was.
     One intra-op thread keeps the CPU reductions on one schedule and the run light.
     """
+    configured = comfy_dir_configured()
     comfy_dir = _comfy_dir()
     preserved = {name: module for name, module in sys.modules.items()
                  if _is_comfy_module(name)}
@@ -109,13 +111,14 @@ def comfy_ideogram4():
         sys.modules.pop(name, None)
     path_before, argv_before = list(sys.path), list(sys.argv)
     threads_before = torch.get_num_threads()
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     try:
         sys.argv = ["pytest-ideogram4-stock-equivalence", "--cpu"]
         try:
-            options = pytest.importorskip(
-                "comfy.options", reason="no ComfyUI on sys.path (comfy-canary job covers it)")
+            if not configured and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
+            import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
             ideogram = pytest.importorskip("comfy.ldm.ideogram4.model")
@@ -126,7 +129,7 @@ def comfy_ideogram4():
     finally:
         torch.set_num_threads(threads_before)
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or from_checkout(module, comfy_dir)]
+                if _is_comfy_module(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)
@@ -446,9 +449,24 @@ def test_a_waived_ring_render_still_attends_the_pad_row(
     assert stock_calls[0][1].shape[1] == rows
     assert (outputs[0] - expected).abs().max().item() > 0.0
     first, second = [call for call in kernel.calls if call[0] == 0][:2]
-    assert torch.count_nonzero(first[3][:, rows]) == 0
-    assert torch.count_nonzero(first[4][:, rows]) == 0
-    assert torch.count_nonzero(second[3][:, rows]) > 0
+    local = shard(rows, WORLD)
+    zero_probe = model.layers[0].attention.qkv(
+        torch.zeros(1, local, model.layers[0].attention.qkv.in_features))
+    if torch.count_nonzero(zero_probe) == 0:
+        assert torch.count_nonzero(first[3][:, rows]) == 0
+        assert torch.count_nonzero(first[4][:, rows]) == 0
+    else:
+        # A synthetic row-drift host can shift exact zeros by a subnormal ULP.
+        assert first[3][:, rows].abs().max().item() < 1e-30
+        assert first[4][:, rows].abs().max().item() < 1e-30
+    assert second[3][:, rows].abs().max().item() > 1e-4
+
+    # Missing-pad control: dropping the named pad row under pure Ulysses restores stock.
+    uly_outputs, uly_kernel, uly_drops = _sharded(monkeypatch, model, x, timesteps, context,
+                                                  pure_ulysses=True, ring_world=1)
+    assert uly_drops and all(drop == [rows] for drop in uly_drops)
+    assert all(call[3].shape[1] == rows for call in uly_kernel.calls)
+    assert torch.allclose(uly_outputs[0], expected, rtol=1e-4, atol=1e-5)
 
 
 # (text mask, image grid): masked tail and a masked token mid-prompt, on a

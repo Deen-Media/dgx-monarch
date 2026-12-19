@@ -200,6 +200,7 @@ class _MusicSelfAttention(torch.nn.Module):
         with torch.no_grad():
             for index, parameter in enumerate(self.parameters()):
                 parameter.copy_(_seeded(*parameter.shape, seed=seed + index))
+        self.requires_grad_(False)
 
     def forward(self, x, freqs):
         from comfy.ldm.flux.math import apply_rope1
@@ -886,3 +887,31 @@ def test_krea2_text_fusion_drops_the_pin(stubs, pure):
         return model._forward(x, torch.tensor([0.5]), context, transformer_options={}), pins
 
     assert_pins_dropped(stubs, run, krea2)
+
+
+def test_assert_pins_dropped_rejects_duplicate_site_masking_missed_site(stubs):
+    """Running one pinned site twice while another never runs must fail, even when
+    total pin invocations equal the site count."""
+    x = _seeded(1, 3, DIM, seed=31)
+
+    class _SkewedModel(torch.nn.Module):
+        def __init__(self, pins, pinned):
+            super().__init__()
+            self.first = StockAttention(pins, pinned)
+            self.second = StockAttention(pins, pinned)
+
+        def forward(self, hidden, transformer_options=None):
+            # Intentionally invokes self.first twice and skips self.second so
+            # sum(pin.runs) == 2 == len(pins) while self.second has runs == 0.
+            out = self.first(hidden, transformer_options=transformer_options)
+            return self.first(out, transformer_options=transformer_options)
+
+    def run(pinned):
+        pins = []
+        model = _SkewedModel(pins, pinned)
+        stock_attention.bind_stock_attention(model.first, "first")
+        stock_attention.bind_stock_attention(model.second, "second")
+        return model(x, transformer_options={}), pins
+
+    with pytest.raises(AssertionError, match="some site never ran its pin"):
+        assert_pins_dropped(stubs, run, stock_attention)

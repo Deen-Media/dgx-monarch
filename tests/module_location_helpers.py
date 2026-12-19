@@ -38,7 +38,14 @@ def from_checkout(module: object, comfy_dir: str) -> bool:
 
     A real comfy import also adds nodes, node_helpers, execution,
     latent_preview, server and more under no comfy prefix, and what the
-    checkout provided has to leave with it.
+    checkout provided has to leave with it. Normalize both lexical and
+    resolved paths so symlinked checkouts match consistently.
     """
     location = module_location(module)
-    return location is not None and os.path.abspath(location).startswith(comfy_dir + os.sep)
+    if location is None:
+        return False
+    abs_root = os.path.abspath(comfy_dir)
+    if os.path.abspath(location).startswith(abs_root + os.sep):
+        return True
+    real_root = os.path.realpath(abs_root)
+    return os.path.realpath(location).startswith(real_root + os.sep)

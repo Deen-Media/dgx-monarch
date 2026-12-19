@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -179,3 +180,136 @@ def test_nothing_recorded_means_nothing_to_stop(tmp_path):
         sys.path.remove(str(CANARY))
     assert canary_sessions.recorded(tmp_path / "absent") == []
     assert canary_sessions.stop_groups([]) == []
+
+
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="needs /proc")
+@pytest.mark.parametrize("stage", ["read", "lock", "write"])
+def test_start_session_cleans_unrecorded_child_when_registration_fails(tmp_path, monkeypatch, stage):
+    """If session registration fails at lock, read, or write after Popen, the new child group is
+    stopped and reaped, earlier recorded sessions remain intact, and no unrelated PID is signalled."""
+    import subprocess
+
+    monkeypatch.syspath_prepend(str(CANARY))
+    import canary_sessions
+
+    record = tmp_path / "sessions"
+    prior_pid = 99999991  # synthetic earlier record; must stay recorded and never be signalled
+    record.write_text(f"{prior_pid}\n", encoding="utf-8")
+    monkeypatch.setenv(canary_sessions.SESSIONS_ENV, str(record))
+    monkeypatch.setattr(canary_sessions, "_stopped", set())
+
+    started: list[subprocess.Popen] = []
+    real_popen = subprocess.Popen
+
+    class TrackPopen(real_popen):  # type: ignore[misc, valid-type]
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            started.append(self)
+
+    monkeypatch.setattr(subprocess, "Popen", TrackPopen)
+    signalled: list[int] = []
+    real_killpg = os.killpg
+    monkeypatch.setattr(os, "killpg", lambda grp, sig: signalled.append(grp) or real_killpg(grp, sig))
+
+    if stage == "lock":
+        class _FailLock:
+            def __enter__(self):
+                raise OSError("lock failed")
+
+            def __exit__(self, *_a):
+                return False
+
+        monkeypatch.setattr(canary_sessions, "_LOCK", _FailLock())
+    elif stage == "read":
+        monkeypatch.setattr(canary_sessions, "recorded", lambda _p: (_ for _ in ()).throw(OSError("read failed")))
+    else:
+        monkeypatch.setattr(canary_sessions, "_write", lambda _p, _g: (_ for _ in ()).throw(OSError("write failed")))
+
+    try:
+        with pytest.raises(OSError, match=f"{stage} failed"):
+            canary_sessions.start_session([sys.executable, "-c", "import time; time.sleep(600)"])
+
+        assert len(started) == 1
+        child = started[0]
+        assert child.poll() is not None and _gone(child.pid)
+        assert prior_pid not in signalled
+        assert set(signalled) <= {child.pid}
+        monkeypatch.undo()
+        assert canary_sessions.recorded(record) == [prior_pid]
+    finally:
+        for proc in started:
+            if proc.poll() is None:
+                try:
+                    real_killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    proc.kill()
+                proc.wait(timeout=5)
+
+
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="needs /proc")
+def test_lost_rank_smoke_second_launch_failure_cleans_first_session(tmp_path, monkeypatch):
+    """When the second Worker loop fails to start in monarch_lost_rank_smoke, the first started
+    loop is stopped and reaped, earlier session records stay intact, and unrelated PIDs are untouched."""
+    import subprocess
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(CANARY))
+    import canary_sessions
+
+    fake_actor = SimpleNamespace(
+        attach_to_workers=lambda **_k: None,
+        enable_transport=lambda *_a, **_k: None,
+        shutdown_context=lambda **_k: SimpleNamespace(get=lambda **_kw: None),
+        unhandled_fault_hook=None,
+    )
+    monkeypatch.setitem(sys.modules, "monarch", SimpleNamespace(actor=fake_actor))
+    monkeypatch.setitem(sys.modules, "monarch.actor", fake_actor)
+
+    spec = importlib.util.spec_from_file_location("monarch_lost_rank_smoke_under_test",
+                                                  CANARY / "monarch_lost_rank_smoke.py")
+    assert spec is not None and spec.loader is not None
+    smoke = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(smoke)
+
+    record = tmp_path / "sessions"
+    prior_pid = 99999992
+    record.write_text(f"{prior_pid}\n", encoding="utf-8")
+    monkeypatch.setenv(canary_sessions.SESSIONS_ENV, str(record))
+    monkeypatch.setattr(canary_sessions, "_stopped", set())
+
+    started: list[subprocess.Popen] = []
+    real_start = canary_sessions.start_session
+
+    def fail_on_second(argv, **kwargs):
+        if started:
+            raise BlockingIOError(11, "second loop failed to spawn")
+        proc = real_start([sys.executable, "-c", "import time; time.sleep(600)"])
+        started.append(proc)
+        return proc
+
+    signalled: list[int] = []
+    real_killpg = os.killpg
+    monkeypatch.setattr(os, "killpg", lambda grp, sig: signalled.append(grp) or real_killpg(grp, sig))
+    ports = iter([41201, 41202])
+    monkeypatch.setattr(smoke, "_free_port", lambda: next(ports))
+    monkeypatch.setattr(smoke.canary_sessions, "start_session", fail_on_second)
+    monkeypatch.setattr(smoke.canary_sessions, "arm_deadline", lambda _cb: None)
+
+    try:
+        with pytest.raises(BlockingIOError, match="second loop failed"):
+            smoke.run()
+
+        assert len(started) == 1
+        first = started[0]
+        assert first.poll() is not None and _gone(first.pid)
+        assert prior_pid not in signalled
+        assert set(signalled) <= {first.pid}
+        assert canary_sessions.recorded(record) == [prior_pid]
+    finally:
+        for proc in started:
+            if proc.poll() is None:
+                try:
+                    real_killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    proc.kill()
+                proc.wait(timeout=5)

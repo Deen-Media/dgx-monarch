@@ -2121,6 +2121,101 @@ def test_a_result_code_names_its_receipt_by_what_publication_answered():
     assert operator_receipt.receipt_failure("live_readiness_changed", None) == "live_readiness_changed_receipt_write_unknown"
 
 
+@pytest.mark.parametrize("uncertain", [True, False], ids=["unknown", "failed"])
+@pytest.mark.parametrize(
+    ("exit_kind", "expected_base"),
+    [
+        ("live_readiness_changed", "live_readiness_changed"),
+        ("apply_failed", "apply_failed"),
+        ("pre_config_service", "service_activation_failed"),
+        ("verification_unknown", "verification_unknown"),
+        ("verification_failed", "verification_failed"),
+    ],
+)
+def test_setup_apply_receipt_exits_distinguish_unknown_from_failed(
+    tmp_path: Path, exit_kind: str, expected_base: str, uncertain: bool
+):
+    """Every receipt publication exit in cli/setup_apply.py preserves unknown vs failed receipt status."""
+    target = tmp_path / "receipts" / "setup.json"
+
+    def write_receipt(_receipt, _path=None):
+        if uncertain:
+            raise operator_receipt._uncertain_publication_error("published, but folder close failed", target)
+        raise OSError("state directory unavailable")
+
+    if exit_kind == "live_readiness_changed":
+        runner, _calls = _runner([_payload(), _payload(dirty=True)])
+        ops = _ops(runner, write_receipt=write_receipt)
+        preview = _request(tmp_path)
+        plan = setup_command.build_setup_plan(preview, ops=ops)
+        outcome = setup_command.run_setup(replace(preview, apply=True, assume_yes=True), ops=ops, plan=plan)
+    elif exit_kind == "apply_failed":
+        runner, _calls = _runner()
+        default_roundtrip = setup_command.SetupOps().roundtrip
+        roundtrip_calls = 0
+
+        def fail_apply_roundtrip(text: str):
+            nonlocal roundtrip_calls
+            roundtrip_calls += 1
+            if roundtrip_calls >= 2:
+                raise OSError("roundtrip boom")
+            return default_roundtrip(text)
+
+        preview = _request(tmp_path)
+        plan = setup_command.build_setup_plan(preview, ops=_ops(runner))
+        ops = _ops(runner, write_receipt=write_receipt, roundtrip=fail_apply_roundtrip)
+        outcome = setup_command.run_setup(replace(preview, apply=True, assume_yes=True), ops=ops, plan=plan)
+    elif exit_kind == "pre_config_service":
+        runner, _calls = _runner()
+
+        def fail_services(service_request):
+            return _service_result(
+                service_request,
+                certainty=setup_services.ServiceCertainty.FAILED,
+                code="activation_failed",
+                changed=True,
+                compensated=True,
+            )
+
+        ops = _ops(runner, write_receipt=write_receipt, execute_services=fail_services)
+        outcome = setup_command.run_setup(
+            _request(tmp_path, apply=True, assume_yes=True, install_service=True, start_workers=True),
+            ops=ops,
+        )
+    elif exit_kind == "verification_unknown":
+        runner, _calls = _runner()
+        ops = _ops(
+            runner,
+            write_receipt=write_receipt,
+            execute_services=_successful_services,
+            compensate_services=_compensated_services,
+            run_doctor=lambda _config: True,
+            run_smoke=lambda _path, _comfy: (_ for _ in ()).throw(OSError("smoke transport lost")),
+        )
+        outcome = setup_command.run_setup(
+            _request(tmp_path, apply=True, assume_yes=True, install_service=True, start_workers=True, verify=True),
+            ops=ops,
+        )
+    else:
+        runner, _calls = _runner()
+        ops = _ops(
+            runner,
+            write_receipt=write_receipt,
+            execute_services=_successful_services,
+            compensate_services=_compensated_services,
+            run_doctor=lambda _config: True,
+            run_smoke=lambda _path, _comfy: {"result": "FAIL", "error": "sample_failed"},
+        )
+        outcome = setup_command.run_setup(
+            _request(tmp_path, apply=True, assume_yes=True, install_service=True, start_workers=True, verify=True),
+            ops=ops,
+        )
+
+    assert outcome.status == "partial"
+    assert outcome.receipt_written is (None if uncertain else False)
+    assert outcome.failure == f"{expected_base}_receipt_write_{'unknown' if uncertain else 'failed'}"
+
+
 # A re-apply over an existing file keeps the operator's override tables
 # (setup_config_carry.py, docs/CLUSTER.md#re-running-setup). The fabric block is
 # the switched-fabric override a four-Spark owner reported in the forum.

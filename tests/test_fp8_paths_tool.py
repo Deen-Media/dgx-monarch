@@ -10,13 +10,13 @@ from __future__ import annotations
 import importlib.util
 import json
 import math
-import os
 import struct
 import sys
 from pathlib import Path
 
 import pytest
 
+from checkout_dir_helpers import optional_comfy_dir
 from dgx_monarch.safetensors_header import DTYPE_BITS
 from dgx_monarch.stock_prefix_drift import SENSENOVA_KEYS
 from stock_prefix_checkouts import MASTER, RELEASE, write_checkout
@@ -297,10 +297,11 @@ def test_the_kept_keys_follow_the_named_checkouts_prefix_rule(tmp_path, capsys):
         assert json.loads(capsys.readouterr().out)["files"][0]["kitchen"] is kitchen, checkout
 
 
-@pytest.mark.skipif(not os.environ.get("COMFYUI_DIR"), reason="needs a ComfyUI checkout (COMFYUI_DIR)")
 def test_the_reproduced_rule_holds_on_the_checked_out_comfyui():
     """The comfy canary runs this against master and the newest release tag."""
-    comfy = Path(os.environ["COMFYUI_DIR"]).expanduser()
+    comfy = optional_comfy_dir()
+    if comfy is None:
+        pytest.skip("needs a ComfyUI checkout (COMFYUI_DIR or COMFY_DIR)")
     assert fp8_paths.check_rule(comfy) == [], (
         "ComfyUI changed how it picks a model's operations class; re-read "
         "comfy/ops.py pick_operations and update tools/fp8_paths.py and "

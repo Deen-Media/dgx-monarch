@@ -171,6 +171,11 @@ GATES_OUTSIDE_THE_DEV_EXTRA = {
         "CI installs first; the FSDP2 empty-shard test behind this gate runs "
         "in the canary's quantized-weight step, and a torch that moves the "
         "module skips it by name"),
+    "triton": (
+        "triton ships with CUDA PyTorch builds, not with the CPU torch wheel "
+        "used on hosted runners; the freeze-shutdown regression behind this "
+        "gate checks real triton nanobind teardown where triton is installed, "
+        "and the synthetic freeze-isolation tests beside it run everywhere"),
 }
 # `importorskip` names the module; the extra names the distribution that ships it.
 IMPORT_NAME_TO_DISTRIBUTION = {"yaml": "pyyaml", "PIL": "pillow"}

@@ -25,21 +25,134 @@ _SPEC.loader.exec_module(builder)
 def test_planted_file_names_of_unlisted_types_do_not_enter_the_fixture():
     recording = {
         "LoadImage": {"input": {"required": {"image": [
-            ["example.png", "planted_private_scan.tif", "planted_holiday.HEIC", "planted/sub/folder.png"],
+            ["example.png", "planted_private_scan.tif", "planted_holiday.HEIC", "planted/sub/folder.png",
+             "planted_extensionless_upload"],
             {"image_upload": True}]}}, "output": ["IMAGE", "MASK"]},
         "LoadAudio": {"input": {"required": {"audio": [
-            ["reference_audio.mp3", "planted_voice_memo.m4a", "default"], {"audio_upload": True}]}},
-            "output": ["AUDIO"]},
+            ["reference_audio.mp3", "planted_voice_memo.m4a", "planted_raw_audio"],
+            {"audio_upload": True}]}}, "output": ["AUDIO"]},
+        "LoadModel": {"input": {"required": {"model": [
+            ["public_model.safetensors", "planted_private.gguf", "default"], {}],
+            "sampler": [["euler", "dpmpp_2m"], {}]}}, "output": ["MODEL"]},
     }
     workflows = [{"workflow": {"nodes": [
         {"type": "LoadImage", "widgets_values": ["example.png", "image"]},
         {"type": "LoadAudio", "widgets_values": ["reference_audio.mp3"]},
+        {"type": "LoadModel", "widgets_values": ["public_model.safetensors", "euler"]},
     ]}}]
     fixture = builder.build(recording, workflows)
     assert fixture["LoadImage"]["input"]["required"]["image"][0] == ["example.png"]
-    # A choice that is no file name, such as a mode, stays.
-    assert fixture["LoadAudio"]["input"]["required"]["audio"][0] == ["reference_audio.mp3", "default"]
+    assert fixture["LoadAudio"]["input"]["required"]["audio"][0] == ["reference_audio.mp3"]
+    # Non-upload file lists keep non-file modes and ordinary enums stay whole.
+    assert fixture["LoadModel"]["input"]["required"]["model"][0] == ["public_model.safetensors", "default"]
+    assert fixture["LoadModel"]["input"]["required"]["sampler"][0] == ["euler", "dpmpp_2m"]
     assert "planted" not in repr(fixture)
+
+
+def test_upload_fields_are_trimmed_independently_of_filename_suffixes():
+    """Upload inputs with unknown-only, extensionless, nested dynamic-combo, or mixed choices strip
+    every unreferenced name while keeping referenced public choices and leaving ordinary enums intact."""
+    recording = {
+        "UnknownOnlyUpload": {
+            "input": {"required": {
+                "image": [["private_scan.tif", "private_photo.HEIC"], {"image_upload": True}],
+                "mode": [["fast", "accurate"], {}],
+            }},
+            "output": ["IMAGE"],
+        },
+        "ExtensionlessUpload": {
+            "input": {"required": {
+                "clip": ["COMBO", {"options": ["public_ref", "private_unlisted_a", "private_unlisted_b"],
+                                   "video_upload": True}],
+            }},
+            "output": ["VIDEO"],
+        },
+        "NestedDynamicUpload": {
+            "input": {"required": {
+                "source": ["COMFY_DYNAMICCOMBO_V3", {"default": "file", "options": [
+                    {"key": "file", "inputs": {"required": {
+                        "asset": [["keep_asset", "private_nested_item", "private_nested.raw"],
+                                  {"audio_upload": True, "default": "keep_asset"}],
+                        "quality": [["low", "high"], {}],
+                    }}},
+                ]}],
+            }},
+            "output": ["AUDIO"],
+        },
+        "NestedAutogrowUpload": {
+            "input": {"required": {
+                "items": ["COMFY_AUTOGROW_V3", {"template": {"input": {"required": {
+                    "clip": ["COMBO", {"options": ["keep_auto", "private_auto_raw"],
+                                       "video_upload": True, "default": "keep_auto"}],
+                }}}}],
+            }},
+            "output": ["VIDEO"],
+        },
+    }
+    workflows = [{"workflow": {"nodes": [
+        {"type": "UnknownOnlyUpload", "widgets_values": ["fast"]},
+        {"type": "ExtensionlessUpload", "widgets_values": ["public_ref"]},
+        {"type": "NestedDynamicUpload", "widgets_values": ["file", "keep_asset", "high"]},
+        {"type": "NestedAutogrowUpload", "widgets_values": ["keep_auto"]},
+    ]}}]
+    fixture = builder.build(recording, workflows)
+    assert fixture["UnknownOnlyUpload"]["input"]["required"]["image"][0] == ["placeholder.bin"]
+    assert fixture["UnknownOnlyUpload"]["input"]["required"]["mode"][0] == ["fast", "accurate"]
+    assert fixture["ExtensionlessUpload"]["input"]["required"]["clip"][1]["options"] == ["public_ref"]
+    nested_req = fixture["NestedDynamicUpload"]["input"]["required"]["source"][1]["options"][0]["inputs"]["required"]
+    assert nested_req["asset"][0] == ["keep_asset"]
+    assert nested_req["quality"][0] == ["low", "high"]
+    autogrow_req = fixture["NestedAutogrowUpload"]["input"]["required"]["items"][1]["template"]["input"]["required"]
+    assert autogrow_req["clip"][1]["options"] == ["keep_auto"]
+    assert "private" not in repr(fixture)
+
+
+def test_nested_upload_defaults_outside_trimmed_choices_are_rejected():
+    """Planted private defaults inside COMFY_DYNAMICCOMBO_V3 and COMFY_AUTOGROW_V3 uploads fail build()."""
+    import pytest
+
+    dynamic_recording = {
+        "DynDefault": {
+            "input": {"required": {
+                "source": ["COMFY_DYNAMICCOMBO_V3", {"options": [
+                    {"key": "file", "inputs": {"required": {
+                        "asset": [["keep_asset", "private_secret.png"],
+                                  {"image_upload": True, "default": "private_secret.png"}],
+                    }}},
+                ]}],
+            }},
+            "output": ["IMAGE"],
+        },
+    }
+    autogrow_recording = {
+        "GrowDefault": {
+            "input": {"required": {
+                "items": ["COMFY_AUTOGROW_V3", {"template": {"input": {"required": {
+                    "clip": ["COMBO", {"options": ["keep_auto", "private_secret.mp4"],
+                                       "video_upload": True, "default": "private_secret.mp4"}],
+                }}}}],
+            }},
+            "output": ["VIDEO"],
+        },
+    }
+    selector_recording = {
+        "DynSelectorDefault": {
+            "input": {"required": {
+                "source": ["COMFY_DYNAMICCOMBO_V3", {"default": "private_secret.png", "options": [
+                    {"key": "file", "inputs": {"required": {
+                        "asset": [["keep_asset"], {"image_upload": True}],
+                    }}},
+                ]}],
+            }},
+            "output": ["IMAGE"],
+        },
+    }
+    with pytest.raises(SystemExit, match="a default left its trimmed choice list"):
+        builder.build(dynamic_recording, [{"workflow": {"nodes": [{"type": "DynDefault", "widgets_values": ["keep_asset"]}]}}])
+    with pytest.raises(SystemExit, match="a default left its trimmed choice list"):
+        builder.build(autogrow_recording, [{"workflow": {"nodes": [{"type": "GrowDefault", "widgets_values": ["keep_auto"]}]}}])
+    with pytest.raises(SystemExit, match="a default left its trimmed choice list"):
+        builder.build(selector_recording, [{"workflow": {"nodes": [{"type": "DynSelectorDefault", "widgets_values": ["file", "keep_asset"]}]}}])
 
 
 def test_the_stock_text_class_list_keeps_stock_classes_with_text_in_and_text_out(tmp_path):

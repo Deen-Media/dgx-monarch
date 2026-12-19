@@ -34,13 +34,13 @@ job runs it against master and the newest release.
 from __future__ import annotations
 
 import json
-import os
 import sys
 from types import SimpleNamespace
 
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch import attention_pins
 from module_location_helpers import from_checkout
 
@@ -48,9 +48,9 @@ PINS = {"blocks.0.attn.comfy_attention.config": [{"attention": "comfy_kitchen_in
         "blocks.1.attn.comfy_attention.config": [{"attention": "comfy_kitchen_sol", "tau": 0.5}]}
 
 
-def _comfy_dir() -> str:
-    value = os.environ.get("COMFYUI_DIR") or os.environ.get("COMFY_DIR") or "~/ComfyUI"
-    return os.path.abspath(os.path.expanduser(value))
+def _comfy_dir() -> str | None:
+    path = optional_comfy_dir()
+    return str(path) if path is not None else None
 
 
 def _is_comfy_module(name: str) -> bool:
@@ -60,24 +60,27 @@ def _is_comfy_module(name: str) -> bool:
 @pytest.fixture
 def comfy():
     """Import real comfy on its CPU path, then put sys.modules back as found."""
+    configured = comfy_dir_configured()
     comfy_dir = _comfy_dir()
     preserved = {n: m for n, m in sys.modules.items() if _is_comfy_module(n)}
     for name in preserved:
         sys.modules.pop(name, None)
     original_path = list(sys.path)
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     original_argv = sys.argv
     try:
         sys.argv = ["pytest-attention-pin-slab", "--cpu"]
         try:
-            options = pytest.importorskip("comfy.options", reason="no ComfyUI checkout on sys.path")
+            if not configured and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI checkout on sys.path")
+            import comfy.options as options
             options.enable_args_parsing()
-            utils = pytest.importorskip("comfy.utils")
-            pytest.importorskip("comfy.model_base")
-            attention = pytest.importorskip("comfy.ldm.modules.attention")
-            patcher = pytest.importorskip("comfy.model_patcher")
-            management = pytest.importorskip("comfy.model_management")
+            import comfy.ldm.modules.attention as attention
+            import comfy.model_base  # noqa: F401
+            import comfy.model_management as management
+            import comfy.model_patcher as patcher
+            import comfy.utils as utils
         finally:
             sys.argv = original_argv
         if not hasattr(attention, "ComfyAttention"):
@@ -85,7 +88,7 @@ def comfy():
         yield SimpleNamespace(utils=utils, attention=attention, patcher=patcher, management=management)
     finally:
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or from_checkout(module, comfy_dir)]
+                if _is_comfy_module(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)

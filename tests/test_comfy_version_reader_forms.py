@@ -14,14 +14,19 @@ from dgx_monarch.adapters import int8_linear_layout
 READ = [
     ('__version__ = "0.47.0"\n', "0.47.0"),
     ('__version__ = "0.46.0"\n__version__: str = "0.47.0"\n', "0.47.0"),
+    ('__version__: str = "0.46.0"\n__version__ = "0.47.0"\n', "0.47.0"),
+    ('__version__: str = "0.47.0"\n__version__ = "0.46.0"\n', "0.46.0"),
+    ('__version__ = "0.47.0"\n__version__: str = "0.46.0"\n', "0.46.0"),
     ('__version__ = "0.46.0"\nx = __version__ = "0.47.0"\n', "0.47.0"),
     ('__version__ = "0.46.0"\n__version__ = y = "0.47.0"\n', "0.47.0"),
     ('__version__ = "0.47.0"\n__version__: str\n', "0.47.0"),            # an annotation alone binds nothing
     ('"""ComfyUI."""\nimport os\n__version__ = "0.47.0"\nx, y = 1, 2\n', "0.47.0"),
     ('__version__ = "0.46.0"\n__version__: str = compute()\n', None),
+    ('__version__: str = "0.46.0"\n__version__ = compute()\n', None),
 ]
 UNREAD = [
     '__version__ = "0.46.0"\n__version__, y = "0.47.0", 1\n',
+    '__version__: str = "0.46.0"\nif True:\n    __version__ = "0.47.0"\n',
     '__version__ = "0.46.0"\n[__version__, y] = "0.47.0", 1\n',
     '__version__ = "0.46.0"\n*__version__, = ("0.47.0",)\n',
     '__version__ = "0.46.0"\n__version__ += ".1"\n',

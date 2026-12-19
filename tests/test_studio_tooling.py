@@ -497,3 +497,121 @@ def test_frontend_modules_stay_below_the_documented_line_limit():
             for path in sorted((REPO / "studio" / "src").rglob("*"))
             if path.suffix in {".ts", ".svelte"} and (count := len(path.read_text().splitlines())) >= 500}
     assert not long
+
+
+@pytest.mark.parametrize("bad_origin", [
+    "https://127.0.0.1:18221",
+    "http://example.com:18221",
+    "http://192.0.2.10:18221",
+    "http://user@127.0.0.1:18221",
+    "http://user:pass@127.0.0.1:18221",
+    "http://127.0.0.1:18221/",
+    "http://127.0.0.1:18221/prefix",
+    "http://127.0.0.1:18221?a=1",
+    "http://127.0.0.1:18221#frag",
+    "http://127.0.0.1",
+    "http://127.0.0.1:",
+    "http://127.0.0.1:0",
+    "http://127.0.0.1:080",
+    "http://127.0.0.1:65536",
+    "http://127.0.0.1:abc",
+    "http://127.0.0.1:+18221",
+    "http://::1:18221",
+    " http://127.0.0.1:18221",
+    "http://127.0.0.1:18\t221",
+    "http://127.0.0.1:18\r221",
+    "http://127.0.0.1:18\n221",
+])
+def test_http_smoke_rejects_invalid_origin_before_reading_token_file(tmp_path, scripts, monkeypatch, bad_origin):
+    """Invalid origins fail argparse validation before the token file is opened or read."""
+    token_file = tmp_path / "secret.token"
+    token_file.write_text("unused-fake-token\n", encoding="utf-8")
+    reads: list[Path] = []
+    real_read_text = Path.read_text
+
+    def spy_read_text(self, *args, **kwargs):
+        if self == token_file:
+            reads.append(self)
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", spy_read_text)
+    with pytest.raises(SystemExit) as exited:
+        scripts.smoke.main(["--companion", bad_origin, "--token-file", str(token_file)])
+    assert exited.value.code == 2
+    assert reads == []
+
+
+@pytest.mark.parametrize("valid_origin", [
+    "http://127.0.0.1:18221",
+    "http://localhost:18221",
+    "http://[::1]:18221",
+])
+def test_http_smoke_accepts_bare_loopback_origins(scripts, valid_origin):
+    assert scripts.smoke.validate_origin(valid_origin) == valid_origin
+
+
+@pytest.mark.parametrize("redirect_on", ["capabilities", "catalog"])
+@pytest.mark.parametrize("status_code", [301, 302, 303, 307, 308])
+def test_http_smoke_refuses_redirects_without_sending_a_second_request(
+    scripts, monkeypatch, redirect_on, status_code
+):
+    """Production opener refuses 3xx redirects on /capabilities and later routes without a second request."""
+    from email import message_from_string
+    from io import BytesIO
+    from urllib.request import HTTPHandler
+    from urllib.response import addinfourl
+
+    seen_urls: list[str] = []
+
+    def fake_http_open(self, req):
+        assert req.host == "127.0.0.1:18221"
+        assert not req.has_proxy()
+        seen_urls.append(req.full_url)
+        if req.full_url.endswith("/" + redirect_on):
+            hdrs = message_from_string("Location: http://198.51.100.2:9999/steal\n")
+            resp = addinfourl(BytesIO(b""), hdrs, req.full_url, code=status_code)
+            resp.msg = "Redirect"
+            return resp
+        body = json.dumps({"schema_version": "1.0", "operations": []}).encode()
+        resp = addinfourl(BytesIO(body), message_from_string("Content-Type: application/json\n"),
+                          req.full_url, code=200)
+        resp.msg = "OK"
+        return resp
+
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.setenv("http_proxy", "http://198.51.100.9:8080")
+    monkeypatch.setenv("HTTP_PROXY", "http://198.51.100.9:8080")
+    monkeypatch.setattr(HTTPHandler, "http_open", fake_http_open)
+    with pytest.raises(RuntimeError, match=f"Refusing HTTP {status_code} redirect"):
+        scripts.smoke.run("http://127.0.0.1:18221", "fake-smoke-token")
+
+    expected_count = 1 if redirect_on == "capabilities" else 2
+    assert len(seen_urls) == expected_count
+    assert all(url.startswith("http://127.0.0.1:18221/api/v1/") for url in seen_urls)
+
+
+def test_http_smoke_custom_opener_still_refuses_3xx_response(scripts):
+    """Even a custom opener that returns a 3xx response directly is refused before body parsing."""
+    seen: list[str] = []
+
+    class _RawRedirectResponse:
+        status = 307
+
+        def read(self):
+            return b""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    class _FakeOpener:
+        def open(self, req, timeout=10):
+            seen.append(req.full_url)
+            return _RawRedirectResponse()
+
+    with pytest.raises(RuntimeError, match="Refusing HTTP 307 redirect"):
+        scripts.smoke.run("http://127.0.0.1:18221", "fake-smoke-token", opener=_FakeOpener())
+    assert seen == ["http://127.0.0.1:18221/api/v1/capabilities"]

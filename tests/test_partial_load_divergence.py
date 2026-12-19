@@ -14,11 +14,15 @@ rank is left alone inside a collective.
 """
 from __future__ import annotations
 
+import importlib.util
+import os
 import sys
 from pathlib import Path
 
 import pytest
 import torch
+
+from real_comfy_helpers import restore_comfy_modules, snapshot_comfy_parents
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
@@ -373,28 +377,50 @@ def test_the_wrapper_refuses_after_a_partial_load(monkeypatch):
     assert executor.calls == 1
 
 
+def _resolve_comfy_dir() -> str | None:
+    configured = os.environ.get("COMFYUI_DIR") or os.environ.get("COMFY_DIR")
+    if configured:
+        return os.path.abspath(configured)
+    try:
+        if importlib.util.find_spec("comfy.patcher_extension") is not None:
+            return None
+    except (ImportError, ValueError):
+        pass
+    return os.path.abspath(os.path.expanduser("~/ComfyUI"))
+
+
 def test_install_is_world_gated_and_idempotent(monkeypatch):
-    pe = pytest.importorskip(
-        "comfy.patcher_extension", reason="no ComfyUI on sys.path (canary job covers it)")
+    before = dict(sys.modules)
+    parent_attrs = snapshot_comfy_parents(before)
+    path_before = list(sys.path)
+    comfy_dir: str | None = None
+    try:
+        comfy_dir = _resolve_comfy_dir()
+        if comfy_dir and os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+            sys.path.insert(0, comfy_dir)
+        pe = pytest.importorskip(
+            "comfy.patcher_extension", reason="no ComfyUI on sys.path (canary job covers it)")
 
-    class _Patcher:
-        def __init__(self):
-            self.model_options: dict = {}
+        class _Patcher:
+            def __init__(self):
+                self.model_options: dict = {}
 
-    def installed(patcher):
-        return pe.get_wrappers_with_key(
-            pe.WrappersMP.PREPARE_SAMPLING, guard.WRAPPER_KEY,
-            patcher.model_options, is_model_options=True)
+        def installed(patcher):
+            return pe.get_wrappers_with_key(
+                pe.WrappersMP.PREPARE_SAMPLING, guard.WRAPPER_KEY,
+                patcher.model_options, is_model_options=True)
 
-    solo = _Patcher()
-    guard.install(solo, 1)
-    guard.install(solo, None)
-    assert installed(solo) == [], "world 1 has nothing to disagree about"
+        solo = _Patcher()
+        guard.install(solo, 1)
+        guard.install(solo, None)
+        assert installed(solo) == [], "world 1 has nothing to disagree about"
 
-    pair = _Patcher()
-    guard.install(pair, 2)
-    assert len(installed(pair)) == 1
-    # comfy appends under one key, so without the check a re-injection across a
-    # residency respelling would add a second exchange to every sample.
-    guard.install(pair, 2)
-    assert len(installed(pair)) == 1
+        pair = _Patcher()
+        guard.install(pair, 2)
+        assert len(installed(pair)) == 1
+        # comfy appends under one key, so without the check a re-injection across a
+        # residency respelling would add a second exchange to every sample.
+        guard.install(pair, 2)
+        assert len(installed(pair)) == 1
+    finally:
+        restore_comfy_modules(before, path_before, comfy_dir, parent_attrs=parent_attrs)

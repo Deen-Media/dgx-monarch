@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+import test_minimax_h3_image_comfy as hi
 from dgx_monarch import family_select, topology_fold
 from dgx_monarch.nodes import auto_streams, called_rows, common, render_preflight
 from dgx_monarch.nodes.common import MeshSpec, ModelSpec
@@ -854,7 +855,6 @@ def test_the_header_read_builds_every_readers_released_class(monkeypatch, tmp_pa
     read says so once per file."""
     import json
 
-    import test_minimax_h3_image_comfy as hi
     from dgx_monarch.adapters import stream_rows
     from real_comfy_helpers import real_comfy
 
