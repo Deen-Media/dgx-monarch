@@ -2093,17 +2093,17 @@
       "test_world_3_auto_refuses_a_padded_total_with_the_workers_card": "53555b0263cc9a66"
     },
     "tests/test_h3_sharded_masked_rows_comfy.py": {
-      "test_a_masked_padded_ring_refuses_before_any_block": "4268cbf94cbae0f2",
-      "test_a_pdd_head_bank_takes_stocks_per_row_head_rows_under_a_mask": "1c0340ef77068868",
-      "test_each_rank_hands_its_blocks_stocks_rows_in_stocks_forms": "3373741ba9a5a884",
-      "test_each_ranks_segments_cover_its_rows_in_stocks_forms": "12d632672105c327",
-      "test_mask_boundaries_match_stock_in_the_plan_and_forward": "7c8b12de17f50b7c",
-      "test_the_plan_gives_stocks_times_rows_and_head_rows": "73a0dd12b5ca4a0f",
-      "test_the_sharded_forward_gives_stocks_bits_under_a_mask": "951038d14e334b41",
-      "test_the_sharded_forward_gives_stocks_bits_without_a_mask": "366abbce2a0acfe5",
-      "test_the_shared_output_head_modulates_each_row_independently": "8b9cb9464670413f",
-      "test_three_and_four_ranks_give_stocks_output_under_a_mask": "bb3de022c50a3f2f",
-      "test_video_patch_generation_threshold": "8cb8b4ec2b93e10d"
+      "test_a_masked_padded_ring_refuses_before_any_block": "9094498b9e52e061",
+      "test_a_pdd_head_bank_takes_stocks_per_row_head_rows_under_a_mask": "69e17d72123216be",
+      "test_each_rank_hands_its_blocks_stocks_rows_in_stocks_forms": "86ee830d61547b72",
+      "test_each_ranks_segments_cover_its_rows_in_stocks_forms": "4bb76c09bb10256a",
+      "test_mask_boundaries_match_stock_in_the_plan_and_forward": "0bb5c344c8c29803",
+      "test_the_plan_gives_stocks_times_rows_and_head_rows": "5178d81ad052ec0c",
+      "test_the_sharded_forward_gives_stocks_bits_under_a_mask": "5e56a8e81815d746",
+      "test_the_sharded_forward_gives_stocks_bits_without_a_mask": "f75d483481193000",
+      "test_the_shared_output_head_modulates_each_row_independently": "dc534e65a78a7bb8",
+      "test_three_and_four_ranks_give_stocks_output_under_a_mask": "1d69fad7640d9db2",
+      "test_video_patch_generation_threshold": "23330327b0adea84"
     },
     "tests/test_h3_sigma_shift.py": {
       "test_a_one_frame_h3_latent_without_the_shift_refuses_with_the_node_named": "435fcecf49c07098",

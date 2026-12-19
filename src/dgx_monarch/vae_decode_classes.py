@@ -236,7 +236,7 @@ def _is_torch_module_call(
     if pos >= 0 and ops[pos].opname == "PRECALL":
         pos -= 1
     attrs: list[str] = []
-    while pos >= 0 and ops[pos].opname == "LOAD_ATTR":
+    while pos >= 0 and (ops[pos].opname == "LOAD_ATTR" or (not attrs and ops[pos].opname == "LOAD_METHOD")):
         attrs.append(str(ops[pos].argval))
         pos -= 1
     if pos < 0 or ops[pos].opname != "LOAD_GLOBAL":

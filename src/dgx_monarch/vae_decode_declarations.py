@@ -5,6 +5,7 @@ from __future__ import annotations
 import builtins
 import dis
 import functools
+import struct
 import sys
 import types
 from enum import Enum, EnumType, Flag, IntEnum, IntFlag, ReprEnum, StrEnum
@@ -125,12 +126,8 @@ DECLARATIONS = {
     "comfy.ldm.minimax.vae.MiniMaxH3VideoVAE.__init__": {
         "bd8d7d593b92c5d2079d15b17274cbabaaefa407d3de6a3f487155f86fc7edaa",
     },
-    "comfy.ops.CombinedLinear.__init__": {
-        "84d24e875231686c2621563411e9c6c6ac55b66e34dac554cd545b4e204fdd1f",
-    },
-    "comfy.ldm.minimax.vae.EncoderFCN3D.__init__": {
-        "9e2ea6e07338b0146b8d4b50845700d4625bac93544e3562fe892d538d052cbd",
-    },
+    "comfy.ops.CombinedLinear.__init__": {"84d24e875231686c2621563411e9c6c6ac55b66e34dac554cd545b4e204fdd1f"},
+    "comfy.ldm.minimax.vae.EncoderFCN3D.__init__": {"9e2ea6e07338b0146b8d4b50845700d4625bac93544e3562fe892d538d052cbd"},
     # Release dependencies. Matching these does not authorize a stream or VBAR transfer.
     "comfy_aimdo.model_vbar.vbar_unpin": {"e9f73c2a374de624da14e3dce28f2d88ab779da5ee1c47600daecc2f58712384"},
     "comfy.model_management.current_stream": {"379df824c4e0f21a9191a4fecc14b07e9bd9da61b6eff0efca2f1e0bdd60778b"},
@@ -152,12 +149,8 @@ DECLARATIONS = {
     "comfy.ldm.modules.diffusionmodules.model.torch_cat_if_needed": {
         "4b3fd58b5704f3e2f0b75ce3d2ace9343023c62c5a21759be88506f27f7a52a5",
     },
-    "comfy.ops.materialize_meta_param": {
-        "e566459f01caed4e839fc507dc5830ad9775af6deeb292e0f02f201885debb07",
-    },
-    "disable_weight_init._zero_init_parameter": {
-        "21e958faa956cc4a10a8e544ae755dbd4bf4fb302675a9b6b5d51669ccbc6bf2",
-    },
+    "comfy.ops.materialize_meta_param": {"e566459f01caed4e839fc507dc5830ad9775af6deeb292e0f02f201885debb07"},
+    "disable_weight_init._zero_init_parameter": {"21e958faa956cc4a10a8e544ae755dbd4bf4fb302675a9b6b5d51669ccbc6bf2"},
     "disable_weight_init._lazy_load_from_state_dict": {
         "e36a36868254d665cdf3e847d9176a202268dcca8495e8ef60019dc17b693dfb",
     },
@@ -222,7 +215,10 @@ DECLARATIONS = {
     "attention_sub_quad": {"99070ce0c451460a16f84019a2854e24342b834f28bc21390b6a1e6446dd3edf"},
     "attention_split": {"c31ab58c4c355d9ec5744881e6ada7599ae6d86570daf6ae683e60f9dc01ce2a"},
     "slice_attention": {"45e4597dbddb9d4a4eb5b35953ab6ea502251d16b2d6c2f7fab2d8ed873239f3"},
-    "MiniMaxH3VideoVAE._decode_tile_row": {"fb1d3e5609cba012efeb9d21f50c62e90297d1c4d84492c10a4e5ec916252307"},
+    "MiniMaxH3VideoVAE._decode_tile_row": {
+        "fb1d3e5609cba012efeb9d21f50c62e90297d1c4d84492c10a4e5ec916252307",
+        "5d9e0ecbaabf15bea524fb95991e855ad0974016235df9cbbbcc7bd345b814ba",
+    },
     "get_max_chunk_size": {"3794d5a231c40c83bbb075022cd329c23c17be25d3bd480c7dc8c1ceb6ee33a3"},
     "_limited": {"abc59c2086db5a36a717136a6088cdd8648de3513221d9ddc8fe4f7a80578536"},
     "virtual_memory_total": {"5c2c6b97e3cd77873a8159fbf6839089e98b0465b6d72ba21e47719ae0399817"},
@@ -385,12 +381,13 @@ def safe_enum_class(cls: type) -> list[tuple[str, Any, dict[str, Any], list[tupl
     h_entries: list[tuple[str, Any, dict[str, Any], list[tuple[str, Any]]]] = (
         [("hval:absent", None, {}, [])] if "_hashable_values_" not in cdict else
         [("hval:present", len(hvals), {}, []), *((f"hval:{i}", x, {}, []) for i, x in enumerate(hvals))])
+    _vk = lambda k: struct.pack(">d", k).hex() if type(k) is float else repr(k)  # noqa: E731
     return [
         *((f"member:{i}:{k}->{cache[id(m)][0]}", *cache[id(m)][1:]) for i, (k, m) in enumerate(members.items())),
         *((f"order:{i}:{k}->{cache[id(members[k])][0]}", *cache[id(members[k])][1:]) for i, k in enumerate(mnames)),
         *((f"attr:{k}->{cache[id(v)][0]}", *cache[id(v)][1:]) for k, v in sorted(cdict.items()) if type(v) is cls and k not in members),
-        *((f"val:{type(k).__name__}:{k!r}->{cache[id(m)][0]}", *cache[id(m)][1:])
-          for k, m in sorted((v2m or {}).items(), key=lambda kv: (type(kv[0]).__name__, repr(kv[0])))),
+        *((f"val:{type(k).__name__}:{_vk(k)}->{cache[id(m)][0]}", *cache[id(m)][1:])
+          for k, m in sorted((v2m or {}).items(), key=lambda kv: (type(kv[0]).__name__, _vk(kv[0])))),
         *h_entries,
     ]
 

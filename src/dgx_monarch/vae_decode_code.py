@@ -99,20 +99,16 @@ def _own_original(fn: Any) -> Any:
         return None
     namespace = fn.__globals__
     module = str(namespace.get("__name__", ""))
-    if not module.startswith(f"{__package__}.") or sys.modules.get(module) is None:
-        return None
-    if vars(sys.modules[module]) is not namespace:
+    if (not module.startswith(f"{__package__}.") or sys.modules.get(module) is None
+            or vars(sys.modules[module]) is not namespace):
         return None
     source = module[len(__package__) + 1:]
     for factory, attr, cell_name in _SHIMS.get(source, ()):
         code = getattr(namespace.get(factory), "__code__", None)
         if code is None or not any(fn.__code__ is c for c in code.co_consts):
             continue
-        original = vars(fn).get(attr)
-        if not callable(original):
-            return None
-        closure = fn.__closure__
-        if closure is None:
+        original, closure = vars(fn).get(attr), fn.__closure__
+        if not callable(original) or closure is None:
             return None
         try:
             index = fn.__code__.co_freevars.index(cell_name)
@@ -292,10 +288,6 @@ class _Reader:
             raise NoCensus("a function's inputs are too large or nested to compare")
         kind = type(value)
         if any(kind is scalar for scalar in _PLAIN):
-            if kind is float:
-                return "float:" + struct.pack(">d", value).hex()
-            if kind is complex:
-                return "complex:" + struct.pack(">dd", value.real, value.imag).hex()
             if kind is int and value.bit_length() > 4096:
                 raise NoCensus("a captured integer is too large to compare")
             if kind is str or kind is bytes:
@@ -368,6 +360,12 @@ class _Reader:
         """Stable text for code constants and for bindings outside an argument or cell."""
         cls = _safe_type(value)
         if isinstance(value, _PLAIN):
+            if isinstance(value, float):
+                tag = "float" if cls is float else qualified(cls)
+                return f"{tag}:{struct.pack('>d', float.__float__(value)).hex()}"
+            if isinstance(value, complex):
+                tag = "complex" if cls is complex else qualified(cls)
+                return f"{tag}:{struct.pack('>dd', complex.real.__get__(value), complex.imag.__get__(value)).hex()}"
             return f"{cls.__name__}:{value!r}"
         if depth > _DEPTH:
             raise NoCensus("a function's constants nest too deep to read")

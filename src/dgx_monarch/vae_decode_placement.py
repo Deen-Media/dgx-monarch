@@ -398,15 +398,16 @@ def _disable_dynamo_inner(wrapper: Any, source: ModuleType) -> FunctionType | No
 
 
 def _external_placement(fn: FunctionType, module: str) -> bool:
-    if module in ("torch.cuda", "comfy_kitchen"):
-        attr = "synchronize" if module == "torch.cuda" else "memmove"
-        suffix = ("torch", "cuda", "__init__.py") if module == "torch.cuda" else ("comfy_kitchen", "__init__.py")
+    spec = {"torch.cuda": ("synchronize", ("torch", "cuda", "__init__.py")),
+            "comfy_kitchen": ("memmove", ("comfy_kitchen", "__init__.py")),
+            "torch.nn.functional": ("interpolate", ("torch", "nn", "functional.py"))}.get(module)
+    if spec is not None:
+        attr, suffix = spec
         source = _live_module(module)
         return (source is not None and vars(source).get(attr) is fn
                 and _verified_external_fn(fn, source, module, attr, suffix))
     if module == "torch.utils.checkpoint":
-        source = _live_module(module)
-        if source is None:
+        if (source := _live_module(module)) is None:
             return False
         entry = vars(source).get("checkpoint")
         if entry is fn and _verified_external_fn(fn, source, module, "checkpoint", ("torch", "utils", "checkpoint.py")):

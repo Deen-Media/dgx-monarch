@@ -26,6 +26,15 @@ def _the_state_starts_unset(monkeypatch):
     monkeypatch.setitem(vae_encode_item._STATE, "state", vae_encode_item.UNSET)
 
 
+@pytest.fixture(autouse=True)
+def _restore_blas_threads():
+    threads = torch.get_num_threads()
+    try:
+        yield
+    finally:
+        torch.set_num_threads(threads)
+
+
 def _image_vae(**changes):
     return SimpleNamespace(**{"latent_dim": 2, "not_video": False, "extra_1d_channel": None, **changes})
 

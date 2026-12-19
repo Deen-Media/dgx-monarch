@@ -562,9 +562,10 @@ def test_the_census_follows_every_name_the_decoders_code_reads_within_its_packag
         "global censusfix.vae.floor", "global censusfix.vae.cached", "global censusfix.vae.Block",
         "global censusfix.vae.Padder", "class censusfix.vae.Padder", "data censusfix.vae.GAIN",
     } <= names, sorted(names)
-    assert first["data censusfix.vae.GAIN"] == "float:0.5" and first["global censusfix.vae.floor"] == "builtin:round"
+    assert first["data censusfix.vae.GAIN"] == "float:3fe0000000000000"
+    assert first["global censusfix.vae.floor"] == "builtin:round"
     assert first["global censusfix.vae.cached"].startswith("wrapper functools._lru_cache_wrapper:")
-    assert first["data censusfix.helpers.SETTING"] == "float:1.0"
+    assert first["data censusfix.helpers.SETTING"] == "float:3ff0000000000000"
     assert not names & {"global censusfix.vae.optimized_attention", "global censusfix.vae.patcher_class"}
     assert not any(name.startswith(("global functools", "data torch")) for name in names)
     assert "global torch.nn.ModuleList" in names

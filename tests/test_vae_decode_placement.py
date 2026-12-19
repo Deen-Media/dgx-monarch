@@ -205,3 +205,28 @@ def test_unverified_lazy_or_asynchronous_state_is_never_a_plain_cast(field):
     vars(layer)[field] = Trap()
     with pytest.raises(NoCensus):
         check_transfers(layer)
+
+
+def test_verified_torch_functional_interpolate_passes_placement_and_monkeypatch_fails(monkeypatch):
+    import functools
+
+    import torch.nn.functional as F
+
+    from dgx_monarch.vae_decode_placement import reviewed_placement_consumer
+
+    orig = F.interpolate
+    assert reviewed_placement_consumer(orig) is True
+
+    @functools.wraps(orig)
+    def wrapped_interpolate(input, *args, **kwargs):
+        return orig(input, *args, **kwargs)
+
+    def rogue_interpolate(input, *args, **kwargs):
+        return input.device
+
+    assert reviewed_placement_consumer(wrapped_interpolate) is False
+    assert reviewed_placement_consumer(rogue_interpolate) is False
+    monkeypatch.setattr(F, "interpolate", wrapped_interpolate)
+    assert reviewed_placement_consumer(F.interpolate) is False
+    monkeypatch.setattr(F, "interpolate", rogue_interpolate)
+    assert reviewed_placement_consumer(F.interpolate) is False

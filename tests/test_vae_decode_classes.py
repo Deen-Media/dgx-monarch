@@ -303,3 +303,52 @@ def test_the_order_of_inherited_settings_matters():
     assert first(3) != second(3)
     before, after = code.attention_digest(first), code.attention_digest(second)
     assert before and after and before != after
+
+
+def test_torch_module_ctor_call_accepts_python311_load_method_and_rejects_mid_chain():
+    from types import SimpleNamespace
+
+    import torch
+
+    from dgx_monarch.vae_decode_classes import _ctor_local_instance_store, _is_torch_module_call
+
+    def _ctor(self, left):
+        self.left_parent = torch.nn.Module()
+        self.left_parent.pick = left
+
+    def _ins(opname, arg, argval, offset):
+        return SimpleNamespace(opname=opname, arg=arg, argval=argval, offset=offset, is_jump_target=False)
+
+    py311_ops = [
+        _ins("LOAD_GLOBAL", 0, "torch", 0),
+        _ins("LOAD_ATTR", 0, "nn", 2),
+        _ins("LOAD_METHOD", 1, "Module", 4),
+        _ins("PRECALL", 0, 0, 6),
+        _ins("CALL", 0, 0, 8),
+        _ins("LOAD_FAST", 0, "self", 10),
+        _ins("STORE_ATTR", 2, "left_parent", 12),
+        _ins("LOAD_FAST", 1, "left", 14),
+        _ins("LOAD_FAST", 0, "self", 16),
+        _ins("LOAD_ATTR", 2, "left_parent", 18),
+        _ins("STORE_ATTR", 3, "pick", 20),
+    ]
+    assert _is_torch_module_call(_ctor, _ctor.__code__, py311_ops, 4) is True
+    assert _ctor_local_instance_store(_ctor, _ctor.__code__, py311_ops, 10, "self", set(), set()) is True
+
+    bad_mid = [
+        _ins("LOAD_GLOBAL", 0, "torch", 0),
+        _ins("LOAD_METHOD", 0, "nn", 2),
+        _ins("LOAD_ATTR", 1, "Module", 4),
+        _ins("PRECALL", 0, 0, 6),
+        _ins("CALL", 0, 0, 8),
+    ]
+    assert _is_torch_module_call(_ctor, _ctor.__code__, bad_mid, 4) is False
+
+    non_module = [
+        _ins("LOAD_GLOBAL", 0, "torch", 0),
+        _ins("LOAD_ATTR", 0, "nn", 2),
+        _ins("LOAD_METHOD", 1, "Identity", 4),
+        _ins("PRECALL", 0, 0, 6),
+        _ins("CALL", 0, 0, 8),
+    ]
+    assert _is_torch_module_call(_ctor, _ctor.__code__, non_module, 4) is False
