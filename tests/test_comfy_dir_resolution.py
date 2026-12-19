@@ -521,3 +521,70 @@ def test_no_other_test_or_studio_module_reads_comfy_dir_env_directly():
                     ):
                         offenders.append(f"{rel}:{node.lineno}: {_const_comfy_var(node.left)!r} in os.environ")
     assert offenders == [], f"direct COMFY_DIR/COMFYUI_DIR reads bypass checkout_dir_helpers.py: {offenders}"
+
+
+@pytest.mark.parametrize(
+    "canary_name",
+    ["bake_equivalence_canary", "slab_hook_canary", "comfy_seam_contracts"],
+)
+def test_canary_ensure_comfy_preserves_pythonpath_checkout_and_rejects_invalid_env(
+    tmp_path, monkeypatch, canary_name
+):
+    import importlib
+
+    canary_dir = str(REPO / "tests" / "canary")
+    fake_comfy = _make_comfy_checkout(tmp_path / "pythonpath_comfy")
+    (fake_comfy / "comfy" / "options.py").write_text(
+        "CALLED = 0\ndef enable_args_parsing():\n    global CALLED\n    CALLED += 1\n",
+        encoding="utf-8",
+    )
+
+    before_modules = dict(sys.modules)
+    before_path = list(sys.path)
+    before_argv = list(sys.argv)
+    try:
+        for name in [n for n in list(sys.modules) if n == "comfy" or n.startswith("comfy.") or n == canary_name]:
+            sys.modules.pop(name, None)
+        if canary_dir not in sys.path:
+            sys.path.insert(0, canary_dir)
+        canary_mod = importlib.import_module(canary_name)
+
+        # 1. PYTHONPATH-only ComfyUI (env unset, default ~/ComfyUI absent): succeeds without ComfyDirError.
+        clean_path = [entry for entry in sys.path if not (Path(entry or ".") / "comfy" / "options.py").is_file()]
+        sys.path[:] = [str(fake_comfy), *clean_path]
+        with monkeypatch.context() as mp:
+            mp.delenv("COMFY_DIR", raising=False)
+            mp.delenv("COMFYUI_DIR", raising=False)
+            mp.setattr(canary_mod, "optional_comfy_dir", lambda: None)
+            canary_mod._ensure_comfy()
+            assert sys.modules["comfy.options"].CALLED == 1
+            assert Path(sys.modules["comfy.options"].__file__).resolve() == (
+                fake_comfy / "comfy" / "options.py"
+            ).resolve()
+
+        # 2. Invalid explicit COMFYUI_DIR still fails closed even when PYTHONPATH has a valid ComfyUI.
+        with monkeypatch.context() as mp:
+            mp.delenv("COMFY_DIR", raising=False)
+            mp.setenv("COMFYUI_DIR", str(tmp_path / "missing_comfy"))
+            with pytest.raises(ComfyDirError, match="does not exist"):
+                canary_mod._ensure_comfy()
+
+        # 3. Unset env, absent default ~/ComfyUI, and no ComfyUI on sys.path fails closed with ComfyDirError.
+        for name in [n for n in list(sys.modules) if n == "comfy" or n.startswith("comfy.")]:
+            sys.modules.pop(name, None)
+        sys.path[:] = clean_path
+        with monkeypatch.context() as mp:
+            mp.delenv("COMFY_DIR", raising=False)
+            mp.delenv("COMFYUI_DIR", raising=False)
+            mp.setattr(canary_mod, "optional_comfy_dir", lambda: None)
+            mp.setattr(
+                canary_mod,
+                "require_comfy_dir",
+                lambda: require_comfy_dir(env={}, default=tmp_path / "absent_default"),
+            )
+            with pytest.raises(ComfyDirError, match="does not exist"):
+                canary_mod._ensure_comfy()
+    finally:
+        sys.argv = before_argv
+        sys.modules.pop(canary_name, None)
+        real_comfy_helpers.restore_comfy_modules(before_modules, before_path, str(fake_comfy))

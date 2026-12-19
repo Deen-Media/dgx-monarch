@@ -696,7 +696,9 @@ def test_a_verdict_is_kept_for_a_test_marked_as_a_known_failure(tmp_path):
     # A verdict raised without a traceback prints the verdict a later guard added to it once.
     both = "test_inner_live.py::test_that_leaves_logging_and_the_environment_changed"
     assert f"ERROR {both}" in out and f"{both} left process-wide logging changed" in out
-    assert out.count(f"{both} left process-wide logging changed") == 1, out[-3000:]
+    assert "short test summary info" in out, out[-3000:]
+    detail = out.split("short test summary info", 1)[0]
+    assert detail.count(f"{both} left process-wide logging changed") == 1, out[-3000:]
     assert "DGXM_INNER_PROBE" in out
     assert "5 errors" in out and "1 passed" in out
 
@@ -930,7 +932,9 @@ def test_xfail_comfy_and_env_leak_stays_failed_without_duplicate_notes():
     assert "rel-dir-fd.txt" in out, out[-3000:]
     assert "ERROR test_inner_live.py::test_xfail_comfy_and_env_leak_stays_failed_without_duplicate_notes" in out, out[-3000:]
     assert "secret-value-not-printed" not in out, out[-3000:]
-    assert out.count("left comfy modules or sys.path changed") == 1, out[-3000:]
+    assert "short test summary info" in out, out[-3000:]
+    detail = out.split("short test summary info", 1)[0]
+    assert detail.count("left comfy modules or sys.path changed") == 1, out[-3000:]
     assert "3 passed, 1 xfailed, 3 errors" in out, out[-3000:]
 
 

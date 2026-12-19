@@ -362,18 +362,21 @@ def test_partial_load_divergence_comfy_import_restores_modules_and_path(tmp_path
     assert "execution" not in sys.modules
     assert list(sys.path) == before_path
 
-    # 2. Direct sys.path through a symlinked checkout (env vars unset): checkout-backed unprefixed module drops.
+    # 2. Direct sys.path through a symlinked checkout (env vars unset, no default ~/ComfyUI):
+    # checkout-backed unprefixed module drops.
     symlink_checkout = tmp_path / "linked_comfy"
     symlink_checkout.symlink_to(fake_checkout, target_is_directory=True)
     monkeypatch.delenv("COMFYUI_DIR", raising=False)
     monkeypatch.delenv("COMFY_DIR", raising=False)
     sys.path.insert(0, str(symlink_checkout))
     try:
-        direct_path = list(sys.path)
-        pld.test_install_is_world_gated_and_idempotent(monkeypatch)
-        assert {k: v for k, v in sys.modules.items() if rch._is_comfy_module(k)} == before_comfy
-        assert "execution" not in sys.modules
-        assert list(sys.path) == direct_path
+        with monkeypatch.context() as mp:
+            mp.setattr(pld, "optional_comfy_dir", lambda: None)
+            direct_path = list(sys.path)
+            pld.test_install_is_world_gated_and_idempotent(monkeypatch)
+            assert {k: v for k, v in sys.modules.items() if rch._is_comfy_module(k)} == before_comfy
+            assert "execution" not in sys.modules
+            assert list(sys.path) == direct_path
     finally:
         sys.path[:] = before_path
 

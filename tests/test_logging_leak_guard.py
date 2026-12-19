@@ -268,7 +268,9 @@ def test_each_leak_is_named_and_put_back_and_clean_tests_pass(tmp_path):
     assert "ERROR tests/test_h_handler_mutation.py::test_mutates_existing_handler_level_formatter_and_filter_order" in out
     assert "ERROR tests/test_h_handler_mutation.py::test_xfail_with_handler_mutation_stays_failed" in out
     # Shared handler attached to two loggers is captured and reported once per leak.
-    assert out.count("handler _ListHandler:") == 2
+    assert "short test summary info" in out
+    detail = out.split("short test summary info", 1)[0]
+    assert detail.count("handler _ListHandler:") == 2
     assert "test_existing_handler_identity_and_settings_are_restored" not in out
     # Every test that reads the state after a leak passes: the guard put it back,
     # and left a logger the package configured during a test as it was configured.

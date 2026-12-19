@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
-from module_location_helpers import from_checkout as module_from_checkout
+from real_comfy_helpers import restore_comfy_modules
 
 
 def test_slab_hooks_against_comfy():
@@ -18,18 +18,10 @@ def test_slab_hooks_against_comfy():
     configured = comfy_dir_configured()
     comfy_path = optional_comfy_dir()
     comfy_dir = str(comfy_path) if comfy_path is not None else None
-    preserved_modules = {
-        name: module for name, module in sys.modules.items() if is_comfy_module(name)
-    }
-    for name in preserved_modules:
+    before = dict(sys.modules)
+    for name in [n for n in before if is_comfy_module(n)]:
         sys.modules.pop(name, None)
     original_path = list(sys.path)
-
-    def from_checkout(module):
-        # A real comfy import also adds nodes, node_helpers, execution,
-        # latent_preview, server and more under no comfy prefix; every module
-        # loaded from the checkout is removed with it.
-        return comfy_dir is not None and module_from_checkout(module, comfy_dir)
     if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     original_argv = sys.argv
@@ -48,11 +40,4 @@ def test_slab_hooks_against_comfy():
         main()
     finally:
         sys.argv = original_argv
-        # Classify first, then pop: a namespace package's path re-resolves
-        # through its parent in sys.modules while it is being read.
-        gone = [name for name, module in list(sys.modules.items())
-                if is_comfy_module(name) or from_checkout(module)]
-        for name in gone:
-            sys.modules.pop(name, None)
-        sys.modules.update(preserved_modules)
-        sys.path[:] = original_path
+        restore_comfy_modules(before, original_path, comfy_dir)
