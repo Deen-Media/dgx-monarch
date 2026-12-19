@@ -18,12 +18,16 @@ from .vae_decode_taint import (
     _HO_ARG0_NAMES,
     _HO_ARG1_NAMES,
     _HO_ARG2_NAMES,
+    _UNK_REF,
     EMPTY_SLOT,
     TAINT_OPS,
+    MutSpec,
     Slot,
-    embed_max_norm_pos,
     ho_cb_pos,
     mro_member,
+    non_underscore_call_mutates,
+    non_underscore_mut_by_name,
+    non_underscore_mut_spec,
 )
 
 _MEMORY = "comfy.system_memory"
@@ -87,7 +91,7 @@ def eval_taint_call(
     safe_output_ids: frozenset[int], ro_rope_ids: frozenset[int], py_under_ids: frozenset[int],
     traced_fn_ids: frozenset[int], allow_quant_linear: bool, refs: dict[int, Any] | None = None,
     store_attrs: frozenset[str] = frozenset(), ho_attrs: Mapping[str, frozenset[int]] | None = None,
-    embed_attrs: Mapping[str, frozenset[int]] | None = None,
+    mut_op_attrs: Mapping[str, frozenset[MutSpec]] | None = None,
 ) -> tuple[bool, list[tuple[str | None, int | str]], bool, bool, bool]:
     """Evaluate one CALL/CALL_KW instruction and return ``(mutates, call_slots, res_t, res_c, stores)``."""
     fn_slot, rec_slot, is_method_call = (
@@ -156,26 +160,29 @@ def eval_taint_call(
         else any_arg_t)
     is_anon = (not c_parts or "?" in c_parts or "__call__" in c_parts) and not all_safe_ref and not all_traced_named and call_kind != "pure"
     ho_pos = {p for cn in c_parts for p in ((ho_attrs or {}).get(cn, ()) if ho_attrs else ())}
-    emb_pos = {p for cn in c_parts for p in ((embed_attrs or {}).get(cn, ()) if embed_attrs else ())}
+    mut_specs: set[MutSpec] = set()
     for cn in c_parts:
         ho_pos.add(0) if cn in _HO_ARG0_NAMES else ho_pos.add(1) if cn in _HO_ARG1_NAMES else ho_pos.add(2) if cn in _HO_ARG2_NAMES else None
-        emb_pos.add(3) if cn == "embedding" else None
     if fn_refs is not None and refs is not None:
         for rid in fn_refs:
             if rid in refs:
                 if (hp := ho_cb_pos(refs[rid], safe_output_ids)) is not None:
                     ho_pos.add(hp)
-                if (ep := embed_max_norm_pos(refs[rid])) is not None:
-                    emb_pos.add(ep)
+                if (ms := non_underscore_mut_spec(refs[rid])) is not None:
+                    mut_specs.add(ms)
+    if fn_refs is None or refs is None or _UNK_REF in fn_refs:
+        for cn in c_parts:
+            if mut_op_attrs and cn in mut_op_attrs:
+                mut_specs.update(mut_op_attrs[cn])
+            if (ms := non_underscore_mut_by_name(cn)) is not None:
+                mut_specs.add(ms)
     def _safe_cb(s: Slot) -> bool:
         return (s[4] is not None and bool(s[4])
-                and all(rid in safe_output_ids and (refs is None or rid not in refs or embed_max_norm_pos(refs[rid]) is None) for rid in s[4]))
+                and all(rid in safe_output_ids and (refs is None or rid not in refs or non_underscore_mut_spec(refs[rid]) is None) for rid in s[4]))
     if ((fn_t and is_anon) or (any_arg_t and any(cn in ("send", "throw", "asend", "athrow") for cn in c_parts))
             or ((fn_t or any_arg_t) and any(k in ("key", "func", "function") and not _safe_cb(s) for k, s in kw_pairs))
             or (any_arg_t and any(p < 0 or (n_pos > p and not _safe_cb(ordered[p])) for p in ho_pos))
-            or ((fn_t or any_arg_t) and emb_pos and (
-                any(k == "max_norm" and s[3] != (None,) for k, s in kw_pairs)
-                or any(p < 0 or (n_pos > p and ordered[p][3] != (None,)) for p in emb_pos)))):
+            or ((fn_t or any_arg_t) and mut_specs and non_underscore_call_mutates(mut_specs, fn_t, ordered, n_pos, kw_pairs))):
         mutates = True
     is_store_ref = (fn_refs is not None and refs is not None
                     and any(rid in refs and is_store_callable(refs[rid]) for rid in fn_refs))
@@ -187,7 +194,7 @@ def eval_taint_call(
 
 
 def _unwrap_callable_alias(raw: Any) -> tuple[Any, int]:
-    """Unwrap staticmethod/classmethod/partial/MethodType/contextmanager/__call__ -> ``(target, pos_shift)``."""
+    """Unwrap staticmethod/classmethod/partial/MethodType/contextmanager/__call__ and return ``(target, pos_shift)``."""
     from .vae_decode_placement import contextmanager_wrapped
 
     v, shift = raw, 0
@@ -284,7 +291,7 @@ def collect_callee_aliases(
     from .vae_decode_placement import contextmanager_wrapped
 
     aliases, fn_ext_aliases, raw_props = dict[int, list[str]](), dict[int, list[tuple[str, int]]](), dict[int, set[str]]()
-    ho_attrs, embed_attrs = dict[str, set[int]](), dict[str, set[int]]()
+    ho_attrs, mut_op_attrs = dict[str, set[int]](), dict[str, set[MutSpec]]()
     all_fn_ids, non_inst = {id(f) for f in all_fns}, set(mod_callees) | set(g_bufs)
     class_fn_ids, method_fn_ids, native_mut_attrs, store_attrs = set[int](), set[int](), set[str](), set[str]()
     cand_methods: set[str] = set()
@@ -296,8 +303,8 @@ def collect_callee_aliases(
                 store_attrs.add(name)
             if (hp := ho_cb_pos(item, safe_ids)) is not None:
                 ho_attrs.setdefault(name, set()).add(hp)
-            if (ep := embed_max_norm_pos(item)) is not None:
-                embed_attrs.setdefault(name, set()).add(ep)
+            if (ms := non_underscore_mut_spec(item)) is not None:
+                mut_op_attrs.setdefault(name, set()).add(ms)
             if type(item) is types.FunctionType:
                 cm_fn = contextmanager_wrapped(item)
                 raw_fn = cm_fn or item
@@ -363,4 +370,33 @@ def collect_callee_aliases(
                 aliases.setdefault(id(f), []).append(mname)
     return (aliases, fn_ext_aliases, safe_mod_names, bound_methods, inst_methods, method_fn_ids,
             prop_getters, dual_props, bound_globals, native_mut_attrs, store_attrs,
-            {k: frozenset(v) for k, v in ho_attrs.items()}, {k: frozenset(v) for k, v in embed_attrs.items()})
+            {k: frozenset(v) for k, v in ho_attrs.items()}, {k: frozenset(v) for k, v in mut_op_attrs.items()})
+
+
+_ASYNC_FLAGS = 0x80 | 0x100 | 0x200
+_TORCH_DISPATCH_HOOKS = ("__torch_function__", "__torch_dispatch__")
+
+
+def check_async_and_dispatch(
+    all_fns: Sequence[types.FunctionType], all_classes: Sequence[type], nested: Any,
+) -> None:
+    """Reject coroutine or async-generator code and custom torch dispatch hooks on non-library classes."""
+    from .vae_decode_classes import _LIBRARY_CLASSES, is_canonical_outside
+    from .vae_decode_code import canonical
+
+    for fn in all_fns:
+        for code in nested(fn.__code__):
+            if code.co_flags & _ASYNC_FLAGS:
+                raise NoCensus("the decoder uses coroutine or async-generator code")
+            if (code.co_name in _TORCH_DISPATCH_HOOKS or any(h in code.co_names for h in _TORCH_DISPATCH_HOOKS)
+                    or any(type(c) is str and c in _TORCH_DISPATCH_HOOKS for c in code.co_consts)):
+                raise NoCensus("the decoder defines a custom torch dispatch hook")
+    for cls in all_classes:
+        if is_canonical_outside(cls) or canonical(cls, _LIBRARY_CLASSES):
+            continue
+        for base in vars(type)["__mro__"].__get__(cls):
+            if is_canonical_outside(base) or canonical(base, _LIBRARY_CLASSES):
+                continue
+            bdict = vars(type)["__dict__"].__get__(base)
+            if any(h in bdict for h in _TORCH_DISPATCH_HOOKS):
+                raise NoCensus("the decoder defines a custom torch dispatch hook")

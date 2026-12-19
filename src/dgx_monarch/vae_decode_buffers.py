@@ -19,12 +19,14 @@ from .vae_decode_stock import buffer_index, callable_slot_name, code_has_tensor_
 from .vae_decode_taint import (
     _UNK_REF,
     EMPTY_SLOT,
+    FALSE_CONST,
     NULL_SLOT,
     TAINT_OPS,
+    MutSpec,
     Slot,
-    embed_max_norm_pos,
     eval_getattr_call,
     merge_stack,
+    non_underscore_mut_spec,
     passed_calls_mutator,
     propagate_param_relays,
     resolve_attr,
@@ -101,7 +103,7 @@ def _trace_taint(
     safe_output_ids: frozenset[int] = frozenset(), ro_rope_ids: frozenset[int] = frozenset(),
     py_under_ids: frozenset[int] = frozenset(), traced_fn_ids: frozenset[int] = frozenset(),
     native_mut_attrs: frozenset[str] = frozenset(), store_attrs: frozenset[str] = frozenset(),
-    ho_attrs: Mapping[str, frozenset[int]] | None = None, embed_attrs: Mapping[str, frozenset[int]] | None = None,
+    ho_attrs: Mapping[str, frozenset[int]] | None = None, mut_op_attrs: Mapping[str, frozenset[MutSpec]] | None = None,
     fn_globals: dict[str, Any] | None = None, canonical_builtins: bool = False, fn_args: dict[str, Any] | None = None,
     allow_quant_linear: bool = False,
 ) -> tuple[bool, set[tuple[str | None, int | str]], bool, bool, bool]:
@@ -195,7 +197,7 @@ def _trace_taint(
                 stk.append(NULL_SLOT)
             elif nm == "LOAD_CONST":
                 kt: int | str | tuple[str | None, ...] | None = (
-                    (None,) if av is None else av if type(av) is int or type(av) is str
+                    (None,) if av is None else FALSE_CONST if av is False else av if type(av) is int or type(av) is str
                     else tuple(str(x) for x in av) if type(av) is tuple and all(type(x) is str for x in av) else None)
                 stk.append((False, None, None, kt, None, False))
             elif nm == "KW_NAMES":
@@ -352,7 +354,7 @@ def _trace_taint(
                         sources=sources, known_py=known_py, param_escapers=param_escapers, param_c_escapers=param_c_escapers,
                         param_storers=param_storers, anon_storers=anon_storers, safe_output_ids=safe_output_ids,
                         ro_rope_ids=ro_rope_ids, py_under_ids=py_under_ids, traced_fn_ids=traced_fn_ids,
-                        allow_quant_linear=allow_quant_linear, refs=refs, store_attrs=store_attrs, ho_attrs=ho_attrs, embed_attrs=embed_attrs)
+                        allow_quant_linear=allow_quant_linear, refs=refs, store_attrs=store_attrs, ho_attrs=ho_attrs, mut_op_attrs=mut_op_attrs)
                     mutates, stores = mutates or c_mut, stores or c_sto
                     passed_to.update(c_slots)
                     stk.append((res_t, None, None, None, None, res_c))
@@ -391,23 +393,21 @@ def check_tensor_state(
 
     safe_ids, ro_rope_ids, py_under_ids = canonical_safe_callables()
     (fn_aliases, fn_ext_aliases, safe_mod_names, b_methods, i_methods, m_ids, prop_getters,
-     dual_props, b_globals, native_mut_attrs, store_attrs, ho_attrs, embed_attrs) = collect_callee_aliases(
+     dual_props, b_globals, native_mut_attrs, store_attrs, ho_attrs, mut_op_attrs) = collect_callee_aliases(
         classes, mod_callees, all_fns, g_bufs, ro_rope_ids, safe_ids)
-    ops_mod = sys.modules.get("comfy.ops")
-    ops_vars = vars(ops_mod) if is_plain_module(ops_mod) else None
+    ops_vars = vars(ops_mod) if is_plain_module(ops_mod := sys.modules.get("comfy.ops")) else None
     t_kw: dict[str, Any] = {
         "bound_methods": frozenset(b_methods), "inst_methods": frozenset(i_methods), "bound_globals": frozenset(b_globals),
         "safe_output_ids": safe_ids, "ro_rope_ids": ro_rope_ids, "py_under_ids": py_under_ids,
         "native_mut_attrs": frozenset(native_mut_attrs), "store_attrs": frozenset(store_attrs),
-        "ho_attrs": ho_attrs, "embed_attrs": embed_attrs,
+        "ho_attrs": ho_attrs, "mut_op_attrs": mut_op_attrs,
     }
     def native_mut_chk(v: Any) -> bool:
         return is_native_tensor_mutator(v, ro_rope_ids) or id(v) in ro_rope_ids
     cls_has_native_mut = bool(native_mut_attrs) or any(
         walk_values(list(vars(type)["__dict__"].__get__(c).values()), native_mut_chk) for c in classes)
-    any_writer, anon_mutators, anon_storers = cls_has_native_mut or bool(embed_attrs), cls_has_native_mut, False
-    param_mutators, param_escapers = set[tuple[str, int | str]](), set[tuple[str, int | str]]()
-    param_c_escapers, param_storers = set[tuple[str, int | str]](), set[tuple[str, int | str]]()
+    any_writer, anon_mutators, anon_storers = cls_has_native_mut or bool(mut_op_attrs), cls_has_native_mut, False
+    param_mutators, param_escapers, param_c_escapers, param_storers = (set[tuple[str, int | str]]() for _ in range(4))
     param_jobs, live_codes, traced_ids = list[tuple[Any, ...]](), list[tuple[Any, ...]](), set[int]()
     for fn in all_fns:
         fn_mod = str(fn.__globals__.get("__name__", ""))
@@ -419,7 +419,7 @@ def check_tensor_state(
                         and vars(sys.modules[fn_mod]) is fn.__globals__)
         if not is_infra and not is_torch_mod and fn_native_mut:
             any_writer = anon_mutators = True
-        elif not is_infra and not is_torch_mod and has_mutator(fn, lambda v: embed_max_norm_pos(v) is not None):
+        elif not is_infra and not is_torch_mod and has_mutator(fn, lambda v: non_underscore_mut_spec(v) is not None):
             any_writer = True
         if is_torch_mod and id(fn) in safe_ids:
             continue

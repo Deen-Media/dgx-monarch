@@ -19,6 +19,7 @@ from .vae_decode_declarations import WAN, is_inplace_attr
 from .vae_decode_graph import Graph
 from .vae_decode_placement import check_links, check_patcher, check_transfers, reviewed_placement_consumer
 from .vae_decode_reads import _same_constant, reviewed_use
+from .vae_decode_taint import MUT_TORCH_KWS, MUT_TORCH_NAMES
 
 _WAN = "comfy.ldm.wan.vae"
 _DIFFUSION = "comfy.ldm.modules.diffusionmodules.model"
@@ -160,12 +161,8 @@ def _review_release(ops: dict[str, Any], management: dict[str, Any]) -> None:
 _MULTIDIM_DECODE_OWNERS = {
     "comfy.ldm.wan.vae.WanVAE": "comfy.ldm.wan.vae.WanVAE",
     "comfy.ldm.wan.vae2_2.WanVAE": "comfy.ldm.wan.vae2_2.WanVAE",
-    "comfy.ldm.lightricks.vae.causal_video_autoencoder.VideoVAE": (
-        "comfy.ldm.lightricks.vae.causal_video_autoencoder.VideoVAE"
-    ),
-    "comfy.ldm.lightricks.vae.na_diffusion_decoder.CausalDiffusionVAE": (
-        "comfy.ldm.lightricks.vae.na_diffusion_decoder.CausalDiffusionVAE"
-    ),
+    "comfy.ldm.lightricks.vae.causal_video_autoencoder.VideoVAE": "comfy.ldm.lightricks.vae.causal_video_autoencoder.VideoVAE",
+    "comfy.ldm.lightricks.vae.na_diffusion_decoder.CausalDiffusionVAE": "comfy.ldm.lightricks.vae.na_diffusion_decoder.CausalDiffusionVAE",
     "comfy.ldm.models.autoencoder.AutoencoderKL": "comfy.ldm.models.autoencoder.AutoencodingEngineLegacy",
     "comfy.ldm.models.autoencoder.AutoencodingEngine": "comfy.ldm.models.autoencoder.AutoencodingEngine",
 }
@@ -465,14 +462,14 @@ def callable_slot_name(val: Any) -> str | None:
 def code_has_tensor_write(code: Any, ops: list[dis.Instruction]) -> bool:
     """True when bytecode can perform an in-place tensor/container write."""
     for op in ops:
-        if ((op.opname in ("LOAD_ATTR", "LOAD_METHOD", "LOAD_SUPER_ATTR") and (is_inplace_attr(op.argval) or op.argval == "embedding"))
-                or (op.opname in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS") and op.argval == "embedding")):
+        if ((op.opname in ("LOAD_ATTR", "LOAD_METHOD", "LOAD_SUPER_ATTR") and (is_inplace_attr(op.argval) or op.argval in MUT_TORCH_NAMES))
+                or (op.opname in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS") and op.argval in MUT_TORCH_NAMES)):
             return True
         if (op.opname in ("STORE_SUBSCR", "DELETE_SUBSCR", "STORE_SLICE", "DELETE_SLICE")
                 or op.opname.startswith("INPLACE_") or (op.opname == "BINARY_OP" and str(op.argrepr).endswith("="))):
             return True
-    return any((type(c) is tuple and ("out" in c or "inplace" in c or "max_norm" in c))
-               or (type(c) is str and (is_inplace_attr(c) or c == "embedding")) for c in code.co_consts)
+    return any((type(c) is tuple and any(type(x) is str and x in MUT_TORCH_KWS for x in c))
+               or (type(c) is str and (is_inplace_attr(c) or c in MUT_TORCH_NAMES)) for c in code.co_consts)
 
 
 def eval_attr_load(
@@ -484,8 +481,8 @@ def eval_attr_load(
     rec_t, rec_c = rec_slot[0], rec_slot[5]
     if av in sources:
         return True, "pure" if av in taint_ops.accessors else "other", av in container_sources
-    if has_mut or av in native_mut_attrs:
-        return False, "inplace", False
+    if has_mut or av in native_mut_attrs or rec_slot[1] == "inplace":
+        return rec_t, "inplace", rec_c
     if rec_t:
         val_t = av not in taint_ops.meta
         return val_t, "pure" if av in (taint_ops.meta | taint_ops.pure_methods) else "other", rec_c and val_t

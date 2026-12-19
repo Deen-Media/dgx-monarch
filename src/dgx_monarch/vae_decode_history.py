@@ -276,9 +276,11 @@ def check_history(graph: Graph, settings: Settings) -> set[types.FunctionType]:
 
 
 def _cm_inner(fn: types.FunctionType, ctx: tuple[Any, ...], budget: list[int], depth: int) -> types.FunctionType:
-    from .vae_decode_placement import contextmanager_wrapped
+    from .vae_decode_placement import contextmanager_wrapped, is_asynccontextmanager
     from .vae_decode_state import captures
 
+    if is_asynccontextmanager(fn):
+        raise NoCensus("the decoder uses an async context manager")
     if (cm := contextmanager_wrapped(fn)) is None:
         return fn
     captures(fn, entry=False, owner=None)
@@ -435,6 +437,7 @@ def check_external_and_class_state(
     attention_only: bool = False, held_vals: Sequence[Any] = (), settings: Settings | None = None,
 ) -> None:
     """Verify outside-package helpers, cross-package reads, module uses, and class-held state safety."""
+    from .vae_decode_capacity import check_async_and_dispatch
     from .vae_decode_classes import _STATE_LIBRARY_PACKAGES, check_class_state, is_real_state_library
     from .vae_decode_state import (
         _reviewed_stock_global_write,
@@ -468,8 +471,7 @@ def check_external_and_class_state(
         if len(seen) >= 4096:
             raise NoCensus("the decoder calls too many external functions to verify")
         seen[id(fn)], namespace = fn, fn.__globals__
-        modname = namespace.get("__name__")
-        module = modname if type(modname) is str else ""
+        module = modname if type(modname := namespace.get("__name__")) is str else ""
         if is_real_external_module(namespace)[1] or is_real_state_library(module, namespace):
             continue
         for key in global_writes(fn):
@@ -485,6 +487,7 @@ def check_external_and_class_state(
                 _scan_external_value(found[2], ctx, [4096])
     all_classes = [cls for cls, _ in classes.values()] + [cls for cid, cls in seen_classes.items() if cid not in classes]
     all_fns = list(dict.fromkeys([*followed, *seen.values()]))
+    check_async_and_dispatch(all_fns, all_classes, _nested)
     no_init = not any(unsafe_init_ref(fn, code, _lookup_strings) for fn in all_fns for code in _nested(fn.__code__))
     ext_inactive = {fn for fid, (fn, cid) in ext_ctors.items() if no_init and fid not in direct and cid not in direct}
     if settings is not None and seen:

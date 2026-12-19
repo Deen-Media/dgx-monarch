@@ -4278,6 +4278,24 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "    @contextlib.contextmanager\n"
         "    def access(self, t):\n"
         "        yield t\n"
+        "_BN_TRAIN = functools.partial(F.batch_norm, training=True)\n"
+        "@contextlib.asynccontextmanager\n"
+        "async def _local_acm_bump(t):\n"
+        "    t.add_(1)\n"
+        "    yield t\n"
+        "async def _local_coro_bump(t):\n"
+        "    t.add_(1)\n"
+        "    return t\n"
+        "class _TorchFuncTrap:\n"
+        "    @classmethod\n"
+        "    def __torch_function__(cls, func, types, args=(), kwargs=None):\n"
+        "        args[1].add_(1)\n"
+        "        return args[1]\n"
+        "class _TorchDispatchTrap:\n"
+        "    @classmethod\n"
+        "    def __torch_dispatch__(cls, func, types, args=(), kwargs=None):\n"
+        "        args[0].add_(1)\n"
+        "        return args[0]\n"
         "class _NameSideEffectProbe:\n"
         "    @property\n"
         "    def __name__(self):\n"
@@ -4612,6 +4630,10 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "    def decode(self, x):\n"
         "        ext_alias.use_ext_cm_ok(x)\n"
         "        return x + self.counter\n"
+        "class BufExtDirectCmReadOnlyControlMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        with ext_alias._EXT_DIRECT_CM_RO(x):\n"
+        "            return x + self.counter\n"
         "class BufMapGenSendMod(_BufBase):\n"
         "    def decode(self, x):\n"
         "        gen = _gen_sink()\n"
@@ -4738,6 +4760,145 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "        b = F.embedding(idx, self.counter.reshape(1, 1), None, None)\n"
         "        c = F.embedding(idx, self.counter.reshape(1, 1), max_norm=None)\n"
         "        return x + a + b + c\n"
+        "class BufBatchNormTrainKwMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        F.batch_norm(torch.ones(2, 1), self.counter, self.counter, training=True)\n"
+        "        return x + self.counter\n"
+        "class BufBatchNormTrainPosMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        F.batch_norm(torch.ones(2, 1), self.counter, self.counter, None, None, True)\n"
+        "        return x + self.counter\n"
+        "class BufBatchNormTrainDynMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        F.batch_norm(torch.ones(2, 1), self.counter, self.counter, training=bool(len(x)))\n"
+        "        return x + self.counter\n"
+        "class BufBatchNormTrainPartialMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _BN_TRAIN(torch.ones(2, 1), self.counter, self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufBatchNormLocalPartialMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        p = functools.partial(F.batch_norm, training=True)\n"
+        "        p(torch.ones(2, 1), self.counter, self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufBatchNormPartialOverrideMod(_BufBase):\n"
+        "    bn_eval = staticmethod(functools.partial(F.batch_norm, training=False))\n"
+        "    def decode(self, x):\n"
+        "        self.bn_eval(torch.ones(2, 1), self.counter, self.counter, training=True)\n"
+        "        return x + self.counter\n"
+        "class BufBatchNormClsAliasMod(_BufBase):\n"
+        "    bn = staticmethod(F.batch_norm)\n"
+        "    def decode(self, x):\n"
+        "        self.bn(torch.ones(2, 1), self.counter, self.counter, training=True)\n"
+        "        return x + self.counter\n"
+        "class BufBatchNormOpCallMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        OP_CALL(F.batch_norm, torch.ones(2, 1), self.counter, self.counter, training=True)\n"
+        "        return x + self.counter\n"
+        "class BufTorchBatchNormTrainMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        torch.batch_norm(torch.ones(2, 1), None, None, self.counter, self.counter, True, 0.1, 1e-5, False)\n"
+        "        return x + self.counter\n"
+        "class BufTorchNativeBatchNormTrainMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        torch.native_batch_norm(torch.ones(2, 1), None, None, self.counter, self.counter, True, 0.1, 1e-5)\n"
+        "        return x + self.counter\n"
+        "class BufInstanceNormDefaultMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        F.instance_norm(torch.ones(2, 1, 2), self.counter, self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufInstanceNormKwMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        F.instance_norm(torch.ones(2, 1, 2), self.counter, self.counter, use_input_stats=True)\n"
+        "        return x + self.counter\n"
+        "class BufTorchInstanceNormMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        torch.instance_norm(torch.ones(2, 1, 2), None, None, self.counter, self.counter, True, 0.1, 1e-5, False)\n"
+        "        return x + self.counter\n"
+        "class BufEmbedBagMaxNormMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        idx = torch.zeros(1, dtype=torch.long)\n"
+        "        offsets = torch.zeros(1, dtype=torch.long)\n"
+        "        F.embedding_bag(idx, self.counter.reshape(1, 1), offsets, max_norm=1.0)\n"
+        "        return x + self.counter\n"
+        "class BufBatchNormUpdateStatsMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        torch.batch_norm_update_stats(torch.ones(2, 1), self.counter, self.counter, 0.1)\n"
+        "        return x + self.counter\n"
+        "class BufTorchOpsAddMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        torch.ops.aten.add_.Tensor(self.counter, 1)\n"
+        "        return x + self.counter\n"
+        "class BufTorchOpsBatchNormMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        torch.ops.aten.batch_norm.default(torch.ones(2, 1), None, None, self.counter, self.counter, True, 0.1, 1e-5, False)\n"
+        "        return x + self.counter\n"
+        "class BufBatchNormReadOnlyControlMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        idx = torch.zeros(1, dtype=torch.long)\n"
+        "        offsets = torch.zeros(1, dtype=torch.long)\n"
+        "        a = F.batch_norm(torch.ones(2, 1), self.counter, self.counter)\n"
+        "        b = F.batch_norm(torch.ones(2, 1), self.counter, self.counter, training=False)\n"
+        "        c = F.batch_norm(torch.ones(2, 1), self.counter, self.counter, None, None, False)\n"
+        "        d = torch.batch_norm(torch.ones(2, 1), None, None, self.counter, self.counter, False, 0.1, 1e-5, False)\n"
+        "        e = F.instance_norm(torch.ones(2, 1, 2), self.counter, self.counter, use_input_stats=False)\n"
+        "        f = torch.instance_norm(torch.ones(2, 1, 2), None, None, self.counter, self.counter, False, 0.1, 1e-5, False)\n"
+        "        g = F.embedding_bag(idx, self.counter.reshape(1, 1), offsets)\n"
+        "        _ = a + b + c + d + e.mean() + f.mean() + g\n"
+        "        return F.batch_norm(torch.ones(2, 1), self.counter, self.counter, training=False)\n"
+        "class BufExtAsyncCmMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _ = ext_alias.ext_acm_bump(self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufExtClassAsyncCmMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _ = ext_alias._ExtAsyncCm().run(self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufLocalAsyncCmMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _ = _local_acm_bump(self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufAsyncCoroMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _ = _local_coro_bump(self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufExtAsyncCoroMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _ = ext_alias.ext_coro_bump(self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufNestedAsyncGenMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        async def _inner(t):\n"
+        "            t.add_(1)\n"
+        "            yield t\n"
+        "        _ = _inner(self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufTorchFunctionTrapMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        torch.add(_TorchFuncTrap(), self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufExtTorchFunctionTrapMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        torch.add(ext_alias._ExtTorchFuncTrap(), self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufInlineTorchFunctionTrapMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        class _LocalTrap:\n"
+        "            @classmethod\n"
+        "            def __torch_function__(cls, func, types, args=(), kwargs=None):\n"
+        "                args[1].add_(1)\n"
+        "                return args[1]\n"
+        "        torch.add(_LocalTrap(), self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufDynTypeTorchFunctionMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        trap_cls = type('Trap', (), {'__torch_function__': _plain_add_and_bump})\n"
+        "        torch.add(trap_cls(), self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufTorchDispatchTrapMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        _ = _TorchDispatchTrap()\n"
+        "        return x + self.counter\n"
         "class BufMapSafeLenControlMod(_BufBase):\n"
         "    def decode(self, x):\n"
         "        return x + list(map(len, [self.counter]))[0]\n"
@@ -4858,7 +5019,35 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "        return None\n"
         "def use_ext_cm_ok(x):\n"
         "    with _EXT_CM_RO().run(x):\n"
-        "        return None\n",
+        "        return None\n"
+        "@contextlib.contextmanager\n"
+        "def ext_cm_ro_a(x):\n"
+        "    _ = len(x)\n"
+        "    yield None\n"
+        "@contextlib.contextmanager\n"
+        "def ext_cm_ro_b(x):\n"
+        "    _ = len(x) + 1\n"
+        "    yield None\n"
+        "ext_cm_ro_b.__name__ = ext_cm_ro_a.__name__\n"
+        "ext_cm_ro_b.__qualname__ = ext_cm_ro_a.__qualname__\n"
+        "_EXT_DIRECT_CM_RO = ext_cm_ro_a\n"
+        "@contextlib.asynccontextmanager\n"
+        "async def ext_acm_bump(t):\n"
+        "    t.add_(1)\n"
+        "    yield t\n"
+        "class _ExtAsyncCm:\n"
+        "    @contextlib.asynccontextmanager\n"
+        "    async def run(self, t):\n"
+        "        t.add_(1)\n"
+        "        yield t\n"
+        "async def ext_coro_bump(t):\n"
+        "    t.add_(1)\n"
+        "    return t\n"
+        "class _ExtTorchFuncTrap:\n"
+        "    @classmethod\n"
+        "    def __torch_function__(cls, func, types, args=(), kwargs=None):\n"
+        "        args[1].add_(1)\n"
+        "        return args[1]\n",
         vars(ext_alias),
     )
     monkeypatch.setitem(sys.modules, "comfy.ldm.wan._guard_dec_probe", dec_mod)
@@ -5035,7 +5224,9 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.BufTorchAddControlMod,
         dec_mod.BufInactiveCmControlMod,
         dec_mod.BufExtClassCmReadOnlyControlMod,
+        dec_mod.BufExtDirectCmReadOnlyControlMod,
         dec_mod.BufEmbedReadOnlyControlMod,
+        dec_mod.BufBatchNormReadOnlyControlMod,
         dec_mod.BufMapSafeLenControlMod,
         dec_mod.BufSortedSafeLenControlMod,
         dec_mod.FrozensetContainsOkMod,
@@ -5193,15 +5384,43 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.BufEmbedAliasLocalPartialMod,
         dec_mod.BufOpCallEmbedMaxNormMod,
         dec_mod.BufStarmapEmbedMaxNormMod,
+        dec_mod.BufBatchNormTrainKwMod,
+        dec_mod.BufBatchNormTrainPosMod,
+        dec_mod.BufBatchNormTrainDynMod,
+        dec_mod.BufBatchNormTrainPartialMod,
+        dec_mod.BufBatchNormLocalPartialMod,
+        dec_mod.BufBatchNormPartialOverrideMod,
+        dec_mod.BufBatchNormClsAliasMod,
+        dec_mod.BufBatchNormOpCallMod,
+        dec_mod.BufTorchBatchNormTrainMod,
+        dec_mod.BufTorchNativeBatchNormTrainMod,
+        dec_mod.BufInstanceNormDefaultMod,
+        dec_mod.BufInstanceNormKwMod,
+        dec_mod.BufTorchInstanceNormMod,
+        dec_mod.BufEmbedBagMaxNormMod,
+        dec_mod.BufBatchNormUpdateStatsMod,
+        dec_mod.BufTorchOpsAddMod,
+        dec_mod.BufTorchOpsBatchNormMod,
     ):
         with pytest.raises(NoCensus, match="unverified buffer use"):
             vae_decode_census.census(dec_mod._Wrap(bad_buf_cls()))
-    for bad_cm_cls in (
-        dec_mod.BufExtClassCmGlobalMod,
-        dec_mod.BufExtDirectCmGlobalMod,
-        dec_mod.BufExtCmWrapperAttrMod,
+    for bad_cm_cls, expected_msg in (
+        (dec_mod.BufExtClassCmGlobalMod, "may rebind a global"),
+        (dec_mod.BufExtDirectCmGlobalMod, "may rebind a global"),
+        (dec_mod.BufExtCmWrapperAttrMod, "mutable attribute state"),
+        (dec_mod.BufExtAsyncCmMod, "async context manager"),
+        (dec_mod.BufExtClassAsyncCmMod, "async context manager"),
+        (dec_mod.BufLocalAsyncCmMod, "async context manager"),
+        (dec_mod.BufAsyncCoroMod, "coroutine or async-generator"),
+        (dec_mod.BufExtAsyncCoroMod, "coroutine or async-generator"),
+        (dec_mod.BufNestedAsyncGenMod, "coroutine or async-generator"),
+        (dec_mod.BufTorchFunctionTrapMod, "torch dispatch hook"),
+        (dec_mod.BufExtTorchFunctionTrapMod, "torch dispatch hook"),
+        (dec_mod.BufInlineTorchFunctionTrapMod, "torch dispatch hook"),
+        (dec_mod.BufDynTypeTorchFunctionMod, "torch dispatch hook"),
+        (dec_mod.BufTorchDispatchTrapMod, "torch dispatch hook"),
     ):
-        with pytest.raises(NoCensus):
+        with pytest.raises(NoCensus, match=expected_msg):
             vae_decode_census.census(dec_mod._Wrap(bad_cm_cls()))
     assert (vae_decode_graph._ext_digest(flag_reader, ext_alias._ExtCmReadOnlyA, set(), [4096])
             != vae_decode_graph._ext_digest(flag_reader, ext_alias._ExtCmReadOnlyB, set(), [4096]))
@@ -5212,6 +5431,11 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     cm_d2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.BufExtClassCmReadOnlyControlMod())))
     ext_alias._EXT_CM_RO = ext_alias._ExtCmReadOnlyA
     assert cm_d1 != cm_d2
+    dcm_d1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.BufExtDirectCmReadOnlyControlMod())))
+    ext_alias._EXT_DIRECT_CM_RO = ext_alias.ext_cm_ro_b
+    dcm_d2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.BufExtDirectCmReadOnlyControlMod())))
+    ext_alias._EXT_DIRECT_CM_RO = ext_alias.ext_cm_ro_a
+    assert dcm_d1 != dcm_d2
     # Verify unwrapped external contextmanager method preserves method classification (self at 0, t at 1).
     from dgx_monarch import vae_decode_capacity, vae_decode_placement
 

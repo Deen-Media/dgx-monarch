@@ -400,16 +400,12 @@ def only_isinstance_ref(fn: types.FunctionType, cls: type) -> bool:
     ns = fn.__globals__
     if type(ns) is not dict or "isinstance" in ns or fn.__builtins__ is not vars(builtins):
         return False
-    names = {k for k, v in ns.items() if v is cls}
-    if not names:
+    if not (names := {k for k, v in ns.items() if v is cls}):
         return False
-    seen = False
-    stack = [fn.__code__]
+    seen, stack = False, [fn.__code__]
     while stack:
         code = stack.pop()
-        for c in code.co_consts:
-            if type(c) is types.CodeType:
-                stack.append(c)
+        stack.extend(c for c in code.co_consts if type(c) is types.CodeType)
         if not names.intersection(code.co_names):
             continue
         ops = [op for op in dis.get_instructions(code) if op.opname not in ("CACHE", "NOP", "EXTENDED_ARG", "PRECALL")]
@@ -435,13 +431,18 @@ _NATIVE_CALLABLES = (types.BuiltinFunctionType, types.BuiltinMethodType, types.M
 _GEN_SEND_IDS = frozenset(map(id, (types.GeneratorType.send, types.GeneratorType.throw, types.CoroutineType.send,
                                    types.CoroutineType.throw, types.AsyncGeneratorType.asend, types.AsyncGeneratorType.athrow)))
 _INPLACE_DUNDERS = frozenset({
-    "__iadd__", "__isub__", "__imul__", "__itruediv__", "__ifloordiv__", "__imod__", "__ipow__",
-    "__ilshift__", "__irshift__", "__iand__", "__ixor__", "__ior__", "__imatmul__", "__setitem__", "__delitem__",
+    "__iadd__", "__isub__", "__imul__", "__itruediv__", "__ifloordiv__", "__imod__", "__ipow__", "__ilshift__",
+    "__irshift__", "__iand__", "__ixor__", "__ior__", "__imatmul__", "__setitem__", "__delitem__",
+})
+_UNCOND_MUT_OPS = frozenset({
+    "batch_norm_update_stats", "batch_norm_gather_stats", "batch_norm_gather_stats_with_counts",
+    "fused_moving_avg_obs_fake_quant", "_fused_moving_avg_obs_fq_helper", "_cummax_helper", "_cummin_helper",
+    "_flash_attention_forward_no_dropout_inplace", "_cudnn_attention_forward_no_dropout_inplace",
 })
 _BUILTIN_SAFE = frozenset({"len", "isinstance", "type", "id", "bool", "int", "float", "str"})
 _TORCH_SAFE = frozenset({"add", "zeros_like", "ones_like", "empty_like", "full_like", "randn_like", "cat", "stack",
-                         "rms_norm", "layer_norm", "group_norm", "linear", "conv1d", "conv2d", "conv3d",
-                         "embedding", "matmul", "mm", "bmm", "addmm", "addcmul"})
+                         "rms_norm", "layer_norm", "group_norm", "batch_norm", "instance_norm", "linear", "conv1d",
+                         "conv2d", "conv3d", "embedding", "embedding_bag", "matmul", "mm", "bmm", "addmm", "addcmul"})
 _KITCHEN_SAFE = frozenset({"fp16_linear", "rms_rope_", "rms_rope_split_half", "rms_rope_split_half_"})
 _KITCHEN_RO_ROPE = frozenset({"rms_rope_", "rms_rope_split_half_"})
 _OPS_SAFE = frozenset({"linear_input_act", "linear_input_act_", "_try_quantized_linear_input_act", "_linear_residual", "cast_to_input"})
@@ -464,12 +465,12 @@ def is_native_tensor_mutator(val: Any, ro_rope_ids: frozenset[int] = frozenset()
         else:
             break
     if (id(v) in _GEN_SEND_IDS or (wrapped and id(v) in ro_rope_ids)
-            or (type(v) is types.GetSetDescriptorType and v.__name__ == "data")):
+            or (type(v) is types.GetSetDescriptorType and v.__name__ == "data")
+            or (type(vmod := vars(type)["__module__"].__get__(type(v))) is str and vmod == "torch._ops")):
         return True
-    if any(type(v) is c for c in _NATIVE_CALLABLES) and type(name := getattr(v, "__name__", None)) is str:
-        return (is_inplace_attr(name) or name in _INPLACE_DUNDERS or name == "__set__"
-                or (getattr(v, "__module__", None) in ("operator", "_operator") and name in _MUTATING_OPERATORS))
-    return False
+    return (any(type(v) is c for c in _NATIVE_CALLABLES) and type(name := getattr(v, "__name__", None)) is str
+            and (is_inplace_attr(name) or name in _INPLACE_DUNDERS or name == "__set__" or name in _UNCOND_MUT_OPS
+                 or (getattr(v, "__module__", None) in ("operator", "_operator") and name in _MUTATING_OPERATORS)))
 
 
 def canonical_safe_callables() -> tuple[frozenset[int], frozenset[int], frozenset[int]]:

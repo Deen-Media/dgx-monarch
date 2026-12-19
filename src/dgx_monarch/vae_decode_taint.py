@@ -13,13 +13,42 @@ import sys
 import types
 from typing import Any
 
-from .vae_decode_declarations import is_inplace_attr, is_native_tensor_mutator
+from .vae_decode_declarations import _UNCOND_MUT_OPS, is_inplace_attr, is_native_tensor_mutator
 from .vae_decode_reads import is_plain_module
 
 _UNK_REF = -1
 Slot = tuple[bool, str | None, str | None, int | str | tuple[str | None, ...] | None, frozenset[int] | None, bool]
+MutSpec = tuple[str, int, tuple[str | None, ...], bool, tuple[int, ...] | None, tuple[str, ...]]
 EMPTY_SLOT: Slot = (False, None, None, None, None, False)
 NULL_SLOT: Slot = (False, "null", None, None, None, False)
+FALSE_CONST: tuple[str | None, ...] = (None, "false")
+_NORM_TARGET_KWS = ("running_mean", "running_var")
+_COND_MUT_DEFS: tuple[tuple[str, str, Any, MutSpec], ...] = (
+    ("torch.nn.functional", "embedding", None, ("max_norm", 3, (None,), True, None, ())),
+    ("torch.nn.functional", "embedding_bag", None, ("max_norm", 3, (None,), True, None, ())),
+    ("torch.nn.functional", "batch_norm", False, ("training", 5, FALSE_CONST, True, (1, 2), _NORM_TARGET_KWS)),
+    ("torch.nn.functional", "instance_norm", False, ("use_input_stats", 5, FALSE_CONST, False, (1, 2), _NORM_TARGET_KWS)),
+    ("torch", "batch_norm", False, ("training", 5, FALSE_CONST, False, (3, 4), _NORM_TARGET_KWS)),
+    ("torch", "native_batch_norm", False, ("training", 5, FALSE_CONST, False, (3, 4), _NORM_TARGET_KWS)),
+    ("torch", "_native_batch_norm_legit", False, ("training", 5, FALSE_CONST, False, (3, 4), _NORM_TARGET_KWS)),
+    ("torch", "cudnn_batch_norm", False, ("training", 5, FALSE_CONST, False, (3, 4), _NORM_TARGET_KWS)),
+    ("torch", "miopen_batch_norm", False, ("training", 5, FALSE_CONST, False, (3, 4), _NORM_TARGET_KWS)),
+    ("torch", "_batch_norm_impl_index", False, ("training", 5, FALSE_CONST, False, (3, 4), _NORM_TARGET_KWS)),
+    ("torch", "instance_norm", False, ("use_input_stats", 5, FALSE_CONST, False, (3, 4), _NORM_TARGET_KWS)),
+)
+_NAME_MUT_SPECS: dict[str, MutSpec] = {
+    "embedding": ("max_norm", 3, (None,), True, None, ()),
+    "embedding_bag": ("max_norm", 3, (None,), True, None, ()),
+    "batch_norm": ("training", 5, FALSE_CONST, False, (1, 2, 3, 4), _NORM_TARGET_KWS),
+    "native_batch_norm": ("training", 5, FALSE_CONST, False, (3, 4), _NORM_TARGET_KWS),
+    "_native_batch_norm_legit": ("training", 5, FALSE_CONST, False, (3, 4), _NORM_TARGET_KWS),
+    "cudnn_batch_norm": ("training", 5, FALSE_CONST, False, (3, 4), _NORM_TARGET_KWS),
+    "miopen_batch_norm": ("training", 5, FALSE_CONST, False, (3, 4), _NORM_TARGET_KWS),
+    "_batch_norm_impl_index": ("training", 5, FALSE_CONST, False, (3, 4), _NORM_TARGET_KWS),
+    "instance_norm": ("use_input_stats", 5, FALSE_CONST, False, (1, 2, 3, 4), _NORM_TARGET_KWS),
+}
+MUT_TORCH_NAMES = frozenset(_NAME_MUT_SPECS) | _UNCOND_MUT_OPS
+MUT_TORCH_KWS = frozenset({"out", "inplace", "max_norm", "training", "use_input_stats"})
 
 _HO_ARG0_NAMES = frozenset({"map", "filter", "starmap", "reduce", "dropwhile", "takewhile", "filterfalse", "call"})
 _HO_ARG0_IDS = frozenset(map(id, (
@@ -105,7 +134,7 @@ def ho_cb_pos(raw: Any, safe_ids: frozenset[int]) -> int | None:
     if not kw_keys:
         return None
     def _cb_ok(obj: Any) -> bool:
-        return id(obj) in safe_ids and embed_max_norm_pos(obj) is None
+        return id(obj) in safe_ids and non_underscore_mut_spec(obj) is None
     if any(k in p_kw and not _cb_ok(p_kw[k]) for k in kw_keys):
         return -1
     if cb_idx is not None:
@@ -113,18 +142,54 @@ def ho_cb_pos(raw: Any, safe_ids: frozenset[int]) -> int | None:
     return None
 
 
-def embed_max_norm_pos(raw: Any) -> int | None:
-    """Return max_norm positional index for torch.nn.functional.embedding aliases, -1 if pre-bound non-None."""
-    fmod = sys.modules.get("torch.nn.functional")
-    emb = vars(fmod).get("embedding") if is_plain_module(fmod) else None
-    if emb is None:
-        return None
+def non_underscore_mut_spec(raw: Any) -> MutSpec | None:
+    """Return conditional mutation spec for non-underscore torch mutators, adjusted for partial chains."""
     v, p_args, p_kw = _unwrap_partial_chain(raw)
-    if v is not emb:
-        return None
-    if p_kw.get("max_norm") is not None or (len(p_args) >= 4 and p_args[3] is not None):
-        return -1
-    return (1 << 20) if "max_norm" in p_kw or len(p_args) >= 4 else (3 - len(p_args))
+    for mod_name, attr, safe_raw, spec in _COND_MUT_DEFS:
+        mod = sys.modules.get(mod_name)
+        if is_plain_module(mod) and (target := vars(mod).get(attr)) is not None and v is target:
+            flag_kw, flag_pos, safe_val, default_safe, target_pos, target_kws = spec
+            n_p = len(p_args)
+            if (flag_kw in p_kw and p_kw[flag_kw] is not safe_raw) or (n_p > flag_pos and p_args[flag_pos] is not safe_raw):
+                adj_pos, adj_def = -1, False
+            elif flag_kw in p_kw or n_p > flag_pos:
+                adj_pos, adj_def = (1 << 20), True
+            else:
+                adj_pos, adj_def = flag_pos - n_p, default_safe
+            adj_tpos = None if target_pos is None else tuple(p - n_p for p in target_pos if p >= n_p)
+            return (flag_kw, adj_pos, safe_val, adj_def, adj_tpos, target_kws)
+    return None
+
+
+def non_underscore_mut_by_name(name: str) -> MutSpec | None:
+    """Return conservative conditional mutation spec by op name when the callee reference is unresolved."""
+    return _NAME_MUT_SPECS.get(name)
+
+
+def non_underscore_call_mutates(
+    specs: Any, fn_t: bool, ordered: list[Slot], n_pos: int, kw_pairs: list[tuple[str, Slot]],
+) -> bool:
+    """True when any conditional non-underscore torch op spec may mutate a tainted tensor argument."""
+    any_arg_t = any(a[0] for a in ordered)
+    for flag_kw, flag_pos, safe_val, default_safe, target_pos, target_kws in specs:
+        target_t = (
+            (fn_t or any_arg_t) if target_pos is None
+            else (fn_t or any(p < n_pos and ordered[p][0] for p in target_pos)
+                  or any(k in target_kws and s[0] for k, s in kw_pairs)))
+        if not target_t:
+            continue
+        if flag_pos < 0:
+            return True
+        kw_flags = [s for k, s in kw_pairs if k == flag_kw]
+        if kw_flags:
+            if any(s[3] != safe_val for s in kw_flags):
+                return True
+        elif flag_pos < n_pos:
+            if ordered[flag_pos][3] != safe_val:
+                return True
+        elif not default_safe:
+            return True
+    return False
 
 
 def merge_slot(a: Slot, b: Slot) -> Slot:

@@ -288,7 +288,6 @@ def _compiled_placement(path: Path, name: str, line: int, stamp: tuple[int, ...]
         unit, = (part for part in unit.co_consts if type(part) is CodeType)
     return unit
 
-
 def _contextmanager_target(entry: Any, fn: FunctionType) -> bool:
     cm = vars(contextlib).get("contextmanager")
     if (type(entry) is not FunctionType or entry.__globals__ is not vars(contextlib) or type(cm) is not FunctionType
@@ -304,6 +303,10 @@ def contextmanager_wrapped(entry: Any) -> FunctionType | None:
     fn = vars(entry).get("__wrapped__") if type(entry) is FunctionType else None
     return fn if type(fn) is FunctionType and _contextmanager_target(entry, fn) else None
 
+def is_asynccontextmanager(entry: Any) -> bool:
+    cm = vars(contextlib).get("asynccontextmanager")
+    return (type(entry) is FunctionType and entry.__globals__ is vars(contextlib)
+            and type(cm) is FunctionType and any(c is entry.__code__ for c in cm.__code__.co_consts))
 
 @functools.lru_cache(maxsize=32)
 def _compiled_external(path: Path, name: str, line: int, stamp: tuple[int, ...],

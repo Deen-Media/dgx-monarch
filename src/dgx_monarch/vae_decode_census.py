@@ -25,6 +25,7 @@ from .vae_decode_declarations import enum_descriptor_digest, safe_enum_class, sa
 from .vae_decode_graph import STORES, Graph, Settings, attributes, empty_store, memo_owner, record_external
 from .vae_decode_graph import held as held
 from .vae_decode_history import check_declarations, check_history
+from .vae_decode_placement import is_asynccontextmanager
 from .vae_decode_reads import bound, global_reads, is_type, stock_consumer, top
 from .vae_decode_state import _EXTERNAL_PACKAGES as _EXTERNAL
 from .vae_decode_state import check_decoder_state, global_writes, is_real_external_module, table_use, unresolved_module
@@ -86,8 +87,7 @@ def attention_digest(fn: Any) -> str | None:
         return None
     try:
         reader = _Reader()
-        reader.following = True
-        reader.entry = fn
+        reader.following, reader.entry = True, fn
         entries = {"attention": reader.function(fn)}
         sources = frozenset(str(f.__globals__.get("__name__", "")) for f in reader.pending)
         attn_scope = frozenset(top(name) for name in sources)
@@ -211,11 +211,12 @@ def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners:
         # Torch modules delegate from forward to torch.nn.functional. Read
         # this direct binding too, without traversing the entire framework.
         if package not in scope and not (package == "torch" and fn.__name__ == "forward"):
-            if reader.entry is None:
-                if not skip_external:
-                    reader.external_fns.append(fn)
-                continue
+            if is_asynccontextmanager(fn):
+                raise NoCensus("the decoder uses an async context manager")
             if skip_external:
+                continue
+            if reader.entry is None:
+                reader.external_fns.append(fn)
                 continue
             if package:
                 scope = scope | {package}
@@ -325,13 +326,10 @@ _LOADER_STATE = frozenset({
 
 
 def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
-    reader = _Reader()
-    out: dict[str, str] = {}
+    reader, out, omitted = _Reader(), dict[str, str](), set[str]()
     root = attributes(vae)
-    graph = Graph(root.get("first_stage_model"))
-    settings = Settings(reader)
+    graph, settings = Graph(root.get("first_stage_model")), Settings(reader)
     tree = graph.digest
-    omitted: set[str] = set()
     patches = inspect.getattr_static(root.get("patcher"), "object_patches", None)
     if patches is not None and (type(patches) is not dict or any(type(k) is not str for k in patches)):
         raise NoCensus("the VAE's patcher has unreadable object patches")
