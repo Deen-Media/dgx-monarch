@@ -2911,7 +2911,7 @@
       "test_a_tagged_refusal_retires_its_lease_as_consumed": "ceb91e9134589ee2",
       "test_every_rank_full_loaded_passes_through": "a871999a8213f7ae",
       "test_every_rank_partial_at_different_splits_is_the_same_refusal": "989c70004d9824b0",
-      "test_install_is_world_gated_and_idempotent": "c3c2838f6baf1a68",
+      "test_install_is_world_gated_and_idempotent": "f7b9c59cd679c1d6",
       "test_local_full_load_reads_comfys_own_flag": "bf65665caa28be00",
       "test_no_process_group_never_refuses": "b2778839d012f22a",
       "test_one_partial_rank_refuses_on_every_rank": "cffd8a31170d3c54",

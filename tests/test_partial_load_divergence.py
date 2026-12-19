@@ -388,7 +388,7 @@ def test_install_is_world_gated_and_idempotent(monkeypatch):
         comfy_dir = str(comfy_path) if comfy_path is not None else None
         if comfy_dir is not None and comfy_dir not in sys.path:
             sys.path.insert(0, comfy_dir)
-        if not configured and not has_comfy_options(comfy_dir):
+        if not configured and not has_comfy_options(comfy_dir) and "comfy.patcher_extension" not in sys.modules:
             pytest.skip("no ComfyUI on sys.path (canary job covers it)")
         pe = (
             importlib.import_module("comfy.patcher_extension")

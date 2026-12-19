@@ -390,17 +390,30 @@ def test_partial_load_divergence_comfy_import_restores_modules_and_path(tmp_path
     assert sys.modules["comfy"] is old_comfy
     assert sys.modules["comfy.patcher_extension"] is old_pe
 
-    # 4. Missing ComfyUI skips cleanly (isolated from any ambient sys.path ComfyUI) and restores state.
+    # 4. Absent default ComfyUI skips cleanly while configured missing COMFYUI_DIR fails closed.
+    import checkout_dir_helpers as cdh
+
     monkeypatch.delitem(sys.modules, "comfy.patcher_extension")
     monkeypatch.delitem(sys.modules, "comfy")
-    monkeypatch.setenv("COMFYUI_DIR", str(tmp_path / "missing_comfy"))
     clean_path = [entry for entry in before_path if not (Path(entry) / "comfy").exists()]
     sys.path[:] = clean_path
     try:
-        with pytest.raises(pytest.skip.Exception):
-            pld.test_install_is_world_gated_and_idempotent(monkeypatch)
-        assert {k: v for k, v in sys.modules.items() if rch._is_comfy_module(k)} == before_comfy
-        assert list(sys.path) == clean_path
+        with monkeypatch.context() as mp:
+            mp.delenv("COMFY_DIR", raising=False)
+            mp.delenv("COMFYUI_DIR", raising=False)
+            mp.setattr(pld, "optional_comfy_dir", lambda: None)
+            with pytest.raises(pytest.skip.Exception):
+                pld.test_install_is_world_gated_and_idempotent(monkeypatch)
+            assert {k: v for k, v in sys.modules.items() if rch._is_comfy_module(k)} == before_comfy
+            assert list(sys.path) == clean_path
+
+        with monkeypatch.context() as mp:
+            mp.delenv("COMFY_DIR", raising=False)
+            mp.setenv("COMFYUI_DIR", str(tmp_path / "missing_comfy"))
+            with pytest.raises(cdh.ComfyDirError):
+                pld.test_install_is_world_gated_and_idempotent(monkeypatch)
+            assert {k: v for k, v in sys.modules.items() if rch._is_comfy_module(k)} == before_comfy
+            assert list(sys.path) == clean_path
     finally:
         sys.path[:] = before_path
 
