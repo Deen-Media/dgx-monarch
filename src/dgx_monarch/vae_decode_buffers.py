@@ -8,29 +8,28 @@ import hashlib
 import sys
 import types
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .vae_decode_capacity import (
+from .vae_decode_capacity import collect_callee_aliases, eval_taint_call, param_keys
+from .vae_decode_code import NoCensus, _Reader
+from .vae_decode_declarations import canonical_safe_callables, is_inplace_attr, is_native_tensor_mutator
+from .vae_decode_stock import buffer_fits as _fits
+from .vae_decode_stock import buffer_index, callable_slot_name, code_has_tensor_write, eval_attr_load, step_stack_op
+from .vae_decode_taint import (
     _UNK_REF,
     EMPTY_SLOT,
     NULL_SLOT,
     TAINT_OPS,
     Slot,
-    collect_callee_aliases,
+    embed_max_norm_pos,
     eval_getattr_call,
-    eval_taint_call,
     merge_stack,
-    param_keys,
     passed_calls_mutator,
     propagate_param_relays,
     resolve_attr,
     resolve_import,
 )
-from .vae_decode_code import NoCensus, _Reader
-from .vae_decode_declarations import canonical_safe_callables, is_inplace_attr, is_native_tensor_mutator
-from .vae_decode_stock import buffer_fits as _fits
-from .vae_decode_stock import buffer_index, callable_slot_name, code_has_tensor_write, eval_attr_load, step_stack_op
 
 # Each buffer fits a bounded transfer, charging repeated registrations and validating first.
 _CHUNK, _TOTAL, _COUNT = 64 * 1024, 2 * 1024 * 1024, 256
@@ -102,6 +101,7 @@ def _trace_taint(
     safe_output_ids: frozenset[int] = frozenset(), ro_rope_ids: frozenset[int] = frozenset(),
     py_under_ids: frozenset[int] = frozenset(), traced_fn_ids: frozenset[int] = frozenset(),
     native_mut_attrs: frozenset[str] = frozenset(), store_attrs: frozenset[str] = frozenset(),
+    ho_attrs: Mapping[str, frozenset[int]] | None = None, embed_attrs: Mapping[str, frozenset[int]] | None = None,
     fn_globals: dict[str, Any] | None = None, canonical_builtins: bool = False, fn_args: dict[str, Any] | None = None,
     allow_quant_linear: bool = False,
 ) -> tuple[bool, set[tuple[str | None, int | str]], bool, bool, bool]:
@@ -194,9 +194,9 @@ def _trace_taint(
             if nm == "PUSH_NULL":
                 stk.append(NULL_SLOT)
             elif nm == "LOAD_CONST":
-                kt: int | str | tuple[str, ...] | None = (
-                    av if type(av) is int or type(av) is str else tuple(str(x) for x in av)
-                    if type(av) is tuple and all(type(x) is str for x in av) else None)
+                kt: int | str | tuple[str | None, ...] | None = (
+                    (None,) if av is None else av if type(av) is int or type(av) is str
+                    else tuple(str(x) for x in av) if type(av) is tuple and all(type(x) is str for x in av) else None)
                 stk.append((False, None, None, kt, None, False))
             elif nm == "KW_NAMES":
                 kval = code.co_consts[op.arg] if op.arg is not None and 0 <= op.arg < len(code.co_consts) else av
@@ -348,11 +348,11 @@ def _trace_taint(
                     stk.append(ga[1])
                 else:
                     c_mut, c_slots, res_t, res_c, c_sto = eval_taint_call(
-                        top1, top2, ordered, kraw if type(kraw) is tuple else (), sources=sources, known_py=known_py,
-                        param_escapers=param_escapers, param_c_escapers=param_c_escapers, param_storers=param_storers,
-                        anon_storers=anon_storers, safe_output_ids=safe_output_ids, ro_rope_ids=ro_rope_ids,
-                        py_under_ids=py_under_ids, traced_fn_ids=traced_fn_ids, allow_quant_linear=allow_quant_linear,
-                        refs=refs, store_attrs=store_attrs)
+                        top1, top2, ordered, tuple(x for x in kraw if type(x) is str) if type(kraw) is tuple else (),
+                        sources=sources, known_py=known_py, param_escapers=param_escapers, param_c_escapers=param_c_escapers,
+                        param_storers=param_storers, anon_storers=anon_storers, safe_output_ids=safe_output_ids,
+                        ro_rope_ids=ro_rope_ids, py_under_ids=py_under_ids, traced_fn_ids=traced_fn_ids,
+                        allow_quant_linear=allow_quant_linear, refs=refs, store_attrs=store_attrs, ho_attrs=ho_attrs, embed_attrs=embed_attrs)
                     mutates, stores = mutates or c_mut, stores or c_sto
                     passed_to.update(c_slots)
                     stk.append((res_t, None, None, None, None, res_c))
@@ -391,19 +391,21 @@ def check_tensor_state(
 
     safe_ids, ro_rope_ids, py_under_ids = canonical_safe_callables()
     (fn_aliases, fn_ext_aliases, safe_mod_names, b_methods, i_methods, m_ids, prop_getters,
-     dual_props, b_globals, native_mut_attrs, store_attrs) = collect_callee_aliases(classes, mod_callees, all_fns, g_bufs, ro_rope_ids)
+     dual_props, b_globals, native_mut_attrs, store_attrs, ho_attrs, embed_attrs) = collect_callee_aliases(
+        classes, mod_callees, all_fns, g_bufs, ro_rope_ids, safe_ids)
     ops_mod = sys.modules.get("comfy.ops")
     ops_vars = vars(ops_mod) if is_plain_module(ops_mod) else None
     t_kw: dict[str, Any] = {
         "bound_methods": frozenset(b_methods), "inst_methods": frozenset(i_methods), "bound_globals": frozenset(b_globals),
         "safe_output_ids": safe_ids, "ro_rope_ids": ro_rope_ids, "py_under_ids": py_under_ids,
         "native_mut_attrs": frozenset(native_mut_attrs), "store_attrs": frozenset(store_attrs),
+        "ho_attrs": ho_attrs, "embed_attrs": embed_attrs,
     }
     def native_mut_chk(v: Any) -> bool:
         return is_native_tensor_mutator(v, ro_rope_ids) or id(v) in ro_rope_ids
     cls_has_native_mut = bool(native_mut_attrs) or any(
         walk_values(list(vars(type)["__dict__"].__get__(c).values()), native_mut_chk) for c in classes)
-    any_writer, anon_mutators, anon_storers = cls_has_native_mut, cls_has_native_mut, False
+    any_writer, anon_mutators, anon_storers = cls_has_native_mut or bool(embed_attrs), cls_has_native_mut, False
     param_mutators, param_escapers = set[tuple[str, int | str]](), set[tuple[str, int | str]]()
     param_c_escapers, param_storers = set[tuple[str, int | str]](), set[tuple[str, int | str]]()
     param_jobs, live_codes, traced_ids = list[tuple[Any, ...]](), list[tuple[Any, ...]](), set[int]()
@@ -417,6 +419,8 @@ def check_tensor_state(
                         and vars(sys.modules[fn_mod]) is fn.__globals__)
         if not is_infra and not is_torch_mod and fn_native_mut:
             any_writer = anon_mutators = True
+        elif not is_infra and not is_torch_mod and has_mutator(fn, lambda v: embed_max_norm_pos(v) is not None):
+            any_writer = True
         if is_torch_mod and id(fn) in safe_ids:
             continue
         traced_ids.add(id(fn))
@@ -464,8 +468,7 @@ def check_tensor_state(
                     if fn_mut or r_mut or passed_calls_mutator(r_to, fn.__globals__, param_mutators, anon_mutators):
                         param_mutators.update(keys)
                         anon_mutators = anon_mutators or (not is_infra and not is_torch_mod)
-                    if r_to:
-                        param_relays.append((keys, r_to))
+                    param_relays.append((keys, r_to)) if r_to else None
         propagate_param_relays(param_relays, param_mutators, param_storers, anon_mutators, anon_storers)
         if (len(param_mutators), len(param_escapers), len(param_c_escapers), len(param_storers), anon_mutators, anon_storers) == before:
             break

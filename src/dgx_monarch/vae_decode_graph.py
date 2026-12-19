@@ -373,14 +373,14 @@ def _safe_ext_part(reader: _Reader, item: Any, depth: int = 0) -> str:
         return reader._capture(item)
     if plain_cls and cls in (tuple, list):
         return f"{cls.__name__}(" + ",".join(_safe_ext_part(reader, x, depth + 1) for x in item) + ")"
-    if cls is dict:
-        return "dict(" + ",".join(f"{_safe_ext_part(reader, k, depth + 1)}:{_safe_ext_part(reader, v, depth + 1)}" for k, v in item.items()) + ")"
-    return qualified(cls)
+    return ("dict(" + ",".join(f"{_safe_ext_part(reader, k, depth + 1)}:{_safe_ext_part(reader, v, depth + 1)}" for k, v in item.items()) + ")"
+            if cls is dict else qualified(cls))
 
 
 def _ext_digest(reader: _Reader, val: Any, seen: set[int], budget: list[int], depth: int = 0) -> str:
     """Hash an external value recursively without invoking foreign descriptors."""
     from .vae_decode_classes import is_real_state_library, stateless_callable_ok
+    from .vae_decode_placement import contextmanager_wrapped
     from .vae_decode_reads import bound, global_reads, is_plain_module
     from .vae_decode_state import is_real_external_module
 
@@ -411,8 +411,7 @@ def _ext_digest(reader: _Reader, val: Any, seen: set[int], budget: list[int], de
         try:
             def sub(item: Any) -> str:
                 return _ext_digest(reader, item, seen, budget, depth + 1)
-            def sha(items: Any) -> str:
-                return hashlib.sha256(repr(items).encode()).hexdigest()
+            sha = lambda items: hashlib.sha256(repr(items).encode()).hexdigest()  # noqa: E731
 
             if plain_cls and cls in (tuple, list, set, frozenset):
                 seq = [sub(x) for x in val]
@@ -427,6 +426,8 @@ def _ext_digest(reader: _Reader, val: Any, seen: set[int], budget: list[int], de
                 t, is_t = val.__self__, issubclass(type(val.__self__), type)
                 return "method:" + sha([sub(val.__func__), sub(t if is_t else type(t)), sub(None if is_t else _owner_state(t))])
             if cls is types.FunctionType:
+                if (cm_fn := contextmanager_wrapped(val)) is not None:
+                    return "cm:" + sha([sub(cm_fn), [(k, sub(x)) for k, x in sorted(vars(val).items()) if k != "__wrapped__"]])
                 ns = val.__globals__
                 mstr = ns.get("__name__") if type(ns.get("__name__")) is str else ""
                 h = hashlib.sha256(f"{mstr}:{val.__code__.co_qualname}:{reader.code(val.__code__)}".encode() + b"\0")
@@ -449,8 +450,7 @@ def _ext_digest(reader: _Reader, val: Any, seen: set[int], budget: list[int], de
                         h.update(f"read:{read_key(ns, r)}:{bm}\0".encode())
                 return f"fn:{mstr}:{val.__code__.co_qualname}:{h.hexdigest()}"
             modname = vars(type)["__module__"].__get__(val)
-            mobj = sys.modules.get(modname) if type(modname) is str else None
-            if is_plain_module(mobj) and is_real_state_library(modname, vars(mobj)):
+            if is_plain_module(mobj := sys.modules.get(modname) if type(modname) is str else None) and is_real_state_library(modname, vars(mobj)):
                 return f"class:{qualified(val)}"
             if cls is EnumType:
                 if (ec := safe_enum_class(val)) is None:

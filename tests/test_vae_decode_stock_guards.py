@@ -3542,6 +3542,9 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     import operator
     dec_mod.itertools = itertools
     dec_mod.OP_CALL = operator.call
+    dec_mod.F = torch.nn.functional
+    dec_mod._MAP_PARTIAL = functools.partial(map)
+    dec_mod._EMB_RENORM = functools.partial(torch.nn.functional.embedding, max_norm=1.0)
     dec_mod.types = types
     dec_mod.enum_ext = enum_ext
     dec_mod.MODE = enum_ext.Mode313.ONE
@@ -4585,6 +4588,30 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "    def decode(self, x):\n"
         "        ext_alias.use_ext_cm(self.counter)\n"
         "        return x + self.counter\n"
+        "class BufExtClassCmGlobalMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        ext_alias.use_ext_cm_global(x)\n"
+        "        return x + self.counter\n"
+        "class BufExtDirectCmGlobalMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        with ext_alias.ext_cm_global(x):\n"
+        "            return x + self.counter\n"
+        "class BufExtCmWrapperAttrMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        with ext_alias.ext_cm_bad_attr(x):\n"
+        "            return x + self.counter\n"
+        "class BufCmArgsEscapeMod(_BufBase):\n"
+        "    @contextlib.contextmanager\n"
+        "    def cm(self, t):\n"
+        "        yield None\n"
+        "    def decode(self, x):\n"
+        "        c = self.cm(self.counter)\n"
+        "        c.args[1].add_(1)\n"
+        "        return x + self.counter\n"
+        "class BufExtClassCmReadOnlyControlMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        ext_alias.use_ext_cm_ok(x)\n"
+        "        return x + self.counter\n"
         "class BufMapGenSendMod(_BufBase):\n"
         "    def decode(self, x):\n"
         "        gen = _gen_sink()\n"
@@ -4614,7 +4641,7 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "    def decode(self, x):\n"
         "        gen = _gen_sink()\n"
         "        next(gen)\n"
-        "        list(itertools.accumulate([self.counter], gen.send))\n"
+        "        list(itertools.accumulate([x, self.counter], lambda _a, b: gen.send(b)))\n"
         "        return x + self.counter\n"
         "class BufGroupbyGenSendMod(_BufBase):\n"
         "    def decode(self, x):\n"
@@ -4628,12 +4655,89 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "        next(gen)\n"
         "        OP_CALL(gen.send, self.counter)\n"
         "        return x + self.counter\n"
+        "class BufClsStaticOpCallMod(_BufBase):\n"
+        "    invoke = staticmethod(OP_CALL)\n"
+        "    def decode(self, x):\n"
+        "        gen = _gen_sink()\n"
+        "        next(gen)\n"
+        "        self.invoke(gen.send, self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufClsPartialMapMod(_BufBase):\n"
+        "    mapper = staticmethod(functools.partial(map))\n"
+        "    def decode(self, x):\n"
+        "        gen = _gen_sink()\n"
+        "        next(gen)\n"
+        "        next(self.mapper(gen.send, [self.counter]))\n"
+        "        return x + self.counter\n"
+        "class BufGlobalPartialMapMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        gen = _gen_sink()\n"
+        "        next(gen)\n"
+        "        next(_MAP_PARTIAL(gen.send, [self.counter]))\n"
+        "        return x + self.counter\n"
         "class BufNsmallestGenSendMod(_BufBase):\n"
         "    def decode(self, x):\n"
         "        gen = _gen_sink()\n"
         "        next(gen)\n"
         "        heapq.nsmallest(1, [self.counter], gen.send)\n"
         "        return x + self.counter\n"
+        "class BufEmbedMaxNormKwMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        idx = torch.zeros(1, dtype=torch.long)\n"
+        "        F.embedding(idx, self.counter.reshape(1, 1), max_norm=1.0)\n"
+        "        return x + self.counter\n"
+        "class BufEmbedMaxNormPosMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        idx = torch.zeros(1, dtype=torch.long)\n"
+        "        F.embedding(idx, self.counter.reshape(1, 1), None, 1.0)\n"
+        "        return x + self.counter\n"
+        "class BufEmbedMaxNormClsAliasMod(_BufBase):\n"
+        "    emb = staticmethod(F.embedding)\n"
+        "    def decode(self, x):\n"
+        "        idx = torch.zeros(1, dtype=torch.long)\n"
+        "        self.emb(idx, self.counter.reshape(1, 1), max_norm=1.0)\n"
+        "        return x + self.counter\n"
+        "class BufEmbedMaxNormPartialMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        idx = torch.zeros(1, dtype=torch.long)\n"
+        "        _EMB_RENORM(idx, self.counter.reshape(1, 1))\n"
+        "        return x + self.counter\n"
+        "class BufEmbedMaxNormLocalPartialMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        idx = torch.zeros(1, dtype=torch.long)\n"
+        "        p = functools.partial(F.embedding, max_norm=1.0)\n"
+        "        p(idx, self.counter.reshape(1, 1))\n"
+        "        return x + self.counter\n"
+        "class BufEmbedPartialOverrideMod(_BufBase):\n"
+        "    emb_none = staticmethod(functools.partial(F.embedding, max_norm=None))\n"
+        "    def decode(self, x):\n"
+        "        idx = torch.zeros(1, dtype=torch.long)\n"
+        "        self.emb_none(idx, self.counter.reshape(1, 1), max_norm=1.0)\n"
+        "        return x + self.counter\n"
+        "class BufEmbedAliasLocalPartialMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        f = F\n"
+        "        idx = torch.zeros(1, dtype=torch.long)\n"
+        "        p = functools.partial(f.embedding, max_norm=1.0)\n"
+        "        p(idx, self.counter.reshape(1, 1))\n"
+        "        return x + self.counter\n"
+        "class BufOpCallEmbedMaxNormMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        idx = torch.zeros(1, dtype=torch.long)\n"
+        "        OP_CALL(F.embedding, idx, self.counter.reshape(1, 1), None, 1.0)\n"
+        "        return x + self.counter\n"
+        "class BufStarmapEmbedMaxNormMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        idx = torch.zeros(1, dtype=torch.long)\n"
+        "        list(itertools.starmap(F.embedding, [(idx, self.counter.reshape(1, 1), None, 1.0)]))\n"
+        "        return x + self.counter\n"
+        "class BufEmbedReadOnlyControlMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        idx = torch.zeros(1, dtype=torch.long)\n"
+        "        a = F.embedding(idx, self.counter.reshape(1, 1))\n"
+        "        b = F.embedding(idx, self.counter.reshape(1, 1), None, None)\n"
+        "        c = F.embedding(idx, self.counter.reshape(1, 1), max_norm=None)\n"
+        "        return x + a + b + c\n"
         "class BufMapSafeLenControlMod(_BufBase):\n"
         "    def decode(self, x):\n"
         "        return x + list(map(len, [self.counter]))[0]\n"
@@ -4710,16 +4814,51 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     ext_alias.contextlib = contextlib
     ext_alias._gen_bump_shared = dec_mod._gen_bump_shared
     exec(  # noqa: S102
+        "_CM_G = 0\n"
         "def relay_gen_bump(t):\n"
         "    return next(_gen_bump_shared(t))\n"
         "class _ExtCmMut:\n"
         "    @contextlib.contextmanager\n"
         "    def run(self, t):\n"
         "        t.add_(1)\n"
-        "        yield t\n"
+        "        yield None\n"
+        "class _ExtCmGlobal:\n"
+        "    @contextlib.contextmanager\n"
+        "    def run(self, x):\n"
+        "        global _CM_G\n"
+        "        _CM_G += 1\n"
+        "        yield x\n"
+        "@contextlib.contextmanager\n"
+        "def ext_cm_global(x):\n"
+        "    global _CM_G\n"
+        "    _CM_G += 1\n"
+        "    yield x\n"
+        "@contextlib.contextmanager\n"
+        "def ext_cm_bad_attr(x):\n"
+        "    yield x\n"
+        "ext_cm_bad_attr.calls = [0]\n"
+        "class _ExtCmReadOnlyA:\n"
+        "    @contextlib.contextmanager\n"
+        "    def run(self, t):\n"
+        "        _ = len(t)\n"
+        "        yield None\n"
+        "class _ExtCmReadOnlyB:\n"
+        "    @contextlib.contextmanager\n"
+        "    def run(self, t):\n"
+        "        _ = len(t) + 1\n"
+        "        yield None\n"
+        "_ExtCmReadOnlyB.__name__ = _ExtCmReadOnlyA.__name__\n"
+        "_ExtCmReadOnlyB.__qualname__ = _ExtCmReadOnlyA.__qualname__\n"
+        "_EXT_CM_RO = _ExtCmReadOnlyA\n"
         "def use_ext_cm(t):\n"
         "    with _ExtCmMut().run(t):\n"
-        "        return t\n",
+        "        return None\n"
+        "def use_ext_cm_global(x):\n"
+        "    with _ExtCmGlobal().run(x):\n"
+        "        return None\n"
+        "def use_ext_cm_ok(x):\n"
+        "    with _EXT_CM_RO().run(x):\n"
+        "        return None\n",
         vars(ext_alias),
     )
     monkeypatch.setitem(sys.modules, "comfy.ldm.wan._guard_dec_probe", dec_mod)
@@ -4895,6 +5034,8 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.BufRmsNormLikeControlMod,
         dec_mod.BufTorchAddControlMod,
         dec_mod.BufInactiveCmControlMod,
+        dec_mod.BufExtClassCmReadOnlyControlMod,
+        dec_mod.BufEmbedReadOnlyControlMod,
         dec_mod.BufMapSafeLenControlMod,
         dec_mod.BufSortedSafeLenControlMod,
         dec_mod.FrozensetContainsOkMod,
@@ -5031,6 +5172,7 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.BufBisectInsortMod,
         dec_mod.BufDormantCmTransitiveExtMod,
         dec_mod.BufExtClassCmMethodMod,
+        dec_mod.BufCmArgsEscapeMod,
         dec_mod.BufMapGenSendMod,
         dec_mod.BufMapAliasGenSendMod,
         dec_mod.BufFilterGenSendMod,
@@ -5038,10 +5180,46 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.BufAccumGenSendMod,
         dec_mod.BufGroupbyGenSendMod,
         dec_mod.BufOpCallGenSendMod,
+        dec_mod.BufClsStaticOpCallMod,
+        dec_mod.BufClsPartialMapMod,
+        dec_mod.BufGlobalPartialMapMod,
         dec_mod.BufNsmallestGenSendMod,
+        dec_mod.BufEmbedMaxNormKwMod,
+        dec_mod.BufEmbedMaxNormPosMod,
+        dec_mod.BufEmbedMaxNormClsAliasMod,
+        dec_mod.BufEmbedMaxNormPartialMod,
+        dec_mod.BufEmbedMaxNormLocalPartialMod,
+        dec_mod.BufEmbedPartialOverrideMod,
+        dec_mod.BufEmbedAliasLocalPartialMod,
+        dec_mod.BufOpCallEmbedMaxNormMod,
+        dec_mod.BufStarmapEmbedMaxNormMod,
     ):
         with pytest.raises(NoCensus, match="unverified buffer use"):
             vae_decode_census.census(dec_mod._Wrap(bad_buf_cls()))
+    for bad_cm_cls in (
+        dec_mod.BufExtClassCmGlobalMod,
+        dec_mod.BufExtDirectCmGlobalMod,
+        dec_mod.BufExtCmWrapperAttrMod,
+    ):
+        with pytest.raises(NoCensus):
+            vae_decode_census.census(dec_mod._Wrap(bad_cm_cls()))
+    assert (vae_decode_graph._ext_digest(flag_reader, ext_alias._ExtCmReadOnlyA, set(), [4096])
+            != vae_decode_graph._ext_digest(flag_reader, ext_alias._ExtCmReadOnlyB, set(), [4096]))
+    assert (vae_decode_graph._ext_digest(flag_reader, ext_alias._ExtCmReadOnlyA.run, set(), [4096])
+            != vae_decode_graph._ext_digest(flag_reader, ext_alias._ExtCmReadOnlyB.run, set(), [4096]))
+    cm_d1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.BufExtClassCmReadOnlyControlMod())))
+    ext_alias._EXT_CM_RO = ext_alias._ExtCmReadOnlyB
+    cm_d2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.BufExtClassCmReadOnlyControlMod())))
+    ext_alias._EXT_CM_RO = ext_alias._ExtCmReadOnlyA
+    assert cm_d1 != cm_d2
+    # Verify unwrapped external contextmanager method preserves method classification (self at 0, t at 1).
+    from dgx_monarch import vae_decode_capacity, vae_decode_placement
+
+    cm_run_inner = vae_decode_placement.contextmanager_wrapped(ext_alias._ExtCmMut.run)
+    assert cm_run_inner is not None
+    _, _, _, cm_bm, _, cm_mids, *_ = vae_decode_capacity.collect_callee_aliases(
+        [ext_alias._ExtCmMut], {}, [cm_run_inner], frozenset())
+    assert id(cm_run_inner) in cm_mids and "run" not in cm_bm
     assert enum_ext.SIDE_EFFECTS == []
 
     # Direct dead_class_methods fail-closed check when external_reads overflows walk_values depth/budget.

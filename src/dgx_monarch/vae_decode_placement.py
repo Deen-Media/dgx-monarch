@@ -291,15 +291,18 @@ def _compiled_placement(path: Path, name: str, line: int, stamp: tuple[int, ...]
 
 def _contextmanager_target(entry: Any, fn: FunctionType) -> bool:
     cm = vars(contextlib).get("contextmanager")
-    if (type(entry) is not FunctionType or entry.__globals__ is not vars(contextlib)
-            or type(cm) is not FunctionType or not any(c is entry.__code__ for c in cm.__code__.co_consts)
-            or entry.__code__.co_freevars != ("func",) or entry.__closure__ is None
-            or len(entry.__closure__) != 1 or vars(entry).get("__wrapped__") is not fn):
+    if (type(entry) is not FunctionType or entry.__globals__ is not vars(contextlib) or type(cm) is not FunctionType
+            or not any(c is entry.__code__ for c in cm.__code__.co_consts) or entry.__code__.co_freevars != ("func",)
+            or entry.__closure__ is None or len(entry.__closure__) != 1 or vars(entry).get("__wrapped__") is not fn):
         return False
     try:
         return entry.__closure__[0].cell_contents is fn
     except ValueError:
         return False
+
+def contextmanager_wrapped(entry: Any) -> FunctionType | None:
+    fn = vars(entry).get("__wrapped__") if type(entry) is FunctionType else None
+    return fn if type(fn) is FunctionType and _contextmanager_target(entry, fn) else None
 
 
 @functools.lru_cache(maxsize=32)
@@ -456,16 +459,10 @@ def reviewed_placement_consumer(fn: Any) -> bool:
                 return False
         except ValueError:
             return False
-    if role == "comfy.ops.disable_weight_init._zero_init_parameter":
-        if type(entry) is not staticmethod or entry.__func__ is not fn:
-            return False
-    elif role == "comfy.ops.WritableWeight.access":
-        if not _contextmanager_target(entry, fn):
-            return False
-    elif role in _OWN_WRAPPED:
-        if unwrapped(entry) is not fn:
-            return False
-    elif entry is not fn:
+    if ((role == "comfy.ops.disable_weight_init._zero_init_parameter" and (type(entry) is not staticmethod or entry.__func__ is not fn))
+            or (role == "comfy.ops.WritableWeight.access" and not _contextmanager_target(entry, fn))
+            or (role in _OWN_WRAPPED and unwrapped(entry) is not fn)
+            or (role not in ("comfy.ops.disable_weight_init._zero_init_parameter", "comfy.ops.WritableWeight.access", *_OWN_WRAPPED) and entry is not fn)):
         return False
     path = Path(filename)
     suffix = (*tuple(module.split("."))[:-1], module.split(".")[-1] + ".py")
@@ -476,8 +473,7 @@ def reviewed_placement_consumer(fn: Any) -> bool:
         info = path.stat()
         if not stat.S_ISREG(info.st_mode) or info.st_size > 1 << 20:
             return False
-        stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-        return _same_constant(code, _compiled_placement(path, name, line, stamp, role))
+        return _same_constant(code, _compiled_placement(path, name, line, (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns), role))
     except (OSError, ValueError, SyntaxError):
         return False
 
@@ -488,13 +484,13 @@ def dead_class_methods(reader: Any, dead_cls: set[int]) -> set[FunctionType]:
 
     ext_ids: set[int] = set()
     def _mark(x: Any) -> bool:
-        ext_ids.add(id(x)) if type(x) is FunctionType else None
+        if type(x) is FunctionType:
+            ext_ids.add(id(x))
         return False
     if walk_values([val for _, _, _, val, _ in reader.external_reads], _mark):
         return set()
     cand = {fn for cid in dead_cls for val in vars(type)["__dict__"].__get__(reader._classes[cid][0]).values()
             if type(fn := val.__func__ if (type(val) is staticmethod or type(val) is classmethod) else val) is FunctionType}
     dead = {fn for fn in cand if id(fn) not in ext_ids and reader.fn_sources.get(id(fn), {None}) <= dead_cls}
-    cm = [(fn, w) for fn in dead if type(w := vars(fn).get("__wrapped__")) is FunctionType
-          and (w.__code__.co_flags & 0x20) and _contextmanager_target(fn, w)]
+    cm = [(fn, w) for fn in dead if (w := contextmanager_wrapped(fn)) is not None and (w.__code__.co_flags & 0x20)]
     return dead | {w for _, w in cm if id(w) not in ext_ids and reader.fn_sources.get(id(w), {None}) <= (dead_cls | {id(fn) for fn, _ in cm})}

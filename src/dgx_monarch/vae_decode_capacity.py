@@ -1,23 +1,30 @@
-"""Verified consumers of host-local memory information in the decoder graph."""
+"""Verified consumers of host-local memory information and call evaluation in the decoder graph."""
 
 from __future__ import annotations
 
-import argparse
 import dis
 import functools
-import heapq
-import importlib.util
-import itertools
-import operator
 import sys
 import types
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .vae_decode_code import NoCensus, _Reader, unwrapped
 from .vae_decode_declarations import is_inplace_attr, is_native_tensor_mutator
 from .vae_decode_reads import is_plain_module, reviewed_use
 from .vae_decode_stock import is_store_callable
+from .vae_decode_taint import (
+    _CONTAINER_BUILTIN_IDS,
+    _HO_ARG0_NAMES,
+    _HO_ARG1_NAMES,
+    _HO_ARG2_NAMES,
+    EMPTY_SLOT,
+    TAINT_OPS,
+    Slot,
+    embed_max_norm_pos,
+    ho_cb_pos,
+    mro_member,
+)
 
 _MEMORY = "comfy.system_memory"
 _MANAGEMENT = "comfy.model_management"
@@ -72,55 +79,15 @@ def check_capacity(reader: _Reader) -> None:
             reader.approved[id(fn)] = remaining - 1
 
 
-_UNK_REF = -1
-Slot = tuple[bool, str | None, str | None, int | str | tuple[str, ...] | None, frozenset[int] | None, bool]
-EMPTY_SLOT: Slot = (False, None, None, None, None, False)
-NULL_SLOT: Slot = (False, "null", None, None, None, False)
-_HO_ARG0_NAMES = frozenset({"map", "filter", "starmap", "reduce", "dropwhile", "takewhile", "filterfalse", "call"})
-_HO_ARG0_IDS = frozenset(map(id, (map, filter, itertools.starmap, functools.reduce,
-                                  itertools.dropwhile, itertools.takewhile, itertools.filterfalse, operator.call)))
-_HO_ARG1_NAMES = frozenset({"accumulate", "groupby"})
-_HO_ARG1_IDS = frozenset(map(id, (itertools.accumulate, itertools.groupby)))
-_HO_ARG2_NAMES = frozenset({"nsmallest", "nlargest"})
-_HO_ARG2_IDS = frozenset(map(id, (heapq.nsmallest, heapq.nlargest)))
-TAINT_OPS = types.SimpleNamespace(
-    accessors=frozenset({"get_buffer", "buffers", "named_buffers", "get_parameter", "parameters", "named_parameters", "state_dict"}),
-    meta=frozenset({"dtype", "device", "shape", "ndim", "numel", "size", "item", "is_cuda", "is_floating_point"}),
-    partial_inplace=frozenset({"rms_rope_", "rms_rope_split_half_", "linear_input_act_"}),
-    pure_methods=frozenset({
-        "view", "reshape", "to", "expand", "squeeze", "unsqueeze", "float", "half", "bfloat16", "double", "int", "long",
-        "type_as", "contiguous", "clone", "detach", "chunk", "split", "unbind", "permute", "transpose", "repeat",
-        "flatten", "narrow", "select", "movedim", "swapaxes", "diagonal", "as_strided", "unfold", "view_as", "expand_as",
-    }),
-    container_calls=frozenset({
-        "list", "tuple", "dict", "set", "frozenset", "iter", "reversed", "enumerate", "zip", "map", "filter", "sorted",
-        "chunk", "split", "unbind", "tensor_split", "hsplit", "vsplit", "dsplit", "broadcast_tensors", "meshgrid",
-        "buffers", "named_buffers", "parameters", "named_parameters", "state_dict",
-    }),
-    store_methods=frozenset({
-        "add", "append", "appendleft", "extend", "extendleft", "insert", "update", "setdefault",
-        "symmetric_difference_update", "heappush", "heappushpop", "heapreplace", "insort", "insort_left", "insort_right", "__iadd__", "__ior__",
-    }),
-    pure_calls=frozenset({"next", "iter", "list", "tuple", "dict", "len", "sum", "getattr"}),
-    rhs_safe=frozenset({"add_", "sub_", "mul_", "div_"}),
-    uncond_jumps=frozenset({"JUMP", "JUMP_FORWARD", "JUMP_BACKWARD", "JUMP_BACKWARD_NO_INTERRUPT", "JUMP_NO_INTERRUPT"}),
-    or_pop_jumps=frozenset({"JUMP_IF_TRUE_OR_POP", "JUMP_IF_FALSE_OR_POP"}),
-    pop_jumps=frozenset({
-        "POP_JUMP_IF_FALSE", "POP_JUMP_IF_TRUE", "POP_JUMP_IF_NONE", "POP_JUMP_IF_NOT_NONE",
-        "POP_JUMP_FORWARD_IF_FALSE", "POP_JUMP_FORWARD_IF_TRUE", "POP_JUMP_FORWARD_IF_NONE",
-        "POP_JUMP_FORWARD_IF_NOT_NONE", "POP_JUMP_BACKWARD_IF_FALSE", "POP_JUMP_BACKWARD_IF_TRUE",
-        "POP_JUMP_BACKWARD_IF_NONE", "POP_JUMP_BACKWARD_IF_NOT_NONE", "JUMP_IF_NOT_EXC_MATCH",
-    }),
-)
-
-
 def eval_taint_call(
     top1: Slot, top2: Slot, ordered: list[Slot], knames: tuple[str, ...], *,
     sources: frozenset[str], known_py: frozenset[str], param_escapers: frozenset[tuple[str, int | str]],
     param_c_escapers: frozenset[tuple[str, int | str]] = frozenset(),
     param_storers: frozenset[tuple[str, int | str]] = frozenset(), anon_storers: bool = False,
     safe_output_ids: frozenset[int], ro_rope_ids: frozenset[int], py_under_ids: frozenset[int],
-    traced_fn_ids: frozenset[int], allow_quant_linear: bool, refs: dict[int, Any] | None = None, store_attrs: frozenset[str] = frozenset(),
+    traced_fn_ids: frozenset[int], allow_quant_linear: bool, refs: dict[int, Any] | None = None,
+    store_attrs: frozenset[str] = frozenset(), ho_attrs: Mapping[str, frozenset[int]] | None = None,
+    embed_attrs: Mapping[str, frozenset[int]] | None = None,
 ) -> tuple[bool, list[tuple[str | None, int | str]], bool, bool, bool]:
     """Evaluate one CALL/CALL_KW instruction and return ``(mutates, call_slots, res_t, res_c, stores)``."""
     fn_slot, rec_slot, is_method_call = (
@@ -188,16 +155,27 @@ def eval_taint_call(
         else False if (any_arg_t and (is_self_bound or (known_py and bool(c_parts) and all(cn in known_py for cn in c_parts))))
         else any_arg_t)
     is_anon = (not c_parts or "?" in c_parts or "__call__" in c_parts) and not all_safe_ref and not all_traced_named and call_kind != "pure"
-    is_ho0 = any(cn in _HO_ARG0_NAMES for cn in c_parts) or (fn_refs is not None and bool(fn_refs & _HO_ARG0_IDS))
-    is_ho1 = any(cn in _HO_ARG1_NAMES for cn in c_parts) or (fn_refs is not None and bool(fn_refs & _HO_ARG1_IDS))
-    is_ho2 = any(cn in _HO_ARG2_NAMES for cn in c_parts) or (fn_refs is not None and bool(fn_refs & _HO_ARG2_IDS))
+    ho_pos = {p for cn in c_parts for p in ((ho_attrs or {}).get(cn, ()) if ho_attrs else ())}
+    emb_pos = {p for cn in c_parts for p in ((embed_attrs or {}).get(cn, ()) if embed_attrs else ())}
+    for cn in c_parts:
+        ho_pos.add(0) if cn in _HO_ARG0_NAMES else ho_pos.add(1) if cn in _HO_ARG1_NAMES else ho_pos.add(2) if cn in _HO_ARG2_NAMES else None
+        emb_pos.add(3) if cn == "embedding" else None
+    if fn_refs is not None and refs is not None:
+        for rid in fn_refs:
+            if rid in refs:
+                if (hp := ho_cb_pos(refs[rid], safe_output_ids)) is not None:
+                    ho_pos.add(hp)
+                if (ep := embed_max_norm_pos(refs[rid])) is not None:
+                    emb_pos.add(ep)
     def _safe_cb(s: Slot) -> bool:
-        return s[4] is not None and bool(s[4]) and all(rid in safe_output_ids for rid in s[4])
+        return (s[4] is not None and bool(s[4])
+                and all(rid in safe_output_ids and (refs is None or rid not in refs or embed_max_norm_pos(refs[rid]) is None) for rid in s[4]))
     if ((fn_t and is_anon) or (any_arg_t and any(cn in ("send", "throw", "asend", "athrow") for cn in c_parts))
             or ((fn_t or any_arg_t) and any(k in ("key", "func", "function") and not _safe_cb(s) for k, s in kw_pairs))
-            or (any_arg_t and is_ho0 and n_pos >= 1 and not _safe_cb(ordered[0]))
-            or (any_arg_t and is_ho1 and n_pos >= 2 and not _safe_cb(ordered[1]))
-            or (any_arg_t and is_ho2 and n_pos >= 3 and not _safe_cb(ordered[2]))):
+            or (any_arg_t and any(p < 0 or (n_pos > p and not _safe_cb(ordered[p])) for p in ho_pos))
+            or ((fn_t or any_arg_t) and emb_pos and (
+                any(k == "max_norm" and s[3] != (None,) for k, s in kw_pairs)
+                or any(p < 0 or (n_pos > p and ordered[p][3] != (None,)) for p in emb_pos)))):
         mutates = True
     is_store_ref = (fn_refs is not None and refs is not None
                     and any(rid in refs and is_store_callable(refs[rid]) for rid in fn_refs))
@@ -208,11 +186,10 @@ def eval_taint_call(
     return mutates, call_slots, res_t, res_t and (fn_c or any_arg_c or slot_c_esc or is_c_call or is_anon), stores
 
 
-_CONTAINER_BUILTIN_IDS = frozenset(id(x) for x in (list, tuple, dict, set, frozenset, iter, reversed, enumerate, zip, map, filter, sorted))
-
-
 def _unwrap_callable_alias(raw: Any) -> tuple[Any, int]:
-    """Unwrap staticmethod/classmethod/partial/MethodType/__call__ and return ``(target, pos_shift)``."""
+    """Unwrap staticmethod/classmethod/partial/MethodType/contextmanager/__call__ -> ``(target, pos_shift)``."""
+    from .vae_decode_placement import contextmanager_wrapped
+
     v, shift = raw, 0
     for _ in range(8):
         if type(v) is staticmethod or type(v) is classmethod:
@@ -223,6 +200,8 @@ def _unwrap_callable_alias(raw: Any) -> tuple[Any, int]:
             shift, v = shift + 1, v.__func__
         elif type(v) is types.MethodWrapperType and v.__name__ == "__call__":
             v = v.__self__
+        elif type(v) is types.FunctionType and (cm := contextmanager_wrapped(v)) is not None:
+            v = cm
         else:
             break
     return v, shift
@@ -259,13 +238,6 @@ def param_keys(
     return keys
 
 
-def _mro_member(cls: Any, name: str) -> Any:
-    for base in vars(type)["__mro__"].__get__(cls):
-        if name in (bdict := vars(type)["__dict__"].__get__(base)):
-            return bdict[name]
-    return None
-
-
 def _is_isinstance_arg2(ns: dict[str, Any], ops: list[dis.Instruction], i: int, j: int) -> bool:
     if "isinstance" in ns or j + 1 >= len(ops) or ops[j + 1].opname != "CALL" or ops[j + 1].arg != 2:
         return False
@@ -295,7 +267,7 @@ def _passed_owner_attrs(all_fns: Sequence[types.FunctionType]) -> set[str]:
                     while j + 1 < len(ops) and ops[j + 1].opname in ("LOAD_ATTR", "LOAD_METHOD"):
                         j += 1
                         v = (vars(v).get(ops[j].argval) if is_plain_module(v)
-                             else _mro_member(v, ops[j].argval) if issubclass(type(v), type) else None)
+                             else mro_member(v, ops[j].argval) if issubclass(type(v), type) else None)
                     if (is_plain_module(v) or issubclass(type(v), type)) and not _is_isinstance_arg2(ns, ops, i, j):
                         attrs.update(vars(v).keys() if is_plain_module(v) else (k for b in vars(type)["__mro__"].__get__(v) for k in vars(type)["__dict__"].__get__(b)))
                     i = j + 1
@@ -306,28 +278,35 @@ def _passed_owner_attrs(all_fns: Sequence[types.FunctionType]) -> set[str]:
 
 def collect_callee_aliases(
     classes: Sequence[type], mod_callees: dict[str, set[type]], all_fns: Sequence[types.FunctionType],
-    g_bufs: frozenset[str], ro_rope_ids: frozenset[int] = frozenset(),
-) -> tuple[
-    dict[int, list[str]], dict[int, list[tuple[str, int]]], set[str], set[str], set[str], set[int],
-    dict[int, set[str]], dict[int, set[str]], set[str], set[str], set[str],
-]:
+    g_bufs: frozenset[str], ro_rope_ids: frozenset[int] = frozenset(), safe_ids: frozenset[int] = frozenset(),
+) -> tuple[Any, ...]:
     """Map constructors, function/class aliases, module forwards, methods, properties, globals, and native mutators/storers."""
+    from .vae_decode_placement import contextmanager_wrapped
+
     aliases, fn_ext_aliases, raw_props = dict[int, list[str]](), dict[int, list[tuple[str, int]]](), dict[int, set[str]]()
+    ho_attrs, embed_attrs = dict[str, set[int]](), dict[str, set[int]]()
     all_fn_ids, non_inst = {id(f) for f in all_fns}, set(mod_callees) | set(g_bufs)
-    class_fn_ids, method_fn_ids, cand_methods, native_mut_attrs, store_attrs = set(), set(), set(), set(), set()
+    class_fn_ids, method_fn_ids, native_mut_attrs, store_attrs = set[int](), set[int](), set[str](), set[str]()
+    cand_methods: set[str] = set()
     for cls in classes:
         for name, item in vars(type)["__dict__"].__get__(cls).items():
             if is_native_tensor_mutator(item, ro_rope_ids) or id(item) in ro_rope_ids:
                 native_mut_attrs.add(name)
             if is_store_callable(item):
                 store_attrs.add(name)
+            if (hp := ho_cb_pos(item, safe_ids)) is not None:
+                ho_attrs.setdefault(name, set()).add(hp)
+            if (ep := embed_max_norm_pos(item)) is not None:
+                embed_attrs.setdefault(name, set()).add(ep)
             if type(item) is types.FunctionType:
-                class_fn_ids.add(id(item))
+                cm_fn = contextmanager_wrapped(item)
+                raw_fn = cm_fn or item
+                class_fn_ids.add(id(raw_fn))
                 if not name.startswith("__"):
-                    method_fn_ids.add(id(item))
-                    cand_methods.add(name)
-                if id(item) in all_fn_ids and name != item.__code__.co_name:
-                    fn_ext_aliases.setdefault(id(item), []).append((name, 0))
+                    method_fn_ids.add(id(raw_fn))
+                    (non_inst if cm_fn is not None else cand_methods).add(name)
+                if id(raw_fn) in all_fn_ids and name != raw_fn.__code__.co_name:
+                    fn_ext_aliases.setdefault(id(raw_fn), []).append((name, 0))
             elif type(item) is property and type(item.fget) is types.FunctionType:
                 raw_props.setdefault(id(item.fget), set()).add(name)
                 non_inst.add(name)
@@ -339,10 +318,10 @@ def collect_callee_aliases(
                     fn_ext_aliases.setdefault(id(inner), []).append((name, shift))
                 elif issubclass(type(inner), type):
                     for dunder in ("__init__", "__new__"):
-                        if type(mem := _mro_member(inner, dunder)) is types.FunctionType and id(mem) in all_fn_ids:
+                        if type(mem := mro_member(inner, dunder)) is types.FunctionType and id(mem) in all_fn_ids:
                             aliases.setdefault(id(mem), []).append(name)
         for dunder in ("__init__", "__new__"):
-            if type(member := _mro_member(cls, dunder)) is types.FunctionType:
+            if type(member := mro_member(cls, dunder)) is types.FunctionType:
                 aliases.setdefault(id(member), []).append(cls.__name__)
     global_fn_ids, free_fn_names, bound_globals, seen_ns = set(), set(), set(), set()
     for fn in all_fns:
@@ -364,132 +343,24 @@ def collect_callee_aliases(
                     fn_ext_aliases.setdefault(id(v), []).append((k, shift))
                 elif issubclass(type(v), type):
                     for dunder in ("__init__", "__new__"):
-                        if type(mem := _mro_member(v, dunder)) is types.FunctionType and id(mem) in all_fn_ids:
+                        if type(mem := mro_member(v, dunder)) is types.FunctionType and id(mem) in all_fn_ids:
                             aliases.setdefault(id(mem), []).append(k)
     prop_getters = {fid: names for fid, names in raw_props.items() if fid not in class_fn_ids and fid not in global_fn_ids}
     dual_props = {fid: names for fid, names in raw_props.items() if fid in class_fn_ids or fid in global_fn_ids}
     bound_methods = {
         name for name in cand_methods - non_inst - free_fn_names
-        if all((m := _mro_member(cls, name)) is None or (type(m) is types.FunctionType and id(m) in all_fn_ids) for cls in classes)
+        if all((m := mro_member(cls, name)) is None or (type(m) is types.FunctionType and id(m) in all_fn_ids) for cls in classes)
     }
     inst_methods = cand_methods - non_inst - _passed_owner_attrs(all_fns)
     fn_names, safe_mod_names = {f.__code__.co_name for f in all_fns}, set()
     for mname, mtypes in mod_callees.items():
         if mname in fn_names:
             continue
-        fwds = [m for mt in mtypes if type(m := _mro_member(mt, "forward")) is types.FunctionType and id(m) in all_fn_ids]
+        fwds = [m for mt in mtypes if type(m := mro_member(mt, "forward")) is types.FunctionType and id(m) in all_fn_ids]
         if len(fwds) == len(mtypes) and fwds:
             safe_mod_names.add(mname)
             for f in fwds:
                 aliases.setdefault(id(f), []).append(mname)
     return (aliases, fn_ext_aliases, safe_mod_names, bound_methods, inst_methods, method_fn_ids,
-            prop_getters, dual_props, bound_globals, native_mut_attrs, store_attrs)
-
-
-def merge_slot(a: Slot, b: Slot) -> Slot:
-    """Sound lattice join of two abstract stack slots at a control-flow merge point."""
-    if a == b:
-        return a
-    if a[1] == "null" and b[1] == "null":
-        return NULL_SLOT
-    kind = "inplace" if "inplace" in (a[1], b[1]) else (a[1] if a[1] == b[1] else "other")
-    name = (a[2] if a[2] == b[2] else ",".join(sorted({*(a[2].split(",") if a[2] is not None else ("?",)),
-                                                       *(b[2].split(",") if b[2] is not None else ("?",))})))
-    refs = None if (a[4] is None and b[4] is None) else (a[4] or frozenset({_UNK_REF})) | (b[4] or frozenset({_UNK_REF}))
-    return (a[0] or b[0], kind, name, a[3] if a[3] == b[3] else None, refs, a[5] or b[5])
-
-
-def merge_stack(s1: tuple[Slot, ...], s2: tuple[Slot, ...], cap: int) -> tuple[Slot, ...]:
-    """Align two stacks from the top and join slotwise, bounded by ``cap``."""
-    a, b = s1[-cap:], s2[-cap:]
-    n = max(len(a), len(b))
-    a, b = (EMPTY_SLOT,) * (n - len(a)) + a, (EMPTY_SLOT,) * (n - len(b)) + b
-    return tuple(merge_slot(x, y) for x, y in zip(a, b, strict=True))
-
-
-def resolve_attr(rec_refs: frozenset[int] | None, attr: str, refs: dict[int, Any]) -> frozenset[int] | None:
-    """Resolve an attribute off statically known modules, namespaces, or classes without invoking descriptors."""
-    if not rec_refs:
-        return None
-    out: set[int] = set()
-    for rid in rec_refs:
-        obj = None if rid == _UNK_REF else refs.get(rid)
-        if is_plain_module(obj) or type(obj) is types.SimpleNamespace or type(obj) is argparse.Namespace:
-            if attr in (mvars := vars(obj)):
-                v = mvars[attr]
-                refs[id(v)] = v
-                out.add(id(v))
-                continue
-        elif issubclass(type(obj), type) and (v := _mro_member(obj, attr)) is not None:
-            v = v.__func__ if (type(v) is staticmethod or type(v) is classmethod) else v
-            refs[id(v)] = v
-            out.add(id(v))
-            continue
-        out.add(_UNK_REF)
-    return None if not out or out == {_UNK_REF} else frozenset(out)
-
-
-def eval_getattr_call(
-    top1: Slot, top2: Slot, ordered: list[Slot], refs: dict[int, Any], ro_rope_ids: frozenset[int],
-    sources: frozenset[str], container_sources: frozenset[str], native_mut_attrs: frozenset[str],
-    bound_methods: frozenset[str], inst_methods: frozenset[str],
-) -> tuple[bool, Slot] | None:
-    """Resolve ``getattr(obj, 'attr')`` with a literal attribute name into ``(mutates, slot)``."""
-    from .vae_decode_stock import eval_attr_load
-
-    fn_slot = top2 if top1[1] == "null" else (top1 if top2[1] == "null" else (top1 if top1[1] is not None else top2))
-    if fn_slot[1] != "pure" or fn_slot[2] != "getattr" or len(ordered) < 2 or type(ordered[1][3]) is not str:
-        return None
-    obj_s, attr = ordered[0], ordered[1][3]
-    vrefs = resolve_attr(obj_s[4], attr, refs)
-    has_mut = vrefs is not None and any(rid != _UNK_REF and is_native_tensor_mutator(refs[rid], ro_rope_ids) for rid in vrefs)
-    val_t, ckind, val_c = eval_attr_load(
-        attr, obj_s, False, vrefs, has_mut, sources, container_sources, native_mut_attrs, bound_methods, inst_methods, TAINT_OPS)
-    res: Slot = (val_t, ckind, attr, None, vrefs, val_c)
-    return (obj_s[0] and is_inplace_attr(attr)), (merge_slot(res, ordered[2]) if len(ordered) >= 3 else res)
-
-
-def resolve_import(mod_name: str, level: int, package: str | None, refs: dict[int, Any]) -> frozenset[int] | None:
-    try:
-        resolved = importlib.util.resolve_name("." * level + mod_name, package) if level else mod_name
-    except (ImportError, ValueError):
-        return None
-    if is_plain_module(mod := sys.modules.get(resolved)):
-        refs[id(mod)] = mod
-        return frozenset({id(mod)})
-    return None
-
-
-def propagate_param_relays(
-    param_relays: list[tuple[list[tuple[str, int | str]], set[tuple[str | None, int | str]]]],
-    param_mutators: set[tuple[str, int | str]], param_storers: set[tuple[str, int | str]],
-    anon_mutators: bool, anon_storers: bool,
-) -> None:
-    for _ in range(len(param_relays) + 1):
-        before = (len(param_mutators), len(param_storers))
-        for pkeys, targets in param_relays:
-            for dest, anon in ((param_mutators, anon_mutators), (param_storers, anon_storers)):
-                if any((t[0] in (None, "?") and anon) or (t[0] is not None and (t[0], t[1]) in dest) for t in targets):
-                    dest.update(pkeys)
-        if (len(param_mutators), len(param_storers)) == before:
-            break
-
-
-def passed_calls_mutator(
-    passed_to: set[tuple[str | None, int | str]], ns: dict[str, Any],
-    param_mutators: set[tuple[str, int | str]], anon_mutators: bool,
-) -> bool:
-    for target_name, slot_key in passed_to:
-        if target_name is None or target_name == "?":
-            if anon_mutators:
-                return True
-            continue
-        if (target_name, slot_key) in param_mutators:
-            return True
-        pfx, raw = ("c:", target_name[2:]) if target_name.startswith("c:") else ("", target_name)
-        obj = obj.func if type(obj := ns.get(raw)) is functools.partial else obj
-        alt = (obj.__code__.co_name if type(obj) is types.FunctionType
-               else vars(type)["__name__"].__get__(obj) if issubclass(type(obj), type) else None)
-        if alt is not None and (pfx + alt, slot_key) in param_mutators:
-            return True
-    return False
+            prop_getters, dual_props, bound_globals, native_mut_attrs, store_attrs,
+            {k: frozenset(v) for k, v in ho_attrs.items()}, {k: frozenset(v) for k, v in embed_attrs.items()})

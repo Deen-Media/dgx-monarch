@@ -275,6 +275,18 @@ def check_history(graph: Graph, settings: Settings) -> set[types.FunctionType]:
     return inactive
 
 
+def _cm_inner(fn: types.FunctionType, ctx: tuple[Any, ...], budget: list[int], depth: int) -> types.FunctionType:
+    from .vae_decode_placement import contextmanager_wrapped
+    from .vae_decode_state import captures
+
+    if (cm := contextmanager_wrapped(fn)) is None:
+        return fn
+    captures(fn, entry=False, owner=None)
+    for k, x in vars(fn).items():
+        _scan_external_value(x, ctx, budget, depth + 1) if k != "__wrapped__" else None
+    return cm
+
+
 def _scan_external_value(
     value: Any, ctx: tuple[list[types.FunctionType], dict[int, Any], dict[int, type], set[int], dict[int, tuple[types.FunctionType, int]]],
     budget: list[int], depth: int = 0, *, instance_only: bool = False,
@@ -293,8 +305,8 @@ def _scan_external_value(
         return
     if cls is dict:
         for pair in value.items():
-            for item in pair:
-                _scan_external_value(item, ctx, budget, depth + 1)
+            _scan_external_value(pair[0], ctx, budget, depth + 1)
+            _scan_external_value(pair[1], ctx, budget, depth + 1)
         return
     if plain_cls and cls in (list, tuple, set, frozenset):
         for item in value:
@@ -309,40 +321,34 @@ def _scan_external_value(
             _scan_external_value(item, ctx, budget, depth + 1)
         return
     if type(value) is types.MethodType:
-        inner, target = value.__func__, value.__self__
-        if type(inner) is not types.FunctionType:
+        if type(value.__func__) is not types.FunctionType:
             raise NoCensus("an external decoder method cannot be verified")
+        inner, target = _cm_inner(value.__func__, ctx, budget, depth), value.__self__
         direct.add(id(inner))
         if issubclass(type(target), type):
-            if id(inner) not in seen:
-                pending.append(inner)
-            _scan_external_value(target, ctx, budget, depth + 1)
-            return
+            pending.append(inner) if id(inner) not in seen else None
+            return _scan_external_value(target, ctx, budget, depth + 1)
         state = _owner_state(target)
         siblings = receiver(inner, state, type(target))
         _scan_external_value(state, ctx, budget, depth + 1)
-        for sib in siblings:
+        for sib in (_cm_inner(s, ctx, budget, depth) for s in siblings):
             direct.add(id(sib))
-            if id(sib) not in seen:
-                pending.append(sib)
-        _scan_external_value(type(target), ctx, budget, depth + 1, instance_only=True)
-        return
+            pending.append(sib) if id(sib) not in seen else None
+        return _scan_external_value(type(target), ctx, budget, depth + 1, instance_only=True)
     if type(value) is types.FunctionType:
-        inner = unwrapped(value)
-        if type(inner) is types.FunctionType:
+        if type(u := unwrapped(value)) is types.FunctionType:
+            inner = _cm_inner(u, ctx, budget, depth)
             direct.add(id(inner))
-            if id(inner) not in seen:
-                pending.append(inner)
+            pending.append(inner) if id(inner) not in seen else None
         else:
-            _scan_external_value(inner, ctx, budget, depth + 1)
+            _scan_external_value(u, ctx, budget, depth + 1)
         return
     if type(value) is getattr(functools, "_lru_cache_wrapper", None):
-        inner = vars(value).get("__wrapped__")
-        if type(inner) is not types.FunctionType:
+        if type(raw := vars(value).get("__wrapped__")) is not types.FunctionType:
             raise NoCensus("an external cached wrapper cannot be verified")
+        inner = _cm_inner(raw, ctx, budget, depth)
         direct.add(id(inner))
-        if id(inner) not in seen:
-            pending.append(inner)
+        pending.append(inner) if id(inner) not in seen else None
         return
     if issubclass(type(value), type):
         if not instance_only:
@@ -375,14 +381,12 @@ def _scan_external_value(
                 if name in _METADATA:
                     continue
                 if type(member) is types.FunctionType:
-                    inner = unwrapped(member)
-                    if type(inner) is types.FunctionType:
-                        if name == "__init__" and inner.__code__.co_name == "__init__":
-                            ext_ctors.setdefault(id(inner), (inner, id(value)))
-                        if id(inner) not in seen:
-                            pending.append(inner)
+                    if type(u := unwrapped(member)) is types.FunctionType:
+                        inner = _cm_inner(u, ctx, budget, depth)
+                        ext_ctors.setdefault(id(inner), (inner, id(value))) if name == "__init__" and inner.__code__.co_name == "__init__" else None
+                        pending.append(inner) if id(inner) not in seen else None
                     else:
-                        _scan_external_value(inner, ctx, budget, depth + 1)
+                        _scan_external_value(u, ctx, budget, depth + 1)
                 elif type(member) is staticmethod or type(member) is classmethod:
                     _scan_external_value(member.__func__, ctx, budget, depth + 1)
                 elif type(member) is property:
@@ -442,50 +446,43 @@ def check_external_and_class_state(
         unresolved_module,
     )
 
-    pending, seen, seen_classes = list(external_fns), dict[int, types.FunctionType](), dict[int, type]()
-    direct, ext_ctors = {id(fn) for fn in external_fns}, dict[int, tuple[types.FunctionType, int]]()
+    pending, seen, seen_classes = list[types.FunctionType](), dict[int, types.FunctionType](), dict[int, type]()
+    direct, ext_ctors = set[int](), dict[int, tuple[types.FunctionType, int]]()
     ctx = (pending, seen, seen_classes, direct, ext_ctors)
+    for fn in external_fns:
+        inner = _cm_inner(fn, ctx, [4096], 0)
+        direct.add(id(inner))
+        pending.append(inner)
     for fn in followed:
         for item in _arguments(fn).values():
-            if type(item) is types.MethodType or type(item) is functools.partial:
-                _scan_external_value(item, ctx, [4096])
+            _scan_external_value(item, ctx, [4096]) if type(item) in (types.MethodType, functools.partial) else None
     for fn, read, mod, value, source in external_reads:
-        if is_real_state_library(mod, source):
-            continue
-        if is_type(value, (dict, list, tuple, set, frozenset)) and not _reviewed_stock_table_read(fn, read):
-            table_use(fn, read, value)
-        _scan_external_value(value, ctx, [4096])
+        if not is_real_state_library(mod, source):
+            if is_type(value, (dict, list, tuple, set, frozenset)) and not _reviewed_stock_table_read(fn, read):
+                table_use(fn, read, value)
+            _scan_external_value(value, ctx, [4096])
     while pending:
         fn = pending.pop()
         if id(fn) in seen:
             continue
         if len(seen) >= 4096:
             raise NoCensus("the decoder calls too many external functions to verify")
-        seen[id(fn)] = fn
-        namespace = fn.__globals__
-        _package, skip_external = is_real_external_module(namespace)
-        if skip_external:
-            continue
+        seen[id(fn)], namespace = fn, fn.__globals__
         modname = namespace.get("__name__")
         module = modname if type(modname) is str else ""
-        if is_real_state_library(module, namespace):
+        if is_real_external_module(namespace)[1] or is_real_state_library(module, namespace):
             continue
         for key in global_writes(fn):
-            if bookkeeping(fn, module, key, namespace.get(key)) or _reviewed_stock_global_write(fn, key):
-                continue
-            raise NoCensus("the decoder may rebind a global")
+            if not (bookkeeping(fn, module, key, namespace.get(key)) or _reviewed_stock_global_write(fn, key)):
+                raise NoCensus("the decoder may rebind a global")
         _check_external_captures(fn, ctx)
         for read in sorted(global_reads(fn.__code__), key=repr):
-            found = bound(namespace, read, None)
-            if found is None:
+            if (found := bound(namespace, read, None)) is None:
                 unresolved_module(namespace, read)
-                continue
-            mod, _name, value, source = found
-            if is_real_state_library(mod, source):
-                continue
-            if is_type(value, (dict, list, tuple, set, frozenset)) and not _reviewed_stock_table_read(fn, read):
-                table_use(fn, read, value)
-            _scan_external_value(value, ctx, [4096])
+            elif not is_real_state_library(found[0], found[3]):
+                if is_type(found[2], (dict, list, tuple, set, frozenset)) and not _reviewed_stock_table_read(fn, read):
+                    table_use(fn, read, found[2])
+                _scan_external_value(found[2], ctx, [4096])
     all_classes = [cls for cls, _ in classes.values()] + [cls for cid, cls in seen_classes.items() if cid not in classes]
     all_fns = list(dict.fromkeys([*followed, *seen.values()]))
     no_init = not any(unsafe_init_ref(fn, code, _lookup_strings) for fn in all_fns for code in _nested(fn.__code__))

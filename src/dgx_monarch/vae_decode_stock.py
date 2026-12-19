@@ -449,10 +449,8 @@ def is_store_callable(val: Any) -> bool:
             break
     if id(v) in _STORE_METHOD_IDS:
         return True
-    if type(v) is BuiltinMethodType:
-        return v.__name__ in _STORE_METHOD_NAMES
-    return (type(v) is BuiltinFunctionType and v.__module__ in ("_heapq", "heapq", "_bisect", "bisect")
-            and v.__name__ in _STORE_METHOD_NAMES)
+    return (v.__name__ in _STORE_METHOD_NAMES if type(v) is BuiltinMethodType
+            else type(v) is BuiltinFunctionType and v.__module__ in ("_heapq", "heapq", "_bisect", "bisect") and v.__name__ in _STORE_METHOD_NAMES)
 
 
 def callable_slot_name(val: Any) -> str | None:
@@ -467,12 +465,14 @@ def callable_slot_name(val: Any) -> str | None:
 def code_has_tensor_write(code: Any, ops: list[dis.Instruction]) -> bool:
     """True when bytecode can perform an in-place tensor/container write."""
     for op in ops:
-        if op.opname in ("LOAD_ATTR", "LOAD_METHOD", "LOAD_SUPER_ATTR") and is_inplace_attr(op.argval):
+        if ((op.opname in ("LOAD_ATTR", "LOAD_METHOD", "LOAD_SUPER_ATTR") and (is_inplace_attr(op.argval) or op.argval == "embedding"))
+                or (op.opname in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS") and op.argval == "embedding")):
             return True
         if (op.opname in ("STORE_SUBSCR", "DELETE_SUBSCR", "STORE_SLICE", "DELETE_SLICE")
                 or op.opname.startswith("INPLACE_") or (op.opname == "BINARY_OP" and str(op.argrepr).endswith("="))):
             return True
-    return any((type(c) is tuple and ("out" in c or "inplace" in c)) or (type(c) is str and is_inplace_attr(c)) for c in code.co_consts)
+    return any((type(c) is tuple and ("out" in c or "inplace" in c or "max_norm" in c))
+               or (type(c) is str and (is_inplace_attr(c) or c == "embedding")) for c in code.co_consts)
 
 
 def eval_attr_load(
