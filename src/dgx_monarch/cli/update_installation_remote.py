@@ -14,6 +14,24 @@ import subprocess
 from pathlib import Path
 
 
+# A copy of private_group.has_access_list (a test holds the two texts equal):
+# this module travels to the host as its own text and imports nothing of the package.
+def has_access_list(where):
+    """True when ``where`` (a path, not followed, or a descriptor) carries a POSIX access list, or that cannot be read."""
+    import errno
+    import os
+    try:
+        if isinstance(where, int):
+            os.getxattr(where, 'system.posix_acl_access')
+        else:
+            os.getxattr(where, 'system.posix_acl_access', follow_symlinks=False)
+    except AttributeError:
+        return True
+    except OSError as exc:
+        return exc.errno not in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP)
+    return True
+
+
 def checked(path: Path, *, directory: bool = False) -> os.stat_result:
     info = path.lstat()
     kind = stat.S_ISDIR if directory else stat.S_ISREG
@@ -21,7 +39,10 @@ def checked(path: Path, *, directory: bool = False) -> os.stat_result:
     if directory and info.st_gid == os.getegid():
         group = grp.getgrgid(info.st_gid)
         user = pwd.getpwuid(os.geteuid()).pw_name
-        if group.gr_name == user and set(group.gr_mem) <= {user} and all(entry.pw_uid == os.geteuid() for entry in pwd.getpwall() if entry.pw_gid == info.st_gid):
+        # An access list's mask shows as the group bits, and a named entry may give
+        # another account write: the private group passes only with no list.
+        if (group.gr_name == user and set(group.gr_mem) <= {user} and not has_access_list(str(path))
+                and all(entry.pw_uid == os.geteuid() for entry in pwd.getpwall() if entry.pw_gid == info.st_gid)):
             forbidden = 0o002
     if not kind(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & forbidden:
         raise ValueError("installation ownership changed")
@@ -48,15 +69,27 @@ def sync(path: Path) -> None:
 
 
 def durable(path: Path, content: bytes, mode: int = 0o600) -> None:
+    """Replace ``path`` through a temporary of its own; a failed write removes it.
+
+    Each write takes a fresh name, so a temporary that a crash left behind can
+    never refuse the next write of the same file, such as the rollback's.
+    """
     checked(path.parent, directory=True)
-    temporary = path.with_name(path.name + ".next")
+    temporary = path.with_name("." + path.name + "." + os.urandom(8).hex() + ".tmp")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "wb") as output:
-        os.fchmod(output.fileno(), mode)
-        output.write(content)
-        output.flush()
-        os.fsync(output.fileno())
-    os.replace(temporary, path)
+    try:
+        with os.fdopen(fd, "wb") as output:
+            os.fchmod(output.fileno(), mode)
+            output.write(content)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
     sync(path.parent)
 
 
@@ -68,6 +101,12 @@ def mkdir(path: Path) -> None:
     checked(path, directory=True)
 
 
+# A drop-in the distribution ships for every user service is no leftover of an
+# install and this account cannot remove it: the update accepts it, as dgxm up,
+# install-service and guided setup do (they share this tuple). Any other refuses.
+VENDOR_DROPIN_DIRS = ("/usr/lib/systemd/user/", "/usr/local/lib/systemd/user/")
+
+
 def unit_state(unit: Path, *, allow_stale: bool = False) -> dict[str, str]:
     properties = ("FragmentPath", "DropInPaths", "MainPID", "ActiveState", "SubState", "Job", "NeedDaemonReload", "ControlGroup")
     command = ["systemctl", "--user", "show", unit.name, "--no-pager"]
@@ -75,7 +114,8 @@ def unit_state(unit: Path, *, allow_stale: bool = False) -> dict[str, str]:
     if result.returncode:
         raise ValueError("unit state unavailable")
     fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
-    if fields.get("FragmentPath") != str(unit) or fields.get("DropInPaths") != "" or fields.get("NeedDaemonReload") not in (("no", "yes") if allow_stale else ("no",)):
+    listed = fields.get("DropInPaths")
+    if fields.get("FragmentPath") != str(unit) or listed is None or any(not path.startswith(VENDOR_DROPIN_DIRS) for path in listed.split()) or fields.get("NeedDaemonReload") not in (("no", "yes") if allow_stale else ("no",)):
         raise ValueError("unit overrides or stale manager state")
     paths = (unit.parent, Path.home() / ".local/share/systemd/user", Path(os.environ.get("XDG_RUNTIME_DIR", "/nonexistent")) / "systemd/user")
     for directory in paths:
@@ -114,6 +154,23 @@ def worker_suffix(unit: bytes, address: str) -> list[str]:
     if match is None or command.count("--runtime-policy") != 1 or command.count("--native-rdma") != bool(match[2]):
         raise ValueError("Worker unit policy arguments are invalid")
     return suffix + ["--runtime-policy", match[1]] + (["--native-rdma"] if match[2] else [])
+
+
+def has_child_processes(process: Path) -> bool:
+    """Whether any thread of the process has a child, from /proc/<pid>/task/*/children.
+
+    A thread that exits between the listing and the read is skipped: its
+    children, if any, pass to a thread that remains. A process that is gone
+    raises, as its task listing does.
+    """
+    for task in (process / "task").iterdir():
+        try:
+            children = (task / "children").read_text()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if children.strip():
+            return True
+    return False
 
 
 def snapshot(unit: Path, live: Path, python_bin: str, address: str) -> dict[str, object]:
@@ -157,9 +214,8 @@ def snapshot(unit: Path, live: Path, python_bin: str, address: str) -> dict[str,
     members = (Path("/sys/fs/cgroup") / group.lstrip("/") / "cgroup.procs").read_text().split()
     if members != [pid]:
         raise ValueError("Worker cgroup contains other processes")
-    for task in (process / "task").iterdir():
-        if (task / "children").read_text().strip():
-            raise ValueError("Worker has child actors")
+    if has_child_processes(process):
+        raise ValueError("Worker has child actors")
     result: dict[str, object] = {"unit": base64.b64encode(data).decode(), "mode": stat.S_IMODE(unit.lstat().st_mode), "sha256": hashlib.sha256(data).hexdigest(), "site": str(source), "site_packages": site_packages, "user": pwd.getpwuid(os.geteuid()).pw_name, "home": str(Path.home()), "live": link_state(live), "pid": pid, "birth": birth}
     if read(unit) != data or unit_state(unit) != state or (process / "stat").read_text().rsplit(") ", 1)[1].split()[19] != birth:
         raise ValueError("Worker changed during capture")
@@ -168,6 +224,12 @@ def snapshot(unit: Path, live: Path, python_bin: str, address: str) -> dict[str,
 
 def stopped(unit: Path, *, allow_stale: bool = False) -> None:
     fields = unit_state(unit, allow_stale=True) if allow_stale else unit_state(unit)
+    if fields.get("ActiveState") == "failed" and fields.get("MainPID") == "0" and fields.get("Job") in ("", "0"):
+        # A stop that ran past its timeout leaves the unit failed with nothing
+        # running. Clear that state and read the unit again.
+        if subprocess.run(["systemctl", "--user", "reset-failed", unit.name], capture_output=True, timeout=10).returncode:
+            raise ValueError("Worker unit stays failed")
+        fields = unit_state(unit, allow_stale=True) if allow_stale else unit_state(unit)
     if fields.get("MainPID") != "0" or fields.get("ActiveState") != "inactive" or fields.get("SubState") != "dead" or fields.get("Job") not in ("", "0"):
         raise ValueError("Worker stop was not confirmed")
 
@@ -192,6 +254,31 @@ def known(unit: Path, live: Path, backup: Path, prior: dict, new: bytes, target:
         return False
     current = link_state(live)
     return current in (prior["live"], {"kind": "symlink", "target": target}) or (current["kind"] == "absent" and prior["live"]["kind"] == "directory" and backup.is_dir())
+
+
+def settle(unit: Path, live: Path, journal: Path, backup: Path, request: dict, old: bytes, new: bytes, target: str) -> str:
+    """Read back an activation whose reply was lost, under the activation's own locks.
+
+    It switches nothing. Without the activation's record the activation never
+    began: a cancel mark then stops any copy of it still queued on the lock,
+    so the answer given here stays true. An activation that finished all its
+    file changes gets the service-manager reload it would have run itself.
+    """
+    prior = request["prior"]
+    record = journal / "installation.json"
+    if not record.exists():
+        mkdir(journal)
+        if not (journal / "cancelled").exists():
+            durable(journal / "cancelled", b"CANCELLED\n")
+        untouched = read(unit) == old and link_state(live) == prior["live"] and not backup.exists() and not backup.is_symlink()
+        return "ACTIVATION_PROBE_PRIOR" if untouched else "ACTIVATION_PROBE_UNKNOWN"
+    if json.loads(read(record)) != {**request, "operation": "activate"}:
+        return "ACTIVATION_PROBE_UNKNOWN"
+    if read(unit) == new and link_state(live) == {"kind": "symlink", "target": target}:
+        reload()
+        stopped(unit)
+        return "ACTIVATED"
+    return "ACTIVATION_PROBE_PRIOR" if known(unit, live, backup, prior, new, target) else "ACTIVATION_PROBE_UNKNOWN"
 
 
 def main(request: dict) -> None:
@@ -264,7 +351,10 @@ def main(request: dict) -> None:
         durable(journal / "finalized", b"FINALIZED\n")
         print("FINALIZED")
         return
-    stopped(unit, allow_stale=operation == "compensate")
+    stopped(unit, allow_stale=operation in ("compensate", "settle"))
+    if operation == "settle":
+        print(settle(unit, live, journal, backup, request, old, new, target))
+        return
     if operation == "activate":
         if read(unit) != old or link_state(live) != prior["live"]:
             print("ACTIVATION_PROBE_UNKNOWN")
@@ -272,6 +362,8 @@ def main(request: dict) -> None:
         checked(Path(target), directory=True)
         mkdir(journal)
         mkdir(backup.parent)
+        if (journal / "cancelled").exists():
+            raise ValueError("transaction was cancelled by its readback")
         if (journal / "installation.json").exists() or backup.exists():
             raise ValueError("transaction already exists")
         durable(journal / "installation.json", json.dumps(request, sort_keys=True).encode())
@@ -289,6 +381,16 @@ def main(request: dict) -> None:
             print("ACTIVATED")
         except (OSError, ValueError, subprocess.SubprocessError):
             print("ACTIVATION_PROBE_PRIOR" if known(unit, live, backup, prior, new, target) else "ACTIVATION_PROBE_UNKNOWN")
+        return
+    if operation == "compensate" and not (journal / "installation.json").exists():
+        # Only a readback's cancel mark leaves a journal with no record: the
+        # activation never began, so restoring means proving nothing changed.
+        if read(journal / "cancelled") != b"CANCELLED\n":
+            raise ValueError("installation journal is missing")
+        if read(unit) != old or link_state(live) != prior["live"] or backup.exists() or backup.is_symlink():
+            raise ValueError("installation changed outside transaction")
+        durable(journal / "compensated", b"COMPENSATED\n")
+        print("COMPENSATED")
         return
     recorded = json.loads(read(journal / "installation.json"))
     if recorded != {**request, "operation": "activate"}:

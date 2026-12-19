@@ -43,9 +43,13 @@ def _install_fake_comfy(monkeypatch):
 
     def calc_cond_batch(model, conds, x, timestep, model_options):
         records["calc"].append((model, len(conds)))
-        # A batch-1 non-contiguous local prediction, so .contiguous() has real work.
-        base = torch.arange(2, dtype=torch.float32).reshape(2, 1)
-        return [base.t()]  # (1, 2) transpose view: non-contiguous, one forward
+        # A batch-1 local prediction with stride 2 along its last dim, like a
+        # family forward ending in a crop view. A transpose of a (2, 1) tensor
+        # would not do: its (1, 1) strides read as contiguous, and the gather
+        # assertion below would pass with the production .contiguous() gone.
+        local = torch.arange(4, dtype=torch.float32).reshape(1, 4)[:, ::2]
+        assert not local.is_contiguous(), "the fixture must hand over a non-contiguous view"
+        return [local]
 
     def cfg_function(model, cond_pred, uncond_pred, cond_scale, x, timestep,
                      model_options={}, cond=None, uncond=None):  # noqa: B006  mirrors comfy's signature
@@ -273,6 +277,28 @@ def test_residency_selection_refuses_non_dm_family_with_uncond(monkeypatch):
     fam = {"k.sft": "krea2", "k2.sft": "krea2"}
     with pytest.raises(UnsupportedModelError, match="does not run dual-model"):
         _select(monkeypatch, worker, request, fam)
+
+
+@pytest.mark.parametrize("fsdp", [False, True])
+def test_the_sigma_skip_on_the_uncond_rank_follows_the_dm_cfg2_predicate(monkeypatch, fsdp):
+    """compute_sigmas skips the load on cfg rank 1 exactly where dm-cfg2 runs.
+
+    Under cfg2+fsdp the render is not dm-cfg2, so both ranks must load the
+    conditional checkpoint; a rank that skipped it would sit in another residency
+    state than its peer.
+    """
+    from dgx_monarch.actor import sample_protocol
+    from dgx_monarch.actor.worker import GPUWorker
+
+    worker = _dm_worker()
+    worker.topology = dict(worker.topology, fsdp=fsdp)
+    monkeypatch.setattr(sample_protocol, "_sniff_request_family", lambda w, spec: "ideogram4")
+    import dgx_monarch.adapters.base as base
+
+    monkeypatch.setattr(base, "cfg_rank", lambda: 1)
+    skip = GPUWorker._dual_model_cfg2_nonleader(worker, {"unet_name": "cond.sft"})
+    assert skip is sample_protocol._dual_model_cfg2_topology(worker)
+    assert skip is (not fsdp)
 
 
 def test_residency_selection_none_for_batched_cfg_family(monkeypatch):

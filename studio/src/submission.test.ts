@@ -1,70 +1,9 @@
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import ts from 'typescript';
-import { compileModule } from 'svelte/compiler';
 import { ApiError } from './api.ts';
 import { submissionRefused } from './submissionRefusal.ts';
+import { setup, Submission, SUBMITTED, CONFIRMATION_MS } from './submissionFixture.js';
 
-async function submissionClass() {
-  const source = await readFile(new URL('./submission.svelte.ts', import.meta.url), 'utf8');
-  const plain = ts.transpile(source, {
-    target: ts.ScriptTarget.ESNext,
-    module: ts.ModuleKind.ESNext,
-  });
-  const compiled = compileModule(plain, { filename: 'submission.svelte.js', generate: 'client' }).js
-    .code;
-  const resolved = compiled.replace(/from ['"]([^'"]+)['"]/g, (_match, specifier) => {
-    const url = specifier.startsWith('.')
-      ? new URL(`${specifier}.ts`, import.meta.url).href
-      : import.meta.resolve(specifier);
-    return `from ${JSON.stringify(url)}`;
-  });
-  return (await import(`data:text/javascript;base64,${Buffer.from(resolved).toString('base64')}`))
-    .Submission;
-}
-const Submission = await submissionClass();
-function setup() {
-  const store = new Map<string, string>();
-  globalThis.sessionStorage = {
-    getItem: (key: string) => store.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      store.set(key, value);
-    },
-    removeItem: (key: string) => {
-      store.delete(key);
-    },
-  } as Storage;
-  const connection = {
-    error: '',
-    refresh: async () => {},
-    client: {
-      request: async (_path: string, _body?: unknown): Promise<unknown> => ({ id: 'job' }),
-    },
-  };
-  const submission = new Submission(connection);
-  submission.review({ id: 'preview' });
-  submission.confirmed = true;
-  return { submission, connection, store };
-}
-test('clearing unreadable request remains visibly blocked when storage removal fails', () => {
-  const { submission, store } = setup();
-  store.set('dgxm.studio.pending', '{');
-  submission.recoveryError = 'Unreadable request';
-  sessionStorage.removeItem = () => {
-    throw new Error('Storage denied');
-  };
-  assert.doesNotThrow(() => submission.clearUnreadableRequest());
-  assert.match(submission.recoveryError, /remain blocked/);
-  assert.equal(store.get('dgxm.studio.pending'), '{');
-  assert.throws(() => submission.review({ id: 'next' }), /remain blocked/);
-  sessionStorage.removeItem = (key) => {
-    store.delete(key);
-  };
-  submission.clearUnreadableRequest();
-  assert.equal(submission.recoveryError, '');
-  assert.equal(store.has('dgxm.studio.pending'), false);
-});
 for (const code of ['preview_expired', 'schema_changed', 'choice_unavailable']) {
   test(`a definitive ${code} refusal allows a fresh reviewed submission`, async () => {
     const { submission, connection, store } = setup();
@@ -247,10 +186,10 @@ test('a draft edit during preview preparation drops the older review', async () 
   const preparing = submission.prepare({ values: { seed: 1 } }, () => !edited);
   edited = true;
   response.resolve({ id: 'older-preview' });
-  assert.equal(await preparing, false);
+  assert.equal(await preparing, 'dropped');
   assert.equal(submission.preview, null);
   connection.client.request = async () => ({ id: 'current-preview' });
-  assert.equal(await submission.prepare({ values: { seed: 2 } }, () => true), true);
+  assert.equal(await submission.prepare({ values: { seed: 2 } }, () => true), 'ready');
   assert.equal(submission.preview.id, 'current-preview');
 });
 test('a reconnect during preview preparation drops the old companion review', async () => {
@@ -261,7 +200,7 @@ test('a reconnect during preview preparation drops the old companion review', as
   const preparing = submission.prepare({ values: {} });
   connection.client = { request: async () => ({ id: 'new-companion' }) };
   response.resolve({ id: 'old-companion-preview' });
-  assert.equal(await preparing, false);
+  assert.equal(await preparing, 'dropped');
   assert.equal(submission.preview, null);
 });
 test('the unknown-outcome message stays in submission state after a refresh', async () => {
@@ -290,4 +229,141 @@ test('a definitive refusal leaves no unknown-outcome message', async () => {
   };
   await assert.rejects(submission.submit());
   assert.equal(submission.outcome, '');
+});
+
+test('a check with nothing to decide is ready, and a request or a warning opens the review', async () => {
+  const { submission, connection } = setup();
+  submission.preview = null;
+  let warnings: unknown[] = [];
+  connection.client.request = async () => ({ id: 'checked', errors: [], warnings });
+  const bindings = [{ id: 'root:6:text' }];
+  assert.equal(await submission.prepare({}, () => true, false, bindings), 'ready');
+  assert.deepEqual(submission.reviewed, bindings);
+  assert.equal(await submission.prepare({}, () => true, true), 'review');
+  // A warning needs its own box ticked before the job can start, however it was asked for.
+  warnings = ['Needs 96 GiB; 80 GiB is free.', { code: 'memory', message: 'Low memory.' }];
+  assert.equal(await submission.prepare({}), 'review');
+  assert.deepEqual(submission.acknowledged, [false, false]);
+  assert.equal(submission.decided, false);
+  await assert.rejects(submission.submit(), /Tick each warning/);
+  assert.equal(submission.pending, null, 'nothing is sent before each warning is ticked');
+  submission.acknowledge(0, true);
+  assert.equal(submission.decided, false);
+  submission.acknowledge(1, true);
+  assert.equal(submission.decided, true);
+  connection.client.request = async () => ({ id: 'job' });
+  assert.deepEqual(await submission.submit(), { id: 'job' });
+  // A new review starts with every box clear.
+  connection.client.request = async () => ({ id: 'again', errors: [], warnings });
+  assert.equal(await submission.prepare({}), 'review');
+  assert.deepEqual(submission.acknowledged, [false, false]);
+  // An error in the review blocks it whatever the boxes say.
+  connection.client.request = async () => ({ id: 'broken', errors: ['Fix node 2.'], warnings: [] });
+  assert.equal(await submission.prepare({}), 'review');
+  assert.equal(submission.decided, false);
+});
+
+test('a refused draft opens the review with the refusal, and other failures keep the banner', async () => {
+  const { submission, connection } = setup();
+  for (const [status, code] of [
+    [400, 'lora_binding'],
+    [400, 'workflow'],
+    [413, 'preview_limit'],
+  ] as const) {
+    connection.client.request = async () => {
+      throw new ApiError(status, `refused ${code}`, code);
+    };
+    assert.equal(await submission.prepare({}), 'review');
+    assert.deepEqual(submission.refusal, { code, message: `refused ${code}` });
+    assert.equal(submission.preview, null);
+  }
+  // The next check that the companion accepts clears the refusal.
+  connection.client.request = async () => ({ id: 'fixed', errors: [], warnings: [] });
+  assert.equal(await submission.prepare({}), 'ready');
+  assert.equal(submission.refusal, null);
+  for (const error of [
+    new ApiError(503, 'Driver not running', 'driver_not_running'),
+    new ApiError(500, 'Server fault', 'internal'),
+    new ApiError(400, 'No code'),
+    new Error('timeout'),
+  ]) {
+    connection.client.request = async () => {
+      throw error;
+    };
+    await assert.rejects(submission.prepare({}), (thrown) => thrown === error);
+    assert.equal(submission.refusal, null);
+  }
+  // A refusal for a draft that changed meanwhile is dropped like a stale review.
+  connection.client.request = async () => {
+    throw new ApiError(400, 'stale', 'styles');
+  };
+  assert.equal(await submission.prepare({}, () => false), 'dropped');
+  assert.equal(submission.refusal, null);
+});
+
+test('an accepted submit says so briefly, and a later line is never cleared early', async (t) => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => mock.timers.reset());
+  const { submission, connection } = setup();
+  await submission.submit();
+  assert.equal(submission.confirmation, SUBMITTED);
+  assert.doesNotMatch(SUBMITTED, /job-|[0-9a-f]{8}-/, 'the line names no identifier');
+  mock.timers.tick(CONFIRMATION_MS - 1);
+  assert.equal(submission.confirmation, SUBMITTED);
+  // A second job just before the first line ends keeps its own full time.
+  connection.client.request = async () => ({ id: 'second', errors: [], warnings: [] });
+  assert.equal(await submission.prepare({}), 'ready');
+  assert.equal(submission.confirmation, '', 'a new check clears the earlier line');
+  connection.client.request = async () => ({ id: 'job-2' });
+  await submission.submit();
+  mock.timers.tick(1);
+  assert.equal(submission.confirmation, SUBMITTED, "the first line's timer leaves the second");
+  mock.timers.tick(CONFIRMATION_MS - 1);
+  assert.equal(submission.confirmation, '');
+  // A refused submit shows no confirmation.
+  connection.client.request = async () => ({ id: 'third', errors: [], warnings: [] });
+  await submission.prepare({});
+  connection.client.request = async () => {
+    throw new ApiError(409, 'Expired', 'preview_expired');
+  };
+  await assert.rejects(submission.submit());
+  assert.equal(submission.confirmation, '');
+});
+
+test('an accepted job is returned even when the status read after it fails', async () => {
+  const { submission, connection, store } = setup();
+  let refreshed = 0;
+  connection.refresh = async () => {
+    refreshed++;
+    throw new ApiError(502, 'The companion did not answer.');
+  };
+  // The caller gets the job, so it follows it and the draft is no longer dirty.
+  assert.deepEqual(await submission.submit(), { id: 'job' });
+  assert.equal(refreshed, 1);
+  assert.equal(submission.pending, null);
+  assert.equal(submission.outcome, '');
+  assert.equal(submission.confirmation, SUBMITTED);
+  assert.equal(store.has('dgxm.studio.pending'), false);
+});
+
+test('a reconciled request stays found when the status read after it fails', async () => {
+  for (const failure of [
+    new ApiError(404, 'The companion has no such record or route (HTTP 404).'),
+    new ApiError(502, 'The companion did not answer.'),
+    new Error('The operation was aborted.'),
+  ]) {
+    const { submission, connection } = setup();
+    connection.client.request = async () => {
+      throw new Error('timeout');
+    };
+    await assert.rejects(submission.submit(), /timeout/);
+    connection.client.request = async () => ({ id: 'job' });
+    connection.refresh = async () => {
+      throw failure;
+    };
+    assert.equal(await submission.reconcile(), true, failure.message);
+    assert.equal(submission.confirmedMissing, false, 'a found request is never read as missing');
+    assert.equal(submission.pending, null);
+    await assert.rejects(submission.retryRetained(), /Reconcile the request before retrying/);
+  }
 });

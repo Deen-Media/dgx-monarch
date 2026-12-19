@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, TypeVar
 
-from .. import mesh_setup
+from .. import mesh_setup, reconcile_running
 from ..log import get_logger
 from ..transfer_utils import (
     prefer_error,
@@ -40,6 +40,7 @@ class SubmitRenderGuard:
         self.telemetry_token = object()
         self.telemetry_started = False
         self.dispatch_started = False
+        self.residency: Any = None  # the dispatch's token in the residency record
         self.transferred = False
         self._pending_cleaned = False
         self._audit_cleaned = False
@@ -58,6 +59,13 @@ class SubmitRenderGuard:
         from . import consent_waiver
 
         consent_waiver.retire_audit(self.render_id)
+
+    def _release_owners(self) -> None:
+        """Abandon the prepared sample, then close the candidate, the close even when the first fails."""
+        try:
+            mesh_setup.abandon_sample(self.future)
+        finally:
+            self.candidate.close()
 
     def cleanup(self, primary: BaseException | None) -> None:
         """Idempotently retire an untransferred submit and close the candidate."""
@@ -81,6 +89,13 @@ class SubmitRenderGuard:
                     "_pending_cleaned",
                 )
             else:
+                # Both take the fleet's lock. When a refused quote's fleet is
+                # stopping under that lock, the stop releases them at its end,
+                # and the refusal goes back now (reconcile_running.hand_to_stop).
+                # Only an exception raised in here between hand and mark releases twice; both are idempotent.
+                if not self._future_cleaned and reconcile_running.hand_to_stop(
+                        self.handle, primary, self._release_owners):
+                    self._future_cleaned = self._candidate_cleaned = True
                 if self.future is not None:
                     attempt(
                         "sample lease abandon",

@@ -16,26 +16,25 @@
     Workflow,
     StoredRecord,
     RecordKind,
-    RecordData,
     GraphConnection,
   } from './contracts';
   import { isActiveJob, requestJobAction } from './jobActions';
   import { OperationOpener } from './operationOpener.svelte';
   import { persistRecord } from './recordPersistence';
-  import { artifactDraft } from './artifactDraft';
-  import { inspectDraft, rebuildBindings } from './workflowInspector';
+  import { artifactDraft, reuseNotice } from './artifactDraft';
+  import { freshGraphNotice, inspectDraft, rebuildBindings } from './workflowInspector';
   import StatusMessages from './components/StatusMessages.svelte';
   import AppShell from './components/AppShell.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
   import SubmissionReview from './components/SubmissionReview.svelte';
   import Viewer from './components/Viewer.svelte';
-  import Operations from './components/Operations.svelte';
+  import EditHandoff from './components/EditHandoff.svelte';
   import Generation from './views/Generation.svelte';
   import WorkspaceOutput from './views/WorkspaceOutput.svelte';
   import Gallery from './views/Gallery.svelte';
   import Queue from './views/Queue.svelte';
-  import Grids from './views/Grids.svelte';
-  import Fleet from './views/Fleet.svelte';
+  import Utilities from './views/Utilities.svelte';
+  import { isUtility, railView, resolveView } from './navigation';
   import WorkspaceRecords from './views/WorkspaceRecords.svelte';
   import Settings from './views/Settings.svelte';
   import Connect from './views/Connect.svelte';
@@ -46,7 +45,7 @@
     guard = new InspectionGuard(),
     opener = new OperationOpener(navigate);
   let draft = $state<Draft>(emptyDraft()),
-    undoDraft: Draft | null = null;
+    undoDraft = $state.raw<Draft | null>(null);
   let bindings = $state<Binding[]>([]),
     bindingErrors = $state<string[]>([]),
     rawWorkflow = $state(''),
@@ -64,13 +63,13 @@
     width = $state(340);
   let pendingActions = 0,
     workflowId = $state('');
-  let palettePanel: CommandPalette, previewPanel: SubmissionReview;
+  let palettePanel: CommandPalette, previewPanel: SubmissionReview, handoff: EditHandoff;
   let jobs = $derived(connection.snapshot.jobs),
     activeJobs = $derived(jobs.filter(isActiveJob));
   const refresh = () => connection.refresh();
   function navigate(id: string) {
     presentation = false; // a view that opens must show, not stay behind the presentation
-    view = id;
+    view = resolveView(id);
     palettePanel?.close();
     requestAnimationFrame(() => document.getElementById('main-heading')?.focus());
   }
@@ -78,27 +77,26 @@
     palettePanel.open();
   }
   function onKey(event: KeyboardEvent) {
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    const palette = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k';
+    if (palette && connection.connected) {
       event.preventDefault();
       openPalette();
     }
     if (event.key === 'Escape') presentation = false;
   }
   async function connect() {
-    busy = true;
-    error = '';
-    try {
-      await connection.connect();
+    // Reconnecting can overlap a send. Only the last action to finish unlocks the controls.
+    await withBusy(async () => {
+      const connecting = connection.connect();
+      const client = connection.client;
+      await connecting;
+      if (client !== connection.client) return;
       const degraded = connection.degradedNotice();
       if (degraded) setNotice(degraded);
       if (draft.workflow) await inspect(draft.workflow, draft.workflowName, true);
-    } catch (e) {
-      fail(e);
-    } finally {
-      busy = false;
-    }
+    });
   }
-  async function importDraft(value: Draft) {
+  async function importDraft(value: Draft, templateId = '') {
     const previous = structuredClone($state.snapshot(draft));
     changeDraft(value);
     draft = value;
@@ -106,7 +104,7 @@
     connections = [];
     bindingErrors = [];
     rawWorkflow = '';
-    if (draft.workflow) await inspect(draft.workflow, draft.workflowName, true);
+    if (draft.workflow) await inspect(draft.workflow, draft.workflowName, true, templateId);
     undoDraft = previous;
   }
   function setNotice(message: string) {
@@ -116,7 +114,6 @@
   function fail(e: unknown) {
     error = errorText(e, connection.fromLink);
   }
-
   function changeDraft(change: Partial<Draft>) {
     guard.edit(change);
     if (change.workflow !== undefined) workflowId = '';
@@ -143,22 +140,27 @@
     name: string,
     preserveValues = false,
     templateId = '',
+    asked = '',
   ) {
     const ticket = guard.begin(connection.client);
     const values = preserveValues ? structuredClone($state.snapshot(draft.values)) : undefined;
+    let loaded = '';
     await withBusy(async () => {
-      const result = await inspectDraft(connection.client, workflow, name, values);
+      const fit = { operation: () => draft.operation, asked, info: connection.catalog.object_info };
+      const result = await inspectDraft(connection.client, workflow, name, values, fit);
       const state = guard.inspected(ticket, connection.client);
       if (state !== 'current')
         return void (state !== 'newer' && fail(droppedInspection(name, state)));
       ({ bindings, connections, errors: bindingErrors } = result);
+      if (!values) loaded = freshGraphNotice(draft, result.patch.workflow, fit.info); // a new graph
       changeDraft(result.patch);
       workflowId = templateId;
       rawWorkflow = result.rawWorkflow;
       controlTab = result.controlTab;
     });
+    if (loaded) setNotice(loaded);
+    return loaded;
   }
-
   /** A dynamic choice changes which inputs exist, so inspect again with the edited values. */
   async function rebind(values: Draft['values']) {
     changeDraft({ values });
@@ -171,11 +173,20 @@
   async function jobAction(job: Job, action: 'cancel' | 'retry') {
     await withBusy(async () => {
       const record = await requestJobAction(connection.client, job, action, setNotice);
-      if (action === 'retry' && record) tracker.own(record.id);
+      if (!record) return;
+      if (action === 'retry') tracker.own(record.id);
       await refresh();
     });
   }
   async function reuse(artifact: Artifact, operation?: string) {
+    if (operation === 'edit')
+      return handoff.send(artifact, {
+        withBusy,
+        importDraft,
+        navigate,
+        setNotice,
+        selectTab: (tab) => (controlTab = tab),
+      });
     await withBusy(() => loadArtifact(artifact, operation));
   }
   async function loadArtifact(artifact: Artifact, operation?: string) {
@@ -192,15 +203,7 @@
     if (error) return;
     navigate('workspace');
     dirty = true;
-    setNotice(
-      operation
-        ? `Output lineage attached. Set the corresponding workflow asset input before reviewing ${operation}.`
-        : 'Recorded settings loaded into a new editable draft.',
-    );
-  }
-
-  async function saveRecord(kind: RecordKind, data: RecordData, id?: string, revision = 0) {
-    return persistRecord(connection.client, refresh, setNotice, kind, data, id, revision);
+    setNotice(reuseNotice(operation));
   }
 
   async function applyRecord(record: StoredRecord, kind: RecordKind) {
@@ -215,7 +218,7 @@
       }
       if (kind === 'styles') {
         changeDraft({ styles: [...draft.styles, { ...record.data, id: record.id }] });
-        setNotice('Style appended. Review expanded prompts before submission.');
+        setNotice('Style appended. Review settings shows the expanded prompts.');
       }
       if (kind === 'presets' || kind === 'sessions') {
         await importDraft(restoreDraft(record.data.draft));
@@ -281,34 +284,35 @@
       busy = --pendingActions > 0;
     }
   }
-  async function prepareJob() {
+  /** Generate starts a valid job at once; Review settings, a warning or a refusal open the review. */
+  async function prepareJob(review = false) {
     const ticket = guard.snapshot(connection.client);
     await withBusy(async () => {
       const current = () => guard.previewed(ticket, connection.client);
-      if (await submission.prepare($state.snapshot(draft), current)) previewPanel.open();
+      const next = await submission.prepare($state.snapshot(draft), current, review, bindings);
+      if (next === 'ready') await submitPreview();
+      else if (next === 'review') previewPanel.open();
       else fail(DROPPED_REVIEW);
     });
   }
   async function submitPreview() {
     await withBusy(async () => {
       const job = await submission.submit();
+      if (!job) return;
       tracker.own(job.id);
       dirty = false;
-      setNotice(`Submitted ${job.id}.`);
     });
   }
   async function reconcilePending() {
     await withBusy(async () => {
       const found = await submission.reconcile();
+      if (found === undefined) return;
       setNotice(
         found
           ? 'Submission reconciled.'
           : 'The companion confirms no accepted request for this identity. You can retry the retained request.',
       );
     });
-  }
-  async function retryPending() {
-    await withBusy(() => submission.retryRetained());
   }
 </script>
 
@@ -318,7 +322,7 @@
   {draft}
   activeCount={activeJobs.length}
   working={tracker.working}
-  {view}
+  view={railView(view)}
   bind:presentation
   {width}
   bind:showTelemetry
@@ -336,7 +340,7 @@
     {busy}
     {connect}
     {reconcilePending}
-    {retryPending}
+    retryPending={() => withBusy(() => submission.retryRetained())}
     ondismiss={(kind) => {
       if (kind === 'notice') notice = '';
       else error = '';
@@ -384,12 +388,14 @@
           {busy}
           pending={!!submission.pending || !!submission.recoveryError}
           driverState={driverStatus(connection.snapshot.driver)}
+          confirmation={submission.confirmation}
           {changeDraft}
           {inspect}
           {fail}
-          {undo}
+          undo={undoDraft ? undo : undefined}
           {prepareJob}
           {rebind}
+          issueRefresh={{ guard, apply: (next) => ({ errors: bindingErrors, connections } = next) }}
           catalogError={connection.catalogError}
           refreshCatalog={() => connection.refreshCatalog()}
         /><WorkspaceOutput
@@ -402,6 +408,7 @@
           presentation={connection.capabilities.presentation}
           driverState={connection.snapshot.driver.state}
           connectionState={connection.state}
+          serverTime={connection.snapshot.server_time}
           activeCount={activeJobs.length}
           job={tracker.status}
           working={tracker.working}
@@ -435,27 +442,18 @@
         {jobAction}
         onconsent={opener.consent}
       />
-    {:else if view === 'grid'}<Grids
-        {reuse}
-        client={connection.client}
+    {:else if isUtility(view)}<Utilities
+        {view}
+        {connection}
         {draft}
         {bindings}
+        {reuse}
         restoreDraft={importDraft}
-      />
-    {:else if view === 'fleet'}<Fleet
-        client={connection.client}
-        {jobs}
-        history={connection.metricHistory}
-        presentation={connection.capabilities.presentation}
-        telemetry={connection.snapshot.telemetry}
         {changeDraft}
+        {inspect}
         {navigate}
-      />
-    {:else if view === 'operations'}<Operations
-        client={connection.client}
-        capabilities={connection.capabilities}
+        {setNotice}
         request={opener.request}
-        operations={connection.snapshot.operations}
         onrefresh={() => void refresh().catch(fail)}
       />
     {:else if view === 'projects'}<WorkspaceRecords
@@ -466,7 +464,8 @@
         selected={tracker.selected}
         {activeJobs}
         layout={{ width, showTelemetry, showConsole, view }}
-        {saveRecord}
+        saveRecord={async (kind, data, id, revision) =>
+          persistRecord(connection.client, refresh, setNotice, kind, data, id, revision)}
         {applyRecord}
         {fail}
       />
@@ -491,4 +490,5 @@
   {inspect}
   onoperation={opener.operation}
 />
-<SubmissionReview bind:this={previewPanel} {submission} {bindings} {busy} {submitPreview} />
+<SubmissionReview bind:this={previewPanel} {submission} {busy} {submitPreview} bind:controlTab />
+<EditHandoff bind:this={handoff} {connection} {draft} {bindings} {workflowId} />

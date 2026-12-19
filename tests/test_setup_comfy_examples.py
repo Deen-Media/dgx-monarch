@@ -7,7 +7,11 @@ import pytest
 
 from dgx_monarch.cli import setup_config_io, setup_probe
 
-EXAMPLES = ('input/example.png', 'output/_output_images_will_be_put_here')
+# The setup probe asks the user manager whether it runs and about the Worker
+# unit; these tests get the answer of a machine with none, never this machine's own.
+pytestmark = pytest.mark.usefixtures("no_user_manager")
+
+EXAMPLES =('input/example.png', 'output/_output_images_will_be_put_here')
 
 
 def git(root, *args):

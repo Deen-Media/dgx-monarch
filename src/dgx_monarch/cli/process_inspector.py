@@ -54,6 +54,31 @@ def _read(path: Path) -> bytes:
     return value
 
 
+def _read_group_identity(entry: Path, name: str, stat_bytes: bytes) -> bytes:
+    """Read ``cmdline`` or ``environ``, falling back to live sibling tasks if the leader is a zombie."""
+    raw = _read(entry / name)
+    if raw and raw.strip(b"\0"):
+        return raw
+    tail = stat_bytes.rsplit(b")", 1)
+    fields = tail[1].split() if len(tail) == 2 else []
+    if not fields or fields[0] != b"Z":
+        return raw
+    tasks = sorted(
+        (task for task in (entry / "task").iterdir() if task.name.isdigit() and task.name != entry.name),
+        key=lambda p: int(p.name),
+    )
+    for task in tasks:
+        try:
+            value = _read(task / name)
+        except FileNotFoundError:
+            continue
+        if value and value.strip(b"\0"):
+            return value
+    if tasks:
+        raise OSError("unreadable zombie thread group")
+    return raw
+
+
 def _starttime(stat_text: bytes) -> int:
     # comm may contain arbitrary bytes and parentheses; only parse the suffix.
     tail = stat_text.rsplit(b")", 1)
@@ -71,11 +96,13 @@ def _starttime(stat_text: bytes) -> int:
 def _argv(cmdline: bytes) -> tuple[str, ...]:
     if not cmdline:
         return ()
-    if not cmdline.endswith(b"\0"):
-        raise ValueError("malformed cmdline")
+    # A process that rewrote its title (setproctitle and the like) can end its
+    # command line without the final NUL. That is still its command line, read
+    # as it stands, not a fault that makes the whole scan unknown.
+    body = cmdline[:-1] if cmdline.endswith(b"\0") else cmdline
     # argv is bytes. Decoding with replacement keeps ASCII marker matches exact and
     # does not make a process with a non-UTF-8 argument unknown.
-    return tuple(part.decode("utf-8", "replace") for part in cmdline[:-1].split(b"\0"))
+    return tuple(part.decode("utf-8", "replace") for part in body.split(b"\0"))
 
 
 def _has_module(argv: tuple[str, ...], module: str) -> bool:
@@ -172,7 +199,8 @@ def scan(
             before_identity = _process_identity(entry)
             if not _includes_uid(before_identity, uid):
                 continue
-            before = _starttime(_read(entry / "stat"))
+            before_stat = _read(entry / "stat")
+            before = _starttime(before_stat)
         except FileNotFoundError:
             if _vanished(entry):
                 continue
@@ -183,7 +211,7 @@ def scan(
             continue
         argv: tuple[str, ...] = ()
         try:
-            argv = _argv(_read(entry / "cmdline"))
+            argv = _argv(_read_group_identity(entry, "cmdline", before_stat))
         except FileNotFoundError:
             if _vanished(entry):
                 continue
@@ -193,7 +221,7 @@ def scan(
         is_worker = _has_module(argv, WORKER_MODULE)
         is_actor = _has_module(argv, ACTOR_MODULE)
         try:
-            is_actor = is_actor or _actor_markers(_read(entry / "environ"))
+            is_actor = is_actor or _actor_markers(_read_group_identity(entry, "environ", before_stat))
         except FileNotFoundError:
             if _vanished(entry):
                 continue
@@ -288,8 +316,9 @@ def _cleanup_socket(path: Path, expected: os.stat_result) -> None:
 
 
 def _peer_uid(connection: socket.socket) -> int:
-    credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
-    return struct.unpack("3i", credentials)[1]
+    # struct ucred is a signed pid and unsigned uid and gid.
+    credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("i2I"))
+    return struct.unpack("i2I", credentials)[1]
 
 
 def _read_request(connection: socket.socket, deadline: float, clock=time.monotonic) -> bytes | None:

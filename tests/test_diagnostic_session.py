@@ -80,6 +80,37 @@ def test_event_limit_retains_partial_capture(tmp_path):
     assert capture.export(tmp_path / "limited.json").stat().st_size <= capture.max_bytes
 
 
+def test_a_capture_that_stopped_takes_no_later_stream_and_keeps_its_first_reason():
+    """Once one stream meets a bound, the snapshot's later streams add nothing:
+    a smaller worker event that would still fit is not kept, and the reason the
+    capture names is the bound it met first."""
+    def payload(capture, driver_duration, worker_duration):
+        identity = {"source_manifest_sha256": "a" * 64}
+
+        def block(duration):
+            return {"schema": 1, "available": True, "sequence": 1, "recent": [{
+                "sequence": 1, "phase": "collect", "outcome": "ok", "return_mode": "message",
+                "duration_s": duration, "finished_at": capture.started_at + 1.0}]}
+        return {"diagnostics": block(driver_duration), "diagnostic_identity": identity,
+                "workers": [{"diagnostics": block(worker_duration), "diagnostic_identity": identity,
+                             "rank": 0, "world": 1}]}
+
+    long, short = 0.123456789123, 0.5
+    probe = sessions.Capture(max_bytes=65_536)
+    probe.ingest(payload(probe, long, short))
+    driver_cost, worker_cost = (
+        len(json.dumps(event, separators=(",", ":")).encode()) + 1
+        for event in probe.report()["traceEvents"])
+    assert driver_cost > worker_cost  # the case: the second stream's event is smaller
+
+    capture = sessions.Capture(max_bytes=65_536)
+    capture._event_bytes = capture.max_bytes // 2 - worker_cost  # room for the worker's alone
+    capture.ingest(payload(capture, long, short))
+    report = capture.report()
+    assert report["traceEvents"] == []
+    assert report["capture"]["stop_reason"] == "byte_limit"
+
+
 def test_missing_identity_is_partial_not_a_runtime_attestation():
     capture = sessions.Capture()
     payload = _payload(capture)
@@ -228,6 +259,71 @@ def test_a_slow_endpoint_keeps_full_windows_and_skips_only_the_short_tail(monkey
     assert capture.report()["capture"]["gaps"] == {}
 
 
+def _studio_diagnostics(monkeypatch, clock, cost, duration_s, output=None):
+    """Studio's diagnostics operation on the fake clock, against a telemetry route that takes ``cost``.
+
+    The route honors its deadline as asyncio.timeout does: a fetch longer than the window
+    (two seconds, or the capture's end if sooner) ends at the window and raises TimeoutError.
+    """
+    import asyncio
+
+    from dgx_monarch.studio import management_observe
+    from dgx_monarch.studio.management_fields import parse
+
+    monkeypatch.setattr(sessions, "time", clock)
+    monkeypatch.setattr(management_observe, "_clock", clock.monotonic, raising=False)
+    made = []
+    original = sessions.Capture
+
+    def capture(**kwargs):
+        made.append(original(**kwargs))
+        return made[-1]
+    monkeypatch.setattr(management_observe.diagnostic_session, "Capture", capture)
+
+    async def sleep(seconds):
+        clock.sleep(seconds)
+    monkeypatch.setattr(management_observe, "_sleep", sleep, raising=False)
+    windows = []
+
+    class Client:
+        async def request(self, method, path, data=None):
+            end = min(clock.now + 2.0, made[-1].deadline)
+            windows.append(round(end - clock.now, 6))
+            if clock.now + cost > end:
+                clock.now = end
+                raise TimeoutError("fetch exceeded its deadline")
+            clock.now += cost
+            return _steady_payload()
+    parameters = parse("diagnostics", {"duration_s": duration_s, **({"output": output} if output else {})})
+    state, receipt = asyncio.run(management_observe.diagnostics(Client(), parameters, lambda report: None))
+    return state, receipt, windows
+
+
+def test_studio_diagnostics_sleeps_a_tail_too_short_for_its_slowest_fetch(monkeypatch):
+    # The command line's rule: a 1.9 s route in a 4 s capture fetches from 0 to 1.9 s, pauses
+    # 0.5 s, and the 1.6 s left cannot hold another 1.9 s fetch, so it is slept, not started
+    # and lost, and a healthy capture reads complete.
+    state, receipt, windows = _studio_diagnostics(monkeypatch, _Clock(), 1.9, 4)
+    report = receipt["report"]["capture"]
+    assert windows == [2.0]
+    assert (state, report["partial"], report["gaps"], report["stop_reason"]) == ("succeeded", False, {}, "deadline")
+
+
+def test_studio_diagnostics_writes_its_capture_off_the_event_loop(monkeypatch, tmp_path):
+    loop_thread = threading.get_ident()
+    writers = []
+    export = sessions.Capture.export
+
+    def recording_export(self, destination):
+        writers.append(threading.get_ident())
+        return export(self, destination)
+    monkeypatch.setattr(sessions.Capture, "export", recording_export)
+    target = tmp_path / "capture.json"
+    _state, receipt, _windows = _studio_diagnostics(monkeypatch, _Clock(), 0.1, 1, output=str(target))
+    assert len(writers) == 1 and writers[0] != loop_thread
+    assert receipt["output"] == str(target) and target.stat().st_mode & 0o777 == 0o600
+
+
 def test_a_tail_shorter_than_the_slowest_fetch_goes_unpolled_and_unflagged(monkeypatch):
     """rev-pr-c nit 6 records the current trade: no gap, but up to fetch + poll unpolled."""
     clock = _Clock()
@@ -369,6 +465,102 @@ def test_large_capture_never_exceeds_artifact_byte_budget(tmp_path):
     result = json.loads(artifact.read_text())
     assert result["capture"]["partial"] is True
     assert result["capture"]["stop_reason"] == "byte_limit"
+
+
+def test_http_fetch_ends_at_its_deadline_while_headers_trickle():
+    # Each header byte arrives inside the per-read timeout, so only one
+    # deadline over the whole exchange ends the fetch on time.
+    import socket
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    stop = threading.Event()
+
+    def serve():
+        conn, _ = listener.accept()
+        try:
+            conn.recv(4096)
+            conn.sendall(b"HTTP/1.1 200 OK\r\n")
+            for byte in b"X-Slow: " + b"a" * 40:
+                if stop.wait(0.2):
+                    break
+                conn.sendall(bytes([byte]))
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(TimeoutError):
+            diagnostics_command.fetch_telemetry(f"127.0.0.1:{listener.getsockname()[1]}", 0.5)
+        elapsed = time.monotonic() - started
+    finally:
+        stop.set()
+        listener.close()
+        thread.join(5)
+    assert elapsed < 3.0, f"a 0.5 s fetch took {elapsed:.2f} s while headers trickled"
+
+
+def test_each_read_waits_only_for_what_remains_of_the_deadline(monkeypatch):
+    # A peer that answers once and falls silent must not hold the next read for
+    # the timeout set at connect: every read's own timeout is what remains.
+    import socket
+
+    clock = [97.5]
+    monkeypatch.setattr(diagnostics_command.time, "monotonic", lambda: clock[0])
+    left, right = socket.socketpair()
+    bounded = diagnostics_command._DeadlineSocket(left.family, left.type, left.proto,
+                                                  fileno=left.detach())
+    timeouts = []
+    real = diagnostics_command._DeadlineSocket.settimeout
+
+    def record(self, value):
+        timeouts.append(value)
+        return real(self, value)
+
+    monkeypatch.setattr(diagnostics_command._DeadlineSocket, "settimeout", record)
+    try:
+        bounded.deadline = 100.0
+        right.sendall(b"xy")
+        buffer = bytearray(1)
+        assert bounded.recv_into(buffer) == 1
+        clock[0] = 99.75
+        assert bounded.recv_into(buffer) == 1
+        clock[0] = 100.0
+        with pytest.raises(TimeoutError):
+            bounded.recv_into(buffer)
+    finally:
+        bounded.close()
+        right.close()
+    assert timeouts == [2.5, 0.25]
+
+
+def test_the_connect_shares_one_deadline_across_every_address(monkeypatch):
+    # create_connection gives each resolved address the whole window; a name
+    # with two addresses that hang would take two windows.
+    import socket
+
+    clock = [100.0]
+    monkeypatch.setattr(diagnostics_command.time, "monotonic", lambda: clock[0])
+    addresses = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 8188)),
+                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.2", 8188))]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_kw: list(addresses))
+    attempts = []
+
+    def hang(self, address):  # no packet leaves: each attempt spends time, then fails
+        attempts.append((address, self.gettimeout()))
+        clock[0] += min(self.gettimeout(), 1.5)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(socket.socket, "connect", hang)
+    with pytest.raises(TimeoutError):
+        diagnostics_command.fetch_telemetry("driver.invalid:8188", 2.0)
+    assert attempts == [(("192.0.2.1", 8188), 2.0), (("192.0.2.2", 8188), 0.5)]
+    assert clock[0] == pytest.approx(102.0)
 
 
 def test_http_fetch_reads_only_fixed_endpoint_and_rejects_oversize(monkeypatch):

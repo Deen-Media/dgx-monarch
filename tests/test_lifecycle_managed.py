@@ -73,7 +73,9 @@ def test_foreign_layout_refused_before_sync(tmp_path, monkeypatch, damage):
         site.rename(base / 'saved')
         site.symlink_to(base / 'saved')
     result = run(managed_source_probe(config, host))
-    assert result.returncode != 0 and result.stdout.strip() == 'FAILED_SOURCE_LAYOUT'
+    # A drop-in refusal names the file it found before its verdict.
+    found = ['FOUND ~/.config/systemd/user/dgxm-worker.service.d/foreign.conf'] if damage == 'dropin' else []
+    assert result.returncode != 0 and result.stdout.splitlines() == [*found, 'FAILED_SOURCE_LAYOUT']
     monkeypatch.setattr(lifecycle, '_is_local', lambda host: False)
     monkeypatch.setattr(lifecycle, 'run_on_host', lambda c, h, script, timeout=60: run(script))
     assert lifecycle.sync_package(config, host) is False
@@ -185,6 +187,7 @@ def test_ordinary_up_keeps_release_slot(tmp_path, monkeypatch):
         assert 'DGXM_START_SOURCE=' in script
         return subprocess.CompletedProcess([], 0, 'STARTED_SYSTEMD\n', '')
     monkeypatch.setattr(lifecycle, 'run_on_host', runner)
+    monkeypatch.setattr(lifecycle, 'start_check_refusal', lambda *_a, **_k: None)  # the start may go on
     monkeypatch.setattr(lifecycle.actor_sweep, 'report_result', lambda *a: True)
     assert lifecycle.up(config) is True
     assert len(scripts) == 2
@@ -292,6 +295,7 @@ def test_managed_ownership_private_primary_group_only(
     code = shlex.split(script.partition(' -c ')[2])[0]
     namespace = {}
     exec(compile(code.partition('try: verdict()')[0], '<fixture ownership probe>', 'exec'), namespace)  # noqa: S102 - definitions from our generated probe
+    namespace['has_access_list'] = lambda _where: False  # these fake paths carry no access list
     users = [SimpleNamespace(pw_uid=1000, pw_gid=1000)]
     if other_primary:
         users.append(SimpleNamespace(pw_uid=1001, pw_gid=1000))

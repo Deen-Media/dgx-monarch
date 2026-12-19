@@ -49,6 +49,15 @@ reject_control_chars() {
     esac
 }
 
+# The host part of a URL: an IPv6 address goes in brackets, or its colons read
+# as the port separator.
+url_host() {
+    case "$1" in
+        *:*) printf '[%s]' "$1" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
 resolve_directory() {
     local label=$1 value=$2 resolved
     reject_control_chars "$label" "$value"
@@ -185,7 +194,15 @@ done
 if [ -n "${EXTRA_ARGS:-}" ]; then
     # EXTRA_ARGS is a legacy input: it splits on whitespace and treats quotes as
     # plain characters. Prefer arguments after --, which keep spaces and quoting.
-    read -r -a LEGACY_EXTRA <<< "$EXTRA_ARGS"
+    # A newline separates arguments like a space does. A carriage return is not
+    # whitespace to the split and would ride into an argument, so it is refused.
+    case "$EXTRA_ARGS" in
+        *$'\r'*) fail "EXTRA_ARGS contains a carriage return; separate its arguments with spaces or newlines" ;;
+    esac
+    # -d '' reads every line, not only the first; read then answers nonzero at
+    # the end of the input, which is not a failure.
+    LEGACY_EXTRA=()
+    read -r -d '' -a LEGACY_EXTRA <<< "$EXTRA_ARGS" || true
     COMFY_ARGS=("${LEGACY_EXTRA[@]}" "${COMFY_ARGS[@]}")
 fi
 
@@ -235,10 +252,14 @@ if [ -n "$LOG" ]; then
     [[ "$LOG" = /* ]] || fail "log path must be absolute"
     LOG_PARENT=$(realpath -e -- "$(dirname -- "$LOG")") || fail "log parent does not exist"
     [ -d "$LOG_PARENT" ] || fail "log parent is not a directory"
-    if [ -e "$LOG" ] && { [ ! -f "$LOG" ] || [ -L "$LOG" ]; }; then
+    # Test the path the log opens, not the path as typed: with a trailing
+    # slash every test below follows a link, and the rebuilt path has no slash.
+    LOG="$LOG_PARENT/$(basename -- "$LOG")"
+    # -L first and by itself: -e follows a link, so a link to nothing would
+    # pass a test that starts with -e, and the log would create its target.
+    if [ -L "$LOG" ] || { [ -e "$LOG" ] && [ ! -f "$LOG" ]; }; then
         fail "log path must be a regular, non-symlink file"
     fi
-    LOG="$LOG_PARENT/$(basename -- "$LOG")"
 fi
 
 TOP_ARGS=()
@@ -256,10 +277,7 @@ if [ "$WITH_TOP" = 1 ]; then
     TOP_HOST=$LISTEN
     [ "$TOP_HOST" = "0.0.0.0" ] && TOP_HOST=127.0.0.1
     [ "$TOP_HOST" = "::" ] && TOP_HOST=::1
-    case "$TOP_HOST" in
-        *:*) TOP_HOST="[$TOP_HOST]:$PORT" ;;
-        *) TOP_HOST="$TOP_HOST:$PORT" ;;
-    esac
+    TOP_HOST="$(url_host "$TOP_HOST"):$PORT"
     TOP_ARGS=(-m dgx_monarch.cli.comfy_top --cluster-config "$CLUSTER_CONFIG" --host "$TOP_HOST")
     "$PYTHON_BIN" "${TOP_ARGS[@]}" --check
 fi
@@ -268,7 +286,7 @@ if [ "$CHECK_ONLY" = 1 ]; then
     printf 'launcher check: ready\n'
     printf '  comfy: %s\n' "$COMFY_DIR"
     printf '  python: %s\n' "$PYTHON_BIN"
-    printf '  driver: http://%s:%s\n' "$LISTEN" "$PORT"
+    printf '  driver: http://%s:%s\n' "$(url_host "$LISTEN")" "$PORT"
     exit 0
 fi
 
@@ -326,10 +344,7 @@ case "$PROBE_STATUS" in
         BROWSER_HOST=$LISTEN
         [ "$BROWSER_HOST" = "0.0.0.0" ] && BROWSER_HOST=127.0.0.1
         [ "$BROWSER_HOST" = "::" ] && BROWSER_HOST=::1
-        case "$BROWSER_HOST" in
-            *:*) BROWSER_URL="http://[$BROWSER_HOST]:$PORT" ;;
-            *) BROWSER_URL="http://$BROWSER_HOST:$PORT" ;;
-        esac
+        BROWSER_URL="http://$(url_host "$BROWSER_HOST"):$PORT"
         printf 'DGX Monarch driver already running at %s; not starting a duplicate.\n' "$BROWSER_URL"
         if [ "$OPEN_BROWSER" = 1 ]; then
             "$PYTHON_BIN" - "$BROWSER_URL" <<'PY'
@@ -353,6 +368,12 @@ export CUDA_CACHE_MAXSIZE=4294967296
 export CUDA_MODULE_LOADING=LAZY
 export TRITON_PTXAS_PATH=${TRITON_PTXAS_PATH:-/usr/local/cuda/bin/ptxas}
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-16}
+
+# torch's wheels allocate host memory through a bundled mimalloc, which gives
+# freed memory back only at a purge; torch 2.15's copy purges so late that a
+# dropped model's host copy stayed for the next capacity price. Purge at free
+# time, as the Workers do (dgx_monarch.cli.worker_process_env).
+export MIMALLOC_PURGE_DELAY=${MIMALLOC_PURGE_DELAY:-0}
 
 # NCCL_P2P_DISABLE is fine on one box but breaks cross-Spark NCCL, and doctor
 # fails NCCL_PROTO=LL on every layer. Worker fabric settings belong in cluster.toml.
@@ -379,11 +400,12 @@ ARGS+=("${COMFY_ARGS[@]}")
 
 cd "$COMFY_DIR"
 if [ -n "$LOG" ]; then
-    # The process substitution copies output to the log and the terminal, and the
-    # exec below still makes Python this process, so terminal signals reach it.
-    exec > >(tee -a -- "$LOG") 2>&1
+    # Python replaces this process. tee ignores INT, QUIT and HUP so it can
+    # keep copying shutdown lines while the log and original stdout remain
+    # writable. Only stdout connected to a terminal displays them there.
+    exec > >(trap '' INT QUIT HUP; exec tee -a -- "$LOG") 2>&1
 fi
-printf 'Starting ComfyUI with DGX Monarch at http://%s:%s\n' "$LISTEN" "$PORT"
+printf 'Starting ComfyUI with DGX Monarch at http://%s:%s\n' "$(url_host "$LISTEN")" "$PORT"
 printf 'Worker services are not changed by this launcher.\n'
 if [ "$WITH_TOP" = 1 ]; then
     exec "$PYTHON_BIN" "${TOP_ARGS[@]}" -- "$PYTHON_BIN" main.py "${ARGS[@]}"

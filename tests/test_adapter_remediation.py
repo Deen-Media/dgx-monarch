@@ -47,18 +47,31 @@ def test_adapter_can_explicitly_require_exact_divisibility(monkeypatch):
     assert "topology 'single'" not in message
 
 
-def test_ideogram_warns_and_drops_meaningful_text_padding_mask(monkeypatch):
-    warnings = []
-    monkeypatch.setattr(pixeldit._segment_mask_dropped, "warn", warnings.append)
+def test_ideogram_leaves_masked_text_out_of_attention_or_refuses():
+    """A padded text mask is never dropped: pure Ulysses names the masked rows
+    so attention leaves them out, as stock's segment mask does, and where one
+    row set cannot carry the mask (ring or hybrid, or a batch whose prompts mask
+    different positions) the render refuses class P before any collective."""
     indicator = torch.full((1, 6), 9, dtype=torch.long)
-
-    pixeldit._drop_padded_text_segment_mask(
-        indicator, torch.tensor([[1, 1, 0, 0]]), l_text=4
-    )
-
+    rows = pixeldit.masked_text_rows(
+        indicator, torch.tensor([[1, 1, 0, 0]]), l_text=4, pure_ulysses=True)
+    assert rows == [2, 3]
     assert torch.equal(indicator, torch.tensor([[9, 9, 0, 0, 9, 9]]))
-    assert len(warnings) == 1
-    assert "segment mask" in warnings[0]
+
+    untouched = torch.full((1, 6), 9, dtype=torch.long)
+    assert pixeldit.masked_text_rows(
+        untouched, torch.ones(1, 4), l_text=4, pure_ulysses=False) == []
+    assert torch.equal(untouched, torch.full((1, 6), 9, dtype=torch.long))
+    assert pixeldit.masked_text_rows(untouched, None, l_text=4, pure_ulysses=False) == []
+
+    for mask, pure in ((torch.tensor([[1, 1, 0, 0]]), False),
+                       (torch.tensor([[1, 1, 0, 0], [1, 1, 1, 0]]), True)):
+        with pytest.raises(UnsupportedModelError) as caught:
+            pixeldit.masked_text_rows(torch.full((mask.shape[0], 6), 9), mask,
+                                      l_text=4, pure_ulysses=pure)
+        tag = parse_refusal_tag(str(caught.value))
+        assert tag is not None and tag.refusal_class is RefusalClass.PHYSICS
+        assert "topology 'single'" in str(caught.value)
 
 
 def _finish(results, dp, monkeypatch):
@@ -464,7 +477,8 @@ def test_cluster_world_drift_refuses_inside_mesh_resolution_before_side_effects(
     key = mesh_mod._mesh_cache_key("/cluster.toml", "/comfy", True)
     monkeypatch.setattr(mesh_mod, "install_fault_hook", lambda: None)
     monkeypatch.setattr(mesh_mod, "find_config_path", lambda _path: "/cluster.toml")
-    monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _path: current)
+    monkeypatch.setattr(mesh_mod, "read_config_bytes", lambda _path: b"")  # no file on disk
+    monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _path, data=None: current)
     monkeypatch.setattr(mesh_mod, "_detect_comfy_dir", lambda _path: "/comfy")
     monkeypatch.setattr(mesh_mod, "_coherent_lifecycle_verdict", lambda _handle: "live")
     monkeypatch.setattr(mesh_mod, "_MESHES", {key: old})
@@ -477,10 +491,10 @@ def test_cluster_world_drift_refuses_inside_mesh_resolution_before_side_effects(
         "spawn_worker_fleet",
         lambda *_args: pytest.fail("unsafe config spawned a replacement mesh"),
     )
-    monkeypatch.setattr(
-        mesh_mod,
-        "config_fingerprint",
-        lambda *_args: pytest.fail("preflight ran after cache transition began"),
+    monkeypatch.setattr(mesh_mod, "config_fingerprint", lambda *_args, **_kw: "new")  # read with the file
+    monkeypatch.setattr(  # the cache key is the first step past the preflight
+        mesh_mod, "_mesh_cache_key",
+        lambda *_args, **_kwargs: pytest.fail("preflight ran after cache transition began"),
     )
 
     with pytest.raises(
@@ -1067,13 +1081,21 @@ class _FakeZImageCfg:
 
 
 def test_zimage_cfg_trim_rederives_num_tokens():
+    """The cut follows the row count the Worker's pad stamped, and num_tokens
+    follows the cut; an unstamped call keeps its zero rows as its own."""
+    from dgx_monarch.adapters import cfg_pad_rows
+
     model = _FakeZImageCfg()
     ZImageAdapter().inject_cfg_pad_forward(model)
     context = torch.ones(1, 10, 4)
     context[:, 6:] = 0
-    model._forward(torch.zeros(1, 1, 2, 2), torch.zeros(1), context, 10)
+    model._forward(torch.zeros(1, 1, 2, 2), torch.zeros(1), context, 10,
+                   **{cfg_pad_rows.TEXT_ROWS: torch.tensor([6])})
     assert model.recorded["context"].shape[1] == 6
     assert model.recorded["num_tokens"] == 6
+    model._forward(torch.zeros(1, 1, 2, 2), torch.zeros(1), context, 10)
+    assert model.recorded["context"].shape[1] == 10
+    assert model.recorded["num_tokens"] == 10
 
 
 def _run_cfg_patch_probe(monkeypatch, hook, patch):
@@ -1266,6 +1288,8 @@ def test_cfg_parallel_localizes_transformer_metadata(
 
 
 def test_basic_scheduler_heals_and_sets_up_fresh_handle(monkeypatch):
+    from test_abandoned_wedge_heal import _scheduler_peers
+
     calls = []
 
     class FreshHandle:
@@ -1276,25 +1300,29 @@ def test_basic_scheduler_heals_and_sets_up_fresh_handle(monkeypatch):
 
         def call_all(self, *args, **kwargs):
             calls.append(("call", args, kwargs))
-            return [torch.tensor([1.0, 0.0])]
+            return replies(*args, **kwargs)
 
     old_handle = object()
     fresh = FreshHandle()
     monkeypatch.setattr(samplers, "ensure_live", lambda handle: fresh)
-    mesh = types.SimpleNamespace(
+    mesh = common.MeshSpec(
         handle=old_handle,
         topology_preset="ring2",
         attention="TORCH_FLASH",
         sync_ulysses=True,
         worker_args={"mmap_fallback": False},
     )
-    model = types.SimpleNamespace(mesh=mesh, request_dict=lambda: {"unet_name": "model.sft"})
+    model = common.ModelSpec(mesh, "model.sft")
+    replies, checked = _scheduler_peers(monkeypatch, fresh, model)
 
     sigmas, = samplers.DGXMonarchBasicScheduler().get_sigmas(model, "normal", 2, 1.0)
     assert torch.equal(sigmas, torch.tensor([1.0, 0.0]))
     assert calls[0][:3] == ("setup", "ring2", "TORCH_FLASH")
     assert calls[1][0] == "call"
     assert calls[1][1][0] == "compute_sigmas"
+    assert calls[0][3:] == (True, {"mmap_fallback": False})
+    assert len(calls) == 2
+    checked()
 
 
 def test_packed_cfg_parallel_refuses_before_dispatch(direct_nested_tensor_surface):

@@ -55,8 +55,9 @@ def env_failure_row(host_name: str, result: subprocess.CompletedProcess[str]) ->
     the classifier and wording that ``dgxm restart`` and a syncing ``dgxm up``
     use. Doctor runs the probe without the lifecycle lock, so an exit without a
     verdict reads FAILED_SOURCE_PROBE, never FAILED_LIFECYCLE_LOCK. Doctor is
-    also stricter in one case: an exit 0 with unexpected output, which
-    ``probe_kind`` reads as PLAIN, fails here as FAILED_SOURCE_PROBE.
+    also stricter in one case: an exit 0 whose output is more than the one
+    word, which ``probe_kind`` reads by its last line, fails here as
+    FAILED_SOURCE_PROBE. The files a layout refusal found are named.
     ``dgxm up --no-sync`` and a verified update's generation start check the
     source through ``managed_start_guard`` instead, which still names every
     other result FAILED_SOURCE_LAYOUT. A failure after the probe passed,
@@ -68,8 +69,10 @@ def env_failure_row(host_name: str, result: subprocess.CompletedProcess[str]) ->
     if code.isdigit():
         probe = subprocess.CompletedProcess(result.args, int(code), "\n".join(lines[:-1]), result.stderr)
         tail = stderr_tail(result.stderr)
+        found = [line[len("FOUND "):] for line in lines if line.startswith("FOUND ")]
         return FAIL, name, (f"{probe_cause(probe_failure(probe, locked=False), probe)}; "
-                            "the environment check did not run" + (f"; stderr: {tail}" if tail else ""))
+                            "the environment check did not run" + (f"; found: {', '.join(found)}" if found else "")
+                            + (f"; stderr: {tail}" if tail else ""))
     detail = (result.stderr or result.stdout or "no output").strip().splitlines()[-1]
     return FAIL, name, f"remote check exited {result.returncode}: {detail}"
 

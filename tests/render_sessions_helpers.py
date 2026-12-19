@@ -62,7 +62,7 @@ def _stub_direct_submit(monkeypatch, handle, submit_sample):
         submit_mod, "_enforce_persisted_quarantine", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(common, "ensure_live", lambda value: value)
     monkeypatch.setattr(
-        common, "resolve_topology", lambda *_args: (topology, False, "test"))
+        common, "resolve_topology", lambda *_args, **_kwargs: (topology, False, "test"))
     monkeypatch.setattr(submit_mod, "validate_render_topology", lambda *_args: None)
     monkeypatch.setattr(submit_mod, "pack_latent", lambda value: value)
     monkeypatch.setattr(submit_mod, "ProgressReceiver", _Progress)

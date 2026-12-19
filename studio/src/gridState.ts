@@ -1,3 +1,7 @@
+import type { StudioClient } from './api.ts';
+import { readAxisJSON, readExactJSON } from './exactJson.ts';
+import { exactInteger } from './numberField.ts';
+
 export interface Cell {
   index: number;
   coordinates: Record<string, unknown>;
@@ -159,10 +163,61 @@ export function axisExample(axis: string): string {
   return axis === 'styles' ? '[["ink"], ["ink", "night"]]' : '[20, 30, 40]';
 }
 
-/** Why Validate every cell cannot run yet, or '' when it can. */
+/**
+ * Whole numbers outside the safe integer range, as digits. The axis reader keeps a float
+ * of magnitude 1e21 or greater only if its exponent form preserves the decimal value.
+ */
+function largeNumbers(value: unknown): string[] {
+  if (typeof value === 'bigint') return [value.toString()];
+  if (value === null || typeof value !== 'object') return [];
+  return Object.values(value).flatMap(largeNumbers);
+}
+
+/**
+ * Why Validate every cell waits while the Base seed box shows text that is not the seed the
+ * grid holds, as it can while a seed is typed: no grid runs a seed other than the one on screen.
+ * `shown` is that text, blank when the browser reports none, and null when the box shows the seed.
+ */
+export function seedBoxBlocker(shown: string | null, baseSeed: number): string {
+  if (shown === null) return '';
+  return `The Base seed box shows ${shown.trim() || 'no finished number'}, but the grid's base seed is ${baseSeed}. The box takes a whole number from 0 to ${Number.MAX_SAFE_INTEGER}: type one, or leave the box to see the seed in use.`;
+}
+
+/**
+ * The line that stays beside the button after the Base seed box was left with a text it did not
+ * take, so the box going back to the seed is never silent. `left` is that text, null for none.
+ */
+export function seedBoxNote(left: string | null, baseSeed: number): string {
+  if (left === null) return '';
+  const text = left.trim();
+  const what = text ? `did not take ${text}` : 'held no finished number when it was left';
+  return `The Base seed box ${what}: the grid's base seed is ${baseSeed}, as the box now shows.`;
+}
+
+type AxisFields = Pick<GridFields, 'axisA' | 'axisB' | 'valuesA' | 'valuesB'> &
+  Partial<Pick<GridFields, 'seedPolicy' | 'baseSeed' | 'seedBinding'>>;
+
+type Axis = { name: string; values: unknown[] };
+
+/** Return the same checked arrays that the request will send. */
+export function checkedAxes(fields: AxisFields): Axis[] {
+  const axes: Axis[] = [];
+  const reason = validateBlocker(true, fields, axes);
+  if (reason) throw new Error(reason);
+  return axes;
+}
+
+/**
+ * Why Validate every cell cannot run yet, or '' when it can. Outside the safe integer range,
+ * adjacent integers can become the same number. Check the integers on both axes, including
+ * floats the browser would write as integers. An exponent form such as 1e22 is allowed only
+ * if writing it preserves its decimal value. An incrementing grid also needs a seed input
+ * and a nonnegative safe integer for its base seed.
+ */
 export function validateBlocker(
   hasWorkflow: boolean,
-  fields: Pick<GridFields, 'axisA' | 'axisB' | 'valuesA' | 'valuesB'>,
+  fields: AxisFields,
+  checked?: Axis[],
 ): string {
   if (!hasWorkflow) return 'Load a workflow in Create first. A grid varies the Create draft.';
   if (!fields.axisA) return 'Choose an input for Axis A.';
@@ -175,14 +230,67 @@ export function validateBlocker(
     const example = axisExample(axis);
     if (!text.trim()) return `List the values for Axis ${label}, for example ${example}.`;
     let values: unknown;
+    let large: string[];
     try {
-      values = JSON.parse(text);
-    } catch {
+      values = readAxisJSON(text);
+      large = largeNumbers(values);
+      // Verify that the native request writer can handle the nesting when the
+      // values are embedded in a grid. BigInts are refused by name below.
+      if (!large.length) JSON.stringify({ axes: [{ name: axis, values }] });
+    } catch (error) {
+      if (error instanceof RangeError) return `Axis ${label} values are nested too deeply to send.`;
+      if (error instanceof Error && !(error instanceof SyntaxError))
+        return `Axis ${label} value ${error.message}`;
       return `Axis ${label} values are not valid JSON. Write a list such as ${example}.`;
     }
     if (!Array.isArray(values))
       return `Axis ${label} values must be a list in square brackets, such as ${example}.`;
     if (!values.length) return `List at least one value for Axis ${label}.`;
+    if (large.length === 1)
+      return `Axis ${label} holds ${large[0]}, a whole number outside the safe integer range of -${Number.MAX_SAFE_INTEGER} to ${Number.MAX_SAFE_INTEGER}. Use a value inside that range.`;
+    if (large.length)
+      return `Axis ${label} holds ${large.slice(0, -1).join(', ')} and ${large.at(-1)}, whole numbers outside the safe integer range of -${Number.MAX_SAFE_INTEGER} to ${Number.MAX_SAFE_INTEGER}. Use values inside that range.`;
+    checked?.push({ name: axis, values });
   }
+  const { seedPolicy, baseSeed, seedBinding } = fields;
+  // Fixed draft seeds send neither the binding nor the base seed, so neither is judged.
+  if (!seedPolicy || seedPolicy === 'fixed') return '';
+  if (seedBinding === '') return 'Choose the seed input that the grid increments.';
+  if (typeof baseSeed === 'number' && baseSeed > Number.MAX_SAFE_INTEGER)
+    return `The base seed is above ${Number.MAX_SAFE_INTEGER}, the largest safe integer. Use a smaller base seed.`;
+  // The companion refuses the same seeds; the reason belongs beside the button, before a request.
+  if (baseSeed !== undefined && (!Number.isInteger(baseSeed) || baseSeed < 0))
+    return 'The base seed must be a whole number, 0 or above.';
   return '';
+}
+
+/** The cell indices an exclusion list names, counted from 0; the list counts cells from 1. */
+export function excludedCells(text: string): number[] {
+  if (!text.trim()) return [];
+  return text.split(',').map((entry) => {
+    const value = exactInteger(entry);
+    if (value === undefined || value < 1)
+      throw new Error('Excluded cell numbers must be positive integers.');
+    return value - 1;
+  });
+}
+
+/**
+ * Read a grid or a grid preview with every digit of each whole number, so a cell's seed shows as
+ * the seed that runs. The companion adds the cell index to the base seed, so even a safe base
+ * seed can produce a cell seed outside the safe integer range.
+ */
+export function readGrid(
+  client: Pick<StudioClient, 'request'>,
+  path: string,
+  body?: unknown,
+): Promise<Grid> {
+  return client.request<Grid>(path, body, body === undefined ? 'GET' : 'POST', readExactJSON);
+}
+
+/** The selected cells, counted from 1, whose jobs are lost. */
+export function lostCells(grid: Grid | null, selected: number[]): number[] {
+  return (grid?.cells ?? [])
+    .filter((cell) => cell.state === 'lost' && selected.includes(cell.index))
+    .map((cell) => cell.index + 1);
 }

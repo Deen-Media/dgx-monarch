@@ -97,7 +97,7 @@ const gridsHarness = new Function(
   'GridReviewGuard',
   'sessionStorage',
   `'use strict';
-  let recoveryBlocked = false, dispatchPending = false, retryPending = false, loadGeneration = 0;
+  let departed = false, recoveryBlocked = false, dispatchPending = false, retryPending = false, loadGeneration = 0;
   let busy = false, error = '', confirmed = false, preview = null, grid = null, selected = [];
   let cellPage = 0, requestKey = '', retryKey = '', retryIndices = [], reviewedFields = null;
   let reviewedKey = null;
@@ -172,7 +172,7 @@ const restoreHarness = new Function(
   'sessionStorage',
   'draft',
   `'use strict';
-  let recoveryBlocked = false, dispatchPending = false, retryPending = false, loadGeneration = 0;
+  let departed = false, recoveryBlocked = false, dispatchPending = false, retryPending = false, loadGeneration = 0;
   let busy = false, error = '', confirmed = false, preview = null, grid = null, selected = [];
   let cellPage = 0, requestKey = '', retryKey = '', retryIndices = [];
   let reviewedFields = null, reviewedKey = null;

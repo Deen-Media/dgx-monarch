@@ -4,8 +4,11 @@
 The checker reads the working-tree copy of every path ``git ls-files`` lists, so
 uncommitted edits are scanned and untracked files are not. It does not inspect
 index blobs, skip binary files, or print the matched value: CI diagnostics
-identify only the path, line, column, and rule. A second pass reports digests
-of private home paths; ``PATH_DIGEST_RULE`` explains its reach.
+identify only the path, line, column, and rule. The scan includes the bytes
+on disk and gzip streams starting at the file or at a member's output
+boundary. Unreadable streams, more than three layers or more than 1 GiB
+expanded per layer stop the check. A second pass reports
+digests of private home paths; ``PATH_DIGEST_RULE`` explains its reach.
 """
 from __future__ import annotations
 
@@ -18,9 +21,10 @@ import stat
 import subprocess
 import sys
 import tomllib
-from bisect import bisect_right
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+import zlib
+from bisect import bisect_left
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
 
@@ -131,7 +135,20 @@ RULES = (
     ),
     Rule(
         "github-token",
-        re.compile(rb"ghp_[A-Za-z0-9]{20,}"),
+        # p: personal access, o: OAuth (what `gh auth token` prints), u: user to
+        # server, s: server to server, r: refresh. An installation token (s)
+        # may also be an app id, an underscore and three dotted parts, so that
+        # prefix takes GitHub's own wider pattern first. That pattern alone
+        # also reads a long snake_case name in which a word ends in "ghs"
+        # (`..._weighs_...`) as a token, so the run must hold a digit: a
+        # dotted token does, and a token of the older form that holds none is
+        # letters only, which the second alternative takes. The digit must be
+        # among the run's first 128 characters: a look with no bound read the
+        # rest of a long run again from every prefix in it.
+        re.compile(
+            rb"ghs_(?=[A-Za-z._-]{0,127}[0-9])[A-Za-z0-9._-]{36,}"
+            rb"|gh[pousr]_[A-Za-z0-9]{20,}"
+        ),
         "GitHub credential token",
     ),
     Rule(
@@ -269,10 +286,12 @@ class Finding:
     description: str
     matched: bytes = field(repr=False, compare=False)
     is_filename: bool = False
+    # The line and column count in the text inside a compressed file.
+    uncompressed: bool = False
 
     @property
     def location(self) -> str:
-        marker = " (filename)" if self.is_filename else ""
+        marker = " (filename)" if self.is_filename else " (uncompressed)" if self.uncompressed else ""
         return f"{_display_path(self.path)}:{self.line}:{self.column}{marker}"
 
 
@@ -459,13 +478,106 @@ def _read_tracked_file(root: Path, relative: str) -> bytes:
         ) from exc
 
 
-def _line_starts(data: bytes) -> list[int]:
-    return [0, *(index + 1 for index, value in enumerate(data) if value == 10)]
+# A gzip member opens with these two bytes and the deflate method byte.
+_GZIP_MAGIC = b"\x1f\x8b\x08"
+# A layer is the text inside a compressed file; that text may be compressed
+# again. Past these limits the file is not read whole, and the check stops.
+MAX_COMPRESSED_LAYERS = 3
+MAX_UNCOMPRESSED_BYTES = 1 << 30
+_SLICE = 4096
+_NOT_ZERO = re.compile(rb"[^\0]")
 
 
-def _line_column(line_starts: list[int], offset: int) -> tuple[int, int]:
-    line_index = bisect_right(line_starts, offset) - 1
-    return line_index + 1, offset - line_starts[line_index] + 1
+def _inflate(
+    relative: str, data: bytes, offset: int, boundaries: list[int], spent: int,
+) -> tuple[bytes, list[int], int]:
+    """Read adjacent gzip members. A separate outer member may hold plain text."""
+    pieces: list[bytes] = []
+    starts = [0]
+    total = 0
+    try:
+        while offset < len(data):
+            member = zlib.decompressobj(wbits=31)
+            # Hand the member one small slice at a time: what it leaves unread
+            # is copied, so handing it the whole rest made the read quadratic
+            # in the number of members.
+            while not member.eof:
+                if offset >= len(data):
+                    raise LeakCheckError(
+                        f"compressed tracked path {_display_path(relative)} ends before its data does"
+                    )
+                piece = data[offset:offset + _SLICE]
+                chunk = member.decompress(piece, MAX_UNCOMPRESSED_BYTES - spent - total + 1)
+                total += len(chunk)
+                if spent + total > MAX_UNCOMPRESSED_BYTES:
+                    raise LeakCheckError(
+                        f"compressed tracked path {_display_path(relative)} holds more than "
+                        f"{MAX_UNCOMPRESSED_BYTES} bytes"
+                    )
+                if chunk:
+                    pieces.append(chunk)
+                offset += len(piece) - len(member.unconsumed_tail) - len(member.unused_data)
+            if total != starts[-1]:
+                starts.append(total)
+            # After zero padding a new gzip member may follow. Plain bytes
+            # can only resume at a boundary in the enclosing stream.
+            following = _NOT_ZERO.search(data, offset)
+            next_byte = following.start() if following else len(data)
+            if next_byte < len(data) and not data.startswith(_GZIP_MAGIC, next_byte):
+                # Padding can touch leading zeros of the next plain member.
+                boundary = bisect_left(boundaries, offset)
+                if boundary < len(boundaries) and boundaries[boundary] <= next_byte:
+                    break
+            offset = next_byte
+    except zlib.error as exc:
+        raise LeakCheckError(
+            f"cannot read compressed tracked path {_display_path(relative)}: {type(exc).__name__}"
+        ) from exc
+    return b"".join(pieces), starts, offset
+
+
+def uncompressed_layers(relative: str, data: bytes) -> list[bytes]:
+    """Join adjacent members for scanning, retaining their starts for nested reads."""
+    layers: list[bytes] = []
+    pending = [(data, [0])]
+    depth = 0
+    while pending:
+        children: list[tuple[bytes, list[int]]] = []
+        spent = 0
+        for content, starts in pending:
+            consumed = 0
+            for start in starts:
+                if start < consumed or not content.startswith(_GZIP_MAGIC, start):
+                    continue
+                if depth == MAX_COMPRESSED_LAYERS:
+                    raise LeakCheckError(
+                        f"compressed tracked path {_display_path(relative)} is nested more than "
+                        f"{MAX_COMPRESSED_LAYERS} deep"
+                    )
+                text, members, consumed = _inflate(relative, content, start, starts, spent)
+                spent += len(text)
+                layers.append(text)
+                children.append((text, members))
+        pending = children
+        depth += 1
+    return layers
+
+
+def _positions(
+    data: bytes, matches: Iterable[re.Match[bytes]],
+) -> Iterator[tuple[re.Match[bytes], int, int]]:
+    """Track one rule's ordered matches without storing an offset per line."""
+    line = 1
+    line_start = previous = 0
+    for match in matches:
+        offset = match.start()
+        # Start at the previous match's first byte so any newline in it counts.
+        newlines = data.count(b"\n", previous, offset)
+        if newlines:
+            line += newlines
+            line_start = data.rfind(b"\n", previous, offset) + 1
+        previous = offset
+        yield match, line, offset - line_start + 1
 
 
 def scan_bytes(
@@ -474,7 +586,6 @@ def scan_bytes(
     """Rule matches in the path and contents, plus any digest in ``digests``."""
     candidates: list[Finding] = []
     path_bytes = os.fsencode(relative)
-    line_starts = _line_starts(data)
     for rule in RULES:
         for match in rule.pattern.finditer(path_bytes):
             candidates.append(
@@ -488,8 +599,7 @@ def scan_bytes(
                     is_filename=True,
                 )
             )
-        for match in rule.pattern.finditer(data):
-            line, column = _line_column(line_starts, match.start())
+        for match, line, column in _positions(data, rule.pattern.finditer(data)):
             candidates.append(
                 Finding(
                     path=relative,
@@ -501,10 +611,8 @@ def scan_bytes(
                 )
             )
     if digests:
-        for match in _HEX_DIGEST.finditer(data):
-            if match.group() not in digests:
-                continue
-            line, column = _line_column(line_starts, match.start())
+        known = (m for m in _HEX_DIGEST.finditer(data) if m.group() in digests)
+        for match, line, column in _positions(data, known):
             candidates.append(
                 Finding(
                     path=relative,
@@ -516,6 +624,20 @@ def scan_bytes(
                 )
             )
     return candidates
+
+
+def scan_file(
+    relative: str, data: bytes, digests: frozenset[bytes] = frozenset()
+) -> list[Finding]:
+    """``scan_bytes`` over a tracked file's bytes and over the text inside a gzip file."""
+    findings = scan_bytes(relative, data, digests)
+    for layer in uncompressed_layers(relative, data):
+        findings.extend(
+            replace(finding, uncompressed=True)
+            for finding in scan_bytes(relative, layer, digests)
+            if not finding.is_filename  # the name was scanned with the bytes on disk
+        )
+    return findings
 
 
 def _matches_allowance(finding: Finding, allowance: Allowance) -> bool:
@@ -563,14 +685,21 @@ def scan_repository(root: Path, allowlist_path: Path) -> ScanResult:
     candidates: list[Finding] = []
     for relative in paths:
         candidates.extend(
-            scan_bytes(relative, _read_tracked_file(git_root, relative), digests)
+            scan_file(relative, _read_tracked_file(git_root, relative), digests)
         )
     return ScanResult(_apply_allowlist(candidates, allowances), len(paths))
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="scan tracked working-tree files for private identifiers and credentials"
+        description="scan tracked working-tree files for private identifiers and credentials",
+        epilog=(
+            "The github-token rule finds gh and one of p, o, u, s or r, an underscore and 20 or "
+            "more letters and digits, and also ghs_ and 36 or more letters, digits, dots, dashes "
+            "and underscores with a digit among the first 128. Its known false alarms are names "
+            'in which a word ends in "ghs" and is followed by a digit within 128 characters, or '
+            "by a run of 20 or more letters and digits: rename them."
+        ),
     )
     parser.add_argument(
         "--root",

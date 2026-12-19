@@ -1,18 +1,18 @@
 """CPU coverage for cfg-parallel: driver cond equalization and the fold fact it
-records, krea2's trailing-pad trim, the wrapper's batch slicing on both split
-seams, the per-cond dispatch, and the nvfp4 shared scale on the two cfg paths."""
+records, the stamped trim of the Worker's pad, the wrapper's batch slicing on
+both split seams, the per-cond dispatch, and the nvfp4 shared scale on the two
+cfg paths."""
 import pytest
 import torch
 
 from dgx_monarch.actor.sampling import equalize_cond_lengths
-from dgx_monarch.adapters import cfg_dispatch
+from dgx_monarch.adapters import cfg_dispatch, cfg_pad_rows
 from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.adapters.cfg_parallel import (
     _leading_batch,
     _take_slice,
     make_cfg_parallel_wrapper,
 )
-from dgx_monarch.adapters.krea2 import _trim_trailing_pad
 from dgx_monarch.adapters.pixeldit import Ideogram4Adapter
 
 
@@ -80,6 +80,7 @@ def test_a_single_conditioning_refuses_the_same_way_for_krea2_and_flux(monkeypat
     assert krea2 == flux
     assert "batch=1, which does not split into 2 equal slices" in krea2
     assert "cfg_pp" in krea2
+    assert "alternative Euler" in krea2
     assert "[dgxm:P" in krea2
 
 
@@ -386,11 +387,14 @@ def test_the_measured_trimming_families_declare_it():
     from dgx_monarch.adapters.qwen_image import QwenImageAdapter
     from dgx_monarch.adapters.zimage import ZImageAdapter
 
+    # Lens joined on 2026-11-24: its cfg-pad forward cuts the pad by the stamp
+    # and was shown equal to stock Lens's own call bit for bit
+    # (tests/test_cfg_pad_rows.py).
     for cls in (ChromaAdapter, Krea2Adapter, ZImageAdapter, QwenImageAdapter,
-                BooguAdapter, Kandinsky5Adapter):
+                BooguAdapter, Kandinsky5Adapter, LensAdapter):
         assert cls.cfg_pad_restores_stock_call is True, cls.__name__
         assert hasattr(cls, "inject_cfg_pad_forward"), cls.__name__
-    for cls in (FluxAdapter, Flux2Adapter, LongCatAdapter, LensAdapter):
+    for cls in (FluxAdapter, Flux2Adapter, LongCatAdapter):
         assert cls.cfg_pad_restores_stock_call is False, cls.__name__
 
 
@@ -415,43 +419,49 @@ def test_both_ranks_derive_the_fold_fact_from_the_shipped_conds_alone(monkeypatc
     assert seen == {False}
 
 
-# The forward trims the driver's trailing zero-pad instead of masking it, so the
-# common (uniform / single-entry) case runs mask-free on the flash fast path;
-# only a ragged batch keeps an additive bias over the residual per-entry pad.
+# The forward cuts the Worker's pad by each entry's stamped row count
+# (adapters/cfg_pad_rows.py) instead of masking it, so the common (uniform /
+# single-entry) case runs mask-free on the flash fast path; only a ragged batch
+# keeps an additive bias over the residual per-entry pad. A zero row never
+# decides anything: no stamp means no cut.
 def test_trim_none_without_padding():
     ctx = torch.ones(2, 5, 3, 4)
-    out, mask = _trim_trailing_pad(ctx)
-    assert mask is None
-    assert out.shape[1] == 5
-    assert torch.equal(out, ctx)
+    for rows in (None, torch.tensor([5, 5])):
+        out, counts = cfg_pad_rows.trim(ctx, rows, "krea2")
+        assert counts is None
+        assert out.shape[1] == 5
+        assert torch.equal(out, ctx)
 
 
 def test_trim_uniform_trailing_run_is_maskless():
     ctx = torch.ones(1, 6, 3, 4)
-    ctx[:, 4:] = 0.0  # driver-appended rows
-    out, mask = _trim_trailing_pad(ctx)
-    assert mask is None                     # trimmed away: flash path, no mask
+    ctx[:, 4:] = 0.0  # Worker-appended rows, whose count the pad stamped
+    out, counts = cfg_pad_rows.trim(ctx, torch.tensor([4]), "krea2")
+    assert counts is None                   # trimmed away: flash path, no mask
     assert out.shape[1] == 4                # trimmed to the real length
     assert torch.equal(out, ctx[:, :4])
 
 
 def test_trim_conditioning_zero_out_untouched():
-    # An all-zero conditioning is a real uncond, not padding: never trimmed.
+    # An all-zero conditioning is a real uncond, not padding: never trimmed
+    # unpadded, and cut only to its own rows when the pad stretched it.
     ctx = torch.zeros(1, 6, 3, 4)
-    out, mask = _trim_trailing_pad(ctx)
-    assert mask is None
-    assert out.shape[1] == 6
+    for rows in (None, torch.tensor([6])):
+        out, counts = cfg_pad_rows.trim(ctx, rows, "krea2")
+        assert counts is None
+        assert out.shape[1] == 6
+    out, counts = cfg_pad_rows.trim(torch.zeros(1, 10, 3, 4), torch.tensor([6]), "krea2")
+    assert counts is None and out.shape[1] == 6
 
 
 def test_trim_ragged_batch_masks_residual_after_trim():
     # Different real lengths: trim to the longest (5), mask the shorter entry's
     # residual pad within the trimmed span.
     ctx = torch.ones(2, 8, 3, 4)
-    ctx[0, 5:] = 0.0  # entry 0 real length 5 (the longest)
-    ctx[1, 3:] = 0.0  # entry 1 real length 3
-    out, mask = _trim_trailing_pad(ctx)
+    out, counts = cfg_pad_rows.trim(ctx, torch.tensor([5, 3]), "krea2")
     assert out.shape[1] == 5                           # trimmed to the longest real
-    assert mask is not None                            # ragged: residual masked
+    assert counts is not None                          # ragged: residual masked
+    mask = cfg_pad_rows.residual_bias(counts, out.shape[1], out.dtype).unsqueeze(1)
     assert list(mask.shape) == [2, 1, 5]
     assert float(mask[0, 0, :5].abs().sum()) == 0.0    # entry 0: full within trim
     assert bool((mask[1, 0, 3:5] < 0).all())           # entry 1: 3..4 masked
@@ -461,9 +471,11 @@ def test_trim_ragged_batch_masks_residual_after_trim():
 def test_trim_interior_zero_rows_are_not_padding():
     ctx = torch.ones(1, 6, 3, 4)
     ctx[:, 2] = 0.0  # interior zero row: content follows it
-    out, mask = _trim_trailing_pad(ctx)
-    assert mask is None
-    assert out.shape[1] == 6                # not trimmed (content after the zero)
+    ctx[:, 5] = 0.0  # and a trailing zero row of the prompt's own
+    for rows in (None, torch.tensor([6])):
+        out, counts = cfg_pad_rows.trim(ctx, rows, "krea2")
+        assert counts is None
+        assert out.shape[1] == 6            # not trimmed: the stamp, not a zero, decides
 
 
 def test_leading_batch_finds_tensors_in_containers():
@@ -610,7 +622,16 @@ class _ToyModel:
         return x * 10.0 + t.reshape(-1, 1)
 
 
-def _drive_apply_model_seam(monkeypatch, rank, gathered):
+class _ToyModelOtherVariadic(_ToyModel):
+    """A forward whose variadic keyword parameter has another name than ``kwargs``."""
+
+    def _apply_model(self, x, t, c_concat=None, c_crossattn=None, control=None,
+                     transformer_options={}, **extra):  # noqa: B006
+        return super()._apply_model(x, t, c_concat, c_crossattn, control,
+                                    transformer_options, **extra)
+
+
+def _drive_apply_model_seam(monkeypatch, rank, gathered, model_cls=_ToyModel):
     """Install the split on the apply_model seam and run one batch-2 call."""
     import dgx_monarch.adapters.cfg_parallel as cfg_parallel
 
@@ -623,7 +644,7 @@ def _drive_apply_model_seam(monkeypatch, rank, gathered):
         _ApplyModelSeamAdapter(), model_options)
     assert wrapper_type == "apply_model"
 
-    model = _ToyModel(model_options)
+    model = model_cls(model_options)
     transformer_options = {
         **model_options["transformer_options"],
         "cond_or_uncond": [0, 1], "uuids": ["cond", "uncond"],
@@ -669,6 +690,51 @@ def test_apply_model_seam_ranks_cover_the_batch_between_them(monkeypatch):
         model, _ = _drive_apply_model_seam(monkeypatch, rank, [])
         rows.append(model.seen[0]["x"])
     assert torch.equal(torch.cat(rows, dim=0), torch.arange(8.0).reshape(2, 4))
+
+
+def test_the_variadic_keywords_are_sliced_whatever_the_parameter_is_called(monkeypatch):
+    """The slice rule finds the forward's variadic keyword parameter by its kind, so a
+    forward that names it otherwise still has its extra arguments sliced to the rank's rows."""
+    model, _ = _drive_apply_model_seam(monkeypatch, 1, [], model_cls=_ToyModelOtherVariadic)
+    call = model.seen[0]
+    assert torch.equal(call["attention_mask"], torch.ones(1, 5))
+    assert call["num_tokens"] == 7
+    assert call["transformer_options"]["cond_or_uncond"] == [1]
+
+
+def test_options_inside_a_renamed_variadic_are_checked_and_sliced_as_options(monkeypatch):
+    """Options that ride inside the variadic keywords meet the output-hook check, and are
+    sliced as options: the condition labels follow the rank's rows, sigmas stay whole."""
+    import dgx_monarch.adapters.cfg_parallel as cfg_parallel
+
+    _install_patcher_extension(monkeypatch)
+    monkeypatch.setattr(cfg_parallel, "cfg_world", lambda: 2)
+    monkeypatch.setattr(cfg_parallel, "cfg_rank", lambda: 0)
+    monkeypatch.setattr(cfg_parallel, "_all_gather_cfg", lambda local: local)
+    seen: list = []
+
+    class Executor:
+        def __init__(self):
+            self.original = self.forward
+            self.class_obj = None
+
+        def forward(self, x, **extra):
+            raise AssertionError("signature only")
+
+        def __call__(self, x, **extra):
+            seen.append(extra)
+            return x
+
+    wrapper = cfg_parallel.make_cfg_parallel_wrapper(_ApplyModelSeamAdapter())
+    hooked = {"patches": {"attn1_output_patch": [lambda *a, **k: None]}}
+    with pytest.raises(UnsupportedModelError, match="attn1_output_patch"):
+        wrapper(Executor(), torch.zeros(2, 4), transformer_options=hooked)
+    assert seen == []
+    options = {"cond_or_uncond": [0, 1], "uuids": ["cond", "uncond"],
+               "sigmas": torch.tensor([3.0, 3.0])}
+    wrapper(Executor(), torch.zeros(2, 4), transformer_options=options)
+    assert seen[0]["transformer_options"]["cond_or_uncond"] == [0]
+    assert torch.equal(seen[0]["transformer_options"]["sigmas"], torch.tensor([3.0, 3.0]))
 
 
 def test_install_is_idempotent_across_a_reload(monkeypatch):

@@ -59,55 +59,60 @@ def record_event(store: Store, event: dict, job_id: str | None) -> None:
     """Deduplicate the journal row and materialized evidence in one transaction."""
     if not valid_event(event):
         raise ValueError("Malformed runtime event")
-    key = digest([event["producer_id"], event["sequence"]])
     with store.lock, store.transaction():
-        row = store.db.execute("SELECT document FROM objects WHERE kind='runtime_events' AND id=?", (key,)).fetchone()
-        existing = json.loads(row[0]) if row else None
-        if existing and existing["event"] != event:
-            raise ValueError("Runtime event identity has conflicting payloads")
-        if existing and existing.get("job_id") is not None:
-            return
-        value = {"id": key, "event": event, "job_id": job_id,
-                 "created_at": existing["created_at"] if existing else timestamp()}
-        store._put("runtime_events", value, 1)
-        if job_id is None:
-            return
-        job = store.get("jobs", job_id)
-        if job.get("prompt_id") != event["prompt_id"]:
-            raise ValueError("Runtime observation prompt identity mismatch")
-        state = deepcopy(job.get("monarch", {"schema_version": 1, "renders": {}, "event_count": 0, "watermarks": {},
-                                               "render_count": 0, "render_status_counts": {}}))
-        render_key = digest([job_id, event["producer_id"], event["render_id"], event["node_id"], event.get("list_index")])
-        old = store.db.execute("SELECT document FROM objects WHERE kind='runtime_renders' AND id=?", (render_key,)).fetchone()
-        render = json.loads(old[0]) if old else {
-            "id": render_key, "job_id": job_id, "render_id": event["render_id"], "producer_id": event["producer_id"],
-            "node_id": event["node_id"], "list_index": event.get("list_index"), "fleet_index": event.get("fleet_index"),
-            "status": "unknown", "acks": [], "created_at": timestamp()}
-        old_status = render["status"] if old else None
-        state["event_count"] += 1
-        _watermark(store, state, job_id, event)
-        _apply(render, event)
-        if event["sequence"] > render.get("last_sequence", 0):
-            render["last_sequence"] = event["sequence"]
-            render["observed_at"] = event["timestamp"]
-        store._put("runtime_renders", render, 1)
-        if old is None:
-            state["render_count"] += 1
-        counts = state["render_status_counts"]
-        if old_status != render["status"]:
-            if old_status is not None:
-                counts[old_status] -= 1
-            counts[render["status"]] = counts.get(render["status"], 0) + 1
-        state["renders"][render_key] = _summary(render)
-        while len(state["renders"]) > RENDER_SUMMARY_LIMIT:
-            oldest = min(state["renders"], key=lambda key: state["renders"][key].get("observed_at", 0))
-            del state["renders"][oldest]
-        state["omitted_render_count"] = state["render_count"] - len(state["renders"])
-        job["monarch"] = state
-        job["updated_at"] = timestamp()
-        store._put("jobs", job, 1)
-        store._event("jobs.runtime", job_id, {"render_id": event["render_id"], "kind": event["kind"],
-                                             "sequence": event["sequence"], "producer_id": event["producer_id"]})
+        _record(store, event, job_id)
+
+
+def _record(store: Store, event: dict, job_id: str | None) -> None:
+    """record_event's body; the caller holds the store lock and one transaction."""
+    key = digest([event["producer_id"], event["sequence"]])
+    row = store.db.execute("SELECT document FROM objects WHERE kind='runtime_events' AND id=?", (key,)).fetchone()
+    existing = json.loads(row[0]) if row else None
+    if existing and existing["event"] != event:
+        raise ValueError("Runtime event identity has conflicting payloads")
+    if existing and existing.get("job_id") is not None:
+        return
+    value = {"id": key, "event": event, "job_id": job_id,
+             "created_at": existing["created_at"] if existing else timestamp()}
+    store._put("runtime_events", value, 1)
+    if job_id is None:
+        return
+    job = store.get("jobs", job_id)
+    if job.get("prompt_id") != event["prompt_id"]:
+        raise ValueError("Runtime observation prompt identity mismatch")
+    state = deepcopy(job.get("monarch", {"schema_version": 1, "renders": {}, "event_count": 0, "watermarks": {},
+                                           "render_count": 0, "render_status_counts": {}}))
+    render_key = digest([job_id, event["producer_id"], event["render_id"], event["node_id"], event.get("list_index")])
+    old = store.db.execute("SELECT document FROM objects WHERE kind='runtime_renders' AND id=?", (render_key,)).fetchone()
+    render = json.loads(old[0]) if old else {
+        "id": render_key, "job_id": job_id, "render_id": event["render_id"], "producer_id": event["producer_id"],
+        "node_id": event["node_id"], "list_index": event.get("list_index"), "fleet_index": event.get("fleet_index"),
+        "status": "unknown", "acks": [], "created_at": timestamp()}
+    old_status = render["status"] if old else None
+    state["event_count"] += 1
+    _watermark(store, state, job_id, event)
+    _apply(render, event)
+    if event["sequence"] > render.get("last_sequence", 0):
+        render["last_sequence"] = event["sequence"]
+        render["observed_at"] = event["timestamp"]
+    store._put("runtime_renders", render, 1)
+    if old is None:
+        state["render_count"] += 1
+    counts = state["render_status_counts"]
+    if old_status != render["status"]:
+        if old_status is not None:
+            counts[old_status] -= 1
+        counts[render["status"]] = counts.get(render["status"], 0) + 1
+    state["renders"][render_key] = _summary(render)
+    while len(state["renders"]) > RENDER_SUMMARY_LIMIT:
+        oldest = min(state["renders"], key=lambda key: state["renders"][key].get("observed_at", 0))
+        del state["renders"][oldest]
+    state["omitted_render_count"] = state["render_count"] - len(state["renders"])
+    job["monarch"] = state
+    job["updated_at"] = timestamp()
+    store._put("jobs", job, 1)
+    store._event("jobs.runtime", job_id, {"render_id": event["render_id"], "kind": event["kind"],
+                                         "sequence": event["sequence"], "producer_id": event["producer_id"]})
 
 
 def _watermark(store: Store, state: dict, job_id: str, event: dict) -> None:
@@ -226,6 +231,9 @@ class RuntimeObservations:
                             "SELECT id,json_extract(document,'$.prompt_id') FROM objects WHERE kind='jobs' "  # noqa: S608
                             f"AND json_extract(document,'$.prompt_id') IN ({placeholders})", list(prompts)).fetchall()
                     known = {row[1]: row[0] for row in rows}
+                # The whole page is checked before any of it is stored, and then its events, any
+                # gap and the cursor are stored together: a page refused part way leaves no event
+                # that a corrected replay of the same sequence numbers would conflict with.
                 sequence_gap = False
                 for event in page["events"]:
                     if not valid_event(event) or event["producer_id"] != page["producer_id"]:
@@ -234,7 +242,6 @@ class RuntimeObservations:
                         raise ValueError("Runtime events are unordered")
                     sequence_gap = sequence_gap or event["sequence"] != previous + 1
                     previous = event["sequence"]
-                    record_event(self.store, event, known.get(event["prompt_id"]))
                 sequence_gap = sequence_gap or page["next_sequence"] != previous
                 omitted = page.get("omitted_events", 0)
                 if type(omitted) is not int or omitted < 0:
@@ -244,18 +251,18 @@ class RuntimeObservations:
                     raise ValueError("Malformed observation coverage epoch")
                 missing = (bool(page.get("gap")) or sequence_gap or omitted > cursor.get("omitted_events", 0)
                            or ("coverage_epoch" in cursor and coverage != cursor["coverage_epoch"]))
-                if missing:
-                    gap = {"id": digest([self.cursor_id, cursor, page["producer_id"], page["next_sequence"]]),
-                           "previous": cursor, "producer_id": page["producer_id"], "created_at": timestamp(),
-                           "oldest_sequence": page.get("oldest_sequence"), "omitted_events": omitted, "reason": "observation_coverage_gap"}
-                    try:
-                        self.store.create("runtime_gaps", gap)
-                    except StudioError as exc:
-                        if exc.code != "exists":
-                            raise
+                gap = {"id": digest([self.cursor_id, cursor, page["producer_id"], page["next_sequence"]]),
+                       "previous": cursor, "producer_id": page["producer_id"], "created_at": timestamp(),
+                       "oldest_sequence": page.get("oldest_sequence"), "omitted_events": omitted,
+                       "reason": "observation_coverage_gap"} if missing else None
                 cursor = {"id": self.cursor_id, "sequence": page["next_sequence"], "producer_id": page["producer_id"], "omitted_events": omitted,
                           "has_gaps": bool(cursor.get("has_gaps")) or missing, "coverage_epoch": coverage}
                 with self.store.lock, self.store.transaction():
+                    for event in page["events"]:
+                        _record(self.store, event, known.get(event["prompt_id"]))
+                    if gap is not None and not self.store.db.execute(
+                            "SELECT 1 FROM objects WHERE kind='runtime_gaps' AND id=?", (gap["id"],)).fetchone():
+                        self.store._put("runtime_gaps", gap, 1)
                     self.store._put("runtime_cursors", cursor, 1)
                 self.status = {"state": "connected", "observed_at": timestamp(), "cursor": cursor,
                                "gap": missing, "has_gaps": cursor["has_gaps"], "capture": page.get("capture"),

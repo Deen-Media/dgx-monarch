@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .. import driver_exit
 from ..log import get_logger
 from ..refusal import RefusalClass, RefusalTag, escape_body_tags, refusal
 from ..transfer_utils import safe_call
@@ -48,6 +49,26 @@ _DEFAULT_REMEDY = (
     "refuse.",
     (),
 )
+
+
+# What every refusal of an FSDP render that no exact Gate PASS authorizes says to
+# do next. The shards hold no stock residency to fall back to, so class P.
+FSDP_UNPROVEN_ALTERNATIVES = (
+    "Use a topology without +fsdp, where a render the gate has not proven runs on "
+    "stock residency instead, or set auto_gate=off on the Init node to render "
+    "under FSDP without the proof; to try the proof again, run the Identity Gate "
+    "node on this graph.")
+
+
+def fsdp_pass_refusal(body: str, *, verdict: str = "ERROR"):
+    """The typed (class P) refusal of an FSDP render no exact Gate PASS authorizes.
+
+    ``body`` names the verdict that stands and the context it was read in.
+    """
+    from .gate_fsdp import FsdpGateProofError
+
+    return FsdpGateProofError(refusal(
+        RefusalClass.PHYSICS, f"{body.rstrip('. ')}. {FSDP_UNPROVEN_ALTERNATIVES}"), verdict=verdict)
 
 
 def _inner_text(exc: BaseException) -> str:
@@ -268,9 +289,13 @@ def log_aborted_proof(logger: Any, tag: RefusalTag | None, retracted: bool,
     """Report the aborted proof's outcome and remaining denial state.
 
     Only a successfully withdrawn provisional denial allows the next queue to
-    reach the original guard again.
+    reach the original guard again. An untyped abort once the driver is exiting
+    is the exit's (its refusal, or a call Monarch's exit step cut), so it logs
+    nothing (driver_exit); a settled refusal is still reported.
     """
     if tag is None:
+        if driver_exit.exiting():
+            return
         safe_call(logger.error,
                   "FSDP clean-reload Gate aborted (%r); denying the exact FSDP "
                   "capability without residency quarantine", exc)

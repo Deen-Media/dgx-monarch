@@ -149,6 +149,45 @@ def test_regressing_cursor_and_unordered_replay_leave_evidence_unchanged(store):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("fault", ["unordered", "omitted", "coverage", "conflict"])
+def test_a_refused_page_stores_none_of_its_events_and_a_corrected_replay_is_accepted(store, fault):
+    # A page is checked whole before any of it is stored; one refused late leaves no row that a
+    # corrected replay of the same sequence would then conflict with.
+    class Client:
+        async def execution_events(self, after, producer):
+            return deepcopy(self.page)
+
+    async def scenario():
+        job(store)
+        client = Client()
+        bad = {"schema_version": 1, "producer_id": "producer", "next_sequence": 3,
+               "events": [event(1), event(2, "worker_results", workers=[{"rank": 0}], authority="validated_render_results"),
+                          event(3)]}
+        if fault == "unordered":
+            bad["events"][2] = event(2)
+        elif fault == "omitted":
+            bad["omitted_events"] = -1
+        elif fault == "coverage":
+            bad["coverage_epoch"] = "later"
+        else:
+            # The third event repeats a stored identity with another payload.
+            record_event(store, event(3, prompt_id="other"), None)
+        client.page = bad
+        consumer = RuntimeObservations(store, client)
+        await consumer.poll()
+        assert consumer.status["state"] == "unavailable"
+        assert "monarch" not in store.get("jobs", "job")
+        assert len(store.all("runtime_events")) == (1 if fault == "conflict" else 0)
+        assert store.all("runtime_cursors") == [] and store.all("runtime_gaps") == []
+        # The driver replays the same sequence numbers, corrected.
+        client.page = {"schema_version": 1, "producer_id": "producer", "next_sequence": 2,
+                       "events": [event(1, kind="dispatch_submitted", admission="ok"), event(2)]}
+        await consumer.poll()
+        assert consumer.status["state"] == "connected"
+        assert store.get("jobs", "job")["monarch"]["event_count"] == 2
+    asyncio.run(scenario())
+
+
 def test_bounded_job_projection_keeps_all_durable_render_outcomes(store):
     from dgx_monarch.studio.contracts import canonical
     from dgx_monarch.studio.runtime_observations import RENDER_SUMMARY_BYTES, RENDER_SUMMARY_LIMIT

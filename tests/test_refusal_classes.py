@@ -9,6 +9,11 @@ reclassification requires a reviewed update; new untagged refusals fail the
 check, and the grandfathered backlog can only shrink. Guard names must also
 agree with the consent subsystem's waiver registry.
 
+Run as a script, this file checks the ledger against the tree, prints any
+difference and writes nothing; CI and scripts/test_cpu.sh run it so:
+
+    PYTHONPATH=src python tests/test_refusal_classes.py --check
+
 Regenerate the ledger after a reviewed change:
 
     PYTHONPATH=src python tests/test_refusal_classes.py --write
@@ -16,8 +21,10 @@ Regenerate the ledger after a reviewed change:
 
 from __future__ import annotations
 
+import argparse
 import ast
 import copy
+import difflib
 import functools
 import json
 import sys
@@ -47,6 +54,9 @@ REFUSAL_CLASSES = frozenset({
     "StockLoadCapacityError",
     "ComfyManagedResidencyError",
     "DriverFootprintCapacityError",
+    # The Old model in the way refusal, at the agreement and the loader (old_model.py).
+    "OldModelRefusal",
+    "LoaderOldModelError",
     "ConsentRequiredError",
     "SlabResidencyRescueOffer",
     "SlabCertificateError",
@@ -57,13 +67,27 @@ REFUSAL_CLASSES = frozenset({
     "PackedDataParallelError",
     "PackedCfgParallelError",
     "PartialLoadDivergenceError",
+    "PairBackupRoomError",
+    "FleetTwoBuildsError",
+    # One rank: a patched layer that quantizes its input is off the device and its
+    # load could not be made whole (actor/lora_partial_load.py).
+    "OffloadedInputQuantError",
     "RenderMemoryPriceError",
+    # The NVIDIA driver could not get memory for a Worker's CUDA context
+    # (actor/context_room.py). Class C: free memory is short, and the Worker
+    # made what room it could before the try.
+    "ContextMemoryError",
     "DualModelLoadDivergenceError",
     # The post-load readiness exchange (actor/rank_readiness.py). Class P on
     # the healthy rank: MIN carries agreement and not identity, so this rank
     # cannot know the peer's cause and no consent offered here would change
     # the answer. The rank that failed keeps its own class.
     "PeerLoadFailureError",
+    # The same exchange crosses each rank's count of Linears under the shared
+    # nvfp4 scale (actor/rank_readiness.py). Class P on every rank: the counts
+    # differ only by a dgx-monarch fault, since the driver sends every rank the
+    # same switch, and no consent would make the collectives meet.
+    "SharedScaleDisagreementError",
     # The debug load fault (actor/load_fault.py), which fails one rank on
     # purpose so the readiness exchange above can run on hardware. Class P on
     # the rank it names: that box was told to fail, so no consent could change
@@ -77,10 +101,28 @@ REFUSAL_CLASSES = frozenset({
     # StockLoadCapacityError family the cross-mode ceremony converts.
     "FleetCapacityError",
     "FleetQuoteUnavailableError",
+    # The same refusal, typed for the identity gate when every rank that gave no
+    # price reported a stalled I/O thread or was a lost Worker (another fault on
+    # the closed list counts too; capacity_quote_errors.py): the user reads the
+    # same class C words.
+    "FleetQuoteStalledError",
     # A delivery failure to a fleet actor ends that agreement's wait early
     # (delivery_faults.py, restart_reattach.py, issue #47). Class C on the same
     # guard and, like a silent rank, a liveness fault, never a capacity verdict.
     "WorkerDeliveryError",
+    # A pair whose ranks do not all run the driver's torch and CUDA build holds
+    # no Gate authority (worker_runtime.py). Class P: no consent makes a proof
+    # on one build vouch for another, and the message names the fix.
+    "WorkerRuntimeMismatch",
+    # A node's spend on the driver the UNET loader did not charge (driver_spend_price.py).
+    # Class C under the driver-host guard, its own type so no stock-load consent card offers
+    # a slab load for an encode; the driver's unload and trim run before it stands.
+    "DriverSpendCapacityError",
+    # A LoRA stack the FSDP bake refuses before any weight is written
+    # (actor/fsdp_lora.py). Class P and rank symmetric: every rank reads the
+    # same header and wrappers. Its own type so the store keeps the resident
+    # (store_bake.lazy_swap_transition) where a plain UnbakeError reloads.
+    "UnbakeRefused",
 })
 
 # Declared exceptions that are not user-facing model/capacity refusals: control
@@ -90,6 +132,12 @@ NOT_REFUSAL_CLASSES = frozenset({
     # Studio validates HTTP records and graph serialization. These errors do
     # not grant or override model, topology, capacity, or consent authority.
     "StudioError",
+    # The entry at a token file path is not the file Studio read
+    # (studio/private_file.py): the writer turns it into a StudioError; the
+    # exit cleanup, `dgxm studio down` and a start's removal of a killed
+    # start's file into one line naming where another program's file went
+    # (sign_in.say_kept). It answers no request.
+    "EntryChanged",
     "WorkflowError",
     "DraftError",
     "CaptureAborted",
@@ -99,6 +147,16 @@ NOT_REFUSAL_CLASSES = frozenset({
     # doctrine's rank-symmetry rule; actor/failure.py states it for the latch).
     "SampleStallError",
     "CudaContextPoisonedError",
+    # A Worker's I/O thread held by a stuck read (actor/worker_io.py): a host-local
+    # storage fault whose answer is unknown, never a verdict about the request.
+    "IoThreadStalled",
+    # fault_cleanup.py records the supervision event that started a lost fleet's
+    # cleanup as the error that cleanup keeps; it is never raised to a caller.
+    "FleetLostError",
+    # mesh_setup_state.py: a call on a fleet already marked lost, retired or
+    # replaced. A lifecycle fault the identity gate reads as the fleet's, like
+    # MeshAttachError, never a model or capacity refusal.
+    "DefunctFleetError",
     # cli/comfy_ports.py stands this in for a psutil error class a stub psutil
     # lacks (2026-10-27). Nothing raises it.
     "_NeverRaised",
@@ -106,12 +164,34 @@ NOT_REFUSAL_CLASSES = frozenset({
     # its own failed read, never by a rank, so it carries no class tag and the
     # finish-phase failure abandons the lease as before.
     "NativeReturnLatchedError",
+    # The upstream gate's own signal that ``_quantization_metadata`` cannot be
+    # parsed, by it or by ComfyUI: ``_verdict`` reads it as no verdict and the
+    # refusal a user sees, if any, is ComfyUI's own load error.
+    "QuantMetadataError",
     "ClusterConfigError",
     "ClusterSmokeError",
     # The pre-dial attach refusal (worker_proc_id.py): a lifecycle fault the
     # driver raises before anything dials, like MeshAttachError.
     "WorkerProcIdError",
+    # A new call to the Workers once the driver is exiting (driver_exit.py):
+    # the process is ending, so nothing about the request is refused.
+    "DriverExitingError",
     "ConsentStoreError",
+    # consent_store.py / consent_publication.py: compare-and-swap conflict signals
+    # when a grant or pending invitation changed before completion; caught at the
+    # consent store and HTTP route boundary, never a model or capacity refusal.
+    "GrantChanged",
+    "PromptChanged",
+    # actor/quote_reader.py: internal signal that the resident store changed during
+    # a Worker capacity quote; worker_capacity.py catches it and returns an empty
+    # quote list so the driver refuses a missing price.
+    "ReaderArtifactBindingError",
+    # A consent memo whose bytes are not a memo (consent_memo_file.py): the next
+    # write sets it aside, and a reader holds no grant, so nothing is refused.
+    "MemoUndecodableError",
+    # A cgroup memory file the Worker cannot read (actor/cgroup_room.py): caught
+    # inside cgroup_headroom, which answers 0 room, so it never leaves the module.
+    "_UnknownLimit",
     "DriverPinError",
     "PayloadOwnershipError",
     # Optional package installation and idle-maintenance faults are operator
@@ -124,6 +204,12 @@ NOT_REFUSAL_CLASSES = frozenset({
     "GateAuditError",
     "ProfileRefusal",
     "PriorTeardownUnknownError",
+    # An unlisted proc root (cli/proc_identity.py): an IO fault that makes a
+    # liveness or sweep answer unknown, never a model or capacity refusal.
+    "ProcListingError",
+    # An actor's parent that exists but will not read (cli/actor_parent.py):
+    # the same kind of IO fault, which makes a sweep signal nothing.
+    "ParentUnreadable",
     "ReleaseLayoutError",
     "RepairError",
     "SetupCliInputError",
@@ -133,9 +219,16 @@ NOT_REFUSAL_CLASSES = frozenset({
     "UpdatePreconditionError",
     "WaiverNotAuditedError",
     "ConcurrentRenderSessionError",
+    # Like FsdpGateProofError, the identity ceremony's capacity stop
+    # (nodes/gate_capacity_stop.py) carries a refusal some guard already
+    # tagged as its own text; it raises no new answer of its own.
+    "CeremonyCapacityStop",
     "FsdpGateProofError",
     "GateLedgerReadError",
     "GateLedgerWriteError",
+    # gate_ledger_io.py: a ledger row written whose directory sync then failed;
+    # the ledger's own callers catch it and answer for the row.
+    "NameNotDurable",
     "GateProvenanceError",
     "InvalidCleanupResult",
     "LifecycleBusyError",
@@ -153,9 +246,30 @@ NOT_REFUSAL_CLASSES = frozenset({
     # one caller where it decides an outcome, the loader-site preflight,
     # converts it into a tagged class C refusal (2026-09-04).
     "UnresolvedArtifactIdentityError",
+    # Worker-assisted VAE decode's internal fail-open signals (2026-10-31): a
+    # rank's decline and an unreadable tile plan each send the unit back to the
+    # driver's own stock decode, so neither ever answers a render.
+    "Decline",
+    "PlanError",
+    # The same for a VAE whose code no Worker can be shown to hold: the decode
+    # runs on the driver with the stock code (2026-12-08).
+    "NoCensus",
     "WorkerSpawnError",
     "_Abort",
     "_InvalidQuantConfError",
+    # The first-use gate's no-render path (2026-11-13): slab_proof.establish
+    # asked for a render, so the path returns to the full ceremony; it never
+    # answers a render (nodes/gate_nothing_to_gate.py).
+    "_NoRender",
+    # The render site's rescue trigger for a model load still to come
+    # (2026-11-13): caught where it is raised, it frees the driver and refuses
+    # nothing (nodes/pending_load_relief.py).
+    "PendingLoadShort",
+    # A lost Worker's render error (2026-11-17): the node layer opens Monarch's
+    # own error with its cause in plain words (worker_loss.py). It reports a
+    # fault, refuses nothing, and is raised only for an error of Monarch's or
+    # Python's own type that carries no tag, so no refusal turns into it.
+    "WorkerLostError",
 })
 
 # A class P message must point somewhere reachable. One of these must appear.
@@ -705,7 +819,8 @@ def test_refusal_refuses_an_inconsistent_declaration():
         refusal(RefusalClass.PHYSICS, "   ")
 
 
-def _write_ledger() -> None:
+def _regenerated() -> tuple[str, str]:
+    """The ledger text this tree asks for, and its counts. It writes nothing."""
     tagged, untagged = _walk_tree()
     existing = _ledger() if LEDGER.exists() else {}
     claimed = {row["guard"] for row in tagged if row["guard"]}
@@ -724,13 +839,35 @@ def _write_ledger() -> None:
             key=lambda row: str(row["site"]),
         ),
     }
-    LEDGER.write_text(json.dumps(payload, indent=2, sort_keys=False) + "\n")
-    print(f"wrote {LEDGER} ({len(payload['tagged'])} tagged, "
-          f"{sum(payload['untagged_by_module'].values())} untagged)")
+    counts = (f"{len(payload['tagged'])} tagged, "
+              f"{sum(payload['untagged_by_module'].values())} untagged")
+    return json.dumps(payload, indent=2, sort_keys=False) + "\n", counts
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Check or regenerate tests/refusal_class_ledger.json.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--write", action="store_true",
+                      help="regenerate the ledger after a reviewed change")
+    mode.add_argument("--check", action="store_true",
+                      help="compare the ledger with this tree, print any difference and write nothing (default)")
+    args = parser.parse_args(argv)
+    wanted, counts = _regenerated()
+    if args.write:
+        LEDGER.write_text(wanted)
+        print(f"wrote {LEDGER} ({counts})")
+        return 0
+    tracked = LEDGER.read_text() if LEDGER.exists() else ""
+    if tracked == wanted:
+        print(f"refusal ledger is current ({counts})")
+        return 0
+    sys.stdout.writelines(difflib.unified_diff(
+        tracked.splitlines(keepends=True), wanted.splitlines(keepends=True),
+        fromfile=f"{LEDGER.name} (as tracked)", tofile=f"{LEDGER.name} (as this tree asks)"))
+    print("refusal ledger is stale. After review, regenerate it with "
+          "`PYTHONPATH=src python tests/test_refusal_classes.py --write`.")
+    return 1
 
 
 if __name__ == "__main__":
-    if "--write" in sys.argv:
-        _write_ledger()
-    else:
-        print("pass --write to regenerate tests/refusal_class_ledger.json")
+    raise SystemExit(main())

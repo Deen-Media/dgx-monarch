@@ -37,6 +37,12 @@
     job.state === 'failed' || job.state === 'unknown' ? jobFailure(job.error) : null,
   );
   const consent = $derived(consentAction(failure, operations));
+  // The companion refuses a retry of a job another ComfyUI client queued, so the row offers none.
+  const retryable = $derived(['failed', 'cancelled', 'lost'].includes(job.state) && !job.external);
+  // A queue deletion never says whether it removed anything, so the row waits on the driver.
+  const deletionPending = $derived(
+    job.state === 'unknown' && job.cancellation?.receipt?.deletion_requested === true,
+  );
 </script>
 
 <details
@@ -60,15 +66,25 @@
       <button
         disabled={busy || !['queued', 'running'].includes(job.state)}
         onclick={() => void jobAction(job, 'cancel')}>Request cancel</button
-      ><button
-        disabled={busy || !['failed', 'cancelled'].includes(job.state)}
-        onclick={() => void jobAction(job, 'retry')}>Retry as new job</button
+      ><button disabled={busy || !retryable} onclick={() => void jobAction(job, 'retry')}
+        >Retry as new job</button
       >
     </div>
     <p class="muted">
       Cancellation is requested first; the backend confirms the final outcome. Retry creates a
       linked job.
     </p>
+    {#if job.external}<p class="muted">
+        Another ComfyUI client queued this job, so Studio cannot retry it. Reuse and review its
+        workflow to run it again.
+      </p>{/if}
+    {#if deletionPending}<p class="muted">
+        Studio asked this ComfyUI to delete the queued prompt. It has no route that confirms a
+        cancel, so the job reads unknown until the driver shows the prompt gone, and then lost.
+      </p>{:else if job.state === 'lost'}<p class="muted">
+        The driver holds this prompt in neither its queue nor its history, so Studio cannot tell
+        whether it ran before it went.{job.external ? '' : ' Retry runs it again as a new job.'}
+      </p>{/if}
     {#if failure}<FailureDetails
         {failure}
         {consent}

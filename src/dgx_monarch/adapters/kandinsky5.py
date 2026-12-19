@@ -9,9 +9,8 @@ text k/v. Both keep stock attention, which runs with no per-block kernel pin
 (adapters/stock_attention.py).
 
 Self-attention is bound directly because decoder blocks share one options dict
-between self- and cross-attention. The replacement also removes the exact
-`>8192`-token chunk-project-concatenate q/k path because each rank already holds
-fewer tokens.
+between self- and cross-attention. Each rank calls stock's query and key
+helper on its own rows, without the older full-grid chunking step.
 For the 4096-dim video model, full-grid `h*w >= 14080` controls RoPE scaling, so
 USP leaves `_forward` stock: it computes the frequencies from the full grid
 before `forward_orig` shards them.
@@ -23,8 +22,17 @@ from __future__ import annotations
 from typing import Any
 
 from ..log import get_logger
-from .base import Adapter, InjectionContext, UnsupportedModelError, shard_seq, sp_gather
-from .krea2 import _trim_trailing_pad
+from ..refusal import RefusalClass, refusal
+from . import cfg_pad_rows, scale_rows
+from .attention_patches import assert_usp_scope
+from .base import (
+    Adapter,
+    InjectionContext,
+    UnsupportedModelError,
+    padded_row_indices,
+    shard_seq,
+    sp_gather,
+)
 from .stock_attention import stock_attention_options
 
 log = get_logger(__name__)
@@ -33,15 +41,28 @@ log = get_logger(__name__)
 # subclasses Kandinsky5 and shares its forward.
 _KANDINSKY5_SUPPORTED_EXACT = ("Kandinsky5", "Kandinsky5Image")
 
+# The visual block Linears that see the sharded visual stream. The
+# cross-attention keys and values read the replicated text, and the
+# modulation reads the per-batch time embedding.
+_SCALE_ROLES = scale_rows.by_pattern([
+    (r"visual_transformer_blocks\.\d+\.(self_attention\.\w+|cross_attention\.(to_query|out_layer)"
+     r"|feed_forward\.\w+)", "visual"),
+    (r"visual_transformer_blocks\.\d+\.(cross_attention\.(to_key|to_value)"
+     r"|visual_modulation\.out_layer)", None),
+    (r"text_transformer_blocks\.\d+\.[\w.]+", None),
+])
 
-def _trim_context_or_raise(context):
-    """Trim a uniform trailing text pad and reject ragged residual padding.
 
-    Kandinsky5 has no mask input for its text blocks or cross-attention. cfg2
-    places cond and uncond on separate ranks, so each local batch normally has
-    one real length; any residual mask requirement receives a typed refusal.
+def _trim_context_or_raise(context, rows=None):
+    """Cut the Worker's cfg pad by its stamped row counts; refuse a ragged rest.
+
+    ``rows`` is the stamp (adapters/cfg_pad_rows.py); None means the call was
+    not padded and keeps every row, zero rows included. Kandinsky5 has no mask
+    input for its text blocks or cross-attention. cfg2 places cond and uncond
+    on separate ranks, so each local batch normally has one real length; any
+    residual mask requirement receives a typed refusal.
     """
-    context, residual = _trim_trailing_pad(context)
+    context, residual = cfg_pad_rows.trim(context, rows, "kandinsky5")
     if residual is not None:
         raise UnsupportedModelError(
             "kandinsky5: one model call batches conditionings with different real text "
@@ -60,11 +81,23 @@ class Kandinsky5Adapter(Adapter):
     cfg_cond_padding = "pad"
     cfg_pad_restores_stock_call = True
 
+    @staticmethod
+    def require_plain_network(base_model) -> None:
+        """A derivative can expose a text-free network under a plain base class."""
+        diffusion = getattr(base_model, "diffusion_model", None)
+        if getattr(diffusion, "baked_timesteps", None) is not None:
+            raise UnsupportedModelError(refusal(
+                RefusalClass.PHYSICS,
+                "Kandinsky 5 with baked timesteps has no text conditioning. "
+                "Use stock ComfyUI on one GPU instead.",
+            ))
+
     def matches(self, base_model) -> bool:
         import comfy.model_base as model_base
 
         if not super().matches(base_model):
             return False
+        self.require_plain_network(base_model)
         for name in self.exact_model_base_classes:
             cls = getattr(model_base, name, None)
             if cls is not None and type(base_model) is cls:
@@ -78,17 +111,20 @@ class Kandinsky5Adapter(Adapter):
 
     def inject_usp(self, diffusion_model, ctx: InjectionContext) -> None:
         attn: Any = ctx.usp_attention
+        # The visual loop's pad rows, set around it and read by the rebound
+        # visual self-attention (one cell per bound model).
+        pads: list[list[int] | None] = [None]
 
         def usp_self_attention(self, x, freqs, transformer_options={}):
-            # q/k use already-sharded per-token RoPE frequencies.
-            from comfy.ldm.flux.math import apply_rope1
-
+            # Use stock's projection, norm weight handling and rotation on
+            # the local rows. The last parameter changed name between releases.
             b, s = x.shape[:2]
             n, d = self.num_heads, self.head_dim
-            q = apply_rope1(self.query_norm(self.to_query(x).view(b, s, n, d)), freqs)
-            k = apply_rope1(self.key_norm(self.to_key(x).view(b, s, n, d)), freqs)
+            q = self._compute_qk(x, freqs, self.to_query, self.query_norm)
+            k = self._compute_qk(x, freqs, self.to_key, self.key_norm)
             v = self.to_value(x).view(b, s, n * d)
-            out = attn(q.view(b, s, n * d), k.view(b, s, n * d), v, heads=n)
+            out = attn(q.view(b, s, n * d), k.view(b, s, n * d), v, heads=n,
+                       drop_rows=pads[0])
             return self.out_layer(out)
 
         def usp_forward_orig(self, x, timestep, context, y, freqs, freqs_text,
@@ -96,6 +132,7 @@ class Kandinsky5Adapter(Adapter):
             # Shard visual embeddings and frequencies around the visual loop.
             # Text stays replicated, time_embed is per-batch, and gather must
             # precede the `(B, T, H, W, D)` reshape consumed by out_layer.
+            assert_usp_scope(transformer_options, "kandinsky5")
             transformer_options = stock_attention_options(transformer_options)
             patches_replace = transformer_options.get("patches_replace", {})
             context = self.text_embeddings(context)
@@ -114,22 +151,35 @@ class Kandinsky5Adapter(Adapter):
             blocks_replace = patches_replace.get("dit", {})
             transformer_options["total_blocks"] = len(self.visual_transformer_blocks)
             transformer_options["block_type"] = "double"
-            for i, block in enumerate(self.visual_transformer_blocks):
-                transformer_options["block_index"] = i
-                if ("double_block", i) in blocks_replace:
-                    # The block parameters are positional visual/text embeddings.
-                    def block_wrap(args, block=block):
-                        return block(args["x"], args["context"], args["time_embed"],
-                                     freqs=args["freqs"],
-                                     transformer_options=args.get("transformer_options"))
+            # The zero rows an odd visual stream took to divide the shard get
+            # zero RoPE, so each is a zero key: logit 0 still takes softmax
+            # weight. Named on every topology, pure Ulysses drops them and ring
+            # or hybrid refuses them (class K, ring_pad waiver). The same rows
+            # stay out of the shared nvfp4 activation scale.
+            # Restored after, so a forward re-entered from a patch keeps this one's rows named.
+            saved_pads = pads[0]
+            pads[0] = padded_row_indices([(orig_len, visual_embed.shape[1])]) or None
+            visual = scale_rows.stream((orig_len, visual_embed.shape[1]))
+            try:
+                with scale_rows.real_rows(_SCALE_ROLES, {"visual": visual}):
+                    for i, block in enumerate(self.visual_transformer_blocks):
+                        transformer_options["block_index"] = i
+                        if ("double_block", i) in blocks_replace:
+                            # The block parameters are positional visual/text embeddings.
+                            def block_wrap(args, block=block):
+                                return block(args["x"], args["context"], args["time_embed"],
+                                             freqs=args["freqs"],
+                                             transformer_options=args.get("transformer_options"))
 
-                    visual_embed = blocks_replace[("double_block", i)](
-                        {"x": visual_embed, "context": context, "time_embed": time_embed,
-                         "freqs": freqs, "transformer_options": transformer_options},
-                        {"original_block": block_wrap})["x"]
-                else:
-                    visual_embed = block(visual_embed, context, time_embed, freqs=freqs,
-                                         transformer_options=transformer_options)
+                            visual_embed = blocks_replace[("double_block", i)](
+                                {"x": visual_embed, "context": context, "time_embed": time_embed,
+                                 "freqs": freqs, "transformer_options": transformer_options},
+                                {"original_block": block_wrap})["x"]
+                        else:
+                            visual_embed = block(visual_embed, context, time_embed, freqs=freqs,
+                                                 transformer_options=transformer_options)
+            finally:
+                pads[0] = saved_pads
 
             visual_embed = sp_gather(visual_embed, orig_len, dim=1)
 
@@ -145,39 +195,23 @@ class Kandinsky5Adapter(Adapter):
     def inject_cfg_pad_forward(self, diffusion_model) -> None:
         """Install exact cfg2 handling for asymmetric prompt lengths.
 
-        Trim the driver's trailing zero rows before biased text embeddings and
-        rebuild 1D RoPE for the real `0..L-1` range. Ragged batches receive a
-        typed refusal. Unpadded inputs, including fully zeroed real conditioning,
-        remain untrimmed and take the stock path.
+        Cut the Worker's pad rows, by each entry's stamped count, before the
+        biased text embeddings, and rebuild 1D RoPE for the real `0..L-1`
+        range. Ragged batches receive a typed refusal. Unpadded inputs,
+        including fully zeroed real conditioning, remain uncut and take the
+        stock path.
         """
 
-        def cfg_pad_forward(self, x, timestep, context, y, time_dim_replace=None,
+        @cfg_pad_rows.reads_rows
+        def cfg_pad_forward(self, x, timestep, context=None, y=None, time_dim_replace=None,
                             transformer_options={}, **kwargs):
-            # Trim before building text RoPE so it uses the real text length.
-            import comfy.ldm.common_dit
-
-            context = _trim_context_or_raise(context)
-
-            original_dims = x.ndim
-            if original_dims == 4:
-                x = x.unsqueeze(2)
-            _b, _c, t_len, h, w = x.shape
-            x = comfy.ldm.common_dit.pad_to_patch_size(x, self.patch_size)
-
-            if time_dim_replace is not None:
-                time_dim_replace = comfy.ldm.common_dit.pad_to_patch_size(time_dim_replace, self.patch_size)
-                x[:, :time_dim_replace.shape[1], :time_dim_replace.shape[2]] = time_dim_replace
-
-            freqs = self.rope_encode_3d(t_len, h, w, device=x.device, dtype=x.dtype,
-                                        transformer_options=transformer_options)
-            freqs_text = self.rope_encode_1d(context.shape[1], device=x.device, dtype=x.dtype,
-                                             transformer_options=transformer_options)
-
-            out = self.forward_orig(x, timestep, context, y, freqs, freqs_text,
-                                    transformer_options=transformer_options, **kwargs)
-            if original_dims == 4:
-                out = out.squeeze(2)
-            return out
+            context = _trim_context_or_raise(context, kwargs.pop(cfg_pad_rows.TEXT_ROWS, None))
+            # The class method builds text RoPE after the cut and applies
+            # this release's output crop. Bypass only our instance binding,
+            # so a replica uses its own weights and wrappers run just once.
+            return type(self)._forward(
+                self, x, timestep, context, y, time_dim_replace=time_dim_replace,
+                transformer_options=transformer_options, **kwargs)
 
         self.bind(diffusion_model, "_forward", cfg_pad_forward)
         log.info("kandinsky5 cfg-pad forward installed")

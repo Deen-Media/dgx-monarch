@@ -30,7 +30,7 @@ from dataclasses import replace
 
 import pytest
 
-from dgx_monarch import capacity_agreement, consent_pending, consent_store, mesh_safety
+from dgx_monarch import box_names, capacity_agreement, consent_pending, consent_store, mesh_safety
 from dgx_monarch.actor import capacity_quote, worker_capacity
 from dgx_monarch.actor.capacity_quote import RankPrice
 from dgx_monarch.capacity_agreement import (
@@ -42,6 +42,7 @@ from dgx_monarch.capacity_agreement import (
 from dgx_monarch.capacity_fit import SlabFit, StockFit
 from dgx_monarch.nodes import render_validation
 from dgx_monarch.refusal import parse_leading_refusal_tag
+from quote_slot_helpers import quote_slots
 
 _GIB = 2 ** 30
 CHECKPOINT_BYTES = 60 * _GIB
@@ -83,8 +84,14 @@ def _slab_price(verdict: str, *, avail_gib: float = 53.8, rung: str = "explicit"
         reason="slab_weights=on was requested")
 
 
+def _box(rank: int) -> str:
+    """The plain name collect gives a rank of a pair whose first host is the head."""
+    return box_names.HEAD if rank == 0 else box_names.SIBLING
+
+
 def _answer(rank: int, *prices: RankPrice, host: str = "") -> RankAnswer:
-    return RankAnswer(rank, host or f"box{rank}", tuple(prices), elapsed_s=0.03)
+    return RankAnswer(rank, host or f"box{rank}", tuple(prices), elapsed_s=0.03,
+                      box=_box(rank))
 
 
 def _fits(rank: int, **kwargs) -> RankAnswer:
@@ -102,7 +109,7 @@ def test_a_fleet_that_all_fits_is_admitted_and_recorded(caplog):
     with caplog.at_level("INFO"):
         decide([_fits(0), _fits(1)], 2)
     assert "cross-rank capacity admitted" in caplog.text
-    assert "rank 1=cond:fits/stock_fits" in caplog.text
+    assert "the sibling=cond:fits/stock_fits" in caplog.text
 
 
 def test_world_one_is_a_no_op():
@@ -123,8 +130,9 @@ def test_one_short_rank_refuses_the_whole_fleet_and_names_every_rank():
         decide([_fits(0), _refuses(1)], 2, unet_name="flux2.safetensors")
     text = str(raised.value)
     assert "1 of 2 cannot" in text
-    assert "rank 1 (host box1) priced a stock load of flux2.safetensors" in text
-    assert "rank 0 (host box0) took the stock_fits rung" in text
+    assert "The sibling priced a stock load of flux2.safetensors" in text
+    assert "The head took the stock_fits rung" in text
+    assert "box0" not in text and "box1" not in text
     assert "nothing was loaded on any rank" in text
     assert "What would fit: turn lora_low_rss on" in text
 
@@ -134,23 +142,23 @@ def test_two_short_ranks_are_reported_worst_headroom_first():
         decide([_refuses(0, avail_gib=90.0), _refuses(1, avail_gib=40.0)], 2)
     text = str(raised.value)
     assert "2 of 2 cannot" in text
-    assert text.index("rank 1 (host box1)") < text.index("rank 0 (host box0)")
+    assert text.index("The sibling priced") < text.index("The head priced")
 
 
 def test_a_silent_rank_refuses_and_says_what_the_others_did():
-    silent = RankAnswer(1, "box1", silent="did not answer in time")
+    silent = RankAnswer(1, "box1", silent="did not answer in time", box=box_names.SIBLING)
     with pytest.raises(FleetQuoteUnavailableError) as raised:
         decide([_fits(0), silent], 2)
     text = str(raised.value)
-    assert "rank 1 (host box1) did not answer in time" in text
-    assert "rank 0 answered in 0.03 s" in text
+    assert "and the sibling did not answer in time" in text
+    assert "The head answered in 0.03 s" in text
     assert "the fleet was not torn down" in text
 
 
 def test_a_short_rank_inventory_refuses():
     with pytest.raises(FleetQuoteUnavailableError) as raised:
         decide([_fits(0)], 2)
-    assert "returned 1 answers from ranks [0]" in str(raised.value)
+    assert "returned 1 answers, from the head." in str(raised.value)
 
 
 def test_two_rows_with_the_same_rank_id_refuse():
@@ -190,7 +198,7 @@ def test_a_rank_that_made_no_claim_is_named_rather_than_given_an_empty_rung():
     quiet = RankPrice(verdict="no_claim", rung="", reason="no probe ran here")
     with pytest.raises(FleetCapacityError) as raised:
         decide([_answer(0, quiet), _refuses(1)], 2)
-    assert "rank 0 (host box0) made no claim" in str(raised.value)
+    assert "The head made no claim" in str(raised.value)
 
 
 def test_a_wall_priced_refusal_carries_its_numbers_and_sorts_worst_first():
@@ -211,14 +219,14 @@ def test_a_wall_priced_refusal_carries_its_numbers_and_sorts_worst_first():
             checkpoint_bytes=size, slot="cond",
             reason=f"{rung} cannot hold this checkpoint")
 
-    answers = [RankAnswer(0, "box0", (wall("comfy_managed", 30.0, 44.0),)),
-               RankAnswer(1, "box1", (wall("stock_fits", 12.0, 44.0),))]
+    answers = [RankAnswer(0, "box0", (wall("comfy_managed", 30.0, 44.0),), box=_box(0)),
+               RankAnswer(1, "box1", (wall("stock_fits", 12.0, 44.0),), box=_box(1))]
     with pytest.raises(FleetCapacityError) as raised:
         decide(answers, 2, unet_name="flux2.safetensors")
     text = str(raised.value)
     assert "44.0 GiB" in text and "32.0 GiB short" in text
-    # Worst headroom first: rank 1 is 32 GiB short and rank 0 is 14 GiB short.
-    assert text.index("rank 1") < text.index("rank 0")
+    # Worst headroom first: the sibling is 32 GiB short and the head 14 GiB short.
+    assert text.index("The sibling priced") < text.index("The head priced")
     assert "plus the host copy it is placed from" not in text
 
 
@@ -233,7 +241,7 @@ def test_a_slab_shortfall_carries_its_own_numbers_and_a_remedy():
         decide([_answer(1, _slab_price("refuse")), _fits(0)], 2,
                unet_name="flux2.safetensors")
     text = str(raised.value)
-    assert "rank 1 (host box1) priced a slab load of flux2.safetensors" in text
+    assert "The sibling priced a slab load of flux2.safetensors" in text
     assert "the load needs 64.0 GiB" in text
     assert "a 60.0 GiB file plus a 4.0 GiB floor for the rest of the box" in text
     assert "53.8 GiB of unified memory is available, 10.2 GiB short" in text
@@ -247,7 +255,7 @@ def test_slab_rows_are_ordered_by_the_headroom_they_measured():
         decide([_answer(0, _slab_price("refuse", avail_gib=60.0)),
                 _answer(1, _slab_price("refuse", avail_gib=40.0))], 2)
     text = str(raised.value)
-    assert text.index("rank 1 (host box1)") < text.index("rank 0 (host box0)")
+    assert text.index("The sibling priced") < text.index("The head priced")
 
 
 def test_a_price_taken_over_a_resident_says_so_on_the_card():
@@ -262,7 +270,7 @@ def test_a_price_taken_over_a_resident_says_so_on_the_card():
     with pytest.raises(FleetCapacityError) as raised:
         decide([_fits(0), _answer(1, held)], 2)
     text = str(raised.value)
-    assert "rank 1 (host box1) holds a slab resident in the cond slot" in text
+    assert "the sibling holds a slab resident in the cond slot" in text
     assert "this load reads as a swap" in text
     assert "does not model the drop" in text
 
@@ -288,7 +296,8 @@ def test_silence_is_never_a_stock_load_capacity_error():
     fault inside it would write a capacity verdict for a box that never spoke.
     """
     arms = {
-        "silent": [_fits(0), RankAnswer(1, "box1", silent="did not answer in time")],
+        "silent": [_fits(0), RankAnswer(1, "box1", silent="did not answer in time",
+                                        box=box_names.SIBLING)],
         "short": [_fits(0)],
         "duplicate": [_fits(0), _fits(0)],
         "bytes": [_fits(0), _fits(1, size_bytes=CHECKPOINT_BYTES + 1)],
@@ -353,7 +362,7 @@ def _rescue_answer(rank: int, checkpoint, avail_gib: float) -> RankAnswer:
         measured=dict(fit.measured()), descriptor=descriptor.public(),
         would_load="fresh", checkpoint_bytes=fit.size_bytes, slot="cond")
     return RankAnswer(rank, f"box{rank}", (RankPrice.from_row(row.to_row()),),
-                      elapsed_s=0.02)
+                      elapsed_s=0.02, box=_box(rank))
 
 
 def test_rescue_descriptors_agree_across_ranks(checkpoint):
@@ -376,9 +385,28 @@ def test_rescue_descriptors_agree_across_ranks(checkpoint):
         decide([head, second], 2)
     text = str(raised.value)
     assert "capacity rescue available for flux2_bf16.safetensors" in text
-    assert "rank 0 (host box0) is the leanest" in text
+    assert "Every rank must hold this checkpoint and the head is the leanest" in text
     tag = parse_leading_refusal_tag(text)
     assert tag is not None and tag.guard == "stock_load_preflight" and tag.waivable
+
+
+def test_a_rescue_offer_priced_over_a_resident_says_so_too(checkpoint):
+    """The rescue arm prices against the residents the refusal arm does.
+
+    Ten of the 2026-11-04 rescue offers were priced with flux1-dev still held
+    and never said so, because only the refusal arm named the resident.
+    """
+    head = _rescue_answer(0, checkpoint, 75.2)
+    held = replace(head.quotes[0], would_load="swap",
+                   holds_resident={"cond": "stock", "uncond": None})
+    from dgx_monarch.consent_descriptor import SlabResidencyRescueOffer
+
+    with pytest.raises(SlabResidencyRescueOffer) as raised:
+        decide([replace(head, quotes=(held,)), _rescue_answer(1, checkpoint, 107.0)], 2)
+    text = str(raised.value)
+    assert "the head holds a stock resident in the cond slot" in text
+    assert "does not model the drop" in text
+    assert text.index("does not model the drop") < text.index("Nothing was loaded")
 
 
 def test_the_driver_raised_rescue_reaches_the_panel(checkpoint, monkeypatch):
@@ -437,7 +465,10 @@ class _FakeHandle:
         self.events.append(("send", rank))
         self.requests = getattr(self, "requests", [])
         self.requests.append(request)
-        return rank
+        # Borrowed endpoints still receive on the original transport. Look up
+        # its hook at read time so a setup transition can occur after send.
+        return types.SimpleNamespace(
+            rank=rank, get=lambda *, timeout: self._await_or_evict(rank, timeout))
 
     def _await_or_evict(self, future, timeout_s):
         self.events.append(("await", future))
@@ -453,102 +484,143 @@ def _reply(rank, *rows, host=None):
             "quotes": [row.to_row() for row in rows]}
 
 
-def test_collect_checks_require_endpoint_before_any_future_is_sent():
+def test_collect_checks_require_endpoint_before_any_future_is_sent(monkeypatch):
+    clock = quote_slots(monkeypatch)
     handle = _FakeHandle(2, {})
     handle.defunct = True
     with pytest.raises(RuntimeError, match="worker fleet is defunct"):
         capacity_agreement.collect(handle, {}, 2)
     assert handle.events == []
+    assert not clock.slots
 
 
-def test_collect_sends_every_future_before_it_awaits_any():
+def test_collect_sends_every_future_before_it_awaits_any(monkeypatch):
+    clock = quote_slots(monkeypatch)
+    clock.steps.append(lambda: clock.run(1))
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")), 1: _reply(1, _price("fits"))})
     answers = capacity_agreement.collect(handle, {}, 2)
     assert [kind for kind, _rank in handle.events] == ["send", "send", "await", "await"]
+    assert handle.events == [("send", 0), ("send", 1), ("await", 1), ("await", 0)]
+    assert all(answer.quotes and not answer.silent for answer in answers)
     assert [answer.rank for answer in answers] == [0, 1]
     assert [answer.host for answer in answers] == ["box0", "box1"]
 
 
-def test_the_whole_fleet_shares_one_deadline():
+def test_the_whole_fleet_shares_one_deadline(monkeypatch):
+    clock = quote_slots(monkeypatch, cutoff=5.0)
+
+    def first():
+        clock.run(0)
+        clock.now += 0.125
+
+    clock.steps.append(first)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")), 1: _reply(1, _price("fits"))})
     capacity_agreement.collect(handle, {}, 2, deadline_s=5.0)
     assert handle.timeouts[0] <= 5.0
     assert handle.timeouts[1] <= handle.timeouts[0]
     assert sum(handle.timeouts) < 2 * 5.0
+    assert clock.reads == [(0, 0.0, 5.0), (1, 0.125, 4.875)]
+    assert handle.timeouts == [5.0, 4.875]
 
 
 @pytest.mark.parametrize("failure", [TimeoutError("no answer"), RuntimeError("boom")])
-def test_a_rank_that_cannot_answer_refuses_without_evicting_the_fleet(failure):
+def test_a_rank_that_cannot_answer_refuses_without_evicting_the_fleet(failure, monkeypatch):
+    quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")), 1: failure})
     answers = capacity_agreement.collect(handle, {}, 2)
     with pytest.raises(FleetQuoteUnavailableError) as raised:
         decide(answers, 2)
-    assert "rank 1" in str(raised.value)
+    # No host list is a local fleet: two ranks on this box, named by GPU.
+    assert "GPU 1 on this box" in str(raised.value)
     assert handle.defunct is False
     assert handle.setup_cleanup_state is None
+    assert handle.events == [("send", 0), ("send", 1), ("await", 0), ("await", 1)]
+    assert answers[0].quotes and not answers[0].silent
+    if isinstance(failure, TimeoutError):
+        assert answers[1].silent == "did not answer in time"
+    else:
+        assert answers[1].failure is failure
 
 
-def test_an_answer_with_no_rows_reads_as_silence():
+def test_an_answer_with_no_rows_reads_as_silence(monkeypatch):
     """``decide`` counts answers, not rows.
 
     A rank that replied with an empty inventory priced nothing, so reading it
     as live admits the whole fleet on the other rank's word.
     """
+    quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")), 1: _reply(1)})
     answers = capacity_agreement.collect(handle, {}, 2)
-    assert answers[1].silent
+    assert answers[1].silent == "returned no quote rows"
     with pytest.raises(FleetQuoteUnavailableError):
         decide(answers, 2)
 
 
-def test_a_reply_cannot_answer_for_a_rank_the_driver_did_not_ask():
+def test_a_reply_cannot_answer_for_a_rank_the_driver_did_not_ask(monkeypatch):
     """The driver knows which rank it sent to; the reply does not get to say.
 
     A row that renames itself makes one rank's answer stand for another's, and
     the short-inventory rule that would catch it never fires.
     """
+    quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")),
                              1: _reply(0, _price("fits"), host="box1")})
     answers = capacity_agreement.collect(handle, {}, 2)
     assert [answer.rank for answer in answers] == [0, 1]
-    assert "rank 0" in answers[1].silent
+    assert answers[1].silent == "answered as another rank"
     with pytest.raises(FleetQuoteUnavailableError) as raised:
         decide(answers, 2)
-    assert "rank 1" in str(raised.value)
+    assert "GPU 1 on this box answered as another rank" in str(raised.value)
 
 
 def test_each_rank_reports_the_wait_it_cost_and_not_the_fleet_total(monkeypatch):
-    """The futures are all sent at once but read in order, so a prompt rank
-    read after a slow one would be reported as the slow one."""
-    ticks = iter([0.0, 0.0, 5.0, 5.0, 5.1])
-    monkeypatch.setattr(capacity_agreement.time, "monotonic", lambda: next(ticks))
+    """Start a prompt reader after the slow rank has finished."""
+    clock = quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")), 1: _reply(1, _price("fits"))})
+    receive = handle._await_or_evict
+
+    def timed(index, timeout):
+        clock.now += (5.0, 0.1)[index]
+        return receive(index, timeout)
+
+    def after_send():
+        assert handle.events == [("send", 0), ("send", 1)]
+        handle._await_or_evict = timed
+        clock.run(0)
+
+    clock.steps.append(after_send)
     answers = capacity_agreement.collect(handle, {}, 2)
     assert answers[0].elapsed_s == pytest.approx(5.0)
     assert answers[1].elapsed_s == pytest.approx(0.1)
 
 
-def test_an_unreadable_quote_row_reads_as_silence():
+def test_an_unreadable_quote_row_reads_as_silence(monkeypatch):
+    quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")),
                              1: {"host": "box1", "rank": 1, "quotes": [{"verdict": "fits"}]}})
     answers = capacity_agreement.collect(handle, {}, 2)
-    assert answers[1].silent
+    assert answers[1].silent == "returned a quote row this driver cannot read"
     with pytest.raises(FleetQuoteUnavailableError):
         decide(answers, 2)
 
 
-def test_the_remote_failure_text_never_reaches_the_card():
+def test_the_remote_failure_text_never_reaches_the_card(monkeypatch):
+    quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")),
                              1: RuntimeError("a whole remote traceback here")})
+    answers = capacity_agreement.collect(handle, {}, 2)
+    assert answers[1].failure is handle.replies[1]
     with pytest.raises(FleetQuoteUnavailableError) as raised:
-        decide(capacity_agreement.collect(handle, {}, 2), 2)
+        decide(answers, 2)
     assert "remote traceback" not in str(raised.value)
 
 
-def test_a_world_one_fleet_is_never_asked():
+def test_a_world_one_fleet_is_never_asked(monkeypatch):
+    clock = quote_slots(monkeypatch, width=1)
     handle = _FakeHandle(1, {})
     capacity_agreement.agree_or_refuse(handle, {})
     assert handle.events == []
+    assert not clock.slots
 
 
 def _cluster(*names):
@@ -557,54 +629,68 @@ def _cluster(*names):
         hosts=tuple(types.SimpleNamespace(name=name) for name in names))
 
 
-def test_a_silent_rank_is_named_from_the_driver_host_list():
+@pytest.fixture
+def head_is_first(monkeypatch):
+    """The driver runs on the configured host named "head", read without DNS."""
+    from dgx_monarch import driver_footprint
+
+    monkeypatch.setattr(driver_footprint, "host_is_local", lambda name: name == "head")
+
+
+def test_a_silent_rank_is_named_from_the_driver_host_list(head_is_first, monkeypatch):
     """On the 2026-09-03 silent-rank leg a frozen rank refused as "rank 1 (host
-    unnamed)" while the driver held the host list. The rank said nothing, so
-    the name is marked as the driver's own rather than the box's."""
+    unnamed)" while the driver held the host list. The driver names every box,
+    so a rank that said nothing is named as plainly as one that answered."""
+    quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")), 1: TimeoutError("frozen")},
                          config=_cluster("head", "second"))
     answers = capacity_agreement.collect(handle, {}, 2)
-    assert answers[1].configured_host == "second"
+    assert answers[1].box == box_names.SIBLING
     with pytest.raises(FleetQuoteUnavailableError) as raised:
         decide(answers, 2)
     text = str(raised.value)
-    assert "rank 1 (host second as configured) did not answer in time" in text
-    assert "host unnamed" not in text
+    assert "and the sibling did not answer in time" in text
+    assert "The head answered in" in text
+    assert "second" not in text and "rank 1" not in text
 
 
-def test_a_local_fleet_names_the_driver_box_for_a_silent_rank():
+def test_a_local_fleet_names_the_driver_box_for_a_silent_rank(monkeypatch):
     """Every rank of a local fleet runs in the driver's own process tree."""
+    quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits")), 1: TimeoutError("frozen")})
     with pytest.raises(FleetQuoteUnavailableError) as raised:
         decide(capacity_agreement.collect(handle, {}, 2), 2)
-    assert "rank 1 (host this box as configured)" in str(raised.value)
-    assert "host unnamed" not in str(raised.value)
+    assert "GPU 1 on this box did not answer in time" in str(raised.value)
 
 
-def test_the_rank_own_host_name_still_wins_over_the_config():
-    """The box speaking about itself outranks the driver's name for it."""
+def test_the_driver_names_every_box_whatever_the_rank_reports(head_is_first, monkeypatch):
+    """A box's own host name stays a machine field; the user reads its plain name."""
+    quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: _reply(0, _price("fits"), host="head.local"),
                              1: _reply(1, _price("refuse"), host="second.local")},
                          config=_cluster("head", "second"))
     answers = capacity_agreement.collect(handle, {}, 2)
-    assert [answer.where for answer in answers] == [
-        "rank 0 (host head.local)", "rank 1 (host second.local)"]
+    assert [answer.where for answer in answers] == ["the head", "the sibling"]
+    assert [answer.host for answer in answers] == ["head.local", "second.local"]
 
 
-def test_ranks_map_to_hosts_in_blocks_of_gpus_per_host():
+def test_ranks_map_to_hosts_in_blocks_of_gpus_per_host(head_is_first, monkeypatch):
     """Rank i sits on host i // gpus, the order collect slices the mesh in."""
+    quote_slots(monkeypatch, width=4)
     handle = _FakeHandle(4, dict.fromkeys(range(4), TimeoutError("frozen")),
                          gpus_per_host=2, config=_cluster("head", "second"))
     answers = capacity_agreement.collect(handle, {}, 4)
-    assert [answer.configured_host for answer in answers] == [
-        "head", "head", "second", "second"]
+    assert [answer.where for answer in answers] == [
+        "GPU 0 on the head", "GPU 1 on the head", "GPU 0 on the sibling",
+        "GPU 1 on the sibling"]
 
 
-def test_a_host_list_shorter_than_the_world_names_no_box_it_cannot():
+def test_a_host_list_shorter_than_the_world_names_no_box_it_cannot(head_is_first, monkeypatch):
+    quote_slots(monkeypatch)
     handle = _FakeHandle(2, {0: TimeoutError("x"), 1: TimeoutError("x")},
                          config=_cluster("head"))
     answers = capacity_agreement.collect(handle, {}, 2)
-    assert answers[1].where == "rank 1 (host unnamed)"
+    assert answers[1].where == box_names.UNLISTED
 
 
 _HELD_KEY = "('m.safetensors', (), (), 'bf16')"
@@ -648,7 +734,7 @@ def test_a_reuse_that_read_nothing_is_not_printed_as_zero_headroom(
     assert (row.measured, row.slab_measured) == (None, None)
     with caplog.at_level("INFO"):
         decide([_answer(0, row), _fits(1)], 2)
-    assert "rank 0=cond:fits/vouched_auto@resident" in caplog.text
+    assert "the head=cond:fits/vouched_auto@resident" in caplog.text
     assert "@0.0GiB" not in caplog.text
 
 
@@ -662,7 +748,7 @@ def test_a_reuse_that_read_its_box_prints_that_reading(caplog, monkeypatch):
     assert row.slab_measured["headroom_gib"] == 48.0
     with caplog.at_level("INFO"):
         decide([_answer(0, row), _fits(1)], 2)
-    assert "rank 0=cond:fits/vouched_auto@48.0GiB" in caplog.text
+    assert "the head=cond:fits/vouched_auto@48.0GiB" in caplog.text
     assert "@resident" not in caplog.text
 
 
@@ -675,7 +761,7 @@ def test_a_priced_row_whose_probe_read_no_availability_says_so(caplog):
         would_load="fresh", checkpoint_bytes=CHECKPOINT_BYTES, reason="slab")
     with caplog.at_level("INFO"):
         decide([_answer(0, blind), _fits(1)], 2)
-    assert "rank 0=cond:fits/explicit@headroom unstated" in caplog.text
+    assert "the head=cond:fits/explicit@headroom unstated" in caplog.text
     assert "@0.0GiB" not in caplog.text
 
 
@@ -696,7 +782,7 @@ def test_a_real_zero_headroom_still_prints_zero(caplog):
                     reason="exactly fits")
     with caplog.at_level("INFO"):
         decide([_answer(0, row), _fits(1)], 2)
-    assert "rank 0=cond:fits/stock_fits@0.0GiB" in caplog.text
+    assert "the head=cond:fits/stock_fits@0.0GiB" in caplog.text
 
 
 class _Store:
@@ -960,7 +1046,7 @@ def loader_rig(monkeypatch):
     monkeypatch.setattr(loader_preflight, "preflight_comfy_managed_topology",
                         lambda *_a: events.append("comfy-managed"))
     monkeypatch.setattr(loader_preflight, "preflight_loader_footprint",
-                        lambda *_a: events.append("footprint"))
+                        lambda *_a, **_k: events.append("footprint"))
     monkeypatch.setattr(loader_preflight, "record_rescue_row", lambda *_a, **_k: None)
     monkeypatch.setattr(consent_projection, "project_for_loader", lambda *_a, **_k: None)
     monkeypatch.setattr(render_preflight, "preflight_sol_sequence_parallel",
@@ -1044,6 +1130,7 @@ def test_seam_b_admits_a_resident_checkpoint_no_load_would_replace(
         assert row["holds_resident"]["cond"] == residency
         assert row["verdict"] == "fits", (rank, row["reason"])
 
+    quote_slots(monkeypatch)
     capacity_agreement.agree_sample(_FakeHandle(2, replies), {
         "model": {"unet_name": checkpoint.name, "options": {}, "loras": []}})
 
@@ -1112,6 +1199,10 @@ def test_seam_b_carries_a_granted_rescue_consent_into_the_quote(monkeypatch):
     assert sent[0]["rescue_consent"] == {"id": "abc"}
 
 
+# The loader node whose model the sampler in ``_dp2_graph`` takes.
+_DP2_LOADER = "2"
+
+
 def _dp2_graph(batch, latent_class="EmptyLatentImage", link=True):
     return {
         "8": {"class_type": latent_class,
@@ -1130,7 +1221,8 @@ def _dp2_mesh(preset="dp2", world=2, defunct=False):
 
 def test_an_indivisible_literal_batch_refuses_class_p_at_the_loader():
     with pytest.raises(ValueError) as raised:
-        render_validation.preflight_graph_batch_divides_dp(_dp2_mesh(), _dp2_graph(1))
+        render_validation.preflight_graph_batch_divides_dp(
+            _dp2_mesh(), _dp2_graph(1), _DP2_LOADER)
     text = str(raised.value)
     tag = parse_leading_refusal_tag(text)
     assert tag is not None and tag.refusal_class.value == "P"
@@ -1140,7 +1232,8 @@ def test_an_indivisible_literal_batch_refuses_class_p_at_the_loader():
 
 
 def test_a_divisible_literal_batch_makes_no_claim():
-    render_validation.preflight_graph_batch_divides_dp(_dp2_mesh(), _dp2_graph(2))
+    render_validation.preflight_graph_batch_divides_dp(
+        _dp2_mesh(), _dp2_graph(2), _DP2_LOADER)
 
 
 @pytest.mark.parametrize("mesh,prompt", [
@@ -1157,7 +1250,7 @@ def test_a_divisible_literal_batch_makes_no_claim():
 def test_uncertain_evidence_makes_no_claim_at_the_loader(mesh, prompt):
     """No claim costs nothing here: the render submit still holds the real
     tensor and answers the same question with it."""
-    render_validation.preflight_graph_batch_divides_dp(mesh, prompt)
+    render_validation.preflight_graph_batch_divides_dp(mesh, prompt, _DP2_LOADER)
 
 
 def test_both_indivisible_batch_sites_print_one_message():
@@ -1175,7 +1268,8 @@ def test_both_indivisible_batch_sites_print_one_message():
     tag = parse_leading_refusal_tag(submit)
     assert tag is not None and tag.refusal_class.value == "P"
     with pytest.raises(ValueError) as loader_raised:
-        render_validation.preflight_graph_batch_divides_dp(_dp2_mesh(), _dp2_graph(1))
+        render_validation.preflight_graph_batch_divides_dp(
+            _dp2_mesh(), _dp2_graph(1), _DP2_LOADER)
     assert str(loader_raised.value) == submit
 
 
@@ -1189,5 +1283,65 @@ def test_the_batch_answer_lands_above_the_footprint_card(loader_rig, monkeypatch
     with pytest.raises(ValueError, match="not divisible by 2"):
         DGXMonarchUNETLoader().load(
             _mesh(loader_rig.handle, preset="dp2"), "flux2.safetensors",
-            prompt=_dp2_graph(1))
+            unique_id=_DP2_LOADER, prompt=_dp2_graph(1))
     assert loader_rig.events == []
+
+
+def _reply_rows(*slots: str) -> list[dict]:
+    return [RankPrice(verdict="no_claim", rung="", reason="probe unavailable", slot=slot).to_row()
+            for slot in slots]
+
+
+@pytest.mark.parametrize(("reply", "silent"), [
+    ({"world": 7, "quotes": _reply_rows("cond")}, "answered for a fleet of 7 ranks"),
+    ({"world": 2, "quotes": _reply_rows("cond", "cond")}, "returned a quote row twice for one slot"),
+    ({"world": 2, "quotes": _reply_rows("uncond")},
+     "returned a quote row for a slot this request did not ask for"),
+])
+def test_a_reply_that_cannot_be_this_ranks_inventory_reads_as_silent(reply, silent):
+    """A doubled slot, a slot nobody asked for or another world was accepted as a
+    full answer; a Worker on this build never sends one, so it is a fault, not a price."""
+    answer = capacity_agreement._answer_from(0, {"host": "box0", "rank": 0, **reply}, 0.1,
+                                             slots=frozenset({"cond"}), world=2)
+    assert answer.silent == silent and answer.quotes == ()
+
+
+def test_after_a_fleet_setup_a_reply_is_checked_against_the_world_its_worker_was_set_up_with():
+    """A Fleet setup gives each Worker a world of 1 while the handle keeps the fleet's
+    size; checked against the handle, rank 0's honest reply read "answered for a fleet
+    of 1 ranks" and the loader's old-model clear offer was lost."""
+    from types import SimpleNamespace
+
+    from dgx_monarch import capacity_reply
+
+    fleet_set_up = SimpleNamespace(world=2, worker_capabilities=[{"world": 1}, {"world": 1}])
+    assert capacity_reply.world_set_up(fleet_set_up) == 1
+    answer = capacity_agreement._answer_from(
+        0, {"host": "box0", "rank": 0, "world": 1, "quotes": _reply_rows("cond")}, 0.1,
+        slots=frozenset({"cond"}), world=capacity_reply.world_set_up(fleet_set_up))
+    assert answer.silent == ""
+    assert capacity_reply.world_set_up(SimpleNamespace(worker_capabilities=None)) is None
+    assert capacity_reply.world_set_up(SimpleNamespace(worker_capabilities=[{"world": 1}, {"world": 2}])) is None
+
+
+def test_a_request_slot_a_worker_reads_as_cond_is_asked_as_cond():
+    """A Worker prices a spec whose slot is missing, None or unknown as "cond"; read
+    otherwise, its honest "cond" row would be a slot the request did not ask for."""
+    from dgx_monarch import capacity_reply
+    from dgx_monarch.actor import capacity_quote
+
+    assert capacity_reply.WORKER_SLOTS == capacity_quote.SLOTS
+    request = {"specs": [{"unet_name": "a"}, {"slot": None}, {"slot": "base"}, {"slot": "uncond"}]}
+    assert capacity_reply.requested_slots(request) == {"cond": 3, "uncond": 1}
+    answer = capacity_agreement._answer_from(
+        0, {"host": "box0", "rank": 0, "world": 2, "quotes": _reply_rows("cond")}, 0.1,
+        slots=capacity_reply.requested_slots({"specs": [{"slot": None}]}), world=2)
+    assert answer.silent == ""
+
+
+@pytest.mark.parametrize("slots", [("cond",), ("uncond",), ("cond", "uncond")])
+def test_a_dm_cfg2_rank_that_prices_only_its_own_slot_still_answers(slots):
+    answer = capacity_agreement._answer_from(
+        1, {"host": "box1", "rank": 1, "world": 2, "setup": True, "quotes": _reply_rows(*slots)},
+        0.1, slots=frozenset({"cond", "uncond"}), world=2)
+    assert answer.silent == "" and [quote.slot for quote in answer.quotes] == list(slots)

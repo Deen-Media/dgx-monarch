@@ -2,6 +2,8 @@ import { requireRecordIdentity, type StudioClient } from './api.ts';
 import type { Job } from './contracts';
 import { isActive } from './queueRows.ts';
 import { submissionRefused } from './submissionRefusal.ts';
+import { sessionMark } from './sessionScope.ts';
+import { savedJobAction, settleAttempt } from './attemptStorage.ts';
 
 /**
  * Active or unresolved work, as Queue counts it. A job whose outcome is unknown stays counted
@@ -12,7 +14,7 @@ export function isActiveJob(job: Job): boolean {
 }
 
 /** Work still in flight to or on the driver; activity animations follow only these jobs. */
-export function isInFlightJob(job: Job): boolean {
+export function isInFlightJob(job: Pick<Job, 'state'>): boolean {
   return ['queued', 'running', 'submitting', 'cancel_requested', 'accepted'].includes(job.state);
 }
 
@@ -47,9 +49,11 @@ export async function requestJobAction(
   notify: (message: string) => void = () => {},
 ): Promise<{ id: string } | undefined> {
   const storageKey = `dgxm.studio.${action}.${job.id}`;
-  const kept = sessionStorage.getItem(storageKey);
+  const kept = savedJobAction(storageKey);
   if (!window.confirm(jobActionQuestion(job, action, !!kept))) return;
   const key = kept || crypto.randomUUID();
+  const session = sessionMark();
+  const current = () => session === sessionMark();
   sessionStorage.setItem(storageKey, key);
   let answer: unknown;
   try {
@@ -58,11 +62,23 @@ export async function requestJobAction(
       idempotency_key: key,
     });
   } catch (error) {
-    if (submissionRefused(error, action)) sessionStorage.removeItem(storageKey);
+    if (!current()) return;
+    if (submissionRefused(error, action)) {
+      const warning = settleAttempt(storageKey, key);
+      if (warning === undefined) return;
+      if (warning) notify(warning);
+    }
     throw error;
   }
+  if (!current()) return;
   const record = requireRecordIdentity(answer as { id: string });
-  sessionStorage.removeItem(storageKey);
-  if (kept) notify(recoveredJobAction(job, action, record));
+  const warning = settleAttempt(storageKey, key);
+  if (warning === undefined) return;
+  if (kept || warning) {
+    const result = kept
+      ? recoveredJobAction(job, action, record)
+      : `The companion answered the ${action} request with job ${record.id}.`;
+    notify(warning ? result + ' ' + warning : result);
+  }
   return record;
 }

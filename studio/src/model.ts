@@ -7,6 +7,10 @@ export interface Binding {
   name?: string;
   input_name?: string;
   node_id?: string;
+  /** The graph that holds the node: the root graph's id, or a subgraph definition's. */
+  graph_id?: string;
+  /** The subgraph instance node ids from the root graph down to the node; empty at the root. */
+  instance_path?: string[];
   /** The compiled prompt node that receives this input; a subgraph instance gives it its own id. */
   execution_node_id?: string;
   type?: string;
@@ -90,6 +94,15 @@ export const emptyDraft = (): Draft => ({
   seed_policy: 'random',
   parent_artifact_ids: [],
 });
+/**
+ * What a newly loaded workflow starts with in place of the draft fields that name the previous
+ * graph's inputs or nodes: its values, the inputs styles write to and the LoRA insertion targets.
+ * Each key is present, so the change clears the field when it merges into the draft. Styles, the
+ * LoRA stack, the project and the seed policy name no graph input, so they stay with the user.
+ */
+export function freshGraphFields(): Pick<Draft, 'values' | 'style_bindings' | 'lora_insertion'> {
+  return { values: {}, style_bindings: undefined, lora_insertion: undefined };
+}
 /** The companion's policy for a request that names none, so a saved record keeps its meaning. */
 const RECORDED_SEED_POLICY = 'fixed';
 export function fieldLabel(b: Binding) {
@@ -100,6 +113,59 @@ export function bindingType(b: Binding) {
 }
 export function bindingOptions(b: Binding): unknown[] {
   return b.schema?.choices ?? b.options ?? b.enum ?? b.validation?.options ?? [];
+}
+// The text a browser shows in an option collapses ASCII whitespace.
+const optionName = (text: string) => text.replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, '');
+
+/** Keep ordinary choices unchanged. DOM keys distinguish the rows. Display
+ * names distinguish their values, even when a literal looks like a type hint.
+ */
+export function fieldChoices(options: unknown[]) {
+  const used = new Set<string>();
+  const repeated = new Set<string>();
+  const names = new Set(['Choose an available value']);
+  const ambiguous = new Set<string>();
+  for (const option of options) {
+    const text = String(option);
+    if (used.has(text)) repeated.add(text);
+    used.add(text);
+    const name = optionName(text);
+    if (names.has(name)) ambiguous.add(name);
+    names.add(name);
+  }
+  let index = 0;
+  function unused() {
+    let key: string;
+    do {
+      key = '__unavailable__' + (index || '');
+      index++;
+    } while (used.has(key));
+    return key;
+  }
+  const placeholder = unused();
+  // Reserve all literal names first. Each stem visits each suffix at most
+  // once, even if the list already contains a long run of numbered names.
+  const labels = new Map<unknown, string>();
+  const next = new Map<string, number>();
+  function labelFor(option: unknown, text: string) {
+    const name = optionName(text);
+    if (!ambiguous.has(name)) return text;
+    const known = labels.get(option);
+    if (known !== undefined) return known;
+    const stem = (name ? name + ' ' : '') + '(' + typeof option + ')';
+    let label = stem;
+    let suffix = next.get(stem) ?? 2;
+    while (names.has(label)) label = stem + ' (' + suffix++ + ')';
+    next.set(stem, suffix);
+    names.add(label);
+    labels.set(option, label);
+    return label;
+  }
+  const rows = options.map((option) => {
+    const text = String(option);
+    return { key: repeated.has(text) ? unused() : text, option, label: labelFor(option, text) };
+  });
+  return { placeholder, rows };
 }
 export function bindingError(b: Binding, value: unknown): string | null {
   if (b.resolved === false)

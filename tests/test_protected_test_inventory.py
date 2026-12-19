@@ -4,9 +4,15 @@ from __future__ import annotations
 import ast
 import importlib.util
 import json
+import runpy
+import subprocess
+import sys
 from pathlib import Path
 
-TOOL = Path(__file__).parents[1] / "tools" / "check_protected_tests.py"
+import pytest
+
+REPO = Path(__file__).parents[1]
+TOOL = REPO / "tools" / "check_protected_tests.py"
 SPEC = importlib.util.spec_from_file_location("check_protected_tests", TOOL)
 assert SPEC is not None and SPEC.loader is not None
 guard = importlib.util.module_from_spec(SPEC)
@@ -85,7 +91,7 @@ def test_check_rejects_a_manifest_that_drops_a_hard_file(tmp_path):
     (root / GATE).write_text("def test_present(): pass\n", encoding="utf-8")
     manifest = _write_manifest(root)
     manifest.write_text(
-        '{"version": 2, "required_files": [], "protected_tests": {}}',
+        '{"version": 3, "required_files": [], "protected_tests": {}}',
         encoding="utf-8",
     )
 
@@ -100,7 +106,48 @@ def test_a_presence_only_manifest_must_be_rebaselined(tmp_path):
     }), encoding="utf-8")
 
     [error] = guard.check(root, manifest)
-    assert "manifest version must be 2" in error
+    assert "manifest version must be 3" in error
+
+
+def test_a_manifest_of_the_sorted_set_digests_must_be_rebaselined(tmp_path, capsys):
+    """Version 2 digests held the reached definitions as a sorted set; they prove nothing here."""
+    root = _root(tmp_path)
+    (root / GATE).write_text("def test_kept(): pass\n", encoding="utf-8")
+    manifest = root / "tests" / "protected_test_inventory.json"
+    manifest.write_text(json.dumps({
+        "version": 2, "required_files": list(guard.REQUIRED_FILES),
+        "protected_tests": {GATE: {"test_kept": "0" * 16, "test_gone": "1" * 16}},
+    }), encoding="utf-8")
+
+    [error] = guard.check(root, manifest)
+    assert "manifest version must be 3" in error
+    assert guard.main(["--root", str(root), "--manifest", str(manifest), "--write"]) == 0
+    report = capsys.readouterr().out.splitlines()
+    assert report[0] == f"removed: {GATE}::test_gone"
+    assert not any(line.startswith("changed:") for line in report)
+    assert "digest format changed (manifest version 2 to 3)" in report[-1]
+    assert guard.check(root, manifest) == []
+
+
+def test_recomputing_digests_can_leave_some_values_unchanged():
+    old = {GATE: {"test_same": "a" * 16, "test_other": "b" * 16, "test_gone": "c" * 16}}
+    current = {GATE: {"test_same": "a" * 16, "test_other": "d" * 16, "test_new": "e" * 16}}
+    removed, added, summary = guard.rebaseline_report(old, current, previous_version=2)
+    assert removed == f"removed: {GATE}::test_gone"
+    assert added == f"added: {GATE}::test_new"
+    assert "manifest version 2 to 3" in summary
+    assert "recomputed for 2 retained tests" in summary
+    assert "cannot identify body edits" in summary
+    assert guard.rebaseline_report(old, current) == [removed, added, f"changed: {GATE}::test_other"]
+
+
+def test_every_canary_file_is_a_required_file():
+    """The list is held to the folder, so a canary added later cannot be left out of it."""
+    canaries = {f"tests/canary/{path.name}" for path in (REPO / "tests" / "canary").glob("*.py")}
+    listed = {rel for rel in guard.REQUIRED_FILES if rel.startswith("tests/canary/")}
+    assert canaries and listed == canaries
+    recorded = json.loads((REPO / "tests" / "protected_test_inventory.json").read_text(encoding="utf-8"))
+    assert recorded["required_files"] == list(guard.REQUIRED_FILES)
 
 
 def test_an_edited_protected_body_fails_until_the_same_diff_rebaselines_it(tmp_path, capsys):
@@ -198,6 +245,112 @@ def test_reached_helpers_fixtures_and_marks_count_but_unrelated_code_does_not():
         assert _digest(base.replace(*edit)) == digest, edit
 
 
+def test_the_order_of_reached_statements_counts():
+    """Two statements in the other order can give the test other inputs."""
+    rebound = "LIMIT = 1\nLIMIT = 2\ndef test_case():\n    assert LIMIT == 2\n"
+    assert _digest(rebound) != _digest(rebound.replace("LIMIT = 1\nLIMIT = 2\n", "LIMIT = 2\nLIMIT = 1\n"))
+
+    table = ("import pytest\nCASES = []\nCASES.append(1)\nCASES.insert(0, 2)\n"
+             "@pytest.mark.parametrize('c', CASES)\ndef test_case(c):\n    assert c\n")
+    assert _digest(table) != _digest(table.replace(
+        "CASES.append(1)\nCASES.insert(0, 2)\n", "CASES.insert(0, 2)\nCASES.append(1)\n"))
+
+    helpers = ("def _limit():\n    return 1\ndef _limit():\n    return 2\n"
+               "def test_case():\n    assert _limit() == 2\n")
+    assert _digest(helpers) != _digest(helpers.replace(
+        "def _limit():\n    return 1\ndef _limit():\n    return 2\n",
+        "def _limit():\n    return 2\ndef _limit():\n    return 1\n"))
+
+    in_class = ("class TestGroup:\n    LIMIT = 1\n    LIMIT = 2\n"
+                "    def test_case(self):\n        assert self.LIMIT == 2\n")
+    assert _digest(in_class, "TestGroup.test_case") != _digest(in_class.replace(
+        "    LIMIT = 1\n    LIMIT = 2\n", "    LIMIT = 2\n    LIMIT = 1\n"), "TestGroup.test_case")
+
+
+@pytest.mark.parametrize("where", ["module", "class", "method", "class body", "default"])
+def test_a_rebinding_across_a_definition_changes_the_protected_digest(tmp_path, where):
+    start = "import pytest\nROWS = [1, 2]\n"
+    change = "ROWS = [1]\n"
+    decorator = "@pytest.mark.parametrize('row', ROWS)\n"
+    case = decorator + "def test_case(row): assert row == 1\n"
+    name = "test_case"
+    if where == "class":
+        name = "TestRows.test_case"
+        case = decorator + "class TestRows:\n    def test_case(self, row): assert row == 1\n"
+    elif where == "method":
+        name = "TestRows.test_case"
+        case = "class TestRows:\n    " + decorator + "    def test_case(self, row): assert row == 1\n"
+    elif where == "class body":
+        name = "TestRows.test_case"
+        start = "import pytest\nclass TestRows:\n    ROWS = [1, 2]\n"
+        change = "    " + change
+        case = "    " + decorator + "    def test_case(self, row): assert row == 1\n"
+    elif where == "default":
+        case = "def test_case(rows=ROWS): assert rows == [1]\n"
+    before, after = start + change + case, start + case + change
+
+    def observed(source):
+        path = tmp_path / "rows.py"
+        path.write_text(source)
+        module = runpy.run_path(str(path))
+        if where == "default":
+            return module["test_case"].__defaults__[0]
+        target = module["test_case"] if where == "module" else module["TestRows"]
+        if where in ("method", "class body"):
+            target = target.test_case
+        return target.pytestmark[0].args[1]
+
+    assert observed(before) == [1]
+    assert observed(after) == [1, 2]
+    root = _root(tmp_path)
+    (root / GATE).write_text(before)
+    manifest = _write_manifest(root)
+    assert guard.check(root, manifest) == []
+    (root / GATE).write_text(after)
+    assert guard.check(root, manifest) == [
+        f"protected test changed without an inventory re-baseline: {GATE}::{name}"]
+    assert _digest(before, name) != _digest(after, name)
+
+
+def test_a_repeated_reached_statement_counts_each_time():
+    twice = ("import pytest\nCASES = [1]\nCASES.append(2)\nCASES.append(2)\n"
+             "@pytest.mark.parametrize('c', CASES)\ndef test_case(c):\n    assert c\n")
+    once = twice.replace("CASES.append(2)\nCASES.append(2)\n", "CASES.append(2)\n")
+    thrice = twice.replace("CASES.append(2)\nCASES.append(2)\n", "CASES.append(2)\n" * 3)
+    assert len({_digest(once), _digest(twice), _digest(thrice)}) == 3
+
+
+def test_order_means_order_in_the_file_not_line_numbers_or_unreached_code():
+    base = ("import pytest\nfrom helpers import build\n"
+            "LIMIT = 3\n"
+            "def _check(value):\n    assert value < LIMIT\n"
+            "def test_case():\n    _check(build())\n")
+    digest = _digest(base)
+    # Blank lines, comments and code the test never reaches move every line number.
+    assert _digest(base.replace("LIMIT = 3\n", "\n\n# a comment\nUNUSED = 1\n\nLIMIT = 3\n")) == digest
+    assert _digest("def _unused():\n    return 1\n" + base) == digest
+    # A second name on the same import line is another definition, as before.
+    assert _digest(base.replace("import build", "import build, other")) == digest
+
+
+def test_the_digest_does_not_depend_on_the_hash_seed():
+    """Names are followed through sets of strings, whose order changes with the hash seed."""
+    source = ("import pytest\nfrom helpers import alpha, beta, gamma\n"
+              "A = alpha()\nB = beta(A)\nC = gamma(B)\nD = [A, B, C]\nD.append(A)\nD.append(A)\n"
+              "@pytest.fixture\ndef one():\n    return A\n"
+              "@pytest.fixture\ndef two(one):\n    return B\n"
+              "def test_case(one, two):\n    assert D and C\n")
+    script = ("import ast, sys\nsys.path.insert(0, sys.argv[1])\nimport check_protected_tests as guard\n"
+              "print(guard.digest_tests(ast.parse(sys.argv[2]))['test_case'])\n")
+    seen = set()
+    for seed in ("0", "1", "2", "3", "4", "5", "6", "7"):
+        done = subprocess.run([sys.executable, "-c", script, str(REPO / "tools"), source],
+                              env={"PYTHONHASHSEED": seed, "PYTHONDONTWRITEBYTECODE": "1"},
+                              capture_output=True, text=True, check=True)
+        seen.add(done.stdout.strip())
+    assert len(seen) == 1 and seen == {_digest(source)}
+
+
 def test_a_renamed_test_keeps_its_digest_so_rename_and_edit_stay_distinct():
     source = "def test_case():\n    assert True\n"
 
@@ -247,4 +400,4 @@ async def test_pinned(row, tmp_path, *args, key: int = 0, **kwargs) -> None:
 
 
 def test_normalized_digest_is_identical_across_supported_interpreters():
-    assert guard.digest_tests(ast.parse(_PINNED_SOURCE)) == {"test_pinned": "4739bcad87b83609"}
+    assert guard.digest_tests(ast.parse(_PINNED_SOURCE)) == {"test_pinned": "ca0dcf963b5288ca"}

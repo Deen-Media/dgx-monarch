@@ -170,6 +170,23 @@ def test_local_config_refuses_invalid_toml(tmp_path: Path, monkeypatch):
         local_config()
 
 
+def test_local_config_refuses_a_selected_config_it_cannot_read(tmp_path: Path, monkeypatch):
+    """A named file that exists but cannot be read is an error, as in cluster mode, never default settings."""
+    path = tmp_path / "cluster.toml"
+    path.write_text("[worker_args]\nlora_low_rss = false\n")
+
+    def unreadable(self, *_args, **_kwargs):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "open", unreadable)
+    with pytest.raises(ClusterConfigError, match=r"cluster\.toml: cannot be read \(Permission denied\)"):
+        local_config(path)
+    monkeypatch.undo()
+    with pytest.raises(ClusterConfigError, match="cannot be read"):
+        local_config(tmp_path)  # a directory where the file should be
+    assert local_config(path).worker_args["lora_low_rss"] is False
+
+
 def test_all_profiles_free_of_proto_ll():
     for name, env in FABRIC_PROFILES.items():
         assert env.get("NCCL_PROTO", "").upper() != "LL", name
@@ -521,3 +538,65 @@ def test_render_does_not_claim_network_isolation_by_default():
         master_addr="10.0.0.1",
     )
     assert 'transport_security = ""' in text
+
+
+@pytest.mark.parametrize("field,overrides", [
+    ("client_ip", {"client_ip": "::ffff:192.0.2.11"}),
+    ("host 'spark-b' address", {"hosts": [("spark-a", "192.0.2.11", 1), ("spark-b", "::ffff:192.0.2.12", 1)]}),
+])
+def test_setup_never_writes_a_config_its_loader_refuses(tmp_path: Path, field: str, overrides: dict):
+    """The renderer refuses the IPv4-mapped spelling wherever the loader does, naming the cure."""
+    args = {"hosts": [("spark-a", "192.0.2.11", 1), ("spark-b", "192.0.2.12", 1)],
+            "client_ip": "192.0.2.11", "fabric_profile": "dgx-spark-pair", "master_addr": "192.0.2.11"}
+    args.update(overrides)
+    with pytest.raises(ClusterConfigError, match="IPv4-mapped") as raised:
+        render_cluster_toml(**args)
+    assert field in str(raised.value) and "write the IPv4 address itself" in str(raised.value)
+
+
+@pytest.mark.parametrize("second,fragment", [
+    ('name = "spark-b"\naddress = "tcp://192.0.2.11:26600"', "192.0.2.11 for two hosts"),
+    ('name = "spark-b"\naddress = "tcp://192.0.2.11:26601"', "192.0.2.11 for two hosts"),
+    ('name = "spark-a"\naddress = "tcp://192.0.2.12:26600"', "'spark-a' for two hosts"),
+])
+def test_two_hosts_that_name_one_box_are_refused(tmp_path: Path, second: str, fragment: str):
+    """A box runs one Worker service: two [[hosts]] with one address or one ssh name are a typo."""
+    path = tmp_path / "cluster.toml"
+    path.write_text('[cluster]\nfabric_profile = "dgx-spark-pair"\n\n'
+                    '[[hosts]]\nname = "spark-a"\naddress = "tcp://192.0.2.11:26600"\n\n'
+                    f'[[hosts]]\n{second}\n')
+    with pytest.raises(ClusterConfigError, match=fragment):
+        load_cluster_config(path)
+    with pytest.raises(ClusterConfigError, match="for two hosts"):
+        render_cluster_toml(
+            hosts=[("spark-a", "192.0.2.11", 1), ("spark-a" if "spark-a" in second else "spark-b",
+                                                  "192.0.2.12" if "spark-a" in second else "192.0.2.11", 1)],
+            client_ip="192.0.2.11", fabric_profile="dgx-spark-pair", master_addr="192.0.2.11")
+
+
+def test_one_ipv6_address_spelled_two_ways_is_one_box(tmp_path: Path):
+    """The loader compares addresses as the setup does, compressed, not as written."""
+    path = tmp_path / "cluster.toml"
+    path.write_text('[cluster]\nfabric_profile = "dgx-spark-pair"\n\n'
+                    '[[hosts]]\nname = "spark-a"\naddress = "tcp://[fd00::11]:26600"\n\n'
+                    '[[hosts]]\nname = "spark-b"\naddress = "tcp://[fd00:0:0::11]:26600"\n')
+    with pytest.raises(ClusterConfigError, match="fd00::11 for two hosts"):
+        load_cluster_config(path)
+
+
+@pytest.mark.parametrize("key,value,fragment", [
+    ("UCX_STATS_DEST", '"file:/var/tmp/x"', "may load code or write an arbitrary path"),
+    ("UCX_MEMTRACK_DEST", '"file:/var/tmp/y"', "may load code or write an arbitrary path"),
+    ("UCX_GDB_COMMAND", '"/bin/sh"', "may load code or write an arbitrary path"),
+    ("NCCL_SOCKET_NTHREADS", "nan", "must be a finite number"),
+    ("NCCL_BUFFSIZE", "inf", "must be a finite number"),
+    ("NCCL_BUFFSIZE", "-inf", "must be a finite number"),
+])
+def test_a_fabric_override_that_writes_files_or_is_not_a_number_is_refused(
+        tmp_path: Path, key: str, value: str, fragment: str):
+    path = tmp_path / "cluster.toml"
+    path.write_text('[cluster]\nfabric_profile = "generic-roce"\n\n'
+                    '[[hosts]]\nname = "n1"\naddress = "tcp://10.0.0.1:26600"\n\n'
+                    f'[fabric.generic-roce]\n{key} = {value}\n')
+    with pytest.raises(ClusterConfigError, match=fragment):
+        load_cluster_config(path)

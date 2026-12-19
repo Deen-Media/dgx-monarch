@@ -206,7 +206,7 @@ class GridExperiments:
         indices = request.get("indices")
         if (request.get("confirmed") is not True or not isinstance(indices, list) or not indices
                 or any(type(index) is not int for index in indices) or len(set(indices)) != len(indices)):
-            raise StudioError("grid_retry", "Confirm a nonempty unique list of failed or cancelled cell indices.", 409)
+            raise StudioError("grid_retry", "Confirm a nonempty unique list of failed, cancelled or lost cell indices.", 409)
         value = self.get(identity)
         cells = deepcopy(value["cells"])
         if any(index < 0 or index >= len(cells) for index in indices):
@@ -215,8 +215,8 @@ class GridExperiments:
         uploads = stored_upload_names(self.store)
         for index in indices:
             cell = cells[index]
-            if cell["state"] not in {"failed", "cancelled"}:
-                raise StudioError("grid_retry", "Only explicitly failed or cancelled cells can be retried.", 409)
+            if cell["state"] not in {"failed", "cancelled", "lost"}:
+                raise StudioError("grid_retry", "Only explicitly failed, cancelled or lost cells can be retried.", 409)
             old = self.store.get("jobs", cell["job_id"])
             self.jobs.revalidate(old["submission"], uploads=uploads)
             child = self._child(identity, index, old["submission"], old["id"])

@@ -5,7 +5,8 @@ stage represents each patch as `(B*L, P^2, pixel_dim)`, compresses its pixels fo
 global attention across L, then expands them. Both stages carry the same
 contiguous L shard: folded tensors are viewed as `(B, L, ...)`, sharded, and
 refolded. One gather after `final_layer` restores L before `F.fold`. L padding
-uses zero-pad plus trim and remains within the documented fidelity noise floor.
+adds zero rows that each attention call's gather trims before stock attention
+runs, so no softmax meets a pad key, and the final gather drops them.
 
 Text takes a separate shard for maskless joint attention and is discarded before
 the pixel stage. Projections and MLPs stay sequence-sharded, but each attention
@@ -25,7 +26,9 @@ import torch
 
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
+from .attention_patches import assert_usp_scope
 from .base import (
+    USP_ATTENTION_OVERRIDE_ATTR,
     Adapter,
     InjectionContext,
     UnsupportedModelError,
@@ -187,6 +190,7 @@ def _stock_gather_options(
             stock_attention, *args, segments=segments, **kwargs
         )
 
+    setattr(override, USP_ATTENTION_OVERRIDE_ATTR, True)  # the pack's own, as usp_options marks
     options["optimized_attention_override"] = override
     return options
 
@@ -274,6 +278,7 @@ class PixelDiTAdapter(Adapter):
         """Bind the world-2 hardware-validated exact-gather SP forward."""
         def usp_forward(self, x, timesteps, context=None, attention_mask=None,
                         transformer_options={}, lq_latent=None, degrade_sigma=None, **kwargs):
+            assert_usp_scope(transformer_options, "pixeldit_comfy")
             # Check PiD's required source latent before importing runtime modules.
             is_pid = hasattr(self, "lq_proj")
             if is_pid and lq_latent is None:

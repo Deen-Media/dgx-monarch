@@ -2,7 +2,8 @@
   import type { Binding } from '../model';
   import { fieldLabel } from '../model';
   import type { StudioClient } from '../api';
-  import { axisExample, validateBlocker } from '../gridState';
+  import { axisExample, seedBoxBlocker, seedBoxNote, validateBlocker } from '../gridState';
+  import { numberField } from '../numberField';
   import StyleAxisCatalog from './StyleAxisCatalog.svelte';
   let {
     client,
@@ -37,7 +38,34 @@
     blocked: boolean;
     onvalidate: () => void;
   } = $props();
-  const reason = $derived(validateBlocker(hasWorkflow, { axisA, axisB, valuesA, valuesB }));
+  /** The Base seed box's text while it is not the seed held, as while one is typed; else null. */
+  let seedBox = $state<string | null>(null);
+  /** The text the box was last left with and did not take; null when there is none. */
+  let seedLeft = $state<string | null>(null);
+  const reason = $derived(
+    seedBoxBlocker(seedBox, baseSeed) ||
+      validateBlocker(hasWorkflow, {
+        axisA,
+        axisB,
+        valuesA,
+        valuesB,
+        seedPolicy,
+        baseSeed,
+        seedBinding,
+      }),
+  );
+  /** The box commits whole numbers from 0 up; a cleared or partial box keeps the stored seed. */
+  function commitSeed(value: number | null) {
+    if (value !== null) baseSeed = value;
+  }
+  /**
+   * The box says when its text is not that seed, and the line beside the button names it. A text
+   * the box was left with stays named until the box is typed in again or the seed changes.
+   */
+  function seedShown(text: string | null, left: boolean) {
+    seedLeft = left ? seedBox : null;
+    seedBox = text;
+  }
 </script>
 
 <div class="operation-grid">
@@ -96,7 +124,20 @@
             value={binding.id}>{fieldLabel(binding)}</option
           >{/each}</select
       ></label
-    ><label>Base seed<input type="number" min="0" step="1" bind:value={baseSeed} /></label>{/if}
+    ><label
+      >Base seed<input
+        type="number"
+        min="0"
+        step="1"
+        use:numberField={{
+          value: baseSeed,
+          commit: commitSeed,
+          integer: 'exact',
+          min: 0,
+          unsettled: seedShown,
+        }}
+      /></label
+    >{/if}
   <label
     >Exclude cell numbers (comma separated)<input
       bind:value={excluded}
@@ -113,4 +154,7 @@
   disabled={blocked || !!reason}
   aria-describedby={reason ? 'grid-validate-reason' : undefined}
   onclick={() => onvalidate()}>{busy ? 'Working…' : 'Validate every cell'}</button
->{#if reason}<small id="grid-validate-reason" class="warning validate-reason">{reason}</small>{/if}
+>{#if reason}<small id="grid-validate-reason" class="warning validate-reason">{reason}</small
+  >{/if}{#if seedLeft !== null}<small id="grid-seed-note" class="warning validate-reason"
+    >{seedBoxNote(seedLeft, baseSeed)}</small
+  >{/if}

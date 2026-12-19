@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import sys
 
 from ..log import get_logger
@@ -19,18 +20,50 @@ _SKIP_NODE_PACKS = {
 }
 
 
+def _import_hint(cause: ImportError) -> str:
+    """The fix for one import failure, by what its words say happened."""
+    try:
+        text = str(cause)
+    except BaseException:
+        text = ""
+    circular = re.search(r"partially initialized module '([^']+)'", text)
+    if circular or "circular import" in text:
+        module = circular.group(1) if circular else "a module"
+        return (
+            f"a circular import: {module} was imported while it was still loading. That is a "
+            "load-order fault, not a missing package, so installing requirements does not fix it. "
+            "Where the module is ComfyUI's own (comfy_extras), the Worker's load of ComfyUI's "
+            "extras failed first and its journal line says why; otherwise report it to the pack, "
+            "or add the pack to DGXM_SKIP_NODE_PACKS so the worker skips it"
+        )
+    missing_name = re.search(r"cannot import name '([^']+)' from '([^']+)'", text)
+    if missing_name:
+        name, module = missing_name.groups()
+        return (
+            f"the installed {module} has no {name}, so the pack expects another version of it; "
+            f"install the pack's own requirements into this python ({sys.executable}), or update "
+            "ComfyUI where the module is ComfyUI's"
+        )
+    if "shared object file" in text or "undefined symbol" in text:  # the dynamic loader's own words
+        return (
+            "a compiled extension failed to load; reinstall or rebuild it for this python "
+            f"({sys.executable}) and its CUDA"
+        )
+    return (
+        "a python dependency is missing in the worker env; install the "
+        f"pack's requirements into this python ({sys.executable})"
+    )
+
+
 def preload_failure_hint(exc: BaseException) -> str:
-    """Name the likely fix for a worker-side custom-node import failure."""
+    """Name the likely fix for a worker-side custom-node import failure, by its cause."""
     seen: set[int] = set()
     cause: BaseException | None = exc
     stub_gap = False
     while cause is not None and id(cause) not in seen:
         seen.add(id(cause))
         if isinstance(cause, ImportError):
-            return (
-                "a python dependency is missing in the worker env; install the "
-                f"pack's requirements into this python ({sys.executable})"
-            )
+            return _import_hint(cause)
         if isinstance(cause, AttributeError):
             try:
                 stub_gap = stub_gap or "PromptServer" in str(cause)
@@ -49,8 +82,50 @@ def preload_failure_hint(exc: BaseException) -> str:
     return "add it to DGXM_SKIP_NODE_PACKS so the worker skips it"
 
 
+def preload_builtin_extras() -> None:
+    """Load ComfyUI's built-in extra nodes with ComfyUI's own loader. Never raises.
+
+    ComfyUI's startup (``nodes.init_extra_nodes``) loads every ``comfy_extras``
+    module before the first custom pack, and packs rely on that order. A pack
+    that imports ``comfy_extras.nodes_latent`` first meets a circular import
+    inside ComfyUI's own extras (``nodes_latent`` imports
+    ``nodes_post_processing``, which imports back from ``nodes_latent``), so
+    it loads in ComfyUI and fails in a Worker that skipped this step. The
+    Worker runs the same two steps ComfyUI runs before its packs, so the same
+    modules are in the same state when the packs load. A file that fails here
+    fails in ComfyUI too, and is named once.
+    """
+    try:
+        import asyncio
+
+        import nodes
+
+        steps = [getattr(nodes, name, None) for name in ("init_public_apis", "init_builtin_extra_nodes")]
+
+        async def run() -> list:
+            failed: list = []
+            for step in steps:
+                if step is not None:
+                    failed = await step() or []
+            return list(failed)
+
+        failed = asyncio.run(run())
+    except Exception as exc:
+        safe_call(log.warning, "ComfyUI's built-in extra nodes were not loaded before the custom node "
+                  "packs (%s); a pack that imports one of them may fail here", failure_summary(exc))
+        return
+    if failed:
+        safe_call(log.info, "%d of ComfyUI's built-in extra node files did not import in the worker, as "
+                  "ComfyUI reports at its own start: %s", len(failed), ", ".join(str(name) for name in failed))
+
+
 def load_custom_node_modules() -> None:
-    """Import host custom-node packs under ComfyUI's exact module keys."""
+    """Import host custom-node packs under ComfyUI's exact module keys.
+
+    ComfyUI's built-in extra nodes load first, as ComfyUI loads them before
+    its packs (``preload_builtin_extras``), once and only when a pack will
+    load: about 1.7 s on a Spark's CPU, which a host with no pack does not pay.
+    """
     if os.environ.get("DGXM_NO_CUSTOM_NODES"):
         safe_call(
             log.info,
@@ -70,6 +145,7 @@ def load_custom_node_modules() -> None:
         return
 
     ensure_prompt_server_stub()
+    extras_loaded = False
     skip = _SKIP_NODE_PACKS | {
         value.strip()
         for value in os.environ.get("DGXM_SKIP_NODE_PACKS", "").split(",")
@@ -104,6 +180,9 @@ def load_custom_node_modules() -> None:
             if sys_name in sys.modules:
                 already_loaded += 1
                 continue
+            if not extras_loaded:
+                preload_builtin_extras()
+                extras_loaded = True
             try:
                 spec = importlib.util.spec_from_file_location(sys_name, init_file)
                 if spec is None or spec.loader is None:

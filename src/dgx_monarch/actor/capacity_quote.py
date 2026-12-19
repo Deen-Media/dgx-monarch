@@ -25,8 +25,8 @@ from ..capacity_fit import (
     preflight_wall_measured,
 )
 from ..log import get_logger
-from . import store_family
-from .rescue_offer import COLD_MEMO_CLAUSE, build_descriptor, rescue_blocker
+from . import actor_footprint, slab_posture, store_family
+from .rescue_offer import CAST_SLAB_REFUSAL, COLD_MEMO_CLAUSE, build_descriptor, rescue_blocker
 
 log = get_logger(__name__)
 
@@ -41,11 +41,11 @@ VERDICTS = frozenset({
     VERDICT_FITS, VERDICT_REFUSE, VERDICT_RESCUE, VERDICT_UNPRICED, VERDICT_NO_CLAIM,
 })
 
-# What the load would do to the slot. A reuse places nothing and admits; swap
-# and unknown are charged the file, because the quote prices as held and never
-# models the drop: a stock resident's arena is not returned by an in-process
-# unload and a slab resident barely moves MemAvailable. ``unknown`` reads as
-# ``fresh``: a quote can land between a slot's drop and its repopulation.
+# What the load would do to the slot. A reuse places nothing and admits. A swap
+# over a stock resident is credited the GPU copy the store drops before it loads
+# (capacity_lora_bake.credit_stock_swap); other swaps and unknown price as held: a
+# slab resident holds MemAvailable, but no load over one has yet needed its drop
+# credited. ``unknown`` reads as ``fresh``: a quote can land between a drop and a refill.
 WOULD_LOAD_FRESH = "fresh"
 WOULD_LOAD_REUSE = "reuse"
 WOULD_LOAD_SWAP = "swap"
@@ -120,6 +120,10 @@ class RankPrice:
     retained_failed_load_slabs: int = 0
     failed_load_cleanup_pending: bool = False
     reason: str = ""
+    # Older replies omit these. Present names also identify a reuse or a same-model stack read.
+    resident_names: dict[str, str | None] = field(default_factory=_no_residents)
+    resident_bytes: dict[str, int] = field(default_factory=dict)
+    arena_bytes: int = 0
 
     def __post_init__(self) -> None:
         if self.verdict not in VERDICTS:
@@ -141,9 +145,8 @@ class RankPrice:
             "rung": self.rung,
             "use_slab": bool(self.use_slab),
             "priced": bool(self.priced),
-            "measured": None if self.measured is None else dict(self.measured),
-            "slab_measured": (None if self.slab_measured is None
-                              else dict(self.slab_measured)),
+            "measured": actor_footprint.copy_measured(self.measured),
+            "slab_measured": actor_footprint.copy_measured(self.slab_measured),
             "blocker": None if self.blocker is None else list(self.blocker),
             "descriptor": descriptor,
             "would_load": self.would_load,
@@ -154,6 +157,8 @@ class RankPrice:
             "retained_failed_load_slabs": int(self.retained_failed_load_slabs),
             "failed_load_cleanup_pending": bool(self.failed_load_cleanup_pending),
             "reason": self.reason,
+            "resident_names": dict(self.resident_names),
+            "resident_bytes": dict(self.resident_bytes), "arena_bytes": int(self.arena_bytes),
         }
 
     @classmethod
@@ -165,7 +170,7 @@ class RankPrice:
         """
         if not isinstance(row, dict):
             raise ValueError(f"a quote row must be a mapping, got {type(row).__name__}")
-        missing = sorted(ROW_KEYS - set(row))
+        missing = sorted(ROW_KEYS - ADVISORY_ROW_KEYS - set(row))
         if missing:
             raise ValueError(f"quote row is missing {missing}")
         blocker = row["blocker"]
@@ -181,8 +186,8 @@ class RankPrice:
             rung=row["rung"],
             use_slab=bool(row["use_slab"]),
             priced=bool(row["priced"]),
-            measured=row["measured"],
-            slab_measured=row["slab_measured"],
+            measured=actor_footprint.copy_measured(row["measured"]),
+            slab_measured=actor_footprint.copy_measured(row["slab_measured"]),
             blocker=blocker,
             descriptor=row["descriptor"],
             would_load=row["would_load"],
@@ -193,6 +198,7 @@ class RankPrice:
             retained_failed_load_slabs=int(row["retained_failed_load_slabs"]),
             failed_load_cleanup_pending=bool(row["failed_load_cleanup_pending"]),
             reason=row["reason"],
+            **actor_footprint.advisory_fields(row),
         )
 
 
@@ -200,8 +206,10 @@ ROW_KEYS: frozenset[str] = frozenset({
     "verdict", "rung", "use_slab", "priced", "measured", "slab_measured",
     "blocker", "descriptor", "would_load", "holds_resident", "checkpoint_bytes",
     "slot", "shmem_bytes", "retained_failed_load_slabs",
-    "failed_load_cleanup_pending", "reason",
+    "failed_load_cleanup_pending", "reason", *actor_footprint.ADVISORY_ROW_KEYS,
 })
+# Older rows still read as "unknown". An unnamed copy cannot fund a clear.
+ADVISORY_ROW_KEYS = actor_footprint.ADVISORY_ROW_KEYS
 
 
 def comfy_managed_active() -> bool:
@@ -251,10 +259,11 @@ def _holds_this_checkpoint(entry: Any, request_key: str) -> bool:
     A caller that states no key gets the charged reading.
     """
     key = entry.get("request_key") if isinstance(entry, dict) else None
-    return bool(request_key) and isinstance(key, str) and key == request_key
+    # ``files_moved``: a LoRA of the stack changed on disk since the load (in_place_fallback.quote_snapshot).
+    return bool(request_key) and isinstance(key, str) and key == request_key and not entry.get("files_moved")
 
 
-def _slot_context(snapshot: dict, slot: str, request_key: str) -> dict[str, Any]:
+def _slot_context(snapshot: dict, slot: str, request_key: str, reload: bool = False) -> dict[str, Any]:
     """The half of a row that describes the box rather than the price."""
     holds = {name: _resident_word(snapshot.get(name)) for name in SLOTS}
     entry = snapshot.get(slot)
@@ -267,7 +276,7 @@ def _slot_context(snapshot: dict, slot: str, request_key: str) -> dict[str, Any]
     elif entry is None:
         would = WOULD_LOAD_FRESH
     elif _holds_this_checkpoint(entry, request_key):
-        would = WOULD_LOAD_REUSE
+        would = WOULD_LOAD_SWAP if reload else WOULD_LOAD_REUSE  # a reload drops this copy first
     else:
         would = WOULD_LOAD_SWAP
     meminfo = capacity_memory.read_meminfo()
@@ -289,11 +298,11 @@ def _managed(path: str, model_options: dict, pinned_staging: bool | None,
     flag it needs is read by the endpoint and passed in; without it this rank
     makes no claim rather than guessing which staging path comfy will take.
     """
-    # One sentence for the rung, whatever the verdict: the ladder returns this
-    # decision unchanged, so the word it logs must not move. ``no_claim`` beside
-    # it is what says the price was not taken.
-    common = dict(context, rung=RUNG_COMFY_MANAGED, checkpoint_bytes=size,
-                  reason="this worker runs comfy-managed residency (ComfyUI's DynamicVRAM)")
+    # The ladder logs this sentence unchanged for every verdict.
+    # Only the adjacent no_claim tells the reader the price was not taken.
+    common: dict[str, Any] = dict(
+        context, rung=RUNG_COMFY_MANAGED, checkpoint_bytes=size,
+        reason="this worker runs comfy-managed residency (ComfyUI's DynamicVRAM)")
     if (pinned_staging is None or model_options.get("dtype") is not None
             or not mesh_safety.gpu_is_integrated()):
         return RankPrice(VERDICT_NO_CLAIM, **common)
@@ -322,6 +331,8 @@ def _slab_rung(rung: str, reason: str, slab_fit: SlabFit, size: int,
                context: dict[str, Any]) -> RankPrice:
     """One of the three rungs that return slab, priced by ``slab_load_fit``."""
     if not slab_fit.applies:
+        if rung == RUNG_EXPLICIT and slab_fit.skipped_reason == capacity_fit.SKIP_SLAB_DTYPE_CAST:
+            return RankPrice(VERDICT_REFUSE, rung, use_slab=True, checkpoint_bytes=size, reason=CAST_SLAB_REFUSAL, **context)
         # The rung's sentence is the row's reason on every rung; a probe that
         # made no claim says so in ``priced`` and reports why to the journal,
         # rather than rewriting the ladder's decision text.
@@ -411,10 +422,10 @@ def price(
     snapshot = store_snapshot if isinstance(store_snapshot, dict) else {}
     charged = max(int(budget_bytes_already_charged or 0), 0)
     size = os.path.getsize(path) if os.path.exists(path) else 0
-    context = _slot_context(snapshot, slot, request_key)
-    if context["would_load"] == WOULD_LOAD_REUSE and not authoritative_slab_retry:
+    context = _slot_context(snapshot, slot, request_key, reload=authoritative_slab_retry)
+    if context["would_load"] == WOULD_LOAD_REUSE:
         # ``ensure`` reuses this exact key above the ladder, so no load runs.
-        # A pending slab retry instead reloads the file and is not a reuse.
+        # A pending slab retry instead reloads the file and reads as a swap.
         held = snapshot[slot]           # a reuse verdict proves it is a mapping
         rung = held.get("residency_rung")
         slab = held.get("residency") == residency_mode.MODE_SLAB
@@ -475,7 +486,9 @@ def price(
     if fsdp_launch:
         return _fsdp_rung(path, unet_name, model_options, world, size, charged, context)
 
-    fit = _charge(fit_probe(path, model_options), charged)
+    fit = capacity_lora_bake.credit_stock_swap(capacity_lora_bake.credit_hot_swap(
+        _charge(fit_probe(path, model_options), charged), snapshot.get(slot), request_key, context,
+        slab_weights, stack=(lora_stack, resolve_lora_path)), snapshot.get(slot), context)
     explicit_stock = slab_weights is False or compile_blocks_slab
     if not fit.applies or fit.fits:
         rung = RUNG_EXPLICIT_STOCK if explicit_stock else RUNG_STOCK_FITS
@@ -492,7 +505,7 @@ def price(
         fsdp_launch=fsdp_launch, compile_dit=compile_blocks_slab,
         explicit_stock=explicit_stock,
         blocked_reason=blocked_reason or (compile_block_reason if compile_blocks_slab else ""),
-        slab_fit=slab_fit,
+        slab_fit=slab_fit, discrete=slab_posture.gpu_is_discrete(),
     )
     both = {"measured": fit.measured(), "checkpoint_bytes": size, "priced": True,
             "slab_measured": slab_fit.measured() if slab_fit.applies else None}

@@ -61,15 +61,24 @@ def _redraw_panels(app, panel_type, tick, panel_ids) -> None:
 
 
 def _marker_lane(ring: RingStore, upto: int, width: int) -> Text:
-    """One char row aligned under a braille graph: events at their tick column."""
+    """One char row aligned under a braille graph: events at their tick column.
+
+    ``braille_rows`` puts the newest of its 2 x width samples at the right edge
+    and pads on the left, so a window that is not yet full starts that many
+    pixels in; the lane counts its columns the same way.
+    """
+    if width <= 0:
+        return Text()
     ticks = list(ring.ticks)[: len(ring.ticks) + upto + 1][-width * 2:]
+    offset = width * 2 - len(ticks)
     lane = [" "] * width
     styles: dict[int, str] = {}
     for i, tick in enumerate(ticks):
-        for event in tick.get("events", []):
-            kind = event.get("kind")
-            if kind in EVENT_GLYPHS and kind != "verify":
-                col = min(width - 1, i // 2)
+        events = tick.get("events") if isinstance(tick, dict) else None
+        for event in events if isinstance(events, list) else ():
+            kind = event.get("kind") if isinstance(event, dict) else None
+            if isinstance(kind, str) and kind in EVENT_GLYPHS and kind != "verify":
+                col = (offset + i) // 2
                 lane[col] = EVENT_GLYPHS[kind]
                 styles[col] = EVENT_STYLES[kind]
     text = Text()

@@ -7,13 +7,17 @@ hosts, which have no configured workers for ``down`` or ``up`` to visit.
 """
 from __future__ import annotations
 
+import re
 import shlex
 from collections.abc import Callable
 from typing import Any
 
-from . import actor_reaper
+from . import actor_reaper, proc_identity
 
 SWEEP_TIMEOUT_S = 45
+# What ``python -m`` prints when the package is there but has no reaper
+# module, as "<interpreter>: No module named dgx_monarch.cli.actor_reaper".
+_PREDATES_REAPER = re.compile(r"(?:^|: )No module named dgx_monarch\.cli\.actor_reaper$")
 
 
 def sweep_script(
@@ -107,10 +111,16 @@ def report_result(host: Any, result: Any, *, dry_run: bool = False) -> bool:
         return False
     if summary is None:
         note = stderr.splitlines()[-1] if stderr else "no summary line"
-        if "No module named" in stderr:
+        if _PREDATES_REAPER.search(note):
             # A mixed-version fleet during rollout must not fail `dgxm down`.
+            # Only Python's own line for a package without the reaper module
+            # counts: a reaper that cannot import its own parts, or a host
+            # with no package at all, ran no sweep, so the host fails below.
             note = "host package predates the actor sweep; `dgxm up` syncs it"
         elif code:
+            if "No module named 'dgx_monarch'" in note:
+                note = ("no dgx_monarch package where the sweep looks on that host; "
+                        "`dgxm up` syncs it, then rerun")
             print(f"    {host.name}: actor sweep FAILED (exit {code}: {note}), so stray "
                   "actor processes on this host are unaccounted for")
             return False
@@ -134,15 +144,28 @@ def reap_command(config: Any, *, dry_run: bool = False, grace_s: float = 0.0) ->
     workers. Skip the separate local pass only if a configured host is local.
     """
     from . import lifecycle
+    from .lifecycle_host import refuse_local_other_account
 
     hosts = tuple(config.hosts) if config is not None else ()
+    if config is not None and refuse_local_other_account(config):
+        return False
     ok = True
     for host in hosts:
         ok &= sweep_host(
             config, host, runner=lifecycle.run_on_host,
             grace_s=grace_s, dry_run=dry_run)
     if not any(lifecycle._is_local(host) for host in hosts):
-        summary = actor_reaper.run_sweep(grace_s=grace_s, dry_run=dry_run)
+        try:
+            summary = actor_reaper.run_sweep(grace_s=grace_s, dry_run=dry_run)
+        except actor_reaper.ParentUnreadable as exc:
+            print(f"  local: actor sweep FAILED ({exc.strerror}, so whether a live owner holds "
+                  "that actor is unknown; nothing was signalled), so stray actor processes on "
+                  "this host are unaccounted for")
+            return False
+        except proc_identity.ProcListingError as exc:
+            print(f"  local: actor sweep FAILED (cannot list the process table: {exc}), so "
+                  "stray actor processes on this host are unaccounted for")
+            return False
         print(f"  local: actor sweep {actor_reaper.summary_fields(summary)}")
         ok = ok and (dry_run or not summary["left"])
     return ok

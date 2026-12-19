@@ -164,6 +164,25 @@ def test_the_shipped_graph_holds_the_vendor_recipe(name):
         assert marker in note, f"{name}: the Note does not say {marker!r}"
 
 
+UPSAMPLER = "qwen3.5_9b_flux3_prompt_upsampler_int8_convrot.safetensors"
+
+
+@pytest.mark.parametrize("name", sorted(RECIPES))
+def test_the_note_prices_the_upsampler_as_the_loader_does(name):
+    # The loader prices every text encoder loader an output reaches, at
+    # TE_RESIDENT_RATIO times its file (nodes/loader_graph.py), so a wired
+    # upsampler is inside the estimate. The shipped graph wires none.
+    from dgx_monarch.nodes import loader_graph
+
+    doc = _load(SHIPPED / f"{name}.json")
+    note = " ".join(_note(doc).split())
+    assert "clip_name" in loader_graph._TE_NAME_KEYS
+    assert not [node for node in doc["nodes"] if UPSAMPLER in (node.get("widgets_values") or [])]
+    assert "outside dgx-monarch's driver memory estimate" not in note
+    assert UPSAMPLER in note and "This graph does not wire it." in note
+    assert f"at {loader_graph.TE_RESIDENT_RATIO} times its size" in note
+
+
 def test_the_shipped_set_is_two_checkpoints_by_two_tasks():
     shipped = {path.stem for path in SHIPPED.glob("dgx-monarch-flux3-*.json")}
     assert shipped == set(RECIPES)

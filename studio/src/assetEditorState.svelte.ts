@@ -1,3 +1,5 @@
+import { onLeave } from './sessionScope';
+
 /** What the companion returned for an uploaded asset. */
 export interface AssetReceipt {
   id: string;
@@ -16,6 +18,7 @@ interface CanvasLike {
   width: number;
   height: number;
   getContext(kind: '2d'): {
+    clearRect(x: number, y: number, width: number, height: number): void;
     getImageData(x: number, y: number, width: number, height: number): Pixels;
     putImageData(pixels: Pixels, x: number, y: number): void;
   } | null;
@@ -42,7 +45,10 @@ export class AssetEditorState {
   error = $state('');
   /** Bumps on every edit, so an upload can tell that the editor changed under it. */
   generation = 0;
+  /** A refused file supersedes a pending decode but leaves the current upload valid. */
+  selection?: symbol;
   private mask: Pixels | null = null;
+  private active: { node: CanvasLike; destroy: () => void } | null = null;
   private revoke: (url: string) => void;
 
   constructor(revoke: (url: string) => void = (url) => URL.revokeObjectURL(url)) {
@@ -68,9 +74,25 @@ export class AssetEditorState {
     canvas.getContext('2d')?.putImageData(mask, 0, 0);
   }
 
-  /** Forget saved paint, as Clear mask and a dimension change do. */
+  /** A new mount can arrive before the old one leaves. Transfer its paint only once. */
+  mountCanvas(node: CanvasLike) {
+    this.active?.destroy();
+    this.restore(node);
+    this.mask = null;
+    const destroy = () => {
+      if (this.active?.destroy !== destroy) return;
+      this.active = null;
+      this.capture(node);
+    };
+    this.active = { node, destroy };
+    return { destroy };
+  }
+
+  /** A decode can finish in an earlier view while the current view still shows the old paint. */
   clearMask() {
     this.mask = null;
+    const canvas = this.active?.node;
+    canvas?.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
     this.changed();
   }
 
@@ -96,13 +118,11 @@ export class AssetEditorState {
 
 /** Svelte action for the mask canvas: restore paint on mount and save it on removal. */
 export function maskCanvas(node: CanvasLike, state: AssetEditorState) {
-  state.restore(node);
-  return {
-    destroy() {
-      state.capture(node);
-    },
-  };
+  return state.mountCanvas(node);
 }
 
 /** One editor state per browser tab. */
 export const assetEditor = new AssetEditorState();
+// The receipt names an asset of the session that uploaded it; the chosen image and the paint
+// are the user's own work and stay.
+onLeave(() => (assetEditor.receipt = null));

@@ -40,6 +40,7 @@ def install() -> bool:
         from ..adapters.fsdp_quant import local_nbytes
 
         def module_size(module: Any) -> int:
+            _ = original
             return sum(local_nbytes(tensor)
                        for tensor in module.state_dict().values())
 

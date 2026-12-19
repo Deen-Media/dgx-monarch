@@ -88,7 +88,7 @@ def _owner_problem(path: Path) -> Path | None:
             info = _stat(entry)
         except OSError:
             return entry
-        if info.st_uid not in {0, uid} or _others_can_write(info):
+        if info.st_uid not in {0, uid} or _others_can_write(info, entry):
             return entry
     return None
 
@@ -166,7 +166,7 @@ def check_unit_directory(path: Path, *, create: bool) -> None:
         return
     except OSError as exc:
         raise SystemExit(UNIT_DIR_UNSAFE) from exc
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or _others_can_write(info, path):
         raise SystemExit(UNIT_DIR_UNSAFE)
 
 

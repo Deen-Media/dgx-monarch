@@ -164,7 +164,8 @@ def test_sync_uses_remote_user_managed_path(monkeypatch, tmp_path):
 
     def run_host(_config, _host, script, timeout=60):
         remote_scripts.append(script)
-        return subprocess.CompletedProcess([], 0, "", "")
+        # The source probe answers its one word; the mkdir that follows ignores it.
+        return subprocess.CompletedProcess([], 0, "PLAIN\n", "")
 
     def run_command(command, **_kwargs):
         commands.append(command)
@@ -321,7 +322,7 @@ def test_poller_has_no_lab_specific_loop_fallback(monkeypatch, tmp_path):
     assert Poller().loops == ()
 
 
-def test_textual_polling_offloads_blocking_tick(monkeypatch):
+def test_textual_polling_offloads_blocking_tick(forget_modules_imported_here, monkeypatch):
     rich = types.ModuleType("rich")
     rich_text = types.ModuleType("rich.text")
     rich_console = types.ModuleType("rich.console")
@@ -432,7 +433,7 @@ def test_a_package_sync_nobody_watched_end_is_unknown_not_failed(
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
     monkeypatch.setattr(
         lifecycle, "run_on_host",
-        lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, "", ""))
+        lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, "PLAIN\n", ""))
     monkeypatch.setattr(
         lifecycle.subprocess, "run",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(failure))
@@ -470,6 +471,7 @@ def test_one_unobserved_sync_dominates_a_definitely_failed_one(monkeypatch, caps
     )
     config = ClusterConfig(hosts=hosts, transport_security="trusted_fabric")
     outcomes = {"w1": False, "w2": None}
+    monkeypatch.setattr(lifecycle, "start_check_refusal", lambda *_a, **_k: None)  # both hosts would start
     monkeypatch.setattr(
         lifecycle, "sync_package", lambda _config, host: outcomes[host.name])
 

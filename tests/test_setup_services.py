@@ -54,7 +54,8 @@ def _phase(*values: ServiceCertainty | None, changed: bool = True) -> FleetPhase
 
 
 def _clear(count: int) -> tuple[HostOwnership, ...]:
-    return tuple(HostOwnership(index, True, True, True, True, True, True, True, True) for index in range(1, count + 1))
+    return tuple(HostOwnership(index, True, True, True, True, True, True, True, True, True)
+                 for index in range(1, count + 1))
 
 
 class FakeOps:
@@ -151,10 +152,22 @@ def test_activity_guard_blocks_before_mutation(
 
 def test_preexisting_inactive_unit_is_a_refusal(tmp_path: Path) -> None:
     ops = FakeOps(1)
-    ops.ownership = [(HostOwnership(1, False, True, True, True, True, True, True, True),)]
+    ops.ownership = [(HostOwnership(1, False, True, True, True, True, True, True, True, True),)]
     result = execute_setup_services(_request(tmp_path, 1), ops=ops)
     assert result.code == "ownership_conflict"
     assert "stage" not in ops.events
+
+
+def test_a_leftover_drop_in_is_a_refusal_before_any_change(tmp_path: Path) -> None:
+    """A drop-in left from an earlier install would shape the new Worker while setup reported success."""
+    ops = FakeOps(1)
+    ops.ownership = [(HostOwnership(1, True, True, True, True, True, True, True, True, False),)]
+    result = execute_setup_services(_request(tmp_path, 1), ops=ops)
+    assert result.code == "ownership_conflict"
+    assert "stage" not in ops.events
+    ops = FakeOps(1)
+    ops.ownership = [(HostOwnership(1, True, True, True, True, True, True, True, True, None),)]
+    assert execute_setup_services(_request(tmp_path, 1), ops=ops).code == "ownership_unknown"
 
 
 def test_stage_recheck_activate_order_and_sanitized_receipt(tmp_path: Path) -> None:
@@ -280,6 +293,7 @@ class ScriptFleet:
         self.reserve_absent: set[str] = set()
         self.activation_state: dict[str, str] = {}
         self.compensation_state: dict[str, str] = {}
+        self.activation_reply: dict[str, tuple[str, int]] = {}
 
     def __call__(
         self, _config: ClusterConfig, host: HostConfig, script: str, _timeout: int = 60
@@ -297,9 +311,12 @@ class ScriptFleet:
                 "source_absent": True,
                 "systemd_available": True,
                 "enablement_absent": True,
+                "overrides_absent": True,
+                "override_paths": [],
+                "override_not_owned": [],
             }
             return _completed(scripts.STATE_MARKER + json.dumps(payload) + "\n")
-        if "state='CLEANED'" in script:
+        if "def finish(created):" in script:
             self.events.append(("cleanup", name))
             self.cleaned.add(name)
             return _completed("CLEANED\n")
@@ -311,7 +328,7 @@ class ScriptFleet:
             return _completed(self.compensation_state.get(name, "COMPENSATED") + "\n")
         if "print('PUBLISHED')" in script:
             self.events.append(("activate", name))
-            return _completed("PUBLISHED\n")
+            return _completed(*self.activation_reply.get(name, ("PUBLISHED\n", 0)))
         if "actual!=expected" in script:
             self.events.append(("verify", name))
             return _completed("MATCH\n")
@@ -558,6 +575,26 @@ def test_platform_foreign_reservation_stays_definite_without_foreign_cleanup(
     assert result.code == "stage_failed" and result.compensated is True
     assert ("cleanup", "node-2") not in fleet.events
     assert [name for event, name in fleet.events if event == "cleanup"] == ["node-1", "node-3"]
+
+
+def test_platform_says_who_can_remove_each_drop_in_the_manager_lists(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Setup started nothing; the line gives this account's file its command and the other its owner."""
+    request = _request(tmp_path, 1, start=True)
+    fleet, commands = ScriptFleet(), Commands()
+    ops = _system_ops(request, fleet, commands)
+    assert ops.stage().verdict() is ServiceCertainty.SUCCEEDED
+    fleet.activation_reply["node-1"] = (
+        "FOUND /home/user/.config/systemd/user.control/dgxm-worker.service.d/50-MemoryMax.conf\n"
+        "FOUND_NOT_OWNED /etc/systemd/user/service.d/10-site.conf\n", 42)
+    fleet.activation_state["node-1"] = "PRIOR"
+    ops.activate()
+    out = capsys.readouterr().out
+    assert "so setup started nothing: /home/user/.config/systemd/user.control/" in out
+    assert "remove it with: rm -- /home/user/.config/systemd/user.control/dgxm-worker.service.d/50-MemoryMax.conf" in out
+    assert ("only the machine's administrator can remove /etc/systemd/user/service.d/10-site.conf, "
+            "which this account does not own. Then run systemctl --user daemon-reload and rerun") in out
 
 
 def test_platform_cleanup_rechecks_after_ambiguous_compensation(tmp_path: Path) -> None:

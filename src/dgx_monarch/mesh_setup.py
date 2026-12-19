@@ -5,6 +5,7 @@ import time
 from contextlib import contextmanager
 from typing import Any
 
+from . import cancel_landing, driver_exit, mesh_lease_retirement
 from . import mesh_setup_state as _state
 from .mesh_lease import (  # noqa: F401  # Public mesh_setup compatibility API.
     SetupBoundFuture,
@@ -27,6 +28,7 @@ _positive_timeout = _state._positive_timeout
 cleanup_failure = _state.cleanup_failure
 cleanup_in_progress = _state.cleanup_in_progress
 validate_cleanup_result = _state.validate_cleanup_result
+refuse_defunct = _state.refuse_defunct
 
 
 def nccl_setup_key(topology: Any, attention: str, sync_ulysses: bool) -> tuple:
@@ -142,9 +144,7 @@ def require_endpoint(handle: Any, endpoint_name: str) -> None:
         )
     if endpoint_name in _SETUP_INDEPENDENT_ENDPOINTS:
         return
-    if getattr(handle, "defunct", False):
-        raise RuntimeError(
-            f"cannot dispatch {endpoint_name}: worker fleet is defunct")
+    _state.refuse_defunct(handle, f"dispatch {endpoint_name}")  # typed: a fault of the fleet
     require_not_dirty(handle, f"dispatch {endpoint_name}")
     if getattr(handle, "setup_key", None) is None:
         raise RuntimeError(
@@ -199,22 +199,17 @@ def require_no_abandoned_samples(handle: Any, operation: str) -> None:
 def lifecycle_lock(handle: Any, operation: str, timeout_s: float = 10.0):
     """Bound lock acquisition so a timed-out caller leaves no late waiter."""
     timeout = _positive_timeout(timeout_s, f"{operation} lock timeout")
-    acquired = False
-    try:
-        acquired = handle.lock.acquire(timeout=timeout)
+    with mesh_lease_retirement.timed_window(handle, timeout) as acquired:
         if not acquired:
             raise LifecycleBusyError(
                 f"cannot {operation}: another lifecycle transition still owns the mesh"
             )
         yield
-    finally:
-        owned = getattr(handle.lock, "_is_owned", lambda: False)
-        if acquired or owned():
-            handle.lock.release()
 
 
 def current_setup_token(handle: Any) -> SetupToken:
     """Capture READY identity while the caller holds ``handle.lock``."""
+    _state.refuse_defunct(handle, "capture distributed setup")  # a retired fleet holds no setup
     require_not_dirty(handle, "capture distributed setup")
     key = getattr(handle, "setup_key", None)
     if key is None:
@@ -228,7 +223,7 @@ def current_setup_token(handle: Any) -> SetupToken:
 
 def ensure_setup_token(handle: Any, *args: Any, **kwargs: Any) -> SetupToken:
     """Ensure one setup and capture its token without a transition gap."""
-    with handle.lock:
+    with mesh_lease_retirement.recovery_window(handle), handle.lock:
         handle.ensure_setup(*args, **kwargs)
         return current_setup_token(handle)
 
@@ -253,11 +248,12 @@ def stop_failed_setup_procs(handle: Any) -> BaseException | None:
 
 def dispatch_sample(
     handle: Any, send: Any, *, setup_token: SetupToken | None,
-    authority: SetupBoundFuture | None = None,
+    authority: SetupBoundFuture | None = None, guard: Any = None, render_id: str | None = None,
 ) -> SetupBoundFuture:
     """Own a logical session through one sample's terminal lease."""
     from .mesh_session import RenderSession, claim_render_session
 
+    driver_exit.refuse_new_call()  # before any session, lease or send
     candidate = RenderSession()
     session = None
     owns_session = False
@@ -271,7 +267,7 @@ def dispatch_sample(
                 raise ValueError(
                     "real sample dispatch requires caller-prepared authority "
                     "before any render-session or enqueue side effect")
-            session, owns_session = claim_render_session(handle, candidate)
+            session, owns_session = claim_render_session(handle, candidate, guard=guard)
             if sample_authority is None:
                 generation = setup_token.generation if setup_token is not None else -1
                 sample_authority = SetupBoundFuture.prepared(handle, generation)
@@ -279,11 +275,14 @@ def dispatch_sample(
                 # Register the terminal callback before enqueue. The close below
                 # marks this one-shot session as closing; the owner stays
                 # published until the setup or read lease finalizes.
-                session.track(sample_authority)
+                if guard:
+                    session.track(sample_authority, guard=guard)
+                else:
+                    session.track(sample_authority)
             with session.activate():
                 return _dispatch_sample_bound(
                     handle, send, setup_token=setup_token,
-                    sample_authority=sample_authority)
+                    sample_authority=sample_authority, guard=guard, render_id=render_id)
         except BaseException as exc:
             primary = exc
             if sample_authority is not None:
@@ -332,20 +331,16 @@ def _close_sample_candidate(
 
 
 def _dispatch_sample_bound(
-    handle: Any,
-    send: Any,
-    *,
-    setup_token: SetupToken | None,
-    sample_authority: SetupBoundFuture,
+    handle: Any, send: Any, *, setup_token: SetupToken | None,
+    sample_authority: SetupBoundFuture, guard: Any = None, render_id: str | None = None,
 ) -> SetupBoundFuture:
     """Authorize, lease, and enqueue under an activated logical session."""
     try:
-        with handle.lock:
+        with guard.hold(handle.lock) if guard else handle.lock:
             from .mesh_session import require_mutation_authority
 
             require_endpoint(handle, "sample")
-            require_mutation_authority(
-                handle, "dispatch sample", require_owner=True)
+            require_mutation_authority(handle, "dispatch sample", require_owner=True)
             require_no_abandoned_samples(handle, "dispatch another sample")
             if setup_token is None:
                 raise RuntimeError("setup-bound endpoint sample requires a SetupToken")
@@ -354,10 +349,19 @@ def _dispatch_sample_bound(
                 raise RuntimeError("sample authority belongs to a different mesh handle")
             if sample_authority.generation != setup_token.generation:
                 raise RuntimeError("sample authority belongs to a different setup generation")
-            sample_authority._register_locked()
-            sample_authority._mark_enqueue_started_locked()
-            future = send()
-            sample_authority._bind_future_locked(future)
+            driver_exit.refuse_new_call()  # waited for the lock: no lease, no abandoned mark
+            if guard:
+                guard.check()
+            with mesh_lease_retirement.dispatch_window(sample_authority, render_id, handle, setup_token) as dispatch:
+                sample_authority._register_locked()
+                cancel_landing.admit_locked(sample_authority, render_id)
+                if guard:
+                    guard.handoff_locked(sample_authority)
+                sample_authority._mark_enqueue_started_locked()
+                dispatch.require_live(sample_authority)
+                future = send()
+                sample_authority._bind_future_locked(future)
+                dispatch.confirm(sample_authority, future)
         return sample_authority
     except BaseException as exc:
         # Once enqueue_started is published the endpoint may have accepted the
@@ -384,6 +388,7 @@ def dispatch_sample_to_actor(
     return dispatch_sample(
         handle,
         lambda: worker.sample.call_one(payload, progress_port=progress_port),
+        render_id=payload.get("_dgxm_render_id"),
         setup_token=setup_token,
         authority=authority)
 
@@ -395,20 +400,17 @@ def dispatch_collective_sample(
 ) -> SetupBoundFuture:
     """Preflight and lease one collective sample across the actor mesh."""
     require_not_dirty(handle, "dispatch sample")
-    # The capacity quote runs before the artifact parity proof, so the quote's
-    # refusal names a silent rank within the quote's deadline, instead of a
-    # parity timeout that names no rank. The order is safe because the quote
-    # mutates nothing, grants nothing and takes no lease, and the dirty latch
-    # above still answers first.
-    from . import capacity_agreement
+    from . import capacity_agreement, dual_bake_wait
 
+    if dual_bake_wait.applies(request):
+        return dual_bake_wait.dispatch(handle, request, progress_port, setup_token, authority)
+    # Price before parity to identify silent ranks before taking any lease.
     capacity_agreement.agree_sample(handle, request)
     handle._verify_request_artifacts(request)
     return dispatch_sample(
-        handle,
-        lambda: handle.workers.sample.call(request, progress_port=progress_port),
-        setup_token=setup_token,
-        authority=authority)
+        handle, lambda: handle.workers.sample.call(request, progress_port=progress_port),
+        render_id=request.get("_dgxm_render_id"),
+        setup_token=setup_token, authority=authority)
 
 
 def release_sample(future: Any) -> None:
@@ -454,14 +456,14 @@ def dispatch_endpoint(
             raise ValueError("setup tokens apply only to setup-bound endpoints")
         if endpoint_name not in SESSION_SCOPED_ENDPOINTS:
             require_endpoint(handle, endpoint_name)
-            return send()
+            return driver_exit.send_unless_exiting(send)
         with handle.lock:
             from .mesh_session import require_mutation_authority
 
             require_endpoint(handle, endpoint_name)
             require_mutation_authority(
                 handle, f"dispatch {endpoint_name}", require_owner=True)
-            return send()
+            return driver_exit.send_unless_exiting(send)  # a caller that waited for the lock
     with handle.lock:
         from .mesh_session import require_mutation_authority
 
@@ -473,7 +475,7 @@ def dispatch_endpoint(
                 f"setup-bound endpoint {endpoint_name} requires a SetupToken"
             )
         _require_setup_token(handle, setup_token)
-        return send()
+        return driver_exit.send_unless_exiting(send)  # a caller that waited for the lock
 
 
 def publish_worker_capabilities(handle: Any, results: list) -> None:
@@ -490,6 +492,9 @@ def publish_worker_capabilities(handle: Any, results: list) -> None:
     reports = []
     for report in results:
         log.info("worker up: %s", report)
+        if isinstance(report, dict) and report.get("switches"):  # never silent: actor/worker_switches.py
+            log.warning("Worker switches set on %s: %s. Remove them when the diagnosis is done (docs/CLUSTER.md)",
+                        report.get("host"), ", ".join(map(str, report["switches"])))
         if isinstance(report, dict):
             reports.append(report)
     handle.worker_capabilities = reports

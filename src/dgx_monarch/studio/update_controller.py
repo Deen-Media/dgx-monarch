@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -26,9 +27,10 @@ LOADER = _LOADER.replace("from dgx_monarch.cli.update_bootstrap import _child",
                          "from dgx_monarch.studio.update_controller import child as _child")
 SOURCE = Path(__file__).resolve().parents[1]
 
-# The legacy backend returns these exits only before it fetches, merges,
-# installs or restarts anything: a refusal, or a probe that never answered.
-# Exit 1 covers failures both before and after the checkout moves.
+# The legacy backend returns these exits only before it merges, installs or
+# restarts anything: a refusal, or a probe that never answered. One refusal
+# comes after its fetch moved remote-tracking refs. Exit 1 covers failures
+# both before and after the checkout moves.
 LEGACY_NO_CHANGE_EXITS = frozenset({2, probe_certainty.UNKNOWN_EXIT})
 # The isolated controller exits with this code when its read-only admission
 # refuses, before it runs any backend.
@@ -37,6 +39,8 @@ CONTROLLER_REFUSED_EXIT = 2
 PRE_MUTATION_STEPS = frozenset({"target_resolution", "repository_guard", "activity_guard", "release_staging",
                                 "confirmation", "pre_stop_recheck", "stage_cleanup"})
 STDERR_NAME = "controller-stderr.log"
+# Where the child records its receipt publication, after the settlement.
+PUBLICATION_NAME = "receipt-publication.json"
 STDERR_TAIL_BYTES = 16384
 STDERR_LINES = 6
 INTERRUPTED_BYTES = 65536
@@ -50,9 +54,15 @@ def binding(driver: dict[str, Any] | None) -> dict[str, Any]:
     from .management_update import writers_trusted
 
     executable = Path(driver["config"]["executable"] if driver else sys.executable)
-    info = executable.stat()
+    # A venv's python is a link: the stat and the access list come from one descriptor on the file it names.
+    descriptor = os.open(executable, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        info = os.fstat(descriptor)
+        trusted = writers_trusted(info, descriptor)
+    finally:
+        os.close(descriptor)
     if (not executable.is_absolute() or not stat.S_ISREG(info.st_mode) or info.st_uid not in {0, os.getuid()}
-            or not writers_trusted(info)):
+            or not trusted):
         raise StudioError("update_interpreter", "Update controller requires the reviewed owner-controlled Python interpreter.", 409)
     environment = []
     for path in (executable.parent / "pyvenv.cfg", executable.parent.parent / "pyvenv.cfg"):
@@ -62,7 +72,7 @@ def binding(driver: dict[str, Any] | None) -> dict[str, Any]:
             # The same rule as the selected checkout: a default-umask venv
             # (0664 under a group that holds only its owner) stays trusted.
             if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid not in {0, os.getuid()}
-                    or not writers_trusted(metadata) or metadata.st_size > 65536):
+                    or not writers_trusted(metadata, path) or metadata.st_size > 65536):
                 raise StudioError("update_interpreter", "The Python environment configuration is not owner-controlled.", 409)
             entry["sha256"] = config_digest(path)
         environment.append(entry)
@@ -208,8 +218,9 @@ def _admit(request: dict[str, Any], reviewed: dict[str, Any]) -> tuple[Path, Any
     from ..cli.update_inspect import inspect_checkout
     from ..config import load_cluster_config
     from .management_repository import RepositoryOps
-    from .management_update import checkout_identity, driver_checkout
+    from .management_update import checkout_identity, driver_checkout, receipt_destination
 
+    receipt_destination(reviewed.get("receipt_path"))
     if binding(None) != reviewed["controller"]:
         raise StudioError("update_changed", "Isolated controller source or interpreter differs from review.", 409)
     lock = os.fstat(request["lock_fd"])
@@ -254,7 +265,8 @@ def _legacy(request: dict[str, Any], reviewed: dict[str, Any], repo: Path, confi
     if code == 0:
         outcome, message = "legacy_updated", "Legacy update completed."
     elif code in LEGACY_NO_CHANGE_EXITS:
-        outcome, message = "legacy_refused", "Legacy update refused before it fetched, installed or restarted anything."
+        outcome, message = ("legacy_refused", "Legacy update refused before it merged, installed or restarted "
+                            "anything; the checkout, packages and Workers are unchanged.")
     else:
         outcome, message = "legacy_incomplete", "Legacy update did not finish; the checkout, packages or Workers may have changed."
     return UpdateResult(code, outcome, message, {"mode": "legacy", "exit_code": code,
@@ -289,13 +301,50 @@ def child(root: Path, manifest: dict[str, Any]) -> int:
             result = _legacy(request, reviewed, repo, config)
         else:
             result = execute_verified_update(UpdateRequest(reviewed["release"]["target_sha"]), ReviewedUpdate(ops, reviewed["release"]))
-        if reviewed.get("receipt_path"):
-            from ..cli.operator_receipt import write_receipt
-            write_receipt(result.receipt, reviewed["receipt_path"])
     except BaseException as exc:
         receipt = interrupted_receipt(exc)
         if receipt:
             _write_private(root / "interrupted.json", json.dumps(dict(receipt)).encode())
         raise
+    # The settlement is kept first, so a receipt path taken after the last
+    # check never turns a finished update into an unknown one.
     _write_private(root / "result.json", json.dumps(asdict(result)).encode())
+    if reviewed.get("receipt_path"):
+        _publish(root, result, reviewed["receipt_path"])
     return result.exit_code
+
+
+def _publish(root: Path, result: UpdateResult, path: str) -> None:
+    """Publish the receipt and record how that went; the outcome never changes the exit code."""
+    from ..cli.operator_receipt import publication_uncertain, write_receipt
+
+    try:
+        record = {"state": "published", "path": str(write_receipt(result.receipt, path))}
+    except KeyboardInterrupt as exc:
+        record = {"state": "unknown", "path": path, "reason": type(exc).__name__}
+    except Exception as exc:
+        # A post-link or post-fsync close fault leaves publication uncertain, never "not written".
+        state = "unknown" if publication_uncertain(exc) else "failed"
+        record = {"state": state, "path": path, "reason": type(exc).__name__}
+    with suppress(OSError):
+        _write_private(root / PUBLICATION_NAME, json.dumps(record).encode())
+
+
+def receipt_publication(prepared: dict[str, Any], path: str | None) -> dict[str, str] | None:
+    """Whether the child wrote the reviewed receipt file after a settled update: published, failed or unknown.
+
+    A missing record is unknown, never "not written": the child may have
+    ended after the file was written and before its record was.
+    """
+    if not path:
+        return None
+    try:
+        if not isinstance(prepared.get("path"), str):
+            raise ValueError("no private controller")
+        record = json.loads(_regular_bytes(Path(prepared["path"]) / PUBLICATION_NAME))
+    except (OSError, ValueError):
+        return {"state": "unknown", "path": path}
+    if (not isinstance(record, dict) or record.get("state") not in {"published", "failed", "unknown"}
+            or not all(isinstance(value, str) for value in record.values())):
+        return {"state": "unknown", "path": path}
+    return {"state": record["state"], "path": path, **({"reason": record["reason"]} if "reason" in record else {})}

@@ -15,6 +15,10 @@ from dgx_monarch import TORCHMONARCH_PIN
 from dgx_monarch.cli import setup_config_io, setup_probe, setup_probe_script
 from dgx_monarch.config import ClusterConfig, HostConfig
 
+# The setup probe asks the user manager whether it runs and about the Worker
+# unit; these tests get the answer of a machine with none, never this machine's own.
+pytestmark = pytest.mark.usefixtures("no_user_manager")
+
 
 def _payload(*, artifact_hash: str = "a" * 64) -> dict[str, object]:
     return {

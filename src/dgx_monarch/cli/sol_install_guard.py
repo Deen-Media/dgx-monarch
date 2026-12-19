@@ -29,8 +29,20 @@ def require_idle(proc_root: str = "/proc") -> None:
             if entry.stat().st_uid != os.geteuid():
                 continue
             state = read(entry / "stat", 4096).rsplit(b")", 1)[1].split()[0]
-            if state in {b"Z", b"X", b"x"}:
+            if state in {b"X", b"x"}:
                 continue
+            if state == b"Z":
+                # A leader that exited while its other threads run is still a
+                # running process: read it through one of those threads. A lone
+                # zombie holds nothing and is skipped.
+                try:
+                    others = sorted(name for name in os.listdir(entry / "task")
+                                    if name.isdigit() and name != entry.name)
+                except OSError:
+                    others = []
+                if not others:
+                    continue
+                entry = entry / "task" / others[0]
             comm = read(entry / "comm", 256).strip().lower()
             if not comm:
                 raise OSError("missing process name")

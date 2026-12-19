@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import ts from 'typescript';
 import { compileModule } from 'svelte/compiler';
+import { componentFunctions } from './renderHarness.js';
 
 // Compile the actual rune module, as connection.test.ts does.
 async function stateModule() {
@@ -102,4 +103,126 @@ test('a new source replaces the old one, releases its URL and invalidates a rece
 test('the shared editor state is one object per tab', () => {
   assert.ok(assetEditor instanceof AssetEditorState);
   assert.equal(assetEditor.mode, 'input');
+});
+
+const replaceCode = await componentFunctions('./components/AssetEditor.svelte', ['replace']);
+const png = (name: string) => ({ name, size: 10, type: 'image/png' });
+
+function paintedEditor() {
+  const revoked: string[] = [];
+  const urls = {
+    createObjectURL: (file: File) => 'blob:' + file.name,
+    revokeObjectURL: (url: string) => revoked.push(url),
+  };
+  const editor = new AssetEditorState(urls.revokeObjectURL);
+  editor.useSource('blob:prior', png('prior'), 4, 2);
+  editor.mode = 'mask';
+  editor.target = 'node:image';
+  editor.receipt = { id: 'prior', width: 4, height: 2, binding_value: 'studio/prior.png' };
+  const prior = editor.file;
+  const receipt = editor.receipt;
+  const first = canvas(4, 2);
+  first.paint(3);
+  editor.capture(first);
+  let wipes = 0;
+  // Each mount has its own handler and decoder, but both see the same editor.
+  function mount() {
+    const decode = Promise.withResolvers<void>();
+    class Image {
+      naturalWidth = 8;
+      naturalHeight = 6;
+      decode = () => decode.promise;
+    }
+    const replace = new Function(
+      'editor',
+      'URL',
+      'Image',
+      'wipe',
+      `'use strict'; const limit = 2 * 1024 * 1024; ${replaceCode} return replace;`,
+    )(editor, urls, Image, () => wipes++);
+    return { replace, decode };
+  }
+  function preserved() {
+    assert.equal(editor.source, 'blob:prior');
+    assert.equal(editor.file, prior);
+    assert.equal(editor.name, 'prior');
+    assert.deepEqual([editor.width, editor.height], [4, 2]);
+    assert.equal(editor.mode, 'mask');
+    assert.equal(editor.target, 'node:image');
+    assert.equal(editor.receipt, receipt);
+    assert.equal(wipes, 0);
+    const restored = canvas(4, 2);
+    maskCanvas(restored, editor);
+    assert.deepEqual(restored.getContext().getImageData(), first.getContext().getImageData());
+  }
+  return { editor, revoked, mount, preserved };
+}
+
+for (const invalid of [
+  { ...png('oversized'), size: 2 * 1024 * 1024 + 1 },
+  { ...png('wrong type'), type: 'text/plain' },
+]) {
+  for (const outcome of ['success', 'failure']) {
+    test(`late decode ${outcome} keeps the ${invalid.name} refusal and paint`, async () => {
+      const { editor, mount, preserved, revoked } = paintedEditor();
+      const old = mount();
+      const pending = old.replace(png('pending'));
+      const current = invalid.name === 'oversized' ? old : mount();
+      await current.replace(invalid);
+      const refusal = 'Choose a PNG, JPEG or WebP image no larger than 2 MiB.';
+      assert.equal(editor.error, refusal);
+      preserved();
+      if (outcome === 'failure') old.decode.reject(new Error('Late failure'));
+      else old.decode.resolve();
+      await pending;
+      assert.equal(editor.error, refusal);
+      preserved();
+      assert.deepEqual(revoked, ['blob:pending']);
+    });
+  }
+}
+
+test('cancelling the picker after a remount keeps the pending image choice', async () => {
+  const { editor, mount, revoked } = paintedEditor();
+  const old = mount();
+  const pending = old.replace(png('chosen'));
+  await mount().replace(undefined);
+  old.decode.resolve();
+  await pending;
+  assert.equal(editor.source, 'blob:chosen');
+  assert.deepEqual([editor.width, editor.height], [8, 6]);
+  assert.deepEqual(revoked, ['blob:prior']);
+});
+
+test('a newer decode failure still supersedes an older successful choice', async () => {
+  const { editor, mount, preserved, revoked } = paintedEditor();
+  const old = mount();
+  const pending = old.replace(png('pending'));
+  const next = mount();
+  const failed = next.replace(png('broken'));
+  next.decode.reject(new Error('Cannot decode'));
+  await failed;
+  old.decode.resolve();
+  await pending;
+  assert.equal(editor.error, 'Error: Cannot decode');
+  preserved();
+  assert.deepEqual(revoked, ['blob:broken', 'blob:pending']);
+});
+
+test('an edit during decode keeps the new paint and the original source', async () => {
+  const { editor, mount, revoked } = paintedEditor();
+  const { replace, decode } = mount();
+  const pending = replace(png('pending'));
+  const next = canvas(4, 2);
+  const action = maskCanvas(next, editor);
+  next.paint(6);
+  editor.changed();
+  action.destroy();
+  decode.resolve();
+  await pending;
+  const restored = canvas(4, 2);
+  maskCanvas(restored, editor);
+  assert.equal(restored.painted(), 2);
+  assert.equal(editor.source, 'blob:prior');
+  assert.deepEqual(revoked, ['blob:pending']);
 });

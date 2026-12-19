@@ -11,7 +11,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from ..refusal import RefusalClass
-from ..transfer_utils import raise_with_distinct_cause, reconcile_error, safe_call
+from ..transfer_utils import raise_with_distinct_cause, reconcile_error
+from . import gate_retest, pending_load_relief
 
 if TYPE_CHECKING:  # annotation only; the raise sites resolve it through runtime
     from .gate_fsdp import FsdpGateProofError
@@ -52,6 +53,7 @@ class CeremonyEvidence:
     fsdp_reload_proof: bool
     cross_mode: dict | None
     cross_reference_latent: dict | None
+    retest: Any = None  # nodes/gate_retest.Retest: the verdict lifts what it does not cover
 
 
 def gather_ceremony_evidence(
@@ -80,6 +82,7 @@ def gather_ceremony_evidence(
     # first-use ceremony. Preserve an outer auto-gate guard when this helper is
     # called from the automatic path.
     from .common import _AUTO_GATE_ACTIVE, _restore_auto_gate_active
+    from .gate_dual import ceremony_stacks, fold_uncond_cycle, single_model_contexts
     from .gate_identity import bind_request, capture
     from .slab_proof import establish
 
@@ -95,13 +98,12 @@ def gather_ceremony_evidence(
     # both writers swallow a failed append, and a re-attempt from the abort arm
     # would fail the same way while duplicating the row on the retry path.
     terminal_row_written = False
-    # Whether the retest transaction was opened. A terminal row supersedes a
-    # RETESTING row; with no such row it supersedes whatever the ledger last
-    # said, which is the inherited PASS the ceremony has not yet revoked.
-    retest_opened = False
-    retest_tokens: list = []
     if fsdp_scope_state is None:
         fsdp_scope_state = {}
+    # The retest transaction (nodes/gate_retest). A terminal row supersedes a
+    # RETESTING row; with no such row it supersedes whatever the ledger last
+    # said, which is the inherited PASS the ceremony has not yet revoked.
+    retest = gate_retest.Retest(fsdp_scope_state)
     fsdp_proof_scope = bool(
         fsdp_scope_state and fsdp_scope_state.get("required")
     )
@@ -116,10 +118,13 @@ def gather_ceremony_evidence(
 
         def transaction_render(render_model, render_request, render_latent, **render_kwargs):
             runtime["require_transaction_unchanged"](transaction_versions)
-            rendered = runtime["run_render"](
-                render_model, render_request, render_latent, **render_kwargs)
+            rendered = retest.note_render(runtime["run_render"](  # kept before any later fault
+                render_model, render_request, render_latent, **render_kwargs))
             runtime["require_transaction_unchanged"](transaction_versions)
             return rendered
+
+        def note_cycle(rows: Any, swaps: bool) -> None:
+            retest.note_cycle(rows, swaps, handle)  # classified before any later fault
         original_worker_args = runtime["_effective_worker_args"](model, handle)
         # Every ceremony leg uses this pinned handle and immutable worker-policy
         # snapshot. The mutable Comfy graph object may be quarantined by another
@@ -129,7 +134,7 @@ def gather_ceremony_evidence(
             model, original_worker_args, handle=handle)
         model_request, key, ceremony_identity, artifacts, artifact_binding = capture(
             ceremony_model, frozen_request.get("uncond_model"))
-        stack = [dict(entry) for entry in model_request.get("loras") or []]
+        stack, cond_stack = ceremony_stacks(model_request, frozen_request)
         # Every render, swap, and ledger row shares this transaction snapshot.
         commit = ceremony_identity["comfy"]
         lazy_swap_applicable = (
@@ -189,12 +194,18 @@ def gather_ceremony_evidence(
             resolved_topology,
             resolved_attention,
         )
+        # A PASS covers exactly the path its check exercised. Under a sharded
+        # topology that is neither Fleet's world-1 path nor an explicit-on slab
+        # sibling, so the check revokes, and vouches for, only its own context;
+        # a dual render's key is one Fleet never reads, so a dual check names no
+        # Fleet context either, its explicit-on sibling included.
+        potential_sibling_contexts = single_model_contexts(potential_sibling_contexts, frozen_request)
         retest_contexts = (
             [capability_context]
-            if fsdp_proof_scope
+            if resolved_fsdp
             else [
                 capability_context,
-                fleet_capability_context,
+                *([] if frozen_request.get("uncond_model") is not None else [fleet_capability_context]),
                 *potential_sibling_contexts,
             ]
         )
@@ -220,6 +231,11 @@ def gather_ceremony_evidence(
                 fsdp_scope_state["cleanup_confirmed"] = True
                 raise runtime["FsdpGateProofError"](
                     sentence, verdict="INCONCLUSIVE")
+        else:  # a residency proof prices the request on its own path first
+            runtime["gate_capacity_stop"].stop_unless_request_fits(
+                ceremony_model, frozen_request, frozen_latent, capacity_row,
+                origin=origin, run_id=run_id, loras=len(stack),
+                worker_args=original_worker_args)
         ledger.begin_retest_required(
             key,
             artifacts,
@@ -231,24 +247,24 @@ def gather_ceremony_evidence(
                 "origin": origin,
                 "run_id": run_id,
                 "phase": "ceremony-preflight",
+                "retest_id": retest.retest_id,  # a fleet fault's withdrawal names it
+                # Where the explicit-on siblings start (consent_quarantine._copied_here).
+                "siblings_from": max(1, len(retest_contexts) - len(potential_sibling_contexts)),
             },
         )
-        retest_opened = True
-        retest_tokens = [
+        retest.open(runtime, ledger, key, artifacts, commit, retest_contexts, [
             runtime["gate_verdict_token"](key, artifacts.current, commit, context)
-            for context in retest_contexts
-        ]
-        runtime["_publish_process_gate_verdicts"](retest_tokens, "INCONCLUSIVE")
+            for context in retest_contexts])
         cycle_token = runtime["render_setup_token"](
             ceremony_model, frozen_latent, cfg_value, handle)
         provenance_attestor("pre", handle, cycle_token)
-        # B must come from a clean disk load. Without this unload, auto-gating
-        # runs after the user's first render and can use an already-corrupted
-        # lazy-swap resident as its "reference", allowing identically wrong
-        # B/A renders to pass.
+        # B must come from a clean disk load: else auto-gating after the user's first render could take
+        # a corrupted lazy-swap resident as its "reference" and pass identically wrong B/A renders.
+        # The record empties at the answer: B's own render site then frees the driver for it.
         runtime["require_confirmed_fsdp_unload"](
-            handle.call_all("unload", timeout_s=600), handle, fsdp_proof_scope,
+            pending_load_relief.all_ranks_unload(handle), handle, fsdp_proof_scope,
             phase="baseline")
+        retest.dispatched = True  # from here a fleet fault can come from the fast path
         b = transaction_render(
             ceremony_model,
             bind_request(runtime["copy_transaction"](frozen_request), artifact_binding),
@@ -303,15 +319,19 @@ def gather_ceremony_evidence(
                     verdict="INCONCLUSIVE",
                 )
         else:
-            raw_cycle = handle.call_all(
+            raw_cycle = fold_uncond_cycle(handle, handle.call_all(
                 "gate_swap_cycle", model_request["unet_name"],
-                dict(model_request.get("options") or {}), stack, ceremony_identity,
-                timeout_s=1800, **runtime["mesh_setup"].token_kwargs(cycle_token))
+                dict(model_request.get("options") or {}), cond_stack, ceremony_identity,
+                timeout_s=1800, **runtime["mesh_setup"].token_kwargs(cycle_token)),
+                frozen_request, artifact_binding, cycle_token,
+                note=lambda rows: note_cycle(rows, bool(cond_stack)))
+            note_cycle(raw_cycle, bool(stack))
             slab_proof = establish(
                 ceremony_model, model_request, frozen_request,
                 artifact_binding, ceremony_identity, frozen_latent,
                 cfg_value, steps_hint, handle, original_worker_args, b, raw_cycle,
-                transaction_render)
+                transaction_render, fsdp=resolved_fsdp,  # FSDP runs no slab path
+                note_cycle=note_cycle)
             b, cycle = slab_proof.b, slab_proof.cycle
             conclusive, reasons = slab_proof.conclusive, slab_proof.reasons
         # A no-LoRA, non-slab ceremony has no ordinary risky lineage to prove
@@ -323,6 +343,8 @@ def gather_ceremony_evidence(
 
             conclusive, reasons = residency_mode.leverless_ceremony_verdict(
                 original_worker_args, reasons)
+        # Swap or slab evidence that leaves the proof unproven counts against the model.
+        retest.against = (not conclusive and bool(stack or slab_proof.expected)) or bool(slab_proof.error)
         a = transaction_render(
             ceremony_model,
             bind_request(runtime["copy_transaction"](frozen_request), artifact_binding),
@@ -349,16 +371,22 @@ def gather_ceremony_evidence(
                 transaction_render=transaction_render,
                 bind_request=bind_request,
             )
+            retest.against = retest.against or (cross_mode or {}).get("verdict") == "FAIL"
         if runtime["_effective_worker_args"](model, handle) != original_worker_args:
             raise RuntimeError(
                 "identity-gate worker policy changed during the ceremony; "
                 "discarding the verdict")
         provenance_attestor("post", handle, cycle_token)
     except BaseException as exc:
+        if isinstance(exc, runtime["gate_capacity_stop"].CeremonyCapacityStop):
+            ceremony_error = exc  # its one row is written; nothing to close or take
+            raise
         fsdp_refusal: FsdpGateProofError | None = None
         settled_tag = None
         retracted = False
-        if fsdp_proof_scope and isinstance(exc, Exception):
+        # A fault of the fleet is no verdict: the FSDP proof withdraws as a residency proof does.
+        fsdp_fleet = fsdp_proof_scope and retest.withdrawable(exc)
+        if fsdp_proof_scope and isinstance(exc, Exception) and not fsdp_fleet:
             settled_tag = runtime["settled_refusal_tag"](exc)
             if isinstance(exc, runtime["FsdpGateProofError"]):
                 fsdp_refusal = exc
@@ -390,7 +418,10 @@ def gather_ceremony_evidence(
             else:
                 fsdp_refusal = runtime["aborted_proof_error"](exc)
         ceremony_error = fsdp_refusal if fsdp_refusal is not None else exc
-        if fsdp_proof_scope and isinstance(exc, Exception):
+        if fsdp_fleet:
+            retest.withdraw(exc, origin=origin, run_id=run_id, model=str(capacity_row[-1]
+                            if capacity_row else getattr(model, "unet_name", "")))
+        elif fsdp_proof_scope and isinstance(exc, Exception):
             # FSDP only: capacity_row is bound before the price runs, and an
             # ordinary residency ceremony opens two or more retest contexts
             # that one terminal row cannot supersede; those orphans belong to
@@ -404,8 +435,8 @@ def gather_ceremony_evidence(
             retracted = runtime["close_aborted_proof"](
                 runtime, capacity_row=capacity_row, origin=origin,
                 run_id=run_id, tag=settled_tag, exc=exc,
-                ceremony_error=ceremony_error, retest_tokens=retest_tokens,
-                row_written=terminal_row_written or not retest_opened)
+                ceremony_error=ceremony_error, retest_tokens=retest.tokens,
+                row_written=terminal_row_written or not retest.opened)
         if fsdp_proof_scope and handle is not None:
             runtime["cleanup_aborted_fsdp_proof"](
                 handle,
@@ -414,37 +445,15 @@ def gather_ceremony_evidence(
                 state=fsdp_scope_state,
             )
         # An identity drift (or any other aborted ceremony) proves nothing.
-        # Residency/swap proofs force stock before surfacing the error. FSDP
-        # has no same-topology stock fallback, so its typed refusal propagates.
-        if fsdp_proof_scope:
-            runtime["log_aborted_proof"](
-                runtime["log"], settled_tag, retracted, exc)
-        else:
-            safe_call(runtime["log"].error, "identity gate aborted (%r); forcing stock residency", exc)
-        from ..adapters.sol_attention import is_sol_waiver_refusal
-
-        # A ceremony that aborted on the sol-attn accuracy waiver proves
-        # nothing about residency either, and quarantining slab and lazy-swap
-        # would blame them for a kernel the operator chose. Bounded like the
-        # class-U rescue exemption in quarantine_unproven_paths: one named
-        # guard, read from the refusal tag, not from the message text.
-        sol_waiver_abort = is_sol_waiver_refusal(exc)
-        if sol_waiver_abort:
-            safe_call(runtime["log"].error,
-                      "identity gate aborted on the sol-attn accuracy waiver "
-                      "(%r); residency levers unchanged", exc)
-        if handle is not None and not fsdp_proof_scope and not sol_waiver_abort:
-            try:
-                runtime["_force_stock_quarantine"](model, handle, cause=exc)
-            except BaseException as cleanup_exc:
-                safe_call(runtime["log"].error,
-                          "identity-gate stock quarantine failed while preserving "
-                          "%r: %r", ceremony_error, cleanup_exc)
-                winner, cause = reconcile_error(
-                    ceremony_error, cleanup_exc, "identity-gate stock fallback failed")
-                ceremony_error = winner
-                if winner is not exc:
-                    raise_with_distinct_cause(winner, cause)
+        # Residency/swap proofs force stock before surfacing the error, unless a
+        # fault of the fleet stopped them (gate_retest). FSDP has no
+        # same-topology stock fallback, so its typed refusal propagates.
+        if fsdp_proof_scope and not fsdp_fleet:
+            runtime["log_aborted_proof"](runtime["log"], settled_tag, retracted, exc)
+        elif not fsdp_proof_scope:
+            ceremony_error = gate_retest.settle_residency_abort(
+                runtime, retest, exc, model=model, handle=handle, request=request,
+                ceremony_error=ceremony_error, origin=origin, run_id=run_id)
         if fsdp_refusal is not None and fsdp_refusal is not exc:
             raise fsdp_refusal from exc
         raise
@@ -487,4 +496,5 @@ def gather_ceremony_evidence(
         fsdp_reload_proof=fsdp_reload_proof,
         cross_mode=cross_mode,
         cross_reference_latent=cross_reference_latent,
+        retest=retest,
     )

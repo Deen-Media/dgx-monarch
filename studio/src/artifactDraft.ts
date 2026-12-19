@@ -2,7 +2,7 @@ import { restoreDraft } from './model.ts';
 import type { Artifact, Job, Workflow } from './contracts';
 import type { Draft } from './model';
 import { effectivePrompt } from './recordedSettings.ts';
-import { roundedNumber } from './exactJson.ts';
+import { lostDigits } from './exactJson.ts';
 
 /** Reuse the actual submitted graph; its seeds, styles and LoRAs are already resolved. */
 export function artifactDraft(artifact: Artifact, job: Job, operation?: string): Draft {
@@ -54,10 +54,11 @@ export function artifactDraft(artifact: Artifact, job: Job, operation?: string):
  * The whole numbers above 2**53 - 1 a draft would hold, each named by its prompt input
  * (`node id.input name`) or its path. A draft holds plain numbers, so it would carry such a
  * number rounded and send it changed: exactJob's BigInt gives the digits, and a number the
- * browser already rounded has none.
+ * browser already rounded has none. A float of 1e21 or more is none of these: the draft holds
+ * it as the record does and sends it in exponent form, so it loads.
  */
 function largeNumbers(value: unknown, path: string[] = []): { input: boolean; text: string }[] {
-  if (typeof value === 'bigint' || roundedNumber(value)) {
+  if (typeof value === 'bigint' || lostDigits(value)) {
     const input = path.length === 4 && path[0] === 'workflow' && path[2] === 'inputs';
     const name = input ? `${path[1]}.${path[3]}` : path.join('.');
     const text =
@@ -68,6 +69,16 @@ function largeNumbers(value: unknown, path: string[] = []): { input: boolean; te
   }
   if (value === null || typeof value !== 'object') return [];
   return Object.entries(value).flatMap(([key, item]) => largeNumbers(item, [...path, key]));
+}
+
+/**
+ * The notice after Reuse settings, Upscale or Load workflow loads a recorded draft. Send to edit
+ * takes its own path and says what it bound.
+ */
+export function reuseNotice(operation?: string): string {
+  return operation
+    ? `Output lineage attached. Set the corresponding workflow asset input before generating ${operation}.`
+    : 'Recorded settings loaded into a new editable draft.';
 }
 
 /** The snapshot's current copy of a chosen artifact, or the chosen copy when the snapshot omits it. */

@@ -9,7 +9,15 @@ from __future__ import annotations
 import copy
 import uuid
 
-from .. import mesh_setup, native_return_latch, runtime_observer, sampling_contract, telemetry_fleet
+from .. import (
+    box_names,
+    cancel_landing,
+    mesh_setup,
+    native_return_latch,
+    runtime_observer,
+    sampling_contract,
+    telemetry_fleet,
+)
 from ..constants import MODEL_TYPE, NODE_CATEGORY
 from ..log import get_logger
 from ..mesh import ensure_live, mark_defunct_on_supervision_failure
@@ -22,25 +30,28 @@ from ..transfer_utils import (
     reconcile_error,
     safe_note,
 )
-from . import consent_waiver, model_patch_preflight
+from . import consent_waiver, fleet_price, model_patch_preflight
 from .abandoned_heal import HealOutcome, heal_abandoned_wedge_once
 from .common import ModelSpec, conditioning_for_wire
 from .fleet_cleanup import (
     _cancel_fleet_pending,
     _close_fleet_progress,
+    _close_session_preserving_primary,
     _drain_fleet_collections,
     _FleetPending,
     _retire_fleet_audit,
     _retire_fleet_future,
 )
 from .fleet_jobs import MAX_FLEET_JOBS as MAX_FLEET_JOBS
-from .fleet_jobs import build_jobs
+from .fleet_jobs import WaveResidency, build_jobs
 from .fleet_policy import (
     _fleet_worker_policy as _fleet_worker_policy,
 )
 from .fleet_policy import (
     _FleetAuthorization as _FleetAuthorization,
 )
+from .gate_quarantine_scope import restore_requested_levers
+from .refusal_lead import lead_with_refusal
 from .render_preflight import (
     latent_without_topology_metadata as _latent_without_topology_metadata,
 )
@@ -52,29 +63,6 @@ from .render_session import RenderSession
 from .samplers import _aggregate_render_outputs, _sampler_names, _scheduler_names
 
 log = get_logger(__name__)
-
-
-def _close_session_preserving_primary(
-    session: RenderSession, primary: BaseException | None
-) -> None:
-    """Close Fleet ownership; cancellation outranks an ordinary render failure."""
-    cleanup_error: BaseException | None = None
-    for _attempt in range(2):
-        try:
-            session.close()
-        except BaseException as cleanup_exc:
-            cleanup_error = prefer_error(
-                cleanup_error, cleanup_exc, "fleet session close retry failed")
-        else:
-            break
-    if cleanup_error is None:
-        return
-    if primary is None:
-        raise cleanup_error
-    winner, cause = reconcile_error(
-        primary, cleanup_error, "fleet session close failed")
-    if winner is not primary:
-        raise_with_distinct_cause(winner, cause)
 
 
 def _collect_fleet_wave(handle, pending: list, results: list, timeout_s: float,
@@ -135,6 +123,8 @@ def _collect_fleet_wave(handle, pending: list, results: list, timeout_s: float,
                 output, stamps)
         # Recorded with the job's output: a rejected reply leaves its telemetry row open.
         telemetry_fleet.fleet_jobs.record_job(item.job_index, item.rank, result)
+        if item.residency is not None:
+            item.residency.confirm(item.rank, result)
         runtime_observer.fleet_result(item, result)
         log.info(
             "fleet job %d/%d done on %s rank %s in %.1fs", item.job_index + 1,
@@ -248,6 +238,7 @@ class DGXMonarchFleetKSampler:
     FUNCTION = "fleet"
     CATEGORY = NODE_CATEGORY
 
+    @lead_with_refusal
     def fleet(self, model, clip, negative, latent_image, prompts, noise_seed,
               steps, cfg, sampler_name, scheduler, positive=None, unique_id=None):
         # INPUT_IS_LIST: every arg arrives as a list; widgets are 1-element.
@@ -261,6 +252,7 @@ class DGXMonarchFleetKSampler:
         source_latent = dict(latent_image[0])
         consent_waiver.validate_inherited_stamps(source_latent)
         latent = _latent_without_topology_metadata(source_latent)
+        model_patch_preflight.preflight_h3_sigma_shift(spec, {}, latent)  # and the H3 shift (#144)
         prompts_text = prompts[0]
         base_seed, steps_n = int(noise_seed[0]), int(steps[0])
         cfg_v = float(cfg[0])
@@ -276,6 +268,9 @@ class DGXMonarchFleetKSampler:
                 tokens = clip0.tokenize(job["text"])
                 job["positive"] = clip0.encode_from_tokens_scheduled(tokens)
 
+        # Another combination's aborted ceremony proved nothing about this one,
+        # so it starts from the levers the graph asked for, as a sampler does.
+        restore_requested_levers(spec)
         mesh = spec.mesh
         handle = ensure_live(mesh.handle)
         # Abandoned leases alone would refuse the first dispatch, so heal them
@@ -362,7 +357,14 @@ class DGXMonarchFleetKSampler:
         results: list = [None] * len(jobs)
         job_outputs: list = [None] * len(jobs)
         pending: list = []
+        local = box_names.local_actor_indices(handle) if authorization.model_request else ()
+        residency: WaveResidency
         for i, job in enumerate(jobs):
+            if i % world == 0:
+                width = min(world, len(jobs) - i)
+                before_lease = fleet_price.preflight(
+                    spec, handle, authorization, jobs[i:i + width], local, latent, cfg_v, sampler)
+                residency = WaveResidency(local, width, authorization.model_request, handle)
             try:
                 progress = None
                 future = None
@@ -396,16 +398,22 @@ class DGXMonarchFleetKSampler:
                         authorization.residency_grant)
                 render_id = request["_dgxm_render_id"]
                 consent_waiver.stamp_request(request, spec, Topology(world=1), 1, render_id)
+                # A world-one job has one result leader, so its done ends the stream.
+                monitor = cancel_landing.Monitor(handle, render_id)
                 progress = ProgressReceiver(
-                    steps_n, on_step=on_step(i), track_render=True,
-                    on_cancel=lambda rid=render_id: handle.cancel_sample(rid, wait=False))
+                    steps_n, on_step=on_step(i), track_render=True, leaders=1,
+                    on_cancel=monitor)
                 progress.__enter__()
+                if before_lease is not None:
+                    before_lease()
                 future = mesh_setup.prepare_sample(handle, setup_token)
                 submit_kwargs = mesh_setup.token_kwargs(setup_token)
                 if future is not None:
+                    monitor.bind(future)
                     session.track(future)
                     submit_kwargs["authority"] = future
                 execution_scope = runtime_observer.prepare(request, i)
+                residency.dispatch(i % world)
                 submitted = handle.submit_sample_to(
                     i % world, request, progress_port=progress.port,
                     **submit_kwargs)
@@ -415,7 +423,7 @@ class DGXMonarchFleetKSampler:
                 elif submitted is not future:
                     raise RuntimeError(
                         "fleet sample dispatch replaced its prepared authority")
-                entry = _FleetPending(i, future, progress, render_id, i % world)
+                entry = _FleetPending(i, future, progress, render_id, i % world, residency=residency)
                 entry._execution_scope = runtime_observer.dispatch(request, handle, Topology(world=1), execution_scope)
                 pending.append(entry)
                 published = True
@@ -423,11 +431,12 @@ class DGXMonarchFleetKSampler:
                 # Keep at most `world` jobs in flight.
                 if len(pending) == world or i == len(jobs) - 1:
                     _collect_fleet_wave(
-                        handle, pending, results,
-                        max(900.0, steps_n * 120.0), len(jobs),
-                        job_outputs=job_outputs, latent_template=sampling_contract.latent_without_size_tags(latent),
+                        handle, pending, results, max(900.0, steps_n * 120.0), len(jobs),
+                        job_outputs=job_outputs,
+                        latent_template=sampling_contract.latent_without_size_tags(latent),
                         source_latent=source_latent,
                     )
+                    residency.finish()
             except BaseException as exc:
                 cleanup_error: BaseException | None = None
                 interrupted_entry = locals().get("entry")
@@ -439,8 +448,9 @@ class DGXMonarchFleetKSampler:
                 interrupted_progress = locals().get("progress")
                 interrupted_render_id = locals().get("render_id")
                 for callback, label in (
-                    (lambda rid=interrupted_render_id:
-                     _cancel_fleet_pending(handle, pending, extra_render_id=rid),
+                    (lambda rid=interrupted_render_id, future=interrupted_future:
+                     _cancel_fleet_pending(handle, pending, extra_render_id=rid,
+                                           extra_future=future),
                      "fleet cancellation before abort drain failed"),
                     (lambda future=interrupted_future, published=was_published:
                      _retire_fleet_future(future, consumed=False)
@@ -472,6 +482,7 @@ class DGXMonarchFleetKSampler:
                     if stage_error is not None:
                         cleanup_error = prefer_error(
                             cleanup_error, stage_error, label)
+                residency.finish()
                 if isinstance(exc, Exception):
                     try:
                         mark_defunct_on_supervision_failure(handle, exc)

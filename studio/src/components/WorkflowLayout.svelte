@@ -3,6 +3,7 @@
   import { fieldLabel } from '../model';
   import { layoutWorkflow, unchangedWorkflow } from '../workflowLayout';
   import { numberField } from '../numberField';
+  import { readDraftJSON } from '../exactJson';
   import type { ChangeDraft, InspectWorkflow, ReportError } from '../contracts';
   let {
     draft,
@@ -38,6 +39,18 @@
       target,
     };
     await inspect(workflow, draft.workflowName, true);
+  }
+  /** Check the edited text and load it; a typed whole number the draft would change is refused. */
+  function validateEdited() {
+    try {
+      const edited = readDraftJSON(rawWorkflow, 'The edited workflow') as NonNullable<
+        Draft['workflow']
+      >;
+      const unchanged = unchangedWorkflow($state.snapshot(draft.workflow), edited);
+      void inspect(edited, draft.workflowName, unchanged);
+    } catch (e) {
+      fail(e);
+    }
   }
 </script>
 
@@ -92,18 +105,7 @@
     class="mono"
     bind:value={rawWorkflow}
     spellcheck="false"
-    aria-label="Workflow JSON"></textarea><button
-    onclick={() => {
-      try {
-        const edited = JSON.parse(rawWorkflow);
-        void inspect(
-          edited,
-          draft.workflowName,
-          unchangedWorkflow($state.snapshot(draft.workflow), edited),
-        );
-      } catch (e) {
-        fail(e);
-      }
-    }}>Validate edited workflow</button
+    aria-label="Workflow JSON"></textarea><button onclick={validateEdited}
+    >Validate edited workflow</button
   >
 </details>

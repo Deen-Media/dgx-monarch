@@ -8,12 +8,12 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    80
    ],
    "size": [
-    315,
-    80
+    560,
+    842
    ],
    "flags": {},
    "order": 1,
@@ -93,7 +93,7 @@
     "Node name for S&R": "Note"
    },
    "widgets_values": [
-    "Wan SCAIL-2 puts your character into your driving video at 896x512, 81 frames (about 5 s at 16 fps), 40 steps at cfg 5.0 with euler on the simple schedule, an SD3 sampling shift of 5.0 and the DPO LoRA at strength 1.0. That is the official Comfy base recipe with turbo off, and it is the contract docs/VALIDATION.md records. It takes four media inputs, all yours: no ComfyUI install ships any of them, so all four shipped filenames are placeholders. One Load Video takes the driving clip and the other takes its colored per-identity mask; one Load Image takes the reference character and the other takes that character's mask. Both modes require the masks. This graph ships Replacement Mode, which wants a white background on the driving mask and a black background on the reference mask; Animation Mode (replacement_mode false) wants the reverse, and without a correct mask Animation behaves like Replacement. To have the masks drawn for you, add the stock SAM3 nodes: Load Checkpoint on sam3.1_multiplex_fp16.safetensors, a CLIP Text Encode naming the tracking target (the official graph writes `human`, which is a tracking target, not the render prompt), one SAM3 Video Track per media input, then Create SCAIL-2 Colored Mask, whose own replacement_mode must match the one here. That route needs its own SAM3 checkpoint, so this graph leaves it out and starts from mask media you already have. Wan SCAIL-2 resizes each input itself, the pose pair to half the render size and the reference pair to full size, so the four files need not match in resolution. Frame counts do matter: the driving clip and its mask are trimmed together to the shorter of the two. Width and height must both divide by 32, and length sits on the 4k+1 grid. The graph renders one 81-frame chunk; longer video is manual, ceil(total_frames / 76) Queue presses, each wiring video_frame_offset from the previous chunk's fourth output and previous_frames from the previous chunk's decoded frames. Nothing here queues its own segments. The negative is empty, as the official SCAIL-2 template ships it, instead of the long Wan 2.1 house negative other graphs here use. 40 steps at cfg 5.0 on a 14B video model is a long first render, and the driver prices the activation footprint before dispatch and can refuse it (docs/TROUBLESHOOTING.md #47): run the small probe from #47 first, 384x384 at length 17 with auto_gate off on the Init node, then return to this geometry. The official fast preset (lightx2v rank64 at 0.8, six steps, cfg 1.0) is left out, because a distilled cfg 1.0 path is not the sampler contract this row was measured against. Tests cover FP8-scaled synthetic-conditioning auto/Ulysses: cold and warm renders completed, and the decoded 81-frame one-step probe matched its local reference exactly. Arbitrary driving media, Turbo, FSDP and unlisted LoRA settings have no passing reference comparison. VAE Decode returns an image batch; Save Image writes numbered frames. For a video file, use the stock Create Video and Save Video nodes. The first render of a new model runs the identity gate, comparing the mesh with a stock single-GPU load before producing pixels. Allow a few minutes for proof renders. Later renders of the same combination skip the gate. Expects wan2.1_14B_SCAIL_2_fp8_scaled.safetensors in models/diffusion_models, wan2.1_SCAIL_2_DPO_lora_bf16.safetensors in models/loras, umt5_xxl_fp8_e4m3fn_scaled.safetensors in models/text_encoders, clip_vision_h.safetensors in models/clip_vision, and wan_2.1_vae.safetensors in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
+    "Wan SCAIL-2 puts your character into your driving video at 896x512, 81 frames (about 5 s at 16 fps), 40 steps at cfg 5.0 with euler on the simple schedule, an SD3 sampling shift of 5.0 and the DPO LoRA at strength 1.0. That is the official Comfy base recipe with turbo off, and it is the contract docs/VALIDATION.md records. It takes four media inputs. No ComfyUI install ships any of them, and the four the pack places are drawn stand-ins. One Load Video takes the driving clip and the other takes its colored per-identity mask; one Load Image takes the reference character and the other takes that character's mask. Both modes require the masks. This graph ships Replacement Mode, which wants a white background on the driving mask and a black background on the reference mask; Animation Mode (replacement_mode false) wants the reverse, and without a correct mask Animation behaves like Replacement. In both masks a character takes the same color, from the palette Create SCAIL-2 Colored Mask paints with, blue for the first, as the placed stand-ins draw it; white and black are grounds, not character colors. To have the masks drawn for you, add the stock SAM3 nodes: Load Checkpoint on sam3.1_multiplex_fp16.safetensors, a CLIP Text Encode naming the tracking target (the official graph writes `human`, which is a tracking target, not the render prompt), one SAM3 Video Track per media input, then Create SCAIL-2 Colored Mask, whose own replacement_mode must match the one here. That route needs its own SAM3 checkpoint, so this graph leaves it out and starts from mask media you already have. Wan SCAIL-2 resizes each input itself, the pose pair to half the render size and the reference pair to full size, so the four files need not match in resolution. Frame counts do matter: the driving clip and its mask are trimmed together to the shorter of the two. Width and height must both divide by 32, and length sits on the 4k+1 grid. The graph renders one 81-frame chunk; longer video is manual, ceil(total_frames / 76) Queue presses, each wiring video_frame_offset from the previous chunk's fourth output and previous_frames from the previous chunk's decoded frames. Nothing here queues its own segments. The negative is empty, as the official SCAIL-2 template ships it, instead of the long Wan 2.1 house negative other graphs here use. 40 steps at cfg 5.0 on a 14B video model is a long first render, and the driver prices the activation footprint before dispatch and can refuse it (docs/TROUBLESHOOTING.md #47): run the small probe from #47 first, 384x384 at length 17 with auto_gate off on the Init node, then return to this geometry. The official fast preset (lightx2v rank64 at 0.8, six steps, cfg 1.0) is left out, because a distilled cfg 1.0 path is not the sampler contract this row was measured against. Tests cover FP8-scaled synthetic-conditioning auto/Ulysses: cold and warm renders completed, and the decoded 81-frame one-step probe matched its local reference exactly. Arbitrary driving media, Turbo, FSDP and unlisted LoRA settings have no passing reference comparison. VAE Decode returns an image batch; Save Image writes numbered frames. For a video file, use the stock Create Video and Save Video nodes. The first render of a new model, LoRA and residency combination runs the identity gate before any pixels, on this graph's mesh and topology: proof renders of at most two steps, from a fresh load before and after the swap or reload under test, must match bit for bit, and with slab residency on, one more render with slab off must match too. Allow a few minutes for these two to four proof renders. Later renders of the same combination skip the gate. Expects wan2.1_14B_SCAIL_2_fp8_scaled.safetensors in models/diffusion_models, wan2.1_SCAIL_2_DPO_lora_bf16.safetensors in models/loras, umt5_xxl_fp8_e4m3fn_scaled.safetensors in models/text_encoders, clip_vision_h.safetensors in models/clip_vision, and wan_2.1_vae.safetensors in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it. The pack places a demo file drawn from code under each name this graph loads that ComfyUI's input folder lacks; one you delete comes back at the next start unless DGXM_DEMO_INPUTS=off is set. Load your own for real work."
    ],
    "title": "DGX Monarch | Wan SCAIL-2 character replacement"
   },
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    1020,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -144,7 +144,7 @@
    "id": 4,
    "type": "DGXMonarchLoraLoader",
    "pos": [
-    760,
+    1371,
     80
    ],
    "size": [
@@ -187,7 +187,7 @@
    "id": 5,
    "type": "DGXMonarchModelSamplingSD3",
    "pos": [
-    1100,
+    1715,
     80
    ],
    "size": [
@@ -228,8 +228,8 @@
    "id": 6,
    "type": "CLIPLoader",
    "pos": [
-    80,
-    460
+    680,
+    940
    ],
    "size": [
     315,
@@ -263,12 +263,12 @@
    "id": 7,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    460
+    1020,
+    940
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 6,
@@ -301,12 +301,12 @@
    "id": 8,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    650
+    1020,
+    1130
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 7,
@@ -339,8 +339,8 @@
    "id": 9,
    "type": "VAELoader",
    "pos": [
-    80,
-    1220
+    680,
+    3108
    ],
    "size": [
     315,
@@ -372,12 +372,12 @@
    "id": 10,
    "type": "LoadVideo",
    "pos": [
-    80,
-    840
+    680,
+    1716
    ],
    "size": [
     315,
-    96
+    646
    ],
    "flags": {},
    "order": 9,
@@ -405,8 +405,8 @@
    "id": 11,
    "type": "GetVideoComponents",
    "pos": [
-    420,
-    840
+    1020,
+    1716
    ],
    "size": [
     315,
@@ -465,12 +465,12 @@
    "id": 12,
    "type": "LoadVideo",
    "pos": [
-    80,
-    1030
+    680,
+    2412
    ],
    "size": [
     315,
-    96
+    646
    ],
    "flags": {},
    "order": 11,
@@ -498,8 +498,8 @@
    "id": 13,
    "type": "GetVideoComponents",
    "pos": [
-    420,
-    1030
+    1020,
+    2412
    ],
    "size": [
     315,
@@ -558,12 +558,12 @@
    "id": 14,
    "type": "LoadImage",
    "pos": [
-    80,
-    650
+    680,
+    1130
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 13,
@@ -598,12 +598,12 @@
    "id": 15,
    "type": "LoadImage",
    "pos": [
-    80,
-    1410
+    680,
+    3298
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
    "order": 14,
@@ -637,8 +637,8 @@
    "id": 16,
    "type": "CLIPVisionLoader",
    "pos": [
-    420,
-    1220
+    1020,
+    3108
    ],
    "size": [
     315,
@@ -669,8 +669,8 @@
    "id": 17,
    "type": "CLIPVisionEncode",
    "pos": [
-    760,
-    1220
+    1371,
+    3108
    ],
    "size": [
     315,
@@ -712,11 +712,11 @@
    "id": 18,
    "type": "WanSCAILToVideo",
    "pos": [
-    760,
-    650
+    1371,
+    1130
    ],
    "size": [
-    315,
+    319,
     536
    ],
    "flags": {},
@@ -821,8 +821,8 @@
    "id": 19,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1440,
-    270
+    2055,
+    596
    ],
    "size": [
     315,
@@ -889,8 +889,8 @@
    "id": 20,
    "type": "VAEDecode",
    "pos": [
-    1780,
-    270
+    2395,
+    596
    ],
    "size": [
     315,
@@ -930,12 +930,12 @@
    "id": 21,
    "type": "SaveImage",
    "pos": [
-    2120,
-    270
+    2735,
+    596
    ],
    "size": [
     315,
-    96
+    282
    ],
    "flags": {},
    "order": 20,

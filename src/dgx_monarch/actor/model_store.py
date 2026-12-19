@@ -16,11 +16,14 @@ from ..capacity_fit import SLAB_VOUCHED_FAMILIES as SLAB_VOUCHED_FAMILIES
 from ..constants import TRANSITION_REUSE
 from ..log import get_logger
 from ..mesh_safety import stock_load_preflight  # noqa: F401 - read by store_load
+from ..residency_mode import normalize_options as normalize_options
 from ..transfer_utils import failure_summary
 from . import (
+    in_place_fallback,
     lora_shape_guard,
     resident_ledger,
     slab_lifetime,
+    stock_open,
     store_bake,
     store_detect,
     store_family,
@@ -83,13 +86,6 @@ def memoize_family(path: str, family: str) -> None:
         min_size=_FAMILY_MEMO_MIN_BYTES)
 
 
-def normalize_options(options: dict | None) -> tuple:
-    """Canonical, hashable form of loader options (weight dtype etc)."""
-    if not options:
-        return ()
-    return tuple(sorted((str(k), str(v)) for k, v in options.items()))
-
-
 def lora_signature(lora_stack: list[dict] | None) -> tuple:
     """Hashable signature of a lora stack: ((name, strength), ...) in order."""
     if not lora_stack:
@@ -113,8 +109,8 @@ class ModelStore:
     def __init__(self) -> None:
         self.current: StoredModel | None = None
         self.uncond: StoredModel | None = None  # second model slot for the dual-model guider (Ideogram4)
-        # comfy's unload_all_models() is global: dropping or quant-hot-swapping one
-        # slot evicts the other slot's GPU weights too. Instance lifetime, keyed by
+        # comfy's unload_all_models() is global: a quant hot-swap, or the drop of a slab or
+        # shard build, evicts the other slot's GPU weights too. Instance lifetime, keyed by
         # slot name; a reload or reuse of that slot clears it, and the reuse log says so.
         self._gpu_evicted: set[str] = set()
         # A failed global unload can leave comfy's process-wide model state partly
@@ -254,7 +250,9 @@ class ModelStore:
         # touches store state.
         import comfy.sd as comfy_sd  # noqa: F401
 
+        stock_open.match(self, slot, unet_name, options, lora_stack, fsdp_launch, rescue_consent)
         requested_identity = request_artifact_identity(unet_name, lora_stack)
+        stock_open.guard()
         fsdp_preflight_path = None
         fsdp_checkpoint_proof = None
         if fsdp_launch:
@@ -274,7 +272,7 @@ class ModelStore:
         base_key, request_key = self.make_keys(unet_name, options, lora_stack, quant_kind)
         authoritative_slab_retry = False
 
-        if stored is not None and stored.base_key == base_key and (
+        if in_place_fallback.holds_base(stored, base_key) and (
             store_identity.base_artifact_identity(stored.artifact_identity)
             != store_identity.base_artifact_identity(requested_identity)
             or not store_detect.fsdp_reuse_matches_proof(stored, fsdp_checkpoint_proof)
@@ -286,7 +284,7 @@ class ModelStore:
             )
             stored = None
 
-        if stored is not None and stored.base_key == base_key:
+        if in_place_fallback.holds_base(stored, base_key):
             # Same checkpoint: detection already ran at load time, and the
             # option-derived kind can be weaker (scaled-fp8 checkpoints load
             # through default options). Compare with the detected kind so an
@@ -296,9 +294,15 @@ class ModelStore:
                 log.info("model store [%s]: reloading the first stock load into slab", slot)
                 authoritative_slab_retry = True
                 stored = None
+            elif stock_open.requires_fresh(self, stored, unet_name, options, lora_stack, requested_identity):
+                # Its deferred clones refer to a reader the new stack cannot keep.
+                # Use normal fresh-load pricing and drop before any new model read.
+                stored = None
 
         if stored is not None and stored.request_key == request_key \
-                and stored.artifact_identity == requested_identity:
+                and stored.artifact_identity == requested_identity \
+                and not in_place_fallback.must_reload(self, stored):  # baked in place, no gate PASS sent
+            stock_open.adopted(slot, stored, reuse=True)
             reload_note = ""
             if slot in self._gpu_evicted:
                 self._gpu_evicted.discard(slot)  # this reuse re-materializes it
@@ -306,9 +310,9 @@ class ModelStore:
             log.info("model store [%s]: %s%s -- %s", slot, TRANSITION_REUSE, reload_note, unet_name)
             return stored.active_patcher, TRANSITION_REUSE
 
-        if stored is not None and stored.base_key == base_key:  # before either swap (#129)
+        if in_place_fallback.holds_base(stored, base_key):  # before either swap (#129)
             lora_quant_guard.assert_lora_quant_supported(stored.family, stored.quant_kind, lora_stack)
-        if stored is not None and stored.base_key == base_key and self.lora_low_rss \
+        if in_place_fallback.holds_base(stored, base_key) and self.lora_low_rss \
                 and (stored.unbake is not None or not stored.lora_sig):
             # Low-RSS hot-swap restores verified bytes and re-bakes in place. An
             # ordinary failure drops the slot and falls through to a full load; an
@@ -321,29 +325,39 @@ class ModelStore:
             if result is not None:
                 return result
 
-        if stored is not None and stored.base_key == base_key and not self.lora_low_rss \
+        if in_place_fallback.holds_base(stored, base_key) and not self.lora_low_rss \
                 and not stored.base_baked:
-            # Hot-swap (clone the pristine base, re-apply loras). Skipped in
-            # low_rss: _merge_and_free consumed the base (baked, backup freed), so
-            # it cannot be re-cloned, and a base baked under an earlier low_rss
-            # policy stays unclonable after the policy flips. A stack change then
-            # falls through to a full reload from disk (exact), the low_rss recovery
-            # contract when lazy un-bake is unavailable (an unsupported or ambiguous
-            # quantized encoding, failed capture, or checkpoint changed on disk).
-            return store_bake.hot_swap_transition(
+            # Hot-swap (clone the pristine base, re-apply loras), or None when the swap would
+            # copy the model off the GPU first: then a fresh load. Skipped in low_rss:
+            # _merge_and_free consumed the base (baked, backup freed), so it cannot be
+            # re-cloned, even after the policy flips. A stack change then falls through to a
+            # full reload from disk (exact), the low_rss recovery contract with no lazy un-bake.
+            result = store_bake.hot_swap_transition(
                 self, stored, slot, unet_name, lora_stack, base_key, requested_identity,
                 request_artifact_identity=request_artifact_identity, logger=log)
+            if result is not None:
+                return result
 
-        # Release ensure's local pin before dropping the old slot: USP injection
-        # creates a model reference cycle, so a live local would defeat _drop's
-        # gc.collect() and briefly retain two full DiTs.
-        stored = None
-        return store_load.fresh_load(
-            self, slot, unet_name, options, lora_stack, quant_kind, requested_identity,
-            base_key, on_base_loaded, fsdp_launch, fsdp_preflight_path,
-            fsdp_checkpoint_proof, authoritative_slab_retry, rescue_consent,
-            request_artifact_identity=request_artifact_identity,
-            resolve_model_path=resolve_model_path, logger=log)
+        try:  # a stack the declined swap left held (in_place_fallback.note_stack_read) never outlives this call
+            # Release ensure's local pin before dropping the old slot: USP injection creates a model
+            # reference cycle, so a live local would defeat _drop's gc.collect() and keep two full DiTs.
+            set_aside, stored = stored is None and self._stored(slot) is not None, None
+            # A fresh load would follow, and nothing is dropped yet: where the classic bake's price misses
+            # and the gate allows it, the stack is baked in place (actor/in_place_fallback.py). Not on a
+            # slot this call set aside above (an identity that drifted, a slab retry).
+            result = None if fsdp_launch or set_aside else in_place_fallback.take(
+                self, slot, unet_name, options, lora_stack, base_key, requested_identity, log,
+                request_artifact_identity, lambda: self.ensure(
+                    unet_name, options, None, slot, on_base_loaded, fsdp_launch, rescue_consent))
+            if result is not None:
+                return result
+            return store_load.fresh_load(
+                self, slot, unet_name, options, lora_stack, quant_kind, requested_identity, base_key,
+                on_base_loaded, fsdp_launch, fsdp_preflight_path, fsdp_checkpoint_proof,
+                authoritative_slab_retry, rescue_consent, request_artifact_identity=request_artifact_identity,
+                resolve_model_path=resolve_model_path, logger=log)
+        finally:
+            in_place_fallback.forget_stack_read(self)
 
     def _lazy_swap(self, stored, active, unet_name: str):
         if getattr(stored.base_patcher, "_dgxm_fsdp", False):
@@ -360,53 +374,19 @@ class ModelStore:
     _bake_key = staticmethod(store_bake.bake_key)
 
     def _build_active(self, base_patcher, lora_stack: list[dict] | None):
-        """Clone the pristine base and apply the lora stack.
-
-        Uses comfy's own lora merge math (fp32 intermediates + stochastic
-        rounding), matching stock semantics (DESIGN.md §5.5). In
-        low-RSS mode the build is the same; the caller then bakes to GPU
-        and frees the backup via _merge_and_free (the residency saving), so the
-        rendered weights are identical whether low_rss is on or off.
-        """
-        import comfy.sd as comfy_sd
-        import comfy.utils as comfy_utils
-
-        if lora_stack and getattr(base_patcher, "_dgxm_fsdp", False):
-            from ..adapters.fsdp import validate_fsdp_launch_loras
-
-            # comfy's merge cannot patch a DTensor; the shard-aware bake
-            # (actor/fsdp_lora.py) can, and only under lora_low_rss.
-            validate_fsdp_launch_loras(lora_stack, lora_low_rss=bool(self.lora_low_rss))
-
-        active = base_patcher.clone()
-        for entry in lora_stack or []:
-            lora_path = resolve_model_path("loras", entry["name"])
-            lora_sd = comfy_utils.load_torch_file(lora_path, safe_load=True)
-            if self.lora_low_rss:
-                # Pre-stage the adapter tensors on the compute device: the bake
-                # otherwise uploads each lora's matrices host to device once per
-                # patched key (~1900 small copies on a 7-lora full-coverage stack).
-                # Values are unchanged, so the bake stays identical; the memory
-                # is held only until patches.clear() at bake end.
-                import comfy.model_management as mm
-
-                dev = mm.get_torch_device()
-                # A per-block attention config stays on the host: ComfyUI
-                # decodes its JSON with Tensor.numpy() (attention_pins.py).
-                lora_sd = {k: v.to(dev) if hasattr(v, "to") and not k.endswith(".config") else v
-                           for k, v in lora_sd.items()}
-            active, _ = comfy_sd.load_lora_for_models(active, None, lora_sd, float(entry["strength"]), 0)
+        active = stock_open.build_active(self, base_patcher, lora_stack)
         lora_shape_guard.assert_patch_shapes_fit(active)
         return active
 
     _invalidate_gpu_weights = staticmethod(store_bake.invalidate_gpu_weights)
 
-    def _drop(self, slot: str) -> None:
+    def _drop(self, slot: str, everything: bool = False) -> None:
         stored = self.uncond if slot == "uncond" else self.current
         if stored is None:
             self._drop_failed.discard(slot)
             return
         import comfy.model_management as mm
+        stock_open.revoke(stored)
         try:
             try:
                 if stored.active_patcher is not None:
@@ -418,11 +398,13 @@ class ModelStore:
             fsdp_shard_build.drop_sharded_weights_in_place(
                 (stored.base_patcher, stored.active_patcher),
                 origin=f"model store [{slot}]")
-            resident_ledger.unload_without_offload(mm, (stored.base_patcher, stored.active_patcher))
+            stays = self.current if slot == "uncond" else self.uncond
+            alone = resident_ledger.unload_dropped(mm, stored, stays, everything)
             self._drop_failed.add(slot)
             stored.base_patcher = stored.active_patcher = stored.unbake = None
             resident_ledger.collect_dropped()
-            owner_kind = "slab" if stored.slab is not None else "resource" if stored.fsdp_checkpoint_pin is not None else ""
+            pinned = stored.fsdp_checkpoint_pin is not None or getattr(stored, "stock_pin", None) is not None
+            owner_kind = "slab" if stored.slab is not None else "resource" if pinned else ""
             if owner_kind == "slab":
                 slab_lifetime.retain(stored)
             elif owner_kind:
@@ -446,8 +428,8 @@ class ModelStore:
         elif owner_kind:
             slab_lifetime.close_or_retain_after_explicit_unload(stored, "model-store resources")
         self._drop_failed.discard(slot)
-        self._mark_other_slot_evicted(slot)
-        resident_ledger.flush_dropped(mm, slot)
+        resident_ledger.mark_after_drop(self, slot, alone)
+        resident_ledger.flush_dropped(mm, slot, everything)
 
     def cleanup_active(self) -> None:
         for stored in (self.current, self.uncond):
@@ -459,8 +441,8 @@ class ModelStore:
 
     def unload_all(self) -> None:
         resident_ledger.pin_store_for_unload(self.current, self.uncond)
-        self._drop("uncond")
-        self._drop("cond")
+        self._drop("uncond", True)  # store-wide: ComfyUI's global unload, nothing left loaded
+        self._drop("cond", True)
         self.release_retained_cleanup()
 
     def release_retained_cleanup(self) -> None:
@@ -484,12 +466,13 @@ class ModelStore:
                 "quant": stored.quant_kind,
                 **stored.precision_evidence.public(),
                 "loras": list(stored.lora_sig),
+                "swaps_in_place": store_bake.swaps_in_place(stored, self.lora_low_rss),
                 **store_residency.describe(stored),
             }
 
         return {
-            "cond": describe(self.current),
-            "uncond": describe(self.uncond),
+            "cond": describe(self.current), "uncond": describe(self.uncond),
+            "gpu_evicted": sorted(self._gpu_evicted),  # their weights load again on next use
             "cleanup_failed_slots": sorted(self._drop_failed),
             "failed_load_cleanup_pending": slab_lifetime.cleanup_pending(),
             "retained_failed_load_slabs": slab_lifetime.retained_count(),

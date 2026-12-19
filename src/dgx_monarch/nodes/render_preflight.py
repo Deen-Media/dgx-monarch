@@ -7,23 +7,47 @@ from typing import Any
 
 from .. import (
     accuracy_waiver,
+    box_names,
     driver_footprint,
+    driver_unload,
     family_select,
     h3_activation,
     latent_scale,
     mesh_safety,
     residency_mode,
+    swap_credit,
 )
 from ..adapters.detect import CheckpointSniffError, sniff_checkpoint
+from ..adapters.flux_views import VIEWS_METADATA_KEY
+from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from ..sampling_contract import latent_size_tags
+from . import pending_load_relief, residency_record
 from .latent_outputs import is_direct_nested_tensor
+from .reference_preflight import (  # noqa: F401  (reached through this module too)
+    krea2_ref_preflight_summary,
+    preflight_krea2_reference_latents,
+)
+from .render_rows import ref_pose_shapes
 from .render_validation import validate_render_topology
 
+log = get_logger(__name__)
 LATENT_DOWNSCALE_METADATA_KEY = "_dgxm_latent_downscale"
 # Set by the sampler nodes when the sampler keeps the uncond pass at CFG 1.0,
 # so every site that resolves the topology from this latent reads the same.
 CFG_KEEPS_UNCOND_METADATA_KEY = "_dgxm_cfg_keeps_uncond"
+# A Custom pass counts for H3, but never opts a graph into a cfg topology.
+CUSTOM_UNCOND = "custom"
+# Set beside it when the prompt pair's text rows differ (cfg_pair); a guider
+# carries the same key for Sampler Custom, which sees no conditioning.
+CFG_PAIR_DIFFERS_METADATA_KEY = "_dgxm_cfg_pair_rows_differ"
+# Set beside them when the family's sharded forward refuses what the pair carries
+# where cfg2 runs it (reference_preflight.sequence_split_refused).
+CFG_PAIR_SEQUENCE_REFUSED_METADATA_KEY = "_dgxm_cfg_pair_sequence_refused"
+# Each latent tag and the resolve_topology argument it sets; the third marks UltraTex views.
+TOPOLOGY_TAGS = ((CFG_KEEPS_UNCOND_METADATA_KEY, "keeps_uncond"), (CFG_PAIR_DIFFERS_METADATA_KEY, "pair_differs"),
+                 (VIEWS_METADATA_KEY, "views"),
+                 (CFG_PAIR_SEQUENCE_REFUSED_METADATA_KEY, "sequence_refused"))
 RESIDENT_ADOPTION_EVIDENCE_KEY = "_dgxm_adoption_evidence"
 
 
@@ -35,21 +59,38 @@ def validate_latent_downscale(value: object) -> int:
     return value
 
 
-def sampler_latent(latent: dict, sampler_name: object) -> dict:
-    """A copy of a sampler node's input latent, tagged for its sampler.
+def sampler_latent(latent: dict, sampler_name: object, pair_differs: bool = False,
+                   views: bool = False, sequence_refused: bool = False, *,
+                   calls: object = None, cfg_value: object = None, custom_pass: bool = False) -> dict:
+    """A copy of a sampler node's input latent, tagged for its sampler and pair.
 
-    The tag marks a sampler that keeps the uncond pass at CFG 1.0
-    (topology.sampler_keeps_uncond_at_cfg1). Every site that resolves this
-    render's topology reads it off the latent, so the Gate token and the
-    render agree; an inherited tag is dropped first, so a plain sampler never
-    keeps one. latent_without_topology_metadata strips it before the wire.
+    One tag marks a sampler that keeps the uncond pass at CFG 1.0
+    (topology.sampler_keeps_uncond_at_cfg1), one a prompt pair whose text rows
+    differ (cfg_pair.text_rows_differ), one a pair that carries UltraTex
+    view inputs (adapters/flux_views), and one a pair the family's sharded
+    forward refuses (reference_preflight.sequence_split_refused). Every site that resolves this render's
+    topology reads them off the latent, so the Gate token and the render
+    agree; inherited tags are dropped first, so a plain sampler never keeps
+    one. ``calls`` (the pair, or a guider's spec) and ``cfg_value`` add the
+    rows of every entry the model is called on (nodes/called_rows.py).
+    latent_without_topology_metadata strips them before the wire.
     """
     from ..topology import sampler_keeps_uncond_at_cfg1
+    from .called_rows import CALLED_ROWS_METADATA_KEY, called_rows
 
     tagged = dict(latent)
-    tagged.pop(CFG_KEEPS_UNCOND_METADATA_KEY, None)
-    if sampler_keeps_uncond_at_cfg1(sampler_name):
-        tagged[CFG_KEEPS_UNCOND_METADATA_KEY] = True
+    for (key, _name), on in zip(TOPOLOGY_TAGS, (
+            sampler_keeps_uncond_at_cfg1(sampler_name), pair_differs, views, sequence_refused),
+            strict=True):
+        tagged.pop(key, None)
+        if on:
+            tagged[key] = True
+    if custom_pass:
+        tagged[CFG_KEEPS_UNCOND_METADATA_KEY] = CUSTOM_UNCOND
+    tagged.pop(CALLED_ROWS_METADATA_KEY, None)
+    entries = called_rows(calls, tagged, cfg_value) if calls is not None else None
+    if entries is not None:
+        tagged[CALLED_ROWS_METADATA_KEY] = entries
     return tagged
 
 
@@ -62,7 +103,9 @@ def latent_without_topology_metadata(latent: dict) -> dict:
     """
     clean = dict(latent)
     clean.pop(LATENT_DOWNSCALE_METADATA_KEY, None)
-    clean.pop(CFG_KEEPS_UNCOND_METADATA_KEY, None)
+    for key, _name in TOPOLOGY_TAGS:
+        clean.pop(key, None)
+    clean.pop("_dgxm_called_text_rows", None)  # called_rows.CALLED_ROWS_METADATA_KEY
     clean.pop(RESIDENT_ADOPTION_EVIDENCE_KEY, None)
     clean.pop(accuracy_waiver.STAMPED_RESULT_KEY, None)
     return clean
@@ -140,70 +183,17 @@ def bind_packed_render_model(
     return _model_with_bound_handle(model, handle), handle
 
 
-def krea2_ref_preflight_summary(positive, negative=None) -> tuple[bool, str | None]:
-    """Combine positive+negative raw CONDITIONING lists into one
-    (has_reference_latents, resolved_method) summary for
-    preflight_krea2_reference_latents. Call before conditioning_for_wire
-    packs either list."""
-    from ..adapters.krea2 import krea2_reference_latents_summary
-
-    has_p, method_p = krea2_reference_latents_summary(positive)
-    has_n, method_n = krea2_reference_latents_summary(negative)
-    return has_p or has_n, method_p if method_p is not None else method_n
-
-
-def preflight_krea2_reference_latents(
-    model: Any, ref_summary: tuple[bool, str | None] | None, topo: Any
-) -> None:
-    """Refuse unsupported Krea2 reference latents before worker dispatch.
-
-    The shared adapter predicate keeps this driver mirror aligned with the
-    worker guard. Sniff failures leave that guard as the backstop. Model option
-    patches remain worker-only because no DGX node serializes them.
-    """
-    if ref_summary is None:
-        return
-    has_refs, method = ref_summary
-    from ..adapters.krea2 import (
-        KREA2_REF_LATENTS_REFUSAL_MESSAGE,
-        krea2_ref_latents_would_reject,
-    )
-
-    if not krea2_ref_latents_would_reject(has_refs, method):
-        return
-    if topo.sequence_parallel <= 1 and topo.cfg <= 1:
-        return
-    try:
-        import folder_paths
-
-        from ..adapters.detect import sniff_checkpoint
-
-        path = folder_paths.get_full_path("diffusion_models", model.unet_name)
-        if path is None:
-            return
-        family = family_select.effective_family(
-            sniff_checkpoint(path)[0], family_select.override_for_model(model))
-    except Exception:
-        return  # fail open: the mid-forward guard is the backstop
-    if family != "krea2":
-        return
-    from ..adapters.base import UnsupportedModelError
-
-    raise UnsupportedModelError(KREA2_REF_LATENTS_REFUSAL_MESSAGE)
-
-
 def preflight_minimax_h3_topology(model: Any, topo: Any) -> None:
-    """Refuse H3 cfg/dp topology before mesh setup or worker RPC.
+    """Refuse H3 and MiniMax-H3-Image cfg/dp topology before mesh setup or worker RPC.
 
     H3 conditionings remain separate batch-1 calls, so cfg parallel has no
     batch to split. Packed data parallel is refused earlier; this predicate is
     its backstop. Sniff failures leave the earlier and worker-side guards in
     place. ``sniff_checkpoint`` is memoized by path metadata.
     """
-    from ..adapters.minimax_h3 import (
-        MINIMAX_H3_BATCH_CAPPED_MESSAGE,
-        minimax_h3_topology_would_reject,
-    )
+    from ..adapters.minimax_h3 import MINIMAX_H3_BATCH_CAPPED_MESSAGE, minimax_h3_topology_would_reject
+    from ..adapters.minimax_h3_image import FAMILY as H3_IMAGE
+    from ..adapters.minimax_h3_image import MINIMAX_H3_IMAGE_BATCH_CAPPED_MESSAGE
 
     if not minimax_h3_topology_would_reject(
             int(getattr(topo, "cfg", 1)), int(getattr(topo, "dp", 1))):
@@ -220,193 +210,204 @@ def preflight_minimax_h3_topology(model: Any, topo: Any) -> None:
             sniff_checkpoint(path)[0], family_select.override_for_model(model))
     except Exception:
         return  # fail open: the packed-DP guard and the stock batch cap remain
-    if family != "minimax_h3":
-        return
     from ..adapters.base import UnsupportedModelError
 
-    raise UnsupportedModelError(MINIMAX_H3_BATCH_CAPPED_MESSAGE)
+    if family == H3_IMAGE:
+        raise UnsupportedModelError(MINIMAX_H3_IMAGE_BATCH_CAPPED_MESSAGE)
+    if family == "minimax_h3":
+        raise UnsupportedModelError(MINIMAX_H3_BATCH_CAPPED_MESSAGE)
 
 
 def _driver_footprint_preflight_for_request(
-    model: Any, request: dict, family: str, path: str,
+    model: Any, request: dict, family: str, path: str, credit: bool = False, doubt: str = "",
+    fsdp_world: int = 0, cast_bytes: int | None = 0,
 ) -> None:
     """Check a pending driver-host DiT load (docs/TROUBLESHOOTING.md #52).
 
     Packed conditioning proves the driver stack is already in ``MemAvailable``,
-    so this site reports but does not charge it. An explicit topology counts
-    the weights as resident (the loader site priced its eager load), and a
-    dtype cast skips the check. A cleared estimate is memoized (see
-    ``_LAST_DRIVER_CHARGED_UNET``); only a complete over-budget one refuses.
+    so this site reports but does not charge it. ``credit`` is the record's
+    word for every preset alike (``nodes/residency_record``), and ``doubt`` the
+    weights note where it could not credit a model the Workers may hold.
+    ``fsdp_world`` is the shard build the loader's rule proves (``shard_world``).
+    A stock cast uses the loader's device copy and host staging prices.
     """
     try:
         profile = driver_footprint.DRIVER_STACK_FAMILIES.get(family)
         if (profile is None or driver_footprint.preflight_disabled()
-                or not mesh_safety.gpu_is_integrated()
-                or driver_footprint.dtype_cast_requested(
-                    getattr(model, "options", None))):
+                or not mesh_safety.gpu_is_integrated() or cast_bytes is None):
             return
         avail = mesh_safety.mem_available_bytes()
         if avail is None:
             return  # off Linux: host MemAvailable bounds nothing here
         unet_name = getattr(model, "unet_name", "") or family
         mesh = getattr(model, "mesh", None)
-        handle = getattr(mesh, "handle", None)
-        worker_args = dict(getattr(mesh, "worker_args", None) or {})
-        if handle is not None:
-            # Use the canonical resolver so config reserve and residency agree
-            # with the worker-side check.
-            from .gate_identity import resolve_effective_worker_args
-            worker_args = resolve_effective_worker_args(
-                model, handle, requested_worker_args=worker_args)
-        weights_resident = (
-            str(getattr(mesh, "topology_preset", "auto") or "auto") != "auto"
-            or unet_name in (_LAST_RENDERED_UNET, _LAST_SUBMITTED_UNET,
-                             _LAST_DRIVER_CHARGED_UNET)
-            or driver_footprint.weights_owned_by_activation_preflight(family))
+        from .consent_rescue import mesh_worker_args
+
+        worker_args = mesh_worker_args(mesh)
+        weights_resident = credit or driver_footprint.weights_owned_by_activation_preflight(family)
         pixels, blocks, frames = driver_footprint.ref_pixel_volume_from_latents(
             request, profile)
-        estimate = driver_footprint.estimate_driver_footprint(
+        from .loader_preflight import placement_estimate
+
+        estimate = placement_estimate(
             profile=profile,
-            mem_available=avail,
+            mem_available=avail if weights_resident else swap_credit.credited(avail),
             weight_bytes=driver_footprint.file_size_bytes(path),
             weights_resident=weights_resident,
-            co_resident=driver_footprint.rank0_co_resident(mesh),
-            slab_weights=residency_mode.pricing_value(worker_args),
+            co_resident=box_names.driver_has_worker(mesh),
+            slab_weights=False if cast_bytes else residency_mode.pricing_value(worker_args),
+            cast_bytes=cast_bytes,
             ref_pixels=pixels, ref_blocks=blocks, ref_frames=frames,
-            reserve=driver_footprint.reserve_bytes(worker_args))
+            reserve=driver_footprint.reserve_bytes(worker_args), fsdp_world=fsdp_world)
+        if doubt and estimate.weight_bytes:
+            estimate = replace(estimate, notes={**estimate.notes, "weights": doubt})
         driver_footprint.driver_footprint_preflight(
             estimate, unet_name=unet_name, profile=profile)
-        if estimate.weight_bytes:
-            note_driver_charged_render(unet_name)
     except driver_footprint.DriverFootprintCapacityError:
         raise
     except Exception:
         return  # fail open: a broken estimator must never block a render
 
 
+def shard_world(model: Any, quant_kind: str) -> int:
+    """The world of the FSDP shard build this render's load will run, or 0.
+
+    The loader's own rule (``loader_preflight.fsdp_shard_world``) with the
+    loader's own worker args, so both sites price one load at one figure;
+    0, the whole file, wherever it cannot prove a shard build on this host.
+    """
+    try:
+        from .loader_preflight import effective_worker_args, fsdp_shard_world
+
+        mesh = getattr(model, "mesh", None)
+        return fsdp_shard_world(mesh, effective_worker_args(mesh), quant_kind)
+    except Exception:
+        return 0
+
+
 def activation_footprint_preflight_for_request(
-    model: Any, request: dict, latent: dict,
-) -> None:
+    model: Any, request: dict, latent: dict, *, weights_loaded: bool | None = None,
+) -> int | None:
     """Run family-scoped capacity checks before worker RPC.
 
-    Shared family/path resolution feeds the render-memory price and the
-    driver-load, H3 render-fit and reference/pose activation checks
-    (docs/TROUBLESHOOTING.md #52, #56 and #47). A missing shape, an unsupported
-    file type, or an unreadable header with no forced family fails open, so
-    unrelated render paths keep their behavior.
-    """
+    Shared family/path resolution feeds the render-memory price and the driver-load,
+    H3 render-fit and reference/pose activation checks (docs/TROUBLESHOOTING.md #52, #56,
+    #47); a missing shape, file type or header with no forced family fails
+    open. Before a check refuses, ``driver_unload`` frees what it can and runs
+    it again; once all pass, ``pending_load_relief`` frees the driver for a load
+    still to come that will not fit, refusing nothing. ``weights_loaded``
+    stands in for the residency record for an explicit load decision. Returns the
+    record's drop count where the price credited a resident or a swap, for
+    ``price_again_after_drop``, else None."""
     unet_name = getattr(model, "unet_name", None)
     if not isinstance(unet_name, str):
-        return
+        return None
     samples = latent.get("samples") if isinstance(latent, dict) else None
     if getattr(samples, "shape", None) is None:
-        return
+        return None
     try:
         import folder_paths
     except ImportError:
-        return
+        return None
     path = folder_paths.get_full_path("diffusion_models", unet_name)
     if path is None:
-        return  # resolve_topology's own FileNotFoundError covers this later
+        return None  # resolve_topology's own FileNotFoundError covers this later
     if not path.lower().endswith((".safetensors", ".sft")):
-        return  # no safetensors header to sniff; conservative no-op
+        return None  # no safetensors header to sniff; conservative no-op
     forced_family = family_select.override_for_model(model)
+    quant_kind = ""  # an unread kind proves no shard build: the whole file is charged
     try:
-        family = family_select.effective_family(
-            sniff_checkpoint(path)[0], forced_family)
+        sniffed, quant_kind = sniff_checkpoint(path)
+        family = family_select.effective_family(sniffed, forced_family)
     except CheckpointSniffError:
         if forced_family is None:
-            return  # unreadable/implausible header; degrade rather than crash
+            return None  # unreadable/implausible header; degrade rather than crash
         # A forced family stands on its own: an unreadable header is the case
         # the override exists to cover, so the preflights still run.
         family = forced_family
     if forced_family is not None:
         family_select.assert_override_admits_checkpoint(forced_family, path)
     family_select.warn_auto_admits_checkpoint(family, path)
-    # Run family-disjoint driver/H3 checks before the activation registry
-    # return. Sample memo credit first so this render cannot credit its own
-    # newly cleared pending load.
-    memo_credit = unet_name in (_LAST_RENDERED_UNET, _LAST_SUBMITTED_UNET,
-                                _LAST_DRIVER_CHARGED_UNET)
+    # Sampled once, before any check: where a failed dispatch left the record in
+    # doubt, this asks the Workers on this box and settles it (nodes/residency_record).
+    # The read and this render's dispatch hold no lock in common, and need none.
+    # Both run inside one call of a synchronous pack node, and ComfyUI hands the
+    # prompt thread to another prompt only between nodes, even with several
+    # workflows in flight, so no other prompt's dispatch lands between them.
+    # Each dispatch carries its own token, and its settle or failure touches
+    # only the slots that token still owns. A door can still open after this
+    # read: the render's own setup (a route or policy change), a heal inside its
+    # submit, or the recycle route's drain on another thread. The load that then
+    # follows can lose resident credit or the old model a swap would free.
+    # A price that took either credit
+    # returns the record's drop count. Its caller carries it to the submit
+    # (``residency_record.credited_at``), and the submit prices again where
+    # the count moved (``price_again_after_drop``).
+    drops = residency_record.drops()
+    credit, doubt = bool(weights_loaded), ""
+    if weights_loaded is None:
+        credit, doubt = pending_load_relief.credit(model)
+    from .consent_rescue import mesh_worker_args
+    from .graph_load_price import render_cast_bytes
+
+    cast = 0 if credit else render_cast_bytes(model, family, path)
+    fsdp_world = shard_world(model, quant_kind)
     from ..render_memory_price import preflight_render_memory
 
     # The grid the workers will sample, size tags applied, computed once for
     # every estimate below (the latent's own shape when comfy names no config).
     video_shape = latent_scale.rendered_latent_shape(
         path, samples, *latent_size_tags(latent))
-    preflight_render_memory(path, unet_name, video_shape)
-    _driver_footprint_preflight_for_request(model, request, family, path)
-    h3_activation.preflight_h3_activation_for_request(
-        model, request, latent, family=family, path=path,
-        unet_name=unet_name, memo_credit=memo_credit, latent_shape=video_shape)
-    if family not in mesh_safety.REF_POSE_TOKEN_FAMILIES:
-        return
-    # Scan every positive cond entry's extras dict, not only the first:
-    # conditioning_set_values_with_timestep_range (the pose path in comfy's
-    # SCAIL node) can land its values on a later entry, and reference_latents
-    # append. Malformed (None/tensor) extras slots degrade to shape-only
-    # estimation, never abort the render. The negative mirrors the positive per
-    # the node, and cond/uncond run as separate model calls, so scanning the
-    # positive bounds the peak.
-    positive = request.get("positive") if isinstance(request, dict) else None
-    ref_latents: list = []
-    pose_latent = None
-    for entry in positive if isinstance(positive, (list, tuple)) else ():
-        extra = entry[1] if isinstance(entry, (list, tuple)) and len(entry) > 1 else None
-        if not isinstance(extra, dict):
-            continue
-        ref_latents.extend(extra.get("reference_latents") or ())
-        if pose_latent is None:
-            pose_latent = extra.get("pose_video_latent")
-    ref_shapes = [
-        shape for t in ref_latents
-        if (shape := getattr(t, "shape", None)) is not None
+    # In order: after an unload the run restarts at the check that refused.
+    steps = [
+        lambda: preflight_render_memory(path, unet_name, video_shape),
+        lambda: _driver_footprint_preflight_for_request(
+            model, request, family, path, credit, doubt, fsdp_world, cast),
+        lambda: h3_activation.preflight_h3_activation_for_request(
+            model, request, latent, family=family, path=path, unet_name=unet_name,
+            credit=credit, latent_shape=video_shape, doubt=doubt, fsdp_world=fsdp_world, cast_bytes=cast,
+            worker_args=(mesh_worker_args(getattr(model, "mesh", None))
+                         if family in (h3_activation.H3_FAMILY, h3_activation.H3_IMAGE_FAMILY) else None)),
     ]
+    if family in mesh_safety.REF_POSE_TOKEN_FAMILIES:
+        steps.append(lambda: _ref_pose_activation_preflight(
+            family, path, unet_name, request, video_shape, credit, cast))
+    swapped = driver_unload.check_with_unload(
+        steps, subject=unet_name, swap=(model, request), handle=getattr(getattr(model, "mesh", None), "handle", None))
+    pending_load_relief.relieve(model, request, family=family, path=path, weights_loaded=weights_loaded)
+    return drops if swapped or (weights_loaded is None and credit) else None
+
+
+def price_again_after_drop(model: Any, request: dict, latent: dict) -> None:
+    """Recheck once if setup removed a credited resident or swap source.
+
+    The caller of the submit carries that price's word to it
+    (``residency_record.credited_at``); a price that credited nothing is
+    changed by no door. The submit calls this once its own setup is done and
+    before it dispatches, so a load the setup made necessary is charged, and
+    the driver's models are freed for it, as on a first render."""
+    if residency_record.dropped_since_credit():
+        log.info("render preflight: the Workers' models went after %s was priced as loaded; "
+                 "pricing the render again before its dispatch", getattr(model, "unet_name", None))
+        activation_footprint_preflight_for_request(model, request, latent)
+
+
+def _ref_pose_activation_preflight(family: str, path: str, unet_name: str,
+                                   request: dict, video_shape: Any, credit: bool,
+                                   cast_bytes: int | None = 0) -> None:
+    """The reference/pose check (#47) over every positive entry's extras, as
+    ``render_rows.ref_pose_shapes`` reads them; the sample deadline counts the
+    same rows. ``credit``: the residency record's word, as every check reads it."""
+    ref_shapes, pose_shape = ref_pose_shapes(request)
     mesh_safety.activation_footprint_preflight(
         family, path, unet_name,
         video_shape=video_shape,
         ref_shapes=ref_shapes,
-        pose_shape=getattr(pose_latent, "shape", None) if pose_latent is not None else None,
-        sp_degree=1,  # ignores sequence-parallel sharding, which only shrinks
-                      # the true footprint: never a false pass, at worst an
-                      # over-eager refusal.
-        weights_resident=(unet_name in (_LAST_RENDERED_UNET, _LAST_SUBMITTED_UNET)),
+        pose_shape=pose_shape,
+        sp_degree=1,  # sharding only shrinks the true footprint: never a
+                      # false pass, at worst an over-eager refusal.
+        weights_resident=credit, cast_bytes=cast_bytes,
     )
-
-
-# Session lifetime, as are the two memos below; nodes/recycle_drain drains all
-# three with the loader-site memos. A stale value in any of them can omit a
-# charge but never causes a false refusal. A successful render proves its
-# checkpoint is already in ``MemAvailable``.
-_LAST_RENDERED_UNET: str | None = None
-
-# Session lifetime. Stamped when preflight clears a pending load, before either
-# submission path: a render can fail after loading but before the submitted or
-# success memo is set, and this keeps a retry from charging that resident file.
-_LAST_DRIVER_CHARGED_UNET: str | None = None
-
-# Session lifetime. Do not charge a checkpoint already loading in a pipeline.
-_LAST_SUBMITTED_UNET: str | None = None
-
-
-def note_submitted_render(unet_name: object) -> None:
-    """Record the checkpoint a pipelined submission dispatched (pipeline.py)."""
-    global _LAST_SUBMITTED_UNET
-    _LAST_SUBMITTED_UNET = unet_name if isinstance(unet_name, str) else None
-
-
-def note_successful_render(unet_name: object) -> None:
-    """Record the checkpoint a successful render left resident (common.py, pipeline.py)."""
-    global _LAST_RENDERED_UNET
-    _LAST_RENDERED_UNET = unet_name if isinstance(unet_name, str) else None
-
-
-def note_driver_charged_render(unet_name: object) -> None:
-    """Record the checkpoint whose pending load the driver preflight just
-    cleared, so a retry after a failed render is not charged for weights the
-    worker still holds."""
-    global _LAST_DRIVER_CHARGED_UNET
-    _LAST_DRIVER_CHARGED_UNET = unet_name if isinstance(unet_name, str) else None
 
 
 def preflight_sol_sequence_parallel(topo: Any, resolved_attention: object) -> None:

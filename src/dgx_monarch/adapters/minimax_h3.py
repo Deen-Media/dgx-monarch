@@ -12,8 +12,10 @@ maskless and bidirectional, synthetic divisibility rows must be excluded from
 Ulysses attention; padded Ring or hybrid execution refuses. H3 accepts batch 1,
 while CFG parallel has no combined batch to split and data parallel cannot slice
 its nested audio-video latent, so both topologies refuse before dispatch. A
-latent noise mask refuses as well, because masked rows carry their own timestep
-and therefore per-token modulation rows.
+latent noise mask (a user's, or the frames ComfyUI's sequential context windows
+carry) runs its rows at stock's own times: the plan takes them from the mask
+as stock's forward does, and a stream with several levels hands the blocks and
+the head stock's per-row index, sharded with the stream.
 
 Video uses the sampler schedule while audio modulation uses its own shifted
 schedule. The bound outer forward restores and converts audio, so this inner
@@ -26,15 +28,14 @@ completion does not establish FSDP fidelity; see docs/VALIDATION.md.
 """
 from __future__ import annotations
 
-import math
-from numbers import Real
-from typing import Any
+from numbers import Real  # noqa: F401  (the audio-scale gate's type, registered through here)
 
 import torch
 
 from .. import accuracy_waiver
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
+from . import scale_rows
 from .base import (
     Adapter,
     InjectionContext,
@@ -45,12 +46,21 @@ from .base import (
     sp_world,
     usp_options,
 )
+from .minimax_h3_features import (  # noqa: F401  (the audio-carry check is reached here too)
+    _has_current_audio_carry_outer,
+    _reject_unsupported_h3_features,
+)
 from .minimax_h3_packing import (
     _build_packed_layout,
     h3_modulation_plan,
     h3_timestep_embedding,
+    head_form,
+    head_schedule,
+    local_mod_segments,
+    masked_row_times,
     pad_row_index,
-    row_runs,
+    per_row_flags,
+    refuse_indivisible_dit_heads,
     splice_condition_rows,
 )
 from .sol_attention import (
@@ -62,6 +72,13 @@ from .sol_attention import (
 from .stock_attention import bind_stock_attention
 
 log = get_logger(__name__)
+
+# The block Linears read the packed rows (H3 packs one (rows, features) stream
+# and shards dim 0); each block's adaLN projection reads the replicated
+# timestep embedding, one row a modulation row. MiniMax-H3-Image shares the
+# block layout.
+H3_SCALE_ROLES = scale_rows.by_pattern([(r"blocks\.\d+\.(attn|mlp)\.\w+", "packed"),
+                                         (r"blocks\.\d+\.adaln_proj\.linear", None)])
 
 # Exact ComfyUI model class allowed for this family. detect.py owns checkpoint
 # discrimination.
@@ -84,151 +101,6 @@ MINIMAX_H3_BATCH_CAPPED_MESSAGE = refusal(
 def minimax_h3_topology_would_reject(cfg: int, dp: int) -> bool:
     """Return the shared structural cfg/dp refusal decision for H3."""
     return cfg > 1 or dp > 1
-
-
-def _has_current_audio_carry_outer(forward: Any) -> bool:
-    """Fingerprint the outer audio-carry contract required by this inner return.
-
-    The payload and model modules can be version-skewed while method signatures
-    remain identical, so code constants distinguish the required conversion.
-    """
-    function = getattr(forward, "__func__", forward)
-    code = getattr(function, "__code__", None)
-    if code is None:
-        return False
-    constants = frozenset(value for value in code.co_consts if isinstance(value, str))
-    return {
-        "audio_scale",
-        "minimax_h3_sigma_shift_video",
-        "minimax_h3_sigma_shift_audio",
-    } <= constants and "time_shift_sigma" in code.co_names
-
-
-def _reject_latent_noise_masks(denoise_mask: Any, audio_denoise_mask: Any) -> None:
-    """Refuse a latent noise mask instead of dropping it.
-
-    Comfy ff6c8a8 added the two mask parameters. The message below says what
-    H3 does with a mask, in the block stream and the output head alike, and
-    why this forward, which plans from the unmasked stream times, cannot
-    honor it. The values are request-derived and identical on every rank
-    before the first collective, so class P retires the sample lease consumed
-    and the operator re-queues on the same fleet. The exception is a first-use
-    gate ceremony, which proves the operator's own frozen latent: a refusal
-    there aborts the ceremony and costs one Recycle, the contract
-    docs/TROUBLESHOOTING.md #49 records for a mid-ceremony refusal.
-    """
-    for name, mask in (("denoise_mask", denoise_mask),
-                       ("audio_denoise_mask", audio_denoise_mask)):
-        if mask is None:
-            continue
-        raise UnsupportedModelError(refusal(
-            RefusalClass.PHYSICS,
-            f"minimax_h3: this render carries a '{name}'. H3 runs masked rows at their "
-            "own timestep: it shifts the stream's modulation row when the kept rows "
-            "share one value, and turns that row into a per-token index tensor when "
-            "they do not. This distributed forward plans its modulation rows from the "
-            "unmasked stream times alone, so it would renoise the rows the mask "
-            "preserves. Clear the latent mask, or take a true single-GPU reference "
-            "(mode=local, gpus_per_host=1) (docs/MODELS.md).",
-        ))
-
-
-def _reject_unsupported_h3_features(
-    x: Any,
-    transformer_options: dict[str, Any],
-    minimax_payload: Any,
-    kwargs: dict[str, Any],
-    outer_forward: Any,
-) -> None:
-    """Refuse unsupported inputs before ComfyUI imports or collectives."""
-    # Request-derived payload failures are identical on every rank before the
-    # first collective, so class-P handling retires the sample lease consumed.
-    payload_error: str | None = None
-    if not minimax_payload:
-        payload_error = refusal(
-            RefusalClass.PHYSICS,
-            "minimax_h3: this render carries no minimax_payload content. Stock comfy always "
-            "publishes at least one key (the payload holds the packed layout, the condition "
-            "latents, the presentation token tags and the sampler seed), so an absent or "
-            "empty payload means the conditioning never reached this worker. Rendering "
-            "anyway would turn a keyframe or reference-clip render into plain "
-            "text-to-video with no error. Re-run the workflow, or take a true single-GPU "
-            "reference (mode=local, gpus_per_host=1) (docs/MODELS.md).",
-        )
-    elif not isinstance(minimax_payload, dict) or "audio_scale" not in minimax_payload:
-        payload_error = refusal(
-            RefusalClass.PHYSICS,
-            "minimax_h3: minimax_payload is missing the required 'audio_scale' marker for "
-            "ComfyUI's carried-audio outer-forward contract. This payload came from an "
-            "older or partial ComfyUI path; this distributed inner forward returns raw "
-            "audio velocity, so running without the matching outer conversion would "
-            "silently integrate the wrong audio ODE. Update ComfyUI consistently on every "
-            "host, or take a true single-GPU reference (mode=local, gpus_per_host=1) "
-            "(docs/MODELS.md).",
-            troubleshooting=68,
-        )
-    else:
-        audio_scale = minimax_payload["audio_scale"]
-        audio_scale_value: float | None = None
-        if not isinstance(audio_scale, bool) and isinstance(audio_scale, Real):
-            try:
-                audio_scale_value = float(audio_scale)
-            except Exception:
-                # A custom Real may fail conversion; keep it inside the typed gate.
-                pass
-        if (
-            audio_scale_value is None
-            or not math.isfinite(audio_scale_value)
-            or audio_scale_value <= 0.0
-        ):
-            payload_error = refusal(
-                RefusalClass.PHYSICS,
-                "minimax_h3: minimax_payload['audio_scale'] must be a finite positive "
-                "numeric value from ComfyUI's carried-audio contract; got an invalid "
-                f"{type(audio_scale).__name__} value. "
-                "Update ComfyUI consistently on every host, or take a true single-GPU "
-                "reference (mode=local, gpus_per_host=1) (docs/MODELS.md).",
-                troubleshooting=68,
-            )
-        elif not _has_current_audio_carry_outer(outer_forward):
-            # Must stay untagged: host code can differ across ranks, so one rank
-            # may refuse while another enters a collective. The lease retires
-            # abandoned and needs one Recycle before redispatch
-            # (docs/TROUBLESHOOTING.md #68).
-            payload_error = (
-                "minimax_h3: minimax_payload carries 'audio_scale', but the bound stock "
-                "MiniMaxH3Model.forward does not carry ComfyUI's matching audio unscale "
-                "and velocity-conversion contract. This is a partial or mixed ComfyUI "
-                "update; distributed execution would silently integrate the wrong audio "
-                "ODE. Update ComfyUI consistently on every host, then reset the Attached "
-                "mesh; or take a true single-GPU reference (mode=local, gpus_per_host=1) "
-                "(docs/MODELS.md, docs/TROUBLESHOOTING.md #68)."
-            )
-    if payload_error is not None:
-        raise UnsupportedModelError(payload_error)
-    video = x[0] if isinstance(x, (list, tuple)) and len(x) else None
-    shape = getattr(video, "shape", None)
-    if shape is not None and len(shape) and int(shape[0]) != 1:
-        raise UnsupportedModelError(
-            f"minimax_h3: the packed forward received batch {int(shape[0])}, and this "
-            "family runs batch 1 only. " + MINIMAX_H3_BATCH_CAPPED_MESSAGE
-        )
-    for name in ("attention_mask", "attn_mask"):
-        if kwargs.get(name) is not None:
-            raise UnsupportedModelError(
-                f"minimax_h3: this render carries a '{name}', but H3's stock attention is "
-                "maskless and fully bidirectional, so the sharded kernel cannot apply "
-                "one. Run masked workflows on a true single-GPU reference (mode=local, "
-                "gpus_per_host=1) (docs/MODELS.md)."
-            )
-    if transformer_options.get("patches_replace", {}).get("dit", {}):
-        raise UnsupportedModelError(
-            "minimax_h3: a 'dit' block replacement receives the token stream, the rotation "
-            "table and the modulation segment table, all three of which are rank-local under "
-            "sequence parallelism, so the patch would see a partial sequence and rank-local "
-            "coordinates. Run this workflow on a true single-GPU reference (mode=local, "
-            "gpus_per_host=1) (docs/MODELS.md)."
-        )
 
 
 # Replicated row source per packed segment kind. Text is assembled from the
@@ -257,14 +129,35 @@ def _sampler_step_position(transformer_options) -> tuple[int, int] | None:
     return int(where[0]), len(table) - 1
 
 
-def _reject_padded_ring(n_pad_rows: int) -> None:
+# The canvas way out of a padded ring call. With the one-GPU reference each
+# refusal spells at its site (so the class rules read it there), it is all an
+# H3 refusal offers besides Ulysses. Neither is the single preset, which
+# derives data parallelism above world 1 and is invalid for both H3 families
+# (tests/test_minimax_h3.py holds this module to that).
+H3_CANVAS_WAY = ("pick a canvas and prompt whose packed token total divides the "
+                 "sequence-parallel degree")
+
+
+def h3_ways_out(model: torch.nn.Module | None) -> str:
+    """The Ulysses presets that exist for ``model``'s heads at this world
+    (ring_refusals.ulysses_routes, through ulysses_way_here), or that none does,
+    then ``H3_CANVAS_WAY``; "a uly* topology" where no head count or world reads.
+    The caller ends the clause with its one-GPU reference."""
+    from .ring_refusals import head_counts, ulysses_way_here
+
+    return (ulysses_way_here(head_counts(model), H3_CANVAS_WAY)
+            or f"Run this workflow on a uly* topology, or {H3_CANVAS_WAY}")
+
+
+def _reject_padded_ring(n_pad_rows: int, model: torch.nn.Module | None = None) -> None:
     """Refuse padded Ring or hybrid execution with an H3-valid remedy.
 
     The generic remedy names ``single``, which derives data parallelism above
     world 1 and is invalid for H3. This seam therefore points to Ulysses before
-    the first block. It shares the generic ``ring_pad`` guard's waiver card,
-    since both cover the same measured wrongness
-    (docs/TROUBLESHOOTING.md #49 and #55).
+    the first block: the Ulysses presets that run ``model``'s heads at this
+    world, or that none does, and the two other ways out (``h3_ways_out``),
+    never ``single``. It shares the generic ``ring_pad`` guard's waiver card, since both
+    cover the same measured wrongness (docs/TROUBLESHOOTING.md #49 and #55).
     """
     from xfuser.core.distributed import get_ring_parallel_world_size
 
@@ -276,10 +169,8 @@ def _reject_padded_ring(n_pad_rows: int) -> None:
             f"minimax_h3: this packed sequence needs {n_pad_rows} divisibility pad row(s), and "
             "the exact pad exclusion is Ulysses-only. H3's attention is maskless and fully "
             "bidirectional, so ring or hybrid attention would attend the synthetic rows (the "
-            "left-edge corruption measured on 2026-07-10). Run this workflow on a uly* "
-            "topology, or pick a canvas and prompt whose packed token total divides the "
-            "sequence-parallel degree, or take a true single-GPU reference (mode=local, "
-            "gpus_per_host=1).",
+            f"left-edge corruption measured on 2026-07-10). {h3_ways_out(model)}, or take a "
+            "true single-GPU reference (mode=local, gpus_per_host=1).",
             guard=H3_RING_PAD_GUARD,
             waivable=True,
             panel_action=accuracy_waiver.panel_action(H3_RING_PAD_GUARD),
@@ -314,6 +205,10 @@ class MiniMaxH3Adapter(Adapter):
 
     def inject_usp(self, diffusion_model, ctx: InjectionContext) -> None:
         attn = ctx.usp_attention
+        # The world-4 fold trusts the table's 56 heads; the file's own count decides here.
+        refuse_indivisible_dit_heads(diffusion_model, self.family)
+        # The head's form decides the last argument; read once, refused here.
+        form = head_form(diffusion_model.final_layer)
 
         def usp_forward(self, x, timestep, context, transformer_options={},
                         minimax_payload=None, denoise_mask=None,
@@ -321,12 +216,11 @@ class MiniMaxH3Adapter(Adapter):
             # transformer_options keeps the fourth positional slot required by
             # the wrapper. H3 passes it to optimized_attention, so usp_options
             # reaches every DiT attention without rebinding modules. The two
-            # mask parameters are named rather than absorbed so a tree that
-            # sends one is refused on both sides of comfy ff6c8a8.
+            # mask parameters are named rather than absorbed, so a mask from a
+            # tree that sends one (comfy ff6c8a8 on) reaches the plan.
             _reject_unsupported_h3_features(
                 x, transformer_options, minimax_payload, kwargs, self.forward
             )
-            _reject_latent_noise_masks(denoise_mask, audio_denoise_mask)
 
             import comfy.ldm.common_dit
             import comfy.model_prefetch
@@ -334,6 +228,7 @@ class MiniMaxH3Adapter(Adapter):
                 AUDIO_COND_TIMESTEP,
                 VISUAL_COND_TIMESTEP,
                 PackedLayout,
+                mask_row_values,
                 pack_audio,
                 patchify_video,
                 rope_rotation_table,
@@ -366,8 +261,14 @@ class MiniMaxH3Adapter(Adapter):
             sigma_v = (timestep.flatten()[0] / 1000.0).float().clamp(min=1e-6)
             t_v = float(1.0 - sigma_v)
             t_a = float(1.0 - time_shift_sigma(sigma_v, shift_v, shift_a))
+            # Masked rows run at the times stock's forward gives them; None
+            # when no row is masked.
+            masked = masked_row_times(
+                denoise_mask, audio_denoise_mask, mask_row_values, (latent_t, lat_h, lat_w),
+                sigma_v, t_v, t_a, (VISUAL_COND_TIMESTEP, AUDIO_COND_TIMESTEP))
             unique_t, row_index, video_row, audio_row = h3_modulation_plan(
-                layout, payload, t_v, t_a, VISUAL_COND_TIMESTEP, AUDIO_COND_TIMESTEP)
+                layout, payload, t_v, t_a, VISUAL_COND_TIMESTEP, AUDIO_COND_TIMESTEP,
+                masked=masked)
 
             # Condition rows are fresh and unnoised each step. Per-condition CPU
             # generator reseeding keeps this replicated span rank-invariant.
@@ -416,18 +317,24 @@ class MiniMaxH3Adapter(Adapter):
             world = sp_world()
             padded_len = -(-layout.seq_len // world) * world
             row_index = pad_row_index(row_index, padded_len)
+            # Nonzero on the rows of a stream that takes one time per row,
+            # None when no stream does; it shards as the rows do.
+            row_flags = per_row_flags(layout, masked)
 
             h, seq_orig = shard_seq(h, dim=0)
             pos_local, _ = shard_seq(layout.position_ids, dim=0)
             rows_local, _ = shard_seq(row_index, dim=0)
-            local_mod = row_runs(rows_local)
+            flags_local = (None if row_flags is None
+                           else shard_seq(pad_row_index(row_flags, padded_len), dim=0)[0])
+            local_mod = local_mod_segments(rows_local, flags_local, device)
             rope_freqs = rope_rotation_table(self.rope_freqs(pos_local, device), dtype)
             # Exclude synthetic keys exactly; padded Ring or hybrid refuses here
             # before any block runs.
             drop_rows = padded_row_indices([(seq_orig, h.shape[0])])
             if drop_rows:
-                _reject_padded_ring(len(drop_rows))
+                _reject_padded_ring(len(drop_rows), self)
             usp_opts = usp_options(transformer_options, attn, drop_rows=drop_rows)
+            packed = scale_rows.stream((seq_orig, h.shape[0]), world=world)
 
             # A sparse kernel that keeps one contiguous key range exact reads
             # the prefix here. The packed order puts every non-video row before
@@ -445,13 +352,21 @@ class MiniMaxH3Adapter(Adapter):
             with sol_sink_scope(video_start):
                 prefetch_queue = comfy.model_prefetch.make_prefetch_queue(
                     list(self.blocks), device, transformer_options)
+                # Stock's pops, block scope and the unconditional last pop: stock's
+                # forward runs this loop inside its malloc graph.
                 for index, block in enumerate(self.blocks):
-                    comfy.model_prefetch.prefetch_queue_pop(prefetch_queue, device, block)
-                    with sol_dense_scope(dense_step or index < SOL_DENSE_BLOCKS):
+                    comfy.model_prefetch.prefetch_queue_pop(
+                        prefetch_queue, device, block, malloc_scope="block")
+                    # Stock sets the index on the options its blocks receive.
+                    transformer_options["block_index"] = index
+                    usp_opts["block_index"] = index
+                    # The pad tail stays out of the shared nvfp4 activation scale.
+                    with sol_dense_scope(dense_step or index < SOL_DENSE_BLOCKS), \
+                            scale_rows.real_rows(H3_SCALE_ROLES, {"packed": packed}):
                         h = block(h, t_emb, local_mod, rope_freqs,
                                   transformer_options=usp_opts)
-                if prefetch_queue is not None:
-                    comfy.model_prefetch.prefetch_queue_pop(prefetch_queue, device, None)
+                comfy.model_prefetch.prefetch_queue_pop(
+                    prefetch_queue, device, None, malloc_scope="block")
 
             # Gather and trim before absolute-coordinate head slicing. t_emb is
             # indexed by modulation row rather than token and remains replicated.
@@ -460,12 +375,12 @@ class MiniMaxH3Adapter(Adapter):
             audio_seg = next((a, b, audio_row) for a, b, kind in layout.segments if kind == "audio")
             # ComfyUI final-layer contract: full stream, one
             # (start, stop, modulation-row) span per modality, then the step the
-            # PDD head bank blends over (comfy 2504e68d). A stacked head reads
-            # the sampler's own table, so it comes from the stock
-            # transformer_options rather than the sequence-parallel copy.
+            # PDD head bank blends over: the sampler's own table off the stock
+            # transformer_options, and one sigma grid per stream (ComfyUI 0.45.0).
             video_head, audio_head = self.final_layer(
                 h, t_emb, video_seg, audio_seg, sigma_v,
-                transformer_options.get("sample_sigmas"), (shift_v, shift_a))
+                transformer_options.get("sample_sigmas"),
+                head_schedule(form, self.final_layer, (shift_v, shift_a), time_shift_sigma))
 
             video_out = unpatchify_video(video_head, latent_t, lat_h // 2, lat_w // 2,
                                          self.latents_dim, self.patch_size)

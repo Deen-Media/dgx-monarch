@@ -92,7 +92,7 @@ def test_grid_atomic_durable_dispatch_and_idempotent_selective_retry(store):
         assert store.get("jobs", retry["cells"][0]["job_id"])["submission"] == frozen
         grids.retry(accepted["id"], retry_request)
         assert len(store.all("jobs")) == 5
-        with pytest.raises(StudioError, match="failed or cancelled"):
+        with pytest.raises(StudioError, match="failed, cancelled or lost"):
             grids.retry(accepted["id"], {"indices": [1], "confirmed": True, "idempotency_key": "retry-running"})
     asyncio.run(scenario())
 
@@ -133,7 +133,7 @@ def test_grid_limits_unknown_outcomes_and_transaction_rollback(store):
             restored.recover()
             state = GridExperiments(Jobs(restored, Driver())).get(accepted["id"])
             assert state["state"] == "unknown"
-            with pytest.raises(StudioError, match="failed or cancelled"):
+            with pytest.raises(StudioError, match="failed, cancelled or lost"):
                 grids.retry(accepted["id"], {"indices": [0], "confirmed": True, "idempotency_key": "unknown-retry"})
         finally:
             restored.close()

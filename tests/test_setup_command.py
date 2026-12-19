@@ -2064,6 +2064,63 @@ def test_required_receipt_publication_failure_is_a_partial_outcome(tmp_path: Pat
     assert (tmp_path / "cluster.toml").exists()
 
 
+def test_a_receipt_whose_folder_close_failed_reads_as_maybe_written(tmp_path: Path, monkeypatch):
+    """Published before its folder's close failed, the receipt may be on disk: neither written nor absent."""
+    runner, _calls = _runner()
+    target = tmp_path / "receipts" / "setup.json"
+    real_close = os.close
+    failed = {"close": False}
+
+    def failing_close(fd: int) -> None:
+        if not failed["close"] and target.exists() and os.path.samefile(f"/proc/self/fd/{fd}", target.parent):
+            failed["close"] = True
+            real_close(fd)
+            raise OSError(5, "simulated close EIO")
+        real_close(fd)
+
+    monkeypatch.setattr(operator_receipt.os, "close", failing_close)
+    outcome = setup_command.run_setup(
+        _request(tmp_path, apply=True, assume_yes=True),
+        ops=_ops(runner, write_receipt=lambda receipt, _path=None: operator_receipt.write_receipt(receipt, target)),
+    )
+
+    assert failed["close"] and target.is_file()
+    assert outcome.status == "partial"
+    assert outcome.failure == "receipt_write_unknown"
+    assert outcome.receipt_written is None
+
+
+@pytest.mark.parametrize("uncertain", [True, False], ids=["may-be-on-disk", "not-written"])
+@pytest.mark.parametrize("refusal", ["readiness_blocked", "config_lock_unavailable"])
+def test_a_refused_setup_says_what_is_true_of_its_receipt(tmp_path: Path, refusal: str, uncertain: bool):
+    """A refused setup's result code says whether its receipt may be on disk, as a setup that succeeded does."""
+    runner, _calls = _runner()
+    target = tmp_path / "receipts" / "setup.json"
+
+    def write_receipt(_receipt, _path=None):
+        if uncertain:
+            raise operator_receipt._uncertain_publication_error("published, but its folder's close failed", target)
+        raise OSError("state directory unavailable")
+
+    def unavailable(_path):
+        raise OSError("lock")
+
+    changes = {"transport_security": ""} if refusal == "readiness_blocked" else {}
+    ops_changes = {"config_lock": unavailable} if refusal == "config_lock_unavailable" else {}
+    outcome = setup_command.run_setup(_request(tmp_path, apply=True, assume_yes=True, **changes),
+                                      ops=_ops(runner, write_receipt=write_receipt, **ops_changes))
+
+    assert outcome.status == "partial"
+    assert outcome.failure == f"{refusal}_receipt_write_{'unknown' if uncertain else 'failed'}"
+    assert outcome.receipt_written is (None if uncertain else False)
+
+
+def test_a_result_code_names_its_receipt_by_what_publication_answered():
+    assert operator_receipt.receipt_failure("live_readiness_changed", True) == "live_readiness_changed"
+    assert operator_receipt.receipt_failure("live_readiness_changed", False) == "live_readiness_changed_receipt_write_failed"
+    assert operator_receipt.receipt_failure("live_readiness_changed", None) == "live_readiness_changed_receipt_write_unknown"
+
+
 # A re-apply over an existing file keeps the operator's override tables
 # (setup_config_carry.py, docs/CLUSTER.md#re-running-setup). The fabric block is
 # the switched-fabric override a four-Spark owner reported in the forum.
@@ -2310,3 +2367,33 @@ def test_carried_names_are_quoted_and_a_table_that_cannot_round_trip_is_refused(
     assert carried.refused == ('fabric."bad\u007fname"',)
     assert carried.blockers == ("existing_config_fabric_invalid",)
     assert setup_config_carry.kept_counts(carried.kept) == {"fabric": 1, "monarch": 1, "studio": 0, "worker_args": 0}
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_repeated_artifact_survives_the_cli_build_then_supplied_plan_path(
+    tmp_path: Path, monkeypatch, capsys, apply: bool,
+):
+    """The CLI builds one plan and hands it back to run_setup, which validates it.
+
+    Plan building deduplicated a repeated --artifact while validation counted the
+    raw paths, so a plan-only run with the same artifact twice refused as invalid input.
+    """
+    from dgx_monarch.cli import setup_cli
+    from test_setup_cli import _args
+
+    artifact = {"ordinal": 1, "exists": True, "regular": True, "size": 1, "sha256": "a" * 64}
+    runner, calls = _runner([{**_payload(), "artifacts": [artifact]}])
+    ops = _ops(runner)
+    monkeypatch.setattr(setup_command, "SetupOps", lambda: ops)
+    args = _args(
+        host=["spark-a,10.0.0.2,1"], setup_config_path=str(tmp_path / "cluster.toml"),
+        fabric_profile="single-node", comfy_dir="", artifact=["models/a.safetensors"] * 2,
+        apply=apply, yes=apply,
+    )
+
+    assert setup_cli.run(args) == 0, capsys.readouterr()
+    # One host: the plan's probe, then on apply the live recheck before mutation.
+    assert len(calls) == (2 if apply else 1)
+    assert (tmp_path / "cluster.toml").exists() is apply
+    request = setup_cli.request_from_args(args)
+    assert request.artifacts == ("models/a.safetensors",)

@@ -40,6 +40,7 @@ from dgx_monarch.adapters.moss_image_seams import CONTEXT_ATTENTION_BIAS_REFUSAL
 from dgx_monarch.nodes import model_patch_preflight
 from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
 from dgx_monarch.topology import topology_from_preset
+from rank_exit_helpers import ENDING
 from test_moss_image_attention_bias_preflight import (
     EFFECTIVE,
     GUIDERS,
@@ -200,7 +201,7 @@ def test_both_sides_call_the_scan_in_the_seams_module(monkeypatch):
     """Neither side keeps a second copy: both read the seams module's scan at call time."""
     seen: list = []
     monkeypatch.setattr(moss_image_seams, "carries_context_attention_bias",
-                        lambda request: seen.append(request) or True)
+                        lambda request, cfg_split=False: seen.append(request) or True)
     request = _ksampler()
     assert model_patch_preflight.carries_context_attention_bias(request) is True
     with pytest.raises(UnsupportedModelError):
@@ -301,6 +302,20 @@ def test_a_bias_the_predicate_cannot_read_passes_the_scan_as_on_the_driver(harne
         moss_image_seams.refuse_context_attention_bias(unreadable)
 
 
+@pytest.mark.parametrize("side", ["positive", "negative"])
+def test_a_bias_the_predicate_cannot_read_refuses_every_rank_where_cfg_splits_the_prompts(
+        harness, side):
+    """Under a cfg split only the group that holds that prompt would meet the bias in its
+    forward, while the other waited at the cfg gather. There it counts as effective, so
+    every rank refuses alike before sampling, as on the driver."""
+    unreadable = torch.zeros(1, 3).as_subclass(_UnreadableBias)
+    request = _ksampler(**{side: [[torch.zeros(1, 3, 8), {"context_attention_bias": unreadable}]]})
+    with pytest.raises(UnsupportedModelError) as caught:
+        harness.run(_worker("uly2+cfg2"), request)
+    _assert_refusal(caught)
+    assert harness.clones == [] and harness.sampled == []
+
+
 # --- Where the scan runs ---------------------------------------------------------------
 
 
@@ -311,13 +326,27 @@ def test_run_sample_scans_once_after_the_readiness_exchange_and_before_any_condi
     run = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "run_sample")
     body = [ast.unparse(statement) for statement in run.body]
     scan = "refuse_moss_image_attention_bias(worker, request, getattr(resident, 'family', None))"
-    assert body.count(scan) == 1
+    expected = ast.parse("sample_adoption.agreement(requested and not alone)", mode="eval").body
+    sections = [node for node in run.body if isinstance(node, ast.With)
+                and len(node.items) == 1 and node.items[0].optional_vars is None
+                and ast.dump(node.items[0].context_expr) == ast.dump(expected)]
+    section, = sections
+    inside = [ast.unparse(statement) for statement in section.body]
+    assert inside[0] == scan
+    assert sum(ast.unparse(node.func) == "sample_adoption.agreement"
+               for node in ast.walk(run) if isinstance(node, ast.Call)) == 1
     assert sum(ast.unparse(node).startswith("refuse_moss_image_attention_bias(")
                for node in ast.walk(run) if isinstance(node, ast.Call)) == 1
-    at = body.index(scan)
+    at = run.body.index(section)
     exchange = next(i for i, line in enumerate(body) if "readiness.ready_or_raise()" in line)
-    assert exchange < at
-    for later in ("adoption_evidence.build_worker_evidence(", "equalize_cond_lengths(",
+    compiled = body.index("worker_compile.agree_on_compile(patcher, uncond_patcher, getattr(worker, 'world', None))")
+    assert exchange < compiled == at - 2
+    assert body[at - 1] == "if alone:\n    raise_if_sample_cancelled(cancel_event)"
+    evidence, = [node for node in ast.walk(run) if isinstance(node, ast.Call)
+                 and ast.unparse(node.func) == "adoption_evidence.build_worker_evidence"]
+    assert evidence in ast.walk(section.body[-1])
+    assert section.body[2].lineno < evidence.lineno
+    for later in ("equalize_cond_lengths(",
                   "model_sampling_render_clone(", "run_ksampler(", "run_custom("):
         assert next(i for i, line in enumerate(body) if later in line) > at, later
     # ``resident`` is the load guard's own read of the loaded slot.
@@ -426,7 +455,7 @@ peer_record = pathlib.Path(out).with_name(f"rank{1 - rank}.json")
 deadline = time.monotonic() + hold_s
 while time.monotonic() < deadline and not peer_record.exists():
     time.sleep(0.05)
-'''
+''' + ENDING
 
 
 def _two_ranks(tmp_path, mode: str, hold_s: float, wait_s: float) -> list[dict]:

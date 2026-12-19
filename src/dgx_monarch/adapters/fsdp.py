@@ -51,6 +51,7 @@ from ..mesh_safety import (
 )
 from ..refusal import RefusalClass, refusal
 from .base import UnsupportedModelError
+from .fsdp_blocks import BLOCK_LIST_ATTRS, forward_prefetch
 from .fsdp_islands import (
     ALL_FP16_PROFILE,
     FP32_ISLANDS_MAX_BYTES,
@@ -58,6 +59,7 @@ from .fsdp_islands import (
     auxiliary_module_parameters,
     classify_fp32_islands,
     island_parameters,
+    replicated_parameters,
     resolve_module_path,
 )
 from .fsdp_wrap_trace import _allocator_pool_trim, _log_wrap_memory
@@ -85,20 +87,8 @@ _WAN_FP32_INGRESS_PARAMETERS = frozenset({
 _WAN_FP32_INGRESS_MAX_BYTES = 4 * 1024 * 1024
 _WAN_FP32_INGRESS_MAX_FRACTION = 1e-3
 
-_BLOCK_LIST_ATTRS = (
-    "blocks", "transformer_blocks", "double_blocks", "single_blocks", "layers",
-    # Omnigen2 and Boogu staged stacks, and PixelDiT's pixel stage. The wrap
-    # finds block lists by attribute name, not by class.
-    "double_stream_layers", "single_stream_layers",
-    "context_refiner", "noise_refiner", "ref_image_refiner", "pixel_blocks",
-    # Kandinsky5's text (encoder) and visual (decoder) block lists, visual
-    # holding most parameters, and PixelDiT's patch stage, the MMDiTBlockT2I
-    # stack that holds most of its parameters. Without these names Kandinsky5
-    # hits the sharded_lists == 0 refusal below, and PixelDiT's patch_blocks
-    # fall through to the root fully_shard(dm) instead of a wrap per block.
-    "visual_transformer_blocks", "text_transformer_blocks", "patch_blocks",
-    "content_mode_blocks.image",
-)
+# The block lists, in the order a forward runs them (fsdp_blocks.py says why).
+_BLOCK_LIST_ATTRS = BLOCK_LIST_ATTRS
 
 
 def _is_audited_wan_fp32_ingress(
@@ -234,10 +224,10 @@ def fsdp_precision_profile_is_admitted(
 def validate_fsdp_launch_quant(quant_kind: str) -> None:
     """Enforce the coarse FSDP launch contract on the checkpoint kind."""
     if quant_kind not in FSDP_ADMITTED_CHECKPOINT_KINDS:
-        if quant_kind in {"mxfp8", "nvfp4"}:
+        if quant_kind in {"mxfp8", "nvfp4", "w4a8", "w4a4"}:
             remediation = (
-                "Block-scaled layouts have no registered shard layout; fp8 and "
-                "int8 files shard as stored bytes."
+                "Block-scaled layouts, the grouped INT8 layouts and ConvRot W4A4 have no "
+                "registered shard layout; fp8 and int8 files shard as stored bytes."
             )
         elif quant_kind == "fp32":
             remediation = (
@@ -408,6 +398,8 @@ def apply_fsdp_capacity_mode(
         from .fsdp_lora_admission import refuse_unless_fsdp_lora_admits
 
         refuse_unless_fsdp_lora_admits(precision_evidence)
+    from .fsdp_shard_build import refuse_tied_parameters
+    refuse_tied_parameters(dm)  # before the first change, on every path below
 
     for p in dm.parameters():
         p.requires_grad = False
@@ -425,16 +417,18 @@ def apply_fsdp_capacity_mode(
     # (fsdp_islands.py), and every zero-dimensional parameter. FSDP2 refuses a
     # scalar outright: it has no dim 0 to chunk, and replicating it costs
     # only a few bytes (for example, PiD's `log_alpha`). Build this set after
-    # the quantized wrappers so it holds the objects the wrap will see.
+    # the quantized wrappers so it holds the objects the wrap will see. The
+    # LoRA bake reads the same set; the three parts below feed the log line.
+    ignored = replicated_parameters(dm, patcher.model)
     islands = island_parameters(dm)
     auxiliary = auxiliary_module_parameters(dm, patcher.model)
     scalars = {p for p in dm.parameters() if p.ndim == 0}
-    ignored = islands | auxiliary | scalars
     wrap_kwargs: dict[str, Any] = {"ignored_params": ignored} if ignored else {}
 
     trim_pool = _allocator_pool_trim()
     sharded_lists = 0
     wrapped: list = []
+    named: list[tuple[str, Any]] = []  # (block list, block), in wrap order
     # Every host row reaches the device through one pinned bounce buffer, so
     # the driver never pins the checkpoint's own pages (fsdp_shard_build.py).
     from .fsdp_shard_build import DeviceCopier, build_shards, stage_on_device
@@ -451,6 +445,7 @@ def apply_fsdp_capacity_mode(
                 stage_on_device(block, copier, ignored=ignored)
                 fully_shard(block, **wrap_kwargs)
                 wrapped.append(block)
+                named.append((attr, block))
                 _log_wrap_memory(len(wrapped))
             sharded_lists += 1
         if sharded_lists == 0:
@@ -499,12 +494,10 @@ def apply_fsdp_capacity_mode(
     # pair correctly because worker setup sets NCCL_LAUNCH_ORDER_IMPLICIT
     # (actor/worker_env.py), not because of this list.
     depth = max(int(prefetch_depth), 1)
-    blocks = wrapped[:-1]  # the root is last and prefetches nothing
-    for index, module in enumerate(wrapped):
-        if not hasattr(module, "set_modules_to_forward_prefetch"):
-            continue
-        ahead = blocks[index + 1:index + 1 + depth] if depth > 1 and module is not dm else []
-        module.set_modules_to_forward_prefetch(ahead)
+    ahead = forward_prefetch(named, depth)  # the root is last and prefetches nothing
+    for module in wrapped:
+        if hasattr(module, "set_modules_to_forward_prefetch"):
+            module.set_modules_to_forward_prefetch(ahead.get(id(module), []))
     if depth > 1:
         log.info("FSDP forward prefetch: %d block(s) ahead (worker_args fsdp_prefetch_depth)",
                  depth)

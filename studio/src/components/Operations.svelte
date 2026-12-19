@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { keepsReview, restoreSession, validOperation } from '../sessionRecovery';
+  import { onDestroy, onMount } from 'svelte';
+  import { keepsReview, restoreSession, settleAttempt, validOperation } from '../sessionRecovery';
   import RecoveryNotice from './RecoveryNotice.svelte';
   import { ApiError, requireRecordIdentity, type StudioClient } from '../api';
   import type { Capabilities, OperationRecord, OperationRequest } from '../contracts';
@@ -8,6 +8,7 @@
   import OperationReceipt from './OperationReceipt.svelte';
   import OperationField from './OperationField.svelte';
   import { formatTime } from '../model';
+  import { readExactJSON, showExactJSON, writeBody } from '../exactJson';
   let {
     client,
     capabilities,
@@ -31,6 +32,10 @@
   let options = $derived(capabilities.operations ?? []);
   let current = $derived(options.find((o) => o.id === action));
   let requestKey = '';
+  /** Counts reviews and selections, so a plan that answers late for an earlier one is dropped. */
+  let reviewTicket = 0;
+  /** The selection the plan on screen was reviewed for. */
+  let reviewedFor = $state('');
   let pending = $state(false),
     recoveryBlocked = $state(false);
   let appliedId = '';
@@ -50,8 +55,33 @@
       ]),
     );
   }
+  /** The operation and fields on screen, as text: what a review asks a plan for. */
+  function selection() {
+    // The exact writer: a restored field that holds a BigInt must not make this throw.
+    return writeBody([action, parameters]);
+  }
+  function offered(id = action, values = parameters) {
+    const option = options.find((item) => item.id === id);
+    if (option?.available !== true) return false;
+    const fields = option.parameters ?? [];
+    return (
+      fields.length === Object.keys(values).length &&
+      fields.every((field) => Object.hasOwn(values, field.name))
+    );
+  }
+  /** Whether the plan on screen was reviewed for the operation and fields on screen. */
+  function planShown() {
+    return (
+      !!preview &&
+      reviewedFor === selection() &&
+      validOperation({ action, parameters, preview, requestKey, pending })
+    );
+  }
   /** Fill the key and id of the listed request that carries the job's consent id; review again. */
   function useCard(card: PendingCard) {
+    // An apply in flight, or one whose outcome is unknown, is pending: its plan stays on
+    // screen to reconcile.
+    if (pending) return;
     parameters = { ...parameters, key: card.key, id: card.id };
     preview = null;
     confirmed = false;
@@ -61,7 +91,7 @@
     try {
       sessionStorage.setItem(
         reviewStorageKey,
-        JSON.stringify({ action, parameters, preview, requestKey, pending, request: appliedId }),
+        writeBody({ action, parameters, preview, requestKey, pending, request: appliedId }),
       );
     } catch {
       throw new Error(
@@ -69,22 +99,64 @@
       );
     }
   }
-  onMount(() => {
-    const restored = restoreSession(reviewStorageKey, validOperation);
+  /** The plan on screen as text, with every digit of its whole numbers. */
+  function planText() {
+    return showExactJSON(preview);
+  }
+  /** The companion's words as one sentence: most of its messages end with a full stop, some do not. */
+  function sentence(words: string) {
+    const text = String(words).trim();
+    if (!text) return 'No error details were provided.';
+    return /[.!?]["'”’\])}]*$/.test(text) ? text : `${text}.`;
+  }
+  /** Whether Apply is off: no plan for the selection on screen, no confirmation, or a request running. */
+  function applyOff() {
+    return (
+      recoveryBlocked ||
+      !offered() ||
+      !preview ||
+      !planShown() ||
+      (preview.requires_confirmation && !confirmed) ||
+      busy ||
+      preview.available === false
+    );
+  }
+  /** Bring back the review this tab saved: its plan belongs to the selection it restores. */
+  function restoreReview() {
+    const restored = restoreSession(reviewStorageKey, validOperation, readExactJSON);
     recoveryBlocked = restored.blocked;
+    if (restored.warning) error = restored.warning;
     const saved = restored.value;
     if (saved && keepsReview(saved, request, options)) {
+      if (!offered(saved.action, saved.parameters)) {
+        // Never discard an uncertain request or replace it with a new review.
+        recoveryBlocked = saved.pending;
+        return;
+      }
       ({ action, parameters, preview, requestKey, pending } = saved);
+      reviewedFor = selection();
       appliedId = request?.id ?? '';
       // The request that made this review brings its consent context back with it.
       if (request && saved.request === request.id) consent = request.consent ?? null;
     }
+  }
+  onMount(restoreReview);
+  // A replacement panel can already be reconciling this request or reviewing another.
+  let departed = false;
+  onDestroy(() => {
+    departed = true;
+    reviewTicket++;
   });
   /** Choose the requested operation and fill its fields, once per request. */
   function open(next: OperationRequest) {
     appliedId = next.id;
     // Choosing the open operation again from the palette keeps its fields and review.
     if (next.action === action && !next.consent) return;
+    // A review still on its way was asked for the earlier selection: its plan is dropped when it
+    // answers, and the new selection can be reviewed at once. An apply never runs here, since a
+    // pending apply holds the request back.
+    reviewTicket++;
+    busy = false;
     action = next.action;
     parameters = { ...defaults(next.action), ...next.parameters };
     preview = null;
@@ -95,24 +167,69 @@
     if (request && request.id !== appliedId && !pending) open(request);
   });
   async function review() {
-    if (recoveryBlocked || pending || busy) return;
+    if (recoveryBlocked || pending || busy || !offered()) return;
     busy = true;
     error = '';
     preview = null;
     confirmed = false;
+    const ticket = ++reviewTicket,
+      asked = selection();
     try {
-      preview = await client.request('/operations/preview', { action, parameters });
-      requestKey = crypto.randomUUID();
+      // Read exactly: a plan that holds a prompt shows each seed with every digit.
+      const body = { action, parameters };
+      const plan = await client.request('/operations/preview', body, 'POST', readExactJSON);
+      if (ticket !== reviewTicket || asked !== selection() || !offered()) return;
+      // These two operations can resolve a field during review. Show what was resolved
+      // in the form before asking for confirmation, and save those same values.
+      let resolved = parameters;
+      const card = plan?.adapter_plan?.card;
+      if (
+        action === 'consent.apply' &&
+        parameters.key === '' &&
+        parameters.id === '' &&
+        plan?.adapter_plan?.pending_count === 1 &&
+        typeof card?.key === 'string' &&
+        typeof card?.id === 'string'
+      )
+        resolved = { ...parameters, key: card.key, id: card.id };
+      const receipt = plan?.parameters?.receipt;
+      if (
+        action === 'doctor.repair' &&
+        typeof parameters.receipt === 'string' &&
+        typeof receipt === 'string' &&
+        receipt.startsWith('/')
+      ) {
+        // pathlib removes empty and dot components and expands a leading home directory.
+        const path = parameters.receipt.split('/').filter((part) => part && part !== '.');
+        const home = parameters.receipt.startsWith('~');
+        const suffix = '/' + path.slice(home ? 1 : 0).join('/');
+        if (
+          home
+            ? path.length === 1 || receipt.endsWith(suffix)
+            : parameters.receipt.startsWith('/') && receipt === suffix
+        )
+          resolved = { ...parameters, receipt };
+      }
+      const key = crypto.randomUUID();
+      if (
+        !validOperation({ action, parameters: resolved, preview: plan, requestKey: key, pending })
+      )
+        throw new Error(
+          'The operation review does not match these fields. Review the operation again.',
+        );
+      parameters = resolved;
+      preview = plan;
+      reviewedFor = selection();
+      requestKey = key;
       rememberReview();
     } catch (e: any) {
-      error = e.message;
+      if (ticket === reviewTicket) error = e.message;
     } finally {
-      busy = false;
+      if (ticket === reviewTicket) busy = false;
     }
   }
   async function apply() {
-    if (recoveryBlocked || !preview || busy || (preview.requires_confirmation && !confirmed))
-      return;
+    if (departed || !preview || applyOff()) return;
     busy = true;
     error = '';
     const wasPending = pending;
@@ -134,11 +251,15 @@
           idempotency_key: requestKey,
         }),
       );
+      if (departed) return;
       pending = false;
       preview = null;
-      sessionStorage.removeItem(reviewStorageKey);
+      confirmed = false;
+      const warning = settleAttempt(reviewStorageKey, requestKey);
+      if (warning) error = 'The companion returned an operation receipt. ' + warning;
       onrefresh();
     } catch (e: any) {
+      if (departed) return;
       if (
         e instanceof ApiError &&
         [
@@ -151,11 +272,40 @@
       ) {
         pending = false;
         preview = null;
-        sessionStorage.removeItem(reviewStorageKey);
-        error = `${e.message}. The operation was not accepted; review a new plan.`;
+        confirmed = false;
+        error = `${sentence(e.message)} The operation was not accepted; review a new plan.`;
+        const warning = settleAttempt(reviewStorageKey, requestKey);
+        if (warning) error += ' ' + warning;
         return;
       }
-      error = `Operation result: ${e.message}. Inspect the receipts before retrying; the same request identity is retained.`;
+      if (
+        e instanceof ApiError &&
+        e.status < 500 &&
+        ['not_found', 'operation_consumed', 'operation_review', 'idempotency_conflict'].includes(
+          e.code ?? '',
+        )
+      ) {
+        // The companion will never accept this request, so keeping it would lock the panel: it
+        // holds no such review, or the review or the request identity already belongs to another
+        // operation, which the receipts show.
+        pending = false;
+        preview = null;
+        confirmed = false;
+        // A first attempt that is refused was not applied. A retry follows an attempt whose
+        // outcome never arrived: that one may have run, and this answer cannot say.
+        const known =
+          e.code === 'not_found'
+            ? 'This companion holds no record of the request, which is so after it starts on a new state folder: its receipts cannot show the earlier attempt, so check the host itself'
+            : 'Check the receipts below and the host itself';
+        error = wasPending
+          ? `${sentence(e.message)} The retry was refused and cannot be sent again. Whether the earlier attempt was applied cannot be told from here. ${known}, then review a new plan.`
+          : `${sentence(e.message)} This request was not applied and cannot be retried. Check the receipts below for what ran, then review a new plan.`;
+        const warning = settleAttempt(reviewStorageKey, requestKey);
+        if (warning) error += ' ' + warning;
+        onrefresh();
+        return;
+      }
+      error = `Operation result: ${sentence(e.message)} Inspect the receipts before retrying; the same request identity is retained.`;
       onrefresh();
     } finally {
       busy = false;
@@ -244,7 +394,7 @@
       </fieldset>
       <button
         class="primary"
-        disabled={recoveryBlocked || pending || !action || current?.available === false || busy}
+        disabled={recoveryBlocked || pending || !offered() || busy}
         onclick={review}>{busy ? 'Checking…' : 'Review operation'}</button
       >
       {#if pending}<p role="status">
@@ -265,7 +415,7 @@
             </p>{:else if match.listed.length === 1}{@const card = match.listed[0]}
             <p>
               The driver lists the request job {consent.jobId} asked for.
-              <button onclick={() => useCard(card)}>Use its key and id</button>
+              <button disabled={pending} onclick={() => useCard(card)}>Use its key and id</button>
             </p>{:else if match.listed.length}<p class="warning">
               Several pending requests carry the consent id of job {consent.jobId}. Enter the key
               and id of the one to accept.
@@ -273,18 +423,13 @@
               No pending request carries the consent id of job {consent.jobId}. Retry the job to ask
               again.
             </p>{/if}{/if}
-        <pre>{JSON.stringify(preview, null, 2)}</pre>
+        <pre>{planText()}</pre>
         {#if preview.requires_confirmation}<label class="check-line"
             ><input type="checkbox" bind:checked={confirmed} /> I reviewed this exact plan and authorize
             its application.</label
           >{/if}
-        <button
-          class="primary"
-          disabled={recoveryBlocked ||
-            (preview.requires_confirmation && !confirmed) ||
-            busy ||
-            preview.available === false}
-          onclick={apply}>{pending ? 'Reconcile retained operation' : 'Apply reviewed plan'}</button
+        <button class="primary" disabled={applyOff()} onclick={apply}
+          >{pending ? 'Reconcile retained operation' : 'Apply reviewed plan'}</button
         >
       {:else}<div class="empty-state">
           <h3>Every action starts with a review.</h3>

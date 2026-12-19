@@ -28,13 +28,15 @@
     "adapters/ernie.py": 3,
     "adapters/flux_family.py": 3,
     "adapters/fsdp.py": 1,
-    "adapters/fsdp_quant.py": 2,
+    "adapters/fsdp_quant.py": 4,
     "adapters/hunyuan.py": 4,
     "adapters/kandinsky5.py": 2,
     "adapters/krea2.py": 2,
     "adapters/lens.py": 2,
     "adapters/ltx.py": 1,
-    "adapters/minimax_h3.py": 4,
+    "adapters/minimax_h3.py": 1,
+    "adapters/minimax_h3_features.py": 3,
+    "adapters/minimax_h3_image.py": 1,
     "adapters/minimax_h3_packing.py": 2,
     "adapters/omnigen2.py": 3,
     "adapters/pixeldit_comfy.py": 4,
@@ -54,6 +56,24 @@
       "site": "actor/attention_dispatch.py::_AttentionDispatch._assert_cudnn_ring_prepared::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/attention_dispatch.py::_AttentionDispatch.configure::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/backup_agreement.py::_refuse_room::PairBackupRoomError#0",
+      "class": "C",
+      "guard": "pair_backup_room",
+      "waivable": false
+    },
+    {
+      "site": "actor/backup_agreement.py::settle::OffloadedInputQuantError#0",
+      "class": "C",
+      "guard": "partial_load_divergence",
       "waivable": false
     },
     {
@@ -105,13 +125,193 @@
       "waivable": false
     },
     {
+      "site": "actor/context_room.py::refuse_unmade_context::ContextMemoryError#0",
+      "class": "C",
+      "guard": "gpu_context_memory",
+      "waivable": false
+    },
+    {
+      "site": "actor/context_windows_render.py::apply::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/context_windows_render.py::apply::UnsupportedModelError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/context_windows_render.py::assert_sequential_supported::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/context_windows_render.py::assert_supported::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "actor/dm_cfg2_residency.py::ready_or_raise::DualModelLoadDivergenceError#0",
       "class": "P",
       "guard": null,
       "waivable": false
     },
     {
+      "site": "actor/dual_bake_receipts.py::Pending.confirm::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_bake_receipts.py::Pending.remember::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_bake_receipts.py::_facts::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_bake_receipts.py::_match::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_bake_receipts.py::_pending::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_bake_receipts.py::_require::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_bake_receipts.py::_verify::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_bake_receipts.py::quote_submission::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_bake_receipts.py::quote_submission::ArtifactBindingError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_bake_use.py::require_active::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "actor/dual_model_cfg.py::build_dual_model_guider::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_open.py::Pin.acquire::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_open.py::Pin.read::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_open.py::Pin.verify::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_open.py::_check::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_open.py::_require::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_reader.py::Publication.bind::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_reader.py::Readers.__init__::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_reader.py::Readers._state::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_reader.py::Readers.confirm::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_reader.py::_published::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/dual_reader.py::verify::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/fsdp_lora.py::_refuse_quantized::UnbakeRefused#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/fsdp_lora_file.py::_file_tensor::UnbakeRefused#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/fsdp_lora_file.py::_file_tensor::UnbakeRefused#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/fsdp_lora_file.py::_file_tensor::UnbakeRefused#2",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -129,6 +329,24 @@
       "waivable": false
     },
     {
+      "site": "actor/lora_partial_load.py::check::OffloadedInputQuantError#0",
+      "class": "C",
+      "guard": "partial_load_divergence",
+      "waivable": false
+    },
+    {
+      "site": "actor/lora_partial_load.py::check::OffloadedInputQuantError#1",
+      "class": "C",
+      "guard": "partial_load_divergence",
+      "waivable": false
+    },
+    {
+      "site": "actor/lora_partial_load.py::check::OffloadedInputQuantError#2",
+      "class": "C",
+      "guard": "partial_load_divergence",
+      "waivable": false
+    },
+    {
       "site": "actor/lora_shape_guard.py::assert_patch_shapes_fit::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -138,6 +356,42 @@
       "site": "actor/partial_load_guard.py::check::PartialLoadDivergenceError#0",
       "class": "C",
       "guard": "partial_load_divergence",
+      "waivable": false
+    },
+    {
+      "site": "actor/partial_load_guard.py::raise_peer_failed::PeerLoadFailureError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/pread_backend.py::_enable_pread_backend._pread_safe_open::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/pread_backend.py::observed::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/pread_backend.py::observed::ArtifactBindingError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/rank_readiness.py::_agree_on_shared_scale::SharedScaleDisagreementError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/rank_readiness.py::peer_failed::PeerLoadFailureError#0",
+      "class": "P",
+      "guard": null,
       "waivable": false
     },
     {
@@ -196,6 +450,42 @@
     },
     {
       "site": "actor/slab_certificate.py::CertificateBuilder.verify_region::SlabCertificateError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/stack_read.py::admit::StockLoadCapacityError#0",
+      "class": "C",
+      "guard": "stock_load_preflight",
+      "waivable": false
+    },
+    {
+      "site": "actor/stock_open.py::check_guard::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/stock_open.py::swap::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/stock_open.py::swap::ArtifactBindingError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/stock_open.py::swap::ArtifactBindingError#2",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/stock_pin.py::bind_factories::ArtifactBindingError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -261,6 +551,12 @@
       "waivable": false
     },
     {
+      "site": "actor/xfuser_setup.py::refuse_unsupported_xfuser::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/__init__.py::_forced_adapter::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -279,6 +575,12 @@
       "waivable": false
     },
     {
+      "site": "adapters/__init__.py::_forced_adapter::UnsupportedModelError#3",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/attention_capability.py::assert_kernel_capability::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -286,6 +588,18 @@
     },
     {
       "site": "adapters/attention_capability.py::assert_static_capability::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/attention_capability.py::raise_if_unbuilt::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/attention_capability.py::raise_if_unbuilt::UnsupportedModelError#1",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -315,18 +629,6 @@
       "waivable": false
     },
     {
-      "site": "adapters/base.py::assert_ulysses_only_padding::UnsupportedModelError#0",
-      "class": "K",
-      "guard": "ring_pad",
-      "waivable": true
-    },
-    {
-      "site": "adapters/base.py::assert_ulysses_only_query_bias::UnsupportedModelError#0",
-      "class": "P",
-      "guard": null,
-      "waivable": false
-    },
-    {
       "site": "adapters/base.py::shard_seq::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -351,6 +653,30 @@
       "waivable": false
     },
     {
+      "site": "adapters/cfg_dispatch.py::_refuse_split_hook_groups::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/cfg_pad_rows.py::_refuse::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/cfg_pad_rows.py::assert_not_lost::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/cfg_pad_rows.py::assert_read::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/cfg_parallel.py::assert_cfg_parallel_supported::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -370,6 +696,12 @@
     },
     {
       "site": "adapters/cfg_parallel.py::refuse_pixel_space_pad_mask::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/chroma_cfg_pad.py::_chroma_cfg_pad_trim::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -471,6 +803,12 @@
       "waivable": false
     },
     {
+      "site": "adapters/flux3.py::refuse_unroutable_blocks::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/flux3.py::require_sample_sigmas::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -489,7 +827,13 @@
       "waivable": false
     },
     {
-      "site": "adapters/flux_family.py::_chroma_cfg_pad_trim::UnsupportedModelError#0",
+      "site": "adapters/flux_views.py::refuse_auto_views::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/flux_views.py::refuse_unproven_views::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -585,7 +929,25 @@
       "waivable": false
     },
     {
+      "site": "adapters/fsdp_shard_build.py::refuse_tied_parameters::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/kandinsky5.py::Kandinsky5Adapter.require_plain_network::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/krea2.py::_krea2_reject_global_span_features::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/lens.py::_refuse_trim_under_shared_scale::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -615,6 +977,18 @@
       "waivable": false
     },
     {
+      "site": "adapters/ltx_parity.py::refuse_unplanned_call::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/ltx_parity.py::refuse_unroutable::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/mage_flow.py::MageFlowAdapter.inject_usp.usp_forward::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -633,25 +1007,61 @@
       "waivable": false
     },
     {
-      "site": "adapters/minimax_h3.py::_reject_latent_noise_masks::UnsupportedModelError#0",
-      "class": "P",
-      "guard": null,
-      "waivable": false
-    },
-    {
       "site": "adapters/minimax_h3.py::_reject_padded_ring::UnsupportedModelError#0",
       "class": "K",
       "guard": "ring_pad:minimax_h3",
       "waivable": true
     },
     {
-      "site": "adapters/minimax_h3.py::_reject_unsupported_h3_features::UnsupportedModelError#1",
+      "site": "adapters/minimax_h3_features.py::_reject_unsupported_h3_features::UnsupportedModelError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/minimax_h3_image.py::_reject_padded_ring::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/minimax_h3_image.py::_reject_unsupported_image_features::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/minimax_h3_image.py::_reject_unsupported_image_features::UnsupportedModelError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/minimax_h3_image.py::_reject_unsupported_image_features::UnsupportedModelError#2",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/minimax_h3_packing.py::assert_image_grid::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/minimax_h3_packing.py::h3_image_modulation_plan::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
     },
     {
       "site": "adapters/minimax_h3_packing.py::h3_modulation_plan::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/minimax_h3_packing.py::head_form::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -717,6 +1127,24 @@
       "waivable": false
     },
     {
+      "site": "adapters/pixeldit.py::ideogram4_form::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/pixeldit.py::masked_text_rows::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/pixeldit.py::masked_text_rows::UnsupportedModelError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/pixeldit_comfy.py::_raise_exact_gather_unsupported::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -765,31 +1193,55 @@
       "waivable": false
     },
     {
-      "site": "adapters/qwen_image21.py::distributed_prefix_cache_key::UnsupportedModelError#0",
+      "site": "adapters/qwen_image21_prefix.py::distributed_prefix_cache_key::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
     },
     {
-      "site": "adapters/qwen_image21.py::distributed_prefix_cache_key::UnsupportedModelError#1",
+      "site": "adapters/qwen_image21_prefix.py::distributed_prefix_cache_key::UnsupportedModelError#1",
       "class": "P",
       "guard": null,
       "waivable": false
     },
     {
-      "site": "adapters/qwen_image21.py::prefix_cache_is_exact::UnsupportedModelError#0",
+      "site": "adapters/qwen_image21_prefix.py::prefix_cache_is_exact::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
     },
     {
-      "site": "adapters/qwen_image21.py::refuse_writable_prefix_cache::UnsupportedModelError#0",
+      "site": "adapters/qwen_image21_prefix.py::refuse_writable_prefix_cache::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
     },
     {
-      "site": "adapters/qwen_image21.py::validate_reference_count::UnsupportedModelError#0",
+      "site": "adapters/qwen_image21_prefix.py::validate_reference_count::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/ring_refusals.py::assert_ulysses_only_padding::UnsupportedModelError#0",
+      "class": "K",
+      "guard": "ring_pad",
+      "waivable": true
+    },
+    {
+      "site": "adapters/ring_refusals.py::assert_ulysses_only_query_bias::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/scale_rows.py::_refuse::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/scale_rows.py::check_streams_read::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -957,6 +1409,12 @@
       "waivable": false
     },
     {
+      "site": "adapters/usp_pad_exclusion.py::attend_without_pads::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/usp_pad_exclusion.py::keep_index::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -1035,6 +1493,12 @@
       "waivable": false
     },
     {
+      "site": "adapters/wan_variants.py::refuse_ungrouped_audio_tokens::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/zimage.py::_reject_ming_image::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -1047,10 +1511,34 @@
       "waivable": false
     },
     {
+      "site": "attention_pins.py::_refuse_unwaivable::UnsupportedModelError#0",
+      "class": "K",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "attention_pins.py::assert_waived::UnsupportedModelError#0",
       "class": "K",
       "guard": "sol_attn:checkpoint_pin",
       "waivable": true
+    },
+    {
+      "site": "cancel_landing.py::require_live_locked::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "cancel_landing.py::require_live_locked::ArtifactBindingError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "cancel_landing.py::require_live_locked::ArtifactBindingError#2",
+      "class": "P",
+      "guard": null,
+      "waivable": false
     },
     {
       "site": "capacity_agreement.py::_offer_rescue::SlabResidencyRescueOffer#0",
@@ -1065,15 +1553,261 @@
       "waivable": false
     },
     {
+      "site": "capacity_agreement.py::_refuse_unavailable::FleetQuoteStalledError#0",
+      "class": "C",
+      "guard": "cross_rank_capacity",
+      "waivable": false
+    },
+    {
       "site": "capacity_agreement.py::_refuse_unavailable::FleetQuoteUnavailableError#0",
       "class": "C",
       "guard": "cross_rank_capacity",
       "waivable": false
     },
     {
+      "site": "custom_guidance.py::check_dual_schedule::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "driver_footprint.py::driver_footprint_preflight::DriverFootprintCapacityError#0",
       "class": "C",
       "guard": "driver_footprint_preflight",
+      "waivable": false
+    },
+    {
+      "site": "driver_spend_price.py::check.step::DriverSpendCapacityError#0",
+      "class": "C",
+      "guard": "driver_footprint_preflight",
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_binding.py::_policy::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_binding.py::_read::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_binding.py::_require::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_binding.py::_slot::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_binding.py::canonical::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_prequote.py::_decision::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_prequote.py::_require::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_prequote.py::agree::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::_Guard.check::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::_Guard.check::ArtifactBindingError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::_Guard.check::ArtifactBindingError#2",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::_Guard.handoff_locked::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::_Guard.handoff_locked::ArtifactBindingError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::_Guard.require_live::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::_Guard.require_live::ArtifactBindingError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::_Reservation.__init__::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::_Reservation.enter_locked::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::_Reservation.refuse_duplicate::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::_Reservation.refuse_duplicate::ArtifactBindingError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::_collect::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::_collect::ArtifactBindingError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::_collect::ArtifactBindingError#2",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::_collect::ArtifactBindingError#3",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::_collect::ArtifactBindingError#4",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::_round::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::_round::ArtifactBindingError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::_round::ArtifactBindingError#2",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::active::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::collect::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::dispatch.send::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::dispatch::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::dispatch::ArtifactBindingError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::dispatch::ArtifactBindingError#2",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::dispatch::ArtifactBindingError#3",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::dispatch::ArtifactBindingError#4",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::parity::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::parity::ArtifactBindingError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "dual_bake_wait.py::parity::ArtifactBindingError#2",
+      "class": "P",
+      "guard": null,
       "waivable": false
     },
     {
@@ -1089,7 +1823,25 @@
       "waivable": false
     },
     {
+      "site": "h3_guidance.py::refuse_missing_text::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "h3_guidance.py::refuse_whole_clip_negative::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "lora_quant_guard.py::assert_lora_quant_supported::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "mesh_builds.py::refuse_two_builds::FleetTwoBuildsError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -1101,13 +1853,127 @@
       "waivable": false
     },
     {
+      "site": "mesh_rpc.py::verify_request_artifacts::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "mesh_rpc.py::verify_request_artifacts::ArtifactBindingError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/adaptive_steps.py::_refuse::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/consent_projection.py::require_current_rescue::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/consent_projection.py::require_current_rescue::ArtifactBindingError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "nodes/consent_waiver.py::assert_ceremony_not_blocked::ComfyManagedResidencyError#0",
       "class": "P",
       "guard": null,
       "waivable": false
     },
     {
+      "site": "nodes/dual_bake_candidate.py::_current_candidate::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/dual_bake_candidate.py::_current_candidate::ArtifactBindingError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/dual_bake_candidate.py::_current_candidate::ArtifactBindingError#2",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/dual_bake_candidate.py::_current_candidate::ArtifactBindingError#3",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/dual_bake_candidate.py::require_evidence::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/dual_bake_candidate.py::require_evidence::ArtifactBindingError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/dual_bake_candidate.py::require_evidence::ArtifactBindingError#2",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/dual_bake_candidate.py::require_evidence::ArtifactBindingError#3",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/expander_prompt.py::refuse_dead_expander::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/expander_prompt.py::refuse_dead_expander::UnsupportedModelError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "nodes/fleet_policy.py::_fleet_worker_policy::ComfyManagedResidencyError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/fleet_price.py::preflight.check::StockLoadCapacityError#0",
+      "class": "C",
+      "guard": "cross_rank_capacity",
+      "waivable": false
+    },
+    {
+      "site": "nodes/h3_ring_pad.py::preflight::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/h3_ring_pad.py::preflight::UnsupportedModelError#1",
+      "class": "K",
+      "guard": "ring_pad:minimax_h3",
+      "waivable": true
+    },
+    {
+      "site": "nodes/h3_ring_pad.py::refuse_scail_ring::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -1149,6 +2015,36 @@
       "waivable": true
     },
     {
+      "site": "nodes/loaders.py::DGXMonarchUNETLoader.load.eager_load::ArtifactBindingError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/loaders.py::DGXMonarchUNETLoader.load.eager_load::ArtifactBindingError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/model_patch_preflight.py::preflight_context_windows::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/model_patch_preflight.py::preflight_h3_sigma_shift::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/model_patch_preflight.py::preflight_h3_sigma_shift::UnsupportedModelError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "nodes/model_patch_preflight.py::preflight_moss_image_attention_bias::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -1179,13 +2075,19 @@
       "waivable": false
     },
     {
-      "site": "nodes/render_preflight.py::preflight_krea2_reference_latents::UnsupportedModelError#0",
+      "site": "nodes/reference_preflight.py::preflight_krea2_reference_latents::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
     },
     {
       "site": "nodes/render_preflight.py::preflight_minimax_h3_topology::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "nodes/render_preflight.py::preflight_minimax_h3_topology::UnsupportedModelError#1",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -1215,6 +2117,18 @@
       "waivable": false
     },
     {
+      "site": "old_model.py::raise_fleet_refusal::OldModelRefusal#0",
+      "class": "C",
+      "guard": "cross_rank_capacity",
+      "waivable": false
+    },
+    {
+      "site": "old_model.py::raise_loader_refusal::LoaderOldModelError#0",
+      "class": "C",
+      "guard": "loader_footprint_preflight",
+      "waivable": false
+    },
+    {
       "site": "render_memory_price.py::refuse_render_memory::RenderMemoryPriceError#0",
       "class": "C",
       "guard": "activation_footprint_preflight",
@@ -1227,7 +2141,25 @@
       "waivable": false
     },
     {
-      "site": "topology.py::choose_auto_topology::UnsupportedModelError#0",
+      "site": "restart_reattach.py::refuse_if_restarted::WorkerDeliveryError#0",
+      "class": "C",
+      "guard": "cross_rank_capacity",
+      "waivable": false
+    },
+    {
+      "site": "safetensors_header.py::read_safetensors_header::SafetensorsHeaderError#8",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "sigma_price.py::require_worker_price::FleetQuoteUnavailableError#0",
+      "class": "C",
+      "guard": "cross_rank_capacity",
+      "waivable": false
+    },
+    {
+      "site": "topology_fold.py::refuse_stranded_cfg::UnsupportedModelError#0",
       "class": "K",
       "guard": null,
       "waivable": false
@@ -1240,6 +2172,30 @@
     },
     {
       "site": "upstream_gate.py::raise_refusal::UnsupportedModelError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "upstream_gate.py::raise_refusal::UnsupportedModelError#2",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "upstream_gate.py::raise_refusal::UnsupportedModelError#3",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "upstream_gate.py::raise_refusal::UnsupportedModelError#4",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "worker_runtime.py::cohort_runtime::WorkerRuntimeMismatch#0",
       "class": "P",
       "guard": null,
       "waivable": false

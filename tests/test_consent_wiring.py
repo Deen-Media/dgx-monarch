@@ -652,6 +652,186 @@ def test_a_dual_model_graph_keeps_the_first_loaders_projection(checkpoint, tmp_p
     assert mesh.worker_args["slab_weights"] is True
 
 
+@pytest.mark.parametrize("original", [{}, {"slab_weights": "auto"}, {"slab_weights": True}])
+def test_revoked_grant_cannot_supply_the_next_load_or_render(checkpoint, monkeypatch, original):
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 2**30)
+    mesh = _Mesh(original)
+    model = _Model(mesh)
+    other = checkpoint.with_name("next.safetensors")
+    _write_safetensors(other, {"w": torch.ones(8, dtype=torch.bfloat16)})
+    key = _grant(checkpoint)
+    evidence = consent_projection.project_for_loader(mesh, checkpoint.name, {})
+    assert evidence is not None and evidence.consent_id == "c" * 32
+    assert consent_rescue.render_consent_wire(model) is not None
+    assert consent_store.revoke(key)
+    assert consent_rescue.render_consent_wire(model) is None
+    assert consent_projection.project_for_loader(mesh, checkpoint.name, {}) is None
+    # The same load keeps its policy, even though it has no new grant to spend.
+    assert mesh.worker_args["slab_weights"] is True
+    consent_projection.project_for_render(_Model(mesh, unet_name=other.name))
+    assert mesh.worker_args == original
+    assert _grant(checkpoint) == key
+    consent_projection.project_for_render(model)
+    assert mesh.worker_args["slab_weights"] is True
+    assert consent_projection.project_for_loader(mesh, other.name, {}) is None
+    assert mesh.worker_args == original
+
+
+@pytest.mark.parametrize("policy", [{"comfy_managed": True}, {"slab_weights": True}, {"slab_weights": False},
+                                   {"slab_weights": "auto", "lora_low_rss": False}])
+def test_no_change_claims_no_policy(checkpoint, policy):
+    _grant(checkpoint)
+    mesh = _Mesh(policy)
+    assert consent_projection.project_for_render(_Model(mesh)) is False
+    assert mesh.worker_args == policy
+    assert getattr(mesh, "_dgxm_rescue_projection", None) is None
+    assert not mesh._projection_state.checkpoint
+
+
+@pytest.mark.parametrize("original", [{}, {"slab_weights": "auto"}, {"slab_weights": True}])
+def test_quarantine_release_returns_the_graph_policy_after_revocation(checkpoint, original, monkeypatch):
+    from dgx_monarch.nodes import gate_quarantine_scope as scope
+
+    monkeypatch.setattr(scope, "_RECORDS", [])
+    mesh = _Mesh(original)
+    first = _Model(mesh)
+    other = checkpoint.with_name("later.safetensors")
+    _write_safetensors(other, {"w": torch.ones(8, dtype=torch.bfloat16)})
+    second = _Model(mesh, unet_name=other.name)
+    assert scope.combination(first) != scope.combination(second)
+    key = _grant(checkpoint)
+    consent_projection.project_for_render(first)
+    assert mesh.worker_args["slab_weights"] is True
+    assert scope.write_scoped_quarantine(first, {"slab_weights": False}) == ["slab_weights"]
+    assert consent_store.revoke(key)
+    assert scope.restore_requested_levers(first) == []
+    assert mesh.worker_args["slab_weights"] is False
+    # The render preflight runs before the other combination gets its levers back.
+    consent_projection.project_for_render(second)
+    assert mesh.worker_args["slab_weights"] is False
+    scope.restore_requested_levers(second)
+    assert not scope.session_blocker(mesh.worker_args)
+    assert mesh.worker_args == original
+
+
+@pytest.mark.parametrize("original", [{}, {"slab_weights": "auto"}])
+def test_adjacent_grants_and_covered_load_keep_the_original_policy(checkpoint, monkeypatch, original):
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 2**30)
+    paths = [checkpoint.with_name(name + ".safetensors") for name in ("other", "third", "last")]
+    for path in paths:
+        _write_safetensors(path, {"w": torch.ones(8, dtype=torch.bfloat16)})
+    other, third, last = paths
+    mesh = _Mesh(original)
+    _grant(checkpoint)
+    _grant(third, third.name)
+    assert consent_projection.project_for_render(_Model(mesh))
+    covered = frozenset({checkpoint.name, other.name})
+    assert consent_projection.project_for_loader(mesh, other.name, {}, covered=covered) is None
+    assert mesh.worker_args["slab_weights"] is True
+    assert consent_projection.project_for_loader(mesh, third.name, {}) is not None
+    assert mesh.worker_args["slab_weights"] is True
+    consent_projection.project_for_render(_Model(mesh, last.name))
+    assert mesh.worker_args == original
+    assert getattr(mesh, "_dgxm_rescue_projection", None) is None
+    assert not mesh._projection_state.checkpoint
+
+
+def test_a_later_off_outranks_both_grants(checkpoint, monkeypatch):
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 2**30)
+    mesh = _Mesh({})
+    _grant(checkpoint)
+    assert consent_projection.project_for_render(_Model(mesh))
+    mesh.worker_args["slab_weights"] = False
+    other = checkpoint.with_name("other.safetensors")
+    _write_safetensors(other, {"w": torch.ones(8, dtype=torch.bfloat16)})
+    assert consent_projection.project_for_loader(mesh, other.name, {}) is None
+    assert mesh.worker_args == {"slab_weights": False}
+    _grant(other, other.name)
+    assert not consent_projection.project_for_render(_Model(mesh, other.name))
+    assert mesh.worker_args == {"slab_weights": False}
+
+
+@pytest.mark.parametrize("through_alias", [False, True])
+def test_a_bound_handle_shares_projection_only_with_the_same_policy(checkpoint, through_alias):
+    import inspect
+    from dataclasses import asdict
+
+    from dgx_monarch.nodes import render_preflight
+    from dgx_monarch.nodes.common import MeshSpec, ModelSpec
+
+    _grant(checkpoint)
+    other = checkpoint.with_name("next.safetensors")
+    _write_safetensors(other, {"w": torch.ones(8, dtype=torch.bfloat16)})
+    mesh = MeshSpec(None, "auto", "TORCH_FLASH", True, {}, 1, "first_use")
+    model = ModelSpec(mesh, checkpoint.name)
+    request = model.request_dict()
+    alias = render_preflight._model_with_bound_handle(model, object())
+    assert alias.mesh.worker_args is mesh.worker_args
+    assert alias.mesh._projection_state is mesh._projection_state
+    first, second = (alias, model) if through_alias else (model, alias)
+    assert consent_projection.project_for_render(first)
+    assert model.request_dict() == request
+    assert mesh.worker_args == {"slab_weights": True}
+    explicit = MeshSpec(None, "auto", "TORCH_FLASH", True, {"slab_weights": True})
+    assert mesh == explicit and repr(mesh) == repr(explicit)
+    assert asdict(mesh) == asdict(explicit)
+    positional = [p.name for p in inspect.signature(MeshSpec).parameters.values()
+                  if p.kind == p.POSITIONAL_OR_KEYWORD]
+    assert positional == ["handle", "topology_preset", "attention", "sync_ulysses",
+                          "worker_args", "pipeline_depth", "auto_gate"]
+    detached = gate_identity.model_with_worker_overrides(model, {})
+    assert detached.mesh.worker_args is not mesh.worker_args
+    assert detached.mesh._projection_state is not mesh._projection_state
+    detached.mesh.worker_args.pop("slab_weights")
+    assert consent_projection.project_for_render(detached)
+    assert mesh.worker_args == {"slab_weights": True}
+    consent_projection.project_for_render(ModelSpec(detached.mesh, other.name))
+    assert detached.mesh.worker_args == {}
+    assert mesh.worker_args == {"slab_weights": True}
+    detached = gate_identity.model_with_worker_overrides(model, {})
+    consent_projection.project_for_render(ModelSpec(detached.mesh, other.name))
+    assert detached.mesh.worker_args == {"slab_weights": True}
+    consent_projection.project_for_render(ModelSpec(second.mesh, other.name))
+    assert mesh.worker_args == {}
+    assert detached.mesh.worker_args == {"slab_weights": True}
+    # Neither alias may roll back an independent later setting.
+    mesh.worker_args["slab_weights"] = True
+    consent_projection.project_for_render(ModelSpec(first.mesh, other.name))
+    assert mesh.worker_args == {"slab_weights": True}
+
+
+def test_a_handle_bound_during_rescue_returns_only_the_original_graph_request(checkpoint):
+    from dgx_monarch.nodes import gate_quarantine_scope, render_preflight
+    from dgx_monarch.nodes.common import MeshSpec, ModelSpec
+
+    key = _grant(checkpoint)
+    mesh = MeshSpec(None, "auto", "TORCH_FLASH", True, {"slab_weights": "auto"})
+    model = ModelSpec(mesh, checkpoint.name)
+    assert consent_projection.project_for_render(model)
+    rebound = render_preflight._model_with_bound_handle(model, object())
+    assert consent_store.revoke(key)
+    assert consent_rescue.render_consent_wire(rebound) is None
+    gate_quarantine_scope.write_scoped_quarantine(rebound, {"slab_weights": False})
+    assert mesh.worker_args == {"slab_weights": False}
+    gate_quarantine_scope.restore_requested_levers(ModelSpec(mesh, "other.safetensors"))
+    assert mesh.worker_args == {"slab_weights": "auto"}
+    assert not mesh._projection_state.checkpoint
+
+
+@pytest.mark.parametrize("replacement", [False, "auto", None])
+def test_a_policy_edit_becomes_the_next_projection_baseline(checkpoint, replacement):
+    _grant(checkpoint)
+    mesh = _Mesh({})
+    model = _Model(mesh)
+    assert consent_projection.project_for_render(model)
+    mesh.worker_args["slab_weights"] = replacement
+    consent_projection.project_for_render(model)
+    other = checkpoint.with_name("edited.safetensors")
+    _write_safetensors(other, {"w": torch.ones(8, dtype=torch.bfloat16)})
+    consent_projection.project_for_render(_Model(mesh, other.name))
+    assert mesh.worker_args == {"slab_weights": replacement}
+
+
 def test_an_environment_grant_writes_its_own_permanent_waiver_row(checkpoint, monkeypatch, _rig):
     """Every bypass writes a permanent row (docs/DESIGN.md section 5.9,
     invariant 1). The click path audits at click time; the headless variable
@@ -1465,3 +1645,446 @@ def test_the_uncertified_slab_load_refusal_is_a_protocol_skew_not_known_wrong(
     assert "What works instead: restart the Worker service" in text
     assert "there is no waiver for this refusal" not in text
     assert "protocol skew rather than measured wrongness" in text
+
+
+# ---- A gate that compared nothing holds nothing against a capacity rescue ---
+# (2026-11-13). The rows come from the real writer on the real ledger
+# (tests/no_material_ledger_rows.py), in a gate's own contexts.
+
+
+def _h3_combo(checkpoint):
+    return consent_rescue.combo_identity("h3_fl2va_bf16.safetensors", {}, str(checkpoint))
+
+
+def _load_decision(checkpoint):
+    combo, artifacts = _h3_combo(checkpoint)
+    scope = consent_rescue.load_capability_context({"slab_weights": "auto"})
+    return consent_rescue.quarantine_decision_for_load(combo, artifacts, scope)
+
+
+@pytest.mark.parametrize("rendered", [False, True], ids=["no_render", "rendered"])
+def test_a_no_material_verdict_reads_clear_for_a_rescue(checkpoint, _rig, rendered):
+    from dgx_monarch.gate_ledger import GateLedger
+    from no_material_ledger_rows import write_ceremony_rows
+
+    combo, artifacts = _h3_combo(checkpoint)
+    write_ceremony_rows(GateLedger(str(_rig)), combo, artifacts, rendered=rendered)
+    entries, _damage = GateLedger(str(_rig)).entries_with_integrity()
+    assert len(entries) == (5 if rendered else 1)  # a rendering check opens with its RETESTING row
+    assert consent_quarantine.quarantine_decision(combo, artifacts).state == "clear"
+    assert _load_decision(checkpoint).state == "clear"
+
+
+def test_the_marker_rides_only_the_revocation_rows_and_grants_no_skip(checkpoint, _rig):
+    from dgx_monarch.gate_ledger import GateLedger, GateLedgerLookup
+    from dgx_monarch.nodes import gate_inconclusive
+    from no_material_ledger_rows import write_ceremony_rows
+
+    combo, artifacts = _h3_combo(checkpoint)
+    write_ceremony_rows(GateLedger(str(_rig)), combo, artifacts)
+    (_line, opened), (_line, exercised), *revocations = GateLedger(str(_rig)).entries_with_integrity()[0]
+    assert opened["verdict"] == "RETESTING"
+    assert exercised[gate_inconclusive.RESULT_KEY] == gate_inconclusive.KIND_NO_MATERIAL
+    assert gate_inconclusive.REVOKED_BY_NO_MATERIAL not in exercised
+    assert gate_inconclusive.row_grants_skip(GateLedgerLookup("inconclusive", exercised, True))
+    for _line, row in revocations:
+        assert row[gate_inconclusive.REVOKED_BY_NO_MATERIAL] is True
+        assert gate_inconclusive.RESULT_KEY not in row
+        # The Fleet and explicit-on contexts still run their own gate on first use.
+        assert not gate_inconclusive.row_grants_skip(GateLedgerLookup("inconclusive", row, True))
+
+
+@pytest.mark.parametrize("rendered", [False, True], ids=["exercised", "with_revocations"])
+def test_an_unproven_inconclusive_still_denies_in_its_own_words(checkpoint, _rig, rendered):
+    from dgx_monarch.gate_ledger import GateLedger
+    from no_material_ledger_rows import write_ceremony_rows
+
+    combo, artifacts = _h3_combo(checkpoint)
+    write_ceremony_rows(GateLedger(str(_rig)), combo, artifacts, kind="unproven",
+                        rendered=rendered)
+    decision = _load_decision(checkpoint)
+    assert decision.state == "denied"
+    assert decision.reason == consent_quarantine._INCONCLUSIVE_REASON
+
+
+def test_a_fail_before_a_no_material_verdict_still_quarantines(checkpoint, _rig):
+    from dgx_monarch.gate_ledger import GateLedger
+    from no_material_ledger_rows import GATE_CONTEXT, write_ceremony_rows
+
+    combo, artifacts = _h3_combo(checkpoint)
+    ledger = GateLedger(str(_rig))
+    ledger.record(combo, artifacts, "deadbeef", "FAIL",
+                  {"quarantine_levers": ["slab_weights"]}, GATE_CONTEXT)
+    write_ceremony_rows(ledger, combo, artifacts)
+    decision = _load_decision(checkpoint)
+    assert decision.state == "fail"
+    assert decision.reason == consent_quarantine._QUARANTINE_REASON
+
+
+def test_rows_an_older_release_wrote_read_as_they_did_before_the_marker(
+        checkpoint, _rig, monkeypatch):
+    """An older release's plain revocation rows are not bound to this build: the
+    contextless read says unknown, and the load's own scope then reads clear,
+    as it did before the marker existed. No case is left that denies."""
+    from dgx_monarch import gate_ledger as ledger_mod
+    from no_material_ledger_rows import FLEET_CONTEXT, GATE_CONTEXT, SIBLING_CONTEXTS
+
+    combo, artifacts = _h3_combo(checkpoint)
+    detail = {"loras": 0, "max_abs_latent_diff": 0.0, "quarantine_levers": []}
+    with monkeypatch.context() as older:
+        older.setattr(ledger_mod, "__version__", "an-older-release")
+        ledger = ledger_mod.GateLedger(str(_rig))
+        ledger.record(combo, artifacts, "deadbeef", "INCONCLUSIVE",
+                      {**detail, "inconclusive_kind": "no_material"}, GATE_CONTEXT)
+        for context in (FLEET_CONTEXT, *SIBLING_CONTEXTS):
+            ledger.record(combo, artifacts, "deadbeef", "INCONCLUSIVE", detail, context)
+    contextless = consent_quarantine.quarantine_decision(combo, artifacts)
+    assert contextless.state == "unknown"
+    assert contextless.reason == consent_quarantine._UNKNOWN_UNBOUND_REASON
+    assert _load_decision(checkpoint).state == "clear"
+
+
+@pytest.mark.parametrize("source", ["env", "auto_env", "toggle"])
+def test_a_headless_rescue_projects_after_a_no_material_verdict(
+        checkpoint, _rig, monkeypatch, source):
+    """live_grant for each grant with no context of its own: the slab-rescue
+    variable, the standing auto-rescue variable and the standing toggle."""
+    from dgx_monarch.gate_ledger import GateLedger
+    from no_material_ledger_rows import write_ceremony_rows
+
+    if source == "env":
+        monkeypatch.setenv(consent_pending.KIND_SPECS["rescue-slab"].env_var, "1")
+    elif source == "auto_env":
+        monkeypatch.setenv(consent_pending.AUTO_RESCUE_ENV, "1")
+    else:
+        consent_store.set_auto_rescue(True)
+    combo, artifacts = _h3_combo(checkpoint)
+    write_ceremony_rows(GateLedger(str(_rig)), combo, artifacts)
+    model = _Model(_Mesh({"slab_weights": "auto"}))
+    assert consent_projection.project_for_render(model) is True
+    assert model.mesh.worker_args["slab_weights"] is True
+
+
+@pytest.mark.parametrize("source", ["env", "auto_env", "toggle"])
+def test_a_headless_rescue_stays_denied_after_an_unproven_verdict(
+        checkpoint, _rig, monkeypatch, source):
+    from dgx_monarch.gate_ledger import GateLedger
+    from no_material_ledger_rows import write_ceremony_rows
+
+    if source == "env":
+        monkeypatch.setenv(consent_pending.KIND_SPECS["rescue-slab"].env_var, "1")
+    elif source == "auto_env":
+        monkeypatch.setenv(consent_pending.AUTO_RESCUE_ENV, "1")
+    else:
+        consent_store.set_auto_rescue(True)
+    combo, artifacts = _h3_combo(checkpoint)
+    write_ceremony_rows(GateLedger(str(_rig)), combo, artifacts, kind="unproven")
+    model = _Model(_Mesh({"slab_weights": "auto"}))
+    assert consent_projection.project_for_render(model) is False
+    assert model.mesh.worker_args["slab_weights"] == "auto"
+
+
+@pytest.mark.parametrize(("older", "state"), [("unproven", "clear"), ("FAIL", "fail")])
+def test_the_newest_row_of_a_context_decides_and_only_a_pass_lifts_a_fail(
+        checkpoint, _rig, older, state):
+    """In one context a newer verdict that compared nothing supersedes an older
+    unproven one; an older FAIL stands until a later bound PASS."""
+    from dgx_monarch.gate_ledger import GateLedger
+    from no_material_ledger_rows import GATE_CONTEXT, write_ceremony_rows
+
+    combo, artifacts = _h3_combo(checkpoint)
+    ledger = GateLedger(str(_rig))
+    if older == "FAIL":
+        ledger.record(combo, artifacts, "deadbeef", "FAIL",
+                      {"quarantine_levers": ["slab_weights"]}, GATE_CONTEXT)
+    else:
+        write_ceremony_rows(ledger, combo, artifacts, kind="unproven", rendered=False)
+    write_ceremony_rows(ledger, combo, artifacts, rendered=False)  # same context, newer
+    decision = _load_decision(checkpoint)
+    assert decision.state == state
+    if older == "FAIL":
+        assert decision.reason == consent_quarantine._QUARANTINE_REASON
+        ledger.record(combo, artifacts, "deadbeef", "PASS", context=GATE_CONTEXT)
+        assert _load_decision(checkpoint).state == "clear"
+
+
+# ---- A check that compared nothing leaves the contexts it never ran as it found them ----
+# A rendering check on the auto graph writes a row into each
+# explicit-on slab sibling, stamped by slab-mode equivalence and marked as a no-material
+# revocation. That row speaks for a context the check never ran, so it must not lift an
+# older unproven verdict a check that did run there left. The rows come from the real
+# writers: the RETESTING row a ceremony opens first, then its verdict rows.
+
+
+def _all_three_reads(checkpoint):
+    """The contextless read, the read for a load, and the panel's read of a rescue card."""
+    combo, artifacts = _h3_combo(checkpoint)
+    scope = consent_rescue.load_capability_context({"slab_weights": "auto"})
+    query = consent_quarantine.capacity_query(
+        "rescue-slab", combo, artifacts.current, artifacts.legacy, artifacts.legacy_complete, None)
+    fallback = consent_quarantine.capacity_query(
+        "rescue-slab", combo, artifacts.current, artifacts.legacy, artifacts.legacy_complete, scope)
+    return (consent_quarantine.quarantine_decision(combo, artifacts), _load_decision(checkpoint),
+            consent_quarantine.offer_decisions([(query, fallback)])[0])
+
+
+def _repair(output) -> None:
+    """``dgxm gate --repair --apply``'s own writer: it closes each open RETESTING row."""
+    from dgx_monarch.cli import gate_repair
+
+    assert gate_repair.repair(str(output), apply=True) == 0
+
+
+@pytest.mark.parametrize(("older", "reason"), [
+    ("repeat diverged", consent_quarantine._INCONCLUSIVE_REASON),
+    ("cross leg error", consent_quarantine._INCONCLUSIVE_REASON),
+    ("cut off", consent_quarantine._RETESTING_REASON),
+    ("cut off, then repaired", consent_quarantine._INCONCLUSIVE_REASON),
+], ids=["repeat diverged", "cross leg error", "cut off", "cut off then repaired"])
+def test_a_rendering_check_that_compared_nothing_leaves_an_explicit_on_denial_standing(
+        checkpoint, _rig, older, reason):
+    """A ceremony with slab_weights on ends unproven, or is cut off; then a check on the auto
+    graph compares nothing. Its rows in the explicit-on contexts say nothing about them, so the
+    older denial still decides there, and every read refuses the rescue in that denial's words."""
+    from dgx_monarch.gate_ledger import GateLedger
+    from no_material_ledger_rows import write_ceremony_rows, write_explicit_on_rows
+
+    combo, artifacts = _h3_combo(checkpoint)
+    ledger = GateLedger(str(_rig))
+    write_explicit_on_rows(ledger, combo, artifacts, older.partition(",")[0])
+    if older.endswith("repaired"):
+        _repair(_rig)
+    before = _all_three_reads(checkpoint)
+    write_ceremony_rows(ledger, combo, artifacts)  # the Identity Gate node on the auto graph
+    for decision in (*before, *_all_three_reads(checkpoint)):
+        assert decision.state == "denied" and decision.reason == reason
+
+
+@pytest.mark.parametrize("older", [
+    "nothing", "an unproven check on the auto graph", "a cut-off check on the auto graph",
+    "a cut-off check on the auto graph, repaired",
+    "an explicit-on PASS", "an explicit-on denial a later explicit-on PASS lifted",
+])
+def test_a_rendering_check_that_compared_nothing_still_lifts_what_it_lifted(checkpoint, _rig, older):
+    """What the same check still clears: a clean ledger; what an earlier check on the same auto
+    graph left, in its own contexts and copied into the siblings, which this check supersedes as
+    the newer one; and a PASS a check that ran with slab_weights on recorded."""
+    from dgx_monarch.gate_ledger import GateLedger
+    from no_material_ledger_rows import open_auto_ceremony, write_ceremony_rows, write_explicit_on_rows
+
+    combo, artifacts = _h3_combo(checkpoint)
+    ledger = GateLedger(str(_rig))
+    if older == "an unproven check on the auto graph":
+        write_ceremony_rows(ledger, combo, artifacts, kind="unproven")
+    elif older.startswith("a cut-off check on the auto graph"):
+        open_auto_ceremony(ledger, combo, artifacts)
+        if older.endswith("repaired"):
+            _repair(_rig)
+    elif older == "an explicit-on PASS":
+        write_explicit_on_rows(ledger, combo, artifacts, "PASS")
+    elif older == "an explicit-on denial a later explicit-on PASS lifted":
+        write_explicit_on_rows(ledger, combo, artifacts, "repeat diverged")
+        write_explicit_on_rows(ledger, combo, artifacts, "PASS")
+    write_ceremony_rows(ledger, combo, artifacts)
+    assert [decision.state for decision in _all_three_reads(checkpoint)] == ["clear"] * 3
+
+
+def test_the_no_render_path_and_a_real_pass_clear_as_they_did(checkpoint, _rig):
+    """The shipped templates' automatic path writes the exercised row alone: it lifts an older
+    unproven verdict in its own context, and leaves an explicit-on denial standing, as before.
+    A later explicit-on PASS then lifts that denial."""
+    from dgx_monarch.gate_ledger import GateLedger
+    from no_material_ledger_rows import write_ceremony_rows, write_explicit_on_rows
+
+    combo, artifacts = _h3_combo(checkpoint)
+    ledger = GateLedger(str(_rig))
+    write_ceremony_rows(ledger, combo, artifacts, kind="unproven", rendered=False)
+    write_ceremony_rows(ledger, combo, artifacts, rendered=False)
+    assert [decision.state for decision in _all_three_reads(checkpoint)] == ["clear"] * 3
+    write_explicit_on_rows(ledger, combo, artifacts, "repeat diverged")
+    write_ceremony_rows(ledger, combo, artifacts, rendered=False)
+    assert [decision.state for decision in _all_three_reads(checkpoint)] == ["denied"] * 3
+    write_explicit_on_rows(ledger, combo, artifacts, "PASS")
+    assert [decision.state for decision in _all_three_reads(checkpoint)] == ["clear"] * 3
+
+
+def test_a_ceremony_opens_its_retest_with_its_own_contexts_first():
+    """The reader tells a context a ceremony ran in from a sibling it guards by the order the
+    ceremony gives them (consent_quarantine._copied_here): exercised, Fleet, then siblings.
+    On a topology that shards the weights, LoRA or not, only the exercised one (since 1.5:
+    the shards are neither Fleet's world-1 path nor an explicit-on sibling), and a dual
+    check names no Fleet context (Fleet never reads a dual key), so the reader takes a
+    sibling as any later place that is not Fleet's."""
+    source = (Path(__file__).resolve().parents[1] / "src/dgx_monarch/nodes/gate_ceremony.py").read_text()
+    tree = ast.parse(source)
+    (assign,) = [node for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                 and any(getattr(target, "id", None) == "retest_contexts" for target in node.targets)]
+    text = ast.unparse(assign.value)
+    assert text.replace(" ", "").replace("\n", "") == (
+        "[capability_context]ifresolved_fsdpelse[capability_context,*([]iffrozen_request.get("
+        "'uncond_model')isnotNoneelse[fleet_capability_context]),*potential_sibling_contexts]"), text
+
+
+def test_a_retest_row_says_where_its_siblings_start():
+    """A dual check names no Fleet context, so its siblings start second, and its
+    RETESTING row says so; a row written before the field had Fleet second."""
+    from dgx_monarch.nodes import consent_quarantine
+
+    dual = {"verdict": "RETESTING", "blocked_contexts": ["own", "sibling"], "siblings_from": 1}
+    older = {"verdict": "RETESTING", "blocked_contexts": ["own", "fleet", "sibling"]}
+    assert consent_quarantine._copied_here(dual, "sibling", {}) is True
+    assert consent_quarantine._copied_here(dual, "own", {}) is False
+    assert consent_quarantine._copied_here(older, "fleet", {}) is False
+    assert consent_quarantine._copied_here(older, "sibling", {}) is True
+
+
+def test_an_older_builds_explicit_on_row_under_a_no_material_check_reads_as_that_row_does(
+        checkpoint, _rig, monkeypatch):
+    """A verdict an older release recorded with slab_weights on is not bound to this build and reads
+    unknown. A later check that compared nothing on the auto graph says nothing about that context,
+    so the contextless read stays unknown there, and the load's own scope then decides, as it does
+    for any older row (test_rows_an_older_release_wrote_read_as_they_did_before_the_marker)."""
+    from dgx_monarch import gate_ledger as ledger_mod
+    from no_material_ledger_rows import write_ceremony_rows, write_explicit_on_rows
+
+    combo, artifacts = _h3_combo(checkpoint)
+    with monkeypatch.context() as older:
+        older.setattr(ledger_mod, "__version__", "an-older-release")
+        write_explicit_on_rows(ledger_mod.GateLedger(str(_rig)), combo, artifacts, "repeat diverged")
+    write_ceremony_rows(ledger_mod.GateLedger(str(_rig)), combo, artifacts)
+    contextless, for_load, offered = _all_three_reads(checkpoint)
+    assert contextless.state == "unknown"
+    assert contextless.reason == consent_quarantine._UNKNOWN_UNBOUND_REASON
+    assert (for_load.state, offered.state) == ("clear", "clear")
+
+
+@pytest.mark.parametrize("older", ["repeat diverged", "cross leg failed"])
+def test_a_check_that_compared_nothing_keeps_what_a_stamped_pass_lifted(checkpoint, _rig, older):
+    """A check with slab_weights on ends unproven, or FAILs on its cross leg; a later check on the
+    auto graph PASSes, which proves the explicit-on residency equivalent and stamps that PASS into
+    the siblings, lifting the older row; then the Identity Gate node on the auto graph compares
+    nothing. That last check holds nothing against the context, so it reads as before it: clear."""
+    from dgx_monarch.gate_ledger import GateLedger
+    from no_material_ledger_rows import write_ceremony_rows, write_explicit_on_rows
+
+    combo, artifacts = _h3_combo(checkpoint)
+    ledger = GateLedger(str(_rig))
+    write_explicit_on_rows(ledger, combo, artifacts, older)
+    write_ceremony_rows(ledger, combo, artifacts, kind="PASS")
+    assert [decision.state for decision in _all_three_reads(checkpoint)] == ["clear"] * 3
+    write_ceremony_rows(ledger, combo, artifacts)
+    assert [decision.state for decision in _all_three_reads(checkpoint)] == ["clear"] * 3
+
+
+@pytest.mark.parametrize(("stamped", "older_build", "under", "states"), [
+    ("PASS", False, True, ["clear"] * 3),
+    ("PASS", True, False, ["unknown", "clear", "clear"]),
+    ("unproven", False, True, ["denied"] * 3),
+    ("FAIL", False, True, ["fail"] * 3),
+    ("stock reference", False, True, ["clear"] * 3),
+    ("unproven", True, True, ["unknown", "clear", "clear"]),
+    ("guard", True, True, ["unknown", "clear", "clear"]),
+], ids=["a PASS", "a lone PASS from another build", "an unproven INCONCLUSIVE", "a FAIL on the cross leg",
+        "a stock-reference INCONCLUSIVE", "another build's unproven INCONCLUSIVE", "another build's open guard"])
+def test_what_each_stamped_row_decides_under_a_check_that_compared_nothing(
+        checkpoint, _rig, monkeypatch, stamped, older_build, under, states):
+    """A check on the auto graph stamped its verdict into the explicit-on siblings (or left its open
+    guard there), above an explicit-on check of this build that ended unproven ("under"); then a
+    check on the auto graph compared nothing. Every read is what it was before that last check,
+    which lifts only a copy that reads as a denial on its own under this build. A stamped PASS
+    decides: clear when bound, unknown from another build, the load's own scope then deciding. A
+    stamped unproven copy is lifted, so the explicit-on row under it decides. A stamped FAIL on a
+    diverged cross leg stands until a later bound PASS. A stock-reference copy reads clear on its
+    own, and stays. Another build's copy or open guard reads unknown, and stays."""
+    from dgx_monarch import gate_ledger as ledger_mod
+    from no_material_ledger_rows import open_auto_ceremony, write_ceremony_rows, write_explicit_on_rows
+
+    combo, artifacts = _h3_combo(checkpoint)
+    if under:
+        write_explicit_on_rows(ledger_mod.GateLedger(str(_rig)), combo, artifacts, "repeat diverged")
+    with monkeypatch.context() as build:
+        if older_build:
+            build.setattr(ledger_mod, "__version__", "an-older-release")
+        if stamped == "guard":
+            open_auto_ceremony(ledger_mod.GateLedger(str(_rig)), combo, artifacts)
+        else:
+            write_ceremony_rows(ledger_mod.GateLedger(str(_rig)), combo, artifacts, kind=stamped)
+    before = [decision.state for decision in _all_three_reads(checkpoint)]
+    write_ceremony_rows(ledger_mod.GateLedger(str(_rig)), combo, artifacts)
+    assert [decision.state for decision in _all_three_reads(checkpoint)] == states == before
+
+
+@pytest.mark.parametrize("case", ["another version's check that compared nothing",
+                                  "another source's cut-off check, repaired here, then the check"])
+def test_an_own_explicit_on_denial_is_never_hidden_by_another_builds_rows(checkpoint, _rig, monkeypatch, case):
+    """A check run with slab_weights on, of this build, was cut off or ended unproven. Another
+    build's check that compared nothing never decides over it (a decision: through 1.4 that row
+    read unknown and the load's own scope cleared it), and another source's cut-off check, once
+    `dgxm gate --repair` of this build has closed its guard here, goes with that repair."""
+    from dgx_monarch import gate_ledger as ledger_mod
+    from dgx_monarch import runtime_provenance
+    from dgx_monarch.cli import gate_repair
+    from no_material_ledger_rows import open_auto_ceremony, write_ceremony_rows, write_explicit_on_rows
+
+    combo, artifacts = _h3_combo(checkpoint)
+    ledger = ledger_mod.GateLedger(str(_rig))
+    if case.startswith("another version"):
+        write_explicit_on_rows(ledger, combo, artifacts, "cut off")
+        with monkeypatch.context() as build:
+            build.setattr(ledger_mod, "__version__", "an-older-release")
+            write_ceremony_rows(ledger, combo, artifacts)
+    else:
+        write_explicit_on_rows(ledger, combo, artifacts, "repeat diverged")
+        with monkeypatch.context() as build:
+            build.setattr(runtime_provenance, "cached_dgx_source_manifest_sha256", lambda: "another-source")
+            open_auto_ceremony(ledger, combo, artifacts)
+        assert gate_repair.repair(str(_rig), apply=True) == 0
+        write_ceremony_rows(ledger, combo, artifacts)
+    assert [decision.state for decision in _all_three_reads(checkpoint)] == ["denied"] * 3
+
+
+def test_guards_beneath_a_check_that_compared_nothing_cost_a_read_rows_in_proportion(checkpoint, _rig, monkeypatch):
+    """Each guard copied beneath a check that compared nothing looks up the newest terminal row of
+    its own version, found once per scope read. A search of the scope per guard grew the row reads
+    of one read with the square of the guards; doubling the guards now about doubles them."""
+    from dgx_monarch.gate_ledger import GateLedger
+    from no_material_ledger_rows import open_auto_ceremony, write_ceremony_rows
+
+    reads = [0]
+
+    class CountedRow(dict):
+        def get(self, *args):
+            reads[0] += 1
+            return super().get(*args)
+
+        def __getitem__(self, field):
+            reads[0] += 1
+            return super().__getitem__(field)
+
+    scan = GateLedger.entries_with_integrity
+
+    def counted(self):
+        entries, damage = scan(self)
+        return [(line, CountedRow(entry)) for line, entry in entries], damage
+
+    monkeypatch.setattr("os.fsync", lambda _fd: None)
+    combo, artifacts = _h3_combo(checkpoint)
+
+    def cost(guards: int) -> int:
+        """Row reads of one contextless read: ``guards`` cut-off checks on the auto graph, then a
+        check that compared nothing, whose explicit-on rows lift every guard beneath them."""
+        output = _rig.parent / f"guards_{guards}"
+        output.mkdir()
+        monkeypatch.setattr(sys.modules["folder_paths"], "get_output_directory", lambda: str(output))
+        ledger = GateLedger(str(output))
+        for _guard in range(guards):
+            open_auto_ceremony(ledger, combo, artifacts)
+        write_ceremony_rows(ledger, combo, artifacts)
+        with monkeypatch.context() as patch:
+            patch.setattr(GateLedger, "entries_with_integrity", counted)
+            reads[0] = 0
+            assert consent_quarantine.quarantine_decision(combo, artifacts).state == "clear"
+            return reads[0]
+
+    small, doubled = cost(100), cost(200)
+    assert doubled < 2.5 * small, (small, doubled)

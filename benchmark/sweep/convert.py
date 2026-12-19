@@ -2,7 +2,9 @@
 
 Widget order comes from the live driver's ``/object_info`` or, offline, from
 ``tools/gen_templates.py``. CI compares the generator map with the frontend
-schema. Multi-type inputs require ``widgetType``; see ``_draws_a_widget``.
+schema. Multi-type inputs require ``widgetType``; see ``_draws_a_widget``. A
+dynamic combo's child widgets follow it in ``widgets_values``; see
+``DynamicName``.
 
 ``STEP_WIDGETS`` defines which schedules a probe can shorten and which widget
 each rewrite changes.
@@ -12,20 +14,62 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
+from dgx_monarch import stock_widget_drift
+
 REPO = Path(__file__).resolve().parents[2]
 CONTROL = frozenset({"fixed", "increment", "decrement", "randomize"})
-SKIP_TYPES = frozenset({"Note", "MarkdownNote", "Reroute"})
+# Nodes the prompt never holds: notes, a Reroute passed through, and a
+# PrimitiveNode folded into the widget it feeds (_edge_source).
+SKIP_TYPES = frozenset({"Note", "MarkdownNote", "Reroute", "PrimitiveNode"})
 SEED_NAMES = ("seed", "noise_seed")
 WIDGET_KINDS = frozenset({"INT", "FLOAT", "STRING", "BOOLEAN"})
 # Comfy io types that draw a widget under a name of their own. A dynamic combo
 # (COMFY_DYNAMICCOMBO_V3, comfy_api/latest/_io.py) draws a combo whose chosen
-# key can reveal further inputs; every committed template picks a key that
-# reveals none, so it holds one slot like a plain combo.
-WIDGET_IO_TYPES = frozenset({"COMBO", "COMFY_DYNAMICCOMBO_V3"})
+# key can reveal further inputs. The frontend stores those child widgets right
+# after the combo, and the API prompt names each "<combo>.<child>"
+# (DynamicName below carries them).
+DYNAMIC_COMBO = "COMFY_DYNAMICCOMBO_V3"
+WIDGET_IO_TYPES = frozenset({"COMBO", DYNAMIC_COMBO})
+
+
+class DynamicName(str):
+    """A dynamic combo's widget name, with the child widgets each key reveals.
+
+    ``children`` maps an option key to the widget names that key reveals, in
+    slot order and already spelled as the API prompt spells them
+    (``sampling_mode.temperature``); a child that is a dynamic combo itself is
+    another DynamicName. The object compares, hashes and prints as its plain
+    name, so every reader of a widget list that ignores children sees the list
+    it always saw. ``closed`` says the map is the whole truth: the generator's
+    table lists only the keys its templates use, so a key it does not list
+    stops the conversion there, where a driver's schema, which lists every
+    key, reads an unknown key as revealing nothing, as ComfyUI does.
+    """
+
+    children: dict
+    closed: bool
+
+    def __new__(cls, name: str, children: dict, *, closed: bool = False) -> DynamicName:
+        self = super().__new__(cls, name)
+        self.children = children
+        self.closed = closed
+        return self
+
+    def revealed(self, value) -> list[str]:
+        """The child widgets the chosen ``value`` reveals, in slot order."""
+        try:
+            return list(self.children[value])
+        except TypeError:   # an unhashable value names no key
+            return []
+        except KeyError:
+            if self.closed:
+                raise ValueError(
+                    f"{self} is a dynamic combo and tools/gen_templates.py DYNAMIC_WIDGETS "
+                    f"does not list the key {value!r}; declare its child widgets there") from None
+            return []
 
 # The widget each node type keeps its step count in. A KSampler-style node
 # names it `steps`. A scheduler of a family's own carries the count instead of
@@ -77,6 +121,11 @@ def _draws_a_widget(spec) -> bool:
     """
     kind = spec[0] if isinstance(spec, (list, tuple)) else spec
     options = spec[1] if isinstance(spec, (list, tuple)) and len(spec) > 1 else None
+    if isinstance(options, dict) and options.get("forceInput"):
+        # A forced input is a socket, never a widget, and holds no
+        # widgets_values slot: TextGenerateV2's system_prompt (Studio's
+        # widget_values._is_widget reads it the same way).
+        return False
     widget_type = options.get("widgetType") if isinstance(options, dict) else None
     return _is_widget_kind(kind) or _is_widget_kind(widget_type)
 
@@ -85,13 +134,44 @@ def _is_widget_kind(kind) -> bool:
     return isinstance(kind, list) or kind in WIDGET_IO_TYPES or kind in WIDGET_KINDS
 
 
+def _schema_name(name: str, spec, taken: frozenset[str]) -> str:
+    """``name``, or a DynamicName when ``spec`` is a dynamic combo that reveals widgets.
+
+    ``taken`` holds the node's own top-level input names. An option's child
+    that shares a name with one of them is left to it: SaveVideo declares
+    ``codec`` both under each ``format`` option and as a hidden top-level
+    input, the slot graphs saved before the option revealed it still fill, and
+    every committed MP4 template's third value has always been read as that
+    top-level ``codec``. Reading it as ``format.codec`` instead would rename an
+    input of every such graph; SaveVideo's own execute takes either.
+    """
+    kind = spec[0] if isinstance(spec, (list, tuple)) else spec
+    options = spec[1] if isinstance(spec, (list, tuple)) and len(spec) > 1 else None
+    if kind != DYNAMIC_COMBO or not isinstance(options, dict):
+        return name
+    children: dict = {}
+    for row in options.get("options") or ():
+        key = row.get("key") if isinstance(row, dict) else None
+        if isinstance(key, (list, dict)) or not isinstance(row, dict) or "key" not in row:
+            continue
+        revealed = row.get("inputs") if isinstance(row.get("inputs"), dict) else {}
+        children[key] = [_schema_name(f"{name}.{child}", child_spec, taken)
+                         for section in ("required", "optional")
+                         for child, child_spec in (revealed.get(section) or {}).items()
+                         if child not in taken and _draws_a_widget(child_spec)]
+    return DynamicName(name, children) if any(children.values()) else name
+
+
 def object_info_widget_names(inputs: dict) -> list[str]:
     """Non-connection inputs in declaration order, required then optional.
 
     ``inputs`` is one node's ``/object_info`` ``input`` block, which is that
-    node's ``INPUT_TYPES()``.
+    node's ``INPUT_TYPES()``. A dynamic combo whose options reveal widgets
+    comes back as a DynamicName carrying them.
     """
-    return [name for section in ("required", "optional")
+    taken = frozenset(name for section in ("required", "optional")
+                      for name in (inputs.get(section) or {}))
+    return [_schema_name(name, spec, taken) for section in ("required", "optional")
             for name, spec in (inputs.get(section) or {}).items()
             if _draws_a_widget(spec)]
 
@@ -102,8 +182,10 @@ def driver_widget_names(driver: str) -> WidgetNames:
 
     def names(node_class: str) -> list[str]:
         if node_class not in cache:
-            with urllib.request.urlopen(f"{driver}/object_info/{node_class}", timeout=30) as resp:
-                info = json.load(resp)[node_class]
+            # The sweep's one reader of a driver answer: one urllib cannot parse is a ConnectionError.
+            from .driver import get
+
+            info = get(f"{driver}/object_info/{node_class}", timeout=30)[node_class]
             cache[node_class] = object_info_widget_names(info["input"])
         return cache[node_class]
 
@@ -129,7 +211,11 @@ def repo_widget_names(repo: Path = REPO) -> WidgetNames:
 
     def names(node_class: str) -> list[str]:
         declared = gen_templates._widget_names(node_class)
-        return [name for name in declared if name != gen_templates.CONTROL_WIDGET]
+        dynamic = gen_templates.DYNAMIC_WIDGETS.get(node_class, {})
+        return [DynamicName(name, {key: [f"{name}.{child}" for child in children]
+                                   for key, children in dynamic[name].items()}, closed=True)
+                if name in dynamic else name
+                for name in declared if name != gen_templates.CONTROL_WIDGET]
 
     return names
 
@@ -141,47 +227,153 @@ def widget_source(driver: str | None, repo: Path = REPO) -> tuple[WidgetNames, s
             names = driver_widget_names(driver)
             names("DGXMonarchInit")
             return names, "driver"
-        except OSError:
+        except (OSError, ValueError):  # no answer, or one that is not JSON
             pass
     return repo_widget_names(repo), "repo"
 
 
+# LiteGraph's node modes the prompt leaves out: a muted node runs nothing, and
+# a bypassed one hands its input through to whatever reads its output.
+MUTED, BYPASSED = 2, 4
+SOURCE_DEPTH = 256
+
+
+def _linked_source(nodes: dict, links: dict, node_id: str, socket: dict,
+                   seen: frozenset) -> object:
+    """What the link into ``socket`` reads in the prompt: [node id, output slot],
+    or the value of a PrimitiveNode folded in."""
+    link = links.get(socket["link"])
+    if link is None:
+        raise ValueError(f"node {node_id} input {socket.get('name')!r} names link "
+                         f"{socket['link']}, which the workflow does not hold")
+    return _edge_source(nodes, links, str(link[1]), link[2], seen)
+
+
+def _edge_source(nodes: dict, links: dict, node_id: str, slot: int, seen: frozenset) -> object:
+    """Output ``slot`` of ``node_id`` as the prompt reads it, past Reroutes and bypasses.
+
+    The rule is Studio's (studio/subgraph_compile.py and workflow_compile.py),
+    so the sweep and Studio read one workflow alike: a Reroute passes on its one
+    input, a bypassed node passes on its one linked input of the output's type,
+    a PrimitiveNode hands over its value, and a muted node that feeds a node
+    which runs, or a bypass with no such input or with several, is named here
+    rather than sent to ComfyUI as an edge to a node it never sees.
+    """
+    if (node_id, slot) in seen or len(seen) > SOURCE_DEPTH:
+        raise ValueError(f"node {node_id}: the links through it loop or run too deep")
+    seen = seen | {(node_id, slot)}
+    node = nodes.get(node_id)
+    if node is None:
+        # A node the workflow does not list passes as the link names it, as it
+        # always did; ComfyUI names it when it validates the prompt.
+        return [node_id, slot]
+    kind = node.get("type")
+    if node.get("mode") == MUTED:
+        raise ValueError(f"node {node_id} ({kind}) is muted and feeds a node that runs")
+    if node.get("mode") == BYPASSED:
+        outputs, sockets = node.get("outputs") or [], node.get("inputs") or []
+        wanted = outputs[slot].get("type") if 0 <= slot < len(outputs) else None
+        through = [socket for socket in sockets
+                   if wanted is not None and socket.get("type") == wanted
+                   and socket.get("link") is not None]
+        if len(through) != 1:
+            raise ValueError(f"node {node_id} ({kind}) is bypassed, and its output {slot} has "
+                             f"{len(through)} linked inputs of type {wanted} to pass on, not one")
+        return _linked_source(nodes, links, node_id, through[0], seen)
+    if kind == "Reroute":
+        sockets = node.get("inputs") or []
+        if slot != 0 or len(sockets) != 1 or sockets[0].get("link") is None:
+            raise ValueError(f"node {node_id} (Reroute) has no one connected input to pass on")
+        return _linked_source(nodes, links, node_id, sockets[0], seen)
+    if kind == "PrimitiveNode":
+        return _primitive_value(node_id, node, slot)
+    return [node_id, slot]
+
+
+def _primitive_value(node_id: str, node: dict, slot: int) -> object:
+    """The value a PrimitiveNode hands the widget it feeds, folded in as Studio folds it.
+
+    The node stores its value first in ``widgets_values``, then at most a seed
+    control word (studio/workflow_compile.py reads it the same way). Anything
+    else, or a value that is not a scalar and would read as a link, is named
+    rather than guessed.
+    """
+    values = node.get("widgets_values")
+    if (slot != 0 or not isinstance(values, list) or not 1 <= len(values) <= 2
+            or (len(values) == 2 and values[1] not in CONTROL)
+            or isinstance(values[0], list | dict)):
+        raise ValueError(f"node {node_id} (PrimitiveNode) does not hold one value and at most "
+                         "a seed control, so the converter cannot fold it into its widget")
+    return values[0]
+
+
 def convert(ui: dict, names: WidgetNames) -> dict:
     """UI workflow dict to the API graph the /prompt endpoint takes."""
-    links = {link[0]: [str(link[1]), link[2]] for link in ui.get("links", [])}
+    links = {link[0]: link for link in ui.get("links", [])}
+    nodes = {str(node["id"]): node for node in ui["nodes"]}
     api: dict[str, dict] = {}
     for node in ui["nodes"]:
         node_class = node["type"]
-        if node_class in SKIP_TYPES or node.get("mode") in (2, 4):
+        if node_class in SKIP_TYPES or node.get("mode") in (MUTED, BYPASSED):
             continue
         inputs: dict = {}
         for slot in node.get("inputs") or []:
             if slot.get("link") is not None:
-                inputs[slot["name"]] = list(links[slot["link"]])
+                inputs[slot["name"]] = _linked_source(nodes, links, str(node["id"]), slot,
+                                                      frozenset())
         values = list(node.get("widgets_values") or [])
-        index = 0
-        for name in names(node_class):
-            if name in inputs:
-                # A linked V3 widget still owns its positional serialization
-                # slot.  Keep the link as the API value, but consume that slot
-                # before reading the next widget; otherwise CreateVideo with a
-                # linked FPS turns [fps, bit_depth, color_space, codec] into
-                # [fps, "", 8, "sRGB"].
-                if index < len(values):
-                    index += 1
-                    follower = values[index] if index < len(values) else None
-                    if name in SEED_NAMES and isinstance(follower, str) and follower in CONTROL:
-                        index += 1
-                continue
-            if index >= len(values):
-                break
-            inputs[name] = values[index]
-            index += 1
-            follower = values[index] if index < len(values) else None
-            if name in SEED_NAMES and isinstance(follower, str) and follower in CONTROL:
-                index += 1
+        order = names(node_class)
+        linked = dict(inputs)
+        absent = stock_widget_drift.missing(node_class, order)
+        if _read_widgets(order, values, inputs) < len(values) and absent:
+            # Master-shaped values on a ComfyUI without a newer widget: read
+            # them in master's order, then drop that widget where it holds its
+            # template value (dgx_monarch/stock_widget_drift.py).
+            inputs = linked
+            _read_widgets(stock_widget_drift.with_newer(node_class, order), values, inputs)
+            inputs = stock_widget_drift.without_defaults(inputs, absent)
         api[str(node["id"])] = {"class_type": node_class, "inputs": inputs}
     return api
+
+
+def _read_widgets(order: list[str], values: list, inputs: dict) -> int:
+    """Set ``inputs`` from ``values`` in widget order; return the slots read.
+
+    A dynamic combo's chosen key puts the child widgets it reveals next in
+    line, under their dotted names, before the widget that follows the combo:
+    that is where the frontend stores them. A linked combo selects no option,
+    as in ComfyUI, so none of its children is set; the frontend still stores
+    the children its own widget value reveals, so their slots are passed over.
+    """
+    index = 0
+    pending = list(order)
+    while pending:
+        name = pending.pop(0)
+        if name in inputs:
+            # A linked V3 widget still owns its positional serialization
+            # slot.  Keep the link as the API value, but consume that slot
+            # before reading the next widget; otherwise CreateVideo with a
+            # linked FPS turns [fps, bit_depth, color_space, codec] into
+            # [fps, "", 8, "sRGB"].
+            if index < len(values):
+                index += 1
+                follower = values[index] if index < len(values) else None
+                if name in SEED_NAMES and isinstance(follower, str) and follower in CONTROL:
+                    index += 1
+                if isinstance(name, DynamicName):
+                    # The stored key's children sit in the next slots, read by nobody.
+                    index += _read_widgets(name.revealed(values[index - 1]), values[index:], {})
+            continue
+        if index >= len(values):
+            break
+        value = inputs[str(name)] = values[index]
+        index += 1
+        follower = values[index] if index < len(values) else None
+        if name in SEED_NAMES and isinstance(follower, str) and follower in CONTROL:
+            index += 1
+        if isinstance(name, DynamicName):
+            pending[:0] = name.revealed(value)
+    return index
 
 
 def _step_widget(node: dict) -> str:
@@ -287,23 +479,36 @@ def set_probe_steps(graph: dict, steps: int) -> None:
 
 def convert_dir(template_dirs: list[Path], out_dir: Path,
                 names: WidgetNames) -> tuple[dict[str, Path], list[str]]:
-    """Convert every template. Returns the written graphs and the ones that failed."""
+    """Convert every template. Returns the written graphs and the ones that failed.
+
+    The matrix derives cells from every graph in ``out_dir``, so a graph must
+    never outlive its template: one whose template failed to convert goes, and
+    when every template folder was read, so does one whose template is gone.
+    An absent template folder is a failure, and then a graph this run did not
+    write stays, since it may be that folder's and still current.
+    """
     graphs: dict[str, Path] = {}
     failed: list[str] = []
     out_dir.mkdir(parents=True, exist_ok=True)
     for directory in template_dirs:
         if not directory.is_dir():
-            print(f"template dir absent, skipped: {directory}")
+            failed.append(f"{directory.name}: the template folder is absent ({directory})")
             continue
         for path in sorted(directory.glob("*.json")):
             try:
                 api = convert(json.loads(path.read_text()), names)
             except (KeyError, OSError, ValueError) as exc:
                 failed.append(f"{path.stem}: {type(exc).__name__}: {exc}")
+                if path.stem not in graphs:
+                    (out_dir / f"{path.stem}.json").unlink(missing_ok=True)
                 continue
             target = out_dir / f"{path.stem}.json"
             target.write_text(json.dumps(api, indent=1))
             graphs[path.stem] = target
+    if all(directory.is_dir() for directory in template_dirs):
+        for stale in out_dir.glob("*.json"):
+            if stale.stem not in graphs:
+                stale.unlink()
     return graphs, failed
 
 

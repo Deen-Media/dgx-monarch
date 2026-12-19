@@ -72,7 +72,10 @@ def header_state() -> str:
     import sysconfig
 
     try:
-        path = os.path.join(sysconfig.get_paths()["include"], "Python.h")
+        # posix_prefix in place of Debian's posix_local, as Triton reads it.
+        scheme = sysconfig.get_default_scheme()
+        scheme = "posix_prefix" if scheme == "posix_local" else scheme
+        path = os.path.join(sysconfig.get_paths(scheme=scheme)["include"], "Python.h")
         return "present" if os.path.isfile(path) and os.access(path, os.R_OK) else "missing"
     except Exception:
         return "unknown"

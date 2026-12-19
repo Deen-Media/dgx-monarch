@@ -9,6 +9,8 @@ import subprocess
 import sys
 import types
 
+import pytest
+
 from dgx_monarch.cli import doctor
 
 
@@ -39,6 +41,82 @@ def test_sageattention_row_present_when_no_cuda_device(monkeypatch):
     row = _row(rows, "sageattention")
     assert row["status"] == doctor._OK
     assert "no CUDA device" in row["detail"]
+
+
+def _stub_cuda_torch(monkeypatch):
+    torch_stub = types.ModuleType("torch")
+    torch_stub.cuda = types.SimpleNamespace(is_available=lambda: True)
+    monkeypatch.setitem(sys.modules, "torch", torch_stub)
+
+
+class _SageImportFails:
+    """A finder that makes `import sageattention` raise the given error."""
+
+    def __init__(self, error):
+        self.error = error
+
+    def find_spec(self, name, path=None, target=None):
+        if name == "sageattention":
+            raise self.error
+        return None
+
+
+@pytest.mark.parametrize("error", [
+    # An extension built against an earlier torch: the loader names no module.
+    ImportError("_fused.so: undefined symbol: _ZN3c106detail14torchCheckFailEPKcS2_jRKSs"),
+    # The package is there, but one of its own parts or dependencies is not.
+    ModuleNotFoundError("No module named 'sageattention._qattn_sm90'", name="sageattention._qattn_sm90"),
+    ModuleNotFoundError("No module named 'triton'", name="triton"),
+], ids=["stale-abi", "missing-part", "missing-dependency"])
+def test_an_installed_sage_that_cannot_import_is_a_failure(monkeypatch, error):
+    # ComfyUI reads only an ImportError naming sageattention itself as "not
+    # installed"; anything else stops its launch under --use-sage-attention.
+    from dgx_monarch.cli import doctor_probes
+
+    _stub_cuda_torch(monkeypatch)
+    monkeypatch.delitem(sys.modules, "sageattention", raising=False)
+    monkeypatch.setattr(sys, "meta_path", [_SageImportFails(error), *sys.meta_path])
+    status, name, detail = doctor_probes.sage_kernel_row(sys.executable)
+    assert (status, name) == (doctor._FAIL, "sageattention")
+    assert detail.startswith("installed but broken on this torch")
+    assert "rebuild sageattention against the installed torch" in detail
+
+
+def test_a_sage_that_is_not_installed_stays_ok(monkeypatch):
+    from dgx_monarch.cli import doctor_probes
+
+    _stub_cuda_torch(monkeypatch)
+    absent = ModuleNotFoundError("No module named 'sageattention'", name="sageattention")
+    monkeypatch.delitem(sys.modules, "sageattention", raising=False)
+    monkeypatch.setattr(sys, "meta_path", [_SageImportFails(absent), *sys.meta_path])
+    status, _name, detail = doctor_probes.sage_kernel_row(sys.executable)
+    assert status == doctor._OK
+    assert detail.startswith("not installed")
+
+
+def test_the_fallback_count_reads_the_driver_log_a_line_at_a_time(monkeypatch, tmp_path):
+    # The log can grow for months; the row must never hold all of it at once.
+    import io
+
+    from dgx_monarch.cli import doctor_probes
+
+    lines = ["Error running sage attention: boom\n", "Error running sage attention: "
+             "Unsupported head_dim 72\n", "ordinary line\n"] * 3
+
+    class _LineStream(io.StringIO):
+        def read(self, *_args):
+            raise AssertionError("the row read the whole log at once")
+
+        def readlines(self, *_args):
+            raise AssertionError("the row read the whole log at once")
+
+    log = tmp_path / "driver.log"
+    log.write_text("".join(lines))
+    monkeypatch.setattr(doctor_probes, "open", lambda *_a, **_kw: _LineStream("".join(lines)),
+                        raising=False)
+    status, _name, detail = doctor_probes.sage_fallback_row(str(log))
+    assert status == doctor._WARN
+    assert detail.startswith("3 real fallback(s)")
 
 
 def test_default_doctor_never_dispatches_cuda_or_sage_work(monkeypatch):
@@ -93,6 +171,28 @@ def test_python_dev_headers_row_present_when_sysconfig_fails(monkeypatch):
     row = _row(rows, "python dev headers")
     assert row["status"] == doctor._WARN
     assert "probe unavailable" in row["detail"]
+
+
+@pytest.mark.parametrize("reader", ["doctor", "sol"])
+def test_the_header_rows_read_the_folder_triton_compiles_against(monkeypatch, tmp_path, reader):
+    # Debian's system Python defaults to its own posix_local scheme; Triton
+    # (and the INT8 GEMM row) read posix_prefix there, so every row must too.
+    import sysconfig
+
+    from dgx_monarch.cli import doctor_probes, sol_attn_prerequisites
+
+    local, prefix = tmp_path / "local", tmp_path / "prefix"
+    local.mkdir()
+    prefix.mkdir()
+    (prefix / "Python.h").write_text("/* header */")
+    folders = {"posix_local": str(local), "posix_prefix": str(prefix)}
+    monkeypatch.setattr(sysconfig, "get_default_scheme", lambda: "posix_local")
+    monkeypatch.setattr(sysconfig, "get_paths",
+                        lambda scheme="posix_local", *_a, **_kw: {"include": folders[scheme]})
+    if reader == "doctor":
+        assert doctor_probes.python_headers_row()[0] == doctor._OK
+    else:
+        assert sol_attn_prerequisites.header_state() == "present"
 
 
 def test_board_hotspots_row_present_when_the_verdict_raises(monkeypatch):
@@ -200,6 +300,21 @@ def test_orphaned_actor_row_is_ok_when_every_actor_has_a_client(monkeypatch):
     assert "2 tracked, 2 attached" in row["detail"]
 
 
+def test_a_stray_actor_under_a_live_loop_warns_with_its_pid_and_the_command(monkeypatch):
+    """Doctor read 0 failures beside two stray bring-up processes on the pair."""
+    from dgx_monarch.cli import stray_actors
+    from dgx_monarch.cli.actor_reaper import OrphanReport
+
+    _stub_no_cuda_torch(monkeypatch)
+    _stub_orphan_report(monkeypatch, OrphanReport(tracked=1, attached=0, orphans=()))
+    monkeypatch.setattr(stray_actors, "strays", lambda **_k: (_orphan(pid=2468, provenance="loop_child"),))
+    row = _row(doctor._spark_health_rows(None), "stray actor procs")
+    assert row["status"] == doctor._WARN
+    assert "2468" in row["detail"] and "`dgxm restart` ends them all now" in row["detail"]
+    monkeypatch.setattr(stray_actors, "strays", lambda **_k: ())
+    assert not [r for r in doctor._spark_health_rows(None) if r.get("name") == "stray actor procs"]
+
+
 def test_orphaned_actor_probe_is_read_only_against_the_real_proc(monkeypatch):
     # The unstubbed probe runs in these tests and in test_cli's real `doctor`
     # invocation, so it must never shell out or signal anything.
@@ -259,3 +374,176 @@ def test_gpu_clock_row_is_ok_only_when_the_absent_device_was_observed(monkeypatc
     row = _row(doctor._spark_health_rows(None), "GPU clock under load")
     assert row["status"] == doctor._OK
     assert "no CUDA device" in row["detail"]
+
+
+def _command_answers(monkeypatch, name, returncode, stdout):
+    """Make one shelled-out probe complete with this exit status and output."""
+    real_run = subprocess.run
+
+    def fake_run(cmd, **kwargs):
+        if cmd and cmd[0] == name:
+            return subprocess.CompletedProcess(cmd, returncode, stdout, "")
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+
+@pytest.mark.parametrize(("returncode", "stdout", "observed"), [
+    (0, "\nwtmp begins Sun Mar  1 08:00:00 2026\n", True),   # an empty history
+    (1, "", False),                                         # last failed and printed nothing
+    (1, "last: cannot open /var/log/wtmp\n", False),
+])
+def test_unexpected_shutdown_row_reads_only_a_successful_last(monkeypatch, returncode, stdout, observed):
+    _stub_no_cuda_torch(monkeypatch)
+    _command_answers(monkeypatch, "last", returncode, stdout)
+    row = _row(doctor._spark_health_rows(None), "unexpected shutdowns")
+    if observed:
+        assert (row["status"], row["detail"]) == (doctor._OK, "none in recent boot records")
+    else:
+        assert row["status"] == doctor._WARN
+        assert row["detail"].startswith("unobserved:")
+        assert f"exited {returncode}" in row["detail"]
+
+
+_REBOOT = "reboot   system boot  6.1.0-42-example Tue Mar  3 09:20:00 2026 - Tue Mar  3 09:27:00 2026  (00:07)"
+_SHUTDOWN = "shutdown system down  6.1.0-42-example Tue Mar  3 09:05:00 2026 - Tue Mar  3 09:20:00 2026  (00:15)"
+
+
+def _last(newest_first: str) -> str:
+    """`last -Fxn30 shutdown reboot` output for records written R (reboot) and S (shutdown)."""
+    lines = [_REBOOT if mark == "R" else _SHUTDOWN for mark in newest_first]
+    return "\n".join(lines) + "\n\nwtmp begins Sun Mar  1 08:00:00 2026\n"
+
+
+@pytest.mark.parametrize(("records", "rotated", "crashes"), [
+    # A wtmp that starts at the install's first boot: that first reboot has no shutdown before it.
+    ("RSRSR", False, 0),
+    ("RRSR", False, 1),
+    # logrotate started this wtmp while the box was up. A clean end of that boot logs a shutdown
+    # first; a reboot first is the boot after one that never logged its shutdown.
+    ("RRS", True, 1),
+    ("RSR", True, 1),
+    ("RRRS", True, 2),
+    ("RSRS", True, 0),
+    # A full window: the oldest reboot shown may have its shutdown past the window.
+    ("RS" * 15, True, 0),
+    ("RR" + "RS" * 13 + "RR", False, 3),
+    ("RR" + "RS" * 13 + "RR", True, 3),
+    ("RR" + "RS" * 14, False, 2),
+])
+def test_unexpected_shutdown_row_counts_each_reboot_that_followed_no_shutdown(
+        monkeypatch, tmp_path, records, rotated, crashes):
+    from dgx_monarch.cli import doctor_probes
+
+    assert records.count("R") + records.count("S") == len(records) <= 30
+    _stub_no_cuda_torch(monkeypatch)
+    _command_answers(monkeypatch, "last", 0, _last(records))
+    predecessor = tmp_path / "wtmp.1"
+    if rotated:
+        predecessor.write_bytes(b"\0" * 384)
+    monkeypatch.setattr(doctor_probes, "_ROTATED_WTMP", str(predecessor), raising=False)
+    row = _row(doctor._spark_health_rows(None), "unexpected shutdowns")
+    if crashes:
+        assert row["status"] == doctor._WARN, row
+        assert row["detail"].startswith(f"{crashes} reboot(s) without a clean shutdown"), row
+    else:
+        assert (row["status"], row["detail"]) == (doctor._OK, "none in recent boot records")
+
+
+@pytest.mark.parametrize(("returncode", "stdout", "expected"), [
+    (0, "", (doctor._OK, "none")),
+    (0, "4242, /usr/bin/python3, 1024 MiB\n", (doctor._OK, "1: 4242, /usr/bin/python3, 1024 MiB")),
+    (0, "4242, python, [N/A]\n", (doctor._OK, "1: 4242, python, [N/A]")),
+    (9, "", None),
+    (9, "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.\n", None),
+    (0, "No devices were found\n", None),
+])
+def test_co_resident_row_reads_only_a_successful_well_formed_query(monkeypatch, returncode, stdout, expected):
+    _stub_no_cuda_torch(monkeypatch)
+    _command_answers(monkeypatch, "nvidia-smi", returncode, stdout)
+    row = _row(doctor._spark_health_rows(None), "co-resident GPU procs")
+    if expected is not None:
+        assert (row["status"], row["detail"]) == expected
+    else:
+        assert row["status"] == doctor._WARN
+        assert row["detail"].startswith("unobserved:")
+        assert "NVIDIA-SMI has failed" not in row["detail"]
+
+
+def _remote_swap_line(content: str | None) -> str:
+    """Run the per-host swap probe source against this /proc/swaps text; None refuses the read."""
+    import io
+
+    from dgx_monarch.cli import doctor_probes
+
+    def fake_open(path, *_args, **_kwargs):
+        assert path == "/proc/swaps"
+        if content is None:
+            raise PermissionError(13, "Permission denied", path)
+        return io.StringIO(content)
+
+    printed: list[str] = []
+    exec(doctor_probes.SWAP_PROBE_SOURCE, {"open": fake_open, "print": printed.append})  # noqa: S102
+    assert len(printed) == 1
+    return printed[0]
+
+
+_SWAPS_HEADER = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+
+
+@pytest.mark.parametrize(("content", "status", "detail"), [
+    (_SWAPS_HEADER, doctor._OK, "off"),
+    (_SWAPS_HEADER + "/swap.img  file  8388604  0  -2\n", doctor._WARN, "8.0 GiB active on /swap.img"),
+    (None, doctor._WARN, "unobserved: /proc/swaps was unreadable on that host"),
+    (_SWAPS_HEADER + "/swap.img  file  lots  0  -2\n", doctor._WARN,
+     "unobserved: /proc/swaps on that host held a size the probe could not read"),
+])
+def test_remote_swap_row_tells_an_empty_table_from_an_unreadable_one(content, status, detail):
+    from dgx_monarch.cli import doctor_probes
+
+    row = doctor_probes.remote_swap_row("w1", _remote_swap_line(content))
+    assert row[0] == status
+    assert row[2].startswith(detail)
+
+
+@pytest.mark.parametrize("line", ["swap_kib=abc swap_paths=/swap.img", "swap_kib=-4 swap_paths=none",
+                                  "swap_paths=/swap.img"])
+def test_a_malformed_remote_swap_line_is_unobserved(line):
+    from dgx_monarch.cli import doctor_probes
+
+    row = doctor_probes.remote_swap_row("w1", line)
+    assert row[0] == doctor._WARN and row[2].startswith("unobserved:")
+
+
+@pytest.mark.parametrize("fabric_line", [
+    "fabric_iface=up rdma_active=unread",       # an RDMA port state file could not be read
+    "fabric_iface=unread rdma_active=2",        # the interface's operstate could not be read
+])
+def test_a_fabric_probe_that_could_not_read_sysfs_is_unobserved(monkeypatch, capsys, fabric_line):
+    """An unreadable sysfs file is no answer, so the fabric row must not FAIL on it."""
+    from dgx_monarch.config import ClusterConfig, HostConfig
+    from test_doctor_hostname_row import _REMOTE_OK, _stub_driver
+
+    _stub_driver(monkeypatch, "10.0.0.1")
+    monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
+    monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: False)
+    monkeypatch.setattr(doctor, "passive_worker_health",
+                        lambda *_a, **_kw: {"running": True, "listening": True, "healthy": True})
+    scripts: list[str] = []
+    remote = _REMOTE_OK.replace("fabric_iface=up rdma_active=1", fabric_line)
+
+    def run_on_host(_config, _host, script, **_kwargs):
+        scripts.append(script)
+        return subprocess.CompletedProcess([], 0, remote, "")
+
+    monkeypatch.setattr(doctor, "run_on_host", run_on_host)
+    doctor.run_doctor(ClusterConfig(
+        hosts=(HostConfig(name="worker", address="tcp://10.0.0.2:26600"),),
+        client_bind="tcp://10.0.0.1:0", fabric_profile="generic-roce",
+        transport_security="trusted_fabric", source="test.toml",
+    ))
+    rows = [line for line in capsys.readouterr().out.splitlines() if "worker fabric" in line]
+    assert rows == ["  [WARN] worker fabric: unobserved: that host could not read its interface "
+                    "or RDMA port state in sysfs, so its fabric state is unknown"]
+    probe = next(script for script in scripts if "fabric_iface=" in script)
+    assert 'iface = "unread"' in probe and 'active = "unread"' in probe

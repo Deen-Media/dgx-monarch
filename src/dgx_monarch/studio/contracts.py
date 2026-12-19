@@ -19,7 +19,10 @@ MAX_EVENT_BYTES = 65536
 EVENT_LIMIT = 4096
 EVENT_BYTE_LIMIT = 8 * 1024 * 1024
 RECORD_LIMIT = 2000
-TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled"})
+# "lost": the driver holds the prompt in neither its queue nor its history after a queue
+# deletion that could not say whether it removed anything. Whether the prompt ran first is not
+# known: a bounded history can drop a finished prompt before Studio looks.
+TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "lost"})
 RECORD_KINDS = frozenset({"projects", "presets", "styles", "sessions", "workflows", "experiments"})
 
 
@@ -70,8 +73,16 @@ def bounded_key(value: Any, name: str = "idempotency_key") -> str:
     return value
 
 
+def finite(value: int | float) -> bool:
+    """Whether a number is finite as a float; an integer too large for one is not, and never raises."""
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def finite_number(value: Any, name: str, low: float, high: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not finite(value):
         raise StudioError("invalid_number", f"{name} must be finite.")
     if not low <= value <= high:
         raise StudioError("invalid_number", f"{name} must be between {low} and {high}.")

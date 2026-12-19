@@ -9,9 +9,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).parents[1]
 LAUNCHER = ROOT / "scripts/comfy-driver.sh"
@@ -52,6 +56,12 @@ printf 'cwd:%s\\n' "$PWD" >> "$DGXM_RECORD"
 for ARG in "$@"; do
   printf 'arg:%s\\n' "$ARG" >> "$DGXM_RECORD"
 done
+if [ -n "${DGXM_FAKE_MAIN_WAIT:-}" ]; then
+  # Stands in for a serving ComfyUI: it prints its teardown when the signal comes.
+  trap 'printf "teardown after %s\\n" "$DGXM_FAKE_MAIN_WAIT"; exit 0' "$DGXM_FAKE_MAIN_WAIT"
+  printf 'serving\\n'
+  while :; do sleep 0.05; done
+fi
 exit "${DGXM_FAKE_MAIN_STATUS:-0}"
 """
     )
@@ -446,8 +456,8 @@ def test_desktop_installer_writes_owned_terminal_entry_and_uninstalls(tmp_path: 
     assert "sudo" not in source
     assert "dgxm up" not in source
     assert str(ICON.resolve()) in source
-    escaped_comfy = str(comfy).replace("$", r"\$").replace("%", "%%")
-    assert escaped_comfy in source
+    argv = _desktop_exec_argv(source)
+    assert argv[argv.index("--comfy-dir") + 1] == str(comfy.resolve())
 
     validator = shutil.which("desktop-file-validate")
     if validator:
@@ -549,5 +559,373 @@ def test_desktop_persists_combined_launch_config(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     source = (xdg / "applications/dgx-monarch.desktop").read_text()
     assert "--with-top" in source
-    assert "--cluster-config" in source
-    assert str(config).replace("$", r"\$") in source
+    argv = _desktop_exec_argv(source)
+    assert argv[argv.index("--cluster-config") + 1] == str(config.resolve())
+
+
+def test_launcher_purges_host_memory_at_free_time() -> None:
+    # torch's bundled mimalloc gives freed host memory back only at a purge; the
+    # driver purges at free time, as the Workers do, unless the operator set a
+    # delay (dgx_monarch.cli.worker_process_env.HOST_ALLOCATOR_PURGE_ENV).
+    from dgx_monarch.cli.worker_process_env import HOST_ALLOCATOR_PURGE_DEFAULT, HOST_ALLOCATOR_PURGE_ENV
+
+    text = LAUNCHER.read_text(encoding="utf-8")
+    assert f"export {HOST_ALLOCATOR_PURGE_ENV}=${{{HOST_ALLOCATOR_PURGE_ENV}:-{HOST_ALLOCATOR_PURGE_DEFAULT}}}" in text
+
+
+def _desktop_string(raw: str) -> str:
+    """The string value type's escapes (\\s \\n \\t \\r \\\\); any other escape raises."""
+    value, index = [], 0
+    escapes = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
+    while index < len(raw):
+        char = raw[index]
+        if char == "\\":
+            follower = raw[index + 1]
+            assert follower in escapes, f"undefined string escape \\{follower} in {raw!r}"
+            value.append(escapes[follower])
+            index += 2
+            continue
+        value.append(char)
+        index += 1
+    return "".join(value)
+
+
+def _desktop_exec_argv(source: str) -> list[str]:
+    """Parse the Exec key the way the Desktop Entry specification does, in its two layers.
+
+    First the string value type's escapes (\\s \\n \\t \\r \\\\), then the Exec
+    quoting rules, in which a quoted argument escapes ", `, $ and \\ with a
+    backslash, then the %% field code. Anything the specification leaves
+    undefined raises, so an entry that relies on a lenient reader fails here.
+    """
+    line = next(item for item in source.splitlines() if item.startswith("Exec="))
+    text, argv, current, quoted, index = _desktop_string(line[len("Exec="):]), [], [], False, 0
+    while index < len(text):
+        char = text[index]
+        if quoted and char == "\\":
+            follower = text[index + 1]
+            assert follower in '"`$\\', f"undefined quoted escape \\{follower} in {text!r}"
+            current.append(follower)
+            index += 2
+            continue
+        if char == '"':
+            quoted = not quoted
+        elif char == " " and not quoted:
+            argv.append("".join(current))
+            current = []
+        else:
+            assert quoted or char not in '"`$\\', f"reserved {char!r} outside quotes in {text!r}"
+            current.append(char)
+        index += 1
+    assert not quoted
+    argv.append("".join(current))
+    fields = []
+    for argument in argv:
+        assert "%" not in argument.replace("%%", ""), f"field code in {argument!r}"
+        fields.append(argument.replace("%%", "%"))
+    return fields
+
+
+def test_desktop_exec_round_trips_uncommon_path_characters(tmp_path: Path) -> None:
+    """Every accepted path character must reach the launcher's argv unchanged.
+
+    The literal backslash needs both escape layers: four backslashes in the file.
+    """
+    odd = 'a\\b "q" `t` $HOME 100% it\'s'
+    comfy = _checkout(tmp_path / f"Comfy {odd}")
+    python = _fake_python(tmp_path / f"venv {odd}/bin/python")
+    config = tmp_path / f"cluster {odd}.toml"
+    config.write_text("[cluster]\n")
+    xdg = tmp_path / "xdg"
+    result = subprocess.run(
+        [str(DESKTOP), "install", "--comfy-dir", str(comfy), "--python", str(python),
+         "--with-top", "--cluster-config", str(config)],
+        env={**os.environ, "XDG_DATA_HOME": str(xdg), "DGXM_RECORD": str(tmp_path / "calls")},
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    entry = xdg / "applications/dgx-monarch.desktop"
+    source = entry.read_text()
+    assert _desktop_exec_argv(source) == [
+        str(LAUNCHER.resolve()), "--comfy-dir", str(comfy.resolve()), "--python", str(python.resolve()),
+        "--listen", "127.0.0.1", "--port", "8188", "--with-top", "--cluster-config", str(config.resolve()),
+    ]
+    assert "a\\\\\\\\b" in source
+    validator = shutil.which("desktop-file-validate")
+    if validator:
+        checked = subprocess.run([validator, str(entry)], text=True, capture_output=True, check=False)
+        assert checked.returncode == 0, checked.stdout + checked.stderr
+
+
+@pytest.mark.parametrize("target", ["missing", "file", "directory"])
+def test_a_log_path_that_is_a_link_is_refused_whatever_it_points_at(tmp_path: Path, target: str) -> None:
+    """A dangling link passed the check, and the log then created the file it points at."""
+    comfy = _checkout(tmp_path / "ComfyUI")
+    python = _fake_python(tmp_path / "venv/bin/python")
+    record = tmp_path / "calls"
+    pointed = tmp_path / "elsewhere" / "pointed-at"
+    pointed.parent.mkdir()
+    if target == "file":
+        pointed.write_text("kept\n")
+    elif target == "directory":
+        pointed.mkdir()
+    log = tmp_path / "driver.log"
+    log.symlink_to(pointed)
+
+    result = _run_launcher(comfy, python, record, "--no-browser", "--log", str(log))
+
+    assert result.returncode == 2
+    assert "log path must be a regular, non-symlink file" in result.stderr
+    assert not record.exists()
+    if target == "missing":
+        assert not pointed.exists()
+    elif target == "file":
+        assert pointed.read_text() == "kept\n"
+
+    plain = tmp_path / "plain.log"
+    assert _run_launcher(comfy, python, record, "--no-browser", "--log", str(plain)).returncode == 0
+    assert "Worker services are not changed" in plain.read_text()
+
+
+@pytest.mark.parametrize("target", ["missing", "file", "directory"])
+@pytest.mark.parametrize("spelling", ["/", "//", "/.", "/./"])
+def test_no_spelling_of_a_linked_log_path_gets_past_the_check(tmp_path: Path, target: str, spelling: str) -> None:
+    """The check read the path as typed and the log opened it without its trailing
+    slash: with the slash the link tests follow the link and say no, and the log
+    then went through the link."""
+    comfy = _checkout(tmp_path / "ComfyUI")
+    python = _fake_python(tmp_path / "venv/bin/python")
+    record = tmp_path / "calls"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    pointed = elsewhere / "pointed-at"
+    if target == "file":
+        pointed.write_text("kept\n")
+    elif target == "directory":
+        pointed.mkdir()
+    log = tmp_path / "driver.log"
+    log.symlink_to(pointed)
+    before = sorted(path.relative_to(tmp_path) for path in elsewhere.rglob("*"))
+
+    result = _run_launcher(comfy, python, record, "--no-browser", "--log", f"{log}{spelling}")
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert not record.exists()
+    assert sorted(path.relative_to(tmp_path) for path in elsewhere.rglob("*")) == before
+    if target == "file":
+        assert pointed.read_text() == "kept\n"
+    if spelling in ("/", "//"):
+        assert "log path must be a regular, non-symlink file" in result.stderr
+
+
+def test_a_log_in_a_linked_folder_is_written_in_the_real_folder(tmp_path: Path) -> None:
+    """A link among the parent folders is the user's own layout: only the log file
+    itself may not be a link."""
+    comfy = _checkout(tmp_path / "ComfyUI")
+    python = _fake_python(tmp_path / "venv/bin/python")
+    real = tmp_path / "real logs"
+    real.mkdir()
+    (tmp_path / "logs").symlink_to(real, target_is_directory=True)
+
+    result = _run_launcher(comfy, python, tmp_path / "calls", "--no-browser",
+                           "--log", f"{tmp_path}/logs//driver.log")
+
+    assert result.returncode == 0, result.stderr
+    assert "Worker services are not changed" in (real / "driver.log").read_text()
+
+
+def _capture_driver_shutdown(tmp_path: Path, name: str) -> tuple[Path, str]:
+    comfy = _checkout(tmp_path / "ComfyUI")
+    python = _fake_python(tmp_path / "venv/bin/python")
+    log = tmp_path / "driver.log"
+    env = {**os.environ, "DGXM_RECORD": str(tmp_path / "calls"), "DGXM_FAKE_PROBE_STATUS": "10",
+           "DGXM_FAKE_MAIN_WAIT": name}
+    # A session of its own stands in for the terminal's foreground group and keeps
+    # the signal away from pytest.
+    process = subprocess.Popen(
+        [str(LAUNCHER), "--comfy-dir", str(comfy), "--python", str(python), "--no-browser",
+         "--log", str(log)],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 20
+        while "serving" not in (log.read_text() if log.exists() else ""):
+            assert time.monotonic() < deadline and process.poll() is None, "the fake driver never served"
+            time.sleep(0.05)
+        os.killpg(process.pid, getattr(signal, f"SIG{name}"))
+        screen, _ = process.communicate(timeout=20)
+        return log, screen
+    finally:
+        # communicate or the readiness poll may have reaped the leader.
+        # Avoid another poll while descendants might still hold the pipes.
+        if process.returncode is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        process.wait(timeout=10)
+
+
+@pytest.mark.parametrize("name", ["INT", "QUIT", "HUP"])
+def test_the_log_keeps_the_lines_printed_after_a_terminal_signal(tmp_path: Path, name: str) -> None:
+    """The log writer receives the same signal as the driver and must copy its shutdown lines."""
+    log, screen = _capture_driver_shutdown(tmp_path, name)
+    wanted = f"teardown after {name}"
+    deadline = time.monotonic() + 10
+    while wanted not in log.read_text() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert wanted in log.read_text()
+    assert wanted in screen
+
+
+@pytest.mark.parametrize(("outcome", "code"), [
+    ("communicated", 0), ("communicated", 8), ("communicated", -signal.SIGINT),
+    ("exited early", 0), ("exited early", 7), ("exited early", -signal.SIGTERM),
+    ("pipes open", None), ("group gone", None),
+])
+def test_launcher_cleanup_only_signals_an_unreaped_group(tmp_path, monkeypatch, outcome, code):
+    events = []
+
+    class Driver:
+        pid = object()  # Cannot name a real group.
+        returncode = None
+
+        def poll(self):
+            events.append("poll")
+            self.returncode = code
+            return code
+
+        def communicate(self, timeout):
+            events.append("communicate")
+            self.returncode = code
+            if code is None:
+                raise subprocess.TimeoutExpired("stand-in", timeout)
+            return "teardown after INT", None
+
+        def wait(self, timeout=None):
+            events.append(("wait", timeout))
+            return self.returncode
+
+    driver = Driver()
+
+    def start(*args, **kwargs):
+        assert kwargs["start_new_session"]
+        if outcome != "exited early":
+            (tmp_path / "driver.log").write_text("serving\nteardown after INT\n")
+        return driver
+
+    def record(pid, sig):
+        assert pid is driver.pid
+        events.append((sig, driver.returncode))
+        if sig == signal.SIGKILL and outcome == "group gone":
+            raise ProcessLookupError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "Popen", start)
+        patch.setattr(os, "killpg", record)
+        if outcome == "exited early":
+            with pytest.raises(AssertionError, match="never served"):
+                _capture_driver_shutdown(tmp_path, "INT")
+        elif code is None:
+            with pytest.raises(subprocess.TimeoutExpired):
+                _capture_driver_shutdown(tmp_path, "INT")
+        else:
+            _capture_driver_shutdown(tmp_path, "INT")
+
+    expected = ["poll"] if outcome == "exited early" else [(signal.SIGINT, None), "communicate"]
+    if code is None:
+        expected.append((signal.SIGKILL, None))
+    assert events[:-1] == expected
+    action, timeout = events[-1]
+    assert action == "wait" and timeout is not None and 0 < timeout <= 20
+
+
+@pytest.mark.parametrize(("listen", "shown"), [
+    ("::1", "http://[::1]:8190"), ("::", "http://[::]:8190"),
+    ("2001:db8::1%eth0", "http://[2001:db8::1%eth0]:8190"),
+    ("2001:db8:0:0:0:0:0:1", "http://[2001:db8:0:0:0:0:0:1]:8190"),
+    ("127.0.0.1", "http://127.0.0.1:8190"), ("localhost", "http://localhost:8190"),
+])
+def test_an_ipv6_listen_address_is_printed_in_brackets(tmp_path: Path, listen: str, shown: str) -> None:
+    comfy = _checkout(tmp_path / "ComfyUI")
+    python = _fake_python(tmp_path / "venv/bin/python")
+    record = tmp_path / "calls"
+
+    checked = _run_launcher(comfy, python, record, "--listen", listen, "--port", "8190", "--check")
+    assert checked.returncode == 0, checked.stderr
+    assert f"  driver: {shown}\n" in checked.stdout
+
+    started = _run_launcher(comfy, python, record, "--listen", listen, "--port", "8190", "--no-browser")
+    assert started.returncode == 0, started.stderr
+    assert f"Starting ComfyUI with DGX Monarch at {shown}\n" in started.stdout
+    # ComfyUI itself still gets the bare address.
+    calls = record.read_text().splitlines()
+    assert calls[calls.index("arg:--listen") + 1] == f"arg:{listen}"
+
+
+def test_every_line_of_the_legacy_extra_args_reaches_comfyui(tmp_path: Path) -> None:
+    """Only the first line was read, and the rest was dropped without a word."""
+    comfy = _checkout(tmp_path / "ComfyUI")
+    python = _fake_python(tmp_path / "venv/bin/python")
+    record = tmp_path / "calls"
+    env = {**os.environ, "DGXM_RECORD": str(record), "DGXM_FAKE_PROBE_STATUS": "10",
+           "EXTRA_ARGS": "--preview-method auto\n\t--cache-none\n--output-directory /somewhere\n"}
+    result = subprocess.run(
+        [str(LAUNCHER), "--comfy-dir", str(comfy), "--python", str(python), "--no-browser",
+         "--", "--after"],
+        env=env, text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+    args = [line[4:] for line in record.read_text().splitlines() if line.startswith("arg:")]
+    assert args[-6:] == ["--preview-method", "auto", "--cache-none", "--output-directory", "/somewhere",
+                         "--after"]
+
+
+@pytest.mark.parametrize("extra", ["--preview-method auto\r\n--cache-none", "--cache-none\r"])
+def test_a_carriage_return_in_the_legacy_extra_args_is_refused(tmp_path: Path, extra: str) -> None:
+    comfy = _checkout(tmp_path / "ComfyUI")
+    python = _fake_python(tmp_path / "venv/bin/python")
+    record = tmp_path / "calls"
+    env = {**os.environ, "DGXM_RECORD": str(record), "EXTRA_ARGS": extra}
+    result = subprocess.run(
+        [str(LAUNCHER), "--comfy-dir", str(comfy), "--python", str(python), "--no-browser"],
+        env=env, text=True, capture_output=True, check=False)
+    assert result.returncode == 2
+    assert "EXTRA_ARGS" in result.stderr and "carriage return" in result.stderr
+    assert not record.exists()
+
+
+def test_the_legacy_extra_args_may_not_carry_a_flag_the_launcher_owns(tmp_path: Path) -> None:
+    """A flag on a later line reaches the same check as one on the first."""
+    comfy = _checkout(tmp_path / "ComfyUI")
+    python = _fake_python(tmp_path / "venv/bin/python")
+    record = tmp_path / "calls"
+    env = {**os.environ, "DGXM_RECORD": str(record), "EXTRA_ARGS": "--cache-none\n--port 9000"}
+    result = subprocess.run(
+        [str(LAUNCHER), "--comfy-dir", str(comfy), "--python", str(python), "--no-browser"],
+        env=env, text=True, capture_output=True, check=False)
+    assert result.returncode == 2 and "managed by this launcher" in result.stderr
+    assert not record.exists()
+
+
+def test_desktop_icon_keeps_a_backslash_in_the_checkout_path(tmp_path: Path) -> None:
+    """Icon is a string-typed key: its value takes the string layer only."""
+    root = tmp_path / "check\\out"
+    (root / "scripts").mkdir(parents=True)
+    (root / "docs/media").mkdir(parents=True)
+    for name in ("dgxm-desktop.sh", "comfy-driver.sh"):
+        shutil.copy2(ROOT / "scripts" / name, root / "scripts" / name)
+    shutil.copy2(ICON, root / "docs/media/dgx-monarch.svg")
+    comfy = _checkout(tmp_path / "ComfyUI", link_repository=False)
+    (comfy / "custom_nodes/dgx-monarch").symlink_to(root, target_is_directory=True)
+    python = _fake_python(tmp_path / "venv/bin/python")
+    xdg = tmp_path / "xdg"
+    result = subprocess.run(
+        [str(root / "scripts/dgxm-desktop.sh"), "install", "--comfy-dir", str(comfy),
+         "--python", str(python), "--no-browser"],
+        env={**os.environ, "XDG_DATA_HOME": str(xdg), "DGXM_RECORD": str(tmp_path / "calls")},
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    source = (xdg / "applications/dgx-monarch.desktop").read_text()
+    icon = next(line for line in source.splitlines() if line.startswith("Icon="))
+    assert _desktop_string(icon[len("Icon="):]) == str((root / "docs/media/dgx-monarch.svg").resolve())
+    assert _desktop_exec_argv(source)[0] == str((root / "scripts/comfy-driver.sh").resolve())

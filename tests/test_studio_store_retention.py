@@ -221,6 +221,25 @@ def test_preview_writes_sweep_expired_previews_at_most_once_per_interval(store, 
     assert len(digests) == 3
 
 
+def test_restart_recovery_reads_only_the_records_it_changes(store, monkeypatch):
+    # A long history of settled jobs is never loaded and decoded at start just to find the few in flight.
+    for index in range(40):
+        store.create("jobs", {"id": f"done-{index}", "state": "succeeded", "submission": {"prompt": {}, "pad": "x" * 4096}})
+    store.create("jobs", {"id": "running", "state": "running", "submission": {}})
+    store.create("jobs", {"id": "queued", "state": "queued", "submission": {}})
+    store.create("operations", {"id": "applying", "state": "applying"})
+    store.create("operations", {"id": "settled", "state": "succeeded"})
+    read = []
+    real_get = store.get
+    monkeypatch.setattr(store, "all", lambda kind: pytest.fail(f"recovery decoded every {kind} record"))
+    monkeypatch.setattr(store, "get", lambda kind, object_id: (read.append(object_id), real_get(kind, object_id))[1])
+    store.recover()
+    assert sorted(read) == ["applying", "queued", "running"]
+    assert {store.get("jobs", key)["state"] for key in ("running", "queued")} == {"unknown"}
+    assert store.get("operations", "applying")["state"] == "unknown"
+    assert store.get("jobs", "done-3")["state"] == "succeeded" and store.get("operations", "settled")["state"] == "succeeded"
+
+
 def test_rollback_keeps_the_real_sqlite_error(store):
     store.create("jobs", {"id": "small", "state": "queued"})
     pages = store.db.execute("PRAGMA page_count").fetchone()[0]

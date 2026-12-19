@@ -1,13 +1,93 @@
 """Lazy safetensors pread-backend shim for Comfy worker processes."""
 from __future__ import annotations
 
+import secrets
+import sys
+import threading
+import weakref
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from types import FunctionType
 from typing import Any, cast
 
+from .. import refusal
 from ..log import get_logger
 
 # The logger keeps comfy_bridge's name so a worker journal shows one load-path
 # category across the bootstrap and the pread shim.
 log = get_logger("dgx_monarch.actor.comfy_bridge")
+
+
+@dataclass(slots=True)
+class _Entry:
+    code: Any
+    original: Any
+    token: str | None = None
+
+
+# Process lifetime: a copied marker cannot identify a shim, and weak keys keep
+# no reference to a retired shim.
+_installed: weakref.WeakKeyDictionary[Any, _Entry] = weakref.WeakKeyDictionary()
+_registry_lock = threading.RLock()
+_reading: ContextVar[tuple[str, str, list[bool]] | None] = ContextVar("checked_pread", default=None)
+
+
+def _current(module: Any, shim: FunctionType, entry: _Entry) -> bool:
+    return (shim.__code__ is entry.code
+            and getattr(shim, "_dgxm_orig", None) is entry.original
+            and getattr(shim, "_dgxm_pread", None) is True
+            and getattr(module, "safe_open", None) is shim
+            and sys.modules.get("safetensors") is module)
+
+
+def generation() -> str | None:
+    """Return the identity of the current, explicitly supported pread shim."""
+    import safetensors
+
+    shim = safetensors.safe_open
+    if type(shim) is not FunctionType:
+        return None
+    with _registry_lock:
+        entry = _installed.get(shim)
+        if entry is None:
+            return None
+        token = entry.token
+    if not _current(safetensors, shim, entry):
+        return None
+    if token is not None:
+        return token
+
+    # Creating a token can overlap another lookup, including on this thread.
+    # Publish only against the original empty entry and keep the first winner.
+    candidate = secrets.token_hex(16)
+    if not _current(safetensors, shim, entry):
+        return None
+    with _registry_lock:
+        if _installed.get(shim) is not entry:
+            return None
+        if entry.token is None:
+            entry.token = candidate
+        token = entry.token
+    return token if _current(safetensors, shim, entry) else None
+
+
+@contextmanager
+def observed(path: str, expected: str) -> Iterator[None]:
+    """Require one actual open on this thread, through the selected shim."""
+    from ..mesh_safety import ArtifactBindingError
+
+    if _reading.get() is not None or generation() != expected:
+        raise ArtifactBindingError(refusal.refusal(refusal.RefusalClass.PHYSICS, "stock checkpoint reader changed before use." + refusal.BINDING_ALTERNATIVE))
+    seen: list[bool] = []
+    token = _reading.set((path, expected, seen))
+    try:
+        yield
+        if seen != [True] or generation() != expected:
+            raise ArtifactBindingError(refusal.refusal(refusal.RefusalClass.PHYSICS, "stock checkpoint reader did not confirm the expected open." + refusal.BINDING_ALTERNATIVE))
+    finally:
+        _reading.reset(token)
 
 
 def _enable_pread_backend() -> None:
@@ -30,9 +110,11 @@ def _enable_pread_backend() -> None:
     import inspect
     import re
 
+    explicit_backend = False
     try:
         params = inspect.signature(safetensors.safe_open).parameters
-        has_backend = "backend" in params or any(
+        explicit_backend = "backend" in params
+        has_backend = explicit_backend or any(
             p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
     except (TypeError, ValueError):
         # introspection unavailable: trust only clean X.Y.Z final releases
@@ -48,11 +130,31 @@ def _enable_pread_backend() -> None:
 
     def _pread_safe_open(*args, **kwargs):
         kwargs.setdefault("backend", "pread")  # comfy never sets it
+        reading = _reading.get()
+        if reading is not None:
+            from ..mesh_safety import ArtifactBindingError
+
+            path, expected, seen = reading
+            with _registry_lock:
+                entry = _installed.get(_pread_safe_open)
+            if (seen or not args or args[0] != path or kwargs["backend"] != "pread"
+                    or safetensors.safe_open is not _pread_safe_open
+                    or generation() != expected or entry is None or entry.original is not _orig):
+                seen.append(False)
+                raise ArtifactBindingError(refusal.refusal(refusal.RefusalClass.PHYSICS, "unexpected stock checkpoint open." + refusal.BINDING_ALTERNATIVE))
+            seen.append(False)
+            result = _orig(*args, **kwargs)
+            seen[0] = True
+            return result
         return _orig(*args, **kwargs)
 
     shim = cast(Any, _pread_safe_open)
     shim._dgxm_pread = True
     shim._dgxm_orig = _orig
+    if explicit_backend:
+        entry = _Entry(shim.__code__, _orig)
+        with _registry_lock:
+            _installed[shim] = entry
     cast(Any, safetensors).safe_open = shim
     log.info("safetensors load backend: pread (no mmap)")
 

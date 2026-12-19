@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ApiError } from './api.ts';
+import { denials, denyCleanup } from './storageFaults.ts';
+import { leaveSession } from './sessionScope.ts';
+import { componentFunctions } from './renderHarness.js';
 import { isActiveJob, isInFlightJob, requestJobAction } from './jobActions.ts';
 
 const job = { id: 'job-1', state: 'failed', created_at: 1, submission: {} };
@@ -41,6 +44,79 @@ function setup(answer = true) {
     },
   };
 }
+
+for (const action of ['retry', 'cancel'] as const) {
+  for (const outcome of ['success', 'refusal']) {
+    for (const displaced of ['owner', 'key']) {
+      test(`an earlier ${action} ${outcome} cannot settle another ${displaced}`, async () => {
+        const { store, client, respond, sent } = setup();
+        const reply = Promise.withResolvers<unknown>();
+        respond(() => reply.promise);
+        const storage = 'dgxm.studio.' + action + '.' + job.id;
+        store.set(storage, 'retained');
+        const early = requestJobAction(client, job, action, () => assert.fail('stale notice'));
+        assert.equal(sent[0].body.idempotency_key, 'retained');
+        if (displaced === 'key') store.set(storage, 'fresh');
+        else {
+          leaveSession();
+          leaveSession();
+        }
+        if (outcome === 'success') reply.resolve({ id: 'old' });
+        else
+          reply.reject(
+            new ApiError(409, 'refused', action === 'retry' ? 'retry_scope' : 'cancellation_scope'),
+          );
+        const answer = await early.catch((error: Error) => error);
+        assert.equal(store.get(storage), displaced === 'key' ? 'fresh' : 'retained');
+        assert.equal(answer, undefined);
+        respond(async () => ({ id: 'current' }));
+        assert.deepEqual(await requestJobAction(client, job, action), { id: 'current' });
+        assert.equal(sent[1].body.idempotency_key, displaced === 'key' ? 'fresh' : 'retained');
+        assert.equal(store.size, 0);
+      });
+    }
+  }
+}
+
+test('reconnecting while a retry is in flight does not unlock another job action', async () => {
+  const context = setup();
+  const reply = Promise.withResolvers<{ id: string }>();
+  const connecting = Promise.withResolvers<void>();
+  context.respond(() => reply.promise);
+  const code = await componentFunctions('./App.svelte', ['connect', 'withBusy', 'jobAction']);
+  const app = new Function(
+    'requestJobAction',
+    'client',
+    'connecting',
+    `
+    'use strict';
+    let busy = false, error = '', pendingActions = 0;
+    const connection = { client, connect: () => connecting.promise, degradedNotice: () => '' };
+    const draft = { workflow: null }, tracker = { own() {} }, setNotice = () => {};
+    const refresh = async () => {}, fail = (error) => { throw error; };
+    ${code}
+    return { connect, jobAction, busy: () => busy };
+  `,
+  )(requestJobAction, context.client, connecting);
+  const retry = app.jobAction(job, 'retry');
+  assert.equal(app.busy(), true);
+  const key = context.sent[0].body.idempotency_key;
+  const reconnect = app.connect();
+  connecting.resolve();
+  // App is already waiting for the connection. Observe its reply before
+  // withBusy resumes from awaiting the action and updates the controls.
+  await connecting.promise;
+  const lockedAtReply = app.busy();
+  await reconnect;
+  const locked = app.busy();
+  assert.equal(context.store.get('dgxm.studio.retry.job-1'), key);
+  reply.resolve({ id: 'retry' });
+  await retry;
+  assert.equal(lockedAtReply, true, 'The reconnect reply must not briefly unlock Queue');
+  assert.equal(locked, true, 'Queue must stay locked until the original request settles');
+  assert.equal(app.busy(), false);
+  assert.equal(context.store.size, 0);
+});
 
 test('in-flight and unresolved states count as active work, as Queue counts them', () => {
   for (const state of ['queued', 'running', 'submitting', 'cancel_requested', 'accepted'])
@@ -157,6 +233,47 @@ test('a key conflict, a server fault or a transport failure keeps the identity',
     assert.equal(context.store.size, 1, cause.message);
   }
 });
+
+for (const action of ['cancel', 'retry'] as const) {
+  for (const denial of denials) {
+    for (const outcome of ['success', 'refusal', 'uncertain']) {
+      test(`${action} keeps the ${outcome} result during ${denial} denial`, async () => {
+        const { client, store, respond, sent } = setup();
+        const key = 'dgxm.studio.' + action + '.' + job.id;
+        const held = Promise.withResolvers<unknown>();
+        respond(() => held.promise);
+        const request = requestJobAction(client, job, action);
+        const original = sent[0].body.idempotency_key;
+        const restore = denyCleanup(denial);
+        try {
+          if (outcome === 'success') {
+            held.resolve({ id: 'accepted' });
+            assert.deepEqual(await request, { id: 'accepted' });
+          } else {
+            const error =
+              outcome === 'uncertain'
+                ? new Error('connection lost')
+                : new ApiError(
+                    409,
+                    'real refusal',
+                    action === 'retry' ? 'retry_scope' : 'cancellation_scope',
+                  );
+            held.reject(error);
+            await assert.rejects(request, (actual) => actual === error);
+          }
+          if (outcome === 'uncertain') assert.equal(store.get(key), original);
+          else if (denial === 'remove') assert.notEqual(store.get(key), original);
+        } finally {
+          restore();
+        }
+        respond(async () => ({ id: 'result' }));
+        await requestJobAction(client, job, action);
+        assert.equal(sent[1].body.idempotency_key === original, outcome === 'uncertain');
+        assert.equal(store.size, 0);
+      });
+    }
+  }
+}
 
 test('storage denial refuses before asking or sending', async () => {
   const context = setup();

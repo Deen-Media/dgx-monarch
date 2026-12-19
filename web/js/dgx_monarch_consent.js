@@ -4,7 +4,7 @@
 // labels; new consent kinds need no client-side copy.
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { consentPanelModel } from "./dgx_monarch_consent_model.js";
+import { consentPanelModel, consentSignature } from "./dgx_monarch_consent_model.js";
 import { button, el } from "./dgx_monarch_ui.js";
 
 const POLL_MS = 2500;
@@ -14,6 +14,10 @@ const CAPACITY = "#facc15";
 const ACCURACY = "#f87171";
 const GRANTED = "#4ade80";
 const AUTO_KEY = "#auto_rescue";
+const AUTO_CLEAR_KEY = "#auto_clear";
+// A card whose accept runs a server action (card.runs) waits as long as that
+// action may take: the attached-mesh reset is bounded at 260 s server-side.
+const ACTION_POST_TIMEOUT_MS = 270000;
 
 let consentState = { payload: null, error: null };
 let consentInFlight = false;
@@ -33,6 +37,8 @@ let accuracyOpened = false;
 // property names such as "__proto__" inert even against a malformed server.
 const justAccepted = Object.create(null);
 const busyState = Object.create(null);
+// An action card's "always" checkbox, kept across re-renders of the card.
+const alwaysChecked = Object.create(null);
 const announced = new Set();
 
 function short(error) {
@@ -65,17 +71,17 @@ export function consentZones() {
 
 function localState(key) {
     if (!Object.hasOwn(busyState, key)) {
-        busyState[key] = { busy: false, label: null, error: null };
+        busyState[key] = { busy: false, label: null, error: null, notice: null };
     }
     return busyState[key];
 }
 
-async function postConsent(body) {
+async function postConsent(body, timeoutMs = POST_TIMEOUT_MS) {
     const response = await api.fetchApi("/dgxm/consent", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-DGXM-Action": "consent" },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(POST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
     });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok || !payload.ok) throw new Error(payload.detail || `HTTP ${response.status}`);
@@ -87,21 +93,33 @@ const VERBS = {
     dismiss: ["dismissing…", "dismiss"],
     revoke: ["revoking…", "revoke"],
     auto_rescue: ["saving…", "save the setting"],
+    auto_clear: ["saving...", "save the setting"],
+    runs: ["clearing...", "clear"],
 };
 
-async function answer(key, body, onDone) {
+async function answer(key, body, onDone, verbsKey) {
     const state = localState(key);
     if (state.busy) return;
-    const verbs = VERBS[body.action] || VERBS.accept;
+    const verbs = VERBS[verbsKey || body.action] || VERBS.accept;
     state.busy = true;
     state.label = verbs[0];
     state.error = null;
+    state.notice = null;
     consentBusy += 1;
     renderZones(true);
     try {
-        await postConsent(body);
+        const payload = await postConsent(
+            body, verbsKey === "runs" ? ACTION_POST_TIMEOUT_MS : POST_TIMEOUT_MS);
         state.label = null;
-        if (onDone) onDone();
+        // The action happened, and the server says what the user must know of it
+        // (an audit row not durable, say): shown where a failure is, without
+        // "Could not", and tied to this card's id as a failure is. Its remedies
+        // come last and the longest notice, with the memo's path, passes 400.
+        if (payload && typeof payload.notice === "string" && payload.notice) {
+            state.notice = payload.notice.slice(0, 800);
+            state.labelId = body.id || null;
+        }
+        if (onDone) onDone(payload);
     } catch (error) {
         state.label = null;
         state.error = `Could not ${verbs[1]}: ${detail(error)}`;
@@ -128,7 +146,10 @@ function cardNode(row) {
     box.appendChild(el("div", "font-weight:600;", String(card.title || "")));
     box.appendChild(el("div", "font-size:11px;opacity:.75;",
         `${card.artifact || ""}${card.numbers ? ` · ${card.numbers}` : ""}`));
-    box.appendChild(el("div", "margin-top:4px;", String(card.risk || "")));
+    // A card's own sentence (card.detail) leads; the kind's risk text explains it.
+    if (card.detail) box.appendChild(el("div", "margin-top:4px;", String(card.detail)));
+    box.appendChild(el("div", card.detail ? "font-size:11px;opacity:.75;margin-top:2px;"
+        : "margin-top:4px;", String(card.risk || "")));
     if (card.evidence) {
         box.appendChild(el("div", "font-size:11px;opacity:.75;margin-top:2px;", String(card.evidence)));
     }
@@ -136,22 +157,53 @@ function cardNode(row) {
         box.appendChild(el("div", `font-size:11px;color:${ACCURACY};margin-top:2px;`, String(card.measured)));
     }
     const controls = el("div", "margin-top:6px;display:flex;gap:8px;align-items:center;");
+    // An action card (card.runs) may carry a checkbox that makes its action
+    // standing; the server names both, so no kind is named here.
+    let always = null;
+    if (card.runs && card.always) {
+        always = document.createElement("input");
+        always.type = "checkbox";
+        always.checked = Boolean(
+            alwaysChecked[card.key]
+            && alwaysChecked[card.key].id === card.id
+            && alwaysChecked[card.key].checked
+        );
+        always.disabled = row.busy;
+        always.onchange = () => {
+            alwaysChecked[card.key] = { id: card.id, checked: always.checked };
+        };
+    }
     const primary = button(row.label || card.primary.label, accent);
     primary.disabled = row.busy;
-    primary.onclick = () => answer(card.key, { action: "accept", key: card.key, id: card.id }, () => {
-        const message = card.style === "accuracy"
-            ? `Accuracy waiver recorded: ${card.title}`
-            : `Allowed: ${card.title}`;
-        justAccepted[card.key] = { card, at: Date.now(), message };
-        announced.delete(card.id);
-    });
+    primary.onclick = () => {
+        const body = { action: "accept", key: card.key, id: card.id };
+        if (always) body.always = always.checked;
+        answer(card.key, body, (payload) => {
+            const message = card.runs
+                ? String((payload && payload.detail) || "Done; then queue again.")
+                : card.style === "accuracy"
+                    ? `Accuracy waiver recorded: ${card.title}`
+                    : `Allowed: ${card.title}`;
+            justAccepted[card.key] = { card, at: Date.now(), message };
+            delete alwaysChecked[card.key];
+            announced.delete(card.id);
+        }, card.runs ? "runs" : undefined);
+    };
     controls.appendChild(primary);
+    if (always) {
+        const label = el("label", "display:flex;align-items:center;gap:4px;font-size:11px;");
+        label.appendChild(always);
+        label.appendChild(el("span", "", String(card.always)));
+        controls.appendChild(label);
+    }
     if (card.dismissible) {
         const dismiss = button("Dismiss", null);
         dismiss.disabled = row.busy;
         dismiss.title = "Hide this card. Dismissing is not consent: nothing is saved and the "
             + "card returns the next time the render fails.";
-        dismiss.onclick = () => answer(card.key, { action: "dismiss", key: card.key, id: card.id });
+        dismiss.onclick = () => answer(card.key, { action: "dismiss", key: card.key, id: card.id }, () => {
+            delete alwaysChecked[card.key];
+        });
         controls.appendChild(dismiss);
     }
     if (card.occurrences > 1) {
@@ -216,7 +268,10 @@ function activeRowNode(row) {
     revoke.disabled = row.busy;
     // Forget a local "Allowed" row for this key: the grant is gone, and a card
     // the driver raises again for it must show at once.
-    revoke.onclick = () => answer(row.key, { action: "revoke", key: row.key, id: row.id }, () => {
+    revoke.onclick = () => answer(row.key, {
+        action: "revoke", key: row.key, id: row.id,
+        ...(row.grantRevision ? { grant_revision: row.grantRevision } : {}),
+    }, () => {
         delete justAccepted[row.key];
     });
     line.appendChild(revoke);
@@ -228,43 +283,49 @@ function activeRowNode(row) {
     return wrap;
 }
 
-function toggleNode(model) {
+function standingToggle(key, action, toggle) {
     const wrap = el("div", "margin-top:6px;");
     const label = el("label", "display:flex;align-items:center;gap:6px;font-size:12px;");
-    label.title = "When stock residency cannot fit a checkpoint, load it with slab residency "
-        + "without asking. Every rescue is still byte-verified, and the ledger records each "
-        + "checkpoint it rescues. Accuracy waivers are never automatic.";
+    label.title = toggle.title;
     const box = document.createElement("input");
     box.type = "checkbox";
-    box.checked = model.autoRescue;
-    box.disabled = model.autoRescueBusy || model.autoRescueEnv;
-    box.onchange = () => answer(AUTO_KEY, { action: "auto_rescue", value: box.checked });
+    box.checked = toggle.checked;
+    box.disabled = toggle.busy || toggle.env;
+    box.onchange = () => answer(key, { action, value: box.checked });
     label.appendChild(box);
-    label.appendChild(el("span", "", "Auto-allow capacity rescue (slab residency)"));
+    label.appendChild(el("span", "", toggle.text));
     wrap.appendChild(label);
-    if (model.autoRescueEnv) {
-        wrap.appendChild(el("div", "font-size:11px;opacity:.6;",
-            "DGXM_AUTO_RESCUE turns this on for the driver process; the panel cannot turn it off"));
+    if (toggle.env) {
+        wrap.appendChild(el("div", "font-size:11px;opacity:.6;", toggle.envNote));
     }
-    const state = busyState[AUTO_KEY];
-    const note = state && !state.busy && (state.error || state.label);
+    const state = busyState[key];
+    const note = state && !state.busy && (state.error || state.notice || state.label);
     if (note) {
         wrap.appendChild(el("div", `font-size:11px;color:${ACCURACY};`, note));
     }
     return wrap;
 }
 
-function signature(model) {
-    return JSON.stringify([
-        model.rows.map((row) => [row.type, row.key || "", row.detail || "", row.label || "",
-            row.error || "", row.busy ? 1 : 0, (row.card && row.card.occurrences) || 0]),
-        model.active.map((row) => [row.key, row.stale ? 1 : 0, row.busy ? 1 : 0,
-            (busyState[row.key] && busyState[row.key].label) || "",
-            (busyState[row.key] && busyState[row.key].error) || ""]),
-        model.autoRescue, model.autoRescueBusy, model.autoRescueEnv,
-        (busyState[AUTO_KEY] && busyState[AUTO_KEY].label) || "",
-        (busyState[AUTO_KEY] && busyState[AUTO_KEY].error) || "",
-    ]);
+function toggleNode(model) {
+    const wrap = el("div", "");
+    wrap.appendChild(standingToggle(AUTO_KEY, "auto_rescue", {
+        checked: model.autoRescue, busy: model.autoRescueBusy, env: model.autoRescueEnv,
+        title: "When stock residency cannot fit a checkpoint, load it with slab residency "
+            + "without asking. Every rescue is still byte-verified, and the ledger records each "
+            + "checkpoint it rescues. Accuracy waivers are never automatic.",
+        text: "Auto-allow capacity rescue (slab residency)",
+        envNote: "DGXM_AUTO_RESCUE turns this on for the driver process; the panel cannot turn it off",
+    }));
+    wrap.appendChild(standingToggle(AUTO_CLEAR_KEY, "auto_clear", {
+        checked: model.autoClear, busy: model.autoClearBusy, env: model.autoClearEnv,
+        title: "When a model loaded earlier is in the way of the next one, reset the "
+            + "attached mesh and run again without asking, once per load. The load is priced "
+            + "again on the fresh Workers and still refuses if it does not fit.",
+        text: "Always clear and retry (old model in the way)",
+        envNote: "DGXM_ALLOW_CLEAR_RETRY turns this on for the driver process; the panel cannot "
+            + "turn it off",
+    }));
+    return wrap;
 }
 
 function renderZones(force) {
@@ -273,7 +334,7 @@ function renderZones(force) {
     const model = consentPanelModel(consentState, {
         justAccepted, busy: busyState, now: Date.now(),
     });
-    const current = signature(model);
+    const current = consentSignature(model, busyState);
     // Nothing changed: leave the existing nodes alone so a live button keeps
     // its identity across polls.
     if (!force && current === lastSignature) return;
@@ -306,6 +367,9 @@ function renderZones(force) {
     activeSummary.style.color = model.accuracyActive ? ACCURACY : "";
     const body = document.createDocumentFragment();
     for (const row of model.active) body.appendChild(activeRowNode(row));
+    for (const note of model.notices) {
+        body.appendChild(el("div", `font-size:11px;color:${ACCURACY};`, note.text));
+    }
     if (!model.activeCount) {
         body.appendChild(el("div", "font-size:11px;opacity:.6;", "no active consents"));
     }
@@ -346,15 +410,26 @@ function forgetStaleLabels(payload) {
     // gone or has a new id (the driver raised it again after the old one was
     // answered, expired or dropped), so the button says what it does, not what
     // went wrong with the old card.
+    // A notice may outlive its row (a revoke removes the row it answers), so
+    // only a card or a grant served again under that key with another id
+    // clears it: a stale notice never sits under a new card.
     const served = Object.create(null);
+    const again = Object.create(null);
     for (const card of (payload && payload.pending) || []) served[card.key] = card.id;
+    for (const row of [...((payload && payload.pending) || []), ...((payload && payload.active) || [])]) {
+        if (row && row.key) again[row.key] = row.id;
+    }
     for (const [key, state] of Object.entries(busyState)) {
-        if (!state || state.busy || !(state.label || state.error)) continue;
-        if (state.labelId && served[key] !== state.labelId) {
+        if (!state || state.busy || !state.labelId) continue;
+        if ((state.label || state.error) && served[key] !== state.labelId) {
             state.label = null;
             state.error = null;
-            state.labelId = null;
         }
+        if (state.notice && Object.hasOwn(again, key) && again[key] !== state.labelId) state.notice = null;
+        if (!(state.label || state.error || state.notice)) state.labelId = null;
+    }
+    for (const [key, entry] of Object.entries(alwaysChecked)) {
+        if (!entry || served[key] !== entry.id) delete alwaysChecked[key];
     }
 }
 

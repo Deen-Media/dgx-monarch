@@ -31,7 +31,7 @@ function cardIsRenderable(card) {
 }
 
 // state: { payload: <GET /dgxm/consents body>|null, error: string|null }
-// ui:    { justAccepted: {key: {card, at, message}}, busy: {key: {busy, label, error}},
+// ui:    { justAccepted: {key: {card, at, message}}, busy: {key: {busy, label, error, notice}},
 //          now: epoch ms, acceptedTtlMs }
 export function consentPanelModel(state = {}, ui = {}) {
     const payload = plainObject(state.payload);
@@ -99,6 +99,7 @@ export function consentPanelModel(state = {}, ui = {}) {
         .map((row) => ({
             key: String(row.key),
             id: typeof row.id === "string" ? row.id : "",
+            grantRevision: typeof row.grant_revision === "string" ? row.grant_revision : "",
             kind: typeof row.kind === "string" ? row.kind : "consent",
             // The consent route adds `style` to active rows but falls back to
             // capacity for a kind it does not know, so a class K row is an
@@ -117,12 +118,21 @@ export function consentPanelModel(state = {}, ui = {}) {
             busy: Boolean(plainObject(own(busy, row.key)).busy),
         }));
     active.sort((a, b) => Number(a.stale) - Number(b.stale));
+    // A revoke's notice outlives the row the revoke removed, so it is listed on
+    // its own while no card or grant under that key is served. Toggle keys start
+    // with "#" and show their notices under their own boxes.
+    const listed = new Set([...cards.map((row) => row.key), ...active.map((row) => row.key)]);
+    const notices = Object.entries(busy)
+        .map(([key, local]) => ({ key, text: plainObject(local).notice }))
+        .filter((note) => !note.key.startsWith("#") && !listed.has(note.key)
+            && typeof note.text === "string" && note.text);
 
     return {
         rows,
         badge: cards.length,
         active,
         activeCount: active.length,
+        notices,
         // Live accuracy waivers; renderZones in dgx_monarch_consent.js says why
         // they open the section.
         accuracyActive: active.filter((row) => row.style === "accuracy" && !row.stale).length,
@@ -131,6 +141,40 @@ export function consentPanelModel(state = {}, ui = {}) {
         // so the checkbox shows the effective state and says who set it.
         autoRescueEnv: Boolean(payload.auto_rescue_env),
         autoRescueBusy: Boolean(plainObject(own(busy, "#auto_rescue")).busy),
+        // Always clear and retry, with DGXM_ALLOW_CLEAR_RETRY as its headless form.
+        autoClear: Boolean(payload.auto_clear) || Boolean(payload.auto_clear_env),
+        autoClearEnv: Boolean(payload.auto_clear_env),
+        autoClearBusy: Boolean(plainObject(own(busy, "#auto_clear")).busy),
         hasPayload: Boolean(state.payload),
     };
+}
+
+function localText(busy, key) {
+    const state = plainObject(own(busy, key));
+    return [typeof state.label === "string" ? state.label : "",
+        typeof state.error === "string" ? state.error : "",
+        typeof state.notice === "string" ? state.notice : ""];
+}
+
+// What the panel draws for a model, as one string. Each row's click handlers
+// capture the server's ids, so a card or grant replaced under the same key and
+// count must change this: the whole server card, every mapped active field and
+// the local labels go in. `seen_at`, `numbers` and `detail` change only when
+// the driver raises a card again, which bumps `occurrences` as well, so an
+// idle poll leaves it unchanged and the live buttons keep their nodes.
+export function consentSignature(model, busy = {}) {
+    const state = plainObject(model);
+    const local = plainObject(busy);
+    const rows = Array.isArray(state.rows) ? state.rows : [];
+    const active = Array.isArray(state.active) ? state.active : [];
+    return JSON.stringify([
+        rows.map((row) => [row.type, row.key || "", row.detail || "", row.label || "",
+            row.error || "", row.busy ? 1 : 0, row.message || "", row.card || null]),
+        active.map((row) => [row, ...localText(local, row.key)]),
+        Array.isArray(state.notices) ? state.notices : [],
+        state.autoRescue, state.autoRescueBusy, state.autoRescueEnv,
+        ...localText(local, "#auto_rescue"),
+        state.autoClear, state.autoClearBusy, state.autoClearEnv,
+        ...localText(local, "#auto_clear"),
+    ]);
 }

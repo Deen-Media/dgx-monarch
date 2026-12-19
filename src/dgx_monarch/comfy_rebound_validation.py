@@ -7,6 +7,7 @@ from collections.abc import Collection
 
 from .comfy_rebound_signatures import (
     BROAD_ADAPTER_SUBCLASS_CONTRACTS,
+    KANDINSKY_CFG,
     ReboundMethodContract,
 )
 
@@ -51,7 +52,7 @@ def rebound_signature_incompatibility(
         return "exact explicit parameter list changed"
 
     positional = contract.positional_only + contract.positional_or_keyword
-    expected_required = (
+    expected_required: tuple[str, ...] = (
         *positional[:contract.required_positional],
         *contract.required_keyword_only,
     )
@@ -62,6 +63,13 @@ def rebound_signature_incompatibility(
         not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
         and parameter.default is inspect.Parameter.empty
     )
+    if contract.path == KANDINSKY_CFG.path:
+        params = signature.parameters
+        options = params["transformer_options"].default
+        if type(options) is not dict or options or params["time_dim_replace"].default is not None:
+            return "exact parameter defaults changed"
+        if params["context"].default is None and params["y"].default is None:
+            expected_required = ("self", "x", "timestep")
     if observed_required != expected_required:
         return "exact parameter defaults changed"
 

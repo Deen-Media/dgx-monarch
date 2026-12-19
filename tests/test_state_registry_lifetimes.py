@@ -31,10 +31,10 @@ from dgx_monarch.nodes import (
     loader_graph,
     loader_preflight,
     recycle_drain,
-    render_preflight,
+    residency_record,
 )
 
-REPO = Path(__file__).resolve().parents[1]
+REPO =Path(__file__).resolve().parents[1]
 SRC = REPO / "src" / "dgx_monarch"
 
 # The two packages that own render-time decisions, plus the render tracker
@@ -524,13 +524,21 @@ def _restore_residency_memos():
     recycle_drain.drop_residency_memos()
 
 
+def _render_record(rendered: str, in_flight: str | None = None) -> None:
+    """The render-site residency record: a render of ``rendered`` returned, and
+    a pipelined push of ``in_flight`` is still out in the other slot."""
+    residency_record.settled(residency_record.dispatched({"cond": rendered}))
+    if in_flight is not None:
+        residency_record.dispatched({"uncond": in_flight})
+
+
 def test_a_recycle_drains_every_loader_site_memo():
     """Three stores with three key spaces and one drain point. A fourth memo
     that lands without being wired into `reset_memos` outlives its siblings
     across a recycle, which is this class again."""
     loader_graph.remember(loader_preflight._CLEARED_UNETS, "model.safetensors")
     loader_graph.remember(loader_graph._CHARGED_STACK_ARTIFACTS, "te.safetensors")
-    consent_projection._AUDITED_NON_MEMO_GRANTS[("rescue-slab", "combo", "panel")] = object()
+    consent_projection._AUDITED_NON_MEMO_GRANTS[("rescue-slab", "combo", "panel", "c" * 32)] = object()
 
     loader_preflight.reset_memos()
 
@@ -551,7 +559,7 @@ def test_a_recycle_does_not_re_arm_the_headless_warning(monkeypatch):
     monkeypatch.setattr(loader_preflight, "_UNPRICED_STACK_WARNED", {"minimax_h3"})
     loader_graph.remember(loader_preflight._CLEARED_UNETS, "model.safetensors")
     loader_graph.remember(loader_graph._CHARGED_STACK_ARTIFACTS, "te.safetensors")
-    consent_projection._AUDITED_NON_MEMO_GRANTS[("rescue-slab", "combo", "panel")] = object()
+    consent_projection._AUDITED_NON_MEMO_GRANTS[("rescue-slab", "combo", "panel", "c" * 32)] = object()
 
     loader_preflight.reset_memos()
 
@@ -582,32 +590,32 @@ def test_a_recycle_drains_both_homes_of_the_checkpoint_key_space(
     keeps crediting `weights_resident` for a checkpoint the respawned fleet
     never loaded: an under-charge, which fails open."""
     loader_graph.remember(loader_preflight._CLEARED_UNETS, "model.safetensors")
-    render_preflight.note_successful_render("model.safetensors")
-    render_preflight.note_submitted_render("next.safetensors")
-    render_preflight.note_driver_charged_render("third.safetensors")
+    _render_record("model.safetensors", "next.safetensors")
 
     recycle_drain.drop_residency_memos()
 
     assert not loader_preflight._CLEARED_UNETS
-    assert render_preflight._LAST_RENDERED_UNET is None
-    assert render_preflight._LAST_SUBMITTED_UNET is None
-    assert render_preflight._LAST_DRIVER_CHARGED_UNET is None
+    assert not residency_record.held("model.safetensors")
+    assert not residency_record.held("next.safetensors", "uncond")
 
 
 def test_every_door_that_stops_the_procs_runs_the_drain():
-    """Three sites in nodes/ call the handle's recycle API: the /dgxm/recycle
-    route, the ClearVRAM node at level=recycle, and the abandoned-lease heal in
-    render_submit. A door that skips the drain keeps the memos the others drop,
-    which is this class one level up."""
+    """Three sites in nodes/ call the handle's recycle API: the ClearVRAM node
+    at level=recycle, the abandoned-lease heal in render_submit, and
+    recycle_drain.recycle_and_drain, which the /dgxm/recycle route, the Old
+    model in the way card and its Always flow share. A door that skips the
+    drain keeps the memos the others drop, which is this class one level up.
+    A bare call counts, since recycle_drain drains with its own function."""
     for path in sorted((SRC / "nodes").rglob("*.py")):
         tree = ast.parse(path.read_text(), filename=str(path))
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             calls = [
-                call.func.attr for call in ast.walk(node)
+                call.func.attr if isinstance(call.func, ast.Attribute) else call.func.id
+                for call in ast.walk(node)
                 if isinstance(call, ast.Call)
-                and isinstance(call.func, ast.Attribute)
+                and isinstance(call.func, (ast.Attribute, ast.Name))
             ]
             if not {"recycle", "recycle_detailed"}.intersection(calls):
                 continue
@@ -642,16 +650,13 @@ def test_an_eviction_that_retires_the_fleet_drains_the_memos(
     handle = SimpleNamespace(defunct=False)
     monkeypatch.setattr(mesh_helpers, "mark_defunct_preserving_primary", _retire)
     loader_graph.remember(loader_preflight._CLEARED_UNETS, "model.safetensors")
-    render_preflight.note_successful_render("model.safetensors")
-    render_preflight.note_submitted_render("next.safetensors")
-    render_preflight.note_driver_charged_render("third.safetensors")
+    _render_record("model.safetensors", "next.safetensors")
 
     recycle_drain.evict_render_fleet(handle, RuntimeError("render stalled"))
 
     assert not loader_preflight._CLEARED_UNETS
-    assert render_preflight._LAST_RENDERED_UNET is None
-    assert render_preflight._LAST_SUBMITTED_UNET is None
-    assert render_preflight._LAST_DRIVER_CHARGED_UNET is None
+    assert not residency_record.held("model.safetensors")
+    assert not residency_record.held("next.safetensors", "uncond")
 
 
 def test_a_refusal_that_leaves_the_fleet_live_keeps_the_memos(
@@ -665,11 +670,11 @@ def test_a_refusal_that_leaves_the_fleet_live_keeps_the_memos(
     handle = SimpleNamespace(defunct=False)
     monkeypatch.setattr(mesh_helpers, "mark_defunct_preserving_primary",
                         _leave_live)
-    render_preflight.note_successful_render("model.safetensors")
+    _render_record("model.safetensors")
 
     recycle_drain.evict_render_fleet(handle, RuntimeError("worker refused"))
 
-    assert render_preflight._LAST_RENDERED_UNET == "model.safetensors"
+    assert residency_record.held("model.safetensors")
 
 
 def test_a_broken_drain_never_reshapes_the_render_failure(monkeypatch):
@@ -742,11 +747,13 @@ def _drain_case(case: str):
         "grant-audit": (consent_projection._AUDIT_LOCK,
                         consent_projection.reset_grant_audit,
                         consent_projection._AUDITED_NON_MEMO_GRANTS,
-                        ("rescue-slab", "combo", "panel")),
+                        ("rescue-slab", "combo", "panel", "c" * 32)),
+        "residency-record": (residency_record._LOCK, residency_record.note_unloaded,
+                             residency_record._SLOTS, "cond"),
     }[case]
 
 
-@pytest.mark.parametrize("case", ["cleared-unets", "charged-stack", "grant-audit"])
+@pytest.mark.parametrize("case", ["cleared-unets", "charged-stack", "grant-audit", "residency-record"])
 def test_every_drain_step_waits_for_the_writer_holding_its_lock(
         case, _restore_residency_memos):
     """A drain step that clears without the writers' lock can land inside an
@@ -755,7 +762,8 @@ def test_every_drain_step_waits_for_the_writer_holding_its_lock(
     lock, drain_step, store, member = _drain_case(case)
     loader_graph.remember(loader_preflight._CLEARED_UNETS, "model.safetensors")
     loader_graph.remember(loader_graph._CHARGED_STACK_ARTIFACTS, "te.safetensors")
-    consent_projection._AUDITED_NON_MEMO_GRANTS[("rescue-slab", "combo", "panel")] = object()
+    consent_projection._AUDITED_NON_MEMO_GRANTS[("rescue-slab", "combo", "panel", "c" * 32)] = object()
+    residency_record.placed({"cond": "model.safetensors"})
     drain = threading.Thread(target=drain_step, daemon=True)
 
     with lock:
@@ -823,7 +831,7 @@ def test_a_drain_racing_the_prompt_thread_never_breaks_a_memo_write(
     assert len(loader_graph._CHARGED_STACK_ARTIFACTS) <= loader_graph._MEMO_LIMIT
 
 
-_AUDIT_TOKEN = ("rescue-slab", "combo", "env")
+_AUDIT_TOKEN = ("rescue-slab", "combo", "env", "c" * 32)
 
 
 def _environment_bypass(tmp_path, monkeypatch, writer):
@@ -1062,3 +1070,71 @@ def test_retained_ownership_and_the_poison_latch_cannot_disagree():
     finally:
         slab_lifetime._RETAINED_FAILED_LOAD_RESOURCES.clear()
         slab_lifetime._FAILED_LOAD_CLEANUP_POISONED = False
+
+
+def test_a_bypass_row_whose_directory_will_not_sync_says_it_is_in_the_ledger(
+        tmp_path, monkeypatch, caplog, _restore_residency_memos):
+    """The grant row is in the ledger and readers read it, though its name may
+    not survive a power cut: the log says so, the bypass still applies, and the
+    claim is released, so the next bypass writes its row again."""
+    import logging
+    import types
+
+    from dgx_monarch import gate_ledger_io
+    from dgx_monarch.gate_ledger import GateLedger
+
+    output = tmp_path / "out"
+    folder = types.ModuleType("folder_paths")
+    folder.get_output_directory = lambda: str(output)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "folder_paths", folder)
+    checkpoint = tmp_path / "model.safetensors"
+    checkpoint.write_bytes(b"0")
+    combo = "3a91c0d4e77b21f508ac6b39"
+    grant = SimpleNamespace(key=None, consent_source="env", kind="rescue-slab",
+                            id="c" * 32, reason="headless bypass")
+
+    def failing_sync(_directory):
+        raise OSError(5, "directory sync failed")
+
+    monkeypatch.setattr(gate_ledger_io, "fsync_directory", failing_sync)
+    with caplog.at_level(logging.ERROR):
+        consent_projection.audit_non_memo_grant(
+            grant, combo_key=combo, artifacts="a" * 64, unet_name=checkpoint.name,
+            path=str(checkpoint), context={})
+    said = " ".join(record.getMessage() for record in caplog.records)
+    assert "a capacity bypass from env for model.safetensors still applies" in said
+    assert "its grant row is in the identity-gate ledger and readers read it" in said
+    assert "the next bypass writes its row again" in said
+    assert "check the disk that holds the ComfyUI output directory" in said
+    assert "was not written" not in said
+    assert ("rescue-slab", combo, "env", "c" * 32) not in consent_projection._AUDITED_NON_MEMO_GRANTS
+    assert [row["action"] for row in GateLedger(str(output)).entries()] == ["grant"]
+
+
+@pytest.mark.parametrize(("answer", "words"), [
+    (None, "a capacity bypass from auto_rescue for model.safetensors was not written to the identity-gate ledger"),
+    (RuntimeError("no ledger"), "a capacity bypass from auto_rescue for model.safetensors could not be audited"),
+])
+def test_a_bypass_log_line_names_its_source_after_the_words(
+        tmp_path, monkeypatch, caplog, _restore_residency_memos, answer, words):
+    """The source is data, so no article is built in front of it: every log
+    line of a bypass audit reads the same for any source it names."""
+    import logging
+
+    from dgx_monarch.nodes import consent_routes
+
+    def record_waiver(**_fields):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(consent_routes, "record_waiver", record_waiver)
+    checkpoint = tmp_path / "model.safetensors"
+    checkpoint.write_bytes(b"0")
+    grant = SimpleNamespace(key=None, consent_source="auto_rescue", kind="rescue-slab",
+                            id="d" * 32, reason="standing bypass")
+    with caplog.at_level(logging.ERROR):
+        consent_projection.audit_non_memo_grant(
+            grant, combo_key="5b02d1e8f88c32a619bd4c7a", artifacts="a" * 64,
+            unet_name=checkpoint.name, path=str(checkpoint), context={})
+    assert words in " ".join(record.getMessage() for record in caplog.records)

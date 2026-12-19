@@ -125,20 +125,25 @@ def joint_pad_count(rows: int) -> int:
     return -rows % base.sp_world()
 
 
-def refuse_padded_ring(image_pads: int, joint_pads: int) -> None:
+def refuse_padded_ring(image_pads: int, joint_pads: int,
+                       model: torch.nn.Module | None = None) -> None:
     """Refuse a padded ring or hybrid render once, before the first block.
 
     A FLUX.3 pad row is a real key after the first adaLN, and only Ulysses has
     a full-sequence point where it can leave attention. The generic guard and
-    its ``ring_pad`` waiver apply; its remedy (``uly*`` or ``single``) fits
-    this family, because ``single`` runs it.
+    its ``ring_pad`` waiver apply; the remedy names what runs by ``model``'s
+    head counts (ring_refusals.counts_remedy), and ``single`` runs this family.
     """
     if not image_pads and not joint_pads:
         return
     from xfuser.core.distributed import get_ring_parallel_world_size
 
-    base.assert_ulysses_only_padding(get_ring_parallel_world_size(),
-                                     image_pads + joint_pads)
+    from .ring_refusals import counts_remedy_here, head_counts
+
+    ring = get_ring_parallel_world_size()
+    base.assert_ulysses_only_padding(
+        ring, image_pads + joint_pads,
+        remedy=counts_remedy_here(head_counts(model)) if ring > 1 and model is not None else None)
 
 
 def ulysses_degree() -> int:

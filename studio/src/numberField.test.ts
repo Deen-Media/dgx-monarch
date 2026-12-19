@@ -88,6 +88,18 @@ test('typing a negative strength over a positive one keeps the sign', () => {
   assert.equal(control.node.value, '-0.5');
 });
 
+test('exact integer boxes check the decimal before conversion and other boxes keep their parser', () => {
+  const exact = field({ value: 7, integer: 'exact' });
+  const ordinary = field({ value: 7, integer: true });
+  for (const control of [exact, ordinary]) {
+    control.focus();
+    control.type('4.9999999999999999');
+    control.type('1.5e1');
+  }
+  assert.deepEqual(exact.committed, [15]);
+  assert.deepEqual(ordinary.committed, [5, 15]);
+});
+
 test('a leading decimal point commits the fraction, not the digits', () => {
   const control = field({ value: 1 });
   control.focus();

@@ -192,17 +192,17 @@ def test_weights_resident_still_refuses_oversized_activations(monkeypatch, tmp_p
             weights_resident=True)
 
 
-def test_note_successful_render_memo_roundtrip(monkeypatch):
-    """The driver memo credits only the exact last-rendered unet_name."""
-    from dgx_monarch.nodes import render_preflight
+def test_the_residency_record_credits_only_the_exact_rendered_unet():
+    """The record credits only the exact unet_name a returned render named; a
+    non-string names nothing."""
+    from dgx_monarch.nodes import residency_record
 
-    monkeypatch.setattr(render_preflight, "_LAST_RENDERED_UNET", None)
-    render_preflight.note_successful_render("a.safetensors")
-    if render_preflight._LAST_RENDERED_UNET != "a.safetensors":
-        pytest.fail("memo did not record the rendered unet")
-    render_preflight.note_successful_render(1234)
-    if render_preflight._LAST_RENDERED_UNET is not None:
-        pytest.fail("non-string unet must clear the memo, not store junk")
+    residency_record.reset()
+    residency_record.settled(residency_record.dispatched({"cond": "a.safetensors"}))
+    assert residency_record.held("a.safetensors") and not residency_record.held("b.safetensors")
+    residency_record.reset()
+    assert residency_record.dispatched({"cond": 1234}) is None
+    assert not residency_record.held(1234)
 
 
 def test_request_wrapper_tolerates_non_dict_conditioning_extras(monkeypatch, tmp_path):
@@ -300,8 +300,9 @@ def test_in_flight_submission_credits_weights(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "folder_paths", folder_paths)
     monkeypatch.setattr(render_preflight, "sniff_checkpoint",
                         lambda _path: ("wan_scail", "bf16"))
-    monkeypatch.setattr(render_preflight, "_LAST_RENDERED_UNET", None)
-    monkeypatch.setattr(render_preflight, "_LAST_SUBMITTED_UNET", None)
+    from dgx_monarch.nodes import residency_record
+
+    residency_record.reset()
     seen = []
     monkeypatch.setattr(mesh_safety, "activation_footprint_preflight",
                         lambda *a, **k: seen.append(k.get("weights_resident")))
@@ -309,7 +310,8 @@ def test_in_flight_submission_credits_weights(monkeypatch, tmp_path):
     latent = {"samples": torch.zeros(1, 16, 5, 8, 8)}
     request = {"positive": [[torch.zeros(1), {}]]}
     render_preflight.activation_footprint_preflight_for_request(model, request, latent)
-    render_preflight.note_submitted_render("scail.safetensors")
+    residency_record.dispatched({"cond": "scail.safetensors"})  # the first push, in flight
     render_preflight.activation_footprint_preflight_for_request(model, request, latent)
+    residency_record.reset()
     if seen != [False, True]:
         pytest.fail(f"expected cold then in-flight-credited, saw {seen}")

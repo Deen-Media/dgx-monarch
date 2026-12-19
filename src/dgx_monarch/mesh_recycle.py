@@ -7,16 +7,30 @@ from enum import StrEnum
 from typing import Any, cast
 
 from . import (
+    cancel_landing,
+    driver_exit,
     mesh_factory,
     mesh_helpers,
     mesh_liveness,
     mesh_safety,
     mesh_setup,
     mesh_teardown,
+    reconcile_running,
+    restart_evidence,
 )
 from .log import get_logger
 
 log = get_logger(__name__)
+
+# The Reset's wait for the NCCL group teardown of a live fleet.
+GROUP_TEARDOWN_S = 60.0
+
+
+def _restart_group_bound_s() -> float:
+    """The same wait once every Worker loop restarted: the render heal's (restart_reattach)."""
+    from .restart_reattach import STOP_BOUND_S
+
+    return STOP_BOUND_S
 
 
 class RecycleStatus(StrEnum):
@@ -64,8 +78,9 @@ def recycle_detailed(
     """Run the recycle transaction, bounded at 180 s only on an event-loop thread.
 
     With no running loop (the HTTP route's executor, cli/cluster_smoke) it runs inline.
+    A reset that starts once the driver is exiting sends nothing (driver_exit).
     """
-
+    driver_exit.refuse_new_call()
     try:
         return cast(
             RecycleOutcome,
@@ -86,6 +101,37 @@ def recycle_detailed(
         )
 
 
+def _restart_reading(handle: Any) -> Any:
+    """Every Worker loop's id against the id this driver dialed, for a live fleet only, or None.
+
+    Read before any lock (restart_evidence): a Reset holds the deliberate-teardown
+    token from its first step, so no supervision event records the death a
+    restart left, and only this reading can.
+    """
+    try:
+        if mesh_safety.coherent_lifecycle_verdict(handle, RuntimeError) != "live":
+            return None
+    except (AttributeError, RuntimeError):
+        return None
+    return restart_evidence.read(handle)
+
+
+def _timed_out(handle: Any, retire_completed: Callable[[], None]) -> RecycleOutcome:
+    """After the lock: a stop that timed out after a death, or whose loops have all moved
+    since (restart_evidence.retag), is released on the proof; any other is named."""
+    if mesh_liveness.try_release(handle):
+        retire_completed()
+        return RecycleOutcome(
+            RecycleStatus.RECYCLED,
+            "Attached mesh reset; the stop timed out, and every host shows the old "
+            "actor processes gone")
+    return RecycleOutcome(
+        RecycleStatus.PROC_STOP_TIMED_OUT,
+        "ProcMesh stop timed out; process state is unknown and the retained pool may "
+        f"still be alive. {mesh_teardown.block_cause_sentence(handle)}"
+        f"{mesh_teardown.last_check_text(handle)}")
+
+
 def recycle_detailed_impl(
     handle: Any,
     retire_completed: Callable[[], None],
@@ -103,10 +149,23 @@ def recycle_detailed_impl(
         require_mutation_authority,
     )
 
+    # A KSampler Pipeline's cleanup after a refused quote holds no lock through
+    # most of its steps, so the checks below would each name one of them; until
+    # the stop's outcome it is the start of that stop (reconcile_running.PipelineAbort).
+    if reconcile_running.abort_stopping(handle):
+        log.warning("recycle waits for the running cleanup of a KSampler Pipeline after a refused quote")
+        return RecycleOutcome(RecycleStatus.LIFECYCLE_BUSY,
+                              f"recycle is blocked: {mesh_teardown.cleanup_running_sentence(handle)}",
+                              retryable=True)
+    if held := reconcile_running.unfinished_abort(handle):
+        log.error("recycle refused: %s", held)
+        return RecycleOutcome(RecycleStatus.ACTIVE_WORK, f"recycle is blocked: {held}")
     # Before the lifecycle lock (mesh_liveness.try_release says why). On a
     # release the already-reset branch below answers RECYCLED and retires the
     # handle, so a reset gets the same repair a render gets.
     mesh_liveness.try_release(handle)
+    moves = _restart_reading(handle)  # also before the lock: it asks every host
+    cancel_landing.wait_for_landing(handle)  # an interrupt on its way: wait for it, holding no lock
 
     stopped, stop_attempted = False, False  # stopped is set only after .get()
     stop_outcome: RecycleOutcome | None = None
@@ -115,6 +174,7 @@ def recycle_detailed_impl(
     try:
         lock_scope.__enter__()
         entered = True
+        driver_exit.refuse_new_call()  # a reset that waited for the lock: no teardown, no stop
         mesh_setup.require_no_sample_leases(
             handle, "reset the Attached mesh", allow_abandoned=True)
         require_mutation_authority(handle, "reset the Attached mesh")
@@ -131,6 +191,10 @@ def recycle_detailed_impl(
         try:
             retrying_blocked = mesh_teardown.prepare_stop_attempt(handle, "recycle")
         except mesh_safety.PriorTeardownUnknownError as exc:
+            if mesh_teardown.cleanup_running(handle):
+                log.warning("recycle waits for the running cleanup: %s", exc)
+                return RecycleOutcome(RecycleStatus.PRIOR_TEARDOWN_UNKNOWN,
+                                      f"recycle is blocked: {mesh_teardown.cleanup_running_sentence(handle)}")
             log.error("recycle remains blocked: %s", exc)
             return RecycleOutcome(
                 RecycleStatus.PRIOR_TEARDOWN_UNKNOWN,
@@ -143,6 +207,12 @@ def recycle_detailed_impl(
                 "recycle is blocked because this defunct fleet has no confirmed "
                 f"teardown outcome. {mesh_teardown.block_cause_sentence(handle)}",
             )
+        # Every loop on a new id: the actors died with their loops. Record it,
+        # so the stop ends on the liveness proof, and give the group teardown,
+        # which no actor can answer, the restart heal's short bound.
+        restart_evidence.record_death(handle, moves)
+        group_s = (_restart_group_bound_s() if restart_evidence.every_loop_moved(moves)
+                   else GROUP_TEARDOWN_S)
 
         # begin() stays inside the try so every published token reaches end().
         try:
@@ -156,24 +226,25 @@ def recycle_detailed_impl(
                 # Keep the handle DIRTY until the ProcMesh stop is confirmed.
                 handle.setup_cleanup_state = mesh_setup.cleanup_in_progress(
                     getattr(handle, "setup_generation", 0),
-                    "recycle group teardown", 60.0)
+                    "recycle group teardown", group_s)
                 handle.setup_key = None
                 # The stop below frees every weight, so the workers skip their
                 # model unload: comfy copies a loaded model to host RAM before
                 # dropping it, needlessly delaying process exit.
                 try:
-                    handle.workers.teardown_group.call(release_models=False).get(timeout=60)
+                    handle.workers.teardown_group.call(release_models=False).get(timeout=group_s)
                 except Exception as exc:
                     log.warning("NCCL teardown on recycle did not complete; stopping the procs anyway: %r", exc)
                 except BaseException as exc:
                     handle.setup_cleanup_state = mesh_setup.cleanup_failure(
                         getattr(handle, "setup_generation", 0),
-                        "recycle group teardown", 60.0, exc)
+                        "recycle group teardown", group_s, exc)
                     raise
             try:
                 stop_attempted = True
                 mesh_teardown.enter_stop_boundary(handle, retrying_blocked)
-                handle.procs.stop("dgx-monarch recycle").get(timeout=60)
+                mesh_teardown.stop_with_reason(
+                    handle, "dgx-monarch recycle", mesh_teardown.proc_stop_bound_s())
                 stopped = True
             except TimeoutError as exc:
                 log.error("proc stop on recycle timed out: %r", exc)
@@ -215,11 +286,17 @@ def recycle_detailed_impl(
         log.error("recycle refused: %s", exc)
         return RecycleOutcome(
             RecycleStatus.ACTIVE_WORK,
+            cancel_landing.still_landing_text(handle) or
             "recycle is blocked by active sample/result ownership; wait for "
             "the render or result read to settle, or cancel cleanly, then retry",
             retryable=True,
         )
     except mesh_setup.LifecycleBusyError as exc:
+        if mesh_teardown.cleanup_running(handle):  # the reconcile holds the lock across its stop
+            log.warning("recycle waits for the running cleanup: %s", exc)
+            return RecycleOutcome(RecycleStatus.LIFECYCLE_BUSY,
+                                  f"recycle is blocked: {mesh_teardown.cleanup_running_sentence(handle)}",
+                                  retryable=True)
         log.error("recycle refused: %s", exc)
         return RecycleOutcome(
             RecycleStatus.LIFECYCLE_BUSY,
@@ -241,4 +318,6 @@ def recycle_detailed_impl(
         )
     if stop_outcome is None:
         raise RuntimeError("recycle ended without a ProcMesh stop outcome")
+    if stop_outcome.status is RecycleStatus.PROC_STOP_TIMED_OUT:
+        return _timed_out(handle, retire_completed)
     return stop_outcome

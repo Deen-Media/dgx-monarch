@@ -7,10 +7,11 @@ import re
 import shlex
 
 from .lifecycle_lock import lifecycle_lock_source
-from .setup_process_inspection import privileged_process_source
+from .setup_process_inspection import privileged_process_source, proc_identity_reader_source
 from .setup_services_compensation_script import build_compensation_script
 from .setup_services_generation import generation_reader_source, generation_recorder_source
 from .setup_services_manifest_script import trusted_json_source, trusted_manifest_source
+from .update_installation_remote import VENDOR_DROPIN_DIRS
 
 _TOKEN = re.compile(r"s-[0-9a-f]{16}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -68,19 +69,21 @@ import base64,fcntl,grp,hashlib,ipaddress,json,os,pathlib,pwd,stat,subprocess,ti
 home=pathlib.Path.home(); token=os.environ['DGXM_TOKEN']; ordinal=int(os.environ['DGXM_ORDINAL'])
 {generation}
 {privileged_process_source(privileged_process_inspection)}
+{proc_identity_reader_source()}
 digest=os.environ['DGXM_DIGEST']; start=os.environ['DGXM_START']=='1'; address=os.environ['DGXM_ADDRESS']
 managed=os.environ['DGXM_MANAGED']=='1'
-def unsafe(info):
+def unsafe(info,where):
+ # has_access_list comes with the manifest verifier above (private_group's rule).
  if info.st_uid!=os.geteuid() or info.st_mode&0o002: return True
  if not info.st_mode&0o020: return False
  try:
   current=pwd.getpwuid(os.geteuid()).pw_name; group=grp.getgrgid(info.st_gid)
   users={{entry.pw_name for entry in pwd.getpwall() if entry.pw_gid==info.st_gid}}|set(group.gr_mem)
  except KeyError: return True
- return bool(users-{{current}})
+ return bool(users-{{current}}) or has_access_list(where)
 def directory(path):
  info=path.lstat()
- if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or unsafe(info): raise SystemExit(30)
+ if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or unsafe(info,str(path)): raise SystemExit(30)
  return path,info
 base,base_info=directory(home/'.local/share/dgx-monarch'); releases,_=directory(base/'releases')
 slot,slot_info=directory(releases/f'{{token}}-{{ordinal}}'); slot_site,slot_site_info=directory(slot/'site')
@@ -144,10 +147,16 @@ def endpoint_listener(pid=0):
          if len(p:=row.split())>9 and p[3]=='0A' and p[1].split(':')[0] in addresses
          and p[1].split(':')[1]==wanted}}
   if not pid: return bool(found)
-  owned={{os.readlink(fd).removeprefix('socket:[').removesuffix(']') for fd in (pathlib.Path('/proc')/str(pid)/'fd').iterdir()
-         if os.readlink(fd).startswith('socket:[')}}
-  return bool(found & owned)
+  return bool(found & fd_sockets(pid))
  except (AttributeError,OSError,ValueError): return None
+def fd_sockets(pid):
+ # A descriptor closed between the listing and its read says nothing about the listener.
+ owned=set()
+ for fd in (pathlib.Path('/proc')/str(pid)/'fd').iterdir():
+  try: value=os.readlink(fd)
+  except FileNotFoundError: continue
+  if value.startswith('socket:['): owned.add(value.removeprefix('socket:[').removesuffix(']'))
+ return owned
 def runtime_clear():
  if {privileged_process_inspection!r}:
   _,actors,workers=_privileged_process_facts(DGXM_INSPECTOR_SHA)
@@ -161,8 +170,8 @@ def runtime_clear():
   if not entry.name.isdigit(): continue
   try:
    if entry.stat().st_uid!=os.geteuid(): continue
-   argv=[v.decode('utf-8','replace') for v in (entry/'cmdline').read_bytes().split(b'\\0') if v]
-   env=(entry/'environ').read_bytes().split(b'\\0')
+   argv=[v.decode('utf-8','replace') for v in _proc_identity_bytes(entry,'cmdline').split(b'\\0') if v]
+   env=_proc_identity_bytes(entry,'environ').split(b'\\0')
   except FileNotFoundError: continue
   except OSError: unknown=True; continue
   worker=any(argv[n:n+2]==['-m','dgx_monarch.cli.worker_loop'] for n in range(len(argv)-1))
@@ -212,6 +221,20 @@ if start: os.link(data['enable_tmp'],'dgxm-worker.service',src_dir_fd=txnfd,dst_
 for fd in (txnfd,basefd,unitfd,wantsfd): os.close(fd)
 row=run(['systemctl','--user','daemon-reload'])
 if row is None or row.returncode: raise SystemExit(35)
+# The manager now reads the new unit: one drop-in it lists, even in a folder
+# the ownership check could not scan, and nothing starts (compensation removes the unit).
+row=run(['systemctl','--user','show','dgxm-worker.service','--property=LoadState','--property=FragmentPath','--property=DropInPaths','--no-pager'])
+shown=dict(line.partition('=')[::2] for line in row.stdout.splitlines() if '=' in line) if row is not None else {{}}
+listed=[path for path in (shown.get('DropInPaths') or '').split()
+        if not path.startswith({VENDOR_DROPIN_DIRS!r})]
+if row is None or row.returncode or shown.get('DropInPaths') is None or listed:
+ for path in listed:
+  try: mine=os.stat(path,follow_symlinks=False).st_uid==os.geteuid()
+  except OSError: mine=False
+  print(('FOUND ' if mine else 'FOUND_NOT_OWNED ')+path)
+ raise SystemExit(42)
+if shown.get('LoadState')!='loaded' or pathlib.Path(shown.get('FragmentPath') or '')!=unit:
+ raise SystemExit(35)
 if start:
  release_generation_fence(generationfd); generationfd=None
  row=run(['systemctl','--user','start','dgxm-worker.service'],30)
@@ -284,14 +307,15 @@ if generationfd is None: print('UNKNOWN'); raise SystemExit(0)
 {verifier}
 {lifecycle_lock}
 {privileged_process_source(privileged_process_inspection)}
-def unsafe(info):
+{proc_identity_reader_source()}
+def unsafe(info,where):
  if info.st_uid!=os.geteuid() or info.st_mode&0o002: return True
  if not info.st_mode&0o020: return False
  try:
   current=pwd.getpwuid(os.geteuid()).pw_name; group=grp.getgrgid(info.st_gid)
   users={{entry.pw_name for entry in pwd.getpwall() if entry.pw_gid==info.st_gid}}|set(group.gr_mem)
  except KeyError: return True
- return bool(users-{{current}})
+ return bool(users-{{current}}) or has_access_list(where)
 home=pathlib.Path.home(); base=home/'.local/share/dgx-monarch'; unit=home/'.config/systemd/user/dgxm-worker.service'
 {generation}
 txn=home/'.local/state/dgx-monarch/setup/{token}-{ordinal}'
@@ -370,8 +394,8 @@ def processes(fields):
   if not entry.name.isdigit(): continue
   try:
    if entry.stat().st_uid!=os.geteuid(): continue
-   argv=[v.decode('utf-8','replace') for v in (entry/'cmdline').read_bytes().split(b'\\0') if v]
-   env=(entry/'environ').read_bytes().split(b'\\0')
+   argv=[v.decode('utf-8','replace') for v in _proc_identity_bytes(entry,'cmdline').split(b'\\0') if v]
+   env=_proc_identity_bytes(entry,'environ').split(b'\\0')
   except FileNotFoundError: continue
   except OSError: uncertain=True; continue
   module=any(argv[n:n+2]==['-m','dgx_monarch.cli.worker_loop'] for n in range(len(argv)-1)); any_worker|=module
@@ -390,8 +414,12 @@ def listener(pid=0):
   found={{p[9] for path,addresses in matches for row in pathlib.Path(path).read_text().splitlines()[1:]
          if len(p:=row.split())>9 and p[3]=='0A' and p[1].split(':')[0] in addresses and p[1].split(':')[1]==wanted}}
   if not pid: return bool(found)
-  owned={{os.readlink(fd).removeprefix('socket:[').removesuffix(']') for fd in (pathlib.Path('/proc')/str(pid)/'fd').iterdir()
-         if os.readlink(fd).startswith('socket:[')}}
+  owned=set()
+  for fd in (pathlib.Path('/proc')/str(pid)/'fd').iterdir():
+   # A descriptor closed between the listing and its read says nothing about the listener.
+   try: value=os.readlink(fd)
+   except FileNotFoundError: continue
+   if value.startswith('socket:['): owned.add(value.removeprefix('socket:[').removesuffix(']'))
   return bool(found & owned)
  except (AttributeError,OSError,ValueError): return None
 def birth(pid):
@@ -428,10 +456,10 @@ def source_current():
        and (archived_site.st_dev,archived_site.st_ino)==(slot_record.get('site_dev'),slot_record.get('site_ino'))
        and marker==slot_record)
   si=source.lstat(); pi=package.lstat()
-  site_ok=(stat.S_ISDIR(si.st_mode) and not stat.S_ISLNK(si.st_mode) and not unsafe(si))
+  site_ok=(stat.S_ISDIR(si.st_mode) and not stat.S_ISLNK(si.st_mode) and not unsafe(si,str(source)))
   if data.get('managed_source'):
    site_ok=site_ok and (si.st_dev,si.st_ino)==(slot_record.get('site_dev'),slot_record.get('site_ino'))
-  return (location_ok and site_ok and stat.S_ISDIR(pi.st_mode) and not stat.S_ISLNK(pi.st_mode) and not unsafe(pi)
+  return (location_ok and site_ok and stat.S_ISDIR(pi.st_mode) and not stat.S_ISLNK(pi.st_mode) and not unsafe(pi,str(package))
       and trusted_manifest(package)==data.get('source_manifest'))
  except (OSError,RuntimeError,ValueError): return False
 while True:

@@ -64,12 +64,14 @@ _KNOWN_NODE_TYPES = frozenset({
     "DGXMonarchUncondUNETLoader",
     "DGXMonarchLoraLoader",
     "DGXMonarchModelSamplingSD3",
+    "DGXMonarchModelSamplingMiniMaxH3",
     "DGXMonarchSkipLayerGuidance",
     "DGXMonarchKSampler",
     "DGXMonarchKSamplerAdvanced",
     "DGXMonarchFleetKSampler",
     "DGXMonarchIdentityGate",
     "DGXMonarchClearVRAM",
+    "DGXMonarchBasicGuider",
     "DGXMonarchCFGGuider",
     "DGXMonarchDualModelGuider",
     "DGXMonarchSamplerCustom",
@@ -78,6 +80,23 @@ _KNOWN_NODE_TYPES = frozenset({
     "DualCLIPLoader",
     "CLIPTextEncode",
     "PrimitiveStringMultiline",
+    # p-h3-image: its conditioning node and the stock prompt upsampler chain.
+    "PH3ImageConditioning",
+    "TextGenerateV2",
+    "ComfySwitchNode",
+    "PreviewAny",
+    # MiniMax-H3-Image: its conditioning node, the edit graph's resize node,
+    # and the two string nodes ComfyUI's expander chain adds to the one above.
+    "MiniMaxH3ImageConditioning",
+    "ResizeImageMaskNode",
+    "StringReplace",
+    "StringTrim",
+    "StringCompare",
+    # WanDancer joins its global prompt and the frame-rate phrase, as ComfyUI's
+    # own WanDancer graph does.
+    "StringConcatenate",
+    "RegexExtract",
+    "RegexReplace",
     "TextEncodeMageFlowEdit",
     "TextEncodeQwenImage21",
     "QwenImage21Cache",
@@ -140,6 +159,7 @@ _KNOWN_NODE_TYPES = frozenset({
     "WanDancerPadKeyframesList",
     "WanDancerVideo",
     "WanImageToVideo",
+    "Wan22ImageToVideoLatent",
     "WanAnimate2ToVideo",
     "WanSCAILToVideo",
     "TrimVideoLatent",
@@ -162,6 +182,9 @@ _EVERY_ID = [str(path.relative_to(REPO)) for path in EVERY_TEMPLATE]
 _LORA_VARIANT_SUFFIX = "-lora.json"
 _TEST_LORA_NAME = "test_lora_placeholder.safetensors"
 _TEST_LORA_STRENGTH = 0.8
+# A LoRA variant that compares at another strength holds that one, and the
+# sweep keeps it (benchmark/sweep/matrix.py GRAPH_LORA_STRENGTH_TEMPLATES).
+_LORA_STRENGTH_EXCEPTIONS = {"dgx-monarch-test-p-h3-image-lora.json": 1.0}
 
 
 def _load(path: Path) -> dict:
@@ -388,6 +411,23 @@ def test_a_monarch_graph_holds_exactly_one_init(path: Path):
     )
 
 
+@pytest.mark.parametrize("path", EVERY_TEMPLATE, ids=_EVERY_ID)
+def test_no_template_turns_sync_ulysses_off(path: Path):
+    # The input changes nothing on xfuser 0.7.0 or 0.8.0, but it is part of a
+    # setup's identity (mesh_setup.nccl_setup_key). One template with it off
+    # rebuilt the setup on every move to or from it, which unloads every model
+    # on every Worker: on 2026-11-12 both Ideogram 4 models loaded from disk
+    # again after one render of another template.
+    init = next((node for node in _load(path)["nodes"]
+                 if node["type"] == "DGXMonarchInit"), None)
+    if init is None:
+        pytest.skip("stock-only template")
+    assert init["dgxm_widgets"]["sync_ulysses"] is True, (
+        f"{path.name}: sync_ulysses is off, so this graph's setup differs from "
+        "every other template's"
+    )
+
+
 MODELS = REPO / "docs" / "MODELS.md"
 
 # One entry per support-matrix row in docs/MODELS.md, keyed by the row's model
@@ -414,6 +454,7 @@ TEMPLATE_FOR_ROW: dict[str, str | None] = {
     "MOSS-Image SFT": "dgx-monarch-moss-image-t2i.json",
     "MOSS-Image Base": "dgx-monarch-moss-image-base-t2i.json",
     "Kromoss": "dgx-monarch-kromoss-t2i.json",
+    "p-h3-image": "dgx-monarch-p-h3-image.json",
     "LongCat-Image": "dgx-monarch-longcat-t2i.json",
     "HunyuanImage 2.1 (+refiner)": "dgx-monarch-hunyuan-image.json",
     "Qwen-Image": "dgx-monarch-qwen-image-t2i.json",
@@ -438,6 +479,7 @@ TEMPLATE_FOR_ROW: dict[str, str | None] = {
     "Wan 2.1 (t2v)": "dgx-monarch-wan-t2v.json",
     "Wan 2.2 (t2v, high/low)": "dgx-monarch-wan22-t2v.json",
     "Wan 2.2 (i2v)": "dgx-monarch-wan22-i2v.json",
+    "Wan 2.2 TI2V 5B": "dgx-monarch-wan22-ti2v.json",
     "Wan 2.1 (i2v)": "dgx-monarch-wan21-i2v.json",
     "Wan FlowRVS": "dgx-monarch-wan-flowrvs.json",
     "Wan Bernini-R": "dgx-monarch-wan-bernini.json",
@@ -452,6 +494,9 @@ TEMPLATE_FOR_ROW: dict[str, str | None] = {
     "Kandinsky5-Video Lite": "dgx-monarch-kandinsky5-video-lite.json",
     "Kandinsky5-Video Pro": "dgx-monarch-kandinsky5-video-pro.json",
     "MiniMax H3 (t2va/fl2va/ref2va AV)": "dgx-monarch-minimax-h3-t2va.json",
+    # The row maps to the text-to-image graph; the edit graph ships beside it
+    # unmapped, as the FLUX.3 edit graphs do.
+    "MiniMax-H3-Image": "dgx-monarch-minimax-h3-image-t2i.json",
 }
 
 # Every row without a template must explicitly state that gap.
@@ -703,8 +748,10 @@ def test_a_pinned_init_topology_matches_auto_or_a_recorded_grant(path: Path):
 _MODEL_SINKS = frozenset({
     "DGXMonarchKSampler", "DGXMonarchKSamplerAdvanced", "DGXMonarchFleetKSampler",
     "DGXMonarchIdentityGate", "DGXMonarchCFGGuider", "DGXMonarchDualModelGuider",
+    "DGXMonarchBasicGuider",
 })
 _MODEL_PASSTHROUGH = frozenset({"DGXMonarchLoraLoader", "DGXMonarchModelSamplingSD3",
+                                "DGXMonarchModelSamplingMiniMaxH3",
                                 "DGXMonarchSkipLayerGuidance"})
 
 _LORA_VARIANTS = [path for path in TESTING_TEMPLATES
@@ -763,9 +810,9 @@ def test_a_lora_variant_chains_its_loader_between_unet_and_sampler(path: Path):
             f"{where}: lora_name is {named['lora_name']!r}; the testing set ships "
             f"the placeholder {_TEST_LORA_NAME}"
         )
-        assert named["strength_model"] == _TEST_LORA_STRENGTH, (
-            f"{where}: strength_model is {named['strength_model']!r}, not "
-            f"{_TEST_LORA_STRENGTH}"
+        strength = _LORA_STRENGTH_EXCEPTIONS.get(path.name, _TEST_LORA_STRENGTH)
+        assert named["strength_model"] == strength, (
+            f"{where}: strength_model is {named['strength_model']!r}, not {strength}"
         )
         source = origin.get(loader["inputs"][0]["link"])
         assert source is not None and source["type"] in (
@@ -839,6 +886,156 @@ def test_the_token_counter_reads_every_text_encode_of_a_template():
     found = count_t5_tokens.prompts_in(_SHIPPED_CHROMA)
     assert len(found) == 2, f"read {len(found)} prompts, not the cond/uncond pair"
     assert all(text.strip() for _, text in found), "a chroma prompt reads blank"
+
+
+def _prompt_graph(tmp_path: Path, source: dict | None, *, widget: str = "the stale typed prompt") -> Path:
+    """A UI-format graph with one text encode; ``source`` is the node its text input links to."""
+    encode = {"id": 6, "type": "CLIPTextEncode", "widgets_values": [widget],
+              "inputs": [{"name": "clip", "type": "CLIP", "link": 1}]}
+    nodes, links = [encode], [[1, 4, 0, 6, 0, "CLIP"]]
+    if source is not None:
+        encode["inputs"].append({"name": "text", "type": "STRING", "widget": {"name": "text"}, "link": 2})
+        nodes.append(source)
+        links.append([2, source["id"], 0, 6, 1, "STRING"])
+    path = tmp_path / "graph.json"
+    path.write_text(json.dumps({"nodes": nodes, "links": links}), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("kind", ["PrimitiveNode", "PrimitiveString", "PrimitiveStringMultiline"])
+def test_the_token_counter_reads_a_prompt_a_link_supplies(tmp_path, kind):
+    """A linked text input wins over the widget, as it does when ComfyUI runs the graph."""
+    source = {"id": 9, "type": kind, "widgets_values": ["the prompt the link supplies"]}
+    assert count_t5_tokens.prompts_in(_prompt_graph(tmp_path, source)) == [
+        ("6", "the prompt the link supplies")]
+    assert count_t5_tokens.prompts_in(_prompt_graph(tmp_path, None)) == [("6", "the stale typed prompt")]
+
+
+def test_the_token_counter_refuses_a_linked_prompt_it_cannot_read(tmp_path):
+    source = {"id": 9, "type": "SomeTextBuilder", "widgets_values": ["not a prompt"]}
+    with pytest.raises(ValueError, match=r"node 6.*node 9"):
+        count_t5_tokens.prompts_in(_prompt_graph(tmp_path, source))
+    dangling = _prompt_graph(tmp_path, {"id": 9, "type": "PrimitiveString", "widgets_values": ["x"]})
+    document = json.loads(dangling.read_text())
+    document["links"] = [link for link in document["links"] if link[0] != 2]
+    dangling.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ValueError, match="node 6"):
+        count_t5_tokens.prompts_in(dangling)
+
+
+def _counter_main(monkeypatch, tmp_path, *argv: str) -> int:
+    tokenizer = tmp_path / "tokenizer.json"
+    tokenizer.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(count_t5_tokens, "load_tokenizer", lambda _path: _FakeTokenizer())
+    monkeypatch.setattr(count_t5_tokens, "calibrate", lambda _tokenizer: None)
+    return count_t5_tokens.main(["--tokenizer", str(tokenizer), *argv])
+
+
+def _forwarded_prompt(kind="PrimitiveString", text="two words", *, objects=False):
+    nodes = [
+        {"id": 6, "type": "CLIPTextEncode", "inputs": [{"name": "text", "link": 2}],
+         "widgets_values": ["unused"]},
+        {"id": 9, "type": kind, "inputs": [{"name": "value", "link": 0}], "widgets_values": ["stale"]},
+        {"id": 8, "type": "PrimitiveStringMultiline", "inputs": [{"name": "value", "link": None}],
+         "widgets_values": [text]},
+    ]
+    links = [[2, 9, 0, 6, 0, "STRING"], [0, 8, 0, 9, 0, "STRING"]]
+    if objects:
+        fields = ("id", "origin_id", "origin_slot", "target_id", "target_slot", "type")
+        links = [dict(zip(fields, link, strict=True)) for link in links]
+    return {"nodes": nodes, "links": links}
+
+
+@pytest.mark.parametrize("kind", ["PrimitiveString", "PrimitiveStringMultiline"])
+@pytest.mark.parametrize("objects", [False, True])
+@pytest.mark.parametrize(("text", "status"), [("two words", 1), ("three words here", 0), ("", 1)])
+def test_the_token_counter_checks_evenness_at_the_source_of_a_chain(
+        tmp_path, monkeypatch, capsys, kind, objects, text, status):
+    graph = tmp_path / "chain.json"
+    graph.write_text(json.dumps(_forwarded_prompt(kind, text, objects=objects)), encoding="utf-8")
+    assert _counter_main(monkeypatch, tmp_path, "--require-even", str(graph)) == status
+    output = capsys.readouterr().out
+    assert repr(text) in output and "stale" not in output
+    assert count_t5_tokens.prompts_in(graph) == [("6", text)]
+
+
+def test_two_encoders_can_share_the_same_forwarded_text(tmp_path):
+    document = _forwarded_prompt()
+    document["nodes"].append({"id": 7, "type": "CLIPTextEncode", "inputs": [{"name": "text", "link": 3}]})
+    document["links"].append([3, 9, 0, 7, 0, "STRING"])
+    graph = tmp_path / "shared.json"
+    graph.write_text(json.dumps(document), encoding="utf-8")
+    assert count_t5_tokens.prompts_in(graph) == [("6", "two words"), ("7", "two words")]
+
+
+@pytest.mark.parametrize("fault", [
+    "cycle", "self", "missing link", "missing source", "wrong target", "duplicate link", "duplicate source",
+    "duplicate input", "bad slot", "unknown node", "missing text", "bad widget", "wrong type",
+])
+def test_the_token_counter_refuses_an_unreadable_chain(tmp_path, monkeypatch, capsys, fault):
+    document = _forwarded_prompt()
+    nodes, links = document["nodes"], document["links"]
+    if fault == "cycle":
+        nodes[2]["inputs"][0]["link"] = 3
+        links.append([3, 9, 0, 8, 0, "STRING"])
+    elif fault == "self":
+        links[1][1] = 9
+    elif fault == "missing link":
+        links.pop()
+    elif fault == "missing source":
+        nodes.pop()
+    elif fault == "wrong target":
+        links[1][3] = 6
+    elif fault == "duplicate link":
+        links.append([0, 9, 0, 9, 0, "STRING"])
+    elif fault == "duplicate source":
+        nodes.append(dict(nodes[2], widgets_values=["other"]))
+    elif fault == "duplicate input":
+        nodes[1]["inputs"].append({"name": "value", "link": None})
+    elif fault == "bad slot":
+        links[1][2] = 1
+    elif fault == "unknown node":
+        nodes[2]["type"] = "SomeTextBuilder"
+    elif fault == "missing text":
+        nodes[2].pop("widgets_values")
+    elif fault == "bad widget":
+        nodes[2]["widgets_values"] = "wrong shape"
+    elif fault == "wrong type":
+        nodes[2]["widgets_values"] = [7]
+    graph = tmp_path / "broken.json"
+    graph.write_text(json.dumps(document), encoding="utf-8")
+    assert _counter_main(monkeypatch, tmp_path, "--require-even", str(graph)) == 2
+    output = capsys.readouterr()
+    assert "node 6" in output.err
+    assert "stale" not in output.out
+
+
+@pytest.mark.parametrize(("widgets", "status"), [(["valid"], 0), ([""], 1), ([], 2), ([7], 2), (None, 2)])
+def test_an_even_prompt_cannot_hide_an_unreadable_encoder(tmp_path, monkeypatch, capsys, widgets, status):
+    graph = _prompt_graph(tmp_path, None, widget="even")
+    document = json.loads(graph.read_text())
+    document["nodes"].append({"id": 7, "type": "CLIPTextEncode", "widgets_values": widgets})
+    graph.write_text(json.dumps(document), encoding="utf-8")
+    assert _counter_main(monkeypatch, tmp_path, "--require-even", str(graph)) == status
+    if status == 2:
+        assert "node 7" in capsys.readouterr().err
+
+
+def test_the_token_counter_fails_when_a_graph_holds_no_prompt(tmp_path, monkeypatch, capsys):
+    """Counting nothing is not "every prompt is even"."""
+    empty = tmp_path / "empty.json"
+    empty.write_text(json.dumps({"nodes": [{"id": 1, "type": "KSampler", "widgets_values": [1]}],
+                                 "links": []}), encoding="utf-8")
+    for flags in ((), ("--require-even",)):
+        assert _counter_main(monkeypatch, tmp_path, *flags, str(empty)) == 2
+        assert "no prompt" in capsys.readouterr().err
+    graph = _prompt_graph(tmp_path, None, widget="two words here now")
+    assert _counter_main(monkeypatch, tmp_path, "--require-even", str(graph)) == 1
+    assert _counter_main(monkeypatch, tmp_path, "--require-even", str(
+        _prompt_graph(tmp_path, None, widget="two words here"))) == 0
+    linked = _prompt_graph(tmp_path, {"id": 9, "type": "SomeTextBuilder", "widgets_values": ["x"]})
+    assert _counter_main(monkeypatch, tmp_path, str(linked)) == 2
+    assert "node 9" in capsys.readouterr().err
 
 
 def _real_tokenizer():
@@ -1206,3 +1403,66 @@ def test_accelerated_wan_default_keeps_actors_warm_and_memory_saver_releases():
     assert source("VAEDecode", "vae") == [nodes["VAELoader"]["id"], 0]
     unet, = [node for node in doc["nodes"] if node["type"] == "DGXMonarchUNETLoader"]
     assert unet["dgxm_widgets"]["unet_name"] == "wan_animate_2_bf16.safetensors"
+
+
+@pytest.mark.parametrize("path", [TEMPLATE_DIR / "dgx-monarch-wan-flowrvs.json",
+                                  TESTING_DIR / "dgx-monarch-test-wan-flowrvs.json"],
+                         ids=lambda path: path.stem)
+def test_flowrvs_loads_its_bf16_checkpoint_as_bf16(path: Path):
+    # Every tensor in the FlowRVS checkpoint is bf16, and ComfyUI's default for
+    # the Wan family on this GPU is fp16, so the graph sets the loader itself
+    # rather than asking the user to.
+    doc = _load(path)
+    unet, = [node for node in doc["nodes"] if node["type"] == "DGXMonarchUNETLoader"]
+    assert unet["dgxm_widgets"]["weight_dtype"] == "bf16"
+    note, = [node["widgets_values"][0] for node in doc["nodes"] if node["type"] == "Note"]
+    assert "set the loader's weight_dtype" not in note
+
+
+@pytest.mark.parametrize("path", [TEMPLATE_DIR / "dgx-monarch-wandancer.json",
+                                  TESTING_DIR / "dgx-monarch-test-wandancer.json"],
+                         ids=lambda path: path.stem)
+def test_wandancer_appends_the_frame_rate_phrase_to_its_global_prompt(path: Path):
+    # ComfyUI's own WanDancer graph joins the global prompt and the global
+    # audio encode's fps_string with Concatenate Text, a space between, and
+    # encodes the result; the local prompt carries no frame rate.
+    doc = _load(path)
+    nodes = {node["id"]: node for node in doc["nodes"]}
+    links = {link[0]: link for link in doc["links"]}
+
+    def source(node: dict, name: str) -> tuple[dict, int]:
+        port = next(item for item in node["inputs"] if item["name"] == name)
+        assert port["link"] is not None, f"{node['type']}.{name} is not wired"
+        link = links[port["link"]]
+        return nodes[link[1]], link[2]
+
+    samplers = sorted((node for node in nodes.values() if node["type"] == "WanDancerVideo"),
+                      key=lambda node: node["id"])
+    global_video = next(node for node in samplers
+                        if source(node, "start_image")[0]["type"] == "LoadImage")
+    encode, _ = source(global_video, "positive")
+    joined, slot = source(encode, "text")
+    assert (joined["type"], slot) == ("StringConcatenate", 0)
+    audio, slot = source(joined, "string_b")
+    assert (audio["type"], slot) == ("WanDancerEncodeAudio", 1)
+    assert audio is source(global_video, "audio_encoder_output")[0]
+    assert joined["widgets_values"][2] == " "
+    assert joined["widgets_values"][0].startswith("一个人正在跳舞")
+    local_video = next(node for node in samplers if node is not global_video)
+    local, _ = source(local_video, "positive")
+    assert not any(item["name"] == "text" for item in local["inputs"])
+
+
+def test_flowrvs_asks_for_the_object_its_stand_in_clip_draws():
+    # The referring expression has to name something in the clip, or the mask
+    # it returns is of nothing. The clip the pack places is a red box crossing
+    # a backdrop (tools/gen_demo_inputs.py).
+    av = pytest.importorskip("av", reason="PyAV, ComfyUI's video reader, is absent here")
+    doc = _load(TEMPLATE_DIR / "dgx-monarch-wan-flowrvs.json")
+    video, = [node for node in doc["nodes"] if node["type"] == "LoadVideo"]
+    prompt, = [node["widgets_values"][0] for node in doc["nodes"] if node["type"] == "CLIPTextEncode"]
+    assert "red box" in prompt and "person" not in prompt
+    with av.open(str(TEMPLATE_DIR / "input" / video["widgets_values"][0])) as container:
+        frame = next(container.decode(video=0)).to_ndarray(format="rgb24").astype(int)
+    red = (frame[..., 0] > 150) & (frame[..., 1] < 90) & (frame[..., 2] < 90)
+    assert red.mean() > 0.02, "the stand-in clip holds no red box"

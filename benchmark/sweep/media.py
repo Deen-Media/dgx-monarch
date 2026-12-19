@@ -2,11 +2,14 @@
 """Write the seven synthetic inputs used by testing-only workflows.
 
 Use the workflows' dimensions and ComfyUI input directory. Preserve existing
-files unless --force is set.
+files unless --force is set. Each file takes its name only once its writer
+finished, so a run that stops part way leaves no cut fixture for the next one
+to keep.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import subprocess
 import wave
@@ -128,6 +131,45 @@ JOBS = (
 )
 
 
+def partial_path(path: str, token: str = "") -> str:
+    """The hidden sibling a writer fills before it takes the real name.
+
+    The real extension stays last, because PIL and ffmpeg pick the format from
+    the name.
+    """
+    directory, name = os.path.split(path)
+    stem, extension = os.path.splitext(name)
+    tag = f".{token}" if token else ""
+    return os.path.join(directory, f".{stem}{tag}.partial{extension}")
+
+
+def write_whole(path: str, write) -> None:
+    """Run ``write`` into a unique O_EXCL partial sibling and rename it only once whole.
+
+    A plain run keeps any file already under its name, so a writer that dies
+    part way (ffmpeg failing on an MP4, an interrupt during a save) must leave
+    nothing there: the partial goes, and a file the run was replacing stays.
+    The file gets the mode a plain ``open`` would give it (0o666 less the
+    umask): the media land in ComfyUI's input folder, which a ComfyUI under
+    another account must be able to read. A writer killed outright leaves its
+    partial behind, and nothing sweeps those: no reader takes a hidden name.
+    """
+    import secrets
+
+    partial = partial_path(path, f"{os.getpid()}-{secrets.token_hex(8)}")
+    fd = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666)
+    os.close(fd)
+    try:
+        write(partial)
+        with open(partial, "rb") as written:
+            os.fsync(written.fileno())
+        os.replace(partial, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(partial)
+        raise
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="write the sweep's test media")
     parser.add_argument("--out-dir", default=os.path.expanduser("~/ComfyUI/input"),
@@ -140,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
         if os.path.exists(path) and not args.force:
             print(f"kept {path}")
             continue
-        write(path)
+        write_whole(path, write)
         print(f"wrote {path}")
     return 0
 

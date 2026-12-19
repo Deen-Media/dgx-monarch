@@ -152,6 +152,27 @@ def test_an_apply_that_is_refused_or_replayed_returns_its_hold(tmp_path: Path, c
     asyncio.run(scenario())
 
 
+def test_an_apply_whose_task_never_starts_returns_its_hold(tmp_path: Path, cgroup: list[Any],
+                                                           monkeypatch: pytest.MonkeyPatch):
+    # create_task raises only on a closed loop; the hold must not wait for the process to end.
+    async def scenario() -> None:
+        store = Store(tmp_path / "state")
+        operations = Operations(store, object(), allow_management=True)
+        review, request = _review(operations)
+
+        def closed(coroutine: Any) -> None:
+            coroutine.close()
+            raise RuntimeError("the event loop is closed")
+
+        monkeypatch.setattr(asyncio, "create_task", closed)
+        with pytest.raises(RuntimeError, match="closed"):
+            operations.apply(review["id"], request)
+        assert _refusal(store.directory) is None
+        store.close()
+
+    asyncio.run(scenario())
+
+
 def test_the_busy_check_still_reads_the_control_group(tmp_path: Path, cgroup: list[Any]):
     state = tmp_path / "state"
     Store(state).close()

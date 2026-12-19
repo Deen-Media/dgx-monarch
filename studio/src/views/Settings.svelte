@@ -2,6 +2,7 @@
   import type { Draft } from '../model';
   import { restoreDraft } from '../model';
   import { exportJSON } from '../files';
+  import { readDraftJSON } from '../exactJson';
   import { checkImportFile, checkRequestBody, requestLimit } from '../api';
   import type { Capabilities, ReportError } from '../contracts';
   let {
@@ -25,6 +26,22 @@
     disconnect: () => void;
     fail: ReportError;
   } = $props();
+  /** Load a draft file; one whose whole number the draft would change is refused by name. */
+  async function importDraftFile(input: { files: ArrayLike<File> | null; value: string }) {
+    try {
+      const file = input.files?.[0];
+      if (!file) return;
+      const limit = requestLimit(capabilities);
+      checkImportFile(file.size, limit, 'Draft file');
+      const imported = restoreDraft(readDraftJSON(await file.text(), 'Draft file'));
+      checkRequestBody({ workflow: imported.workflow }, limit, 'The draft workflow');
+      await onimport(imported);
+    } catch (error) {
+      fail(error);
+    } finally {
+      input.value = '';
+    }
+  }
 </script>
 
 <section class="page-section">
@@ -54,22 +71,7 @@
         >Import draft<input
           type="file"
           accept=".json"
-          onchange={async (e) => {
-            const input = e.currentTarget;
-            try {
-              const file = input.files?.[0];
-              if (!file) return;
-              const limit = requestLimit(capabilities);
-              checkImportFile(file.size, limit, 'Draft file');
-              const imported = restoreDraft(JSON.parse(await file.text()));
-              checkRequestBody({ workflow: imported.workflow }, limit, 'The draft workflow');
-              await onimport(imported);
-            } catch (error) {
-              fail(error);
-            } finally {
-              input.value = '';
-            }
-          }}
+          onchange={(e) => void importDraftFile(e.currentTarget)}
         /></label
       >
     </div>

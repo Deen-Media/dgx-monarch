@@ -1,11 +1,11 @@
 """Bounded cross-render pipeline with terminal result ownership."""
 from __future__ import annotations
 
-import os
 import time
 from collections import deque
 from typing import Any
 
+from .. import env_seconds
 from ..log import get_logger
 from ..retry_policy import retry_twice
 from ..transfer_utils import (
@@ -14,12 +14,14 @@ from ..transfer_utils import (
     reconcile_error,
     safe_call,
 )
+from . import pipeline_abort
 from .pending import PendingRender, PendingRenderHandoff
 from .render_session import RenderSession
 
 log = get_logger(__name__)
 
-_PIPELINE_ABORT_TIMEOUT_S = float(os.environ.get("DGXM_PIPELINE_ABORT_TIMEOUT", "30"))
+PIPELINE_ABORT_ENV = "DGXM_PIPELINE_ABORT_TIMEOUT"
+_PIPELINE_ABORT_TIMEOUT_S = 30.0  # read at use (env_seconds), so a bad value never stops node loading
 
 
 def _retry_cleanup_preserving_primary(
@@ -66,14 +68,19 @@ def _cancel_and_drain_inflight(inflight: deque) -> None:
             if not isinstance(exc, Exception):
                 cancellation = prefer_error(
                     cancellation, exc, "additional pipeline cancellation failed")
-    deadline = time.monotonic() + _PIPELINE_ABORT_TIMEOUT_S
+    deadline = time.monotonic() + env_seconds.seconds(PIPELINE_ABORT_ENV, _PIPELINE_ABORT_TIMEOUT_S)
     index = 0
     while index < len(inflight):
+        if time.monotonic() >= deadline:
+            safe_call(log.error,
+                "pipeline abort deadline reached; stopped waiting, and cleanup abandons "
+                "the cancelled renders still in flight")
+            break
         pending = inflight[index]
         terminal = False
         try:
             if isinstance(pending, PendingRender):
-                pending.result(timeout_s=max(0.05, deadline - time.monotonic()))
+                pending.result(drain_deadline=deadline)
             else:
                 pending.result()
         except BaseException as exc:
@@ -87,11 +94,6 @@ def _cancel_and_drain_inflight(inflight: deque) -> None:
             del inflight[index]
         else:
             index += 1
-        if time.monotonic() >= deadline:
-            safe_call(log.error,
-                "pipeline abort deadline reached; stopped waiting, and cleanup abandons "
-                "the cancelled renders still in flight")
-            break
     if cancellation is not None:
         raise cancellation
 
@@ -184,8 +186,14 @@ class RenderPipeline:
         self._out: list = []
         self._seq = 0
         self._session = RenderSession()
+        self._abort_handed = False  # a cleanup thread owns the abort (pipeline_abort)
 
-    def _abort(self) -> None:
+    def _abort(self, refusal: BaseException | None = None) -> None:
+        # After a refused quote on a lost fleet, a thread of its own takes the
+        # renders in flight and the session (pipeline_abort); every later call
+        # then has nothing to do. Anything else aborts here, as below.
+        if self._abort_handed or (refusal is not None and pipeline_abort.hand_off(self, refusal)):
+            return
         primary: BaseException | None = None
         error_cause: BaseException | None = None
         try:
@@ -215,12 +223,6 @@ class RenderPipeline:
             pending = self._inflight[0]
             self._out.append(pending.result())
             self._inflight.popleft()
-            # Mirror run_render's residency memo so pipelined warm re-submits
-            # are not charged again for resident weights. Import lazily like
-            # _push_bound; an entry without the attribute clears the memo.
-            from . import render_preflight
-            render_preflight.note_successful_render(
-                getattr(pending, "_dgxm_unet_name", None))
         except BaseException as primary:
             cleanup_error: BaseException | None = None
             if pending is not None:
@@ -285,9 +287,11 @@ class RenderPipeline:
         # without a module-import cycle.
         from .. import adoption_evidence
         from . import (
+            adaptive_steps,
             common,
             consent_waiver,
             gate_inconclusive,
+            h3_ring_pad,
             render_preflight,
             render_submit,
         )
@@ -298,17 +302,23 @@ class RenderPipeline:
         # Family-scoped capacity refusal (docs/TROUBLESHOOTING.md #47), placed
         # as in run_render: before any mesh/gate/session side effect. Without
         # it a pipelined SCAIL submission skips the activation preflight.
-        render_preflight.activation_footprint_preflight_for_request(
+        credited_at = render_preflight.activation_footprint_preflight_for_request(
             model, request, latent)
 
         model, _bound_handle = common._bind_packed_render_model(
             model, latent, cfg_value)
+        # A padded H3 ring, or a SCAIL ring above two, refuses before the gate and setup; the sequential
+        # path runs the same check at the gate's entry (auto_gate.maybe_auto_gate),
+        # which a pipelined render reaches only when it needs a ceremony.
+        h3_ring_pad.preflight_for_render(model, request, latent, cfg_value)
+        adaptive_steps.preflight_for_render(model, request, latent, cfg_value)
         # Before the risk read, not after it: a quarantine another
         # combination's abort wrote reads as no risk here, so a combination
         # the ceremony never saw would lose its ceremony too.
-        common._restore_requested_levers(model)
+        common._restore_requested_levers(model, request.get("uncond_model"))
         if model is not None and common.auto_gate_required(
-                model, request.get("kind", ""), latent, cfg_value):
+                model, request.get("kind", ""), latent, cfg_value,
+                *(() if request.get("uncond_model") is None else (request["uncond_model"],))):
             while self._inflight:
                 self._collect_oldest()
             # The identity ceremony runs its own direct render. Yield this
@@ -318,7 +328,7 @@ class RenderPipeline:
             gate_result = common._maybe_auto_gate(
                 model, request, latent, cfg_value, steps_hint)
             if gate_result not in gate_inconclusive.NO_QUARANTINE_VERDICTS:
-                common._quarantine_unproven_paths(model)
+                common._quarantine_unproven_paths(model, uncond=request.get("uncond_model"))
         while len(self._inflight) >= self.depth:
             self._collect_oldest()
         seq = self._seq
@@ -330,29 +340,22 @@ class RenderPipeline:
             # collects the renders still in flight first: their result leases
             # would refuse the change.
             with (self._session.activate(),
-                  render_submit.collect_before_setup_change(self._collect_inflight)):
+                  render_submit.collect_before_setup_change(self._collect_inflight),
+                  render_preflight.residency_record.credited_at(credited_at)):  # as in run_render
                 pending = common.submit_render(
                     common.model_for_request(model, request), request, latent,
                     cfg_value, steps_hint, seq=seq, depth=self.depth,
                     progress_on_step=self._on_step, handoff=handoff)
-            # Carried to _collect_oldest for the residency memo: the memo
-            # records only completed renders, so it is stamped at result
-            # publication, not at submission.
-            try:
-                pending._dgxm_unet_name = getattr(model, "unet_name", None)
-            except (AttributeError, TypeError):
-                pass  # slotted/frozen test doubles: the memo stays unset
-            # The in-flight memo, stamped now: a follow-up push of the same
-            # checkpoint must not be charged its weight bytes again while this
-            # submission is still loading or uncollected.
-            render_preflight.note_submitted_render(getattr(model, "unet_name", None))
+            # The dispatch wrote the residency record (render_submit), so a
+            # follow-up push of the same checkpoint is not charged again while
+            # this one is still loading or uncollected.
             self._inflight.append(pending)
             handoff.clear(pending)
         except BaseException as primary:
             cleanup_error: BaseException | None = None
             for label, callback in (
                 ("pipeline submission handoff cleanup", handoff.abort),
-                ("pipeline abort", self._abort),
+                ("pipeline abort", lambda refusal=primary: self._abort(refusal)),
             ):
                 try:
                     _retry_cleanup_preserving_primary(primary, label, callback)

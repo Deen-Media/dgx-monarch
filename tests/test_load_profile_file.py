@@ -129,6 +129,26 @@ def test_prune_skips_reports_another_process_already_removed(home, monkeypatch):
         os.path.basename(path) for path in seeded[3:])
 
 
+def test_a_write_that_fails_after_the_create_leaves_no_report(home, monkeypatch):
+    """A full disk fails the write after the exclusive create: the file it made goes with it."""
+    real_open = load_profile_file.tempfile.NamedTemporaryFile
+
+    def full_disk(*args, **kwargs):
+        handle = real_open(*args, **kwargs)
+
+        def refuse(_text):
+            raise OSError(28, "No space left on device")
+
+        handle.write = refuse
+        return handle
+
+    monkeypatch.setattr(load_profile_file.tempfile, "NamedTemporaryFile", full_disk)
+    for attempt in range(load_profile_file.PROFILE_KEEP + 5):
+        with pytest.raises(OSError, match="No space left"):
+            load_profile_file.write_load_profile(_profiler(), 2.0, float(attempt))
+    assert os.listdir(load_profile_file.profile_dir()) == []
+
+
 def test_prune_of_a_missing_directory_is_quiet(tmp_path):
     load_profile_file.prune_load_profiles(str(tmp_path / "absent"), keep=1)
 

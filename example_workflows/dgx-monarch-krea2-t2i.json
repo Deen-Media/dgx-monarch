@@ -8,12 +8,12 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    80
    ],
    "size": [
-    315,
-    80
+    560,
+    437
    ],
    "flags": {},
    "order": 1,
@@ -93,7 +93,7 @@
     "Node name for S&R": "Note"
    },
    "widgets_values": [
-    "Krea 2 text to image at 1536x1536 through the turbo checkpoint: 8 steps at cfg 1.0 with euler_cfg_pp. topology=auto runs it on one Spark and splits it across the pair once a cluster.toml is configured. On a pair auto picks cfg2 for this graph: auto table row 15 covers an fp8 or bf16 checkpoint from 1.2 to 2.36 MP, and euler_cfg_pp keeps the unconditional pass at cfg 1.0, so cfg2 has two halves to split. Campaign K (2026-10-14) read this graph on cfg2 bit-identical to one GPU and faster than Ulysses. Above 2.36 MP, or under a plain sampler such as euler at cfg 1.0, auto picks Ulysses and turns SAGE on for an fp8 checkpoint, so the kernel the Init widget shows is replaced at dispatch. sageattention must then be installed on every worker, because a first configure that cannot import it raises instead of falling back. The first render of a new model runs the identity gate: before any pixels, a few minutes of proof renders check that the mesh matches a stock single-GPU load. Later renders of the same combination skip it. Expects krea2_turbo_fp8_scaled.safetensors in models/diffusion_models, qwen3vl_4b_bf16.safetensors in models/text_encoders, and qwen_image_vae.safetensors in models/vae, the VAE the official Krea 2 graphs name. The gate fixture tests/fixtures/workflows/krea2_uly2_api.json names wan_2.1_vae.safetensors because it records what one gate run loaded. VAE decode runs after the ranks' results are gathered, so no cross-rank or NRMS result depends on which VAE is used."
+    "Krea 2 text to image at 1536x1536 through the turbo checkpoint: 8 steps at cfg 1.0 with euler_cfg_pp. topology=auto runs it on one Spark and splits it across the pair once a cluster.toml is configured. On a pair auto picks cfg2 for this graph: auto table row 15 covers an fp8 or bf16 checkpoint from 1.2 to 2.36 MP, and euler_cfg_pp keeps the unconditional pass at cfg 1.0, so cfg2 has two halves to split. Campaign K (2026-10-14) read this graph on cfg2 bit-identical to one GPU and faster than Ulysses. Above 2.36 MP, or under a plain sampler such as euler at cfg 1.0, auto picks Ulysses and turns SAGE on for an fp8 checkpoint, so the kernel the Init widget shows is replaced at dispatch. sageattention must then be installed on every worker, because a first configure that cannot import it raises instead of falling back. The first render of a new model, LoRA and residency combination runs the identity gate before any pixels, on this graph's mesh and topology: proof renders of at most two steps, from a fresh load before and after the swap or reload under test, must match bit for bit, and with slab residency on, one more render with slab off must match too. Allow a few minutes for these two to four proof renders. Later renders of the same combination skip the gate. Expects krea2_turbo_fp8_scaled.safetensors in models/diffusion_models, qwen3vl_4b_bf16.safetensors in models/text_encoders, and qwen_image_vae.safetensors in models/vae, the VAE the official Krea 2 graphs name. The gate fixture tests/fixtures/workflows/krea2_uly2_api.json names wan_2.1_vae.safetensors because it records what one gate run loaded. VAE decode runs after the ranks' results are gathered, so the cross-rank latent check does not depend on which VAE is used. The published NRMS figures compare decoded pixels, so each holds for the VAE it decoded with. ComfyUI's own Krea 2 graphs can have Generate Text rewrite the request before it is encoded; that prompt enhancer is not part of this graph, so write the full prompt yourself."
    ],
    "title": "DGX Monarch | Krea 2 text to image"
   },
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    1020,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -144,8 +144,8 @@
    "id": 4,
    "type": "CLIPLoader",
    "pos": [
-    80,
-    460
+    680,
+    940
    ],
    "size": [
     315,
@@ -179,12 +179,12 @@
    "id": 5,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    460
+    1020,
+    940
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 4,
@@ -217,12 +217,12 @@
    "id": 6,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    650
+    1020,
+    1130
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 5,
@@ -255,8 +255,8 @@
    "id": 7,
    "type": "EmptyLatentImage",
    "pos": [
-    760,
-    650
+    1371,
+    1130
    ],
    "size": [
     315,
@@ -289,8 +289,8 @@
    "id": 8,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1100,
-    270
+    1711,
+    596
    ],
    "size": [
     315,
@@ -357,8 +357,8 @@
    "id": 9,
    "type": "VAELoader",
    "pos": [
-    1100,
-    650
+    1711,
+    1130
    ],
    "size": [
     315,
@@ -389,8 +389,8 @@
    "id": 10,
    "type": "VAEDecode",
    "pos": [
-    1440,
-    270
+    2051,
+    596
    ],
    "size": [
     315,
@@ -430,12 +430,12 @@
    "id": 11,
    "type": "SaveImage",
    "pos": [
-    1780,
-    270
+    2391,
+    596
    ],
    "size": [
     315,
-    96
+    282
    ],
    "flags": {},
    "order": 10,

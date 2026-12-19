@@ -45,6 +45,15 @@ def fleet_identity(config: ClusterConfig) -> str:
     return digest([config.python_bin, [(host.name, host.address, host.ssh_user) for host in config.hosts]])
 
 
+def staging_hosts(config: ClusterConfig) -> str:
+    """The machines that hold a plan's staging: the SSH name and user each host is reached by.
+
+    Staging sits under the SSH user's home on each host, so the interpreter,
+    the Worker address and the host order do not change where it is.
+    """
+    return digest(sorted([host.name, host.ssh_user] for host in config.hosts))
+
+
 def _stage(config: ClusterConfig, token: str, allowed: list[str], action: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     plans, rows = {}, []
     for index, host in enumerate(config.hosts):
@@ -77,7 +86,7 @@ def preview(action: str, config: ClusterConfig, parameters: dict[str, Any], *, r
         token, reuse = uuid.uuid4().hex, None
         rows, plans = _stage(config, token, allowed, "plan")
     staging = {"staging_owner": "operator" if supplied else "studio", "staging_reused": reuse is not None,
-               "fleet_identity": fleet_identity(config)}
+               "fleet_identity": fleet_identity(config), "staging_hosts": staging_hosts(config)}
     if len(plans) != len(config.hosts):
         recovery = ("Incomplete private staging retained; no package apply attempted." if supplied else
                     "No package apply attempted. The next Sol review removes this incomplete staging.")
@@ -132,8 +141,25 @@ def reusable_token(documents: list[dict[str, Any]], allowed: list[str], identity
     return None
 
 
-def abandoned_tokens(documents: list[dict[str, Any]], now: float) -> list[str]:
-    """Studio-minted tokens that no live review, apply or earlier removal claims."""
+def _staged_on(review: dict[str, Any], config: ClusterConfig) -> bool:
+    """Whether this config reaches the machines that hold the review's staging.
+
+    A review that predates ``staging_hosts`` is matched on its whole fleet
+    identity, the only record it has.
+    """
+    plan = _plan(review)
+    if "staging_hosts" in plan:
+        return plan["staging_hosts"] == staging_hosts(config)
+    return plan.get("fleet_identity") == fleet_identity(config)
+
+
+def abandoned_tokens(documents: list[dict[str, Any]], now: float, config: ClusterConfig | None = None) -> list[str]:
+    """Studio-minted tokens that no live review, apply or earlier removal claims.
+
+    With ``config``, only tokens staged on the machines it reaches: only those
+    hosts hold the staging, so only they can say it is gone. The filter comes
+    before the bound, so another list's tokens never crowd this one's out.
+    """
     applied = {_plan(document).get("token") for document in documents if document.get("review_id")}
     reviews = _reviews(documents)
     grouped: dict[str, list[dict[str, Any]]] = {}
@@ -141,15 +167,23 @@ def abandoned_tokens(documents: list[dict[str, Any]], now: float) -> list[str]:
         grouped.setdefault(_plan(review)["token"], []).append(review)
     tokens = [token for token, group in grouped.items()
               if token not in applied and not any(review.get("consumed_by") or review.get("staging_discard") for review in group)
-              and not any(_live(review, reviews, now) for review in group)]
+              and not any(_live(review, reviews, now) for review in group)
+              and (config is None or all(_staged_on(review, config) for review in group))]
     return sorted(tokens)[:sol_staging.DISCARD_LIMIT]
 
 
 def discard_abandoned(store: Store, config: ClusterConfig, documents: list[dict[str, Any]], now: float) -> list[dict[str, Any]]:
-    """Remove abandoned staging on every host; an unknown outcome is retried at the next review."""
-    tokens = abandoned_tokens(documents, now)
+    """Remove abandoned staging on every host; an unknown outcome is retried at the next review.
+
+    Staging made on other machines (another SSH name or user) is reported as
+    ``other_hosts`` and left unmarked: these hosts never held it, and a review
+    on those machines removes it.
+    """
+    tokens = abandoned_tokens(documents, now, config)
+    elsewhere = [{"token": token, "state": "other_hosts", "hosts": []}
+                 for token in abandoned_tokens(documents, now) if token not in tokens]
     if not tokens:
-        return []
+        return elsewhere
     outcomes: list[dict[str, str] | None] = []
     for host in config.hosts:
         try:
@@ -167,7 +201,7 @@ def discard_abandoned(store: Store, config: ClusterConfig, documents: list[dict[
                     store.update("operations", review["id"], {"staging_discard": {"state": state, "at": timestamp()}})
         rows.append({"token": token, "state": state,
                      "hosts": [{"ordinal": index, "outcome": value or "unknown"} for index, value in enumerate(hosts)]})
-    return rows
+    return rows + elsewhere
 
 
 def review_install(store: Store, config: ClusterConfig, parameters: dict[str, Any]) -> dict[str, Any]:
@@ -188,13 +222,16 @@ def execute(action: str, config: ClusterConfig, parameters: dict[str, Any], revi
     if action == "sol-smoke":
         if preview(action, config, parameters) != reviewed:
             raise StudioError("operation_changed", "Sol smoke configuration changed.", 409)
-        script = sol_smoke.smoke_script(config.python_bin)
         for index, host in enumerate(config.hosts):
             try:
+                # Each host imports the source its own Worker service runs.
+                script = sol_smoke.host_script(config, host)
                 result = sol_smoke.run_on_host(config, host, script, timeout=parameters["timeout_s"], require_known_locality=True)
                 if result.returncode:
-                    return "unknown", {"source": "sol_smoke", "hosts": rows, "incomplete_host": index,
-                                       "reason": "Kernel guard or execution failed; remaining hosts were not tested."}
+                    refusal = sol_smoke.source_refusal(result.stdout)
+                    reason = (f"The Worker source check refused this host: {refusal}; remaining hosts were not tested."
+                              if refusal else "Kernel guard or execution failed; remaining hosts were not tested.")
+                    return "unknown", {"source": "sol_smoke", "hosts": rows, "incomplete_host": index, "reason": reason}
                 rows.append({"ordinal": index, "result": sol_smoke._parse_result(result.stdout)})
             except (OSError, subprocess.TimeoutExpired, ValueError):
                 return "unknown", {"source": "sol_smoke", "hosts": rows, "incomplete_host": index}

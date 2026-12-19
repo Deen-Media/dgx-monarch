@@ -37,7 +37,8 @@ ignored sentinel file does not enter the archive.
 `GET /dgxm/telemetry`, `GET /dgxm/metrics`, and `GET /dgxm/consents` are
 read-only but expose runtime and topology information to clients admitted by
 the surrounding ComfyUI and proxy controls, or to any client that can reach an
-unprotected deployment.
+unprotected deployment. A pending card `GET /dgxm/consents` lists carries the
+id of the prompt that raised it, where the driver can tell which that was.
 
 `GET /dgxm/execution-events` serves prompt-bound runtime observations of the
 same kind, and it is not read-only: every GET or HEAD renews a 30 s observer
@@ -232,7 +233,8 @@ loopback or behind HTTPS with a valid server certificate.
 `--driver-service` names an existing ComfyUI systemd user unit. Before it
 stops or starts that unit, the companion checks that the unit runs ComfyUI's
 `main.py` directly with a Python interpreter that only the owner or root can
-modify, that the running process matches that command and the unit's control
+modify (a group-writable one that carries a POSIX access list counts as
+modifiable by others), that the running process matches that command and the unit's control
 group, and that the unit's ComfyUI listen address, port and scheme serve the
 `--driver` origin. It refuses any other unit. It installs no unit and adds no
 permission; stop and start go through the owner's user manager.
@@ -253,7 +255,11 @@ write, and a `PYTHONPATH` in its own environment. `up` writes the absolute
 path of the cluster.toml it used into the unit, and every management command
 the service runs uses that file; it refuses a cluster.toml found in the
 working directory, and every Studio command refuses a cluster.toml another
-account can write. With `[studio] driver_service` the unit declares `Wants=`
+account can write. In each of these checks a file or folder whose group
+may write counts as writable by another account when its group holds
+another account or when it carries a POSIX access list, whose named
+entries the group bits do not show; the list is read on the file a link
+names. With `[studio] driver_service` the unit declares `Wants=`
 and `After=` on that driver unit, after `up` checked that the unit serves the
 configured origin; it never edits the driver unit, whose own dependencies
 `--driver-service` checks. `up`, `down` and `token --rotate` take a per-user
@@ -382,9 +388,16 @@ case: its known external test-data/cache records and a verified empty
 `tests/__init__.py`. The initializer makes the ancillary `tests` namespace a
 regular Python package. This allowance does not extend to runtime packages,
 nonempty initializers, overlapping pinned files or ambiguous ownership. All
-pinned wheel files still require their original hashes. External record paths
-are classified without reading or changing their targets. Installed metadata
-establishes local ownership, not publisher authenticity.
+pinned wheel files still require their original hashes. One named exception
+lets the official xfuser 0.8.0 wheel share `tests/conftest.py`, a test file
+torchmonarch also ships, outside its runtime packages: that path may hold
+either wheel's bytes when xfuser's record of it is the official one, it counts
+at the pinned hash, and a missing copy still refuses. External record paths
+are classified without reading or changing their targets; the only external
+records accepted are console scripts, the color-matcher 0.6.0 records named
+above, and the bytecode pip compiled for a record's own sources under a
+pycache prefix, which no import can load by name.
+Installed metadata establishes local ownership, not publisher authenticity.
 
 The recovery updater explicitly trusts a separately reviewed controller
 checkout at the selected target commit. It binds that controller separately
@@ -481,6 +494,17 @@ identifiers, listener ports, timings, or rig-specific diagnostics. Review and
 sanitize evidence before disclosure; keeping it in a private repository does
 not make it safe to publish.
 
+Measured results take a separate path. [BENCHMARKS.md](BENCHMARKS.md),
+[VALIDATION.md](VALIDATION.md) and the campaign exports publish the render
+times, memory readings, clock posture and hardware class of hand runs.
+Each record must be reviewed before it is committed, the report and export
+generators redact private identifiers, and the tracked-tree scan runs on the
+result
+([Diagnostics, reports, and repository artifacts](#diagnostics-reports-and-repository-artifacts)).
+That path does not widen what a gate conclusion may carry, and it publishes
+no credentials, raw logs, host names, private addresses, usernames, private
+absolute paths, GPU UUIDs or process identifiers.
+
 ### Worker process environment
 
 Before Monarch import and actor launch, long-lived Worker services apply a `0077`
@@ -493,7 +517,29 @@ reading their values. The filter does not inspect values under allowed names;
 runtime, scratch, managed import-path, and bytecode-policy variables are then
 replaced with project-controlled values
 ([worker_process_env.py](../src/dgx_monarch/cli/worker_process_env.py),
-[tests](../tests/test_worker_process_env.py)).
+[tests](../tests/test_worker_process_env.py)). The boundary fills in two allowed
+names rather than replacing them: when the Worker environment does not set
+`MIMALLOC_PURGE_DELAY`, it sets it to 0 so torch's bundled mimalloc gives freed
+host memory back at once (DESIGN, "Freed host memory goes back at once"), and
+when it does not set `TORCHINDUCTOR_CACHE_DIR`, it points it at an owned
+0700 directory under `~/.cache/dgx-monarch/inductor`. Inductor loads the code
+it generates from that directory, so an operator who sets the variable must
+name a directory only the account can write.
+
+One input reaches an actor past that boundary, and it is bounded by name. As
+it starts, each actor reads `~/.config/dgx-monarch/worker.env` and takes from
+it six diagnostic switches and nothing else
+([worker_switches.py](../src/dgx_monarch/actor/worker_switches.py),
+[tests](../tests/test_worker_switches.py)): each can only turn one of the
+Worker's own steps off, or, for the two debug faults and only with
+`DGXM_ACCEPTANCE`, make one rank refuse. No path, credential or loader
+variable can come in this way, and a value is letters, digits and four
+punctuation marks. The file is read only if it is a regular file the Worker's
+own user owns and no one else can write; a link is not followed. Whoever can
+write that file can already rewrite the Worker's unit, so it grants nothing
+new, and a unit that clears its environment stays closed to every other
+account. Every switch taken is logged at WARNING by the actor and again by
+the driver at each setup, and is in the Worker's status.
 
 This boundary limits accidental credential propagation and diagnostic exposure;
 it does not scrub the driver process or an already-running service until restart,
@@ -569,7 +615,13 @@ Benchmark reports written outside the gitignored default are redacted for host
 identity, GPU UUID, and private paths before the destination is opened;
 `--no-redact` is an explicit full-fidelity override
 ([run_matrix.py](../benchmark/run_matrix.py),
-[tests](../tests/test_run_matrix_sanitize.py)). CI also scans every Git-tracked
+[tests](../tests/test_run_matrix_sanitize.py)). The sweep's shared report, both
+its Markdown and its JSON, and its counts table pass the same redaction and
+lose this box's host name, the driver's and the sibling's hosts, the driver each
+record names, and any private IPv4 or IPv6 address too; neither report file is
+written while a private value
+remains in either ([report.py](../benchmark/sweep/report.py),
+[tests](../tests/test_sweep_report_redaction.py)). CI also scans every Git-tracked
 working-tree file for structural workstation residue and common credential
 shapes. The scanner does not carry exact private usernames, host identities, or
 key filenames, and its allowlist covers only explicit fictional fixtures
@@ -577,6 +629,10 @@ key filenames, and its allowlist covers only explicit fictional fixtures
 [tests](../tests/test_leak_check.py)).
 
 These controls cover benchmark publication and committed repository content.
+They are the path for measured results that
+[GitHub Actions to trusted hardware](#github-actions-to-trusted-hardware)
+keeps out of a gate conclusion: reviewed render times, memory readings,
+clock posture and hardware class may be published here.
 Report redaction is not a general secret scrubber: it preserves model and LoRA
 filenames, sizes, mtimes, sampled signatures, matrix settings, prompts, and
 other free text, and it does not sanitize console errors. The tracked-tree
@@ -598,17 +654,23 @@ Monarch export is off by default. `[monarch.diagnostics] metrics = true`
 creates dgx-monarch's phase and occupancy instruments, which leave the host
 only through an `otlp_endpoint`
 ([CLUSTER.md](CLUSTER.md#monarchdiagnostics)). With an endpoint set, the
-driver, every actor and every Worker send Monarch's metrics and its upstream
-raw logs, as well as those instruments, to the collector that endpoint names.
-Loading the file refuses an endpoint unless `otlp_logs = true` acknowledges
-the logs.
-dgx-monarch sanitizes only its own metric labels; the upstream logs may hold
-more, and an `http://` endpoint carries them unencrypted. Use a collector you
-control. An ambient `OTEL_EXPORTER_OTLP_ENDPOINT` would start that export
-without the file's acknowledgement, so the driver refuses every mesh build
-while the variable is set and export is off, or while it names a different
-endpoint. Actors start with the variable removed when export is off, and the
-Worker loop's environment filter drops it
+driver, every actor and every Worker send Monarch's metrics, its upstream
+raw logs and its spans, as well as those instruments, to the collector that
+endpoint names. Every post carries the user and host names, and the logs
+carry process command lines. Monarch has no switch for spans alone. Loading
+the file refuses an endpoint unless
+`otlp_logs = true` acknowledges the logs and spans.
+dgx-monarch sanitizes only its own metric labels; the upstream logs and spans
+may hold more, and an `http://` endpoint carries them unencrypted. Use a
+collector you control. An ambient `OTEL_EXPORTER_OTLP_ENDPOINT` would start
+that export without the file's acknowledgement, so the driver refuses every
+mesh build while the variable is set and export is off, or while it names a
+different endpoint. Monarch also starts one signal's export from
+`OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`, `..._METRICS_ENDPOINT` or
+`..._TRACES_ENDPOINT` alone, so the driver refuses any of those, whatever the
+policy says. Actors start with the base variable removed when export is off
+and the three per-signal variables always removed, and the Worker loop's
+environment filter drops them all
 ([TROUBLESHOOTING #119](TROUBLESHOOTING.md#119-a-mesh-build-or-worker-start-refuses-on-an-ambient-environment-variable)).
 
 `dgxm diagnostics` changes no runtime state. For a bounded time it polls
@@ -637,8 +699,15 @@ build identities can still be sensitive; review the file before sharing it.
   ([TRUST.md](TRUST.md)). A consent memo write, for an accept or a revoke,
   reports success only after the rename and a parent-directory fsync, and a
   full waiver-audit buffer leaves the request unwaived instead of discarding
-  records needed for an active request's permanent use row. Reading `GET /dgxm/consents`
-  discloses pending model and capability-context detail on the same
+  records needed for an active request's permanent use row. A memo the driver
+  cannot read refuses the write and changes nothing; one whose bytes are not a
+  memo is set aside on the next write, which drops every grant in it. A request
+  may name the prompt it answers for; the driver then refuses it when another
+  prompt has taken the card over. That stops an automatic client from answering
+  another prompt's card; it is no credential, and a request that names no
+  prompt acts as a panel click does. Reading `GET /dgxm/consents`
+  discloses pending model and capability-context detail, and the memo's path
+  and read error when it cannot be used, on the same
   unauthenticated terms as telemetry.
 - **Studio owner token.** A local process or log reader that obtains the token,
   from any copy listed under

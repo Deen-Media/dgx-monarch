@@ -199,6 +199,49 @@ def test_report_parser_retains_structure_but_redacts_diagnostics():
     assert management_reports.command_report("doctor", b'{"truncated":') is None
 
 
+@pytest.mark.parametrize("worker_args", [None, {}, {"fp8_matrix_mult": "on"}, {"fp8_matrix_mult": "off"}])
+def test_status_report_keeps_the_fp8_matrix_multiply_setting_in_its_own_words(worker_args):
+    from dgx_monarch.cli import fp8_matmul_row
+
+    setting = fp8_matmul_row.status_fields(SimpleNamespace(worker_args=worker_args))
+    status = {"hosts": [], "mesh": {"state": "idle"}, "readiness": {"state": "ready"}, "fp8_matrix_mult": setting}
+    report = management_reports.command_report("status", json.dumps(status).encode())
+    # "[worker_args] fp8_matrix_mult" is the source as status words it; the note sanitizer would mangle it.
+    assert report["fp8_matrix_mult"] == setting and report["mesh"] == {"state": "idle"}
+    for odd in ({"value": "on", "source": "/home/user/cluster.toml"}, {"value": "maybe", "source": "the default"},
+                {**setting, "extra": "field"}, "on"):
+        report = management_reports.command_report("status", json.dumps({**status, "fp8_matrix_mult": odd}).encode())
+        assert "fp8_matrix_mult" not in report
+
+
+@pytest.mark.parametrize(("action", "values"), [
+    ("top.record", {"samples": 10 ** 310}), ("reap.preview", {"grace_s": 10 ** 310}),
+    ("sol-smoke", {"timeout_s": -(10 ** 310)}), ("gate.last", {"timeout_s": 10 ** 310}),
+])
+def test_a_number_too_large_for_a_float_is_a_field_refusal(action, values):
+    with pytest.raises(StudioError) as refused:
+        parse(action, values)
+    assert refused.value.code == "operation_fields" and refused.value.status == 400
+
+
+@pytest.mark.parametrize("action", ["gate.last", "gate.inspect", "gate.repair.preview", "gate.repair.apply"])
+def test_a_gate_operation_timeout_has_an_upper_bound(action):
+    # A hung gate run holds Studio's execution and operations locks for its timeout, so the timeout is bounded.
+    assert parse(action, {"timeout_s": 86400})["timeout_s"] == 86400
+    with pytest.raises(StudioError, match="timeout_s"):
+        parse(action, {"timeout_s": 86401})
+    assert parse(action, {})["timeout_s"] == 1800
+
+
+@pytest.mark.parametrize("action", ["reap.preview", "reap.apply"])
+def test_a_reap_grace_has_an_upper_bound(action):
+    assert parse(action, {"grace_s": 86400.0})["grace_s"] == 86400.0
+    for grace in (86400.5, 1e300):
+        with pytest.raises(StudioError, match="grace_s"):
+            parse(action, {"grace_s": grace})
+    assert parse(action, {})["grace_s"] == 0.0
+
+
 def test_record_append_and_replay_path_are_review_bound(tmp_path):
     class Client:
         origin = "http://127.0.0.1:8188"

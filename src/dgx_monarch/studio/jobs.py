@@ -43,9 +43,10 @@ LOG = logging.getLogger(__name__)
 TELEMETRY_FRESH_SECONDS = 30
 # Review-only preview fields that a submitted job's frozen snapshot leaves out.
 SNAPSHOT_OMITTED = frozenset({"id", "created_at", "expires_at", "errors", "warnings"})
-# A review checks values against the driver's inputs only; the review dialog shows this text.
-BACKEND_CHECKS_WARNING = ("Studio checked these values against the inputs the driver reports. The backend checks "
-                          "memory, topology, identity and consent when the job runs and can still refuse it then.")
+# Seconds a preview stays submittable. Submit checks the node definitions and each chosen file
+# against the live driver whatever the age, so this only bounds how old the frozen runtime
+# observation can be when the job is accepted, and lets the sweep delete unused previews.
+PREVIEW_SECONDS = 600
 
 
 def _random_seed(schema: dict[str, Any]) -> int:
@@ -85,7 +86,8 @@ class Jobs:
         self.runtime_events = RuntimeObservations(store, client)
         # Jobs whose cancellation request is on its way to the driver.
         self.cancel_dispatches: set[str] = set()
-        self.scoped_cancel_unavailable = False
+        # The monotonic time of the last 404 from the prompt cancel route; cancellation asks again after a pause.
+        self.scoped_cancel_missing_since: float | None = None
         self.events_fault: dict[str, Any] | None = None
         # The watcher sets this when the driver reports that a prompt ended, so
         # the observer settles it from history without waiting out its pause.
@@ -106,7 +108,8 @@ class Jobs:
         self.telemetry = {**self.telemetry, "state": "stale" if self.telemetry else "unavailable"}
 
     def _backoff(self, failures: int) -> float:
-        return min(self.backoff_limit, self.backoff_base * 2 ** max(failures - 1, 0))
+        # The exponent is capped first: past about 1,024 failures 2 ** n no longer fits a float.
+        return min(self.backoff_limit, self.backoff_base * 2 ** min(max(failures - 1, 0), 32))
 
     async def catalog(self) -> dict[str, Any]:
         self.schema = object_value(await self.client.request("GET", "/object_info"), "object_info")
@@ -192,9 +195,10 @@ class Jobs:
                     "requested_topology": requested_topology(prompt),
                     "project_id": request.get("project_id"), "parent_artifact_ids": request.get("parent_artifact_ids", []),
                     "model_fingerprints": "unavailable", "effective_topology": "pending_backend_admission"}
+        # A warning asks a person to decide before the job runs. A review raises none yet, so
+        # Generate submits at once; the checks that run at dispatch are not warnings.
         value = {"id": identifier(), "digest": digest(snapshot), **snapshot, "created_at": timestamp(),
-                 "expires_at": timestamp() + 600, "errors": [],
-                 "warnings": [BACKEND_CHECKS_WARNING]}
+                 "expires_at": timestamp() + PREVIEW_SECONDS, "errors": [], "warnings": []}
         if len(canonical(value).encode()) > MAX_BODY_BYTES:
             raise StudioError("preview_limit", "Expanded submission preview exceeds the 4 MiB JSON budget.", 413)
         return self.store.create("previews", value) if persist else value
@@ -384,8 +388,8 @@ class Jobs:
         if existing is not None:
             return existing
         old = self.store.get("jobs", job_id)
-        if request.get("confirmed") is not True or old["state"] not in {"failed", "cancelled"}:
-            raise StudioError("retry_scope", "Only a confirmed failed or cancelled graph task may be retried.", 409)
+        if request.get("confirmed") is not True or old["state"] not in {"failed", "cancelled", "lost"}:
+            raise StudioError("retry_scope", "Only a confirmed failed, cancelled or lost graph task may be retried.", 409)
         if old.get("external"):
             raise StudioError("retry_provenance", "Reuse and review the imported workflow before resubmitting.", 409)
         self.revalidate(old["submission"])

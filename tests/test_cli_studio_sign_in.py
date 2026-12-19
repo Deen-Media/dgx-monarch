@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from dgx_monarch.studio import sign_in
+from dgx_monarch.studio import operations_lock, sign_in, token_record
 from dgx_monarch.studio.contracts import StudioError
 
 TOKEN = "T" * 21 + "_-" + "k" * 20
@@ -236,6 +236,17 @@ def test_token_file_cannot_name_a_state_file(state, name):
         _write_token(state / name, state)
     assert str(raised.value) == "The owner token file cannot replace a companion state file."
     assert not (state / name).exists()
+
+
+@pytest.mark.parametrize("name", ["operations.lock", "token-file.json", "studio.sqlite3-journal", "notes.txt"])
+def test_in_the_state_directory_the_token_writer_names_only_owner_token(state, name):
+    # A fresh state directory has no operations.lock yet; the token must never become it, or any later file.
+    with pytest.raises(StudioError) as raised:
+        _write_token(state / name, state)
+    assert str(raised.value) == "The owner token file cannot replace a companion state file."
+    assert not (state / name).exists()
+    _write_token(state / sign_in.OWNER_FILE, state)
+    assert (state / sign_in.OWNER_FILE).read_text() == TOKEN + "\n"
 
 
 def test_only_the_page_writer_may_write_sign_in_html(state):
@@ -601,7 +612,9 @@ def test_sign_in_constants_hold_the_design_text(name):
 
 def test_sign_in_patterns_and_state_files():
     assert sign_in.STATE_FILES == {"companion.lock", "studio.sqlite3", "studio.sqlite3-wal",
-                                   "studio.sqlite3-shm", "sign-in.html"}
+                                   "studio.sqlite3-shm", "sign-in.html", "operations.lock", "token-file.json"}
+    assert operations_lock.OPERATIONS_LOCK in sign_in.STATE_FILES
+    assert token_record.RECORD_FILE in sign_in.STATE_FILES
     assert sign_in.LINK.pattern == (
         r"http://(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\]):\d{1,5}/#token=[A-Za-z0-9_-]{32,128}")
     assert sign_in.EARLIER_TOKEN.fullmatch(TOKEN + "\n")

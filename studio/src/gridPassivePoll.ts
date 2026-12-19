@@ -36,8 +36,8 @@ export function dispatchAbsent(cause: unknown): string | null {
 
 /**
  * Background status refresh for the grid on screen. Failures back off, a reply for another grid
- * or an older load generation is dropped on both paths, and a 404 settles the grid as absent
- * because the companion never deletes grid runs.
+ * or an older load generation is dropped on both paths, and the companion's not_found settles
+ * the grid as absent because the companion never deletes grid runs.
  */
 export class GridPassivePoll {
   #options: PassivePollOptions;
@@ -87,7 +87,13 @@ export class GridPassivePoll {
       } catch (cause) {
         if (!current()) {
           // A failure for another grid or an earlier generation says nothing about this one.
-        } else if (cause instanceof ApiError && cause.status === 404) {
+        } else if (
+          cause instanceof ApiError &&
+          cause.status === 404 &&
+          cause.code === 'not_found'
+        ) {
+          // Only the companion's own answer settles it; a 404 from anything else in between
+          // is one more failed read.
           this.#failures = 0;
           options.missing(id);
         } else {

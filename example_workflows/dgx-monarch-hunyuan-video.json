@@ -8,12 +8,12 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    80
    ],
    "size": [
-    315,
-    80
+    560,
+    437
    ],
    "flags": {},
    "order": 1,
@@ -93,7 +93,7 @@
     "Node name for S&R": "Note"
    },
    "widgets_values": [
-    "HunyuanVideo 1.5 text to video at 1280x720, 121 frames (about 5 s at 24 fps), 20 steps at cfg 6.0. An 8.3B DiT with a /16 spatial latent, so use the Empty HunyuanVideo 1.5 Latent node, not the 1.0 node beside it in the menu. auto picks uly2 on a configured pair. The super-resolution checkpoints are a separate stage with an explicit topology, not part of this graph. Quoted text in the prompt adds ByT5 glyph tokens, which uly2 handles, but an explicit cfg2 preset then needs equal-length positive and negative prompts. The negative is empty, as the official template ships it. Under uly2 the conditional and unconditional text streams shard separately, and the pad row an odd stream takes is dropped from attention: on 2026-10-06 a uly2 one-step render of this file at this shape, with 77 text rows, was equal to the single-GPU output. VAE Decode returns an image batch; Save Image writes numbered frames. For a video file, use the stock Create Video and Save Video nodes. The first render of a new model runs the identity gate, comparing the mesh with a stock single-GPU load before producing pixels. Allow a few minutes for proof renders. Later renders of the same combination skip the gate. Expects hunyuanvideo1.5_720p_t2v_fp16.safetensors in models/diffusion_models, qwen_2.5_vl_7b_fp8_scaled.safetensors plus byt5_small_glyphxl_fp16.safetensors in models/text_encoders, and hunyuanvideo15_vae_fp16.safetensors in models/vae. Use the 1.5 VAE, not the 1.0 one. Filenames, shape and sampler values follow the official ComfyUI 720p text to video template; for the Hunyuan team's quality setting, their own table asks for shift 9 at 50 steps. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
+    "HunyuanVideo 1.5 text to video at 1280x720, 121 frames (about 5 s at 24 fps), 20 steps at cfg 6.0. An 8.3B DiT with a /16 spatial latent, so use the Empty HunyuanVideo 1.5 Latent node, not the 1.0 node beside it in the menu. auto picks uly2 on a configured pair. The super-resolution checkpoints are a separate stage with an explicit topology, not part of this graph. Quoted text in the prompt adds ByT5 glyph tokens, which uly2 handles, but an explicit cfg2 preset then needs equal-length positive and negative prompts. The negative is empty, as the official template ships it. Under uly2 the conditional and unconditional text streams shard separately, and the pad row an odd stream takes is dropped from attention: on 2026-10-06 a uly2 one-step render of this file at this shape, with 77 text rows, was equal to the single-GPU output. VAE Decode returns an image batch; Save Image writes numbered frames. For a video file, use the stock Create Video and Save Video nodes. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects hunyuanvideo1.5_720p_t2v_fp16.safetensors in models/diffusion_models, qwen_2.5_vl_7b_fp8_scaled.safetensors plus byt5_small_glyphxl_fp16.safetensors in models/text_encoders, and hunyuanvideo15_vae_fp16.safetensors in models/vae. Use the 1.5 VAE, not the 1.0 one. Filenames, shape and sampler values follow the official ComfyUI 720p text to video template; for the Hunyuan team's quality setting, their own table asks for shift 9 at 50 steps. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
    ],
    "title": "DGX Monarch | HunyuanVideo 1.5 text to video"
   },
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    1020,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -144,8 +144,8 @@
    "id": 4,
    "type": "DualCLIPLoader",
    "pos": [
-    80,
-    460
+    680,
+    940
    ],
    "size": [
     315,
@@ -180,12 +180,12 @@
    "id": 5,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    460
+    1020,
+    940
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 4,
@@ -218,12 +218,12 @@
    "id": 6,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    650
+    1020,
+    1130
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 5,
@@ -256,8 +256,8 @@
    "id": 7,
    "type": "EmptyHunyuanVideo15Latent",
    "pos": [
-    760,
-    650
+    1371,
+    1130
    ],
    "size": [
     315,
@@ -291,8 +291,8 @@
    "id": 8,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1100,
-    270
+    1711,
+    596
    ],
    "size": [
     315,
@@ -359,8 +359,8 @@
    "id": 9,
    "type": "VAELoader",
    "pos": [
-    1100,
-    650
+    1711,
+    1130
    ],
    "size": [
     315,
@@ -391,8 +391,8 @@
    "id": 10,
    "type": "VAEDecode",
    "pos": [
-    1440,
-    270
+    2051,
+    596
    ],
    "size": [
     315,
@@ -432,12 +432,12 @@
    "id": 11,
    "type": "SaveImage",
    "pos": [
-    1780,
-    270
+    2391,
+    596
    ],
    "size": [
     315,
-    96
+    282
    ],
    "flags": {},
    "order": 10,

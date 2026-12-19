@@ -4,9 +4,12 @@ CUDA context died on a sticky fault refuses its GPU endpoints until a recycle.
 """
 from __future__ import annotations
 
+import sys
 import time
+import types
 
 import pytest
+import torch
 
 from dgx_monarch import mesh_lease, mesh_runtime, progress
 from dgx_monarch.actor import failure
@@ -25,6 +28,32 @@ def test_stall_budget_defaults_and_overrides(monkeypatch):
     assert mesh_lease.stall_budget_s() == 0.0
     monkeypatch.setenv(mesh_lease.SAMPLE_STALL_ENV, "not-a-number")
     assert mesh_lease.stall_budget_s() == mesh_lease.SAMPLE_STALL_DEFAULT_S
+
+
+@pytest.mark.parametrize("raw", ["nan", "NaN", "-nan"])
+def test_a_nan_stall_budget_reads_as_the_default_and_never_stalls_fresh_progress(monkeypatch, raw):
+    """nan passes float() but compares false both ways, so the guard stayed on and
+    called a render with fresh progress stalled at its first slice."""
+    monkeypatch.setenv(mesh_lease.SAMPLE_STALL_ENV, raw)
+    assert mesh_lease.stall_budget_s() == mesh_lease.SAMPLE_STALL_DEFAULT_S
+    monkeypatch.setattr(mesh_lease, "_STALL_SLICE_S", 0.01)
+    slices = []
+
+    def get_off_loop(future, timeout_s, name=""):
+        slices.append(timeout_s)
+        if len(slices) < 3:
+            raise TimeoutError
+        return "done"
+
+    monkeypatch.setattr(mesh_runtime, "get_off_loop", get_off_loop)
+    assert mesh_lease.collect_with_liveness(
+        None, _FakeFuture(), 5.0, activity_fn=time.monotonic) == "done"
+    assert len(slices) == 3
+
+
+def test_an_infinite_stall_budget_never_stalls(monkeypatch):
+    monkeypatch.setenv(mesh_lease.SAMPLE_STALL_ENV, "inf")
+    assert mesh_lease.stall_budget_s() == float("inf")
 
 
 def test_no_activity_fn_is_a_plain_off_loop_get(monkeypatch):
@@ -203,6 +232,52 @@ def test_benign_failure_leaves_the_context_trusted(monkeypatch):
     worker = _Worker()
     with pytest.raises(ValueError):
         endpoint(worker)
+    assert getattr(worker, "_cuda_context_poisoned", False) is False
+
+
+@pytest.mark.parametrize("raised,dead", [
+    # The allocator's own error, at the probe's one-element allocation.
+    (lambda: torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB"), False),
+    # The allocator's class decides, whatever its text says.
+    (lambda: torch.OutOfMemoryError("allocation failed"), False),
+    # A shortage CUDA reports as an error, from the synchronize after it.
+    (lambda: torch.AcceleratorError("CUDA error: out of memory"), False),
+    (lambda: RuntimeError("NV_ERR_NO_MEMORY: the driver could not map the pages"), False),
+    # A sticky device fault still latches.
+    (lambda: torch.AcceleratorError("CUDA error: an illegal memory access was encountered"), True),
+    (lambda: RuntimeError("CUDA error: misaligned address"), True),
+], ids=["allocator-oom", "allocator-oom-other-text", "cuda-error-oom", "driver-no-memory", "illegal-address",
+        "misaligned"])
+def test_a_memory_shortage_in_the_probe_is_never_a_sticky_fault(monkeypatch, raised, dead):
+    """A passing shortage leaves the context serviceable; only a sticky fault poisons it."""
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+
+    def probe(*_args, **_kwargs):
+        raise raised()
+
+    monkeypatch.setattr(torch, "empty", probe)
+    assert failure._cuda_context_dead() is dead
+    monkeypatch.setattr(torch, "empty", lambda *_a, **_k: None)
+    monkeypatch.setattr(torch.cuda, "synchronize", probe)
+    assert failure._cuda_context_dead() is dead
+
+
+def test_a_failure_before_setup_touches_neither_comfy_nor_cuda(monkeypatch):
+    """Before setup sets CUDA_VISIBLE_DEVICES, any CUDA touch binds the default device."""
+    touched = []
+    monkeypatch.setattr(failure, "_cuda_context_dead", lambda: touched.append("probe") or False)
+    monkeypatch.setitem(sys.modules, "comfy.model_management", None)  # an import would raise
+
+    @failure.cleanup_on_failure
+    def endpoint(self):
+        raise RuntimeError("load_model before setup(): the Init node must run first")
+
+    worker = _Worker()
+    worker._setup_key = None
+    worker.store = types.SimpleNamespace(cleanup_active=lambda: touched.append("store"))
+    with pytest.raises(RuntimeError, match="before setup"):
+        endpoint(worker)
+    assert touched == []
     assert getattr(worker, "_cuda_context_poisoned", False) is False
 
 

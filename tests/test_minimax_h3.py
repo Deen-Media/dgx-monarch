@@ -434,10 +434,11 @@ def test_unpadded_sequence_passes_an_empty_drop_rows(sp):
 def test_final_layer_call_matches_the_pinned_positional_shape():
     """The pinned FinalLayer row and the single production call must agree.
 
-    Comfy 2504e68d made the current sigma, the sampler's whole sigma table and
-    the two flow shifts required on `FinalLayer.forward`: a PDD LoRA stacks
-    head row blocks and the head blends the ones the step spans. All three
-    values are the sampler's, so the rebound forward has to hand them down.
+    Comfy 2504e68d made the current sigma and the sampler's whole sigma table
+    required on `FinalLayer.forward`, and ComfyUI ede4e5f (v0.45.0) put one
+    sigma grid per stream after them: a PDD LoRA stacks head row blocks and the
+    head blends the ones the step spans. The rebound forward hands all three
+    down, the last through `head_schedule` for the form read at inject.
     Repinning the row without moving the call, or the reverse, leaves a render
     raising a TypeError that no other CPU test would see. The `minimax h3 pdd
     head` seam, which needs comfy, checks what those arguments do; this half
@@ -450,7 +451,7 @@ def test_final_layer_call_matches_the_pinned_positional_shape():
     )
     assert row.positional == (
         "self", "x", "t_emb", "video_seg", "audio_seg",
-        "sigma", "sample_sigmas", "shifts",
+        "sigma", "sample_sigmas", "grids",
     )
     calls = [
         node
@@ -467,11 +468,53 @@ def test_final_layer_call_matches_the_pinned_positional_shape():
     # rather than the sequence-parallel copy the block loop runs under.
     assert [ast.unparse(arg) for arg in calls[0].args] == [
         "h", "t_emb", "video_seg", "audio_seg", "sigma_v",
-        "transformer_options.get('sample_sigmas')", "(shift_v, shift_a)",
+        "transformer_options.get('sample_sigmas')",
+        "head_schedule(form, self.final_layer, (shift_v, shift_a), time_shift_sigma)",
     ]
 
 
 _STOCK = object()
+
+
+class _Head:
+    """ComfyUI 0.45.0's FinalLayer.forward form over a bank of `blocks` blocks."""
+
+    video_dim = 4
+
+    def __init__(self, blocks=1):
+        self.video_out = types.SimpleNamespace(weight=torch.zeros(4 * blocks, 2))
+
+    def forward(self, x, t_emb, video_seg, audio_seg, sigma, sample_sigmas, grids):
+        raise AssertionError("the fake head never runs")
+
+
+class _OldHead(_Head):
+    """ComfyUI 0.44.x's form, where the head took the two flow shifts."""
+
+    def forward(self, x, t_emb, video_seg, audio_seg, sigma, sample_sigmas, shifts):
+        raise AssertionError("the fake head never runs")
+
+
+class _OtherHead(_Head):
+    def forward(self, x, t_emb, video_seg, audio_seg, sigma, sample_sigmas, sigma_grid):
+        raise AssertionError("the fake head never runs")
+
+
+class _ExtraHead(_Head):
+    """A later head that needs one more argument than the call passes."""
+
+    def forward(self, x, t_emb, video_seg, audio_seg, sigma, sample_sigmas, grids, extra):
+        raise AssertionError("the fake head never runs")
+
+
+class _DefaultedExtraHead(_Head):
+    """A later head whose added argument has a default, so the call still binds."""
+
+    def forward(self, x, t_emb, video_seg, audio_seg, sigma, sample_sigmas, grids, extra=None):
+        raise AssertionError("the fake head never runs")
+
+
+_HEAD = _Head()
 
 
 class _FakeH3:
@@ -480,7 +523,7 @@ class _FakeH3:
         self.forward = _STOCK
         self._forward = _STOCK
         self.token_refiner = _STOCK
-        self.final_layer = _STOCK
+        self.final_layer = _HEAD
 
 
 def test_inject_usp_binds_only_the_inner_forward():
@@ -493,7 +536,7 @@ def test_inject_usp_binds_only_the_inner_forward():
     # the token refiner's own attention modules get a bound forward, which
     # drops a pinned kernel (adapters/stock_attention.py).
     assert model.token_refiner is _STOCK
-    assert model.final_layer is _STOCK
+    assert model.final_layer is _HEAD
 
 
 def test_inject_usp_is_idempotent():
@@ -505,6 +548,60 @@ def test_inject_usp_is_idempotent():
     adapter.inject_usp(model, ctx)
     assert model._forward is not first       # rebound
     assert model._forward.__func__.__name__ == first.__func__.__name__
+
+
+@pytest.mark.parametrize("head", [_Head(1), _Head(6), _DefaultedExtraHead(6)],
+                         ids=["one-block", "stacked", "defaulted-extra"])
+def test_the_v045_head_form_goes_on(head):
+    assert h3_packing.head_form(head) == h3_packing.HEAD_GRIDS
+
+
+def test_the_v044_form_goes_on_with_a_one_block_head():
+    # 0.44.x's head never reads the slot at one block, so the shifts pass as v1.4.0 passed them.
+    assert h3_packing.head_form(_OldHead(1)) == h3_packing.HEAD_SHIFTS
+
+
+@pytest.mark.parametrize("head, said", [
+    (_OldHead(2), "this checkpoint's output head stacks 2 PDD blocks, and this Worker's "
+                  "ComfyUI is older than 0.45.0"),
+    (_OtherHead(1), "takes 'sigma_grid' where this build passes 'grids'"),
+    (_ExtraHead(1), "output head whose arguments do not match the call this build makes"),
+], ids=["v044-stacked", "unknown-name", "required-extra"])
+def test_any_other_head_form_refuses_class_p_at_inject_naming_the_floor(head, said):
+    model = _FakeH3()
+    model.final_layer = head
+    with pytest.raises(UnsupportedModelError) as caught:
+        MiniMaxH3Adapter().inject_usp(model, InjectionContext(topology_sp=2, usp_attention=object()))
+    text = str(caught.value)
+    assert said in text and "ComfyUI 0.45.0 or newer" in text
+    assert parse_refusal_tag(text).refusal_class is RefusalClass.PHYSICS
+    assert "docs/TROUBLESHOOTING.md #147" in text
+    assert model._forward is _STOCK  # refused before the bind
+
+
+def _shift_stub(sigma, from_shift, to_shift):
+    base = sigma / (from_shift + sigma * (1.0 - from_shift))
+    return to_shift * base / (1.0 + (to_shift - 1.0) * base)
+
+
+def test_the_grid_follows_stocks_arithmetic_and_the_live_bank():
+    assert h3_packing.pdd_grid(2, 12.0, _shift_stub) == [1.0, _shift_stub(0.5, 1.0, 12.0), 0.0]
+    grids = h3_packing.head_schedule(h3_packing.HEAD_GRIDS, _Head(4), (12.0, 3.0), _shift_stub)
+    assert grids == tuple(h3_packing.pdd_grid(4, shift, _shift_stub) for shift in (12.0, 3.0))
+    assert [len(grid) for grid in grids] == [5, 5]
+    # The bank is read at the call, as stock reads pdd_steps.
+    head = _Head(1)
+    head.video_out.weight = torch.zeros(4 * 3, 2)
+    assert [len(grid) for grid in h3_packing.head_schedule(
+        h3_packing.HEAD_GRIDS, head, (12.0, 3.0), _shift_stub)] == [4, 4]
+
+
+def test_the_v044_form_passes_the_shifts_and_an_explicit_grid_passes_through():
+    assert h3_packing.head_schedule(h3_packing.HEAD_SHIFTS, _OldHead(1), (12.0, 3.0),
+                                    _shift_stub) == (12.0, 3.0)
+    grid = (1.0, 0.75, 0.0)
+    assert h3_packing.head_schedule(h3_packing.HEAD_GRIDS, _Head(2), (1.0,), _shift_stub,
+                                    grid=grid) == ([1.0, 0.75, 0.0],)
 
 
 def _current_outer_forward(
@@ -528,7 +625,7 @@ def time_shift_sigma(sigma, _from_shift, _to_shift):
 
 
 def _bound_forward():
-    model = types.SimpleNamespace(blocks=[], forward=None)
+    model = types.SimpleNamespace(blocks=[], forward=None, final_layer=_Head())
     model.forward = types.MethodType(_current_outer_forward, model)
     MiniMaxH3Adapter().inject_usp(model, InjectionContext(topology_sp=2, usp_attention=object()))
     return model
@@ -677,40 +774,45 @@ def test_forward_refuses_an_attention_mask(name):
                        **{name: torch.ones(1, 4)})
 
 
-@pytest.mark.parametrize("name", ["denoise_mask", "audio_denoise_mask"])
-def test_forward_refuses_a_latent_noise_mask(name):
-    # Comfy ff6c8a8 answers a mask by giving masked rows their own timestep,
-    # which makes the modulation row a per-token index tensor. This forward
-    # carries one row per packed segment, so a dropped mask would renoise the
-    # rows the operator preserved.
+@pytest.fixture
+def reach_stock_import(monkeypatch):
+    """Stop at the first ComfyUI import after the real feature checks."""
+    import builtins
+
+    class ChecksPassed(Exception):
+        pass
+
+    original = builtins.__import__
+
+    def stop(name, *args, **kwargs):
+        if name == "comfy.ldm.common_dit":
+            raise ChecksPassed
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", stop)
+    return ChecksPassed
+
+
+@pytest.mark.parametrize("value", [0.5, 1.0])
+@pytest.mark.parametrize(("name", "stream"), [("denoise_mask", 0), ("audio_denoise_mask", 1)])
+def test_forward_takes_a_set_latent_noise_mask(name, stream, value, reach_stock_import):
     model = _bound_forward()
-    with pytest.raises(UnsupportedModelError, match=name) as caught:
-        model._forward(_av_latents(), torch.zeros(1), torch.zeros(1, 4, 8), {},
-                       minimax_payload={"seed": 0, "audio_scale": 4.0},
-                       **{name: torch.ones(1, 1, 1, 4, 4)})
-    # Request-decided and rank-symmetric: every rank refuses before the first
-    # collective, so the tag retires the sample lease CONSUMED and the operator
-    # re-queues on the same fleet.
-    tag = parse_refusal_tag(str(caught.value))
-    assert tag is not None and tag.refusal_class is RefusalClass.PHYSICS
-    assert tag.guard is None and tag.waivable is False
-    assert "mode=local" in str(caught.value)
+    latents = _av_latents()
+    mask = torch.full_like(latents[stream][:, :1], value)
+    with pytest.raises(reach_stock_import):
+        model._forward(latents, torch.zeros(1), torch.zeros(1, 4, 8), {},
+                       minimax_payload={"seed": 0, "audio_scale": 4.0}, **{name: mask})
 
 
 @pytest.mark.parametrize("name", ["denoise_mask", "audio_denoise_mask"])
-def test_forward_accepts_an_unset_latent_noise_mask(name):
+def test_forward_accepts_an_unset_latent_noise_mask(name, reach_stock_import):
     # Comfy before ff6c8a8 never sends these; from it on, every unmasked
     # render sends None, and that is nearly every render.
     model = _bound_forward()
-    try:
+    with pytest.raises(reach_stock_import):
         model._forward(_av_latents(), torch.zeros(1), torch.zeros(1, 4, 8), {},
                        minimax_payload={"seed": 0, "audio_scale": 4.0},
                        **{name: None})
-    except UnsupportedModelError as exc:
-        pytest.fail(f"an unset {name} must not trip a refusal: {exc}")
-    except Exception:
-        # Anything else is the comfy runtime this CPU-only test does not have.
-        pass
 
 
 def test_the_mask_parameters_are_named_rather_than_absorbed():

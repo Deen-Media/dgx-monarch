@@ -24,13 +24,12 @@ class DGXMonarchStatus:
         payload: dict[str, object] = {"workers": results}
         try:
             from ..gate_audit import trust_rows
+            from ..gate_contexts import latest_by_context
             from ..gate_ledger import GateLedger
             from .gate import _ledger_dir
 
-            entries = trust_rows(GateLedger(_ledger_dir()).entries())
-            latest: dict[object, dict] = {}
-            for e in entries:
-                latest[e.get("key")] = e
+            # Counted per combination and context, where each verdict holds.
+            latest = latest_by_context(trust_rows(GateLedger(_ledger_dir()).entries()))
             counts: dict[str, int] = {}
             for e in latest.values():
                 counts[e.get("verdict", "?")] = counts.get(e.get("verdict", "?"), 0) + 1
@@ -63,7 +62,11 @@ def _free_driver_models(level: str) -> dict:
     before = psutil.virtual_memory().available
     unloaded = False
     if level == "hard":
-        mm.unload_all_models()
+        # The driver's own unload, ComfyUI's /free sequence: where a model left, no
+        # earlier loader charge stands for it, so it also empties that memo.
+        from ..driver_unload import held_models, unload
+
+        unload(mm, held_models(mm))
         unloaded = True
     mm.soft_empty_cache()
     after = psutil.virtual_memory().available
@@ -138,6 +141,11 @@ class DGXMonarchClearVRAM:
                     raise RuntimeError(
                         "cannot forward samples: Attached-mesh reset did not complete "
                         f"({outcome.status.value}: {outcome.detail})")
+        elif level == "hard":  # every resident model goes, whatever the call answers
+            from . import pending_load_relief
+
+            results = {"workers": pending_load_relief.all_ranks_unload(
+                handle, level, endpoint="clear_vram", timeout_s=300)}
         else:
             results = {"workers": handle.call_all("clear_vram", level, timeout_s=300)}
         if include_driver and (level != "recycle" or outcome.ok):

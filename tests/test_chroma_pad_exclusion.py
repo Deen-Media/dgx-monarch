@@ -30,6 +30,7 @@ from hypothesis import strategies as st
 from dgx_monarch.adapters import base, flux_family
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.flux_family import ChromaAdapter
+from test_flux_pad_exclusion import _a_ranks_rows_back
 
 
 def _matches(candidate: torch.Tensor, reference: torch.Tensor) -> bool:
@@ -278,7 +279,10 @@ def _install_stubs(monkeypatch, harness: _Harness) -> None:
                 # runs the same kernel, which is what makes every rank
                 # deterministic and identical.
                 return torch.cat(_ACTIVE.fabric.exchange(tensor), dim=1)
-            return tensor.chunk(_ACTIVE.world, dim=1)[_rank()]
+            # A rank's rows of the whole axis in a tensor of their own, as
+            # yunchang's all-to-all returns them, never a slice of the whole
+            # axis (_a_ranks_rows_back says where the library does so).
+            return _a_ranks_rows_back(tensor, _ACTIVE.world, _rank())
 
     class _StubSpGroup:
         @staticmethod
@@ -552,6 +556,26 @@ def test_the_sharded_render_reproduces_the_unsharded_one_row_for_row(
     assert double_drop and single_drop and double_drop != single_drop
     joint = txt_len + img_len
     assert single_drop == list(range(joint, math.ceil(joint / world) * world))
+
+
+def test_every_block_is_handed_stocks_row_count_for_each_stream(monkeypatch, comfy_layers_stub):
+    """Issue #54: Chroma's forward hands every double block the unpadded text
+    and image rows and every single block the joint rows, which its bound
+    blocks fill each fused-norm call to (adapters/adaln_parity_blocks.py)."""
+    from dgx_monarch.adapters.adaln_parity_blocks import NORM_ROWS
+
+    seen: list = []
+    for cls in (_ToyDoubleBlock, _ToySingleBlock):
+        def record(self, *args, _call=cls.__call__, **kwargs):
+            seen.append((type(self).__name__, dict(kwargs["transformer_options"][NORM_ROWS])))
+            return _call(self, *args, **kwargs)
+        monkeypatch.setattr(cls, "__call__", record)
+    model = _ToyChroma()
+    _sharded(monkeypatch, model, _streams(5, 8), 5, 8)
+    doubles = [rows for name, rows in seen if name == "_ToyDoubleBlock"]
+    singles = [rows for name, rows in seen if name == "_ToySingleBlock"]
+    assert doubles == [{"txt": 5, "img": 8}] * (2 * len(model.double_blocks))
+    assert singles == [{"joint": 13}] * (2 * len(model.single_blocks))
 
 
 def test_an_even_stream_keeps_the_untouched_xfuser_call(monkeypatch, comfy_layers_stub):

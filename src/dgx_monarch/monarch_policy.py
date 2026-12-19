@@ -1,6 +1,6 @@
 """Validated process policy for the pinned Monarch runtime.
 
-Environment variables have highest precedence in Monarch 0.7. Install the
+Environment variables have highest precedence in Monarch 0.7 and 0.8. Install the
 resolved policy before importing the runtime, then verify its native readback.
 Diagnostic export settings are deliberately outside the transport identity.
 """
@@ -25,6 +25,15 @@ _DEVICE = re.compile(r"[A-Za-z0-9_.-]{1,64}\Z")
 POLICY_ENV = "DGXM_MONARCH_POLICY"
 # Every ambient-environment refusal in apply_policy names the same remedy entry.
 AMBIENT_TROUBLESHOOTING = "docs/TROUBLESHOOTING.md #119"
+# The pinned Monarch starts each signal's export from its own variable even
+# with the base OTEL_EXPORTER_OTLP_ENDPOINT empty, where Monarch 0.7.0
+# exported only with the base set. The policy manages the base variable alone, so every
+# role refuses these and actors start without them.
+SIGNAL_OTLP_ENV = ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+                   "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+# What an endpoint sends, for every consent text; Monarch has no switch for spans alone.
+OTLP_DISCLOSURE = ("upstream logs and spans; every post carries the user and host names, and "
+                   "the logs carry process command lines")
 _LOCK = threading.RLock()
 _ACTIVE: dict[str, Any] | None = None
 # Fixed release defaults outside the supported tuning surface. Include them
@@ -35,6 +44,35 @@ _FIXED_RDMA = {
     "rdma_qps_per_cq": 64, "rdma_cq_poller_per_device": True,
     "rdma_runtime_worker_threads": 4,
 }
+# How long a channel with nothing to send keeps reconnecting to a peer that
+# went away. Past this bound torchmonarch closes it for the life of the
+# process, and the pinned release never dials that address again (it redials
+# only a channel that a delivery timeout, a stale session or a server close
+# ended), so a Worker down longer than the 60 s default, a reboot for one,
+# stayed unreachable until ComfyUI restarted (docs/TROUBLESHOOTING.md #2).
+# One day covers a reboot and a maintenance stop. The attach config push
+# carries the driver's value to the Worker loops and their actors, which set
+# the same value here themselves, so the cost falls on every process, once per
+# peer address that went away: that channel tries a TCP connect about once a
+# second until the peer returns or the day runs out. A Worker loop does so for
+# the address of every ComfyUI that ended without a clean stop. A message sent
+# to such an address while its channel waits is neither delivered nor returned
+# undeliverable until then; only the caller's own timeout or supervision ends
+# that call.
+_FIXED_CHANNEL = {"channel_reconnect_timeout": "1day"}
+_CHANNEL_ENV = {"channel_reconnect_timeout": "HYPERACTOR_CHANNEL_RECONNECT_TIMEOUT"}
+# How long the driver's mesh controllers wait for a host agent's answer to a
+# proc-state query (ProcMesh::states; Monarch's default is 1 minute). A Stop
+# queues behind that query, so after a lost Worker the live box's own actors
+# left 60 to 70 s into the stop. 15 s sits above Monarch's own 10 s status
+# request timeout, which already loses a frozen actor, and far above an
+# agent's reply on a healthy box (DESIGN 5.1). Only the driver reads it, so only
+# the driver role sets it and no start environment carries it; an actor keeps
+# whatever its own process or an attach gives it. Its variable outranks the Runtime layer: an
+# operator raises it there, and the readback then accepts the variable's value
+# (mesh_stop.stop_limits_refusal still bounds the sum).
+_DRIVER_STATE = {"get_proc_state_max_idle": "15s"}
+_DRIVER_STATE_ENV = {"get_proc_state_max_idle": "HYPERACTOR_MESH_GET_PROC_STATE_MAX_IDLE"}
 
 
 @dataclass(frozen=True)
@@ -139,7 +177,7 @@ def parse_policy(raw: object, *, host_names: tuple[str, ...] | None = None) -> M
               "qp_init_timeout_s": (1, 300)}
     numbers = {key: _integer(rdma.get(key, getattr(defaults, key)), low, high,
                             f"monarch.rdma.{key}") for key, (low, high) in limits.items()}
-    # 0.7 pairs NICs one-to-one; one device cannot appear in two pairs.
+    # 0.7 and 0.8 pair NICs one-to-one; one device cannot appear in two pairs.
     if math.prod(numbers[key] for key in ("max_nics_per_buffer", "qps_per_peer", "application_chunks")) > 32:
         raise ClusterConfigError("Monarch RDMA NICs * QPs * application chunks must not exceed 32")
     fallback = rdma.get("allow_tcp_fallback", False)
@@ -161,7 +199,8 @@ def parse_policy(raw: object, *, host_names: tuple[str, ...] | None = None) -> M
     if type(logs) is not bool:
         raise ClusterConfigError("monarch.diagnostics.otlp_logs must be a boolean")
     if endpoint and not logs:
-        raise ClusterConfigError("Monarch 0.7 OTLP also exports upstream logs; set monarch.diagnostics.otlp_logs=true explicitly")
+        raise ClusterConfigError(f"Monarch OTLP also exports {OTLP_DISCLOSURE}; set "
+                                 "monarch.diagnostics.otlp_logs=true explicitly")
     if endpoint:
         try:
             url = urlsplit(endpoint)
@@ -237,10 +276,11 @@ def policy_environment(policy: MonarchPolicy, host: str = "") -> dict[str, str]:
               for key, value in fields.items()}
     result.update({f"MONARCH_{key.upper()}": str(value).lower() if isinstance(value, bool) else str(value)
                    for key, value in _FIXED_RDMA.items()})
+    result.update({_CHANNEL_ENV[key]: value for key, value in _FIXED_CHANNEL.items()})
     result.update({POLICY_ENV: encode_policy(policy, host), "DGXM_RDMA_QP_SPLIT": str(chunks)})
     if policy.diagnostics.otlp_endpoint:
         if not policy.diagnostics.otlp_logs:
-            raise ClusterConfigError("OTLP export also sends upstream logs; set otlp_logs=true explicitly")
+            raise ClusterConfigError(f"OTLP export also sends {OTLP_DISCLOSURE}; set otlp_logs=true explicitly")
         result["OTEL_EXPORTER_OTLP_ENDPOINT"] = policy.diagnostics.otlp_endpoint
     return result
 
@@ -262,6 +302,13 @@ def apply_policy(policy: MonarchPolicy, host: str = "", *, role: str = "driver",
     with _LOCK:
         if _ACTIVE is not None and _ACTIVE["transport_sha256"] != identity:
             raise RuntimeError("Monarch transport policy changed; restart this process before attaching")
+        signal = sorted(key for key in SIGNAL_OTLP_ENV if os.environ.get(key))
+        if signal:
+            raise ClusterConfigError(
+                f"ambient per-signal OTLP endpoint ({', '.join(signal)}) would export Monarch "
+                "telemetry outside the validated policy; unset it in the environment that starts "
+                "this process: [monarch.diagnostics] otlp_endpoint names the only destination "
+                f"({AMBIENT_TROUBLESHOOTING})")
         if (os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
                 and not policy.diagnostics.otlp_endpoint):
             raise ClusterConfigError(
@@ -318,13 +365,42 @@ def restore_admitted(saved: tuple[dict[str, Any], str | None]) -> None:
             os.environ[POLICY_ENV] = token
 
 
-def _native_settings(policy: MonarchPolicy) -> dict[str, Any]:
+def environment_before(policy: MonarchPolicy, host: str = "") -> dict[str, str | None]:
+    """The current values of every variable ``apply_policy`` and the exporter set would write."""
+    keys = {*policy_environment(replace(policy, rdma=policy.rdma.resolved(host))),
+            POLICY_ENV, "OTEL_EXPORTER_OTLP_ENDPOINT"}
+    return {key: os.environ.get(key) for key in sorted(keys)}
+
+
+def forget_first_policy(saved: dict[str, str | None]) -> bool:
+    """Undo a first ``apply_policy`` whose admission failed before Monarch's native runtime loaded.
+
+    Nothing native read those variables yet, so a corrected cluster.toml is
+    admitted afresh, where the policy left behind refused any transport change
+    until a restart. Once the binding is loaded the variables are in effect and
+    nothing is undone. Returns whether it undid the policy.
+    """
+    global _ACTIVE
+    with _LOCK:
+        if "monarch._rust_bindings" in sys.modules or _ACTIVE is None:
+            return False
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        _ACTIVE = None
+        return True
+
+
+def _native_settings(policy: MonarchPolicy, role: str = "driver") -> dict[str, Any]:
     expected = asdict(policy.rdma)
     expected.pop("host_targets")
     expected.pop("application_chunks")
     expected["ibverbs_target"] = expected.pop("target")
     expected["qp_init_timeout"] = f"{expected.pop('qp_init_timeout_s')}s"
-    return {**_FIXED_RDMA, **{f"rdma_{key}": value for key, value in expected.items()}}
+    return {**_FIXED_RDMA, **_FIXED_CHANNEL, **(_DRIVER_STATE if role == "driver" else {}),
+            **{f"rdma_{key}": value for key, value in expected.items()}}
 
 
 def application_chunks() -> int | None:
@@ -351,7 +427,7 @@ def activate_native_policy() -> dict[str, Any]:
             public_rdma = sys.modules.get("monarch._src.rdma.rdma")
             if getattr(public_rdma, "_rdma_manager_init_cache", None):
                 raise RuntimeError("Monarch RDMA was initialized before policy admission; restart this process")
-        configure(**_native_settings(parse_policy(_ACTIVE["policy"])))
+        configure(**_native_settings(parse_policy(_ACTIVE["policy"]), _ACTIVE["role"]))
         result = verify_native_policy()
         _ACTIVE["native_activated"] = True
         result["native_activated"] = True
@@ -367,8 +443,9 @@ def verify_native_policy() -> dict[str, Any]:
             raise RuntimeError("Monarch process policy has not been installed")
         policy = parse_policy(_ACTIVE["policy"])
         actual = get_global_config()
-        for key, value in _native_settings(policy).items():
-            if actual.get(key) != value:
+        for key, value in _native_settings(policy, _ACTIVE["role"]).items():
+            raised = _DRIVER_STATE_ENV.get(key)  # the operator's variable outranks this one value
+            if actual.get(key) != value and not (raised and raised in os.environ):
                 raise RuntimeError(f"Monarch effective {key} differs from validated policy")
         _ACTIVE["native_readback"] = "verified"
         _ACTIVE["readback_scope"] = "process_configuration"

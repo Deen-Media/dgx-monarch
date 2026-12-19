@@ -295,16 +295,22 @@ def test_the_shipped_row_sum_sits_just_above_the_measured_slope():
             "wants a margin between 1.0 and 1.35")
 
 
-def test_the_h3_slope_is_not_transferable_to_ltx():
-    """Never borrow the H3 slope: h3_calibration's block factor at LTX's width
-    is 2.7x the measured LTX cost and would refuse shapes this rig completes,
-    so the LTX block factor is fitted."""
+def test_the_h3_slope_is_fitted_apart_from_ltx():
+    """Never borrow one family's slope for the other. When LTX was fitted,
+    h3_calibration's block factor at LTX's width was 2.7x the measured LTX
+    cost and would have refused shapes this rig completes. The 2026-10-31 H3
+    refit moved it below LTX's own figure on H3's evidence alone, 12 x 4096 x
+    2 = 98,304 B against the 290,797 B measured, a third of it, so neither
+    stands in for the other: each family keeps the block factor its own series
+    fixed."""
     from dgx_monarch import h3_calibration
 
+    if h3_calibration._H3_BLOCK_FACTOR == ltx25_calibration._LTX_BLOCK_FACTOR:
+        pytest.fail("the two families share a block factor; recheck that each "
+                    "was fitted to its own series before trusting either")
     if (h3_calibration.H3_SHARDED_ROW_BYTES
-            <= 2 * ltx25_calibration.LTX_SHARDED_VIDEO_ROW_BYTES):
-        pytest.fail("the H3 row is no longer far above LTX's; recheck which "
-                    "constant moved before trusting either")
+            == ltx25_calibration.LTX_SHARDED_VIDEO_ROW_BYTES):
+        pytest.fail("the H3 row equals LTX's; one was copied from the other")
 
 
 def test_the_rank_floor_is_the_measured_worker_footprint():
@@ -648,6 +654,41 @@ def test_the_shipped_wiring_walks_the_guide_chain_to_its_canvas(artifacts):
         pytest.fail(f"the shipped chain leaves nothing unattributed: {rows}")
 
 
+def test_guides_that_fork_from_one_canvas_charge_the_larger_branch_not_both(artifacts):
+    """Two Add Guide nodes that each take the canvas feed two samplers: each
+    render carries one guide, so the canvas is charged its larger branch. A
+    guide chained behind another still adds to it."""
+    forked = _graph(CONFIG_A, guides=1, guide_frames=17)
+    forked["50"] = {**forked["40"], "inputs": {**forked["40"]["inputs"], "image": ["71", 0]}}
+    forked["71"] = {"class_type": "RepeatImageBatch", "inputs": {"image": ["70", 0], "amount": 1}}
+    rows = ltx25_activation.rows_from_prompt_graph(forked)
+    assert (rows.guides, rows.guide_video) == (1, 3 * GUIDE_ROWS_A), rows
+    forked["51"] = {**forked["40"], "inputs": {**forked["40"]["inputs"], "latent": ["50", 0]}}
+    rows = ltx25_activation.rows_from_prompt_graph(forked)
+    assert (rows.guides, rows.guide_video) == (2, 4 * GUIDE_ROWS_A), rows
+
+
+@pytest.mark.parametrize(("on_a", "on_b", "video", "guides"), [
+    (3, 1, ROWS_A_VIDEO + 3 * GUIDE_ROWS_A, 3),   # the smaller canvas wins by its own chain
+    (1, 3, 8_670 + 3 * GUIDE_ROWS_A, 3),          # the larger canvas wins by its own chain
+    (2, 2, 8_670 + 2 * GUIDE_ROWS_A, 2),
+])
+def test_two_guide_chains_on_separate_canvases_each_charge_their_own_canvas(
+        artifacts, on_a, on_b, video, guides):
+    """Two canvases, each with its own chain of guides, are two renders: each
+    canvas is charged its own chain and the price is the larger total. No
+    canvas takes the other's guides, and the two chains are never summed."""
+    graph = _graph(CONFIG_A, second=(960, 544, 129), guides=on_a)   # 17 latent frames: 8,670 rows
+    upstream = "30"
+    for index in range(on_b):
+        graph[f"6{index}"] = {**graph["40"], "inputs": {**graph["40"]["inputs"],
+                                                        "latent": [upstream, 0]}}
+        upstream = f"6{index}"
+    rows = ltx25_activation.rows_from_prompt_graph(graph)
+    assert (rows.video, rows.guides, rows.guide_video) == (video, guides, guides * GUIDE_ROWS_A), rows
+    assert not rows.unattributed_guides
+
+
 def test_a_guide_off_the_chain_still_charges_the_only_canvas(artifacts):
     """The fallback arm: one canvas leaves no room for ambiguity.
 
@@ -764,11 +805,12 @@ def test_the_activation_term_is_family_scoped(artifacts):
 
 
 def test_the_h3_charge_still_routes_through_the_shared_dispatcher():
-    """One call site, two families: the LTX row must not displace H3's."""
+    """One call site, three families: the LTX row must not displace H3's or MiniMax-H3-Image's."""
     from dgx_monarch import h3_activation
 
     registered = loader_graph._ACTIVATION_FAMILIES
-    if set(registered) != {h3_activation.H3_FAMILY, ltx25_activation.LTX_FAMILY}:
+    if set(registered) != {h3_activation.H3_FAMILY, h3_activation.H3_IMAGE_FAMILY,
+                           ltx25_activation.LTX_FAMILY}:
         pytest.fail(f"unexpected activation registry: {sorted(registered)}")
 
 
