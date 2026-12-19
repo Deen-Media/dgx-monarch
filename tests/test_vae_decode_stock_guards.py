@@ -3538,6 +3538,10 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     dec_mod.bisect = bisect
     dec_mod.contextlib = contextlib
     dec_mod.heapq = heapq
+    import itertools
+    import operator
+    dec_mod.itertools = itertools
+    dec_mod.OP_CALL = operator.call
     dec_mod.types = types
     dec_mod.enum_ext = enum_ext
     dec_mod.MODE = enum_ext.Mode313.ONE
@@ -4571,6 +4575,71 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "        bisect.insort(h, self.counter)\n"
         "        h[0].add_(1)\n"
         "        return x + self.counter\n"
+        "class BufDormantCmTransitiveExtMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        if isinstance(x, _DormantCmWrap):\n"
+        "            return x\n"
+        "        ext_alias.relay_gen_bump(self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufExtClassCmMethodMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        ext_alias.use_ext_cm(self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufMapGenSendMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        gen = _gen_sink()\n"
+        "        next(gen)\n"
+        "        next(map(gen.send, [self.counter]))\n"
+        "        return x + self.counter\n"
+        "class BufMapAliasGenSendMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        gen = _gen_sink()\n"
+        "        next(gen)\n"
+        "        f = map\n"
+        "        next(f(gen.send, [self.counter]))\n"
+        "        return x + self.counter\n"
+        "class BufFilterGenSendMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        gen = _gen_sink()\n"
+        "        next(gen)\n"
+        "        list(filter(gen.send, [self.counter]))\n"
+        "        return x + self.counter\n"
+        "class BufSortedKeyGenSendMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        gen = _gen_sink()\n"
+        "        next(gen)\n"
+        "        sorted([self.counter], key=gen.send)\n"
+        "        return x + self.counter\n"
+        "class BufAccumGenSendMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        gen = _gen_sink()\n"
+        "        next(gen)\n"
+        "        list(itertools.accumulate([self.counter], gen.send))\n"
+        "        return x + self.counter\n"
+        "class BufGroupbyGenSendMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        gen = _gen_sink()\n"
+        "        next(gen)\n"
+        "        list(itertools.groupby([self.counter], gen.send))\n"
+        "        return x + self.counter\n"
+        "class BufOpCallGenSendMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        gen = _gen_sink()\n"
+        "        next(gen)\n"
+        "        OP_CALL(gen.send, self.counter)\n"
+        "        return x + self.counter\n"
+        "class BufNsmallestGenSendMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        gen = _gen_sink()\n"
+        "        next(gen)\n"
+        "        heapq.nsmallest(1, [self.counter], gen.send)\n"
+        "        return x + self.counter\n"
+        "class BufMapSafeLenControlMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        return x + list(map(len, [self.counter]))[0]\n"
+        "class BufSortedSafeLenControlMod(_BufBase):\n"
+        "    def decode(self, x):\n"
+        "        return x + sorted([self.counter], key=len)[0]\n"
         "class BufRmsNormLikeControlMod(_BufBase):\n"
         "    def decode(self, x):\n"
         "        y = _rms_norm_like(x, self.counter, 1e-6)\n"
@@ -4637,6 +4706,21 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "        h.add_(1)\n"
         "        return h\n",
         vars(dec_mod),
+    )
+    ext_alias.contextlib = contextlib
+    ext_alias._gen_bump_shared = dec_mod._gen_bump_shared
+    exec(  # noqa: S102
+        "def relay_gen_bump(t):\n"
+        "    return next(_gen_bump_shared(t))\n"
+        "class _ExtCmMut:\n"
+        "    @contextlib.contextmanager\n"
+        "    def run(self, t):\n"
+        "        t.add_(1)\n"
+        "        yield t\n"
+        "def use_ext_cm(t):\n"
+        "    with _ExtCmMut().run(t):\n"
+        "        return t\n",
+        vars(ext_alias),
     )
     monkeypatch.setitem(sys.modules, "comfy.ldm.wan._guard_dec_probe", dec_mod)
 
@@ -4811,6 +4895,8 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.BufRmsNormLikeControlMod,
         dec_mod.BufTorchAddControlMod,
         dec_mod.BufInactiveCmControlMod,
+        dec_mod.BufMapSafeLenControlMod,
+        dec_mod.BufSortedSafeLenControlMod,
         dec_mod.FrozensetContainsOkMod,
     ):
         assert vae_decode_census.census(dec_mod._Wrap(ok_cls()))
@@ -4943,10 +5029,35 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.BufGenTypeSendMod,
         dec_mod.BufHeapqPushMod,
         dec_mod.BufBisectInsortMod,
+        dec_mod.BufDormantCmTransitiveExtMod,
+        dec_mod.BufExtClassCmMethodMod,
+        dec_mod.BufMapGenSendMod,
+        dec_mod.BufMapAliasGenSendMod,
+        dec_mod.BufFilterGenSendMod,
+        dec_mod.BufSortedKeyGenSendMod,
+        dec_mod.BufAccumGenSendMod,
+        dec_mod.BufGroupbyGenSendMod,
+        dec_mod.BufOpCallGenSendMod,
+        dec_mod.BufNsmallestGenSendMod,
     ):
         with pytest.raises(NoCensus, match="unverified buffer use"):
             vae_decode_census.census(dec_mod._Wrap(bad_buf_cls()))
     assert enum_ext.SIDE_EFFECTS == []
+
+    # Direct dead_class_methods fail-closed check when external_reads overflows walk_values depth/budget.
+    from dgx_monarch import vae_decode_placement
+    deep_val: list[object] = []
+    cur = deep_val
+    for _ in range(80):
+        nxt: list[object] = []
+        cur.append(nxt)
+        cur = nxt
+    fake_reader = SimpleNamespace(
+        external_reads=[(dec_mod.BufDormantCmLiveGenMod.decode, ("x",), "ext", deep_val, {})],
+        _classes={id(dec_mod._DormantCmWrap): (dec_mod._DormantCmWrap, "_DormantCmWrap")},
+        fn_sources={},
+    )
+    assert vae_decode_placement.dead_class_methods(fake_reader, {id(dec_mod._DormantCmWrap)}) == set()
 
     # Direct analyzer checks for __call__ wrappers, generator send descriptors, and descriptor-safe probes.
     assert vae_decode_stock.is_store_callable(set.add.__call__) is True

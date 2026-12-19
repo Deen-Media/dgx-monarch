@@ -490,7 +490,8 @@ def dead_class_methods(reader: Any, dead_cls: set[int]) -> set[FunctionType]:
     def _mark(x: Any) -> bool:
         ext_ids.add(id(x)) if type(x) is FunctionType else None
         return False
-    walk_values([val for _, _, _, val, _ in reader.external_reads], _mark)
+    if walk_values([val for _, _, _, val, _ in reader.external_reads], _mark):
+        return set()
     cand = {fn for cid in dead_cls for val in vars(type)["__dict__"].__get__(reader._classes[cid][0]).values()
             if type(fn := val.__func__ if (type(val) is staticmethod or type(val) is classmethod) else val) is FunctionType}
     dead = {fn for fn in cand if id(fn) not in ext_ids and reader.fn_sources.get(id(fn), {None}) <= dead_cls}

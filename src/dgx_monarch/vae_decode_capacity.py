@@ -5,7 +5,10 @@ from __future__ import annotations
 import argparse
 import dis
 import functools
+import heapq
 import importlib.util
+import itertools
+import operator
 import sys
 import types
 from collections.abc import Sequence
@@ -73,10 +76,15 @@ _UNK_REF = -1
 Slot = tuple[bool, str | None, str | None, int | str | tuple[str, ...] | None, frozenset[int] | None, bool]
 EMPTY_SLOT: Slot = (False, None, None, None, None, False)
 NULL_SLOT: Slot = (False, "null", None, None, None, False)
+_HO_ARG0_NAMES = frozenset({"map", "filter", "starmap", "reduce", "dropwhile", "takewhile", "filterfalse", "call"})
+_HO_ARG0_IDS = frozenset(map(id, (map, filter, itertools.starmap, functools.reduce,
+                                  itertools.dropwhile, itertools.takewhile, itertools.filterfalse, operator.call)))
+_HO_ARG1_NAMES = frozenset({"accumulate", "groupby"})
+_HO_ARG1_IDS = frozenset(map(id, (itertools.accumulate, itertools.groupby)))
+_HO_ARG2_NAMES = frozenset({"nsmallest", "nlargest"})
+_HO_ARG2_IDS = frozenset(map(id, (heapq.nsmallest, heapq.nlargest)))
 TAINT_OPS = types.SimpleNamespace(
-    accessors=frozenset({
-        "get_buffer", "buffers", "named_buffers", "get_parameter", "parameters", "named_parameters", "state_dict",
-    }),
+    accessors=frozenset({"get_buffer", "buffers", "named_buffers", "get_parameter", "parameters", "named_parameters", "state_dict"}),
     meta=frozenset({"dtype", "device", "shape", "ndim", "numel", "size", "item", "is_cuda", "is_floating_point"}),
     partial_inplace=frozenset({"rms_rope_", "rms_rope_split_half_", "linear_input_act_"}),
     pure_methods=frozenset({
@@ -180,7 +188,16 @@ def eval_taint_call(
         else False if (any_arg_t and (is_self_bound or (known_py and bool(c_parts) and all(cn in known_py for cn in c_parts))))
         else any_arg_t)
     is_anon = (not c_parts or "?" in c_parts or "__call__" in c_parts) and not all_safe_ref and not all_traced_named and call_kind != "pure"
-    if (fn_t and is_anon) or (any_arg_t and any(cn in ("send", "throw", "asend", "athrow") for cn in c_parts)):
+    is_ho0 = any(cn in _HO_ARG0_NAMES for cn in c_parts) or (fn_refs is not None and bool(fn_refs & _HO_ARG0_IDS))
+    is_ho1 = any(cn in _HO_ARG1_NAMES for cn in c_parts) or (fn_refs is not None and bool(fn_refs & _HO_ARG1_IDS))
+    is_ho2 = any(cn in _HO_ARG2_NAMES for cn in c_parts) or (fn_refs is not None and bool(fn_refs & _HO_ARG2_IDS))
+    def _safe_cb(s: Slot) -> bool:
+        return s[4] is not None and bool(s[4]) and all(rid in safe_output_ids for rid in s[4])
+    if ((fn_t and is_anon) or (any_arg_t and any(cn in ("send", "throw", "asend", "athrow") for cn in c_parts))
+            or ((fn_t or any_arg_t) and any(k in ("key", "func", "function") and not _safe_cb(s) for k, s in kw_pairs))
+            or (any_arg_t and is_ho0 and n_pos >= 1 and not _safe_cb(ordered[0]))
+            or (any_arg_t and is_ho1 and n_pos >= 2 and not _safe_cb(ordered[1]))
+            or (any_arg_t and is_ho2 and n_pos >= 3 and not _safe_cb(ordered[2]))):
         mutates = True
     is_store_ref = (fn_refs is not None and refs is not None
                     and any(rid in refs and is_store_callable(refs[rid]) for rid in fn_refs))
@@ -375,27 +392,18 @@ def merge_slot(a: Slot, b: Slot) -> Slot:
         return a
     if a[1] == "null" and b[1] == "null":
         return NULL_SLOT
-    taint = a[0] or b[0]
     kind = "inplace" if "inplace" in (a[1], b[1]) else (a[1] if a[1] == b[1] else "other")
-    if a[2] == b[2]:
-        name = a[2]
-    else:
-        parts: set[str] = set()
-        parts.update(a[2].split(",") if a[2] is not None else ("?",))
-        parts.update(b[2].split(",") if b[2] is not None else ("?",))
-        name = ",".join(sorted(parts))
-    const = a[3] if a[3] == b[3] else None
+    name = (a[2] if a[2] == b[2] else ",".join(sorted({*(a[2].split(",") if a[2] is not None else ("?",)),
+                                                       *(b[2].split(",") if b[2] is not None else ("?",))})))
     refs = None if (a[4] is None and b[4] is None) else (a[4] or frozenset({_UNK_REF})) | (b[4] or frozenset({_UNK_REF}))
-    return (taint, kind, name, const, refs, a[5] or b[5])
+    return (a[0] or b[0], kind, name, a[3] if a[3] == b[3] else None, refs, a[5] or b[5])
 
 
 def merge_stack(s1: tuple[Slot, ...], s2: tuple[Slot, ...], cap: int) -> tuple[Slot, ...]:
     """Align two stacks from the top and join slotwise, bounded by ``cap``."""
     a, b = s1[-cap:], s2[-cap:]
-    if len(a) < len(b):
-        a = (EMPTY_SLOT,) * (len(b) - len(a)) + a
-    elif len(b) < len(a):
-        b = (EMPTY_SLOT,) * (len(a) - len(b)) + b
+    n = max(len(a), len(b))
+    a, b = (EMPTY_SLOT,) * (n - len(a)) + a, (EMPTY_SLOT,) * (n - len(b)) + b
     return tuple(merge_slot(x, y) for x, y in zip(a, b, strict=True))
 
 
@@ -405,29 +413,19 @@ def resolve_attr(rec_refs: frozenset[int] | None, attr: str, refs: dict[int, Any
         return None
     out: set[int] = set()
     for rid in rec_refs:
-        if rid == _UNK_REF:
-            out.add(_UNK_REF)
-            continue
-        obj = refs.get(rid)
+        obj = None if rid == _UNK_REF else refs.get(rid)
         if is_plain_module(obj) or type(obj) is types.SimpleNamespace or type(obj) is argparse.Namespace:
-            mvars = vars(obj)
-            if attr in mvars:
+            if attr in (mvars := vars(obj)):
                 v = mvars[attr]
                 refs[id(v)] = v
                 out.add(id(v))
-            else:
-                out.add(_UNK_REF)
-        elif issubclass(type(obj), type):
-            v = _mro_member(obj, attr)
-            if v is not None:
-                if type(v) is staticmethod or type(v) is classmethod:
-                    v = v.__func__
-                refs[id(v)] = v
-                out.add(id(v))
-            else:
-                out.add(_UNK_REF)
-        else:
-            out.add(_UNK_REF)
+                continue
+        elif issubclass(type(obj), type) and (v := _mro_member(obj, attr)) is not None:
+            v = v.__func__ if (type(v) is staticmethod or type(v) is classmethod) else v
+            refs[id(v)] = v
+            out.add(id(v))
+            continue
+        out.add(_UNK_REF)
     return None if not out or out == {_UNK_REF} else frozenset(out)
 
 
@@ -456,8 +454,7 @@ def resolve_import(mod_name: str, level: int, package: str | None, refs: dict[in
         resolved = importlib.util.resolve_name("." * level + mod_name, package) if level else mod_name
     except (ImportError, ValueError):
         return None
-    mod = sys.modules.get(resolved)
-    if is_plain_module(mod):
+    if is_plain_module(mod := sys.modules.get(resolved)):
         refs[id(mod)] = mod
         return frozenset({id(mod)})
     return None
@@ -471,10 +468,9 @@ def propagate_param_relays(
     for _ in range(len(param_relays) + 1):
         before = (len(param_mutators), len(param_storers))
         for pkeys, targets in param_relays:
-            if any((t[0] in (None, "?") and anon_mutators) or (t[0] is not None and (t[0], t[1]) in param_mutators) for t in targets):
-                param_mutators.update(pkeys)
-            if any((t[0] in (None, "?") and anon_storers) or (t[0] is not None and (t[0], t[1]) in param_storers) for t in targets):
-                param_storers.update(pkeys)
+            for dest, anon in ((param_mutators, anon_mutators), (param_storers, anon_storers)):
+                if any((t[0] in (None, "?") and anon) or (t[0] is not None and (t[0], t[1]) in dest) for t in targets):
+                    dest.update(pkeys)
         if (len(param_mutators), len(param_storers)) == before:
             break
 
@@ -491,8 +487,7 @@ def passed_calls_mutator(
         if (target_name, slot_key) in param_mutators:
             return True
         pfx, raw = ("c:", target_name[2:]) if target_name.startswith("c:") else ("", target_name)
-        obj = ns.get(raw)
-        obj = obj.func if type(obj) is functools.partial else obj
+        obj = obj.func if type(obj := ns.get(raw)) is functools.partial else obj
         alt = (obj.__code__.co_name if type(obj) is types.FunctionType
                else vars(type)["__name__"].__get__(obj) if issubclass(type(obj), type) else None)
         if alt is not None and (pfx + alt, slot_key) in param_mutators:

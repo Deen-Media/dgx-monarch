@@ -73,10 +73,8 @@ def _cache_use(fn: types.FunctionType) -> bool:
 # Only class definitions, never dispatch targets. The two load methods
 # delegate to the static helper. The reset methods set an empty bias.
 _INITIALIZERS = {
-    "disable_weight_init._lazy_load_from_state_dict",
-    "disable_weight_init.Embedding.reset_parameters",
-    "disable_weight_init.RMSNorm.reset_parameters",
-    "disable_weight_init.Embedding._load_from_state_dict",
+    "disable_weight_init._lazy_load_from_state_dict", "disable_weight_init.Embedding.reset_parameters",
+    "disable_weight_init.RMSNorm.reset_parameters", "disable_weight_init.Embedding._load_from_state_dict",
     "disable_weight_init.Linear._load_from_state_dict",
 }
 _INIT_NAMES = frozenset({"_load_from_state_dict", "reset_parameters", "_lazy_load_from_state_dict"})
@@ -377,15 +375,19 @@ def _scan_external_value(
                 if name in _METADATA:
                     continue
                 if type(member) is types.FunctionType:
-                    if name == "__init__" and member.__code__.co_name == "__init__":
-                        ext_ctors.setdefault(id(member), (member, id(value)))
-                    if id(member) not in seen:
-                        pending.append(member)
+                    inner = unwrapped(member)
+                    if type(inner) is types.FunctionType:
+                        if name == "__init__" and inner.__code__.co_name == "__init__":
+                            ext_ctors.setdefault(id(inner), (inner, id(value)))
+                        if id(inner) not in seen:
+                            pending.append(inner)
+                    else:
+                        _scan_external_value(inner, ctx, budget, depth + 1)
                 elif type(member) is staticmethod or type(member) is classmethod:
                     _scan_external_value(member.__func__, ctx, budget, depth + 1)
                 elif type(member) is property:
-                    for acc in (a for a in (member.fget, member.fset, member.fdel) if a is not None):
-                        _scan_external_value(acc, ctx, budget, depth + 1)
+                    for acc in (member.fget, member.fset, member.fdel):
+                        _scan_external_value(acc, ctx, budget, depth + 1) if acc is not None else None
                 elif type(member) is functools.cached_property:
                     _scan_external_value(member.func, ctx, budget, depth + 1)
                 else:
@@ -406,9 +408,7 @@ def _scan_external_value(
     raise NoCensus(f"an external decoder value of type {qualified(cls)} cannot be verified")
 
 
-def _check_external_captures(
-    fn: types.FunctionType, ctx: tuple[list[types.FunctionType], dict[int, Any], dict[int, type], set[int], dict[int, tuple[types.FunctionType, int]]],
-) -> None:
+def _check_external_captures(fn: types.FunctionType, ctx: tuple[Any, ...]) -> None:
     """Validate defaults and closure cells of transitively discovered external functions."""
     from .vae_decode_state import captures
 
@@ -418,10 +418,9 @@ def _check_external_captures(
         _scan_external_value(item, ctx, budget)
     for cell in fn.__closure__ or ():
         try:
-            item = cell.cell_contents
+            _scan_external_value(cell.cell_contents, ctx, budget)
         except ValueError as exc:
             raise NoCensus("an external decoder function has an empty closure cell") from exc
-        _scan_external_value(item, ctx, budget)
 
 
 def check_external_and_class_state(
@@ -433,14 +432,18 @@ def check_external_and_class_state(
 ) -> None:
     """Verify outside-package helpers, cross-package reads, module uses, and class-held state safety."""
     from .vae_decode_classes import _STATE_LIBRARY_PACKAGES, check_class_state, is_real_state_library
-    from .vae_decode_state import global_writes, is_real_external_module, table_use, unresolved_module
+    from .vae_decode_state import (
+        _reviewed_stock_global_write,
+        _reviewed_stock_table_read,
+        check_module_uses,
+        global_writes,
+        is_real_external_module,
+        table_use,
+        unresolved_module,
+    )
 
-    pending = list(external_fns)
-    from .vae_decode_state import _reviewed_stock_global_write, _reviewed_stock_table_read, check_module_uses
-    seen: dict[int, types.FunctionType] = {}
-    seen_classes: dict[int, type] = {}
-    direct: set[int] = {id(fn) for fn in external_fns}
-    ext_ctors: dict[int, tuple[types.FunctionType, int]] = {}
+    pending, seen, seen_classes = list(external_fns), dict[int, types.FunctionType](), dict[int, type]()
+    direct, ext_ctors = {id(fn) for fn in external_fns}, dict[int, tuple[types.FunctionType, int]]()
     ctx = (pending, seen, seen_classes, direct, ext_ctors)
     for fn in followed:
         for item in _arguments(fn).values():
@@ -449,9 +452,8 @@ def check_external_and_class_state(
     for fn, read, mod, value, source in external_reads:
         if is_real_state_library(mod, source):
             continue
-        if is_type(value, (dict, list, tuple, set, frozenset)):
-            if not _reviewed_stock_table_read(fn, read):
-                table_use(fn, read, value)
+        if is_type(value, (dict, list, tuple, set, frozenset)) and not _reviewed_stock_table_read(fn, read):
+            table_use(fn, read, value)
         _scan_external_value(value, ctx, [4096])
     while pending:
         fn = pending.pop()
@@ -481,17 +483,15 @@ def check_external_and_class_state(
             mod, _name, value, source = found
             if is_real_state_library(mod, source):
                 continue
-            if is_type(value, (dict, list, tuple, set, frozenset)):
-                if not _reviewed_stock_table_read(fn, read):
-                    table_use(fn, read, value)
+            if is_type(value, (dict, list, tuple, set, frozenset)) and not _reviewed_stock_table_read(fn, read):
+                table_use(fn, read, value)
             _scan_external_value(value, ctx, [4096])
-    all_classes = [cls for cls, _ in classes.values()] + [
-        cls for cid, cls in seen_classes.items() if cid not in classes
-    ]
+    all_classes = [cls for cls, _ in classes.values()] + [cls for cid, cls in seen_classes.items() if cid not in classes]
     all_fns = list(dict.fromkeys([*followed, *seen.values()]))
     no_init = not any(unsafe_init_ref(fn, code, _lookup_strings) for fn in all_fns for code in _nested(fn.__code__))
     ext_inactive = {fn for fid, (fn, cid) in ext_ctors.items() if no_init and fid not in direct and cid not in direct}
     if settings is not None and seen:
+        settings.dead_methods -= set(seen.values())
         _check_settings_uses(seen.values(), ext_inactive, settings, settings.tracked)
     check_module_uses(all_fns, scope, is_real_state_library, _STATE_LIBRARY_PACKAGES)
     check_class_state(
