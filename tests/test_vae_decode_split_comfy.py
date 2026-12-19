@@ -38,10 +38,12 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from dgx_monarch import vae_decode_remote, vae_decode_route
+from dgx_monarch import vae_decode_env, vae_decode_remote, vae_decode_route
+from dgx_monarch.vae_decode_census import digest
 from dgx_monarch.vae_decode_families import H3_CHUNK, MULTIDIM, Family, classify
 from dgx_monarch.vae_decode_telemetry import DecodeRecord
 from module_location_helpers import from_checkout
+from vae_decode_wire_helpers import evidence
 
 
 def _comfy_dir() -> str:
@@ -64,6 +66,9 @@ def comfy():
     """Import real comfy on its CPU path, then put sys.modules back as found."""
     comfy_dir = _comfy_dir()
     preserved = {n: m for n, m in sys.modules.items() if _is_comfy_module(n)}
+    # Each isolated import represents a new process and its first revision capture.
+    prior = vae_decode_env._LOADED_COMFY
+    vae_decode_env._LOADED_COMFY = []
     for name in preserved:
         sys.modules.pop(name, None)
     original_path = list(sys.path)
@@ -88,6 +93,7 @@ def comfy():
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)
+        vae_decode_env._LOADED_COMFY = prior
         sys.path[:] = original_path
 
 
@@ -123,7 +129,9 @@ class _Ranks:
     def sender(self, handle, token, base, inputs):
         def send(rank, unit):
             self.seen.append((rank, unit))
-            return self.pool.submit(self._reply, rank, unit, inputs[unit], base)
+            return self.pool.submit(self._reply, rank, unit, inputs[unit],
+                                    {**vae_decode_remote.address(handle, rank, base["context"]),
+                                     "census": digest(base["census"])})
         return send
 
     def _reply(self, rank, unit, latent, base):
@@ -132,14 +140,14 @@ class _Ranks:
         if isinstance(failure, BaseException):
             raise failure
         if failure == "decline":
-            return {"schema": 1, "ok": False, "unit": unit, "rank": rank, "host": "sibling",
+            return {"schema": 2, **base, "ok": False, "unit": unit, "host": "sibling",
                     "reason": "this host's vae/x.safetensors is not the driver's file"}
         output = self.compute(latent)
         if failure == "dtype":
             output = output.to(torch.float16)
         if failure == "size":
             output = output[..., :-1].contiguous()  # right batch, channels and dtype; one column short
-        return {"schema": 1, "ok": True, "unit": unit, "rank": rank, "host": "sibling", "output": output}
+        return {"schema": 2, **base, "ok": True, "unit": unit, "host": "sibling", "output": output}
 
     def waiter(self, handle):
         return lambda future, timeout_s: future.result(timeout=timeout_s)
@@ -156,7 +164,8 @@ def _route(vae, kind, ranks, world=None):
     family = Family("test", kind, frozenset({"decode", "decode_tiled"}))
     route = vae_decode_route._Route(_handle(world or len(ranks) + 1), family, vae, list(ranks),
                                     {"folder": "vae", "name": "x.safetensors", "signature": "s"},
-                                    {"vae_class": "test"}, DecodeRecord(family="test", entry="decode_tiled"))
+                                    evidence()["env"], DecodeRecord(family="test", entry="decode_tiled"),
+                                    evidence()["census"])
     if getattr(getattr(vae, "patcher", None), "cached_patcher_init", None) is None:
         # A VAE no loader built has no file to digest; the ranks these tests ask are simulated.
         route._weighed_source = {**route.source, "weight_fingerprint": "simulated"}
@@ -206,7 +215,9 @@ CASES = {
 
 @pytest.mark.parametrize("case", sorted(CASES))
 @pytest.mark.parametrize("remote", [1, 3])
-def test_multidim_split_is_byte_identical_to_stock(comfy, ranks, case, remote):
+def test_multidim_split_is_byte_identical_to_stock(comfy, ranks, case, remote, monkeypatch):
+    from vae_decode_witness import driver_example
+
     shape, tile, overlap, upscale, formulas, dtype = CASES[case]
     torch.manual_seed(7)
     samples = torch.randn(shape)
@@ -217,10 +228,12 @@ def test_multidim_split_is_byte_identical_to_stock(comfy, ranks, case, remote):
     stock = comfy.tiled(samples, function, tile=tile, overlap=overlap, upscale_amount=upscale, out_channels=3,
                         output_device="cpu", index_formulas=formulas)
     vae = SimpleNamespace(vae_dtype=dtype, vae_output_dtype=lambda: torch.float32)
-    ranks(_Ranks(lambda latent: fake(latent).to(torch.float32)))
+    simulated = ranks(_Ranks(lambda latent: fake(latent).to(torch.float32)))
     route = _route(vae, MULTIDIM, range(1, remote + 1))
+    callback = _slow_first(function)
+    driver_example(monkeypatch, vae, simulated, comfy.tiled, callback)
     split = route.split_multidim(comfy.tiled, {
-        "samples": samples, "function": _slow_first(function), "tile": tile, "overlap": overlap,
+        "samples": samples, "function": callback, "tile": tile, "overlap": overlap,
         "upscale_amount": upscale, "out_channels": 3, "output_device": "cpu", "downscale": False,
         "index_formulas": formulas, "pbar": None})
     assert same_bytes(split, stock)
@@ -229,16 +242,19 @@ def test_multidim_split_is_byte_identical_to_stock(comfy, ranks, case, remote):
     assert not route.record.failures
 
 
-def test_more_ranks_than_tiles_and_a_single_tile(comfy, ranks):
+def test_more_ranks_than_tiles_and_a_single_tile(comfy, ranks, monkeypatch):
+    from vae_decode_witness import driver_example
+
     samples = torch.randn(1, 4, 20, 12)
     fake = _fake_decode([8, 8])
     function = lambda a: fake(a).to(torch.float32)  # noqa: E731
     vae = SimpleNamespace(vae_dtype=torch.float32, vae_output_dtype=lambda: torch.float32)
-    ranks(_Ranks(lambda latent: fake(latent).to(torch.float32)))
+    simulated = ranks(_Ranks(lambda latent: fake(latent).to(torch.float32)))
     two = {"samples": samples, "function": _slow_first(function), "tile": (12, 12), "overlap": 4,
            "upscale_amount": 8, "out_channels": 3, "output_device": "cpu", "downscale": False,
            "index_formulas": None, "pbar": None}
     route = _route(vae, MULTIDIM, [1, 2, 3, 4])
+    driver_example(monkeypatch, vae, simulated, comfy.tiled, two["function"])
     assert same_bytes(route.split_multidim(comfy.tiled, two), comfy.tiled(**{**two, "function": function}))
     assert route.record.units == 2 and route.record.local == 1 and sum(route.record.remote.values()) == 1
     single = {**two, "tile": (64, 64)}
@@ -249,6 +265,8 @@ def test_more_ranks_than_tiles_and_a_single_tile(comfy, ranks):
 
 @pytest.mark.parametrize("failure", ["raise", "decline", "dtype", "silent"])
 def test_a_failing_rank_falls_back_with_the_stock_bytes(comfy, ranks, monkeypatch, caplog, failure):
+    from vae_decode_witness import driver_example
+
     samples = torch.randn(1, 4, 37, 41)
     fake = _fake_decode([8, 8])
     function = lambda a: fake(a).to(torch.float32)  # noqa: E731
@@ -263,11 +281,12 @@ def test_a_failing_rank_falls_back_with_the_stock_bytes(comfy, ranks, monkeypatc
             time.sleep(1.5)
         return failure if failure in ("decline", "dtype") else None
 
-    ranks(_Ranks(lambda latent: fake(latent).to(torch.float32), fail=fail))
+    simulated = ranks(_Ranks(lambda latent: fake(latent).to(torch.float32), fail=fail))
     arguments = {"samples": samples, "function": _slow_first(function), "tile": (12, 12), "overlap": 4,
                  "upscale_amount": 8, "out_channels": 3, "output_device": "cpu", "downscale": False,
                  "index_formulas": None, "pbar": None}
     route = _route(vae, MULTIDIM, [1])
+    driver_example(monkeypatch, vae, simulated, comfy.tiled, arguments["function"])
     caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
     split = route.split_multidim(comfy.tiled, arguments)
     assert same_bytes(split, comfy.tiled(**{**arguments, "function": function}))
@@ -290,6 +309,7 @@ def test_a_decode_under_way_at_exit_decodes_here_and_logs_nothing(comfy, monkeyp
     Not exiting, a unit whose send fails still names the fallback at WARNING."""
     from dgx_monarch import driver_exit, mesh_setup
     from dgx_monarch.vae_decode_telemetry import publish
+    from vae_decode_witness import driver_example
 
     flag = threading.Event()
     monkeypatch.setattr(driver_exit, "_EXITING", flag)
@@ -314,6 +334,9 @@ def test_a_decode_under_way_at_exit_decodes_here_and_logs_nothing(comfy, monkeyp
                  "upscale_amount": 8, "out_channels": 3, "output_device": "cpu", "downscale": False,
                  "index_formulas": None, "pbar": None}
     route = _route(vae, MULTIDIM, [1])
+    proof = evidence()
+    route.env, route.census, route._weighed_source = proof["env"], proof["census"], proof["vae"]
+    driver_example(monkeypatch, vae, dispatch, comfy.tiled, function, endpoint=(mesh_setup, "dispatch_endpoint"))
     if exiting:
         flag.set()
     split = route.split_multidim(comfy.tiled, arguments)
@@ -358,7 +381,9 @@ def test_a_decode_that_starts_at_exit_stays_here_unlogged(comfy, monkeypatch, ex
 
 
 @pytest.mark.parametrize("case", ["2d", "3d-wan"])
-def test_a_wrong_size_reply_is_refused_before_the_stock_blend(comfy, ranks, case):
+def test_a_wrong_size_reply_is_refused_before_the_stock_blend(comfy, ranks, case, monkeypatch):
+    from vae_decode_witness import driver_example
+
     shape, tile, overlap, upscale, formulas, dtype = CASES[case]
     torch.manual_seed(17)
     samples = torch.randn(shape)
@@ -369,8 +394,9 @@ def test_a_wrong_size_reply_is_refused_before_the_stock_blend(comfy, ranks, case
                  "upscale_amount": upscale, "out_channels": 3, "output_device": "cpu", "downscale": False,
                  "index_formulas": formulas, "pbar": None}
     vae = SimpleNamespace(vae_dtype=dtype, vae_output_dtype=lambda: torch.float32)
-    ranks(_Ranks(lambda latent: fake(latent).to(torch.float32), fail=lambda rank, unit: "size"))
+    simulated = ranks(_Ranks(lambda latent: fake(latent).to(torch.float32), fail=lambda rank, unit: "size"))
     route = _route(vae, MULTIDIM, [1])
+    driver_example(monkeypatch, vae, simulated, comfy.tiled, arguments["function"])
     split = route.split_multidim(comfy.tiled, arguments)
     assert same_bytes(split, comfy.tiled(**{**arguments, "function": function}))
     assert sum(route.record.remote.values()) == 0
@@ -378,6 +404,8 @@ def test_a_wrong_size_reply_is_refused_before_the_stock_blend(comfy, ranks, case
 
 
 def test_a_tight_reply_budget_keeps_the_stock_bytes_and_its_bound(comfy, ranks, monkeypatch):
+    from vae_decode_witness import driver_example
+
     shape, tile, overlap, upscale, formulas, dtype = CASES["3d-wan"]
     torch.manual_seed(19)
     samples = torch.randn(shape)
@@ -393,8 +421,9 @@ def test_a_tight_reply_budget_keeps_the_stock_bytes_and_its_bound(comfy, ranks, 
     largest = max(4 * int(torch.tensor(s).prod()) for s in multidim_output_shapes(plan, upscale, 3))
     monkeypatch.setattr(vae_decode_remote, "REPLY_BUDGET_BYTES", 2 * largest)
     vae = SimpleNamespace(vae_dtype=dtype, vae_output_dtype=lambda: torch.float32)
-    ranks(_Ranks(lambda latent: fake(latent).to(torch.float32), delay_s=0.01))
+    simulated = ranks(_Ranks(lambda latent: fake(latent).to(torch.float32), delay_s=0.01))
     route = _route(vae, MULTIDIM, [1, 2])
+    driver_example(monkeypatch, vae, simulated, comfy.tiled, arguments["function"])
     split = route.split_multidim(comfy.tiled, arguments)
     assert same_bytes(split, comfy.tiled(**{**arguments, "function": function}))
     assert len(plan) > 4 and sum(route.record.remote.values()) >= 1 and not route.record.failures
@@ -403,6 +432,7 @@ def test_a_tight_reply_budget_keeps_the_stock_bytes_and_its_bound(comfy, ranks, 
 
 def test_a_plan_the_stock_loop_leaves_decodes_the_rest_here(comfy, ranks, monkeypatch):
     from dgx_monarch import vae_decode_plan
+    from vae_decode_witness import driver_example
 
     real_plan = vae_decode_plan.multidim_plan
 
@@ -416,11 +446,12 @@ def test_a_plan_the_stock_loop_leaves_decodes_the_rest_here(comfy, ranks, monkey
     fake = _fake_decode([8, 8])
     function = lambda a: fake(a).to(torch.float32)  # noqa: E731
     vae = SimpleNamespace(vae_dtype=torch.float32, vae_output_dtype=lambda: torch.float32)
-    ranks(_Ranks(lambda latent: fake(latent).to(torch.float32)))
+    simulated = ranks(_Ranks(lambda latent: fake(latent).to(torch.float32)))
     arguments = {"samples": samples, "function": function, "tile": (12, 12), "overlap": 4, "upscale_amount": 8,
                  "out_channels": 3, "output_device": "cpu", "downscale": False, "index_formulas": None,
                  "pbar": None}
     route = _route(vae, MULTIDIM, [1])
+    driver_example(monkeypatch, vae, simulated, comfy.tiled, arguments["function"])
     assert same_bytes(route.split_multidim(comfy.tiled, arguments), comfy.tiled(**{**arguments}))
     assert any("left the plan" in failure for failure in route.record.failures)
     assert route.record.local + sum(route.record.remote.values()) == route.record.units
@@ -443,20 +474,42 @@ class _FakeVae:
         return torch.float32
 
 
-def test_the_stock_decode_tiled_3d_path_splits_through_the_installed_wrappers(comfy, ranks):
+def test_synthetic_operations_inside_the_stock_tile_loop_stay_local(comfy, monkeypatch):
+    monkeypatch.setattr(vae_decode_remote, "sender", lambda *_: pytest.fail("fake tile dispatched"))
+    samples = torch.arange(4 * 20 * 12, dtype=torch.float32).reshape(1, 4, 20, 12)
+    arguments = {"samples": samples, "function": _fake_decode([8, 8]), "tile": (12, 12), "overlap": 4,
+                 "upscale_amount": 8, "out_channels": 3, "output_device": "cpu", "downscale": False,
+                 "index_formulas": None, "pbar": None}
+    route = _route(SimpleNamespace(vae_dtype=torch.float32, vae_output_dtype=lambda: torch.float32), MULTIDIM, [1])
+    assert same_bytes(route.split_multidim(comfy.tiled, arguments), comfy.tiled(**arguments))
+    assert len(route._notes) == 1 and "unreviewed" in route._notes[0]
+    assert not route.record.remote and not route.record.failures
+
+
+def test_the_stock_decode_tiled_3d_path_splits_through_the_installed_wrappers(comfy, ranks, monkeypatch):
+    from vae_decode_witness import driver_example
+
     vae_decode_route.install()
     vae_decode_route.install()  # keyed: a second install stacks nothing
     assert not getattr(comfy.utils.tiled_scale_multidim.__wrapped__, "_dgxm_vae_decode_route", False)
     fake = _FakeVae(torch.bfloat16)
     samples = torch.randn(1, 16, 9, 21, 27)
     stock = comfy.decode_tiled_3d(fake, samples, tile_t=4, tile_x=8, tile_y=8, overlap=(1, 2, 2))
+    with monkeypatch.context() as check:
+        check.setattr(vae_decode_remote, "sender", lambda *_: pytest.fail("fake decoder dispatched"))
+        local = _route(fake, MULTIDIM, [1])
+        actual = local.run(lambda: comfy.decode_tiled_3d(fake, samples, tile_t=4, tile_x=8, tile_y=8, overlap=(1, 2, 2)))
+        assert same_bytes(actual, stock) and not local.record.remote and "unreviewed" in local.record.reason
     simulated = ranks(_Ranks(lambda latent: fake.first_stage_model.decode(latent).to(torch.float32), delay_s=0.0))
     route = _route(fake, MULTIDIM, [1])
+    driver_example(monkeypatch, fake, simulated, comfy.tiled, fake.first_stage_model.decode,
+                   caller=comfy.decode_tiled_3d)
     split = route.run(lambda: comfy.sd.VAE.decode_tiled_3d(fake, samples, tile_t=4, tile_x=8, tile_y=8,
                                                           overlap=(1, 2, 2)))
     assert same_bytes(split, stock)
     assert route.record.units > 1 and route.record.local + sum(route.record.remote.values()) == route.record.units
-    assert all(rank == 1 for rank, _unit in simulated.seen)
+    assert simulated.seen and all(rank == 1 for rank, _unit in simulated.seen)
+    assert sum(route.record.remote.values()) >= 1 and not route.record.failures
 
 
 class _Decoder(torch.nn.Module):
@@ -493,7 +546,9 @@ def _h3(comfy, dtype=torch.float32):
 @pytest.mark.parametrize("tokens", [12, 27])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("buffered", [False, True])
-def test_h3_chunked_decode_split_is_byte_identical(comfy, ranks, tokens, dtype, buffered):
+def test_h3_chunked_decode_split_is_byte_identical(comfy, ranks, tokens, dtype, buffered, monkeypatch):
+    from vae_decode_witness import h3_example
+
     torch.manual_seed(11)
     z = torch.randn(1, 24, tokens, 6, 7).to(dtype)
     driver, worker = _h3(comfy, dtype), _h3(comfy, dtype)
@@ -503,8 +558,9 @@ def test_h3_chunked_decode_split_is_byte_identical(comfy, ranks, tokens, dtype, 
         driver.decode(z, output_buffer=stock)
     else:
         stock = driver.decode(z)
-    ranks(_Ranks(lambda window: type(worker)._adaptive_decode(worker, window), delay_s=0.05))
+    simulated = ranks(_Ranks(lambda window: type(worker)._adaptive_decode(worker, window), delay_s=0.05))
     route = _route(SimpleNamespace(first_stage_model=driver), H3_CHUNK, [1])
+    h3_example(monkeypatch, route.vae, simulated)
     driver.arm_slow_first()
     if buffered:
         split = torch.full(shape, float("nan"))
@@ -518,18 +574,27 @@ def test_h3_chunked_decode_split_is_byte_identical(comfy, ranks, tokens, dtype, 
     assert sum(route.record.remote.values()) >= 1
 
 
-def test_h3_still_and_a_failing_rank_keep_the_stock_bytes(comfy, ranks):
+def test_h3_still_and_a_failing_rank_keep_the_stock_bytes(comfy, ranks, monkeypatch):
+    from vae_decode_witness import h3_example
+
     z = torch.randn(1, 24, 27, 6, 7)
     driver, worker = _h3(comfy), _h3(comfy)
     stock = driver.decode(z)
-    ranks(_Ranks(lambda window: type(worker)._adaptive_decode(worker, window),
-                 fail=lambda rank, unit: RuntimeError("sibling lost") if unit >= 3 else None))
+    with monkeypatch.context() as check:
+        check.setattr(vae_decode_remote, "sender", lambda *_: pytest.fail("fake H3 pixels dispatched"))
+        local = _route(SimpleNamespace(first_stage_model=driver), H3_CHUNK, [1])
+        assert same_bytes(local.run(lambda: driver.decode(z)), stock)
+        assert not local.record.remote and "unreviewed" in local.record.reason
+        assert "decode_temporal" not in vars(driver) and "_adaptive_decode" not in vars(driver)
+    simulated = ranks(_Ranks(lambda window: type(worker)._adaptive_decode(worker, window),
+                             fail=lambda rank, unit: RuntimeError("sibling lost") if unit >= 3 else None))
     route = _route(SimpleNamespace(first_stage_model=driver), H3_CHUNK, [1])
+    h3_example(monkeypatch, route.vae, simulated)
     driver.arm_slow_first()
     assert same_bytes(route.run(lambda: driver.decode(z)), stock)
     assert route.record.failures and "sibling lost" in route.record.failures[0]
     still = torch.randn(1, 24, 1, 6, 7)
-    route = _route(SimpleNamespace(first_stage_model=driver), H3_CHUNK, [1])
+    route = _route(route.vae, H3_CHUNK, [1])
     assert same_bytes(route.run(lambda: driver.decode(still)), driver.decode(still))
     assert route.record.units == 0 and not route.record.split
 
@@ -557,13 +622,14 @@ def test_a_real_vae_file_splits_through_the_stock_decode_and_the_worker_body(com
     vae = loader.load_vae(name)[0]
     family, why = classify(vae)
     assert family is not None and family.kind == MULTIDIM, why
-    worker = SimpleNamespace(rank=1, _setup_key=("topology",), _active_worker_args={}, uma_reserve_gb=0.0)
+    worker = SimpleNamespace(rank=1, world=2, _setup_key=("topology",), _active_worker_args={}, uma_reserve_gb=0.0)
     gpu = threading.Lock()  # the actor's GPU lock: one unit at a time
 
     class _WorkerRanks(_Ranks):
         def sender(self, handle, token, base, inputs):
             def send(rank, index):
-                request = {**base, "unit": index, "input": inputs[index]}
+                request = {**base, **vae_decode_remote.address(handle, rank, base["context"]),
+                           "unit": index, "input": inputs[index]}
 
                 def run():
                     with gpu:
@@ -580,9 +646,11 @@ def test_a_real_vae_file_splits_through_the_stock_decode_and_the_worker_body(com
         stock = vae.decode_tiled(latent, **tiled)
         route = _route(vae, MULTIDIM, [1])
         route.source = vae_decode_remote.vae_source(vae)
+        from dgx_monarch.vae_decode_census import census
         from dgx_monarch.vae_decode_env import describe
 
         route.env = describe(vae)
+        route.census = census(vae)
         split = route.run(lambda: vae.decode_tiled(latent, **tiled))
     vae_decode.drop_resident(worker)
     assert same_bytes(split, stock)

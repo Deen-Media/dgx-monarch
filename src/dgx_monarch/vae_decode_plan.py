@@ -20,15 +20,23 @@ reimplements it. Two kinds of decode loop are split:
 
 A unit whose input differs from the plan is decoded here, and so is every unit
 after it. That costs speed and never changes an output.
+
+A unit's input for a Worker is built when a rank claims the unit, by that
+rank's pump, and is not kept (``AtClaim``): the driver builds none for a unit
+it decodes itself, and at most the pump's window of inputs exists for a rank.
+A pump does no device work. A latent that lives on a device is copied to host
+memory once, by the decode thread, before the pumps start (``host_latent``),
+and its units are cut from that copy.
 """
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from .vae_decode_schedule import UnitBoard
+from .vae_decode_schedule import AfterPoll, UnitBoard
 
 
 class PlanError(RuntimeError):
@@ -68,6 +76,64 @@ def pretouched_cpu(tensor: Any) -> Any:
     out.zero_()
     out.copy_(tensor)
     return out
+
+
+def host_latent(latent: Any, dtype: Any = None) -> Any:
+    """``latent`` in host memory: itself when it is there, else one copy with its sizes and strides.
+
+    The copy keeps the latent's layout, so the tile geometry read off the latent cuts the same
+    elements from it. A cast, where one is asked for, runs first and on the latent's own device, as
+    the stock decode function casts; it is per element, so a tile cut after it holds the bytes of
+    the same tile cast alone. The pages are written from the CPU first (``pretouched_cpu``).
+    """
+    if latent.device.type == "cpu":
+        return latent
+    import torch
+
+    values = latent if dtype is None else latent.to(dtype)
+    out = torch.empty_strided(tuple(latent.shape), tuple(latent.stride()), dtype=values.dtype, device="cpu")
+    out.zero_()
+    out.copy_(values)
+    return out
+
+
+class AtClaim:
+    """Unit inputs built one at a time: ``inputs[unit]`` builds that unit's input and keeps nothing.
+
+    A rank's pump reads it when it sends a unit it claimed, so a build that fails is a failed send:
+    the rank is retired and the unit is decoded here.
+    """
+
+    def __init__(self, count: int, build: Callable[[int], Any]) -> None:
+        self._count = count
+        self._build = build
+
+    def __len__(self) -> int:
+        return self._count
+
+    def __getitem__(self, unit: int) -> Any:
+        return self._build(unit)
+
+
+_ABSENT = object()
+
+
+@contextmanager
+def instance_attribute(obj: Any, name: str, value: Any) -> Iterator[None]:
+    """Hold ``value`` as ``obj.name`` on the object for a block, then put back what the object held.
+
+    An object that held nothing under the name holds nothing afterwards, so its class's own
+    attribute shows again; one that held a value of its own gets that value back.
+    """
+    held = obj.__dict__.get(name, _ABSENT)
+    setattr(obj, name, value)
+    try:
+        yield
+    finally:
+        if held is _ABSENT:
+            obj.__dict__.pop(name, None)
+        else:
+            setattr(obj, name, held)
 
 
 def _scaled(size: int, factor: Any, downscale: bool) -> int:
@@ -128,6 +194,12 @@ def multidim_plan(original: Callable[..., Any], samples: Any, *, tile: Sequence[
     return units
 
 
+def multidim_inputs(samples: Any, plan: list[Geometry], dtype: Any) -> AtClaim:
+    """Each planned tile's input, built when a rank claims the tile."""
+    source = host_latent(samples, dtype)
+    return AtClaim(len(plan), lambda unit: multidim_input(source, plan[unit], dtype))
+
+
 def multidim_input(samples: Any, geometry: Geometry, dtype: Any) -> Any:
     """The exact tile the stock loop will cut, cast as its decode function casts it first."""
     view = samples.as_strided(geometry.size, geometry.stride,
@@ -154,7 +226,7 @@ class _Replay:
         # remote result meets the dtype and channel count of a stock one.
         self._reference: tuple[Any, int] | None = None
 
-    def _turn(self, matches: Callable[[int], bool]) -> tuple[int, bool, Any]:
+    def _turn(self, matches: Callable[[int], bool]) -> tuple[bool, Any]:
         unit = self._next
         self._next += 1
         if self.broken is None:
@@ -164,10 +236,9 @@ class _Replay:
                 self._break(f"unit {unit} differs from the plan")
         if self.broken is not None:
             self.unplanned += 1
-            return unit, False, None
-        remote, value = self._board.take(unit, max_wait_s=self._max_wait_s,
-                                         check_interrupt=self._check_interrupt)
-        return unit, remote, value
+            return False, None
+        return self._board.take(unit, max_wait_s=self._max_wait_s, validate=self._validate,
+                                check_interrupt=self._check_interrupt)
 
     def _break(self, why: str) -> None:
         self.broken = why
@@ -178,16 +249,29 @@ class _Replay:
             self._reference = (out.dtype, int(out.shape[1]))
         return out
 
-    def _usable(self, unit: int, value: Any) -> bool:
-        """Whether a remote result matches the stock results in dtype and channels."""
+    def _validate(self, unit: int, _rank: int, value: Any) -> str | AfterPoll | None:
+        """Compare against stock before the board releases or credits this reply."""
         if self._reference is None:
-            return True
+            return None
         dtype, channels = self._reference
-        if value.dtype == dtype and int(value.shape[1]) == channels:
-            return True
-        self._board.reject(unit, f"unit {unit} came back as {value.dtype} with {int(value.shape[1])} "
-                                 f"channels where the stock decode gives {dtype} with {channels}")
-        return False
+        actual_dtype, shape = value.dtype, value.shape
+        actual_channels = int(shape[1])
+        if not (actual_dtype == dtype and actual_channels == channels):
+            return (f"unit {unit} came back as {actual_dtype} with {actual_channels} "
+                    f"channels where the stock decode gives {dtype} with {channels}")
+        if self._check_interrupt is None:
+            return None
+
+        # Edge tiles may differ in size. Compare this reply only to itself
+        # across the interrupt hook, without retaining the reply on the replay.
+        extent = tuple(shape)
+
+        def stable(candidate: Any) -> str | None:
+            if candidate.dtype != actual_dtype or tuple(candidate.shape) != extent:
+                return f"unit {unit} changed dtype or shape during the interrupt check"
+            return None
+
+        return AfterPoll(stable)
 
     @property
     def consumed(self) -> int:
@@ -207,9 +291,9 @@ class MultidimReplay(_Replay):
         self._cpu_output = getattr(output_device, "type", str(output_device)) == "cpu"
 
     def __call__(self, s_in: Any) -> Any:
-        unit, remote, value = self._turn(
+        remote, value = self._turn(
             lambda unit: view_geometry(s_in, self._samples) == self._plan[unit])
-        if remote and self._usable(unit, value):
+        if remote:
             # Already on the CPU; the stock ``.to(output_device)`` moves it if needed.
             return value
         out = self._local_result(self._function(s_in))
@@ -219,12 +303,13 @@ class MultidimReplay(_Replay):
         return out
 
 
-def h3_plan(fsm: Any, z: Any) -> list[Any]:
-    """Each temporal chunk ``MiniMaxH3VideoVAE.decode_temporal`` will hand ``_adaptive_decode``.
+def h3_units(fsm: Any, z: Any) -> tuple[list[Any], AtClaim]:
+    """Each temporal chunk ``MiniMaxH3VideoVAE.decode_temporal`` will hand ``_adaptive_decode``, and its input.
 
     Read off the model's own chunk helper and attributes. The windows are
     checked against the stock loop's chunks one by one in the replay, so a
-    change upstream makes this decode run here, never a wrong frame.
+    change upstream makes this decode run here, never a wrong frame. A
+    window's input for a Worker is cut when a rank claims it.
     """
     import torch
 
@@ -234,7 +319,12 @@ def h3_plan(fsm: Any, z: Any) -> list[Any]:
         padded = torch.cat([z, z[:, :, -1:, :, :].repeat(1, 1, pad_tokens, 1, 1)], dim=2)
     step = int(fsm.tokens_chunk_size)
     span = step + int(fsm.token_overlap)
-    return [padded[:, :, index * step:index * step + span, :, :] for index in range(int(chunks))]
+
+    def windows(latent: Any) -> list[Any]:
+        return [latent[:, :, index * step:index * step + span, :, :] for index in range(int(chunks))]
+
+    host = windows(host_latent(padded))
+    return windows(padded), AtClaim(len(host), lambda unit: host[unit].contiguous())
 
 
 def h3_canvas_shape(fsm: Any, window: Any) -> tuple[int, ...]:
@@ -261,8 +351,8 @@ class H3Replay(_Replay):
             return (frames == slice(None) and z.shape == planned.shape
                     and z.dtype == planned.dtype and bool(torch.equal(z, planned)))
 
-        unit, remote, value = self._turn(matches)
-        if remote and self._usable(unit, value):
+        remote, value = self._turn(matches)
+        if remote:
             # The stock canvas lives on the decode device; so must this one.
             return value.to(device=z.device)
         return self._local_result(self._original(z, frames))

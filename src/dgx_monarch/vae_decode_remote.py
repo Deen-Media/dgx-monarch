@@ -12,8 +12,9 @@ reports and ``clear_vram`` drops.
 What crosses the wire, per unit: the unit's latent as a CPU tensor in the
 VAE's dtype (the cast the stock decode function makes first), the VAE's folder,
 name, artifact signature, header metadata and dtype, a digest of its weights
-mapped onto its file (vae_decode_env.weight_fingerprint), the output dtype, and the
-driver's decode environment (vae_decode_env.describe). The reply carries the
+mapped onto its file (vae_decode_env.weight_fingerprint), the output dtype, the
+driver's decode environment (vae_decode_env.describe) and its census of the
+VAE's code (vae_decode_census.census), which the reply echoes. The reply carries the
 decoded unit as a CPU tensor in the dtype the stock function returns: the
 output dtype for a tile, the VAE dtype for an H3 chunk canvas.
 """
@@ -24,9 +25,11 @@ from collections.abc import Callable
 from typing import Any
 
 from . import driver_exit, mesh_setup
+from .vae_decode_protocol import SCHEMA, address, require_evidence
+from .vae_decode_schedule import CensusMismatch, PlainDecline, ReplyCheck
 
 ENDPOINT = "vae_decode"
-SCHEMA = 1
+
 # The first unit a rank takes may include building its VAE from disk.
 FIRST_UNIT_TIMEOUT_S = 600.0
 UNIT_TIMEOUT_S = 300.0
@@ -68,6 +71,10 @@ def vae_source(vae: Any, *, digest: bool = True) -> dict[str, Any] | str:
     # sees them, and a Worker loads the file without them.
     if getattr(vae.patcher, "patches", None):
         return "the VAE carries weight patches a Worker would not apply, so the decode stays here"
+    from .vae_decode_census import pending_transforms
+
+    if pending_transforms(vae):
+        return "the VAE loader may transform weights at each cast, so the decode stays here"
     # The loader joined a vae folder and the name its widget lists, so the name is the path under
     # that folder as written. Links are not resolved: a symlinked file or folder, or a second name
     # for a file, keeps the name a Worker resolves in its own folder and checks by signature. The
@@ -177,17 +184,23 @@ def _worker(handle: Any, rank: int) -> Any:
 def request_base(kind: str, source: dict[str, Any], env: dict[str, Any],
                  output_dtype: Any) -> dict[str, Any]:
     """Every field of a unit request but the unit index and its latent."""
-    return {"schema": SCHEMA, "kind": kind, "vae": dict(source), "env": dict(env),
+    return {"schema": SCHEMA, "kind": kind, "vae": dict(source), "env": dict(env), "context": os.urandom(16).hex(),
             "output_dtype": None if output_dtype is None else str(output_dtype)}
 
 
-def sender(handle: Any, token: Any, base: dict[str, Any], inputs: list[Any]) -> Callable[[int, int], Any]:
-    """``send(rank, unit)``: dispatch one unit without waiting for it."""
+def sender(handle: Any, token: Any, base: dict[str, Any], inputs: Any) -> Callable[[int, int], Any]:
+    """``send(rank, unit)``: dispatch one unit without waiting for it.
+
+    ``inputs[unit]`` is read here, on the sending pump's thread, once the unit is claimed: the
+    route hands inputs that are built at that read and not kept (vae_decode_plan.AtClaim).
+    """
 
     def send(rank: int, unit: int) -> Any:
         driver_exit.refuse_new_call()
+        request = {**base, **address(handle, rank, base.get("context")), "unit": unit}
+        require_evidence(request)
         worker = _worker(handle, rank)
-        request = {**base, "unit": unit, "input": inputs[unit]}
+        request["input"] = inputs[unit]
         return mesh_setup.dispatch_endpoint(
             handle, ENDPOINT, lambda: getattr(worker, ENDPOINT).call_one(request), setup_token=token)
 
@@ -203,33 +216,71 @@ def waiter(handle: Any) -> Callable[[Any, float], Any]:
     return wait
 
 
-def acceptor(expected_dtype: Any, expected_shape: Callable[[int], tuple[int | None, ...]]
-             ) -> Callable[[Any], str | None]:
-    """Check a reply before the loop may use it: an ``ok`` CPU tensor of the unit's dtype and shape.
+def acceptor(expected_dtype: Any, expected_shape: Callable[[int], tuple[int | None, ...]], *,
+             census: str, differs: Callable[[str], None] | None = None,
+             rank: int, world: int, context: str,
+             ) -> Callable[[Any, int], str | None]:
+    """Check a reply before the loop may use it: an ``ok`` CPU tensor of the asked unit's dtype and shape.
 
-    ``expected_shape(unit)`` gives every dimension the plan knows; None is a
-    dimension only the model knows (a tile's decoded size).
+    ``accept(reply, asked)`` takes the unit the pump sent. A reply counts only
+    when it names that unit as a plain integer, so a reply made for another
+    unit never fills this one, and the shape it must have is the asked
+    unit's. ``expected_shape(unit)`` gives every dimension the plan knows;
+    None is a dimension only the model knows (a tile's decoded size).
+
+    ``census`` is the digest of the code census the request carried
+    (vae_decode_census.py). A reply counts only when it echoes that digest;
+    one that echoes another is a Worker holding other VAE code, and
+    ``differs`` is told why.
     """
-    import torch
+    def accept(reply: Any, asked: int) -> str | None:
+        if (type(reply) is not dict or any(type(key) is not str for key in reply)
+                or type(reply.get("schema")) is not int or reply["schema"] != SCHEMA):
+            return "the rank answered without the current decode proof; update the driver and the Workers together"
+        if type(reply.get("rank")) is not int or reply["rank"] != rank:
+            return "the reply names a different rank"
+        if type(reply.get("world")) is not int or reply["world"] != world:
+            return "the reply names a different world"
+        if type(reply.get("context")) is not str or reply["context"] != context:
+            return "the reply belongs to another decode"
+        host = reply.get("host")
+        where = f"rank {rank} on {host if type(host) is str else 'unknown'}"
+        unit = reply.get("unit")
+        if type(unit) is not int or unit != asked:
+            label = "<invalid>"
+            if (unit is None or type(unit) is str or type(unit) is bool or type(unit) is float
+                    or (type(unit) is int and unit.bit_length() <= 64)):
+                label = repr(unit)
+            return f"{where} answered for unit {label} where unit {asked} was asked"
+        if type(census) is not str or not census:
+            return "the driver has no code census for this reply"
+        reason = reply.get("reason")
+        reason = reason if type(reason) is str else ""
+        echoed = reply.get("census")
+        if "census" in reply and (type(echoed) is not str or echoed != census):
+            return CensusMismatch(f"{where} cannot decode with this driver's VAE code: "
+                                  f"{reason or 'its code census differs'}")
+        if reply.get("ok") is False:
+            # An early refusal can precede taking the census. A reply carrying
+            # an output despite its refusal is not a plain decline.
+            why = f"{where} declined: {reason or 'no reason given'}"
+            return why if "output" in reply else PlainDecline(why)
+        if reply.get("ok") is not True:
+            return f"{where} returned an invalid success flag"
+        if "census" not in reply:
+            return (f"{where} answered without the code census this driver sent; "
+                    "update the driver and the Workers together")
+        import torch
 
-    def accept(reply: Any) -> str | None:
-        if not isinstance(reply, dict) or reply.get("schema") != SCHEMA:
-            return "the rank answered with no schema-1 reply; update the driver and the Workers together"
-        where = f"rank {reply.get('rank')} on {reply.get('host')}"
-        if not reply.get("ok"):
-            return f"{where} declined: {reply.get('reason') or 'no reason given'}"
         output = reply.get("output")
         if not isinstance(output, torch.Tensor) or output.device.type != "cpu":
             return f"{where} returned no CPU tensor"
         if expected_dtype is not None and output.dtype != expected_dtype:
             return f"{where} returned {output.dtype}, the stock decode returns {expected_dtype}"
-        unit = reply.get("unit")
-        if not isinstance(unit, int):
-            return f"{where} returned no unit index"
-        shape = expected_shape(unit)
+        shape = expected_shape(asked)
         got = tuple(int(n) for n in output.shape)
         if len(got) != len(shape) or any(want is not None and want != have for want, have in zip(shape, got, strict=True)):
-            return f"{where} returned shape {got} for unit {unit}, expected {shape}"
+            return f"{where} returned shape {got} for unit {asked}, expected {shape}"
         return None
 
-    return accept
+    return accept if differs is None else ReplyCheck(accept, differs)

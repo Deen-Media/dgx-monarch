@@ -2037,6 +2037,11 @@ sections after them list every change.
   holds, and with the rule switched off the earlier latents came back
   ([VALIDATION](docs/VALIDATION.md#release-build-passes),
   [TROUBLESHOOTING #12](docs/TROUBLESHOOTING.md#12-bf16--large-model-load-hangs-at-0-mb-usable-uma)).
+- The one image a call VAE encode passes on an out-of-memory error raised
+  while it joins the per-image latents, as it passes on one raised on an
+  image, and stays on for the next batch. Before, it took that error for a
+  change in ComfyUI's encode: it encoded the whole batch again at once and
+  left ComfyUI's own batches in place for the rest of the process.
 - On a DGX Spark, before a VAE decode that ComfyUI prices above its free
   memory, the driver frees what the decode needs and then runs ComfyUI's
   decode unchanged. With DynamicVRAM on, ComfyUI unloads no model for a VAE,
@@ -2949,6 +2954,47 @@ sections after them list every change.
   decoder and MiniMax H3 context windows, and
   [VALIDATION](docs/VALIDATION.md#comfyui-0440-additions) lists the
   behaviours no hardware has run.
+- Worker-assisted VAE decode accepts a Worker's unit only as the answer for
+  the unit it asked. A reply labelled for another unit, or with True or a
+  negative number as its unit, is refused, and that rank is retired; before,
+  a reply for another unit of the same shape filled the unit that was asked,
+  and a unit number outside the plan left the decode waiting 660 seconds
+  before it decoded that rank's units on the driver. In-tree Workers never
+  sent either.
+- Worker-assisted VAE decode builds a unit's input when a rank claims the
+  unit and keeps none: before, every tile's or temporal chunk's input was
+  built on the CPU before the split started and held to its end (128 MiB for
+  a 1920x1080, 161-frame Wan decode at a 256 pixel tile, 52 MiB for a
+  1344x768 MiniMax H3 clip of 200 latent frames). An input that cannot be
+  built now retires that rank and the unit decodes on the driver, where
+  before it failed the decode. A latent held on a device is copied to host
+  memory once, and its units are cut from that copy.
+- Worker-assisted VAE decode leaves a MiniMax H3 VAE alone when another
+  custom node has replaced the model's chunk decode on the VAE object: the
+  decode stays on the driver, with one line saying why, and the replacement
+  stays in place. Before, the split decoded past it and then removed it
+  ([TROUBLESHOOTING #140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
+- Worker-assisted VAE decode now checks that both processes use matching
+  decoder code and settings. A custom node could previously change only the
+  driver's units, mixing different decoders in one image without an error.
+  The checks follow helpers, class definitions, inherited lookup order,
+  captured inputs and bounded tables of functions and values. They compare
+  shared decoder links, nested options and small buffers omitted from the
+  weight file. A decoder or callback that counts earlier calls through
+  its settings can keep the decode local. The checks also compare which
+  attention function each module and block will actually use.
+  A stale binding after a reload,
+  an unreadable input or an active weight transform can keep a decode local
+  even when both hosts have the same extensions installed. A warning explains
+  why. The checks cannot prove every dynamic lookup or the behavior of native
+  kernels. A Worker from before this release takes no unit until updated.
+- Worker-assisted VAE decode now checks a revision captured at startup
+  from the loaded ComfyUI package, including namespace packages. Missing,
+  ambiguous or malformed checkout evidence keeps the decode local. Restart
+  ComfyUI and the Workers after updating the checkout.
+- A Worker that cannot start a decode now returns its reason for the
+  requested unit. The driver discards replies for other units, including
+  refusals, before attributing a failure to the current decode.
 - Three fixes from the 2026-11-04 release test. The identity gate's stock
   comparison frees what the driver host can reload before it gives up, so the
   Flux 2 template renders on a fresh pair instead of refusing with its 33 GiB

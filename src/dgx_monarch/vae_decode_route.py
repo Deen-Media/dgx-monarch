@@ -1,27 +1,16 @@
 """Route ComfyUI's stock VAE decodes over the Workers (DESIGN.md section 5.6).
 
-``[worker_args] worker_vae_decode = "auto"`` in cluster.toml turns this on;
-absent or ``"off"`` keeps every decode on the driver. The Init node arms it
-for the mesh it attaches (``arm``). Armed, keyed wrappers on ComfyUI's
-``VAE.decode`` and ``VAE.decode_tiled`` see each decode the stock VAE Decode
-and VAE Decode (Tiled) nodes make, and a keyed wrapper on
-``comfy.utils.tiled_scale_multidim`` sees the tile loop inside the tiled one.
-Nothing is copied from ComfyUI: its own loops run once, on the driver, with
-only the per-unit decode swapped (vae_decode_plan.py).
-
-The exactness rule: the reference is ComfyUI's one-host tiled decode for
-that VAE (vae_decode_families.py), and the output must be byte-identical to
-it. The driver decodes its own share with the stock function and accepts a
-Worker's unit only for the exact input the stock loop asks for, built by the
-same VAE file in the same dtype under the same attention and backend flags
-(vae_decode_env.py). Fail-open: any error in the split path decodes the unit
-here, with one WARNING, so a failure costs time and never a wrong image.
+Keyed wrappers observe VAE.decode, VAE.decode_tiled and tiled_scale_multidim.
+ComfyUI's own loops run once on the driver with only the per-unit decode swapped
+(vae_decode_plan.py), keeping output byte-identical to one-host tiled decode
+(vae_decode_families.py, vae_decode_env.py). Any failure decodes locally.
 """
 from __future__ import annotations
 
 import contextvars
 import functools
 import inspect
+import math
 import threading
 import time
 import weakref
@@ -31,9 +20,12 @@ from typing import Any
 
 from . import driver_exit
 from .log import get_logger
+from .vae_decode_code import NoCensus
 from .vae_decode_families import DECODE, DECODE_TILED, H3_CHUNK, MULTIDIM, Family, classify, small_still
 from .vae_decode_schedule import UnitBoard, pump
+from .vae_decode_stock import review_driver
 from .vae_decode_telemetry import DecodeRecord, publish
+from .vae_decode_wrappers import DecodeWrapper, remember_tiled
 
 log = get_logger("dgx_monarch.vae_decode")
 
@@ -50,6 +42,7 @@ _INSTALL_LOCK = threading.Lock()
 # Process lifetime, one slot: the mesh the last Init node armed, by weak
 # reference, and its config path, which finds a respawned handle.
 _ARMED: tuple[weakref.ref, str] | None = None
+_TILED_BINDING: Any = None
 
 
 def knob(handle: Any, worker_args: dict | None = None) -> str:
@@ -61,13 +54,7 @@ def knob(handle: Any, worker_args: dict | None = None) -> str:
 
 
 def arm(handle: Any, config_path: str | None = None) -> None:
-    """Called by the Init node for the mesh it attached; never raises into Init.
-
-    The Init node passes its own ``config_path`` widget, and the setting is read from the file
-    it names, resolved as the Init node's mesh read it. A local mesh that a driver-only key
-    leaves alone comes back as the handle of its first attach, whose config does not hold the
-    edit; the route keeps the setting in its own armed state and reads no handle's copy.
-    """
+    """Arm worker-assisted decode for the mesh Init attached; never raises into Init."""
     global _ARMED
     try:
         if config_path is None:
@@ -75,7 +62,6 @@ def arm(handle: Any, config_path: str | None = None) -> None:
         else:
             from .config import find_config_path
             from .monarch_policy_io import local_settings
-
             on = knob(handle, local_settings(find_config_path(config_path or None))[0]) == "auto"
         with _LOCK:
             previous = _ARMED
@@ -109,7 +95,6 @@ def armed_handle() -> Any:
     if _live(handle):
         return handle
     from . import mesh
-
     try:
         # A copy of the registry without its lock: a concurrent attach may
         # change it, which reads as no live mesh rather than failing a decode.
@@ -127,7 +112,11 @@ def install() -> None:
     import comfy.sd
     import comfy.utils
 
+    from .vae_decode_tiled import capture_tiled, finalize_tiled
+    global _TILED_BINDING
     with _INSTALL_LOCK:
+        binding = capture_tiled(_TILED_BINDING, vars(comfy.sd.VAE).get(DECODE_TILED),
+                                vars(comfy.utils).get("tiled_scale_multidim"), _KEY)
         for entry in (DECODE, DECODE_TILED):
             current = getattr(comfy.sd.VAE, entry)
             if not getattr(current, _KEY, False):
@@ -135,6 +124,8 @@ def install() -> None:
         current = comfy.utils.tiled_scale_multidim
         if not getattr(current, _KEY, False):
             comfy.utils.tiled_scale_multidim = _tiled_wrapper(current)
+        _TILED_BINDING = finalize_tiled(binding, vars(comfy.sd.VAE).get(DECODE_TILED),
+                                        vars(comfy.utils).get("tiled_scale_multidim"))
 
 
 _LATENT_NAMES = ("samples_in", "samples")
@@ -142,15 +133,7 @@ _NAMED = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEY
 
 
 def _latent(signature: inspect.Signature, bound: inspect.BoundArguments, args: tuple, kwargs: dict) -> Any:
-    """The latent a decode was called with.
-
-    ComfyUI names it samples_in on VAE.decode and samples on VAE.decode_tiled, and a caller
-    may pass it by position or by name. Under the stock signature it is the parameter after
-    self. Under another custom node's wrapper shaped (self, *args, **kwargs) that parameter
-    holds the caller's arguments, so the latent is the first positional value; and a wrapper
-    that names it with a default leaves it unbound when the caller passes the stock name. Where
-    neither gives a value, the stock name does.
-    """
+    """The latent a decode was called with (positional, named, or under a custom wrapper)."""
     after_self = list(signature.parameters.values())[1:2]
     if after_self and after_self[0].kind in _NAMED:
         value = bound.arguments.get(after_self[0].name)
@@ -184,6 +167,10 @@ def _entry_wrapper(original: Callable[..., Any], entry: str) -> Callable[..., An
         return route.run(lambda: original(self, *args, **kwargs))
 
     setattr(decode, _KEY, True)
+    if type(entry) is str and entry == DECODE:
+        _DECODE_WRAPPER.remember(decode, original)
+    elif type(entry) is str and entry == DECODE_TILED:
+        remember_tiled(decode, original, signature, entry=True)
     return decode
 
 
@@ -210,6 +197,7 @@ def _tiled_wrapper(original: Callable[..., Any]) -> Callable[..., Any]:
         return route.split_multidim(original, arguments)
 
     setattr(tiled_scale_multidim, _KEY, True)
+    remember_tiled(tiled_scale_multidim, original, signature, entry=False)
     return tiled_scale_multidim
 
 
@@ -240,7 +228,6 @@ def _open(vae: Any, samples: Any, entry: str) -> _Route | None:
     source: dict[str, Any] | str = ""
     if not reason:
         from .vae_decode_remote import remote_ranks, vae_source
-
         ranks = remote_ranks(handle)
         if not ranks:
             reason = "no Worker rank sits on a GPU other than this driver's"
@@ -254,18 +241,21 @@ def _open(vae: Any, samples: Any, entry: str) -> _Route | None:
         record.reason = reason
         publish(record)
         return None
+    from .vae_decode_census import for_driver
     from .vae_decode_env import describe
-
-    return _Route(handle, family, vae, ranks, source, describe(vae), record)
+    code, record.reason = for_driver(vae, lambda why: log.warning(
+        "Worker-assisted VAE decode is off for this VAE while this holds: %s", why))
+    if code is None:
+        publish(record)
+        return None
+    return _Route(handle, family, vae, ranks, source, describe(vae), record, code)
 
 
 def _decode_device(vae: Any) -> str | None:
-    """The kind of device ComfyUI decodes this VAE on (``cuda`` or ``cpu``), or None when unset."""
     device = getattr(vae, "device", None)
     if device is None:
         return None
     import torch
-
     return torch.device(device).type
 
 
@@ -281,7 +271,6 @@ def _class_name(vae: Any) -> str:
 
 def _interrupt() -> None:
     import comfy.model_management as mm
-
     mm.throw_exception_if_processing_interrupted()
 
 
@@ -289,34 +278,33 @@ class _Route:
     """One stock decode call routed over the Workers."""
 
     def __init__(self, handle: Any, family: Family, vae: Any, ranks: list[int],
-                 source: dict[str, Any], env: dict[str, Any], record: DecodeRecord) -> None:
-        self.handle = handle
-        self.family = family
-        self.vae = vae
-        self.ranks = ranks
-        self.source = source
-        self.env = env
-        self.record = record
+                 source: dict[str, Any], env: dict[str, Any], record: DecodeRecord,
+                 census: dict[str, str]) -> None:
+        self.census, self.handle, self.family, self.vae = census, handle, family, vae
+        self.ranks, self.source, self.env, self.record = ranks, source, env, record
         self.token: Any = None
         self._retired: set[int] = set()
         self._notes: list[str] = []
-        self._weighed_source: dict[str, Any] | str | None = None
+        self._weighed_source: Any = None
+        self._h3_hook: Any = None
+        self._h3_temporal: Any = None
 
     def note(self, why: str) -> None:
         if why not in self._notes:
             self._notes.append(why)
 
-    def _weighed(self) -> dict[str, Any] | None:
-        """The source with the digest of the weights, or None after noting why there is none.
+    def _reviewed(self, kind: str, original: Any, function: Any) -> bool:
+        try:
+            review_driver(self.vae, kind, original, function, route=self)
+        except NoCensus as exc:
+            self.note(str(exc))
+            return False
+        return True
 
-        Taken once per routed decode, only once a plan has units for a remote
-        rank: the digest reads every byte of the VAE, about 0.1 s for Wan 2.1
-        and several seconds for MiniMax H3 video. The route lives for one
-        decode call, so no digest outlives the weights it was taken from.
-        """
+    def _weighed(self) -> dict[str, Any] | None:
+        """The source with the digest of the weights, or None after noting why there is none."""
         if self._weighed_source is None:
             from .vae_decode_remote import weighed_source  # any failure is a reason, never an error
-
             self._weighed_source = weighed_source(self.vae)
         if isinstance(self._weighed_source, str):
             self.note(self._weighed_source)
@@ -329,7 +317,6 @@ class _Route:
             with ExitStack() as stack:
                 from .mesh_session import mutation_render_session
                 from .mesh_setup import current_setup_token
-
                 try:
                     stack.enter_context(mutation_render_session(self.handle, timeout_s=SESSION_CLAIM_S))
                     with self.handle.lock:
@@ -355,30 +342,30 @@ class _Route:
     @staticmethod
     def _board(shapes: list[tuple[int, ...]], dtype: Any) -> UnitBoard:
         """A board whose budget charges each unit the bytes of its expected reply."""
-        import math
-
         import torch
 
         from .vae_decode_remote import REPLY_BUDGET_BYTES
-
         size = torch.empty((), dtype=dtype).element_size()
         return UnitBoard(len(shapes), unit_bytes=[math.prod(shape) * size for shape in shapes],
                          budget_bytes=REPLY_BUDGET_BYTES)
 
     @contextmanager
-    def _pumps(self, board: UnitBoard, kind: str, inputs: list[Any], output_dtype: Any,
+    def _pumps(self, board: UnitBoard, kind: str, inputs: Any, output_dtype: Any,
                expected: Callable[[int], tuple[int | None, ...]], reply_dtype: Any,
                source: dict[str, Any]) -> Iterator[None]:
         from . import vae_decode_remote as remote
-
+        from .vae_decode_census import digest, remember_difference
         base = remote.request_base(kind, source, self.env, output_dtype)
+        base["census"], sent = dict(self.census), digest(self.census)
+        differs = functools.partial(remember_difference, self.vae, sent)
         send = remote.sender(self.handle, self.token, base, inputs)
         wait = remote.waiter(self.handle)
-        accept = remote.acceptor(reply_dtype, expected)
         threads = []
         for rank in self.ranks:
             if rank in self._retired:
                 continue
+            accept = remote.acceptor(reply_dtype, expected, census=sent, differs=differs,
+                                     **remote.address(self.handle, rank, base["context"]))
             thread = threading.Thread(
                 target=contextvars.copy_context().run,
                 args=(pump, board, rank, send, wait),
@@ -393,35 +380,16 @@ class _Route:
             board.close()
             for thread in threads:
                 thread.join(timeout=_JOIN_S)
-            self._absorb(board)
-
-    def _absorb(self, board: UnitBoard) -> None:
-        stats = board.stats
-        self.record.units += stats.units
-        self.record.local += stats.local
-        self.record.fallback += stats.fallback
-        self.record.budget_waits += stats.budget_waits
-        self.record.peak_reply_bytes = max(self.record.peak_reply_bytes, stats.peak_bytes)
-        for rank, count in stats.remote.items():
-            self.record.remote[rank] = self.record.remote.get(rank, 0) + count
-        for failure in stats.failures:
-            self._retired.add(failure.rank)
-            self.record.failures.append(f"rank {failure.rank}: {failure.cause}")
+            self._retired |= self.record.absorb(board.stats)
 
     def _wait_s(self) -> float:
         from .vae_decode_remote import FIRST_UNIT_TIMEOUT_S
-
         return FIRST_UNIT_TIMEOUT_S + 60.0
 
     def split_multidim(self, original: Callable[..., Any], arguments: dict[str, Any]) -> Any:
-        from .vae_decode_plan import (
-            MultidimReplay,
-            PlanError,
-            multidim_input,
-            multidim_output_shapes,
-            multidim_plan,
-        )
-
+        from .vae_decode_plan import MultidimReplay, PlanError, multidim_inputs, multidim_output_shapes, multidim_plan
+        if not self._reviewed(MULTIDIM, original, arguments["function"]):
+            return original(**arguments)
         samples = arguments["samples"]
         try:
             plan = multidim_plan(
@@ -437,14 +405,18 @@ class _Route:
         source = self._weighed()
         if source is None:
             return original(**arguments)
-        inputs = [multidim_input(samples, geometry, self.vae.vae_dtype) for geometry in plan]
-        # Every dimension of a reply is checked against what the stock decode
-        # returns for that tile, so a wrong-size reply never reaches the blend.
+        try:
+            inputs = multidim_inputs(samples, plan, self.vae.vae_dtype)
+        except Exception as exc:
+            self.note(f"the latent could not be copied to host memory ({type(exc).__name__}: {exc})")
+            return original(**arguments)
         shapes = multidim_output_shapes(plan, arguments["upscale_amount"], int(arguments["out_channels"]))
         output_dtype = self.vae.vae_output_dtype()
         board = self._board(shapes, output_dtype)
         replay = MultidimReplay(board, plan, samples, arguments["function"], arguments["output_device"],
                                 max_wait_s=self._wait_s(), check_interrupt=_interrupt)
+        if not self._reviewed(MULTIDIM, original, arguments["function"]):
+            return original(**arguments)
         with self._pumps(board, MULTIDIM, inputs, output_dtype, shapes.__getitem__, output_dtype, source):
             result = original(**{**arguments, "function": replay})
         self._broken(replay)
@@ -452,19 +424,37 @@ class _Route:
 
     @contextmanager
     def _h3_shadow(self) -> Iterator[None]:
+        from .vae_decode_plan import instance_attribute
         fsm = self.vae.first_stage_model
-        fsm.decode_temporal = functools.partial(self.split_h3, fsm)
-        try:
+        own = vars(type(fsm))
+        raw_temporal = own.get("decode_temporal")
+        if not self._reviewed(H3_CHUNK, raw_temporal, own.get("_adaptive_decode")):
             yield
+            return
+        self._h3_temporal, self._h3_hook = raw_temporal, functools.partial(self.split_h3, fsm)
+        try:
+            with instance_attribute(fsm, "decode_temporal", self._h3_hook):
+                yield
         finally:
-            fsm.__dict__.pop("decode_temporal", None)
+            self._h3_hook = None
+            self._h3_temporal = None
 
     def split_h3(self, fsm: Any, z: Any, output_buffer: Any = None) -> Any:
-        from .vae_decode_plan import H3Replay, h3_canvas_shape, h3_plan
-
-        original = functools.partial(type(fsm).decode_temporal, fsm)
+        from .vae_decode_plan import H3Replay, h3_canvas_shape, h3_units, instance_attribute
+        own = vars(type(fsm))
+        saved = self._h3_temporal if self._h3_temporal is not None else own.get("decode_temporal")
+        if saved is None:
+            self.note("the driver MiniMax H3 decode_temporal method is missing")
+            return type(fsm).decode_temporal(fsm, z, output_buffer)
+        original = functools.partial(saved, fsm)
+        live = own.get("decode_temporal")
+        if not self._reviewed(H3_CHUNK, live, own.get("_adaptive_decode")):
+            return original(z, output_buffer)
+        if live is not saved:
+            self.note("the driver MiniMax H3 decode_temporal method changed before dispatch")
+            return original(z, output_buffer)
         try:
-            plan = h3_plan(fsm, z)
+            plan, inputs = h3_units(fsm, z)
         except Exception as exc:
             self.note(f"the H3 chunk plan could not be read ({type(exc).__name__}: {exc})")
             return original(z, output_buffer)
@@ -475,20 +465,26 @@ class _Route:
         if source is None:
             return original(z, output_buffer)
         if output_buffer is not None and output_buffer.device.type == "cpu":
-            output_buffer.zero_()  # pre-touch from the CPU before the GPU writes it
-        inputs = [window.contiguous().cpu() for window in plan]
-        shapes = [h3_canvas_shape(fsm, window) for window in plan]
-        board = self._board(shapes, z.dtype)
-        replay = H3Replay(board, plan, fsm, max_wait_s=self._wait_s(), check_interrupt=_interrupt)
-        fsm._adaptive_decode = replay
+            output_buffer.zero_()
         try:
-            # The canvas dtype is the decoder's, which a quantized decoder may
-            # not share with the latent, so the replay checks it against the
-            # first stock canvas instead of here.
-            with self._pumps(board, H3_CHUNK, inputs, None, shapes.__getitem__, None, source):
+            shapes = [h3_canvas_shape(fsm, window) for window in plan]
+            board = self._board(shapes, z.dtype)
+            replay = H3Replay(board, plan, fsm, max_wait_s=self._wait_s(), check_interrupt=_interrupt)
+        except Exception as exc:
+            self.note(f"the H3 replay could not be prepared ({type(exc).__name__}: {exc})")
+            return original(z, output_buffer)
+        own = vars(type(fsm))
+        live = own.get("decode_temporal")
+        if not self._reviewed(H3_CHUNK, live, own.get("_adaptive_decode")):
+            return original(z, output_buffer)
+        if live is not saved:
+            self.note("the driver MiniMax H3 decode_temporal method changed before dispatch")
+            return original(z, output_buffer)
+        try:
+            with instance_attribute(fsm, "_adaptive_decode", replay), \
+                    self._pumps(board, H3_CHUNK, inputs, None, shapes.__getitem__, None, source):
                 return original(z, output_buffer)
         finally:
-            fsm.__dict__.pop("_adaptive_decode", None)
             self._broken(replay)
 
     def _broken(self, replay: Any) -> None:
@@ -497,3 +493,6 @@ class _Route:
             self.record.fallback += replay.unplanned
             self.record.failures.append(f"the stock loop left the plan ({replay.broken}); "
                                         "this driver decoded the rest")
+
+
+_DECODE_WRAPPER = DecodeWrapper(_entry_wrapper, _KEY, _latent, _open)

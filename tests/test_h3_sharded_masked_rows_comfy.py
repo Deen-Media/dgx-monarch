@@ -66,6 +66,17 @@ LAYOUTS = {"even": (6, 2, (4, 4), 3), "padded": (5, 2, (4, 4), 4), "odd-grid": (
 MASKS = ("user", "carry", "carry-and-user", "all-ones", "all-zeros", "audio")
 
 
+@pytest.fixture(autouse=True)
+def one_blas_thread():
+    """Hold one CPU thread on both sides so x86_64 BLAS reductions compare forwards, not thread schedules."""
+    threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        yield
+    finally:
+        torch.set_num_threads(threads)
+
+
 def _is_comfy_module(name: str) -> bool:
     return name in ("folder_paths", "comfy", "nodes", "node_helpers") or name.startswith(("comfy.", "comfy_"))
 

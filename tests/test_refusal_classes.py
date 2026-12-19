@@ -251,6 +251,9 @@ NOT_REFUSAL_CLASSES = frozenset({
     # driver's own stock decode, so neither ever answers a render.
     "Decline",
     "PlanError",
+    # The same for a VAE whose code no Worker can be shown to hold: the decode
+    # runs on the driver with the stock code (2026-12-08).
+    "NoCensus",
     "WorkerSpawnError",
     "_Abort",
     "_InvalidQuantConfError",

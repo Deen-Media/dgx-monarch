@@ -2612,21 +2612,30 @@ while a Worker builds its VAE in one dtype, so its decode may differ. So does
 a VAE with quantized layers, which Load VAE builds to compute in a dtype of its
 own (float16 unless it is given one) while a Worker builds them in the VAE
 dtype, and any decode on a driver whose ComfyUI decodes on the CPU
-(`--cpu-vae` or `--cpu`), since a Worker decodes on its GPU. Each
-decode
-logs one line saying whether it split and why not
+(`--cpu-vae` or `--cpu`), since a Worker decodes on its GPU, and a MiniMax H3
+VAE on which another extension replaced the model's own chunk decode, which
+the split would decode past. The driver and each Worker compare the VAE's
+code and decoder settings. A difference keeps that rank's units on the
+driver. Replacing a method on the VAE object or one of its modules, adding
+a forward hook or applying an object patch keeps the whole decode local.
+Each decode logs whether it split and gives the reason when it stayed local
 ([TROUBLESHOOTING #140](TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
 
 **Limits.**
 
 - Each Worker needs the driver's VAE file under the same name in its own
   `models/vae` folder with the same artifact signature, and the same ComfyUI
-  commit, torch and CUDA build and comfy-kitchen release. The name is the one
+  commit, torch and CUDA build, and comfy-kitchen and einops releases.
+  Update the driver and Workers together. A Worker missing the current
+  decode checks cannot supply a unit. The commit is the
+  one each process loaded, so restart ComfyUI and the Workers after a pull.
+  The name is the one
   Load VAE lists, so a file or folder under `models/vae` that is a symlink to
   other storage splits under that name. A Worker adopts the
   driver's VAE dtype, attention functions and torch backend flags for the
   decode, so a driver started with `--use-sage-attention` needs the sage
-  package on every Worker host. Any difference makes that rank decline, and
+  package on every Worker host. Each attention function must also match
+  the driver's code at that location. If the check fails, that rank declines and
   the driver decodes its units. The Worker also checks that the weights it
   loaded match a digest of the driver's, mapped onto the file's own entries
   at the VAE's compute dtype, which costs the driver one read of the whole
@@ -2634,8 +2643,9 @@ logs one line saying whether it split and why not
   MiniMax H3 video's, measured on a GB10's CPU under load until hardware
   times it. A VAE file whose loader renames or converts its entries (FLUX.2's
   diffusers-layout VAE, Mage's, the LTX audio VAEs, none of them split
-  families) would decline that check, and so would a VAE with weight patches
-  on its patcher.
+  families) would decline that check. A VAE with weight patches or a
+  function that changes a weight or bias at cast time stays on the driver.
+  Such a function can change the result while leaving the file untouched.
 - A Worker that took a unit keeps the decode VAE resident beside its DiT until
   `clear_vram`, `unload` or a teardown that releases models drops it: about
   5 GB for the MiniMax H3 video VAE in fp16 or bf16 (twice that in fp32) and

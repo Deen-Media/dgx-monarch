@@ -22,7 +22,10 @@ MiniMax H3 decoders in ComfyUI 0.44.0 or newer: the Sol-H3-VAE decoder
 (``noncausal``) decodes the whole clip in one pass, with no temporal chunk for
 a Worker, and the p-h3-image VAE (``PH3ImageVAE``) decodes one frame, as does
 the MiniMax-H3-Image VAE (``MiniMaxH3ImageVAE``) of ComfyUI 0.45.0 or newer, which
-ComfyUI's loader flags ``not_video``.
+ComfyUI's loader flags ``not_video``. So does a MiniMax H3 VAE object on which
+another extension replaced ``decode_temporal`` or ``_adaptive_decode``: the
+split stands in for both on the object and calls the class's own, so it would
+decode past the replacement, and no Worker holds it.
 """
 from __future__ import annotations
 
@@ -57,6 +60,8 @@ _CLASSES = {
 }
 _HUNYUAN15_DECODER = "comfy.ldm.hunyuan_video.vae_refiner.Decoder"
 _H3_CLASS = "comfy.ldm.minimax.vae.MiniMaxH3VideoVAE"
+# The two methods the split stands in for on a MiniMax H3 VAE object (vae_decode_route.py).
+_H3_SHADOWED = ("decode_temporal", "_adaptive_decode")
 _SUPPORTED = ("MiniMax H3, Wan 2.1 and 2.2, HunyuanVideo 1.0 and 1.5 and LTX video VAEs "
               "split (docs/MODELS.md)")
 
@@ -103,6 +108,16 @@ def classify(vae: Any) -> tuple[Family | None, str]:
         if not getattr(vae, "handles_tiling", False) or getattr(fsm, "decoder", None) is None:
             return None, ("this ComfyUI decodes the MiniMax H3 VAE some other way than its own "
                           "chunked decode, so the split cannot replay it")
+        from .vae_decode_census import NoCensus, held
+
+        try:
+            own = held(fsm)
+        except NoCensus as exc:
+            return None, str(exc)
+        replaced = [name for name in _H3_SHADOWED if name in own]
+        if replaced:
+            return None, (f"another extension replaced {' and '.join(replaced)} on this MiniMax H3 VAE "
+                          "object, which the split would decode past and no Worker holds")
         return (None, _QUANTIZED) if _quantized(fsm) else (_H3, "")
     if name == "comfy.ldm.cogvideo.vae.AutoencoderKLCogVideoX":
         return None, "CogVideoX tiles frames inside its spatial loop, so its tiles are not independent"

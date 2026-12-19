@@ -5,15 +5,18 @@ flags never reach the actors (they start with a bare argv), so a driver run
 with ``--bf16-vae`` or ``--use-sage-attention`` decodes differently from a
 default actor. Three rules follow, applied by the Worker before each unit:
 
-* Compared, never adopted: the ComfyUI commit, torch and CUDA versions, the
-  comfy-kitchen release and the VAE class. A difference means a different
-  decode function, so that rank declines and the driver decodes its units.
+* Compared, never adopted: the ComfyUI commit each process loaded (read once,
+  when it imports ComfyUI, not from the checkout at each decode), torch and
+  CUDA versions, the comfy-kitchen and einops releases and the VAE class. A difference
+  means a different decode function, so that rank declines and the driver
+  decodes its units.
 * Adopted for the decode: the VAE dtype (the Worker builds its VAE with the
   driver's), the output dtype, the attention function each VAE module calls
   and the torch backend flags that change matmul and convolution numerics.
   The Worker sets them under its GPU lock and puts its own back after.
-* An attention kernel the Worker cannot run (one ComfyUI registers only when
-  its package imports, such as sage) is a decline, not a substitution.
+* Each global or instance binding needs a matching digest of the resolved
+  attention function and its helpers. Missing kernels and unreadable or
+  changed code keep the unit on the driver.
 """
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ import importlib
 import os
 import sys
 import threading
+import types
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -29,7 +33,7 @@ from typing import Any
 from .log import get_logger
 
 log = get_logger("dgx_monarch.vae_decode")
-COMPARED = ("comfy", "torch", "cuda", "kitchen", "vae_class")
+COMPARED = ("comfy", "torch", "cuda", "kitchen", "einops", "vae_class")
 # (scope, error kind) pairs already logged by warn_once; a scope's pairs go when forget(scope) runs.
 _WARNED: set[tuple[str, str]] = set()
 _WARNED_LOCK = threading.Lock()
@@ -65,37 +69,34 @@ def _registry() -> dict[str, Any]:
     return dict(getattr(attention, "REGISTERED_ATTENTION_FUNCTIONS", {}) or {})
 
 
-def _binding(fn: Any, registry: dict[str, Any]) -> dict[str, Any]:
-    key = next((name for name, value in registry.items() if value is fn), None)
-    return {"name": qualified(fn), "registry": key}
+def _sites(fsm: Any) -> dict[str, Any]:
+    """The actual module and instance locations at which this model binds attention."""
+    from .vae_decode_graph import Graph, attributes
+
+    sites: dict[str, Any] = {}
+    for path, module in Graph(fsm, precision_only=True).nodes:
+        owner = vars(type)["__module__"].__get__(type(module))
+        if type(owner) is not str:
+            raise Decline("the decoder has an unreadable attention owner")
+        namespace = sys.modules.get(owner)
+        if type(namespace) is types.ModuleType and callable(vars(namespace).get(_ATTENTION_NAME)):
+            sites[_GLOBAL + owner] = namespace
+        if _ATTENTION_NAME in attributes(module):
+            sites[_ATTRIBUTE + ":" + path] = module
+    return sites
 
 
 def attention_bindings(fsm: Any) -> dict[str, dict[str, Any]]:
-    """The attention function each module of the VAE calls, by where it is bound.
+    """Send the choice and its code for each site, even when names coincide."""
+    from .vae_decode_census import attention_digest
 
-    A module-level ``optimized_attention`` (MiniMax H3's decoder imports
-    ComfyUI's global choice by name) and an instance attribute of that name
-    (the Wan VAE picks one at construction) are the two seams in ComfyUI's
-    VAEs; both are recorded so a Worker can bind the driver's choice.
-    """
     registry = _registry()
     out: dict[str, dict[str, Any]] = {}
-    owners: set[str] = set()
-    attributes: dict[str, Any] = {}
-    for module in fsm.modules():
-        owner = type(module).__module__
-        if owner not in owners:
-            owners.add(owner)
-            fn = getattr(sys.modules.get(owner), _ATTENTION_NAME, None)
-            if callable(fn):
-                out[_GLOBAL + owner] = _binding(fn, registry)
-        fn = module.__dict__.get(_ATTENTION_NAME)
-        if callable(fn):
-            attributes[qualified(fn)] = fn
-    if len(attributes) == 1:
-        out[_ATTRIBUTE] = _binding(next(iter(attributes.values())), registry)
-    elif attributes:
-        out[_ATTRIBUTE] = {"name": ",".join(sorted(attributes)), "registry": None}
+    for site, target in _sites(fsm).items():
+        fn = vars(target)[_ATTENTION_NAME]
+        key = next((name for name, value in registry.items() if value is fn), None)
+        name = qualified(fn) if type(fn) is types.FunctionType and type(fn.__module__) is str else "unreadable"
+        out[site] = {"name": name, "registry": key, "code": attention_digest(fn)}
     return out
 
 
@@ -117,18 +118,47 @@ def backend_flags() -> dict[str, Any]:
     return flags
 
 
+# The ComfyUI commit this process loaded, once read (loaded_comfy_commit).
+_LOADED_COMFY: list[str] = []
+_LOADED_LOCK = threading.Lock()
+
+
+def loaded_comfy_commit() -> str:
+    """Retain the first checkout reading after import, including an unknown revision.
+
+    A checkout pulled or switched under a running process leaves the code it
+    runs as it was, so a commit read from disk at each decode would claim a
+    match the code does not have. The driver's root package and a Worker's
+    bootstrap call this as soon as ComfyUI is imported, and every later call
+    returns that reading. It reads the checkout ``comfy`` was imported from
+    and never raises. A checkout first read later cannot identify already loaded code.
+    """
+    with _LOADED_LOCK:
+        if _LOADED_COMFY:
+            return _LOADED_COMFY[0]
+        try:
+            from .gate_ledger_io import _git_dirs
+            from .vae_decode_reads import checked_revision, loaded_root
+
+            root = loaded_root()
+            commit = checked_revision(_git_dirs(root)) if root else "unknown"
+        except Exception:
+            commit = "unknown"
+        _LOADED_COMFY.append(commit)
+        return commit
+
+
 def describe(vae: Any) -> dict[str, Any]:
     """This process's decode environment for ``vae`` (a ``comfy.sd.VAE``)."""
     import torch
 
-    from .gate_ledger import comfy_commit
-
     fsm = vae.first_stage_model
     return {
-        "comfy": comfy_commit(),
+        "comfy": loaded_comfy_commit(),
         "torch": str(torch.__version__),
         "cuda": str(torch.version.cuda),
         "kitchen": _dist_version("comfy-kitchen", "comfy_kitchen"),
+        "einops": _dist_version("einops"),
         "vae_class": qualified(type(fsm)),
         "attention": attention_bindings(fsm),
         "flags": backend_flags(),
@@ -337,8 +367,16 @@ def _hash_file_entries(digest: Any, path: str, header: Any, keys: list[str], nam
         os.close(fd)
 
 
+def known_revision(value: Any) -> bool:
+    """Require positive evidence in the checkout label both peers send."""
+    return (type(value) is str and len(value) == 12 and value != "0" * 12
+            and all(ch in "0123456789abcdef" for ch in value))
+
+
 def mismatches(driver: dict[str, Any], here: dict[str, Any]) -> list[str]:
     """The compared fields that differ, as ``field: here != driver`` text."""
+    if not known_revision(driver.get("comfy")) or not known_revision(here.get("comfy")):
+        return ["the loaded ComfyUI revision is missing or unreadable"]
     return [f"{name} {here.get(name)!r} differs from the driver's {driver.get(name)!r}"
             for name in COMPARED if here.get(name) != driver.get(name)]
 
@@ -384,11 +422,13 @@ def _set_flag(name: str, value: Any) -> None:
 def _apply_flags(wanted: dict[str, Any]) -> None:
     """Set ``wanted``, the float32 matmul precision last.
 
-    ``cuda.matmul.allow_tf32`` is a legacy alias of that precision. On torch
-    2.12 and later, writing the alias after the precision, even the value it
-    already reads, mixes the legacy and new state and the precision getter
-    raises. Written last, the precision sets every backend at once and the
-    alias reads the value that precision implies.
+    ``cuda.matmul.allow_tf32`` is a legacy alias of that precision. Writing
+    the alias, after the precision, to a value that precision does not imply
+    ("high", then False) leaves torch's legacy and new state mixed, and the
+    precision getter raises. Writing the value the alias already reads
+    changes nothing. Both were measured on torch 2.12.0 and 2.15.0. Written
+    last, the precision sets every backend at once and the alias reads the
+    value that precision implies.
     """
     for name, value in wanted.items():
         if name != _PRECISION:
@@ -414,16 +454,20 @@ def adopted(fsm: Any, driver: dict[str, Any]) -> Iterator[None]:
     """
     registry = _registry()
     plans: list[tuple[Any, str, Any]] = []
-    for key, binding in dict(driver.get("attention") or {}).items():
-        if key.startswith(_GLOBAL):
-            module = sys.modules.get(key[len(_GLOBAL):])
-            if module is None or not hasattr(module, _ATTENTION_NAME):
-                raise Decline(f"this host's {key[len(_GLOBAL):]} has no {_ATTENTION_NAME}")
-            plans.append((module, _ATTENTION_NAME, _resolve(binding, registry)))
-        elif key == _ATTRIBUTE:
-            fn = _resolve(binding, registry)
-            plans.extend((module, _ATTENTION_NAME, fn) for module in fsm.modules()
-                         if _ATTENTION_NAME in module.__dict__)
+    from .vae_decode_census import attention_digest
+
+    sites = _sites(fsm)
+    sent = driver.get("attention", {})
+    if not isinstance(sent, dict) or sites.keys() != sent.keys():
+        raise Decline("the attention binding sites differ between this host and the driver")
+    for key, target in sites.items():
+        binding = sent[key]
+        if not isinstance(binding, dict) or not binding.get("code"):
+            raise Decline(f"no readable attention code from the driver at {key}")
+        fn = _resolve(binding, registry)
+        if attention_digest(fn) != binding["code"]:
+            raise Decline(f"attention code differs from the driver's at {key}")
+        plans.append((target, _ATTENTION_NAME, fn))
     here = backend_flags()
     flags = {name: value for name, value in dict(driver.get("flags") or {}).items()
              if name in here and here[name] != value}

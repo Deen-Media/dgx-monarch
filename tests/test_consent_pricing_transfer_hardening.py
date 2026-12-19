@@ -217,12 +217,15 @@ def test_split_vae_detects_driver_cache_mismatch_and_worker_swap(tmp_path, monke
     monkeypatch.setattr("dgx_monarch.actor.comfy_bridge.resolve_model_path", lambda _f, _n: str(vae_file))
     monkeypatch.setattr("dgx_monarch.gate_artifacts.artifact_signature", lambda _p: "sig-same")
 
+    from tests.vae_decode_wire_helpers import destination, environment, evidence
+
     spec = vae_decode._validated({
-        "schema": 1, "kind": "multidim", "unit": 0, "input": torch.zeros(1, 4, 1, 2, 2),
+        **evidence(), **destination(), "kind": "multidim", "unit": 0,
+        "input": torch.zeros(1, 4, 1, 2, 2),
         "vae": {"folder": "vae", "name": "demo.safetensors", "signature": "sig-same",
                 "metadata": None, "dtype": "torch.float32", "weight_fingerprint": fp_driver},
         "output_dtype": "torch.float32",
-        "env": {"vae_class": f"{Net.__module__}.{Net.__qualname__}"},
+        "env": environment(vae_class=f"{Net.__module__}.{Net.__qualname__}"),
     })
     worker = SimpleNamespace(uma_reserve_gb=0.0)
     with pytest.raises(vae_decode.Decline, match="differ from the driver's VAE"):

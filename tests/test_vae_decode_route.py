@@ -7,13 +7,19 @@ not set up and a mesh with no rank on another GPU all run the reference decode
 and log one INFO line naming why. The knob defaults to off. The wire carries
 the unit's latent, the VAE's file identity and dtype, the output dtype and the
 driver's decode environment, and a reply is used only as an ``ok`` CPU tensor
-of the expected dtype and shape.
+of the expected dtype and shape, for the unit that was asked. A unit's input
+is built when a rank claims it, and a MiniMax H3 VAE object that another
+extension patched decodes here with its patch left in place; small loops
+stand in for ComfyUI's, and tests/test_vae_decode_split_comfy.py holds the
+bytes against the real ones.
 """
 from __future__ import annotations
 
+import functools
 import logging
 import sys
 import threading
+import time
 import types
 from types import SimpleNamespace
 
@@ -21,6 +27,7 @@ import pytest
 import torch
 
 from dgx_monarch import vae_decode_remote, vae_decode_route, vae_decode_telemetry
+from dgx_monarch.vae_decode_census import digest
 from dgx_monarch.vae_decode_families import (
     DECODE,
     DECODE_TILED,
@@ -30,7 +37,9 @@ from dgx_monarch.vae_decode_families import (
     classify,
     small_still,
 )
+from dgx_monarch.vae_decode_schedule import UnitBoard, pump
 from dgx_monarch.vae_decode_telemetry import DecodeRecord
+from vae_decode_wire_helpers import destination, environment, evidence
 
 
 def _fsm(qualified, **attributes):
@@ -174,7 +183,16 @@ def _open(monkeypatch, vae, samples, entry, *, handle="armed", ranks=(1,), sourc
         "folder": "vae", "name": "wan_2.1_vae.safetensors", "signature": "abc", "metadata": None,
         "dtype": "torch.bfloat16"})
     monkeypatch.setattr("dgx_monarch.vae_decode_env.describe", lambda _vae: {"vae_class": "x"})
+
+    def taken(_vae, _say):  # these VAEs are stand-ins with no modules; tests/test_vae_decode_census.py holds the census
+        _CENSUS_TAKEN.append(entry)
+        return {"tree": "t"}, ""
+
+    monkeypatch.setattr("dgx_monarch.vae_decode_census.for_driver", taken)
     return vae_decode_route._open(vae, samples, entry)
+
+
+_CENSUS_TAKEN: list[str] = []
 
 
 @pytest.mark.parametrize("case,expected", [
@@ -206,10 +224,12 @@ def test_a_decode_that_stays_here_logs_one_info_line(monkeypatch, caplog, case, 
         kwargs["ranks"] = ()
     elif case == "no_file":
         kwargs["source"] = "the VAE did not come from a VAE loader file, so no Worker can load the same bytes"
+    _CENSUS_TAKEN.clear()
     assert _open(monkeypatch, vae, samples, entry, **kwargs) is None
     lines = [record.getMessage() for record in caplog.records if record.name == "dgx_monarch.vae_decode"]
     assert len(lines) == 1 and lines[0].startswith("VAE decode not split (") and expected in lines[0]
     assert vae_decode_telemetry.last()["split"] is False
+    assert _CENSUS_TAKEN == []  # the VAE's code is read only for a decode that would ask a rank
 
 
 def test_a_minimax_h3_still_stays_here(monkeypatch, caplog):
@@ -225,6 +245,7 @@ def test_an_eligible_decode_opens_a_route(monkeypatch):
                   torch.empty(1, 16, 21, 60, 104), DECODE_TILED, ranks=(1, 2, 3))
     assert route is not None and route.family.name == "wan21" and route.ranks == [1, 2, 3]
     assert route.source["name"] == "wan_2.1_vae.safetensors"
+    assert route.census == {"tree": "t"} and _CENSUS_TAKEN[-1:] == [DECODE_TILED]
 
 
 def test_remote_ranks_skip_the_drivers_own_gpu(monkeypatch):
@@ -244,9 +265,10 @@ def test_remote_ranks_skip_the_drivers_own_gpu(monkeypatch):
 def test_the_wire_shape():
     base = vae_decode_remote.request_base(
         MULTIDIM, {"folder": "vae", "name": "a.safetensors", "signature": "s", "metadata": {"k": "v"},
-                   "dtype": "torch.bfloat16"}, {"vae_class": "c"}, torch.float32)
-    assert set(base) == {"schema", "kind", "vae", "env", "output_dtype"}
-    assert base["schema"] == 1 and base["kind"] == MULTIDIM and base["output_dtype"] == "torch.float32"
+                   "dtype": "torch.bfloat16", "weight_fingerprint": "a" * 32}, environment(), torch.float32)
+    assert set(base) == {"schema", "kind", "vae", "env", "output_dtype", "context"}
+    base["census"] = evidence()["census"]
+    assert base["schema"] == 2 and base["kind"] == MULTIDIM and base["output_dtype"] == "torch.float32"
     assert vae_decode_remote.request_base(H3_CHUNK, {}, {}, None)["output_dtype"] is None
     sent = {}
 
@@ -275,14 +297,70 @@ def test_the_wire_shape():
 
 
 def test_a_reply_is_used_only_as_the_expected_tensor():
-    accept = vae_decode_remote.acceptor(torch.float32, lambda unit: (1, 3, None, None))
-    good = {"schema": 1, "ok": True, "unit": 2, "rank": 1, "host": "sibling", "output": torch.zeros(1, 3, 8, 9)}
-    assert accept(good) is None
-    assert "declined: not the driver's file" in accept({**good, "ok": False, "reason": "not the driver's file"})
-    assert "returned torch.float16" in accept({**good, "output": torch.zeros(1, 3, 8, 9, dtype=torch.float16)})
-    assert "returned shape (1, 4, 8, 9)" in accept({**good, "output": torch.zeros(1, 4, 8, 9)})
-    assert "no schema-1 reply" in accept({**good, "schema": 2})
-    assert "no CPU tensor" in accept({**good, "output": [1, 2]})
+    accept = vae_decode_remote.acceptor(torch.float32, lambda unit: (1, 3, None, None), census="abc", **destination())
+    good = {"schema": 2, **destination(), "census": "abc", "ok": True, "unit": 2, "rank": 1, "host": "sibling", "output": torch.zeros(1, 3, 8, 9)}
+    assert accept(good, 2) is None
+    assert "declined: not the driver's file" in accept({**good, "ok": False, "reason": "not the driver's file"}, 2)
+    assert "returned torch.float16" in accept({**good, "output": torch.zeros(1, 3, 8, 9, dtype=torch.float16)}, 2)
+    assert "returned shape (1, 4, 8, 9)" in accept({**good, "output": torch.zeros(1, 4, 8, 9)}, 2)
+    assert "without the current decode proof" in accept({**good, "schema": 1}, 2)
+    assert "no CPU tensor" in accept({**good, "output": [1, 2]}, 2)
+
+
+_REPLY_SHAPES = [(1, 3, 8, 9), (1, 3, 8, 9), (1, 3, 8, 9), (1, 3, 4, 4)]
+
+
+def _made_for(unit, label=None):
+    """A Worker's reply holding the tensor made for ``unit``, labelled ``label`` (the unit itself by default)."""
+    return {"schema": 2, "ok": True, "census": "abc", **destination(), "host": "sibling", "unit": unit if label is None else label,
+            "output": torch.full(_REPLY_SHAPES[unit], float(unit))}
+
+
+def test_a_reply_counts_only_for_the_unit_that_was_asked():
+    accept = vae_decode_remote.acceptor(torch.float32, _REPLY_SHAPES.__getitem__, census="abc", **destination())
+    assert accept(_made_for(1), 1) is None
+    assert "answered for unit 1 where unit 0 was asked" in accept(_made_for(1), 0)  # the same shape, another unit
+    for label in (True, -3, 99, 1.0, "1"):
+        assert f"answered for unit {label!r} where unit 1 was asked" in accept(_made_for(1, label), 1)
+    unlabelled = {key: value for key, value in _made_for(1).items() if key != "unit"}
+    assert "answered for unit None where unit 1 was asked" in accept(unlabelled, 1)
+    # The shape is the asked unit's: unit 3 is smaller than the tensor made for unit 1.
+    assert "returned shape (1, 3, 8, 9) for unit 3, expected (1, 3, 4, 4)" in accept(_made_for(1, 3), 3)
+
+
+def _one_rank(reply_for):
+    """The real pump and reply check for rank 1 over a real board; ``reply_for(unit)`` is the rank's answer."""
+    board = UnitBoard(len(_REPLY_SHAPES))
+    pump(board, 1, lambda _rank, unit: unit, lambda unit, _timeout_s: reply_for(unit),
+         first_timeout_s=1, unit_timeout_s=1,
+         accept=vae_decode_remote.acceptor(torch.float32, _REPLY_SHAPES.__getitem__, census="abc", **destination()),
+         unwrap=lambda reply: reply["output"])
+    return board
+
+
+@pytest.mark.parametrize("reply_for", [
+    lambda unit: _made_for(unit, 99),            # a unit the plan does not hold
+    lambda unit: _made_for((unit + 1) % 3),      # another unit's tensor under that unit's own label
+    lambda unit: _made_for(unit, True if unit == 1 else unit),  # True where unit 1 was asked
+    lambda unit: _made_for(unit, unit - 4),      # the same place counted from the end
+], ids=["out of range", "another unit", "a bool", "negative"])
+def test_a_reply_for_another_unit_never_fills_a_unit_and_never_stalls_the_loop(reply_for):
+    board = _one_rank(reply_for)
+    assert [failure.rank for failure in board.stats.failures] == [1]
+    started = time.monotonic()
+    for unit in range(len(_REPLY_SHAPES)):
+        remote, value = board.take(unit, max_wait_s=30)
+        # A unit comes from the rank only as the tensor made for it; every other unit is decoded here.
+        assert not remote or torch.equal(value, torch.full(_REPLY_SHAPES[unit], float(unit)))
+    assert time.monotonic() - started < 5
+
+
+def test_replies_for_the_units_asked_fill_them():
+    board = _one_rank(_made_for)
+    assert not board.stats.failures
+    for unit in range(1, len(_REPLY_SHAPES)):
+        remote, value = board.take(unit, max_wait_s=1)
+        assert remote and torch.equal(value, torch.full(_REPLY_SHAPES[unit], float(unit)))
 
 
 def test_the_vae_source_names_the_loader_file(monkeypatch, tmp_path):
@@ -353,3 +431,415 @@ def test_each_tile_has_its_full_expected_shape_and_its_bytes_on_the_board():
     assert board._budget == vae_decode_remote.REPLY_BUDGET_BYTES == 2 << 30
     bf16 = vae_decode_route._Route._board([(1, 3, 28, 768, 1344)], torch.bfloat16)
     assert bf16._unit_bytes == [3 * 28 * 768 * 1344 * 2]
+
+
+class _Chunked:
+    """The MiniMax H3 VAE's chunk loop in small: ``decode_temporal`` hands ``_adaptive_decode`` windows of
+    five latent frames plus two of overlap and joins what comes back."""
+
+    tokens_chunk_size, token_overlap, vae_ratio, vae_ratio_t = 5, 2, 1, 1
+    decoder = SimpleNamespace(out_channels=3)
+
+    def modules(self):
+        return iter([self])
+
+    def _decode_temporal_chunks(self, tokens):
+        return (-tokens) % self.tokens_chunk_size, -(-tokens // self.tokens_chunk_size)
+
+    def _adaptive_decode(self, z, frames=slice(None)):
+        # Multiplies and adds only: each is rounded the same way in any vector width or memory layout.
+        return z[:, :3] * 0.5 + z[:, 3:6]
+
+    def decode_temporal(self, z, output_buffer=None):
+        pad, chunks = self._decode_temporal_chunks(z.shape[2])
+        if pad:
+            z = torch.cat([z, z[:, :, -1:].repeat(1, 1, pad, 1, 1)], dim=2)
+        step, span = self.tokens_chunk_size, self.tokens_chunk_size + self.token_overlap
+        return torch.cat([self._adaptive_decode(z[:, :, index * step:index * step + span])[:, :, :step]
+                          for index in range(chunks)], dim=2)
+
+
+_Chunked.__module__, _Chunked.__qualname__ = "comfy.ldm.minimax.vae", "MiniMaxH3VideoVAE"
+
+
+def _h3_vae():
+    return SimpleNamespace(first_stage_model=_Chunked(), latent_dim=3, handles_tiling=True, not_video=False,
+                           upscale_index_formula=None, latent_channels=24, spacial_compression_decode=lambda: 16)
+
+
+def _same_bytes(left, right):
+    return (left.dtype == right.dtype and left.shape == right.shape
+            and torch.equal(left.contiguous().view(torch.uint8), right.contiguous().view(torch.uint8)))
+
+
+@pytest.mark.parametrize("name", ["decode_temporal", "_adaptive_decode"])
+def test_an_h3_vae_object_another_extension_patched_decodes_here_and_keeps_its_patch(monkeypatch, caplog, name):
+    """The split replaces these two methods on the VAE object and calls the class's own, so a
+    replacement another extension put there would be bypassed. Such a decode stays here: its result
+    is the patched decode's, bytes for bytes, and the patch is still on the object afterwards."""
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    vae = _h3_vae()
+    fsm = vae.first_stage_model
+    stock = getattr(type(fsm), name)
+
+    def patched(z, *args, **kwargs):
+        return stock(fsm, z, *args, **kwargs) + 0.25
+
+    setattr(fsm, name, patched)
+    torch.manual_seed(5)
+    z = torch.randn(1, 24, 12, 4, 4)
+    expected = fsm.decode_temporal(z)
+    assert not _same_bytes(expected, _Chunked().decode_temporal(z))  # the patch changes the picture
+
+    def decode(self, samples_in):
+        return self.first_stage_model.decode_temporal(samples_in)
+
+    monkeypatch.setattr(vae_decode_route, "_ARMED", object())
+    monkeypatch.setattr(vae_decode_route, "armed_handle", lambda: _handle())
+    monkeypatch.setattr(vae_decode_remote, "remote_ranks", lambda _handle: [1])
+    monkeypatch.setattr(vae_decode_remote, "vae_source", lambda _vae: {"folder": "vae", "name": "h3.safetensors"})
+    monkeypatch.setattr("dgx_monarch.vae_decode_env.describe", lambda _vae: {"vae_class": "x"})
+    monkeypatch.setattr(vae_decode_remote, "sender", lambda *_args: pytest.fail("a unit left this driver"))
+    monkeypatch.setattr(vae_decode_route, "_interrupt", lambda: None)
+    routed = vae_decode_route._entry_wrapper(decode, DECODE)(vae, z)
+    assert _same_bytes(routed, expected)
+    assert fsm.__dict__.get(name) is patched
+    lines = [record.getMessage() for record in caplog.records if record.name == "dgx_monarch.vae_decode"]
+    assert len(lines) == 1 and lines[0].startswith("VAE decode not split (") and name in lines[0], lines
+    # Without the patch the same object splits again.
+    delattr(fsm, name)
+    assert classify(vae)[0] is not None
+
+
+def test_the_h3_shadow_puts_back_what_the_vae_object_held():
+    fsm = _Chunked()
+    held = lambda z, output_buffer=None: "held"  # noqa: E731 - an instance attribute, as a patch is
+    fsm.decode_temporal = held
+    route = SimpleNamespace(vae=SimpleNamespace(first_stage_model=fsm), split_h3=lambda *a, **k: "split",
+                            _reviewed=lambda *_a: True, _h3_hook=None)
+    with vae_decode_route._Route._h3_shadow(route):
+        assert fsm.decode_temporal(None) == "split"
+    assert fsm.__dict__["decode_temporal"] is held
+    del fsm.decode_temporal
+    with vae_decode_route._Route._h3_shadow(route):
+        assert fsm.decode_temporal(None) == "split"
+    assert "decode_temporal" not in fsm.__dict__
+
+
+class _Sends:
+    """One simulated rank whose sender reads its unit's input the way the real one does, on the pump's thread."""
+
+    def __init__(self, compute, fail_build=()):
+        self.compute, self.fail_build = compute, set(fail_build)
+        self.inputs = None
+        self.at_start = None
+        self.built: list[tuple[int, str]] = []
+
+    def sender(self, handle, token, base, inputs):
+        self.inputs = inputs
+        self.at_start = isinstance(inputs, (list, tuple))  # every input already built and held
+
+        def send(rank, unit):
+            if unit in self.fail_build:
+                raise MemoryError(f"no room for the input of unit {unit}")
+            latent = inputs[unit]
+            self.built.append((unit, threading.current_thread().name))
+            return {"schema": 2, "ok": True, "unit": unit, "host": "sibling", "census": digest(base["census"]),
+                    **vae_decode_remote.address(handle, rank, base["context"]),
+                    "output": self.compute(latent)}
+        return send
+
+    @staticmethod
+    def waiter(handle):
+        return lambda reply, _timeout_s: reply
+
+
+def _route_for(monkeypatch, vae, kind, simulated):
+    from dgx_monarch.vae_decode_families import Family
+
+    monkeypatch.setattr(vae_decode_remote, "sender", simulated.sender)
+    monkeypatch.setattr(vae_decode_remote, "waiter", simulated.waiter)
+    monkeypatch.setattr(vae_decode_route, "_interrupt", lambda: None)
+    source = {"folder": "vae", "name": "x.safetensors", "signature": "s"}
+    route = vae_decode_route._Route(_handle(), Family("test", kind, frozenset({DECODE, DECODE_TILED})), vae, [1],
+                                    source, environment(), DecodeRecord(family="test", entry=DECODE_TILED), evidence()["census"])
+    route._weighed_source = {**source, "weight_fingerprint": "w"}  # a stand-in VAE has no file to weigh
+    return route
+
+
+def _row_loop(samples, function, tile, overlap, upscale_amount, out_channels, output_device, downscale=False,
+              index_formulas=None, pbar=None):
+    """A tile loop in one dimension, with the stock loop's arguments: each tile is a view of ``samples``."""
+    return torch.cat([function(samples[..., start:start + tile[0]])
+                      for start in range(0, samples.shape[-1], tile[0])], dim=-1)
+
+
+def _tile_arguments(samples, function):
+    return {"samples": samples, "function": function, "tile": (8,), "overlap": 0, "upscale_amount": 1,
+            "out_channels": 3, "output_device": "cpu", "downscale": False, "index_formulas": None, "pbar": None}
+
+
+def _slow_once(function, delay_s=0.3):
+    """Hold the driver on its first unit so the simulated rank claims before the loop moves on."""
+    state = {"first": True}
+
+    def held(x):
+        if state.pop("first", False):
+            time.sleep(delay_s)
+        return function(x)
+    return held
+
+
+def _tile_decode(x):
+    return x[:, :3].to(torch.float32) * 0.5 + 0.125
+
+
+@pytest.mark.parametrize("kind", [MULTIDIM, H3_CHUNK])
+def test_simulated_tile_and_window_workers_have_no_production_permission(monkeypatch, kind):
+    peer = _Sends(_tile_decode)
+    vae = (_h3_vae() if kind == H3_CHUNK else
+           SimpleNamespace(vae_dtype=torch.float32, vae_output_dtype=lambda: torch.float32))
+    route = _route_for(monkeypatch, vae, kind, peer)
+    monkeypatch.setattr(vae_decode_remote, "sender", lambda *_: pytest.fail("unreviewed unit dispatched"))
+    if kind == H3_CHUNK:
+        z = torch.arange(24 * 23, dtype=torch.float32).reshape(1, 24, 23, 1, 1)
+        expected = vae.first_stage_model.decode_temporal(z)
+        result = route.split_h3(vae.first_stage_model, z)
+    else:
+        args = _tile_arguments(torch.arange(256, dtype=torch.float32).reshape(1, 4, 64), _tile_decode)
+        expected = _row_loop(**args)
+        result = route.split_multidim(_row_loop, args)
+    assert _same_bytes(result, expected)
+    assert not peer.built and not route.record.remote and not route.record.failures
+    assert len(route._notes) == 1 and "unreviewed" in route._notes[0]
+
+
+def test_a_tile_input_is_built_when_a_rank_claims_it_and_none_for_a_tile_decoded_here(monkeypatch):
+    """Nothing is built before the split starts: a rank's pump builds its unit's input when it sends
+    it, under the stock inference mode the latent was made in, and the output keeps the unsplit bytes."""
+    from vae_decode_witness import driver_example
+
+    with torch.inference_mode():
+        torch.manual_seed(3)
+        samples = torch.randn(1, 4, 64)
+        stock = _row_loop(**_tile_arguments(samples, _tile_decode))
+        simulated = _Sends(_tile_decode)
+        vae = SimpleNamespace(vae_dtype=torch.float32, vae_output_dtype=lambda: torch.float32)
+        route = _route_for(monkeypatch, vae, MULTIDIM, simulated)
+        operation = _slow_once(_tile_decode)
+        driver_example(monkeypatch, vae, simulated, _row_loop, operation)
+        split = route.split_multidim(_row_loop, _tile_arguments(samples, operation))
+    assert _same_bytes(split, stock)
+    assert simulated.at_start is False
+    remote = sum(route.record.remote.values())
+    assert 1 <= remote <= len(simulated.built) < route.record.units == 8
+    assert all(thread.startswith("dgxm-vae-decode-rank") for _unit, thread in simulated.built)
+    assert not route.record.failures
+
+
+def test_an_input_that_cannot_be_built_retires_the_rank_and_the_decode_keeps_its_bytes(monkeypatch):
+    from vae_decode_witness import driver_example
+
+    torch.manual_seed(3)
+    samples = torch.randn(1, 4, 64)
+    stock = _row_loop(**_tile_arguments(samples, _tile_decode))
+    vae = SimpleNamespace(vae_dtype=torch.float32, vae_output_dtype=lambda: torch.float32)
+    from dgx_monarch import vae_decode_plan
+
+    real = vae_decode_plan.multidim_input
+
+    def no_room(source, geometry, dtype):
+        if geometry.offset // 8 % 8 == 6:  # the seventh tile along the row
+            raise MemoryError("no room for a tile input")
+        return real(source, geometry, dtype)
+
+    monkeypatch.setattr(vae_decode_plan, "multidim_input", no_room)
+    simulated = _Sends(_tile_decode)
+    route = _route_for(monkeypatch, vae, MULTIDIM, simulated)
+    operation = _slow_once(_tile_decode)
+    driver_example(monkeypatch, vae, simulated, _row_loop, operation)
+    split = route.split_multidim(_row_loop, _tile_arguments(samples, operation))
+    assert _same_bytes(split, stock)
+    assert len(route.record.failures) == 1 and "could not send unit 6: MemoryError" in route.record.failures[0]
+    assert route.record.local + sum(route.record.remote.values()) == route.record.units == 8
+    # A second tile loop in the same decode asks that rank nothing: it stays retired.
+    sent, remote = list(simulated.built), dict(route.record.remote)
+    operation = _slow_once(_tile_decode)
+    driver_example(monkeypatch, vae, simulated, _row_loop, operation)
+    again = route.split_multidim(_row_loop, _tile_arguments(samples, operation))
+    assert _same_bytes(again, stock) and simulated.built == sent and route.record.remote == remote
+    assert route.record.units == 16 and len(route.record.failures) == 1
+
+
+def test_a_latent_that_cannot_be_copied_to_host_memory_decodes_here_with_the_stock_bytes(monkeypatch):
+    """The host copy of a device latent is made before any rank is asked. One that fails (no room,
+    or a layout a copy cannot keep, such as an expanded batch) costs the split and nothing else."""
+    from dgx_monarch import vae_decode_plan
+    from vae_decode_witness import driver_example
+
+    torch.manual_seed(4)
+    samples = torch.randn(1, 4, 64)
+    stock = _row_loop(**_tile_arguments(samples, _tile_decode))
+    vae = SimpleNamespace(vae_dtype=torch.float32, vae_output_dtype=lambda: torch.float32)
+
+    def no_copy(latent, dtype=None):
+        raise RuntimeError("more than one element of the written-to tensor refers to a single memory location")
+
+    monkeypatch.setattr(vae_decode_plan, "host_latent", no_copy)
+    simulated = _Sends(_tile_decode)
+    route = _route_for(monkeypatch, vae, MULTIDIM, simulated)
+    review = driver_example(monkeypatch, vae, simulated, _row_loop, _tile_decode)
+    with pytest.raises(AssertionError):
+        review(vae, MULTIDIM, _row_loop, _slow_once(_tile_decode))
+    with pytest.raises(AssertionError):
+        review(SimpleNamespace(), MULTIDIM, _row_loop, _tile_decode)
+    split = route.split_multidim(_row_loop, _tile_arguments(samples, _tile_decode))
+    assert _same_bytes(split, stock)
+    assert simulated.built == [] and not route.record.remote and not route.record.failures
+    assert any("could not be copied to host memory (RuntimeError" in note for note in route._notes)
+
+
+def test_an_h3_window_input_is_cut_when_a_rank_claims_it(monkeypatch):
+    from vae_decode_witness import h3_example
+
+    torch.manual_seed(9)
+    z = torch.randn(1, 24, 23, 4, 4)
+    fsm = _Chunked()
+    stock = fsm.decode_temporal(z)
+    worker = _Chunked()
+    simulated = _Sends(worker._adaptive_decode)
+    route = _route_for(monkeypatch, SimpleNamespace(first_stage_model=fsm), H3_CHUNK, simulated)
+    slow = _slow_once(functools.partial(_Chunked._adaptive_decode, fsm))
+    monkeypatch.setattr(_Chunked, "_adaptive_decode", lambda self, z, frames=slice(None): slow(z))
+    h3_example(monkeypatch, route.vae, simulated)
+    split = route.split_h3(fsm, z)
+    assert _same_bytes(split, stock)
+    assert simulated.at_start is False
+    assert 1 <= sum(route.record.remote.values()) <= len(simulated.built) < route.record.units == 5
+    assert all(thread.startswith("dgxm-vae-decode-rank") for _unit, thread in simulated.built)
+    # Each read cuts the window again and keeps nothing: the bytes of the stock loop's own window.
+    pad = z[:, :, -1:].repeat(1, 1, 2, 1, 1)
+    window = torch.cat([z, pad], dim=2)[:, :, 20:27]
+    assert _same_bytes(simulated.inputs[4], window) and simulated.inputs[4] is not simulated.inputs[4]
+    assert "_adaptive_decode" not in fsm.__dict__
+
+
+def test_a_latent_on_a_device_is_copied_to_host_memory_once_with_its_own_layout():
+    """Pump threads do no device work: the decode thread copies a device latent once, cast first as
+    the stock decode casts, and the latent's own tile geometry cuts the same bytes from the copy."""
+    from dgx_monarch.vae_decode_plan import host_latent, multidim_input, multidim_plan
+
+    torch.manual_seed(2)
+    base = torch.randn(2, 4, 64, 3)
+    samples = base[..., 1].transpose(0, 1)[:, :, ::2].transpose(0, 1)  # a view with strides of its own
+    assert not samples.is_contiguous() and host_latent(samples, torch.bfloat16) is samples
+    plan = multidim_plan(_row_loop, samples, tile=(8,), overlap=0, upscale_amount=1, out_channels=3,
+                         downscale=False, index_formulas=None)
+    casts = []
+
+    def cast(dtype):
+        casts.append(dtype)
+        return samples.to(dtype)
+
+    on_device = SimpleNamespace(device=SimpleNamespace(type="cuda"), shape=samples.shape, stride=samples.stride,
+                                to=cast)
+    for dtype in (torch.float32, torch.bfloat16):
+        casts.clear()
+        host = host_latent(on_device, dtype)
+        assert casts == [dtype] and host.device.type == "cpu" and host.dtype == dtype
+        assert tuple(host.stride()) == tuple(samples.stride()) and host is not samples
+        assert len(plan) == 4
+        for geometry in plan:
+            assert _same_bytes(multidim_input(host, geometry, dtype), multidim_input(samples, geometry, dtype))
+
+
+def test_the_real_sender_builds_a_units_input_at_its_send_and_none_before(monkeypatch):
+    """The sender itself, not a stand-in: making it reads no input, and each ``send`` builds the one
+    unit it was asked for, once, on the thread that sends."""
+    import dgx_monarch.mesh_setup as mesh_setup
+    from dgx_monarch.vae_decode_plan import AtClaim
+
+    built, sent = [], []
+
+    def build(unit):
+        built.append((unit, threading.current_thread().name))
+        return torch.full((1, 2), float(unit))
+
+    class Endpoint:
+        def call_one(self, request):
+            sent.append((request["unit"], request["input"]))
+            return "future"
+
+    worker = SimpleNamespace(vae_decode=Endpoint())
+    handle = _handle(world=2, gpus_per_host=1, workers=SimpleNamespace(
+        extent=SimpleNamespace(labels=["hosts", "gpus"]), slice=lambda **coords: worker))
+    monkeypatch.setattr(mesh_setup, "dispatch_endpoint", lambda handle, name, send_, setup_token=None: send_())
+    send = vae_decode_remote.sender(handle, None, evidence(), AtClaim(4, build))
+    assert built == []
+    answers = []
+    pump_thread = threading.Thread(target=lambda: answers.append(send(1, 2)), name="a-pump")
+    pump_thread.start()
+    pump_thread.join()
+    assert answers == ["future"] and built == [(2, "a-pump")]
+    assert send(1, 0) == "future"
+    assert built == [(2, "a-pump"), (0, threading.current_thread().name)]
+    assert [unit for unit, _input in sent] == [2, 0]
+    assert all(torch.equal(value, torch.full((1, 2), float(unit))) for unit, value in sent)
+
+
+def _marked_host_copy(monkeypatch):
+    """Stand in for the one host copy: a CPU tensor no cut of the original latent could hold."""
+    from dgx_monarch import vae_decode_plan
+
+    calls = []
+
+    def host_latent(latent, dtype=None):
+        calls.append(threading.current_thread().name)
+        return (latent if dtype is None else latent.to(dtype)) + 100.0
+
+    monkeypatch.setattr(vae_decode_plan, "host_latent", host_latent)
+    return calls
+
+
+def test_every_tile_input_is_cut_from_the_one_host_copy_made_on_the_calling_thread(monkeypatch):
+    """A pump does no device work: a tile sent to a Worker comes from the host copy, never from the
+    caller's latent, and the copy is made once, before any pump could read it."""
+    from dgx_monarch.vae_decode_plan import multidim_input, multidim_inputs, multidim_plan
+
+    calls = _marked_host_copy(monkeypatch)
+    torch.manual_seed(21)
+    samples = torch.randn(1, 4, 64)
+    plan = multidim_plan(_row_loop, samples, tile=(8,), overlap=0, upscale_amount=1, out_channels=3,
+                         downscale=False, index_formulas=None)
+    inputs = multidim_inputs(samples, plan, torch.float32)
+    assert calls == [threading.current_thread().name]
+    read = []
+    reader = threading.Thread(target=lambda: read.extend(inputs[unit] for unit in range(len(inputs))), name="a-pump")
+    reader.start()
+    reader.join()
+    assert calls == [threading.current_thread().name] and len(read) == len(plan) > 1
+    for geometry, tile in zip(plan, read, strict=True):
+        assert _same_bytes(tile, multidim_input(samples + 100.0, geometry, torch.float32))
+        assert not _same_bytes(tile, multidim_input(samples, geometry, torch.float32))
+
+
+def test_every_h3_window_input_is_cut_from_the_one_host_copy_made_on_the_calling_thread(monkeypatch):
+    """The same for the MiniMax H3 chunks: the driver's own windows are the latent's, a Worker's are
+    cut from the host copy of the padded latent."""
+    from dgx_monarch.vae_decode_plan import h3_units
+
+    calls = _marked_host_copy(monkeypatch)
+    torch.manual_seed(22)
+    z = torch.randn(1, 24, 23, 4, 4)
+    windows, inputs = h3_units(_Chunked(), z)
+    assert calls == [threading.current_thread().name]
+    read = []
+    reader = threading.Thread(target=lambda: read.extend(inputs[unit] for unit in range(len(inputs))), name="a-pump")
+    reader.start()
+    reader.join()
+    assert calls == [threading.current_thread().name] and len(read) == len(windows) == 5
+    padded = torch.cat([z, z[:, :, -1:].repeat(1, 1, 2, 1, 1)], dim=2)
+    for index, (window, sent) in enumerate(zip(windows, read, strict=True)):
+        mine = padded[:, :, index * 5:index * 5 + 7]
+        assert _same_bytes(window, mine)  # the driver's own window is the latent's
+        assert _same_bytes(sent, mine + 100.0) and sent.is_contiguous()

@@ -106,7 +106,17 @@ on:
       - "tests/test_compile_surface.py"
       - "tests/test_int8_gemm_kitchen_version.py"
       - "tests/test_vae_decode_split_comfy.py"
+      - "tests/test_vae_decode_coverage.py"
+      - "tests/test_vae_decode_arguments.py"
+      - "tests/test_vae_decode_captures.py"
+      - "tests/test_vae_decode_classes.py"
+      - "tests/test_vae_decode_bookkeeping.py"
+      - "tests/test_vae_decode_callback_state.py"
+      - "tests/test_vae_decode_history.py"
+      - "tests/vae_decode_wire_helpers.py"
+      - "tests/vae_decode_witness.py"
       - "tests/test_vae_decode_driver_side.py"
+      - "tests/test_vae_decode_stock_guards.py"
       - "tests/test_vae_weight_fingerprint.py"
       - "tests/test_vae_decode_route.py"
       - "tests/test_driver_uma_memory.py"
@@ -620,7 +630,9 @@ jobs:
       # second loads a small real Wan VAE through Load VAE and holds what the
       # driver decides before a split: the file name a Worker loads, a keyword
       # latent, a CPU decode, an unreadable environment and quantized layers.
-      # The third builds ComfyUI's own VAEs, under DynamicVRAM on the driver and
+      # The third traces a generated CPU unit for each supported decoder and
+      # checks that removing the entry point from the evidence is detected.
+      # The fourth builds ComfyUI's own VAEs, under DynamicVRAM on the driver and
       # stock on a Worker, and checks the weight digest maps each file's entries
       # onto the model, an entry ComfyUI builds that the file lacks included.
       # The regular CI job has no ComfyUI, so they skip there.
@@ -630,6 +642,14 @@ jobs:
           COMFYUI_DIR: ../ComfyUI
         run: >-
           pytest -q tests/test_vae_decode_split_comfy.py tests/test_vae_decode_driver_side.py
+          tests/test_vae_decode_coverage.py
+          tests/test_vae_decode_arguments.py
+          tests/test_vae_decode_captures.py
+          tests/test_vae_decode_classes.py
+          tests/test_vae_decode_bookkeeping.py
+          tests/test_vae_decode_callback_state.py
+          tests/test_vae_decode_history.py
+          tests/test_vae_decode_stock_guards.py
           tests/test_vae_weight_fingerprint.py
       # The driver's unified-memory reading (driver_uma_memory.py) adds stock's
       # cached-free term to MemAvailable: on a device that answers as a GB10,
@@ -782,7 +802,15 @@ jobs:
           tests/test_lora_shape_guard.py
           tests/test_moss_image_skip_end_to_end.py
           tests/test_vae_decode_split_comfy.py
+          tests/test_vae_decode_coverage.py
+          tests/test_vae_decode_arguments.py
+          tests/test_vae_decode_captures.py
+          tests/test_vae_decode_classes.py
+          tests/test_vae_decode_bookkeeping.py
+          tests/test_vae_decode_callback_state.py
+          tests/test_vae_decode_history.py
           tests/test_vae_decode_driver_side.py
+          tests/test_vae_decode_stock_guards.py
           tests/test_vae_weight_fingerprint.py
           tests/test_driver_uma_memory.py
           tests/test_load_renames.py

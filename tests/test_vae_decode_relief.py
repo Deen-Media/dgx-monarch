@@ -28,6 +28,15 @@ GIB = 2 ** 30
 SHORT_READING = 64 * 2 ** 20
 
 
+@pytest.fixture(autouse=True)
+def _restore_blas_threads():
+    threads = torch.get_num_threads()
+    try:
+        yield
+    finally:
+        torch.set_num_threads(threads)
+
+
 class _Flux:
     """A diffusion model."""
 

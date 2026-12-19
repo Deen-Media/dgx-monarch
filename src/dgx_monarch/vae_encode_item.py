@@ -43,10 +43,13 @@ stops setting any of the three attributes, the call is left whole.
 
 It steps aside, once and for the life of the process, when ComfyUI does not
 behave as this version expects: a call with arguments it does not know, a
-batch it cannot slice, or results it cannot join. Stock's whole-batch encode
-answers then and from then on, one WARNING says why, and ``dgxm doctor`` shows
-it. An error ComfyUI itself raises while encoding an image (out of memory, a
-cancelled prompt) is passed on as it is; nothing is run again after it.
+batch it cannot slice, or results that are not one image's latent each
+(another type, shape, dtype or device). Stock's whole-batch encode answers
+then and from then on, one WARNING says why, and ``dgxm doctor`` shows it. An
+error ComfyUI itself raises while encoding an image (out of memory, a
+cancelled prompt) is passed on as it is, and so is running out of memory
+while joining the results; nothing is run again after either, and the rule
+stays on.
 """
 from __future__ import annotations
 
@@ -108,20 +111,25 @@ def takes_items(vae: Any, tensor: Any) -> bool:
     return latent_dim == 3 and getattr(vae, "not_video", None) is True
 
 
-def _join(parts: list[Any]) -> Any:
-    """The per-image results as one batch, or an error if they are not what one image's encode returns.
+def _not_one_image_each(parts: list[Any]) -> str | None:
+    """Why the per-image results are not what one image's encode returns, or None when they are.
 
-    ``torch.cat`` widens mixed dtypes without a word, so results that differ in dtype are an error here.
+    ``torch.cat`` widens mixed dtypes without a word, so results that differ in dtype are named
+    here, and so are those it refuses or may refuse: results on two devices, a sparse result (stock
+    returns a dense one), and a tensor subclass, which can answer the join with code of its own.
     """
     import torch
 
     first = parts[0]
     for part in parts:
-        if not isinstance(part, torch.Tensor):
-            raise TypeError(f"an encode of one image returned {type(part).__name__}, not a tensor")
-        if part.shape[0] != 1 or part.shape[1:] != first.shape[1:] or part.dtype != first.dtype:
-            raise ValueError(f"an encode of one image returned shape {tuple(part.shape)} {part.dtype}")
-    return torch.cat(parts, dim=0)
+        if type(part) is not torch.Tensor:
+            return f"an encode of one image returned {type(part).__name__}, not a plain tensor"
+        if part.layout != torch.strided:
+            return f"an encode of one image returned a {part.layout} tensor, not a dense one"
+        if (part.shape[0] != 1 or part.shape[1:] != first.shape[1:] or part.dtype != first.dtype
+                or part.device != first.device):
+            return f"an encode of one image returned shape {tuple(part.shape)} {part.dtype} on {part.device}"
+    return None
 
 
 def by_item(original: Callable[..., Any]) -> Callable[..., Any]:
@@ -156,10 +164,21 @@ def by_item(original: Callable[..., Any]) -> Callable[..., Any]:
         # Stock's own call on one image. What it raises is stock's error and is passed on.
         parts = [original(self, item) for item in items]
         try:
-            return _join(parts)
+            problem = _not_one_image_each(parts)
         except Exception as exc:
-            step_aside(f"the per-image results could not be joined: {type(exc).__name__}: {exc}")
+            problem = f"{type(exc).__name__}: {exc}"
+        if problem is not None:
+            del parts  # the whole batch encodes without the results it replaces held beside it
+            step_aside(f"the per-image results could not be joined: {problem}")
             return original(self, *args, **kwargs)
+        import torch
+
+        # Let the join report its own errors. In particular, after an allocation failure
+        # retrying with the entire batch would increase memory pressure.
+        try:
+            return torch.cat(parts, dim=0)
+        finally:
+            del parts  # an error leaves without this frame holding the results
 
     setattr(one_image_a_call, _KEY, True)
     return one_image_a_call
