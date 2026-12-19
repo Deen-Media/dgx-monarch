@@ -14,14 +14,14 @@ rank is left alone inside a collective.
 """
 from __future__ import annotations
 
-import importlib.util
-import os
+import importlib
 import sys
 from pathlib import Path
 
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from real_comfy_helpers import restore_comfy_modules, snapshot_comfy_parents
 
 REPO = Path(__file__).resolve().parents[1]
@@ -377,29 +377,27 @@ def test_the_wrapper_refuses_after_a_partial_load(monkeypatch):
     assert executor.calls == 1
 
 
-def _resolve_comfy_dir() -> str | None:
-    configured = os.environ.get("COMFYUI_DIR") or os.environ.get("COMFY_DIR")
-    if configured:
-        return os.path.abspath(configured)
-    try:
-        if importlib.util.find_spec("comfy.patcher_extension") is not None:
-            return None
-    except (ImportError, ValueError):
-        pass
-    return os.path.abspath(os.path.expanduser("~/ComfyUI"))
-
-
 def test_install_is_world_gated_and_idempotent(monkeypatch):
     before = dict(sys.modules)
     parent_attrs = snapshot_comfy_parents(before)
     path_before = list(sys.path)
     comfy_dir: str | None = None
     try:
-        comfy_dir = _resolve_comfy_dir()
-        if comfy_dir and os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+        configured = comfy_dir_configured()
+        comfy_path = optional_comfy_dir()
+        comfy_dir = str(comfy_path) if comfy_path is not None else None
+        if comfy_dir is not None and comfy_dir not in sys.path:
             sys.path.insert(0, comfy_dir)
-        pe = pytest.importorskip(
-            "comfy.patcher_extension", reason="no ComfyUI on sys.path (canary job covers it)")
+        if not configured and not has_comfy_options(comfy_dir):
+            pytest.skip("no ComfyUI on sys.path (canary job covers it)")
+        pe = (
+            importlib.import_module("comfy.patcher_extension")
+            if configured
+            else pytest.importorskip(
+                "comfy.patcher_extension",
+                reason="no ComfyUI on sys.path (canary job covers it)",
+            )
+        )
 
         class _Patcher:
             def __init__(self):

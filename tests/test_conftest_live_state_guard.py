@@ -65,14 +65,23 @@ def test_the_guarded_folders_are_the_four_of_the_home_the_session_started_with()
     assert REAL_LEDGER == os.path.join(REAL_STATE, "actor-procs.json")
 
 
-def test_the_session_runs_in_a_private_home_of_its_own():
+def test_the_session_runs_in_a_private_home_of_its_own(tmp_path):
     """Path.home() is not the operator's: every default under ~ lands in the stand-in."""
     assert Path.home() == Path(STAND_IN_HOME) != Path(_OPERATOR_HOME)
     assert os.path.expanduser("~") == STAND_IN_HOME == os.environ["HOME"]
     info = os.lstat(STAND_IN_HOME)
     assert info.st_uid == os.geteuid() and info.st_mode & 0o077 == 0
-    assert not any(name in os.environ for name in
-                   ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"))
+    assert not any(
+        name in os.environ
+        for name in (
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "DGXM_CLUSTER_TOML",
+        )
+    )
+    assert os.environ.get("DGXM_FAMILY_MEMO_PATH") == str(tmp_path / "family_memo.json")
     for rel in (".local/state/dgx-monarch", ".config/systemd/user", ".config/dgx-monarch",
                 ".local/share/dgx-monarch"):
         assert not os.path.realpath(Path.home() / rel).startswith(_OPERATOR_HOME + os.sep)
@@ -860,6 +869,8 @@ import pytest
 
 STATE = Path(os.environ["INNER_OPERATOR_HOME"]) / ".local/state/dgx-monarch"
 _STOP = threading.Event()
+IMPORT_CLUSTER = os.environ.get("DGXM_CLUSTER_TOML")
+IMPORT_MEMO = os.environ.get("DGXM_FAMILY_MEMO_PATH")
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -874,9 +885,11 @@ def _module_setup_writes():
     yield
 
 
-def test_inherited_project_path_variables_are_cleared():
+def test_inherited_project_path_variables_are_cleared(tmp_path):
+    assert IMPORT_CLUSTER is None
+    assert IMPORT_MEMO is None
     assert "DGXM_CLUSTER_TOML" not in os.environ
-    assert "DGXM_FAMILY_MEMO_PATH" not in os.environ
+    assert os.environ.get("DGXM_FAMILY_MEMO_PATH") == str(tmp_path / "family_memo.json")
 
 
 def test_leaked_tracker_thread_fails_teardown():
@@ -906,6 +919,8 @@ def test_xfail_comfy_and_env_leak_stays_failed_without_duplicate_notes():
             "DGXM_FAMILY_MEMO_PATH": str(tmp_path / "inherited-memo.json"),
         },
     )
+    assert "PASSED test_inner_live.py::test_inherited_project_path_variables_are_cleared" in out, out[-3000:]
+    assert "FAILED test_inner_live.py::test_inherited_project_path_variables_are_cleared" not in out, out[-3000:]
     assert "ERROR test_inner_live.py::test_inherited_project_path_variables_are_cleared" in out, out[-3000:]
     assert "module-in-proc" in out, out[-3000:]
     assert "module-child" in out, out[-3000:]
@@ -916,6 +931,7 @@ def test_xfail_comfy_and_env_leak_stays_failed_without_duplicate_notes():
     assert "ERROR test_inner_live.py::test_xfail_comfy_and_env_leak_stays_failed_without_duplicate_notes" in out, out[-3000:]
     assert "secret-value-not-printed" not in out, out[-3000:]
     assert out.count("left comfy modules or sys.path changed") == 1, out[-3000:]
+    assert "3 passed, 1 xfailed, 3 errors" in out, out[-3000:]
 
 
 def test_module_fixture_skip_after_caught_write_and_tracker_still_fails_and_isolates_next_test(tmp_path):

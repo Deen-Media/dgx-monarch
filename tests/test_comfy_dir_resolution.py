@@ -1,6 +1,7 @@
 """Unified COMFY_DIR / COMFYUI_DIR checkout resolution across tests and canaries."""
 from __future__ import annotations
 
+import ast
 import os
 import re
 import subprocess
@@ -421,3 +422,102 @@ def test_real_comfy_tests_fail_explicitly_on_conflicting_env_in_one_process(tmp_
     combined = completed.stdout + completed.stderr
     assert "Conflicting COMFY_DIR" in combined, combined
     assert "skipped" not in combined.splitlines()[-1], combined
+
+
+def test_partial_load_divergence_uses_unified_comfy_resolution_and_fails_closed(tmp_path, monkeypatch):
+    import test_partial_load_divergence as partial_mod
+
+    first = tmp_path / "comfy_one"
+    second = tmp_path / "comfy_two"
+    (first / "comfy").mkdir(parents=True)
+    (first / "comfy" / "options.py").write_text("", encoding="utf-8")
+    (second / "comfy").mkdir(parents=True)
+    (second / "comfy" / "options.py").write_text("", encoding="utf-8")
+
+    # Conflicting env vars fail explicitly rather than picking one silently.
+    monkeypatch.setenv("COMFY_DIR", str(first))
+    monkeypatch.setenv("COMFYUI_DIR", str(second))
+    try:
+        with pytest.raises(ComfyDirError, match="Conflicting COMFY_DIR"):
+            partial_mod.test_install_is_world_gated_and_idempotent(monkeypatch)
+    except pytest.skip.Exception as exc:
+        pytest.fail(f"conflicting COMFY_DIR/COMFYUI_DIR skipped instead of failing: {exc}")
+
+    # Configured non-checkout directory fails explicitly rather than skipping.
+    not_checkout = tmp_path / "not_a_checkout"
+    not_checkout.mkdir()
+    monkeypatch.delenv("COMFY_DIR", raising=False)
+    monkeypatch.setenv("COMFYUI_DIR", str(not_checkout))
+    try:
+        with pytest.raises(ComfyDirError, match="not a ComfyUI checkout"):
+            partial_mod.test_install_is_world_gated_and_idempotent(monkeypatch)
+    except pytest.skip.Exception as exc:
+        pytest.fail(f"configured non-checkout skipped instead of failing: {exc}")
+
+    # Configured checkout missing comfy.patcher_extension fails explicitly rather than skipping.
+    monkeypatch.setenv("COMFYUI_DIR", str(first))
+    try:
+        with pytest.raises(ModuleNotFoundError, match="patcher_extension"):
+            partial_mod.test_install_is_world_gated_and_idempotent(monkeypatch)
+    except pytest.skip.Exception as exc:
+        pytest.fail(f"configured checkout missing comfy.patcher_extension skipped instead of failing: {exc}")
+
+
+def _is_os_environ_expr(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "environ"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "os"
+    )
+
+
+def _const_comfy_var(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Constant) and node.value in COMFY_ENV_VARS:
+        return str(node.value)
+    return None
+
+
+def test_no_other_test_or_studio_module_reads_comfy_dir_env_directly():
+    offenders: list[str] = []
+    allowed = {"tests/checkout_dir_helpers.py"}
+    for root_name in ("tests", "studio"):
+        for path in sorted((REPO / root_name).rglob("*.py")):
+            rel = path.relative_to(REPO).as_posix()
+            if rel in allowed:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    func = node.func
+                    if (
+                        isinstance(func, ast.Attribute)
+                        and func.attr == "getenv"
+                        and isinstance(func.value, ast.Name)
+                        and func.value.id == "os"
+                        and node.args
+                        and _const_comfy_var(node.args[0]) is not None
+                    ):
+                        offenders.append(f"{rel}:{node.lineno}: os.getenv({_const_comfy_var(node.args[0])!r})")
+                    elif (
+                        isinstance(func, ast.Attribute)
+                        and func.attr in ("get", "pop")
+                        and _is_os_environ_expr(func.value)
+                        and node.args
+                        and _const_comfy_var(node.args[0]) is not None
+                    ):
+                        offenders.append(f"{rel}:{node.lineno}: os.environ.{func.attr}({_const_comfy_var(node.args[0])!r})")
+                elif (
+                    isinstance(node, ast.Subscript)
+                    and isinstance(node.ctx, ast.Load)
+                    and _is_os_environ_expr(node.value)
+                    and _const_comfy_var(node.slice) is not None
+                ):
+                    offenders.append(f"{rel}:{node.lineno}: os.environ[{_const_comfy_var(node.slice)!r}]")
+                elif isinstance(node, ast.Compare):
+                    if _const_comfy_var(node.left) is not None and any(
+                        isinstance(op, (ast.In, ast.NotIn)) and _is_os_environ_expr(comp)
+                        for op, comp in zip(node.ops, node.comparators, strict=False)
+                    ):
+                        offenders.append(f"{rel}:{node.lineno}: {_const_comfy_var(node.left)!r} in os.environ")
+    assert offenders == [], f"direct COMFY_DIR/COMFYUI_DIR reads bypass checkout_dir_helpers.py: {offenders}"

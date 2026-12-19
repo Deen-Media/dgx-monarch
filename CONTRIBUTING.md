@@ -126,8 +126,10 @@ Tests never touch the machine's own Worker. For the whole session `systemctl`,
 (request `no_user_manager`, or put your own fake first on `PATH`). The session
 runs with a private `HOME` of its own, holding links to `~/ComfyUI` and
 `~/monarch-env` so the tests that find those checkouts still run; `git`
-config, `~/.cache`, `XDG_*` variables, `DGXM_CLUSTER_TOML`, `DGXM_FAMILY_MEMO_PATH`,
-and user site-packages are cleared or absent there. It is
+config, `~/.cache`, inherited `XDG_CONFIG_HOME`, `XDG_STATE_HOME`,
+`XDG_DATA_HOME`, `XDG_CACHE_HOME`, `DGXM_CLUSTER_TOML`, and
+`DGXM_FAMILY_MEMO_PATH` (redirected per test to `tmp_path`), and user
+site-packages are cleared or absent there. It is
 `/tmp/dgxm-h<pid>-<random>`: a session killed before it exits cleanly leaves
 it behind, as it leaves the service guard's `dgxm-service-guard-*` folder; a
 later session removes either once no session holds the lock file inside

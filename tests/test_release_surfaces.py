@@ -172,9 +172,9 @@ GATES_OUTSIDE_THE_DEV_EXTRA = {
         "in the canary's quantized-weight step, and a torch that moves the "
         "module skips it by name"),
     "triton": (
-        "triton ships with CUDA PyTorch builds, not with the CPU torch wheel "
-        "used on hosted runners; the freeze-shutdown regression behind this "
-        "gate checks real triton nanobind teardown where triton is installed, "
+        "triton comes with CUDA PyTorch builds (including CI's pinned cu132 "
+        "torch) rather than the dev extra; the freeze-shutdown regression "
+        "checks real triton nanobind teardown where triton is installed, "
         "and the synthetic freeze-isolation tests beside it run everywhere"),
 }
 # `importorskip` names the module; the extra names the distribution that ships it.
