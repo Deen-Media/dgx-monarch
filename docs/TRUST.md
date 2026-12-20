@@ -608,7 +608,7 @@ copied from historical evidence.
    [`worker_authorization.py:9-65`](../src/dgx_monarch/actor/worker_authorization.py#L9-L65 "anchor:verify_sample_artifact_authorization"), and
    [`worker_authorization.py:145-155`](../src/dgx_monarch/actor/worker_authorization.py#L145-L155 "anchor:assert_resident_artifact_identity"),
    with production call order at
-   [`sample_protocol.py:187-485`](../src/dgx_monarch/actor/sample_protocol.py#L187-L485 "anchor:run_sample").
+   [`sample_protocol.py:188-485`](../src/dgx_monarch/actor/sample_protocol.py#L188-L485 "anchor:run_sample").
    Driver and worker failures are covered by
    [`test_fleet.py:678-712`](../tests/test_fleet.py#L678-L712 "anchor:test_fleet_forces_stock_policy_until_exact_context_pass"),
    [`test_fleet.py:753-822`](../tests/test_fleet.py#L753-L822 "anchor:test_fleet_preserves_requested_policy_only_for_exact_context_pass"),
@@ -1097,7 +1097,7 @@ copied from historical evidence.
   same transaction get no skip
   ([`gate_inconclusive.py:310-310`](../src/dgx_monarch/nodes/gate_inconclusive.py#L310-L310 "anchor:remember_kind")).
   This is enforced at
-  [`common.py:304-383`](../src/dgx_monarch/nodes/common.py#L304-L383 "anchor:run_render"),
+  [`common.py:304-384`](../src/dgx_monarch/nodes/common.py#L304-L384 "anchor:run_render"),
   [`auto_gate.py:205-273`](../src/dgx_monarch/nodes/auto_gate.py#L205-L273 "anchor:auto_gate_required"),
   [`auto_gate.py:276-492`](../src/dgx_monarch/nodes/auto_gate.py#L276-L492 "anchor:maybe_auto_gate"), and
   [`pipeline.py:284-369`](../src/dgx_monarch/nodes/pipeline.py#L284-L369 "anchor:_push_bound"), with

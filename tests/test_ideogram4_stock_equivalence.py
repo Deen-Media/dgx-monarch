@@ -627,10 +627,16 @@ def _stock46(model, x, timesteps, context, refs, attention_mask=None):
 
 
 def _sharded46(monkeypatch, model, x, timesteps, context, refs, *, pure_ulysses=True,
-               ring_world=1, attention_mask=None, gemm=None, rows_back=None):
+               ring_world=1, attention_mask=None, gemm=None, rows_back=None, world=WORLD):
     """`_sharded` with the references stock's model_base hands the forward."""
-    kernel = _Kernel(WORLD)
+    kernel = _Kernel(world)
     _install_stubs(monkeypatch, kernel, ring_world=ring_world)
+    monkeypatch.setattr(
+        sys.modules["xfuser.core.distributed"],
+        "get_ulysses_parallel_world_size",
+        lambda: world // ring_world,
+        raising=False,
+    )
     if rows_back is not None:
         hand_back(monkeypatch, sys.modules, rows_back)
     dispatch = base.make_usp_attention("TORCH_FLASH")
@@ -640,14 +646,14 @@ def _sharded46(monkeypatch, model, x, timesteps, context, refs, *, pure_ulysses=
         drops.append(kwargs.get("drop_rows"))
         return dispatch(*args, **kwargs)
 
-    models = [copy.deepcopy(model) for _ in range(WORLD)]
+    models = [copy.deepcopy(model) for _ in range(world)]
     if gemm is not None:
         gemm.models.update(enumerate(models))
     for copied in models:
         Ideogram4Adapter().inject_usp(copied, InjectionContext(
-            topology_sp=WORLD, usp_attention=attn, pure_ulysses=pure_ulysses))
-    outputs: list = [None] * WORLD
-    errors: list = [None] * WORLD
+            topology_sp=world, usp_attention=attn, pure_ulysses=pure_ulysses))
+    outputs: list = [None] * world
+    errors: list = [None] * world
 
     def body(rank):
         try:
@@ -659,7 +665,7 @@ def _sharded46(monkeypatch, model, x, timesteps, context, refs, *, pure_ulysses=
             errors[rank] = exc
             kernel.fabric.barrier.abort()
 
-    threads = [threading.Thread(target=body, args=(rank,)) for rank in range(WORLD)]
+    threads = [threading.Thread(target=body, args=(rank,)) for rank in range(world)]
     for thread in threads:
         thread.start()
     for thread in threads:
@@ -872,16 +878,79 @@ def test_ideogram46_a_padded_text_mask_is_trimmed_and_applied_under_pure_ulysses
 
 
 def test_ideogram46_a_padded_ring_render_refuses(monkeypatch, comfy_ideogram4):
-    """Ring cannot leave the pad row out with references either: class K."""
+    """Ring cannot leave the pad row out with references either: class K naming
+    trimmed text, reference and image row contributions, while preserving head
+    constraints, ring_pad waiver behavior, and class P for masked ring/hybrid."""
+    from dgx_monarch.refusal import RefusalClass, parse_refusal_tag
+
     ops, ideogram = comfy_ideogram4
     _require_46(ideogram)
     model = _model46(ops, ideogram)
-    x, timesteps, context, latents = _inputs46(5, (2, 4), [(2, 2)], 1)
-    assert _packed_rows(5, (2, 4), [(2, 2)]) % WORLD
+
+    # 7 input text - 3 assistant = 4 trimmed text, 1 reference (2x2), 8 image (2x4) = 13 at degree 4.
+    x, timesteps, context, one_ref = _inputs46(7, (2, 4), [(2, 2)], 1)
+    assert _packed_rows(7, (2, 4), [(2, 2)]) == 13
     with pytest.raises(base.UnsupportedModelError) as caught:
-        _sharded46(monkeypatch, model, x, timesteps, context, latents, pure_ulysses=False,
-                   ring_world=2)
+        _sharded46(monkeypatch, model, x, timesteps, context, one_ref,
+                   pure_ulysses=False, ring_world=2, world=4)
     assert_ring_pad_refusal(caught.value)
+    text = str(caught.value)
+    assert "divisible by 4" in text, text
+    assert "current packed stream: 4 trimmed text + 1 reference + 8 image = 13" in text, text
+    assert "2 attention heads do not split 4 ways" in text, text
+    assert "render on 2 machines with uly2" in text and "topology 'single'" in text, text
+
+    # 4 reference tokens (both single 4x4 and four 2x2 latents) give 4 + 4 + 8 = 16, divisible by 4.
+    for refs_spec in ([(4, 4)], [(2, 2), (2, 2), (2, 2), (2, 2)]):
+        assert _packed_rows(7, (2, 4), refs_spec) == 16
+        x_div, ts_div, ctx_div, lat_div = _inputs46(7, (2, 4), refs_spec, 1)
+        outputs, _kernel, drops = _sharded46(
+            monkeypatch, model, x_div, ts_div, ctx_div, lat_div,
+            pure_ulysses=False, ring_world=2, world=4,
+        )
+        assert all(drop == [] for drop in drops)
+        assert all(torch.equal(outputs[0], out) for out in outputs[1:])
+
+    # Image-only call with a reference names reference and image rows without claiming trimmed text.
+    x_img, ts_img, ctx_img, img_ref = _inputs46(None, (3, 3), [(2, 2)], 1)
+    assert _packed_rows(None, (3, 3), [(2, 2)]) == 10
+    with pytest.raises(base.UnsupportedModelError) as img_caught:
+        _sharded46(monkeypatch, model, x_img, ts_img, ctx_img, img_ref,
+                   pure_ulysses=False, ring_world=2, world=4)
+    assert_ring_pad_refusal(img_caught.value)
+    img_text = str(img_caught.value)
+    assert "divisible by 4" in img_text, img_text
+    assert "current packed stream: 1 reference + 9 image = 10" in img_text and "trimmed text" not in img_text, img_text
+
+    # Independent head-divisibility refusal remains class P at inject time for uly4 on 2 heads.
+    x_head, ts_head, ctx_head, lat_head = _inputs46(7, (2, 4), [(4, 4)], 1)
+    with pytest.raises(base.UnsupportedModelError) as head_err:
+        _sharded46(
+            monkeypatch, model, x_head, ts_head, ctx_head, lat_head,
+            pure_ulysses=True, ring_world=1, world=4,
+        )
+    head_tag = parse_refusal_tag(str(head_err.value))
+    assert head_tag is not None and head_tag.refusal_class is RefusalClass.PHYSICS
+
+    # Unmasked padded ring proceeds under an explicit ring_pad waiver, while a nontrivial
+    # masked prompt on ring/hybrid still refuses class P even with ring_pad waived.
+    with monkeypatch.context() as waived:
+        grant_ring_pad_waiver(waived)
+        waived_out, _kernel, waived_drops = _sharded46(
+            waived, model, x, timesteps, context, one_ref,
+            pure_ulysses=False, ring_world=2, world=4,
+        )
+        assert waived_drops and all(drop == [13, 14, 15] for drop in waived_drops)
+        assert all(torch.equal(waived_out[0], out) for out in waived_out[1:])
+        masked = torch.tensor([[1, 1, 0, 1, 1, 1, 1]])
+        with pytest.raises(base.UnsupportedModelError) as masked_caught:
+            _sharded46(
+                waived, model, x, timesteps, context, one_ref,
+                pure_ulysses=False, ring_world=2, world=4, attention_mask=masked,
+            )
+        tag = parse_refusal_tag(str(masked_caught.value))
+        assert tag is not None and tag.refusal_class is RefusalClass.PHYSICS
+        assert not tag.waivable
 
 
 @pytest.mark.parametrize("text_rows,grid", [(5, (2, 4)), (None, (3, 3))])

@@ -18,6 +18,7 @@ from . import (
     context_windows_render,
     dm_cfg2_residency,
     dual_bake_use,
+    dual_model_cfg,
     guidance_render,
     latent_outputs,
     model_sampling_render,
@@ -256,6 +257,7 @@ def run_sample(
                 )
                 raise_if_sample_cancelled(cancel_event)
             dm2_slot = dual_model_cfg2_slot(worker, request)
+            dual_model_cfg.preflight_worker_dual_ulysses_headers(worker, request)
             if dm2_slot == "uncond":
                 uspec = request["uncond_model"]
                 patcher, transition = store_fsdp.ensure(
@@ -275,7 +277,8 @@ def run_sample(
                 worker._check_uma_reserve()
                 uncond_patcher = None
             else:
-                with use.slot_load("cond"):
+                dual_both = dm2_slot is None and bool(request.get("uncond_model"))
+                with use.slot_load("cond"), dual_model_cfg.dual_load_context(slot="cond" if dual_both else "single", active=True):
                     patcher, transition = store_fsdp.ensure(
                         worker, model_spec["unet_name"], model_spec.get("options"),
                         model_spec.get("loras"), slot="cond", on_base_loaded=worker._inject_for_topology,
@@ -286,13 +289,10 @@ def run_sample(
 
                 worker._check_uma_reserve()
                 uncond_patcher = None
-                # Under dm-cfg2 (dm2_slot == "cond") cfg rank 0 skips the unconditional
-                # load; the both-resident dual-model path (dm2_slot None) loads it as
-                # the second model.
-                if dm2_slot is None and request.get("uncond_model"):
+                if dual_both:
                     raise_if_sample_cancelled(cancel_event)
                     uspec = request["uncond_model"]
-                    with use.slot_load("uncond"):
+                    with use.slot_load("uncond"), dual_model_cfg.dual_load_context(slot="uncond", active=True):
                         uncond_patcher, _uncond_transition = store_fsdp.ensure(
                             worker, uspec["unet_name"], uspec.get("options"),
                             uspec.get("loras"), slot="uncond", on_base_loaded=worker._inject_for_topology,
@@ -329,11 +329,11 @@ def run_sample(
             pins, worker.topology, family=getattr(resident, "family", None),
             alone=int(getattr(worker, "world", 0) or 0) < 2,
             pinned_by=request["uncond_model"]["unet_name"] if dm2_slot == "uncond" else None)
-        # Class P, inside the guard: whether this ComfyUI has the stock node is a host fact.
+        # Class P, inside the guard: ComfyUI nodes, sampling, and Ulysses head divisibility.
         context_windows_render.assert_supported(request, getattr(resident, "family", None))
         model_sampling_render.assert_resident_supported(request, resident, worker.store)
+        dual_model_cfg.assert_loaded_ulysses_heads(worker.topology, request, patcher, uncond_patcher)
         if worker.topology.get("ring", 1) > 1:
-            # cuDNN Ring prepares here, inside the load guard, before the exchange.
             worker._attn.prepare_native_attention()
         if readiness is not None:
             rank_readiness.note_shared_scale(

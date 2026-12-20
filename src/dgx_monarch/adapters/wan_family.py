@@ -118,12 +118,12 @@ def named_pads(pads: list, orig_len: int, local_len: int, family: str, heads: in
     forward re-entered from a patch leaves this one's rows named.
     """
     saved = pads[0]
-    pads[0] = padded_row_indices([(orig_len, local_len)]) or None
-    if pads[0]:
-        refuse_padded_ring(
-            family, orig_len, base.sp_world(), len(pads[0]), heads,
-            None if frames is None else stream_rows_at(orig_len, frames, per_frame), frames)
     try:
+        pads[0] = padded_row_indices([(orig_len, local_len)]) or None
+        if pads[0]:
+            refuse_padded_ring(
+                family, orig_len, base.sp_world(), len(pads[0]), heads,
+                None if frames is None else stream_rows_at(orig_len, frames, per_frame), frames)
         with scale_rows.real_rows(WAN_SCALE_ROLES,
                                   {"x": scale_rows.stream((orig_len, local_len))}):
             yield
@@ -292,13 +292,13 @@ class WanAdapter(Adapter):
             # shared nvfp4 activation scale. The outer value comes back after,
             # so a forward re-entered from a patch leaves this one's rows named.
             saved_pads = pads[0]
-            pads[0] = padded_row_indices([(orig_len, x.shape[1])]) or None
-            if pads[0]:
-                refuse_padded_ring(
-                    "wan", orig_len, base.sp_world(), len(pads[0]), getattr(self, "num_heads", 0),
-                    None if frames[0] is None else stream_rows_at(orig_len, frames[0], per_frame),
-                    frames[0])
             try:
+                pads[0] = padded_row_indices([(orig_len, x.shape[1])]) or None
+                if pads[0]:
+                    refuse_padded_ring(
+                        "wan", orig_len, base.sp_world(), len(pads[0]), getattr(self, "num_heads", 0),
+                        None if frames[0] is None else stream_rows_at(orig_len, frames[0], per_frame),
+                        frames[0])
                 with scale_rows.real_rows(WAN_SCALE_ROLES,
                                           {"x": scale_rows.stream((orig_len, x.shape[1]))}):
                     for i, block in enumerate(self.blocks):

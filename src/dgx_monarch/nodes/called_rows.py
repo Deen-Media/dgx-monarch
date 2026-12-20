@@ -116,7 +116,7 @@ def called_rows(source: Any, latent: Mapping[str, Any], cfg_value: Any) -> tuple
     if dual and not _entries(negative):
         negative = [[None, {}]]
     side_name = UNCOND_MODEL if dual else "negative"
-    if latent.get(CFG_KEEPS_UNCOND_METADATA_KEY) == CUSTOM_UNCOND:
+    if not dual and latent.get(CFG_KEEPS_UNCOND_METADATA_KEY) == CUSTOM_UNCOND:
         side_name = CUSTOM_NEGATIVE
     tagged = []
     for side, runs, conditioning in (("positive", True, source.get("positive")),

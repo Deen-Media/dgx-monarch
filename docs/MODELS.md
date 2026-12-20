@@ -2979,9 +2979,14 @@ it stays a refusal until it has one on the pair. The refusal names pure
 Ulysses at the same world where the heads divide it (uly2 on two ranks, which
 renders the same video exactly) and the nearest video frame counts whose whole
 stream divides the ranks, reference and pose rows counted (77 or 85 frames for
-Wan at 81 frames and 624 square on two ranks). Ideogram4's text mask cannot
-ride a ring layout at all, so a masked prompt on ring or hybrid refuses class P
-and names uly2. Omnigen2 and Z-Image refuse any sequence that does not divide.
+Wan at 81 frames and 624 square on two ranks). For Ideogram 4.6 with reference
+latents, an unmasked padded ring or hybrid render refuses class K (waivable
+with `ring_pad`) and names the trimmed text, reference and image row counts
+whose sum must be divisible by the SP degree alongside the head-divisible
+Ulysses routes. Ideogram4's text mask cannot ride a ring layout at all, so a
+nontrivial masked prompt on ring or hybrid refuses class P even under a
+`ring_pad` waiver and names uly2. Omnigen2 and Z-Image refuse any sequence that
+does not divide.
 
 ### FSDP, precision and residency
 

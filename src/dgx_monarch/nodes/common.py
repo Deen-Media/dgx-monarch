@@ -319,6 +319,7 @@ def run_render(model: ModelSpec, request: dict, latent: dict, cfg_value: float |
     # orchestration can run a ceremony or mutate residency policy.
     model, _bound_handle = _bind_packed_render_model(
         model, latent, cfg_value)
+    auto_streams.preflight_explicit_ulysses_dual_heads(model, None, request)
 
     # Prove the path before dispatching the user's full render. A failed
     # ceremony sets the policy to stock first, so no pixels from the disproved

@@ -139,6 +139,25 @@ def ideogram4_form(module) -> str:
     ))
 
 
+def _ideogram46_ring_pad_sizes(l_text: int, l_ref: int, l_img: int, *, has_text: bool):
+    """Describe Ideogram 4.6 packed row contributions for a ring_pad refusal."""
+    total = l_text + l_ref + l_img
+
+    def _describe(degree: int) -> str:
+        if has_text:
+            return (
+                f"trimmed prompt, reference and image sizes whose packed token count "
+                f"is divisible by {degree} (current packed stream: "
+                f"{l_text} trimmed text + {l_ref} reference + {l_img} image = {total})"
+            )
+        return (
+            f"reference and image sizes whose packed token count is divisible by {degree} "
+            f"(current packed stream: {l_ref} reference + {l_img} image = {total})"
+        )
+
+    return _describe
+
+
 def _parts_forward(model, attn, pure_ulysses, x, timesteps, context, attention_mask,
                    transformer_options, ref_latents):
     """The sharded forward of the construction ComfyUI 7f20a415 (0.48.0) brought in.
@@ -224,8 +243,14 @@ def _parts_forward(model, attn, pure_ulysses, x, timesteps, context, attention_m
         rope_dims=model.mrope_section, interleaved_mrope=True, device=device,
     ))
     drop_rows = sorted(masked + padded_row_indices([(orig_len, h.shape[1])]))
+    l_ref = int(ref_tokens.shape[1]) if ref_tokens is not None else 0
+    ring_pad_sizes = (
+        _ideogram46_ring_pad_sizes(l_text, l_ref, l_img, has_text=context is not None)
+        if ref_tokens is not None else None
+    )
     usp_opts = usp_options(transformer_options, attn, drop_rows=drop_rows,
-                           segment_rows=masked if _scale_wraps_a_linear(model) else None)
+                           segment_rows=masked if _scale_wraps_a_linear(model) else None,
+                           ring_pad_sizes=ring_pad_sizes)
     packed = scale_rows.stream((orig_len, h.shape[1]))
     queue = comfy.model_prefetch.make_prefetch_queue(list(model.layers), device, usp_opts)
     with scale_rows.real_rows(_SCALE_ROLES, {"packed": packed}):

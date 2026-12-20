@@ -32,6 +32,7 @@ from ..safetensors_header import SafetensorsFileIdentity
 from ..topology import Topology, topology_from_preset
 from . import (
     adaptive_steps,
+    auto_streams,
     consent_projection,
     consent_rescue,
     expander_prompt,
@@ -218,6 +219,8 @@ class DGXMonarchUNETLoader:
         # Above the footprint card, which would otherwise offer slab residency
         # where slab is not a lever (see preflight_comfy_managed_topology).
         loader_preflight.preflight_comfy_managed_topology(mesh)
+        auto_streams.preflight_loader_explicit_ulysses_dual_heads(
+            mesh, None, unet_name, slot=self.SLOT, prompt=prompt, unique_id=unique_id)
 
         def price_load():
             # A previous loader can leave a temporary slab request on this
@@ -283,8 +286,13 @@ class DGXMonarchUNETLoader:
                 # path (no call_all results to certify); a projected consent
                 # keeps its eager load.
                 render_preflight.preflight_sol_sequence_parallel(topo, mesh.attention)
+                auto_streams.preflight_loader_explicit_ulysses_dual_heads(
+                    mesh, topo, unet_name, slot=self.SLOT, prompt=prompt, unique_id=unique_id)
                 if self._defers_for_dual_model_cfg2(mesh, unet_name, topo):
                     reason = "explicit cfg2 dm-cfg2"
+                elif auto_streams.loader_defers_for_dual_model_ulysses(
+                        mesh, unet_name, topo, slot=self.SLOT, prompt=prompt, unique_id=unique_id):
+                    reason = "explicit dual-model ulysses"
                 elif rescue_load is None and loader_gate_defer.ceremony_drops_load(
                         spec, handle, prompt, unique_id):
                     reason = loader_gate_defer.REASON

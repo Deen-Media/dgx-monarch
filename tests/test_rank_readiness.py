@@ -964,3 +964,88 @@ def test_without_the_exchange_the_same_two_ranks_strand_the_healthy_one(tmp_path
     assert "timed out" in head["message"].lower(), head["message"]
     assert head["elapsed_s"] >= 4.0, (
         "the healthy rank waited on the group timeout, which is the strand")
+
+
+class _HeadedDiffModel(torch.nn.Module):
+    def __init__(self, *counts: int):
+        super().__init__()
+        self.blocks = torch.nn.ModuleList()
+        for count in counts:
+            blk = torch.nn.Module()
+            blk.heads = count
+            self.blocks.append(blk)
+
+
+@pytest.mark.parametrize("ulysses,world", [(4, 4), (8, 8)])
+def test_run_sample_dual_ulysses_refusals_join_readiness_before_attention(
+        monkeypatch, ulysses, world):
+    """Dual-model uly4/uly8 head mismatches refuse inside the readiness guard before attention."""
+    from dgx_monarch.actor import dual_model_cfg
+    from dgx_monarch.adapters.base import UnsupportedModelError
+
+    proto = _run_env(monkeypatch)
+    monkeypatch.setattr(proto, "dual_model_cfg2_slot", lambda w, r: None)
+
+    def _dual_req():
+        req = _request()
+        req["model"] = {"unet_name": "cond.safetensors"}
+        req["uncond_model"] = {"unet_name": "uncond.safetensors"}
+        return req
+
+    def _patcher(*heads: int):
+        return types.SimpleNamespace(
+            model=types.SimpleNamespace(diffusion_model=_HeadedDiffModel(*heads)))
+
+    # 1. Pre-load Worker header refusal happens BEFORE either store_fsdp.ensure load and joins not_ready.
+    loads: list[str] = []
+    monkeypatch.setattr(proto.store_fsdp, "ensure",
+                        lambda *a, slot="cond", **k: (loads.append(slot), (_patcher(48), "load"))[1])
+    joined: list[bool] = []
+    monkeypatch.setattr(partial_load_guard, "all_ranks_true", lambda flag: joined.append(flag) or False)
+
+    def fail_preload(_w, _r):
+        raise UnsupportedModelError("Ulysses degree 4 (uly4): 30 attention heads do not divide 4")
+
+    monkeypatch.setattr(dual_model_cfg, "preflight_worker_dual_ulysses_headers", fail_preload)
+    with pytest.raises(UnsupportedModelError, match="30 attention heads"):
+        _run(proto, _worker(world=world, ulysses=ulysses), _dual_req())
+    assert loads == [] and joined == [False]
+
+    # 2. Post-load (unreadable header / warm reuse) refuses 48 + 30 inside readiness before attention.
+    monkeypatch.setattr(dual_model_cfg, "preflight_worker_dual_ulysses_headers", lambda w, r: None)
+    sampled: list[str] = []
+    joined.clear()
+    monkeypatch.setattr(
+        proto.store_fsdp, "ensure",
+        lambda *a, slot="cond", **k: (_patcher(48 if slot == "cond" else 30), "reuse"),
+    )
+    with pytest.raises(UnsupportedModelError) as exc:
+        _run(proto, _worker(world=world, ulysses=ulysses), _dual_req(),
+             run_ksampler=lambda *a, **k: (sampled.append("sampled"), (torch.zeros(1), None))[1])
+    msg = str(exc.value)
+    assert parse_refusal_tag(msg).refusal_class.value == "P"
+    assert "30 attention heads" in msg and "uly2" in msg and "topology 'single'" in msg
+    assert joined == [False] and sampled == []
+
+    # 3. Unknown second model heads with incompatible cond (30) never promises uly2.
+    joined.clear()
+    monkeypatch.setattr(
+        proto.store_fsdp, "ensure",
+        lambda *a, slot="cond", **k: (_patcher(30) if slot == "cond" else _patcher(), "reuse"),
+    )
+    with pytest.raises(UnsupportedModelError) as unk_exc:
+        _run(proto, _worker(world=world, ulysses=ulysses), _dual_req(),
+             run_ksampler=lambda *a, **k: (sampled.append("sampled"), (torch.zeros(1), None))[1])
+    assert "topology 'single'" in str(unk_exc.value) and "uly2" not in str(unk_exc.value)
+    assert joined == [False] and sampled == []
+
+    # 4. Compatible twins (48 + 48) reach ready_or_raise and sample cleanly.
+    joined.clear()
+    monkeypatch.setattr(partial_load_guard, "all_ranks_true", lambda flag: joined.append(flag) or True)
+    monkeypatch.setattr(
+        proto.store_fsdp, "ensure",
+        lambda *a, slot="cond", **k: (_patcher(48), "reuse"),
+    )
+    _run(proto, _worker(world=world, ulysses=ulysses), _dual_req(),
+         run_ksampler=lambda *a, **k: (sampled.append("sampled"), (torch.zeros(1), None))[1])
+    assert joined == [True] and sampled == ["sampled"]

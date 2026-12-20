@@ -854,14 +854,18 @@ than stacks on a repeat call.
    they then attend each other in one more call per block (`segment_rows`),
    as stock's segment mask has them do, so the values they carry into the
    next Linear's statistic are stock's; with none wrapped no real row reads
-   them and the call is skipped. Ring and hybrid name nothing and attend
-   the pad row. For this family ring2 stays an explicit diagnostic that auto
-   never picks: the tested FP8 pair's ring2 one-step comparison read
-   NRMS 0.102 against the 0.100 limit (DESIGN.md Appendix A). FSDP shards
-   weights, not the sequence, so uly2+fsdp is pure Ulysses and takes the same
-   exclusion, while ring2+fsdp does not (and refuses at topology validation,
-   DESIGN.md §5.4). A padded multi-prompt text mask is still dropped with a
-   warning (mask rules below).
+   them and the call is skipped. Ring and hybrid name the pad row too and
+   refuse (class K, `ring_pad` waiver) unless the waiver is granted; for
+   Ideogram 4.6 with reference latents, the refusal names the trimmed text,
+   reference and image row counts whose sum must be divisible by the SP degree.
+   For this family ring2 stays an explicit diagnostic that auto never picks: the
+   tested FP8 pair's ring2 one-step comparison read NRMS 0.102 against the 0.100
+   limit (DESIGN.md Appendix A). FSDP shards weights, not the sequence, so
+   uly2+fsdp is pure Ulysses and takes the same exclusion, while ring2+fsdp does
+   not (and refuses at topology validation, DESIGN.md §5.4). A padded text mask
+   on ring or hybrid refuses class P even under a `ring_pad` waiver, and a batch
+   whose prompts mask different text positions refuses class P on every
+   sequence-parallel topology.
 
    Hardware results: under pure Ulysses the fp8-scaled
    conditional model at CFG 1 matched its dp2 reference exactly at 1024

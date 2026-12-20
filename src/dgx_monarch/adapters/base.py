@@ -227,7 +227,7 @@ def _make_usp_attention_callable(
                       skip_reshape=False, skip_output_reshape=False,
                       enable_gqa=False, drop_rows=None, kv_drop_rows=None,
                       query_bias_groups=None, sequence_order=None, segment_rows=None,
-                      **kwargs):
+                      ring_pad_sizes=None, **kwargs):
         if mask is not None and _mask_is_noop(mask):
             mask = None  # it changes no logit; dropped before a kernel's check reads it
         if surface_validator is not None:
@@ -318,7 +318,9 @@ def _make_usp_attention_callable(
 
             assert_ulysses_only_padding(
                 ring_world, len(drop_rows or ()) + len(kv_drop_rows or ()),
-                remedy=heads_remedy_here(h, kv_heads) if ring_world > 1 else None)
+                remedy=heads_remedy_here(
+                    h, kv_heads, sizes=ring_pad_sizes,
+                ) if ring_world > 1 else None)
         if query_bias_groups:
             assert_ulysses_only_query_bias(ring_world)
         if sequence_order is not None and ring_world != 1:
@@ -359,13 +361,14 @@ class InjectionContext:
 
 
 def usp_options(transformer_options: dict, usp_attention, drop_rows=None,
-                sequence_order=None, segment_rows=None) -> dict:
+                sequence_order=None, segment_rows=None, ring_pad_sizes=None) -> dict:
     """Copy options with a block-loop-scoped attention override.
 
     `drop_rows` carries gathered-sequence pad indices into each scoped call, and
     `segment_rows` those of them stock attends as a segment of their own. An
     override already there that the pack did not install refuses, since this
-    one would replace it unread.
+    one would replace it unread. `ring_pad_sizes`, where a family knows its
+    packed row breakdown, customizes the size clause of the ring_pad refusal.
     """
     from .attention_patches import assert_no_foreign_attention_override
 
@@ -379,6 +382,8 @@ def usp_options(transformer_options: dict, usp_attention, drop_rows=None,
             kwargs["sequence_order"] = sequence_order
         if segment_rows:
             kwargs["segment_rows"] = segment_rows
+        if ring_pad_sizes is not None:
+            kwargs["ring_pad_sizes"] = ring_pad_sizes
         return usp_attention(*args, drop_rows=drop_rows, **kwargs)
 
     setattr(override, USP_ATTENTION_OVERRIDE_ATTR, True)
