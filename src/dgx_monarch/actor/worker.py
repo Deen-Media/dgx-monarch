@@ -49,6 +49,7 @@ from ..transfer import LatentReturn
 from . import sample_protocol, store_fsdp, store_identity, worker_env, worker_io, worker_status, worker_switches
 from .cancellation import CancellableSampleMixin
 from .dual_bake_use import Pending, release
+from .dual_model_cfg import assert_ulysses_adapter_heads, dual_load_context
 from .failure import cleanup_on_failure
 from .gate_fsdp_cycle import FsdpGateCycleMixin
 from .model_store import ModelStore, request_artifact_identity
@@ -238,11 +239,10 @@ class GPUWorker(RDMAHandoffMixin, FsdpGateCycleMixin, CancellableSampleMixin, Va
             # Rank for rank, before the forward binds and before any collective.
             attention_capability.assert_kernel_capability(
                 self._attn.effective_kernel, family, head_dim, base_patcher.model)
+            assert_ulysses_adapter_heads(self, base_patcher, adapter)
             ctx = attention_context.injection_context(self.topology, sp, attention)
             adapter.inject_usp(base_patcher.model.diffusion_model, ctx)
         elif cfg_degree > 1 and hasattr(adapter, "inject_cfg_pad_forward"):
-            # cfg-parallel with asymmetric prompts: the pad-aware forward is a
-            # no-op without padding, so installing it is always safe.
             adapter.inject_cfg_pad_forward(base_patcher.model.diffusion_model)
 
         # The shared nvfp4 activation scale wraps Linears after injection and
@@ -318,9 +318,9 @@ class GPUWorker(RDMAHandoffMixin, FsdpGateCycleMixin, CancellableSampleMixin, Va
                                 lora_stack: list | None = None) -> dict:
         if self._setup_key is None:
             raise RuntimeError("load_uncond_model before setup(): the Init node must run first")
-        _, transition = store_fsdp.ensure(
-            self, unet_name, options, lora_stack, slot="uncond",
-            on_base_loaded=self._inject_for_topology)
+        with dual_load_context(slot="uncond_eager", active=True):
+            _, transition = store_fsdp.ensure(
+                self, unet_name, options, lora_stack, slot="uncond", on_base_loaded=self._inject_for_topology)
         return {
             "host": socket.gethostname(),
             "rank": self.rank,

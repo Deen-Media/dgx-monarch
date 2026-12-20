@@ -87,6 +87,19 @@ def test_the_ring_pad_refusal_names_what_runs_by_the_heads():
     assert "28 query and 7 key-value attention heads" in grouped and "uly2" not in grouped
     assert "divide 4" in grouped
 
+    from dgx_monarch.adapters.pixeldit import _ideogram46_ring_pad_sizes
+
+    sizes = _ideogram46_ring_pad_sizes(4, 1, 8, has_text=True)
+    ideogram_w4 = heads_remedy(18, 18, 4, sizes=sizes)
+    assert "18 attention heads do not split 4 ways" in ideogram_w4
+    assert "render on 2 machines with uly2" in ideogram_w4
+    assert "divisible by 4" in ideogram_w4
+    assert "current packed stream: 4 trimmed text + 1 reference + 8 image = 13" in ideogram_w4
+    ideogram_w2 = heads_remedy(18, 18, 2, sizes=sizes)
+    assert ideogram_w2.startswith("Use uly2")
+    assert "divisible by 2" in ideogram_w2
+    assert "current packed stream: 4 trimmed text + 1 reference + 8 image = 13" in ideogram_w2
+
 
 @pytest.mark.parametrize("degree", [2, 3, 4, 5, 6])
 @pytest.mark.parametrize("heads", [(24, 24), (40, 40), (18, 18), (60, 60), (28, 7)])
@@ -1145,3 +1158,406 @@ def test_a_ring_pad_waiver_neither_keeps_the_ring_nor_is_spent(
     assert consent_pending.pending_cards() == []
     with pytest.raises(ValueError, match="unknown topology preset"):
         topology.topology_from_preset("uly2+ring2", 4)
+
+
+def _write_fake_heads_rig(monkeypatch, tmp_path, mapping):
+    """Install fake folder_paths + loader_config returning actual head_counts from each file's text."""
+    from dgx_monarch import render_memory_price
+
+    auto_streams._heads_by_identity.cache_clear()
+    files = {}
+    for name, count in mapping.items():
+        path = tmp_path / name
+        if count is None:
+            path.write_text("unreadable", encoding="utf-8")
+        else:
+            path.write_text(str(count), encoding="utf-8")
+        files[name] = path
+
+    fake_fp = types.ModuleType("folder_paths")
+    fake_fp.get_full_path = lambda kind, name: (
+        str(files[name]) if kind == "diffusion_models" and name in files else None
+    )
+    monkeypatch.setitem(sys.modules, "folder_paths", fake_fp)
+
+    def fake_loader_config(path):
+        raw = (tmp_path / str(path).rsplit("/", 1)[-1]).read_text(encoding="utf-8").strip()
+        if raw == "unreadable":
+            return None, {}
+        counts = tuple(int(part) for part in raw.split(","))
+
+        class _Cfg:
+            def get_model(self, _sd, _prefix, device=None):
+                return SimpleNamespace(diffusion_model=_Heads(*counts))
+
+        return _Cfg(), {}
+
+    monkeypatch.setattr(render_memory_price, "loader_config", fake_loader_config)
+    return files
+
+
+@pytest.mark.parametrize("preset,world", [("uly4", 4), ("uly8", 8)])
+@pytest.mark.parametrize("negative_mode", ["wired", "empty", "absent"])
+def test_explicit_uly4_and_uly8_dual_model_refuses_indivisible_heads_before_gate_and_load(
+        monkeypatch, tmp_path, preset, world, negative_mode):
+    """Explicit uly4/uly8 dual-model renders check both headers before Gate or either load."""
+    from dgx_monarch.adapters.base import UnsupportedModelError
+    from dgx_monarch.nodes import model_patch_preflight
+    from dgx_monarch.refusal import parse_refusal_tag
+
+    _write_fake_heads_rig(monkeypatch, tmp_path, {
+        "cond48.safetensors": 48,
+        "uncond30.safetensors": 30,
+        "cond30.safetensors": 30,
+        "uncond48.safetensors": 48,
+        "twin48.safetensors": 48,
+        "unreadable.safetensors": None,
+    })
+
+    def _guider():
+        spec = {"kind": "dual_model", "positive": [[torch.zeros(1, 7, 16), {}]], "cfg": 5.0}
+        if negative_mode == "wired":
+            spec["negative"] = [[torch.zeros(1, 7, 16), {}]]
+        elif negative_mode == "empty":
+            spec["negative"] = []
+        return spec
+
+    def _model(name, *, tp=preset, w=world):
+        return ModelSpec(
+            mesh=MeshSpec(handle=SimpleNamespace(world=w), topology_preset=tp,
+                          attention="TORCH_FLASH", sync_ulysses=True, worker_args={}),
+            unet_name=name, options={})
+
+    def _req(uncond_name):
+        return {"kind": "guider", "guider": _guider(), "uncond_model": {"unet_name": uncond_name}}
+
+    gate_calls: list[str] = []
+    submit_calls: list[str] = []
+    monkeypatch.setattr(common, "_maybe_auto_gate", lambda *a, **k: gate_calls.append("gate"))
+    monkeypatch.setattr(common, "submit_render", lambda *a, **k: submit_calls.append("submit"))
+    monkeypatch.setattr(common, "_bind_packed_render_model", lambda m, lat, c: (m, None))
+    monkeypatch.setattr(common, "_restore_requested_levers", lambda *a, **k: None)
+    monkeypatch.setattr(render_preflight, "activation_footprint_preflight_for_request", lambda *a, **k: None)
+
+    latent = {"samples": torch.zeros(1, 16, 8, 8)}
+
+    # 48 + 30 heads: refused before Gate and before submit/load; offers uly2 and single.
+    with pytest.raises(UnsupportedModelError) as exc:
+        common.run_render(_model("cond48.safetensors"), _req("uncond30.safetensors"), latent, 5.0, 4)
+    msg = str(exc.value)
+    assert parse_refusal_tag(msg).refusal_class.value == "P"
+    assert "uncond30.safetensors" in msg and "30 attention heads" in msg
+    assert "uly2" in msg and "topology 'single'" in msg
+    assert gate_calls == [] and submit_calls == []
+
+    # Reversed roles (30 + 48): refused before Gate and load, naming conditional model.
+    with pytest.raises(UnsupportedModelError) as rev_exc:
+        common.run_render(_model("cond30.safetensors"), _req("uncond48.safetensors"), latent, 5.0, 4)
+    rev_msg = str(rev_exc.value)
+    assert parse_refusal_tag(rev_msg).refusal_class.value == "P"
+    assert "cond30.safetensors" in rev_msg and "uly2" in rev_msg and "topology 'single'" in rev_msg
+    assert gate_calls == [] and submit_calls == []
+
+    # Incompatible cond (30) + unreadable uncond: unknown never proves fit, so no uly2 promise.
+    with pytest.raises(UnsupportedModelError) as unk_exc:
+        common.run_render(_model("cond30.safetensors"), _req("unreadable.safetensors"), latent, 5.0, 4)
+    unk_msg = str(unk_exc.value)
+    assert parse_refusal_tag(unk_msg).refusal_class.value == "P"
+    assert "topology 'single'" in unk_msg and "uly2" not in unk_msg
+
+    # Compatible cond (48) + unreadable uncond: driver does not falsely refuse (Worker enforces).
+    topo = Topology(ulysses=world, world=world)
+    auto_streams.preflight_explicit_ulysses_dual_heads(
+        _model("cond48.safetensors"), topo, _req("unreadable.safetensors"))
+
+    # Compatible twins (48 + 48): admitted on both uly4 and uly8.
+    auto_streams.preflight_explicit_ulysses_dual_heads(
+        _model("cond48.safetensors"), topo, _req("twin48.safetensors"))
+    model_patch_preflight.preflight_model_patches(
+        _model("cond48.safetensors"), topo, _req("twin48.safetensors"))
+
+    # Single and uly2 controls: 48 + 30 admitted without refusal.
+    auto_streams.preflight_explicit_ulysses_dual_heads(
+        _model("cond48.safetensors", tp="single", w=1), Topology(ulysses=1, world=1),
+        _req("uncond30.safetensors"))
+    auto_streams.preflight_explicit_ulysses_dual_heads(
+        _model("cond48.safetensors", tp="uly2", w=2), Topology(ulysses=2, world=2),
+        _req("uncond30.safetensors"))
+
+
+def test_explicit_uly4_and_uly8_detect_replaced_second_file_and_preserve_auto_dual_exclusion(
+        monkeypatch, tmp_path):
+    """Replacing the second file invalidates header_heads cache; auto still excludes dual-model."""
+    from dgx_monarch.adapters.base import UnsupportedModelError
+
+    files = _write_fake_heads_rig(monkeypatch, tmp_path, {
+        "cond48.safetensors": 48,
+        "second.safetensors": 48,
+    })
+    model = ModelSpec(
+        mesh=MeshSpec(handle=SimpleNamespace(world=4), topology_preset="uly4",
+                      attention="TORCH_FLASH", sync_ulysses=True, worker_args={}),
+        unet_name="cond48.safetensors", options={})
+    request = {"uncond_model": {"unet_name": "second.safetensors"}}
+
+    # Initial compatible twins pass and populate header_heads cache.
+    for degree in (4, 8):
+        auto_streams.preflight_explicit_ulysses_dual_heads(
+            model, Topology(ulysses=degree, world=degree), request)
+
+    # Atomically replace second.safetensors on disk with a 30-head file (new inode).
+    replacement = tmp_path / "second.new"
+    replacement.write_text("30", encoding="utf-8")
+    replacement.replace(files["second.safetensors"])
+
+    for degree in (4, 8):
+        with pytest.raises(UnsupportedModelError, match="30 attention heads"):
+            auto_streams.preflight_explicit_ulysses_dual_heads(
+                model, Topology(ulysses=degree, world=degree), request)
+
+    # Preserve auto dual-model exclusion across wired, empty, absent, and custom-uncond tags.
+    for negative in ([[torch.zeros(1, 7, 16), {}]], [], None):
+        source = {"kind": "dual_model", "positive": [[torch.zeros(1, 7, 16), {}]], "negative": negative}
+        for latent in ({}, {render_preflight.CFG_KEEPS_UNCOND_METADATA_KEY: render_preflight.CUSTOM_UNCOND}):
+            entries = called_rows.called_rows(source, latent, 1.0)
+            assert entries is not None and auto_streams._dual_model(entries)
+            tags = auto_streams.call_tags(str(files["cond48.safetensors"]), "flux", (1, 16, 128, 128),
+                                          4, False, entries)
+            assert "header_heads" not in tags and "stream_rows" not in tags
+
+
+def test_loader_preflights_and_defers_dual_model_explicit_uly4_and_uly8(monkeypatch, tmp_path):
+    """Explicit uly4/uly8 dual-model loaders refuse mismatch before spawn and defer eager loads."""
+    import contextlib
+
+    from dgx_monarch import mesh_setup
+    from dgx_monarch.adapters.base import UnsupportedModelError
+    from dgx_monarch.nodes import (
+        abandoned_heal,
+        consent_projection,
+        loader_preflight,
+        loaders,
+    )
+
+    _write_fake_heads_rig(monkeypatch, tmp_path, {
+        "cond48.safetensors": 48,
+        "cond15.safetensors": 15,
+        "uncond30.safetensors": 30,
+        "cond30.safetensors": 30,
+        "unreadable.safetensors": None,
+        "twin48.safetensors": 48,
+    })
+
+    calls: list[str] = []
+    setups: list[str] = []
+
+    class _Handle:
+        def __init__(self, world):
+            self.world = world
+            self.setup_key = None
+
+        def call_all(self, endpoint, *_a, **_k):
+            calls.append(endpoint)
+            return [{"host": "h", "transition": "load"}]
+
+    monkeypatch.setattr(loaders, "ensure_live", lambda h, **_k: calls.append("ensure_live") or h)
+    monkeypatch.setattr(abandoned_heal, "heal_before_eager_setup", lambda h, **_k: h)
+    monkeypatch.setattr(loader_preflight, "preflight_upstream_gated_artifact", lambda *_a: None)
+    monkeypatch.setattr(loader_preflight, "preflight_comfy_managed_topology", lambda *_a: None)
+    monkeypatch.setattr(loader_preflight, "preflight_loader_footprint", lambda *_a, **_k: None)
+    monkeypatch.setattr(consent_projection, "restore_before_price", lambda *_a: None)
+    monkeypatch.setattr(consent_projection, "project_for_loader", lambda *_a, **_k: None)
+    monkeypatch.setattr(render_preflight, "preflight_sol_sequence_parallel", lambda *_a: None)
+    monkeypatch.setattr(mesh_setup, "ensure_request_setup",
+                        lambda _h, topo, *_a: setups.append(topo.describe()))
+    from dgx_monarch.nodes import render_session
+    monkeypatch.setattr(render_session, "mutation_render_session",
+                        lambda _h: contextlib.nullcontext())
+
+    def _dual_graph(cond_name, uncond_name):
+        return {
+            "2": {"class_type": "DGXMonarchUNETLoader", "inputs": {"unet_name": cond_name}},
+            "3": {"class_type": "DGXMonarchUncondUNETLoader", "inputs": {"unet_name": uncond_name}},
+            "4": {"class_type": "DGXMonarchDualModelGuider",
+                  "inputs": {"model": ["2", 0], "model_negative": ["3", 0]}},
+            "5": {"class_type": "DGXMonarchSamplerCustom", "inputs": {"guider": ["4", 0]}},
+            "6": {"class_type": "SaveImage", "inputs": {"images": ["5", 0]}},
+        }
+
+    for preset, world in (("uly4", 4), ("uly8", 8)):
+        mesh = MeshSpec(handle=_Handle(world), topology_preset=preset,
+                        attention="TORCH_FLASH", sync_ulysses=True, worker_args={})
+        # 48 cond + 30 uncond refuses at cond loader BEFORE ensure_live or eager load.
+        calls.clear()
+        with pytest.raises(UnsupportedModelError) as exc:
+            loaders.DGXMonarchUNETLoader().load(
+                mesh, "cond48.safetensors", unique_id="2",
+                prompt=_dual_graph("cond48.safetensors", "uncond30.safetensors"))
+        assert "uncond30.safetensors" in str(exc.value) and "uly2" in str(exc.value)
+        assert calls == []
+
+        # 30 cond + unreadable uncond refuses at cond loader without promising uly2.
+        calls.clear()
+        with pytest.raises(UnsupportedModelError) as unk:
+            loaders.DGXMonarchUNETLoader().load(
+                mesh, "cond30.safetensors", unique_id="2",
+                prompt=_dual_graph("cond30.safetensors", "unreadable.safetensors"))
+        assert "topology 'single'" in str(unk.value) and "uly2" not in str(unk.value)
+        assert calls == []
+
+        # 48 cond + unreadable uncond defers eager load (setup runs, neither checkpoint loads).
+        calls.clear()
+        setups.clear()
+        loaders.DGXMonarchUNETLoader().load(
+            mesh, "cond48.safetensors", unique_id="2",
+            prompt=_dual_graph("cond48.safetensors", "unreadable.safetensors"))
+        loaders.DGXMonarchUncondUNETLoader().load(
+            mesh, "unreadable.safetensors", unique_id="3",
+            prompt=_dual_graph("cond48.safetensors", "unreadable.safetensors"))
+        assert calls == ["ensure_live", "ensure_live"]
+        assert setups == [preset, preset]
+
+        # Promptless uncond loader with 30 heads refuses without promising uly2.
+        calls.clear()
+        with pytest.raises(UnsupportedModelError) as solo_u:
+            loaders.DGXMonarchUncondUNETLoader().load(mesh, "uncond30.safetensors")
+        assert "uncond30.safetensors" in str(solo_u.value) and "uly2" not in str(solo_u.value)
+        assert calls == []
+
+        # Literal-selected ComfySwitchNode feeding a dual guider preflights BOTH checkpoints and defers.
+        switched_graph = {
+            "2": {"class_type": "DGXMonarchUNETLoader", "inputs": {"unet_name": "cond48.safetensors"}},
+            "2b": {"class_type": "DGXMonarchUNETLoader", "inputs": {"unet_name": "twin48.safetensors"}},
+            "3": {"class_type": "DGXMonarchUncondUNETLoader", "inputs": {"unet_name": "uncond30.safetensors"}},
+            "3b": {"class_type": "DGXMonarchUncondUNETLoader", "inputs": {"unet_name": "twin48.safetensors"}},
+            "sw_c": {
+                "class_type": "ComfySwitchNode",
+                "inputs": {"switch": True, "on_true": ["2", 0], "on_false": ["2b", 0]},
+            },
+            "sw_u": {
+                "class_type": "ComfySwitchNode",
+                "inputs": {"switch": True, "on_true": ["3", 0], "on_false": ["3b", 0]},
+            },
+            "4": {"class_type": "DGXMonarchDualModelGuider",
+                  "inputs": {"model": ["sw_c", 0], "model_negative": ["sw_u", 0]}},
+            "5": {"class_type": "DGXMonarchSamplerCustom", "inputs": {"guider": ["4", 0]}},
+            "6": {"class_type": "SaveImage", "inputs": {"images": ["5", 0]}},
+        }
+        calls.clear()
+        with pytest.raises(UnsupportedModelError) as sw_exc:
+            loaders.DGXMonarchUNETLoader().load(
+                mesh, "cond48.safetensors", unique_id="2", prompt=switched_graph)
+        assert "uncond30.safetensors" in str(sw_exc.value) and "uly2" in str(sw_exc.value)
+        assert calls == []
+
+        # Dynamic (linked) ComfySwitchNode choosing between distinct 48-head and 15-head loaders,
+        # with 30-head uncond and 48-head loader also feeding another output: must NOT refuse
+        # 48-head loader with a false uly2 recommendation (actual runtime pair may be 15+30);
+        # instead defers eagerly both with unique_id and without unique_id.
+        dyn_graph = {
+            "2": {"class_type": "DGXMonarchUNETLoader", "inputs": {"unet_name": "cond48.safetensors"}},
+            "2b": {"class_type": "DGXMonarchUNETLoader", "inputs": {"unet_name": "cond15.safetensors"}},
+            "3": {"class_type": "DGXMonarchUncondUNETLoader", "inputs": {"unet_name": "uncond30.safetensors"}},
+            "sw_c": {
+                "class_type": "ComfySwitchNode",
+                "inputs": {"switch": ["99", 0], "on_true": ["2", 0], "on_false": ["2b", 0]},
+            },
+            "4": {"class_type": "DGXMonarchDualModelGuider",
+                  "inputs": {"model": ["sw_c", 0], "model_negative": ["3", 0]}},
+            "5": {"class_type": "DGXMonarchSamplerCustom", "inputs": {"guider": ["4", 0]}},
+            "6": {"class_type": "SaveImage", "inputs": {"images": ["5", 0]}},
+            "7": {"class_type": "DGXMonarchKSampler", "inputs": {"model": ["2", 0]}},
+            "8": {"class_type": "SaveImage", "inputs": {"images": ["7", 0]}},
+        }
+        calls.clear()
+        setups.clear()
+        loaders.DGXMonarchUNETLoader().load(
+            mesh, "cond48.safetensors", unique_id="2", prompt=dyn_graph)
+        loaders.DGXMonarchUNETLoader().load(
+            mesh, "cond48.safetensors", prompt=dyn_graph)
+        assert calls == ["ensure_live", "ensure_live"] and setups == [preset, preset]
+
+        # Downstream linked ComfySwitchNode choosing between a regular KSampler and a dual guider:
+        # the dual guider is not provably live (sure=True excludes it), so the shared 48-head
+        # loader must NOT refuse eagerly with uly2; it defers conservatively on both ID paths.
+        downstream_sw_graph = {
+            "2": {"class_type": "DGXMonarchUNETLoader", "inputs": {"unet_name": "cond48.safetensors"}},
+            "3": {"class_type": "DGXMonarchUncondUNETLoader", "inputs": {"unet_name": "uncond30.safetensors"}},
+            "4": {"class_type": "DGXMonarchDualModelGuider",
+                  "inputs": {"model": ["2", 0], "model_negative": ["3", 0]}},
+            "5": {"class_type": "DGXMonarchSamplerCustom", "inputs": {"guider": ["4", 0]}},
+            "7": {"class_type": "DGXMonarchKSampler", "inputs": {"model": ["2", 0]}},
+            "sw_out": {
+                "class_type": "ComfySwitchNode",
+                "inputs": {"switch": ["99", 0], "on_true": ["7", 0], "on_false": ["5", 0]},
+            },
+            "8": {"class_type": "SaveImage", "inputs": {"images": ["sw_out", 0]}},
+        }
+        calls.clear()
+        setups.clear()
+        loaders.DGXMonarchUNETLoader().load(
+            mesh, "cond48.safetensors", unique_id="2", prompt=downstream_sw_graph)
+        loaders.DGXMonarchUNETLoader().load(
+            mesh, "cond48.safetensors", prompt=downstream_sw_graph)
+        assert calls == ["ensure_live", "ensure_live"] and setups == [preset, preset]
+
+        # Two live loaders sharing cond48.safetensors: Loader A feeds a regular KSampler on
+        # uly4/uly8 while Loader B feeds a dual guider with uncond30.safetensors on uly2.
+        # Without unique_id, filename matching is ambiguous and must NOT refuse Loader A.
+        shared_name_graph = {
+            "2a": {"class_type": "DGXMonarchUNETLoader", "inputs": {"unet_name": "cond48.safetensors"}},
+            "2b": {"class_type": "DGXMonarchUNETLoader", "inputs": {"unet_name": "cond48.safetensors"}},
+            "3": {"class_type": "DGXMonarchUncondUNETLoader", "inputs": {"unet_name": "uncond30.safetensors"}},
+            "4": {"class_type": "DGXMonarchDualModelGuider",
+                  "inputs": {"model": ["2b", 0], "model_negative": ["3", 0]}},
+            "5": {"class_type": "DGXMonarchSamplerCustom", "inputs": {"guider": ["4", 0]}},
+            "6": {"class_type": "SaveImage", "inputs": {"images": ["5", 0]}},
+            "7": {"class_type": "DGXMonarchKSampler", "inputs": {"model": ["2a", 0]}},
+            "8": {"class_type": "SaveImage", "inputs": {"images": ["7", 0]}},
+        }
+        calls.clear()
+        setups.clear()
+        # Missing unique_id: ambiguous identity defers conservatively instead of false refusal.
+        loaders.DGXMonarchUNETLoader().load(
+            mesh, "cond48.safetensors", prompt=shared_name_graph)
+        assert calls == ["ensure_live"] and setups == [preset]
+        # Explicit unique_id for Loader A: not wired to the dual guider, loads eagerly on uly4/uly8.
+        calls.clear()
+        setups.clear()
+        loaders.DGXMonarchUNETLoader().load(
+            mesh, "cond48.safetensors", unique_id="2a", prompt=shared_name_graph)
+        assert calls == ["ensure_live", "load_model"] and setups == [preset]
+        # Explicit unique_id for Loader B on uly2: allowed without refusal.
+        mesh_uly2 = MeshSpec(handle=_Handle(2), topology_preset="uly2",
+                             attention="TORCH_FLASH", sync_ulysses=True, worker_args={})
+        calls.clear()
+        setups.clear()
+        loaders.DGXMonarchUNETLoader().load(
+            mesh_uly2, "cond48.safetensors", unique_id="2b", prompt=shared_name_graph)
+        assert calls == ["ensure_live", "load_model"] and setups == ["uly2"]
+        # Explicit unique_id for Loader B on uly4/uly8: still refuses early with uly2 remedy.
+        calls.clear()
+        setups.clear()
+        with pytest.raises(UnsupportedModelError, match="Use uly2"):
+            loaders.DGXMonarchUNETLoader().load(
+                mesh, "cond48.safetensors", unique_id="2b", prompt=shared_name_graph)
+        assert not calls and not setups
+
+        # A live same-slot loader with a linked unet_name also makes missing-ID matching ambiguous.
+        linked_sibling_graph = {
+            **shared_name_graph,
+            "2a": {"class_type": "DGXMonarchUNETLoader", "inputs": {"unet_name": ["99", 0]}},
+        }
+        calls.clear()
+        setups.clear()
+        loaders.DGXMonarchUNETLoader().load(
+            mesh, "cond48.safetensors", prompt=linked_sibling_graph)
+        assert calls == ["ensure_live"] and setups == [preset]
+
+        # Promptless dual-capable cond loader (Ideogram4) defers eager load on uly4/uly8.
+        from dgx_monarch.adapters import detect as detect_mod
+        monkeypatch.setattr(detect_mod, "sniff_checkpoint", lambda _p: ("ideogram4", {}))
+        calls.clear()
+        setups.clear()
+        loaders.DGXMonarchUNETLoader().load(mesh, "cond48.safetensors")
+        assert calls == ["ensure_live"] and setups == [preset]

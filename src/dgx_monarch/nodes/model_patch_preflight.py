@@ -42,6 +42,9 @@ def preflight_model_patches(model: Any, topo: Any, request: Mapping[str, Any]) -
         preflight_shift_node(uncond)
     preflight_lora_quant(model, uncond)
     preflight_sharded_quant(model, topo, uncond)
+    from . import auto_streams
+
+    auto_streams.preflight_explicit_ulysses_dual_heads(model, topo, request)
     if h3_guidance.missing_text(request.get("guider") or {}, unconditional=True):
         family = (_sniffed_family(model) if uncond is None else
                   _sniffed_family_of_request(uncond, family_select.override_for_model(model)))
