@@ -49,7 +49,10 @@ DECLARATIONS = {
     "comfy.ops.disable_weight_init.Conv2d.forward": {"cf814e4ed8337c10997bf856139dbbb08007d8e4cc7027aceb56348643d06960"},
     "comfy.ops.disable_weight_init.Conv2d.forward_comfy_cast_weights": {"54a1a170993c0d39ed69a32988eb3547d2ffacae773ac6e4bd045be418393879"},
     "comfy.ops.disable_weight_init.Conv3d.forward": {"ed42530e1447fb25a332aad1b46c60f4c96d32b56ef01c3ddc9a3e6c44732a80"},
-    "comfy.ops.disable_weight_init.Conv3d._conv_forward": {"555686d5f98a8f4b020ed4ca3960c69464c97010908222017fbd96df5ccbd8ef"},
+    "comfy.ops.disable_weight_init.Conv3d._conv_forward": {
+        "555686d5f98a8f4b020ed4ca3960c69464c97010908222017fbd96df5ccbd8ef",
+        "757b6f6adf68be1349bd8130de03fbf46e91560a376f80b4016f725eda55a311",
+    },
     "comfy.ops.disable_weight_init.Conv3d.forward_comfy_cast_weights": {"e3be43cf49e795dc0403f71cd02323bce03c40779a8a4b96ddf94ecb07df6e1d"},
     "comfy.ops.CastBiasWeightContext.__init__": {"9c77ccbc946b1aeeac2ef52f6904340de898fc18b053f4279750deced5b64a8d"},
     "comfy.ops.CastBiasWeightContext.__enter__": {"77955920ac5d416c3c203b00de84fb4d516b34a82a56ac1de7cb72565d84fab0"},

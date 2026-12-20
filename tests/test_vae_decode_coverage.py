@@ -91,7 +91,9 @@ def test_the_tiled_caller_and_only_reviewed_primitives_are_recognized(comfy):
     assert not reviewed_use(model.get_timestep_embedding, model.__name__)
 
 
-@pytest.mark.parametrize("change", ["conv", "context", "cast", "defaults", "cleanup", "alias", "output", "lookup"])
+@pytest.mark.parametrize("change", [
+    "conv", "conv_forward", "context", "cast", "defaults", "cleanup", "alias", "output", "lookup",
+])
 def test_the_wan_cast_chain_is_checked_without_running_it(comfy, monkeypatch, change):
     import comfy.model_management as management
     import comfy.ops as ops
@@ -107,6 +109,10 @@ def test_the_wan_cast_chain_is_checked_without_running_it(comfy, monkeypatch, ch
         if change == "conv":
             patch.setattr(ops.disable_weight_init.Conv3d, "forward_comfy_cast_weights",
                           ops.disable_weight_init.Conv2d.forward_comfy_cast_weights)
+        elif change == "conv_forward":
+            code = ops.disable_weight_init.Conv3d._conv_forward.__code__
+            patch.setattr(ops.disable_weight_init.Conv3d._conv_forward, "__code__",
+                          code.replace(co_names=(*code.co_names, "extra")))
         elif change == "context":
             patch.setattr(ops.CastBiasWeightContext, "__enter__", substitute)
         elif change == "cast":
@@ -1015,3 +1021,23 @@ def test_every_python_call_in_one_unit_has_evidence(comfy, case, monkeypatch):
     # A missing decoder must turn the same trace red even when its qualified name stays the same.
     del covered[identity]
     assert _missing(called, covered) == {called[identity][1]}
+
+
+@torch.inference_mode()
+def test_conv3d_causal_conv2d_fast_path_is_tracked_in_wan_census(comfy, monkeypatch):
+    import comfy.ops as ops
+    import torch.nn.functional as F
+
+    from dgx_monarch.vae_decode_stock import review_cast_declarations
+
+    review_cast_declarations()
+    vae, _, _ = _generated(comfy, "wan21")
+    base = census.census(vae)
+    if "conv2d" not in ops.disable_weight_init.Conv3d._conv_forward.__code__.co_names:
+        return
+    assert "global torch.nn.functional.conv2d" in base
+    orig = F.conv2d
+    monkeypatch.setattr(F, "conv2d", lambda *args, **kwargs: orig(*args, **kwargs))
+    changed = census.census(vae)
+    assert census.digest(changed) != census.digest(base)
+    assert changed["global torch.nn.functional.conv2d"] != base["global torch.nn.functional.conv2d"]
