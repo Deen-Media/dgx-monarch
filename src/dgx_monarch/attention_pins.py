@@ -31,10 +31,12 @@ without loading torch. The record's fields and its one-line wording live in
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
+from . import attention_pin_scope as _pin_scope
 from .attention_pins_record import MODEL_KEY as MODEL_KEY
 from .attention_pins_record import MODELS_FIELD as MODELS_FIELD
 from .attention_pins_record import RECORD_FIELDS as RECORD_FIELDS
@@ -65,10 +67,8 @@ KNOWN_KERNELS: Final = frozenset((*KERNEL_FUNCTIONS.values(), SPARK))
 # (comfy_kitchen/sage_attention.py, int8_attention). A kernel not listed here
 # counts as approximate, so a new one cannot run unasked.
 EXACT_KERNELS: frozenset[str] = frozenset()
-# Approximate kernels no waiver may cover yet. The Sol-Attn waiver's key is the
-# checkpoint, the topology and the world (accuracy_waiver.waiver_context), not
-# the kernel or its parameter, so a grant made for one kernel would let another
-# run. Until the key carries the kernel's label, these refuse with no card.
+# Approximate kernels no waiver may cover yet: Spark has no card, risk framing,
+# rank agreement, stamp, or use evidence wired yet, so it refuses with no card.
 UNWAIVABLE_KERNELS: Final = frozenset({SPARK})
 
 # The cached load scan, set on the loaded model so every clone of its patcher
@@ -97,6 +97,7 @@ class BlockPin:
     """One attention module's pin: the kernel, its parameter, and whether it can run.
 
     ``tau`` is Sol's; ``keep`` is the percent of key blocks spark keeps.
+    ``spark_ratio`` retains the exact unrounded ratio for authority scoping.
     """
 
     kernel: str
@@ -104,6 +105,7 @@ class BlockPin:
     bound: bool = False
     cleared: bool = False
     keep: float | None = None
+    spark_ratio: float | None = field(default=None, compare=False)
 
     @property
     def label(self) -> str:
@@ -111,25 +113,21 @@ class BlockPin:
             return f"{self.kernel} keep={self.keep:g}%"
         return self.kernel if self.tau is None else f"{self.kernel} tau={self.tau:g}"
 
+    @property
+    def scope_token(self) -> str:
+        return _pin_scope.block_pin_scope(self)
+
 
 def _tau(value: Any) -> float | None:
-    """A kernel parameter as a float, or None for a value that is not a number.
-
-    ComfyUI binds whatever the JSON holds; a malformed tau fails in its kernel
-    call, where the pin runs, never in this read.
-    """
+    """A kernel parameter as a finite float, or None for a value that is not a number."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value)
+    numeric = float(value)
+    return numeric if math.isfinite(numeric) else None
 
 
 def _declared(config: Any) -> list[tuple[str, float | None, float | None]]:
-    """Every kernel a config names with its tau and keep, in ComfyUI's order.
-
-    The defaults are the ones ComfyUI's binding applies to a config that omits
-    the value (comfy/ldm/modules/attention.py), so the label names the value
-    that would run.
-    """
+    """Every kernel a config names with its tau and keep, in ComfyUI's order."""
     out: list[tuple[str, float | None, float | None]] = []
     for entry in config if isinstance(config, list) else [config]:
         method = entry.get("attention") if isinstance(entry, Mapping) else None
@@ -141,11 +139,7 @@ def _declared(config: Any) -> list[tuple[str, float | None, float | None]]:
 
 
 def _comfy_binds_spark(module: Any) -> bool:
-    """Whether the ComfyUI that built ``module`` knows the spark method.
-
-    Read from the Sol binding's keywords in the module's own ComfyUI module; an
-    object from anywhere else (a header read) counts as the newest ComfyUI.
-    """
+    """Whether the ComfyUI that built ``module`` knows the spark method."""
     import inspect
     import sys
 
@@ -159,12 +153,7 @@ def _comfy_binds_spark(module: Any) -> bool:
 
 
 def block_pin(module: Any) -> BlockPin | None:
-    """Read one ``comfy_attention`` module, or None when it pins nothing.
-
-    A bound ``function`` names the kernel ComfyUI will run. With none bound,
-    the first kernel the config names that ComfyUI knows is the one it tried;
-    a config naming only unknown kernels pins nothing, as ComfyUI ignores it.
-    """
+    """Read one ``comfy_attention`` module, or None when it pins nothing."""
     config = getattr(module, CONFIG_ATTR, None)
     if config is None:
         return None
@@ -178,10 +167,9 @@ def block_pin(module: Any) -> BlockPin | None:
             keywords = keywords if isinstance(keywords, Mapping) else {}
             if SPARK_KEYWORD in keywords:  # spark, bound through Sol's function
                 ratio = _tau(keywords[SPARK_KEYWORD])
-                # ComfyUI binds keep_percent / 100; for the whole shares 7, 14, 28, 29 and
-                # 55 to 58 that times 100 drifts (7.000000000000001), so round it back.
-                keep = None if ratio is None else round(ratio * 100, 6)
-                return BlockPin(SPARK, bound=True, keep=keep)
+                keep = (None if ratio is None else
+                        (r if (r := round(ratio * 100, 6)) / 100.0 == ratio else ratio * 100.0))
+                return BlockPin(SPARK, bound=True, keep=keep, spark_ratio=ratio)
             return BlockPin(kernel, _tau(keywords.get("tau")), bound=True)
         name, tau, keep = (declared[0] if declared
                            else (getattr(target, "__name__", "unknown"), None, None))
@@ -321,6 +309,8 @@ class PinSummary:
     live: dict[str, int] | None = None
     # Every pin is the checkpoint's own, unchanged (attention_pins_source).
     checkpoint_only: bool = False
+    live_pins: tuple[BlockPin, ...] = ()
+    running_pins: tuple[BlockPin, ...] = ()
 
     @property
     def ran(self) -> bool:
@@ -333,6 +323,14 @@ class PinSummary:
     @property
     def approximate_live(self) -> dict[str, int]:
         return _approximate(self.running if self.live is None else self.live)
+
+    def approximate_scope(self, *, alone: bool = False) -> str:
+        """Exact unrounded canonical scope token for active approximate pins."""
+        pins = self.running_pins if alone else (self.live_pins or self.running_pins)
+        if pins:
+            return _pin_scope.pins_scope(pins, exact_kernels=EXACT_KERNELS)
+        counts = self.approximate_running if alone else self.approximate_live
+        return "+".join(sorted(_pin_scope.scope_from_label(label) for label in counts))
 
     def public(self, model: str | None = None) -> dict[str, Any]:
         """The rank's record fields; ``model`` names its dual-model cfg2 slot."""
@@ -354,6 +352,8 @@ def summarize(patchers: Iterable[Any], *, sequence_parallel: bool,
     live: dict[str, int] = {}
     running: dict[str, int] = {}
     dropped: dict[str, int] = {}
+    live_pins: list[BlockPin] = []
+    running_pins: list[BlockPin] = []
     rendered = [patcher for patcher in patchers if patcher is not None]
     for patcher in rendered:
         for pin in effective_pins(patcher).values():
@@ -362,15 +362,17 @@ def summarize(patchers: Iterable[Any], *, sequence_parallel: bool,
                       else DROPPED_FSDP if pin.cleared else None)
             if reason is None:
                 live[pin.label] = live.get(pin.label, 0) + 1
+                live_pins.append(pin)
                 reason = None if pin.bound else DROPPED_UNBOUND
             if reason is None:
                 running[pin.label] = running.get(pin.label, 0) + 1
+                running_pins.append(pin)
             else:
                 dropped[reason] = dropped.get(reason, 0) + 1
     if not kernels:
         return None
     owned = all(own(patcher) for patcher in rendered) if checkpoint_only is None else checkpoint_only
-    return PinSummary(kernels, running, dropped, live, owned)
+    return PinSummary(kernels, running, dropped, live, owned, tuple(live_pins), tuple(running_pins))
 
 
 def render_summary(worker: Any, patchers: Iterable[Any]) -> PinSummary | None:
@@ -420,39 +422,21 @@ def _refuse_unwaivable(approximate: Mapping[str, int], topology_label: str, *,
         f"ComfyUI's comfy_attention config. Topology {topology_label} runs no sequence "
         "parallelism, so ComfyUI would run it as it does on one GPU. "
         f"{ALONE_SOURCE if alone else ''}{risks}. This refusal cannot be waived yet, so "
-        "no card is offered: the Sol-Attn waiver is keyed by the checkpoint, topology and "
-        "world, not by the kernel and its kept share, so a waiver granted for another "
-        "kernel would let this one run. Pick a sequence-parallel topology such as uly2, where "
-        "dgx-monarch drops the pin and the Init widget's kernel runs (exact under "
-        "TORCH_FLASH), or render on one GPU with no LoRA that sets a pin, where the "
-        "checkpoint's own pins run as stock runs them.",
+        "no card is offered: comfy_kitchen_spark has no waiver card, risk framing, rank "
+        "agreement, stamp or audit evidence wired yet. Pick a sequence-parallel topology "
+        "such as uly2, where dgx-monarch drops the pin and the Init widget's kernel runs "
+        "(exact under TORCH_FLASH), or render on one GPU with no LoRA that sets a pin, "
+        "where the checkpoint's own pins run as stock runs them.",
         troubleshooting=117,
     ))
 
 
 def assert_waived(summary: PinSummary | None, topology: Mapping[str, Any] | None, *,
                   family: str | None = None, alone: bool = False,
-                  pinned_by: str | None = None) -> None:
-    """Refuse an approximate pinned kernel that would run, unless the waiver is granted.
-
-    Class K, raised on the sample path inside the load guard, before the first
-    collective. The verdict reads the pins, the LoRA stack and the topology,
-    never whether this host could bind the kernel, so every rank of a fleet
-    decides alike. That matters under cfg2+fsdp and dp2+fsdp, which run no
-    readiness exchange: a rank that refused alone there would leave its peer
-    waiting at the first collective until the group timeout. Only a rank that
-    renders ``alone`` (world 1) reads its own binding, since no peer can run
-    the kernel; an unbound pin then runs ComfyUI's default backend and asks
-    nothing. ``pinned_by`` names the unconditional checkpoint under dual-model
-    cfg2, whose rank refuses on its own pins while the card names the
-    conditional checkpoint every grant of that render is keyed on. A grant
-    fires the ledger's use row once per dispatch and stamps the output.
-
-    In a world of one GPU (``alone``) the checkpoint's own header pins, unchanged
-    (``PinSummary.checkpoint_only``), run as stock ComfyUI runs them: nothing
-    is asked, nothing stamped and no ledger row written, before the waiver is
-    read. A LoRA's pin, or a live module that differs, still refuses there.
-    """
+                  pinned_by: str | None = None, slot: str | None = None,
+                  card_model: Mapping[str, Any] | None = None,
+                  world: object = None) -> None:
+    """Refuse an approximate pinned kernel unless an exact slot/kernel waiver covers it."""
     from . import accuracy_waiver
     from .attention_pins_source import ALONE_SOURCE
     from .refusal import RefusalClass, refusal
@@ -463,9 +447,9 @@ def assert_waived(summary: PinSummary | None, topology: Mapping[str, Any] | None
     if not approximate:
         return
     label = accuracy_waiver.topology_label(topology)
-    # Before the waiver is read, so that no grant, and no ledger row, covers it.
     _refuse_unwaivable(approximate, label, alone=alone, pinned_by=pinned_by)
-    if accuracy_waiver.waived(SOL_ATTN_PIN_GUARD):
+    kernel_scope = summary.approximate_scope(alone=alone)
+    if accuracy_waiver.waived(SOL_ATTN_PIN_GUARD, kernel=kernel_scope, slot=slot):
         return
     total = (f", {_modules(sum(approximate.values()))} in all" if len(approximate) > 1 else "")
     kernels = sorted({name.split(" ", 1)[0] for name in approximate})
@@ -474,6 +458,16 @@ def assert_waived(summary: PinSummary | None, topology: Mapping[str, Any] | None
                       for name in kernels)
     from .adapters.base import UnsupportedModelError
 
+    detail = card_detail(approximate, label, pinned_by)
+    tail = (
+        accuracy_waiver.card_tail_for(
+            SOL_ATTN_PIN_GUARD, unet_name=str(card_model.get("unet_name") or ""),
+            options=card_model.get("options"), lora_stack=list(card_model.get("loras") or ()),
+            topology=topology, world=world, family_hint=family, detail=detail, kernel=kernel_scope,
+        )
+        if isinstance(card_model, Mapping) and card_model.get("unet_name")
+        else accuracy_waiver.card_tail(SOL_ATTN_PIN_GUARD, family_hint=family, detail=detail, kernel=kernel_scope)
+    )
     raise UnsupportedModelError(refusal(
         RefusalClass.KNOWN_WRONG,
         "this model pins an approximate kernel on its attention modules: "
@@ -487,9 +481,6 @@ def assert_waived(summary: PinSummary | None, topology: Mapping[str, Any] | None
         "topology and world, which stamps the output, or pick a sequence-parallel "
         "topology such as uly2, where dgx-monarch drops the pin and the Init widget's "
         "kernel runs (exact under TORCH_FLASH).",
-        guard=SOL_ATTN_PIN_GUARD,
-        waivable=True,
-        panel_action=accuracy_waiver.panel_action(SOL_ATTN_PIN_GUARD),
-        troubleshooting=117,
-    ) + accuracy_waiver.card_tail(SOL_ATTN_PIN_GUARD, family_hint=family,
-                                  detail=card_detail(approximate, label, pinned_by)))
+        guard=SOL_ATTN_PIN_GUARD, waivable=True,
+        panel_action=accuracy_waiver.panel_action(SOL_ATTN_PIN_GUARD), troubleshooting=117,
+    ) + tail)

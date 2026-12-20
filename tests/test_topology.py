@@ -576,3 +576,55 @@ def test_auto_never_resolves_a_pinning_family_into_the_pin_guard(family, quant, 
         topology = choose_auto_topology(family, quant, megapixels, 2, cfg_value=cfg_value).topology
         assert topology.cfg == 1 and topology.dp == 1, (family, quant, megapixels, cfg_value)
         assert topology.ulysses * topology.ring > 1
+
+
+def test_fits_resident_false_refuses_ring_with_fsdp_and_keeps_valid_fsdp_routes():
+    from dgx_monarch.adapters.base import UnsupportedModelError
+    from dgx_monarch.refusal import RefusalClass, parse_refusal_tag
+
+    # World 2 ring row with fits_resident=False refuses typed class K.
+    ring_rule = next(r for r in AUTO_TABLE if r.topology.get("ring", 1) > 1)
+    mp = (ring_rule.mp_min + min(ring_rule.mp_max, ring_rule.mp_min + 1.0)) / 2.0
+    quant = next(iter(ring_rule.quants)) if ring_rule.quants else "bf16"
+    with pytest.raises(UnsupportedModelError) as exc_info:
+        choose_auto_topology(ring_rule.family, quant, mp, 2, fits_resident=False)
+    assert parse_refusal_tag(str(exc_info.value)).refusal_class is RefusalClass.KNOWN_WRONG
+
+    # Odd world 3 with fits_resident=False falls back to pure ring3 and refuses with class K.
+    with pytest.raises(UnsupportedModelError) as exc_info:
+        choose_auto_topology("krea2", "fp8", 2.4, 3, cfg_value=3.5, batch_size=1, fits_resident=False)
+    assert parse_refusal_tag(str(exc_info.value)).refusal_class is RefusalClass.KNOWN_WRONG
+
+    # World 4 batch 1 folding leftover DP into ring with fits_resident=False refuses with class K.
+    with pytest.raises(UnsupportedModelError) as exc_info:
+        choose_auto_topology("krea2", "fp8", 2.4, 4, cfg_value=3.5, batch_size=1, fits_resident=False)
+    assert parse_refusal_tag(str(exc_info.value)).refusal_class is RefusalClass.KNOWN_WRONG
+
+    # Valid fits_resident=False routes remain accepted.
+    valid_w2 = choose_auto_topology("krea2", "fp8", 2.4, 2, cfg_value=3.5, batch_size=1, fits_resident=False)
+    assert valid_w2.topology.describe() == "uly2+fsdp"
+    valid_w4_b2 = choose_auto_topology("krea2", "fp8", 2.4, 4, cfg_value=3.5, batch_size=2, fits_resident=False)
+    assert valid_w4_b2.topology.describe() == "uly2+dp2+fsdp"
+    valid_h3_w4 = choose_auto_topology("minimax_h3", "bf16", 1.0, 4, cfg_value=4.0, batch_size=1, fits_resident=False)
+    assert valid_h3_w4.topology.describe() == "uly4+fsdp"
+
+
+def test_topology_from_preset_logs_note_only_when_derived_dp_differs(caplog):
+    import logging
+
+    with caplog.at_level(logging.INFO, logger="dgx_monarch.topology"):
+        for preset, world, expected_dp in (
+            ("single", 2, 2),
+            ("dp2", 4, 4),
+            ("dp2", 1, 1),
+            ("dp2+fsdp", 1, 1),
+        ):
+            caplog.clear()
+            topo = topology_from_preset(preset, world)
+            assert topo.dp == expected_dp
+            assert any("derived dp=" in rec.getMessage() for rec in caplog.records)
+
+        for preset, world in (("dp2", 2), ("dp2+fsdp", 2), ("uly2", 2), ("single", 1)):
+            caplog.clear()
+            topology_from_preset(preset, world)
+            assert not any("derived dp=" in rec.getMessage() for rec in caplog.records)

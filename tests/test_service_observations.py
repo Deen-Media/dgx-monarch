@@ -1,5 +1,6 @@
 import threading
 import time
+import types
 from dataclasses import replace
 
 from dgx_monarch import operator_readiness as readiness
@@ -225,3 +226,26 @@ def test_stale_route_snapshot_cannot_preserve_ready():
     assert _stale_snapshot(payload, "RefreshFailed")["readiness"]["overall"] == "unknown"
     payload["worker_services"]["expires_at"] = time.time() - 1
     assert _stale_snapshot(payload, "RefreshFailed")["readiness"]["lifecycle"]["worker_service"]["state"] == "unknown"
+
+
+def test_current_config_snapshots_mesh_registry_under_mesh_lock(monkeypatch):
+    from dgx_monarch import mesh as mesh_mod
+
+    events: list[str] = []
+
+    class _TrackingLock:
+        def __enter__(self):
+            events.append("enter")
+            return self
+
+        def __exit__(self, *_a):
+            events.append("exit")
+
+    cfg = config()
+    handle = types.SimpleNamespace(config=cfg)
+    monkeypatch.setattr(mesh_mod, "_MESH_LOCK", _TrackingLock())
+    monkeypatch.setattr(mesh_mod, "_MESHES", {("k",): handle})
+    resolved, cohort = module.current_config()
+    assert resolved == cfg
+    assert cohort == (handle,)
+    assert events == ["enter", "exit"]

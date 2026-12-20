@@ -1,7 +1,10 @@
 """Typed policy and lifecycle transaction for resetting the Attached mesh."""
 from __future__ import annotations
 
-from collections.abc import Callable
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, cast
@@ -101,6 +104,37 @@ def recycle_detailed(
         )
 
 
+_RECYCLE_DEADLINE = threading.local()
+
+
+@contextmanager
+def recycle_deadline(deadline: float | None) -> Iterator[None]:
+    """Bound pre-teardown waits and refuse starting teardown after ``deadline``."""
+    previous = getattr(_RECYCLE_DEADLINE, "value", None)
+    _RECYCLE_DEADLINE.value = deadline
+    try:
+        yield
+    finally:
+        _RECYCLE_DEADLINE.value = previous
+
+
+def current_recycle_deadline() -> float | None:
+    """Monotonic recycle start deadline on this thread, or None."""
+    return getattr(_RECYCLE_DEADLINE, "value", None)
+
+
+def _deadline_expired(deadline: float | None) -> bool:
+    return deadline is not None and time.monotonic() >= deadline
+
+
+def _timed_out_before_teardown() -> RecycleOutcome:
+    return RecycleOutcome(
+        RecycleStatus.LIFECYCLE_BUSY,
+        "clear request ran out of time before teardown started; nothing was stopped",
+        retryable=False,
+    )
+
+
 def _restart_reading(handle: Any) -> Any:
     """Every Worker loop's id against the id this driver dialed, for a live fleet only, or None.
 
@@ -163,13 +197,28 @@ def recycle_detailed_impl(
     # Before the lifecycle lock (mesh_liveness.try_release says why). On a
     # release the already-reset branch below answers RECYCLED and retires the
     # handle, so a reset gets the same repair a render gets.
+    deadline = current_recycle_deadline()
+    if _deadline_expired(deadline):
+        return _timed_out_before_teardown()
     mesh_liveness.try_release(handle)
+    if _deadline_expired(deadline):
+        return _timed_out_before_teardown()
     moves = _restart_reading(handle)  # also before the lock: it asks every host
+    if _deadline_expired(deadline):
+        return _timed_out_before_teardown()
     cancel_landing.wait_for_landing(handle)  # an interrupt on its way: wait for it, holding no lock
+    if _deadline_expired(deadline):
+        return _timed_out_before_teardown()
 
     stopped, stop_attempted = False, False  # stopped is set only after .get()
     stop_outcome: RecycleOutcome | None = None
-    lock_scope = mesh_setup.lifecycle_lock(handle, "recycle", lock_timeout_s)
+    effective_lock_timeout = lock_timeout_s
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            return _timed_out_before_teardown()
+        effective_lock_timeout = min(lock_timeout_s, remaining)
+    lock_scope = mesh_setup.lifecycle_lock(handle, "recycle", effective_lock_timeout)
     entered = False
     try:
         lock_scope.__enter__()
@@ -187,6 +236,8 @@ def recycle_detailed_impl(
                 "Attached mesh was already reset; actor processes are stopped",
                 already_recycled=True,
             )
+        if _deadline_expired(deadline):
+            return _timed_out_before_teardown()
         blocked = getattr(handle, "replacement_blocked", None)
         try:
             retrying_blocked = mesh_teardown.prepare_stop_attempt(handle, "recycle")
@@ -213,6 +264,8 @@ def recycle_detailed_impl(
         restart_evidence.record_death(handle, moves)
         group_s = (_restart_group_bound_s() if restart_evidence.every_loop_moved(moves)
                    else GROUP_TEARDOWN_S)
+        if _deadline_expired(deadline):
+            return _timed_out_before_teardown()
 
         # begin() stays inside the try so every published token reaches end().
         try:

@@ -153,23 +153,37 @@ def is_clear_card(key: object, pending_id: object) -> bool:
 
 
 def set_always(value: object, source: str = "panel", *,
-               answer_cards: bool = True) -> tuple[int, dict[str, Any]]:
+               answer_cards: bool = True, deadline: float | None = None) -> tuple[int, dict[str, Any]]:
     """Write the Always toggle. It authorizes no bypass, so it writes no ledger row."""
     if not isinstance(value, bool):
         return 400, {"ok": False, "detail": "auto_clear needs a boolean value"}
+    if value and deadline is not None and time.monotonic() >= deadline:
+        return 503, {"ok": False, "detail": "the request ran out of time, so the toggle did not change"}
+    sync_notice: str | None = None
     try:
-        consent_store.set_standing(FLAG, value)
+        with consent_store.write_deadline(deadline if value else None):
+            consent_store.set_standing(FLAG, value)
+    except consent_store.MemoSyncError as exc:
+        sync_notice = (
+            f"The toggle is {'on' if value else 'off'} now, but its saved setting may not "
+            f"survive a power cut ({exc}); check the disk that holds the consent memo."
+        )
     except consent_store.ConsentStoreError as exc:
         return 503, {"ok": False, "detail": f"the toggle could not be saved: {exc}"}
     # On, the next refusal clears by itself, so the open cards are answered.
     answered = drop_cards() if value and answer_cards else 0
-    log.info("Always clear and retry set to %s from the %s (%d card(s) cleared)",
-             value, source, answered)
-    return 200, {"ok": True, "auto_clear": value, "cleared": answered}
+    if deadline is not None and time.monotonic() >= deadline:
+        log.warning("Always clear and retry set to %s from the %s after its request timed out; "
+                    "the change stands%s", value, source, f". {sync_notice}" if sync_notice else "")
+    else:
+        log.info("Always clear and retry set to %s from the %s (%d card(s) cleared)",
+                 value, source, answered)
+    return 200, {"ok": True, "auto_clear": value, "cleared": answered,
+                 **({"notice": sync_notice} if sync_notice else {})}
 
 
 def accept(key: str, pending_id: str, body: dict[str, Any],
-           source: str = "panel") -> tuple[int, dict[str, Any]]:
+           source: str = "panel", *, deadline: float | None = None) -> tuple[int, dict[str, Any]]:
     """Clear and retry: the recycle route's own teardown, under its single-flight gate.
 
     Only the fleet that refused is reset. When that fleet is no longer
@@ -178,6 +192,8 @@ def accept(key: str, pending_id: str, body: dict[str, Any],
     """
     from . import routes
 
+    if deadline is not None and time.monotonic() >= deadline:
+        return 503, {"ok": False, "detail": "the request ran out of time before clearing the Sparks"}
     prompt_id = body.get("prompt_id")
     entry = consent_pending.peek_pending(key, pending_id, prompt_id)
     if entry is None or entry.descriptor.kind != KIND_CLEAR_RETRY:
@@ -185,6 +201,7 @@ def accept(key: str, pending_id: str, body: dict[str, Any],
                      "detail": "no pending card for that request; queue the render again"}
     fleet, _ = _binding(entry)
     always = body.get("always") is True
+    notice: str | None = None
     if fleet is not None and not routes._begin_recycle_request():
         return 429, {"ok": False, "detail": ("another reset of the Sparks is running or "
                                              "just finished; wait, then click again")}
@@ -198,30 +215,41 @@ def accept(key: str, pending_id: str, body: dict[str, Any],
         if current.prompt_id != entry.prompt_id or current_fleet is not fleet:
             return 409, {"ok": False, "detail": "the clear request changed. Review the current card"}
         if always:
-            status, payload = set_always(True, source, answer_cards=False)
+            status, payload = set_always(True, source, answer_cards=False, deadline=deadline)
             if status != 200:
                 return status, payload
+            notice = payload.get("notice") if isinstance(payload.get("notice"), str) else None
             if consent_pending.peek_pending(key, pending_id) is not current:
-                return 409, {"ok": False, "always": True, "detail": (
-                    "Always clear and retry was saved. The request changed, so nothing was cleared")}
+                return 409, {"ok": False, "always": True, **({"notice": notice} if notice else {}),
+                             "detail": ("Always clear and retry was saved. "
+                                        "The request changed, so nothing was cleared")}
+        if deadline is not None and time.monotonic() >= deadline:
+            return 503, {"ok": False, "always": always, **({"notice": notice} if notice else {}),
+                         "detail": ("Always clear and retry was saved, but the request ran out "
+                                    "of time before clearing the Sparks"
+                                    if always else "the request ran out of time before clearing the Sparks")}
         if fleet is None:
             consent_pending.take_pending(key, pending_id, prompt_id, expected=current)
-            return 200, {"ok": True, "cleared": False, "always": always, "detail": GONE}
-        result, status = recycle_drain.recycle_attached_mesh(only=fleet)
+            return 200, {"ok": True, "cleared": False, "always": always,
+                         **({"notice": notice} if notice else {}), "detail": GONE}
+        from .. import mesh_recycle
+
+        with mesh_recycle.recycle_deadline(deadline):
+            result, status = recycle_drain.recycle_attached_mesh(only=fleet)
     finally:
         if fleet is not None:
             routes.invalidate_telemetry_caches()
             routes._finish_recycle_request()
     outcome = result.get("status")
     if not result.get("ok") and outcome not in ("no_live_mesh", "fleet_changed"):
-        return status, {"ok": False, "recycle": result,
+        return status, {"ok": False, "recycle": result, **({"notice": notice} if notice else {}),
                         "detail": f"the Sparks were not cleared: {result.get('detail')}"}
     consent_pending.take_pending(key, pending_id, prompt_id, expected=current)
     detail = (cleared(offer) if result.get("ok") else
               GONE if outcome == "fleet_changed" else NOTHING_TO_CLEAR)
     log.info("Clear and retry from the %s: %s", source, result.get("detail"))
     return 200, {"ok": True, "cleared": bool(result.get("ok")), "always": always,
-                 "recycle": result, "detail": detail}
+                 **({"notice": notice} if notice else {}), "recycle": result, "detail": detail}
 
 
 def wait_settled(read: Callable[[], int | None] = mesh_safety.mem_available_bytes,

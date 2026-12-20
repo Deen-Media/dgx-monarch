@@ -50,6 +50,8 @@ class ConsentRecord:
     loras: int = 0
     scope: dict[str, Any] | None = None
     grant_revision: str | None = None
+    lora_paths: tuple[str, ...] = ()
+    lora_identities: tuple[str, ...] = ()
 
     def revision_fields(self) -> dict[str, str]:
         """Only older grants omit the revision, including on the wire."""
@@ -82,6 +84,8 @@ class ConsentRecord:
             "unet_name": self.unet_name,
             "loras": int(self.loras),
             "scope": self.scope,
+            **({"lora_paths": list(self.lora_paths), "lora_identities": list(self.lora_identities)}
+               if self.lora_paths or self.lora_identities else {}),
         }
 
     @classmethod
@@ -116,6 +120,21 @@ class ConsentRecord:
         capability = raw.get("capability_context")
         scope = raw.get("scope")
         loras = raw.get("loras", 0)
+        lora_count = int(loras) if isinstance(loras, int) and not isinstance(loras, bool) else 0
+        raw_lora_paths = raw.get("lora_paths")
+        raw_lora_ids = raw.get("lora_identities")
+        if ("lora_paths" in raw) != ("lora_identities" in raw):
+            return None
+        lora_paths: tuple[str, ...] = ()
+        lora_identities: tuple[str, ...] = ()
+        if raw_lora_paths is not None:
+            if (not isinstance(raw_lora_paths, list) or not isinstance(raw_lora_ids, list)
+                    or len(raw_lora_paths) != len(raw_lora_ids)
+                    or not all(isinstance(v, str) and v for v in raw_lora_paths)
+                    or not all(isinstance(v, str) and v for v in raw_lora_ids)):
+                return None
+            lora_paths = tuple(raw_lora_paths)
+            lora_identities = tuple(raw_lora_ids)
         epoch = _as_finite_float(raw.get("granted_epoch"))
         if epoch is None or not isinstance(context, dict):
             return None
@@ -140,8 +159,10 @@ class ConsentRecord:
             artifacts_legacy_complete=raw.get("artifacts_legacy_complete") is True,
             capability_context=dict(capability) if isinstance(capability, dict) else None,
             unet_name=_as_optional_str(raw.get("unet_name")),
-            loras=int(loras) if isinstance(loras, int) and not isinstance(loras, bool) else 0,
+            loras=lora_count,
             scope=dict(scope) if isinstance(scope, dict) else None,
+            lora_paths=lora_paths,
+            lora_identities=lora_identities,
         )
 
 

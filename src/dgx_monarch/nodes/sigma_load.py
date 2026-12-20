@@ -9,6 +9,7 @@ from ..adapters import family_supports_dual_model_cfg
 from ..loader_options import validate_model_spec_weight_dtype
 from ..mesh_residency import RESIDENCY_MODE_CAPACITY_CONSENT
 from . import (
+    attention_waiver_preflight,
     consent_projection,
     consent_waiver,
     gate_identity,
@@ -39,6 +40,7 @@ def _authorize(model, handle, topo):
     model_patch_preflight.preflight_lora_quant(model)
     model_patch_preflight.preflight_sharded_quant(model, topo)
     render_preflight.preflight_sol_attention(model, topo, attention, handle)
+    attention_waiver_preflight.preflight_attention_waivers(model, None, topo, attention, handle.world)
     model = render_quarantine._enforce_persisted_quarantine(
         model, handle, resolved_topology=topo, resolved_attention=attention) or model
     authorization = gate_identity.authorize_normal_render(

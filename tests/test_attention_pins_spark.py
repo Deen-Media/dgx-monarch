@@ -111,7 +111,8 @@ def test_a_spark_pin_that_would_run_refuses_with_no_card_even_under_a_granted_wa
         topology, label):
     accuracy_waiver.activate(None)
     accuracy_waiver._scope().grants[SOL_KIND] = {
-        "id": "f" * 32, "kind": SOL_KIND, "consent_source": "panel"}
+        "id": "f" * 32, "kind": SOL_KIND, "consent_source": "panel",
+        "kernel": "pin:comfy_kitchen_sol:tau=0.7"}
     accuracy_waiver.bind_model("pinned.safetensors", {}, [], topology, 2, dispatch=True)
     summary = attention_pins.render_summary(_worker(**topology), [_loaded(spark(), sol())])
     message = _refused(summary, topology)

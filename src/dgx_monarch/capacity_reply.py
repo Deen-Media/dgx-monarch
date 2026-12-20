@@ -145,9 +145,13 @@ def inventory_problem(reply: dict, row_slots: list[str], *,
     twice, and never more often than it was asked.
     """
     reported = reply.get("world")
-    if (world is not None and isinstance(reported, int) and not isinstance(reported, bool)
-            and reported != world):
-        return f"answered for a fleet of {reported} ranks"
+    if world is not None:
+        if type(reported) is not int or reported < 1:
+            return "did not report a valid fleet world size"
+        if reported != world:
+            return f"answered for a fleet of {reported} ranks"
+    elif reported is not None and (type(reported) is not int or reported < 1):
+        return "did not report a valid fleet world size"
     counts = Counter(row_slots)
     asked = Counter(slots) if slots is not None else None
     if any(count > (asked[slot] if asked else 1)
@@ -161,10 +165,16 @@ def inventory_problem(reply: dict, row_slots: list[str], *,
 def answer_problem(reply: dict, quotes: tuple[RankPrice, ...], *,
                    slots: Iterable[str] | Mapping[str, int] | None, world: int | None,
                    reported: object, host: str) -> str | None:
-    """Check inventory before asking for evidence of a held model."""
+    """Check inventory, setup envelope, and held-model evidence."""
     problem = inventory_problem(reply, [quote.slot for quote in quotes], slots=slots, world=world)
     if problem:
         return problem
+    if "setup" in reply and type(reply["setup"]) is not bool:
+        return "reported an invalid setup state"
+    if reply.get("setup") is False and any(q.verdict != "no_claim" for q in quotes):
+        return "claimed a capacity price without completing setup"
+    if (world is not None or reply.get("setup") is True) and type(reported) is not int:
+        return "answered with an invalid rank"
     if (any(q.would_load in ("swap", "reuse") for q in quotes)
             and (type(reported) is not int or type(reply.get("world")) is not int
                  or reply.get("setup") is not True or not isinstance(reply.get("host"), str) or not host.strip())):

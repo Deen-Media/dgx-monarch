@@ -143,6 +143,7 @@ def mesh(monkeypatch):
         monkeypatch.setattr(module, "ensure_live", lambda h, **kw: handle)
     monkeypatch.setitem(sys.modules, "folder_paths", SimpleNamespace(get_full_path=lambda _, name: name))
     monkeypatch.setattr(detect, "sniff_checkpoint", lambda path: handle.header)
+    monkeypatch.setattr("dgx_monarch.attention_pin_scope.read_safetensors_pin_configs", lambda _path: {})
     return MeshSpec(handle, "cfg2", "TORCH_FLASH", True)
 
 

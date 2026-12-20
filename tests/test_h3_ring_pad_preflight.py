@@ -597,8 +597,8 @@ def test_the_waiver_lookup_is_stamp_requests(monkeypatch):
                         lambda name, options, path, loras: (f"combo:{name}:{len(loras)}", None))
     asked = []
 
-    def live_grants(*, path, combo_key, topo, world):
-        asked.append((path, combo_key, topo.describe(), world))
+    def live_grants(*, path, combo_key, topo, world, lora_paths=()):
+        asked.append((path, combo_key, topo.describe(), world, tuple(lora_paths)))
         return {kind: {"id": "grant"}}
 
     monkeypatch.setattr(consent_waiver, "live_grants", live_grants)
@@ -606,7 +606,7 @@ def test_the_waiver_lookup_is_stamp_requests(monkeypatch):
     topo = topology_from_preset("ring4", 4)
     model = _model(4, "ring4", loras=({"name": "a", "strength": 1.0},))
     assert h3_ring_pad.guard_waived_for(model, topo, 4) is True
-    assert asked == [("/models/h3.safetensors", "combo:h3.safetensors:1", "ring4", 4)]
+    assert asked == [("/models/h3.safetensors", "combo:h3.safetensors:1", "ring4", 4, ("/models/a",))]
 
     monkeypatch.setattr(consent_waiver, "_gate_ceremony_active", lambda: True)
     assert h3_ring_pad.guard_waived_for(model, topo, 4) is False

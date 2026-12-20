@@ -394,6 +394,11 @@ def plain_lead(estimate: driver_footprint.DriverFootprintEstimate, *, window: st
             f"GiB short. {why} {loaded}")
 
 
+def _is_zero_strength(inputs: Mapping[str, Any]) -> bool:
+    strength = inputs.get("strength_model")
+    return not isinstance(strength, bool) and isinstance(strength, (int, float)) and strength == 0.0
+
+
 def graph_loras(prompt: object) -> tuple[str, ...]:
     """The LoRAs this graph's DGX Monarch LoRA loaders apply, on the branches it runs."""
     if not isinstance(prompt, Mapping):
@@ -403,7 +408,8 @@ def graph_loras(prompt: object) -> tuple[str, ...]:
                  if str(key) in live and isinstance(node, Mapping)
                  and str(node.get("class_type", "")).startswith("DGXMonarch")
                  and isinstance(node.get("inputs"), Mapping)
-                 and isinstance(node["inputs"].get("lora_name"), str))
+                 and isinstance(node["inputs"].get("lora_name"), str)
+                 and not _is_zero_strength(node["inputs"]))
 
 
 def _switch_clause(shape: Any, fits: Callable[[Any], bool], terms: DriverStackTerms,

@@ -7,6 +7,7 @@ with seed ``noise_seed + i``; results return in prompt order.
 from __future__ import annotations
 
 import copy
+import threading
 import uuid
 
 from .. import (
@@ -44,12 +45,8 @@ from .fleet_cleanup import (
 )
 from .fleet_jobs import MAX_FLEET_JOBS as MAX_FLEET_JOBS
 from .fleet_jobs import WaveResidency, build_jobs
-from .fleet_policy import (
-    _fleet_worker_policy as _fleet_worker_policy,
-)
-from .fleet_policy import (
-    _FleetAuthorization as _FleetAuthorization,
-)
+from .fleet_policy import _fleet_worker_policy as _fleet_worker_policy
+from .fleet_policy import _FleetAuthorization as _FleetAuthorization
 from .gate_quarantine_scope import restore_requested_levers
 from .refusal_lead import lead_with_refusal
 from .render_preflight import (
@@ -68,23 +65,16 @@ log = get_logger(__name__)
 def _collect_fleet_wave(handle, pending: list, results: list, timeout_s: float,
                         job_count: int, *, job_outputs: list | None = None,
                         latent_template: dict | None = None,
-                        source_latent: dict | None = None) -> None:
-    """Drain every submitted job and close every progress receiver.
-
-    A failure is raised only after the rest of the wave has been collected and
-    settled, so a failed job cannot strand futures or listening sockets.
-    """
-    # Normalize ownership records before any collection side effect. A retry
-    # then sees exact per-resource state and never recollects a terminal future.
+                        source_latent: dict | None = None,
+                        abort_event: threading.Event | None = None,
+                        aborted: bool = False,
+                        abort_timeout_s: float | None = None) -> None:
+    """Drain every submitted job and close every progress receiver."""
     for index, item in enumerate(list(pending)):
         if not isinstance(item, _FleetPending):
             job_index, future, progress, *metadata = item
             pending[index] = _FleetPending(
-                job_index,
-                future,
-                progress,
-                metadata[0] if metadata else None,
-            )
+                job_index, future, progress, metadata[0] if metadata else None)
 
     work_error: BaseException | None = None
     cleanup_error: BaseException | None = None
@@ -100,27 +90,28 @@ def _collect_fleet_wave(handle, pending: list, results: list, timeout_s: float,
             raise RuntimeError(
                 f"fleet job {item.job_index} returned no latent ({result})")
         guard = (item.future,) if isinstance(item.future, mesh_setup.SetupBoundFuture) else ()
-        results[item.job_index] = runtime_observer.fleet_read(item, native_return_latch.typed_read,  # #115 on a latched fault
+        latent_out = runtime_observer.fleet_read(item, native_return_latch.typed_read,  # #115 on a latched fault
             read_latent_result, result["latent"], *guard)
         item.consumed = True
         if job_outputs is not None:
-            output = {**(latent_template or {}), "samples": results[item.job_index]}
+            output = {**(latent_template or {}), "samples": latent_out}
             extra = result.get("latent_extra")
             if extra is not None and not isinstance(extra, dict):
                 raise RuntimeError("fleet worker latent_extra must be a mapping")
             if isinstance(extra, dict) and "batch_index" in extra:
                 output["batch_index"] = extra["batch_index"]
             stamps = consent_waiver.prepare_result_stamps(
-                [result], source_latent, strict=True)
+                [result], source_latent, strict=True, expected_run_id=item.render_id)
         else:
             output, stamps = None, None
-        return result, output, stamps
+        return result, latent_out, output, stamps
 
     def publish(item, prepared):
-        result, output, stamps = prepared
+        result, latent_out, output, stamps = prepared
+        results[item.job_index] = latent_out
         if job_outputs is not None:
             job_outputs[item.job_index] = consent_waiver.publish_result_stamps(
-                output, stamps)
+                output, stamps, expected_run_id=item.render_id)
         # Recorded with the job's output: a rejected reply leaves its telemetry row open.
         telemetry_fleet.fleet_jobs.record_job(item.job_index, item.rank, result)
         if item.residency is not None:
@@ -174,7 +165,8 @@ def _collect_fleet_wave(handle, pending: list, results: list, timeout_s: float,
         runtime_observer.fleet_settled(item)
 
     for _item, exc, label in _drain_fleet_collections(
-        handle, list(pending), timeout_s, prepare, publish, classify, settle
+        handle, list(pending), timeout_s, prepare, publish, classify, settle,
+        abort_event=abort_event, aborted=aborted, abort_timeout_s=abort_timeout_s,
     ):
         work_error = record(work_error, exc, label)
     for item in list(pending):
@@ -254,11 +246,11 @@ class DGXMonarchFleetKSampler:
         latent = _latent_without_topology_metadata(source_latent)
         model_patch_preflight.preflight_h3_sigma_shift(spec, {}, latent)  # and the H3 shift (#144)
         prompts_text = prompts[0]
-        base_seed, steps_n = int(noise_seed[0]), int(steps[0])
+        raw_seed, steps_n = noise_seed[0], int(steps[0])
         cfg_v = float(cfg[0])
         sampler, sched = sampler_name[0], scheduler[0]
 
-        jobs = build_jobs(prompts_text, positive, negative, base_seed)
+        jobs = build_jobs(prompts_text, positive, negative, raw_seed)
         if not jobs:
             raise ValueError("fleet: no jobs; give prompt lines or a conditioning list")
         for job in jobs:
@@ -327,9 +319,10 @@ class DGXMonarchFleetKSampler:
                      source_latent: dict | None = None):
         """Run every fleet wave while one logical render session is bound."""
         mesh = spec.mesh
-        # Fleet jobs run world-1 each, a degree Sol-Attn can never host, so the
-        # selection refuses here at the driver instead of inside worker setup.
+        from . import attention_waiver_preflight
+
         _preflight_sol_sequence_parallel(Topology(world=1), mesh.attention)
+        attention_waiver_preflight.preflight_attention_waivers(spec, None, Topology(world=1), mesh.attention, 1)
         authorization = _fleet_worker_policy(spec, handle)
         setup_token = mesh_setup.ensure_request_setup(
             handle, Topology(world=1), mesh.attention, mesh.sync_ulysses,
@@ -359,8 +352,10 @@ class DGXMonarchFleetKSampler:
         pending: list = []
         local = box_names.local_actor_indices(handle) if authorization.model_request else ()
         residency: WaveResidency
+        wave_abort = threading.Event()
         for i, job in enumerate(jobs):
             if i % world == 0:
+                wave_abort = threading.Event()
                 width = min(world, len(jobs) - i)
                 before_lease = fleet_price.preflight(
                     spec, handle, authorization, jobs[i:i + width], local, latent, cfg_v, sampler)
@@ -398,11 +393,13 @@ class DGXMonarchFleetKSampler:
                         authorization.residency_grant)
                 render_id = request["_dgxm_render_id"]
                 consent_waiver.stamp_request(request, spec, Topology(world=1), 1, render_id)
-                # A world-one job has one result leader, so its done ends the stream.
                 monitor = cancel_landing.Monitor(handle, render_id)
+                def _on_cancel(m=monitor, ev=wave_abort):
+                    ev.set()
+                    return m()
                 progress = ProgressReceiver(
                     steps_n, on_step=on_step(i), track_render=True, leaders=1,
-                    on_cancel=monitor)
+                    on_cancel=_on_cancel)
                 progress.__enter__()
                 if before_lease is not None:
                     before_lease()
@@ -428,13 +425,12 @@ class DGXMonarchFleetKSampler:
                 pending.append(entry)
                 published = True
                 telemetry_fleet.fleet_jobs.start_job(i, entry.rank)
-                # Keep at most `world` jobs in flight.
                 if len(pending) == world or i == len(jobs) - 1:
                     _collect_fleet_wave(
                         handle, pending, results, max(900.0, steps_n * 120.0), len(jobs),
                         job_outputs=job_outputs,
                         latent_template=sampling_contract.latent_without_size_tags(latent),
-                        source_latent=source_latent,
+                        source_latent=source_latent, abort_event=wave_abort,
                     )
                     residency.finish()
             except BaseException as exc:
@@ -460,14 +456,19 @@ class DGXMonarchFleetKSampler:
                      _close_fleet_progress(progress)
                      if not published and progress is not None else None,
                      "fleet progress cleanup after submission failed"),
-                    (lambda: _collect_fleet_wave(
+                    (lambda _abort=wave_abort: _collect_fleet_wave(
                             handle, pending, results,
                             max(900.0, steps_n * 120.0), len(jobs), job_outputs=job_outputs,
                             latent_template=sampling_contract.latent_without_size_tags(latent),
-                            source_latent=source_latent) if pending else None,
+                            source_latent=source_latent, abort_event=_abort, aborted=True)
+                     if pending else None,
                      "fleet drain after submission failed"),
-                    (lambda render_id=locals().get("render_id"):
-                     _retire_fleet_audit(render_id),
+                    (lambda render_id=interrupted_render_id, published=was_published,
+                     entry=interrupted_entry:
+                     _retire_fleet_audit(render_id)
+                     if render_id is not None and (
+                         not published or (entry is not None and not entry.audit_retired)
+                     ) else None,
                      "fleet submission audit retirement failed"),
                 ):
                     stage_error: BaseException | None = None
@@ -487,12 +488,9 @@ class DGXMonarchFleetKSampler:
                     try:
                         mark_defunct_on_supervision_failure(handle, exc)
                     except BaseException as supervision_exc:
-                        safe_note(
-                            exc, "fleet submission supervision publication failed",
-                            supervision_exc)
+                        safe_note(exc, "fleet submission supervision publication failed", supervision_exc)
                 if cleanup_error is not None:
-                    winner, cause = reconcile_error(
-                        exc, cleanup_error, "fleet submission cleanup failed")
+                    winner, cause = reconcile_error(exc, cleanup_error, "fleet submission cleanup failed")
                     if winner is not exc:
                         raise_with_distinct_cause(winner, cause)
                 raise

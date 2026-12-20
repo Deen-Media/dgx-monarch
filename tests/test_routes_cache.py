@@ -47,7 +47,8 @@ def test_telemetry_derives_readiness_from_each_existing_snapshot_once(monkeypatc
     payload = routes._telemetry_uncached()
 
     assert calls == {"workers": 1, "mesh": 1, "render": 1}
-    assert payload["workers"] is workers
+    assert payload["workers"] is not workers
+    assert workers[0]["events"] == [{"kind": "notice", "t": 10**1000, "note": "still bounded"}]
     assert payload["mesh"] is mesh
     assert payload["render"] is render
     assert payload["readiness"]["overall"] == "ready"
@@ -814,3 +815,74 @@ def test_a_status_poll_that_meets_a_dead_fleet_answers_while_its_cleanup_still_s
         thread = handle._supervision_reconcile_thread
         if thread is not None:
             thread.join(10.0)
+
+
+def test_telemetry_uncached_projects_worker_events_on_copies_and_discards_nested_cycles(monkeypatch):
+    from dgx_monarch import telemetry_events
+    from dgx_monarch.nodes import routes
+
+    cyclic: list = ["keep", 7]
+    cyclic.append(cyclic)
+    deep: object = "leaf"
+    for _ in range(200):
+        deep = [deep]
+    wide_scalars = [*range(2500), *([{"nested": i}] for i in range(2500))]
+    wide_nested = [*([{"nested": i}] for i in range(2500)), "after"]
+    nested = [1, deep, {"k": "v"}, "ok", cyclic]
+    raw_event = {"kind": "notice", "t": 10.0, "phase": nested, "note": "plain"}
+    wide_event = {"kind": "gate", "t": 11.0, "loras": wide_scalars, "model": wide_nested}
+    cached_row = {"host": "worker-a", "events": [raw_event, wide_event]}
+    monkeypatch.setattr(routes, "_worker_snapshot", lambda: ([cached_row], {"fresh": True}))
+    monkeypatch.setattr(routes, "_ledger_summary", lambda: {})
+    monkeypatch.setattr("dgx_monarch.telemetry.host_stats", lambda: {"host": "driver", "t": 10.0})
+    monkeypatch.setattr("dgx_monarch.service_observations.services.snapshot", lambda: {"state": "unavailable"})
+
+    first = routes._telemetry_uncached()
+    second = routes._telemetry_uncached()
+    # Original cached row's raw event list was not mutated in place.
+    assert cached_row["events"] == [raw_event, wide_event]
+    assert first["workers"][0] is not cached_row
+    assert second["workers"][0] is not cached_row
+    ev0, ev1 = first["workers"][0]["events"]
+    assert ev0 == {"kind": "notice", "t": 10.0, "phase": [1, "ok"], "note": "plain"}
+    assert ev1 == {"kind": "gate", "t": 11.0, "loras": list(range(16)), "model": []}
+    assert telemetry_events._event_scalar(cyclic) == ["keep", 7]
+    assert telemetry_events._event_scalar(deep) == []
+
+
+def test_workers_snapshots_mesh_registry_under_mesh_lock_and_releases_before_rpc(monkeypatch):
+    from dgx_monarch import mesh as mesh_mod
+    from dgx_monarch.nodes import routes
+
+    lock_events: list[str] = []
+
+    class _TrackingLock:
+        def __init__(self) -> None:
+            self.held = False
+
+        def __enter__(self):
+            self.held = True
+            lock_events.append("enter")
+            return self
+
+        def __exit__(self, *_a):
+            self.held = False
+            lock_events.append("exit")
+
+    tracking = _TrackingLock()
+
+    class _FakeHandle:
+        setup_key = ("k",)
+
+        def call_all(self, method, timeout_s=10):
+            assert method == "status"
+            assert tracking.held is False, "_MESH_LOCK must be released before RPC"
+            lock_events.append("rpc")
+            return [{"host": "worker-a"}]
+
+    monkeypatch.setattr(mesh_mod, "_MESH_LOCK", tracking)
+    monkeypatch.setattr(mesh_mod, "_MESHES", {("k",): _FakeHandle()})
+    monkeypatch.setattr(routes, "_CACHE", {"t": float("-inf"), "workers": [], "inflight": False,
+                                           "busy_note": None, "generation": 0, "fresh": False})
+    assert routes._workers() == [{"host": "worker-a"}]
+    assert lock_events == ["enter", "exit", "rpc"]

@@ -282,12 +282,19 @@ class DGXMonarchUNETLoader:
                 # defers to the first render so the sample path loads one
                 # checkpoint per rank, and a load an identity gate would drop
                 # before its first proof render defers to that render (#157).
-                # record_rescue_row is skipped with the load, mirroring the auto
-                # path (no call_all results to certify); a projected consent
-                # keeps its eager load.
+                # An approximate widget Sol or pinned checkpoint load also
+                # defers so render-time waiver preflight runs with the full
+                # LoRA stack before any Worker loads weights.
+                from .. import attention_pin_scope
+                from . import graph_load_price
+
                 render_preflight.preflight_sol_sequence_parallel(topo, mesh.attention)
                 auto_streams.preflight_loader_explicit_ulysses_dual_heads(
                     mesh, topo, unet_name, slot=self.SLOT, prompt=prompt, unique_id=unique_id)
+                if attention_pin_scope.loader_defers_for_waiver_preflight(
+                        spec, topo, handle.world, lora_names=graph_load_price.graph_loras(prompt)):
+                    first_render.load_deferred(self.ENDPOINT, reason="attention waiver preflight")
+                    return True
                 if self._defers_for_dual_model_cfg2(mesh, unet_name, topo):
                     reason = "explicit cfg2 dm-cfg2"
                 elif auto_streams.loader_defers_for_dual_model_ulysses(

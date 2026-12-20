@@ -82,16 +82,43 @@ def _runs_adaptive_solver(sampler: Any) -> bool:
     """Whether a SAMPLER object's function is ComfyUI's adaptive-step solver.
 
     ``ksampler`` builds a new closure on every call, so the wrapper is matched
-    by its code object, which every closure of it shares.
+    by its code object, which every closure of it shares. Traverses mixed
+    ``functools.partial`` and ``__wrapped__`` edges iteratively, failing closed
+    on any cyclic wrapper chain so a cycle cannot bypass the guard.
     """
     function = getattr(sampler, "sampler_function", None)
-    while isinstance(function, functools.partial):
-        function = function.func
     if function is None:
         return False
-    code = getattr(function, "__code__", None)
-    return any(function is known or (code is not None and code is getattr(known, "__code__", None))
-               for known in _solver_functions())
+    known = _solver_functions()
+    visited: set[int] = set()
+    on_path: set[int] = set()
+    stack: list[tuple[Any, bool]] = [(function, True)]
+    while stack:
+        node, entering = stack.pop()
+        node_id = id(node)
+        if not entering:
+            on_path.discard(node_id)
+            visited.add(node_id)
+            continue
+        if node_id in on_path:
+            return True
+        if node_id in visited:
+            continue
+        code = getattr(node, "__code__", None)
+        if any(
+            node is target
+            or (code is not None and code is getattr(target, "__code__", None))
+            for target in known
+        ):
+            return True
+        on_path.add(node_id)
+        stack.append((node, False))
+        wrapped = getattr(node, "__wrapped__", None)
+        if wrapped is not None:
+            stack.append((wrapped, True))
+        if isinstance(node, functools.partial):
+            stack.append((node.func, True))
+    return False
 
 
 def adaptive_sampler(request: Mapping[str, Any]) -> str | None:

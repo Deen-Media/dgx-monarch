@@ -26,6 +26,7 @@ log = get_logger(__name__)
 # The driver stamps this private key after re-resolving consent for each
 # dispatch, preventing stale grants from surviving resubmission.
 REQUEST_KEY = "_dgxm_accuracy_waivers"
+EXTRA_REQUEST_KEY = "_dgxm_accuracy_waivers_extra"
 # Per-rank result key for waivers that fired.
 RESULT_KEY = "waived"
 # Render metadata key published by the driver.
@@ -172,15 +173,14 @@ def topology_label(topology: Mapping[str, Any] | None) -> str:
 
 
 def waiver_context(*, combo_key: str, topology: Mapping[str, Any] | None,
-                   world: object) -> dict[str, str]:
-    """Return the combination, topology, and world scoped by a class-K waiver.
-
-    This is narrower than the trust context because measured divergence is a
-    property of these fields and should not be invalidated by unrelated context.
-    """
+                   world: object, kernel: str | None = None) -> dict[str, str]:
+    """Return the combination, topology, world, and optional kernel scope for a class-K waiver."""
     size = world if isinstance(world, int) and not isinstance(world, bool) else 0
-    return {"combo_key": str(combo_key), "topology": topology_label(topology),
-            "world": str(size)}
+    ctx = {"combo_key": str(combo_key), "topology": topology_label(topology),
+           "world": str(size)}
+    if kernel is not None:
+        ctx["kernel"] = str(kernel)
+    return ctx
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,6 +192,7 @@ class BoundModel:
     memo_context: dict[str, str]
     topology: dict[str, Any]
     world: int
+    lora_names: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -200,8 +201,10 @@ class _Scope:
 
     run_id: str = ""
     grants: dict[str, dict[str, str]] = field(default_factory=dict)
+    extra_grants: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
+    slot_grants: dict[tuple[str, str, str], dict[str, str]] = field(default_factory=dict)
     bound: BoundModel | None = None
-    fired: dict[str, dict[str, Any]] = field(default_factory=dict)
+    fired: dict[tuple[str, str, str, str], dict[str, Any]] = field(default_factory=dict)
 
 
 _LOCAL = threading.local()
@@ -225,10 +228,12 @@ def bind_model(unet_name: str, options: Mapping[str, Any] | None,
     cannot apply a previous render's consent.
     """
     scope = _scope()
-    if not dispatch and (scope.grants or scope.fired):
+    if not dispatch and (scope.grants or scope.extra_grants or scope.slot_grants or scope.fired):
         log.info("a load outside the authorized dispatch disarms %d accuracy waiver(s) "
                  "on this worker thread", len(scope.grants))
         scope.grants = {}
+        scope.extra_grants = {}
+        scope.slot_grants = {}
         scope.fired = {}
         scope.run_id = ""
     try:
@@ -244,7 +249,8 @@ def bind_model(unet_name: str, options: Mapping[str, Any] | None,
             memo_context=waiver_context(
                 combo_key=combo, topology=topology, world=world),
             topology=dict(topology or {}),
-            world=int(world) if isinstance(world, int) else 0)
+            world=int(world) if isinstance(world, int) else 0,
+            lora_names=tuple(name for name in names if name))
     except Exception as exc:  # a card is best effort; the refusal is not
         log.debug("accuracy-waiver model context not bound (%r)", exc)
 
@@ -266,14 +272,16 @@ def _file_identity(unet_name: str) -> str:
         return "unreadable"
 
 
-def _context_fingerprint(context: Mapping[str, str]) -> str:
-    """Return a stable short identifier for a narrow waiver context."""
+def _context_fingerprint(context: Mapping[str, str], lora_names: Sequence[str] = ()) -> str:
+    """Return a stable short identifier for a narrow waiver context and ordered LoRA stack."""
     import hashlib
 
     from .consent_store import canonical_context
 
-    payload = canonical_context(dict(context))
-    return hashlib.sha256(payload.encode()).hexdigest()[:16]
+    body: dict[str, Any] = dict(context)
+    if lora_names:
+        body["lora_names"] = [str(name) for name in lora_names]
+    return hashlib.sha256(canonical_context(body).encode()).hexdigest()[:16]
 
 
 def activate(request: Mapping[str, Any] | None) -> int:
@@ -285,6 +293,8 @@ def activate(request: Mapping[str, Any] | None) -> int:
     """
     scope = _scope()
     scope.grants = {}
+    scope.extra_grants = {}
+    scope.slot_grants = {}
     scope.fired = {}
     scope.run_id = ""
     # The binding goes too: this dispatch's own load binds again, so a card
@@ -294,57 +304,112 @@ def activate(request: Mapping[str, Any] | None) -> int:
         return 0
     scope.run_id = str(request.get("_dgxm_render_id", "") or "")
     payload = request.get(REQUEST_KEY)
-    if not isinstance(payload, Mapping):
-        return 0
+    extras = request.get(EXTRA_REQUEST_KEY)
     from . import consent_pending
 
-    for kind, wire in payload.items():
-        grant = consent_pending.grant_from_wire(wire)
-        if grant is None or grant.kind != kind or kind not in KNOWN_WRONG_KINDS:
-            # Unknown, malformed, non-accuracy, or unsupported-channel stamps
-            # grant nothing, preventing an unaudited render.
-            log.warning("an accuracy-waiver stamp for %r was not readable and was "
-                        "ignored; the guard it names still refuses", kind)
-            continue
-        scope.grants[kind] = {"id": grant.id, "kind": grant.kind,
-                              "consent_source": grant.consent_source}
-    return len(scope.grants)
+    def _entry(grant: Any, wire: object) -> tuple[dict[str, str], str]:
+        row = {"id": grant.id, "kind": grant.kind, "consent_source": grant.consent_source}
+        if grant.kernel:
+            row["kernel"] = grant.kernel
+        slot = ""
+        if isinstance(wire, Mapping):
+            raw_slot = wire.get("slot")
+            if isinstance(raw_slot, str) and raw_slot in ("cond", "uncond"):
+                slot = raw_slot
+                row["slot"] = slot
+            raw_unet = wire.get("unet_name")
+            if isinstance(raw_unet, str) and raw_unet:
+                row["unet_name"] = raw_unet
+        return row, slot
+
+    activated = 0
+    if isinstance(payload, Mapping):
+        for kind, wire in payload.items():
+            grant = consent_pending.grant_from_wire(wire)
+            if grant is None or grant.kind != kind or kind not in KNOWN_WRONG_KINDS:
+                log.warning("an accuracy-waiver stamp for %r was not readable and was "
+                            "ignored; the guard it names still refuses", kind)
+                continue
+            if "kernel" in KIND_SPECS[kind].context_fields and not grant.kernel:
+                log.warning("an accuracy-waiver stamp for %r omitted its kernel scope "
+                            "and was ignored; the guard it names still refuses", kind)
+                continue
+            entry, slot = _entry(grant, wire)
+            if slot and grant.kernel:
+                scope.slot_grants[(slot, kind, grant.kernel)] = entry
+            if slot != "uncond":
+                scope.grants[kind] = entry
+            activated += 1
+    if isinstance(extras, Sequence) and not isinstance(extras, (str, bytes)):
+        for wire in extras:
+            grant = consent_pending.grant_from_wire(wire)
+            if (grant is None or grant.kind not in KNOWN_WRONG_KINDS
+                    or not grant.kernel or "kernel" not in KIND_SPECS[grant.kind].context_fields):
+                continue
+            entry, slot = _entry(grant, wire)
+            if slot:
+                scope.slot_grants[(slot, grant.kind, grant.kernel)] = entry
+            else:
+                scope.extra_grants[(grant.kind, grant.kernel)] = entry
+            activated += 1
+    return activated
 
 
-def granted(guard: str) -> dict[str, str] | None:
-    """The live grant covering this guard on this dispatch, or None."""
+def granted(guard: str, *, kernel: str | None = None,
+            slot: str | None = None) -> dict[str, str] | None:
+    """The live grant covering this guard (and exact kernel/slot scope when required), or None."""
     kind = KNOWN_WRONG_GUARDS.get(guard)
     if kind is None:
         return None
-    return _scope().grants.get(kind)
+    scope = _scope()
+    grant = scope.grants.get(kind)
+    if "kernel" in KIND_SPECS[kind].context_fields:
+        if not isinstance(kernel, str) or not kernel:
+            return None
+        if slot == "uncond":
+            return scope.slot_grants.get(("uncond", kind, kernel))
+        if slot == "cond":
+            if ("cond", kind, kernel) in scope.slot_grants:
+                return scope.slot_grants[("cond", kind, kernel)]
+            if any(s == "cond" and k == kind for s, k, _ in scope.slot_grants):
+                return None
+            if grant is not None and grant.get("slot", "") in ("", "cond") and grant.get("kernel") == kernel:
+                return grant
+            return scope.extra_grants.get((kind, kernel))
+        if grant is not None and grant.get("slot", "") in ("", "cond") and grant.get("kernel") == kernel:
+            return grant
+        return (scope.extra_grants.get((kind, kernel))
+                or scope.slot_grants.get(("cond", kind, kernel)))
+    return grant
 
 
-def waived(guard: str) -> bool:
-    """Return whether the guard may proceed and record its first use.
-
-    Records are keyed by guard so repeated attention calls log once per render.
-    """
-    grant = granted(guard)
+def waived(guard: str, *, kernel: str | None = None, slot: str | None = None) -> bool:
+    """Return whether the guard may proceed and record its first use."""
+    grant = granted(guard, kernel=kernel, slot=slot)
     if grant is None:
         return False
     scope = _scope()
-    if guard in scope.fired:
+    fire_key = (guard, str(kernel or ""), str(grant["id"]), str(slot or ""))
+    if fire_key in scope.fired:
         return True
     kind = grant["kind"]
     stamp = stamp_text(kind) or f"rendered-under-waiver: {kind}"
     bound = scope.bound
-    scope.fired[guard] = {
+    unet_name = grant.get("unet_name") or ("" if bound is None else bound.unet_name)
+    scope.fired[fire_key] = {
         "guard": guard,
         "kind": kind,
         "consent_id": grant["id"],
         "consent_source": grant.get("consent_source", "unknown"),
         "run_id": scope.run_id,
         "stamp": stamp,
-        "unet_name": "" if bound is None else bound.unet_name,
+        "unet_name": unet_name,
+        **({"kernel": kernel} if kernel else {}),
+        **({"slot": slot} if slot else {}),
     }
     log.error("KNOWN-WRONG MATH PROCEEDING UNDER WAIVER: guard %s waived for %s by "
               "consent %s (%s); this output is %s",
-              guard, (bound.unet_name if bound is not None else "this render"),
+              guard, (unet_name or "this render"),
               grant["id"], grant.get("consent_source", "unknown"), stamp)
     return True
 
@@ -360,7 +425,7 @@ def clear() -> None:
 
 
 def card_tail(guard: str, *, family_hint: str | None = None,
-              detail: str | None = None) -> str:
+              detail: str | None = None, kernel: str | None = None) -> str:
     """Return the bounded descriptor appended after the refusal text.
 
     ``detail`` is one line about this refusal, which the card shows beside the
@@ -368,7 +433,7 @@ def card_tail(guard: str, *, family_hint: str | None = None,
     returns an empty tail and leaves the refusal in force.
     """
     try:
-        descriptor = _descriptor(guard, family_hint=family_hint, detail=detail)
+        descriptor = _descriptor(guard, family_hint=family_hint, detail=detail, kernel=kernel)
         return "" if descriptor is None else "\n" + consent_descriptor.encode(descriptor)
     except Exception as exc:  # an un-carded refusal is still a refusal
         log.warning("accuracy-waiver card descriptor not encoded for %s (%r)", guard, exc)
@@ -377,7 +442,8 @@ def card_tail(guard: str, *, family_hint: str | None = None,
 
 def card_tail_for(guard: str, *, unet_name: str, options: Mapping[str, Any] | None,
                   lora_stack: Sequence[Any] | None, topology: Mapping[str, Any] | None,
-                  world: object, family_hint: str | None = None) -> str:
+                  world: object, family_hint: str | None = None,
+                  detail: str | None = None, kernel: str | None = None) -> str:
     """``card_tail`` for a checkpoint the caller names, on a thread with no binding.
 
     A driver check that refuses before dispatch, as a Worker's guard would
@@ -389,12 +455,13 @@ def card_tail_for(guard: str, *, unet_name: str, options: Mapping[str, Any] | No
     saved = scope.bound
     try:
         bind_model(unet_name, options, lora_stack, topology, world, dispatch=True)
-        return card_tail(guard, family_hint=family_hint)
+        return card_tail(guard, family_hint=family_hint, detail=detail, kernel=kernel)
     finally:
         scope.bound = saved
 
 
-def _descriptor(guard: str, *, family_hint: str | None, detail: str | None = None
+def _descriptor(guard: str, *, family_hint: str | None, detail: str | None = None,
+                kernel: str | None = None
                 ) -> consent_descriptor.ConsentDescriptor | None:
     kind = KNOWN_WRONG_GUARDS.get(guard)
     bound = _scope().bound
@@ -403,9 +470,14 @@ def _descriptor(guard: str, *, family_hint: str | None, detail: str | None = Non
     spec = KIND_SPECS[kind]
     if not spec.wired:
         return None
+    memo_context = dict(bound.memo_context)
+    if "kernel" in spec.context_fields:
+        if not isinstance(kernel, str) or not kernel:
+            return None
+        memo_context["kernel"] = kernel
     scoped = check_guard(kind, guard) or guard
     measured = spec.measured_for(scoped)
-    fingerprint = _context_fingerprint(bound.memo_context)
+    fingerprint = _context_fingerprint(memo_context, bound.lora_names)
     return consent_descriptor.ConsentDescriptor(
         version=consent_descriptor.CONSENT_DESCRIPTOR_VERSION,
         kind=kind,
@@ -416,9 +488,10 @@ def _descriptor(guard: str, *, family_hint: str | None, detail: str | None = Non
         family_hint=family_hint,
         # Preserve the scoped guard so the audit row names the affected family.
         measured={"probe": scoped, "measured": str(measured or ""),
-                  "topology": bound.memo_context.get("topology", ""),
+                  "topology": memo_context.get("topology", ""),
                   "world": bound.world, **({"detail": detail} if detail else {})},
-        memo_context=dict(bound.memo_context),
+        memo_context=memo_context,
+        lora_names=list(bound.lora_names),
         human_reason=f"{spec.risk} Measured: {measured}.",
         evidence=spec.evidence or "",
         panel_action=spec.primary_label,

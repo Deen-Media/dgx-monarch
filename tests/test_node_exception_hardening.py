@@ -1693,3 +1693,82 @@ def test_ambiguous_rpc_dirty_publication_survives_hostile_diagnostics():
         handle.setup_cleanup_state.outcome
         is mesh_setup.SetupCleanupOutcome.TIMEOUT_UNKNOWN
     )
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "success_cancel_clear",
+        "success_ordinary_clear_inside_caller_except",
+        "failed_ordinary_clear",
+        "failed_cancel_clear",
+        "cancelled_render_ordinary_clear",
+        "cancelled_render_cancel_clear",
+    ],
+)
+def test_run_render_handoff_clear_preserves_active_error_and_cancellation_precedence(monkeypatch, mode):
+    clear_calls = 0
+
+    class _Handoff:
+        def begin(self, *_a, **_k):
+            pass
+
+        def abort(self):
+            pass
+
+        def clear(self, _pending):
+            nonlocal clear_calls
+            clear_calls += 1
+            if mode in ("failed_ordinary_clear", "success_ordinary_clear_inside_caller_except",
+                        "cancelled_render_ordinary_clear"):
+                raise RuntimeError("clear boom")
+            raise _Cancelled("clear cancelled")
+
+    class _Pending:
+        def result(self):
+            if mode in ("success_cancel_clear", "success_ordinary_clear_inside_caller_except"):
+                return {"samples": "ok"}
+            if mode in ("cancelled_render_ordinary_clear", "cancelled_render_cancel_clear"):
+                raise _Cancelled("primary render cancelled")
+            raise RuntimeError("primary render boom")
+
+        def abandon(self):
+            pass
+
+    monkeypatch.setattr(common.consent_waiver, "validate_inherited_stamps", lambda *_: [])
+    monkeypatch.setattr(
+        common.render_preflight, "activation_footprint_preflight_for_request",
+        lambda *_: None,
+    )
+    monkeypatch.setattr(common, "_claim_adoption_context", lambda: object())
+    monkeypatch.setattr(common, "_bind_packed_render_model", lambda model, *_: (model, None))
+    monkeypatch.setattr(common, "_suspend_adoption_context", nullcontext)
+    monkeypatch.setattr(common, "_maybe_auto_gate", lambda *_: None)
+    monkeypatch.setattr(common, "model_for_request", lambda model, _request: model)
+    monkeypatch.setattr(common, "submit_render", lambda *_a, **_k: _Pending())
+    monkeypatch.setattr(common, "PendingRenderHandoff", _Handoff)
+
+    if mode == "success_ordinary_clear_inside_caller_except":
+        outer = ValueError("unrelated caller exception")
+        try:
+            raise outer
+        except ValueError:
+            with pytest.raises(RuntimeError, match="clear boom"):
+                common.run_render(SimpleNamespace(unet_name=None), {}, {}, None, 1)
+        assert getattr(outer, "__notes__", ()) == ()
+    elif mode == "failed_ordinary_clear":
+        with pytest.raises(RuntimeError, match="primary render boom") as exc_info:
+            common.run_render(SimpleNamespace(unet_name=None), {}, {}, None, 1)
+        notes = getattr(exc_info.value, "__notes__", ())
+        assert any("render handoff clear failed" in n for n in notes)
+    elif mode in ("cancelled_render_ordinary_clear", "cancelled_render_cancel_clear"):
+        with pytest.raises(_Cancelled, match="primary render cancelled") as exc_info:
+            common.run_render(SimpleNamespace(unet_name=None), {}, {}, None, 1)
+        notes = getattr(exc_info.value, "__notes__", ())
+        assert any("render handoff clear failed" in n for n in notes)
+    else:
+        with pytest.raises(_Cancelled, match="clear cancelled") as exc_info:
+            common.run_render(SimpleNamespace(unet_name=None), {}, {}, None, 1)
+        if mode == "failed_cancel_clear":
+            assert isinstance(exc_info.value.__cause__, RuntimeError)
+    assert clear_calls == 1

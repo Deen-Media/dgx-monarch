@@ -4237,8 +4237,9 @@ alternative, and none of them loads, bakes or quarantines anything.
 4. **`Fleet cannot run the identity ceremony itself`**
    A Fleet call has no way to prove a new combination and no way to turn a
    bootstrap policy off for one call, so it refuses. Render the combination
-   once through a normal DGX Monarch KSampler so the check can prove it,
-   then Fleet takes the exact PASS.
+   once through a normal single-model DGX Monarch KSampler on a topology
+   resolving without FSDP so the check can prove it, then Fleet takes the exact
+   PASS; or turn `comfy_managed` off and reset the attached mesh.
 5. **`comfy_managed is a bootstrap policy and this worker process already started with it ...`**
    You changed the widget on a live actor. Use the panel's **Reset attached
    mesh** button and queue the render again. Restart the persistent Worker

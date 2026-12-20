@@ -11,6 +11,7 @@ render.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import math
 import threading
 import time
@@ -102,6 +103,20 @@ def host_names(config: object) -> tuple[str, ...]:
     return tuple(names)
 
 
+def _normalize_host(name: object) -> tuple[str, bool]:
+    """Return ``(normalized, is_ip)`` for a hostname or literal address."""
+    if not isinstance(name, str):
+        return "", False
+    raw = name.strip().rstrip(".").lower()
+    if not raw:
+        return "", False
+    candidate = raw[1:-1] if raw.startswith("[") and raw.endswith("]") else raw
+    try:
+        return str(ipaddress.ip_address(candidate)), True
+    except ValueError:
+        return raw, False
+
+
 def named_box(hosts: tuple[str, ...], host: object) -> int | None:
     """The box this driver's config gives an answering host, or None.
 
@@ -124,6 +139,33 @@ def _short(name: object) -> str:
     if not isinstance(name, str):
         return ""
     return name.strip().split(".", 1)[0].lower()
+
+
+def display_named_box(hosts: tuple[str, ...], host: object) -> int | None:
+    """Display-only host match for Fleet timeline rows.
+
+    Prefer an exact normalized hostname or IP address match. Fall back to a
+    short hostname only when neither side is an IP address, at least one side
+    is unqualified, and the short name identifies exactly one configured box.
+    Unknown or ambiguous identities stay quiet.
+    """
+    target, target_is_ip = _normalize_host(host)
+    if not target:
+        return None
+    normalized = [_normalize_host(name) for name in hosts]
+    exact = [index for index, (norm, _) in enumerate(normalized) if norm == target]
+    if exact:
+        return exact[0] if len(exact) == 1 else None
+    if target_is_ip:
+        return None
+    short_target = target.split(".", 1)[0]
+    target_bare = "." not in target
+    short_matches = [
+        index for index, (norm, is_ip) in enumerate(normalized)
+        if norm and not is_ip and norm.split(".", 1)[0] == short_target
+        and (target_bare or "." not in norm)
+    ]
+    return short_matches[0] if len(short_matches) == 1 else None
 
 
 def _whole(value: object) -> int | None:
@@ -283,7 +325,7 @@ class FleetJobs:
         # Fleet workers report rank 0 in their own world-1 mesh. Keep the driver's
         # cluster-wide rank and compare only the reply's host with the intended
         # box; comparing ranks would flag healthy jobs on every other box.
-        answered = named_box(wave["hosts"], host)
+        answered = display_named_box(wave["hosts"], host)
         expected = box_index(submitted, wave["gpus_per_host"])
         if answered is not None and expected is not None and answered != expected:
             job["host_reported"] = host

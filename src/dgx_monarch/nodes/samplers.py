@@ -7,6 +7,7 @@ cluster is a node swap, not a rebuild.
 from __future__ import annotations
 
 import math
+import threading
 
 from ..accuracy_waiver import STAMPED_RESULT_KEY
 from ..adapters.flux_views import conditioning_carries_views, request_carries_views
@@ -226,11 +227,13 @@ class DGXMonarchKSamplerPipeline:
         except Exception:
             bar = None
         counter = {"n": 0}
+        bar_lock = threading.Lock()
 
         def on_step(_msg):
-            if bar is not None:
-                counter["n"] += 1
-                bar.update_absolute(min(counter["n"], total), total)
+            with bar_lock:
+                counter["n"] = min(counter["n"] + 1, total)
+                if bar is not None:
+                    bar.update_absolute(counter["n"], total)
 
         depth = int(getattr(model.mesh, "pipeline_depth", 1) or 1)
         if not 1 <= depth <= 8:
@@ -271,9 +274,10 @@ class DGXMonarchKSamplerPipeline:
             if remaining and auto_gate_required(
                     model, "ksampler", latent_image, float(cfg)):
                 depth = 1
-            if bar is not None:
-                counter["n"] = steps
-                bar.update_absolute(counter["n"], total)
+            with bar_lock:
+                counter["n"] = max(counter["n"], min(steps, total))
+                if bar is not None:
+                    bar.update_absolute(counter["n"], total)
 
         pipe = RenderPipeline(depth=depth, on_step=on_step)
         for seed in remaining:

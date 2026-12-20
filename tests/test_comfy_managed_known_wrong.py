@@ -54,7 +54,7 @@ TOKEN = ("combo", "artifact", "known", "context")
 def rig(tmp_path, monkeypatch):
     """One driver: a checkpoint, a consent store, and empty process state."""
     checkpoint = tmp_path / UNET
-    checkpoint.write_bytes(b"weights" * 64)
+    checkpoint.write_bytes(b"\x02\x00\x00\x00\x00\x00\x00\x00{}" + b"weights" * 64)
     output = tmp_path / "output"
     output.mkdir()
     folder_paths = types.ModuleType("folder_paths")

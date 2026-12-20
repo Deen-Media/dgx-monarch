@@ -2032,3 +2032,119 @@ def test_an_accept_whose_row_is_read_but_not_durable_is_refused_and_says_so(tmp_
     assert seen[1][0] == 503 and seen[1][1].startswith("the waiver could not be recorded")
     assert consent_store.read()["consents"] == {}
     assert consent_pending.pending_count() == 1
+
+
+def test_chunked_consent_body_reads_through_eof_and_enforces_cap_and_nesting(
+    tmp_path, monkeypatch,
+):
+    from types import SimpleNamespace
+
+    from dgx_monarch.nodes import consent_routes
+
+    handlers: dict = {}
+
+    class _Routes:
+        def get(self, path):
+            return lambda fn: handlers.setdefault(("GET", path), fn)
+
+        def post(self, path):
+            return lambda fn: handlers.setdefault(("POST", path), fn)
+
+    class _Web:
+        class HTTPForbidden(Exception):
+            def __init__(self, text=""):
+                super().__init__(text)
+
+        @staticmethod
+        def json_response(payload, status=200):
+            return status, payload
+
+    consent_routes.register(SimpleNamespace(routes=_Routes()), _Web)
+    post_handler = handlers[("POST", "/dgxm/consent")]
+    monkeypatch.setattr(consent_routes.routes, "_action_request_allowed", lambda *_a: (True, ""))
+    monkeypatch.setattr(consent_routes, "_rate_limit_ok", lambda: True)
+
+    class _ChunkedStream:
+        def __init__(self, chunks: list[bytes]) -> None:
+            self._chunks = list(chunks)
+
+        async def read(self, n: int = -1) -> bytes:
+            if not self._chunks:
+                return b""
+            head = self._chunks.pop(0)
+            if n >= 0 and len(head) > n:
+                self._chunks.insert(0, head[n:])
+                return head[:n]
+            return head
+
+    async def invoke(chunks: list[bytes], content_length: int | None = None):
+        req = SimpleNamespace(
+            headers={}, scheme="http", content_length=content_length,
+            content=_ChunkedStream(chunks),
+        )
+        return await post_handler(req)
+
+    async def exercise():
+        # Split valid body across small chunks without Content-Length succeeds.
+        payload = json.dumps({"action": "auto_clear", "value": True}).encode()
+        mid = len(payload) // 2
+        st, body = await invoke([payload[:mid], payload[mid:]], content_length=None)
+        assert st == 200 and body["ok"] is True and body["auto_clear"] is True
+
+        # Exact MAX_BODY_BYTES padded JSON succeeds; MAX_BODY_BYTES + 1 returns 413.
+        base = b'{"action":"auto_clear","value":false}'
+        exact = base + b" " * (consent_routes.MAX_BODY_BYTES - len(base))
+        assert len(exact) == consent_routes.MAX_BODY_BYTES
+        st_exact, body_exact = await invoke([exact[:100], exact[100:]], content_length=None)
+        assert st_exact == 200 and body_exact["auto_clear"] is False
+
+        over = exact + b" "
+        st_over, _ = await invoke([over[:100], over[100:]], content_length=None)
+        assert st_over == 413
+
+        # Deeply nested JSON inside cap returns 400 cleanly instead of RecursionError.
+        deep = (b"[" * 1500) + (b"]" * 1500)
+        st_deep, _ = await invoke([deep], content_length=len(deep))
+        assert st_deep == 400
+
+    asyncio.run(exercise())
+
+
+def test_post_replace_parent_sync_failure_retires_card_and_reports_unsynced_notice(
+    tmp_path, monkeypatch,
+):
+    from dgx_monarch import consent_memo_file
+
+    path = _checkpoint(tmp_path)
+    card = consent_pending.register_pending(_descriptor(path))
+    monkeypatch.setattr(consent_memo_file, "fsync_parent", _failing_directory_sync)
+
+    async def exercise():
+        client = await _build_client(monkeypatch)
+        try:
+            resp = await _post(client, {"action": "accept", "key": card["key"], "id": card["id"]})
+            accept_status, accept_body = resp.status, await resp.json()
+            assert accept_status == 200 and accept_body["ok"] is True
+            assert "may not survive a power cut" in accept_body["notice"]
+            assert consent_pending.pending_count() == 0
+            assert len(_standing_rows(tmp_path)) == 1
+
+            saved = accept_body["consent"]
+            rev = await _post(client, {
+                "action": "revoke", "key": card["key"],
+                "id": saved["id"], "grant_revision": saved["grant_revision"],
+            })
+            rev_status, rev_body = rev.status, await rev.json()
+            assert rev_status == 200 and rev_body["ok"] is True
+            assert "may not survive a power cut" in rev_body["notice"]
+            assert consent_store.read()["consents"] == {}
+            assert [a for _, a in _standing_rows(tmp_path)] == ["grant", "revoke"]
+
+            tog = await _post(client, {"action": "auto_clear", "value": True})
+            tog_status, tog_body = tog.status, await tog.json()
+            assert tog_status == 200 and tog_body["auto_clear"] is True
+            assert "may not survive a power cut" in tog_body["notice"]
+        finally:
+            await client.close()
+
+    asyncio.run(exercise())

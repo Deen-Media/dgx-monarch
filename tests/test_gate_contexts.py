@@ -115,3 +115,81 @@ def test_the_finished_notice_names_the_preset_the_verdict_holds_for(monkeypatch)
     assert sent[-1][1].startswith("auto-gate: identity gate PASS on topology uly2 in 3.0s")
     first_render.gate_finished({"verdict": "PASS"})  # the window closed; no preset lingers
     assert sent[-1][1].startswith("auto-gate: identity gate PASS. ")
+
+
+def test_auto_context_label_distinguishes_resolved_topologies_across_all_views(tmp_path, capsys):
+    from types import SimpleNamespace
+
+    from dgx_monarch.cli import main as cli_main
+    from dgx_monarch.gate_contexts import ledger_summary
+    from dgx_monarch.gate_ledger import GateLedger
+    from dgx_monarch.studio import management_reports
+
+    auto_cfg2 = _context(
+        topology_preset="auto",
+        resolved_topology={"ulysses": 1, "ring": 1, "cfg": 2, "dp": 1, "fsdp": False},
+    )
+    auto_uly2 = _context(
+        topology_preset="auto",
+        resolved_topology={"ulysses": 2, "ring": 1, "cfg": 1, "dp": 1, "fsdp": False},
+    )
+    auto_hyb = _context(
+        topology_preset="auto",
+        resolved_topology={"ulysses": 2, "ring": 2, "cfg": 1, "dp": 1, "fsdp": False},
+    )
+    auto_uly4 = _context(
+        topology_preset="auto",
+        resolved_topology={"ulysses": 4, "ring": 1, "cfg": 1, "dp": 1, "fsdp": False},
+    )
+    explicit_uly2 = _context(
+        topology_preset="uly2",
+        resolved_topology={"ulysses": 2, "ring": 1, "cfg": 1, "dp": 1, "fsdp": False},
+    )
+    bad_auto = _context(topology_preset="auto", resolved_topology={"ulysses": True})
+    null_degree_auto = _context(
+        topology_preset="auto",
+        resolved_topology={"ulysses": 1, "ring": 1, "cfg": None, "dp": 1, "fsdp": False},
+    )
+    partial_auto = _context(topology_preset="auto", resolved_topology={"fsdp": False})
+    missing_fsdp_auto = _context(
+        topology_preset="auto",
+        resolved_topology={"ulysses": 1, "ring": 1, "cfg": 2, "dp": 1},
+    )
+
+    assert context_label(auto_cfg2) == "topology auto (cfg2), slab auto, low-RSS auto"
+    assert context_label(auto_uly2) == "topology auto (uly2), slab auto, low-RSS auto"
+    assert context_label(auto_hyb) == "topology auto (uly2+ring2), slab auto, low-RSS auto"
+    assert context_label(auto_uly4) == "topology auto (uly4), slab auto, low-RSS auto"
+    assert context_label(explicit_uly2) == "topology uly2, slab auto, low-RSS auto"
+    assert context_label(AUTO) == "topology auto, slab auto, low-RSS auto"
+    assert context_label(bad_auto) == "topology auto, slab auto, low-RSS auto"
+    assert context_label(null_degree_auto) == "topology auto, slab auto, low-RSS auto"
+    assert context_label(partial_auto) == "topology auto, slab auto, low-RSS auto"
+    assert context_label(missing_fsdp_auto) == "topology auto, slab auto, low-RSS auto"
+    assert context_label(FLEET) == "Fleet, slab auto, low-RSS auto"
+
+    ledger = GateLedger(str(tmp_path))
+    for ctx in (auto_cfg2, auto_uly2, auto_hyb, auto_uly4):
+        ledger.record("k", "a", "c", "PASS", {"model": "m.safetensors"}, json.loads(ctx))
+
+    # 1. CLI gate list shows every distinct auto resolved topology.
+    args = SimpleNamespace(gate_action="list", report_dir=str(tmp_path), timeout=60, host=None)
+    assert cli_main.cmd_gate(args) == 0
+    out = capsys.readouterr().out
+    for tag in ("topology auto (cfg2)", "topology auto (uly2)",
+                "topology auto (uly2+ring2)", "topology auto (uly4)"):
+        assert tag in out
+
+    # 2. Route ledger_summary and Studio management_reports.gate_plan both surface distinct labels.
+    summary = ledger_summary(ledger.entries())
+    summary_labels = {row["context"] for row in summary["latest"]}
+    assert {
+        "topology auto (cfg2), slab auto, low-RSS auto",
+        "topology auto (uly2), slab auto, low-RSS auto",
+        "topology auto (uly2+ring2), slab auto, low-RSS auto",
+        "topology auto (uly4), slab auto, low-RSS auto",
+    } <= summary_labels
+
+    plan = management_reports.gate_plan("gate.inspect", {"report_dir": str(tmp_path)})
+    studio_labels = {row["context"] for row in plan["rows"]}
+    assert studio_labels == summary_labels

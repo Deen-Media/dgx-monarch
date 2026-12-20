@@ -1,18 +1,10 @@
 """Driver endpoints for consent cards and standing rescue.
 
-``GET /dgxm/consents`` returns pending and active consent state.
-``POST /dgxm/consent`` accepts, dismisses, revokes, or changes auto-rescue or
-auto-clear; accepting an Old model in the way card clears the attached mesh.
-An accept or dismiss may name the ``prompt_id`` its client queued; it is then
-refused (409, the card stays) unless the card still belongs to that prompt.
-POST uses the same CSRF controls as recycle; ComfyUI authentication remains a
-separate boundary. GET exposes only basenames and opaque keys and performs no
-mesh RPC or durable writes. It rechecks quarantine before projecting live rows.
-
-Acceptance writes the permanent audit row before the memo. If either required
-write fails, no bypass is authorized. A revoke, of one consent or of the
-standing toggle (``consent_standing``), changes the memo first and writes its
-row as best it can; a 200 whose user must know something carries ``notice``.
+``GET /dgxm/consents`` returns pending and active consent state with basenames
+and opaque keys only (no mesh RPC or durable writes). ``POST /dgxm/consent``
+handles accept, dismiss, revoke, auto_rescue, and auto_clear using the recycle
+CSRF boundary. Acceptance writes the permanent audit row before the memo;
+revocation changes the memo first and records its row best-effort.
 """
 from __future__ import annotations
 
@@ -170,16 +162,19 @@ def _consent_payload(record: consent_store.ConsentRecord, key: str) -> dict[str,
 
 
 def _accept(key: str, pending_id: str, source: str = "panel",
-            prompt_id: str | None = None) -> tuple[int, dict[str, Any]]:
+            prompt_id: str | None = None, deadline: float | None = None) -> tuple[int, dict[str, Any]]:
+    if deadline is not None and time.monotonic() >= deadline:
+        return 503, {"ok": False, "detail": "the request ran out of time, so the consent was not saved"}
     with claim(key, pending_id, prompt_id) as entry:
         if entry is None or entry.key != key or not usable_consent_id(entry.consent_id):
             return 409, {"ok": False, "detail": "no pending consent available for that request; refresh the panel"}
         try:
-            return _save(entry, source)
+            with consent_store.write_deadline(deadline):
+                return _save(entry, source, deadline)
         except consent_store.GrantChanged:
             consent_pending.take_pending(key, pending_id, expected=entry)
             return 409, {"ok": False,
-                         "detail": "the checkpoint changed since this question was asked; queue the render again"}
+                         "detail": "the checkpoint changed (or a LoRA in its stack changed) since this question was asked; queue the render again"}
         except OSError as exc:
             return 503, {"ok": False, "detail": f"consent could not be saved: {exc}"}
 
@@ -203,39 +198,40 @@ def _blocked(entry: consent_pending.PendingConsent,
     return None if decision.state == "clear" else decision.reason
 
 
-def _save(entry: consent_pending.PendingConsent, source: str) -> tuple[int, dict[str, Any]]:
+def _save(entry: consent_pending.PendingConsent, source: str,
+          deadline: float | None = None) -> tuple[int, dict[str, Any]]:
     desc, key = entry.descriptor, entry.key
     spec = consent_pending.KIND_SPECS[desc.kind]
-    existing = consent_store.lookup(desc.kind, desc.path, desc.memo_context)
+    existing = (consent_store.lookup(desc.kind, desc.path, desc.memo_context, lora_paths=desc.lora_paths)
+                if desc.lora_paths else consent_store.lookup(desc.kind, desc.path, desc.memo_context))
     blocked = _blocked(entry, existing)
     if blocked is not None:
         return 409, {"ok": False, "detail": blocked}
     identity = consent_store.file_identity(desc.path)
+    try:
+        lora_ids = tuple(consent_store.file_identity(lp) for lp in desc.lora_paths)
+    except FileNotFoundError as exc:
+        raise consent_store.GrantChanged from exc
     if (desc.memo_context.get("combo_key") != desc.combo_key
-            or consent_store.identity_key(desc.kind, identity, desc.memo_context) != key
+            or len(desc.lora_paths) != desc.loras
+            or consent_store.identity_key(desc.kind, identity, desc.memo_context, lora_ids) != key
             or (desc.file_identity is not None and desc.file_identity != identity)
+            or (desc.lora_identities and desc.lora_identities != lora_ids)
             or (existing is not None and consent_store.record_key(existing) != key)):
         raise consent_store.GrantChanged
     if existing is not None:
         consent_pending.take_pending(key, entry.id, expected=entry)
         return 200, {"ok": True, "already": True, "consent": _consent_payload(existing, key)}
+    if deadline is not None and time.monotonic() >= deadline:
+        return 503, {"ok": False, "detail": "the request ran out of time, so the consent was not saved"}
 
     consent_id = entry.consent_id
     reason = _reason_for(spec, desc.numbers)
     ledger_key = record_waiver(
-        action="grant",
-        kind=desc.kind,
-        target_guard=desc.target_guard,
-        consent_id=consent_id,
-        consent_source=source,
-        reason=reason,
-        combo_key=desc.combo_key,
-        artifacts=desc.artifacts,
-        memo_context=dict(desc.memo_context),
-        capability_context=desc.capability_context,
-        unet_name=desc.unet_name or desc.artifact,
-        file_identity=identity,
-        loras=desc.loras,
+        action="grant", kind=desc.kind, target_guard=desc.target_guard, consent_id=consent_id,
+        consent_source=source, reason=reason, combo_key=desc.combo_key, artifacts=desc.artifacts,
+        memo_context=dict(desc.memo_context), capability_context=desc.capability_context,
+        unet_name=desc.unet_name or desc.artifact, file_identity=identity, loras=desc.loras,
         stamp=_stamp_for(spec),
     )
     if ledger_key == NAME_NOT_DURABLE:  # refused all the same: no consent outlives its row
@@ -246,43 +242,44 @@ def _save(entry: consent_pending.PendingConsent, source: str) -> tuple[int, dict
                      "detail": ("the waiver could not be recorded in the identity-gate ledger, "
                                 "so the consent was not saved; check that the ComfyUI output "
                                 "directory is writable, then click again")}
+    if deadline is not None and time.monotonic() >= deadline:
+        log.warning("consent %s for %s was not saved from the %s: its request ran out of time "
+                    "by the time its grant row was written", desc.kind, desc.artifact, source)
+        return 503, {"ok": False, "detail": "the request ran out of time, so the consent was not saved"}
     record = consent_store.ConsentRecord(
-        id=consent_id,
-        grant_revision=consent_store.new_revision(),
-        kind=desc.kind,
-        target_guard=desc.target_guard,
-        waiver_class=spec.refusal_class,
-        artifact=desc.artifact,
-        path=desc.path,
-        file_identity=identity,
-        memo_context=dict(desc.memo_context),
-        granted_at=time.strftime("%Y-%m-%d %H:%M:%S"),
-        granted_epoch=time.time(),
-        consent_source=source,
-        reason=reason,
-        ledger_key=ledger_key,
-        combo_key=desc.combo_key,
-        artifacts=desc.artifacts,
-        artifacts_legacy=desc.artifacts_legacy,
+        id=consent_id, grant_revision=consent_store.new_revision(), kind=desc.kind,
+        target_guard=desc.target_guard, waiver_class=spec.refusal_class, artifact=desc.artifact,
+        path=desc.path, file_identity=identity, memo_context=dict(desc.memo_context),
+        granted_at=time.strftime("%Y-%m-%d %H:%M:%S"), granted_epoch=time.time(),
+        consent_source=source, reason=reason, ledger_key=ledger_key, combo_key=desc.combo_key,
+        artifacts=desc.artifacts, artifacts_legacy=desc.artifacts_legacy,
         artifacts_legacy_complete=desc.artifacts_legacy_complete,
-        capability_context=desc.capability_context,
-        unet_name=desc.unet_name or desc.artifact,
-        loras=desc.loras,
-        scope=desc.scope,
+        capability_context=desc.capability_context, unet_name=desc.unet_name or desc.artifact,
+        loras=desc.loras, scope=desc.scope,
+        lora_paths=desc.lora_paths, lora_identities=lora_ids,
     )
-    # A FAIL may have arrived during audit. Never remove a concurrent grant
-    # that this request did not inspect.
+    # A FAIL may have arrived during audit; never remove a concurrent grant we did not inspect.
     blocked = _blocked(entry, None)
     if blocked is not None:
         return 409, {"ok": False, "detail": blocked}
-    winner = consent_store.grant(record, key)
-    # A card another prompt took over since the peek stays for that prompt. The memo
-    # answers the question for every prompt that asks it, as it would a moment later.
+    if deadline is not None and time.monotonic() >= deadline:
+        return 503, {"ok": False, "detail": "the request ran out of time, so the consent was not saved"}
+    sync_notice: str | None = None
+    try:
+        winner = consent_store.grant(record, key)
+    except consent_store.MemoSyncError as exc:
+        winner = None
+        sync_notice = (f"The consent is saved and active, but its file may not survive a power cut "
+                       f"({exc}); check the disk that holds the consent memo.")
     consent_pending.take_pending(key, entry.id, expected=entry)
     if winner is not None:
         return 200, {"ok": True, "already": True, "consent": _consent_payload(winner, key)}
+    if deadline is not None and time.monotonic() >= deadline:
+        log.warning("consent %s for %s committed from the %s after its request timed out; the grant stands%s",
+                    desc.kind, desc.artifact, source, f". {sync_notice}" if sync_notice else "")
     return 200, {"ok": True, "consent": _consent_payload(record, key),
-                 "ledger": {"recorded": True, "key": ledger_key}}
+                 "ledger": {"recorded": True, "key": ledger_key},
+                 **({"notice": sync_notice} if sync_notice else {})}
 
 
 def _audit_revoke(record: consent_store.ConsentRecord, revoked_by: str) -> str | None:
@@ -322,17 +319,22 @@ def _revoke(key: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
             elif not (isinstance(identifier, str) and identifier.startswith("c-")):
                 raise consent_store.GrantChanged
         removed, record = consent_store.remove_grant(key, expected=expected)
+        sync_notice = None
+    except consent_store.MemoSyncError as exc:
+        removed, record = exc.outcome
+        sync_notice = (f"The consent is revoked, but its saved file may not survive a power cut "
+                       f"({exc}); check the disk that holds the consent memo.")
     except consent_store.GrantChanged:
         return 409, {"ok": False, "detail": "the consent changed; refresh the panel before revoking it"}
     except consent_store.ConsentStoreError as exc:
         return 503, {"ok": False, "detail": f"consent could not be revoked: {exc}"}
-    # Revoke the memo first. Audit failure must not leave consent active.
+    notices = [sync_notice] if sync_notice else []
     if record is not None:
         row = _audit_revoke(record, "user")
-        if row is None or row == NAME_NOT_DURABLE:  # revoked all the same; the user is told of the row
-            return 200, {"ok": True, "already": False, "notice": "The consent is revoked. " + revoke_row_words(
-                "it", in_ledger=row == NAME_NOT_DURABLE)}
-    return 200, {"ok": True, "already": not removed}
+        if row is None or row == NAME_NOT_DURABLE:
+            notices.append(("" if notices else "The consent is revoked. ") + revoke_row_words(
+                "it", in_ledger=row == NAME_NOT_DURABLE))
+    return 200, {"ok": True, "already": not removed, **({"notice": " ".join(notices)} if notices else {})}
 
 
 def revoke_memo_key(key: str, *,
@@ -348,7 +350,11 @@ def revoke_memo_key(key: str, *,
         return False
     identity = (expected.id, expected.grant_revision) if expected is not None else None
     try:
-        _, record = consent_store.remove_grant(key, expected=identity)
+        with consent_store.write_deadline(None):
+            _, record = consent_store.remove_grant(key, expected=identity)
+    except consent_store.MemoSyncError as exc:
+        _, record = exc.outcome
+        log.error("revoked consent %s landed on disk but parent sync failed: %s", key, exc)
     except consent_store.GrantChanged:
         return False
     if record is None:
@@ -367,8 +373,14 @@ def revoke_for_gate_fail(unet_name: object) -> int:
     """
     if not isinstance(unet_name, str) or not unet_name:
         return 0
-    removed = consent_store.revoke_where(
-        lambda _key, record: record.waiver_class == "C" and unet_name in (record.unet_name, record.artifact))
+    try:
+        with consent_store.write_deadline(None):
+            removed = consent_store.revoke_where(
+                lambda _key, record: record.waiver_class == "C" and unet_name in (record.unet_name, record.artifact))
+    except consent_store.MemoSyncError as exc:
+        removed = exc.outcome
+        log.error("gate-fail consent revocation for %s landed on disk but parent sync failed: %s",
+                  unet_name, exc)
     for _key, record in removed:
         _audit_revoke(record, "gate_fail")
     return len(removed)
@@ -384,7 +396,7 @@ def handle_action(body: dict[str, Any], deadline: float | None = None) -> tuple[
     if action == "auto_rescue":
         return consent_standing.toggle(body.get("value"), source, deadline)
     if action == "auto_clear":
-        return old_model_clear.set_always(body.get("value"), source)
+        return old_model_clear.set_always(body.get("value"), source, deadline=deadline)
     key, pending_id = body.get("key"), body.get("id")
     if not isinstance(key, str) or not key:
         return 400, {"ok": False, "detail": "consent action needs a key"}
@@ -409,9 +421,9 @@ def handle_action(body: dict[str, Any], deadline: float | None = None) -> tuple[
                 "this consent card now belongs to another prompt that asked the same question, "
                 "so nothing was changed; the card stays for that prompt")}
     if action == "accept" and old_model_clear.is_clear_card(key, pending_id):
-        return old_model_clear.accept(key, pending_id, body, source)
+        return old_model_clear.accept(key, pending_id, body, source, deadline=deadline)
     if action == "accept":
-        return _accept(key, pending_id, source, prompt_id)
+        return _accept(key, pending_id, source, prompt_id, deadline=deadline)
     if action == "dismiss":
         # Dismissal removes only the invitation and writes no consent.
         try:
@@ -450,13 +462,18 @@ def register(app: Any, web: Any) -> None:
         if length is not None and length > MAX_BODY_BYTES:
             return web.json_response(
                 {"ok": False, "detail": "consent request body too large"}, status=413)
-        raw = await request.content.read(MAX_BODY_BYTES + 1)
-        if len(raw) > MAX_BODY_BYTES:
-            return web.json_response(
-                {"ok": False, "detail": "consent request body too large"}, status=413)
+        buf = bytearray()
+        while True:
+            chunk = await request.content.read(MAX_BODY_BYTES + 1 - len(buf))
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if len(buf) > MAX_BODY_BYTES:
+                return web.json_response(
+                    {"ok": False, "detail": "consent request body too large"}, status=413)
         try:
-            body = json.loads(raw or b"{}")
-        except ValueError:
+            body = json.loads(bytes(buf) or b"{}")
+        except (ValueError, RecursionError):
             return web.json_response(
                 {"ok": False, "detail": "consent request body is not JSON"}, status=400)
         if not isinstance(body, dict):

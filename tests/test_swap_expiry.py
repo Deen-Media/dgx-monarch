@@ -428,6 +428,8 @@ def test_refresh_publishes_the_binding_with_its_offer(monkeypatch, interleave):
     pending = OrderedDict()
     monkeypatch.setattr(consent_pending, "_PENDING", pending)
     monkeypatch.setattr(consent_pending.consent_store, "memo_key", lambda *_: "same")
+    monkeypatch.setattr(consent_pending.consent_store, "identity_key", lambda *_: "same")
+    monkeypatch.setattr(consent_pending.consent_store, "file_identity", lambda path: path)
     monkeypatch.setattr(old_model_clear, "_local_path", lambda name: name)
     register = consent_pending.register_pending
     seen = []

@@ -331,16 +331,20 @@ def guard_waived_for(model: Any, topo: Any, world: object) -> bool:
     try:
         import folder_paths
 
+        from ..consent_stack_identity import resolve_lora_paths
+
         unet_name = getattr(model, "unet_name", None)
         if not isinstance(unet_name, str) or not unet_name:
             return False
         path = folder_paths.get_full_path("diffusion_models", unet_name)
         if not path:
             return False
+        loras = getattr(model, "loras", ()) or ()
         combo, _artifacts = combo_identity(unet_name, getattr(model, "options", None) or {},
-                                           str(path), getattr(model, "loras", ()) or ())
+                                           str(path), loras)
         return kind in consent_waiver.live_grants(
-            path=str(path), combo_key=combo, topo=topo, world=world)
+            path=str(path), combo_key=combo, topo=topo, world=world,
+            lora_paths=resolve_lora_paths(loras))
     except Exception as exc:  # A store fault grants no waiver, as in stamp_request.
         log.warning("accuracy-waiver lookup for guard %s failed (%r)", GUARD, exc)
         return False

@@ -1,8 +1,11 @@
 """Bounded passive Worker service observations for driver telemetry."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import importlib
 import math
+import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -12,9 +15,11 @@ from .config import ClusterConfig, find_config_path, load_cluster_config
 
 
 def current_config() -> tuple[ClusterConfig | None, tuple[object, ...]]:
-    from .mesh import _MESHES
+    mesh_mod = sys.modules.get("dgx_monarch.mesh") or importlib.import_module("dgx_monarch.mesh")
 
-    handles = list(_MESHES.values())
+    mesh_lock = getattr(mesh_mod, "_MESH_LOCK", None)
+    with (mesh_lock if mesh_lock is not None else contextlib.nullcontext()):
+        handles = list(mesh_mod._MESHES.values())
     if handles:
         configs = [getattr(handle, "config", None) for handle in handles]
         if not all(isinstance(config, ClusterConfig) for config in configs):

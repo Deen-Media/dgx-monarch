@@ -635,3 +635,45 @@ def test_a_row_missing_every_field_still_draws_something():
     assert view["rows"][1]["label"].startswith("job 5")
     # A missing host leaves the row short, never the word undefined in it.
     assert all("undefined" not in row["label"] for row in view["rows"])
+
+
+def test_display_named_box_prefers_exact_names_and_addresses_and_keeps_capacity_named_box():
+    from types import SimpleNamespace
+
+    hosts_fqdn = ("spark-a.east.example", "spark-a.west.example", "spark-b.east.example")
+    # Exact dotted FQDN matches unambiguously even with shared prefix.
+    assert telemetry_fleet.display_named_box(hosts_fqdn, "spark-a.west.example") == 1
+    assert telemetry_fleet.display_named_box(hosts_fqdn, "SPARK-A.EAST.EXAMPLE.") == 0
+    # Shared bare prefix is ambiguous across two FQDNs, so it stays quiet (None).
+    assert telemetry_fleet.display_named_box(hosts_fqdn, "spark-a") is None
+    # Unique bare prefix matches its single FQDN.
+    assert telemetry_fleet.display_named_box(hosts_fqdn, "spark-b") == 2
+    # Distinct domain FQDN never aliases onto a different domain sharing the short label.
+    assert telemetry_fleet.display_named_box(("spark-b.east.example",), "spark-b.west.example") is None
+    # FQDN matches unique bare config entry.
+    assert telemetry_fleet.display_named_box(("spark-a", "spark-b"), "spark-b.east.example") == 1
+
+    # Literal IPv4 and IPv6 addresses match only exact canonical addresses, never by prefix.
+    hosts_ip = ("192.0.2.1", "192.0.2.2", "[2001:db8::1]")
+    assert telemetry_fleet.display_named_box(hosts_ip, "192.0.2.2") == 1
+    assert telemetry_fleet.display_named_box(hosts_ip, "192.0.2.9") is None
+    assert telemetry_fleet.display_named_box(hosts_ip, "192") is None
+    assert telemetry_fleet.display_named_box(hosts_ip, "2001:db8:0:0::1") == 2
+    assert telemetry_fleet.display_named_box(hosts_ip, "2001:db8::2") is None
+    assert telemetry_fleet.display_named_box(hosts_ip, "unknown-host") is None
+
+    # FleetJobs._append marks genuine cross-box mismatches and stays quiet on ambiguous prefixes.
+    cfg = SimpleNamespace(hosts=(
+        SimpleNamespace(name="spark-a.east.example"),
+        SimpleNamespace(name="spark-a.west.example"),
+    ))
+    ledger = telemetry_fleet.FleetJobs()
+    ledger.open_wave([{"text": "p0"}, {"text": "p1"}], gpus_per_host=1, config=cfg)
+    ledger.record_job(0, 0, {"host": "spark-a.west.example", "sample_s": 0.5})
+    ledger.record_job(1, 1, {"host": "spark-a", "sample_s": 0.5})
+    rows = ledger.snapshot()["jobs"]
+    assert rows[0]["host_reported"] == "spark-a.west.example"
+    assert "host_reported" not in rows[1]
+
+    # Capacity-authority named_box preserves its existing short-label contradiction behavior.
+    assert telemetry_fleet.named_box(("a.east", "b"), "a.west") == 0

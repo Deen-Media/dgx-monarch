@@ -560,3 +560,27 @@ def test_the_driver_notes_forced_stock_only_where_slab_was_asked_for(monkeypatch
 
     assert authorize() is None
     assert seen == [noted]
+
+
+def test_graph_loras_skips_literal_zero_and_keeps_links_and_unknown_strengths():
+    from dgx_monarch.nodes.graph_load_price import graph_loras
+
+    prompt = {
+        "0": {"class_type": "DGXMonarchUNETLoader", "inputs": {"unet_name": "a.safetensors"}},
+        "1": {"class_type": "DGXMonarchLoraLoader",
+              "inputs": {"model": ["0", 0], "lora_name": "zero_int.safetensors", "strength_model": 0}},
+        "2": {"class_type": "DGXMonarchLoraLoader",
+              "inputs": {"model": ["1", 0], "lora_name": "zero_float.safetensors", "strength_model": 0.0}},
+        "3": {"class_type": "DGXMonarchLoraLoader",
+              "inputs": {"model": ["2", 0], "lora_name": "active.safetensors", "strength_model": 0.5}},
+        "4": {"class_type": "DGXMonarchLoraLoader",
+              "inputs": {"model": ["3", 0], "lora_name": "linked.safetensors", "strength_model": ["9", 0]}},
+        "5": {"class_type": "DGXMonarchLoraLoader",
+              "inputs": {"model": ["4", 0], "lora_name": "missing_strength.safetensors"}},
+        "6": {"class_type": "SaveImage", "inputs": {"images": ["5", 0]}},
+    }
+    # All five nodes live when no switch trims them.
+    loras = graph_loras(prompt)
+    assert "zero_int.safetensors" not in loras
+    assert "zero_float.safetensors" not in loras
+    assert set(loras) == {"active.safetensors", "linked.safetensors", "missing_strength.safetensors"}

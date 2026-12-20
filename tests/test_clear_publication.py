@@ -25,7 +25,9 @@ _GIB = 2**30
 @pytest.fixture
 def store(monkeypatch):
     monkeypatch.setattr(pending, "_PENDING", OrderedDict())
-    monkeypatch.setattr(pending.consent_store, "memo_key", lambda kind, path, context: path)
+    monkeypatch.setattr(pending.consent_store, "memo_key", lambda kind, path, context, loras=(): path)
+    monkeypatch.setattr(pending.consent_store, "identity_key", lambda kind, identity, context, loras=(): identity)
+    monkeypatch.setattr(pending.consent_store, "file_identity", lambda path: path)
     monkeypatch.setattr(old_model_clear, "_local_path", lambda name: name)
     monkeypatch.setattr(pending, "raising_prompt_id", lambda: "original")
     yield

@@ -47,6 +47,7 @@ from ..old_model import OldModelRefusal
 from ..progress import ProgressReceiver
 from ..transfer import pack_latent
 from . import (
+    attention_waiver_preflight,
     cfg_pair_notice,
     consent_waiver,
     model_patch_preflight,
@@ -310,8 +311,8 @@ def _submit_render_guarded(
         model_patch_preflight.preflight_model_patches(model, topo, {**request, "latent": latent})
         model_patch_preflight.preflight_h3_sigma_shift(model, request, latent)
         sample_attention = resolve_sample_attention(spec.attention, sage)
-        render_preflight.preflight_sol_attention(
-            model, topo, sample_attention, handle)
+        render_preflight.preflight_sol_attention(model, topo, sample_attention, handle)
+        attention_waiver_preflight.preflight_attention_waivers(model, request, topo, sample_attention, world)
         # A known FAIL quarantines this combination's dispatch only: the clone
         # carries its levers off, and the graph's shared policy dict keeps what
         # other checkpoints on the same Init node asked for.
@@ -435,8 +436,19 @@ def _submit_render_guarded(
         with residency_record.publication() as owner:
             guard.residency = residency_record.dispatched(
                 residency_record.render_slots(request, topo, handle=handle), owner=owner)
-        submitted = mesh_setup.submit_sample(
-            handle, request, progress.port, setup_token, future)
+        from .. import consent_observe
+        from .gate_identity import gate_capability_context, resolve_effective_worker_args
+
+        try:
+            eff_args = resolve_effective_worker_args(
+                model, handle, requested_worker_args=authorization.worker_args)
+            observe_cap_ctx: dict[str, object] | None = gate_capability_context(
+                model, handle, effective_worker_args=eff_args,
+                resolved_topology=topo, resolved_attention=sample_attention)
+        except Exception:
+            observe_cap_ctx = None
+        with consent_observe.dispatch_capability_context(observe_cap_ctx):
+            submitted = mesh_setup.submit_sample(handle, request, progress.port, setup_token, future)
         if future is None:
             future = submitted
             guard.future = future
@@ -447,41 +459,30 @@ def _submit_render_guarded(
     execution_scope = runtime_observer.dispatch(request, handle, topo, execution_scope)
     # The collector notes the sampler wall under this render's token, so a
     # pipelined render in flight beside it cannot publish the wall as its own.
-    finish_render = partial(_finish_render, telemetry_token=guard.telemetry_token)
+    finish_render = partial(
+        _finish_render,
+        telemetry_token=guard.telemetry_token,
+        expected_render_id=render_id,
+    )
     if adoption_context is not None:
-        if (
-            expected_adoption_context_sha256 is None
-            or expected_adoption_setup_generation is None
-        ):
-            raise RuntimeError(
-                "resident-adoption driver expectations are unavailable")
+        if expected_adoption_context_sha256 is None or expected_adoption_setup_generation is None:
+            raise RuntimeError("resident-adoption driver expectations are unavailable")
         finish_render = partial(
             finish_render,
             expected_adoption_context_sha256=expected_adoption_context_sha256,
             expected_adoption_request_sha256=_adoption_request_sha256(
-                request,
-                expected_context_sha256=expected_adoption_context_sha256,
-            ),
-            expected_adoption_render_id_sha256=(
-                _adoption_render_id_sha256(render_id)
-            ),
-            expected_adoption_setup_generation=(
-                expected_adoption_setup_generation
-            ),
+                request, expected_context_sha256=expected_adoption_context_sha256),
+            expected_adoption_render_id_sha256=_adoption_render_id_sha256(render_id),
+            expected_adoption_setup_generation=expected_adoption_setup_generation,
         )
     finish_render = partial(runtime_observer.finish, execution_scope, finish_render)
     pending = PendingRender(
         handle, future, progress, topo, latent, timeout, render_id, finish_render,
         session_close=session_close, telemetry_token=guard.telemetry_token,
-        execution_scope=execution_scope)
+        execution_scope=execution_scope, residency_mode=authorization.residency_mode,
+        capability_context=observe_cap_ctx)
     pending.residency = guard.residency
     guard.pending = pending
-    # Finish the caller-owned session transition before publishing the
-    # PendingRender. A direct session starts draining here; its tracked future
-    # holds the shared owner through the PendingRender's raw read and terminal
-    # lease retirement. Under an inherited Pipeline or Gate session the unbound
-    # candidate's close is a no-op. A successful handoff then leaves no cleanup
-    # whose lost return could strand the owner or an unreachable PendingRender.
     guard.candidate.close()
     guard._candidate_cleaned = True
     if handoff is not None:

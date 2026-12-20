@@ -343,16 +343,18 @@ def _meminfo() -> dict[str, float]:
               "Dirty", "Writeback", "Active(anon)", "Inactive(anon)", "Active(file)", "Inactive(file)")
     out = {}
     try:
-        for line in open("/proc/meminfo"):
-            key, _, rest = line.partition(":")
-            if key in fields:
-                out[key] = round(int(rest.split()[0]) / 2**20, 2)  # GiB
+        with open("/proc/meminfo") as fh:
+            for line in fh:
+                key, _, rest = line.partition(":")
+                if key in fields:
+                    out[key] = round(int(rest.split()[0]) / 2**20, 2)  # GiB
     except OSError:
         pass
     return out
 
 
 _NVML = None  # process lifetime, one slot: the imported handle, bound once on first use
+_NVML_LOCK = threading.Lock()
 
 
 def _visible_gpu_selector() -> str:
@@ -365,21 +367,21 @@ def _gpu_stats() -> dict:
     """Read GPU metrics through pynvml, with an nvidia-smi fallback."""
     global _NVML
     if _NVML is None:
-        try:
-            import pynvml
+        with _NVML_LOCK:
+            if _NVML is None:
+                try:
+                    import pynvml
 
-            pynvml.nvmlInit()
-            _NVML = pynvml
-        except Exception:
-            _NVML = False
+                    pynvml.nvmlInit()
+                    _NVML = pynvml
+                except Exception:
+                    _NVML = False
     if _NVML:
         try:
             nvml = cast(Any, _NVML)
             selector = _visible_gpu_selector()
-            if selector.startswith("GPU-"):
-                h = nvml.nvmlDeviceGetHandleByUUID(selector.encode())
-            else:
-                h = nvml.nvmlDeviceGetHandleByIndex(int(selector))
+            h = (nvml.nvmlDeviceGetHandleByUUID(selector.encode()) if selector.startswith("GPU-")
+                 else nvml.nvmlDeviceGetHandleByIndex(int(selector)))
             return {
                 "util_pct": nvml.nvmlDeviceGetUtilizationRates(h).gpu,
                 "clock_mhz": nvml.nvmlDeviceGetClockInfo(h, nvml.NVML_CLOCK_SM),
@@ -389,75 +391,75 @@ def _gpu_stats() -> dict:
         except Exception:
             pass
     try:
-        row = subprocess.run(
+        proc = subprocess.run(
             ["nvidia-smi", "-i", _visible_gpu_selector(),
              "--query-gpu=utilization.gpu,clocks.sm,power.draw,temperature.gpu",
              "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=3).stdout.strip().splitlines()
-        util, clock, power, temp = (v.strip() for v in row[0].split(","))
+            capture_output=True, text=True, timeout=3)
+        if getattr(proc, "returncode", 0) != 0:
+            return {}
+        util, clock, power, temp = (v.strip() for v in proc.stdout.strip().splitlines()[0].split(","))
         return {"util_pct": int(float(util)), "clock_mhz": int(float(clock)),
                 "power_w": float(power), "temp_c": int(float(temp))}
     except Exception:
         return {}
 
 
-# Process lifetime, unkeyed, one slot: a stamped reading refreshed in place
-# every 10 s, a cache and not a record.
-_POOL_CACHE: dict = {"t": 0.0, "gib": 0.0}
+_POOL_CACHE: dict = {"t": float("-inf"), "gib": 0.0}  # process lifetime: 10 s pool-scan cache
+_POOL_LOCK = threading.Lock()
+_POOL_INFLIGHT = False  # process lifetime: serializes active /proc smaps pool scans
 _POOL_SCAN_BUDGET_S = 0.5
 
 
-def _retained_pool_gib() -> float:
-    """Sum anonymous mappings of at least 4 GiB across CUDA processes.
-
-    The CUDA/aimdo allocator can retain a model-sized staging arena after unload
-    until process exit. Report it separately from other anonymous memory in the
-    TUI. Cache for 10 seconds; load, unload, and restart can change the value.
-    """
-    now = time.time()
-    if now - _POOL_CACHE["t"] < 10.0:
-        return _POOL_CACHE["gib"]
+def _scan_retained_pool_kb(deadline: float) -> int | None:
+    proc = subprocess.run(
+        ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader"],
+        capture_output=True, text=True, timeout=3)
+    if getattr(proc, "returncode", 0) != 0:
+        return None
     total_kb = 0
-    scan_complete = True
-    deadline = time.monotonic() + _POOL_SCAN_BUDGET_S
+    for pid in sorted({p.strip().rstrip(",") for p in proc.stdout.split()}):
+        if time.monotonic() >= deadline:
+            return None
+        if not pid.isdigit():
+            continue
+        anon = False
+        with open(f"/proc/{pid}/smaps") as fh:
+            for line in fh:
+                if time.monotonic() >= deadline:
+                    return None
+                if line[0].isdigit() or line[0] in "abcdef":
+                    anon = line.rstrip("\n").endswith(" 0") or line.split()[-1] == "0"
+                elif line.startswith("Rss:") and anon:
+                    kb = int(line.split()[1])
+                    if kb >= 4 * 1024 * 1024:
+                        total_kb += kb
+    return total_kb
+
+
+def _retained_pool_gib() -> float:
+    """Sum anonymous mappings >= 4 GiB across CUDA processes (10 s monotonic cache)."""
+    global _POOL_INFLIGHT
+    now = time.monotonic()
+    with _POOL_LOCK:
+        if now - _POOL_CACHE["t"] < 10.0 or _POOL_INFLIGHT:
+            return _POOL_CACHE["gib"]
+        _POOL_INFLIGHT = True
+    total_kb: int | None = None
     try:
-        out = subprocess.run(
-            ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader"],
-            capture_output=True, text=True, timeout=3).stdout
-        # One row per (GPU, process): a multi-GPU process appears once per
-        # GPU, and scanning its smaps twice would count the arena twice.
-        for pid in sorted({p.strip().rstrip(",") for p in out.split()}):
-            if time.monotonic() >= deadline:
-                scan_complete = False
-                break
-            if not pid.isdigit():
-                continue
-            try:
-                anon = False
-                for line in open(f"/proc/{pid}/smaps"):
-                    if time.monotonic() >= deadline:
-                        scan_complete = False
-                        break
-                    if line[0].isdigit() or line[0] in "abcdef":
-                        anon = line.rstrip("\n").endswith(" 0") or line.split()[-1] == "0"
-                    elif line.startswith("Rss:") and anon:
-                        kb = int(line.split()[1])
-                        if kb >= 4 * 1024 * 1024:
-                            total_kb += kb
-            except OSError:
-                continue
-            if not scan_complete:
-                break
+        total_kb = _scan_retained_pool_kb(now + _POOL_SCAN_BUDGET_S)
     except Exception:
-        scan_complete = False
-    if scan_complete:
-        _POOL_CACHE.update(t=now, gib=round(total_kb / 2**20, 2))
-    else:
-        # A partial walk is not a measurement. Keep the last complete value and
-        # back off for one cache window, so a driver-down TUI poll cannot wedge
-        # behind repeated /proc/*/smaps traversals.
-        _POOL_CACHE["t"] = now
-    return _POOL_CACHE["gib"]
+        total_kb = None
+    finally:
+        finished = time.monotonic()
+        with _POOL_LOCK:
+            _POOL_INFLIGHT = False
+            if total_kb is not None:
+                _POOL_CACHE.update(t=finished, gib=round(total_kb / 2**20, 2))
+            else:
+                _POOL_CACHE["t"] = finished
+            result = _POOL_CACHE["gib"]
+    return result
 
 
 def _gpu_proc_gib() -> float:

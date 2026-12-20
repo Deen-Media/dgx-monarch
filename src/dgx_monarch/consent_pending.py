@@ -19,8 +19,8 @@ import secrets
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field, fields
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, fields, replace
 from typing import Any
 
 from . import accuracy_waiver, consent_publication, consent_store
@@ -79,6 +79,8 @@ class ConsentDescriptor:
     scope: dict[str, Any] | None = None
     # This card's own sentence, beside the kind's fixed risk text.
     detail: str | None = None
+    lora_paths: tuple[str, ...] = ()
+    lora_identities: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +99,8 @@ class ConsentGrant:
     capability_context: dict[str, Any] | None = None
     grant_revision: str | None = None
     file_identity: str | None = None
+    kernel: str | None = None
+    lora_identities: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -156,6 +160,8 @@ def describe(source: object) -> ConsentDescriptor:
             numbers=get("numbers", None),
             consent_id=_optional_str(get("consent_id", "")) or "",
             scope=get("scope", None), detail=_optional_str(get("detail", None)),
+            lora_paths=tuple(str(p) for p in (get("lora_paths", ()) or ())),
+            lora_identities=tuple(str(i) for i in (get("lora_identities", ()) or ())),
         )
     spec = KIND_SPECS.get(descriptor.kind)
     if spec is None:
@@ -170,25 +176,20 @@ def describe(source: object) -> ConsentDescriptor:
         raise ValueError("a consent descriptor needs path, combo_key and artifacts")
     artifact = descriptor.artifact or os.path.basename(descriptor.path)
     return ConsentDescriptor(
-        kind=descriptor.kind,
-        path=descriptor.path,
+        kind=descriptor.kind, path=descriptor.path,
         memo_context=consent_context(descriptor.kind, **descriptor.memo_context),
-        combo_key=descriptor.combo_key,
-        artifacts=descriptor.artifacts,
+        combo_key=descriptor.combo_key, artifacts=descriptor.artifacts,
         artifacts_legacy=descriptor.artifacts_legacy,
         artifacts_legacy_complete=descriptor.artifacts_legacy_complete,
-        artifact=artifact,
-        target_guard=guard,
+        artifact=artifact, target_guard=guard,
         capability_context=(dict(descriptor.capability_context)
                             if isinstance(descriptor.capability_context, dict) else None),
-        file_identity=descriptor.file_identity,
-        unet_name=descriptor.unet_name or artifact,
-        loras=descriptor.loras,
-        numbers=descriptor.numbers,
-        consent_id=descriptor.consent_id,
+        file_identity=descriptor.file_identity, unet_name=descriptor.unet_name or artifact,
+        loras=descriptor.loras, numbers=descriptor.numbers, consent_id=descriptor.consent_id,
         scope=dict(descriptor.scope) if isinstance(descriptor.scope, dict) else None,
         detail=descriptor.detail,
-    )
+        lora_paths=tuple(str(p) for p in descriptor.lora_paths),
+        lora_identities=tuple(str(i) for i in descriptor.lora_identities))
 
 
 def load_scope(worker_args: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -219,13 +220,10 @@ def descriptor_from_refusal(
     capability_context: dict[str, Any] | None = None,
     loras: int = 0,
     scope: dict[str, Any] | None = None,
+    file_identity: str | None = None, lora_paths: Sequence[str] = (),
+    lora_identities: Sequence[str] = (),
 ) -> ConsentDescriptor:
-    """Combine worker refusal evidence with driver-held artifact identity.
-
-    The worker sends no host path. The driver supplies the local path,
-    combination, artifact-set digest, and trust context. The refusal's consent
-    identifier remains stable across the card, memo, and audit rows.
-    """
+    """Combine worker refusal evidence with driver-held artifact identity."""
     get = (refusal.get if isinstance(refusal, Mapping)
            else lambda name, default=None: getattr(refusal, name, default))
     kind = str(get("kind", "") or "")
@@ -236,26 +234,18 @@ def descriptor_from_refusal(
         try:
             guard = check_guard(kind, probe) or ""
         except ValueError:
-            guard = ""  # An invalid probe cannot override the kind's default guard.
+            guard = ""
     return describe(ConsentDescriptor(
-        kind=kind,
-        path=path,
-        memo_context=memo_context,
-        combo_key=combo_key,
-        artifacts=artifacts,
-        artifacts_legacy=artifacts_legacy,
+        kind=kind, path=path, memo_context=memo_context, combo_key=combo_key,
+        artifacts=artifacts, artifacts_legacy=artifacts_legacy,
         artifacts_legacy_complete=artifacts_legacy_complete,
         artifact=str(get("unet_name", "") or "") or os.path.basename(path),
-        target_guard=guard,
-        capability_context=capability_context,
-        # The worker's inode belongs to another host. Registration binds
-        # the driver's file in the memo key while keeping the worker's ID.
-        file_identity=None,
-        unet_name=str(get("unet_name", "") or "") or None,
-        loras=loras,
+        target_guard=guard, capability_context=capability_context, file_identity=file_identity,
+        unet_name=str(get("unet_name", "") or "") or None, loras=loras,
         numbers=numbers_from_measured(measured if isinstance(measured, Mapping) else None),
-        consent_id=_optional_str(get("consent_id", "")) or "",
-        scope=scope,
+        consent_id=_optional_str(get("consent_id", "")) or "", scope=scope,
+        lora_paths=tuple(str(p) for p in lora_paths),
+        lora_identities=tuple(str(i) for i in lora_identities),
     ))
 
 
@@ -285,7 +275,15 @@ def register_pending(descriptor: object, *, clear_binding: tuple[Any, Any] | Non
         if not spec.wired:
             log.debug("consent kind %s is not wired in this release; no card raised", desc.kind)
             return None
-        key = consent_store.memo_key(desc.kind, desc.path, desc.memo_context)
+        key = consent_store.memo_key(desc.kind, desc.path, desc.memo_context, desc.lora_paths)
+        ckpt_id = consent_store.file_identity(desc.path)
+        lora_ids = tuple(consent_store.file_identity(lp) for lp in desc.lora_paths)
+        if (key != consent_store.identity_key(desc.kind, ckpt_id, desc.memo_context, lora_ids)
+                or (desc.file_identity is not None and desc.file_identity != ckpt_id)
+                or (desc.lora_identities and desc.lora_identities != lora_ids)
+                or len(desc.lora_paths) != desc.loras):
+            return None
+        desc = replace(desc, file_identity=ckpt_id, lora_identities=lora_ids)
         prompt_id = raising_prompt_id()
         check = clear_current if desc.kind == KIND_CLEAR_RETRY else None
         if check is not None and not check():
@@ -425,18 +423,16 @@ def _env_grants(spec: KindSpec) -> bool:
     return accuracy_waiver.env_grants_kind(spec, raw)
 
 
-def resolve(*, kind: str, path: str, context: dict[str, Any]) -> ConsentGrant | None:
-    """Resolve a memo, eligible standing grant, or environment fallback.
-
-    This function neither raises nor writes a file or a ledger row. The bypass
-    site records a WAIVER only when used. A grant cannot override quarantine or
-    turn INCONCLUSIVE into PASS.
-    """
+def resolve(*, kind: str, path: str, context: dict[str, Any],
+            lora_paths: Sequence[str] = ()) -> ConsentGrant | None:
+    """Resolve a memo, eligible standing grant, or environment fallback."""
     spec = KIND_SPECS.get(kind)
     if spec is None:
         return None
     try:
-        record = consent_store.lookup(kind, path, context)
+        validated = consent_context(kind, **context)
+        record = (consent_store.lookup(kind, path, validated, lora_paths=lora_paths)
+                  if lora_paths else consent_store.lookup(kind, path, validated))
         if record is not None:
             return _granted(record, consent_store.record_key(record))
         source = ("auto_rescue" if spec.auto_eligible
@@ -445,12 +441,10 @@ def resolve(*, kind: str, path: str, context: dict[str, Any]) -> ConsentGrant | 
         if source is None:
             return None
         if spec.refusal_class != "C":
-            return _minted(spec, source)
-        # The record a panel accept would persist, held for this process. Its
-        # key stays empty: no click wrote its audit row, so its first use does.
+            return _minted(spec, source, kernel=validated.get("kernel"))
         return _granted(consent_store.headless_memo(
-            kind, path, context, source=source, target_guard=spec.default_guard,
-            waiver_class=spec.refusal_class, reason=spec.risk), "")
+            kind, path, validated, source=source, target_guard=spec.default_guard,
+            waiver_class=spec.refusal_class, reason=spec.risk, lora_paths=lora_paths), "")
     except Exception as exc:  # a store fault degrades to "ask", never to a grant
         log.warning("consent lookup failed, so nothing is granted (%r)", exc)
     return None
@@ -460,31 +454,35 @@ def _granted(record: consent_store.ConsentRecord, key: str) -> ConsentGrant | No
     """The live grant one memo record carries, persisted or headless."""
     if not _usable_consent_id(record.id) or record.consent_source not in CONSENT_SOURCES:
         return None
+    raw_kernel = record.memo_context.get("kernel")
     return ConsentGrant(
         id=record.id, kind=record.kind, consent_source=record.consent_source, key=key,
         reason=record.reason, grant_revision=record.grant_revision,
-        file_identity=record.file_identity if record.kind == "rescue-slab" else None,
+        file_identity=record.file_identity,
+        kernel=raw_kernel if isinstance(raw_kernel, str) and raw_kernel else None,
+        lora_identities=record.lora_identities,
         capability_context=(dict(record.capability_context)
                             if record.capability_context is not None else None))
 
 
-def _minted(spec: KindSpec, source: str) -> ConsentGrant:
+def _minted(spec: KindSpec, source: str, *, kernel: object = None) -> ConsentGrant:
     """A class-K environment grant: no memo behind it, a fresh id per dispatch."""
-    return ConsentGrant(id=new_consent_id(), kind=spec.kind, consent_source=source,
-                        key="", reason=spec.risk)
+    return ConsentGrant(
+        id=new_consent_id(), kind=spec.kind, consent_source=source, key="", reason=spec.risk,
+        kernel=kernel if isinstance(kernel, str) and kernel else None,
+    )
 
 
 def grant_wire(grant: ConsentGrant) -> dict[str, str]:
     """The private request key the driver stamps for the worker side."""
-    return {"id": grant.id, "kind": grant.kind, "consent_source": grant.consent_source}
+    wire = {"id": grant.id, "kind": grant.kind, "consent_source": grant.consent_source}
+    if grant.kernel:
+        wire["kernel"] = grant.kernel
+    return wire
 
 
 def grant_from_wire(payload: object) -> ConsentGrant | None:
-    """Read a grant across driver-worker version skew.
-
-    Unknown or malformed fields fail closed to no grant. Extra fields are
-    ignored for forward compatibility.
-    """
+    """Read a grant across driver-worker version skew; unknown or unscoped fields fail closed."""
     if not isinstance(payload, Mapping):
         return None
     kind, consent_id = payload.get("kind"), payload.get("id")
@@ -494,6 +492,9 @@ def grant_from_wire(payload: object) -> ConsentGrant | None:
     source = payload.get("consent_source", None if spec.refusal_class == "K" else "unknown")
     if not isinstance(source, str) or ("consent_source" in payload and source not in CONSENT_SOURCES):
         return None
+    raw_kernel = payload.get("kernel")
+    if "kernel" in spec.context_fields and (not isinstance(raw_kernel, str) or not raw_kernel):
+        return None
     return ConsentGrant(
-        id=consent_id, kind=spec.kind, consent_source=source,
-        key="", reason=spec.risk)
+        id=consent_id, kind=spec.kind, consent_source=source, key="", reason=spec.risk,
+        kernel=raw_kernel if isinstance(raw_kernel, str) and raw_kernel else None)

@@ -27,8 +27,8 @@ _PUBLIC_EVENT_FIELDS = {
 }
 
 
-def _event_scalar(value: object) -> object | None:
-    """Bound one browser/TUI event value to a strict JSON scalar or short list."""
+def _event_scalar(value: object, *, _allow_sequence: bool = True) -> object | None:
+    """Bound one browser/TUI event value to a strict JSON scalar or short flat list."""
     if value is None or isinstance(value, bool):
         return value
     if isinstance(value, int):
@@ -37,13 +37,12 @@ def _event_scalar(value: object) -> object | None:
         return value if math.isfinite(value) else None
     if isinstance(value, str):
         return value[:_MAX_EVENT_TEXT]
-    if isinstance(value, (list, tuple)):
+    if _allow_sequence and isinstance(value, (list, tuple)):
         out = []
         for item in value[:_MAX_EVENT_ITEMS]:
-            scalar = _event_scalar(item)
-            if isinstance(scalar, (dict, list, tuple)):
+            if isinstance(item, (dict, list, tuple, set, frozenset)):
                 continue
-            out.append(scalar)
+            out.append(_event_scalar(item, _allow_sequence=False))
         return out
     return f"<{type(value).__name__}>"
 

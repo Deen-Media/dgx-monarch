@@ -16,7 +16,18 @@ driver".
 """
 from __future__ import annotations
 
+import asyncio
+
 from ..execution_events import context_available, journal
+from . import routes
+
+_READ_TIMEOUT_S = 5.0
+
+
+def _read_page(after: int, producer: str | None) -> dict:
+    page = journal.read(after, producer)
+    page["context_available"] = context_available()
+    return page
 
 
 def register(app, web) -> None:
@@ -27,8 +38,15 @@ def register(app, web) -> None:
             producer = request.query.get("producer")
             if producer is not None and len(producer) > 128:
                 raise ValueError
-            page = journal.read(after, producer)
-            page["context_available"] = context_available()
-            return web.json_response(page)
         except ValueError:
             return web.json_response({"error": "Invalid execution-event cursor"}, status=400)
+        try:
+            page = await asyncio.wait_for(
+                asyncio.to_thread(_read_page, after, producer),
+                timeout=_READ_TIMEOUT_S,
+            )
+        except TimeoutError:
+            return web.json_response({"error": "Execution-event journal read timed out"}, status=503)
+        except ValueError:
+            return web.json_response({"error": "Invalid execution-event cursor"}, status=400)
+        return web.json_response(routes._json_payload(page))

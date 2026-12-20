@@ -469,3 +469,74 @@ def test_the_loader_checks_before_ensure_live_setup_and_load():
     assert check < source.index("handle = ensure_live(")
     assert check < source.index("ensure_request_setup(")
     assert check < source.index("handle.call_all(")
+
+
+def test_mixed_partial_and_wrapped_chains_and_cycles_refuse_before_dispatch(stand_in_comfy, monkeypatch):
+    built = stand_in_comfy.ksampler("dpm_adaptive", {"rtol": 0.1})
+
+    @functools.wraps(built.sampler_function)
+    def outer_wrap(*args, **kwargs):
+        return built.sampler_function(*args, **kwargs)
+
+    mixed_a = stand_in_comfy.KSAMPLER(functools.partial(outer_wrap, order=2))
+
+    inner_partial = functools.partial(built.sampler_function, order=2)
+
+    def outer_over_partial(*args, **kwargs):
+        return inner_partial(*args, **kwargs)
+
+    outer_over_partial.__wrapped__ = inner_partial
+    mixed_b = stand_in_comfy.KSAMPLER(outer_over_partial)
+
+    partial_with_wrapped = functools.partial(lambda *a, **k: None, order=2)
+    partial_with_wrapped.__wrapped__ = built.sampler_function
+    mixed_c = stand_in_comfy.KSAMPLER(partial_with_wrapped)
+
+    # Cyclic __wrapped__ references (2-cycle and self-cycle) fail closed before dispatch.
+    def cycle_a(*args, **kwargs):
+        return None
+
+    def cycle_b(*args, **kwargs):
+        return None
+
+    cycle_a.__wrapped__ = cycle_b
+    cycle_b.__wrapped__ = cycle_a
+
+    def self_cycle(*args, **kwargs):
+        return None
+
+    self_cycle.__wrapped__ = self_cycle
+
+    topo = topology_from_preset("dp2+fsdp", 2)
+    for sampler in (
+        mixed_a,
+        mixed_b,
+        mixed_c,
+        stand_in_comfy.KSAMPLER(cycle_a),
+        stand_in_comfy.KSAMPLER(self_cycle),
+    ):
+        with pytest.raises(UnsupportedModelError) as exc_info:
+            adaptive_steps.refuse({"sampler_object": sampler}, topo)
+        assert _refusal(exc_info).refusal_class is RefusalClass.PHYSICS
+
+    # A DAG diamond (partial updated with functools.update_wrapper over a benign function) is not a cycle.
+    def benign(*args, **kwargs):
+        return None
+
+    updated_partial = functools.update_wrapper(functools.partial(benign, order=2), benign)
+    assert adaptive_steps.adaptive_sampler({"sampler_object": stand_in_comfy.KSAMPLER(updated_partial)}) is None
+
+    # Opaque wrapper without __wrapped__ remains unaffected.
+    def opaque(*args, **kwargs):
+        return built.sampler_function(*args, **kwargs)
+
+    assert adaptive_steps.adaptive_sampler({"sampler_object": stand_in_comfy.KSAMPLER(opaque)}) is None
+
+    # Even when solver discovery returns empty, cyclic wrappers still fail closed while benign chains pass.
+    with monkeypatch.context() as mp:
+        mp.setattr(adaptive_steps, "_solver_functions", lambda: [])
+        for cyclic in (stand_in_comfy.KSAMPLER(cycle_a), stand_in_comfy.KSAMPLER(self_cycle)):
+            with pytest.raises(UnsupportedModelError) as exc_info:
+                adaptive_steps.refuse({"sampler_object": cyclic}, topo)
+            assert _refusal(exc_info).refusal_class is RefusalClass.PHYSICS
+        assert adaptive_steps.adaptive_sampler({"sampler_object": stand_in_comfy.KSAMPLER(updated_partial)}) is None

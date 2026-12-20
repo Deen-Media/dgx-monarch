@@ -730,9 +730,9 @@ def test_the_family_scoped_guard_belongs_to_the_kind():
 
 
 def test_a_render_without_a_grant_refuses_and_offers_the_card(monkeypatch):
-    monkeypatch.setattr(accuracy_waiver, "waived", lambda _guard: False)
+    monkeypatch.setattr(accuracy_waiver, "waived", lambda _guard, **_kw: False)
     with pytest.raises(UnsupportedModelError) as excinfo:
-        sol._assert_waived("minimax_h3")
+        sol._assert_waived("minimax_h3", 1.0)
     message = str(excinfo.value)
     assert "[dgxm:K guard=sol_attn:minimax_h3 waivable=1]" in message
     assert "NOT identity preserving" in message
@@ -743,9 +743,9 @@ def test_a_render_without_a_grant_refuses_and_offers_the_card(monkeypatch):
 def test_a_granted_waiver_lets_the_render_proceed(monkeypatch):
     seen = []
     monkeypatch.setattr(accuracy_waiver, "waived",
-                        lambda guard: seen.append(guard) or True)
-    sol._assert_waived("minimax_h3")
-    assert seen == ["sol_attn:minimax_h3"]
+                        lambda guard, **kw: seen.append((guard, kw.get("kernel"))) or True)
+    sol._assert_waived("minimax_h3", 1.0)
+    assert seen == [("sol_attn:minimax_h3", "widget:sol_attn:tau=1.0")]
 
 
 def test_the_waiver_is_checked_on_every_call_not_once_per_build():
@@ -854,7 +854,7 @@ def test_the_abort_exemption_reads_the_tag_not_the_message():
     from dgx_monarch.adapters.base import UnsupportedModelError as Refusal
 
     with pytest.raises(Refusal) as raised:
-        sol._assert_waived("minimax_h3")
+        sol._assert_waived("minimax_h3", 1.0)
     assert sol.is_sol_waiver_refusal(Exception(str(raised.value)))
     # A ring-pad refusal is someone else's guard and claims nothing here.
     from dgx_monarch.adapters import base

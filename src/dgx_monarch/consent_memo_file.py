@@ -13,8 +13,13 @@ aside and starts empty, which drops every grant and fails safe.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 
@@ -24,6 +29,75 @@ class ConsentStoreError(OSError):
 
 class MemoUndecodableError(ConsentStoreError):
     """The memo was read whole and its bytes are not a memo (not JSON, not an object)."""
+
+
+class MemoSyncError(ConsentStoreError):
+    """The replacement landed on disk, but syncing its parent directory failed."""
+
+    def __init__(self, message: str, *, outcome: Any = None) -> None:
+        super().__init__(message)
+        self.outcome = outcome
+
+
+class MemoTimeoutError(ConsentStoreError):
+    """Waiting for the memo lock or write deadline expired before commit."""
+
+
+_FLOCK_POLL_S = 0.02
+_WRITE_DEADLINE = threading.local()
+
+
+@contextmanager
+def write_deadline(deadline: float | None) -> Iterator[None]:
+    """Bound memo lock waits and pre-replace publication on the calling thread."""
+    previous = getattr(_WRITE_DEADLINE, "value", None)
+    _WRITE_DEADLINE.value = deadline
+    try:
+        yield
+    finally:
+        _WRITE_DEADLINE.value = previous
+
+
+def current_deadline() -> float | None:
+    """Monotonic write deadline active on this thread, or None."""
+    return getattr(_WRITE_DEADLINE, "value", None)
+
+
+def deadline_exceeded(deadline: float | None) -> bool:
+    """Whether ``deadline`` has already passed on ``time.monotonic``."""
+    return deadline is not None and time.monotonic() >= deadline
+
+
+def acquire_thread_lock(lock: threading.Lock, deadline: float | None, path: str) -> None:
+    """Acquire the process memo lock within ``deadline`` or raise ``MemoTimeoutError``."""
+    if deadline is None:
+        lock.acquire()
+        return
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 or not lock.acquire(timeout=remaining):
+        raise MemoTimeoutError(f"consent memo {path!r} lock timed out before writing")
+
+
+def acquire_file_lock(fcntl_mod: Any, lock_fd: int, deadline: float | None, path: str) -> None:
+    """Acquire the cross-process memo flock within ``deadline`` or raise ``MemoTimeoutError``."""
+    if deadline is None:
+        fcntl_mod.flock(lock_fd, fcntl_mod.LOCK_EX)
+        return
+    while True:
+        if deadline_exceeded(deadline):
+            raise MemoTimeoutError(f"consent memo {path!r} file lock timed out before writing")
+        try:
+            fcntl_mod.flock(lock_fd, fcntl_mod.LOCK_EX | fcntl_mod.LOCK_NB)
+            break
+        except OSError as exc:
+            if not isinstance(exc, BlockingIOError) and exc.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise MemoTimeoutError(f"consent memo {path!r} file lock timed out before writing") from exc
+            time.sleep(min(_FLOCK_POLL_S, remaining))
+    if deadline_exceeded(deadline):
+        raise MemoTimeoutError(f"consent memo {path!r} file lock timed out before writing")
 
 
 def unreadable_text(path: str, exc: OSError) -> str:
@@ -105,19 +179,29 @@ def write_atomic(path: str, memo: dict[str, Any]) -> None:
         # pid-scoped, so this one is ours and stale by definition.
         os.unlink(tmp)
         fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    replaced = False
     try:
         with os.fdopen(fd, "w") as handle:
             json.dump(memo, handle)
             handle.flush()
             os.fsync(handle.fileno())
+        if deadline_exceeded(current_deadline()):
+            raise MemoTimeoutError(f"consent memo {path!r} timed out before replace")
         os.replace(tmp, path)
-        fsync_parent(path)
+        replaced = True
     except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        if not replaced:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
         raise
+    try:
+        fsync_parent(path)
+    except OSError as exc:
+        raise MemoSyncError(
+            f"consent memo {path!r} was saved, but its parent directory could not be synced: {exc}"
+        ) from exc
 
 
 def fsync_parent(path: str) -> None:
