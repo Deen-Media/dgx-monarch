@@ -8,14 +8,14 @@ run real ComfyUI on CPU (skipped where it is not importable).
 """
 from __future__ import annotations
 
-import os
 import sys
 from types import SimpleNamespace
 
 import pytest
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch import driver_uma_memory as uma
-from module_location_helpers import from_checkout
+from real_comfy_helpers import restore_comfy_modules
 
 GIB = 2 ** 30
 MIB = 2 ** 20
@@ -307,29 +307,28 @@ def comfy_cpu():
     def is_comfy(name):
         return name == "folder_paths" or name == "comfy" or name.startswith(("comfy.", "comfy_"))
 
-    preserved = {name: module for name, module in sys.modules.items() if is_comfy(name)}
-    for name in preserved:
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
+    before = dict(sys.modules)
+    for name in [n for n in before if is_comfy(n)]:
         sys.modules.pop(name, None)
     path_before, argv_before = list(sys.path), sys.argv
-    comfy_dir = os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     try:
         sys.argv = ["pytest-driver-uma-memory", "--cpu"]
         try:
-            options = pytest.importorskip("comfy.options", reason="no ComfyUI on sys.path")
+            if not configured and not has_comfy_options(comfy_path):
+                pytest.skip("no ComfyUI on sys.path")
+            import comfy.options as options
             options.enable_args_parsing()
-            mm = pytest.importorskip("comfy.model_management")
+            import comfy.model_management as mm
         finally:
             sys.argv = argv_before
         yield mm
     finally:
-        gone = [name for name, module in list(sys.modules.items())
-                if is_comfy(name) or from_checkout(module, comfy_dir)]
-        for name in gone:
-            sys.modules.pop(name, None)
-        sys.modules.update(preserved)
-        sys.path[:] = path_before
+        restore_comfy_modules(before, path_before, comfy_dir)
 
 
 def test_real_comfyui_on_cpu_is_left_alone(comfy_cpu, monkeypatch):
@@ -349,27 +348,31 @@ def test_real_comfyuis_vae_takes_its_batch_from_the_installed_reading(comfy_cpu,
     import comfy.sd
     import torch
 
+    threads_before = torch.get_num_threads()
     torch.set_num_threads(2)
-    vae = comfy.sd.VAE(sd={"decoder.conv_in.weight": torch.zeros(512, 4, 3, 3)})
-    pixels = torch.rand(6, 64, 64, 3, generator=torch.Generator().manual_seed(6))
-    need = vae.memory_used_encode((6, 3, 64, 64), vae.vae_dtype)
-    sizes = []
-    encode = vae.first_stage_model.encode
-    monkeypatch.setattr(vae.first_stage_model, "encode",
-                        lambda x, *args, **kwargs: (sizes.append(int(x.shape[0])), encode(x, *args, **kwargs))[1])
+    try:
+        vae = comfy.sd.VAE(sd={"decoder.conv_in.weight": torch.zeros(512, 4, 3, 3)})
+        pixels = torch.rand(6, 64, 64, 3, generator=torch.Generator().manual_seed(6))
+        need = vae.memory_used_encode((6, 3, 64, 64), vae.vae_dtype)
+        sizes = []
+        encode = vae.first_stage_model.encode
+        monkeypatch.setattr(vae.first_stage_model, "encode",
+                            lambda x, *args, **kwargs: (sizes.append(int(x.shape[0])), encode(x, *args, **kwargs))[1])
 
-    def follows_memfree(dev=None, torch_free_too=False):
-        free = int(need * 1.5)
-        return (free, 0) if torch_free_too else free
+        def follows_memfree(dev=None, torch_free_too=False):
+            free = int(need * 1.5)
+            return (free, 0) if torch_free_too else free
 
-    monkeypatch.setattr(comfy_cpu, "get_free_memory", follows_memfree)
-    vae.encode(pixels)
-    assert sizes == [1] * 6
-    sizes.clear()
-    monkeypatch.setattr(comfy_cpu, "get_free_memory", uma.corrected_reading(
-        follows_memfree, lambda device: SPARK_TOTAL, comfy_cpu.get_torch_device, lambda: 66 * GIB))
-    vae.encode(pixels)
-    assert sizes == [6]
+        monkeypatch.setattr(comfy_cpu, "get_free_memory", follows_memfree)
+        vae.encode(pixels)
+        assert sizes == [1] * 6
+        sizes.clear()
+        monkeypatch.setattr(comfy_cpu, "get_free_memory", uma.corrected_reading(
+            follows_memfree, lambda device: SPARK_TOTAL, comfy_cpu.get_torch_device, lambda: 66 * GIB))
+        vae.encode(pixels)
+        assert sizes == [6]
+    finally:
+        torch.set_num_threads(threads_before)
 
 
 def test_the_surface_canary_holds_the_order_the_wrapper_calls_with():

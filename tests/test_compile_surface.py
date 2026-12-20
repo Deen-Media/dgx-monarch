@@ -19,12 +19,12 @@ not take their slab residency away. Three things hold that list true:
 from __future__ import annotations
 
 import ast
-import os
 from pathlib import Path
 
 import pytest
 from torch import nn
 
+from checkout_dir_helpers import comfy_dir_configured, optional_comfy_dir
 from dgx_monarch import compile_policy
 from dgx_monarch.actor import worker_compile
 
@@ -208,9 +208,15 @@ def test_a_blocks_list_compiles_and_a_list_beside_it_stays_eager(compile_on, mon
 # ComfyUI's own source, parsed: the classes each family's DiT is built from.
 
 def _ldm() -> Path | None:
-    root = Path(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
+    root = optional_comfy_dir()
+    if root is None:
+        return None
     ldm = root / "comfy" / "ldm"
-    return ldm if ldm.is_dir() else None
+    if not ldm.is_dir():
+        if comfy_dir_configured():
+            pytest.fail(f"Configured ComfyUI checkout lacks comfy/ldm directory: {ldm}")
+        return None
+    return ldm
 
 
 def _parse(path: Path) -> ast.Module | None:

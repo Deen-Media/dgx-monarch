@@ -117,6 +117,36 @@ def test_the_battery_turns_the_copy_off_for_every_other_test(_switch_unset):
     assert _switch_unset == "off"
 
 
+def _run_demo_inputs_child(
+    tmp_path: Path,
+    *,
+    exported: str | None,
+    extra_env: dict[str, str] | None = None,
+    extra_args: tuple[str, ...] = (),
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    stand_in, target, basetemp = tmp_path / "comfy", tmp_path / "input", tmp_path / "child-basetemp"
+    stand_in.mkdir(parents=True, exist_ok=True)
+    target.mkdir(parents=True, exist_ok=True)
+    (stand_in / "folder_paths.py").write_text(
+        f"def get_input_directory():\n    return {str(target)!r}\n", encoding="utf-8")
+    env = {
+        key: value for key, value in os.environ.items()
+        if key not in {"DGXM_DEMO_INPUTS", "PYTEST_ADDOPTS"}
+    }
+    if extra_env:
+        env.update(extra_env)
+    if exported is not None:
+        env["DGXM_DEMO_INPUTS"] = exported
+    env.update(PYTHONPATH=os.pathsep.join([str(ROOT / "src"), str(stand_in)]), PYTHONDONTWRITEBYTECODE="1")
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+         "--basetemp", str(basetemp), *extra_args,
+         "tests/test_cpu_gates.py::test_ci_and_the_opt_out_skip_the_gates"],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=300, check=False)
+    placed = sorted(path.name for path in target.iterdir())
+    return result, placed
+
+
 @pytest.mark.parametrize("exported", [None, "on"], ids=["unset", "on"])
 def test_a_test_run_places_nothing_where_comfy_is_importable(tmp_path, exported):
     # pytest imports the repository-root __init__.py, the pack entrypoint, as
@@ -124,23 +154,37 @@ def test_a_test_run_places_nothing_where_comfy_is_importable(tmp_path, exported)
     # folder_paths is importable, only the switch conftest sets as it loads
     # keeps a test run out of that input folder. The child run here finds a
     # stand-in folder_paths that names a scratch folder, and no other.
-    stand_in, target = tmp_path / "comfy", tmp_path / "input"
-    stand_in.mkdir()
-    target.mkdir()
-    (stand_in / "folder_paths.py").write_text(
-        f"def get_input_directory():\n    return {str(target)!r}\n", encoding="utf-8")
-    env = {key: value for key, value in os.environ.items() if key != "DGXM_DEMO_INPUTS"}
-    if exported is not None:
-        env["DGXM_DEMO_INPUTS"] = exported
-    env.update(PYTHONPATH=os.pathsep.join([str(ROOT / "src"), str(stand_in)]), PYTHONDONTWRITEBYTECODE="1")
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-         "tests/test_cpu_gates.py::test_ci_and_the_opt_out_skip_the_gates"],
-        cwd=ROOT, env=env, capture_output=True, text=True, timeout=300, check=False)
-    placed = sorted(path.name for path in target.iterdir())
+    result, placed = _run_demo_inputs_child(tmp_path, exported=exported)
     assert not placed, f"a test run placed {len(placed)} demo file(s) in the input folder it found: {placed}"
     assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
     assert "1 passed" in result.stdout
+
+
+@pytest.mark.parametrize("mask", [0o022, 0o077], ids=["umask-022", "umask-077"])
+def test_nested_pytest_addopts_basetemp_stays_isolated_and_forbidden_placement_still_triggers(
+    tmp_path, monkeypatch, mask,
+):
+    caller_basetemp = tmp_path / "caller-basetemp"
+    caller_basetemp.mkdir()
+    sentinel = caller_basetemp / "sentinel.txt"
+    sentinel.write_text("caller-owned\n", encoding="utf-8")
+    monkeypatch.setenv("PYTEST_ADDOPTS", f"--basetemp={caller_basetemp}")
+    previous_mask = os.umask(mask)
+    try:
+        safe_result, safe_placed = _run_demo_inputs_child(tmp_path / "guarded", exported="on")
+        assert not safe_placed, f"guarded child placed demo files: {safe_placed}"
+        assert safe_result.returncode == 0, safe_result.stdout[-4000:] + safe_result.stderr[-4000:]
+        assert sentinel.read_text(encoding="utf-8") == "caller-owned\n"
+
+        # Negative control: without conftest turning the switch off, the pack
+        # entrypoint copies demo assets into the stand-in input folder.
+        _unguarded_result, unguarded_placed = _run_demo_inputs_child(
+            tmp_path / "unguarded", exported="on", extra_args=("--noconftest",),
+        )
+        assert unguarded_placed, "negative control expected pack entrypoint to place demo files without conftest"
+        assert sentinel.read_text(encoding="utf-8") == "caller-owned\n"
+    finally:
+        os.umask(previous_mask)
 
 
 def test_each_place_that_runs_the_entrypoint_turns_the_copy_off_itself():

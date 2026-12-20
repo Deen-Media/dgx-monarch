@@ -18,11 +18,20 @@ from pathlib import Path
 
 import pytest
 
+from checkout_dir_helpers import comfy_dir_configured, optional_comfy_dir
+
 REPO = Path(__file__).resolve().parents[1]
-COMFY = Path(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI"))).resolve()
-pytestmark = pytest.mark.skipif(
-    not (COMFY / "comfy_extras" / "nodes_latent.py").is_file(),
-    reason="no ComfyUI checkout (the comfy-canary job covers it)")
+
+
+def _comfy() -> Path:
+    comfy = optional_comfy_dir()
+    if comfy is None:
+        pytest.skip("no ComfyUI checkout (the comfy-canary job covers it)")
+    if not (comfy / "comfy_extras" / "nodes_latent.py").is_file():
+        if comfy_dir_configured():
+            pytest.fail(f"COMFYUI_DIR or COMFY_DIR names no ComfyUI checkout: {comfy}")
+        pytest.skip("no ComfyUI checkout (the comfy-canary job covers it)")
+    return comfy
 
 _CHILD = """
 import sys
@@ -52,32 +61,34 @@ def _pack(tmp_path: Path) -> Path:
     return custom
 
 
-def _run(tmp_path: Path, preload: bool) -> subprocess.CompletedProcess:
+def _run(tmp_path: Path, comfy: Path, preload: bool) -> subprocess.CompletedProcess:
     env = {**os.environ, "PYTHONPATH": str(REPO / "src"), "CUDA_VISIBLE_DEVICES": "",
            "TMPDIR": str(tmp_path)}
     env.pop("DGXM_NO_CUSTOM_NODES", None)
     return subprocess.run(
-        [sys.executable, "-c", _CHILD, str(COMFY), str(_pack(tmp_path)), "1" if preload else "0"],
+        [sys.executable, "-c", _CHILD, str(comfy), str(_pack(tmp_path)), "1" if preload else "0"],
         capture_output=True, text=True, timeout=240, env=env, cwd=tmp_path)
 
 
-def _comfy_extras_import_each_other() -> bool:
-    latent = (COMFY / "comfy_extras" / "nodes_latent.py").read_text()
-    post = COMFY / "comfy_extras" / "nodes_post_processing.py"
+def _comfy_extras_import_each_other(comfy: Path) -> bool:
+    latent = (comfy / "comfy_extras" / "nodes_latent.py").read_text()
+    post = comfy / "comfy_extras" / "nodes_post_processing.py"
     return ("comfy_extras.nodes_post_processing" in latent and post.is_file()
             and "from comfy_extras.nodes_latent import" in post.read_text())
 
 
 def test_a_pack_that_imports_comfys_extras_loads_in_the_worker(tmp_path):
-    result = _run(tmp_path / "with", preload=True)
+    comfy = _comfy()
+    result = _run(tmp_path / "with", comfy, preload=True)
     assert "PACK_LOADED" in result.stdout, result.stdout + result.stderr
     assert "failed to import in the worker" not in result.stderr
 
 
 def test_without_comfys_order_the_same_pack_fails_where_comfys_extras_import_each_other(tmp_path):
     """The control: it shows the case above exercises the cycle this ComfyUI still has."""
-    if not _comfy_extras_import_each_other():
+    comfy = _comfy()
+    if not _comfy_extras_import_each_other(comfy):
         pytest.skip("this ComfyUI's nodes_latent and nodes_post_processing no longer import each other")
-    result = _run(tmp_path / "without", preload=False)
+    result = _run(tmp_path / "without", comfy, preload=False)
     assert "PACK_FAILED" in result.stdout, result.stdout + result.stderr
     assert "partially initialized module 'comfy_extras.nodes_latent'" in result.stderr

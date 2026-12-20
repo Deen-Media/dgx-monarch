@@ -139,9 +139,40 @@ def _loader_refuses(graph: dict, preset: str, worker_args: dict | None = None) -
     try:
         loader_preflight.preflight_loader_footprint(
             _Mesh(topology_preset=preset, worker_args=worker_args), REF2VA_INT8_PRUNED, {}, graph)
-    except Exception:
+    except driver_footprint.DriverFootprintCapacityError:
         return True
     return False
+
+
+def test_loader_refuses_catches_only_capacity_error_and_propagates_faults(
+        pool_reset, monkeypatch, tmp_path):  # noqa: F811
+    """A broken loader raising TypeError under tight memory turns the agreement test red instead of
+    masquerading as a capacity refusal, while genuine capacity refusal and sufficient memory answer cleanly."""
+    _dynamic_vram(monkeypatch, True)
+    _write_image(tmp_path, "clip5.png", 5)
+    graph = _still_graph(width=448, height=256, image_file="clip5.png")
+    monkeypatch.setattr(driver_spend_marks, "_CHARGED", {})
+    monkeypatch.setattr(graph_load_price, "executing_prompt_id", lambda: PROMPT)
+    monkeypatch.setattr(driver_spend_price, "_pool_free_bytes", lambda: 0)
+    monkeypatch.setattr(driver_unload, "comfy_model_management", lambda: None)
+    monkeypatch.setattr(driver_unload, "busy_reason", lambda handle: "")
+    monkeypatch.setattr(vae_decode_relief, "_serving", lambda: (None, vae_decode_relief.NO_FLEET))
+
+    # Genuine capacity refusal at tight memory and admission at sufficient memory.
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 10 * GIB)
+    assert _loader_refuses(graph, "uly2") is True
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 100 * GIB)
+    assert _loader_refuses(graph, "uly2") is False
+
+    # Injecting a TypeError inside loader_preflight under tight readings must propagate, not return True.
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 10 * GIB)
+    monkeypatch.setattr(
+        loader_preflight,
+        "preflight_loader_footprint",
+        lambda *_a, **_kw: (_ for _ in ()).throw(TypeError("broken loader preflight")),
+    )
+    with pytest.raises(TypeError, match="broken loader preflight"):
+        _loader_refuses(graph, "uly2")
 
 
 def _latent(width: int, height: int):

@@ -99,7 +99,7 @@ def test_the_query_split_equals_one_dense_composite_mask(strength):
                                   sdpa=SDPA)
     dense = _dense_attention(q, k, v, _dense_composite(tokens, guide_start, weights))
 
-    assert torch.allclose(split, dense, atol=1e-12), (
+    assert torch.allclose(split, dense, rtol=0.0, atol=1e-12), (
         f"the query split diverges from the dense mask at strength {strength}: "
         f"max {(split - dense).abs().max().item()}")
 
@@ -118,15 +118,16 @@ def test_a_per_token_pixel_mask_rides_the_same_split():
                                   sdpa=SDPA)
     dense = _dense_attention(q, k, v, _dense_composite(tokens, guide_start, weights))
 
-    assert torch.allclose(split, dense, atol=1e-12)
+    assert torch.allclose(split, dense, rtol=0.0, atol=1e-12)
 
 
 def test_strength_one_is_the_unbiased_attention_bit_for_bit():
-    """A weight of 1.0 must leave attention unchanged.
+    """A weight of 1.0 must leave attention unchanged within float64 rounding.
 
     comfy builds no bias when every weight is 1.0, but a strength-1.0 guide
     beside a biased one still gets weights of 1.0. A weight of 1.0 is zero in
-    log space, so all-ones weights must give plain attention.
+    log space, so all-ones weights must match plain attention to absolute 1e-13
+    with zero relative tolerance (allowing only float64 SDPA reduction rounding).
     """
     tokens, guide_start = 10, 6
     weights = torch.ones(tokens - guide_start, dtype=torch.float64)
@@ -136,7 +137,7 @@ def test_strength_one_is_the_unbiased_attention_bit_for_bit():
                                   sdpa=SDPA)
     plain = _dense_attention(q, k, v, None)
 
-    assert torch.equal(split, plain) or torch.allclose(split, plain, atol=1e-13)
+    assert torch.allclose(split, plain, rtol=0.0, atol=1e-13)
 
 
 def test_a_zero_strength_guide_is_ignored_by_the_noisy_tokens():
@@ -151,7 +152,7 @@ def test_a_zero_strength_guide_is_ignored_by_the_noisy_tokens():
     noisy_only = _dense_attention(q[:, :guide_start], k[:, :guide_start],
                                   v[:, :guide_start], None)
 
-    assert torch.allclose(biased[:, :guide_start], noisy_only, atol=1e-12)
+    assert torch.allclose(biased[:, :guide_start], noisy_only, rtol=0.0, atol=1e-12)
 
 
 def test_a_head_split_reproduces_the_whole_attention():
@@ -173,7 +174,7 @@ def test_a_head_split_reproduces_the_whole_attention():
         for lo, hi in ((0, 2), (2, 4))
     ]
 
-    assert torch.allclose(torch.cat(halves, dim=2), whole, atol=1e-12)
+    assert torch.allclose(torch.cat(halves, dim=2), whole, rtol=0.0, atol=1e-12)
 
 
 def test_pad_keys_extend_the_bias_with_zeros_and_join_the_unbiased_group():
@@ -192,7 +193,7 @@ def test_pad_keys_extend_the_bias_with_zeros_and_join_the_unbiased_group():
 
     dense = torch.zeros((1, 1, padded, padded), dtype=torch.float64)
     dense[:, :, :declared, :declared] = _dense_composite(declared, guide_start, weights)
-    assert torch.allclose(out, _dense_attention(q, k, v, dense), atol=1e-12)
+    assert torch.allclose(out, _dense_attention(q, k, v, dense), rtol=0.0, atol=1e-12)
 
 
 def test_a_padded_stream_drops_its_pads_and_still_biases_its_own_rows():
@@ -219,7 +220,7 @@ def test_a_padded_stream_drops_its_pads_and_still_biases_its_own_rows():
 
     dense = _dense_attention(q, k, v,
                              _dense_composite(declared, guide_start, weights))
-    assert torch.allclose(out[:, :declared], dense, atol=1e-12)
+    assert torch.allclose(out[:, :declared], dense, rtol=0.0, atol=1e-12)
     assert torch.equal(out[:, declared:], torch.zeros_like(out[:, declared:]))
 
 
@@ -260,7 +261,26 @@ def test_an_unbiased_partition_is_plain_attention():
     """The group machinery must be inert when nothing asks for a bias."""
     q, k, v = _qkv(8, seed=17)
     out = query_group_attention(q, k, v, ((0, 8, None),), sdpa=SDPA)
-    assert torch.allclose(out, _dense_attention(q, k, v, None), atol=1e-13)
+    assert torch.allclose(out, _dense_attention(q, k, v, None), rtol=0.0, atol=1e-13)
+
+
+def test_absolute_only_tolerance_rejects_small_perturbation_near_one():
+    """Default rtol=1e-5 would silently accept a 1e-8 perturbation near 1.0; rtol=0.0, atol=1e-12 catches it."""
+    tokens, guide_start = 10, 6
+    weights = torch.full((tokens - guide_start,), 0.7, dtype=torch.float64)
+    q, k, v = _qkv(tokens, seed=19)
+    # Shift V by +1 so output magnitudes sit near 1.0 where default rtol=1e-5 hides 1e-8 drift.
+    v_unit = v + 1.0
+    split = query_group_attention(q, k, v_unit, _groups(tokens, guide_start, weights), sdpa=SDPA)
+    dense = _dense_attention(q, k, v_unit, _dense_composite(tokens, guide_start, weights))
+    assert torch.allclose(split, dense, rtol=0.0, atol=1e-12)
+    perturbed = split.clone()
+    perturbed[0, 0, 0, 0] += 1e-8
+    diff = (perturbed - dense).abs()
+    # Default rtol=1e-5 allows 1e-12 + 1e-5 * |dense|, which silently accepts 1e-8 near 1.0.
+    assert bool((diff <= 1e-12 + 1e-5 * dense.abs()).all())
+    assert bool((diff > 1e-12).any())
+    assert not torch.allclose(perturbed, dense, rtol=0.0, atol=1e-12)
 
 
 # The topology guard is the last check before a bias could reach a ring kernel,

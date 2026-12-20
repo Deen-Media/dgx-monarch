@@ -24,12 +24,29 @@ from dgx_monarch.actor.worker_io import IoThreadStalled, Limit
 SRC = Path(__file__).resolve().parents[1] / "src"
 
 
-def test_a_read_queued_behind_a_stuck_one_answers_typed_after_its_limit_and_never_runs_late():
+def test_a_read_queued_behind_a_stuck_one_answers_typed_after_its_limit_and_never_runs_late(monkeypatch):
     worker = SimpleNamespace()
+    entered = threading.Event()
     release = threading.Event()
     ran: list[str] = []
+    clock = [100.0]
+    seen_timeouts: list[float] = []
+    real_wait_for = asyncio.wait_for
+
+    monkeypatch.setattr(worker_io, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    async def controlled_wait_for(awaitable, timeout):
+        seen_timeouts.append(timeout)
+        if timeout == 0.3:
+            assert not awaitable.done()
+            clock[0] += 0.3
+            raise TimeoutError
+        return await real_wait_for(awaitable, timeout)
+
+    monkeypatch.setattr(worker_io.asyncio, "wait_for", controlled_wait_for)
 
     def stuck():
+        entered.set()
         release.wait(timeout=20)
         ran.append("stuck")
         return "late but true"
@@ -40,18 +57,21 @@ def test_a_read_queued_behind_a_stuck_one_answers_typed_after_its_limit_and_neve
 
     async def exercise():
         first = asyncio.create_task(worker_io.off_loop(worker, stuck, limit=Limit("the stuck read", 10.0)))
-        await asyncio.sleep(0.1)  # the stuck read is in hand, inside its own limit
-        started = time.monotonic()
-        with pytest.raises(IoThreadStalled) as raised:
-            await worker_io.off_loop(worker, queued, limit=Limit("status", 0.3))
-        waited = time.monotonic() - started
-        release.set()
-        return raised.value, waited, await first
+        try:
+            assert await asyncio.to_thread(entered.wait, 5.0), "the stuck read never entered the I/O thread"
+            with pytest.raises(IoThreadStalled) as raised:
+                await worker_io.off_loop(worker, queued, limit=Limit("status", 0.3))
+        finally:
+            release.set()
+        return raised.value, await first
 
-    stalled, waited, first = asyncio.run(exercise())
-    assert 0.25 <= waited < 2.0, waited
+    try:
+        stalled, first = asyncio.run(exercise())
+    finally:
+        release.set()
+    assert seen_timeouts == [10.0, 0.3]
     text = str(stalled)
-    assert "did not answer status within 0.3 s" in text and "the stuck read has held it for" in text
+    assert "did not answer status within 0.3 s" in text and "the stuck read has held it for 0.3 s" in text
     assert "the answer is unknown" in text
     assert first == "late but true"  # the stuck read itself still answers once it returns
     # The thread serves again, and the read whose caller stopped waiting never ran.

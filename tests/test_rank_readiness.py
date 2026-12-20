@@ -408,15 +408,24 @@ def _sage_less_fleet(monkeypatch, head_dim):
     loads: list[str] = []
     dims = list(head_dim) if isinstance(head_dim, list) else [head_dim]
     resident: list[str] = []
+    fresh_loads = [0]
 
     def load(worker_, unet_name, *a, **k):
         fresh = resident[-1:] != [unet_name]  # another file than the resident loads fresh
         loads.append("load" if fresh else "reuse")
         if fresh:
+            fresh_loads[0] += 1
+            dim = dims[min(fresh_loads[0], len(dims)) - 1]
+            prev_family = worker._attn._family
+            prev_dim = worker._attn._head_dim
+            try:
+                # Follow actor/store_load.py: inject and check capability BEFORE publishing the resident.
+                worker._attn.bind_capability(f"family-{dim}", dim)
+                attention_capability.raise_if_unbuilt(worker._attn.effective_kernel, dim)
+            except BaseException:
+                worker._attn.bind_capability(prev_family, prev_dim)
+                raise
             resident.append(unet_name)
-            dim = dims[min(len(resident), len(dims)) - 1]
-            worker._attn.bind_capability(f"family-{dim}", dim)
-            attention_capability.raise_if_unbuilt(worker._attn.effective_kernel, dim)
         return _ensure_ok()
 
     monkeypatch.setattr(protocol.store_fsdp, "ensure", load)
@@ -438,18 +447,25 @@ def test_a_fresh_worker_without_sage_renders_a_family_sage_cannot_carry_on_torch
 
 @pytest.mark.parametrize("head_dim", [128, None], ids=["head-128", "undeclared"])
 def test_a_fresh_worker_without_sage_refuses_a_family_that_keeps_sage_on_every_rank(monkeypatch, head_dim):
-    """Head dimension 128 (flux3, mage_flow, moss_image), or none declared, keeps SAGE_AUTO: the
-    first render refuses at its load, inside the guard, so every rank refuses together before
-    any collective; a warm render refuses after its reuse, the same way."""
+    """Head dimension 128 (flux3, mage_flow, moss_image), or none declared, keeps SAGE_AUTO: a
+    failed fresh load never publishes to the store, so both attempts refuse cold at injection inside
+    the guard, while a successful TORCH_FLASH load followed by switch supplies the warm refusal."""
     from dgx_monarch.adapters.base import UnsupportedModelError
 
     protocol, worker, loads, crossed = _sage_less_fleet(monkeypatch, head_dim)
-    for render in ("first", "warm"):
+    for attempt in ("first", "retry-cold"):
         with pytest.raises(UnsupportedModelError, match="SAGE_AUTO cannot run the sharded attention") as refused:
             _run(protocol, worker, dict(_request(), sage_kernel="SAGE_AUTO"))
-        assert "it needs SageAttention" in str(refused.value), render
-    # The first refuses at its load's injection, the warm one after its reuse: both inside the guard.
-    assert loads == ["load", "reuse"] and crossed == [False, False]
+        assert "it needs SageAttention" in str(refused.value), attempt
+    # Neither failed load published a resident, so the retry loads cold again.
+    assert loads == ["load", "load"] and crossed == [False, False]
+
+    # A successful TORCH_FLASH load publishes the resident; switching to SAGE_AUTO is the true warm refusal.
+    _run(protocol, worker, dict(_request(), sage_kernel="TORCH_FLASH"))
+    with pytest.raises(UnsupportedModelError, match="SAGE_AUTO cannot run the sharded attention") as warm_refused:
+        _run(protocol, worker, dict(_request(), sage_kernel="SAGE_AUTO"))
+    assert "it needs SageAttention" in str(warm_refused.value)
+    assert loads == ["load", "load", "load", "reuse"] and crossed == [False, False, True, False]
 
 
 @pytest.mark.parametrize("head_dim,runs", [(128, None), (256, "TORCH_FLASH")], ids=["head-128", "ideogram4"])

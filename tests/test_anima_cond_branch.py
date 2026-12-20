@@ -33,7 +33,6 @@ comfy-canary job runs this file against ComfyUI master and the newest release.
 from __future__ import annotations
 
 import inspect
-import os
 import platform
 import sys
 import types
@@ -43,10 +42,10 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch.adapters.anima import AnimaAdapter
 from module_location_helpers import from_checkout
 
-COMFY_DIR = os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
 STEPS, CFG, SEED = 3, 4.0, 42
 # Equal bits where the CPU GEMMs agree per row whatever the call's shape or the
 # operands' memory (aarch64), else float32 rounding: the x86 canary runner's
@@ -76,18 +75,22 @@ def _is_comfy_module(name: str) -> bool:
 @pytest.fixture(scope="module")
 def comfy():
     """Import real ComfyUI on the CPU, build one tiny Anima, then leave sys.modules as found."""
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
     preserved = {n: m for n, m in sys.modules.items() if _is_comfy_module(n)}
     for name in preserved:
         sys.modules.pop(name, None)
     path_before = list(sys.path)
     argv_before = sys.argv
-    if os.path.isdir(COMFY_DIR) and COMFY_DIR not in sys.path:
-        sys.path.insert(0, COMFY_DIR)
+    if comfy_dir is not None and comfy_dir not in sys.path:
+        sys.path.insert(0, comfy_dir)
     try:
         sys.argv = ["pytest-anima-cond-branch", "--cpu"]
         try:
-            options = pytest.importorskip(
-                "comfy.options", reason="no ComfyUI on sys.path (comfy-canary job covers it)")
+            if not configured and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
+            import comfy.options as options
             options.enable_args_parsing()
             anima = pytest.importorskip("comfy.ldm.anima.model", reason="this ComfyUI predates Anima")
             import comfy.lora
@@ -103,7 +106,7 @@ def comfy():
                               sd=comfy.sd, state=_tiny_state(comfy.ops, anima.Anima))
     finally:
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or from_checkout(module, COMFY_DIR)]
+                if _is_comfy_module(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)

@@ -232,13 +232,16 @@ A green run covers those gates and the suite. It does not promise a green CI
 run: `tests/test_cpu_gates.py` names the CI steps that cannot run here and
 why, and CI's tools can be other versions than yours. The gates take under
 two minutes; `DGXM_SKIP_GATES=1` skips
-them, and CI skips them because it runs each as its own step. The wrapper then
-runs `pytest tests/ -q --durations=25` from the
+them, and CI skips them because it runs each as its own step. The wrapper then runs `pytest tests/ -q --durations=25` from the
 checkout root with this checkout's `src` first on `PYTHONPATH`,
-`HYPOTHESIS_PROFILE=ci`, and OMP and MKL at one thread unless already set. It
-prints the total time and the 25 slowest tests, and exits non-zero when a gate
-or pytest failed. `DGXM_TEST_PYTHON` selects the interpreter. The default is `python`,
-which some systems lack, so set it or activate the environment first.
+`HYPOTHESIS_PROFILE=ci`, and OMP and MKL at one thread unless already set.
+It preserves the caller's umask and passes whether `PYTHONDONTWRITEBYTECODE` is
+unset or `1`. Both CI unit jobs (`lint-and-unit` on x64 and
+`lint-and-unit-arm64` on ARM64) invoke this wrapper after checking out full Git
+history (`fetch-depth: 0`). It prints the total time and the 25 slowest tests,
+and exits non-zero when a gate or pytest failed. `DGXM_TEST_PYTHON` selects the
+interpreter. The default is `python`, which some systems lack, so set it or
+activate the environment first.
 
 Extra arguments are added to `pytest tests/`. Options such as `-k` or
 `--ignore` narrow the run, but a test file path does not, because `tests/` is

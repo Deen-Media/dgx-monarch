@@ -17,12 +17,17 @@ from pathlib import Path
 from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parents[2]
-COMFY_DIR = Path(os.environ.get("COMFYUI_DIR", "../ComfyUI")).expanduser().resolve()
+_TESTS_DIR = str(REPO / "tests")
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+from checkout_dir_helpers import require_comfy_dir  # noqa: E402
 
 
 def main() -> None:
+    comfy_dir = require_comfy_dir()
     sys.argv = ["dgxm-comfy-entrypoint-canary", "--cpu"]
-    sys.path.insert(0, str(COMFY_DIR))
+    sys.path.insert(0, str(comfy_dir))
 
     # Comfy ignores --cpu unless parsing is enabled before comfy.cli_args is
     # first imported (main.py does this for a real server process).

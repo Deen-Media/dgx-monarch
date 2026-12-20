@@ -91,22 +91,113 @@ def test_the_baseline_counts_are_the_pinned_baselines_own():
     assert actual["baseline_counts"] is not inventory.PINNED_BASELINE_COUNTS
 
 
-def test_the_pinned_baseline_counts_match_that_commit_where_git_holds_it():
-    """A shallow clone lacks the commit; a full one can count it."""
-    def git(*args):
-        return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, timeout=60,
-                              check=False)
+def _verify_pinned_baseline_counts(
+    repo_root: Path, baseline: str, expected_counts: dict[str, int], *, is_ci: bool,
+) -> None:
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(repo_root), *args], capture_output=True, text=True, timeout=60, check=False,
+        )
 
-    baseline = inventory.PINNED_BASELINE
     if git("cat-file", "-e", f"{baseline}^{{commit}}").returncode != 0:
-        pytest.skip("this clone does not hold the pinned baseline commit")
+        if is_ci:
+            pytest.fail(
+                f"CI checkout does not hold pinned baseline commit {baseline}; "
+                "ensure actions/checkout uses fetch-depth: 0"
+            )
+        if not (repo_root / ".git").exists():
+            pytest.skip("this non-git source tree does not hold the pinned baseline commit")
+        shallow = git("rev-parse", "--is-shallow-repository")
+        if shallow.returncode == 0 and shallow.stdout.strip() == "true":
+            pytest.skip("this shallow clone does not hold the pinned baseline commit")
+        if shallow.returncode != 0:
+            pytest.fail(
+                f"git probe failed while checking pinned baseline commit {baseline}: "
+                f"{shallow.stderr.strip() or shallow.stdout.strip()}"
+            )
+        pytest.fail(f"full git checkout does not hold pinned baseline commit {baseline}")
     graphs = [name for name in git("ls-tree", "-r", "--name-only", baseline, "--",
                                    "example_workflows").stdout.splitlines()
               if name.count("/") == 1 and name.endswith(".json")]
     registered = git("show", f"{baseline}:src/dgx_monarch/nodes/__init__.py").stdout
     table = registered.split("NODE_CLASS_MAPPINGS = {", 1)[1].split("}", 1)[0]
     nodes = [line for line in table.splitlines() if line.strip().startswith('"')]
-    assert {"nodes": len(nodes), "workflows": len(graphs)} == inventory.PINNED_BASELINE_COUNTS
+    assert {"nodes": len(nodes), "workflows": len(graphs)} == expected_counts
+
+
+def test_the_pinned_baseline_counts_match_that_commit_where_git_holds_it():
+    """CI and full clones verify the pinned baseline commit; only local shallow clones skip."""
+    _verify_pinned_baseline_counts(
+        ROOT,
+        inventory.PINNED_BASELINE,
+        inventory.PINNED_BASELINE_COUNTS,
+        is_ci=os.environ.get("GITHUB_ACTIONS") == "true",
+    )
+
+
+def _git_fixture(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+        check=True, capture_output=True, text=True, timeout=60,
+    ).stdout.strip()
+
+
+def test_pinned_baseline_verification_fails_on_wrong_counts(tmp_path):
+    repo = tmp_path / "fixture"
+    (repo / "example_workflows").mkdir(parents=True)
+    (repo / "src" / "dgx_monarch" / "nodes").mkdir(parents=True)
+    (repo / "example_workflows" / "sample.json").write_text("{}\n", encoding="utf-8")
+    (repo / "src" / "dgx_monarch" / "nodes" / "__init__.py").write_text(
+        'NODE_CLASS_MAPPINGS = {\n    "SampleNode": object,\n}\n', encoding="utf-8",
+    )
+    _git_fixture(repo, "init", "-q")
+    _git_fixture(repo, "add", "-A")
+    _git_fixture(repo, "commit", "-q", "-m", "baseline")
+    baseline = _git_fixture(repo, "rev-parse", "HEAD")
+
+    _verify_pinned_baseline_counts(repo, baseline, {"nodes": 1, "workflows": 1}, is_ci=True)
+    with pytest.raises(AssertionError):
+        _verify_pinned_baseline_counts(repo, baseline, {"nodes": 2, "workflows": 1}, is_ci=True)
+
+
+def test_pinned_baseline_verification_enforces_history_in_ci_full_clones_and_probe_errors(tmp_path):
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    _git_fixture(origin, "init", "-q")
+    _git_fixture(origin, "commit", "--allow-empty", "-q", "-m", "first")
+    _git_fixture(origin, "commit", "--allow-empty", "-q", "-m", "second")
+
+    # Full clone missing the baseline fails in both local and CI modes.
+    for is_ci in (False, True):
+        with pytest.raises(pytest.fail.Exception, match="does not hold pinned baseline commit"):
+            _verify_pinned_baseline_counts(
+                origin, inventory.PINNED_BASELINE, inventory.PINNED_BASELINE_COUNTS, is_ci=is_ci,
+            )
+
+    # Shallow clone missing the baseline skips locally, but fails explicitly under CI.
+    shallow = tmp_path / "shallow"
+    subprocess.run(
+        ["git", "clone", "-q", "--depth", "1", f"file://{origin}", str(shallow)],
+        check=True, capture_output=True, text=True, timeout=60,
+    )
+    with pytest.raises(pytest.skip.Exception, match="shallow clone"):
+        _verify_pinned_baseline_counts(
+            shallow, inventory.PINNED_BASELINE, inventory.PINNED_BASELINE_COUNTS, is_ci=False,
+        )
+    with pytest.raises(pytest.fail.Exception, match="fetch-depth: 0"):
+        _verify_pinned_baseline_counts(
+            shallow, inventory.PINNED_BASELINE, inventory.PINNED_BASELINE_COUNTS, is_ci=True,
+        )
+
+    # A broken git repository probe fails explicitly instead of skipping silently.
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / ".git").write_text("gitdir: /nonexistent/path\n", encoding="utf-8")
+    with pytest.raises(pytest.fail.Exception, match="git probe failed"):
+        _verify_pinned_baseline_counts(
+            broken, inventory.PINNED_BASELINE, inventory.PINNED_BASELINE_COUNTS, is_ci=False,
+        )
 
 
 def test_home_relative_defaults_normalize_the_same_under_any_home(tmp_path):

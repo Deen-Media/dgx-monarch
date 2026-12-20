@@ -88,12 +88,12 @@ def test_stock_rows_live_only_inside_the_block_loop_and_on_one_thread():
 class _Gated:
     def __init__(self, gated=True):
         torch.manual_seed(3)
-        self.to_gate_logits = torch.nn.Linear(4, 2) if gated else None
+        self.to_gate_logits = torch.nn.Linear(4, 2).requires_grad_(False) if gated else None
 
 
 def test_the_gate_runs_stock_rows_inside_the_loop_and_stock_code_outside():
     attn, state = _Gated(), StockRows()
-    stock_gate = torch.nn.Linear(4, 2)
+    stock_gate = torch.nn.Linear(4, 2).requires_grad_(False)
     stock_gate.load_state_dict(attn.to_gate_logits.state_dict())
     calls = []
     original = torch.nn.Linear.forward

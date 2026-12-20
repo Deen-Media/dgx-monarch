@@ -165,6 +165,7 @@ class _Flux3(torch.nn.Module):
         self.single_blocks = torch.nn.ModuleList(
             [_Block("single0", self.log), _Block("single1", self.log)])
         self.final_layer = torch.nn.ModuleDict({"image": _Head()})
+        self.requires_grad_(False)
 
     def time_in(self, emb):
         return emb[:, :D]

@@ -43,13 +43,28 @@ def _write(path: str, groups: list[int]) -> None:
 
 
 def start_session(argv: list[str], **kwargs: Any) -> subprocess.Popen:
-    """Start ``argv`` leading its own session, and record its group for the runner."""
+    """Start ``argv`` leading its own session, and record its group for the runner.
+
+    If reading, locking, or writing the session record fails after the child
+    starts, the unrecorded child group is stopped and reaped before re-raising
+    so earlier records stay untouched and no orphan session survives.
+    """
     process = subprocess.Popen(argv, start_new_session=True, **kwargs)
-    path = os.environ.get(SESSIONS_ENV)
-    with _LOCK:
-        _stopped.discard(process.pid)  # a new group under an id an earlier stop freed
-        if path:
-            _write(path, [*recorded(path), process.pid])
+    try:
+        path = os.environ.get(SESSIONS_ENV)
+        with _LOCK:
+            _stopped.discard(process.pid)  # a new group under an id an earlier stop freed
+            if path:
+                _write(path, [*recorded(path), process.pid])
+    except BaseException:
+        try:
+            stop_groups([process.pid])
+        finally:
+            try:
+                process.wait(timeout=10)
+            except Exception:
+                pass
+        raise
     return process
 
 

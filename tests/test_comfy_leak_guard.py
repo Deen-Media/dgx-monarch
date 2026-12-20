@@ -51,8 +51,15 @@ import types
 import pytest
 
 # A comfy-shaped stub present at collection, so the baseline holds one entry
-# a module can remove or replace.
-sys.modules.setdefault("comfy_extras", types.ModuleType("comfy_extras"))
+# a module can remove or replace, plus a nested submodule and a pre-existing
+# non-module attribute on the parent package for attribute restoration checks.
+_BASE_EXTRAS = types.ModuleType("comfy_extras")
+_BASE_EXTRAS.keep_unrelated = "untouched"
+_BASE_EXTRAS.pre_attr = "original_non_module_attr"
+_BASE_NESTED = types.ModuleType("comfy_extras.nested")
+_BASE_EXTRAS.nested = _BASE_NESTED
+sys.modules.setdefault("comfy_extras", _BASE_EXTRAS)
+sys.modules.setdefault("comfy_extras.nested", _BASE_NESTED)
 
 # A stub ComfyUI checkout beside the suite: a directory holding
 # comfy/options.py, as the guard recognizes one.
@@ -411,7 +418,8 @@ def test_the_guard_is_a_plugin_of_its_own_that_the_sessions_hook_proxy_keeps(pyt
     session = request.session
     at_the_session = session.gethookproxy(session.path)
     for hook, wrapper in (("pytest_fixture_setup", True), ("pytest_fixture_post_finalizer", False),
-                          ("pytest_runtest_teardown", True), ("pytest_collection_finish", False)):
+                          ("pytest_runtest_teardown", True), ("pytest_collection_finish", False),
+                          ("pytest_runtest_makereport", True)):
         (guard,) = guards(getattr(pytestconfig.hook, hook))
         assert guard.wrapper is wrapper and guard.function.__name__.startswith("pytest_comfy_guard_"), hook
         assert guard.function.__name__ != hook
@@ -453,3 +461,91 @@ def test_the_guard_reads_a_lazy_modules_own_namespace_without_importing(pytestco
     assert plugin.watches(lazy.__name__, lazy) is False
     assert plugin.own(object(), "__file__") is None
     assert lazy.__name__ not in plugin.snapshot()
+
+
+def test_parent_attribute_restoration_and_xfail_verdict_rescue(tmp_path):
+    """Restoring dotted stub leaks puts parent attributes back and keeps xfail leaks failed."""
+    parent_leak = '''
+        import sys
+        import types
+
+
+        def test_leaks_dotted_children_and_mutates_parent_attributes():
+            parent = sys.modules["comfy_extras"]
+            new_sub = types.ModuleType("comfy_extras.new_sub")
+            sys.modules["comfy_extras.new_sub"] = new_sub
+            parent.new_sub = new_sub
+            shadow = types.ModuleType("comfy_extras.pre_attr")
+            sys.modules["comfy_extras.pre_attr"] = shadow
+            parent.pre_attr = shadow
+            replaced = types.ModuleType("comfy_extras.nested")
+            sys.modules["comfy_extras.nested"] = replaced
+            parent.nested = replaced
+    '''
+    after_parent_leak = '''
+        import sys
+
+        from conftest import _BASE_NESTED
+
+
+        def test_parent_attributes_are_restored_without_dropping_unrelated_ones():
+            parent = sys.modules["comfy_extras"]
+            assert not hasattr(parent, "new_sub")
+            assert parent.pre_attr == "original_non_module_attr"
+            assert parent.nested is _BASE_NESTED
+            assert sys.modules["comfy_extras.nested"] is _BASE_NESTED
+            assert parent.keep_unrelated == "untouched"
+    '''
+    xfail_clean = '''
+        import pytest
+
+
+        @pytest.mark.xfail(reason="ordinary xfail without leak")
+        def test_clean_xfail_stays_xfail():
+            assert False
+    '''
+    xfail_leak = '''
+        import sys
+        import types
+
+        import pytest
+
+
+        @pytest.mark.xfail(reason="body xfail must not hide comfy leak")
+        def test_xfail_with_comfy_leak_errors_at_teardown():
+            sys.modules["comfy"] = types.ModuleType("comfy")
+            assert False
+    '''
+    xfail_teardown_and_leak = '''
+        import sys
+        import types
+
+        import pytest
+
+
+        @pytest.fixture
+        def broken_teardown():
+            yield
+            sys.modules["comfy"] = types.ModuleType("comfy")
+            raise RuntimeError("teardown boom")
+
+
+        @pytest.mark.xfail(reason="teardown error plus comfy leak must stay failed")
+        def test_xfail_with_teardown_error_and_comfy_leak(broken_teardown):
+            assert False
+    '''
+    root = _layout(tmp_path / "dgx-monarch", PRELUDE, {
+        "test_a_parent_leak.py": parent_leak,
+        "test_b_after_parent_leak.py": after_parent_leak,
+        "test_c_xfail_clean.py": xfail_clean,
+        "test_d_xfail_leak.py": xfail_leak,
+        "test_e_xfail_teardown_leak.py": xfail_teardown_and_leak,
+    })
+    out = _run(root, "-rA")
+    assert "ERROR tests/test_a_parent_leak.py::test_leaks_dotted_children_and_mutates_parent_attributes" in out, out
+    assert "PASSED tests/test_b_after_parent_leak.py::test_parent_attributes_are_restored_without_dropping_unrelated_ones" in out, out
+    assert "XFAIL tests/test_c_xfail_clean.py::test_clean_xfail_stays_xfail" in out, out
+    assert "ERROR tests/test_c_xfail_clean.py" not in out, out
+    assert "ERROR tests/test_d_xfail_leak.py::test_xfail_with_comfy_leak_errors_at_teardown" in out, out
+    assert "ERROR tests/test_e_xfail_teardown_leak.py::test_xfail_with_teardown_error_and_comfy_leak" in out, out
+    assert "teardown boom" in out and "left comfy modules or sys.path changed" in out, out

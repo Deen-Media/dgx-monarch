@@ -23,7 +23,6 @@ bytes. The comfy-canary job runs this file against ComfyUI master.
 from __future__ import annotations
 
 import ast
-import os
 import sys
 import types
 from concurrent.futures import ThreadPoolExecutor
@@ -33,10 +32,10 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from module_location_helpers import from_checkout
 
 ACTOR = Path(__file__).resolve().parents[1] / "src" / "dgx_monarch" / "actor"
-COMFY_DIR = os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
 
 
 # --- The Worker hook (no ComfyUI) -------------------------------------------------
@@ -149,18 +148,22 @@ def _is_comfy_module(name: str) -> bool:
 @pytest.fixture(scope="module")
 def comfy():
     """Import real ComfyUI with FLUX.3 on the CPU, then leave sys.modules as found."""
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
     preserved = {n: m for n, m in sys.modules.items() if _is_comfy_module(n)}
     for name in preserved:
         sys.modules.pop(name, None)
     path_before = list(sys.path)
     argv_before = sys.argv
-    if os.path.isdir(COMFY_DIR) and COMFY_DIR not in sys.path:
-        sys.path.insert(0, COMFY_DIR)
+    if comfy_dir is not None and comfy_dir not in sys.path:
+        sys.path.insert(0, comfy_dir)
     try:
         sys.argv = ["pytest-flux3-cond-branch", "--cpu"]
         try:
-            options = pytest.importorskip(
-                "comfy.options", reason="no ComfyUI on sys.path (comfy-canary job covers it)")
+            if not configured and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
+            import comfy.options as options
             options.enable_args_parsing()
             pytest.importorskip("comfy.ldm.flux3.model", reason="this ComfyUI predates FLUX.3")
             import comfy.lora
@@ -175,7 +178,7 @@ def comfy():
                               sample=comfy.sample, sd=comfy.sd, flux3=flux3_model)
     finally:
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or from_checkout(module, COMFY_DIR)]
+                if _is_comfy_module(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)

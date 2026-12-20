@@ -72,31 +72,51 @@ def _looks_like_file(choice: Any) -> bool:
     return _file_like(choice) or (isinstance(choice, str) and LOOKS_LIKE_FILE.search(choice) is not None)
 
 
-def _trim_choices(choices: list[Any], names: set[str], added: set[str]) -> list[Any]:
-    if not any(_file_like(choice) for choice in choices):
+def _is_upload_spec(options: dict[str, Any]) -> bool:
+    """True when ComfyUI marks an input as a file upload selector regardless of choice suffixes."""
+    return any(isinstance(key, str) and key.endswith("_upload") and bool(val) for key, val in options.items())
+
+
+def _trim_choices(choices: list[Any], names: set[str], added: set[str], *, is_upload: bool = False) -> list[Any]:
+    if not is_upload and not any(_file_like(choice) for choice in choices):
         return choices
-    kept = [choice for choice in choices if not _looks_like_file(choice) or choice in names]
+    if is_upload:
+        kept = [choice for choice in choices if choice in names]
+    else:
+        kept = [choice for choice in choices if not _looks_like_file(choice) or choice in names]
     kept.extend(sorted(added - set(kept)))
-    if not any(_file_like(choice) for choice in kept):
-        suffix = next(FILE_SUFFIX.search(choice).group(0) for choice in choices
-                      if isinstance(choice, str) and FILE_SUFFIX.search(choice))
+    if not kept or (not is_upload and not any(_file_like(choice) for choice in kept)):
+        match = next(
+            (FILE_SUFFIX.search(choice) for choice in choices if isinstance(choice, str) and FILE_SUFFIX.search(choice)),
+            None,
+        )
+        suffix = match.group(0) if match is not None else ".bin"
         kept.append("placeholder" + suffix)
     return kept
 
 
-def _file_lists(spec: Any) -> list[list[Any]]:
-    """Every choice list in one input spec, including dynamic option inputs."""
-    lists = []
+def _file_lists(spec: Any) -> list[tuple[list[Any], bool]]:
+    """Every file or upload choice list in one input spec, paired with whether it is an upload field."""
+    found: list[tuple[list[Any], bool]] = []
+    if not isinstance(spec, list) or not spec:
+        return found
     options = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+    is_upload = _is_upload_spec(options)
     if isinstance(spec[0], list):
-        lists.append(spec[0])
+        found.append((spec[0], is_upload))
     if spec[0] == "COMBO" and isinstance(options.get("options"), list):
-        lists.append(options["options"])
-    for row in options.get("options", []) if spec[0] == "COMFY_DYNAMICCOMBO_V3" else []:
-        for group in (row.get("inputs") or {}).values():
-            for child in (group or {}).values():
-                lists.extend(_file_lists(child))
-    return [choices for choices in lists if any(_file_like(choice) for choice in choices)]
+        found.append((options["options"], is_upload))
+    if spec[0] == "COMFY_DYNAMICCOMBO_V3":
+        for row in options.get("options", []):
+            for group in (row.get("inputs") or {}).values():
+                for child in (group or {}).values():
+                    found.extend(_file_lists(child))
+    elif spec[0] == "COMFY_AUTOGROW_V3":
+        tpl = (options.get("template") or {}).get("input") or {}
+        for group in ("required", "optional"):
+            for child in (tpl.get(group) or {}).values():
+                found.extend(_file_lists(child))
+    return [(choices, upload) for choices, upload in found if upload or any(_file_like(choice) for choice in choices)]
 
 
 def _strip(value: Any) -> Any:
@@ -105,6 +125,35 @@ def _strip(value: Any) -> Any:
     if isinstance(value, list):
         return [_strip(item) for item in value]
     return value
+
+
+def _validate_defaults(kind: str, spec: Any) -> None:
+    """Recursively verify every top-level and nested choice default still resides in its trimmed choice list."""
+    if not isinstance(spec, list) or not spec:
+        return
+    options = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+    if isinstance(spec[0], list):
+        pool = spec[0]
+    elif spec[0] == "COMFY_DYNAMICCOMBO_V3" and isinstance(options.get("options"), list):
+        pool = [row["key"] for row in options["options"] if isinstance(row, dict) and "key" in row]
+    elif spec[0] == "COMBO" and isinstance(options.get("options"), list):
+        pool = options["options"]
+    elif spec[0] != "COMFY_AUTOGROW_V3" and isinstance(options.get("options"), list):
+        pool = options["options"]
+    else:
+        pool = None
+    if isinstance(pool, list) and "default" in options and options["default"] not in pool:
+        raise SystemExit(f"{kind}: a default left its trimmed choice list")
+    if spec[0] == "COMFY_DYNAMICCOMBO_V3":
+        for row in options.get("options", []):
+            for group in (row.get("inputs") or {}).values():
+                for child in (group or {}).values():
+                    _validate_defaults(kind, child)
+    elif spec[0] == "COMFY_AUTOGROW_V3":
+        tpl = (options.get("template") or {}).get("input") or {}
+        for group in ("required", "optional"):
+            for child in (tpl.get(group) or {}).values():
+                _validate_defaults(kind, child)
 
 
 def build(recording: dict[str, Any], workflows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -116,9 +165,9 @@ def build(recording: dict[str, Any], workflows: list[dict[str, Any]]) -> dict[st
     for kind in sorted(set(refs) - VIRTUAL):
         row = copy.deepcopy({key: recording[kind][key] for key in KEEP if key in recording[kind]})
         names = refs[kind]
-        lists = [choices for group in ("required", "optional")
-                 for spec in row["input"].get(group, {}).values() for choices in _file_lists(spec)]
-        recorded = {choice for choices in lists for choice in choices}
+        lists = [item for group in ("required", "optional")
+                 for spec in row["input"].get(group, {}).values() for item in _file_lists(spec)]
+        recorded = {choice for choices, _upload in lists for choice in choices}
         wanted = {name for name in names if FILE_SUFFIX.search(name)}
         absent = wanted - recorded
         if absent - NOT_IN_RECORDING.get(kind, set()):
@@ -127,15 +176,12 @@ def build(recording: dict[str, Any], workflows: list[dict[str, Any]]) -> dict[st
             raise SystemExit(f"{kind}: NOT_IN_RECORDING names are in the recording; remove them from the list")
         if absent and len(lists) != 1:
             raise SystemExit(f"{kind}: cannot tell which file list takes {sorted(absent)}")
-        for choices in lists:
-            choices[:] = _trim_choices(choices, names, absent)
+        for choices, is_upload in lists:
+            choices[:] = _trim_choices(choices, names, absent, is_upload=is_upload)
         fixture[kind] = _strip(row)
         for group in ("required", "optional"):
             for spec in fixture[kind]["input"].get(group, {}).values():
-                options = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
-                pool = spec[0] if isinstance(spec[0], list) else options.get("options")
-                if isinstance(pool, list) and "default" in options and options["default"] not in pool:
-                    raise SystemExit(f"{kind}: a default left its trimmed choice list")
+                _validate_defaults(kind, spec)
     return fixture
 
 

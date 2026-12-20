@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, optional_comfy_dir
 from dgx_monarch.adapters.base import InjectionContext, UnsupportedModelError, usp_options
 from dgx_monarch.adapters.qwen_image21 import (
     QwenImage21Adapter,
@@ -69,11 +70,14 @@ def _same(candidate: torch.Tensor, reference: torch.Tensor, tolerance: float) ->
 
 def _comfy_dir() -> Path | None:
     """Return the Comfy checkout the environment names; the ordinary CPU CI job has none."""
-    raw = os.environ.get("COMFY_DIR") or os.environ.get("COMFYUI_DIR")
-    if not raw:
+    path = optional_comfy_dir()
+    if path is None:
         return None
-    path = Path(raw)
-    return path if (path / "comfy" / "options.py").is_file() else None
+    if not (path / "comfy" / "options.py").is_file():
+        if comfy_dir_configured():
+            pytest.fail(f"COMFYUI_DIR or COMFY_DIR names no ComfyUI checkout: {path}")
+        return None
+    return path
 
 
 def _require_pinned_comfy() -> None:

@@ -38,6 +38,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import H3_IMAGE_RELEASE, H3_RELEASE, skip_or_fail
 from dgx_monarch import vae_decode_env, vae_decode_remote, vae_decode_route
 from dgx_monarch.vae_decode_census import digest
 from dgx_monarch.vae_decode_families import H3_CHUNK, MULTIDIM, Family, classify
@@ -46,9 +48,9 @@ from module_location_helpers import from_checkout
 from vae_decode_wire_helpers import evidence
 
 
-def _comfy_dir() -> str:
-    value = os.environ.get("COMFYUI_DIR") or os.environ.get("COMFY_DIR") or "~/ComfyUI"
-    return os.path.abspath(os.path.expanduser(value))
+def _comfy_dir() -> str | None:
+    resolved = optional_comfy_dir()
+    return str(resolved) if resolved is not None else None
 
 
 def _is_comfy_module(name: str) -> bool:
@@ -64,6 +66,7 @@ def same_bytes(left, right) -> bool:
 @pytest.fixture(scope="module")
 def comfy():
     """Import real comfy on its CPU path, then put sys.modules back as found."""
+    configured = comfy_dir_configured()
     comfy_dir = _comfy_dir()
     preserved = {n: m for n, m in sys.modules.items() if _is_comfy_module(n)}
     # Each isolated import represents a new process and its first revision capture.
@@ -72,24 +75,31 @@ def comfy():
     for name in preserved:
         sys.modules.pop(name, None)
     original_path = list(sys.path)
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     original_argv = sys.argv
     try:
         sys.argv = ["pytest-vae-decode-split", "--cpu"]
         try:
-            options = pytest.importorskip("comfy.options", reason="no ComfyUI checkout on sys.path")
+            if not configured and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI checkout on sys.path")
+            import comfy.options as options
             options.enable_args_parsing()
-            utils = pytest.importorskip("comfy.utils")
-            sd = pytest.importorskip("comfy.sd")
-            minimax = pytest.importorskip("comfy.ldm.minimax.vae")
+            import comfy.sd as sd
+            import comfy.utils as utils
+            try:
+                import comfy.ldm.minimax.vae as minimax
+            except ModuleNotFoundError as exc:
+                if exc.name in {"comfy.ldm", "comfy.ldm.minimax", "comfy.ldm.minimax.vae"}:
+                    skip_or_fail(options, f"MiniMax H3 VAE ({exc.name})", since=H3_RELEASE)
+                raise
         finally:
             sys.argv = original_argv
-        yield SimpleNamespace(utils=utils, sd=sd, minimax=minimax,
+        yield SimpleNamespace(utils=utils, sd=sd, minimax=minimax, options=options, comfy_dir=comfy_dir,
                               tiled=utils.tiled_scale_multidim, decode_tiled_3d=sd.VAE.decode_tiled_3d)
     finally:
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or from_checkout(module, comfy_dir)]
+                if _is_comfy_module(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)
@@ -675,7 +685,8 @@ def test_stock_seams_the_split_replays(comfy):
         assert "if self.noncausal:\n            return self.decode_noncausal(z, output_buffer)" in decode
     # vae_decode_remote.vae_source names the file from the loader's reload factory.
     assert list(inspect.signature(comfy.sd.load_vae_patcher).parameters)[:3] == ["vae_path", "metadata", "device"]
-    loader = (os.path.join(_comfy_dir(), "nodes.py"))
+    assert comfy.comfy_dir is not None
+    loader = os.path.join(comfy.comfy_dir, "nodes.py")
     with open(loader, encoding="utf-8") as handle:
         assert "cached_patcher_init = (comfy.sd.load_vae_patcher, (vae_path, metadata, None))" in handle.read()
 
@@ -684,7 +695,9 @@ def test_the_sol_h3_and_p_h3_image_vaes_stay_on_the_driver_with_one_info_line(co
     import inspect
 
     if "noncausal_decoder" not in inspect.signature(comfy.minimax.MiniMaxH3VideoVAE.__init__).parameters:
-        pytest.skip("this ComfyUI has no Sol-H3-VAE decoder (ComfyUI 0.44.0 added it)")
+        skip_or_fail(comfy.options, "MiniMaxH3VideoVAE(noncausal_decoder=...) (Sol-H3-VAE)", since=H3_RELEASE)
+    if not hasattr(comfy.minimax, "PH3ImageVAE"):
+        skip_or_fail(comfy.options, "comfy.ldm.minimax.vae.PH3ImageVAE", since=H3_RELEASE)
     fsm = comfy.minimax.MiniMaxH3VideoVAE(encoder=False, decoder=False, noncausal_decoder=True)
     fsm.decoder = _Decoder()
     sol = SimpleNamespace(first_stage_model=fsm, handles_tiling=True, latent_dim=3, not_video=False)
@@ -709,7 +722,7 @@ def test_the_minimax_h3_image_vae_stays_on_the_driver(comfy, caplog):
 
     image_class = getattr(comfy.minimax, "MiniMaxH3ImageVAE", None)
     if image_class is None:
-        pytest.skip("this ComfyUI predates MiniMax-H3-Image (ComfyUI 0.45.0 added it)")
+        skip_or_fail(comfy.options, "comfy.ldm.minimax.vae.MiniMaxH3ImageVAE", since=H3_IMAGE_RELEASE)
     assert comfy.minimax.MiniMaxH3VideoVAE in image_class.__mro__
     # The loader flags the VAE a still decoder on the same branch that builds it.
     source = inspect.getsource(comfy.sd.VAE.__init__)
@@ -754,11 +767,14 @@ def _tiny_vae_file(comfy, tmp_path):
 def test_a_vae_compute_dtype_clone_stays_on_the_driver(comfy, tmp_path, monkeypatch):
     """The node's clone keeps the loader's weights and patches the compute dtype; a Worker cannot match it."""
     try:
-        from comfy_extras.nodes_model_advanced import VAEComputeDtype
-    except ImportError:
-        VAEComputeDtype = None
+        import comfy_extras.nodes_model_advanced as nodes_model_advanced
+    except ModuleNotFoundError as exc:
+        if exc.name in {"comfy_extras", "comfy_extras.nodes_model_advanced"}:
+            skip_or_fail(comfy.options, f"VAEComputeDtype ({exc.name})", since=H3_RELEASE)
+        raise
+    VAEComputeDtype = getattr(nodes_model_advanced, "VAEComputeDtype", None)
     if VAEComputeDtype is None or not hasattr(comfy.sd.VAE, "clone"):
-        pytest.skip("this ComfyUI has no VAE Compute Dtype node (ComfyUI 0.44.0 added it)")
+        skip_or_fail(comfy.options, "VAEComputeDtype or comfy.sd.VAE.clone", since=H3_RELEASE)
     import folder_paths
 
     folder, loaded = _tiny_vae_file(comfy, tmp_path)

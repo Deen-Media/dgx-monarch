@@ -13,10 +13,10 @@ Both sides attend through one kernel, so the claim is about operands: every
 kernel call, the TokenRefiner's included, gets exactly stock's queries, keys
 and values in stock's order, each text-stream Linear sees stock's rows in
 stock's layout, and the output equals stock with a max abs difference of 0.0.
-The claim needs a GEMM that gives a row the same bits at the shard's row count
-as at the full one, since the image-stream and single-block Linears still run
-on shards; each case checks that on the CPU it runs on, at the row counts and
-batch it shards, and skips where it does not hold.
+The claim needs a GEMM that gives a row the same bits at the shard's layout
+as at stock's, since the image-stream and single-block Linears still run
+on shards; each case logs every observed Linear layout pair, replays differing
+pairs on the host it runs on, and loosens only when a replay differs.
 
 Skipped where ComfyUI is not importable, as in the ordinary CI job; the
 comfy-canary job runs it against comfy master.
@@ -26,32 +26,45 @@ from __future__ import annotations
 
 import copy
 import math
-import os
 import sys
 import threading
+from collections import Counter
 
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch.adapters import chroma_text, hunyuan
 from dgx_monarch.adapters.base import USP_ATTENTION_OVERRIDE_ATTR, InjectionContext, make_usp_attention
 from dgx_monarch.adapters.hunyuan import HunyuanAdapter
+from gemm_layout_helpers import (
+    Comparisons,
+    Layout,
+    a_gemm_of_one_row_at_a_time,
+    a_gemm_of_these_rows_rounds_apart,
+    a_gemm_per_batch_item_rounds_apart,
+    assert_the_probe_tried_what_the_forward_ran,
+    attributed,
+    bits_differ,
+    calling,
+    counting,
+    differing,
+    forward_pairs,
+    hand_back,
+)
 from module_location_helpers import from_checkout
-from test_flux_pad_exclusion import _LOCAL, _Harness, _install_stubs, _rank
+from test_flux_pad_exclusion import _LOCAL, _a_ranks_rows_back, _Harness, _install_stubs, _rank
 
 WORLD = 2
 CONTEXT_DIM, HIDDEN, HEADS, VISION_DIM, BYT5_DIM = 12, 32, 2, 8, 1472
 TEXT_LINEARS = ("txt_attn.qkv", "txt_attn.proj", "txt_mlp.0", "txt_mlp.2")
-# The Linears a shard runs on half the rows: image rows in the double blocks,
-# joint rows in the single blocks.
-SHARDED_LINEARS = (("double_blocks", ("img_attn.qkv", "img_attn.proj", "img_mlp.0",
-                                      "img_mlp.2")),
-                   ("single_blocks", ("linear1", "linear2")))
+# Every comparison against stock that the cases below made with the real probe.
+_HELD = Comparisons()
 
 
-def _comfy_dir() -> str:
-    value = os.environ.get("COMFYUI_DIR") or os.environ.get("COMFY_DIR") or "~/ComfyUI"
-    return os.path.abspath(os.path.expanduser(value))
+def _comfy_dir() -> str | None:
+    path = optional_comfy_dir()
+    return str(path) if path is not None else None
 
 
 def _is_comfy_module(name: str) -> bool:
@@ -61,19 +74,21 @@ def _is_comfy_module(name: str) -> bool:
 @pytest.fixture(scope="module")
 def comfy_hunyuan():
     """Import real comfy on its CPU path, then put sys.modules back as found."""
+    configured = comfy_dir_configured()
     comfy_dir = _comfy_dir()
     preserved = {n: m for n, m in sys.modules.items() if _is_comfy_module(n)}
     for name in preserved:
         sys.modules.pop(name, None)
     original_path = list(sys.path)
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     original_argv = sys.argv
     try:
         sys.argv = ["pytest-hunyuan-stock-equivalence", "--cpu"]
         try:
-            options = pytest.importorskip(
-                "comfy.options", reason="no ComfyUI checkout on sys.path")
+            if not configured and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI checkout on sys.path")
+            import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
             model = pytest.importorskip("comfy.ldm.hunyuan_video.model")
@@ -84,7 +99,7 @@ def comfy_hunyuan():
         # Classify first, then pop: a namespace package's path re-resolves
         # through its parent in sys.modules while it is being read.
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or from_checkout(module, comfy_dir)]
+                if _is_comfy_module(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)
@@ -116,6 +131,11 @@ def _build(comfy_hunyuan, *, video: bool, guidance: bool, singles: int = 2):
                     parameter.normal_(0.0, 1.0 / math.sqrt(fan_in))
                 else:
                     parameter.normal_(0.0, 0.1)
+        # ComfyUI freezes every diffusion model's weights (comfy/model_base.py
+        # BaseModel.__init__: self.diffusion_model.requires_grad_(False)); without
+        # that freeze torch folds every 3-D Linear input into one GEMM regardless
+        # of strides, hiding per-item GEMM behavior from the layout probe.
+        model.requires_grad_(False)
         _MODELS[key] = model
     return copy.deepcopy(_MODELS[key])
 
@@ -129,12 +149,12 @@ def _kernel(q, k, v):
 class _Recorder(_Harness):
     """Each rank's kernel operands in call order, in stock's (B, H, L, D) layout."""
 
-    def __init__(self, world: int) -> None:
+    def __init__(self, world: int, *, rows_back=None) -> None:
         super().__init__(world, strict=False)
         self.seen: dict[int, list] = {rank: [] for rank in range(world)}
+        self.rows_back = rows_back
 
     def attend(self, entry, q, k, v):
-        local = q.shape[1]
         if entry == "xfuser":
             # xfuser's own Ulysses call gathers the query axis as it does the
             # keys, so its kernel sees the whole sequence too.
@@ -143,7 +163,9 @@ class _Recorder(_Harness):
         self.seen[_rank()].append((entry, q.clone(), k.clone(), v.clone()))
         out = _kernel(q, k, v).transpose(1, 2)
         if entry == "xfuser":
-            out = out[:, _rank() * local:(_rank() + 1) * local]
+            out = _a_ranks_rows_back(out, self.world, _rank())
+            if self.rows_back is not None:
+                out = self.rows_back(out)
         return out
 
 
@@ -165,8 +187,9 @@ def _real_strides(value: torch.Tensor) -> tuple[int, ...]:
     return tuple(step for step, size in zip(value.stride(), value.shape, strict=True) if size != 1)
 
 
-def _spy_text_linears(model, sink: list) -> None:
+def _spy_text_linears(model, sink: list) -> list[torch.nn.Module]:
     """Record (block, name, shape, strides) for each text Linear call."""
+    wrapped: list[torch.nn.Module] = []
     for index, block in enumerate(model.double_blocks):
         for name in TEXT_LINEARS:
             module = block.get_submodule(name)
@@ -175,6 +198,8 @@ def _spy_text_linears(model, sink: list) -> None:
                 sink.append((index, name, tuple(value.shape), _real_strides(value)))
                 return type(module).forward(module, value)
             module.forward = spy
+            wrapped.append(module)
+    return wrapped
 
 
 def _sharded_rows(case) -> dict[str, int]:
@@ -184,29 +209,51 @@ def _sharded_rows(case) -> dict[str, int]:
     return {"double_blocks": image, "single_blocks": text + image}
 
 
-def _shards_match_whole(module, batch: int, rows: int, generator) -> bool:
-    """Each rank's rows, the last rank's zero-padded as shard_seq pads them,
-    give the bits the whole stream gives."""
-    local = -(-rows // WORLD)
-    value = torch.randn(batch, rows, module.in_features, generator=generator)
-    padded = torch.cat(
-        [value, value.new_zeros(batch, local * WORLD - rows, module.in_features)], dim=1)
-    shards = torch.cat([module(padded[:, rank * local:(rank + 1) * local].contiguous())
-                        for rank in range(WORLD)], dim=1)
-    return torch.equal(module(value), shards[:, :rows])
+class _GemmLog:
+    """Layout of every Linear GEMM run by stock and each rank, in call order."""
+
+    def __init__(self, monkeypatch, stock) -> None:
+        self.models: dict = {"stock": stock}
+        self._monkeypatch = monkeypatch
+        self._seen: list = []
+        self._called: Counter = Counter()
+        self._originals = torch.nn.functional.linear, torch.nn.Linear.__call__
+        monkeypatch.setattr(torch.nn.functional, "linear", counting(self._originals[0], self._seen))
+        monkeypatch.setattr(torch.nn.Linear, "__call__",
+                            calling(self._originals[1], self._called, threading.Lock()))
+
+    def pairs(self, batch: int) -> dict[str, set[tuple[Layout, Layout]]]:
+        self._monkeypatch.setattr(torch.nn.functional, "linear", self._originals[0])
+        self._monkeypatch.setattr(torch.nn.Linear, "__call__", self._originals[1])
+        assert len(self.models) == 1 + WORLD, "the sharded forward was not given this log"
+        return forward_pairs(attributed(self._seen, batch, self.models, self._called), WORLD)
 
 
-def _gemm_rows_are_invariant(model, case, batch: int) -> bool:
-    """Does this CPU give each sharded Linear stock's bits at this case's row counts?"""
+def _probe_pairs(model, pairs: dict[str, set[tuple[Layout, Layout]]], case, batch: int) -> list[str]:
+    """Replay every observed (stock, rank) Linear layout pair and report any that round apart."""
     generator = torch.Generator().manual_seed(3)
     rows = _sharded_rows(case)
-    for kind, names in SHARDED_LINEARS:
-        for block in getattr(model, kind):
-            for name in names:
-                if not _shards_match_whole(block.get_submodule(name), batch, rows[kind],
-                                           generator):
-                    return False
-    return True
+    probed: dict[str, set[tuple[Layout, Layout]]] = {}
+    found: list[str] = []
+    with torch.no_grad():
+        for path, path_pairs in sorted(pairs.items()):
+            module = model.get_submodule(path)
+            tried: set[tuple[Layout, Layout]] = set()
+            for pair in sorted(path_pairs):
+                stock_layout, rank_layout = pair
+                if stock_layout.rows == rank_layout.rows:
+                    segments = None
+                elif path.startswith("double_blocks."):
+                    segments = (rows["double_blocks"],)
+                elif path.startswith("single_blocks."):
+                    segments = (rows["single_blocks"],)
+                else:
+                    raise AssertionError(f"unexpected differing Linear layout at {path}: {pair}")
+                if bits_differ(module, pair, segments, batch, WORLD, generator, tried=tried):
+                    found.append(differing(path, pair))
+            probed[path] = tried
+    assert_the_probe_tried_what_the_forward_ran(pairs, probed)
+    return found
 
 
 def _inputs(case, batch):
@@ -229,21 +276,29 @@ def _inputs(case, batch):
 
 def _stock(model, x, timesteps, context, kwargs):
     calls, linears = [], []
-    _spy_text_linears(model, linears)
-    with torch.no_grad():
-        out = model._forward(x, timesteps, context, transformer_options={
-            "optimized_attention_override": _stock_attention(calls)}, **kwargs)
+    wrapped = _spy_text_linears(model, linears)
+    try:
+        with torch.no_grad():
+            out = model._forward(x, timesteps, context, transformer_options={
+                "optimized_attention_override": _stock_attention(calls)}, **kwargs)
+    finally:
+        for module in wrapped:
+            del module.forward
     return out, calls, linears
 
 
-def _sharded(monkeypatch, models, x, timesteps, context, kwargs):
+def _sharded(monkeypatch, models, x, timesteps, context, kwargs, *, gemm=None, rows_back=None):
     monkeypatch.setattr(hunyuan, "sp_rank", _rank)
     monkeypatch.setattr(chroma_text, "sp_rank", _rank)
     monkeypatch.setattr(chroma_text, "sp_world", lambda: WORLD)
-    harness = _Recorder(WORLD)
+    harness = _Recorder(WORLD, rows_back=rows_back)
     _install_stubs(monkeypatch, harness)
+    if rows_back is not None:
+        hand_back(monkeypatch, sys.modules, rows_back)
     attention = make_usp_attention("TORCH_FLASH")
     linears: dict[int, list] = {rank: [] for rank in range(WORLD)}
+    if gemm is not None:
+        gemm.models.update(enumerate(models))
     for rank, model in enumerate(models):
         _spy_text_linears(model, linears[rank])
         HunyuanAdapter().inject_usp(model, InjectionContext(
@@ -298,18 +353,22 @@ REFERENCE_CASE = {"qwen": 5, "byt5": 3, "grid": (1, 3, 3), "ref": (1, 2, 2),
                   "video": True}                                               # 8, 13, 21
 
 
-def _assert_stock(monkeypatch, comfy_hunyuan, case, batch):
+def _assert_stock(monkeypatch, comfy_hunyuan, case, batch, *, held=None, rows_back=None):
     video = case.get("video", False)
     stock_model = _build(comfy_hunyuan, video=video, guidance=bool(case.get("guidance")),
                          singles=case.get("singles", 2))
-    if not _gemm_rows_are_invariant(stock_model, case, batch):
-        pytest.skip("this CPU's GEMM gives a row different bits at the shard's row count, so "
-                    "the image-stream and single-block Linears, which stay sharded, cannot be "
-                    "compared bit for bit here")
     models = [copy.deepcopy(stock_model) for _ in range(WORLD)]
     x, timesteps, context, kwargs = _inputs(case, batch)
+    gemm = _GemmLog(monkeypatch, stock_model)
     stock, stock_calls, stock_linears = _stock(stock_model, x, timesteps, context, kwargs)
-    outputs, seen, linears = _sharded(monkeypatch, models, x, timesteps, context, kwargs)
+    outputs, seen, linears = _sharded(monkeypatch, models, x, timesteps, context, kwargs,
+                                      gemm=gemm, rows_back=rows_back)
+    pairs = gemm.pairs(batch)
+    found = _probe_pairs(stock_model, pairs, case, batch)
+    tracker = _HELD if held is None else held
+    tracker.measured.update(found)
+    exact = not found
+    why = "; ".join(found)
 
     labels = ([f"token refiner {i}" for i in range(2)]
               + [f"double {i}" for i in range(len(stock_model.double_blocks))]
@@ -320,13 +379,16 @@ def _assert_stock(monkeypatch, comfy_hunyuan, case, batch):
         for label, (_s, *stock_qkv), (entry, *rank_qkv) in zip(
                 labels, stock_calls, seen[rank], strict=True):
             for name, ours, theirs in zip("qkv", rank_qkv, stock_qkv, strict=True):
-                assert ours.shape == theirs.shape and torch.equal(ours, theirs), (
+                assert tracker.same(ours, theirs, exact), (
                     f"rank {rank} {label}: the kernel's {name} ({entry} path, "
-                    f"shape {tuple(ours.shape)}) is not stock's {tuple(theirs.shape)}")
+                    f"shape {tuple(ours.shape)}) differs from stock's {tuple(theirs.shape)}"
+                    + (f" (loosened by {why})" if why else ""))
         assert linears[rank] == stock_linears, f"rank {rank}: a text Linear saw other rows"
         assert outputs[rank].shape == stock.shape
-        assert (outputs[rank] - stock).abs().max().item() == 0.0
-        assert torch.equal(outputs[rank], stock)
+        assert torch.equal(outputs[rank], outputs[0])
+        assert tracker.same(outputs[rank], stock, exact), (
+            f"rank {rank} output differs from stock" + (f" (loosened by {why})" if why else ""))
+    return pairs, found
 
 
 @pytest.mark.parametrize("batch", [1, 2])
@@ -337,6 +399,53 @@ def test_two_rank_forward_matches_stock_bit_for_bit(monkeypatch, comfy_hunyuan, 
 
 def test_reference_latent_rows_match_stock_bit_for_bit(monkeypatch, comfy_hunyuan):
     _assert_stock(monkeypatch, comfy_hunyuan, REFERENCE_CASE, 1)
+
+
+def test_observed_layout_probe_catches_equal_row_unequal_stride_and_view_drift(
+    monkeypatch, comfy_hunyuan
+):
+    """Equal row counts with unequal strides are distinct layout pairs in the log
+    and probe, a real 1-row-per-rank slice and a row-count-rounding host both
+    loosen comparisons, and a one-row-at-a-time host loosens zero comparisons."""
+    case = CASES["image-odd-text"]
+    stock_model = _build(comfy_hunyuan, video=False, guidance=False, singles=2)
+    linear = torch.nn.functional.linear
+    # Equal row count (9 text rows) with unequal stride on a rank: stock dense, rank sliced.
+    target = stock_model.double_blocks[0].txt_attn.qkv
+    pair = (Layout.dense(2, 9, target.in_features), Layout.sliced(2, 9, target.in_features))
+    assert pair[0].rows == pair[1].rows and pair[0] != pair[1]
+    monkeypatch.setattr(torch.nn.functional, "linear", a_gemm_per_batch_item_rounds_apart(linear))
+    found_equal_rows = _probe_pairs(stock_model, {"double_blocks.0.txt_attn.qkv": {pair}}, case, 2)
+    assert len(found_equal_rows) == 1 and "double_blocks.0.txt_attn.qkv" in found_equal_rows[0]
+
+    # Real 1-row-per-rank double-block slice: stock's 2-row slice does not fold, rank's 1-row slice folds.
+    one_row_case = {"qwen": 5, "byt5": 4, "grid": (1, 2)}
+    held_view = Comparisons()
+    _pairs_v, found_view = _assert_stock(monkeypatch, comfy_hunyuan, one_row_case, 2, held=held_view)
+    assert any("double_blocks." in item and "img_attn.proj" in item for item in found_view), found_view
+    assert held_view.rounded > 0 and held_view.exact == 0
+
+    # A host whose BLAS rounds a rank's sharded row count apart loosens comparisons cleanly:
+    monkeypatch.setattr(torch.nn.functional, "linear",
+                        a_gemm_of_these_rows_rounds_apart(linear, {2 * 8}))
+    held_rows = Comparisons()
+    _pairs_r, found_rows = _assert_stock(monkeypatch, comfy_hunyuan, case, 2, held=held_rows)
+    assert found_rows and held_rows.rounded > 0 and held_rows.exact == 0
+
+    # A host that runs one row at a time keeps every row's bits and loosens nothing:
+    monkeypatch.setattr(torch.nn.functional, "linear", a_gemm_of_one_row_at_a_time(linear))
+    held_exact = Comparisons()
+    _pairs2, found_exact = _assert_stock(monkeypatch, comfy_hunyuan, case, 2, held=held_exact)
+    assert not found_exact and held_exact.exact > 0 and held_exact.rounded == 0
+
+
+def test_a_host_whose_gemm_keeps_its_bits_held_every_comparison_to_stocks_bits():
+    """Summary: on a host where the probe measured no rounding difference, no
+    comparison above was loosened."""
+    if _HELD.exact == 0 and _HELD.rounded == 0:
+        pytest.skip("no real-ComfyUI comparison ran in this session")
+    if not _HELD.measured:
+        assert _HELD.rounded == 0 and _HELD.exact > 0
 
 
 def test_real_comfy_block_selects_its_four_text_linears(comfy_hunyuan):

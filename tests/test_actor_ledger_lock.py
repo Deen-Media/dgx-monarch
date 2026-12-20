@@ -369,3 +369,65 @@ def test_a_reader_takes_no_lock(monkeypatch, tmp_path):
     assert actor_ledger.publish_loop(ADDRESS_A, proc_id=value, home=str(tmp_path))
     monkeypatch.setattr(fcntl, "flock", lambda *_a: pytest.fail("a reader asked for the lock"))
     assert actor_ledger.read_ledger(home=str(tmp_path))["loop"]["proc_id"] == value
+
+
+@pytest.mark.parametrize("op", ["prune", "tick"], ids=["prune-dead-rows", "tracker-tick"])
+def test_prune_and_tick_hold_one_lock_across_read_and_write(monkeypatch, tmp_path, op):
+    """Park prune or tick immediately after its first unlock until a replacement publish finishes.
+
+    No lock contention is needed: with one writer lock spanning read through write,
+    the write has already landed before the first unlock, so the replacement loop
+    wins and stays on disk. A split-lock mutant that unlocks between read and write
+    resumes after publish_loop and overwrites the replacement loop with the stale read.
+    """
+    path = str(_ledger(tmp_path))
+    gone = 2 ** 22 + 7  # above Linux PID_MAX_LIMIT: no live process has it
+    initial = actor_ledger.read_ledger(path)
+    initial["loop"] = {"pid": gone, "starttime": 1, "address": ADDRESS_A, "proc_id": "a" * 16}
+    initial["actors"] = [{
+        "pid": gone + 1, "starttime": 1, "address": ADDRESS_A, "loop_pid": gone,
+        "loop_starttime": 1, "marker": "cmdline", "first_seen": 1.0, "last_seen": 1.0,
+        "orphan_since": None,
+    }]
+    assert actor_ledger.write_ledger(initial, path)
+
+    real_flock = fcntl.flock
+    first_unlock = threading.Event()
+    publish_done = threading.Event()
+    unlocks: list[str] = []
+
+    def hooked_flock(fd: int, operation: int) -> None:
+        real_flock(fd, operation)
+        if operation == fcntl.LOCK_UN and threading.current_thread().name == "ledger-worker":
+            unlocks.append("unlock")
+            if not first_unlock.is_set():
+                first_unlock.set()
+                assert publish_done.wait(timeout=30.0), "replacement publish never completed"
+
+    monkeypatch.setattr(fcntl, "flock", hooked_flock)
+    worker_errors: list[BaseException] = []
+
+    def run_worker() -> None:
+        try:
+            if op == "prune":
+                actor_ledger.prune_dead_rows(path)
+            else:
+                actor_ledger.tick(ADDRESS_A, loop_pid=gone, path=path, proc_id="a" * 16, now=10.0 ** 10)
+        except BaseException as exc:
+            worker_errors.append(exc)
+
+    worker = threading.Thread(target=run_worker, name="ledger-worker")
+    worker.start()
+    try:
+        assert first_unlock.wait(timeout=30.0), f"{op} never released its writer lock"
+        assert actor_ledger.publish_loop(ADDRESS_B, proc_id="b" * 16, path=path) is True
+    finally:
+        publish_done.set()
+        worker.join(timeout=30.0)
+
+    assert not worker.is_alive() and not worker_errors, worker_errors
+    assert len(unlocks) == 1, f"{op} unlocked {len(unlocks)} times instead of holding one lock"
+    record = json.loads(_ledger(tmp_path).read_text())
+    assert record["loop"]["pid"] == os.getpid()
+    assert record["loop"]["proc_id"] == "b" * 16
+    assert all(row["pid"] != gone + 1 for row in record["actors"])

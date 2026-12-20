@@ -669,6 +669,34 @@ def test_reabsorb_annex_short_still_takes_region_strays(ckpt):
     ws.close()
 
 
+def _wrap_stress_script(*, inject_churn_error: bool = False) -> str:
+    import textwrap
+
+    trigger = 'raise ValueError("injected wrap churn error")' if inject_churn_error else "pass"
+    return textwrap.dedent(f"""
+        import ctypes, threading
+        from dgx_monarch.actor import slab_wrap
+        buf, errors = (ctypes.c_uint8 * 4096)(), []
+        base, threading.excepthook = ctypes.addressof(buf), lambda a: errors.append(a.exc_value)
+        def churn(worker_id):
+            if worker_id == 0:
+                {trigger}
+            for i in range(5000):
+                t = slab_wrap.wrap_u8(base + (i % 64) * 64, 64, cuda=False)
+                t[0] = i % 251
+                del t
+        threads = [threading.Thread(target=churn, args=(wid,)) for wid in range(8)]
+        for t in threads: t.start()
+        for t in threads: t.join()
+        kept = [slab_wrap.wrap_u8(base + i * 64, 64, cuda=False) for i in range(64)]
+        if errors:
+            raise RuntimeError(f"wrap_u8 churn failed: {{errors[0]!r}}") from errors[0]
+        if len(kept) != 64:
+            raise RuntimeError(f"expected 64 retained wraps, got {{len(kept)}}")
+        print("done", len(kept))
+    """)
+
+
 def test_freeing_a_wrapped_slab_tensor_runs_no_python(tmp_path):
     """The DLPack deleter is NULL, so PyTorch frees a wrapped storage without the GIL.
 
@@ -678,32 +706,41 @@ def test_freeing_a_wrapped_slab_tensor_runs_no_python(tmp_path):
     stress run frees wraps on eight threads and keeps some to interpreter exit.
     """
     import subprocess
-    import textwrap
 
     from dgx_monarch.actor import slab_wrap
 
     assert not slab_wrap._SHARED_MT.deleter
     script = tmp_path / "wrap_stress.py"
-    script.write_text(textwrap.dedent("""
-        import ctypes, threading
-        from dgx_monarch.actor import slab_wrap
-        buf, errors = (ctypes.c_uint8 * 4096)(), []
-        base, threading.excepthook = ctypes.addressof(buf), lambda a: errors.append(a.exc_value)
-        def churn():
-            for i in range(5000):
-                t = slab_wrap.wrap_u8(base + (i % 64) * 64, 64, cuda=False)
-                t[0] = i % 251
-                del t
-        threads = [threading.Thread(target=churn) for _ in range(8)]
-        for t in threads: t.start()
-        for t in threads: t.join()
-        kept = [slab_wrap.wrap_u8(base + i * 64, 64, cuda=False) for i in range(64)]
-        assert not errors, errors; print("done", len(kept))
-    """))
+    script.write_text(_wrap_stress_script(inject_churn_error=False))
     done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
                           timeout=120, env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})
     assert done.returncode == 0, done.stderr[-2000:]
     assert done.stdout.strip() == "done 64"
+
+
+@pytest.mark.parametrize("python_flags", [[], ["-O"]], ids=["ordinary", "optimized"])
+def test_wrap_stress_child_fails_explicitly_on_churn_error_even_under_optimization(
+        tmp_path, python_flags):
+    """A failing churn thread exits nonzero with its cause even under python -O."""
+    import subprocess
+
+    from dgx_monarch.actor import slab_wrap
+
+    assert not slab_wrap._SHARED_MT.deleter
+    ok_script = tmp_path / "wrap_stress_ok.py"
+    ok_script.write_text(_wrap_stress_script(inject_churn_error=False))
+    ok = subprocess.run([sys.executable, *python_flags, str(ok_script)], capture_output=True, text=True,
+                        timeout=120, env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})
+    assert ok.returncode == 0, ok.stderr[-2000:]
+    assert ok.stdout.strip() == "done 64"
+
+    bad_script = tmp_path / "wrap_stress_fail.py"
+    bad_script.write_text(_wrap_stress_script(inject_churn_error=True))
+    bad = subprocess.run([sys.executable, *python_flags, str(bad_script)], capture_output=True, text=True,
+                         timeout=120, env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})
+    assert bad.returncode != 0
+    assert "done 64" not in bad.stdout
+    assert "injected wrap churn error" in bad.stderr
 
 
 def test_a_second_pass_skips_a_stray_the_aligned_annex_cannot_hold(ckpt):

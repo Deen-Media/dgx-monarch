@@ -6,6 +6,7 @@ from types import MappingProxyType, SimpleNamespace
 import pytest
 import torch
 
+from checkout_dir_helpers import optional_comfy_dir
 from dgx_monarch.adapters import int8_linear_layout as layout
 
 
@@ -186,9 +187,10 @@ def test_current_comfy_qtensor_flinear_cpu_fake_backend_matches_inference_refere
     import sys
     from pathlib import Path
 
-    comfy_dir = os.environ.get("COMFY_DIR") or os.environ.get("COMFYUI_DIR")
-    if not comfy_dir:
+    comfy_path = optional_comfy_dir()
+    if comfy_path is None:
         pytest.skip("set COMFY_DIR or COMFYUI_DIR to run the optional current-Comfy canary")
+    comfy_dir = str(comfy_path)
     source = Path(__file__).resolve().parents[1] / "src"
     code = r'''
 import sys
@@ -281,9 +283,10 @@ def test_comfy_int8_convrot_linear_outside_inference_mode_runs_its_int8_gemm():
     import sys
     from pathlib import Path
 
-    comfy_dir = os.environ.get("COMFY_DIR") or os.environ.get("COMFYUI_DIR")
-    if not comfy_dir:
+    comfy_path = optional_comfy_dir()
+    if comfy_path is None:
         pytest.skip("set COMFY_DIR or COMFYUI_DIR to run the optional current-Comfy case")
+    comfy_dir = str(comfy_path)
     source = Path(__file__).resolve().parents[1] / "src"
     code = r"""
 import json, sys
@@ -375,9 +378,10 @@ def test_comfy_linear_of_each_weight_only_format_matches_stock_through_the_wrapp
     import sys
     from pathlib import Path
 
-    comfy_dir = os.environ.get("COMFY_DIR") or os.environ.get("COMFYUI_DIR")
-    if not comfy_dir:
+    comfy_path = optional_comfy_dir()
+    if comfy_path is None:
         pytest.skip("set COMFY_DIR or COMFYUI_DIR to run the optional current-Comfy case")
+    comfy_dir = str(comfy_path)
     source = Path(__file__).resolve().parents[1] / "src"
     layout_type, pack, packed_width = _FORMATS[quant_format]
     code = r"""

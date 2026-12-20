@@ -22,6 +22,7 @@ import types
 import pytest
 import torch
 
+from checkout_dir_helpers import optional_comfy_dir
 from dgx_monarch.adapters import base, wan_animate2, wan_variants
 from dgx_monarch.adapters.base import InjectionContext, UnsupportedModelError
 from dgx_monarch.adapters.wan_variants import SCAIL2Adapter, SCAILAdapter, WanDancerAdapter
@@ -158,9 +159,10 @@ def _animate2_real_comfy_gloo_worker(rank: int, rendezvous: str, comfy_dir: str)
                 num_heads=1, num_layers=1, device="cpu", dtype=torch.float32,
                 operations=ops.disable_weight_init,
             ).eval()
-            for parameter in model.parameters():
-                torch.nn.init.uniform_(parameter, -0.1, 0.1)
-            return model
+            with torch.no_grad():
+                for parameter in model.parameters():
+                    torch.nn.init.uniform_(parameter, -0.1, 0.1)
+            return model.requires_grad_(False)
 
         torch.manual_seed(91)
         stock = tiny_model()
@@ -216,15 +218,16 @@ def _animate2_real_comfy_gloo_worker(rank: int, rendezvous: str, comfy_dir: str)
     leave()
 
 
-@pytest.mark.skipif(not os.path.isdir(os.environ.get("COMFY_DIR", "")),
-                    reason="set COMFY_DIR to an exact ComfyUI checkout for the real-Comfy differential")
 def test_wan_animate2_real_comfy_two_rank_gloo_matches_stock(tmp_path):
     """Native WAN_Animate2 and the adapter agree with Gloo collectives."""
     import torch.multiprocessing as mp
 
+    comfy_dir = optional_comfy_dir()
+    if comfy_dir is None:
+        pytest.skip("set COMFY_DIR or COMFYUI_DIR to an exact ComfyUI checkout for the real-Comfy differential")
     rendezvous = tmp_path / "animate2-real-comfy-gloo"
     mp.spawn(_animate2_real_comfy_gloo_worker,
-             args=(str(rendezvous), os.environ["COMFY_DIR"]), nprocs=2, join=True)
+             args=(str(rendezvous), str(comfy_dir)), nprocs=2, join=True)
     if rendezvous.exists():
         os.unlink(rendezvous)
 
@@ -324,10 +327,10 @@ def test_audio_injector_collapses_to_o_of_v():
     torch.manual_seed(0)
     dim, heads, n = 16, 4, 6
     hd = dim // heads
-    v_proj = torch.nn.Linear(dim, dim)
-    o_proj = torch.nn.Linear(dim, dim)
-    q_proj = torch.nn.Linear(dim, dim)
-    k_proj = torch.nn.Linear(dim, dim)
+    v_proj = torch.nn.Linear(dim, dim).requires_grad_(False)
+    o_proj = torch.nn.Linear(dim, dim).requires_grad_(False)
+    q_proj = torch.nn.Linear(dim, dim).requires_grad_(False)
+    k_proj = torch.nn.Linear(dim, dim).requires_grad_(False)
     audio = torch.randn(1, 1, dim)     # one frame's audio (b=1, 1 token)
     hidden = torch.randn(1, n, dim)    # the frame's n spatial query tokens
 

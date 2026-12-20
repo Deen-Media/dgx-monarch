@@ -278,6 +278,7 @@ class _NVFP4TextProjectionBlock(torch.nn.Module):
                 setattr(self.attn, name, quantized)
         self.seen = []
         self.raise_after_projection = False
+        self.requires_grad_(False)
 
     def forward(self, *, encoder_hidden_states, **_kwargs):
         self.seen.append(self.attn.to_add_out(encoder_hidden_states))

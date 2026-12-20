@@ -39,7 +39,6 @@ and skips where ComfyUI is not importable.
 from __future__ import annotations
 
 import copy
-import os
 import platform
 import sys
 import threading
@@ -48,6 +47,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch import accuracy_waiver
 from dgx_monarch.adapters import base
 from dgx_monarch.adapters.base import InjectionContext, UnsupportedModelError
@@ -55,10 +55,9 @@ from dgx_monarch.adapters.flux3 import Flux3Adapter
 from dgx_monarch.adapters.stock_attention import default_attention_override
 from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
 from module_location_helpers import from_checkout
-from test_flux_pad_exclusion import _LOCAL, _Harness, _install_stubs, _rank
+from test_flux_pad_exclusion import _LOCAL, _a_ranks_rows_back, _Harness, _install_stubs, _rank
 
 WORLD = 2
-COMFY_DIR = os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
 HIDDEN, HEADS, CHANNELS, TEXT_DIM = 256, 2, 128, 20480
 _EXACT_GEMM = platform.machine() == "aarch64"
 
@@ -80,18 +79,22 @@ def _is_comfy_module(name: str) -> bool:
 @pytest.fixture(scope="module")
 def comfy_flux3():
     """Import real ComfyUI's FLUX.3 model, then leave sys.modules as found."""
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
     preserved = {n: m for n, m in sys.modules.items() if _is_comfy_module(n)}
     for name in preserved:
         sys.modules.pop(name, None)
     path_before = list(sys.path)
     argv_before = sys.argv
-    if os.path.isdir(COMFY_DIR) and COMFY_DIR not in sys.path:
-        sys.path.insert(0, COMFY_DIR)
+    if comfy_dir is not None and comfy_dir not in sys.path:
+        sys.path.insert(0, comfy_dir)
     try:
         sys.argv = ["pytest-flux3-comfy-exactness", "--cpu"]
         try:
-            options = pytest.importorskip(
-                "comfy.options", reason="no ComfyUI on sys.path (comfy-canary job covers it)")
+            if not configured and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
+            import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
             flux3_model = pytest.importorskip(
@@ -107,7 +110,7 @@ def comfy_flux3():
         # Classify first, then pop: a namespace package's path re-resolves
         # through its parent in sys.modules while it is being read.
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or from_checkout(module, COMFY_DIR)]
+                if _is_comfy_module(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)
@@ -121,10 +124,13 @@ def _tiny(comfy, *, fused=False, flow_map=False, dtype=torch.float32, seed=0):
         fused_qkv=fused, flow_map=flow_map, dtype=dtype, device="cpu",
         operations=comfy.ops.disable_weight_init)
     # comfy builds state-dict parameters with torch.empty; a real load fills
-    # them from a checkpoint, so a toy run fills them here.
+    # them from a checkpoint, so a toy run fills them here, and ComfyUI freezes
+    # diffusion weights (comfy/model_base.py BaseModel.__init__: requires_grad_(False))
+    # so torch does not fold every 3-D Linear input into one GEMM regardless of strides.
     with torch.no_grad():
         for parameter in model.parameters():
             parameter.normal_(std=0.05)
+    model.requires_grad_(False)
     return model
 
 
@@ -163,7 +169,6 @@ class _StockKernelHarness(_Harness):
 
     def attend(self, entry, q, k, v):
         rank = _rank()
-        local = q.shape[1]
         if entry == "xfuser":
             # xfuser's own call holds only this rank's queries; gather them so
             # the kernel sees stock's full rows, then keep this rank's share.
@@ -172,7 +177,7 @@ class _StockKernelHarness(_Harness):
         flat = [t.reshape(batch, -1, heads * dim) for t in (q, k, v)]
         self.seen[rank].append((entry, *flat))
         out = self.kernel(*flat, heads).reshape(batch, rows, heads, dim)
-        return out[:, rank * local:(rank + 1) * local] if entry == "xfuser" else out
+        return _a_ranks_rows_back(out, self.world, rank) if entry == "xfuser" else out
 
 
 def _plain(value):

@@ -17,13 +17,13 @@ skip with their reasons; on a rig the installed-package check runs too.
 from __future__ import annotations
 
 import importlib.metadata
-import os
 import re
 import sys
 from pathlib import Path
 
 import pytest
 
+from checkout_dir_helpers import comfy_dir_configured, optional_comfy_dir
 from dgx_monarch.kernels.int8_gemm_triton import VALIDATED_KITCHEN
 
 REPO = Path(__file__).resolve().parents[1]
@@ -32,11 +32,7 @@ _PIN = re.compile(r"^\s*==\s*(?P<version>[0-9][0-9A-Za-z.+-]*)\s*$")
 
 
 def _comfy_checkout() -> Path | None:
-    for name in ("COMFYUI_DIR", "COMFY_DIR"):
-        value = os.environ.get(name)
-        if value:
-            return Path(value).expanduser()
-    return None
+    return optional_comfy_dir()
 
 
 def _spoken(versions: tuple[str, ...]) -> str:
@@ -64,10 +60,16 @@ def _requirements_problem(text: str) -> str | None:
 
 
 def test_comfyuis_requirements_pin_a_validated_comfy_kitchen():
+    configured = comfy_dir_configured()
     checkout = _comfy_checkout()
-    if checkout is None or not (checkout / "requirements.txt").is_file():
+    if checkout is None:
         pytest.skip("no ComfyUI checkout named by COMFYUI_DIR or COMFY_DIR")
-    problem = _requirements_problem((checkout / "requirements.txt").read_text(encoding="utf-8"))
+    requirements = checkout / "requirements.txt"
+    if not requirements.is_file():
+        if configured:
+            pytest.fail(f"Configured ComfyUI checkout lacks requirements.txt: {checkout}")
+        pytest.skip("no ComfyUI checkout named by COMFYUI_DIR or COMFY_DIR")
+    problem = _requirements_problem(requirements.read_text(encoding="utf-8"))
     assert problem is None, problem
 
 

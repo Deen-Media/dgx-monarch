@@ -12,8 +12,11 @@ import errno
 import json
 import os
 import signal
+import socket
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -62,14 +65,23 @@ def test_the_guarded_folders_are_the_four_of_the_home_the_session_started_with()
     assert REAL_LEDGER == os.path.join(REAL_STATE, "actor-procs.json")
 
 
-def test_the_session_runs_in_a_private_home_of_its_own():
+def test_the_session_runs_in_a_private_home_of_its_own(tmp_path):
     """Path.home() is not the operator's: every default under ~ lands in the stand-in."""
     assert Path.home() == Path(STAND_IN_HOME) != Path(_OPERATOR_HOME)
     assert os.path.expanduser("~") == STAND_IN_HOME == os.environ["HOME"]
     info = os.lstat(STAND_IN_HOME)
     assert info.st_uid == os.geteuid() and info.st_mode & 0o077 == 0
-    assert not any(name in os.environ for name in
-                   ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"))
+    assert not any(
+        name in os.environ
+        for name in (
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "DGXM_CLUSTER_TOML",
+        )
+    )
+    assert os.environ.get("DGXM_FAMILY_MEMO_PATH") == str(tmp_path / "family_memo.json")
     for rel in (".local/state/dgx-monarch", ".config/systemd/user", ".config/dgx-monarch",
                 ".local/share/dgx-monarch"):
         assert not os.path.realpath(Path.home() / rel).startswith(_OPERATOR_HOME + os.sep)
@@ -566,7 +578,10 @@ def _starttime(pid: int) -> int:
     return int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19])
 
 
-def _inner_run(tmp_path: Path, source: str, *, ends: int = 1, loop: dict | None = None) -> str:
+def _inner_run(
+    tmp_path: Path, source: str, *, ends: int = 1, loop: dict | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> str:
     """Run ``source`` as a test file through this conftest, the inner session's home under tmp_path.
 
     ``loop`` is the loop record the inner session's ledger names when it starts.
@@ -580,6 +595,8 @@ def _inner_run(tmp_path: Path, source: str, *, ends: int = 1, loop: dict | None 
     env = {**os.environ, "HOME": str(home), "INNER_OPERATOR_HOME": str(home),
            "PYTHONPATH": os.pathsep.join(filter(None, (
                str(tests), str(tests.parent / "src"), os.environ.get("PYTHONPATH"))))}
+    if extra_env:
+        env.update(extra_env)
     env.pop("PYTEST_ADDOPTS", None)
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "conftest", "-p", "no:cacheprovider", "-q", "-rA",
@@ -676,9 +693,12 @@ def test_a_verdict_is_kept_for_a_test_marked_as_a_known_failure(tmp_path):
         assert f"the first: {prefix}{name} (call): open {tmp_path}" in out, out[-3000:]
     for name in ("that_writes_and_leaves_logging_changed", "that_leaves_logging_changed_beside_a_broken_fixture"):
         assert f"{prefix}{name} left process-wide logging changed" in out, out[-3000:]
-    # A verdict raised without a traceback prints the verdict a later guard added to it.
+    # A verdict raised without a traceback prints the verdict a later guard added to it once.
     both = "test_inner_live.py::test_that_leaves_logging_and_the_environment_changed"
     assert f"ERROR {both}" in out and f"{both} left process-wide logging changed" in out
+    assert "short test summary info" in out, out[-3000:]
+    detail = out.split("short test summary info", 1)[0]
+    assert detail.count(f"{both} left process-wide logging changed") == 1, out[-3000:]
     assert "DGXM_INNER_PROBE" in out
     assert "5 errors" in out and "1 passed" in out
 
@@ -818,3 +838,137 @@ def test_a_change_of_the_ledgers_loop_by_another_process_is_listed_once_and_a_he
     assert (f"  the real ledger's loop changed from loop 1 (start {first}, running) to loop {detached} "
             f"(start {named['starttime']}, running): 1 time(s), during {prefix}then_it_names_itself_during_this_test"
             ) in out
+
+
+def test_sqlite_connect_and_unix_socket_bind_in_guarded_folder_are_refused(tmp_path, live_state_guard_writes):
+    """SQLite connections (plain and URI) and Unix domain socket binds are intercepted before creation."""
+    with tempfile.TemporaryDirectory(prefix="dgxm-sock-") as short_dir:
+        state = Path(short_dir) / "state"
+        with _guarded(state):
+            with pytest.raises(PermissionError, match="live state"):
+                sqlite3.connect(state / "db.sqlite")
+            with pytest.raises(PermissionError, match="live state"):
+                sqlite3.connect(f"file:{state / 'uri.sqlite'}?mode=rwc", uri=True)
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                with pytest.raises(PermissionError, match="live state"):
+                    sock.bind(str(state / "s.sock"))
+            finally:
+                sock.close()
+        assert os.listdir(state) == []
+    refused = live_state_guard_writes()
+    assert len(refused) == 3, refused
+    assert any("sqlite3.connect" in line for line in refused)
+    assert any("socket.bind" in line for line in refused)
+
+
+def test_module_fixture_inherited_paths_leaked_tracker_and_relative_dir_fd_boundaries(tmp_path):
+    """Verify module-fixture timing, inherited path cleanup, leaked tracker failure, and dir_fd notice."""
+    source = '''\
+import os, subprocess, sys, threading, types
+from pathlib import Path
+import pytest
+
+STATE = Path(os.environ["INNER_OPERATOR_HOME"]) / ".local/state/dgx-monarch"
+_STOP = threading.Event()
+IMPORT_CLUSTER = os.environ.get("DGXM_CLUSTER_TOML")
+IMPORT_MEMO = os.environ.get("DGXM_FAMILY_MEMO_PATH")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _module_setup_writes():
+    try:
+        (STATE / "module-in-proc").write_text("x")
+    except PermissionError:
+        pass
+    subprocess.run([sys.executable, "-c",
+                    f"from pathlib import Path; Path({str(STATE / 'module-child')!r}).write_text('x')"],
+                   check=True)
+    yield
+
+
+def test_inherited_project_path_variables_are_cleared(tmp_path):
+    assert IMPORT_CLUSTER is None
+    assert IMPORT_MEMO is None
+    assert "DGXM_CLUSTER_TOML" not in os.environ
+    assert os.environ.get("DGXM_FAMILY_MEMO_PATH") == str(tmp_path / "family_memo.json")
+
+
+def test_leaked_tracker_thread_fails_teardown():
+    thread = threading.Thread(target=lambda: _STOP.wait(30), name="dgxm-actor-ledger", daemon=True)
+    thread.start()
+
+
+def test_relative_dir_fd_open_is_noticed_rather_than_intercepted():
+    folder = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fd = os.open("rel-dir-fd.txt", os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=folder)
+        os.close(fd)
+    finally:
+        os.close(folder)
+
+
+@pytest.mark.xfail(reason="known failure with comfy leak")
+def test_xfail_comfy_and_env_leak_stays_failed_without_duplicate_notes():
+    sys.modules["comfy"] = types.ModuleType("comfy")
+    os.environ["DGXM_INNER_COMFY_PROBE"] = "secret-value-not-printed"
+    raise AssertionError("known failure")
+'''
+    out = _inner_run(
+        tmp_path, source, ends=1,
+        extra_env={
+            "DGXM_CLUSTER_TOML": str(tmp_path / "inherited-cluster.toml"),
+            "DGXM_FAMILY_MEMO_PATH": str(tmp_path / "inherited-memo.json"),
+        },
+    )
+    assert "PASSED test_inner_live.py::test_inherited_project_path_variables_are_cleared" in out, out[-3000:]
+    assert "FAILED test_inner_live.py::test_inherited_project_path_variables_are_cleared" not in out, out[-3000:]
+    assert "ERROR test_inner_live.py::test_inherited_project_path_variables_are_cleared" in out, out[-3000:]
+    assert "module-in-proc" in out, out[-3000:]
+    assert "module-child" in out, out[-3000:]
+    assert "ERROR test_inner_live.py::test_leaked_tracker_thread_fails_teardown" in out, out[-3000:]
+    assert "dgxm-actor-ledger tracker thread(s) running" in out, out[-3000:]
+    assert "PASSED test_inner_live.py::test_relative_dir_fd_open_is_noticed_rather_than_intercepted" in out, out[-3000:]
+    assert "rel-dir-fd.txt" in out, out[-3000:]
+    assert "ERROR test_inner_live.py::test_xfail_comfy_and_env_leak_stays_failed_without_duplicate_notes" in out, out[-3000:]
+    assert "secret-value-not-printed" not in out, out[-3000:]
+    assert "short test summary info" in out, out[-3000:]
+    detail = out.split("short test summary info", 1)[0]
+    assert detail.count("left comfy modules or sys.path changed") == 1, out[-3000:]
+    assert "3 passed, 1 xfailed, 3 errors" in out, out[-3000:]
+
+
+def test_module_fixture_skip_after_caught_write_and_tracker_still_fails_and_isolates_next_test(tmp_path):
+    """A module fixture that catches a refused write, starts a tracker, and skips still errors in teardown."""
+    source = '''\
+import os, threading
+from pathlib import Path
+import pytest
+
+STATE = Path(os.environ["INNER_OPERATOR_HOME"]) / ".local/state/dgx-monarch"
+_STOP = threading.Event()
+
+
+@pytest.fixture(scope="module")
+def _skipping_leaker():
+    try:
+        (STATE / "caught-before-skip").write_text("x")
+    except PermissionError:
+        pass
+    thread = threading.Thread(target=lambda: _STOP.wait(30), name="dgxm-actor-ledger", daemon=True)
+    thread.start()
+    pytest.skip("skipped after leaking")
+
+
+def test_first_skips_in_module_fixture(_skipping_leaker):
+    pass
+
+
+def test_second_clean_test_passes():
+    assert True
+'''
+    out = _inner_run(tmp_path, source, ends=1)
+    assert "ERROR test_inner_live.py::test_first_skips_in_module_fixture" in out, out[-3000:]
+    assert "caught-before-skip" in out, out[-3000:]
+    assert "PASSED test_inner_live.py::test_second_clean_test_passes" in out, out[-3000:]
+    assert "1 passed, 1 skipped, 1 error" in out, out[-3000:]

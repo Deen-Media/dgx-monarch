@@ -11,7 +11,6 @@ tensor with the relief acting as without it.
 """
 from __future__ import annotations
 
-import os
 import sys
 import threading
 from types import SimpleNamespace
@@ -19,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch import driver_uma_memory, driver_unload, mesh_safety, vae_decode_relief
 from module_location_helpers import from_checkout
 from test_anima_cond_branch import CFG, SEED, STEPS, _pair, _same, _tiny_state
@@ -671,20 +671,24 @@ def comfy_sd():
     def is_comfy(name):
         return name == "folder_paths" or name == "comfy" or name.startswith(("comfy.", "comfy_"))
 
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
     preserved = {name: module for name, module in sys.modules.items() if is_comfy(name)}
     for name in preserved:
         sys.modules.pop(name, None)
     path_before, argv_before = list(sys.path), sys.argv
-    comfy_dir = os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     try:
         sys.argv = ["pytest-vae-decode-relief", "--cpu"]
         try:
-            options = pytest.importorskip("comfy.options", reason="no ComfyUI on sys.path")
+            if not configured and not has_comfy_options(comfy_path):
+                pytest.skip("no ComfyUI on sys.path")
+            import comfy.options as options
             options.enable_args_parsing()
-            sd = pytest.importorskip("comfy.sd")
-            pytest.importorskip("comfy.samplers")
+            import comfy.samplers  # noqa: F401
+            import comfy.sd as sd
         finally:
             sys.argv = argv_before
         yield sd
@@ -692,7 +696,7 @@ def comfy_sd():
         if "comfy.sd" in sys.modules and "comfy.samplers" in sys.modules:
             vae_decode_relief.uninstall()
         gone = [name for name, module in list(sys.modules.items())
-                if is_comfy(name) or from_checkout(module, comfy_dir)]
+                if is_comfy(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)
@@ -734,57 +738,61 @@ def test_on_real_comfyui_a_decode_is_the_same_tensor_with_the_relief_acting(comf
                                                                            caplog):
     """The relief frees through ComfyUI's own call and then runs ComfyUI's own decode: same bits."""
     mm = real_comfy
+    threads_before = torch.get_num_threads()
     torch.set_num_threads(2)
-    vae = _toy_vae(comfy_sd)
-    # One item: its batch is 1 whatever memory reads, so the decodes below differ in the relief alone.
-    latent = torch.randn(1, 4, 8, 8, generator=torch.Generator().manual_seed(8))
-    plain = vae.decode(latent).float().cpu().clone()
-
-    # What the relief reads exists on real ComfyUI and prices this decode.
-    assert "memory_used_decode" in vars(vae)  # an instance attribute, which no touchpoint can hold
-    price, need = vae_decode_relief.decode_need(mm, vae, latent)
-    assert price == int(vae.memory_used_decode(tuple(latent.shape), vae.vae_dtype)) > 0
-    assert need == int(max(mm.minimum_inference_memory(), price + mm.extra_reserved_memory()))
-
-    stock_decode, stock_encode = comfy_sd.VAE.decode, comfy_sd.VAE.encode
-    freed = []
-    real_free = mm.free_memory
-
-    def recording(memory_required, device, *args, **kwargs):
-        freed.append((memory_required, kwargs.get("keep_loaded"), kwargs.get("for_dynamic")))
-        return real_free(memory_required, device, *args, **kwargs)
-
-    vae_decode_relief.install()
     try:
-        assert getattr(comfy_sd.VAE.decode, "_dgxm_decode_relief", False) is True
-        assert comfy_sd.VAE.decode.__wrapped__ is stock_decode and comfy_sd.VAE.encode is stock_encode
-        # A second model ComfyUI holds idle, carrying the one mark the relief reads on a text
-        # encoder's patcher. (A real text encoder is a tokenizer and a checkpoint; the mark is
-        # what the rule keys on, and real ComfyUI's unload of it is what is under test.)
-        idle = _toy_vae(comfy_sd)
-        assert idle.patcher.is_clip is False and vae.patcher.is_clip is False  # ComfyUI's own default
-        idle.patcher.is_clip = True
-        idle.decode(latent)
-        roomy = vae.decode(latent).float().cpu().clone()
-        assert torch.equal(roomy, plain)
-        held = vae_decode_relief.kept_and_idle(mm, vae)
-        assert [entry.model for entry in held[0]] == [vae.patcher] and len(held[1]) == 1
-        # Read as short of the decode's price. ComfyUI's own decode also reads this figure (it
-        # slices its attention by it), so the reference is stock's decode under the same reading:
-        # the two then differ in the relief alone.
-        monkeypatch.setattr(mm, "get_free_memory", lambda dev=None, torch_free_too=False: (
-            (SHORT_READING, 0) if torch_free_too else SHORT_READING))
-        short = stock_decode(vae, latent).float().cpu().clone()
-        # The relief has ComfyUI free for the decode, keeping the VAE in hand, and ComfyUI's own
-        # decode gives the same tensor.
-        monkeypatch.setattr(mm, "free_memory", recording)
-        with caplog.at_level("INFO"):
-            relieved = vae.decode(latent).float().cpu().clone()
-            by_name = vae.decode(samples_in=latent).float().cpu().clone()
-        state_while_installed = vae_decode_relief.state()
+        vae = _toy_vae(comfy_sd)
+        # One item: its batch is 1 whatever memory reads, so the decodes below differ in the relief alone.
+        latent = torch.randn(1, 4, 8, 8, generator=torch.Generator().manual_seed(8))
+        plain = vae.decode(latent).float().cpu().clone()
+
+        # What the relief reads exists on real ComfyUI and prices this decode.
+        assert "memory_used_decode" in vars(vae)  # an instance attribute, which no touchpoint can hold
+        price, need = vae_decode_relief.decode_need(mm, vae, latent)
+        assert price == int(vae.memory_used_decode(tuple(latent.shape), vae.vae_dtype)) > 0
+        assert need == int(max(mm.minimum_inference_memory(), price + mm.extra_reserved_memory()))
+
+        stock_decode, stock_encode = comfy_sd.VAE.decode, comfy_sd.VAE.encode
+        freed = []
+        real_free = mm.free_memory
+
+        def recording(memory_required, device, *args, **kwargs):
+            freed.append((memory_required, kwargs.get("keep_loaded"), kwargs.get("for_dynamic")))
+            return real_free(memory_required, device, *args, **kwargs)
+
+        vae_decode_relief.install()
+        try:
+            assert getattr(comfy_sd.VAE.decode, "_dgxm_decode_relief", False) is True
+            assert comfy_sd.VAE.decode.__wrapped__ is stock_decode and comfy_sd.VAE.encode is stock_encode
+            # A second model ComfyUI holds idle, carrying the one mark the relief reads on a text
+            # encoder's patcher. (A real text encoder is a tokenizer and a checkpoint; the mark is
+            # what the rule keys on, and real ComfyUI's unload of it is what is under test.)
+            idle = _toy_vae(comfy_sd)
+            assert idle.patcher.is_clip is False and vae.patcher.is_clip is False  # ComfyUI's own default
+            idle.patcher.is_clip = True
+            idle.decode(latent)
+            roomy = vae.decode(latent).float().cpu().clone()
+            assert torch.equal(roomy, plain)
+            held = vae_decode_relief.kept_and_idle(mm, vae)
+            assert [entry.model for entry in held[0]] == [vae.patcher] and len(held[1]) == 1
+            # Read as short of the decode's price. ComfyUI's own decode also reads this figure (it
+            # slices its attention by it), so the reference is stock's decode under the same reading:
+            # the two then differ in the relief alone.
+            monkeypatch.setattr(mm, "get_free_memory", lambda dev=None, torch_free_too=False: (
+                (SHORT_READING, 0) if torch_free_too else SHORT_READING))
+            short = stock_decode(vae, latent).float().cpu().clone()
+            # The relief has ComfyUI free for the decode, keeping the VAE in hand, and ComfyUI's own
+            # decode gives the same tensor.
+            monkeypatch.setattr(mm, "free_memory", recording)
+            with caplog.at_level("INFO"):
+                relieved = vae.decode(latent).float().cpu().clone()
+                by_name = vae.decode(samples_in=latent).float().cpu().clone()
+            state_while_installed = vae_decode_relief.state()
+        finally:
+            monkeypatch.undo()
+            vae_decode_relief.uninstall()
     finally:
-        monkeypatch.undo()
-        vae_decode_relief.uninstall()
+        torch.set_num_threads(threads_before)
     assert comfy_sd.VAE.decode is stock_decode
     assert state_while_installed != vae_decode_relief.STEPPED_ASIDE  # read before uninstall resets it
     ours = [call for call in freed if call[2] is False and call[1] is not None]
@@ -878,53 +886,57 @@ def test_on_real_comfyui_a_whole_sampler_with_a_preview_decode_frees_nothing_whi
     import comfy.samplers
 
     mm = real_comfy
+    threads_before = torch.get_num_threads()
     torch.set_num_threads(2)
-    vae = _toy_vae(comfy_sd, channels=16)  # the tiny model's latent is 16 channels with a frame axis
-    idle = _toy_vae(comfy_sd)
-    idle.patcher.is_clip = True  # the mark of a text encoder, as in the tests above
-    idle.decode(torch.zeros(1, 4, 8, 8))
-    patcher = comfy_sd.load_diffusion_model_state_dict(_tiny_state(comfy.ops, anima.Anima))
-    positive, negative = _pair()
-    freed, seen, previews = [], [], []
-    real_free = mm.free_memory
-
-    def recording(memory_required, device, *args, **kwargs):
-        freed.append(kwargs)
-        return real_free(memory_required, device, *args, **kwargs)
-
-    def preview(step, x0, x, total_steps):
-        seen.append((vae_decode_relief.sampling_depth(), len(vae_decode_relief.kept_and_idle(mm, vae)[1]),
-                     len(freed)))
-        previews.append((x0.clone(), vae.decode(x0).float().cpu().clone()))
-
-    def sample():
-        del seen[:], previews[:]
-        with torch.inference_mode():
-            latent = comfy.sample.fix_empty_latent_channels(patcher, torch.zeros(1, 4, 8, 8))
-            noise = comfy.sample.prepare_noise(latent, SEED, None)
-            out = comfy.sample.sample(patcher, noise, STEPS, CFG, "euler", "simple", positive, negative,
-                                      latent, denoise=1.0, disable_pbar=True, seed=SEED, callback=preview)
-        return out.clone(), list(seen), list(previews)
-
-    stock_sample, stock_decode = comfy.samplers.CFGGuider.sample, comfy_sd.VAE.decode
     try:
-        # The sampler reads this figure too (its cond batches), so both runs read the same one.
-        monkeypatch.setattr(mm, "get_free_memory", lambda dev=None, torch_free_too=False: (
-            (SHORT_READING, 0) if torch_free_too else SHORT_READING))
-        monkeypatch.setattr(mm, "free_memory", recording)
-        stock_latent, stock_seen, stock_previews = sample()
-        assert freed == []  # stock frees nothing on this device, so every call below is the relief's
-        vae_decode_relief.install()
-        with caplog.at_level("INFO"):
-            latent, inside, ours = sample()
-            freed_by_the_sampler_run = list(freed)
-            last = ours[-1][0]
+        vae = _toy_vae(comfy_sd, channels=16)  # the tiny model's latent is 16 channels with a frame axis
+        idle = _toy_vae(comfy_sd)
+        idle.patcher.is_clip = True  # the mark of a text encoder, as in the tests above
+        idle.decode(torch.zeros(1, 4, 8, 8))
+        patcher = comfy_sd.load_diffusion_model_state_dict(_tiny_state(comfy.ops, anima.Anima))
+        positive, negative = _pair()
+        freed, seen, previews = [], [], []
+        real_free = mm.free_memory
+
+        def recording(memory_required, device, *args, **kwargs):
+            freed.append(kwargs)
+            return real_free(memory_required, device, *args, **kwargs)
+
+        def preview(step, x0, x, total_steps):
+            seen.append((vae_decode_relief.sampling_depth(), len(vae_decode_relief.kept_and_idle(mm, vae)[1]),
+                         len(freed)))
+            previews.append((x0.clone(), vae.decode(x0).float().cpu().clone()))
+
+        def sample():
+            del seen[:], previews[:]
             with torch.inference_mode():
-                after = vae.decode(last).float().cpu().clone()
-        kept = [entry.model for entry in freed[0]["keep_loaded"]] if freed else []
+                latent = comfy.sample.fix_empty_latent_channels(patcher, torch.zeros(1, 4, 8, 8))
+                noise = comfy.sample.prepare_noise(latent, SEED, None)
+                out = comfy.sample.sample(patcher, noise, STEPS, CFG, "euler", "simple", positive, negative,
+                                          latent, denoise=1.0, disable_pbar=True, seed=SEED, callback=preview)
+            return out.clone(), list(seen), list(previews)
+
+        stock_sample, stock_decode = comfy.samplers.CFGGuider.sample, comfy_sd.VAE.decode
+        try:
+            # The sampler reads this figure too (its cond batches), so both runs read the same one.
+            monkeypatch.setattr(mm, "get_free_memory", lambda dev=None, torch_free_too=False: (
+                (SHORT_READING, 0) if torch_free_too else SHORT_READING))
+            monkeypatch.setattr(mm, "free_memory", recording)
+            stock_latent, stock_seen, stock_previews = sample()
+            assert freed == []  # stock frees nothing on this device, so every call below is the relief's
+            vae_decode_relief.install()
+            with caplog.at_level("INFO"):
+                latent, inside, ours = sample()
+                freed_by_the_sampler_run = list(freed)
+                last = ours[-1][0]
+                with torch.inference_mode():
+                    after = vae.decode(last).float().cpu().clone()
+            kept = [entry.model for entry in freed[0]["keep_loaded"]] if freed else []
+        finally:
+            monkeypatch.undo()
+            vae_decode_relief.uninstall()
     finally:
-        monkeypatch.undo()
-        vae_decode_relief.uninstall()
+        torch.set_num_threads(threads_before)
     assert comfy.samplers.CFGGuider.sample is stock_sample and comfy_sd.VAE.decode is stock_decode
     # Stock, with no guard: the count stays down. With the relief installed the real sampler
     # entry is the guarded one, so every preview sees the count up and an idle text encoder held.
@@ -958,55 +970,59 @@ def test_on_real_comfyui_a_preview_decoded_from_another_thread_frees_nothing(com
     import comfy.samplers
 
     mm = real_comfy
+    threads_before = torch.get_num_threads()
     torch.set_num_threads(2)
-    vae = _toy_vae(comfy_sd, channels=16)
-    idle = _toy_vae(comfy_sd)
-    idle.patcher.is_clip = True  # the mark of a text encoder, as in the tests above
-    idle.decode(torch.zeros(1, 4, 8, 8))
-    patcher = comfy_sd.load_diffusion_model_state_dict(_tiny_state(comfy.ops, anima.Anima))
-    positive, negative = _pair()
-    freed, seen = [], []
-    real_free = mm.free_memory
-
-    def recording(memory_required, device, *args, **kwargs):
-        freed.append(kwargs)
-        return real_free(memory_required, device, *args, **kwargs)
-
-    def preview(step, x0, x, total_steps):
-        box = []
-
-        def other():
-            with torch.inference_mode():  # per thread: a previewer's own thread enters it itself
-                box.append((vae_decode_relief.sampling_depth(), len(freed),
-                            vae.decode(x0).float().cpu().clone()))
-
-        thread = threading.Thread(target=other, name="preview-on-another-thread")
-        thread.start()
-        thread.join()
-        seen.append(box[0])
-
-    def sample():
-        del seen[:]
-        with torch.inference_mode():
-            latent = comfy.sample.fix_empty_latent_channels(patcher, torch.zeros(1, 4, 8, 8))
-            noise = comfy.sample.prepare_noise(latent, SEED, None)
-            out = comfy.sample.sample(patcher, noise, STEPS, CFG, "euler", "simple", positive, negative,
-                                      latent, denoise=1.0, disable_pbar=True, seed=SEED, callback=preview)
-        return out.clone(), list(seen)
-
-    stock_sample = comfy.samplers.CFGGuider.sample
     try:
-        monkeypatch.setattr(mm, "get_free_memory", lambda dev=None, torch_free_too=False: (
-            (SHORT_READING, 0) if torch_free_too else SHORT_READING))
-        monkeypatch.setattr(mm, "free_memory", recording)
-        stock_latent, stock_seen = sample()
-        assert freed == []
-        vae_decode_relief.install()
-        latent, inside = sample()
-        during = list(freed)
+        vae = _toy_vae(comfy_sd, channels=16)
+        idle = _toy_vae(comfy_sd)
+        idle.patcher.is_clip = True  # the mark of a text encoder, as in the tests above
+        idle.decode(torch.zeros(1, 4, 8, 8))
+        patcher = comfy_sd.load_diffusion_model_state_dict(_tiny_state(comfy.ops, anima.Anima))
+        positive, negative = _pair()
+        freed, seen = [], []
+        real_free = mm.free_memory
+
+        def recording(memory_required, device, *args, **kwargs):
+            freed.append(kwargs)
+            return real_free(memory_required, device, *args, **kwargs)
+
+        def preview(step, x0, x, total_steps):
+            box = []
+
+            def other():
+                with torch.inference_mode():  # per thread: a previewer's own thread enters it itself
+                    box.append((vae_decode_relief.sampling_depth(), len(freed),
+                                vae.decode(x0).float().cpu().clone()))
+
+            thread = threading.Thread(target=other, name="preview-on-another-thread")
+            thread.start()
+            thread.join()
+            seen.append(box[0])
+
+        def sample():
+            del seen[:]
+            with torch.inference_mode():
+                latent = comfy.sample.fix_empty_latent_channels(patcher, torch.zeros(1, 4, 8, 8))
+                noise = comfy.sample.prepare_noise(latent, SEED, None)
+                out = comfy.sample.sample(patcher, noise, STEPS, CFG, "euler", "simple", positive, negative,
+                                          latent, denoise=1.0, disable_pbar=True, seed=SEED, callback=preview)
+            return out.clone(), list(seen)
+
+        stock_sample = comfy.samplers.CFGGuider.sample
+        try:
+            monkeypatch.setattr(mm, "get_free_memory", lambda dev=None, torch_free_too=False: (
+                (SHORT_READING, 0) if torch_free_too else SHORT_READING))
+            monkeypatch.setattr(mm, "free_memory", recording)
+            stock_latent, stock_seen = sample()
+            assert freed == []
+            vae_decode_relief.install()
+            latent, inside = sample()
+            during = list(freed)
+        finally:
+            monkeypatch.undo()
+            vae_decode_relief.uninstall()
     finally:
-        monkeypatch.undo()
-        vae_decode_relief.uninstall()
+        torch.set_num_threads(threads_before)
     assert comfy.samplers.CFGGuider.sample is stock_sample
     assert len(inside) == len(stock_seen) >= STEPS
     assert all(depth == 1 and count == 0 for depth, count, _ in inside), [row[:2] for row in inside]

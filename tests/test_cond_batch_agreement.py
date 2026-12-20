@@ -18,21 +18,19 @@ import importlib
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from checkout_dir_helpers import comfy_dir_configured, optional_comfy_dir, require_comfy_dir
 from dgx_monarch.actor import cond_batch_agreement as agreement
 from rank_exit_helpers import ENDING
 
 SRC = Path(__file__).resolve().parents[1] / "src"
-# The comfy-canary job names its checkout; a named checkout must exist there,
-# since a skip would report the step green without running anything.
-_NAMED = os.environ.get("COMFYUI_DIR") or os.environ.get("COMFY_DIR")
-COMFY_DIR = os.path.abspath(_NAMED or os.path.expanduser("~/ComfyUI"))
 GIB = 2 ** 30
-_SKIP = "no ComfyUI checkout (set COMFYUI_DIR); the comfy-canary job runs this file"
+_SKIP = "no ComfyUI checkout (set COMFYUI_DIR or COMFY_DIR); the comfy-canary job runs this file"
 
 # One child per rank: ComfyUI's own calc_cond_batch over a stub model whose
 # memory_required is one GiB per batch row, with two conds that concatenate.
@@ -101,15 +99,17 @@ if world > 1:
 
 
 def _comfy_or_skip() -> None:
-    if os.path.isdir(os.path.join(COMFY_DIR, "comfy")):
+    comfy_dir = optional_comfy_dir()
+    if comfy_dir is not None and (comfy_dir / "comfy").is_dir():
         return
-    if _NAMED:
-        pytest.fail(f"COMFYUI_DIR or COMFY_DIR names no ComfyUI checkout: {COMFY_DIR}")
+    if comfy_dir_configured():
+        pytest.fail(f"COMFYUI_DIR or COMFY_DIR names no ComfyUI checkout: {comfy_dir}")
     pytest.skip(_SKIP)
 
 
-def _env() -> dict:
-    return os.environ | {"PYTHONPATH": f"{COMFY_DIR}:{SRC}", "CUDA_VISIBLE_DEVICES": ""}
+def _env(*, require_comfy: bool = True) -> dict:
+    pypath = f"{require_comfy_dir()}:{SRC}" if require_comfy else str(SRC)
+    return os.environ | {"PYTHONPATH": pypath, "CUDA_VISIBLE_DEVICES": ""}
 
 
 def _ranks(tmp_path, frees_gib, pin, child_source=_CHILD, timeout_s=240.0):
@@ -125,24 +125,43 @@ def _ranks(tmp_path, frees_gib, pin, child_source=_CHILD, timeout_s=240.0):
     import json
 
     init_file = str(tmp_path / "gloo-init")
+    child_env = _env(require_comfy=(child_source == _CHILD))
     children: list[subprocess.Popen] = []
     try:
         for rank, free in enumerate(frees_gib):
             children.append(subprocess.Popen(
                 [sys.executable, "-c", child_source, str(rank), str(len(frees_gib)),
                  init_file, str(free), "pin" if pin else "stock"],
-                env=_env(), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+                env=child_env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
         answers = []
+        deadline = time.monotonic() + timeout_s
         for child in children:
-            out, err = child.communicate(timeout=timeout_s)
+            remaining = max(0.0, deadline - time.monotonic())
+            out, err = child.communicate(timeout=remaining)
             assert child.returncode == 0, err[-4000:]
             answers.append(json.loads(out.strip().splitlines()[-1]))
         return sorted(answers, key=lambda answer: answer["rank"])
     finally:
-        for child in children:
-            if child.poll() is None:
-                child.kill()
-            child.communicate()
+        cleanup_errors: list[str] = []
+        for idx, child in enumerate(children):
+            try:
+                if child.poll() is None:
+                    child.kill()
+            except Exception as exc:
+                cleanup_errors.append(f"rank {idx} kill: {type(exc).__name__}: {exc}")
+        for idx, child in enumerate(children):
+            try:
+                child.communicate(timeout=30)
+            except Exception as comm_exc:
+                try:
+                    child.wait(timeout=10)
+                except Exception as wait_exc:
+                    cleanup_errors.append(
+                        f"rank {idx} reap: {type(comm_exc).__name__}/{type(wait_exc).__name__}: {wait_exc}"
+                    )
+        alive = [idx for idx, child in enumerate(children) if child.poll() is None]
+        if (alive or cleanup_errors) and sys.exc_info()[0] is None:
+            raise RuntimeError(f"failed to reap cond_batch children: alive={alive}, errors={cleanup_errors!r}")
 
 
 # A stand-in rank for the harness's own cleanup: rank 0 fails at once or hangs,
@@ -356,8 +375,8 @@ def _is_comfy_module(name: str) -> bool:
     return name in ("folder_paths", "comfy") or name.startswith(("comfy.", "comfy_"))
 
 
-def _import_comfy(name: str):
-    if _NAMED:
+def _import_comfy(name: str, configured: bool):
+    if configured:
         return importlib.import_module(name)
     return pytest.importorskip(name, reason=_SKIP)
 
@@ -366,20 +385,23 @@ def _import_comfy(name: str):
 def real_comfy():
     """Import real comfy on its CPU path, then undo it, as
     tests/test_auto_latent_downscale.py's fixture does."""
-    if _NAMED and not os.path.isdir(COMFY_DIR):
-        pytest.fail(f"COMFYUI_DIR or COMFY_DIR names no ComfyUI checkout: {COMFY_DIR}")
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
+    if configured and (comfy_path is None or not (comfy_path / "comfy").is_dir()):
+        pytest.fail(f"COMFYUI_DIR or COMFY_DIR names no ComfyUI checkout: {comfy_dir}")
     preserved = {name: module for name, module in sys.modules.items()
                  if _is_comfy_module(name)}
     for name in preserved:
         sys.modules.pop(name, None)
     original_path = list(sys.path)
-    if os.path.isdir(COMFY_DIR) and COMFY_DIR not in sys.path:
-        sys.path.insert(0, COMFY_DIR)
+    if comfy_dir is not None and comfy_dir not in sys.path:
+        sys.path.insert(0, comfy_dir)
     original_argv = sys.argv
     try:
         sys.argv = ["pytest-cond-batch-agreement", "--cpu"]
         try:
-            patcher_extension = _import_comfy("comfy.patcher_extension")
+            patcher_extension = _import_comfy("comfy.patcher_extension", configured)
         finally:
             sys.argv = original_argv
         yield SimpleNamespace(patcher_extension=patcher_extension)

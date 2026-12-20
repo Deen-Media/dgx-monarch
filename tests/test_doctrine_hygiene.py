@@ -202,6 +202,12 @@ def _python_units(path: Path):
             yield node.lineno, _flatten(node.value)
 
 
+# Explicitly excluded from evergreen pin-anchor scans:
+# - docs/VALIDATION.md (dated hardware/validation record)
+# - LICENSE-NOTES.md (carries release-history wheel notes alongside license terms;
+#   still scanned by _user_prose() for unwritten PLACEHOLDER markers)
+# - scripts/*.sh and .github/workflows/*.yml (executable commands and runner pins)
+# - torch and xfuser version literals (operational constraints and install pins)
 def _prose_surfaces() -> list[Path]:
     paths = [
         path
@@ -294,9 +300,16 @@ def test_no_pin_anchored_prose_outside_dated_records():
 
 
 def _user_prose() -> list[Path]:
-    """The pages a user reads: the CHANGELOG, the README, docs/ and skills/."""
-    return [REPO / "CHANGELOG.md", REPO / "README.md",
+    """The pages a user reads: CHANGELOG, README, LICENSE-NOTES, docs/ and skills/."""
+    return [REPO / "CHANGELOG.md", REPO / "README.md", REPO / "LICENSE-NOTES.md",
             *sorted((REPO / "docs").rglob("*.md")), *sorted((REPO / "skills").rglob("*.md"))]
+
+
+def test_license_notes_is_covered_by_placeholder_scan_and_excluded_surfaces_stay_explicit():
+    license_notes = REPO / "LICENSE-NOTES.md"
+    assert license_notes in _user_prose()
+    assert license_notes not in _prose_surfaces()
+    assert (REPO / "docs" / "VALIDATION.md") not in _prose_surfaces()
 
 
 def test_no_unwritten_placeholder_reaches_a_user_page():

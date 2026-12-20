@@ -405,21 +405,49 @@ def test_install_only_compensation_cancels_start_already_queued_at_recheck(tmp_p
     assert not (home / ".config/systemd/user/dgxm-worker.service").exists()
 
 
+def _with_fake_clock(script: str, *, sleep_step: float = 5.0) -> str:
+    """Replace wall-clock monotonic/sleep in a generated script with deterministic fake time."""
+    hook = (
+        f"_dgxm_now=[0.0]\n"
+        f"time.monotonic=lambda:_dgxm_now[0]\n"
+        f"time.sleep=lambda _s:_dgxm_now.__setitem__(0,_dgxm_now[0]+{sleep_step!r})\n"
+        "def clear_failed(fields):"
+    )
+    patched = script.replace("def clear_failed(fields):", hook, 1)
+    assert patched != script
+    return patched
+
+
 def test_ambiguous_stop_is_dispatched_once_and_retry_is_readback_only(tmp_path: Path) -> None:
     env, digest, _address, _candidate = _stage(tmp_path, start=True, local=False)
     count = tmp_path / "stop-count"
     guarded = dict(env, DGXM_TEST_RETAIN_STOP="1", DGXM_TEST_STOP_COUNT=str(count))
     script = scripts.build_compensate_script(sys.executable, TOKEN, 1, digest)
-    fast_script = script.replace("deadline=time.monotonic()+25", "deadline=time.monotonic()+.05")
+    fake_clock_script = _with_fake_clock(script)
 
-    first = _run(fast_script, guarded)
-    second = _run(fast_script, guarded)
-
+    # First run: stop is dispatched once, delayed convergence expires against fake time -> UNKNOWN.
+    first = _run(fake_clock_script, guarded)
     intent = Path(env["HOME"]) / f".local/state/dgx-monarch/setup/{TOKEN}-1/stop-intent.json"
-    assert first.stdout.strip() == second.stdout.strip() == "UNKNOWN"
+    assert first.stdout.strip() == "UNKNOWN"
     assert count.read_text(encoding="ascii") == "x" and intent.is_file()
+
+    # Second run (stop-intent already present): readback-only retry while worker is still active -> UNKNOWN, no 2nd stop.
+    second_active = _run(fake_clock_script, guarded)
+    assert second_active.stdout.strip() == "UNKNOWN"
+    assert count.read_text(encoding="ascii") == "x" and intent.is_file()
+
+    # Third run: unit reports inactive, but listener still lingers during delayed readback -> UNKNOWN, still 1 stop.
+    (Path(env["DGXM_TEST_PROC"]) / "123").rename(Path(env["DGXM_TEST_PROC"]) / "123-parked")
+    try:
+        second_readback = _run(fake_clock_script, dict(env, DGXM_TEST_STOP_COUNT=str(count)))
+        assert second_readback.stdout.strip() == "UNKNOWN"
+        assert count.read_text(encoding="ascii") == "x" and intent.is_file()
+    finally:
+        (Path(env["DGXM_TEST_PROC"]) / "123-parked").rename(Path(env["DGXM_TEST_PROC"]) / "123")
+
+    # After worker and listener actually stop, readback-only retry settles without another stop dispatch.
     subprocess.run([env["DGXM_TEST_HELPER"], "stop"], env=env, check=True)
-    settled = _run(script, dict(env, DGXM_TEST_STOP_COUNT=str(count)))
+    settled = _run(fake_clock_script, dict(env, DGXM_TEST_STOP_COUNT=str(count)))
     assert settled.stdout.strip() == "COMPENSATED"
     assert count.read_text(encoding="ascii") == "x"
 
@@ -573,6 +601,12 @@ def test_managed_install_readback_rejects_a_replaced_source_site(tmp_path: Path)
     site = slot / "site"
     site.rename(slot / "displaced-site")
     site.mkdir(mode=0o700)
+    replacement = site / "dgx_monarch"
+    shutil.copytree(SOURCE, replacement, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
+    (replacement / "_replacement_marker.py").write_text("REPLACED = True\n", encoding="ascii")
+    for directory in (replacement, *tuple(path for path in replacement.rglob("*") if path.is_dir())):
+        directory.chmod(0o700)
+    assert dgx_source_manifest_sha256(replacement) != digest
     probe = _run(scripts.build_probe_activation_script(sys.executable, TOKEN, 1, digest), env)
     assert probe.stdout.strip() == "UNKNOWN"
 

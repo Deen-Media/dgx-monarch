@@ -27,7 +27,6 @@ is not importable.
 from __future__ import annotations
 
 import copy
-import os
 import platform
 import sys
 import threading
@@ -35,6 +34,7 @@ import threading
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch.adapters import base, ltx_parity
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.ltx import LTXAdapter
@@ -79,8 +79,9 @@ def _gap(candidate: torch.Tensor, reference: torch.Tensor) -> str:
             f"{float((candidate - reference).abs().max()):.3g}")
 
 
-def _comfy_dir() -> str:
-    return os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
+def _comfy_dir() -> str | None:
+    path = optional_comfy_dir()
+    return str(path) if path is not None else None
 
 
 def _is_comfy_module(name: str) -> bool:
@@ -90,18 +91,20 @@ def _is_comfy_module(name: str) -> bool:
 @pytest.fixture(scope="module")
 def comfy_ltx():
     """Import real comfy on its CPU path, then put sys.modules back as found."""
+    configured = comfy_dir_configured()
+    comfy_dir = _comfy_dir()
     preserved = {n: m for n, m in sys.modules.items() if _is_comfy_module(n)}
     for name in preserved:
         sys.modules.pop(name, None)
     original_path, original_argv = list(sys.path), sys.argv
-    comfy_dir = _comfy_dir()
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     try:
         sys.argv = ["pytest-ltx-comfy-exactness", "--cpu"]
         try:
-            options = pytest.importorskip(
-                "comfy.options", reason="no ComfyUI on sys.path (comfy-canary job covers it)")
+            if not configured and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
+            import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
             model_module = pytest.importorskip("comfy.ldm.lightricks.model")
@@ -112,7 +115,7 @@ def comfy_ltx():
         yield ops, model_module, av_module, quant_ops
     finally:
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or from_checkout(module, comfy_dir)]
+                if _is_comfy_module(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)
@@ -166,9 +169,13 @@ def _toy(comfy_ltx):
         connector_attention_head_dim=HEAD_DIM, connector_num_attention_heads=1,
         connector_num_layers=1,
         dtype=torch.float32, device="cpu", operations=ops.disable_weight_init)
-    # comfy builds parameters with torch.empty; a checkpoint load fills them.
-    for parameter in model.parameters():
-        torch.nn.init.normal_(parameter, mean=0.0, std=0.05)
+    # comfy builds parameters with torch.empty; a checkpoint load fills them, and
+    # ComfyUI freezes diffusion weights (comfy/model_base.py BaseModel.__init__:
+    # requires_grad_(False)) so torch does not fold every 3-D Linear input into one GEMM.
+    with torch.no_grad():
+        for parameter in model.parameters():
+            torch.nn.init.normal_(parameter, mean=0.0, std=0.05)
+    model.requires_grad_(False)
     return model
 
 
@@ -383,8 +390,10 @@ def _toy_ltxv(comfy_ltx, cross_adaln):
         num_attention_heads=V_HEADS, caption_channels=16, num_layers=BLOCKS,
         cross_attention_adaln=cross_adaln, dtype=torch.float32, device="cpu",
         operations=ops.disable_weight_init)
-    for parameter in model.parameters():
-        torch.nn.init.normal_(parameter, mean=0.0, std=0.05)
+    with torch.no_grad():
+        for parameter in model.parameters():
+            torch.nn.init.normal_(parameter, mean=0.0, std=0.05)
+    model.requires_grad_(False)
     return model
 
 

@@ -30,7 +30,6 @@ answer. Skips where ComfyUI is not importable.
 from __future__ import annotations
 
 import copy
-import os
 import sys
 import threading
 from types import SimpleNamespace
@@ -38,6 +37,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch.adapters import base
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.krea2 import Krea2Adapter
@@ -54,8 +54,9 @@ SHAPES = [(4, (4, 8)), (5, (4, 8)), (4, (6, 6)), (5, (5, 6))]
 TEXT_PREFIXES = ("txtfusion.", "txtmlp.")
 
 
-def _comfy_dir() -> str:
-    return os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
+def _comfy_dir() -> str | None:
+    path = optional_comfy_dir()
+    return str(path) if path is not None else None
 
 
 def _is_comfy_module(name: str) -> bool:
@@ -65,18 +66,20 @@ def _is_comfy_module(name: str) -> bool:
 @pytest.fixture(scope="module")
 def comfy_krea2():
     """Import real comfy on its CPU path, then put sys.modules back as found."""
+    configured = comfy_dir_configured()
+    comfy_dir = _comfy_dir()
     preserved = {n: m for n, m in sys.modules.items() if _is_comfy_module(n)}
     for name in preserved:
         sys.modules.pop(name, None)
     original_path, original_argv = list(sys.path), sys.argv
-    comfy_dir = _comfy_dir()
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     try:
         sys.argv = ["pytest-krea2-comfy-exactness", "--cpu"]
         try:
-            options = pytest.importorskip(
-                "comfy.options", reason="no ComfyUI on sys.path (comfy-canary job covers it)")
+            if not configured and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
+            import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
             model_module = pytest.importorskip("comfy.ldm.krea2.model")
@@ -85,7 +88,7 @@ def comfy_krea2():
         yield ops, model_module
     finally:
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or from_checkout(module, comfy_dir)]
+                if _is_comfy_module(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)
@@ -149,9 +152,13 @@ def _toy(comfy_krea2):
         multiplier=4, layers=BLOCKS, patch=PATCH, channels=CHANNELS,
         txtlayers=TXT_LAYERS, txtheads=TXT_HEADS, txtkvheads=TXT_HEADS,
         dtype=torch.float32, device="cpu", operations=ops.disable_weight_init)
-    # comfy builds parameters with torch.empty; a checkpoint load fills them.
-    for parameter in model.parameters():
-        torch.nn.init.normal_(parameter, mean=0.0, std=0.05)
+    # comfy builds parameters with torch.empty; a checkpoint load fills them, and
+    # ComfyUI freezes diffusion weights (comfy/model_base.py BaseModel.__init__:
+    # requires_grad_(False)) so torch does not fold every 3-D Linear input into one GEMM.
+    with torch.no_grad():
+        for parameter in model.parameters():
+            torch.nn.init.normal_(parameter, mean=0.0, std=0.05)
+    model.requires_grad_(False)
     return model
 
 

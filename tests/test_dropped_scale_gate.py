@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import struct
 import sys
 import types
@@ -36,6 +35,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from comfy_managed_helpers import (  # noqa: F401  # autouse fixture import.
     _isolated_process_state,
     _RecordingStore,
@@ -47,7 +47,7 @@ from dgx_monarch.nodes import loader_preflight
 from dgx_monarch.nodes.loaders import DGXMonarchUNETLoader
 from dgx_monarch.refusal import RefusalClass, RefusalTag, parse_leading_refusal_tag
 from dgx_monarch.safetensors_header import DTYPE_BITS, SafetensorsHeaderError
-from module_location_helpers import from_checkout
+from real_comfy_helpers import restore_comfy_modules
 from stock_prefix_checkouts import MASTER, RELEASE, compiled_only, loaded, package, write_checkout
 
 Spec = dict[str, tuple[str, list[int]]]
@@ -284,13 +284,16 @@ VENDOR_DITS = tuple(f"flux3_image_klein_{kind}.safetensors" for kind in (
     "bf16", "int8_convrot", "nvfp4", "sd_bf16", "sd_int8_convrot", "sd_nvfp4"))
 
 
-def _comfy_checkout() -> tuple[str, bool]:
-    named = os.environ.get("COMFYUI_DIR") or os.environ.get("COMFY_DIR")
-    return os.path.abspath(named or os.path.expanduser("~/ComfyUI")), named is not None
+def _comfy_checkout() -> tuple[str | None, bool]:
+    comfy_path = optional_comfy_dir()
+    return (str(comfy_path) if comfy_path is not None else None), comfy_dir_configured()
 
 
 def test_the_staged_flux3_files_pass_and_the_fp8r_variant_refuses():
-    directory = Path(_comfy_checkout()[0]) / "models" / "diffusion_models"
+    comfy_dir = _comfy_checkout()[0]
+    if comfy_dir is None:
+        pytest.skip("the FLUX.3 vendor files are not staged in this ComfyUI checkout")
+    directory = Path(comfy_dir) / "models" / "diffusion_models"
     fp8r = sorted(directory.glob("flux3_image_klein*fp8r*.safetensors"))
     if not fp8r or any(not (directory / name).is_file() for name in VENDOR_DITS):
         pytest.skip("the FLUX.3 vendor files are not staged in this ComfyUI checkout")
@@ -538,19 +541,18 @@ def _is_comfy_module(name: str) -> bool:
 def real_comfy():
     """Import real comfy.ops on CPU, then undo it (tests/test_auto_latent_downscale.py)."""
     comfy_dir, required = _comfy_checkout()
-    preserved = {name: module for name, module in sys.modules.items() if _is_comfy_module(name)}
-    for name in preserved:
+    before = dict(sys.modules)
+    for name in [n for n in before if _is_comfy_module(n)]:
         sys.modules.pop(name, None)
     original_path = list(sys.path)
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     original_argv = sys.argv
     try:
         sys.argv = ["pytest-dropped-scale-gate", "--cpu"]
         try:
-            if not required:
-                pytest.importorskip(
-                    "comfy.options", reason="no ComfyUI on sys.path (comfy-canary job covers it)")
+            if not required and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
             import comfy.options
 
             comfy.options.enable_args_parsing()
@@ -565,12 +567,7 @@ def real_comfy():
                               model_detection=comfy.model_detection,
                               memory_management=comfy.memory_management)
     finally:
-        gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or from_checkout(module, comfy_dir)]
-        for name in gone:
-            sys.modules.pop(name, None)
-        sys.modules.update(preserved)
-        sys.path[:] = original_path
+        restore_comfy_modules(before, original_path, comfy_dir)
 
 
 def _comfy_loaded_keys(comfy, monkeypatch, tensors: Spec, metadata) -> set[str]:

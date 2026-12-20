@@ -1244,10 +1244,10 @@ copied from historical evidence.
   [`model_store.py:473-480`](../src/dgx_monarch/actor/model_store.py#L473-L480 "anchor:snapshot").
   Retention, refusal, and recovery are covered by
   [`test_slab.py:258-281`](../tests/test_slab.py#L258-L281 "anchor:test_close_attempts_annex_after_primary_arena_failure"),
-  [`test_slab.py:1103-1114`](../tests/test_slab.py#L1103-L1114 "anchor:test_close_retains_live_export_until_retry"),
-  [`test_slab.py:1117-1152`](../tests/test_slab.py#L1117-L1152 "anchor:test_arena_fd_close_uncertainty_is_terminal_and_never_retried"),
-  [`test_slab.py:1155-1198`](../tests/test_slab.py#L1155-L1198 "anchor:test_partial_weight_slab_preserves_primary_and_retains_uncertain_arena"),
-  [`test_slab.py:1353-1391`](../tests/test_slab.py#L1353-L1391 "anchor:test_slab_load_exposed_baseexception_has_durable_owner"),
+  [`test_slab.py:1140-1151`](../tests/test_slab.py#L1140-L1151 "anchor:test_close_retains_live_export_until_retry"),
+  [`test_slab.py:1154-1189`](../tests/test_slab.py#L1154-L1189 "anchor:test_arena_fd_close_uncertainty_is_terminal_and_never_retried"),
+  [`test_slab.py:1192-1235`](../tests/test_slab.py#L1192-L1235 "anchor:test_partial_weight_slab_preserves_primary_and_retains_uncertain_arena"),
+  [`test_slab.py:1390-1428`](../tests/test_slab.py#L1390-L1428 "anchor:test_slab_load_exposed_baseexception_has_durable_owner"),
   [`test_slab_instruction_handoffs.py:524-631`](../tests/test_slab_instruction_handoffs.py#L524-L631 "anchor:test_failed_hook_restore_guards_slab_until_later_confirmed_restore"),
   [`test_store_ensure.py:505-551`](../tests/test_store_ensure.py#L505-L551 "anchor:test_fsdp_pin_close_failure_blocks_reuse_until_exact_resource_retry"),
   [`test_store_ensure.py:554-608`](../tests/test_store_ensure.py#L554-L608 "anchor:test_fsdp_pin_fd_close_is_never_retried_after_release_then_raise"),
@@ -1315,7 +1315,7 @@ Passing this check grants no model-gate verdict or hardware acceptance.
 |---|---|
 | Unexpected pip output or exit status must fail. | [`test_check_dependencies.py:77-93`](../tests/test_check_dependencies.py#L77-L93 "anchor:test_other_results_fail_without_download") |
 | Platform, package, download and installed-file mismatches must fail. | [`test_check_dependencies.py:96-118`](../tests/test_check_dependencies.py#L96-L118 "anchor:test_exception_requires_original_wheel") |
-| CPU jobs must use the reviewed GitHub-hosted images. | [`test_release_surfaces.py:515-535`](../tests/test_release_surfaces.py#L515-L535 "anchor:test_public_source_has_no_hardware_route") |
+| CPU jobs must use the reviewed GitHub-hosted images. | [`test_release_surfaces.py:520-540`](../tests/test_release_surfaces.py#L520-L540 "anchor:test_public_source_has_no_hardware_route") |
 
 Verified-update file ownership follows [troubleshooting entry 110](TROUBLESHOOTING.md#110-verified-update-refuses-color-matcher-test-files).
 The color-matcher allowance applies to bundled test files only and grants

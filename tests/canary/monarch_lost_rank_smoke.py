@@ -57,13 +57,15 @@ def run() -> dict[str, object]:
 
     observations: dict[str, object] = {}
     ports = [_free_port(), _free_port()]
-    # Each loop leads its own session, recorded for the runner (canary_sessions).
-    loops = [canary_sessions.start_session(
-        [sys.executable, __file__, "loop", f"tcp://127.0.0.1:{port}"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for port in ports]
-    canary_sessions.arm_deadline(lambda: canary_sessions.stop_sessions(loop.pid for loop in loops))
+    loops: list[subprocess.Popen] = []
     faults: list[tuple[float, str]] = []
     try:
+        # Each loop leads its own session, recorded for the runner (canary_sessions).
+        for port in ports:
+            loops.append(canary_sessions.start_session(
+                [sys.executable, __file__, "loop", f"tcp://127.0.0.1:{port}"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        canary_sessions.arm_deadline(lambda: canary_sessions.stop_sessions(loop.pid for loop in loops))
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline and not all(map(_listening, ports)):
             time.sleep(0.2)

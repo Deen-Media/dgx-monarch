@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import importlib
 import json
-import os
 import struct
 import sys
 from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch import mesh_safety
 from dgx_monarch import render_memory_price as rmp
 from dgx_monarch.mesh_safety import StockLoadCapacityError
@@ -60,7 +60,8 @@ def isolated_comfy_modules():
     restored exactly: what was present comes back, and everything the canary
     imported, by comfy name or by checkout path, goes.
     """
-    comfy_dir = os.path.abspath(os.environ.get("COMFY_DIR") or "../ComfyUI")
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
     preserved = {name: module for name, module in sys.modules.items() if _is_comfy_module(name)}
     for name in preserved:
         sys.modules.pop(name, None)
@@ -70,7 +71,7 @@ def isolated_comfy_modules():
         # Classify first, then pop: a namespace package's path re-resolves
         # through its parent in sys.modules while it is being read.
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or _from_checkout(module, comfy_dir)]
+                if _is_comfy_module(name) or (comfy_dir is not None and _from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)
@@ -288,21 +289,19 @@ def test_the_price_passes_metadata_and_weight_scales_to_detection(monkeypatch, t
 
 def test_the_bound_mirrors_comfys_own_formula(monkeypatch, tmp_path, isolated_comfy_modules):
     """Canary: the production bound equals comfy's flash-path formula."""
-    named = os.environ.get("COMFY_DIR")
-    comfy_dir = os.path.abspath(named or "../ComfyUI")
-    if not os.path.isdir(comfy_dir):
-        if named is not None:
-            # A named COMFY_DIR is the canary job's own contract. Skipping there
-            # reports the step green without ever comparing anything.
-            pytest.fail(f"COMFY_DIR names no ComfyUI checkout: {comfy_dir}")
+    required = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    if comfy_path is None:
         pytest.skip("no ComfyUI checkout (the comfy-canary workflow covers it)")
-    required = named is not None
+    comfy_dir = str(comfy_path)
     monkeypatch.syspath_prepend(comfy_dir)
     # model_base reaches cli_args through model_management.  Make Comfy choose
     # its CPU-safe path before its first import; this remains a formula canary,
     # not an accelerator or xFuser import test.
     monkeypatch.setattr(sys, "argv", ["pytest-render-memory-price", "--cpu"])
-    options = _comfy_module("comfy.options", required)
+    if not required and not has_comfy_options(comfy_dir):
+        pytest.skip("no ComfyUI checkout (the comfy-canary workflow covers it)")
+    options = importlib.import_module("comfy.options")
     options.enable_args_parsing()
     comfy_mb = _comfy_module("comfy.model_base", required)
     comfy_mm = _comfy_module("comfy.model_management", required)

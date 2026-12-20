@@ -154,6 +154,74 @@ TESTS = {
             own = [h for h in logger.handlers if type(h).__module__ == "logging"]
             assert logger.propagate is False and len(own) == 1
     ''',
+    "test_h_handler_mutation.py": '''
+        import logging
+
+        import pytest
+
+
+        class _ListHandler(logging.Handler):
+            def __init__(self):
+                super().__init__()
+                self.records = []
+
+            def emit(self, record):
+                self.records.append(self.format(record))
+
+
+        class _TagFilter(logging.Filter):
+            def __init__(self, tag):
+                super().__init__()
+                self.tag = tag
+
+            def filter(self, record):
+                tags = getattr(record, "tags", "")
+                record.tags = f"{tags},{self.tag}" if tags else self.tag
+                return True
+
+
+        _SHARED_HANDLER = _ListHandler()
+        _ORIG_FMT = logging.Formatter("%(levelname)s:%(tags)s:%(message)s")
+        _FILTER_A = _TagFilter("a")
+        _FILTER_B = _TagFilter("b")
+        _SHARED_HANDLER.setLevel(logging.INFO)
+        _SHARED_HANDLER.setFormatter(_ORIG_FMT)
+        _SHARED_HANDLER.addFilter(_FILTER_A)
+        _SHARED_HANDLER.addFilter(_FILTER_B)
+        for _name in ("dgx_monarch.shared_a", "dgx_monarch.shared_b"):
+            _log = logging.getLogger(_name)
+            _log.setLevel(logging.DEBUG)
+            _log.propagate = False
+            _log.addHandler(_SHARED_HANDLER)
+
+
+        def test_mutates_existing_handler_level_formatter_and_filter_order():
+            _SHARED_HANDLER.setLevel(logging.ERROR)
+            _SHARED_HANDLER.setFormatter(logging.Formatter("%(message)s"))
+            _SHARED_HANDLER.filters[:] = [_FILTER_B, _FILTER_A]
+
+
+        def test_existing_handler_identity_and_settings_are_restored():
+            for name in ("dgx_monarch.shared_a", "dgx_monarch.shared_b"):
+                logger = logging.getLogger(name)
+                own = [h for h in logger.handlers if not type(h).__module__.startswith("_pytest.")]
+                assert own == [_SHARED_HANDLER]
+                assert own[0] is _SHARED_HANDLER
+            assert _SHARED_HANDLER.level == logging.INFO
+            assert _SHARED_HANDLER.formatter is _ORIG_FMT
+            assert _SHARED_HANDLER.filters == [_FILTER_A, _FILTER_B]
+            _SHARED_HANDLER.records.clear()
+            logging.getLogger("dgx_monarch.shared_a").debug("suppressed")
+            logging.getLogger("dgx_monarch.shared_a").info("from-a")
+            logging.getLogger("dgx_monarch.shared_b").info("from-b")
+            assert _SHARED_HANDLER.records == ["INFO:a,b:from-a", "INFO:a,b:from-b"]
+
+
+        @pytest.mark.xfail(reason="expected body failure, not logging leak")
+        def test_xfail_with_handler_mutation_stays_failed():
+            _SHARED_HANDLER.setLevel(logging.CRITICAL)
+            assert False
+    ''',
 }
 
 
@@ -197,10 +265,17 @@ def test_each_leak_is_named_and_put_back_and_clean_tests_pass(tmp_path):
             in out)
     assert ("If a library adds a handler to the root logger when it is first imported, "
             "the test named is the one that imported it first") in out
+    assert "ERROR tests/test_h_handler_mutation.py::test_mutates_existing_handler_level_formatter_and_filter_order" in out
+    assert "ERROR tests/test_h_handler_mutation.py::test_xfail_with_handler_mutation_stays_failed" in out
+    # Shared handler attached to two loggers is captured and reported once per leak.
+    assert "short test summary info" in out
+    detail = out.split("short test summary info", 1)[0]
+    assert detail.count("handler _ListHandler:") == 2
+    assert "test_existing_handler_identity_and_settings_are_restored" not in out
     # Every test that reads the state after a leak passes: the guard put it back,
     # and left a logger the package configured during a test as it was configured.
     assert "FAILED" not in out
     assert "test_g_late_import.py" not in out.split("short test summary info")[-1]
-    assert "4 errors" in out and "16 passed" in out
+    assert "6 errors" in out and "18 passed" in out and "1 xfailed" in out
     assert "test_d_clean.py" not in out.split("short test summary info")[-1]
     assert "logging guard: the session ends" not in out

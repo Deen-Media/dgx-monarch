@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import ast
 import inspect
-import os
 import sys
 import tempfile
 import types
@@ -27,6 +26,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, optional_comfy_dir
 from dgx_monarch.adapters import qwen_image21 as q21
 from dgx_monarch.adapters.base import InjectionContext, UnsupportedModelError
 from dgx_monarch.adapters.qwen_image21 import (
@@ -184,11 +184,14 @@ def test_a_cache_handed_over_refuses_whatever_the_device(monkeypatch, seam):
 # Real ComfyUI, in a spawned child: comfy's argument parsing is process-global.
 
 def _comfy_dir() -> Path | None:
-    raw = os.environ.get("COMFY_DIR") or os.environ.get("COMFYUI_DIR")
-    if not raw:
+    path = optional_comfy_dir()
+    if path is None:
         return None
-    path = Path(raw)
-    return path if (path / "comfy" / "options.py").is_file() else None
+    if not (path / "comfy" / "options.py").is_file():
+        if comfy_dir_configured():
+            pytest.fail(f"COMFYUI_DIR or COMFY_DIR names no ComfyUI checkout: {path}")
+        return None
+    return path
 
 
 # (patcher is_dynamic, cache options, prefix_cache handed over).

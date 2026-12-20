@@ -18,13 +18,14 @@ ComfyUI of 0.44.0 or newer that lacks it fails (comfy_version_helpers).
 """
 from __future__ import annotations
 
-import os
 import sys
 from types import SimpleNamespace
 
 import pytest
 import torch
 
+import test_h3_sharded_masked_rows_comfy as masked
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from comfy_version_helpers import skip_or_fail
 from dgx_monarch import h3_context_windows as windows
 from dgx_monarch import h3_rows
@@ -34,7 +35,6 @@ from dgx_monarch.nodes.common import MeshSpec, ModelSpec
 from dgx_monarch.nodes.h3_context_windows import DGXMonarchMiniMaxH3ContextWindows
 from module_location_helpers import from_checkout
 
-COMFY_DIR = os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
 SETTINGS = [
     {"context_length": 124, "context_overlap": 39},
     {"context_length": 22, "context_overlap": 5},
@@ -50,31 +50,36 @@ def _is_comfy_module(name: str) -> bool:
 @pytest.fixture(scope="module")
 def comfy():
     """Import real ComfyUI, then leave sys.modules as found."""
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
     preserved = {n: m for n, m in sys.modules.items() if _is_comfy_module(n)}
     for name in preserved:
         sys.modules.pop(name, None)
     path_before = list(sys.path)
     argv_before = sys.argv
-    if os.path.isdir(COMFY_DIR) and COMFY_DIR not in sys.path:
-        sys.path.insert(0, COMFY_DIR)
+    if comfy_dir is not None and comfy_dir not in sys.path:
+        sys.path.insert(0, comfy_dir)
     try:
         sys.argv = ["pytest-h3-context-windows-comfy", "--cpu"]
         try:
-            options = pytest.importorskip(
-                "comfy.options", reason="no ComfyUI on sys.path (comfy-canary job covers it)")
+            if not configured and not has_comfy_options(comfy_path):
+                pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
+            import comfy.options as options
             options.enable_args_parsing()
-            model_patcher = pytest.importorskip("comfy.model_patcher")
+            import comfy.model_patcher as model_patcher
             try:
                 # Gated on comfy.* above: tests/test_release_surfaces.py
                 # admits only comfy.* import gates outside the dev extra.
                 import comfy_extras.nodes_context_windows as nodes_context_windows
+            except ModuleNotFoundError as exc:
+                if exc.name in {"comfy_extras", "comfy_extras.nodes_context_windows"}:
+                    skip_or_fail(options, f"MiniMax H3 context windows ({exc.name})")
+                raise
+            try:
                 import comfy_extras.nodes_minimax_h3 as nodes_minimax_h3
             except ModuleNotFoundError as exc:
-                if exc.name in {
-                    "comfy_extras",
-                    "comfy_extras.nodes_context_windows",
-                    "comfy_extras.nodes_minimax_h3",
-                }:
+                if exc.name in {"comfy_extras", "comfy_extras.nodes_minimax_h3"}:
                     skip_or_fail(options, f"MiniMax H3 context windows ({exc.name})")
                 raise
             if not hasattr(nodes_context_windows, "MiniMaxH3ContextWindowsNode") or not hasattr(
@@ -98,7 +103,7 @@ def comfy():
             patcher_extension=comfy.patcher_extension, utils=comfy.utils)
     finally:
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or from_checkout(module, COMFY_DIR)]
+                if _is_comfy_module(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)
@@ -612,8 +617,6 @@ def _compare_carried_window(comfy, monkeypatch, noise, model_conds):
     """Pass the second window's actual masks and packed rows through both inner forwards."""
     from comfy import ops
     from comfy.ldm.modules import attention
-
-    import test_h3_sharded_masked_rows_comfy as masked
 
     runtime = SimpleNamespace(h3=comfy.h3, ops=ops, attention=attention)
     model = masked._tiny(runtime)

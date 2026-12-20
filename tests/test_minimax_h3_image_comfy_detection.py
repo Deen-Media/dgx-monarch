@@ -18,8 +18,6 @@ from __future__ import annotations
 
 import inspect
 import json
-import os
-import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,28 +26,29 @@ import pytest
 import torch
 
 import minimax_h3_image_headers as h3i
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import H3_RELEASE, parse_version_tuple, skip_or_fail
 from dgx_monarch.adapters import minimax_h3_image_header as h3_image
 from dgx_monarch.adapters.detect import detect_family_from_keys
+from dgx_monarch.adapters.int8_linear_layout import comfy_checkout_version
 from module_location_helpers import from_checkout
 
 _DTYPES = {"F32": torch.float32, "BF16": torch.bfloat16, "F16": torch.float16,
            "U8": torch.uint8, "I8": torch.int8, "F8_E4M3": torch.float8_e4m3fn}
 
 
-def _comfy_dir() -> str:
-    value = os.environ.get("COMFYUI_DIR") or os.environ.get("COMFY_DIR") or "~/ComfyUI"
-    return os.path.abspath(os.path.expanduser(value))
+def _comfy_dir() -> str | None:
+    path = optional_comfy_dir()
+    return str(path) if path is not None else None
 
 
 # ComfyUI 0.45.0 added MiniMax-H3-Image; a tree at or past it must carry the family.
 _FAMILY_SINCE = (0, 45, 0)
 
 
-def _comfy_version(comfy_dir: str) -> tuple[int, ...] | None:
-    """The checkout's ``comfyui_version.py`` version, read as tools/fp8_paths.py reads it."""
-    path = Path(comfy_dir) / "comfyui_version.py"
-    found = re.search(r'__version__\s*=\s*"(\d+)\.(\d+)\.(\d+)', path.read_text()) if path.is_file() else None
-    return tuple(int(part) for part in found.groups()) if found else None
+def _comfy_version(comfy_dir: str | None) -> tuple[int, int, int] | None:
+    """The checkout's ``comfyui_version.py`` version as a comparable tuple."""
+    return None if comfy_dir is None else parse_version_tuple(comfy_checkout_version(Path(comfy_dir)))
 
 
 def _is_comfy_module(name: str) -> bool:
@@ -59,22 +58,32 @@ def _is_comfy_module(name: str) -> bool:
 @pytest.fixture(scope="module")
 def comfy():
     """Import real comfy on its CPU path, then put sys.modules back as found."""
+    configured = comfy_dir_configured()
     comfy_dir = _comfy_dir()
     preserved = {n: m for n, m in sys.modules.items() if _is_comfy_module(n)}
     for name in preserved:
         sys.modules.pop(name, None)
     original_path = list(sys.path)
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     original_argv = sys.argv
     try:
         sys.argv = ["pytest-minimax-h3-image-detection", "--cpu"]
         try:
-            options = pytest.importorskip("comfy.options", reason="no ComfyUI checkout on sys.path")
+            if not configured and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI checkout on sys.path")
+            import comfy.options as options
+
             options.enable_args_parsing()
-            detection = pytest.importorskip("comfy.model_detection")
-            supported = pytest.importorskip("comfy.supported_models")
-            minimax = pytest.importorskip("comfy.ldm.minimax.model")
+            import comfy.model_detection as detection
+            import comfy.supported_models as supported
+
+            try:
+                import comfy.ldm.minimax.model as minimax
+            except ModuleNotFoundError as exc:
+                if exc.name in {"comfy.ldm", "comfy.ldm.minimax", "comfy.ldm.minimax.model"}:
+                    skip_or_fail(options, f"MiniMax H3 model ({exc.name})", since=H3_RELEASE)
+                raise
         finally:
             sys.argv = original_argv
         version = _comfy_version(comfy_dir)
@@ -88,7 +97,7 @@ def comfy():
                               has_family=has_family, older=older)
     finally:
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or from_checkout(module, comfy_dir)]
+                if _is_comfy_module(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)

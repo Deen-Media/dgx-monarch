@@ -613,3 +613,36 @@ def test_worker_start_refuses_with_the_driver_text(isolated_policy, monkeypatch,
     assert result.returncode != 0
     assert result.stderr.splitlines()[-1] == f"dgx_monarch.config_schema.ClusterConfigError: {caught.value}"
     assert "monarch._rust_bindings" not in result.stderr
+
+
+def test_worker_start_conflicting_policy_stops_before_listener_startup(isolated_policy, monkeypatch, tmp_path):
+    """Conflicting ambient policy refuses inside worker_loop.main before Monarch transport or listener startup."""
+    import types
+
+    from dgx_monarch.cli import actor_ledger, worker_loop
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("DGXM_RDMA_QP_SPLIT", "2")
+    monkeypatch.setattr(sys, "argv", ["worker_loop", "--address", "tcp://127.0.0.1:26651"])
+
+    started: list[str] = []
+    fake_monarch = types.ModuleType("monarch")
+    fake_actor = types.ModuleType("monarch.actor")
+    fake_actor.enable_transport = lambda *a, **kw: started.append("enable_transport")
+    fake_actor.run_worker_loop_forever = lambda *a, **kw: started.append("run_worker_loop_forever")
+    fake_monarch.actor = fake_actor
+    monkeypatch.setitem(sys.modules, "monarch", fake_monarch)
+    monkeypatch.setitem(sys.modules, "monarch.actor", fake_actor)
+    monkeypatch.setattr(actor_ledger, "publish_loop", lambda *a, **kw: started.append("publish_loop") or True)
+    monkeypatch.setattr(actor_ledger, "start_tracker", lambda *a, **kw: started.append("start_tracker"))
+
+    saved_umask = os.umask(0o022)
+    os.umask(saved_umask)
+    try:
+        with pytest.raises(ClusterConfigError, match="DGXM_RDMA_QP_SPLIT"):
+            worker_loop.main()
+    finally:
+        os.umask(saved_umask)
+    assert started == []

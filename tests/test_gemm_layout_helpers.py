@@ -27,9 +27,13 @@ from collections import Counter
 import pytest
 import torch
 
+import pad_rows_comfy_helpers as pad_rows_helpers
 import test_boogu_comfy_exactness as boogu_file
 import test_chroma_pad_exclusion as chroma_file
+import test_ernie_stock_equivalence as ernie_file
+import test_flux3_comfy_exactness as flux3_file
 import test_flux_pad_exclusion as flux_harness
+import test_hunyuan_stock_equivalence as hunyuan_file
 from gemm_layout_helpers import (
     Comparisons,
     Layout,
@@ -352,6 +356,11 @@ def test_the_stand_ins_hand_a_rank_its_rows_back_in_a_tensor_of_their_own(
         assert Layout.of(back) == Layout.dense(batch, local, boogu_file.HEADS, dim), (
             rank, Layout.of(back))
         assert back.is_contiguous()
+    # The four StockKernelHarness / _Recorder xfuser-entry stand-ins return dense rank rows too.
+    for label, backs in _xfuser_harness_calls(monkeypatch, batch, local, heads, dim):
+        for rank, back in enumerate(backs):
+            assert Layout.of(back) == wanted and back.is_contiguous(), (label, rank, Layout.of(back))
+            assert _as_the_pack_reshapes(back) == Layout.dense(batch, local, heads * dim), (label, rank)
     # A made-host test puts a view on those rows itself, and only then is one
     # there (one batch item, or a share of one row, folds all the same).
     hand_back(monkeypatch, sys.modules, in_a_view_torch_cannot_fold)
@@ -394,6 +403,45 @@ def _whole_axis_call(monkeypatch, batch: int, local: int, dim: int) -> list:
     if errors:
         raise errors[0]
     return backs
+
+
+def _xfuser_harness_calls(monkeypatch, batch: int, local: int, heads: int, dim: int) -> list[tuple[str, list]]:
+    """Run the xfuser-entry attend stand-ins in pad_rows, Ernie, FLUX.3, and Hunyuan on two rank threads."""
+    def flat_kernel(q, _k, _v, _heads):
+        return q * 2.0
+
+    generator = _generator()
+    q_shards = [torch.randn(batch, local, heads, dim, generator=generator) for _ in range(WORLD)]
+    k_full = torch.randn(batch, WORLD * local, heads, dim, generator=generator)
+    v_full = torch.randn(batch, WORLD * local, heads, dim, generator=generator)
+    results: list[tuple[str, list]] = []
+    harnesses = (
+        ("pad_rows_comfy_helpers.StockKernelHarness", pad_rows_helpers.StockKernelHarness(WORLD, flat_kernel)),
+        ("test_ernie_stock_equivalence._StockKernelHarness", ernie_file._StockKernelHarness(WORLD, flat_kernel)),
+        ("test_flux3_comfy_exactness._StockKernelHarness", flux3_file._StockKernelHarness(WORLD, flat_kernel)),
+        ("test_hunyuan_stock_equivalence._Recorder", hunyuan_file._Recorder(WORLD)),
+    )
+    for label, harness in harnesses:
+        backs: list = [None] * WORLD
+        errors: list = []
+
+        def body(rank, harness=harness, backs=backs, errors=errors):
+            try:
+                flux_harness._LOCAL.rank = rank
+                backs[rank] = harness.attend("xfuser", q_shards[rank], k_full, v_full)
+            except BaseException as exc:  # re-raised below
+                errors.append(exc)
+                harness.fabric.barrier.abort()
+
+        threads = [threading.Thread(target=body, args=(rank,)) for rank in range(WORLD)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        if errors:
+            raise errors[0]
+        results.append((label, backs))
+    return results
 
 
 def _yunchangs_all_to_all():
@@ -463,5 +511,9 @@ def test_yunchangs_own_all_to_all_returns_the_layout_the_stand_ins_return(
         None, torch.zeros(batch, WORLD * local, boogu_file.HEADS // WORLD, dim), 1, 2)
     for back in _whole_axis_call(monkeypatch, batch, local, dim):
         assert Layout.of(back) == Layout.of(like)
+    for label, backs in _xfuser_harness_calls(monkeypatch, batch, local, heads, dim):
+        for back in backs:
+            assert Layout.of(back) == Layout.of(real), label
+            assert _as_the_pack_reshapes(back) == _as_the_pack_reshapes(real), label
     # The other direction, the head scatter, returns contiguous rows too.
     assert library.SeqAllToAll4D.apply(None, whole[:, :local], 2, 1).is_contiguous()

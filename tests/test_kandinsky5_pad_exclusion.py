@@ -226,15 +226,17 @@ def test_public_forward_tracks_stock_shape_and_values(
 @pytest.mark.parametrize("nest", [True, False])
 def test_a_forward_reentered_from_a_block_keeps_the_outer_pads(monkeypatch, comfy_kandinsky5,
                                                                 nest):
-    """A visual block that runs the model once more, as a patch or wrapper might,
-    re-enters the forward, which names its own pad rows; on return the outer forward
-    finds its own rows again, so no pad (NaN here) reaches its output and the result
-    is stock's."""
+    """A visual block that runs the model once more on a different unpadded
+    geometry clears the active pad rows during the inner call; on return the
+    outer forward must restore its own NaN-filled pad rows so no pad reaches
+    its output."""
     model = _toy(comfy_kandinsky5)
-    latent = (1, 6, 6)  # 9 visual tokens: one pad row on two ranks
-    inputs = _inputs(latent, 1)
-    expected, _calls, kernel = _stock(monkeypatch, comfy_kandinsky5, model, inputs,
-                                      _tokens(latent))
+    outer_latent = (1, 6, 6)  # 9 visual tokens: one pad row on two ranks
+    inner_latent = (1, 6, 8)  # 12 visual tokens: even, clears pads[0]
+    outer_inputs = _inputs(outer_latent, 1)
+    inner_inputs = _inputs(inner_latent, 1)
+    expected, _calls, kernel = _stock(monkeypatch, comfy_kandinsky5, model, outer_inputs,
+                                      _tokens(outer_latent))
     nan_pads(monkeypatch)
     harness = install(monkeypatch, kernel)
     models = replicas(model)
@@ -242,24 +244,29 @@ def test_a_forward_reentered_from_a_block_keeps_the_outer_pads(monkeypatch, comf
     for rank_model in models:
         Kandinsky5Adapter().inject_usp(rank_model, InjectionContext(
             topology_sp=WORLD, usp_attention=dispatch, pure_ulysses=True))
+    entered_by_rank: list[bool] = [False] * WORLD
 
     def call(rank_model):
+        rank_idx = models.index(rank_model)
         entered: list[bool] = []
 
         def reenter(_module, _args, _kwargs):
             if nest and not entered:
                 entered.append(True)
-                rank_model._forward(*inputs, transformer_options={})
+                entered_by_rank[rank_idx] = True
+                rank_model._forward(*inner_inputs, transformer_options={})
 
         block = rank_model.visual_transformer_blocks[0]
         handle = block.register_forward_pre_hook(reenter, with_kwargs=True)
         try:
-            return rank_model._forward(*inputs, transformer_options={})
+            return rank_model._forward(*outer_inputs, transformer_options={})
         finally:
             handle.remove()
 
     outputs = run_ranks(harness, models, call)
+    assert entered_by_rank == [nest] * WORLD
     assert not torch.isnan(outputs[0]).any()
+    assert torch.equal(outputs[0], outputs[1])
     assert same(outputs[0], expected)
 
 

@@ -17,31 +17,31 @@ from pathlib import Path
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, optional_comfy_dir
 from dgx_monarch.adapters.cfg_pad_rows import TEXT_ROWS
 from module_location_helpers import from_checkout
 
 
 def _comfy_dir() -> Path | None:
-    value = os.environ.get("COMFY_DIR") or os.environ.get("COMFYUI_DIR")
-    if not value:
+    path = optional_comfy_dir()
+    if path is None:
         return None
-    path = Path(value)
-    return path if (path / "comfy" / "ldm" / "mage_flow" / "model.py").is_file() else None
-
-
-COMFY_DIR = _comfy_dir()
-pytestmark = pytest.mark.skipif(COMFY_DIR is None, reason="current ComfyUI Mage source is unavailable")
+    if not (path / "comfy" / "ldm" / "mage_flow" / "model.py").is_file():
+        if comfy_dir_configured() and not (path / "comfy" / "options.py").is_file():
+            pytest.fail(f"COMFYUI_DIR or COMFY_DIR names no ComfyUI checkout: {path}")
+        return None
+    return path
 
 
 def _is_comfy_module(name: str) -> bool:
     return name in ("folder_paths", "comfy") or name.startswith(("comfy.", "comfy_"))
 
 
-def _from_checkout(module: object) -> bool:
+def _from_checkout(module: object, comfy_dir: Path | None) -> bool:
     """Does this module's file live under the checkout? A real comfy import
     also adds node_helpers, nodes, execution, latent_preview, server and more
     under no comfy prefix, and those must leave with it."""
-    return COMFY_DIR is not None and from_checkout(module, os.path.abspath(str(COMFY_DIR)))
+    return comfy_dir is not None and from_checkout(module, os.path.abspath(str(comfy_dir)))
 
 
 @pytest.fixture(autouse=True)
@@ -55,6 +55,9 @@ def _isolate_comfy_modules():
     snapshot goes back exactly: present names return, everything imported
     here goes.
     """
+    comfy_dir = _comfy_dir()
+    if comfy_dir is None:
+        pytest.skip("current ComfyUI Mage source is unavailable")
     preserved = {name: module for name, module in sys.modules.items() if _is_comfy_module(name)}
     for name in preserved:
         sys.modules.pop(name, None)
@@ -66,7 +69,7 @@ def _isolate_comfy_modules():
         # Classify first, then pop: a namespace package's path re-resolves
         # through its parent in sys.modules while it is being read.
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or _from_checkout(module)]
+                if _is_comfy_module(name) or _from_checkout(module, comfy_dir)]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)
@@ -75,9 +78,10 @@ def _isolate_comfy_modules():
 
 
 def _prepare_comfy() -> None:
-    assert COMFY_DIR is not None
-    if str(COMFY_DIR) not in sys.path:
-        sys.path.insert(0, str(COMFY_DIR))
+    comfy_dir = _comfy_dir()
+    assert comfy_dir is not None
+    if str(comfy_dir) not in sys.path:
+        sys.path.insert(0, str(comfy_dir))
     sys.argv = ["mage-flow-cpu-differential", "--cpu"]
     import comfy.options
 
@@ -166,7 +170,6 @@ def _run_ranks(target, collective: _SimulatedUSP) -> None:
 
 
 def _rank_forward(rank, state, x, timestep, context, refs, rank_context, attention, output) -> None:
-    assert COMFY_DIR is not None
     _prepare_comfy()
     import comfy.ops as ops
     from comfy.ldm.mage_flow.model import MageFlowTransformer2DModel
@@ -180,9 +183,11 @@ def _rank_forward(rank, state, x, timestep, context, refs, rank_context, attenti
             dtype=torch.float32, device=torch.device("cpu"), operations=ops.disable_weight_init,
     )
     model.load_state_dict(state)
+    model.requires_grad_(False)
     rank_context.rank = rank
     MageFlowAdapter().inject_usp(model, InjectionContext(2, attention))
-    output[rank] = model._forward(x, timestep, context, ref_latents=refs).detach()
+    with torch.no_grad():
+        output[rank] = model._forward(x, timestep, context, ref_latents=refs).detach()
 
 
 @pytest.mark.parametrize("reference_count", (0, 1, 3))
@@ -214,7 +219,6 @@ def test_a_rank_failure_releases_its_peer_and_restores_the_hooks():
 
 def _usp_differential(reference_count: int, rank_forward) -> None:
     """Stock MageFlow against two USP ranks running rank_forward, on CPU."""
-    assert COMFY_DIR is not None
     _prepare_comfy()
     import comfy.ops as ops
     from comfy.ldm.mage_flow.model import MageFlowTransformer2DModel
@@ -226,13 +230,16 @@ def _usp_differential(reference_count: int, rank_forward) -> None:
         num_attention_heads=2, joint_attention_dim=16, axes_dims_rope=(2, 2, 4),
         dtype=torch.float32, device=torch.device("cpu"), operations=ops.disable_weight_init,
     )
-    for parameter in model.parameters():
-        torch.nn.init.normal_(parameter, mean=0.0, std=0.02)
+    with torch.no_grad():
+        for parameter in model.parameters():
+            torch.nn.init.normal_(parameter, mean=0.0, std=0.02)
+    model.requires_grad_(False)
     x = torch.randn(2, 4, 3, 5)  # odd axes exercise Mage's centring convention
     timestep = torch.tensor([0.25, 0.75])
     context = torch.randn(2, 3, 16)  # text length 3 forces a USP pad row
     refs = [torch.randn(2, 4, 3, 5) for _ in range(reference_count)]
-    expected = model._forward(x, timestep, context, ref_latents=refs).detach()
+    with torch.no_grad():
+        expected = model._forward(x, timestep, context, ref_latents=refs).detach()
 
     collective = _SimulatedUSP()
     import dgx_monarch.adapters.mage_flow as mage
@@ -298,10 +305,14 @@ def _tiny_mage(state=None):
         dtype=torch.float32, device=torch.device("cpu"), operations=ops.disable_weight_init,
     )
     if state is None:
-        for parameter in model.parameters():
-            torch.nn.init.normal_(parameter, mean=0.0, std=0.02)
+        with torch.no_grad():
+            for parameter in model.parameters():
+                torch.nn.init.normal_(parameter, mean=0.0, std=0.02)
     else:
         model.load_state_dict(state)
+    # ComfyUI freezes diffusion weights (comfy/model_base.py BaseModel.__init__:
+    # requires_grad_(False)) so torch does not fold every 3-D Linear input into one GEMM.
+    model.requires_grad_(False)
     return model
 
 

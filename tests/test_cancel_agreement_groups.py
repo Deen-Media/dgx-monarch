@@ -18,14 +18,13 @@ from __future__ import annotations
 
 import json
 import os
-import socket
-import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 import xfuser.core.distributed  # noqa: F401  (a required dependency: a skip would hide the agreement in CI)
 
+import rank_port_helpers
 from rank_exit_helpers import ENDING
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -106,31 +105,22 @@ print(json.dumps(record), flush=True)
 """ + ENDING
 
 
-def _free_port() -> str:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return str(probe.getsockname()[1])
-
-
 def _run(tmp_path: Path, topology: dict, agree: bool, init_s: int) -> list[dict]:
-    scenario = {"topology": topology, "agree": agree, "steps": STEPS, "init_s": init_s,
-                "wait_s": WAIT_S, "done_dir": str(tmp_path)}
-    port = _free_port()
     env = {**os.environ, "PYTHONPATH": str(SRC), "OMP_NUM_THREADS": "1", "CUDA_VISIBLE_DEVICES": ""}
-    ranks = [subprocess.Popen([sys.executable, "-c", _RANK, str(rank), port, json.dumps(scenario)],
-                              env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-             for rank in range(4)]
-    reports = []
-    try:
-        for process in ranks:
-            out, err = process.communicate(timeout=init_s + 90)
-            assert process.returncode == 0, err[-3000:]
-            reports.append(json.loads(out.strip().splitlines()[-1]))
-    finally:
-        for process in ranks:
-            if process.poll() is None:
-                process.kill()
-                process.communicate()
+    attempt = 0
+
+    def argv_for(port: str) -> list[list[str]]:
+        nonlocal attempt
+        attempt += 1
+        done_dir = tmp_path / f"attempt-{attempt}"
+        done_dir.mkdir(parents=True, exist_ok=True)
+        scenario = {"topology": topology, "agree": agree, "steps": STEPS, "init_s": init_s,
+                    "wait_s": WAIT_S, "done_dir": str(done_dir)}
+        payload = json.dumps(scenario)
+        return [[sys.executable, "-c", _RANK, str(rank), port, payload] for rank in range(4)]
+
+    outputs = rank_port_helpers.run_ranks(argv_for, env=env, timeout=init_s + 90)
+    reports = [json.loads(out.strip().splitlines()[-1]) for out in outputs]
     return sorted(reports, key=lambda report: report["rank"])
 
 

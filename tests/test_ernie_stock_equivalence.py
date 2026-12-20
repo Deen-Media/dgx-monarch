@@ -31,7 +31,6 @@ importable.
 from __future__ import annotations
 
 import copy
-import os
 import platform
 import sys
 import threading
@@ -39,15 +38,15 @@ import threading
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch.adapters import base
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.ernie import ErnieAdapter
 from module_location_helpers import from_checkout
-from pad_rows_comfy_helpers import assert_ring_pad_refusal, grant_ring_pad_waiver
-from test_flux_pad_exclusion import _LOCAL, _Harness, _install_stubs, _rank
+from pad_rows_comfy_helpers import assert_ring_pad_refusal, grant_ring_pad_waiver, nan_pads
+from test_flux_pad_exclusion import _LOCAL, _a_ranks_rows_back, _Harness, _install_stubs, _rank
 
 WORLD = 2
-COMFY_DIR = os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
 HIDDEN, HEADS, TEXT_DIM, CHANNELS = 32, 2, 24, 4
 # (latent grid, text rows): even joint, odd text, odd image, both odd.
 SHAPES = [((3, 4), 4), ((3, 4), 5), ((3, 3), 4), ((3, 3), 5)]
@@ -70,18 +69,22 @@ def _is_comfy_module(name: str) -> bool:
 @pytest.fixture(scope="module")
 def comfy_ernie():
     """Import real `comfy.ldm.ernie.model`, then leave sys.modules as found."""
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
     preserved = {n: m for n, m in sys.modules.items() if _is_comfy_module(n)}
     for name in preserved:
         sys.modules.pop(name, None)
     path_before = list(sys.path)
     argv_before = sys.argv
-    if os.path.isdir(COMFY_DIR) and COMFY_DIR not in sys.path:
-        sys.path.insert(0, COMFY_DIR)
+    if comfy_dir is not None and comfy_dir not in sys.path:
+        sys.path.insert(0, comfy_dir)
     try:
         sys.argv = ["pytest-ernie-stock-equivalence", "--cpu"]
         try:
-            options = pytest.importorskip(
-                "comfy.options", reason="no ComfyUI on sys.path (comfy-canary job covers it)")
+            if not configured and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
+            import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
             ernie_model = pytest.importorskip("comfy.ldm.ernie.model")
@@ -92,7 +95,7 @@ def comfy_ernie():
         # Classify first, then pop: a namespace package's path re-resolves
         # through its parent in sys.modules while it is being read.
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or from_checkout(module, COMFY_DIR)]
+                if _is_comfy_module(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)
@@ -110,9 +113,13 @@ def _tiny_ernie(comfy_ernie):
         operations=ops.disable_weight_init,
     )
     # comfy builds state-dict parameters with torch.empty; a real load fills
-    # them from a checkpoint, so a toy run fills them here.
-    for parameter in model.parameters():
-        torch.nn.init.normal_(parameter, std=0.2)
+    # them from a checkpoint, so a toy run fills them here, and ComfyUI freezes
+    # diffusion weights (comfy/model_base.py BaseModel.__init__: requires_grad_(False))
+    # so torch does not fold every 3-D Linear input into one GEMM regardless of strides.
+    with torch.no_grad():
+        for parameter in model.parameters():
+            torch.nn.init.normal_(parameter, std=0.2)
+    model.requires_grad_(False)
     return model
 
 
@@ -134,7 +141,6 @@ class _StockKernelHarness(_Harness):
 
     def attend(self, entry, q, k, v):
         rank = _rank()
-        local = q.shape[1]
         if entry == "xfuser":
             # xfuser's own call holds only this rank's queries; gather them so
             # the kernel sees stock's full rows, then keep this rank's share.
@@ -143,7 +149,7 @@ class _StockKernelHarness(_Harness):
         flat = [t.reshape(batch, -1, heads * dim) for t in (q, k, v)]
         self.seen[rank].append((entry, *flat))
         out = self.kernel(*flat, heads).reshape(batch, rows, heads, dim)
-        return out[:, rank * local:(rank + 1) * local] if entry == "xfuser" else out
+        return _a_ranks_rows_back(out, self.world, rank) if entry == "xfuser" else out
 
 
 def _plain(value):
@@ -231,12 +237,14 @@ def test_pure_ulysses_hands_every_kernel_stock_operands_and_returns_stock_bits(
 
 @pytest.mark.parametrize("nest", [True, False])
 def test_a_forward_reentered_from_a_layer_keeps_the_outer_pads(monkeypatch, comfy_ernie, nest):
-    """A layer that runs the model once more, as a patch or wrapper might, re-enters
-    the forward, which names its own pad rows; on return the outer forward finds its
-    own rows again, so its later layers leave the pad out as stock's call has none."""
+    """A layer that runs the model once more on a different unpadded geometry
+    clears the active pad rows during the inner call; on return the outer forward
+    must restore its own NaN-filled pad rows so later layers still exclude them."""
     model = _tiny_ernie(comfy_ernie)
-    inputs = _inputs((3, 4), 5, 1)  # an odd joint stream: one pad row on two ranks
-    expected, _stock_calls, kernel = _stock(monkeypatch, comfy_ernie, model, inputs, {})
+    outer_inputs = _inputs((3, 4), 5, 1)  # 17 joint rows: one pad row on two ranks
+    inner_inputs = _inputs((3, 4), 4, 1)  # 16 joint rows: even, clears pads[0]
+    expected, _stock_calls, kernel = _stock(monkeypatch, comfy_ernie, model, outer_inputs, {})
+    nan_pads(monkeypatch)
     harness = _StockKernelHarness(WORLD, kernel)
     _install_stubs(monkeypatch, harness)
     dispatch = base.make_usp_attention("TORCH_FLASH")
@@ -246,6 +254,7 @@ def test_a_forward_reentered_from_a_layer_keeps_the_outer_pads(monkeypatch, comf
             topology_sp=WORLD, usp_attention=dispatch, pure_ulysses=True))
     outputs: list = [None] * WORLD
     errors: list = [None] * WORLD
+    entered_by_rank: list[bool] = [False] * WORLD
 
     def body(rank):
         rank_model = models[rank]
@@ -254,13 +263,14 @@ def test_a_forward_reentered_from_a_layer_keeps_the_outer_pads(monkeypatch, comf
         def reenter(_module, _args, _kwargs):
             if nest and not entered:
                 entered.append(True)
-                rank_model(*inputs, transformer_options={})
+                entered_by_rank[rank] = True
+                rank_model(*inner_inputs, transformer_options={})
 
         handle = rank_model.layers[0].register_forward_pre_hook(reenter, with_kwargs=True)
         try:
             _LOCAL.rank = rank
             with torch.no_grad():
-                outputs[rank] = rank_model(*inputs, transformer_options={})
+                outputs[rank] = rank_model(*outer_inputs, transformer_options={})
         except BaseException as exc:  # re-raised in the test body
             errors[rank] = exc
             harness.fabric.barrier.abort()
@@ -275,6 +285,8 @@ def test_a_forward_reentered_from_a_layer_keeps_the_outer_pads(monkeypatch, comf
     for error in errors:
         if error is not None:
             raise error
+    assert entered_by_rank == [nest] * WORLD
+    assert not torch.isnan(outputs[0]).any()
     assert torch.equal(outputs[0], outputs[1])
     assert _same(outputs[0], expected)
 

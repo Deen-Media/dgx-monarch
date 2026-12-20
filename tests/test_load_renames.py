@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch.actor.load_renames import load_time_renames, renamed_file_key
 from module_location_helpers import from_checkout
 
@@ -136,25 +137,29 @@ def supported_models():
     def is_comfy(name):
         return name == "folder_paths" or name == "comfy" or name.startswith(("comfy.", "comfy_"))
 
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
     preserved = {name: module for name, module in sys.modules.items() if is_comfy(name)}
     for name in preserved:
         sys.modules.pop(name, None)
     path_before, argv_before = list(sys.path), sys.argv
-    comfy_dir = os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     try:
         sys.argv = ["pytest-load-renames", "--cpu"]
         try:
-            options = pytest.importorskip("comfy.options", reason="no ComfyUI on sys.path")
+            if not configured and not has_comfy_options(comfy_path):
+                pytest.skip("no ComfyUI on sys.path")
+            import comfy.options as options
             options.enable_args_parsing()
-            module = pytest.importorskip("comfy.supported_models")
+            import comfy.supported_models as module
         finally:
             sys.argv = argv_before
         yield module
     finally:
         gone = [name for name, module in list(sys.modules.items())
-                if is_comfy(name) or from_checkout(module, comfy_dir)]
+                if is_comfy(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)

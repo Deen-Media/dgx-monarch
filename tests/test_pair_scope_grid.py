@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
+import sys
 
 import pytest
 
@@ -138,3 +139,14 @@ def test_a_lift_keeps_an_equal_pair_on_cfg2_wherever_the_row_runs(quiet, world):
         assert equal.rule.row == differing.rule.row == 19
         assert equal.topology == differing.topology
         assert equal.sage is differing.sage is False
+
+
+def test_outcome_catches_only_unsupported_model_error_and_propagates_key_error(monkeypatch):
+    """_outcome records UnsupportedModelError as a typed refusal and lets unexpected KeyError fail the test."""
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "choose_auto_topology",
+        lambda *_a, **_kw: (_ for _ in ()).throw(KeyError("missing_table_key")),
+    )
+    with pytest.raises(KeyError, match="missing_table_key"):
+        _outcome("chroma", "fp8", 1.5, 4, cfg_value=3.5, batch_size=1)
