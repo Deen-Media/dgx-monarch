@@ -268,11 +268,11 @@ def _stepped(read: Callable[[], Reading | None], take: Callable[[int], Any],
     try:
         while touched < MARK_BYTES:
             now = read()
-            if now is None or now[1] - STEP_BYTES < FLOOR_BYTES:
+            size = min(STEP_BYTES, MARK_BYTES - touched)
+            if now is None or now[1] - size < FLOOR_BYTES:
                 why = (f"it stopped there because one more step would have left under "
                        f"{_gib(FLOOR_BYTES)} GiB available")
                 break
-            size = min(STEP_BYTES, MARK_BYTES - touched)
             held.append(take(size))
             touched += size
     finally:

@@ -146,6 +146,9 @@ NOT_REFUSAL_CLASSES = frozenset({
     # latch is host-local, so neither carries a refusal class tag (the lease
     # doctrine's rank-symmetry rule; actor/failure.py states it for the latch).
     "SampleStallError",
+    # Internal worker control-flow signal when an FSDP swap vote selects a
+    # coordinated fresh reload before any in-place weight write (actor/fsdp_load_plan.py).
+    "CoordinatedReload",
     "CudaContextPoisonedError",
     # A Worker's I/O thread held by a stuck read (actor/worker_io.py): a host-local
     # storage fault whose answer is unknown, never a verdict about the request.

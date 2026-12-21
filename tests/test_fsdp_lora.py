@@ -877,3 +877,868 @@ def test_a_quantized_setter_refuses_before_a_leaving_key_is_restored(tmp_path, m
                               _Active(model, {"blocks.0.norm.weight": ["patch"]}), str(path), previous)
     assert isinstance(raised.value, getattr(unbake, "UnbakeRefused", ()))
     assert torch.equal(model.blocks[0].lin.weight, baked)   # the leaving key was not restored
+
+
+def test_fsdp_load_plan_coordinates_pristine_check_before_any_write_across_all_paths(
+        tmp_path, monkeypatch):
+    """Two-rank FSDP coordination across swap, reuse, reload, refusal, and commit failure."""
+    import threading
+
+    from dgx_monarch.actor import (
+        fsdp_load_plan,
+        model_store,
+        partial_load_guard,
+        rank_readiness,
+        stock_open,
+        store_detect,
+        store_load,
+        unbake,
+    )
+    from dgx_monarch.actor.stored_model import StoredModel
+
+    _install_comfy_stub(monkeypatch)
+    weight = _big_weight()
+    norm_pristine = torch.ones(64, dtype=torch.bfloat16)
+    path = tmp_path / "m.safetensors"
+    _write_safetensors(path, {_BIG_KEY: weight, "blocks.0.norm.weight": norm_pristine})
+
+    monkeypatch.setattr(model_store, "resolve_model_path", lambda _k, _n: str(path))
+    monkeypatch.setattr(model_store, "request_artifact_identity",
+                        lambda name, loras: {"unet": name, "loras": list(loras or [])})
+    monkeypatch.setattr(store_detect, "validate_fsdp_request_checkpoint",
+                        lambda *a, **k: SimpleNamespace(quant_kind="bf16", family="flux"))
+    monkeypatch.setattr(store_detect, "fsdp_reuse_matches_proof", lambda *a, **k: True)
+    monkeypatch.setattr(stock_open, "match", lambda *a, **k: None)
+    monkeypatch.setattr(stock_open, "guard", lambda *a, **k: None)
+    monkeypatch.setattr(stock_open, "requires_fresh", lambda *a, **k: False)
+    monkeypatch.setattr(stock_open, "swap", lambda *a, **k: None)
+    monkeypatch.setattr(stock_open, "revoke", lambda *a, **k: None)
+    monkeypatch.setattr(stock_open, "publish", lambda *a, **k: None)
+    monkeypatch.setattr(stock_open, "adopted", lambda *a, **k: None)
+    monkeypatch.setattr(stock_open, "building", lambda *a, **k: _null_ctx())
+    monkeypatch.setattr(fsdp_lora, "mesh_rank_world", lambda: (0, 1))
+
+    comfy_sd = types.ModuleType("comfy.sd")
+    monkeypatch.setitem(sys.modules, "comfy.sd", comfy_sd)
+    comfy_mm = types.ModuleType("comfy.model_management")
+    comfy_mm.unload_all_models = lambda: None
+    comfy_mm.soft_empty_cache = lambda: None
+    monkeypatch.setitem(sys.modules, "comfy.model_management", comfy_mm)
+
+    class _NullCtx:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def _null_ctx():
+        return _NullCtx()
+
+    def _make_store_and_model(*, corrupt_novel: bool = False, lora_sig=(("old.sft", 1.0),)):
+        model = _BigRoot()
+        norm = torch.nn.Parameter(norm_pristine.clone(), requires_grad=False)
+        model.blocks[0].norm = torch.nn.Module()
+        model.blocks[0].norm.weight = norm
+        with torch.no_grad():
+            model.blocks[0].lin.weight.copy_(weight)
+        replicated = frozenset({id(model.blocks[0].lin.weight), id(norm)})
+        prev = fsdp_lora.capture_record(model, [_BIG_KEY], str(path), 0, 1, replicated)
+        with torch.no_grad():
+            model.blocks[0].lin.weight.mul_(2)  # previous stack baked into leaving key
+            if corrupt_novel:
+                norm.mul_(3)  # locally corrupt novel shard on this rank
+        baked_leaving = model.blocks[0].lin.weight.detach().clone()
+        base_patcher = SimpleNamespace(
+            model=model, _dgxm_fsdp=True, patches={}, backup={}, backup_buffers={},
+            cleanup=lambda: None,
+        )
+        store = model_store.ModelStore()
+        store.lora_low_rss = True
+        store.swap_verify = 0
+        lora_dicts = [{"name": n, "strength": s} for n, s in lora_sig]
+        base_key, request_key = store.make_keys("m.safetensors", {}, lora_dicts, "bf16")
+        stored = StoredModel(
+            request_key=request_key,
+            base_key=base_key,
+            lora_sig=lora_sig,
+            quant_kind="bf16",
+            precision_evidence=store_detect.LivePrecisionEvidence(quant_kind="bf16", live_dtype_profile="bf16"),
+            family="flux",
+            base_patcher=base_patcher,
+            active_patcher=base_patcher,
+            artifact_identity={"unet": "m.safetensors", "loras": lora_dicts},
+            unbake=prev,
+        )
+        store.current = stored
+        return store, model, baked_leaving, replicated
+
+    def _run_two_ranks(fn0, fn1):
+        barrier = threading.Barrier(2, timeout=5.0)
+        votes: list[int] = []
+        lock = threading.Lock()
+        round_vals: list[int] = []
+
+        def fake_plan_verdict(value: int) -> int:
+            with lock:
+                round_vals.append(value)
+                votes.append(value)
+            barrier.wait()
+            verdict = min(round_vals)
+            barrier.wait()
+            with lock:
+                round_vals.clear()
+            barrier.wait()
+            if verdict < 0:
+                partial_load_guard._EXCHANGED.done = True
+            return verdict
+
+        monkeypatch.setattr(partial_load_guard, "fsdp_plan_verdict", fake_plan_verdict)
+        results: list[object] = [None, None]
+
+        def worker(idx, fn):
+            partial_load_guard.begin_render()
+            try:
+                results[idx] = ("ok", fn(), partial_load_guard.exchanged())
+            except BaseException as exc:
+                results[idx] = ("err", exc, partial_load_guard.exchanged())
+
+        t0 = threading.Thread(target=worker, args=(0, fn0))
+        t1 = threading.Thread(target=worker, args=(1, fn1))
+        t0.start()
+        t1.start()
+        t0.join(timeout=10.0)
+        t1.join(timeout=10.0)
+        assert not t0.is_alive() and not t1.is_alive()
+        return results, votes
+
+    # Case 1: Rank 1 has locally corrupt novel shard during SWAP -> ZERO writes on Rank 0,
+    # both drop and enter coordinated fresh_load together.
+    s0, m0, baked0, rep0 = _make_store_and_model(corrupt_novel=False)
+    s1, m1, _baked1, rep1 = _make_store_and_model(corrupt_novel=True)
+    replicated_all = rep0 | rep1
+    monkeypatch.setattr(fsdp_lora, "replicated_parameter_ids", lambda _m: replicated_all)
+
+    new_stack = [{"name": "new.sft", "strength": 1.0}]
+    for st, mdl in ((s0, m0), (s1, m1)):
+        st._build_active = lambda bp, _ls, _mdl=mdl: _Active(_mdl, {"blocks.0.norm.weight": ["patch"]})
+
+    writes: list[tuple[int, str]] = []
+    real_bake = fsdp_lora.bake_key
+
+    def track_bake(active, key, *a, **k):
+        writes.append((0 if active.model is m0 else 1, key))
+        return real_bake(active, key, *a, **k)
+
+    monkeypatch.setattr(fsdp_lora, "bake_key", track_bake)
+    reloads: list[int] = []
+    leaving_before_reload: list[bool] = []
+
+    def fake_fresh_load(store, *a, **k):
+        idx = 0 if store is s0 else 1
+        reloads.append(idx)
+        if idx == 0:
+            leaving_before_reload.append(bool(torch.equal(m0.blocks[0].lin.weight, baked0)))
+        return SimpleNamespace(reloaded=idx), "load"
+
+    monkeypatch.setattr(store_load, "fresh_load", fake_fresh_load)
+    monkeypatch.setattr(s0, "_drop", lambda slot, **k: setattr(s0, "current", None))
+    monkeypatch.setattr(s1, "_drop", lambda slot, **k: setattr(s1, "current", None))
+
+    res1, votes1 = _run_two_ranks(
+        lambda: s0.ensure("m.safetensors", {}, new_stack, fsdp_launch=True),
+        lambda: s1.ensure("m.safetensors", {}, new_stack, fsdp_launch=True),
+    )
+    assert sorted(votes1) == [fsdp_load_plan.PLAN_RELOAD, fsdp_load_plan.PLAN_SWAP]
+    assert writes == []  # ZERO bake writes on Rank 0 or Rank 1
+    assert leaving_before_reload == [True]  # Rank 0 leaving key was NOT restored before reload
+    assert sorted(reloads) == [0, 1]
+    assert res1[0][0] == "ok" and res1[1][0] == "ok"
+    assert res1[0][2] is False and res1[1][2] is False  # exchanged stays False for post-load voting
+
+    # Case 2: Divergent paths (Rank 0 REUSE, Rank 1 RELOAD) -> both reload cleanly in lockstep.
+    s0_r, _m0_r, _, _ = _make_store_and_model(lora_sig=(("same.sft", 1.0),))
+    s1_r = model_store.ModelStore()
+    s1_r.lora_low_rss = True
+    reloads.clear()
+    monkeypatch.setattr(store_load, "fresh_load", lambda st, *a, **k: (
+        reloads.append(0 if st is s0_r else 1), (SimpleNamespace(), "load"))[1])
+    same_stack = [{"name": "same.sft", "strength": 1.0}]
+    res2, votes2 = _run_two_ranks(
+        lambda: s0_r.ensure("m.safetensors", {}, same_stack, fsdp_launch=True),
+        lambda: s1_r.ensure("m.safetensors", {}, same_stack, fsdp_launch=True),
+    )
+    assert sorted(votes2) == [fsdp_load_plan.PLAN_RELOAD, fsdp_load_plan.PLAN_REUSE]
+    assert sorted(reloads) == [0, 1]
+    assert res2[0][0] == "ok" and res2[1][0] == "ok"
+
+    # Case 3: Rank 1 refuses non-recoverably (UnbakeRefused) while Rank 0 enters SWAP ->
+    # ZERO writes, ZERO drops on both ranks, PeerLoadFailureError on Rank 0, exchanged==True on both.
+    s0_f, m0_f, baked0_f, rep0_f = _make_store_and_model()
+    s1_f, _m1_f, _, rep1_f = _make_store_and_model()
+    monkeypatch.setattr(fsdp_lora, "replicated_parameter_ids", lambda _m: rep0_f | rep1_f)
+    s0_f._build_active = lambda bp, _ls: _Active(m0_f, {"blocks.0.norm.weight": ["patch"]})
+
+    def refuse_rank1(_bp, _ls):
+        raise unbake.UnbakeRefused("quantized setter refused on rank 1")
+
+    s1_f._build_active = refuse_rank1
+    drops_f: list[int] = []
+    monkeypatch.setattr(s0_f, "_drop", lambda *a, **k: drops_f.append(0))
+    monkeypatch.setattr(s1_f, "_drop", lambda *a, **k: drops_f.append(1))
+    writes.clear()
+    res3, votes3 = _run_two_ranks(
+        lambda: s0_f.ensure("m.safetensors", {}, new_stack, fsdp_launch=True),
+        lambda: s1_f.ensure("m.safetensors", {}, new_stack, fsdp_launch=True),
+    )
+    assert sorted(votes3) == [fsdp_load_plan.PLAN_REFUSE, fsdp_load_plan.PLAN_SWAP]
+    assert writes == [] and drops_f == []
+    assert torch.equal(m0_f.blocks[0].lin.weight, baked0_f)
+    assert res3[0][0] == "err" and isinstance(res3[0][1], rank_readiness.PeerLoadFailureError)
+    assert res3[1][0] == "err" and isinstance(res3[1][1], unbake.UnbakeRefused)
+    assert res3[0][2] is True and res3[1][2] is True  # terminal vote already marked exchanged
+
+    # Case 4: Coordinated reload fails on Rank 1 -> no partial reuse, exchanged==False so sample_fleet votes.
+    s0_e, _, _, _ = _make_store_and_model(lora_sig=(("same.sft", 1.0),))
+    s1_e = model_store.ModelStore()
+    s1_e.lora_low_rss = True
+
+    def fail_reload_rank1(st, *a, **k):
+        if st is s1_e:
+            st.current = None
+            raise RuntimeError("reload failed on rank 1")
+        return SimpleNamespace(), "load"
+
+    monkeypatch.setattr(store_load, "fresh_load", fail_reload_rank1)
+    res4, _ = _run_two_ranks(
+        lambda: s0_e.ensure("m.safetensors", {}, same_stack, fsdp_launch=True),
+        lambda: s1_e.ensure("m.safetensors", {}, same_stack, fsdp_launch=True),
+    )
+    assert res4[0][0] == "ok" and res4[0][2] is False
+    assert res4[1][0] == "err" and "reload failed" in str(res4[1][1]) and res4[1][2] is False
+    assert s1_e.current is None  # no partial model reuse
+
+    # Case 5: Post-vote commit failure on Rank 1 after BOTH voted PLAN_SWAP -> Rank 1 drops slot
+    # and raises (no solo fresh_load), leaving exchanged==False for sample_fleet to release Rank 0.
+    s0_c, m0_c, _, rep0_c = _make_store_and_model()
+    s1_c, m1_c, _, rep1_c = _make_store_and_model()
+    monkeypatch.setattr(fsdp_lora, "replicated_parameter_ids", lambda _m: rep0_c | rep1_c)
+    s0_c._build_active = lambda bp, _ls: _Active(m0_c, {"blocks.0.norm.weight": ["patch"]})
+    s1_c._build_active = lambda bp, _ls: _Active(m1_c, {"blocks.0.norm.weight": ["patch"]})
+    monkeypatch.setattr(s0_c, "_drop", lambda *a, **k: setattr(s0_c, "current", None))
+    monkeypatch.setattr(s1_c, "_drop", lambda *a, **k: setattr(s1_c, "current", None))
+    solo_reload: list[int] = []
+    monkeypatch.setattr(store_load, "fresh_load", lambda st, *a, **k: solo_reload.append(1))
+
+    def fail_bake_rank1(active, key, *a, **k):
+        if active.model is m1_c:
+            raise UnbakeError("commit failed on rank 1")
+        return real_bake(active, key, *a, **k)
+
+    monkeypatch.setattr(fsdp_lora, "bake_key", fail_bake_rank1)
+    res5, votes5 = _run_two_ranks(
+        lambda: s0_c.ensure("m.safetensors", {}, new_stack, fsdp_launch=True),
+        lambda: s1_c.ensure("m.safetensors", {}, new_stack, fsdp_launch=True),
+    )
+    assert votes5 == [fsdp_load_plan.PLAN_SWAP, fsdp_load_plan.PLAN_SWAP]
+    assert solo_reload == []  # Rank 1 MUST NOT enter solo fresh_load after swap vote committed
+    assert res5[0][0] == "ok" and res5[0][2] is False
+    assert res5[1][0] == "err" and isinstance(res5[1][1], UnbakeError) and res5[1][2] is False
+    assert s1_c.current is None  # slot dropped cleanly, no partial model reuse
+
+
+def test_fsdp_plan_collective_transport_failure_propagates_without_solo_reload(monkeypatch, tmp_path):
+    """A failing all_reduce in real fsdp_plan_verdict propagates and never falls back to fresh_load."""
+    import torch.distributed as dist
+    from safetensors.torch import save_file
+
+    from dgx_monarch.actor import (
+        fsdp_load_plan,
+        fsdp_lora,
+        model_store,
+        partial_load_guard,
+        stock_open,
+        store_detect,
+        store_load,
+    )
+    from dgx_monarch.actor.model_store import StoredModel
+
+    class _Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lin = torch.nn.Linear(4, 4, bias=False)
+
+    class _Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.blocks = torch.nn.ModuleList([_Block()])
+
+    class _Active:
+        def __init__(self, m, patches):
+            self.model = m
+            self.patches = patches
+
+        def get_key_weight(self, key):
+            return self.model.blocks[0].lin.weight
+
+    class _NullCtx:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    model = _Model()
+    orig = model.blocks[0].lin.weight.detach().clone()
+    ckpt = tmp_path / "m.safetensors"
+    save_file({"blocks.0.lin.weight": orig}, str(ckpt))
+    replicated = frozenset({id(model.blocks[0].lin.weight)})
+    record = fsdp_lora.capture_record(model, ["blocks.0.lin.weight"], str(ckpt), 0, 1, replicated)
+    store = model_store.ModelStore()
+    store.lora_low_rss = True
+    store.swap_verify = 0
+    base_patcher = SimpleNamespace(
+        model=model,
+        patches={},
+        backup={},
+        backup_buffers={},
+        cleanup=lambda: None,
+        _dgxm_fsdp=True,
+        _dgxm_fsdp_ready=True,
+    )
+    old_loras = [{"name": "old.sft", "strength": 1.0}]
+    base_key, req_key = store.make_keys("m.safetensors", {}, old_loras, "bf16")
+    store.current = StoredModel(
+        request_key=req_key,
+        base_key=base_key,
+        lora_sig=(("old.sft", 1.0),),
+        quant_kind="bf16",
+        precision_evidence=store_detect.LivePrecisionEvidence(quant_kind="bf16", live_dtype_profile="bf16"),
+        family="flux",
+        base_patcher=base_patcher,
+        active_patcher=base_patcher,
+        artifact_identity={"unet": "m.safetensors", "loras": old_loras},
+        unbake=record,
+    )
+    monkeypatch.setattr(model_store, "resolve_model_path", lambda _k, _n: str(ckpt))
+    monkeypatch.setattr(model_store, "request_artifact_identity", lambda u, ls: {"unet": u, "loras": ls})
+    monkeypatch.setattr(store_detect, "validate_fsdp_request_checkpoint",
+                        lambda *a, **k: SimpleNamespace(quant_kind="bf16", family="flux"))
+    monkeypatch.setattr(store_detect, "fsdp_reuse_matches_proof", lambda *a, **k: True)
+    monkeypatch.setattr(stock_open, "match", lambda *a, **k: None)
+    monkeypatch.setattr(stock_open, "guard", lambda *a, **k: None)
+    monkeypatch.setattr(stock_open, "requires_fresh", lambda *a, **k: False)
+    monkeypatch.setattr(stock_open, "swap", lambda *a, **k: None)
+    monkeypatch.setattr(stock_open, "revoke", lambda *a, **k: None)
+    monkeypatch.setattr(stock_open, "publish", lambda *a, **k: None)
+    monkeypatch.setattr(stock_open, "adopted", lambda *a, **k: None)
+    monkeypatch.setattr(stock_open, "building", lambda *a, **k: _NullCtx())
+    monkeypatch.setattr(fsdp_lora, "mesh_rank_world", lambda: (0, 1))
+    monkeypatch.setattr(fsdp_lora, "replicated_parameter_ids", lambda _m: replicated)
+    _install_comfy_stub(monkeypatch)
+    comfy_sd = types.ModuleType("comfy.sd")
+    comfy_mm = types.ModuleType("comfy.model_management")
+    comfy_mm.unload_all_models = lambda: None
+    comfy_mm.soft_empty_cache = lambda: None
+    monkeypatch.setitem(sys.modules, "comfy.sd", comfy_sd)
+    monkeypatch.setitem(sys.modules, "comfy.model_management", comfy_mm)
+    store._build_active = lambda bp, _ls: _Active(model, {"blocks.0.lin.weight": ["patch"]})
+
+    writes: list[str] = []
+    reloads: list[str] = []
+    monkeypatch.setattr(fsdp_lora, "bake_key", lambda _a, k, *a, **kw: writes.append(k))
+    monkeypatch.setattr(store_load, "fresh_load", lambda *a, **kw: reloads.append("reload"))
+    monkeypatch.setattr(store, "_drop", lambda *a, **kw: setattr(store, "current", None))
+
+    # Drive REAL partial_load_guard.fsdp_plan_verdict, failing ONLY torch.distributed.all_reduce.
+    monkeypatch.setattr(dist, "is_available", lambda: True)
+    monkeypatch.setattr(dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(dist, "get_world_size", lambda: 2)
+    reduce_calls: list[int] = []
+
+    def boom_all_reduce(tensor, op=None):
+        reduce_calls.append(int(tensor.item()))
+        raise RuntimeError("NCCL communicator broken")
+
+    monkeypatch.setattr(dist, "all_reduce", boom_all_reduce)
+    partial_load_guard.begin_render()
+
+    with pytest.raises(RuntimeError, match="NCCL communicator broken"):
+        store.ensure("m.safetensors", {}, [{"name": "new.sft", "strength": 1.0}], fsdp_launch=True)
+
+    assert reduce_calls == [fsdp_load_plan.PLAN_SWAP]
+    assert writes == []
+    assert reloads == []
+
+    # Direct coordinator invariant: a failed vote always re-raises instead of returning local_plan.
+    coord = fsdp_load_plan.FsdpLoadCoordinator(True)
+    with pytest.raises(RuntimeError, match="NCCL communicator broken"):
+        coord.vote(fsdp_load_plan.PLAN_SWAP)
+    assert coord.failed is True and coord.must_propagate() is True
+    with pytest.raises(RuntimeError, match="NCCL communicator broken"):
+        coord.require_proceed(fsdp_load_plan.PLAN_RELOAD)
+
+
+def test_shared_scale_plan_and_wrapper_align_on_bypassed_modules_and_static_input_scale():
+    """Fully bypassed wrapped modules report zero live reductions and static input_scale skips reduction."""
+    from dgx_monarch.adapters import quant_activation_scale, quant_scale_plan
+
+    class _FakeLinear(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.seen_scales: list[object] = []
+
+        def forward(self, x):
+            self.seen_scales.append(getattr(self, "input_scale", None))
+            return x
+
+    class _Net(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj_a = _FakeLinear()
+            self.proj_b = _FakeLinear()
+
+    net = _Net()
+    reduced: list[float] = []
+    plan = quant_activation_scale.SharedScalePlan((("sp", lambda t: (reduced.append(float(t.item())), t)[1]),))
+    quant_activation_scale._wrap(net.proj_a, "proj_a", plan, 1.0, False)
+    quant_activation_scale._wrap(net.proj_b, "proj_b", plan, 1.0, False)
+    setattr(net, quant_activation_scale.COVERAGE_ATTR, quant_activation_scale.ScaleCoverage(
+        family="flux", reducers=("sp",), wrapped=2, declined=0, shard_dependent=2, enabled=True))
+
+    patcher = SimpleNamespace(model=SimpleNamespace(diffusion_model=net))
+    active_plan = quant_scale_plan.wrapped_plan(patcher)
+    assert active_plan.wrapped == 2
+
+    # Bypass EVERY wrapped module (one via _full_precision_mm, one via a static input_scale).
+    net.proj_a._full_precision_mm = True
+    static_scale = torch.tensor(3.5)
+    net.proj_b.input_scale = static_scale
+
+    bypassed_plan = quant_scale_plan.wrapped_plan(patcher)
+    assert bypassed_plan.wrapped == 0
+    assert bypassed_plan.entries == ()
+    assert bypassed_plan.digest != active_plan.digest
+
+    # Execution aligns with the plan: static input_scale skips reduction and survives forward intact.
+    x = torch.ones(2, 4)
+    net.proj_b(x)
+    assert reduced == []
+    assert net.proj_b.input_scale is static_scale
+    assert net.proj_b.seen_scales == [static_scale]
+
+    # Fallback to coverage still works when named_modules is unavailable.
+    stub_dm = SimpleNamespace()
+    setattr(stub_dm, quant_activation_scale.COVERAGE_ATTR, quant_activation_scale.ScaleCoverage(
+        family="flux", reducers=("sp",), wrapped=2, declined=0, shard_dependent=2, enabled=True))
+    fallback = quant_scale_plan.wrapped_plan(SimpleNamespace(model=SimpleNamespace(diffusion_model=stub_dm)))
+    assert fallback.wrapped == 2
+
+
+def test_gate_cycles_vote_fsdp_failure_before_unentered_ensure_and_never_double_vote(monkeypatch, tmp_path):
+    """FSDP preflight and gate-cycle failures coordinate across ranks through real collectives."""
+    import threading
+
+    import torch.distributed as dist
+
+    from dgx_monarch.actor import (
+        dual_bake_use,
+        fsdp_load_plan,
+        fsdp_lora,
+        gate_cycle,
+        gate_fsdp_cycle,
+        model_store,
+        rank_readiness,
+        sampling,
+        stock_open,
+        store_detect,
+        store_fsdp,
+        store_load,
+    )
+    from dgx_monarch.mesh_safety import ArtifactBindingError
+
+    expected = {"id": "snap"}
+    resident = SimpleNamespace(
+        artifact_identity={"id": "snap"},
+        family="flux",
+        slab=None,
+        base_key=None,
+        request_key=None,
+        lora_sig=(),
+        unbake=None,
+        base_baked=False,
+        slab_auto_retry=False,
+        base_patcher=SimpleNamespace(_dgxm_fsdp=True, _dgxm_fsdp_ready=True),
+        quant_kind="bf16",
+        precision_evidence=store_detect.LivePrecisionEvidence(quant_kind="bf16", live_dtype_profile="bf16"),
+    )
+
+    def _run_two_rank_votes(fn0, fn1):
+        barrier = threading.Barrier(2, timeout=5.0)
+        lock = threading.Lock()
+        round_vals: list[int] = []
+        rounds: list[tuple[int, ...]] = []
+        collective_errors: list[BaseException] = []
+
+        # Patch only torch.distributed primitives so real partial_load_guard.fsdp_plan_verdict runs.
+        def fake_all_reduce(tensor, op=None):
+            try:
+                value = int(tensor.item())
+                with lock:
+                    round_vals.append(value)
+                barrier.wait()
+                with lock:
+                    snapshot = tuple(sorted(round_vals))
+                    verdict = min(round_vals)
+                barrier.wait()
+                with lock:
+                    if round_vals:
+                        rounds.append(snapshot)
+                        round_vals.clear()
+                barrier.wait()
+                tensor.fill_(verdict)
+            except BaseException as exc:
+                with lock:
+                    collective_errors.append(exc)
+                raise
+
+        monkeypatch.setattr(dist, "is_available", lambda: True)
+        monkeypatch.setattr(dist, "is_initialized", lambda: True)
+        monkeypatch.setattr(dist, "get_world_size", lambda: 2)
+        monkeypatch.setattr(dist, "get_backend", lambda: "gloo")
+        monkeypatch.setattr(dist, "all_reduce", fake_all_reduce)
+        outcomes: list[tuple[str, object]] = [("", None), ("", None)]
+
+        def run_one(idx, fn):
+            try:
+                outcomes[idx] = ("ok", fn())
+            except BaseException as exc:
+                outcomes[idx] = ("err", exc)
+
+        t0 = threading.Thread(target=run_one, args=(0, fn0))
+        t1 = threading.Thread(target=run_one, args=(1, fn1))
+        t0.start()
+        t1.start()
+        t0.join(timeout=10.0)
+        t1.join(timeout=10.0)
+        assert not t0.is_alive() and not t1.is_alive(), "peer rank hung waiting for an unmatched FSDP vote"
+        assert collective_errors == [], f"unexpected collective error: {collective_errors!r}"
+        for kind, exc in outcomes:
+            if kind == "err":
+                notes = getattr(exc, "__notes__", ())
+                assert not any("FSDP load plan failure vote failed" in n for n in notes), notes
+        return outcomes, rounds
+
+    _install_comfy_stub(monkeypatch)
+    monkeypatch.setitem(sys.modules, "comfy.sd", types.ModuleType("comfy.sd"))
+    monkeypatch.setattr(store_fsdp, "active", lambda _w: True)
+    monkeypatch.setattr(dual_bake_use, "require_load", lambda *a, **k: None)
+    monkeypatch.setattr(store_fsdp, "_assert_comfy_managed_supported", lambda *a, **k: None)
+    monkeypatch.setattr(model_store, "request_artifact_identity", lambda _u, _l: expected)
+    monkeypatch.setattr(model_store, "resolve_model_path", lambda _k, n: str(tmp_path / n))
+    monkeypatch.setattr(store_detect, "validate_fsdp_request_checkpoint",
+                        lambda *a, **k: SimpleNamespace(quant_kind="bf16", family="flux"))
+    monkeypatch.setattr(store_detect, "fsdp_reuse_matches_proof", lambda *a, **k: False)
+    monkeypatch.setattr(stock_open, "match", lambda *a, **k: None)
+    monkeypatch.setattr(stock_open, "guard", lambda *a, **k: None)
+    monkeypatch.setattr(stock_open, "requires_fresh", lambda *a, **k: False)
+    monkeypatch.setattr(stock_open, "revoke", lambda *a, **k: None)
+    monkeypatch.setattr(stock_open, "publish", lambda *a, **k: None)
+    monkeypatch.setattr(stock_open, "adopted", lambda *a, **k: None)
+
+    # 1. Two-rank store_fsdp.ensure preflight failure using REAL ModelStore.ensure on healthy Rank 0
+    # while Rank 1 fails _assert_artifact_runnable before ModelStore.ensure -> Rank 0 exits cleanly.
+    def _preflight_rank1(args, _kwargs):
+        if args and args[0] == "bad-on-rank1.safetensors":
+            raise UnsupportedModelError("rank 1 header unreadable")
+
+    monkeypatch.setattr(store_fsdp, "_assert_artifact_runnable", _preflight_rank1)
+
+    def _make_real_store():
+        st = model_store.ModelStore()
+        st.lora_low_rss = True
+        return st
+
+    w0 = SimpleNamespace(
+        _setup_key=object(), rank=0, world=2, _setup_generation=1,
+        topology={"fsdp": True}, _inject_for_topology=object(), store=_make_real_store(),
+    )
+    w1 = SimpleNamespace(
+        _setup_key=object(), rank=1, world=2, _setup_generation=1,
+        topology={"fsdp": True}, _inject_for_topology=object(), store=_make_real_store(),
+    )
+    outcomes, rounds = _run_two_rank_votes(
+        lambda: store_fsdp.ensure(w0, "good.safetensors", None, None, slot="cond"),
+        lambda: store_fsdp.ensure(w1, "bad-on-rank1.safetensors", None, None, slot="cond"),
+    )
+    assert rounds == [(fsdp_load_plan.PLAN_REFUSE, fsdp_load_plan.PLAN_RELOAD)]
+    assert outcomes[0][0] == "err" and isinstance(outcomes[0][1], rank_readiness.PeerLoadFailureError)
+    assert outcomes[1][0] == "err" and isinstance(outcomes[1][1], UnsupportedModelError)
+
+    # 2 & 3. Two-rank gate_cycle through REAL ModelStore.ensure and REAL fsdp_lora.bake_stack:
+    # Both ranks pass load and nudge votes, then Rank 1 fails or cancels inside real fsdp_lora.bake_stack
+    # during nudge -> Rank 1 emits PLAN_REFUSE or PLAN_CANCELLED for `back`, releasing Rank 0 accurately.
+    monkeypatch.setattr(store_fsdp, "_assert_artifact_runnable", lambda *a, **k: None)
+
+    def _run_real_gate_cycle_nudge_fault(nudge_error: BaseException):
+        s0, s1 = _make_real_store(), _make_real_store()
+        nudge_calls = {id(s0): 0, id(s1): 0}
+
+        def fake_apply_stack(st, active, base_path, previous, pinned=None, **_kw):
+            if st is s1 and nudge_calls[id(st)] == 2:
+                raise nudge_error
+            return None
+
+        def fake_fresh_load(st, slot, unet_name, options, lora_stack, *_a, **_kw):
+            nudge_calls[id(st)] += 1
+            active = SimpleNamespace(model=object(), patches={})
+            if st.lora_low_rss and lora_stack:
+                fsdp_lora.bake_stack(st, active, str(tmp_path / unet_name), None)
+            st.current = resident
+            return active, "load"
+
+        monkeypatch.setattr(fsdp_lora, "apply_stack", fake_apply_stack)
+        monkeypatch.setattr(store_load, "fresh_load", fake_fresh_load)
+        gc0 = SimpleNamespace(
+            _setup_key=object(), rank=0, world=2, _setup_generation=1,
+            topology={"fsdp": True}, _inject_for_topology=object(), store=s0,
+        )
+        gc1 = SimpleNamespace(
+            _setup_key=object(), rank=1, world=2, _setup_generation=1,
+            topology={"fsdp": True}, _inject_for_topology=object(), store=s1,
+        )
+        return _run_two_rank_votes(
+            lambda: gate_cycle.run(gc0, "m.safetensors", None, [{"name": "a.sft", "strength": 1.0}], expected),
+            lambda: gate_cycle.run(gc1, "m.safetensors", None, [{"name": "a.sft", "strength": 1.0}], expected),
+        )
+
+    outcomes, rounds = _run_real_gate_cycle_nudge_fault(RuntimeError("post-vote bake failed on nudge"))
+    assert rounds == [
+        (fsdp_load_plan.PLAN_RELOAD, fsdp_load_plan.PLAN_RELOAD),
+        (fsdp_load_plan.PLAN_RELOAD, fsdp_load_plan.PLAN_RELOAD),
+        (fsdp_load_plan.PLAN_REFUSE, fsdp_load_plan.PLAN_RELOAD),
+    ]
+    assert outcomes[0][0] == "err" and isinstance(outcomes[0][1], rank_readiness.PeerLoadFailureError)
+    assert outcomes[1][0] == "err" and isinstance(outcomes[1][1], fsdp_lora.UnbakeError)
+
+    outcomes, rounds = _run_real_gate_cycle_nudge_fault(sampling.RenderCancelledError("cancelled in fresh bake"))
+    assert rounds == [
+        (fsdp_load_plan.PLAN_RELOAD, fsdp_load_plan.PLAN_RELOAD),
+        (fsdp_load_plan.PLAN_RELOAD, fsdp_load_plan.PLAN_RELOAD),
+        (fsdp_load_plan.PLAN_CANCELLED, fsdp_load_plan.PLAN_RELOAD),
+    ]
+    assert outcomes[0][0] == "err" and isinstance(outcomes[0][1], sampling.RenderCancelledError)
+    assert outcomes[1][0] == "err" and isinstance(outcomes[1][1], sampling.RenderCancelledError)
+
+    # 4. Two-rank gate_fsdp_cycle through REAL ModelStore.ensure on healthy Rank 0 while Rank 1
+    # fails inside store_fsdp.ensure preflight -> Rank 0 exits cleanly on PeerLoadFailureError.
+    monkeypatch.setattr(store_fsdp, "_assert_artifact_runnable", _preflight_rank1)
+    gf0_store, gf1_store = _make_real_store(), _make_real_store()
+    monkeypatch.setattr(gf0_store, "unload_all", lambda: None)
+    monkeypatch.setattr(gf1_store, "unload_all", lambda: None)
+    gf0 = SimpleNamespace(
+        _setup_key=object(), rank=0, world=2, _setup_generation=1,
+        topology={"fsdp": True}, _inject_for_topology=object(), store=gf0_store,
+    )
+    gf1 = SimpleNamespace(
+        _setup_key=object(), rank=1, world=2, _setup_generation=1,
+        topology={"fsdp": True}, _inject_for_topology=object(), store=gf1_store,
+    )
+    outcomes, rounds = _run_two_rank_votes(
+        lambda: gate_fsdp_cycle.run(gf0, "good.safetensors", None, None, expected),
+        lambda: gate_fsdp_cycle.run(gf1, "bad-on-rank1.safetensors", None, None, expected),
+    )
+    assert rounds == [(fsdp_load_plan.PLAN_REFUSE, fsdp_load_plan.PLAN_RELOAD)]
+    assert outcomes[0][0] == "err" and isinstance(outcomes[0][1], rank_readiness.PeerLoadFailureError)
+    assert outcomes[1][0] == "err" and isinstance(outcomes[1][1], UnsupportedModelError)
+
+    # 5. Single-rank accounting through REAL ModelStore.ensure and REAL fsdp_plan_verdict
+    # (no double votes, no votes past back).
+    monkeypatch.setattr(store_fsdp, "_assert_artifact_runnable", lambda *a, **k: None)
+    votes: list[int] = []
+
+    def _record_all_reduce(tensor, op=None):
+        votes.append(int(tensor.item()))
+
+    monkeypatch.setattr(dist, "is_available", lambda: True)
+    monkeypatch.setattr(dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(dist, "get_world_size", lambda: 2)
+    monkeypatch.setattr(dist, "get_backend", lambda: "gloo")
+    monkeypatch.setattr(dist, "all_reduce", _record_all_reduce)
+
+    # gate_cycle: post-vote failure on terminal `back` votes nothing past `back`.
+    s_back = _make_real_store()
+    back_calls = [0]
+
+    def _fail_back(st, slot, unet_name, options, lora_stack, *_a, **_kw):
+        back_calls[0] += 1
+        if back_calls[0] == 3:
+            raise RuntimeError("post-vote bake failed on step 3")
+        st.current = resident
+        return SimpleNamespace(), "load"
+
+    monkeypatch.setattr(store_load, "fresh_load", _fail_back)
+    gc_back = SimpleNamespace(
+        _setup_key=object(), rank=0, world=2, _setup_generation=1,
+        topology={"fsdp": True}, _inject_for_topology=object(), store=s_back,
+    )
+    with pytest.raises(RuntimeError, match="post-vote bake failed on step 3"):
+        gate_cycle.run(gc_back, "m.safetensors", None, [{"name": "a.sft", "strength": 1.0}], expected)
+    assert votes == [fsdp_load_plan.PLAN_RELOAD, fsdp_load_plan.PLAN_RELOAD, fsdp_load_plan.PLAN_RELOAD]
+
+    # gate_fsdp_cycle: initial assert_current, baseline read, unload_all, post-unload assert_current,
+    # and cancellation all vote exactly once; post-vote inside-ensure and post-ensure drift emit no extra vote.
+    votes.clear()
+    monkeypatch.setattr(model_store, "request_artifact_identity", lambda _u, _l: {"id": "changed"})
+    with pytest.raises(ArtifactBindingError):
+        gate_fsdp_cycle.run(gf0, "m.safetensors", None, None, expected)
+    assert votes == [fsdp_load_plan.PLAN_REFUSE]
+
+    votes.clear()
+    monkeypatch.setattr(model_store, "request_artifact_identity", lambda _u, _l: expected)
+
+    class _ExplodingBaselineStore:
+        @property
+        def current(self):
+            raise RuntimeError("baseline read failed")
+
+        def unload_all(self):
+            return None
+
+    gf_base = SimpleNamespace(
+        _setup_key=object(), rank=0, world=2, _setup_generation=1,
+        topology={"fsdp": True}, _inject_for_topology=object(), store=_ExplodingBaselineStore(),
+    )
+    with pytest.raises(RuntimeError, match="baseline read failed"):
+        gate_fsdp_cycle.run(gf_base, "m.safetensors", None, None, expected)
+    assert votes == [fsdp_load_plan.PLAN_REFUSE]
+
+    votes.clear()
+    gf_unload = SimpleNamespace(
+        _setup_key=object(), rank=0, world=2, _setup_generation=1,
+        topology={"fsdp": True}, _inject_for_topology=object(),
+        store=SimpleNamespace(current=None, unload_all=lambda: (_ for _ in ()).throw(
+            sampling.RenderCancelledError("cancelled during unload"))),
+    )
+    with pytest.raises(sampling.RenderCancelledError):
+        gate_fsdp_cycle.run(gf_unload, "m.safetensors", None, None, expected)
+    assert votes == [fsdp_load_plan.PLAN_CANCELLED]
+
+    votes.clear()
+    calls_id = [0]
+
+    def drift_after_unload(_u, _l):
+        calls_id[0] += 1
+        return expected if calls_id[0] == 1 else {"id": "drifted-after-unload"}
+
+    monkeypatch.setattr(model_store, "request_artifact_identity", drift_after_unload)
+    gf_post_u = SimpleNamespace(
+        _setup_key=object(), rank=0, world=2, _setup_generation=1,
+        topology={"fsdp": True}, _inject_for_topology=object(),
+        store=SimpleNamespace(current=None, unload_all=lambda: None),
+    )
+    with pytest.raises(ArtifactBindingError):
+        gate_fsdp_cycle.run(gf_post_u, "m.safetensors", None, None, expected)
+    assert votes == [fsdp_load_plan.PLAN_REFUSE]
+
+    votes.clear()
+    monkeypatch.setattr(model_store, "request_artifact_identity", lambda _u, _l: expected)
+    s_inside = _make_real_store()
+    monkeypatch.setattr(s_inside, "unload_all", lambda: None)
+    monkeypatch.setattr(
+        store_load, "fresh_load",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("post-vote bake failed on step 1")),
+    )
+    gf_inside_post = SimpleNamespace(
+        _setup_key=object(), rank=0, world=2, _setup_generation=1,
+        topology={"fsdp": True}, _inject_for_topology=object(), store=s_inside,
+    )
+    with pytest.raises(RuntimeError, match="post-vote bake failed on step 1"):
+        gate_fsdp_cycle.run(gf_inside_post, "m.safetensors", None, None, expected)
+    assert votes == [fsdp_load_plan.PLAN_RELOAD]  # voted once inside ensure, no extra vote after
+
+    votes.clear()
+    s_drift = _make_real_store()
+    monkeypatch.setattr(s_drift, "unload_all", lambda: None)
+
+    def _fresh_leaves_none(st, *_a, **_kw):
+        st.current = None
+        return SimpleNamespace(), "load"
+
+    monkeypatch.setattr(store_load, "fresh_load", _fresh_leaves_none)
+    gf_drift = SimpleNamespace(
+        _setup_key=object(), rank=0, world=2, _setup_generation=1,
+        topology={"fsdp": True}, _inject_for_topology=object(),
+        store=s_drift,
+    )
+    with pytest.raises(ArtifactBindingError, match="resident FSDP model identity changed"):
+        gate_fsdp_cycle.run(gf_drift, "m.safetensors", None, None, expected)
+    assert votes == [fsdp_load_plan.PLAN_RELOAD]  # voted once inside ensure, no extra vote on post-ensure drift
+
+
+def test_fsdp_coordinator_vote_failure_preserves_transport_evidence(monkeypatch):
+    """Failure-vote transport errors attach evidence, never retry, and propagate interrupts."""
+    import torch.distributed as dist
+
+    from dgx_monarch.actor import fsdp_load_plan
+
+    monkeypatch.setattr(dist, "is_available", lambda: True)
+    monkeypatch.setattr(dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(dist, "get_world_size", lambda: 2)
+    monkeypatch.setattr(dist, "get_backend", lambda: "gloo")
+
+    # 1. Transport Exception on preflight failure vote preserves original error + transport note and blocks retry.
+    reduce_calls: list[int] = []
+    transport_err = RuntimeError("NCCL communicator aborted")
+
+    def boom_transport(tensor, op=None):
+        reduce_calls.append(int(tensor.item()))
+        raise transport_err
+
+    monkeypatch.setattr(dist, "all_reduce", boom_transport)
+    captured_plan: list[fsdp_load_plan.FsdpLoadCoordinator] = []
+    with pytest.raises(ValueError, match="preflight failed") as caught:
+        with fsdp_load_plan.coordinator_scope(True) as plan:
+            captured_plan.append(plan)
+            raise ValueError("preflight failed")
+    assert reduce_calls == [fsdp_load_plan.PLAN_REFUSE]
+    notes = getattr(caught.value, "__notes__", ())
+    assert any("FSDP load plan failure vote failed" in n and "NCCL communicator aborted" in n for n in notes)
+    assert captured_plan[0].failed is True
+    with pytest.raises(RuntimeError, match="NCCL communicator aborted"):
+        captured_plan[0].vote(fsdp_load_plan.PLAN_RELOAD)
+    assert reduce_calls == [fsdp_load_plan.PLAN_REFUSE]  # no second collective call
+
+    # 2. Next-transition vote_unentered_failure also preserves transport evidence on the original exception.
+    reduce_calls.clear()
+    original = RuntimeError("post-vote step failed")
+    fsdp_load_plan.vote_unentered_failure(True, original)
+    assert reduce_calls == [fsdp_load_plan.PLAN_REFUSE]
+    unentered_notes = getattr(original, "__notes__", ())
+    assert any("FSDP load plan failure vote failed" in n and "NCCL communicator aborted" in n for n in unentered_notes)
+
+    # 3. Stronger BaseException (KeyboardInterrupt) during failure vote propagates with original cause & note.
+    reduce_calls.clear()
+
+    def boom_interrupt(tensor, op=None):
+        reduce_calls.append(int(tensor.item()))
+        raise KeyboardInterrupt("interrupted during failure vote")
+
+    monkeypatch.setattr(dist, "all_reduce", boom_interrupt)
+    with pytest.raises(KeyboardInterrupt, match="interrupted during failure vote") as ki:
+        with fsdp_load_plan.coordinator_scope(True):
+            raise ValueError("preflight failed before interrupt")
+    assert reduce_calls == [fsdp_load_plan.PLAN_REFUSE]
+    assert isinstance(ki.value.__cause__, ValueError)
+    ki_notes = getattr(ki.value, "__notes__", ())
+    assert any("preflight failed before interrupt" in n for n in ki_notes)
+
+    # 4. Stronger BaseException (KeyboardInterrupt) during vote_unentered_failure also propagates cleanly.
+    reduce_calls.clear()
+    unentered_original = ValueError("post-vote failed before interrupt")
+    with pytest.raises(KeyboardInterrupt, match="interrupted during failure vote") as ki_unentered:
+        fsdp_load_plan.vote_unentered_failure(True, unentered_original)
+    assert reduce_calls == [fsdp_load_plan.PLAN_REFUSE]
+    assert ki_unentered.value.__cause__ is unentered_original
+    ki_unentered_notes = getattr(ki_unentered.value, "__notes__", ())
+    assert any("post-vote failed before interrupt" in n for n in ki_unentered_notes)

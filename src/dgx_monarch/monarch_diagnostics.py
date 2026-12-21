@@ -192,11 +192,26 @@ of daemon threads when an external backend is unhealthy.
             exporter.start()
             runtime_diagnostics.configure_export(exporter.submit)
             _STATE = {"metrics": True, "available": True}
-        except BaseException:
+        except BaseException as exc:
+            runtime_diagnostics.configure_export()
+            still_alive = False
             if _EXPORTER is not None:
-                _EXPORTER.stop()
-            _STATE = {"metrics": False, "available": False,
-                      "reason": "instrument_setup_failed"}
+                try:
+                    _EXPORTER.stop()
+                    if _EXPORTER._thread.ident is not None:
+                        _EXPORTER._thread.join(timeout=0.2)
+                except Exception:
+                    pass
+                still_alive = _EXPORTER._thread.is_alive()
+                if not still_alive:
+                    _EXPORTER = None
+            _STATE = {
+                "metrics": False,
+                "available": False,
+                "reason": "exporter_still_running" if still_alive else "instrument_setup_failed",
+            }
+            if not isinstance(exc, Exception):
+                raise
         return status()
 
 

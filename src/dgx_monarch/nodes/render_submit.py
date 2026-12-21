@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from functools import partial
 from typing import TYPE_CHECKING, cast
@@ -186,33 +186,34 @@ def submit_render(model: ModelSpec, request: dict, latent: dict, cfg_value: floa
 
         return run_guarded_submit(guard, body, on_failure)
 
-    try:
-        return attempt()
-    except mesh_setup.LifecycleBusyError as exc:
-        # Heal the fleet that refused, guard.handle. After a recycle the Init
-        # node's cached handle stays retired with its abandoned count, while
-        # ensure_live dispatches on a newer fleet. Every busy refusal here
-        # follows the guard's publication of that fleet, so ``refused`` is
-        # None only under test doubles. The retry starts from ``model`` again.
-        refused = guards[-1].handle
-        if not _heal_abandoned_wedge_once(
-                model if refused is None
-                else render_preflight._model_with_bound_handle(model, refused),
-                exc):
-            raise
-        return attempt()
-    except WorkerDeliveryError as exc:
-        if inherited:
-            restart_reattach.refuse_pinned(guards[-1].handle, exc)
-        return _attempt_after_restart(
-            attempt, guards[-1].handle, exc, model, request, latent)
-    except OldModelRefusal as exc:
-        # Always clear and retry: one clear, then one attempt on a fresh fleet,
-        # whose refusal is not caught here.
-        refused = guards[-1].handle or getattr(getattr(model, "mesh", None), "handle", None)
-        if not old_model_clear.clear_for_retry(refused, exc, inherited=inherited):
-            raise
-        return attempt()
+    with getattr(cfg_pair_notice, "submission_scope", nullcontext)():
+        try:
+            return attempt()
+        except mesh_setup.LifecycleBusyError as exc:
+            # Heal the fleet that refused, guard.handle. After a recycle the Init
+            # node's cached handle stays retired with its abandoned count, while
+            # ensure_live dispatches on a newer fleet. Every busy refusal here
+            # follows the guard's publication of that fleet, so ``refused`` is
+            # None only under test doubles. The retry starts from ``model`` again.
+            refused = guards[-1].handle
+            if not _heal_abandoned_wedge_once(
+                    model if refused is None
+                    else render_preflight._model_with_bound_handle(model, refused),
+                    exc):
+                raise
+            return attempt()
+        except WorkerDeliveryError as exc:
+            if inherited:
+                restart_reattach.refuse_pinned(guards[-1].handle, exc)
+            return _attempt_after_restart(
+                attempt, guards[-1].handle, exc, model, request, latent)
+        except OldModelRefusal as exc:
+            # Always clear and retry: one clear, then one attempt on a fresh fleet,
+            # whose refusal is not caught here.
+            refused = guards[-1].handle or getattr(getattr(model, "mesh", None), "handle", None)
+            if not old_model_clear.clear_for_retry(refused, exc, inherited=inherited):
+                raise
+            return attempt()
 
 
 def _heal_abandoned_wedge_once(model: ModelSpec, exc: BaseException) -> bool:
@@ -264,6 +265,7 @@ def _submit_render_guarded(
         "_dgxm_artifact_sets",
         "_dgxm_artifact_preflight",
         "_dgxm_krea2_ref_preflight",
+        "_dgxm_cancel_reply",
         _ADOPTION_CONTEXT_REQUEST_KEY, IN_PLACE_BAKE_PROVEN,
     ):
         request.pop(internal_key, None)
@@ -374,6 +376,7 @@ def _submit_render_guarded(
         request["render_seq"] = int(seq)
         request["pipeline_depth"] = int(depth)
         request["_dgxm_render_id"] = render_id = uuid.uuid4().hex
+        request["_dgxm_cancel_reply"] = True
         # Publish the retirement authority before the stamp can take an audit
         # slot (SubmitRenderGuard.__init__ says why). A healed retry mints a
         # fresh id and never returns to this one.

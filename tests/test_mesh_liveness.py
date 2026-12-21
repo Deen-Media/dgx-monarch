@@ -1293,3 +1293,115 @@ def test_an_unlisted_proc_root_with_no_ledger_keeps_the_dirty_latch(monkeypatch,
     assert handle.replacement_blocked is not None
     assert mesh_teardown.block_cause(handle) == mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
     assert handle.teardown_complete is not True
+
+
+def test_probe_fleet_overlaps_hosts_preserves_order_and_bounds_silent_host(monkeypatch):
+    # 1. Simultaneous entry (barrier impossible under sequential loop) and reversed completion order.
+    barrier = threading.Barrier(2)
+    second_done = threading.Event()
+    gen_a = "00000000000a"
+    gen_b = "00000000000b"
+
+    def concurrent_runner(_config, host, _script, *, timeout=None):
+        del timeout
+        barrier.wait(timeout=2.0)
+        if host.address == ADDRESS_A:
+            assert second_done.wait(timeout=2.0)
+            return SimpleNamespace(stdout=_line(loop_gens=(gen_a,)), stderr="", returncode=0)
+        out = SimpleNamespace(stdout=_line(actors=1, loop_gens=(gen_b,)), stderr="", returncode=0)
+        second_done.set()
+        return out
+
+    handle = _handle(ADDRESS_A, ADDRESS_B)
+    ev = mesh_liveness.probe_fleet(handle, runner=concurrent_runner)
+    assert ev.answer == mesh_liveness.ALIVE
+    assert ev.per_host == ((ADDRESS_A, mesh_liveness.GONE), (ADDRESS_B, mesh_liveness.ALIVE))
+    assert ev.loops == ((ADDRESS_A, (gen_a,)), (ADDRESS_B, (gen_b,)))
+
+    # 2. Silent host hits the single fleet budget without hanging; alive still wins, gone becomes unknown.
+    for other_fields, expected in (({"actors": 1}, mesh_liveness.ALIVE), ({}, mesh_liveness.UNKNOWN)):
+        release = threading.Event()
+        late_done = threading.Event()
+
+        def silent_runner(_config, host, _script, *, timeout=None, _other=other_fields, _rel=release, _done=late_done):
+            del timeout
+            if host.address == ADDRESS_A:
+                try:
+                    _rel.wait(timeout=5.0)
+                    return SimpleNamespace(stdout=_line(actors=1), stderr="", returncode=0)
+                finally:
+                    _done.set()
+            return SimpleNamespace(stdout=_line(**_other), stderr="", returncode=0)
+
+        ev_silent = mesh_liveness.probe_fleet(handle, runner=silent_runner, budget_s=0.05)
+        release.set()
+        assert late_done.wait(timeout=2.0)
+        expected_b = mesh_liveness.ALIVE if other_fields else mesh_liveness.GONE
+        assert ev_silent.per_host == ((ADDRESS_A, mesh_liveness.UNKNOWN), (ADDRESS_B, expected_b))
+        assert ev_silent.answer == expected
+
+    # 3. A probe completing at or after wall_deadline cannot contribute GONE under the publication lock.
+    clock = [100.0]
+    monkeypatch.setattr(mesh_liveness.time, "monotonic", lambda: clock[0])
+
+    def late_runner(_config, host, _script, *, timeout=None):
+        del timeout
+        if host.address == ADDRESS_A:
+            clock[0] = 200.0
+        return SimpleNamespace(stdout=_line(), stderr="", returncode=0)
+
+    ev_late = mesh_liveness.probe_fleet(handle, now=lambda: 0.0, runner=late_runner, budget_s=0.5)
+    assert ev_late.per_host[0] == (ADDRESS_A, mesh_liveness.UNKNOWN)
+    assert ev_late.answer == mesh_liveness.UNKNOWN
+
+    # 4. Single-host probe also runs on caller thread and rejects an overdue GONE past wall_deadline.
+    single_threads: list[str] = []
+    clock[0] = 300.0
+
+    def single_late_runner(_config, _host, _script, *, timeout=None):
+        del timeout
+        single_threads.append(threading.current_thread().name)
+        clock[0] = 400.0
+        return SimpleNamespace(stdout=_line(), stderr="", returncode=0)
+
+    ev_single_late = mesh_liveness.probe_fleet(
+        _handle(ADDRESS_A), now=lambda: 0.0, runner=single_late_runner, budget_s=0.5,
+    )
+    assert single_threads == [threading.current_thread().name]
+    assert ev_single_late.per_host == ((ADDRESS_A, mesh_liveness.UNKNOWN),)
+    assert ev_single_late.answer == mesh_liveness.UNKNOWN
+
+    # 5. Parallel liveness probe threads inherit driver_exit quiet suppression.
+    import logging
+
+    from dgx_monarch import driver_exit
+
+    observed_quiet: list[bool] = []
+    emitted: list[logging.LogRecord] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            emitted.append(record)
+
+    def quiet_runner(_config, _host, _script, *, timeout=None):
+        del timeout
+        rec = SimpleNamespace(
+            thread=threading.get_ident(),
+            threadName=threading.current_thread().name,
+        )
+        observed_quiet.append(driver_exit.quiet_thread(rec))
+        return SimpleNamespace(stdout=_line(), stderr="", returncode=0)
+
+    handler = _Capture()
+    mesh_liveness.log.addHandler(handler)
+    try:
+        clock[0] = 500.0
+        monkeypatch.setattr(driver_exit, "_EXITING", threading.Event())
+        driver_exit._EXITING.set()
+        with driver_exit.quiet_at_exit():
+            ev_quiet = mesh_liveness.probe_fleet(handle, now=lambda: 0.0, runner=quiet_runner, budget_s=1.0)
+    finally:
+        mesh_liveness.log.removeHandler(handler)
+    assert ev_quiet.answer == mesh_liveness.GONE
+    assert observed_quiet == [True, True]
+    assert emitted == []

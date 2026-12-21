@@ -123,6 +123,9 @@ def test_every_bytes_equal_claim_cites_a_dated_reading_against_one_gpu():
     assert "(read 2026-10-02 against one GPU)" in cfg_pair_notice.text("chroma", "bf16")
     assert ("(read 2026-10-06 against row 0 of a same-build dp2 render, the one-GPU "
             "reference)") in cfg_pair_notice.text("boogu", "fp8")
+    for kind in ("fp8", "int8"):
+        msg = cfg_pair_notice.text("chroma", kind)
+        assert "at 1152, 1216 and 1280 square" in msg and "1152 to 1280" not in msg
     for family in ("boogu", "chroma", "krea2", "qwen_image"):
         for kind in (BLOCK_SCALED_FP8, CAST_FP8):
             assert "No layout is recorded" in cfg_pair_notice.text(family, kind)
@@ -288,3 +291,72 @@ def test_the_cfg_guiders_read_the_pair_for_sampler_custom(neg_rows, equal):
     assert dual[cfg_pair_notice.REQUEST_KEY] is equal
     (unwired,) = guiders.DGXMonarchDualModelGuider().get_guider(model, positive, 4.0)
     assert unwired[cfg_pair_notice.REQUEST_KEY] is False
+
+
+@pytest.mark.parametrize("heal_when", ["before_announce", "after_announce"])
+def test_healed_submission_logs_cfg_pair_notice_once_while_two_renders_keep_prompt_rule(
+    monkeypatch, heal_when,
+):
+    """One logical submission logs at most once across a heal (before or after announce),
+    while two separate renders in one prompt each log once and keep one browser notice."""
+    import logging
+
+    from dgx_monarch import mesh_setup
+    from dgx_monarch.nodes import render_submit
+
+    sent: list = []
+    server = types.ModuleType("server")
+    server.PromptServer = types.SimpleNamespace(instance=types.SimpleNamespace(
+        send_sync=lambda event, payload: sent.append(payload)))
+    monkeypatch.setitem(sys.modules, "server", server)
+    monkeypatch.setattr(cfg_pair_notice, "_family", lambda _model: ("krea2", "bf16"))
+    monkeypatch.setattr(cfg_pair_notice, "_shown_for_prompt", None)
+    monkeypatch.setattr(cfg_pair_notice, "_prompt_id", lambda: "prompt-shared")
+    monkeypatch.setattr(render_submit, "run_guarded_submit", lambda _guard, body, _fail: body())
+    monkeypatch.setattr(render_submit, "_heal_abandoned_wedge_once", lambda *_args: True)
+
+    captured: list[str] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            captured.append(record.getMessage())
+
+    handler = _Capture(level=logging.INFO)
+    cfg_log = logging.getLogger(cfg_pair_notice.__name__)
+    fr_log = logging.getLogger(first_render.__name__)
+    cfg_log.addHandler(handler)
+    fr_log.addHandler(handler)
+    try:
+        attempts = [0]
+
+        def guarded(model, request, *_args, **_kwargs):
+            attempts[0] += 1
+            equal_pair = bool(request.pop(cfg_pair_notice.REQUEST_KEY, False))
+            if heal_when == "before_announce" and attempts[0] == 1:
+                raise mesh_setup.LifecycleBusyError("busy before announce")
+            cfg_pair_notice.announce(model, _topology(2), equal_pair)
+            if heal_when == "after_announce" and attempts[0] == 1:
+                raise mesh_setup.LifecycleBusyError("busy after announce")
+            return "pending"
+
+        monkeypatch.setattr(render_submit, "_submit_render_guarded", guarded)
+        # First logical submission heals once: exactly one log line and one browser notice.
+        req1 = {"kind": "ksampler", cfg_pair_notice.REQUEST_KEY: True}
+        assert render_submit.submit_render(
+            _model("cfg2"), req1, {}, 4.0, 1, _claimed_adoption_context=None) == "pending"
+        assert attempts[0] == 2
+        lines1 = [m for m in captured if "equal text rows" in m]
+        assert len(lines1) == 1
+        assert len(sent) == 1
+
+        # Second logical submission in the same prompt logs once more, without a second browser notice.
+        attempts[0] = 1  # no heal on second submission
+        req2 = {"kind": "ksampler", cfg_pair_notice.REQUEST_KEY: True}
+        assert render_submit.submit_render(
+            _model("cfg2"), req2, {}, 4.0, 1, _claimed_adoption_context=None) == "pending"
+        lines2 = [m for m in captured if "equal text rows" in m]
+        assert len(lines2) == 2
+        assert len(sent) == 1
+    finally:
+        cfg_log.removeHandler(handler)
+        fr_log.removeHandler(handler)

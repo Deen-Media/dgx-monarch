@@ -485,6 +485,9 @@ def _dispatch(s, patch, *, fault=None, peer=1):
 
 @pytest.mark.parametrize("fault", ["entry", "configure", "between", "after", "cancel", None])
 def test_real_load_guard_aligns_both_ranks_without_slot_votes(receiver, monkeypatch, fault):
+    from dgx_monarch.adapters import quant_scale_plan
+
+    empty_plan = tuple(quant_scale_plan.encode_plan_words(quant_scale_plan.wrapped_plan()))
     cancel = fault == "cancel"
     verdict = partial_load_guard.CANCELLED if cancel else 0
     before = {
@@ -509,7 +512,7 @@ def test_real_load_guard_aligns_both_ranks_without_slot_votes(receiver, monkeypa
             if fault:
                 assert events == [*before.get(local, loaded), (verdict if rank else 1,)]
             else:
-                assert events == [*loaded, (1,), (0, 0), "compile"]
+                assert events == [*loaded, (1,), empty_plan, "compile"]
             assert not in_place_fallback.permitted()
             assert s.events.count("exit") == s.events.count("enter")
             with pytest.raises(ArtifactBindingError):

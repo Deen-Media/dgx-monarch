@@ -80,7 +80,12 @@ def test_cfg_pair_notice_scopes_equal_pair_claim_to_tested_checkpoint():
     for family, kind in cfg_pair_notice._BYTES_EQUAL_ULYSSES:
         tested = cfg_pair_notice._BYTES_EQUAL_ULYSSES[family, kind][2]
         assert "checkpoint at " in tested and any(ch.isdigit() for ch in tested.split(" at ")[1])
+        assert " to " not in tested.split(" at ", 1)[1]
         assert tested in cfg_pair_notice.text(family, kind)
+    for kind in ("fp8", "int8"):
+        chroma = cfg_pair_notice.text("chroma", kind)
+        assert "1152, 1216 and 1280 square" in chroma
+        assert "1152 to 1280" not in chroma
 
 
 def test_topology_table_notes_match_1_2_mp_threshold():
@@ -125,3 +130,34 @@ def test_cgroup_headroom_enforces_v1_limit_on_hybrid_host(tmp_path):
     (v2_dir / "memory.max").write_text(str(12 << 30))
     (v2_dir / "memory.current").write_text(str(4 << 30))
     assert cgroup_room.cgroup_headroom(str(proc), str(root)) == 3 << 30
+
+
+def test_cgroup_headroom_enforces_tighter_v1_ancestor_and_missing_usage_fails_closed(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(cgroup_room, "_WARNED", set(), raising=False)
+    root = tmp_path / "sys"
+    proc = tmp_path / "cgroup"
+    proc.write_text("0::/user.slice\n4:memory:/parent/worker.slice\n", encoding="utf-8")
+
+    # Tighter v1 ancestor (6 GiB - 4 GiB = 2 GiB) wins over child v1 (4 GiB) and v2 (8 GiB).
+    parent_dir = root / "memory" / "parent"
+    child_dir = parent_dir / "worker.slice"
+    child_dir.mkdir(parents=True)
+    (parent_dir / "memory.limit_in_bytes").write_text(str(6 << 30))
+    (parent_dir / "memory.usage_in_bytes").write_text(str(4 << 30))
+    (child_dir / "memory.limit_in_bytes").write_text(str(10 << 30))
+    (child_dir / "memory.usage_in_bytes").write_text(str(6 << 30))
+    v2_dir = root / "user.slice"
+    v2_dir.mkdir(parents=True)
+    (v2_dir / "memory.max").write_text(str(12 << 30))
+    (v2_dir / "memory.current").write_text(str(4 << 30))
+    assert cgroup_room.cgroup_headroom(str(proc), str(root)) == 2 << 30
+
+    # Absent usage beside the finite ancestor limit fails closed to 0.
+    (parent_dir / "memory.usage_in_bytes").unlink()
+    assert cgroup_room.cgroup_headroom(str(proc), str(root)) == 0
+
+    # Absent v1 memory controller mount with no v2 limit returns None.
+    proc_no_mount = tmp_path / "cgroup_nomount"
+    proc_no_mount.write_text("4:memory:/unmounted\n", encoding="utf-8")
+    assert cgroup_room.cgroup_headroom(str(proc_no_mount), str(tmp_path / "empty_sys")) is None

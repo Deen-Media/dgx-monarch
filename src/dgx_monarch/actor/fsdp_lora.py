@@ -320,16 +320,13 @@ def _refuse_quantized_setters(active, patch_keys) -> None:
 
 
 def apply_stack(store, active, base_path: str, previous: UnbakeRecord | None,
-                expected: Any = None) -> UnbakeRecord:
+                expected: Any = None, *, before_write: Any = None) -> UnbakeRecord:
     """Restore keys that left the stack, bake the keys in it, verify a sample.
 
-    Every check that can refuse the stack runs before the first write, so a
-    refusal (``UnbakeRefused``) leaves the resident and its stack as they
-    were. Every read goes through one descriptor bound to the header
-    (``_bound_checkpoint``); ``expected`` is the identity of the file the model
-    was loaded from, when the store holds one. Returns the record for the
-    keys now baked. Raises ``UnbakeError`` on any other inconsistency, after
-    which the caller discards the slot and reloads.
+    Every check that can refuse the stack or fail pristine capture runs before
+    ``before_write`` and before the first write, so a coordinated refusal or
+    reload leaves the resident untouched. Every read goes through one descriptor
+    bound to the header (``_bound_checkpoint``).
     """
     import random
 
@@ -340,7 +337,6 @@ def apply_stack(store, active, base_path: str, previous: UnbakeRecord | None,
         raise UnbakeError(f"checkpoint {base_path} changed since capture")
     with _bound_checkpoint(base_path, expected) as checkpoint:
         parsed, fd = checkpoint.parsed, checkpoint.fd
-        # Keys the new stack does not touch must go back to pristine first.
         leaving = sorted(_touched_keys(previous) - set(patch_keys))
         novel = [k for k in patch_keys if previous is None or k not in previous.mapped]
         fresh = (capture_record(active.model, novel, base_path, rank, world, replicated, checkpoint)
@@ -359,6 +355,8 @@ def apply_stack(store, active, base_path: str, previous: UnbakeRecord | None,
         n_verify = (len(patch_keys) if store.swap_verify < 0
                     else min(store.swap_verify, len(patch_keys)))
         verify_keys = set(random.sample(patch_keys, n_verify)) if n_verify else set()
+        if before_write is not None:
+            before_write()
         # The first write is below this line.
         for key in leaving:
             ft = previous.mapped[key]  # type: ignore[union-attr]
@@ -404,20 +402,25 @@ def bake_stack(store, active, base_path: str, pin: Any = None) -> UnbakeRecord |
     ``pin`` is the load's checkpoint pin: the bake reads only the file the
     model was built from.
     """
+    from .sampling import RenderCancelledError
+
     try:
         return apply_stack(store, active, base_path, None, _pinned_identity(pin))
-    except UnbakeError:
+    except (UnbakeError, RenderCancelledError):
         raise
     except Exception as exc:
         safe_call(log.warning, "LoRA on FSDP shards: bake failed (%s)", failure_summary(exc))
         raise UnbakeError(f"FSDP LoRA bake failed: {failure_summary(exc)}") from exc
 
 
-def lazy_swap(store, stored, active, unet_name: str) -> UnbakeRecord | None:
+def lazy_swap(store, stored, active, unet_name: str, *, before_write: Any = None) -> UnbakeRecord | None:
     """store_bake.lazy_swap for FSDP shards: restore leavers, bake the new stack."""
     from . import model_store as _ms
 
     base_path = _ms.resolve_model_path("diffusion_models", unet_name)
-    record = apply_stack(store, active, base_path, stored.unbake,
-                         _pinned_identity(getattr(stored, "fsdp_checkpoint_pin", None)))
+    pinned = _pinned_identity(getattr(stored, "fsdp_checkpoint_pin", None))
+    if before_write is None:
+        record = apply_stack(store, active, base_path, stored.unbake, pinned)
+    else:
+        record = apply_stack(store, active, base_path, stored.unbake, pinned, before_write=before_write)
     return record if record.mapped else None

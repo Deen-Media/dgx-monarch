@@ -205,10 +205,12 @@ def status_impl(worker, figures: dict[str, Any] | None = None) -> dict:
 
     event_seq, events = event_snapshot(32)
     changing = bool(getattr(worker, _CHANGING, False))
+    setup_gen = getattr(worker, "_setup_generation", None)
     info: dict[str, Any] = {
         "host": socket.gethostname(),
         "rank": worker.rank,
         "world": worker.world,
+        "setup_generation": setup_gen if type(setup_gen) is int else None,
         "topology": dict(worker.topology),
         "models": worker.store.snapshot(),
         # The decode VAE this actor holds beside the DiT, priced and reported
@@ -416,6 +418,19 @@ def memory_detail(worker) -> dict:
         d["swap_verify_keys"] = worker.store.swap_verify
         d["swap_verify_failures"] = worker.store.verify_failures
         d["uma_reserve_gb"] = float(getattr(worker, "uma_reserve_gb", 0.0) or 0.0)
+    uncond = getattr(worker.store, "uncond", None)
+    if uncond is not None:
+        uncond_patcher = uncond.active_patcher
+        d["uncond_model"] = uncond.base_key[0] if uncond.base_key else None
+        d["uncond_weight_residency"] = (
+            residency_mode.MODE_COMFY_MANAGED
+            if getattr(uncond, "residency_rung", "") == store_residency.RUNG_COMFY_MANAGED
+            else "slab" if uncond.slab is not None else "cudaMalloc"
+        )
+        if uncond_patcher is not None:
+            figures = _patcher_figures(uncond_patcher)
+            d["uncond_full_load"] = figures["full_load"]
+            d["uncond_model_loaded_weight_gib"] = figures["model_loaded_weight_gib"]
     return d
 
 

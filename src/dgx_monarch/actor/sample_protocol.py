@@ -337,10 +337,11 @@ def run_sample(
         if worker.topology.get("ring", 1) > 1:
             worker._attn.prepare_native_attention()
         if readiness is not None:
-            rank_readiness.note_shared_scale(quant_activation_scale.wrapped_linears(patcher, uncond_patcher))
-    except RenderCancelledError:
+            rank_readiness.note_shared_scale(
+                quant_activation_scale.wrapped_plan(patcher, uncond_patcher))
+    except RenderCancelledError as exc:
         if readiness is not None:  # crossed in the readiness slot, which the peers read as their cancel
-            cancel_agreement.cross_cancel(worker)
+            cancel_agreement.cross_cancel(worker, exc)
         raise  # FSDP: sample_fleet.run_sample_in_fleet votes for it
     except Exception as exc:
         if readiness is None:
@@ -487,14 +488,10 @@ def run_sample(
         worker_env.ACCURACY_WAIVER_RESULT_KEY: worker_env.accuracy_waiver_stamps(),
     }
     from ..runtime_observer import worker_identity
-
     worker_identity(request, worker, result)
     if resident_adoption_evidence is not None:
         result["resident_adoption_evidence"] = resident_adoption_evidence
     if pins is not None:
-        # Under dm-cfg2 the row names this rank's slot, so the driver keeps
-        # each model's counts together (attention_pins.merge).
+        # Under dm-cfg2 the row names this rank's slot (attention_pins.merge).
         result[attention_pins.RESULT_KEY] = pins.public(model=dm2_slot)
-    if out is not None:
-        return worker._pack_latent_result(result, out, request)
-    return result
+    return worker._pack_latent_result(result, out, request) if out is not None else result

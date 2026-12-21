@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
-from .. import cancel_landing, mesh_setup, runtime_observer, sample_drain
+from .. import cancel_landing, mesh_setup, progress, runtime_observer, sample_drain
 from ..log import get_logger
 from ..refusal import parse_leading_refusal_tag
 from ..retry_policy import retry_twice
@@ -108,8 +108,11 @@ def _throw_if_comfy_interrupted() -> None:
 class PendingRender:
     """An eagerly submitted render that owns one setup-generation lease."""
 
-    # The dispatch's token in the residency record (render_submit sets it).
+    # Defaults for lightweight test stubs built with __new__.
     residency: Any = None
+    _render_id: str = ""
+    _residency_mode: str | None = None
+    _capability_context: Any = None
 
     def __init__(self, handle: Any, future: Any, progress: Any, topo: Any,
                  latent: dict, timeout: float, render_id: str, finish: Any,
@@ -147,13 +150,10 @@ class PendingRender:
                 self._result_owner = threading.get_ident()
             self._state = operation
 
-    def _close(self, *, abandoned: bool,
-               primary: BaseException | None = None) -> None:
+    def _close(self, *, abandoned: bool, primary: BaseException | None = None) -> None:
         """Retire every owner; cancellation may replace an ordinary primary."""
         cleanup_error: BaseException | None = None
-        active = False
-        close_abandoned = abandoned
-        session_close = None
+        active, close_abandoned, session_close = False, abandoned, None
         begin_error: BaseException | None = None
         begin_cause: BaseException | None = None
         for _attempt in range(2):
@@ -163,16 +163,13 @@ class PendingRender:
             except BaseException as exc:
                 begin_error, begin_cause = reconcile_error(
                     begin_error, exc, "pending render close publication retry failed")
-        if begin_error is not None and (
-            not active or not isinstance(begin_error, Exception)
-        ):
+        if begin_error is not None and (not active or not isinstance(begin_error, Exception)):
             cleanup_error = begin_error
         if not active:
             if cleanup_error is not None:
                 if primary is None:
                     raise_with_distinct_cause(cleanup_error, begin_cause)
-                winner, cause = reconcile_error(
-                    primary, cleanup_error, "pending close retry also failed")
+                winner, cause = reconcile_error(primary, cleanup_error, "pending close retry also failed")
                 if winner is not primary:
                     raise_with_distinct_cause(winner, cause)
             return
@@ -180,22 +177,14 @@ class PendingRender:
         if not self._lease_retired:
             for _attempt in range(2):
                 try:
-                    if close_abandoned:
-                        mesh_setup.abandon_sample(self._future)
-                    else:
-                        mesh_setup.release_sample(self._future)
+                    (mesh_setup.abandon_sample if close_abandoned else mesh_setup.release_sample)(self._future)
                     self._lease_retired = True
                     break
                 except BaseException as exc:
-                    lease_error = prefer_error(
-                        lease_error, exc, "pending render lease retirement retry failed")
-                    safe_call(
-                        log.warning, "pending render lease retirement failed: %r", exc)
-        if lease_error is not None and (
-            not self._lease_retired or not isinstance(lease_error, Exception)
-        ):
-            cleanup_error = prefer_error(
-                cleanup_error, lease_error, "pending render lease retirement failed")
+                    lease_error = prefer_error(lease_error, exc, "pending render lease retirement retry failed")
+                    safe_call(log.warning, "pending render lease retirement failed: %r", exc)
+        if lease_error is not None and (not self._lease_retired or not isinstance(lease_error, Exception)):
+            cleanup_error = prefer_error(cleanup_error, lease_error, "pending render lease retirement failed")
         # Success stamp_result popped the audit facts; all other outcomes retire
         # them here, leaving only in-flight entries (consent_waiver.retire_audit).
         from . import consent_waiver
@@ -216,9 +205,13 @@ class PendingRender:
                 cleanup_error, audit_error, "render audit retirement failed")
         progress_error: BaseException | None = None
         if not self._progress_closed:
+            join_deadline = getattr(self, "_progress_join_deadline", None)
             for _attempt in range(2):
                 try:
-                    self._progress.__exit__(None, None, None)
+                    if join_deadline is not None and isinstance(self._progress, progress.ProgressReceiver):
+                        self._progress.close(join_deadline=join_deadline)
+                    else:
+                        self._progress.__exit__(None, None, None)
                     self._progress_closed = True
                     break
                 except BaseException as exc:
@@ -413,6 +406,7 @@ class PendingRender:
 
     def result(self, timeout_s: float | None = None, *, drain_deadline: float | None = None) -> dict:
         phase = "start"
+        clean_cancel = False
         try:
             self._start("collecting")
             phase = "collect"
@@ -421,9 +415,12 @@ class PendingRender:
             effective = limit if drain_deadline is None else min(limit, self._timeout)
             results = sample_drain.collect(self._handle, self._future, effective, activity, drain_deadline)
             phase = "finish"
+            cancel_exc = sample_drain.worker_cancel_error(results, handle=self._handle, topo=self._topo, future=self._future, render_id=self._render_id)
+            if cancel_exc is not None:
+                clean_cancel = True
+                raise cancel_exc
             _throw_if_comfy_interrupted()
-            finished = self._finish(
-                results, self._topo, self._latent, self._future)
+            finished = self._finish(results, self._topo, self._latent, self._future)
             phase = "release"
             self._close(abandoned=False)
             residency_record.settled(self.residency)
@@ -456,7 +453,7 @@ class PendingRender:
             close_error: BaseException | None = None
             for _attempt in range(2):
                 try:
-                    self._close_failed_result(not refused, surfaced)
+                    self._close_failed_result(not (refused or clean_cancel), surfaced)
                     break
                 except BaseException as cleanup_exc:
                     close_error = prefer_error(
@@ -485,7 +482,7 @@ class PendingRender:
                         previous, supervision_error, "render supervision helper failed")
                     if surfaced is not previous:
                         surfaced_cause = cause
-                if phase == "collect":
+                if phase == "collect" or clean_cancel:
                     try:
                         _throw_if_comfy_interrupted()
                     except BaseException as interrupt_exc:

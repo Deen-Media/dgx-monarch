@@ -652,7 +652,8 @@ def test_a_withdrawal_the_ledger_did_not_take_says_the_denial_stands(caplog):
     with caplog.at_level(logging.ERROR):
         retest.withdraw(_lost(), origin="auto_first_use", run_id="", model="m")
     said = " ".join(record.getMessage() for record in caplog.records)
-    assert "denial stands" in said and "its retest withdrawn" not in said
+    assert "could not confirm its retest withdrawal" in said
+    assert "denial stands" not in said and "its retest withdrawn" not in said
 
 
 # 4. The Gate's first call after `dgxm restart`.
@@ -760,14 +761,14 @@ _CLOSED_LIST = {
     "WorkerDeliveryError", "WorkerLostError", "MeshAttachError", "TopologyTransitionError",
     "LifecycleBusyError", "StaleSetupGenerationError", "RetiredRenderHandleError",
     "PriorTeardownUnknownError", "DefunctFleetError", "FleetLostError", "SupervisionError",
-    "FleetQuoteStalledError", "IoThreadStalled",
+    "FleetQuoteStalledError", "CudaContextPoisonedError", "IoThreadStalled",
 }
 
 
 def test_the_closed_list_is_exactly_the_types_design_names():
     """The list is closed: a type added to it, dropped from it or lost to a failed
     import changes what costs a model its verdict, so the code, this set and
-    docs/DESIGN.md must say the same thirteen names."""
+    docs/DESIGN.md must say the same fourteen names."""
     import re
     from pathlib import Path
 
@@ -781,11 +782,12 @@ def test_the_closed_list_is_exactly_the_types_design_names():
 
 @pytest.mark.parametrize(("blocked", "lost"), [
     ("dgx_monarch.actor.worker_io", "IoThreadStalled"),
+    ("dgx_monarch.actor.failure", "CudaContextPoisonedError"),
     ("monarch._rust_bindings.monarch_hyperactor.supervision", "SupervisionError"),
 ])
 def test_one_import_that_fails_never_drops_the_other_type(monkeypatch, blocked, lost):
-    """The two types that need torchmonarch are imported apart: with one of them
-    unimportable the list loses that one alone."""
+    """The optional types are imported apart: with one of them unimportable
+    the list loses that one alone."""
     import sys
 
     monkeypatch.setitem(sys.modules, blocked, None)  # the import now raises ImportError
@@ -1395,3 +1397,471 @@ def test_an_fsdp_proof_whose_price_a_lost_worker_refused_withdraws_and_writes_no
         assert withdrawal[5]["fault"] == "WorkerLostError" and ledger.records == []
     else:
         assert ledger.withdrawals == [] and [row[3] for row in ledger.records] == ["INCONCLUSIVE"]
+
+
+def test_gate_provenance_passes_watch_delivery_without_verdict_or_lever_change(monkeypatch, tmp_path):
+    handle, ledger, model = _cross_mode_rig(
+        monkeypatch, tmp_path, [torch.zeros(1), torch.zeros(1)], dict(LAZY))
+    handle.config = SimpleNamespace(hosts=(SimpleNamespace(address="tcp://192.0.2.1:26600"),))
+    seen_watch: list[bool] = []
+    real_call_all = handle.call_all
+
+    def spy_call_all(method, *args, **kwargs):
+        if method == "provenance_baseline":
+            seen_watch.append(bool(kwargs.get("watch_delivery", False)))
+            raise WorkerDeliveryError(refusal(
+                RefusalClass.CAPACITY, "The Worker loops restarted; queue again",
+                guard="cross_rank_capacity", waivable=False))
+        return real_call_all(method, *args, **kwargs)
+
+    monkeypatch.setattr(handle, "call_all", spy_call_all)
+    monkeypatch.setattr(restart_reattach, "refuse_pinned", lambda _h, refused: (_ for _ in ()).throw(refused))
+    with pytest.raises(WorkerDeliveryError, match="queue again") as raised:
+        _run(model)
+    assert seen_watch == [True]
+    assert gate_retest.recorded_nothing(raised.value)
+    assert len(ledger.withdrawals) == 1 and ledger.records == []
+    assert model.mesh.worker_args == LAZY
+
+
+def test_post_proof_provenance_restart_omits_nothing_loaded_claim(monkeypatch):
+    # Post-proof provenance delivery failure must not claim "Nothing was loaded" or
+    # "no residency setting changed" on non-restart refusal, retired restart, or failed retirement.
+    from dgx_monarch.nodes import gate_provenance as gp_mod
+
+    post_handle = SimpleNamespace(
+        config=SimpleNamespace(hosts=(SimpleNamespace(address="tcp://192.0.2.1:26600"),)),
+        defunct=False,
+        teardown_complete=False,
+        replacement_blocked=None,
+    )
+    # 1. Partial/non-restart preserves post-proof wording from gate_provenance._refuse_if_restarted.
+    with monkeypatch.context() as mp:
+        mp.setattr(restart_reattach, "read_moves", lambda *_a, **_k: restart_reattach.Moves(
+            kept=("tcp://192.0.2.1:26600",)))
+        mp.setattr(restart_reattach, "_record", lambda *_a, **_k: 0.0)
+        with pytest.raises(WorkerDeliveryError) as partial_exc:
+            gp_mod._refuse_if_restarted(post_handle, _lost(), boundary="post")
+        msg = str(partial_exc.value)
+        assert "after the proof render" in msg
+        assert "Nothing was loaded" not in msg
+        assert "no residency setting changed" not in msg
+
+    # 2. All loops restarted + retirement succeeds -> restart_pinned omits "Nothing was loaded".
+    with monkeypatch.context() as mp:
+        mp.setattr(restart_reattach, "read_moves", lambda *_a, **_k: restart_reattach.Moves(
+            moved=("tcp://192.0.2.1:26600",)))
+        mp.setattr(restart_reattach, "_record", lambda *_a, **_k: 0.0)
+        mp.setattr("dgx_monarch.restart_pinned._held", lambda _h: "")
+        mp.setattr(restart_reattach, "_retire", lambda *_a, **_k: "stop_confirmed")
+        with pytest.raises(WorkerDeliveryError) as retired_exc:
+            gp_mod._refuse_if_restarted(post_handle, _lost(), boundary="post")
+        msg = str(retired_exc.value)
+        assert "retired the stale mesh" in msg
+        assert "Nothing was loaded" not in msg
+        assert "no residency setting changed" not in msg
+
+    # 3. All loops restarted + retirement fails -> _refuse_retire omits "Nothing was loaded".
+    with monkeypatch.context() as mp:
+        mp.setattr(restart_reattach, "read_moves", lambda *_a, **_k: restart_reattach.Moves(
+            moved=("tcp://192.0.2.1:26600",)))
+        mp.setattr(restart_reattach, "_record", lambda *_a, **_k: 0.0)
+        mp.setattr("dgx_monarch.restart_pinned._held", lambda _h: "")
+        mp.setattr("dgx_monarch.cleanup_wait.join_running", lambda _h: None)
+        mp.setattr("dgx_monarch.mesh_helpers.publish_supervision_failure_state",
+                   lambda *_a, **_k: (object(), True, False, False))
+        mp.setattr("dgx_monarch.residency_doors.announce", lambda *_a: None)
+        with pytest.raises(WorkerDeliveryError) as failed_retire_exc:
+            gp_mod._refuse_if_restarted(post_handle, _lost(), boundary="post")
+        msg = str(failed_retire_exc.value)
+        assert "could not retire the stale mesh" in msg
+        assert "Nothing was loaded" not in msg
+        assert "no residency setting changed" not in msg
+
+    # 4. Driver exiting during post-proof refuse_pinned and refuse_if_restarted omits "nothing was loaded".
+    from dgx_monarch import driver_exit
+
+    with monkeypatch.context() as mp:
+        mp.setattr(driver_exit, "exiting", lambda: True)
+        with pytest.raises(WorkerDeliveryError) as pinned_exit_exc:
+            gp_mod._refuse_if_restarted(post_handle, _lost(), boundary="post")
+        assert "nothing was loaded" not in str(pinned_exit_exc.value).lower()
+        with pytest.raises(WorkerDeliveryError) as sup_exit_exc:
+            restart_reattach.refuse_if_restarted(
+                post_handle, RuntimeError("supervision"), 1.0, 30.0, what="provenance_baseline",
+            )
+        assert "nothing was loaded" not in str(sup_exit_exc.value).lower()
+
+    # 5. Driver exiting inside join_running during post-proof _retire omits "nothing was loaded".
+    exiting_flag = [False]
+    with monkeypatch.context() as mp:
+        mp.setattr(driver_exit, "exiting", lambda: exiting_flag[0])
+        mp.setattr(restart_reattach, "read_moves", lambda *_a, **_k: restart_reattach.Moves(
+            moved=("tcp://192.0.2.1:26600",)))
+        mp.setattr(restart_reattach, "_record", lambda *_a, **_k: 0.0)
+        mp.setattr("dgx_monarch.restart_pinned._held", lambda _h: "")
+        mp.setattr("dgx_monarch.cleanup_wait.join_running", lambda _h: exiting_flag.__setitem__(0, True))
+        with pytest.raises(WorkerDeliveryError) as join_exit_exc:
+            gp_mod._refuse_if_restarted(post_handle, _lost(), boundary="post")
+        assert "nothing was loaded" not in str(join_exit_exc.value).lower()
+
+
+def _poisoned_endpoint_error():
+    import pickle
+
+    from monarch.actor import ActorError
+
+    from dgx_monarch.actor.failure import _POISON_TEXT, CudaContextPoisonedError
+
+    inner = CudaContextPoisonedError(_POISON_TEXT)
+    return pickle.loads(pickle.dumps(  # noqa: S301 - trusted round-trip
+        ActorError(inner, "Actor call dgxm_worker.sample failed.")))
+
+
+def test_preexisting_cuda_poison_qualifies_while_fresh_kernel_faults_and_adverse_evidence_stand(
+        monkeypatch, tmp_path, caplog):
+    """Pre-existing CudaContextPoisonedError qualifies across forms; fresh faults and adverse evidence do not."""
+    from monarch.actor import ActorError
+
+    from dgx_monarch.actor.failure import _POISON_TEXT, CudaContextPoisonedError
+    from dgx_monarch.actor.rank_readiness import PeerLoadFailureError
+    from dgx_monarch.nodes import gate_fleet_types
+
+    bare = CudaContextPoisonedError(_POISON_TEXT)
+    wrapped = RuntimeError("driver wrapper around pre-existing poison")
+    wrapped.__cause__ = bare
+    endpoint = _poisoned_endpoint_error()
+    wrapped_endpoint = RuntimeError("driver wrapper around endpoint poison")
+    wrapped_endpoint.__cause__ = endpoint
+
+    for candidate in (bare, wrapped, endpoint, wrapped_endpoint):
+        assert gate_retest.fleet_fault(candidate)
+        assert gate_retest.fault_name(candidate) == "CudaContextPoisonedError"
+
+    # Fresh sticky kernel faults and peer refusal inside ActorError are never fleet faults.
+    for rejected in (
+        RuntimeError("CUDA error: misaligned address"),
+        RuntimeError("CUDA error: an illegal memory access was encountered"),
+        _endpoint_error(RuntimeError("CUDA error: an illegal memory access was encountered")),
+        _endpoint_error(RuntimeError("NCCL error: unhandled cuda error")),
+        _endpoint_error(PeerLoadFailureError(refusal(RefusalClass.PHYSICS, "peer rank failed"))),
+    ):
+        assert not gate_retest.fleet_fault(rejected)
+
+    # Interleaving peer refusal, NCCL error, loss and supervision in either cause order preserves primary.
+    nccl = RuntimeError("NCCL error: unhandled system error")
+    peer_refusal = PeerLoadFailureError(refusal(RefusalClass.PHYSICS, "peer rank failed"))
+    lost = _lost()
+    sup = _supervision_error()
+    for outer, inner, expected in (
+        (nccl, lost, True),
+        (nccl, sup, True),
+        (nccl, endpoint, True),
+        (peer_refusal, lost, False),  # typed physics refusal settles for itself
+        (peer_refusal, endpoint, False),
+        (lost, nccl, True),
+        (sup, peer_refusal, True),
+    ):
+        chained = type(outer)(*outer.args)
+        chained.__cause__ = inner
+        assert gate_retest.fleet_fault(chained) is expected
+        if not expected:
+            assert gate_retest.fault_name(chained) == type(outer).__name__
+
+    # Non-ActorError objects exposing `.exception` never match worker_fleet_fault or stalled_io.
+    class _FakeEndpoint(RuntimeError):
+        def __init__(self, inner: BaseException) -> None:
+            super().__init__("not an ActorError")
+            self.exception = inner
+
+    for fake_inner in (_stalled_endpoint_error().exception, bare):
+        fake_ep = _FakeEndpoint(fake_inner)
+        assert gate_fleet_types.stalled_io(fake_ep) is None
+        assert gate_fleet_types.worker_fleet_fault(fake_ep) is None
+        assert not gate_retest.fleet_fault(fake_ep)
+        assert gate_retest.fault_name(fake_ep) == "_FakeEndpoint"
+
+    # Real ceremony withdrawal on pre-existing CudaContextPoisonedError across proof legs.
+    _handle, ledger, model, worker_args = _fault_at(
+        monkeypatch, tmp_path / "withdraw", "lineage", fault=_poisoned_endpoint_error)
+    asked = dict(worker_args)
+    before = _denials()
+    with caplog.at_level(logging.ERROR), pytest.raises(ActorError) as raised:
+        _run(model)
+    assert gate_retest.recorded_nothing(raised.value)
+    (withdrawal,) = ledger.withdrawals
+    assert withdrawal[5]["fault"] == "CudaContextPoisonedError"
+    assert ledger.records == [] and model.mesh.worker_args == asked and _denials() == before
+    assert "stopped on a fault of the Worker fleet (CudaContextPoisonedError)" in caplog.text
+
+    # Adverse evidence in hand is never excused by a later CudaContextPoisonedError.
+    _handle2, ledger2, model2 = _cross_mode_rig(
+        monkeypatch, tmp_path / "adverse", [torch.zeros(1), _poisoned_endpoint_error()], dict(LAZY),
+        [{"conclusive": False, "transitions": ["reload"], "family": "unvouched",
+          "slab_active": False, "reason": "swaps fell back to reload"}])
+    with pytest.raises(ActorError) as adverse:
+        _run(model2)
+    assert not gate_retest.recorded_nothing(adverse.value)
+    assert ledger2.withdrawals == []
+    assert model2.mesh.worker_args == {"lora_low_rss": False, "slab_weights": False}
+
+
+def test_fault_name_traverses_cause_chains_for_endpoint_and_mixed_quote_errors(
+        monkeypatch, tmp_path, caplog):
+    """fault_name names ordered underlying fleet faults rather than outer RuntimeError or remote text."""
+    from dgx_monarch import capacity_quote_errors
+
+    def _wrapped_stall():
+        outer = RuntimeError("driver wrapper secret-remote-payload")
+        outer.__cause__ = _stalled_endpoint_error()
+        return outer
+
+    assert gate_retest.fleet_fault(_wrapped_stall())
+    assert gate_retest.fault_name(_wrapped_stall()) == "IoThreadStalled"
+
+    # Mixed typed quote built from wrapped per-rank faults preserves rank order without remote text.
+    lost_wrap = RuntimeError("outer wait wrapper remote-text")
+    lost_wrap.__cause__ = _lost()
+    answers = [
+        SimpleNamespace(rank=0, stalled=False, failure=_wrapped_stall()),
+        SimpleNamespace(rank=1, stalled=False, failure=lost_wrap),
+    ]
+    faults = capacity_quote_errors.fleet_faults(answers, answers, world=2, disagree={})
+    assert faults == ("IoThreadStalled", "WorkerLostError")
+    mixed_quote = capacity_quote_errors.FleetQuoteStalledError(
+        refusal(RefusalClass.CAPACITY, "quote unavailable", guard="cross_rank_capacity", waivable=False),
+        faults=faults,
+    )
+    wrapped_mixed = RuntimeError("driver wrapper over mixed quote")
+    wrapped_mixed.__cause__ = mixed_quote
+    assert gate_retest.fleet_fault(wrapped_mixed)
+    assert gate_retest.fault_name(wrapped_mixed) == "IoThreadStalled, WorkerLostError"
+
+    # Plain TimeoutError behind RuntimeError remains excluded.
+    plain_timeout = RuntimeError("wrapper")
+    plain_timeout.__cause__ = TimeoutError("plain timeout")
+    assert not gate_retest.fleet_fault(plain_timeout)
+
+    # Real ceremony withdrawal logs and writes the underlying ordered names without remote text.
+    _handle, ledger, model, _args = _fault_at(
+        monkeypatch, tmp_path / "wrapped-stall", "stock", fault=_wrapped_stall)
+    with caplog.at_level(logging.ERROR), pytest.raises(RuntimeError):
+        _run(model)
+    (withdrawal,) = ledger.withdrawals
+    assert withdrawal[5]["fault"] == "IoThreadStalled"
+    assert "secret-remote-payload" not in caplog.text
+    assert "stopped on a fault of the Worker fleet (IoThreadStalled)" in caplog.text
+
+    caplog.clear()
+    _handle2, ledger2, model2, _args2 = _fault_at(
+        monkeypatch, tmp_path / "wrapped-mixed", "stock", fault=lambda: wrapped_mixed)
+    with caplog.at_level(logging.ERROR), pytest.raises(RuntimeError):
+        _run(model2)
+    (withdrawal2,) = ledger2.withdrawals
+    assert withdrawal2[5]["fault"] == "IoThreadStalled, WorkerLostError"
+    assert "stopped on a fault of the Worker fleet (IoThreadStalled, WorkerLostError)" in caplog.text
+
+
+def test_typed_refusals_keep_identity_and_outcomes_never_overstate_verdict_or_retry(
+        monkeypatch, caplog):
+    """Ceremony-ending typed refusals stay unchanged, and logs/messages only claim true outcomes."""
+    from dgx_monarch import first_render
+
+    # 1. Uniform presentation across all ceremony-ending typed refusals under FSDP:
+    # price refusal, delivery refusal, and ordinary tagged refusal all keep exact identity,
+    # type, leading tag, and remedy, while fleet faults log a separate accurate outcome line.
+    delivery = WorkerDeliveryError(refusal(
+        RefusalClass.CAPACITY, "the loops restarted; queue again",
+        guard="cross_rank_capacity", waivable=False))
+    ordinary_tagged = RuntimeError(refusal(
+        RefusalClass.PHYSICS, "typed physics answer. Use another topology"))
+    for typed_exc in (_stalled_quote(), delivery):
+        gate_retest.reset_fleet_aborts()
+        words = str(typed_exc)
+        caplog.clear()
+        model, request, _calls, _token = _auto(monkeypatch, raises=lambda e=typed_exc: e)
+        model.mesh.topology_preset = "uly2+fsdp"
+        monkeypatch.setattr(auto_gate, "token_resolves_fsdp", lambda _token: True)
+        with caplog.at_level(logging.ERROR), pytest.raises(type(typed_exc)) as raised:
+            common._maybe_auto_gate(model, request, {"samples": torch.zeros(1)}, 1.0, 4)
+        assert raised.value is typed_exc and str(raised.value) == words
+        assert str(raised.value).startswith("[dgxm:C")
+        assert "took no residency lever" in caplog.text
+
+    # Ordinary tagged refusal also preserves exact identity and text under FSDP without wrapping.
+    gate_retest.reset_fleet_aborts()
+    ord_words = str(ordinary_tagged)
+    model_o, request_o, _calls_o, _token_o = _auto(monkeypatch, raises=lambda: ordinary_tagged)
+    model_o.mesh.topology_preset = "uly2+fsdp"
+    monkeypatch.setattr(auto_gate, "token_resolves_fsdp", lambda _token: True)
+    with pytest.raises(RuntimeError) as raised_ord:
+        common._maybe_auto_gate(model_o, request_o, {"samples": torch.zeros(1)}, 1.0, 4)
+    assert raised_ord.value is ordinary_tagged and str(raised_ord.value) == ord_words
+
+    # 2. When ledger.withdraw_retest returns False, neither withdraw(), told(), fleet_dispatch(),
+    # waited_on_withdrawal(), nor first_render.gate_finished() may falsely claim "recorded no verdict"
+    # or overstate disk certainty, and FSDP gate_finished never claims ledger-following fallback.
+    class _RefusingLedger:
+        def withdraw_retest(self, *_args):
+            return False
+
+    gate_retest.reset_fleet_aborts()
+    fsdp_model = SimpleNamespace(
+        unet_name="m.safetensors", mesh=SimpleNamespace(topology_preset="uly2+fsdp"))
+    retest = gate_retest.Retest({})
+    retest.opened, retest.where = True, (_RefusingLedger(), "k", "a", "c", [])
+    retest.tokens = [("tok-deny",)]
+    retest.dispatched = True
+    fault_deny = _lost()
+    caplog.clear()
+    with caplog.at_level(logging.ERROR):
+        retest.withdraw(fault_deny, origin="auto_first_use", run_id="", model="m.safetensors")
+    assert "could not confirm its retest withdrawal" in caplog.text
+    assert "denial stands" not in caplog.text and "recorded no verdict" not in caplog.text
+    told_deny = gate_retest.told(fault_deny, fsdp_model)
+    assert "could not confirm its retest withdrawal" in str(told_deny)
+    assert "stands on disk" not in str(told_deny) and "recorded no verdict" not in str(told_deny)
+    with pytest.raises(RuntimeError) as waited_deny:
+        gate_retest.waited_on_withdrawal(("tok-deny",), fsdp=True, model=fsdp_model)
+    assert "could not confirm its retest withdrawal" in str(waited_deny.value)
+    assert "recorded no verdict" not in str(waited_deny.value)
+
+    # Resolved FSDP (e.g. FSDP with LoRA, fsdp_proof_required=False, fsdp_resolved=True) waiting on
+    # a running ceremony whose withdrawal failed must also refuse via waited_on_withdrawal.
+    import threading
+
+    model_wait, request_wait, _calls_wait, tok_wait = _auto(monkeypatch, raises=_lost, token=("tok-deny",))
+    model_wait.mesh.topology_preset = "uly2+fsdp"
+    monkeypatch.setattr(auto_gate, "token_requires_fsdp_proof", lambda _token: False)
+    monkeypatch.setattr(auto_gate, "token_resolves_fsdp", lambda _token: True)
+    with gate_process_state._AUTO_GATE_CONDITION:
+        gate_process_state._AUTO_GATE_RUNNING.add(tok_wait)
+
+    def _release_waiter():
+        with gate_process_state._AUTO_GATE_CONDITION:
+            gate_process_state._AUTO_GATE_RUNNING.discard(tok_wait)
+            gate_process_state._AUTO_GATE_CONDITION.notify_all()
+
+    waiter_timer = threading.Timer(0.05, _release_waiter)
+    waiter_timer.start()
+    try:
+        with pytest.raises(RuntimeError) as resolved_wait:
+            common._maybe_auto_gate(model_wait, request_wait, {"samples": torch.zeros(1)}, 1.0, 4)
+    finally:
+        waiter_timer.join()
+    assert str(resolved_wait.value).startswith("[dgxm:P")
+    assert "could not confirm its retest withdrawal" in str(resolved_wait.value)
+    assert "recorded no verdict" not in str(resolved_wait.value)
+
+    # Successful withdrawal waiter still truthfully reports recorded no verdict.
+    class _AcceptingLedger:
+        def withdraw_retest(self, *_args):
+            return True
+
+    retest_ok = gate_retest.Retest({})
+    retest_ok.opened, retest_ok.where = True, (_AcceptingLedger(), "k", "a", "c", [])
+    retest_ok.tokens = [("tok-ok",)]
+    retest_ok.withdraw(_lost(), origin="auto_first_use", run_id="", model="m.safetensors")
+    with pytest.raises(RuntimeError) as waited_ok:
+        gate_retest.waited_on_withdrawal(("tok-ok",), fsdp=True, model=fsdp_model)
+    assert "recorded no verdict" in str(waited_ok.value)
+
+    sent: list[tuple] = []
+    monkeypatch.setattr(first_render, "notice", lambda *args, **kwargs: sent.append(args))
+    first_render.gate_finished(None, False, True, gate_retest.outcome_of(fault_deny))
+    assert "could not confirm its retest withdrawal" in sent[-1][1]
+    assert "stands on disk" not in sent[-1][1] and "recorded no verdict" not in sent[-1][1]
+    assert "follows the gate ledger as it stood" in sent[-1][1]
+    first_render.gate_finished(None, False, True, gate_retest.outcome_of(fault_deny, fsdp=True))
+    assert "under FSDP there is no stock fallback" in sent[-1][1]
+    assert "follows the gate ledger as it stood" not in sent[-1][1]
+
+    # End-to-end auto_gate passes fsdp=True to first_render.gate_finished on FSDP fleet faults.
+    gate_retest.reset_fleet_aborts()
+    sent.clear()
+    monkeypatch.setattr(first_render, "notice", lambda *args, **kwargs: sent.append(args))
+    model_f, request_f, _calls_f, _tok_f = _auto(monkeypatch, raises=_lost)
+    model_f.mesh.topology_preset = "uly2+fsdp"
+    monkeypatch.setattr(auto_gate, "token_resolves_fsdp", lambda _token: True)
+    with pytest.raises(type(_lost())):
+        common._maybe_auto_gate(model_f, request_f, {"samples": torch.zeros(1)}, 1.0, 4)
+    assert any("under FSDP there is no stock fallback" in msg[1] for msg in sent)
+    assert not any("follows the gate ledger as it stood" in msg[1] for msg in sent)
+
+    # 3. On the FLEET_ABORT_LIMIT-th dispatched fault, neither told(), fleet_dispatch(), nor
+    # gate_finished() may falsely promise automatic retry on the next render.
+    gate_retest.reset_fleet_aborts()
+    token = ("tok-cap",)
+    for idx in range(gate_retest.FLEET_ABORT_LIMIT):
+        r = gate_retest.Retest({})
+        r.tokens, r.dispatched = [token], True
+        err = _lost()
+        r.withdraw(err, origin="auto_first_use", run_id="", model="m.safetensors")
+        told_err = gate_retest.told(err, SimpleNamespace(
+            unet_name="m.safetensors", mesh=SimpleNamespace(topology_preset="uly2+fsdp")))
+        if idx + 1 < gate_retest.FLEET_ABORT_LIMIT:
+            assert "runs again on the next render" in str(told_err)
+        else:
+            assert "paused for this combination" in str(told_err)
+            assert "runs again on the next render" not in str(told_err)
+            caplog.clear()
+            with caplog.at_level(logging.ERROR):
+                gate_retest.fleet_dispatch(
+                    SimpleNamespace(unet_name="m.safetensors", mesh=SimpleNamespace(topology_preset="uly2")),
+                    None, err, fsdp=False)
+            assert "paused for this combination" in caplog.text
+            assert "checks again" not in caplog.text
+            sent.clear()
+            first_render.gate_finished(None, False, True, gate_retest.outcome_of(err))
+            assert "paused for this combination" in sent[-1][1] and "checks again" not in sent[-1][1]
+
+
+def test_dispatched_withdrawal_cap_control_across_modes_and_pre_dispatch_exemption(monkeypatch):
+    """Dispatched withdrawals count per capability across modes; pre-dispatch faults stay exempt."""
+    import json
+
+    from monarch.actor import ActorError
+
+    from dgx_monarch.nodes.gate_fsdp import FsdpGateProofError
+    from dgx_monarch.residency_mode import ComfyManagedResidencyError
+
+    # Pre-dispatch withdrawal never increments the capability counter, regardless of repeated stalls.
+    pre_tok = ("k-pre", "a", "c", json.dumps({"topology_preset": "uly2", "worker_args": {}}))
+    for _ in range(4):
+        r = gate_retest.Retest({})
+        r.tokens, r.dispatched = [pre_tok], False
+        r.withdraw(_stalled_endpoint_error(), origin="auto_first_use", run_id="", model="m")
+    assert gate_retest.fleet_aborts(pre_tok) == 0
+
+    # Two dispatched stalls (same held read OR two independent stalls) cap at 2 in ordinary,
+    # comfy_managed, and FSDP modes; clear_fleet_aborts restores automatic checks.
+    for mode, worker_args, fsdp_flag, cap_exc in (
+        ("ordinary", {}, False, None),
+        ("managed", {"comfy_managed": True}, False, ComfyManagedResidencyError),
+        ("fsdp", {}, True, FsdpGateProofError),
+    ):
+        gate_retest.reset_fleet_aborts()
+        tok = (f"k-{mode}", "a", "c", json.dumps({
+            "topology_preset": "uly2+fsdp" if fsdp_flag else "uly2",
+            "worker_args": worker_args,
+        }))
+        model, request, calls, _tok = _auto(monkeypatch, raises=_stalled_endpoint_error, token=tok)
+        model.mesh.topology_preset = "uly2+fsdp" if fsdp_flag else "uly2"
+        monkeypatch.setattr(auto_gate, "token_resolves_fsdp", lambda _t, f=fsdp_flag: f)
+        for _ in range(gate_retest.FLEET_ABORT_LIMIT):
+            if fsdp_flag:
+                with pytest.raises(ActorError):
+                    common._maybe_auto_gate(model, request, {"samples": torch.zeros(1)}, 1.0, 4)
+            else:
+                verdict = common._maybe_auto_gate(model, request, {"samples": torch.zeros(1)}, 1.0, 4)
+                assert verdict == gate_inconclusive.FLEET_FAULT_DISPATCH_VERDICT
+        assert gate_retest.fleet_aborts(tok) == gate_retest.FLEET_ABORT_LIMIT
+        if cap_exc is None:
+            verdict = common._maybe_auto_gate(model, request, {"samples": torch.zeros(1)}, 1.0, 4)
+            assert verdict == gate_inconclusive.FLEET_FAULT_DISPATCH_VERDICT
+        else:
+            with pytest.raises(cap_exc):
+                common._maybe_auto_gate(model, request, {"samples": torch.zeros(1)}, 1.0, 4)
+        assert len(calls) == gate_retest.FLEET_ABORT_LIMIT
+        gate_retest.clear_fleet_aborts([tok])
+        assert gate_retest.fleet_aborts(tok) == 0

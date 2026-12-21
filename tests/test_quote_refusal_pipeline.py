@@ -1154,3 +1154,167 @@ def test_neither_cleanup_thread_waits_at_a_door_for_the_other(driver, monkeypatc
         run.finish()
     assert seen == {"cleanup": (pipeline_abort.THREAD_NAME, False, True, True),
                     "stop": ("dgxm-reconcile-stop", False, True, True)}
+
+
+def test_depth_eight_stuck_receivers_share_one_bounded_join_deadline_without_dropping_ownership(
+        driver, monkeypatch):  # noqa: F811
+    """Seven stuck earlier seeds at depth 8 share one ~2 s join bound instead of 28 s across both abort modes."""
+    from dgx_monarch import progress as progress_mod
+
+    release_threads = threading.Event()
+    created_receivers: list[progress_mod.ProgressReceiver] = []
+    finished_tokens: list[object] = []
+
+    class _StuckPort:
+        def __init__(self):
+            self.sent: list[object] = []
+
+        def send(self, msg):
+            self.sent.append(msg)
+
+    def _make_stuck_receiver(idx: int) -> progress_mod.ProgressReceiver:
+        rec = progress_mod.ProgressReceiver(4, track_render=True)
+        rec.port = _StuckPort()
+        rec._thread = threading.Thread(
+            target=lambda: release_threads.wait(30.0), name=f"stuck-pump-{idx}", daemon=True)
+        rec._cancel_thread = threading.Thread(
+            target=lambda: release_threads.wait(30.0), name=f"stuck-cancel-{idx}", daemon=True)
+        rec._thread.start()
+        rec._cancel_thread.start()
+        created_receivers.append(rec)
+        return rec
+
+    # 1. Detached lost-fleet cleanup at depth 8 with 7 earlier stuck seeds and held stop.
+    run = _Run(monkeypatch, depth=8, order="quote_evicts", fate="stuck", refuse_at=8)
+    from dgx_monarch.telemetry import render_progress
+    real_finish = render_progress.finish
+
+    def _track_finish(token=None):
+        if token is not None:
+            finished_tokens.append(token)
+        return real_finish(token)
+
+    monkeypatch.setattr(render_progress, "finish", _track_finish)
+    real_submit = common.submit_render
+    submit_idx = [0]
+
+    def _submit_with_stuck_receiver(*args, **kwargs):
+        item = real_submit(*args, **kwargs)
+        item._progress = _make_stuck_receiver(submit_idx[0])
+        submit_idx[0] += 1
+        return item
+
+    monkeypatch.setattr(common, "submit_render", _submit_with_stuck_receiver)
+    try:
+        run.start()
+        refusal_s = run.returned_while_held()
+        assert refusal_s is not None and refusal_s < 1.5
+        t_retire_start = time.monotonic()
+        assert run.handle.procs.entered.wait(6.0), "last lease did not retire within bounded shared join"
+        retire_s = time.monotonic() - t_retire_start
+        # Shared 2.0 s join bound across all 7 receivers (14 stuck threads) instead of 28 s.
+        assert retire_s < 5.0
+        assert len(created_receivers) == 7
+        assert all(rec._closed.is_set() and rec.port.sent == [{progress_mod._CLOSE: True}]
+                   for rec in created_receivers)
+        assert _lease_total(run.handle, "sample_leases") == 0
+        assert _lease_total(run.handle, "abandoned_sample_leases") == 7
+    finally:
+        release_threads.set()
+        run.finish()
+        for rec in created_receivers:
+            if rec._thread is not None:
+                rec._thread.join(5.0)
+            if rec._cancel_thread is not None:
+                rec._cancel_thread.join(5.0)
+    assert len(finished_tokens) >= 7
+
+    # 2. Synchronous live pipe._abort() at depth 8 with 7 immediately-collectible seeds whose
+    # receivers stay stuck shares one ~2 s join bound across drain + abandon (never 7 * 2 s = 14 s).
+    release_sync = threading.Event()
+    sync_receivers: list[progress_mod.ProgressReceiver] = []
+    released_leases: list[int] = []
+    monkeypatch.setattr(mesh_setup, "release_sample", lambda fut: released_leases.append(id(fut)))
+    monkeypatch.setattr(mesh_setup, "abandon_sample", lambda fut: released_leases.append(id(fut)))
+
+    class _ImmediateHandle:
+        active_worker_args = None
+
+        def collect_sample(self, _future, **_kwargs):
+            return []
+
+    pipe = RenderPipeline(depth=8)
+    for i in range(7):
+        rec = progress_mod.ProgressReceiver(4, track_render=True)
+        rec.port = _StuckPort()
+        rec._thread = threading.Thread(
+            target=lambda: release_sync.wait(30.0), name=f"sync-pump-{i}", daemon=True)
+        rec._cancel_thread = threading.Thread(
+            target=lambda: release_sync.wait(30.0), name=f"sync-cancel-{i}", daemon=True)
+        rec._thread.start()
+        rec._cancel_thread.start()
+        sync_receivers.append(rec)
+        item = PendingRender(
+            _ImmediateHandle(), SimpleNamespace(), rec, None, {},
+            1.0, f"sync-{i}", lambda *_a: {"samples": None}, execution_scope=f"sync-{i}")
+        monkeypatch.setattr(item, "cancel", lambda: None)
+        pipe._inflight.append(item)
+    try:
+        t0 = time.monotonic()
+        pipe._abort()
+        elapsed_sync = time.monotonic() - t0
+        assert elapsed_sync < 5.0
+        assert not pipe._inflight
+        assert len(released_leases) == 7
+        assert all(rec._closed.is_set() and rec.port.sent == [{progress_mod._CLOSE: True}]
+                   for rec in sync_receivers)
+    finally:
+        release_sync.set()
+        for rec in sync_receivers:
+            if rec._thread is not None:
+                rec._thread.join(5.0)
+            if rec._cancel_thread is not None:
+                rec._cancel_thread.join(5.0)
+
+    # 3. Interrupted or failing port.send in signal_close() leaves _port_signaled False so retry succeeds.
+    for first_failure in (RuntimeError("transient send error"), KeyboardInterrupt("interrupted send")):
+        sent_after_retry: list[dict] = []
+        attempts = [0]
+
+        class _FlakyPort:
+            def send(self, msg, _err=first_failure, _attempts=attempts, _sent=sent_after_retry):
+                _attempts[0] += 1
+                if _attempts[0] == 1:
+                    raise _err
+                _sent.append(msg)
+
+        rec_retry = progress_mod.ProgressReceiver(2)
+        rec_retry.port = _FlakyPort()
+        if isinstance(first_failure, KeyboardInterrupt):
+            with pytest.raises(KeyboardInterrupt):
+                rec_retry.signal_close()
+        else:
+            rec_retry.signal_close()
+        assert rec_retry._port_signaled is False
+        rec_retry.close(join_deadline=time.monotonic())
+        assert rec_retry._port_signaled is True
+        assert sent_after_retry == [{progress_mod._CLOSE: True}]
+
+    # 4. Custom progress double with zero-arg close() uses __exit__ cleanly under a shared deadline.
+    exited: list[bool] = []
+
+    class _ZeroArgCloseProgress:
+        def close(self) -> None:
+            raise AssertionError("PendingRender must not pass join_deadline to non-ProgressReceiver close()")
+
+        def __exit__(self, *_args):
+            exited.append(True)
+            return False
+
+    custom_item = PendingRender(
+        SimpleNamespace(active_worker_args=None), SimpleNamespace(), _ZeroArgCloseProgress(),
+        None, {}, 1.0, "custom-progress", lambda *_a: {}, execution_scope="custom-progress")
+    monkeypatch.setattr(custom_item, "cancel", lambda: None)
+    custom_item._progress_join_deadline = time.monotonic() + 2.0
+    custom_item.abandon()
+    assert exited == [True]

@@ -7,6 +7,7 @@ cycle.
 """
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from . import cancel_landing, driver_exit, mesh_safety, mesh_setup, refusal
@@ -49,10 +50,12 @@ def call_all(
     *args: Any,
     timeout_s: float = 900.0,
     setup_token: mesh_setup.SetupToken | None = None,
+    watch_delivery: bool = False,
     **kwargs: Any,
 ) -> list[Any]:
     """Dispatch an all-rank endpoint under any required session capability."""
     driver_exit.refuse_new_call()  # before the session's lock
+    extra = {"watch_delivery": True} if watch_delivery else {}
     if endpoint_name in mesh_setup.SESSION_SCOPED_ENDPOINTS:
         from .mesh_session import mutation_render_session
 
@@ -62,6 +65,7 @@ def call_all(
                 *args,
                 timeout_s=timeout_s,
                 setup_token=setup_token,
+                **extra,
                 **kwargs,
             )
     return handle._call_all_bound(
@@ -69,6 +73,7 @@ def call_all(
         *args,
         timeout_s=timeout_s,
         setup_token=setup_token,
+        **extra,
         **kwargs,
     )
 
@@ -97,18 +102,41 @@ def read_values(value_mesh: Any, endpoint_name: str) -> list[Any]:
         values.append(value)
 
 
+# Delivery watching is restricted to explicitly read-only observational
+# endpoints so mutating calls (including cancel_sample and ack_latent_handoff)
+# never route through delivery-watch restart handling.
+WATCHABLE_READ_ONLY_ENDPOINTS = frozenset({
+    "artifact_identity",
+    "provenance_baseline",
+    "status",
+})
+
+
 def call_all_bound(
     handle: Any,
     endpoint_name: str,
     *args: Any,
     timeout_s: float = 900.0,
     setup_token: mesh_setup.SetupToken | None = None,
+    watch_delivery: bool = False,
     **kwargs: Any,
 ) -> list[Any]:
     """Dispatch after any required session capability is active."""
     send_started = False
     mutation_pending = False
     future = None
+    watched: list[str] = []
+    mesh_uid: str | None = None
+    started = 0.0
+    if watch_delivery:
+        if endpoint_name not in WATCHABLE_READ_ONLY_ENDPOINTS:
+            raise ValueError(
+                f"watch_delivery is only supported for approved read-only endpoints, not {endpoint_name!r}")
+        from . import delivery_faults, restart_reattach
+
+        watched = delivery_faults.fleet_addresses(handle)
+        mesh_uid = restart_reattach.watched_mesh(handle) if watched else None
+        started = time.monotonic()
 
     def send() -> Any:
         nonlocal mutation_pending, send_started
@@ -136,7 +164,22 @@ def call_all_bound(
     try:
         future = mesh_setup.dispatch_endpoint(
             handle, endpoint_name, send, setup_token=setup_token)
-        value_mesh = handle._await_or_evict(future, timeout_s)
+        if watch_delivery and watched and mesh_uid:
+            from . import delivery_faults, mesh_helpers, restart_reattach
+
+            what = f"the {endpoint_name} call"
+            try:
+                value_mesh = delivery_faults.await_rank(
+                    restart_reattach.PriceWait(handle, started, timeout_s, what=what),
+                    future, timeout_s, watched=watched, mesh=mesh_uid, since=started,
+                    on_failure=lambda failed: restart_reattach.refuse_undelivered(
+                        handle, failed, time.monotonic() - started, timeout_s, what=what),
+                )
+            except TimeoutError as exc:
+                mesh_helpers.mark_defunct_preserving_primary(handle, exc)
+                raise
+        else:
+            value_mesh = handle._await_or_evict(future, timeout_s)
         # Read inside this handler: a reply is decoded only here (read_values).
         values = read_values(value_mesh, endpoint_name)
     except BaseException as exc:
@@ -154,12 +197,14 @@ def call_all_bound(
             observe_refusal(exc, getattr(handle, "active_worker_args", None))
         except BaseException as observe_exc:
             safe_note(exc, "worker refusal observation failed", observe_exc)
+        from .delivery_faults import WorkerDeliveryError
+
         ambiguous = (
             endpoint_name in mesh_setup.AMBIGUOUS_MUTATION_ENDPOINTS
             and send_started
             and (
                 future is None
-                or isinstance(exc, TimeoutError)
+                or isinstance(exc, (TimeoutError, WorkerDeliveryError))
                 or not isinstance(exc, Exception)
             )
         )

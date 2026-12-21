@@ -1,6 +1,6 @@
 """The closed list of faults of the fleet an identity check reads by type.
 
-Kept out of ``gate_retest`` for that module's line limit; ``gate_retest.fleet_fault``
+Kept out of ``gate_retest`` for that module's line limit. ``gate_retest.fleet_fault_cause``
 is the one reader. docs/DESIGN.md gives the same list by name, and
 tests/test_gate_fleet_faults.py pins the two to each other.
 """
@@ -34,6 +34,9 @@ def fleet_types() -> tuple[type, ...]:
     stalled = _stalled_type()
     if stalled is not None:
         types.append(stalled)  # a Worker's own answer: also read through its endpoint error
+    poisoned = _poisoned_cuda_type()
+    if poisoned is not None:
+        types.append(poisoned)  # pre-endpoint refusal after an earlier sticky device fault
     return tuple(types)
 
 
@@ -59,6 +62,22 @@ def _stalled_type() -> type | None:
     return IoThreadStalled
 
 
+def _poisoned_cuda_type() -> type | None:
+    try:
+        from ..actor.failure import CudaContextPoisonedError
+    except ImportError:
+        return None
+    return CudaContextPoisonedError
+
+
+def _actor_error_type() -> type | None:
+    try:
+        from monarch.actor import ActorError
+    except ImportError:
+        return None
+    return ActorError
+
+
 def stalled_io(link: BaseException) -> BaseException | None:
     """The stalled I/O thread a Worker's endpoint error carries, or None.
 
@@ -68,6 +87,9 @@ def stalled_io(link: BaseException) -> BaseException | None:
     bounded sample windows and headers of the model files, capacity and status; it
     never loads the weights and never runs the path under test.
     """
+    actor_error = _actor_error_type()
+    if actor_error is None or not isinstance(link, actor_error):
+        return None
     inner = getattr(link, "exception", None)
     if not isinstance(inner, BaseException):
         return None
@@ -75,16 +97,113 @@ def stalled_io(link: BaseException) -> BaseException | None:
     return inner if stalled is not None and isinstance(inner, stalled) else None
 
 
+def worker_fleet_fault(link: BaseException) -> BaseException | None:
+    """A Worker-originated fleet fault carried inside Monarch's ``ActorError``, or None.
+
+    Only two Worker types qualify through ``ActorError.exception``:
+    ``IoThreadStalled`` (a stuck I/O thread that never loads weights or runs the
+    path under test) and ``CudaContextPoisonedError`` (a pre-endpoint refusal
+    raised before any GPU work runs because an earlier render poisoned that
+    Worker's CUDA context). Fresh kernel faults remain plain ``RuntimeError`` and
+    never match here.
+    """
+    actor_error = _actor_error_type()
+    if actor_error is None or not isinstance(link, actor_error):
+        return None
+    inner = getattr(link, "exception", None)
+    if not isinstance(inner, BaseException):
+        return None
+    allowed = tuple(kind for kind in (_stalled_type(), _poisoned_cuda_type()) if kind is not None)
+    return inner if allowed and isinstance(inner, allowed) else None
+
+
+def _quote_fault_names(exc: BaseException) -> str:
+    parts = [
+        part.strip()
+        for item in getattr(exc, "faults", ())
+        for part in str(item).split(",")
+        if part.strip()
+    ]
+    return ", ".join(dict.fromkeys(parts)) or type(exc).__name__
+
+
 def fault_name(exc: BaseException) -> str:
-    """The fault's type in a row or a log line: the Worker's own for a stalled I/O thread.
+    """The fault's type in a row or a log line, traversing cause chains like ``fleet_fault``.
 
     A load's price refused for faults of the fleet alone names what its silent
     ranks met, each once, in rank order ("IoThreadStalled, WorkerLostError"),
-    never the refusal: the row says what happened on the Worker, whichever
-    call of the proof render it stopped.
+    never the refusal or an outer driver wrapper. Worker-originated faults
+    carried in ``ActorError`` name the Worker's own type without remote text.
+    An outer settled typed refusal outside ``typed_refusals()`` answers for
+    itself and never unwraps a nested fleet fault behind it.
     """
     from ..capacity_quote_errors import FleetQuoteStalledError
+    from ..error_utils import exception_chain
+    from .gate_abort import settled_refusal_tag
 
-    if isinstance(exc, FleetQuoteStalledError):
-        return ", ".join(dict.fromkeys(getattr(exc, "faults", ()))) or type(exc).__name__
-    return type(stalled_io(exc) or exc).__name__
+    if not isinstance(exc, Exception):
+        return type(exc).__name__
+    chain = exception_chain(exc)
+    refusals = typed_refusals()
+    for link in chain:
+        if isinstance(link, FleetQuoteStalledError):
+            return _quote_fault_names(link)
+        if isinstance(link, refusals):
+            return type(link).__name__
+    if settled_refusal_tag(exc) is not None:
+        return type(exc).__name__
+    types = fleet_types()
+    for link in chain:
+        inner = worker_fleet_fault(link)
+        if inner is not None:
+            return type(inner).__name__
+        if isinstance(link, types):
+            return type(link).__name__
+    return type(worker_fleet_fault(exc) or exc).__name__
+
+
+# Truthful withdrawal outcome facts attached by Retest.withdraw.
+OUTCOME = "dgxm_fleet_outcome"
+
+
+def outcome_of(exc: BaseException | None, *, fsdp: bool = False) -> dict[str, bool]:
+    """Truthful withdrawal facts recorded on ``exc`` (defaults safe when absent)."""
+    raw = getattr(exc, OUTCOME, None)
+    if isinstance(raw, dict):
+        return {
+            "denial_stands": bool(raw.get("denial_stands", False)),
+            "capped": bool(raw.get("capped", False)),
+            "fsdp": fsdp,
+        }
+    return {"denial_stands": False, "capped": False, "fsdp": fsdp}
+
+
+def waited_denial_reason(subject_text: str, denial_stands: bool) -> str:
+    outcome = "the ledger could not confirm its retest withdrawal" if denial_stands else "recorded no verdict"
+    return (
+        f"automatic FSDP execution of {subject_text} denied: the clean-reload Gate "
+        f"check this render waited for stopped on a fault of the Worker fleet and "
+        f"{outcome}, and no Gate PASS stands"
+    )
+
+
+def set_outcome(exc: BaseException, *, denial_stands: bool, capped: bool) -> None:
+    try:
+        setattr(exc, OUTCOME, {"denial_stands": denial_stands, "capped": capped})
+    except Exception:
+        pass
+
+
+def outcome_clauses(exc: BaseException) -> tuple[str, str]:
+    facts = outcome_of(exc)
+    verdict_clause = (
+        "the ledger could not confirm its retest withdrawal"
+        if facts["denial_stands"]
+        else "it recorded no verdict"
+    )
+    retry_clause = (
+        "automatic checks are now paused for this combination until you run the Identity Gate node"
+        if facts["capped"]
+        else "it runs again on the next render"
+    )
+    return verdict_clause, retry_clause

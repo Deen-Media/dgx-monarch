@@ -629,3 +629,234 @@ def test_a_refusal_raised_after_collect_still_abandons_its_lease(monkeypatch):
         pending.result()
 
     assert retired == ["abandon"]
+
+
+def test_unanimous_worker_cancel_consumes_lease_once_and_keeps_mesh_clean(monkeypatch):
+    import asyncio
+    import sys
+    import threading
+    from collections import deque
+    from types import ModuleType, SimpleNamespace
+
+    from monarch.actor import ActorError
+
+    from dgx_monarch import mesh_setup
+    from dgx_monarch.actor import cancellation, comfy_ephemeral, failure, model_store, sampling
+    from dgx_monarch.nodes import pipeline as pipeline_mod
+    from dgx_monarch.nodes.pending import PendingRender
+
+    body = cancellation.CancellableSampleMixin.sample._method
+    sample_fn = getattr(body, "__wrapped__", body)
+
+    # 1. CancellableSampleMixin.sample converts RenderCancelledError only when _dgxm_cancel_reply is True,
+    #    post-failure cleanup (including real ModelStore.cleanup_active and ephemeral release) succeeded,
+    #    and the CUDA context is healthy.
+    class _Patcher:
+        def __init__(self, name, events, *, fail=False):
+            self.name = name
+            self.events = events
+            self.fail = fail
+
+        def cleanup(self):
+            self.events.append(self.name)
+            if self.fail:
+                raise RuntimeError(f"{self.name} cleanup boom")
+
+    class _Worker(cancellation.CancellableSampleMixin):
+        rank = 0
+        world = 2
+        _setup_generation = 7
+        _setup_key = ("k",)
+
+        def __init__(self, *, fail_cleanup=False, fail_ephemeral=False, poison=False):
+            self._gpu_lock = asyncio.Lock()
+            self._cuda_context_poisoned = poison
+            self._fail_ephemeral = fail_ephemeral
+            self.cleanup_events: list[str] = []
+            store = model_store.ModelStore()
+            store.current = SimpleNamespace(
+                active_patcher=_Patcher("cond", self.cleanup_events, fail=fail_cleanup),
+            )
+            store.uncond = SimpleNamespace(
+                active_patcher=_Patcher("uncond", self.cleanup_events, fail=False),
+            )
+            self.store = store
+            self._init_cancellation()
+
+        async def _on_gpu(self, fn, *args):
+            return fn(*args)
+
+        @failure.cleanup_on_failure
+        def _sample_impl(self, _req, _port, _ev):
+            with comfy_ephemeral.ephemeral_models_released():
+                raise sampling.RenderCancelledError("step 3 cancelled")
+
+    fake_mm = ModuleType("comfy.model_management")
+    fake_mm.soft_empty_cache = lambda: None
+    monkeypatch.setitem(sys.modules, "comfy", ModuleType("comfy"))
+    monkeypatch.setitem(sys.modules, "comfy.model_management", fake_mm)
+    monkeypatch.setattr(failure, "_note_poison_if_context_dead", lambda _w: None)
+    monkeypatch.setattr(comfy_ephemeral, "release_ephemeral_models", lambda: None)
+
+    valid_req = {"_dgxm_render_id": "rid-7", "model": {"unet_name": "m.safetensors", "options": {}}}
+    worker = _Worker()
+    reply = asyncio.run(sample_fn(worker, {**valid_req, "_dgxm_cancel_reply": True}))
+    assert reply["cancelled"] is True
+    assert reply["render_id"] == "rid-7"
+    assert (reply["rank"], reply["world"], reply["setup_generation"]) == (0, 2, 7)
+    assert worker.cleanup_events == ["cond", "uncond"]
+    with pytest.raises(sampling.RenderCancelledError):
+        asyncio.run(sample_fn(worker, dict(valid_req)))
+
+    # Real ModelStore.cleanup_active() still cleans up both patchers and propagates failure so
+    # affirmative cancellation evidence is suppressed.
+    bad_cleanup_worker = _Worker(fail_cleanup=True)
+    with pytest.raises(sampling.RenderCancelledError):
+        asyncio.run(sample_fn(bad_cleanup_worker, {**valid_req, "_dgxm_cancel_reply": True}))
+    assert bad_cleanup_worker.cleanup_events == ["cond", "uncond"]
+
+    # Failed ephemeral model release during cancellation must also suppress affirmative evidence.
+    with monkeypatch.context() as ephem_patch:
+        ephem_patch.setattr(
+            comfy_ephemeral, "release_ephemeral_models",
+            lambda: (_ for _ in ()).throw(RuntimeError("ephemeral release stuck")),
+        )
+        bad_ephem_worker = _Worker()
+        with pytest.raises(sampling.RenderCancelledError):
+            asyncio.run(sample_fn(bad_ephem_worker, {**valid_req, "_dgxm_cancel_reply": True}))
+        assert bad_ephem_worker.cleanup_events == ["cond", "uncond"]
+
+    # Failed cancellation collective or unavailable process group on multi-rank worker must
+    # suppress affirmative cancellation replies even when cleanup and CUDA context are healthy.
+    from dgx_monarch.actor import cancel_agreement, partial_load_guard
+
+    class _CollectiveCancelWorker(_Worker):
+        def __init__(self):
+            super().__init__()
+
+        @failure.cleanup_on_failure
+        def _sample_impl(self, _req, _port, _ev):
+            exc = sampling.RenderCancelledError("pre-sample cancelled")
+            cancel_agreement.cross_cancel(self, exc)
+            raise exc
+
+    with monkeypatch.context() as coll_patch:
+        coll_patch.setattr(partial_load_guard, "_distributed_world", lambda: 2)
+        coll_patch.setattr(
+            partial_load_guard, "_all_ranks_min",
+            lambda _v: (_ for _ in ()).throw(RuntimeError("nccl cancel exchange failed")),
+        )
+        with pytest.raises(sampling.RenderCancelledError):
+            asyncio.run(sample_fn(_CollectiveCancelWorker(), {**valid_req, "_dgxm_cancel_reply": True}))
+
+    with monkeypatch.context() as pg_patch:
+        pg_patch.setattr(partial_load_guard, "_distributed_world", lambda: 1)
+        with pytest.raises(sampling.RenderCancelledError):
+            asyncio.run(sample_fn(_CollectiveCancelWorker(), {**valid_req, "_dgxm_cancel_reply": True}))
+
+    # Missing process group during step-locked sampling (both world and subgroup collectives)
+    # must also suppress affirmative cancellation replies even with healthy cleanup.
+    from dgx_monarch.actor import cond_batch_agreement
+
+    class _StepCancelWorker(_Worker):
+        def __init__(self, topology):
+            super().__init__()
+            self.topology = topology
+
+        @failure.cleanup_on_failure
+        def _sample_impl(self, _req, _port, cancel_ev):
+            cancel_agreement.bind(cancel_ev, self)
+            cancel_ev.set()
+            assert cancel_agreement.at_step(cancel_ev) is True
+            raise sampling.RenderCancelledError("step cancelled without process group")
+
+    with monkeypatch.context() as step_patch:
+        step_patch.setattr(partial_load_guard, "_distributed_world", lambda: 1)
+        with pytest.raises(sampling.RenderCancelledError):
+            asyncio.run(sample_fn(
+                _StepCancelWorker({"ulysses": 2, "ring": 1, "cfg": 1, "dp": 1, "fsdp": False}),
+                {**valid_req, "_dgxm_cancel_reply": True},
+            ))
+        step_patch.setattr(cond_batch_agreement, "_world", lambda: 1)
+        with pytest.raises(sampling.RenderCancelledError):
+            asyncio.run(sample_fn(
+                _StepCancelWorker({"ulysses": 2, "ring": 1, "cfg": 1, "dp": 2, "fsdp": False}),
+                {**valid_req, "_dgxm_cancel_reply": True},
+            ))
+
+    poisoned_worker = _Worker()
+
+    def _poison_after(w):
+        w._cuda_context_poisoned = True
+
+    monkeypatch.setattr(failure, "_note_poison_if_context_dead", _poison_after)
+    with pytest.raises(sampling.RenderCancelledError):
+        asyncio.run(sample_fn(poisoned_worker, {**valid_req, "_dgxm_cancel_reply": True}))
+
+    # 2. Unanimous affirmative replies from every rank retire the SetupBoundFuture consumed once.
+    def _make_pending(results_or_exc, *, use_bound_future=True):
+        def collect(*_a, **_k):
+            if isinstance(results_or_exc, BaseException):
+                raise results_or_exc
+            return results_or_exc
+
+        handle = SimpleNamespace(
+            world=2, defunct=False, lock=threading.RLock(),
+            sample_leases={7: 1}, abandoned_sample_leases={},
+            deferred_supervision_error=None, collect_sample=collect,
+        )
+        future = mesh_setup.SetupBoundFuture("wire", handle, 7) if use_bound_future else object()
+        pending = PendingRender(
+            handle, future, SimpleNamespace(__exit__=lambda *_a: None),
+            SimpleNamespace(world=2), {}, 10.0, "rid-7", lambda *_a: {"samples": "bad"},
+        )
+        return handle, future, pending
+
+    monkeypatch.setattr("dgx_monarch.telemetry.render_progress.finish", lambda *_a: None)
+    unanimous = [
+        {"cancelled": True, "render_id": "rid-7", "rank": 0, "world": 2, "setup_generation": 7, "message": "stop"},
+        {"cancelled": True, "render_id": "rid-7", "rank": 1, "world": 2, "setup_generation": 7, "message": "stop"},
+    ]
+    handle, future, pending = _make_pending(unanimous)
+    with pytest.raises(sampling.RenderCancelledError, match="stop"):
+        pending.result()
+    assert future.state == "consumed"
+    assert handle.sample_leases == {} and handle.abandoned_sample_leases == {}
+    assert handle.defunct is False
+    assert pending._state == "closed"
+
+    # 3. Pipeline cancel-and-drain removes unanimous cancelled render and keeps lease consumed.
+    handle_p, future_p, pending_p = _make_pending(unanimous)
+    pending_p.cancel = lambda: None
+    inflight = deque([pending_p])
+    pipeline_mod._cancel_and_drain_inflight(inflight)
+    assert list(inflight) == []
+    assert future_p.state == "consumed"
+    assert handle_p.abandoned_sample_leases == {}
+
+    # 4. Negative controls: single wrapped error, mixed, duplicate, missing, stale id/gen, latent,
+    #    and missing SetupBoundFuture authority all abandon the lease.
+    bad_cases = [
+        ActorError(sampling.RenderCancelledError("single wrapped cannot prove unanimity")),
+        [unanimous[0], {"latent": "wire", "rank": 1, "world": 2}],
+        [unanimous[0], dict(unanimous[0])],
+        [unanimous[0]],
+        [unanimous[0], {**unanimous[1], "render_id": "stale-id"}],
+        [unanimous[0], {**unanimous[1], "setup_generation": 6}],
+        [unanimous[0], {**unanimous[1], "latent": "smuggled"}],
+    ]
+    for bad in bad_cases:
+        h_bad, fut_bad, pend_bad = _make_pending(bad)
+        with pytest.raises((RuntimeError, ActorError)):
+            pend_bad.result()
+        assert fut_bad.state == "abandoned"
+        assert h_bad.abandoned_sample_leases == {7: 1}
+
+    # Missing SetupBoundFuture authority fails closed and abandons.
+    retired_raw: list[str] = []
+    monkeypatch.setattr(mesh_setup, "abandon_sample", lambda _f: retired_raw.append("abandon"))
+    monkeypatch.setattr(mesh_setup, "release_sample", lambda _f: retired_raw.append("release"))
+    _h_raw, _f_raw, pend_raw = _make_pending(unanimous, use_bound_future=False)
+    with pytest.raises(RuntimeError, match="setup authority"):
+        pend_raw.result()
+    assert retired_raw == ["abandon"]

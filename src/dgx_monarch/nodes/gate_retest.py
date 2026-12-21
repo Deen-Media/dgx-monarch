@@ -40,9 +40,15 @@ from ..error_utils import exception_chain, raise_with_distinct_cause, reconcile_
 from ..gate_ledger_withdrawal import NAME_NOT_DURABLE
 from ..log import get_logger
 from ..transfer_utils import safe_call
-from .gate_fleet_types import fault_name
+from .gate_fleet_types import (
+    fault_name,
+    outcome_clauses,
+    outcome_of,
+    set_outcome,
+    waited_denial_reason,
+)
 from .gate_fleet_types import fleet_types as _fleet_types
-from .gate_fleet_types import stalled_io as _stalled_io
+from .gate_fleet_types import worker_fleet_fault as _worker_fleet_fault
 
 log = get_logger(__name__)
 
@@ -54,9 +60,9 @@ CAP = "dgxm_fleet_cap"
 # Session lifetime, never evicted: one small count per capability token of a
 # combination whose ceremonies a fleet fault cut short after a proof leg.
 _FLEET_ABORTS: dict[tuple[str, ...], int] = {}
-# Session lifetime: the tokens whose last ceremony withdrew its retest, read by
-# a render that waited for that ceremony; the next ceremony of a token clears it.
-_WITHDRAWN: set[tuple[str, ...]] = set()
+# Session lifetime: tokens whose last ceremony withdrew its retest, mapped to
+# whether the ledger failed to confirm that withdrawal (denial_stands).
+_WITHDRAWN: dict[tuple[str, ...], bool] = {}
 _LOCK = threading.Lock()
 
 
@@ -78,27 +84,40 @@ NOT_FLEET_FAULTS = {
 
 
 def fleet_fault(exc: BaseException | None) -> bool:
-    """Whether a fault of the fleet stopped this, read by type along its cause chain.
+    """Whether a fault of the fleet stopped this."""
+    return fleet_fault_cause(exc) is not None
+
+
+def fleet_fault_cause(exc: BaseException | None) -> BaseException | None:
+    """Return the fleet fault to name, before considering evidence against the model.
 
     The restart check's refusal and a price refused for faults of the fleet alone
     are typed and still the fleet's (``gate_fleet_types.typed_refusals``); any other
     typed refusal answers for itself. An exception nobody can read is not one.
     """
     if not isinstance(exc, Exception):
-        return False
+        return None
     try:
         from .gate_abort import settled_refusal_tag
         from .gate_fleet_types import typed_refusals
 
         chain = exception_chain(exc)
-        if any(isinstance(link, typed_refusals()) for link in chain):
-            return True
+        typed = typed_refusals()
+        for link in chain:
+            if isinstance(link, typed):
+                return link
         if settled_refusal_tag(exc) is not None:
-            return False
+            return None
         types = _fleet_types()
-        return any(isinstance(link, types) or _stalled_io(link) is not None for link in chain)
+        for link in chain:
+            inner = _worker_fleet_fault(link)
+            if inner is not None:
+                return inner
+            if isinstance(link, types):
+                return link
     except Exception:
-        return False
+        return None
+    return None
 
 
 def _mark(exc: BaseException) -> None:
@@ -135,18 +154,22 @@ def subject(model: Any) -> str:
 def told(exc: BaseException, model: Any) -> BaseException:
     """``exc``, its type unchanged, carrying one Gate sentence in the text the user reads.
 
-    A fault keeps its own type (the lost-Worker cleanup and its remedy words key
-    on it), so the sentence joins its message: in place where the message is the
-    type's arguments, else in a new error of the same type raised from it.
+    Uniformly leaves every ceremony-ending typed refusal unchanged (retaining
+    exact object identity, type, leading refusal tag and remedy). For untyped
+    fleet faults, states only facts that actually hold: whether a verdict was
+    recorded, whether settings were unchanged and whether automatic checks run
+    again on the next render.
     """
     from .gate_abort import settled_refusal_tag
 
-    sentence = (f"The identity check of {subject(model)} was cut short by this fault of the "
-                "Worker fleet: it recorded no verdict and changed no setting, and it runs "
-                "again on the next render.")
+    verdict_clause, retry_clause = outcome_clauses(exc)
+    sentence = (
+        f"The identity check of {subject(model)} was cut short by this fault of the "
+        f"Worker fleet: {verdict_clause} and changed no setting, and {retry_clause}."
+    )
     if sentence in str(exc) or settled_refusal_tag(exc) is not None:
         return exc  # a typed refusal already says what happened, and ends on its remedy
-    if _stalled_io(exc) is not None:
+    if _worker_fleet_fault(exc) is not None:
         # Monarch's wrapper builds its text from its own fields, never its arguments:
         # the sentence joins the first line, ahead of the Worker's traceback.
         wrapper: Any = exc
@@ -170,6 +193,8 @@ def told(exc: BaseException, model: Any) -> BaseException:
         return exc
     fresh.__cause__ = exc
     _mark(fresh)
+    facts = outcome_of(exc)
+    set_outcome(fresh, denial_stands=facts["denial_stands"], capped=facts["capped"])
     return fresh
 
 
@@ -180,23 +205,40 @@ def fleet_dispatch(model: Any, uncond: dict | None, exc: BaseException, *, fsdp:
     grants its residency, and with none the render runs on stock residency for
     this dispatch only. Under FSDP there is no stock to fall back to, so the
     fault answers the render, in its own type, with one Gate sentence added
-    (``told``). The cap's own refusal (``cut_twice``) passes through as raised.
+    (``told``) for untyped faults, or unchanged for typed refusals with a
+    separate accurate log line. The cap's own refusal (``cut_twice``) passes
+    through as raised.
     """
+    from .gate_abort import settled_refusal_tag
     from .gate_inconclusive import FLEET_FAULT_DISPATCH_VERDICT
     from .gate_quarantine_scope import combination_label
 
     if getattr(exc, CAP, False) is True:
         raise exc
+    facts = outcome_of(exc)
+    verdict_clause, retry_clause = outcome_clauses(exc)
+    next_clause = (
+        retry_clause if facts["capped"]
+        else "the next render of this combination checks again"
+    )
     if fsdp:
+        if settled_refusal_tag(exc) is not None:
+            safe_call(
+                log.error,
+                "auto-gate: the identity check of %s stopped on a fault of the Worker "
+                "fleet (%s), not on the model; %s and took no residency lever, and %s",
+                combination_label(model, uncond), fault_name(exc),
+                verdict_clause, next_clause,
+            )
+            raise exc
         fresh = told(exc, model)
         if fresh is exc:
             raise exc
         raise fresh from exc
     safe_call(log.error, "auto-gate: the identity check of %s stopped on a fault of the Worker "
-              "fleet (%s), not on the model; it recorded no verdict and took no residency "
-              "lever, so this render follows the gate ledger as it stood and the next render "
-              "of this combination checks again", combination_label(model, uncond),
-              fault_name(exc))
+              "fleet (%s), not on the model; %s and took no residency "
+              "lever, so this render follows the gate ledger as it stood and %s",
+              combination_label(model, uncond), fault_name(exc), verdict_clause, next_clause)
     return FLEET_FAULT_DISPATCH_VERDICT
 
 
@@ -264,7 +306,7 @@ def clear_fleet_aborts(tokens: Any) -> None:
     with _LOCK:
         for token in tokens or ():
             _FLEET_ABORTS.pop(tuple(token), None)
-            _WITHDRAWN.discard(tuple(token))
+            _WITHDRAWN.pop(tuple(token), None)
 
 
 def reset_fleet_aborts() -> None:
@@ -275,29 +317,23 @@ def reset_fleet_aborts() -> None:
 
 
 def waited_on_withdrawal(token: tuple[str, ...], *, fsdp: bool, model: Any = None) -> bool:
-    """Whether the ceremony a render waited for withdrew its retest and recorded nothing.
-
-    Then the render follows the ledger as it stood, as the ceremony's own render
-    does. Under FSDP, which has no stock to fall back to, it refuses class P
-    (raised here), since the waiter has no fault of its own to answer with.
-    """
+    """Whether the ceremony a render waited for withdrew its retest; FSDP refuses class P."""
     with _LOCK:
-        if tuple(token) not in _WITHDRAWN:
+        key = tuple(token)
+        if key not in _WITHDRAWN:
             return False
+        denial_stands = _WITHDRAWN[key]
     if fsdp:
         from .gate_abort import fsdp_pass_refusal
 
-        raise fsdp_pass_refusal(
-            f"automatic FSDP execution of {subject(model)} denied: the clean-reload Gate "
-            "check this render waited for stopped on a fault of the Worker fleet and "
-            "recorded no verdict, and no Gate PASS stands")
+        raise fsdp_pass_refusal(waited_denial_reason(subject(model), denial_stands))
     return True
 
 
 def forget_withdrawal(token: tuple[str, ...]) -> None:
     """A new claim on ``token``: its waiters read this ceremony, not an older one's withdrawal."""
     with _LOCK:
-        _WITHDRAWN.discard(tuple(token))
+        _WITHDRAWN.pop(tuple(token), None)
 
 
 class Retest:
@@ -329,7 +365,8 @@ class Retest:
         self.opened, self.where, self.tokens = True, (ledger, key, artifacts, commit, contexts), tokens
         self.state["retest"] = "open"
         with _LOCK:
-            _WITHDRAWN.difference_update(tuple(token) for token in tokens[:1])
+            for token in tokens[:1]:
+                _WITHDRAWN.pop(tuple(token), None)
         self.before = snapshot_process_gate_verdicts(tokens)
         runtime["_publish_process_gate_verdicts"](tokens, "INCONCLUSIVE")
 
@@ -389,6 +426,7 @@ class Retest:
         from .gate_process_verdicts import restore_process_gate_verdicts
 
         outcome = "no retest was open"
+        denial_stands = False
         if self.opened:
             ledger, key, artifacts, commit, contexts = self.where
             # Without the row the RETESTING denial stands on disk, and the ledger
@@ -399,24 +437,31 @@ class Retest:
                 key, artifacts, commit, contexts, self.retest_id, {
                     "model": model, "origin": origin, "run_id": run_id,
                     "fault": fault_name(exc), "after_proof_leg": self.dispatched})
+            denial_stands = took is False
             outcome = (
-                "its retest denial stands, because the ledger did not take the withdrawal"
-                if took is False else
+                "the ledger could not confirm its retest withdrawal"
+                if denial_stands else
                 "its retest withdrawn in the ledger, though the row may not survive a power "
                 "cut: the ledger's directory did not sync"
                 if took == NAME_NOT_DURABLE else "its retest withdrawn")
             restore_process_gate_verdicts(self.before)
+        capped = False
         if self.tokens:
             with _LOCK:
                 token = tuple(self.tokens[0])
-                _WITHDRAWN.add(token)  # a render that waited for this ceremony reads it
+                _WITHDRAWN[token] = denial_stands  # a render that waited for this ceremony reads it
                 if self.dispatched:
                     _FLEET_ABORTS[token] = _FLEET_ABORTS.get(token, 0) + 1
+                capped = _FLEET_ABORTS.get(token, 0) >= FLEET_ABORT_LIMIT
         self.state["retest"] = "withdrawn"
         _mark(exc)
-        safe_call(log.error, "identity gate for %s stopped on a fault of the Worker fleet "
-                  "(%s), not on the model: it recorded no verdict (%s) and changed no "
-                  "residency setting", model, fault_name(exc), outcome)
+        set_outcome(exc, denial_stands=denial_stands, capped=capped)
+        msg = (
+            "identity gate for %s stopped on a fault of the Worker fleet (%s), not on the model: "
+            + ("%s, and it changed no residency setting" if denial_stands else
+               "it recorded no verdict (%s) and changed no residency setting")
+        )
+        safe_call(log.error, msg, model, fault_name(exc), outcome)
 
 
 def settle_residency_abort(runtime: Any, retest: Retest, exc: BaseException, *, model: Any,
@@ -430,31 +475,24 @@ def settle_residency_abort(runtime: Any, retest: Retest, exc: BaseException, *, 
     from ..adapters.sol_attention import is_sol_waiver_refusal
 
     if retest.withdrawable(exc):
-        retest.withdraw(exc, origin=origin, run_id=run_id,
-                        model=str(getattr(model, "unet_name", "")))
+        retest.withdraw(exc, origin=origin, run_id=run_id, model=str(getattr(model, "unet_name", "")))
         return ceremony_error
     retest.state["retest"] = "kept"
     if not driver_exit.exiting():  # at exit the abort is the exit's, and no stock is forced
         safe_call(runtime["log"].error, "identity gate aborted (%r); forcing stock residency", exc)
-    # A ceremony that aborted on the sol-attn accuracy waiver proves nothing
-    # about residency either, and quarantining slab and lazy-swap would blame
-    # them for a kernel the operator chose. Bounded like the class-U rescue
-    # exemption in quarantine_unproven_paths: one named guard, read from the
-    # refusal tag, not from the message text.
+    # Bounded like the class-U rescue exemption in quarantine_unproven_paths: one named guard from the tag.
     if is_sol_waiver_refusal(exc):
-        safe_call(runtime["log"].error, "identity gate aborted on the sol-attn accuracy waiver "
-                  "(%r); residency levers unchanged", exc)
+        safe_call(runtime["log"].error,
+                  "identity gate aborted on the sol-attn accuracy waiver (%r); residency levers unchanged", exc)
         return ceremony_error
     if handle is None:
         return ceremony_error
     try:
-        runtime["_force_stock_quarantine"](model, handle, cause=exc,
-                                           uncond=request.get("uncond_model"))
+        runtime["_force_stock_quarantine"](model, handle, cause=exc, uncond=request.get("uncond_model"))
     except BaseException as cleanup_exc:
-        safe_call(runtime["log"].error, "identity-gate stock quarantine failed while "
-                  "preserving %r: %r", ceremony_error, cleanup_exc)
-        winner, cause = reconcile_error(
-            ceremony_error, cleanup_exc, "identity-gate stock fallback failed")
+        safe_call(runtime["log"].error,
+                  "identity-gate stock quarantine failed while preserving %r: %r", ceremony_error, cleanup_exc)
+        winner, cause = reconcile_error(ceremony_error, cleanup_exc, "identity-gate stock fallback failed")
         if winner is not exc:
             raise_with_distinct_cause(winner, cause)
         return winner

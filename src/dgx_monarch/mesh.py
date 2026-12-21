@@ -179,11 +179,11 @@ class MeshHandle:
             mesh_helpers.mark_defunct_preserving_primary(self, exc, holding_lock=holding_lock)
             raise
     def call_all(self, endpoint_name: str, *args, timeout_s: float = 900.0,
-                 setup_token: mesh_setup.SetupToken | None = None, **kwargs) -> list:
-        return mesh_rpc.call_all(self, endpoint_name, *args, timeout_s=timeout_s, setup_token=setup_token, **kwargs)
+                 setup_token: mesh_setup.SetupToken | None = None, watch_delivery: bool = False, **kwargs) -> list:
+        return mesh_rpc.call_all(self, endpoint_name, *args, timeout_s=timeout_s, setup_token=setup_token, watch_delivery=watch_delivery, **kwargs)
     def _call_all_bound(self, endpoint_name: str, *args, timeout_s: float = 900.0,
-                        setup_token: mesh_setup.SetupToken | None = None, **kwargs) -> list:
-        return mesh_rpc.call_all_bound(self, endpoint_name, *args, timeout_s=timeout_s, setup_token=setup_token, **kwargs)
+                        setup_token: mesh_setup.SetupToken | None = None, watch_delivery: bool = False, **kwargs) -> list:
+        return mesh_rpc.call_all_bound(self, endpoint_name, *args, timeout_s=timeout_s, setup_token=setup_token, watch_delivery=watch_delivery, **kwargs)
     def _latch_ambiguous_mutation(self, endpoint_name: str, timeout_s: float, exc: BaseException) -> None:
         mesh_rpc.latch_ambiguous_mutation(self, endpoint_name, timeout_s, exc, logger=log)
     def _verify_request_artifacts(self, request: dict, worker_index: int | None = None) -> None:

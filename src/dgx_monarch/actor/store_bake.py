@@ -341,6 +341,7 @@ def lazy_swap_transition(
     *,
     request_artifact_identity,
     logger,
+    fsdp_plan: Any = None,
 ) -> tuple[Any, str] | None:
     """Swap the lora stack in place on the resident `slot` holds.
 
@@ -352,6 +353,8 @@ def lazy_swap_transition(
     """
     from ..adapters.base import UnsupportedModelError
     from .model_store import _best_effort, lora_signature
+    from .rank_readiness import PeerLoadFailureError
+    from .sampling import RenderCancelledError
     from .unbake import UnbakeRefused
 
     stored = store._stored(slot)
@@ -386,7 +389,9 @@ def lazy_swap_transition(
 
             dual_open._require(is_bare_stock(stored))
         stock_open.revoke(stored)
-        record = store._lazy_swap(stored, active, unet_name)
+        before_write = None if fsdp_plan is None else fsdp_plan.before_swap_write
+        record = (store._lazy_swap(stored, active, unet_name, before_write=before_write)
+                  if before_write is not None else store._lazy_swap(stored, active, unet_name))
         if record is None and lora_stack and not patched and dual_open.current() is None:
             # A stack that patches no weight (its keys match nothing in this
             # model) leaves the base pristine. An empty record keeps the next
@@ -397,10 +402,9 @@ def lazy_swap_transition(
             request_artifact_identity(unet_name, lora_stack), requested_identity,
             "applying a lazy hot-swap")
         stock_open.guard()
-    except (UnsupportedModelError, UnbakeRefused):
-        # A typed launch refusal, or a stack refused before any weight was
-        # written: the resident still holds its old stack intact, and a fresh
-        # load would only meet the same refusal after dropping it.
+    except (UnsupportedModelError, UnbakeRefused, PeerLoadFailureError, RenderCancelledError):
+        # A typed launch refusal, peer refusal, cancel, or stack refused before
+        # any weight was written: the resident still holds its old stack intact.
         if not getattr(getattr(stored, "stock_pin", None), "revoked", False):
             store._drop_failed.discard(slot)
         raise
@@ -461,6 +465,7 @@ def lazy_swap_transition(
             raise_with_distinct_cause(strongest, cause)
         store._drop_failed.discard(slot)
         if (dual_open.current() is not None or isinstance(lazy_failed, ArtifactBindingError)
-                or not isinstance(lazy_failed, Exception)):
+                or not isinstance(lazy_failed, Exception)
+                or (fsdp_plan is not None and fsdp_plan.must_propagate())):
             raise lazy_failed from None
     return None

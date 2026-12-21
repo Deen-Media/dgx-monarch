@@ -30,36 +30,95 @@ from . import gate_retest, pending_load_relief
 from .latent_identity import compare_latents
 
 
-def return_to_proved_residency(handle: Any, slab_proof: Any, cross_mode: dict | None,
-                               model: str, log: Any) -> None:
+def _slot_whole(slot_info: object, memory_flag: object) -> bool:
+    """Return True only when one slot is proved stock-resident and wholly loaded."""
+    if not isinstance(slot_info, Mapping):
+        return False
+    if slot_info.get("residency") != "stock":
+        return False
+    if slot_info.get("full_load") is not True:
+        return False
+    return memory_flag is not False
+
+
+def _cohort_proved_whole(handle: Any, rows: list[Any], *, expected_uncond: bool) -> bool:
+    """Verify ordered rank cohort, actor identity, clean store, generation, and whole stock slots."""
+    from .. import capacity_reply
+
+    world = getattr(handle, "world", None)
+    expected_gen = getattr(handle, "setup_generation", None)
+    if (type(world) is not int or world <= 0 or type(expected_gen) is not int
+            or expected_gen <= 0 or len(rows) != world):
+        return False
+    check_host = bool(getattr(handle, "setup_key", None) and getattr(handle, "worker_capabilities", None))
+    for index, row in enumerate(rows):
+        if not isinstance(row, Mapping):
+            return False
+        if row.get("setup_in_progress") is True or row.get("setup_cleanup_failed") is True:
+            return False
+        rank = row.get("rank")
+        row_world = row.get("world")
+        row_gen = row.get("setup_generation")
+        if (type(rank) is not int or rank != index
+                or type(row_world) is not int or row_world != world
+                or type(row_gen) is not int or row_gen != expected_gen):
+            return False
+        if check_host and not capacity_reply.status_matches(handle, index, dict(row)):
+            return False
+        raw_models = row.get("models")
+        if not isinstance(raw_models, Mapping):
+            return False
+        if (raw_models.get("gpu_evicted") or raw_models.get("cleanup_failed_slots")
+                or raw_models.get("failed_load_cleanup_pending") is True):
+            return False
+        raw_memory = row.get("memory")
+        memory: Mapping[str, Any] = raw_memory if isinstance(raw_memory, Mapping) else {}
+        if not _slot_whole(raw_models.get("cond"), memory.get("full_load")):
+            return False
+        uncond_slot = raw_models.get("uncond")
+        if expected_uncond:
+            if not _slot_whole(uncond_slot, memory.get("uncond_full_load")):
+                return False
+        elif (uncond_slot is not None or memory.get("uncond_model") is not None
+              or memory.get("uncond_weight_residency") is not None
+              or memory.get("uncond_full_load") is not None
+              or memory.get("uncond_model_loaded_weight_gib") is not None):
+            return False
+    return True
+
+
+def return_to_proved_residency(
+    handle: Any, slab_proof: Any, cross_mode: dict | None, model: str, log: Any,
+    *, expected_uncond: bool = False,
+) -> None:
     """After a PASS whose last proof render loaded stock, drop that copy.
 
     The cross-residency leg renders last, on stock residency, so without this the
-    session kept the model on stock (more memory; with the levers off, a slow
-    LoRA change) though the gate had proved slab. The drop is the Workers' own
-    unload, which on unified memory pins a model held whole to its device so
-    nothing is copied to the host, and nothing loads again until a render asks.
-    It runs only when every rank reports one model, held whole: the unload would
-    copy the device part of a partly loaded model (or of a second model the
-    status does not describe) to the host, so then the copy stays, as before.
-    After an INCONCLUSIVE or a FAIL the stock copy stays: stock is what those
-    renders get.
+    session kept the model on stock though the gate had proved slab. The drop
+    runs only when every rank proves matching identity, setup generation, and
+    whole device residency for each expected slot (single or dual), so the
+    store-wide unload stays copy-free on unified memory. Incomplete, stale,
+    changed, partial, conflicting or non-PASS states keep the stock copy.
     """
+    from .. import capacity_reply
+
     if not (cross_mode and cross_mode.get("verdict") == "PASS"
             and getattr(slab_proof, "active", False) is True):
         return
+    stamp = capacity_reply.setup_stamp(handle)
     try:
         rows = list(handle.call_all("status", timeout_s=30) or ())
-        whole = bool(rows) and all(
-            isinstance(row, dict) and (row.get("memory") or {}).get("full_load") is True
-            and (row.get("models") or {}).get("uncond") is None for row in rows)
+        whole = (
+            capacity_reply.setup_stamp(handle) == stamp
+            and _cohort_proved_whole(handle, rows, expected_uncond=expected_uncond)
+        )
     except Exception:
         whole = False
     if not whole:
         safe_call(log.info, "identity gate PASS for %s: its last proof render loaded the model "
                   "on stock residency, and that copy stays, because a rank holds it only in "
-                  "part or holds a second model, and dropping it would copy weights to the "
-                  "host; the slab residency the gate proved loads at the next fresh load", model)
+                  "part, holds an unexpected model, or could not prove matching whole-slot "
+                  "residency; the slab residency the gate proved loads at the next fresh load", model)
         return
     try:
         pending_load_relief.all_ranks_unload(handle)

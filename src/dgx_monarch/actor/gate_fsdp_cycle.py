@@ -11,7 +11,7 @@ from ..adapters.fsdp import (
     fsdp_precision_profile_is_admitted,
 )
 from ..loader_options import weight_dtype_from_options
-from . import store_fsdp
+from . import fsdp_load_plan, store_fsdp
 from .failure import cleanup_on_failure
 
 
@@ -85,58 +85,66 @@ def run(
                 f"on rank {worker.rank}"
             )
 
-    assert_current()
-    previous = worker.store.current
-    previous_family = getattr(previous, "family", None)
-    previous_precision = getattr(previous, "precision_evidence", None)
-    baseline_artifact_verified = bool(
-        previous is not None
-        and previous.artifact_identity == expected_artifact_identity
-    )
-    baseline_slab_active = bool(previous is not None and previous.slab is not None)
-    baseline_fsdp_ready = bool(
-        previous is not None
-        and getattr(previous.base_patcher, "_dgxm_fsdp_ready", False)
-    )
-    baseline_quant = getattr(previous, "quant_kind", None)
-    baseline_profile = getattr(previous_precision, "live_dtype_profile", None)
-    baseline_checkpoint = getattr(previous_precision, "checkpoint_kind", None)
-    baseline_aux_count = getattr(
-        previous_precision, "auxiliary_parameter_count", None
-    )
-    baseline_aux_bytes = getattr(
-        previous_precision, "auxiliary_parameter_bytes", None
-    )
-    baseline_verified = bool(
-        previous is not None
-        and baseline_artifact_verified
-        and not baseline_slab_active
-        and baseline_fsdp_ready
-        and baseline_quant in FSDP_ADMITTED_CHECKPOINT_KINDS
-        and previous_precision is not None
-        and previous_precision.quant_kind == baseline_quant
-        and fsdp_precision_profile_is_admitted(
-            baseline_profile,
-            baseline_aux_count,
-            baseline_aux_bytes,
-            baseline_checkpoint,
+    entered_ensure = False
+    try:
+        assert_current()
+        previous = worker.store.current
+        previous_family = getattr(previous, "family", None)
+        previous_precision = getattr(previous, "precision_evidence", None)
+        baseline_artifact_verified = bool(
+            previous is not None
+            and previous.artifact_identity == expected_artifact_identity
         )
-    )
-    # Never retain the baseline StoredModel across unload/reload: a local
-    # reference would pin the full first shard set and turn this proof into a
-    # two-model capacity spike.
-    previous = None
-    previous_precision = None
-    worker.store.unload_all()
-    assert_current()
-    _, transition = store_fsdp.ensure(
-        worker,
-        unet_name,
-        options,
-        None,
-        slot="cond",
-        on_base_loaded=worker._inject_for_topology,
-    )
+        baseline_slab_active = bool(previous is not None and previous.slab is not None)
+        baseline_fsdp_ready = bool(
+            previous is not None
+            and getattr(previous.base_patcher, "_dgxm_fsdp_ready", False)
+        )
+        baseline_quant = getattr(previous, "quant_kind", None)
+        baseline_profile = getattr(previous_precision, "live_dtype_profile", None)
+        baseline_checkpoint = getattr(previous_precision, "checkpoint_kind", None)
+        baseline_aux_count = getattr(
+            previous_precision, "auxiliary_parameter_count", None
+        )
+        baseline_aux_bytes = getattr(
+            previous_precision, "auxiliary_parameter_bytes", None
+        )
+        baseline_verified = bool(
+            previous is not None
+            and baseline_artifact_verified
+            and not baseline_slab_active
+            and baseline_fsdp_ready
+            and baseline_quant in FSDP_ADMITTED_CHECKPOINT_KINDS
+            and previous_precision is not None
+            and previous_precision.quant_kind == baseline_quant
+            and fsdp_precision_profile_is_admitted(
+                baseline_profile,
+                baseline_aux_count,
+                baseline_aux_bytes,
+                baseline_checkpoint,
+            )
+        )
+        # Never retain the baseline StoredModel across unload/reload: a local
+        # reference would pin the full first shard set and turn this proof into a
+        # two-model capacity spike.
+        previous = None
+        previous_precision = None
+        worker.store.unload_all()
+        assert_current()
+        entered_ensure = True
+        with fsdp_load_plan.coordinator_scope(True):
+            _, transition = store_fsdp.ensure(
+                worker,
+                unet_name,
+                options,
+                None,
+                slot="cond",
+                on_base_loaded=worker._inject_for_topology,
+            )
+    except BaseException as exc:
+        if not entered_ensure:
+            fsdp_load_plan.vote_unentered_failure(True, exc)
+        raise
     assert_current()
     current = worker.store.current
     if (

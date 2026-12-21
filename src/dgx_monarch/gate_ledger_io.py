@@ -1,52 +1,55 @@
 """The gate ledger's file halves: the ComfyUI commit it stamps, its locked append and read.
 
-Kept out of ``gate_ledger`` for that module's line limit; ``gate_ledger`` calls
-these and re-exports nothing else from here.
-
-Every append takes the advisory exclusive lock, and every read the shared one
-for at most ``READ_LOCK_DEADLINE_S``, so a reader never sees a row a live writer
-is still writing and never blocks behind a stopped one; a row a crashed writer
-left torn still reads as damage. Every append syncs the ledger's directory
-after its row, before its writer lets go of the lock, and a sync that fails
-fails the append (``NameNotDurable``: the row is in the file all the same). The
-process remembers nothing about a ledger between appends and holds no
-descriptor of one, so a file deleted, moved or linked away and back is synced
-like any other. A writer that finds, once it holds the lock, that the path names
-another file than the one it locked opens the path again, and gives up rather
-than write a row no reader of the path would see.
+Kept out of ``gate_ledger`` for its line limit; ``gate_ledger`` calls these and
+re-exports nothing else. Every append takes the advisory exclusive lock, syncs
+the row and held directory descriptor under lock, and keeps no state or open
+descriptor between appends; every read takes the shared lock within a bound.
 """
 from __future__ import annotations
 
+import contextvars
+import ctypes
+import hashlib
 import json
 import os
+import stat
 import time
 from typing import IO, Any
 
 from .finite_json import replace_nonfinite
 
-# A reader waits at most this long for a writer to let go of the ledger.
 READ_LOCK_DEADLINE_S = 1.5
 READ_LOCK_POLL_S = 0.01
-# How many times one append opens a path that keeps naming another file than the
-# one it locked, before it fails.
 _OPEN_TRIES = 3
+# Empty 0o700 marker directories persisted before ``os.mkdir`` and cleared via
+# ``os.rmdir`` only after a kernel-monitored parent ``os.fsync`` succeeds.
+_UNSYNCED_MARKER_PREFIX = ".dgxm_unsynced_"
+_IN_NONBLOCK, _IN_CLOEXEC, _IN_DIR_MUTATED = 0x800, 0x80000, 0x0FC0
+_ACTIVE_SYNC_DIR: contextvars.ContextVar[tuple[str, int] | None] = contextvars.ContextVar(
+    "_dgxm_ledger_sync_dir", default=None)
+
+
+def _load_inotify() -> tuple[Any, Any] | None:
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        init1, add_watch = libc.inotify_init1, libc.inotify_add_watch
+    except (OSError, AttributeError):
+        return None
+    init1.argtypes, init1.restype = [ctypes.c_int], ctypes.c_int
+    add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+    add_watch.restype = ctypes.c_int
+    return init1, add_watch
+
+
+_INOTIFY = _load_inotify()
 
 
 class NameNotDurable(OSError):
-    """The row is written and fsynced; the directory sync that follows it failed.
-
-    A reader of the file reads the row. A power cut could still lose the file's
-    name, and the row with it, so the append is not reported durable.
-    """
+    """The row is written and fsynced, but the directory sync after it failed."""
 
 
 def _git_dirs(checkout: str) -> tuple[str, str] | None:
-    """(the git dir that holds HEAD, the common dir that holds shared refs), or None.
-
-    ``.git`` is a directory in a plain clone. In a linked worktree or a
-    submodule it is a file naming the git dir, and a worktree's git dir names
-    the shared one in its ``commondir`` file.
-    """
+    """Return ``(git_dir, common_dir)`` for a clone, linked worktree or submodule, or None."""
     dot_git = os.path.join(checkout, ".git")
     if os.path.isdir(dot_git):
         return dot_git, dot_git
@@ -112,101 +115,352 @@ def _lock(handle: IO[bytes], exclusive: bool, *, strict: bool) -> bool:
     return True
 
 
-def _unlock(handle: IO[bytes]) -> None:
+def _unlock_fd(fd: int) -> None:
     try:
         import fcntl
-
-        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        fcntl.flock(fd, fcntl.LOCK_UN)
     except (ImportError, OSError):
         pass
 
 
+def _unlock(handle: IO[bytes]) -> None:
+    _unlock_fd(handle.fileno())
+
+
+def _dir_lock(fd: int, *, exclusive: bool, strict: bool) -> bool:
+    try:
+        import fcntl
+    except ImportError as exc:
+        if strict:
+            raise OSError("identity-gate retest requires advisory file locking") from exc
+        return False
+    fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+    return True
+
+
+def _marker_name(part: str) -> str:
+    digest = hashlib.sha256(os.fsencode(part)).hexdigest()[:16]
+    return f"{_UNSYNCED_MARKER_PREFIX}{digest}"
+
+
+def _split_directory(directory: str) -> tuple[str, list[str]]:
+    raw = (directory or ".").replace(os.altsep, os.sep) if os.altsep else (directory or ".")
+    if os.path.isabs(raw):
+        drive, rest = os.path.splitdrive(raw)
+        anchor, parts = ((drive + os.sep) if drive else os.sep), [p for p in rest.split(os.sep) if p and p != "."]
+    else:
+        anchor, parts = ".", [p for p in raw.split(os.sep) if p and p != "."]
+    if any(p == ".." or p.startswith(_UNSYNCED_MARKER_PREFIX) for p in parts):
+        raise OSError(f"gate ledger directory {directory!r} contains a disallowed component")
+    return anchor, parts
+
+
+def _validate_basename(basename: str) -> None:
+    if (
+        basename in ("", ".", "..")
+        or basename.startswith(_UNSYNCED_MARKER_PREFIX)
+        or os.sep in basename
+        or (os.altsep and os.altsep in basename)
+    ):
+        raise OSError(f"gate ledger filename {basename!r} is invalid")
+
+
+def _watch_dir(cur_fd: int) -> int:
+    if _INOTIFY is None:
+        raise OSError("gate ledger parent-sync verification requires Linux inotify")
+    init1, add_watch = _INOTIFY
+    ifd = init1(_IN_NONBLOCK | _IN_CLOEXEC)
+    if ifd < 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+    try:
+        if add_watch(ifd, f"/proc/self/fd/{cur_fd}".encode(), _IN_DIR_MUTATED) < 0:
+            err = ctypes.get_errno()
+            raise OSError(err, os.strerror(err))
+        return ifd
+    except BaseException:
+        os.close(ifd)
+        raise
+
+
+def _drain_inotify(ifd: int) -> bool:
+    saw = False
+    for _ in range(64):
+        try:
+            data = os.read(ifd, 4096)
+        except BlockingIOError:
+            return saw
+        if not data:
+            return saw
+        saw = True
+    return True
+
+
+def _has_unsynced_marker(dir_fd: int, marker: str) -> bool:
+    flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        marker_fd = os.open(marker, flags, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise OSError(f"unexpected object at gate ledger marker {marker!r}") from exc
+    try:
+        st = os.fstat(marker_fd)
+        geteuid = getattr(os, "geteuid", None)
+        if (not stat.S_ISDIR(st.st_mode)
+                or (st.st_mode & 0o077) != 0
+                or (geteuid is not None and st.st_uid != geteuid())
+                or os.listdir(marker_fd)):
+            raise OSError(f"unexpected object at gate ledger marker {marker!r}")
+        return True
+    finally:
+        os.close(marker_fd)
+
+
+def _clear_unsynced_marker(dir_fd: int, marker: str) -> None:
+    if not _has_unsynced_marker(dir_fd, marker):
+        return
+    try:
+        # Kernel-atomic rmdir never unlinks files, symlinks, FIFOs, or non-empty directories.
+        os.rmdir(marker, dir_fd=dir_fd)
+    except FileNotFoundError:
+        pass
+
+
+def _mark_parent_unsynced(cur_fd: int, marker: str) -> None:
+    """Persist empty private marker directory ``marker`` in ``cur_fd`` before ``os.mkdir``."""
+    try:
+        os.mkdir(marker, 0o700, dir_fd=cur_fd)
+    except FileExistsError:
+        pass
+    if not _has_unsynced_marker(cur_fd, marker):
+        raise OSError(f"gate ledger marker {marker!r} vanished before sync")
+    os.fsync(cur_fd)
+
+
+def _sync_child_entry(cur_fd: int, part: str, child_fd: int) -> None:
+    """Sync ``cur_fd`` while kernel-watching it so even equal-timestamp ABA re-syncs."""
+    child_stat = os.fstat(child_fd)
+    ifd = _watch_dir(cur_fd)
+    try:
+        for _attempt in range(_OPEN_TRIES):
+            _drain_inotify(ifd)
+            before_dir, before_child = os.fstat(cur_fd), os.fstat(child_fd)
+            if not os.path.samestat(os.lstat(part, dir_fd=cur_fd), child_stat):
+                raise OSError(f"gate ledger directory component {part!r} changed before sync")
+            os.fsync(cur_fd)
+            after_dir, after_child = os.fstat(cur_fd), os.fstat(child_fd)
+            if not os.path.samestat(os.lstat(part, dir_fd=cur_fd), child_stat):
+                raise OSError(f"gate ledger directory component {part!r} changed during sync")
+            if (not _drain_inotify(ifd)
+                    and after_dir.st_mtime_ns == before_dir.st_mtime_ns
+                    and after_dir.st_ctime_ns == before_dir.st_ctime_ns
+                    and after_child.st_ctime_ns == before_child.st_ctime_ns):
+                return
+    finally:
+        os.close(ifd)
+    raise OSError(f"gate ledger parent directory changed repeatedly while syncing {part!r}")
+
+
+def _create_child_dir(cur_fd: int, part: str, marker: str, nofollow_flags: int,
+                      *, clear_marker: bool) -> int:
+    """Create ``part`` in ``cur_fd`` atomically with durable parent tracking."""
+    _mark_parent_unsynced(cur_fd, marker)
+    try:
+        os.mkdir(part, dir_fd=cur_fd)
+    except FileExistsError:
+        pass
+    child_fd = os.open(part, nofollow_flags, dir_fd=cur_fd)
+    try:
+        _sync_child_entry(cur_fd, part, child_fd)
+        if clear_marker:
+            _clear_unsynced_marker(cur_fd, marker)
+        return child_fd
+    except BaseException:
+        os.close(child_fd)
+        raise
+
+
+def _step_dir_nofollow(cur_fd: int, part: str, directory: str, nofollow_flags: int,
+                       *, create: bool, strict: bool) -> int:
+    """Advance one ``O_NOFOLLOW`` component from ``cur_fd``, syncing unsynced parents."""
+    marker = _marker_name(part)
+    needs_sync = False
+    next_fd = -1
+    try:
+        shared = _dir_lock(cur_fd, exclusive=False, strict=strict)
+        try:
+            if _has_unsynced_marker(cur_fd, marker):
+                needs_sync = True
+            else:
+                try:
+                    next_fd = os.open(part, nofollow_flags, dir_fd=cur_fd)
+                except FileNotFoundError:
+                    next_fd = -1
+        finally:
+            if shared:
+                _unlock_fd(cur_fd)
+        if next_fd >= 0:
+            if not shared and create:
+                _sync_child_entry(cur_fd, part, next_fd)
+            result_fd, next_fd = next_fd, -1
+            return result_fd
+        if not needs_sync and not create:
+            raise FileNotFoundError(directory)
+        excl = _dir_lock(cur_fd, exclusive=True, strict=strict)
+        try:
+            has_marker = _has_unsynced_marker(cur_fd, marker)
+            try:
+                next_fd = os.open(part, nofollow_flags, dir_fd=cur_fd)
+            except FileNotFoundError as exc:
+                if not create:
+                    raise FileNotFoundError(directory) from exc
+                next_fd = _create_child_dir(
+                    cur_fd, part, marker, nofollow_flags, clear_marker=excl,
+                )
+            else:
+                if has_marker or (not excl and create):
+                    _sync_child_entry(cur_fd, part, next_fd)
+                    if has_marker and excl:
+                        _clear_unsynced_marker(cur_fd, marker)
+        finally:
+            if excl:
+                _unlock_fd(cur_fd)
+        result_fd, next_fd = next_fd, -1
+        return result_fd
+    except BaseException:
+        if next_fd >= 0:
+            os.close(next_fd)
+        raise
+
+
+def _open_dir_nofollow(directory: str, *, create: bool, strict: bool = False) -> int:
+    """Open ``directory`` component-by-component with ``O_NOFOLLOW`` and durable creation."""
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    nofollow_flags = dir_flags | getattr(os, "O_NOFOLLOW", 0)
+    anchor, parts = _split_directory(directory)
+    cur_fd = os.open(anchor, dir_flags)
+    try:
+        for part in parts:
+            next_fd = _step_dir_nofollow(cur_fd, part, directory, nofollow_flags,
+                                         create=create, strict=strict)
+            prev_fd = cur_fd
+            cur_fd = next_fd
+            os.close(prev_fd)
+        return cur_fd
+    except BaseException:
+        os.close(cur_fd)
+        raise
+
+
 def fsync_directory(directory: str) -> None:
     """Persist a new name in ``directory``; raises OSError when it cannot."""
-    directory_fd = os.open(directory or ".", os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    held = _ACTIVE_SYNC_DIR.get()
+    if held is not None and held[0] == directory:
+        os.fsync(held[1])
+        return
+    directory_fd = _open_dir_nofollow(directory or ".", create=False)
     try:
         os.fsync(directory_fd)
     finally:
         os.close(directory_fd)
 
 
-def _still_named(path: str, handle: IO[bytes]) -> bool:
-    """Whether ``path`` names the open file; a path that names nothing does not."""
+def _still_named(path: str, handle: IO[bytes], expected_dir_stat: os.stat_result | None = None,
+                 *, strict: bool = False) -> bool:
+    """Whether ``path`` still names ``handle`` through a symlink-free directory chain."""
+    directory, basename = os.path.dirname(path) or ".", os.path.basename(path)
     try:
-        return os.path.samestat(os.stat(path), os.fstat(handle.fileno()))
-    except FileNotFoundError:
+        _validate_basename(basename)
+        check_dir_fd = _open_dir_nofollow(directory, create=False, strict=strict)
+    except OSError:
         return False
+    try:
+        if expected_dir_stat is not None and not os.path.samestat(os.fstat(check_dir_fd), expected_dir_stat):
+            return False
+        path_stat = os.lstat(basename, dir_fd=check_dir_fd)
+        return stat.S_ISREG(path_stat.st_mode) and os.path.samestat(path_stat, os.fstat(handle.fileno()))
+    except OSError:
+        return False
+    finally:
+        os.close(check_dir_fd)
 
 
-def _open_locked(path: str, *, strict: bool) -> tuple[IO[bytes], bool]:
-    """The ledger at ``path``, opened for append and locked, and whether the lock is held.
+def _open_nofollow_append(dir_fd: int, basename: str, path: str) -> IO[bytes]:
+    _validate_basename(basename)
+    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(basename, flags, 0o666, dir_fd=dir_fd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"gate ledger at {path!r} is not a regular file")
+        return os.fdopen(fd, "r+b")
+    except BaseException:
+        os.close(fd)
+        raise
 
-    The lock is taken on the file the open found, and the wait for it can be
-    long. A ledger deleted, moved aside or replaced in that time leaves the
-    writer holding a file the path no longer names: a row written there would
-    reach no reader and still be reported durable. So the path is read again
-    under the lock, and another file there means open again.
-    """
+
+def _open_locked(path: str, *, strict: bool) -> tuple[IO[bytes], bool, int, os.stat_result]:
+    """Open and lock ``path`` for append, returning ``(handle, locked, dir_fd, dir_stat)``."""
+    directory = os.path.dirname(path) or "."
+    basename = os.path.basename(path)
     for _attempt in range(_OPEN_TRIES):
-        handle = open(path, "a+b")
+        dir_fd = _open_dir_nofollow(directory, create=True, strict=strict)
         try:
-            # One advisory lock covers the complete JSONL record across ComfyUI
-            # processes sharing an output directory. A trust-critical RETESTING
-            # transaction refuses to proceed without that lock.
-            locked = _lock(handle, True, strict=strict)
-            if _still_named(path, handle):
-                return handle, locked
-            if locked:
-                _unlock(handle)
-        except BaseException:
+            dir_stat = os.fstat(dir_fd)
+            handle = _open_nofollow_append(dir_fd, basename, path)
+            try:
+                # One advisory lock covers each record; strict RETESTING fails without it.
+                locked = _lock(handle, True, strict=strict)
+                if _still_named(path, handle, dir_stat, strict=strict):
+                    return handle, locked, dir_fd, dir_stat
+                if locked:
+                    _unlock(handle)
+            except BaseException:
+                handle.close()
+                raise
             handle.close()
+        except BaseException:
+            os.close(dir_fd)
             raise
-        handle.close()
+        os.close(dir_fd)
     raise OSError(f"the gate ledger at {path!r} was replaced {_OPEN_TRIES} times while its "
                   "writer took the lock; the row was not written")
 
 
 def append_row(path: str, entry: dict[str, Any], *, strict_lock: bool) -> None:
-    """Append one JSONL row durably, or raise OSError.
-
-    A non-finite number is written as null, so every row is strict JSON and
-    still writable. The row is serialized before the file is opened, so a row
-    that cannot be serialized writes nothing. ``NameNotDurable`` is the one
-    failure known to leave the row in the file. A failed fsync of the file
-    itself raises a plain OSError, though the row may be in it and a new reader
-    may read it.
-    """
+    """Append one strict-JSON row durably, or raise OSError (``NameNotDurable`` if visible)."""
     payload = (json.dumps(replace_nonfinite(entry), separators=(",", ":"),
                           allow_nan=False) + "\n").encode()
     directory = os.path.dirname(path)
-    os.makedirs(directory, exist_ok=True)
-    handle, locked = _open_locked(path, strict=strict_lock)
-    with handle:
-        try:
-            handle.seek(0, os.SEEK_END)
-            if handle.tell() != 0:
-                # A process killed mid-record left a torn tail: end that line
-                # first, or this row would be glued to it and both lost.
-                handle.seek(-1, os.SEEK_END)
-                if handle.read(1) != b"\n":
-                    handle.write(b"\n")
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-            # The bytes are durable; the name that reaches them is durable only
-            # once its directory is synced, and nothing this process saw earlier
-            # proves it still is (the file may be new, or deleted, moved or
-            # linked away and back since). So every append syncs, under the
-            # lock: the consent memo syncs its own parent and consent_routes
-            # writes this audit row first, so the name must be on disk before
-            # anyone returns.
+    handle, locked, dir_fd, dir_stat = _open_locked(path, strict=strict_lock)
+    try:
+        with handle:
             try:
-                fsync_directory(directory)
-            except OSError as exc:
-                raise NameNotDurable(*exc.args) from exc
-        finally:
-            if locked:
-                _unlock(handle)
+                handle.seek(0, os.SEEK_END)
+                if handle.tell() != 0:
+                    handle.seek(-1, os.SEEK_END)
+                    if handle.read(1) != b"\n":
+                        handle.write(b"\n")  # terminate a torn tail before appending
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+                sync_token = _ACTIVE_SYNC_DIR.set((directory, dir_fd))
+                try:
+                    fsync_directory(directory)
+                except OSError as exc:
+                    if _still_named(path, handle, dir_stat, strict=strict_lock):
+                        raise NameNotDurable(*exc.args) from exc
+                    raise OSError(f"gate ledger path {path!r} changed before directory sync") from exc
+                finally:
+                    _ACTIVE_SYNC_DIR.reset(sync_token)
+                if not _still_named(path, handle, dir_stat, strict=strict_lock):
+                    raise OSError(f"gate ledger path {path!r} changed during append")
+            finally:
+                if locked:
+                    _unlock(handle)
+    finally:
+        os.close(dir_fd)
 
 
 def _shared_lock_within(handle: IO[bytes], deadline_s: float) -> bool:
@@ -229,15 +483,7 @@ def _shared_lock_within(handle: IO[bytes], deadline_s: float) -> bool:
 
 
 def read_lines(path: str) -> list[bytes]:
-    """Every line of the ledger (FileNotFoundError passes).
-
-    Read under the shared lock when a writer lets go of it within
-    ``READ_LOCK_DEADLINE_S``, so a live writer's row is never read half written.
-    A writer that holds it longer (stopped, frozen, stalled in fsync) is not
-    waited for: the read goes on without the lock, as before 1.5, and a torn row
-    then reads as damage once. The render path reads here, so it never blocks
-    past that bound.
-    """
+    """Read every ledger line under the bounded shared lock (FileNotFoundError passes)."""
     with open(path, "rb") as handle:
         locked = _shared_lock_within(handle, READ_LOCK_DEADLINE_S)
         try:

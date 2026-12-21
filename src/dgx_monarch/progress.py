@@ -67,6 +67,8 @@ class ProgressReceiver:
         self._thread: threading.Thread | None = None
         self._cancel_thread: threading.Thread | None = None
         self._closed = threading.Event()
+        self._port_signaled = False
+        self._signal_lock = threading.Lock()
         # Monotonic stamp of the last leader message. The driver's sample wait
         # reads it through activity() to tell a slow step from a dead fleet
         # (mesh_lease.collect_with_liveness, docs/TROUBLESHOOTING.md #86).
@@ -159,24 +161,35 @@ class ProgressReceiver:
             self._cancel_thread.start()
         return self
 
-    def __exit__(self, exc_type, exc, tb):
-        # Only the owner's close ends a pump that counts no leaders, and a
-        # leader that dies, hangs, fails or returns before sampling (a zero-step
-        # custom schedule) never sends its done. The driver holds the port too,
-        # so send the close here, or each render leaks a thread blocked up to
-        # the 3600 s recv timeout. Never block teardown.
+    def signal_close(self) -> None:
+        """Signal the pump and cancel monitor threads to stop without waiting on joins."""
+        self._closed.set()
+        with self._signal_lock:
+            if self._port_signaled or self.port is None:
+                return
+            port = self.port
+        try:
+            port.send({_CLOSE: True})
+        except Exception:
+            return
+        with self._signal_lock:
+            self._port_signaled = True
+
+    def close(self, *, join_deadline: Any = None,
+              primary: BaseException | None = None) -> None:
+        """Stop threads under one shared join deadline and retire owned telemetry."""
         cleanup_error: BaseException | None = None
         try:
-            self._closed.set()
-            if self.port is not None:
-                try:
-                    self.port.send({_CLOSE: True})
-                except Exception:
-                    pass
-            if self._thread is not None and _thread_started(self._thread):
-                self._thread.join(timeout=2.0)
-            if self._cancel_thread is not None and _thread_started(self._cancel_thread):
-                self._cancel_thread.join(timeout=2.0)
+            self.signal_close()
+            if join_deadline is None:
+                deadline = time.monotonic() + 2.0
+            elif callable(join_deadline):
+                deadline = float(join_deadline())
+            else:
+                deadline = float(join_deadline)
+            for thread in (self._thread, self._cancel_thread):
+                if thread is not None and _thread_started(thread):
+                    thread.join(timeout=max(0.0, deadline - time.monotonic()))
         except BaseException as close_error:
             cleanup_error = close_error
         if self._telemetry_token is not None:
@@ -189,6 +202,14 @@ class ProgressReceiver:
                     cleanup_error, telemetry_error, "progress telemetry retirement failed")
         if cleanup_error is not None:
             strongest, cause = reconcile_error(
-                exc, cleanup_error, "progress receiver cleanup failed")
+                primary, cleanup_error, "progress receiver cleanup failed")
             raise_with_distinct_cause(strongest, cause)
+
+    def __exit__(self, exc_type, exc, tb):
+        # Only the owner's close ends a pump that counts no leaders, and a
+        # leader that dies, hangs, fails or returns before sampling (a zero-step
+        # custom schedule) never sends its done. The driver holds the port too,
+        # so send the close here, or each render leaks a thread blocked up to
+        # the 3600 s recv timeout. Never block teardown.
+        self.close(primary=exc)
         return False

@@ -207,13 +207,16 @@ def _through_preparation(s, patch, events, rank, compile_agreement):
         "prompt_id": "123e4567-e89b-12d3-a456-426614174000",
         "capsule_sha256": "a" * 64, "pre_attestation_sha256": "b" * 64, "leg_nonce": "c" * 64,
     }
+    from dgx_monarch.adapters import quant_scale_plan
+
+    empty_plan = tuple(quant_scale_plan.encode_plan_words(quant_scale_plan.wrapped_plan()))
     with pytest.raises(_AfterPreparation):
         sample_fleet.run_sample_in_fleet(
             worker, s.request, None, None, equalize_cond_lengths=None,
             model_sampling_render_clone=lambda patcher, wire: patcher,
             request_artifact_identity=identity, run_ksampler=sample, run_custom=None, latent_signature=None)
     assert events == [("identity", 0), ("identity", 1), "configure", "cond", "uncond",
-                      (1,), (0, 0), (1,), "evidence", (1,), "prepare", (1, *vote.elements), "released"]
+                      (1,), empty_plan, (1,), "evidence", (1,), "prepare", (1, *vote.elements), "released"]
 
 
 def test_both_loads_finish_before_the_original_collective_sequence(receiver, monkeypatch):
@@ -512,10 +515,13 @@ def test_queued_dispatch_stays_bound_through_both_loads(receiver, monkeypatch, c
     elif change == "other":
         s.cancel("d" * 32)
 
+    from dgx_monarch.adapters import quant_scale_plan
+
+    empty_plan = tuple(quant_scale_plan.encode_plan_words(quant_scale_plan.wrapped_plan()))
     if change in ("other", "success"):
         with pytest.raises(_ReachedCompile):
             s.send()
-        assert events == ["configure", "cond", "uncond", (1,), (0, 0), "compile"]
+        assert events == ["configure", "cond", "uncond", (1,), empty_plan, "compile"]
         assert [item for item in s.events if isinstance(item, tuple) and item[0] == "adopt"] == [
             ("adopt", "cond"), ("adopt", "uncond")]
     elif change in ("queued", "between"):
@@ -546,10 +552,13 @@ def test_never_priced_classic_request_uses_both_slots_without_permission(receive
         setattr(s.worker.store, "uncond" if index else "current", resident)
         return SimpleNamespace(model=SimpleNamespace(diffusion_model=SimpleNamespace())), "ordinary"
 
+    from dgx_monarch.adapters import quant_scale_plan
+
+    empty_plan = tuple(quant_scale_plan.encode_plan_words(quant_scale_plan.wrapped_plan()))
     s.worker.store.ensure = ensure
     with pytest.raises(_ReachedCompile):
         s.send()
-    assert events == ["configure", "cond", "uncond", (1,), (0, 0), "compile"]
+    assert events == ["configure", "cond", "uncond", (1,), empty_plan, "compile"]
     assert not s.events and s.worker._active_cancel is None
 
 
@@ -568,7 +577,10 @@ def test_unsent_release_cannot_revoke_a_distinct_successor(receiver, monkeypatch
     rows = [s.issue(), s.example.receipts[1]]
     s.request[dual_bake_binding.BINDING] = dual_bake_binding.seal(s.example.core, rank_receipts=rows)
     s.quote()
+    from dgx_monarch.adapters import quant_scale_plan
+
+    empty_plan = tuple(quant_scale_plan.encode_plan_words(quant_scale_plan.wrapped_plan()))
     dual_bake_use.invalidate(s.worker, render_id=old)
     with pytest.raises(_ReachedCompile):
         s.send()
-    assert events == ["configure", "cond", "uncond", (1,), (0, 0), "compile"]
+    assert events == ["configure", "cond", "uncond", (1,), empty_plan, "compile"]

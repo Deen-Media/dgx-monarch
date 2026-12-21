@@ -16,7 +16,7 @@ class GateProvenanceError(RuntimeError):
     """
 
 
-def _refuse_if_restarted(handle: Any, exc: Exception) -> None:
+def _refuse_if_restarted(handle: Any, exc: Exception, boundary: str = "pre") -> None:
     """Answer a Gate call a fault of the fleet stopped as a pinned session's restart.
 
     The Gate's first call after `dgxm restart` is undeliverable. Its render
@@ -34,18 +34,35 @@ def _refuse_if_restarted(handle: Any, exc: Exception) -> None:
     from ..delivery_faults import WorkerDeliveryError
     from ..refusal import RefusalClass, refusal
 
+    if boundary == "pre":
+        message = (
+            f"the identity gate's call to the Worker fleet failed ({type(exc).__name__}) before "
+            "it could compare anything, and the Worker loops did not all report a restart, so "
+            "this render did not attach again. Nothing was loaded, no verdict was recorded and "
+            "no residency setting changed. Queue again; if it fails the same way, click Reset "
+            "attached mesh in the DGX Monarch panel, and if that cannot stop the fleet, run "
+            "`dgxm restart`."
+        )
+    else:
+        message = (
+            f"the identity gate's call to the Worker fleet failed ({type(exc).__name__}) after "
+            "the proof render, and the Worker loops did not all report a restart, so "
+            "this render did not attach again. No PASS verdict was recorded. Queue again; if it "
+            "fails the same way, click Reset attached mesh in the DGX Monarch panel, and if that "
+            "cannot stop the fleet, run `dgxm restart`."
+        )
     refused = exc if isinstance(exc, WorkerDeliveryError) else WorkerDeliveryError(refusal(
         RefusalClass.CAPACITY,
-        f"the identity gate's call to the Worker fleet failed ({type(exc).__name__}) before "
-        "it could compare anything, and the Worker loops did not all report a restart, so "
-        "this render did not attach again. Nothing was loaded, no verdict was recorded and "
-        "no residency setting changed. Queue again; if it fails the same way, click Reset "
-        "attached mesh in the DGX Monarch panel, and if that cannot stop the fleet, run "
-        "`dgxm restart`.",
+        message,
         guard=restart_reattach.GUARD, waivable=False,
         troubleshooting=restart_reattach.TROUBLESHOOTING))
     if refused is not exc:
         refused.__cause__ = exc
+    if boundary != "pre":
+        try:
+            refused._dgxm_loaded_nothing = False  # type: ignore[attr-defined]
+        except Exception:
+            pass
     restart_reattach.refuse_pinned(handle, refused)
 
 
@@ -95,10 +112,11 @@ class ProofCohortAttestor:
                 "provenance_baseline",
                 token.generation,
                 timeout_s=600,
+                watch_delivery=True,
                 **mesh_setup.token_kwargs(token),
             )
         except Exception as exc:
-            _refuse_if_restarted(handle, exc)
+            _refuse_if_restarted(handle, exc, boundary)
             raise
         self._validate_rows(rows, world, token.generation, source, boundary)
         # Source alone is not the runtime: a Worker can change its torch on its own.
