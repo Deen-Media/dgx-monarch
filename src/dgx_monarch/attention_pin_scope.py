@@ -11,8 +11,7 @@ import json
 import math
 import os
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
-from types import SimpleNamespace
+from dataclasses import dataclass, replace
 from typing import Any, Final
 
 from .log import get_logger
@@ -223,12 +222,13 @@ def read_safetensors_pin_configs(path: str) -> dict[str, Any]:
         os.close(fd)
 
 
-def _configs_to_pins(configs: Mapping[str, Any]) -> dict[str, Any]:
-    from . import attention_pins
+def _configs_to_pins(configs: Mapping[str, Any], *, _spark_check: Any = None) -> dict[str, Any]:
+    from . import attention_pins, attention_pins_source
 
+    check = attention_pins_source.spark_checker() if _spark_check is None else _spark_check
     out: dict[str, Any] = {}
     for mod_path, cfg in configs.items():
-        pin = attention_pins.block_pin(SimpleNamespace(config=cfg, function=None))
+        pin = attention_pins.header_block_pin(cfg, _spark_check=check)
         if pin is not None:
             out[mod_path] = pin
     return out
@@ -260,12 +260,13 @@ def _slot_header_pins(
     quant_kind: str,
 ) -> tuple[dict[str, Any], bool]:
     """Return ``(effective_pins_by_path, checkpoint_only)`` predicted from safetensors headers."""
-    from dataclasses import replace
+    from . import attention_pins, attention_pins_source
 
+    check = attention_pins_source.spark_checker()
     pins: dict[str, Any] = {}
     if _is_safetensors(ckpt_path):
         ckpt_configs = read_safetensors_pin_configs(str(ckpt_path))
-        pins.update(_configs_to_pins(ckpt_configs))
+        pins.update(_configs_to_pins(ckpt_configs, _spark_check=check))
     cleared_by_fsdp = fsdp and quant_kind in _FSDP_CLEARED_KINDS
     if cleared_by_fsdp:
         pins = {p: replace(pin, cleared=True, bound=False) for p, pin in pins.items()}
@@ -278,9 +279,7 @@ def _slot_header_pins(
             continue
         checkpoint_only = False
         for mod_path, cfg in lora_configs.items():
-            from . import attention_pins
-
-            pin = attention_pins.block_pin(SimpleNamespace(config=cfg, function=None))
+            pin = attention_pins.header_block_pin(cfg, _spark_check=check)
             if pin is None:
                 pins.pop(mod_path, None)
             else:

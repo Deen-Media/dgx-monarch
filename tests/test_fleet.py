@@ -2345,3 +2345,213 @@ def test_fleet_suppressed_unread_descriptors_release_only_proven_messages(
     assert confirmed_residency == []
     assert released_leases == [("fut-desc", expect_consumed)]
     assert retired_audits == ["r-desc"]
+
+
+def test_fleet_abort_deadline_bounds_stalled_prepare_after_peer_failure(monkeypatch):
+    from dgx_monarch.nodes.fleet_cleanup import _FleetPending
+
+    read_started = threading.Event()
+    release_read = threading.Event()
+    read_done = threading.Event()
+    fail_done = threading.Event()
+    released_leases: list[tuple[str, bool]] = []
+    retired_audits: list[str] = []
+    closed_progress: list[str] = []
+    confirmed_residency: list[int] = []
+
+    def stalled_read(val, *_a):
+        read_started.set()
+        try:
+            release_read.wait(timeout=5.0)
+            return val
+        finally:
+            read_done.set()
+
+    monkeypatch.setattr(fleet_mod.cancel_landing, "cancel", lambda *_a: fail_done.set())
+    monkeypatch.setattr(fleet_mod.mesh_setup, "release_sample", lambda fut: released_leases.append((fut, True)))
+    monkeypatch.setattr(fleet_mod.mesh_setup, "abandon_sample", lambda fut: released_leases.append((fut, False)))
+    monkeypatch.setattr(fleet_mod.consent_waiver, "retire_audit", lambda rid: retired_audits.append(rid))
+    monkeypatch.setattr(fleet_mod, "read_latent_result", stalled_read)
+    monkeypatch.setattr(fleet_mod, "mark_defunct_on_supervision_failure", lambda *_a: None)
+
+    def collect_one(fut, timeout_s=None):
+        del timeout_s
+        if fut == "fut-fail":
+            raise RuntimeError("peer 1 failed")
+        assert fail_done.wait(timeout=2.0)
+        return {"latent": {"kind": "rdma", "owner_token": "a" * 32, "setup_generation": 1, "parts": []},
+                "host": "worker-a", "rank": 0}
+
+    class _Prog:
+        def __init__(self, tag):
+            self.tag = tag
+
+        def __exit__(self, *_a):
+            closed_progress.append(self.tag)
+
+    residency = SimpleNamespace(confirm=lambda rank, _row: confirmed_residency.append(rank))
+    p0 = _FleetPending(0, "fut-slow-read", _Prog("p0"), render_id="r0", rank=0, residency=residency)
+    p1 = _FleetPending(1, "fut-fail", _Prog("p1"), render_id="r1", rank=1, residency=residency)
+    results = [None, None]
+    job_outputs = [None, None]
+    with pytest.raises(RuntimeError, match="peer 1 failed") as exc_info:
+        fleet_mod._collect_fleet_wave(
+            SimpleNamespace(collect_one=collect_one), [p0, p1], results, 60.0, 2,
+            job_outputs=job_outputs, abort_timeout_s=0.05,
+        )
+    assert read_started.is_set()
+    assert not read_done.is_set()
+    assert any("abort drain timed out" in note for note in getattr(exc_info.value, "__notes__", ()))
+    release_read.set()
+    assert read_done.wait(timeout=2.0)
+    assert results == [None, None]
+    assert job_outputs == [None, None]
+    assert confirmed_residency == []
+    assert sorted(released_leases) == [("fut-fail", False), ("fut-slow-read", False)]
+    assert sorted(retired_audits) == ["r0", "r1"]
+    assert sorted(closed_progress) == ["p0", "p1"]
+
+
+def test_fleet_monitor_cancel_during_stalled_prepare_cancels_peer_and_bounds_wait(monkeypatch):
+    from dgx_monarch.nodes.fleet_cleanup import _FleetPending
+
+    read_started = threading.Event()
+    release_read = threading.Event()
+    read_done = threading.Event()
+    peer1_cancelled = threading.Event()
+    abort_ev = threading.Event()
+    cancelled: list[str] = []
+    read_calls: list[object] = []
+    released_leases: list[tuple[str, bool]] = []
+    retired_audits: list[str] = []
+    closed_progress: list[str] = []
+    confirmed_residency: list[int] = []
+
+    def on_cancel(_h, rid, _o):
+        cancelled.append(rid)
+        if rid == "r1":
+            peer1_cancelled.set()
+
+    def stalled_read(val, *_a):
+        read_calls.append(val)
+        read_started.set()
+        abort_ev.set()
+        try:
+            release_read.wait(timeout=5.0)
+            return val
+        finally:
+            read_done.set()
+
+    monkeypatch.setattr(fleet_mod.cancel_landing, "cancel", on_cancel)
+    monkeypatch.setattr(fleet_mod.mesh_setup, "release_sample", lambda fut: released_leases.append((fut, True)))
+    monkeypatch.setattr(fleet_mod.mesh_setup, "abandon_sample", lambda fut: released_leases.append((fut, False)))
+    monkeypatch.setattr(fleet_mod.consent_waiver, "retire_audit", lambda rid: retired_audits.append(rid))
+    monkeypatch.setattr(fleet_mod, "read_latent_result", stalled_read)
+    monkeypatch.setattr(fleet_mod, "mark_defunct_on_supervision_failure", lambda *_a: None)
+
+    def collect_one(fut, timeout_s=None):
+        del timeout_s
+        if fut == "fut-0":
+            return {"latent": {"kind": "rdma", "owner_token": "b" * 32, "setup_generation": 1, "parts": []},
+                    "host": "worker-a", "rank": 0}
+        assert peer1_cancelled.wait(timeout=2.0), "peer 1 was not cancelled while peer 0 was stalled in prepare"
+        return {"latent": {"kind": "message", "tensor": "SUPPRESSED"}, "host": "worker-b", "rank": 1}
+
+    class _Prog:
+        def __init__(self, tag):
+            self.tag = tag
+
+        def __exit__(self, *_a):
+            closed_progress.append(self.tag)
+
+    residency = SimpleNamespace(confirm=lambda rank, _row: confirmed_residency.append(rank))
+    p0 = _FleetPending(0, "fut-0", _Prog("p0"), render_id="r0", rank=0, residency=residency)
+    p1 = _FleetPending(1, "fut-1", _Prog("p1"), render_id="r1", rank=1, residency=residency)
+    results = [None, None]
+    job_outputs = [None, None]
+    with pytest.raises(TimeoutError, match="abort drain timed out"):
+        fleet_mod._collect_fleet_wave(
+            SimpleNamespace(collect_one=collect_one), [p0, p1], results, 60.0, 2,
+            job_outputs=job_outputs, abort_event=abort_ev, abort_timeout_s=0.05,
+        )
+    assert read_started.is_set()
+    assert peer1_cancelled.is_set()
+    assert not read_done.is_set()
+    assert len(read_calls) == 1
+    release_read.set()
+    assert read_done.wait(timeout=2.0)
+    assert cancelled == ["r1"]
+    assert results == [None, None]
+    assert job_outputs == [None, None]
+    assert confirmed_residency == []
+    assert sorted(released_leases) == [("fut-0", False), ("fut-1", True)]
+    assert sorted(retired_audits) == ["r0", "r1"]
+    assert sorted(closed_progress) == ["p0", "p1"]
+
+
+def test_fleet_peer_failure_during_stalled_prepare_cancels_third_peer_and_bounds_wait(monkeypatch):
+    from dgx_monarch.nodes.fleet_cleanup import _FleetPending
+
+    read_started = threading.Event()
+    release_read = threading.Event()
+    read_done = threading.Event()
+    peer2_cancelled = threading.Event()
+    cancelled: list[str] = []
+    released_leases: list[tuple[str, bool]] = []
+    retired_audits: list[str] = []
+
+    def on_cancel(_h, rid, _o):
+        cancelled.append(rid)
+        if rid == "r2":
+            peer2_cancelled.set()
+
+    def stalled_read(val, *_a):
+        read_started.set()
+        try:
+            release_read.wait(timeout=5.0)
+            return val
+        finally:
+            read_done.set()
+
+    monkeypatch.setattr(fleet_mod.cancel_landing, "cancel", on_cancel)
+    monkeypatch.setattr(fleet_mod.mesh_setup, "release_sample", lambda fut: released_leases.append((fut, True)))
+    monkeypatch.setattr(fleet_mod.mesh_setup, "abandon_sample", lambda fut: released_leases.append((fut, False)))
+    monkeypatch.setattr(fleet_mod.consent_waiver, "retire_audit", lambda rid: retired_audits.append(rid))
+    monkeypatch.setattr(fleet_mod, "read_latent_result", stalled_read)
+    monkeypatch.setattr(fleet_mod, "mark_defunct_on_supervision_failure", lambda *_a: None)
+
+    def collect_one(fut, timeout_s=None):
+        del timeout_s
+        if fut == "fut-0":
+            return {"latent": {"kind": "rdma", "owner_token": "c" * 32, "setup_generation": 1, "parts": []},
+                    "host": "worker-a", "rank": 0}
+        if fut == "fut-1":
+            assert read_started.wait(timeout=2.0)
+            raise RuntimeError("peer 1 boom")
+        assert peer2_cancelled.wait(timeout=2.0), "peer 2 was not cancelled while peer 0 was stalled in prepare"
+        raise RuntimeError("peer 2 cancelled")
+
+    class _Prog:
+        def __exit__(self, *_a):
+            return None
+
+    pending = [
+        _FleetPending(0, "fut-0", _Prog(), render_id="r0", rank=0),
+        _FleetPending(1, "fut-1", _Prog(), render_id="r1", rank=1),
+        _FleetPending(2, "fut-2", _Prog(), render_id="r2", rank=2),
+    ]
+    results = [None, None, None]
+    with pytest.raises(RuntimeError, match="peer 1 boom") as exc_info:
+        fleet_mod._collect_fleet_wave(
+            SimpleNamespace(collect_one=collect_one), pending, results, 60.0, 3,
+            abort_timeout_s=0.05,
+        )
+    assert peer2_cancelled.is_set()
+    assert not read_done.is_set()
+    assert any("abort drain timed out" in note for note in getattr(exc_info.value, "__notes__", ()))
+    release_read.set()
+    assert read_done.wait(timeout=2.0)
+    assert cancelled == ["r2"]
+    assert results == [None, None, None]
+    assert sorted(released_leases) == [("fut-0", False), ("fut-1", False), ("fut-2", False)]
+    assert sorted(retired_audits) == ["r0", "r1", "r2"]

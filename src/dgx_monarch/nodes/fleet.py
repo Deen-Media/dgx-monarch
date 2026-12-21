@@ -138,7 +138,7 @@ def _collect_fleet_wave(handle, pending: list, results: list, timeout_s: float,
             ("audit_retired", lambda: _retire_fleet_audit(item.render_id),
              "fleet render audit retirement failed"),
             ("retired", lambda: _retire_fleet_future(
-                item.future, consumed=item.consumed or item.refused),
+                item.future, consumed=(item.consumed or item.refused) and not getattr(item, "timed_out", False)),
              "fleet lease retirement failed"),
             ("progress_closed", lambda: _close_fleet_progress(item.progress),
              "fleet progress cleanup failed"),

@@ -59,6 +59,7 @@ class _FleetPending:
     audit_retired: bool = False
     progress_closed: bool = False
     cancel_requested: bool = False
+    timed_out: bool = False
     # One shared claim for all local jobs in this wave.
     residency: Any = None
     _execution_scope: Any = None
@@ -172,10 +173,13 @@ def _drain_fleet_collections(
                     global_failures.append((None, cancel_error, "fleet peer cancellation failed"))
 
     def expire_remaining() -> None:
-        for stale_key in list(remaining):
+        for stale_key in list(remaining) + list(preparing):
             timed_out_keys.add(stale_key)
+            stale_item, _thread, _completed = collectors[stale_key]
+            stale_item.timed_out = True
             outcomes[stale_key] = (None, TimeoutError("fleet abort drain timed out"))
         remaining.clear()
+        preparing.clear()
 
     def cancel_live(extra: Iterable[Any] = ()) -> BaseException | None:
         live = list(extra)
@@ -196,6 +200,43 @@ def _drain_fleet_collections(
             error = exc
         completed.set()
         completions.put((key, result, error))
+
+    def run_prepare(key: int, item: Any, result: Any) -> None:
+        prepared: Any = None
+        error: BaseException | None = None
+        try:
+            prepared = prepare(item, result)
+        except BaseException as exc:
+            error = exc
+        completions.put((key, prepared, error))
+
+    def start_prepare(key: int, item: Any, result: Any) -> BaseException | None:
+        nonlocal suppress_publish
+        thread: threading.Thread | None = None
+        try:
+            preparing.add(key)
+            thread = threading.Thread(
+                target=run_prepare,
+                args=(key, item, result),
+                name=f"dgxm-fleet-prepare-{item.job_index}",
+                daemon=True,
+            )
+            thread.start()
+        except BaseException as exc:
+            started = thread is not None and thread.ident is not None
+            if not started:
+                preparing.discard(key)
+                return exc
+            global_failures.append((item, exc, "fleet prepare start was interrupted"))
+            suppress_publish = True
+            was_aborted = abort_requested
+            arm_abort()
+            if not was_aborted:
+                cancel_error = cancel_live()
+                if cancel_error is not None:
+                    global_failures.append(
+                        (None, cancel_error, "fleet peer cancellation failed"))
+        return None
 
     for item in pending:
         if item.collection_started:
@@ -222,6 +263,7 @@ def _drain_fleet_collections(
                 (exc, "fleet collector start failed"))
 
     remaining = set(collectors)
+    preparing: set[int] = set()
     if abort_event is not None and abort_event.is_set():
         monitor_cancelled = True
         suppress_publish = True
@@ -237,7 +279,7 @@ def _drain_fleet_collections(
             else:
                 global_failures.append((None, cancel_error, "fleet peer cancellation failed"))
 
-    while remaining:
+    while remaining or preparing:
         note_monitor_cancel()
         if abort_deadline is not None:
             left = abort_deadline - time.monotonic()
@@ -269,23 +311,28 @@ def _drain_fleet_collections(
         if abort_deadline is not None and time.monotonic() >= abort_deadline:
             expire_remaining()
             break
-        if key not in remaining:
-            continue
-        remaining.remove(key)
-        item, _thread, _completed = collectors[key]
-        if task_error is None:
-            if suppress_publish:
-                item.consumed = _suppressed_result_settled(result)
-                suppressed_keys.add(key)
-                outcomes[key] = (None, None)
+        if key in remaining:
+            remaining.remove(key)
+            item, _thread, _completed = collectors[key]
+            if task_error is None:
+                if suppress_publish:
+                    item.consumed = _suppressed_result_settled(result)
+                    suppressed_keys.add(key)
+                    outcomes[key] = (None, None)
+                    continue
+                start_error = start_prepare(key, item, result)
+                if start_error is None:
+                    continue
+                task_error = start_error
+                outcomes[key] = (None, task_error)
             else:
-                try:
-                    result = prepare(item, result)
-                except BaseException as exc:
-                    task_error = exc
                 outcomes[key] = (result, task_error)
-        else:
+        elif key in preparing:
+            preparing.remove(key)
+            item, _thread, _completed = collectors[key]
             outcomes[key] = (result, task_error)
+        else:
+            continue
         if task_error is not None and not abort_requested:
             arm_abort()
             task_was_ambiguous = (

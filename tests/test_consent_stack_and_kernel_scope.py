@@ -147,6 +147,8 @@ def env_rig(tmp_path, monkeypatch):
     )
     fp.get_output_directory = lambda: str(output)  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "folder_paths", fp)
+    monkeypatch.delitem(sys.modules, "comfy.ldm.modules.attention", raising=False)
+    monkeypatch.delitem(sys.modules, "comfy", raising=False)
 
     monkeypatch.setattr(consent_store, "MEMO_PATH", str(tmp_path / "consent_memo.json"))
     monkeypatch.setattr(consent_routes, "_RATE", {"tokens": float(consent_routes.RATE_LIMIT_N), "t": 0.0})
@@ -1873,3 +1875,150 @@ def test_observe_for_dispatch_forwards_accepted_context_and_supports_legacy_stub
         observer=_full,
     )
     assert full_seen == [(exc, {"slab_weights": "auto"}, "stock", cap)]
+
+
+def test_header_preflight_respects_installed_comfy_spark_support(env_rig, monkeypatch):
+    fallback_cfg = [
+        {"attention": attention_pins.SPARK, "keep_percent": 30},
+        {"attention": "comfy_kitchen_sol", "tau": 0.6},
+    ]
+    fallback_ckpt = env_rig.diff_dir / "spark_then_sol.safetensors"
+    _write_safetensors(fallback_ckpt, {
+        "blocks.0.w": _dummy_weight(21),
+        "blocks.0.self_attn.comfy_attention.config": _pin_entry(fallback_cfg),
+    })
+    spark_only_lora = env_rig.lora_dir / "spark_only_lora.safetensors"
+    _write_safetensors(spark_only_lora, {
+        "diffusion_model.blocks.0.self_attn.comfy_attention.config": _pin_entry(
+            {"attention": attention_pins.SPARK, "keep_percent": 25},
+        ),
+    })
+    fallback_lora = env_rig.lora_dir / "spark_then_sol_lora.safetensors"
+    _write_safetensors(fallback_lora, {
+        "diffusion_model.blocks.0.self_attn.comfy_attention.config": _pin_entry([
+            {"attention": attention_pins.SPARK, "keep_percent": 25},
+            {"attention": "comfy_kitchen_sol", "tau": 0.7},
+        ]),
+    })
+    model_cfg2 = _model_spec(fallback_ckpt, (), topology_preset="cfg2", world=2)
+    topo_cfg2 = topology_from_preset("cfg2", 2)
+
+    # 1. Loaded ComfyUI 0.45-style module (no spark_topk_ratio): Spark is skipped, Sol is waivable.
+    old_mod = types.ModuleType("comfy.ldm.modules.attention")
+
+    def _old_sol(q, k, v, heads, *, tau=1.0, **kwargs):
+        raise AssertionError("not called")
+
+    old_mod.attention_comfy_kitchen_sol = _old_sol  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "comfy.ldm.modules.attention", old_mod)
+
+    assert attention_pin_scope.file_has_approximate_pin(str(fallback_ckpt)) is True
+    assert attention_pin_scope.file_has_approximate_pin(str(spark_only_lora)) is False
+    # Direct block_pin(SimpleNamespace(...)) retains newest-ComfyUI semantics for standalone callers.
+    assert attention_pins.block_pin(
+        types.SimpleNamespace(config={"attention": attention_pins.SPARK, "keep_percent": 40})
+    ).label == "comfy_kitchen_spark keep=40%"
+
+    with pytest.raises(UnsupportedModelError) as old_exc:
+        attention_waiver_preflight.preflight_attention_waivers(
+            model_cfg2, {}, topo_cfg2, "TORCH_FLASH", 2,
+        )
+    old_msg = str(old_exc.value)
+    assert "cannot be waived yet" not in old_msg
+    old_desc = consent_descriptor.parse(old_msg)
+    assert old_desc is not None and old_desc.kind == SOL_KIND
+    assert old_desc.memo_context.get("kernel") == "pin:comfy_kitchen_sol:tau=0.6"
+
+    # Granting the exact Sol waiver through the card lets preflight pass on 0.45-style ComfyUI.
+    old_cards = consent_pending.pending_cards()
+    assert len(old_cards) == 1
+    status, _ = consent_routes.handle_action(
+        {"action": "accept", "key": old_cards[0]["key"], "id": old_cards[0]["id"]}
+    )
+    assert status == 200
+    attention_waiver_preflight.preflight_attention_waivers(
+        model_cfg2, {}, topo_cfg2, "TORCH_FLASH", 2,
+    )
+
+    # A Spark-only LoRA on 0.45-style ComfyUI pins nothing and clears the checkpoint pin.
+    model_spark_lora_only = _model_spec(
+        env_rig.ckpt, ({"name": spark_only_lora.name, "strength": 1.0},),
+        topology_preset="single", world=1,
+    )
+    attention_waiver_preflight.preflight_attention_waivers(
+        model_spark_lora_only, {}, topology_from_preset("single", 1), "TORCH_FLASH", 1,
+    )
+    model_override_lora = _model_spec(
+        fallback_ckpt, ({"name": fallback_lora.name, "strength": 1.0},),
+        topology_preset="cfg2", world=2,
+    )
+    with pytest.raises(UnsupportedModelError) as lora_exc:
+        attention_waiver_preflight.preflight_attention_waivers(
+            model_override_lora, {}, topo_cfg2, "TORCH_FLASH", 2,
+        )
+    lora_desc = consent_descriptor.parse(str(lora_exc.value))
+    assert lora_desc is not None
+    assert lora_desc.memo_context.get("kernel") == "pin:comfy_kitchen_sol:tau=0.7"
+
+    # 2. On-disk ComfyUI 0.45-style checkout with comfy.ldm.modules.attention NOT imported.
+    monkeypatch.delitem(sys.modules, "comfy.ldm.modules.attention", raising=False)
+    monkeypatch.delitem(sys.modules, "comfy", raising=False)
+    attn_file = env_rig.root / "comfy" / "ldm" / "modules" / "attention.py"
+    attn_file.parent.mkdir(parents=True, exist_ok=True)
+    attn_file.write_text(
+        "def attention_comfy_kitchen_sol(q, k, v, heads, *, tau=1.0, **kwargs):\n"
+        "    return None\n",
+        encoding="utf-8",
+    )
+    assert "comfy.ldm.modules.attention" not in sys.modules
+    Path(consent_store.MEMO_PATH).unlink(missing_ok=True)
+    consent_store.forget_headless()
+    consent_pending.clear_all()
+    with pytest.raises(UnsupportedModelError) as disk_old_exc:
+        attention_waiver_preflight.preflight_attention_waivers(
+            model_cfg2, {}, topo_cfg2, "TORCH_FLASH", 2,
+        )
+    assert "comfy.ldm.modules.attention" not in sys.modules
+    disk_old_desc = consent_descriptor.parse(str(disk_old_exc.value))
+    assert disk_old_desc is not None
+    assert disk_old_desc.memo_context.get("kernel") == "pin:comfy_kitchen_sol:tau=0.6"
+
+    # 3. On-disk ComfyUI 0.48+-style checkout (with spark_topk_ratio): refuses Spark with no card.
+    attn_file.write_text(
+        "def attention_comfy_kitchen_sol(q, k, v, heads, *, tau=1.0, spark_topk_ratio=0.0, **kwargs):\n"
+        "    return None\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(UnsupportedModelError) as disk_new_exc:
+        attention_waiver_preflight.preflight_attention_waivers(
+            model_cfg2, {}, topo_cfg2, "TORCH_FLASH", 2,
+        )
+    assert consent_descriptor.parse(str(disk_new_exc.value)) is None
+    assert "cannot be waived yet" in str(disk_new_exc.value)
+    assert "comfy.ldm.modules.attention" not in sys.modules
+
+    # 4. Loaded ComfyUI 0.48+-style module also refuses Spark with no card.
+    new_mod = types.ModuleType("comfy.ldm.modules.attention")
+
+    def _new_sol(q, k, v, heads, *, tau=1.0, spark_topk_ratio=0.0, **kwargs):
+        raise AssertionError("not called")
+
+    new_mod.attention_comfy_kitchen_sol = _new_sol  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "comfy.ldm.modules.attention", new_mod)
+    with pytest.raises(UnsupportedModelError) as mod_new_exc:
+        attention_waiver_preflight.preflight_attention_waivers(
+            model_cfg2, {}, topo_cfg2, "TORCH_FLASH", 2,
+        )
+    assert consent_descriptor.parse(str(mod_new_exc.value)) is None
+    assert "cannot be waived yet" in str(mod_new_exc.value)
+
+    # 5. Absent ComfyUI fails closed to Spark refusal with no card.
+    monkeypatch.delitem(sys.modules, "comfy.ldm.modules.attention", raising=False)
+    attn_file.unlink()
+    monkeypatch.setattr(sys, "path", [str(env_rig.root)])
+    with pytest.raises(UnsupportedModelError) as absent_exc:
+        attention_waiver_preflight.preflight_attention_waivers(
+            model_cfg2, {}, topo_cfg2, "TORCH_FLASH", 2,
+        )
+    assert consent_descriptor.parse(str(absent_exc.value)) is None
+    assert "cannot be waived yet" in str(absent_exc.value)

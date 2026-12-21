@@ -152,7 +152,7 @@ def _comfy_binds_spark(module: Any) -> bool:
         return True
 
 
-def block_pin(module: Any) -> BlockPin | None:
+def block_pin(module: Any, *, _spark_check: Any = None) -> BlockPin | None:
     """Read one ``comfy_attention`` module, or None when it pins nothing."""
     config = getattr(module, CONFIG_ATTR, None)
     if config is None:
@@ -175,9 +175,21 @@ def block_pin(module: Any) -> BlockPin | None:
                            else (getattr(target, "__name__", "unknown"), None, None))
         return BlockPin(name, tau, bound=True, keep=keep)
     for name, tau, keep in declared:
-        if name in KNOWN_KERNELS and (name != SPARK or _comfy_binds_spark(module)):
+        if name in KNOWN_KERNELS and (
+            name != SPARK or (_comfy_binds_spark(module) if _spark_check is None else _spark_check())
+        ):
             return BlockPin(name, tau, bound=False, keep=keep)
     return None
+
+
+def header_block_pin(config: Any, *, _spark_check: Any = None) -> BlockPin | None:
+    """Predict one header pin against the installed ComfyUI's Spark support."""
+    from types import SimpleNamespace
+
+    from .attention_pins_source import installed_comfy_binds_spark
+
+    check = installed_comfy_binds_spark if _spark_check is None else _spark_check
+    return block_pin(SimpleNamespace(config=config, function=None), _spark_check=check)
 
 
 def scan(root: Any, prefix: str = "diffusion_model") -> dict[str, BlockPin]:
