@@ -772,7 +772,7 @@ def test_existing_ledger_read_error_is_not_clean_unknown(
 
     from dgx_monarch import gate_ledger_io  # the locked read lives there
 
-    monkeypatch.setattr(gate_ledger_io, "open", unreadable, raising=False)
+    monkeypatch.setattr(gate_ledger_io, "_open_nofollow_read", unreadable)
     with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
         led.lookup("k", "sig", "commit")
 
@@ -1853,7 +1853,7 @@ def test_ledger_nested_ancestor_creation_syncs_every_created_parent_and_refuses_
     conc_sync_calls = [0]
 
     def spy_flock(fd, op):
-        if op == fcntl.LOCK_SH and os.fstat(fd).st_ino == conc_parent_ino and in_parent_sync.is_set():
+        if (op & fcntl.LOCK_SH) == fcntl.LOCK_SH and os.fstat(fd).st_ino == conc_parent_ino and in_parent_sync.is_set():
             peer_waiting_on_lock.set()
         return real_flock(fd, op)
 
@@ -1948,7 +1948,7 @@ def test_ledger_nested_ancestor_creation_syncs_every_created_parent_and_refuses_
     lock_fail_dir = tmp_path / "lock_fail" / "nested"
 
     def fail_dir_flock(fd, op):
-        if (os.fstat(fd).st_mode & 0o170000) == 0o040000 and op in (fcntl.LOCK_SH, fcntl.LOCK_EX):
+        if (os.fstat(fd).st_mode & 0o170000) == 0o040000 and (op & ~fcntl.LOCK_NB) in (fcntl.LOCK_SH, fcntl.LOCK_EX):
             raise OSError(37, "no locks available")
         return real_flock(fd, op)
 
@@ -2582,3 +2582,120 @@ def test_comfy_commit_is_unknown_only_when_the_checkout_has_no_git(tmp_path, mon
     # Git state under the data root is not the ComfyUI commit either.
     _git_branch_head(data, "b" * 40)
     assert ledger_mod.comfy_commit() == "unknown"
+
+
+def test_ledger_reads_refuse_symlinks_traversal_and_non_regular_files(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_sub = outside / "sub"
+    outside_sub.mkdir()
+    forged_dir = outside / "forged"
+    forged_dir.mkdir()
+    forged_gate = GateLedger(str(forged_dir))
+    assert forged_gate.record("combo", "sig", "commit", "PASS") is True
+    forged_sub = GateLedger(str(outside_sub))
+    assert forged_sub.record("combo", "sig", "commit", "PASS") is True
+
+    # Missing directory and missing file still read as absent ("unknown").
+    assert GateLedger(str(tmp_path / "missing_dir")).lookup("combo", "sig", "commit") == "unknown"
+    empty_dir = tmp_path / "empty_dir"
+    empty_dir.mkdir()
+    assert GateLedger(str(empty_dir)).lookup("combo", "sig", "commit") == "unknown"
+
+    # Symlinked final ledger file pointing to forged ledger refuses fail-closed.
+    sym_file_dir = tmp_path / "sym_file_dir"
+    sym_file_dir.mkdir()
+    sym_file_gate = GateLedger(str(sym_file_dir))
+    os.symlink(forged_gate.path, sym_file_gate.path)
+    with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
+        sym_file_gate.lookup("combo", "sig", "commit")
+
+    # Dangling symlink at final ledger name also refuses fail-closed instead of reading unknown.
+    dangling_dir = tmp_path / "dangling_dir"
+    dangling_dir.mkdir()
+    dangling_gate = GateLedger(str(dangling_dir))
+    os.symlink(str(outside / "does_not_exist.jsonl"), dangling_gate.path)
+    with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
+        dangling_gate.lookup("combo", "sig", "commit")
+
+    # Symlinked parent directory and intermediate symlinked ancestor refuse fail-closed.
+    sym_parent = tmp_path / "sym_parent"
+    os.symlink(str(forged_dir), str(sym_parent), target_is_directory=True)
+    with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
+        GateLedger(str(sym_parent)).lookup("combo", "sig", "commit")
+
+    sym_ancestor = tmp_path / "sym_ancestor"
+    os.symlink(str(outside), str(sym_ancestor), target_is_directory=True)
+    with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
+        GateLedger(str(sym_ancestor / "sub")).lookup("combo", "sig", "commit")
+
+    # '..' traversal past a symlink refuses fail-closed.
+    parent_a = tmp_path / "parent_a"
+    parent_a.mkdir()
+    os.symlink(str(outside_sub), str(parent_a / "link"), target_is_directory=True)
+    traversal_dir = os.path.join(str(parent_a), "link", "..", "forged")
+    with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
+        GateLedger(traversal_dir).lookup("combo", "sig", "commit")
+
+    # Non-regular files (FIFO and directory) at the ledger name refuse immediately without blocking.
+    fifo_dir = tmp_path / "fifo_dir"
+    fifo_dir.mkdir()
+    fifo_gate = GateLedger(str(fifo_dir))
+    os.mkfifo(fifo_gate.path)
+    with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
+        fifo_gate.lookup("combo", "sig", "commit")
+
+    dir_at_file = tmp_path / "dir_at_file"
+    dir_at_file.mkdir()
+    dir_at_file_gate = GateLedger(str(dir_at_file))
+    os.mkdir(dir_at_file_gate.path)
+    with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
+        dir_at_file_gate.lookup("combo", "sig", "commit")
+
+
+def test_stalled_parent_dir_lock_is_bounded_and_never_blocks_sibling_reads(
+    tmp_path, monkeypatch,
+):
+    import fcntl
+    import time as time_mod
+
+    from dgx_monarch import gate_ledger_io
+
+    shared = tmp_path / "shared"
+    sibling = shared / "existing"
+    sibling.mkdir(parents=True)
+    sibling_gate = GateLedger(str(sibling))
+    assert sibling_gate.record("combo", "sig", "commit", "PASS") is True
+
+    monkeypatch.setattr(gate_ledger_io, "DIR_LOCK_DEADLINE_S", 0.15)
+    parent_fd = os.open(str(shared), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        fcntl.flock(parent_fd, fcntl.LOCK_EX)
+        # Sibling reads (existing and missing) take no parent lock and return immediately.
+        read_start = time_mod.monotonic()
+        assert sibling_gate.lookup("combo", "sig", "commit") == "pass"
+        assert GateLedger(str(shared / "missing")).lookup("combo", "sig", "commit") == "unknown"
+        assert time_mod.monotonic() - read_start < 0.5
+
+        # Best-effort record on an existing or new sibling directory fails at the bounded deadline.
+        rec_start = time_mod.monotonic()
+        assert sibling_gate.record("combo", "sig", "commit", "FAIL") is False
+        rec_elapsed = time_mod.monotonic() - rec_start
+        assert 0.10 <= rec_elapsed < 5.0
+        new_start = time_mod.monotonic()
+        assert GateLedger(str(shared / "new_sibling")).record("combo", "sig", "commit", "PASS") is False
+        assert 0.10 <= time_mod.monotonic() - new_start < 5.0
+
+        # Strict retest guard fails closed with GateLedgerWriteError at the bounded deadline.
+        strict_start = time_mod.monotonic()
+        with pytest.raises(ledger_mod.GateLedgerWriteError, match="could not durably begin"):
+            sibling_gate.begin_retest_required("combo", "sig", "commit", [{"kind": "normal"}])
+        strict_elapsed = time_mod.monotonic() - strict_start
+        assert 0.10 <= strict_elapsed < 5.0
+    finally:
+        fcntl.flock(parent_fd, fcntl.LOCK_UN)
+        os.close(parent_fd)
+
+    # Once the stalled writer releases the parent lock, sibling writes succeed again.
+    assert sibling_gate.record("combo", "sig", "commit", "FAIL") is True
+    assert sibling_gate.lookup("combo", "sig", "commit") == "fail"

@@ -168,7 +168,7 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
    read half written, and read without it past that bound, so a stopped writer
    never holds a render. The
    write path is
-   [`gate_ledger_io.py:431-463`](../src/dgx_monarch/gate_ledger_io.py#L431-L463 "anchor:append_row");
+   [`gate_ledger_io.py:441-473`](../src/dgx_monarch/gate_ledger_io.py#L441-L473 "anchor:append_row");
    partial-record recovery, concurrent writers, and strict-lock refusal are
    covered by
    [`test_runtime_remediation.py:27-40`](../tests/test_runtime_remediation.py#L27-L40 "anchor:test_gate_ledger_ignores_only_torn_jsonl_record"),
@@ -658,7 +658,7 @@ copied from historical evidence.
     [`gate_ledger.py:155-184`](../src/dgx_monarch/gate_ledger.py#L155-L184 "anchor:_valid_entry_schema"),
     [`gate_ledger.py:186-230`](../src/dgx_monarch/gate_ledger.py#L186-L230 "anchor:entries_with_integrity"),
     [`gate_ledger.py:256-272`](../src/dgx_monarch/gate_ledger.py#L256-L272 "anchor:lookup_with_integrity"), and
-    [`gate_ledger_io.py:431-463`](../src/dgx_monarch/gate_ledger_io.py#L431-L463 "anchor:append_row").
+    [`gate_ledger_io.py:441-473`](../src/dgx_monarch/gate_ledger_io.py#L441-L473 "anchor:append_row").
     Torn-tail, 16-writer, unreadable-ledger, positional-healing, and schema
     regressions are
     [`test_runtime_remediation.py:27-40`](../tests/test_runtime_remediation.py#L27-L40 "anchor:test_gate_ledger_ignores_only_torn_jsonl_record"),

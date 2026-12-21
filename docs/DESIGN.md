@@ -2849,8 +2849,9 @@ optimizations before dispatching the requested render.
   Every append syncs the ledger's directory inside the lock, after its row,
   and fails when the sync fails. When an append creates missing ancestor
   directories, each created directory entry is synced in its parent before
-  opening the ledger file, and symlinked directories or ledger targets are
-  refused rather than written through. The process remembers nothing about a ledger
+  opening the ledger file under a bounded parent lock
+  (`gate_ledger_io.DIR_LOCK_DEADLINE_S`), and symlinked directories or ledger
+  targets are refused on both reads and appends. The process remembers nothing about a ledger
   between appends and holds no descriptor of one, so no case needs telling
   apart: a ledger deleted and made again, or moved or hard-linked away and
   back, by this process or another, has its name synced like any other, and a

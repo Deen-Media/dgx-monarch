@@ -1,9 +1,7 @@
-"""The gate ledger's file halves: the ComfyUI commit it stamps, its locked append and read.
+"""Gate ledger file I/O: ComfyUI commit stamping, locked durable appends, and bounded reads.
 
-Kept out of ``gate_ledger`` for its line limit; ``gate_ledger`` calls these and
-re-exports nothing else. Every append takes the advisory exclusive lock, syncs
-the row and held directory descriptor under lock, and keeps no state or open
-descriptor between appends; every read takes the shared lock within a bound.
+Every append takes an advisory exclusive lock, syncs the row and directory fd under lock,
+and holds no state or descriptor between calls; every read takes a bounded shared lock.
 """
 from __future__ import annotations
 
@@ -14,15 +12,16 @@ import json
 import os
 import stat
 import time
+from collections.abc import Callable
 from typing import IO, Any
 
 from .finite_json import replace_nonfinite
 
 READ_LOCK_DEADLINE_S = 1.5
+DIR_LOCK_DEADLINE_S = READ_LOCK_DEADLINE_S
 READ_LOCK_POLL_S = 0.01
 _OPEN_TRIES = 3
-# Empty 0o700 marker directories persisted before ``os.mkdir`` and cleared via
-# ``os.rmdir`` only after a kernel-monitored parent ``os.fsync`` succeeds.
+# Empty 0o700 marker dirs persisted before ``os.mkdir`` and cleared after synced parent ``fsync``.
 _UNSYNCED_MARKER_PREFIX = ".dgxm_unsynced_"
 _IN_NONBLOCK, _IN_CLOEXEC, _IN_DIR_MUTATED = 0x800, 0x80000, 0x0FC0
 _ACTIVE_SYNC_DIR: contextvars.ContextVar[tuple[str, int] | None] = contextvars.ContextVar(
@@ -36,8 +35,7 @@ def _load_inotify() -> tuple[Any, Any] | None:
     except (OSError, AttributeError):
         return None
     init1.argtypes, init1.restype = [ctypes.c_int], ctypes.c_int
-    add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
-    add_watch.restype = ctypes.c_int
+    add_watch.argtypes, add_watch.restype = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32], ctypes.c_int
     return init1, add_watch
 
 
@@ -53,10 +51,7 @@ def _git_dirs(checkout: str) -> tuple[str, str] | None:
     dot_git = os.path.join(checkout, ".git")
     if os.path.isdir(dot_git):
         return dot_git, dot_git
-    if not os.path.isfile(dot_git):
-        return None
-    line = _first_line(dot_git)
-    if not line.startswith("gitdir:"):
+    if not os.path.isfile(dot_git) or not (line := _first_line(dot_git)).startswith("gitdir:"):
         return None
     git_dir = os.path.normpath(os.path.join(checkout, line[len("gitdir:"):].strip()))
     common_file = os.path.join(git_dir, "commondir")
@@ -73,8 +68,7 @@ def _first_line(path: str) -> str:
 def comfy_commit_at(checkout: str) -> str:
     """The checkout's commit, 12 characters, or "unknown"; never raises."""
     try:
-        dirs = _git_dirs(checkout)
-        if dirs is None:
+        if (dirs := _git_dirs(checkout)) is None:
             return "unknown"
         git_dir, common = dirs
         head = _first_line(os.path.join(git_dir, "HEAD"))
@@ -127,6 +121,21 @@ def _unlock(handle: IO[bytes]) -> None:
     _unlock_fd(handle.fileno())
 
 
+def _flock_within(fd: int, op: int, deadline_s: float) -> bool:
+    """Try nonblocking ``flock`` until ``deadline_s``; True when held, False on timeout."""
+    import fcntl
+    flags = op | fcntl.LOCK_NB
+    stop = time.monotonic() + deadline_s
+    while True:
+        try:
+            fcntl.flock(fd, flags)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= stop:
+                return False
+            time.sleep(READ_LOCK_POLL_S)
+
+
 def _dir_lock(fd: int, *, exclusive: bool, strict: bool) -> bool:
     try:
         import fcntl
@@ -134,7 +143,9 @@ def _dir_lock(fd: int, *, exclusive: bool, strict: bool) -> bool:
         if strict:
             raise OSError("identity-gate retest requires advisory file locking") from exc
         return False
-    fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+    op = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+    if not _flock_within(fd, op, DIR_LOCK_DEADLINE_S):
+        raise TimeoutError("timed out waiting for gate ledger directory lock")
     return True
 
 
@@ -156,12 +167,8 @@ def _split_directory(directory: str) -> tuple[str, list[str]]:
 
 
 def _validate_basename(basename: str) -> None:
-    if (
-        basename in ("", ".", "..")
-        or basename.startswith(_UNSYNCED_MARKER_PREFIX)
-        or os.sep in basename
-        or (os.altsep and os.altsep in basename)
-    ):
+    if (basename in ("", ".", "..") or basename.startswith(_UNSYNCED_MARKER_PREFIX)
+            or os.sep in basename or (os.altsep and os.altsep in basename)):
         raise OSError(f"gate ledger filename {basename!r} is invalid")
 
 
@@ -171,12 +178,10 @@ def _watch_dir(cur_fd: int) -> int:
     init1, add_watch = _INOTIFY
     ifd = init1(_IN_NONBLOCK | _IN_CLOEXEC)
     if ifd < 0:
-        err = ctypes.get_errno()
-        raise OSError(err, os.strerror(err))
+        raise OSError(err := ctypes.get_errno(), os.strerror(err))
     try:
         if add_watch(ifd, f"/proc/self/fd/{cur_fd}".encode(), _IN_DIR_MUTATED) < 0:
-            err = ctypes.get_errno()
-            raise OSError(err, os.strerror(err))
+            raise OSError(err := ctypes.get_errno(), os.strerror(err))
         return ifd
     except BaseException:
         os.close(ifd)
@@ -187,18 +192,16 @@ def _drain_inotify(ifd: int) -> bool:
     saw = False
     for _ in range(64):
         try:
-            data = os.read(ifd, 4096)
+            if not os.read(ifd, 4096):
+                return saw
         except BlockingIOError:
-            return saw
-        if not data:
             return saw
         saw = True
     return True
 
 
 def _has_unsynced_marker(dir_fd: int, marker: str) -> bool:
-    flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         marker_fd = os.open(marker, flags, dir_fd=dir_fd)
     except FileNotFoundError:
@@ -206,12 +209,9 @@ def _has_unsynced_marker(dir_fd: int, marker: str) -> bool:
     except OSError as exc:
         raise OSError(f"unexpected object at gate ledger marker {marker!r}") from exc
     try:
-        st = os.fstat(marker_fd)
-        geteuid = getattr(os, "geteuid", None)
-        if (not stat.S_ISDIR(st.st_mode)
-                or (st.st_mode & 0o077) != 0
-                or (geteuid is not None and st.st_uid != geteuid())
-                or os.listdir(marker_fd)):
+        st, geteuid = os.fstat(marker_fd), getattr(os, "geteuid", None)
+        if (not stat.S_ISDIR(st.st_mode) or (st.st_mode & 0o077) != 0
+                or (geteuid is not None and st.st_uid != geteuid()) or os.listdir(marker_fd)):
             raise OSError(f"unexpected object at gate ledger marker {marker!r}")
         return True
     finally:
@@ -241,8 +241,7 @@ def _mark_parent_unsynced(cur_fd: int, marker: str) -> None:
 
 def _sync_child_entry(cur_fd: int, part: str, child_fd: int) -> None:
     """Sync ``cur_fd`` while kernel-watching it so even equal-timestamp ABA re-syncs."""
-    child_stat = os.fstat(child_fd)
-    ifd = _watch_dir(cur_fd)
+    child_stat, ifd = os.fstat(child_fd), _watch_dir(cur_fd)
     try:
         for _attempt in range(_OPEN_TRIES):
             _drain_inotify(ifd)
@@ -254,17 +253,15 @@ def _sync_child_entry(cur_fd: int, part: str, child_fd: int) -> None:
             if not os.path.samestat(os.lstat(part, dir_fd=cur_fd), child_stat):
                 raise OSError(f"gate ledger directory component {part!r} changed during sync")
             if (not _drain_inotify(ifd)
-                    and after_dir.st_mtime_ns == before_dir.st_mtime_ns
-                    and after_dir.st_ctime_ns == before_dir.st_ctime_ns
-                    and after_child.st_ctime_ns == before_child.st_ctime_ns):
+                    and (after_dir.st_mtime_ns, after_dir.st_ctime_ns, after_child.st_ctime_ns)
+                    == (before_dir.st_mtime_ns, before_dir.st_ctime_ns, before_child.st_ctime_ns)):
                 return
     finally:
         os.close(ifd)
     raise OSError(f"gate ledger parent directory changed repeatedly while syncing {part!r}")
 
 
-def _create_child_dir(cur_fd: int, part: str, marker: str, nofollow_flags: int,
-                      *, clear_marker: bool) -> int:
+def _create_child_dir(cur_fd: int, part: str, marker: str, nofollow_flags: int, *, clear_marker: bool) -> int:
     """Create ``part`` in ``cur_fd`` atomically with durable parent tracking."""
     _mark_parent_unsynced(cur_fd, marker)
     try:
@@ -285,9 +282,7 @@ def _create_child_dir(cur_fd: int, part: str, marker: str, nofollow_flags: int,
 def _step_dir_nofollow(cur_fd: int, part: str, directory: str, nofollow_flags: int,
                        *, create: bool, strict: bool) -> int:
     """Advance one ``O_NOFOLLOW`` component from ``cur_fd``, syncing unsynced parents."""
-    marker = _marker_name(part)
-    needs_sync = False
-    next_fd = -1
+    marker, needs_sync, next_fd = _marker_name(part), False, -1
     try:
         shared = _dir_lock(cur_fd, exclusive=False, strict=strict)
         try:
@@ -316,9 +311,7 @@ def _step_dir_nofollow(cur_fd: int, part: str, directory: str, nofollow_flags: i
             except FileNotFoundError as exc:
                 if not create:
                     raise FileNotFoundError(directory) from exc
-                next_fd = _create_child_dir(
-                    cur_fd, part, marker, nofollow_flags, clear_marker=excl,
-                )
+                next_fd = _create_child_dir(cur_fd, part, marker, nofollow_flags, clear_marker=excl)
             else:
                 if has_marker or (not excl and create):
                     _sync_child_entry(cur_fd, part, next_fd)
@@ -335,23 +328,31 @@ def _step_dir_nofollow(cur_fd: int, part: str, directory: str, nofollow_flags: i
         raise
 
 
-def _open_dir_nofollow(directory: str, *, create: bool, strict: bool = False) -> int:
-    """Open ``directory`` component-by-component with ``O_NOFOLLOW`` and durable creation."""
+def _walk_dir_nofollow(directory: str, step: Callable[[int, str, int], int]) -> int:
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
     nofollow_flags = dir_flags | getattr(os, "O_NOFOLLOW", 0)
     anchor, parts = _split_directory(directory)
     cur_fd = os.open(anchor, dir_flags)
     try:
         for part in parts:
-            next_fd = _step_dir_nofollow(cur_fd, part, directory, nofollow_flags,
-                                         create=create, strict=strict)
-            prev_fd = cur_fd
-            cur_fd = next_fd
+            next_fd = step(cur_fd, part, nofollow_flags)
+            prev_fd, cur_fd = cur_fd, next_fd
             os.close(prev_fd)
         return cur_fd
     except BaseException:
         os.close(cur_fd)
         raise
+
+
+def _open_dir_nofollow(directory: str, *, create: bool, strict: bool = False) -> int:
+    """Open ``directory`` component-by-component with ``O_NOFOLLOW`` and durable creation."""
+    return _walk_dir_nofollow(
+        directory, lambda fd, part, flags: _step_dir_nofollow(fd, part, directory, flags, create=create, strict=strict))
+
+
+def _open_dir_readonly_nofollow(directory: str) -> int:
+    """Open existing ``directory`` component-by-component with ``O_NOFOLLOW`` and no locks."""
+    return _walk_dir_nofollow(directory, lambda fd, part, flags: os.open(part, flags, dir_fd=fd))
 
 
 def fsync_directory(directory: str) -> None:
@@ -387,23 +388,32 @@ def _still_named(path: str, handle: IO[bytes], expected_dir_stat: os.stat_result
         os.close(check_dir_fd)
 
 
-def _open_nofollow_append(dir_fd: int, basename: str, path: str) -> IO[bytes]:
+def _open_nofollow_reg(dir_fd: int, basename: str, path: str,
+                       flags: int, fd_mode: str, perm: int = 0) -> IO[bytes]:
     _validate_basename(basename)
-    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(basename, flags, 0o666, dir_fd=dir_fd)
+    fd = os.open(basename, flags, perm, dir_fd=dir_fd) if perm else os.open(basename, flags, dir_fd=dir_fd)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(f"gate ledger at {path!r} is not a regular file")
-        return os.fdopen(fd, "r+b")
+        return os.fdopen(fd, fd_mode)
     except BaseException:
         os.close(fd)
         raise
 
 
+def _open_nofollow_append(dir_fd: int, basename: str, path: str) -> IO[bytes]:
+    return _open_nofollow_reg(
+        dir_fd, basename, path, os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), "r+b", 0o666)
+
+
+def _open_nofollow_read(dir_fd: int, basename: str, path: str) -> IO[bytes]:
+    return _open_nofollow_reg(
+        dir_fd, basename, path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), "rb")
+
+
 def _open_locked(path: str, *, strict: bool) -> tuple[IO[bytes], bool, int, os.stat_result]:
     """Open and lock ``path`` for append, returning ``(handle, locked, dir_fd, dir_stat)``."""
-    directory = os.path.dirname(path) or "."
-    basename = os.path.basename(path)
+    directory, basename = os.path.dirname(path) or ".", os.path.basename(path)
     for _attempt in range(_OPEN_TRIES):
         dir_fd = _open_dir_nofollow(directory, create=True, strict=strict)
         try:
@@ -467,24 +477,20 @@ def _shared_lock_within(handle: IO[bytes], deadline_s: float) -> bool:
     """Take the shared lock without blocking, polled until ``deadline_s``; True when held."""
     try:
         import fcntl
-    except ImportError:
+        return _flock_within(handle.fileno(), fcntl.LOCK_SH, deadline_s)
+    except (ImportError, OSError):
         return False
-    stop = time.monotonic() + deadline_s
-    while True:
-        try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
-            return True
-        except BlockingIOError:
-            if time.monotonic() >= stop:
-                return False
-            time.sleep(READ_LOCK_POLL_S)
-        except OSError:
-            return False
 
 
 def read_lines(path: str) -> list[bytes]:
     """Read every ledger line under the bounded shared lock (FileNotFoundError passes)."""
-    with open(path, "rb") as handle:
+    directory, basename = os.path.dirname(path) or ".", os.path.basename(path)
+    dir_fd = _open_dir_readonly_nofollow(directory)
+    try:
+        handle = _open_nofollow_read(dir_fd, basename, path)
+    finally:
+        os.close(dir_fd)
+    with handle:
         locked = _shared_lock_within(handle, READ_LOCK_DEADLINE_S)
         try:
             return handle.readlines()
